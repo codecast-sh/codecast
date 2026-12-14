@@ -212,7 +212,7 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
         <HelpingOn items={helping} />
         {allHidden ? (
           <EmptyList icon="eye-off" title="Every workspace is hidden" action="Show all" onAction={() => filtering.set({ hidden: [] })} testID="priorities-all-hidden">{hiddenLine}</EmptyList>
-        ) : !items.some((i) => i.kind !== 'heading') && timeline.count === 0 ? (
+        ) : !items.some((i) => i.kind !== 'heading') && (!view.showCompleted || timeline.count === 0) ? (
           <EmptyList icon="search" title="No priorities match" action="Clear filters" onAction={clearAll} testID="priorities-no-match">{hiddenLine}</EmptyList>
         ) : (
           <>
@@ -225,16 +225,19 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
                 </TouchableOpacity>
               </RNView>
             )}
-            <CompletedTimeline
-              timeline={timeline}
-              models={byId}
-              now={now}
-              own={ownOf}
-              compact={view.compact}
-              faces={faces}
-              workspaces={controls.showSectionHeadings}
-              workspaceNames={workspaceNames}
-            />
+            {view.showCompleted && (
+              <CompletedTimeline
+                timeline={timeline}
+                models={byId}
+                now={now}
+                own={ownOf}
+                compact={view.compact}
+                expanded={view.completedOpen}
+                faces={faces}
+                workspaces={controls.showSectionHeadings}
+                workspaceNames={workspaceNames}
+              />
+            )}
           </>
         )}
       </ScrollView>

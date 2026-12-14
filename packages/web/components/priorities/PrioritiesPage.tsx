@@ -263,9 +263,17 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   // The Completed timeline under the sections: every facet but status applies, and a status filter shows it only with Completed.
   const timeline = useMemo(() => completedTimeline(rows, filters, hidden, sectionKinds, now), [rows, filters, hidden, sectionKinds, now]);
   const timelineRows = useMemo(() => timeline.weeks.flatMap((w) => w.entries.map((e) => e.row)), [timeline]);
-  // The Completed entries expanded, by short id: folded by default, each opens its leftovers on its chevron.
-  const [openCompleted, setOpenCompleted] = useState<ReadonlySet<string>>(NO_KEYS);
-  const toggleCompleted = useCallback((id: string) => setOpenCompleted((o) => toggled(o, id)), []);
+  // The Completed entries expanded, by short id. View options' Expand completed says where they all start (folded by default);
+  // a chevron flips one from there, and changing that option starts them all over.
+  const { showCompleted, completedOpen } = view;
+  const [flipped, setFlipped] = useState<{ base: boolean; ids: ReadonlySet<string> }>({ base: completedOpen, ids: NO_KEYS });
+  if (flipped.base !== completedOpen) setFlipped({ base: completedOpen, ids: NO_KEYS });
+  const flips = flipped.base === completedOpen ? flipped.ids : NO_KEYS;
+  const toggleCompleted = useCallback((id: string) => setFlipped((f) => ({ base: f.base, ids: toggled(f.ids, id) })), []);
+  const openCompleted = useMemo<ReadonlySet<string>>(
+    () => (completedOpen ? new Set(timelineRows.map((r) => r.short_id).filter((id) => !flips.has(id))) : flips),
+    [completedOpen, timelineRows, flips],
+  );
   const byId = useMemo(() => new Map(models.map((m) => [m.row.short_id, m])), [models]);
   const activeCounts = useMemo(() => activeUnder(items), [items]);
   // Helping on reads the hidden workspaces the sections apply, and no other filter.
@@ -278,7 +286,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
     compact: view.compact,
     models: byId,
     openPast,
-    timeline: timelineRows,
+    timeline: showCompleted ? timelineRows : NO_ROWS,
     openCompleted,
     active: useTabActive(),
     root,
@@ -361,7 +369,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
           <EmptyState icon={EyeOff} title="Every workspace is hidden" action={{ label: "Show all", onClick: () => filtering.set({ hidden: [] }) }}>
             {hiddenNow && hiddenNow.count > 0 && <p className="text-meta text-sol-text-muted"><HiddenByFiltersText count={hiddenNow.count} needsYou={hiddenNow.needsYou} /></p>}
           </EmptyState>
-        ) : !drawsAny(sections) && timeline.count === 0 ? (
+        ) : !drawsAny(sections) && (!showCompleted || timeline.count === 0) ? (
           <EmptyState icon={SearchX} title="No priorities match" action={{ label: "Clear filters", onClick: clearAll }}>
             {hiddenNow && hiddenNow.count > 0 && <p className="text-meta text-sol-text-muted"><HiddenByFiltersText count={hiddenNow.count} needsYou={hiddenNow.needsYou} /></p>}
           </EmptyState>
@@ -384,18 +392,20 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
                 />
               </DayCardHost>
             )}
-            <CompletedTimeline
-              timeline={timeline}
-              models={byId}
-              layout={layout}
-              faces={faces}
-              workspaces={controls.showSectionHeadings}
-              workspaceNames={workspaceNames}
-              focused={focused}
-              compact={view.compact}
-              open={openCompleted}
-              onToggle={toggleCompleted}
-            />
+            {showCompleted && (
+              <CompletedTimeline
+                timeline={timeline}
+                models={byId}
+                layout={layout}
+                faces={faces}
+                workspaces={controls.showSectionHeadings}
+                workspaceNames={workspaceNames}
+                focused={focused}
+                compact={view.compact}
+                open={openCompleted}
+                onToggle={toggleCompleted}
+              />
+            )}
           </>
         )}
       </div>
@@ -411,6 +421,7 @@ function drawsAny(sections: Sections): boolean {
 }
 
 const NO_KEYS: ReadonlySet<string> = new Set();
+const NO_ROWS: readonly PriorityRow[] = [];
 
 /** The set with `key` added, or taken out when it was there. */
 function toggled(set: ReadonlySet<string>, key: string): ReadonlySet<string> {

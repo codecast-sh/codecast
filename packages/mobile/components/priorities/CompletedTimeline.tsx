@@ -8,7 +8,7 @@
 // and, when it left something open, a chevron; then where its items' ages end
 // its workspace's mark (when several are shown) and how many days it took,
 // then ⋯ (the owner's Restore and Hide from timeline) in its items' ⋯ column.
-// Every entry starts folded; its chevron opens whatever it left open (web
+// Every entry starts folded (View options' Expand completed starts them open); its chevron opens whatever it left open (web
 // lib/priorityList leftoverModel: open items off the critical path), in the
 // list's own item lines (components/priorities/Items); compact draws the head alone.
 // Nothing here animates.
@@ -27,13 +27,15 @@ import { ItemList } from './Items';
 import { OwnerFace, WorkspaceMark } from './PrioritiesToolbar';
 import { GAP, RANK, TimelineDayLabel, TimelineHeader, TimelineNode, TimelineSpine, useTimelineGreen } from './timelineParts';
 
-export function CompletedTimeline({ timeline, models, now, own, compact, faces, workspaces, workspaceNames }: {
+export function CompletedTimeline({ timeline, models, now, own, compact, expanded, faces, workspaces, workspaceNames }: {
   timeline: Timeline;
   models: ReadonlyMap<string, PriorityModel>;
   now: number;
   own: OwnOf;
   /** One line per priority: the head alone. */
   compact: boolean;
+  /** View options' Expand completed: where every entry starts, open or folded. */
+  expanded: boolean;
   /** A teammate's priority is on the page: each entry shows its owner's face. */
   faces: boolean;
   /** More than one workspace is shown: each entry names its workspace. */
@@ -54,7 +56,9 @@ export function CompletedTimeline({ timeline, models, now, own, compact, faces, 
             const m = models.get(e.row.short_id);
             return m ? (
               <Entry
-                key={e.row.short_id}
+                // Changing Expand completed starts every entry over from it, its chevron flips included.
+                key={`${e.row.short_id}:${expanded}`}
+                expanded={expanded}
                 model={m}
                 days={e.days}
                 newest={e.row.short_id === newest}
@@ -74,20 +78,21 @@ export function CompletedTimeline({ timeline, models, now, own, compact, faces, 
 }
 
 /** One completed priority. Memoized: typing in the search field re-renders the list with every entry's props unchanged. */
-const Entry = memo(function Entry({ model, days, newest, face, workspace, compact, now, own, green }: {
+const Entry = memo(function Entry({ model, days, newest, face, workspace, compact, expanded, now, own, green }: {
   model: PriorityModel;
   days: number;
   newest: boolean;
   face: boolean;
   workspace?: string;
   compact: boolean;
+  expanded: boolean;
   now: number;
   own: OwnOf;
   green: string;
 }) {
   const router = useRouter();
   const Theme = useTheme();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(expanded);
   const { row } = model;
   const closed = row.status === 'done' && !!row.abandoned;
   const leftovers = leftoverModel(model);
