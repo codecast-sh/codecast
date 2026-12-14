@@ -53,7 +53,13 @@ async function twice(): Promise<Report[]> {
 
 await test("switch", "a warm conversation switch fetches no history and opens the same 15 subscriptions each way", async () => {
   await setup("switch");
-  for (const r of await twice()) {
+  // A third switch two minutes later on the wall clock: every age the pane
+  // draws is measured from the fixtures' instant, so a slow host that lets a
+  // minute pass between paints counts the same as a fast one. A wall-clock age
+  // on this path fails here every time (22), not only when CI runs slow.
+  const realNow = Date.now;
+  const later = async () => { Date.now = () => realNow() + 130_000; try { return await run(); } finally { Date.now = realNow; } };
+  for (const r of [...await twice(), await later()]) {
     expect({ ...pick(r, ["convexQueries", "convexActions", "convexSubscribes", "storeWrites", "domMutations"]), asked: r.detail.query }).toEqual({
       // A cached window of 200 rows needs no snapshot, backfill or reread.
       convexQueries: 0, convexActions: 0, asked: [],
