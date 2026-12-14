@@ -20,7 +20,7 @@ import { priorityOfOwnSession } from "./lib/prioritySessionRow";
 import { prioritySpendFor } from "./lib/prioritySpend";
 import { cancelTasksOriginatingFrom } from "./lib/agentTaskRows";
 import { activeGroup } from "./lib/priorityGroup";
-import { killConversation } from "./conversations";
+import { classifyNamedWorkState, killConversation } from "./conversations";
 import { sessionMover } from "./priorityPassSessions";
 import { pickFailoverHost } from "./roleFailover";
 import { getSystemConfig } from "./systemConfig";
@@ -28,7 +28,9 @@ import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { PRIVATE_LOCK } from "./privacy";
 import { spawnSessionCore } from "./spawn";
 import { enqueuePendingMessage } from "./pendingMessages";
-import { findConversationByAnyRef } from "./conversationSessionLookup";
+import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { nestParentIdOf } from "./ccAccountsShared";
+import { internal } from "./_generated/api";
 
 type Ctx = { db: any };
 type Priority = Doc<"priorities">;
@@ -450,3 +452,32 @@ export const onPrioritySessionPin = internalMutation({
     return migrateNext(ctx, p.user_id, { apply: true });
   },
 });
+
+/** The work states a priority session may not stash or kill a session in: working, parked on a wake, or waiting on the person. */
+const PRIORITY_SESSION_KEEPS: ReadonlySet<string> = new Set(["working", "dormant", "needs_input"]);
+
+/**
+ * Why the caller, when it is a priority's own session, may not stash or kill
+ * `target`; null when it may. Prompt wording did not hold (the migration tried
+ * it in 2 of 4 runs), so the server refuses a session that is working,
+ * dormant or waiting on the person. Its own subagent workers, and a session
+ * that is done or idle, it may. Called by conversations cliSetSessionVisibility.
+ */
+export async function prioritySessionHideRefusal(ctx: any, userId: Id<"users">, fromRef: string, target: Doc<"conversations"> | null, action: "dismiss" | "kill"): Promise<string | null> {
+  if (!target) return null;
+  const caller = await findConversationByAnyRefWhere(ctx, fromRef, (c) => String(c.user_id) === String(userId));
+  const p = await priorityOfOwnSession(ctx, caller);
+  if (!caller || !p || String(target._id) === String(caller._id) || nestParentIdOf(target) === String(caller._id)) return null;
+  const { state } = await classifyNamedWorkState(ctx, target, Date.now());
+  if (!PRIORITY_SESSION_KEEPS.has(state)) return null;
+  const name = target.short_id ?? String(target._id).slice(0, 7);
+  const why = state === "working" ? "working" : state === "dormant" ? "dormant, waiting on a wake" : "waiting on its person";
+  return `${p.short_id}'s session cannot ${action === "kill" ? "kill" : "stash"} ${name}: it is ${why}. Send it what it needs instead (cast send), and leave it for its person to close.`;
+}
+
+/** A priority's own session ending a turn (a settled pin, conversations performSetThreadState) advances its owner's migration. */
+export async function schedulePrioritySessionPin(ctx: { db: any; scheduler?: any }, conv: Conv, status: string): Promise<void> {
+  if (status !== "working" && (await priorityOfOwnSession(ctx, conv))) {
+    await ctx.scheduler?.runAfter(0, internal.prioritySessions.onPrioritySessionPin, { conversation_id: conv._id });
+  }
+}

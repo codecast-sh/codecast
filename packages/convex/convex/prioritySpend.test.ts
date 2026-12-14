@@ -110,15 +110,15 @@ describe("the priority-session spend cap", () => {
     expect(job.scheduledTime).toBe(DAY_END);
     expect(job.args[0]).toEqual({ conversation_id: w.s, message_ids: [held._id] });
     // Still today (a clock that ran early): it waits on.
-    await w.t.mutation((internal as any).pendingMessages.releaseCapHeld, job.args[0]);
+    await w.t.mutation((internal as any).prioritySpendHold.releaseCapHeld, job.args[0]);
     expect((await w.t.run((ctx: any): Promise<any> => ctx.db.get(held._id))).status).toBe("held");
     // Ada's next day: delivered, and the session is woken for it.
     setSystemTime(new Date(DAY_END + 60_000));
-    expect(await w.t.mutation((internal as any).pendingMessages.releaseCapHeld, job.args[0])).toEqual({ released: 1 });
+    expect(await w.t.mutation((internal as any).prioritySpendHold.releaseCapHeld, job.args[0])).toEqual({ released: 1 });
     expect((await w.t.run((ctx: any): Promise<any> => ctx.db.get(held._id))).status).toBe("pending");
     expect((await w.t.run((ctx: any): Promise<any> => ctx.db.get(w.s))).has_pending_messages).toBe(true);
     // Run again, it changes nothing.
-    expect(await w.t.mutation((internal as any).pendingMessages.releaseCapHeld, job.args[0])).toEqual({ released: 0 });
+    expect(await w.t.mutation((internal as any).prioritySpendHold.releaseCapHeld, job.args[0])).toEqual({ released: 0 });
   });
 
   test("over the cap, the person's own message goes straight in, carrying what waited", async () => {
@@ -259,7 +259,7 @@ describe("held wakes on a session that ended", () => {
     const [job] = await w.releases();
     await w.t.run((ctx: any) => ctx.db.patch(w.s, { ended_at: NOON + HOUR }));
     setSystemTime(new Date(DAY_END + 60_000));
-    expect(await w.t.mutation((internal as any).pendingMessages.releaseCapHeld, job.args[0])).toEqual({ released: 0, dropped: 1 });
+    expect(await w.t.mutation((internal as any).prioritySpendHold.releaseCapHeld, job.args[0])).toEqual({ released: 0, dropped: 1 });
     expect((await w.t.run((ctx: any): Promise<any> => ctx.db.get(held._id))).status).toBe("cancelled");
     // Nothing is scheduled again: only the first release job is there.
     expect(await w.releases()).toHaveLength(1);
