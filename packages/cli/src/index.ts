@@ -64,6 +64,8 @@ import {
   toConvexAgentType,
   callDisplayTitle,
   callLength,
+  isCallLive,
+  type CallClock,
   LOCAL_AGENT_CLIENTS,
   PROVIDER_KEYS,
   getProviderKeySpec,
@@ -10438,8 +10440,8 @@ function callTitle(call: { title?: string | null; room_key: string; participants
 }
 
 // The web's rule (callLength), so a call has one length on both surfaces.
-function fmtCallDuration(row: { started_at: number; ended_at: number | null }): string {
-  return callLength(row.started_at, row.ended_at);
+function fmtCallDuration(row: CallClock): string {
+  return callLength(row);
 }
 
 /** A task's `--from-call` value: a call as `cast calls` names it, resolved
@@ -10539,7 +10541,7 @@ program
       return;
     }
     for (const r of rows) {
-      const live = r.status === "live";
+      const live = isCallLive(r);
       const dot = live ? `${c.green}●${c.reset}` : `${c.dim}○${c.reset}`;
       const who = (r.participants || []).map((p: any) => p.name.split("@")[0]).join(", ") || "no speakers";
       const title = callTitle(r);
@@ -10968,7 +10970,7 @@ program
       );
       return;
     }
-    const live = call.status === "live";
+    const live = isCallLive(call);
     console.log(`${c.bold}${callTitle(call)}${c.reset} ${live ? `${c.green}LIVE${c.reset}` : c.dim + fmtCallDuration(call) + c.reset}`);
     console.log(`${c.dim}${handle} · ${fmtCallWhen(call.started_at)}${c.reset}`);
     console.log(`${c.dim}${callUrl()}${c.reset}`);
