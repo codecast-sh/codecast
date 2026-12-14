@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { acquireFileSlot, listFileSlots } from "./lockFile.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "slots-"));
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -51,3 +52,87 @@ test("a listing names what holds each slot and what waits, and forgets a waiter 
   second();
   fs.rmSync(d, { recursive: true, force: true });
 });
+
+// A holder in another process: takes a place in `dir`, notes it, holds it for `holdMs` (forever when negative), then gives it back.
+const holderScript = path.join(dir, "holder.ts");
+fs.writeFileSync(holderScript, `
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { acquireFileSlot } from ${JSON.stringify(path.resolve(import.meta.dir, "lockFile.ts"))};
+const [slotDir, cap, tag, log, holdMs] = process.argv.slice(2);
+const release = await acquireFileSlot(slotDir, Number(cap), { pollMs: 25, what: tag, onWait: () => console.log("waiting " + tag) });
+const holding = log + ".holding";
+fs.mkdirSync(holding, { recursive: true });
+fs.writeFileSync(path.join(holding, tag), "");
+fs.appendFileSync(log, "start " + tag + " " + fs.readdirSync(holding).length + "\\n");
+if (Number(holdMs) < 0) await new Promise(() => {});
+await Bun.sleep(Number(holdMs));
+fs.rmSync(path.join(holding, tag));
+release();
+`);
+const holder = (slotDir: string, cap: number, tag: string, log: string, holdMs: number) =>
+  Bun.spawn(["bun", holderScript, slotDir, String(cap), tag, log, String(holdMs)], { stdout: "pipe", stderr: "inherit" });
+const starts = (log: string) => (fs.existsSync(log) ? fs.readFileSync(log, "utf-8").trim().split("\n").filter(Boolean).map((l) => l.split(" ")) : []);
+
+test("across processes the cap holds: six holders of a 2-place slot never run more than two at once", async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "slots-procs-"));
+  const log = path.join(d, "log");
+  const procs = Array.from({ length: 6 }, (_, i) => holder(path.join(d, "slot"), 2, `h${i}`, log, 300));
+  expect(await Promise.all(procs.map((p) => p.exited))).toEqual([0, 0, 0, 0, 0, 0]);
+  const seen = starts(log);
+  expect(seen.length).toBe(6);
+  expect(Math.max(...seen.map((s) => Number(s[2])))).toBe(2);
+  fs.rmSync(d, { recursive: true, force: true });
+}, 60_000);
+
+test("a holder killed with SIGKILL leaves its place to the next taker", async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "slots-dead-"));
+  const log = path.join(d, "log");
+  const p = holder(path.join(d, "slot"), 1, "dead", log, -1);
+  await pollUntil(() => starts(log).length === 1, "the holder to take its place", { ms: 20_000 });
+  p.kill("SIGKILL");
+  await p.exited;
+  expect(listFileSlots(path.join(d, "slot")).holding).toEqual([]);
+  const release = await acquireFileSlot(path.join(d, "slot"), 1, { waitMs: 3_000, pollMs: 25 });
+  release();
+  fs.rmSync(d, { recursive: true, force: true });
+}, 60_000);
+
+test("waiters start in the order they came, and each says once that it waits", async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "slots-order-"));
+  const slotDir = path.join(d, "slot");
+  const log = path.join(d, "log");
+  const held = await acquireFileSlot(slotDir, 1, { what: "first" });
+  const procs = [];
+  for (const tag of ["w0", "w1", "w2", "w3"]) {
+    procs.push(holder(slotDir, 1, tag, log, 50));
+    const n = procs.length;
+    await pollUntil(() => listFileSlots(slotDir).waiting.length === n, `${tag} to queue`, { ms: 20_000 });
+  }
+  held();
+  expect(await Promise.all(procs.map((p) => p.exited))).toEqual([0, 0, 0, 0]);
+  expect(starts(log).map((s) => s[1])).toEqual(["w0", "w1", "w2", "w3"]);
+  const outs = await Promise.all(procs.map((p) => new Response(p.stdout).text()));
+  expect(outs.map((o) => o.trim())).toEqual(["waiting w0", "waiting w1", "waiting w2", "waiting w3"]);
+  fs.rmSync(d, { recursive: true, force: true });
+}, 60_000);
+
+test("a newcomer queues behind a waiter even when a place frees as it arrives", async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "slots-newcomer-"));
+  const held = await acquireFileSlot(d, 1);
+  let firstHas = false;
+  const first = acquireFileSlot(d, 1, { pollMs: 400 }).then((r) => { firstHas = true; return r; });
+  await pollUntil(() => listFileSlots(d).waiting.length === 1, "the first waiter to queue");
+  held();
+  // The waiter polls slowly, so the place is free when the newcomer arrives; the newcomer still waits its turn.
+  let secondHas = false;
+  const second = acquireFileSlot(d, 1, { pollMs: 25 }).then((r) => { secondHas = true; return r; });
+  await Bun.sleep(200);
+  expect(secondHas).toBe(false);
+  const r1 = await first;
+  expect(firstHas).toBe(true);
+  expect(secondHas).toBe(false);
+  r1();
+  (await second)();
+  fs.rmSync(d, { recursive: true, force: true });
+}, 30_000);

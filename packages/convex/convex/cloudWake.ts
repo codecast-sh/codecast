@@ -246,6 +246,21 @@ export async function requestRemoteWake(ctx: { db: any; scheduler?: { runAfter(d
     .query("devices")
     .withIndex("by_user_device", (q: any) => q.eq("user_id", conversation.user_id).eq("device_id", owner))
     .first();
+  return await requestDeviceWake(ctx, device);
+}
+
+/** Wake a remote device that has powered itself off, for work only that
+ *  machine can do: a trigger's precheck runs on the device bound to it. */
+export async function wakeOfflineDevice(ctx: WakeCtx, ownerUserId: string, deviceId: string | undefined): Promise<boolean> {
+  const device = deviceId ? await getDevice(ctx, ownerUserId, deviceId) : null;
+  if (!device?.is_remote || Date.now() - device.last_seen < DEVICE_ONLINE_MS) return false;
+  return await requestDeviceWake(ctx, device);
+}
+
+/** Work waits on a remote device: retain wake intent until its next
+ *  heartbeat, and have this backend wake it when it can. Returns whether a
+ *  wake is pending; a local device never gets one. */
+async function requestDeviceWake(ctx: { db: any; scheduler?: { runAfter(delay: number, fn: any, args: any): Promise<unknown> } }, device: any): Promise<boolean> {
   if (!device?.is_remote) return false;
   const now = Date.now();
   const pending = typeof device.wake_requested_at === "number" && device.wake_requested_at > device.last_seen;

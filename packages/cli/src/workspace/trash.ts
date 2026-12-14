@@ -12,7 +12,7 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { execFileAsync } from "../proc.js";
+import { execFileAsync, spawn } from "../proc.js";
 
 export const TRASH_PREFIX = "_trash-";
 
@@ -54,38 +54,63 @@ function trashIn(dir: string, now = Date.now()): { due: string[]; young: string[
   return found;
 }
 
-/** Delete trash siblings in `dir` that are older than the grace period. */
-export async function sweepTrash(dir: string): Promise<string[]> {
-  const swept: string[] = [];
-  for (const full of trashIn(dir).due) {
-    try {
-      await fs.promises.rm(full, { recursive: true, force: true });
-      swept.push(full);
-    } catch {
-      /* a partial sweep is retried by the next one */
-    }
-  }
-  return swept;
-}
-
 type Run = (file: string, args: string[], opts: { timeout: number }) => Promise<unknown>;
+type Spawn = (file: string, args: string[], opts: { detached: true; stdio: "ignore" }) => { on(event: "error", cb: () => void): unknown; unref(): void };
 
+/**
+ * The command that deletes `dirs` at background IO priority, so a node_modules
+ * delete cannot starve the daemon's own writes: `ionice -c3` (idle class; `-t`
+ * runs rm even where the class cannot be set) on Linux, `taskpolicy -b` on
+ * macOS. Linux honours the class only under an IO scheduler that reads it (bfq,
+ * mq-deadline); `none`, common on NVMe, ignores it.
+ */
 export function lowPriorityRemove(dirs: readonly string[], platform = process.platform): [string, string[]] {
   return platform === "darwin"
     ? ["taskpolicy", ["-b", "rm", "-rf", "--", ...dirs]]
-    : ["ionice", ["-c", "2", "-n", "7", "nice", "-n", "19", "rm", "-rf", "--", ...dirs]];
+    : ["ionice", ["-c3", "-t", "rm", "-rf", "--", ...dirs]];
 }
 
-export async function sweepTrashAtLowPriority(dir: string, run: Run = (file, args, opts) => execFileAsync(file, args, opts)): Promise<{ swept: string[]; young: string[] }> {
-  const { due, young } = trashIn(dir);
-  if (!due.length) return { swept: [], young };
-  const [cmd, args] = lowPriorityRemove(due);
+const runFile: Run = (file, args, opts) => execFileAsync(file, args, opts);
+
+/** Delete `dirs` whole at background IO priority (lowPriorityRemove), or in this process when the priority tool is missing. */
+export async function removeAtLowPriority(dirs: readonly string[], run: Run = runFile, platform = process.platform): Promise<void> {
+  if (!dirs.length) return;
+  const [cmd, args] = lowPriorityRemove(dirs, platform);
   try {
     await run(cmd, args, { timeout: 60 * 60_000 });
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-      for (const full of due) await fs.promises.rm(full, { recursive: true, force: true }).catch(() => {});
-    }
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") return; // a partial delete is retried by the next sweep
+    for (const full of dirs) await fs.promises.rm(full, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+/** Delete trash siblings in `dir` older than the grace period, at background IO priority. */
+export async function sweepTrashAtLowPriority(dir: string, run: Run = runFile, platform = process.platform): Promise<{ swept: string[]; young: string[] }> {
+  const { due, young } = trashIn(dir);
+  await removeAtLowPriority(due, run, platform);
   return { swept: due.filter((full) => !fs.existsSync(full)), young };
+}
+
+/** Delete trash siblings in `dir` that are older than the grace period. */
+export async function sweepTrash(dir: string, run: Run = runFile, platform = process.platform): Promise<string[]> {
+  return (await sweepTrashAtLowPriority(dir, run, platform)).swept;
+}
+
+/**
+ * Delete a trashed tree off this process's loop, detached and at background IO
+ * priority; plain `rm -rf` when the priority tool is missing. The workspace
+ * trash sweep catches what this misses.
+ */
+export function deleteInBackground(dir: string, start: Spawn = spawn as unknown as Spawn, platform = process.platform): void {
+  const launch = (cmd: string, args: string[], fallback?: () => void) => {
+    try {
+      const child = start(cmd, args, { detached: true, stdio: "ignore" });
+      child.on("error", () => fallback?.());
+      child.unref();
+    } catch {
+      fallback?.();
+    }
+  };
+  const [cmd, args] = lowPriorityRemove([dir], platform);
+  launch(cmd, args, () => launch("rm", ["-rf", "--", dir]));
 }

@@ -29,6 +29,10 @@ export const MACHINE_CAPS = {
   // Work in a worktree of its own that typechecks and tests there (/implement, orchestrate's hands): `cast slot run
   // --name worktree -- <cmd>`.
   worktree: { env: "CAST_WORKTREE_MAX", fallback: worktreesFor(os.totalmem()), what: "worktrees at work", slot: true },
+  // A worktree being made: its checkout and its setup install, one place spanning both (workspace/lifecycle.ts). Tens of
+  // thousands of small writes each, so two at once fill a 3,000 to 5,000 IOPS volume (Dec 14: six at once on the Linux
+  // agent host, and the eval Mac mini's daemon froze for 6 to 24 s on its own renames).
+  materialize: { env: "CAST_MATERIALIZE_MAX", fallback: 2, what: "worktree checkouts and installs", slot: true },
 } as const;
 
 export type MachineCapKey = keyof typeof MACHINE_CAPS;

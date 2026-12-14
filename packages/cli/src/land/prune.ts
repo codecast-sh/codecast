@@ -15,8 +15,7 @@ import * as path from "node:path";
 import { codecastPath } from "../codecastDir.js";
 import { execFileAsync } from "../proc.js";
 import { locateWorktree } from "../worktreeEnv.js";
-import { moveToTrash } from "../workspace/trash.js";
-import { deleteInBackground } from "../worktreeGc.js";
+import { deleteInBackground, moveToTrash } from "../workspace/trash.js";
 import { withWorkingIndex, type FileVerdict, type TreeReport } from "./scan.js";
 
 export const ARCHIVE_REF_PREFIX = "refs/codecast/land-archive/";

@@ -234,6 +234,28 @@ describe("routines", () => {
     expect(await wakes(t)).toEqual([{ conversation_id: started.conversation_id, cause: "routine" }]);
   });
 
+  test("a precheck on a hosted routine has no machine to run on, so its firing is refused and recorded, never sent", async () => {
+    const { t, user, authed } = await setup();
+    const started = await authed.mutation(api.assistant.entry.startConversation, {});
+    const taskId = await dueTask(t, user, started.conversation_id);
+    // A gate that would pass is refused all the same: it never ran.
+    await t.run((ctx) => ctx.db.patch(taskId, { precheck: "exit 0" }));
+
+    expect((await t.mutation(internal.agentTasks.dispatchCloudTriggers, {})).dispatched).toBe(0);
+    const { pending, task, skips } = await t.run(async (ctx) => ({
+      pending: await ctx.db.query("pending_messages").collect(),
+      task: await ctx.db.get(taskId),
+      skips: await ctx.db.query("agent_task_precheck_skips").collect(),
+    }));
+    const reason = "precheck could not run: a hosted session has no machine to run it on";
+    expect(pending).toHaveLength(0);
+    expect(await wakes(t)).toEqual([]);
+    expect(skips).toHaveLength(1);
+    expect(skips[0]).toMatchObject({ task_id: taskId, command: "exit 0", reason, source: "scheduled" });
+    expect(task).toMatchObject({ status: "completed", run_count: 0, last_precheck_skip_reason: reason });
+    expect(await t.query(api.agentTasks.getDueTasks, { api_token: TOKEN })).toHaveLength(0);
+  });
+
   test("a routine on a daemon conversation stays the daemon's", async () => {
     const { t, user } = await setup();
     const conv = await t.run((ctx) => ctx.db.insert("conversations", {
