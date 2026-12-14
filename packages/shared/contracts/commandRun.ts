@@ -93,9 +93,9 @@ export function approvesPersonsAct(decision: { category?: string; run?: unknown;
   return approvesSecretRead(decision, index) || approvesCommandRun(decision, index);
 }
 
-/** Whether pressing option `index` confirms with Touch ID first: it runs a command, or approves a read of secrets one of which has Touch ID on (`touch_id`). */
+/** Whether pressing option `index` confirms with Touch ID first: it approves a read of secrets one of which has Touch ID on (`touch_id`). Running a command is one press. */
 export function approveNeedsPresence(decision: { category?: string; run?: unknown; touch_id?: boolean; options: readonly { label: string }[] }, index: number): boolean {
-  return approvesCommandRun(decision, index) || (!!decision.touch_id && approvesSecretRead(decision, index));
+  return !!decision.touch_id && approvesSecretRead(decision, index);
 }
 
 /** The tail of a run's output, at most MAX_RUN_OUTPUT characters. */
