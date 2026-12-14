@@ -3,9 +3,9 @@
 // (lib/priorityWrites), which paints at once and rides dispatch to the
 // override the pass then keeps. Only the owner sees a write; a teammate's
 // menu holds Copy link alone. A merge cannot be taken back, so it opens the
-// confirm flow (components/consequential) first. Brainstorm opens the docked
-// new-session composer, prefilled to think the priority through. Menus mount
-// their Radix roots only when first used.
+// confirm flow (components/consequential) first. New session opens the docked
+// new-session composer for new work under the priority, filed under it and
+// prefilled to read it first. Menus mount their Radix roots only when first used.
 import { cloneElement, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactElement, type ReactNode, type Ref } from "react";
 import { toast } from "sonner";
 import { ArrowUpLeft, Check, ChevronsDown, Clock, EyeOff, Link as LinkIcon, MoreHorizontal, Share2, SquarePen, X } from "lucide-react";
@@ -21,7 +21,7 @@ import { usePriorities, usePriorityWrites } from "../../hooks/usePriorities";
 import { priorityHref, rankProvenance, snoozePresets, type PriorityWrites } from "../../lib/priorities";
 import { itemsOf } from "../../lib/priorityList";
 import { isSleeping } from "../../lib/priorityFilters";
-import { openBrainstorm } from "../../lib/openBrainstorm";
+import { openPrioritySession } from "../../lib/openPrioritySession";
 import { cn } from "../../lib/utils";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { ICON, ROW_ACT, TOUCH_ITEMS } from "./hoverActions";
@@ -184,7 +184,7 @@ export function SnoozeButton({ onPick }: { onPick: (until: number) => void }) {
 
 /**
  * The row's hover actions, the session card's set in the session card's
- * glyphs: an open priority snoozes, defers to the bottom, stashes or closes;
+ * glyphs: an open priority starts a new session under it, snoozes, defers to the bottom, stashes or closes;
  * a sleeping one wakes now or closes; a stashed or quiet one restores or
  * closes; a done one restores. The rest stays in the ⋯. Mouse only: a touch
  * screen keeps the ⋯ alone.
@@ -198,6 +198,7 @@ export function PriorityRowActions({ row }: { row: PriorityRow }) {
   return (
     <span data-row-actions className="flex shrink-0 items-center [@media(hover:none)]:hidden [@media(pointer:coarse)]:hidden">
       {standing === "open" ? [
+        <RowAct key="new-session" label="New session" act="new-session" icon={<SquarePen className={ICON} />} onClick={() => openPrioritySession(row)} />,
         <SnoozeButton key="snooze" onPick={(until) => writes.snooze(id, until)} />,
         <RowAct key="defer" label="Defer to the bottom" act="defer" icon={<ChevronsDown className={ICON} />} onClick={() => writes.defer(id)} />,
         <RowAct key="stash" label="Stash" act="stash" icon={<StashGlyph />} onClick={() => writes.setAside(id)} />,
@@ -225,7 +226,7 @@ export function TimelineEntryActions({ row }: { row: PriorityRow }) {
  * The priority's ⋯: who placed it, then the owner's verbs for where it
  * stands (open: Snooze…, Defer, Stash, Mark done, Close, Merge into…;
  * sleeping, stashed or quiet: Restore, Close; done or closed: Restore, Hide
- * from timeline), Brainstorm, and Copy link for anyone. Rename is a
+ * from timeline), New session, and Copy link for anyone. Rename is a
  * double-click on the title; only a coarse pointer keeps it here (`onRename`).
  */
 export function PriorityMenu({ row, reveal, label, className, onRename, onShare }: {
@@ -319,7 +320,7 @@ function OwnerPriorityItems({ row, onMerge }: { row: PriorityRow; onMerge: (into
         </>
       )}
       <DropdownMenuSeparator />
-      <DropdownMenuItem data-act="brainstorm" onSelect={() => openBrainstorm(row)}><SquarePen className={ITEM_ICON} />Brainstorm</DropdownMenuItem>
+      <DropdownMenuItem data-act="new-session" onSelect={() => openPrioritySession(row)}><SquarePen className={ITEM_ICON} />New session</DropdownMenuItem>
     </>
   );
 }

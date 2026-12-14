@@ -7,7 +7,7 @@
 // with their face and real rank; on a touch screen a tap opens the same card
 // as a bottom sheet; alone on a line it is the card; and the page at
 // /priorities/pri-N is the list row made bigger: a top line with "←
-// Priorities", Brainstorm and ⋯ (whose Share… opens the share popover with
+// Priorities", New session and ⋯ (whose Share… opens the share popover with
 // Copy ID), its title (the owner double-clicks it to rename), the ten days,
 // every item with nothing folded: its open ones best first, its low-priority
 // tasks quiet after them, then its done ones (closed sessions among them,
@@ -406,7 +406,7 @@ test("the page opened at a session (a card's priority chip) highlights that sess
   }
 }, 60_000);
 
-test("the page: a top line of ← Priorities, Brainstorm and ⋯; its title below; ten days; its items, its plan among them; corrections; no meta line or AI summary", async () => {
+test("the page: a top line of ← Priorities, New session and ⋯; its title below; ten days; its items, its plan among them; corrections; no meta line or AI summary", async () => {
   const page = await inRouter(<PriorityPage id="pri-60" />, "/priorities/pri-60");
   try {
     await page.waitFor(() => !!page.container.querySelector("[data-priority-page]"));
@@ -424,7 +424,7 @@ test("the page: a top line of ← Priorities, Brainstorm and ⋯; its title belo
     // The viewer's own priority names no owner.
     expect(el.querySelector("[data-priority-owner]")).toBeNull();
 
-    // One top line: "← Priorities" on the left, Brainstorm and ⋯ on the right; the title has the line below to itself.
+    // One top line: "← Priorities" on the left, New session and ⋯ on the right; the title has the line below to itself.
     const topline = el.querySelector("header [data-priority-topline]")!;
     const back = topline.querySelector("[data-priority-back]")!;
     expect(back.getAttribute("href")).toBe("/priorities");
@@ -435,16 +435,16 @@ test("the page: a top line of ← Priorities, Brainstorm and ⋯; its title belo
     expect(topline.contains(el.querySelector("h1"))).toBe(false);
     // Only one way back on the page.
     expect(el.querySelectorAll('a[href="/priorities"]')).toHaveLength(1);
-    // On a phone Brainstorm is its glyph, its name kept for a screen reader rather than removed.
-    const brainstorm = actions.querySelector("[data-brainstorm-priority]")!;
-    expect(brainstorm.textContent).toContain("Brainstorm");
-    expect(brainstorm.querySelector("span")!.className).toContain("[@container(max-width:40rem)]:sr-only");
-    expect(brainstorm.innerHTML).not.toContain("[@container(max-width:40rem)]:hidden");
+    // On a phone New session is its glyph, its name kept for a screen reader rather than removed.
+    const newSession = actions.querySelector("[data-new-session-priority]")!;
+    expect(newSession.textContent).toContain("New session");
+    expect(newSession.querySelector("span")!.className).toContain("[@container(max-width:40rem)]:sr-only");
+    expect(newSession.innerHTML).not.toContain("[@container(max-width:40rem)]:hidden");
     expect(el.querySelector("[data-correct-priority]")).toBeNull();
-    // Brainstorm, then ⋯. Share is no icon of its own: ⋯ holds it, and the popover hangs from a hidden anchor under ⋯.
+    // New session, then ⋯. Share is no icon of its own: ⋯ holds it, and the popover hangs from a hidden anchor under ⋯.
     const menu = actions.querySelector('[data-priority-menu="pri-60"]')!;
     expect(menu).not.toBeNull();
-    expect(brainstorm.compareDocumentPosition(menu) & (window as any).Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(newSession.compareDocumentPosition(menu) & (window as any).Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(el.querySelector("[data-share-trigger]")).toBeNull();
     expect(actions.querySelector("[data-share-anchor]")).not.toBeNull();
     // The old phone header, its actions on a row of their own above the title, is gone.

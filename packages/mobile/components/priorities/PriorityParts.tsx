@@ -1,7 +1,7 @@
 // What the phone's Priorities list (app/priorities.tsx), a priority's screen
 // (app/priority/[id].tsx) and the Completed timeline share beside a
 // priority's items (components/priorities/Items): the ten-day strip, the ⋯
-// and the priority's menu (with its Snooze, Hide and Brainstorm), and "correction pending". The words and choices
+// and the priority's menu (with its Snooze, Hide and New session), and "correction pending". The words and choices
 // are lib/prioritiesList's; every press opens a native screen or runs web's
 // write (lib/priorityWrites).
 import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
@@ -18,7 +18,7 @@ import { openSubtasksOf } from '@codecast/web/lib/taskActions';
 import { convex } from '@/lib/convex';
 import { priorityHref } from '@codecast/web/lib/priorities';
 import { priorityWrites } from '@codecast/web/lib/priorityWrites';
-import { brainstormPrompt } from '@codecast/web/lib/priorityBrainstorm';
+import { newSessionPrompt } from '@codecast/web/lib/priorityNewSession';
 import { getUndoHistory, pushUndo, showUndoToast } from '@platform/engine';
 import { appAlert, appPrompt, showActionSheet } from '@/lib/popups';
 import { copyToClipboard } from '@/lib/clipboard';
@@ -102,8 +102,8 @@ export function More({ label, onPress, testID }: { label: string; onPress: () =>
   );
 }
 
-/** Brainstorm: the new-session composer, prefilled with web's prompt on the priority. */
-export const brainstorm = (row: Pick<PriorityRow, 'short_id'>) => openCompose(brainstormPrompt(row));
+/** New session: the new-session composer for new work under the priority, filed under it and prefilled with web's prompt. */
+export const newSession = (row: Pick<PriorityRow, 'short_id'>) => openCompose(newSessionPrompt(row), [], { priority: row.short_id });
 
 /** Hide a done or closed priority from the Completed timeline, with Undo on the undo bar (its screen's ⋯ shows it again later). */
 function hideFromTimeline(row: Pick<PriorityRow, 'short_id'>) {
@@ -145,7 +145,7 @@ export function priorityMenuSheet(row: PriorityRow, own: OwnOf, open?: () => voi
       },
     }))),
     hide: () => hideFromTimeline(row),
-    brainstorm: () => brainstorm(row),
+    newSession: () => newSession(row),
     clearFinished: finished.length ? {
       count: finished.length,
       press: () => { const a = clearFinishedAlert(finished, itemStore); appAlert(a.title, a.message, a.buttons); },

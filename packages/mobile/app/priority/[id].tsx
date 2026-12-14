@@ -4,8 +4,8 @@
 // best first, then its low-priority tasks as quiet lines, then its completed
 // ones as the Completed timeline; components/priorities/Items), and the
 // owner's corrections to the pass. The header's line, beside "‹ Priorities",
-// carries the owner's Brainstorm and the priority's ⋯ (Rename, the verbs for
-// where it stands, Brainstorm, Copy pri-N, Copy link, Share…); a sleeping one
+// carries the owner's New session and the priority's ⋯ (Rename, the verbs for
+// where it stands, New session, Copy pri-N, Copy link, Share…); a sleeping one
 // says when it wakes under its title. Store-fed: priorities.show feeds priorityDetails (web
 // hooks/usePriorityDetail), which holds the full items where the list row's
 // are partial; the workspace list's row paints until the detail lands, and
@@ -29,7 +29,7 @@ import { rowBadge } from '@/lib/prioritiesList';
 import { usePriorityDetail, useSyncPriorityDetail } from '@codecast/web/hooks/usePriorityDetail';
 import type { PriorityView } from '@codecast/web/lib/priorityDetail';
 import { ObjectHeader, ObjectMissing, SectionLabel, objectStyles } from '@/components/objects/ObjectParts';
-import { DayStrip, PendingMark, brainstorm, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';
+import { DayStrip, PendingMark, newSession, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';
 import { ItemList } from '@/components/priorities/Items';
 
 const api = _api as any;
@@ -91,7 +91,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
         shortId={row.short_id}
         title={row.title}
         menu={menu}
-        actions={row.mine ? [{ icon: 'pencil-square-o', label: 'Brainstorm', onPress: () => brainstorm(row), testID: 'priority-brainstorm' }] : undefined}
+        actions={row.mine ? [{ icon: 'pencil-square-o', label: 'New session', onPress: () => newSession(row), testID: 'priority-new-session' }] : undefined}
         shareInMenu
       />
       <ScrollView style={objectStyles.container} contentContainerStyle={objectStyles.content} testID={`priority-screen-${row.short_id}`}>

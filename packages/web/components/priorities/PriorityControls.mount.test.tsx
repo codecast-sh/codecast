@@ -3,9 +3,9 @@
 // the store's dispatch captured. Proves, per control, that the press paints at
 // once and rides dispatch to the override of the same name
 // (convex/dispatch.ts): the row's hover actions and ⋯ (Snooze, Defer, Stash,
-// Mark done, Close, Restore, Merge into… behind its review, Brainstorm), the
+// Mark done, Close, Restore, Merge into… behind its review, New session), the
 // Sleeping fold and its wake, the timeline's ✕ and Hide, a drag of the rank,
-// and the page's Brainstorm and correction delete. The page draws every item in one list
+// and the page's New session and correction delete. The page draws every item in one list
 // and highlights the session a link names (`?session=`). Rank provenance
 // reads once per surface. A teammate's priority shows no write control anywhere.
 // Run: cd packages/web && bun test --isolate components/priorities/PriorityControls.mount.test.tsx
@@ -276,15 +276,17 @@ test("Merge's review counts the items and sessions that move; its buttons are 44
   }
 }, 60_000);
 
-test("Brainstorm, on a row's ⋯, opens the docked composer prefilled with the priority", async () => {
+test("New session, on a row's ⋯ and on its hover, opens the docked composer filed under the priority, prefilled to read it", async () => {
   const page = await mount(<Live />);
   try {
-    await choose(priorityMenu("pri-2"), '[data-act="brainstorm"]');
-    expect(lastCompose()?.mode).toBe("dock");
-    expect(lastCompose()?.text).toContain("Let's think through pri-2 together.");
+    await choose(priorityMenu("pri-2"), '[data-act="new-session"]');
+    expect(lastCompose()).toMatchObject({ mode: "dock", start: { priority: "pri-2" } });
+    expect(lastCompose()?.text).toContain("new work under pri-2");
     expect(lastCompose()?.text).toContain("cast priorities show pri-2");
-    expect(lastCompose()).toMatchObject({ mode: "dock" });
     expect(document.querySelector("[data-correct-popover]")).toBeNull();
+    useInboxStore.setState({ composes: [] } as any);
+    await press(block("pri-2").querySelector('[data-row-act="new-session"]')!);
+    expect(lastCompose()).toMatchObject({ mode: "dock", start: { priority: "pri-2" } });
   } finally {
     await page.unmount();
     useInboxStore.setState({ composes: [] } as any);
@@ -304,7 +306,7 @@ test("the row's actions sit right-justified over the day strip on a mouse, on a 
       expect(headTitle.firstElementChild!.hasAttribute("data-priority-title")).toBe(true);
       const actions = head.querySelector("[data-head-actions]")!;
       expect(actions.querySelector('[data-priority-menu="pri-2"]')).not.toBeNull();
-      expect(acts(actions)).toEqual(["snooze", "defer", "stash", "close"]);
+      expect(acts(actions)).toEqual(["new-session", "snooze", "defer", "stash", "close"]);
       for (const c of ["absolute", "inset-y-0", "right-0", "pl-10", "opacity-0", "group-hover/head:opacity-100", "bg-[linear-gradient(to_right,transparent,var(--sol-bg)_2.5rem)]"]) expect(actions.className).toContain(`${MOUSE}${c}`);
       // Off a mouse it is in the title's row, shown: none of its classes apply there bare.
       expect(actions.className.split(/\s+/).filter((c) => !c.startsWith(MOUSE))).toEqual(["flex", "shrink-0", "items-center", "gap-0.5"]);
@@ -334,16 +336,16 @@ const DETAIL = (r: any = rows()[1], over: Record<string, unknown> = {}) => ({
 });
 const inRouter = (node: React.ReactNode, path = "/priorities/pri-2") => mountSurface(<MemoryRouter initialEntries={[path]}>{node}</MemoryRouter>);
 
-test("the page: Brainstorm beside ⋯ opens the docked composer; a correction's delete takes it off", async () => {
+test("the page: New session beside ⋯ opens the docked composer; a correction's delete takes it off", async () => {
   answers["priorities:show"] = DETAIL();
   answers["priorities:history"] = { days, lanes: [] };
   const page = await inRouter(<PriorityPage id="pri-2" />);
   try {
     await page.waitFor(() => !!page.container.querySelector("[data-corrections]"));
     expect(page.container.querySelector("[data-correct-priority]")).toBeNull();
-    await press(page.container.querySelector("[data-brainstorm-priority]")!);
-    expect(lastCompose()).toMatchObject({ mode: "dock" });
-    expect(lastCompose()?.text).toContain("Let's think through pri-2 together.");
+    await press(page.container.querySelector("[data-new-session-priority]")!);
+    expect(lastCompose()).toMatchObject({ mode: "dock", start: { priority: "pri-2" } });
+    expect(lastCompose()?.text).toContain("new work under pri-2");
     const listed = () => [...page.container.querySelectorAll("[data-correction]")].map((n) => n.textContent);
     expect(listed()[0]).toContain("Deploy notes are polish");
     await press(page.container.querySelector(`[data-delete-correction="${fixtureId("corr1")}"]`)!);
@@ -368,7 +370,7 @@ test("the page: every item in one list, none cut to the list's few, and the head
     expect(page.container.querySelector("[data-items-more]")).toBeNull();
     await key(page.container.querySelector('[data-priority-menu="pri-2"]')!, "Enter");
     // Share is the menu's last item: the page has no Share icon of its own.
-    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["rename", "snooze", "defer", "stash", "mark-done", "close", "merge", "brainstorm", "copy-link", "share"]);
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["rename", "snooze", "defer", "stash", "mark-done", "close", "merge", "new-session", "copy-link", "share"]);
   } finally {
     await page.unmount();
   }
@@ -413,7 +415,7 @@ test("the page and the card of a teammate's priority show no write control", asy
   const page = await inRouter(<PriorityPage id="pri-4" />);
   try {
     await page.waitFor(() => !!page.container.querySelector("[data-items]"));
-    for (const sel of ["[data-brainstorm-priority]", "[data-row-act]", "[data-delete-correction]"]) expect(page.container.querySelector(sel)).toBeNull();
+    for (const sel of ["[data-new-session-priority]", "[data-row-act]", "[data-delete-correction]"]) expect(page.container.querySelector(sel)).toBeNull();
     // Its title is no rename.
     await act(async () => { page.container.querySelector("h1")!.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true })); });
     expect(page.container.querySelector("[data-rename-input]")).toBeNull();
@@ -511,7 +513,7 @@ test("a push that changes only a task item's status repaints its line", async ()
 }, 60_000);
 
 
-test("the row's ⋯ for a sole priority: who placed it, the session verbs, no Merge (nothing to merge into), then Brainstorm and Copy link", async () => {
+test("the row's ⋯ for a sole priority: who placed it, the session verbs, no Merge (nothing to merge into), then New session and Copy link", async () => {
   useInboxStore.getState().syncTable("priorities", [{ ...rows()[2], rank: 1, ai_rank: 1 }] as any);
   const page = await mount(<Live />);
   try {
@@ -520,7 +522,7 @@ test("the row's ⋯ for a sole priority: who placed it, the session verbs, no Me
     // What a mouse sees: the touch-only Rename is hidden on a fine pointer.
     const seen = [...menu.children].filter((n) => !n.className.includes("[@media(pointer:fine)]:hidden"))
       .map((n) => (n.getAttribute("role") === "separator" ? "|" : n.getAttribute("data-act") ?? (n.hasAttribute("data-menu-rank-by") ? "rank-by" : "?")));
-    expect(seen).toEqual(["rank-by", "snooze", "defer", "stash", "mark-done", "close", "|", "brainstorm", "copy-link"]);
+    expect(seen).toEqual(["rank-by", "snooze", "defer", "stash", "mark-done", "close", "|", "new-session", "copy-link"]);
   } finally {
     await page.unmount();
   }

@@ -125,7 +125,7 @@ export type MenuUi = {
   snooze: () => void;
   mergeInto: () => void;
   hide: () => void;
-  brainstorm: () => void;
+  newSession: () => void;
   copyLink: () => void;
   /** Clear finished…, only when the priority holds a finished session of the viewer's (web lib/priorityList finishedSessions): how many, and the confirm it opens. */
   clearFinished?: { count: number; press: () => void };
@@ -145,7 +145,7 @@ export function standingOf(row: Pick<PriorityRow, 'status' | 'snoozed_until'>, n
  * for web's drag, Snooze…, Defer, Stash, Mark done, Close, Merge into…; sleeping: Wake now, Close; stashed or
  * quiet: Restore, Close; done or closed: Restore, Hide from timeline), Clear
  * finished… when `ui` offers it (never on a stashed one, as on web) and
- * Brainstorm; Open and Copy link for anyone. `own` is the owner's active
+ * New session; Open and Copy link for anyone. `own` is the owner's active
  * priorities in order.
  */
 export function priorityMenu(row: PriorityRow, own: readonly PriorityRow[], writes: PriorityWrites, ui: MenuUi, now: number = Date.now()): { title: string; items: SheetItem[] } {
@@ -184,7 +184,7 @@ export function priorityMenu(row: PriorityRow, own: readonly PriorityRow[], writ
       const n = ui.clearFinished.count;
       items.push({ label: 'Clear finished…', detail: n === 1 ? '1 finished session' : `${n} finished sessions`, icon: 'x-square', onPress: ui.clearFinished.press });
     }
-    items.push({ label: 'Brainstorm', icon: 'edit', onPress: ui.brainstorm });
+    items.push({ label: 'New session', icon: 'edit', onPress: ui.newSession });
   }
   items.push({ label: 'Copy link', icon: 'link', onPress: ui.copyLink });
   return { title: why ? `#${rank} · ${why}` : row.title, items };

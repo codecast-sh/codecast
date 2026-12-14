@@ -1,9 +1,9 @@
 // A priority's lifecycle on the phone, drawn over host stand-ins for React
 // Native: the Sleeping and Stashed folds (PriorityFold) with the sessions'
-// dormant and stashed marks, the Completed timeline's ✕ and Closed for a
+// dormant and stashed marks, the Completed timeline's ✕ for a
 // priority closed unfinished (a hidden one is not drawn), its ⋯'s Restore
-// and Hide, and Brainstorm on a priority opening the phone's new-session
-// composer prefilled with web's prompt.
+// and Hide, and New session on a priority opening the phone's new-session
+// composer filed under it, prefilled with web's prompt.
 import { beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
@@ -37,7 +37,7 @@ let TestRenderer: typeof import('react-test-renderer');
 let PriorityFold: typeof import('./PriorityFold').PriorityFold;
 let CompletedTimeline: typeof import('./CompletedTimeline').CompletedTimeline;
 let parts: typeof import('./PriorityParts');
-let lib: { buildModels: typeof import('@codecast/web/lib/priorityList').buildModels; completedTimeline: typeof import('@codecast/web/lib/priorityTimeline').completedTimeline; brainstormPrompt: typeof import('@codecast/web/lib/priorityBrainstorm').brainstormPrompt; DEFAULT_FILTERS: typeof import('@codecast/web/lib/priorityFilters').DEFAULT_FILTERS };
+let lib: { buildModels: typeof import('@codecast/web/lib/priorityList').buildModels; completedTimeline: typeof import('@codecast/web/lib/priorityTimeline').completedTimeline; newSessionPrompt: typeof import('@codecast/web/lib/priorityNewSession').newSessionPrompt; DEFAULT_FILTERS: typeof import('@codecast/web/lib/priorityFilters').DEFAULT_FILTERS };
 let useCompose: typeof import('@/lib/compose').useCompose;
 
 beforeAll(async () => {
@@ -51,7 +51,7 @@ beforeAll(async () => {
   lib = {
     ...(await import('@codecast/web/lib/priorityList')),
     ...(await import('@codecast/web/lib/priorityTimeline')),
-    ...(await import('@codecast/web/lib/priorityBrainstorm')),
+    ...(await import('@codecast/web/lib/priorityNewSession')),
     ...(await import('@codecast/web/lib/priorityFilters')),
   };
   ({ useCompose } = await import('@/lib/compose'));
@@ -103,7 +103,7 @@ describe('the Completed timeline', () => {
   };
   const done = (id: string, over: Record<string, unknown> = {}) => row(id, { status: 'done', status_set_by: 'person', rank: null, done_at: NOW - 1000, ...over });
 
-  test('a closed priority draws an ✕ and Closed; a done one keeps the green check and no pill; a hidden one is left out', () => {
+  test('a closed priority draws an ✕; a done one keeps the green check and no pill; a hidden one is left out', () => {
     const root = draw([done('pri-1'), done('pri-2', { abandoned: true }), done('pri-3', { archived: true })]);
     const node = (id: string) => root.findByProps({ testID: `priorities-completed-node-${id}` });
     expect(node('pri-1').findByType('Feather' as any).props.name).toBe('check');
@@ -111,23 +111,22 @@ describe('the Completed timeline', () => {
     expect(node('pri-2').findByType('Feather' as any).props.name).toBe('x');
     expect(node('pri-2').props.style[1].backgroundColor).toBe('color:textDim');
     expect(root.findAllByProps({ testID: 'priorities-completed-closed-pri-1' })).toHaveLength(0);
-    expect(textOf(root.findByProps({ testID: 'priorities-completed-closed-pri-2' }))).toBe('Closed');
     expect(root.findAllByProps({ testID: 'priorities-completed-pri-3' })).toHaveLength(0);
   });
 
   test("an entry's ⋯ restores it or hides it from the timeline", () => {
     const root = draw([done('pri-2', { abandoned: true })]);
     TestRenderer.act(() => { root.findByProps({ testID: 'priorities-completed-menu-pri-2' }).props.onPress(); });
-    expect(sheets.at(-1)!.items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Restore', 'Hide from timeline', 'Brainstorm', 'Copy link']);
+    expect(sheets.at(-1)!.items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Restore', 'Hide from timeline', 'New session', 'Copy link']);
   });
 });
 
-describe('Brainstorm', () => {
-  test("a priority's ⋯ opens the phone's new-session composer, prefilled with web's prompt", () => {
+describe('New session', () => {
+  test("a priority's ⋯ opens the phone's new-session composer filed under it, prefilled with web's prompt", () => {
     const r = row('pri-7');
     const before = useCompose.getState().opens;
-    parts.priorityMenuSheet(r, () => [r]).items.find((i) => i.label === 'Brainstorm')!.onPress();
-    expect(useCompose.getState()).toMatchObject({ open: true, seed: lib.brainstormPrompt(r), opens: before + 1 });
+    parts.priorityMenuSheet(r, () => [r]).items.find((i) => i.label === 'New session')!.onPress();
+    expect(useCompose.getState()).toMatchObject({ open: true, seed: lib.newSessionPrompt(r), start: { priority: 'pri-7' }, opens: before + 1 });
     expect(useCompose.getState().seed).toContain('pri-7');
   });
 });
