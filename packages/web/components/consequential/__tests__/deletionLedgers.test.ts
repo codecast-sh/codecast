@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { assertGlance } from "./glance";
-import { CALL_REACHES, PAGE_REACHES, destroyTeamLedger, mayDeletePermanently, permanentDeleteLedger, regulatedTeam, SESSION_REACHES } from "../deletionLedgers";
+import { CALL_REACHES, PAGE_REACHES, deleteTeamLedger, destroyTeamLedger, mayDeletePermanently, permanentDeleteLedger, regulatedTeam, SESSION_REACHES } from "../deletionLedgers";
 
 const teams = [
   { _id: "t1", name: "Acme Health", role: "admin", policy: { regulated_data: true } },
@@ -34,6 +34,23 @@ describe("deletion ledgers", () => {
     expect(destroyTeamLedger({ team: "Acme Health", preview: null }).blocked).toBeTruthy();
   });
 
+  test("a team delete asks for the team's name, counts who loses access, and says where the viewer lands", () => {
+    const l = deleteTeamLedger({ team: "Footage", members: 3, landsIn: "Union", admin: true });
+    expect(l.name).toBe("Delete team");
+    expect(l.subject).toBe("Footage");
+    expect(l.typed).toEqual({ k: "Team name", expect: "Footage" });
+    expect(l.alert).toBe("Can't be undone");
+    expect(l.figures).toEqual([{ value: "3", label: "members lose access", tone: "warn" }]);
+    expect(l.rows.find((r) => r.k === "You move")?.v).toBe("To Union");
+    expect(l.blocked).toBeUndefined();
+    expect(deleteTeamLedger({ team: "Footage", members: 1, landsIn: "Personal", admin: true }).figures[0].label).toBe("member loses access");
+    expect(deleteTeamLedger({ team: "Footage", members: undefined, landsIn: "Personal", admin: true }).figures).toEqual([]);
+  });
+
+  test("a member who is not an admin sees the review with the confirm refused", () => {
+    expect(deleteTeamLedger({ team: "Footage", members: 3, landsIn: "Union", admin: false }).blocked).toBe("Only an admin can do this");
+  });
+
   test("an object delete names it and lists what goes", () => {
     const l = permanentDeleteLedger({ what: "session", count: 2, title: "2 sessions", team: "Acme Health", reaches: SESSION_REACHES });
     expect(l.name).toBe("Delete 2 sessions permanently");
@@ -44,6 +61,8 @@ describe("deletion ledgers", () => {
 test("every deletion review fits a glance", () => {
   assertGlance(destroyTeamLedger({ team: "Acme Health", preview: undefined }));
   assertGlance(destroyTeamLedger({ team: "Acme Health", preview: null }));
+  assertGlance(deleteTeamLedger({ team: "Footage", members: 12, landsIn: "Union", admin: true }));
+  assertGlance(deleteTeamLedger({ team: "Footage", members: undefined, landsIn: "Personal", admin: false }));
   for (const [what, reaches] of [["session", SESSION_REACHES], ["page", PAGE_REACHES], ["call", CALL_REACHES]] as const) {
     assertGlance(permanentDeleteLedger({ what, title: "Intake", team: "Acme Health", reaches: [...reaches], figures: [{ value: "12", label: "messages" }] }));
   }
