@@ -139,7 +139,7 @@ stage=$(mktemp -d)
 # The staged binary goes too: a run that fails or is killed before its rename
 # would otherwise leave a whole binary's worth under a name no run reuses.
 next=""
-trap 'rm -rf "$stage" \${next:+"$next"}' EXIT
+trap 'rm -rf "$stage"; [ -z "$next" ] || rm -f "$next"' EXIT
 ${manifest}
 python3 - "$stage" '${platform}' <<'PY'
 import hashlib, json, os, platform, re, subprocess, sys
