@@ -1,5 +1,6 @@
 import type { Id } from "./_generated/dataModel";
 import { byQueueOrder, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
+import { nameUntitledSession } from "./lib/provisionalTitle";
 
 type DbCtx = { db: any };
 
@@ -193,7 +194,11 @@ export async function insertEnqueuedPendingMessage(
     delivery?: PendingMessageDeliveryAllocation;
   },
 ): Promise<Id<"pending_messages">> {
-  return await insertPendingMessageRow(ctx, fields, fields.delivery);
+  const id = await insertPendingMessageRow(ctx, fields, fields.delivery);
+  // The first words into a row nobody named (the composer's pre-made
+  // session, a fire-and-forget start) name it until the titler runs.
+  if (!fields.held) await nameUntitledSession(ctx, fields.conversationId, fields.content);
+  return id;
 }
 
 /** The sole raw insertion path for an explicitly accepted ambiguity-risk resend. */

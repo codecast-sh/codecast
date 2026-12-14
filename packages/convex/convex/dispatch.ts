@@ -119,6 +119,7 @@ import { assertMayBind, handIsPrivate, handThreadToSession, handableThread } fro
 import { DISPATCHABLE_CONVERSATION_FIELDS, CLOUD_SESSION_SOURCES, type CloudSessionSource } from "@codecast/shared/contracts";
 import { claimProjectDefaultSession, readableProject } from "./sessionProjects";
 import { insertProject } from "./projects";
+import { provisionalTitle } from "./lib/provisionalTitle";
 
 type TableConfig =
   | {
@@ -1411,6 +1412,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
         ? { is_private: true, team_visibility: "private" as const }
         : { is_private: isPrivate, auto_shared: autoShared || undefined, ...(teamSession ? { team_visibility: "full" as const } : sharedVisibility ? { team_visibility: sharedVisibility } : {}) }),
       status: "active" as const,
+      // Named from its first frame by what it is for, until the titler runs.
+      ...provisionalTitle(opts.first_message, linkedTask?.title),
       ...(linkedTask ? { active_task_id: linkedTask._id } : {}),
       // Stamp the plan so the inbox can group plan workers even without a viable
       // parent session to nest under (the grouping fallback).

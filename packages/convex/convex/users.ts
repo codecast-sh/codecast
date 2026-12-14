@@ -62,6 +62,7 @@ import { dropLateExportAnswer } from "./folderSync";
 import { scheduleRecoveryOnNewAccount, scheduleSwitchAhead } from "./lib/hostRecovery";
 import { ensurePersonalShares } from "./accountPool";
 import { releaseDeadParentChildrenLater } from "./lib/agentOwnerWaits";
+import { provisionalTitle } from "./lib/provisionalTitle";
 import {
   CURRENT_USER_GRANT_KEY,
   CURRENT_USER_VIEW_CONTRACT_ID,
@@ -3696,6 +3697,7 @@ export const startSession = mutation({
       agent_type: args.agent_type === "claude" ? "claude_code" : args.agent_type,
       session_id: sessionId,
       project_path: args.project_path,
+      ...provisionalTitle(args.prompt),
       started_at: now,
       updated_at: now,
       message_count: 0,

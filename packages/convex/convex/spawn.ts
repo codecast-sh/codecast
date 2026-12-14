@@ -26,6 +26,7 @@ import { applyHandoffLink, findHandoffSource, handoffChildFields } from "./hando
 import { defaultDeviceFor } from "./newSessionDefaults";
 import { applyFireAndForget } from "@codecast/shared/contracts/fireAndForget";
 import { enqueuePendingMessage } from "./pendingMessages";
+import { provisionalTitle } from "./lib/provisionalTitle";
 
 async function getAuthenticatedUserId(
   ctx: { db: any },
@@ -210,6 +211,10 @@ export async function spawnSessionCore(
     // patched to point forward and its state pinned done (handoff.applyHandoffLink).
     handoffFrom?: any;
     prompt?: string;
+    // The caller's own words for the work, when `prompt` carries more (an
+    // `--as` definition's system prompt in front): what names the row until
+    // the titler does (lib/provisionalTitle). Absent = the prompt.
+    brief?: string;
     // A resolved agent definition (`cast spawn --as`): the daemon applies its
     // tool policy and system prompt at launch; agent/model/effort were folded
     // into the fields above by resolveSpawnDefinition.
@@ -257,7 +262,11 @@ export async function spawnSessionCore(
     session_id: sessionId,
     project_path: opts.projectPath,
     git_root: opts.gitRoot,
-    ...(opts.title ? { title: opts.title, title_is_custom: true, skip_title_generation: true } : {}),
+    // Without a name of its own, the brief (or the session it continues)
+    // names it from its first frame, queued or not, until the titler runs.
+    ...(opts.title
+      ? { title: opts.title, title_is_custom: true, skip_title_generation: true }
+      : provisionalTitle(opts.brief ?? opts.prompt, opts.handoffFrom?.title)),
     started_at: now,
     updated_at: now,
     message_count: 0,
@@ -583,6 +592,7 @@ export const createSessionFromCli = mutation({
       spawnerConversationId: spawner?._id,
       handoffFrom,
       prompt: args.fire_and_forget ? applyFireAndForget(asDef.prompt ?? "", await personWords(ctx, userId)) : asDef.prompt,
+      brief: args.prompt,
       // A worker joins the fleet when its spawner declares the fleet's limits
       // (`cast spawn --subagent` always does). A workflow station's hand is
       // nested under its run but paced by it, one station at a time, so it

@@ -1,0 +1,34 @@
+import { parseWorkflowHarnessFrame, stripPastedContent } from "@codecast/shared/contracts";
+import { promptTitle } from "@codecast/shared/contracts/assistant";
+
+const TAG_MARKER = /<\/?[a-zA-Z][\w-]*(?:\s[^>]*)?>/g;
+const LINE_MARKER = /^[ \t]*(?:#{1,6}|>|[-*+]|\d+[.)])[ \t]+/gm;
+
+/** What a session is called from the moment its row exists until the title
+ *  pass names it: the first of `texts` that has words (its brief, a bound
+ *  task's title, the session it continues), cut by the shared promptTitle
+ *  rule. Stored as a plain title, never custom and with no subtitle, which is
+ *  how the title pass knows to replace it (titleGeneration.setTitleAndSubtitle)
+ *  and how a name a person or `--title` gave still wins over it. Empty texts
+ *  give nothing, so the row stays untitled rather than wrongly named. */
+export function provisionalTitle(...texts: Array<string | null | undefined>): { title: string } | Record<string, never> {
+  for (const text of texts) {
+    if (!text?.trim()) continue;
+    // A flow station's brief opens with harness boilerplate; name it by its
+    // task. A wrapped message (`<session-message …>`) is named by its words.
+    // A brief that opens with a heading or a list item is named by its words.
+    const body = stripPastedContent(parseWorkflowHarnessFrame(text)?.body ?? text).replace(TAG_MARKER, " ").replace(LINE_MARKER, "");
+    const title = promptTitle(body);
+    if (title) return { title };
+  }
+  return {};
+}
+
+/** Names a session nobody has named yet by the first words sent into it,
+ *  while nothing has synced from its agent. */
+export async function nameUntitledSession(ctx: { db: any }, conversationId: string, text: string | undefined): Promise<void> {
+  const conversation = await ctx.db.get(conversationId);
+  if (!conversation || conversation.title || (conversation.message_count ?? 0) > 0) return;
+  const named = provisionalTitle(text);
+  if ("title" in named) await ctx.db.patch(conversation._id, named);
+}
