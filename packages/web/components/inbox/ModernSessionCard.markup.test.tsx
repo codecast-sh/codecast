@@ -254,14 +254,14 @@ describe("the Modern session card", () => {
     expect(bare).toMatch(/<div data-mc-line3[^>]*><\/div>/);
   });
 
-  test("a card filed under one of the viewer's priorities names its rank and title and links to it, at this session", () => {
+  test("a card filed under one of the viewer's priorities shows its rank alone, names the title in its label and links to it, at this session", () => {
     const html = render({ _id: "c-named" }, { priorityRank: { rank: 3, workspace: null, shortId: "pri-3", title: "Trusted evals" } });
     const chip = html.slice(html.indexOf("data-mc-line3"));
     const link = chip.match(/<a [^>]*data-priority-chip="pri-3"[^>]*>/)?.[0] ?? "";
     expect(link).toContain('href="/priorities/pri-3?session=c-named"');
     expect(link).toContain('aria-label="Your priority #3: Trusted evals"');
     expect(chip).toContain(">#3</span>");
-    expect(chip).toContain(">Trusted evals</span>");
+    expect(chip).not.toContain(">Trusted evals</span>");
   });
 
   test("the rank also sits on line 1, before the time, which a compact card (Dormant, inbox_compact) keeps", async () => {
