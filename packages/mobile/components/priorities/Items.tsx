@@ -7,7 +7,8 @@
 // title, wrapping when it does not fit, and at the right of its first line
 // only an age (a session's last activity, a task's making), a plan its
 // progress: the mark carries the state. A session whose change is shipping
-// adds the inbox's Shipping under-line beneath its title (inbox/ActivityLine).
+// adds the inbox's Shipping under-line beneath its title (inbox/ActivityLine),
+// and one with a pinned state its inbox card's line under its title.
 // On the list a row draws every open item (the critical path is never cut),
 // then one fold line, "4 done, 6 low priority", whose counts open those items
 // in place, each open count drawn pressed and its items in the open items'
@@ -29,6 +30,7 @@ import type { ShippingActivity } from '@codecast/shared/contracts/sessionActivit
 import { onCriticalPath, sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { itemsTimeline } from '@codecast/web/lib/priorityTimeline';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { useSessionPin } from '@codecast/web/hooks/useSessionPin';
 import { SessionStatusMark, TaskStatusMark } from '@/components/marks';
 import { ActivityLine } from '@/components/inbox/ActivityLine';
 import { appAlert, showActionSheet } from '@/lib/popups';
@@ -147,6 +149,7 @@ const ItemRow = memo(function ItemRow({ row, item, now, own, quiet, dated }: { r
   const Theme = useTheme();
   const router = useRouter();
   const shipping = useShipping(item, now);
+  const pin = useSessionPin(item.kind === 'session' ? item.id : null);
   const title = itemTitle(item);
   const meta = dated && item.kind !== 'plan' ? null : itemMeta(item, now);
   const dim = item.state === 'done' || quiet;
@@ -189,6 +192,8 @@ const ItemRow = memo(function ItemRow({ row, item, now, own, quiet, dated }: { r
               <RNText style={[styles.title, dim && { color: Theme.textDim }, dropped && styles.struck]} testID={`priorities-item-title-${item.short_id}`}>{title}</RNText>
               {meta ? <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.meta, styles.age]} numberOfLines={1} testID={`priorities-item-meta-${item.short_id}`}>{meta}</RNText> : null}
             </RNView>
+            {/* Where the session stands, the inbox card's line for it (web SessionPin): read here, the session stays shut. */}
+            {pin ? <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.meta} numberOfLines={2} testID={`priorities-item-pin-${item.short_id}`}>{pin.line}</RNText> : null}
           </RNView>
         </RNView>
         {/* A shipping change's line under the title: the inbox's own under-line, its ↳ centred under the mark. */}

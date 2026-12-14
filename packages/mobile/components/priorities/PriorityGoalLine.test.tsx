@@ -1,6 +1,7 @@
 // A priority its own session runs, on the phone (design doc pl-1202;
 // ct-110189, ct-110988), drawn over host stand-ins for React Native: its goal
-// line, one line led by its own flag (never the session's state), dashed with
+// line, one line led by its own flag (never the session's state, which a line
+// of its own under it reads while the session is not listed), dashed with
 // "No goal agreed yet" while none is written, opening the priority's screen, for its
 // owner and a teammate alike; the priority screen's Goal section, condition
 // by condition; and its Open session, only when a session runs it for the
@@ -21,6 +22,7 @@ const palette = new Proxy({}, { get: (_t, k) => `color:${String(k)}` });
 mock.module('@/constants/Theme', () => ({ CHROME_FONT_CAP: 1.2, useTheme: () => palette, themedStyles: (build: (t: unknown) => unknown) => build(palette) }));
 mock.module('@/components/marks', () => ({ SessionStatusMark: host('SessionStatusMark') }));
 mock.module('@/components/marks/WebGlyph', () => ({ SvgGlyph: host('SvgGlyph') }));
+mock.module('@expo/vector-icons/Feather', () => ({ default: host('Feather') }));
 
 let TestRenderer: typeof import('react-test-renderer');
 let lines: typeof import('./PriorityGoalLine');
@@ -74,6 +76,29 @@ describe('the goal line', () => {
 
   test('a priority no session runs draws nothing', () => {
     expect(render(<lines.PriorityGoalLine row={{ short_id: 'pri-2', done_when: DONE_WHEN }} />).toJSON()).toBeNull();
+  });
+});
+
+describe("its own session's pinned state under the goal line", () => {
+  const model = (state: string) => {
+    const row = { ...own, _id: 'p1', title: 'Ship it', status: 'active', mine: true, session_id: SESSION, items: [{ kind: 'session', id: SESSION, short_id: 'jx7pris', title: 'Ship it', state, session_state: state, mine: true, last_active_at: Date.now() }] } as any;
+    return { row, open: state === 'needs_you' ? [row.items[0]] : [], low: [], done: [], counts: [], session: session(state === 'needs_you' ? 'needs_you' : 'working') } as any;
+  };
+  test('reads the inbox card\'s line for it, opening the session; nothing while it is listed among the work or has no state', async () => {
+    const { useInboxStore } = await import('@codecast/web/store/inboxStore');
+    TestRenderer.act(() => { useInboxStore.setState((st: any) => ({ sessions: { ...st.sessions, [SESSION]: { _id: SESSION, message_count: 3, thread_state: 'Deploy is waiting on CI\nNext: merge at 3 PM', thread_state_at: Date.now(), thread_state_msg_count: 3 } } })); });
+    try {
+      const r = render(<lines.OwnSessionPin model={model('working')} />);
+      const [line] = byId(r.root, 'priorities-own-pin-pri-1');
+      expect(textOf(line)).toBe('Deploy is waiting on CI');
+      press(line);
+      expect(pushed).toEqual([`/session/${SESSION}`]);
+      // Listed (it needs you), its own line carries the state.
+      expect(render(<lines.OwnSessionPin model={model('needs_you')} />).toJSON()).toBeNull();
+    } finally {
+      TestRenderer.act(() => { useInboxStore.setState((st: any) => { const { [SESSION]: _gone, ...rest } = st.sessions; return { sessions: rest }; }); });
+    }
+    expect(render(<lines.OwnSessionPin model={model('working')} />).toJSON()).toBeNull();
   });
 });
 
