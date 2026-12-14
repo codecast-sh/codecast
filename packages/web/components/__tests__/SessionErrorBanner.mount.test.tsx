@@ -58,3 +58,34 @@ test("any other error keeps its text and a plain Resume", async () => {
   expect(calls).toEqual([undefined]);
   root.unmount();
 });
+
+// ct-110840: a start refused on a computer without tmux carries the fix in the
+// banner itself, whatever the tmux notice's dismiss state.
+for (const [platform, cmd] of [["darwin", "brew install tmux"], ["linux", "sudo apt-get install -y tmux"]] as const) {
+  test(`a start that fails on missing tmux offers the ${platform} install command and says what needs it`, async () => {
+    useInboxStore.setState((s: any) => ({
+      currentUser: { _id: "u1", has_tmux: false, cli_platform: platform },
+      clientState: { ...s.clientState, dismissed: { ...s.clientState?.dismissed, tmux_missing: Date.now() } },
+    }));
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<SessionErrorBanner error="tmux is not installed" sessionId="missing" />);
+    });
+    expect(container.textContent).toContain("messaging agents and remote session control");
+    const copy = container.querySelector("[data-tmux-install]");
+    expect(copy?.getAttribute("data-tmux-install")).toBe(cmd);
+    expect(copy?.textContent).toBe(cmd);
+    root.unmount();
+  });
+}
+
+test("an error that is not about tmux offers no install command", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(<SessionErrorBanner error="No local checkout" sessionId="missing" />);
+  });
+  expect(container.querySelector("[data-tmux-install]")).toBeNull();
+  root.unmount();
+});

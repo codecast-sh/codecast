@@ -19,6 +19,9 @@ import { deviceSeesPath } from "../lib/machinePicker";
 import { classifyApiErrorBanner, SAFETY_BLOCK_HINT } from "@codecast/shared/contracts";
 import { useInboxStore } from "../store/inboxStore";
 import { AddCloudHost } from "./settings/AddCloudHost";
+import { TmuxInstallCommand } from "./TmuxInstallCommand";
+import { useCurrentUser } from "../hooks/useCurrentUser";
+import { TMUX_NEEDED_FOR, tmuxInstallCommand } from "../lib/setupProgress";
 
 const mib = (bytes: number) => `${Math.ceil(bytes / 1048576)} MiB`;
 
@@ -79,9 +82,14 @@ export function SessionErrorBanner({
   // Keyed by the error text, not a bare boolean: dismissing "no local checkout"
   // must not also swallow whatever the session fails with next.
   const [dismissedError, setDismissedError] = useState<string | null>(null);
+  const { user } = useCurrentUser();
 
   if (!error || dismissedError === error) return null;
   const safety = classifyApiErrorBanner(error) === "safety";
+  // The daemon refuses a start or send on a computer without tmux; the fix is
+  // one command for that computer's platform, so the banner carries it.
+  const tmuxMissing = /tmux (is )?not installed/i.test(error);
+  const ownerPlatform = (ownerDeviceId && byId?.get(ownerDeviceId)?.platform) || user?.cli_platform;
 
   // Only offer the move when another online machine actually has this checkout —
   // otherwise it's advice that leads to the same error on a second box.
@@ -119,6 +127,12 @@ export function SessionErrorBanner({
           <span className="break-words">{error}</span>
         )}
         {safety && <p className="mt-1 text-sol-text-dim">{SAFETY_BLOCK_HINT}</p>}
+        {tmuxMissing && (
+          <span className="mt-1 flex flex-wrap items-center gap-1.5">
+            <span className="opacity-90">Needed for {TMUX_NEEDED_FOR}. Install it:</span>
+            <TmuxInstallCommand cmd={tmuxInstallCommand(ownerPlatform)} className="bg-sol-bg/20 hover:bg-sol-bg/30" />
+          </span>
+        )}
         {canMoveElsewhere && !safety && (
           <span className="opacity-80"> — or move this session to another machine from the header chip.</span>
         )}

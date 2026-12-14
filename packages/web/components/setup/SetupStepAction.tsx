@@ -22,6 +22,7 @@ import { teamVisibilityOption } from "../../lib/teamVisibility";
 import { NATIVE_APP_LINKS, trackNativeAppClick } from "../../lib/nativeApps";
 import { deviceDisplayName, useDevices } from "../DeviceBadge";
 import type { SetupStep } from "../../lib/setupProgress";
+import { TmuxInstallCommand } from "../TmuxInstallCommand";
 
 type Props = {
   step: SetupStep;
@@ -34,6 +35,7 @@ type Props = {
 
 const STEP_CTA: Record<SetupStep["key"], string> = {
   connect: "Connect",
+  tmux: "Copy",
   team: "Start a team",
   invite: "Invite",
   share_repo: "Choose repos",
@@ -57,6 +59,14 @@ export function SetupStepAction({ step, team, look = "row", onAct }: Props) {
   switch (step.key) {
     case "connect":
       return link("/settings/cli");
+    case "tmux":
+      // The step's state is the install command; copying it is the press.
+      return (
+        <TmuxInstallCommand
+          cmd={step.state}
+          className={look === "strip" ? "bg-sol-cyan text-sol-bg hover:bg-sol-cyan/90" : "border border-sol-border text-sol-text-muted hover:text-sol-text"}
+        />
+      );
     case "team":
       return link("/settings/team/create");
     case "share_repo":
