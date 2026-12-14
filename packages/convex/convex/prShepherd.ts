@@ -5,6 +5,7 @@ import { Doc, Id } from "./_generated/dataModel";
 import { requireUser } from "./lib/auth";
 import { canAccessConversation, canAccessPullRequest } from "./lib/access";
 import { insertTask, patchTask } from "./agentTasks";
+import { moveShepherdTask, triggerSpent } from "./lib/agentTaskRows";
 import { scheduleTriggerMatch } from "./lib/triggerMatch";
 import { recordExternalEvent } from "./externalEvents";
 import { foldChecksState, foldShepherdState, isTaskLinkable, prUrl } from "./lib/gitRefs";
@@ -203,7 +204,9 @@ export async function ensureShepherdTask(ctx: Ctx, pr: PR): Promise<Id<"agent_ta
   if (pr.shepherd_task_id) {
     const existing = await ctx.db.get(pr.shepherd_task_id);
     if (existing) {
-      return existing.status === "scheduled" || existing.status === "running" ? pr.shepherd_task_id : null;
+      if (existing.status !== "scheduled" && existing.status !== "running") return null;
+      await moveShepherdTask(ctx, existing, pr.shepherd_conversation_id);
+      return pr.shepherd_task_id;
     }
   }
 
@@ -229,6 +232,8 @@ export async function ensureShepherdTask(ctx: Ctx, pr: PR): Promise<Id<"agent_ta
 export async function retireShepherdTask(ctx: Ctx, pr: PR, summary?: string): Promise<void> {
   if (!pr.shepherd_task_id) return;
   const task = await ctx.db.get(pr.shepherd_task_id);
+  // Standing down a trigger a kill had cancelled: restoring that session must not re-arm it.
+  if (task?.canceled_on_kill_at) await patchTask(ctx, task, { canceled_on_kill_at: undefined });
   if (!task || task.status === "completed" || task.status === "cancelled") return;
   await patchTask(ctx, task, {
     status: "completed", run_at: undefined, lease_holder: undefined, lease_expires_at: undefined,
@@ -353,7 +358,12 @@ export async function wakeShepherd(
   if (QUIET_REASONS.has(reason) || TERMINAL_REASONS.has(reason)) return { woken: false, reason: "not_actionable" };
 
   const taskId = await ensureShepherdTask(ctx, pr);
-  if (!taskId) return { woken: false, reason: "no_task" };
+  if (!taskId) {
+    // Finished without the pull request hearing of it: stop showing it as watched.
+    const spent = pr.shepherd_task_id ? await ctx.db.get(pr.shepherd_task_id) : null;
+    if (spent && triggerSpent(spent.status)) await ctx.db.patch(prId, { shepherd_enabled: false });
+    return { woken: false, reason: "no_task" };
+  }
 
   const task = await ctx.db.get(taskId);
   if (!task) return { woken: false, reason: "no_task" };
@@ -479,7 +489,10 @@ export async function bindShepherd(
   const patch: Record<string, any> = { shepherd_enabled: enabled && pr.state === "open", shepherd_pending_reasons: [] };
   if (enabled && pr.shepherd_task_id) {
     const task = await ctx.db.get(pr.shepherd_task_id);
-    if (task && task.status !== "scheduled" && task.status !== "running") patch.shepherd_task_id = undefined;
+    if (task && task.status !== "scheduled" && task.status !== "running") {
+      await retireShepherdTask(ctx, pr);
+      patch.shepherd_task_id = undefined;
+    }
   }
   if (conversationId) patch.shepherd_conversation_id = conversationId;
   await ctx.db.patch(pr._id, patch);

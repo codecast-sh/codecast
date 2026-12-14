@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { hashToken } from "./apiTokens";
-import { cancelTask, completeTaskRun, insertTask, matchTaskTriggers, renewLease } from "./agentTasks";
+import { cancelTask, cancelTasksBoundToConversation, completeTaskRun, insertTask, matchTaskTriggers, reactivateTasksCanceledOnKill, renewLease } from "./agentTasks";
 import { matchPRToConversation, processCheckRunEvent, processPRClosedEvent, processReviewEvent, processReviewCommentEvent } from "./githubWebhooks";
 import { shepherd, watchPRs } from "./prCli";
 import { applyMergeState, bindPRToConversation, retire, wakeShepherd } from "./prShepherd";
@@ -323,5 +323,83 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
     });
     expect(f.db._tables.review_comments).toHaveLength(1);
     expect(f.pr().shepherd_wake_count).toBe(login === "samvit" ? 1 : 0);
+  });
+});
+
+describe("the pull request and its shepherd trigger stay in step", () => {
+  const OTHER = "conv_2";
+  const shepherded = async () => {
+    const f = await fixture();
+    await f.db.insert("conversations", { _id: OTHER, user_id: USER, short_id: "other01", title: "Take over", is_private: true });
+    await f.toggle("on");
+    const task = () => f.db.get(f.pr().shepherd_task_id);
+    const move = () => call(shepherd, f.ctx, { api_token: TOKEN, repository: REPO, number: 12, action: "on", bind_session: "other01" });
+    return { ...f, task, move };
+  };
+
+  test("cancelling the trigger stops the pull request showing as shepherded", async () => {
+    const f = await shepherded();
+    await call(cancelTask, f.ctx, { api_token: TOKEN, task_id: f.pr().shepherd_task_id });
+    expect(f.pr().shepherd_enabled).toBe(false);
+    await f.check("failure");
+    expect(f.db._tables.agent_tasks).toHaveLength(1);
+    expect(f.pr().shepherd_wake_count).toBe(0);
+  });
+
+  test("a kill stops shepherding and restoring the session resumes it", async () => {
+    const f = await shepherded();
+    await cancelTasksBoundToConversation(f.ctx, USER as any, CONV as any);
+    expect(f.pr().shepherd_enabled).toBe(false);
+    await reactivateTasksCanceledOnKill(f.ctx, USER as any, CONV as any);
+    expect(f.pr().shepherd_enabled).toBe(true);
+    await f.check("failure");
+    expect(f.pr().shepherd_wake_count).toBe(1);
+  });
+
+  test("an explicit off after a kill survives the restore", async () => {
+    const f = await shepherded();
+    await cancelTasksBoundToConversation(f.ctx, USER as any, CONV as any);
+    await f.toggle("off");
+    await reactivateTasksCanceledOnKill(f.ctx, USER as any, CONV as any);
+    expect(f.pr().shepherd_enabled).toBe(false);
+    expect((await f.task()).status).toBe("completed");
+  });
+
+  test("a trigger replaced after a kill is not revived by the restore", async () => {
+    const f = await shepherded();
+    const killed = f.pr().shepherd_task_id;
+    await cancelTasksBoundToConversation(f.ctx, USER as any, CONV as any);
+    await f.move();
+    await reactivateTasksCanceledOnKill(f.ctx, USER as any, CONV as any);
+    expect((await f.db.get(killed)).status).toBe("completed");
+    expect(f.pr().shepherd_task_id).not.toBe(killed);
+    expect(f.pr().shepherd_enabled).toBe(true);
+  });
+
+  test("a wake that finds its trigger already finished stops the shepherded display", async () => {
+    const f = await shepherded();
+    await f.db.patch(f.pr().shepherd_task_id, { status: "completed" });
+    await f.check("failure");
+    expect(f.pr().shepherd_enabled).toBe(false);
+  });
+
+  test("moving the shepherd moves the trigger, so killing the old session leaves it armed", async () => {
+    const f = await shepherded();
+    const taskId = f.pr().shepherd_task_id;
+    await f.move();
+    expect(f.pr().shepherd_task_id).toBe(taskId);
+    expect((await f.task()).originating_conversation_id).toBe(OTHER);
+    expect((await f.db.get(CONV)).armed_trigger_kind).toBe("none");
+    expect((await f.db.get(OTHER)).armed_trigger_kind).not.toBe("none");
+    expect(await cancelTasksBoundToConversation(f.ctx, USER as any, CONV as any)).toBe(0);
+    await f.check("failure");
+    expect((await f.task()).run_at).toBeGreaterThan(0);
+  });
+
+  test("a wake moves a trigger left behind on an earlier session", async () => {
+    const f = await shepherded();
+    await f.db.patch(f.pr()._id, { shepherd_conversation_id: OTHER });
+    await f.check("failure");
+    expect((await f.task()).originating_conversation_id).toBe(OTHER);
   });
 });
