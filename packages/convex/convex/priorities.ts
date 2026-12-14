@@ -37,7 +37,8 @@ import { doArchive, doCorrect, doCorrectionDelete, doMerge, doMove, doPriorityDo
 import { refsOf } from "./lib/priorityRefs";
 import { linkWork, unlinkWork } from "./lib/priorityLinks";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
-import { prioritySessionsOn, sessionFieldsFor, tellPriority } from "./prioritySessions";
+import { markNotesSeen, prioritySessionsOn, sessionFieldsFor, tellPriority } from "./prioritySessions";
+import { actingPersonOf } from "./lib/userSend";
 
 function orThrow<T>(res: Result<T>): T {
   if (res && typeof res === "object" && "error" in res) throw new Error(res.error);
@@ -282,6 +283,8 @@ export const cliShow = query({
  * A priority-sessions write through the CLI: its owner's own priority, the owner
  * in the rollout, and the calling session (when the CLI names one) resolved among
  * the owner's own. `own_session` says the caller is the priority's own session.
+ * Refused when a teammate is driving the turn in the owner's session: their
+ * words are not the owner's (actingPersonOf).
  */
 async function sessionWriter(ctx: any, viewer: Id<"users">, shortId: string, conversationRef: string | undefined): Promise<Result<{ p: Priority; caller: Doc<"conversations"> | null; own_session: boolean }>> {
   const p = await owned(ctx, viewer, shortId);
@@ -289,6 +292,9 @@ async function sessionWriter(ctx: any, viewer: Id<"users">, shortId: string, con
   if (!(await prioritySessionsOn(ctx, p))) return { error: `priority sessions are not on for ${p.short_id}` };
   const caller: Doc<"conversations"> | null = conversationRef ? await findConversationByAnyRef(ctx, conversationRef, viewer) : null;
   const own = !!caller && String(caller.user_id) === String(viewer);
+  if (own && String(actingPersonOf(caller, viewer)) !== String(viewer)) {
+    return { error: `someone else is driving this session's turn; only ${p.short_id}'s owner can write to it, from a turn of their own` };
+  }
   return { p, caller: own ? caller : null, own_session: own && String(caller!._id) === String(p.session_id ?? "") };
 }
 
@@ -311,6 +317,23 @@ export const cliTell = mutation({
     if ("error" in w) return w;
     if (!w.caller) return { error: `tell runs from one of your own sessions; this one is not a session of yours codecast knows` };
     return tellPriority(ctx, w.p, { text: args.text, wake: !!args.wake, source: { kind: "session", conversation_id: w.caller._id } });
+  },
+});
+
+/**
+ * After `cast priorities show` from the priority's own session: it has read
+ * the notes up to `seen_at` (the newest it was shown), so the next `show`
+ * lists only later ones. From any other session it changes nothing.
+ */
+export const cliNotesSeen = mutation({
+  args: { api_token: v.string(), short_id: v.string(), seen_at: v.number(), conversation_id: v.string() },
+  handler: async (ctx, args) => {
+    const viewer = await tokenUser(ctx, args.api_token);
+    if (!viewer) return { error: "Unauthorized" };
+    const w = await sessionWriter(ctx, viewer, args.short_id, args.conversation_id);
+    if ("error" in w) return w;
+    if (w.own_session) await markNotesSeen(ctx, w.p, args.seen_at);
+    return { short_id: w.p.short_id, marked: w.own_session };
   },
 });
 
