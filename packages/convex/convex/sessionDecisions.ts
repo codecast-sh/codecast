@@ -37,7 +37,7 @@ import { headOfPeopleIn, projectLeadRole, userCanAccessRole, userCanAdminRole } 
 import { findDecision, isAskingSession, ownedDecision, resolvedSummary, userMayRead } from "./lib/decisionAccess";
 import { gateMirror, gateResponseOf, optionMoves } from "./lib/gateChoices";
 import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
-import { pendingQueueDecisions, syncDecisionInbox } from "./lib/decisionInbox";
+import { pendingQueueDecisions, syncDecisionInbox, viewerSnoozedUntil } from "./lib/decisionInbox";
 import { settleDecisionWaiting } from "./lib/decisionRing";
 import { answerLabel, normalizeVerdict, verdictOfRow, type Verdict } from "./lib/decisionVerdict";
 import { noticeAreaOwner, routeByArea } from "./decisionRouting";
@@ -2616,14 +2616,14 @@ export async function withLiveSession<T extends { conversation_id: Id<"conversat
   return out;
 }
 
-export async function listForUserCore(ctx: Ctx, userId: Id<"users">, now: number): Promise<DecisionRow[]> {
+export async function listForUserCore(ctx: Ctx, userId: Id<"users">, now: number, keepSnoozed = false): Promise<DecisionRow[]> {
   const cutoff = now - RESOLVED_WINDOW_MS;
   const out = new Map<string, DecisionRow>();
 
   // Pending rows whole; resolved ones only inside the window, by index. Reading
   // every row a person was ever asked, to keep the last day's, cost 12 MB a call.
   const keep = (d: DecisionRow) => d.status === "pending" || (d.resolved_at ?? 0) >= cutoff;
-  for (const d of await pendingQueueDecisions(ctx, userId)) if (keep(d)) out.set(String(d._id), d);
+  for (const d of await pendingQueueDecisions(ctx, userId, keepSnoozed)) if (keep(d)) out.set(String(d._id), d);
   const doneRows = await ctx.db.query("decision_inbox").withIndex("by_user_status_at", (q: any) => q.eq("user_id", userId).eq("status", "done").gte("status_at", cutoff)).collect();
   for (const r of doneRows) {
     const d: DecisionRow | null = await ctx.db.get(r.decision_id);
@@ -2651,7 +2651,8 @@ export const listForUser = query({
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
-    return decisionRowsForViewer(ctx, userId, await listForUserCore(ctx, userId, Date.now()), () => true);
+    // A snoozed decision still comes, marked out of the queue with its wake time (decisionRowsForViewer).
+    return decisionRowsForViewer(ctx, userId, await listForUserCore(ctx, userId, Date.now(), true), () => true);
   },
 });
 
@@ -2682,6 +2683,7 @@ export async function decisionRowsForViewer(ctx: Ctx, viewerId: Id<"users">, giv
   const rows = await withDecisionFacts(ctx, given.filter((r) => priorityCardVisibleTo(r, viewerId)));
   const severity = new Map<string, number | null>();
   const ended = new Map<string, Promise<boolean>>();
+  const now = Date.now();
   const out = [];
   for (const r of rows) {
     let worst: number | null = null;
@@ -2696,9 +2698,12 @@ export async function decisionRowsForViewer(ctx: Ctx, viewerId: Id<"users">, giv
     }
     // A row the viewer's queue holds but for its session having ended says so (`asker_ended`), so the queue feed,
     // which sent it, still answers for it in the web's prune and lets it go once it leaves the viewer's list.
-    const queued = await inQueue(r);
+    // One the viewer snoozed is out of their queue until it wakes, whichever feed sends it; `snoozed_until` is null
+    // otherwise, so a delta merge drops a woken snooze.
+    const snoozedUntil = r.status === "pending" ? await viewerSnoozedUntil(ctx, r._id, viewerId, now) : null;
+    const queued = snoozedUntil === null && (await inQueue(r));
     const askerGone = queued && (await askerEnded(ctx, viewerId, r, ended));
-    out.push({ ...r, ...extra, passed_to: r.passed_to ? { by: r.passed_to.by, id: r.passed_to.id, kind: r.passed_to.kind, ...(r.passed_to.note ? { note: r.passed_to.note } : {}) } : null, in_queue: queued && !askerGone, ...(askerGone ? { asker_ended: true } : {}), problem_severity: worst });
+    out.push({ ...r, ...extra, passed_to: r.passed_to ? { by: r.passed_to.by, id: r.passed_to.id, kind: r.passed_to.kind, ...(r.passed_to.note ? { note: r.passed_to.note } : {}) } : null, in_queue: queued && !askerGone, ...(askerGone ? { asker_ended: true } : {}), snoozed_until: snoozedUntil, problem_severity: worst });
   }
   return out;
 }

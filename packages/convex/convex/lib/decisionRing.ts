@@ -11,6 +11,16 @@ export const DECISION_PUSH_TYPE = "decision_waiting";
 
 type Card = { _id: any; question: string; short_id?: string; status: string; blocking: boolean; silent?: boolean; trial?: boolean };
 
+/** Whether a person snoozed their queue row and it has not woken yet. */
+export function snoozedNow(row: { snoozed_until?: number }, now: number = Date.now()): boolean {
+  return (row.snoozed_until ?? 0) > now;
+}
+
+/** Whether a decision's queue row waits on this person now: theirs, pending, and not snoozed. */
+export function queueRowWaits(row: { user_id: unknown; status: string; snoozed_until?: number }, userId: unknown, now: number = Date.now()): boolean {
+  return String(row.user_id) === String(userId) && row.status === "pending" && !snoozedNow(row, now);
+}
+
 /** A card that rings a phone: open, parking its session, a person's to answer (not a pointer card, not a trial's). */
 export function ringsPhone(d: Card): boolean {
   return d.status === "pending" && d.blocking && !d.silent && !d.trial;
@@ -38,7 +48,7 @@ async function cardsWaitingOn(ctx: Ctx, conversationId: Id<"conversations">, use
       .query("decision_inbox")
       .withIndex("by_decision", (q: any) => q.eq("decision_id", d._id))
       .collect();
-    if (queued.some((r: any) => String(r.user_id) === String(userId) && r.status === "pending")) n++;
+    if (queued.some((r: any) => queueRowWaits(r, userId))) n++;
   }
   return n;
 }
@@ -109,7 +119,7 @@ export async function liveDecisionPush<R extends { user_id: any; title: string; 
       .query("decision_inbox")
       .withIndex("by_decision", (q: any) => q.eq("decision_id", d._id))
       .collect();
-    if (queued.some((r: any) => String(r.user_id) === String(row.user_id) && r.status === "pending")) live.push(d);
+    if (queued.some((r: any) => queueRowWaits(r, row.user_id))) live.push(d);
   }
   if (live.length === 0) return null;
   if (live.length === ids.length) return row;
