@@ -159,7 +159,8 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
   useInboxStore.getState().syncTable("teams" as any, PRI_TEAMS.map((t, i) => ({ _id: t, name: `Team ${"ABC"[i]}`, icon: "rocket", color: ["blue", "green", "violet"][i], features: { priorities: true } })) as any);
   useInboxStore.getState().syncTable("sessions", world.sessions as any);
   useInboxStore.getState().syncTable("priorities", world.rows as any);
-  useInboxStore.getState().updateClientUI({ priorities_view: { hidden: [], group_by: "workspace_person", compact: false } } as any);
+  // Everyone chosen: filters never chosen show only the viewer's own (lib/priorityFilters storedFilters).
+  useInboxStore.getState().updateClientUI({ priorities_view: { hidden: [], group_by: "workspace_person", compact: false, filters: { people: [] } } } as any);
   // What the server answers: the same rows, and ten days of typing (a lane per active priority).
   const days = lastDays(LIST_DAYS, realNow);
   const list = (rows: unknown[]) => ({ priorities: rows, own_truncated: false, teammates_truncated: false, next_pass_at: null, behind_by_ms: null });

@@ -13,7 +13,7 @@
 // the strip stays when the filters match no priority; a heading inside a
 // section counts its active priorities.
 // Run: cd packages/web && bun test --isolate components/priorities/PrioritiesGlance.mount.test.tsx
-import { afterEach, expect, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
 import { installDom, installMissingBackend, seedViewer, TEAM_ID, VIEWER_ID } from "../../test-helpers/missingBackend";
 
 installDom("https://app.test/priorities");
@@ -63,8 +63,9 @@ function Page({ initial }: { initial: unknown[] }) {
 const page = (rows: unknown[] = ROWS) => mount(<ShortcutProvider><Probe /><Page initial={rows} /></ShortcutProvider>);
 
 const pref = () => useInboxStore.getState().clientState.ui?.priorities_view;
-const setPref = (v: Record<string, unknown> | undefined) => useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, priorities_view: v } } }));
-afterEach(() => setPref(undefined));
+// Everyone shown unless `v` names filters: filters never chosen show only the viewer's own.
+const setPref = (v: Record<string, unknown> | undefined) => useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, priorities_view: { filters: { people: [] }, ...v } } } }));
+beforeEach(() => setPref(undefined));
 
 const click = (el: Element | null) => act(async () => { (el as HTMLElement).click(); });
 async function press(key: string) {

@@ -31,7 +31,7 @@ import { useServerAuthSettled } from "../../hooks/useServerAuthSettled";
 import { useInboxStore } from "../../store/inboxStore";
 import { behindLabel, nextPassLabel, passDue, type PriorityRow } from "../../lib/priorities";
 import { buildSections, pageControls, rankDraggable, sectionItems, showsFaces, visibleCount, type SectionItem, type Sections } from "../../lib/prioritySections";
-import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, isOpen, kindsOfModels, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
+import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, isOpen, kindsOfModels, ownByDefault, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
 import { completedTimeline } from "../../lib/priorityTimeline";
 import { CompletedTimeline } from "./CompletedTimeline";
 import { activeUnder, helpingOn, visibleItems } from "../../lib/priorityGlance";
@@ -227,7 +227,8 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const all = useMemo(() => pageRows(rows), [rows]);
   const pageWorkspaces = useMemo(() => [...new Set(all.map((r) => r.workspace))].sort(), [all]);
   const people = useMemo(() => peopleOf(all), [all]);
-  const filtering = usePriorityFiltersState();
+  const viewer = useInboxStore((s) => s.currentUser?._id) as string | undefined;
+  const filtering = usePriorityFiltersState(ownByDefault(all, viewer));
   const { filters, sort, hidden } = filtering;
   const activeWorkspace = useActiveWorkspaceKey();
   const teams = useInboxStore((s) => s.teams);
