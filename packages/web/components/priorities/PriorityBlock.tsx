@@ -4,8 +4,9 @@
 // and its done ones folded (Items). On a desktop list the owner's
 // rank is a drag handle (arrow keys step it); the owner double-clicks the
 // title to rename it. A sleeping one says when it wakes. On its owner's row
-// of a priority a session runs, the title opens that session, and its card
-// and done condition sit under the title (PrioritySessionLines).
+// of a priority a session runs, the title opens that session, which shows
+// among the work only while it needs you (workModel); its goal sits under the
+// title (PriorityGoalLine).
 import { memo, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import Link from "next/link";
 import { pastBadge, priorityHref, rankProvenance, wakesLabel, type PriorityRow } from "../../lib/priorities";
@@ -19,7 +20,7 @@ import { usePriorityWrites } from "../../hooks/usePriorities";
 import { DayStrip } from "./parts";
 import { WorkspaceMark } from "./PrioritiesToolbar";
 import { ItemList } from "./Items";
-import { PrioritySessionLines } from "./PrioritySessionLines";
+import { PriorityGoalLine } from "./PriorityGoalLine";
 import { PriorityMenu, PriorityRowActions, TitleInput } from "./controls";
 import { ClearFinished } from "./ItemActions";
 import { HEAD_ACTIONS } from "./hoverActions";
@@ -165,7 +166,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       </div>
       {drawn && (
         <div data-items-wrap hidden={compact || undefined} className={cn(wide ? "ml-[28px] mt-1 pb-1" : "ml-[24px] mt-1 pb-1", "empty:hidden")}>
-          <PrioritySessionLines row={row} session={model.session} />
+          <PriorityGoalLine row={row} />
           <ItemList model={workModel(model)} kbFocus={headFocus ? undefined : focus} />
         </div>
       )}
