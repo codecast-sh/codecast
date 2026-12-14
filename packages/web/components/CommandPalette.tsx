@@ -230,7 +230,8 @@ import { pickWhoRows, type PalettePickExtra, type PalettePickKind, type PaletteP
 import { Button } from "./ui/button";
 
 const api = _api as any;
-import { SNOOZE_CHOICES, snoozeUntil, type SnoozeKey } from "@codecast/shared/contracts";
+import { SNOOZE_CHOICES, snoozeAtLabel, snoozeUntil, type SnoozeKey } from "@codecast/shared/contracts";
+import { SnoozeDateForm } from "./SnoozeDateForm";
 import { hoverFocus } from "../shortcuts/focusSource";
 import { SwitchReview, type SwitchLedger } from "./consequential/ConsequentialSwitch";
 import { killReviewOf } from "./consequential/killReview";
@@ -636,7 +637,7 @@ export function ActionSubmenu({
 
   const items = useMemo(() => {
     const q = search.toLowerCase();
-    if (mode === "snooze") return SNOOZE_CHOICES.filter((item) => item.label.includes(q)).map((item) => ({ ...item, icon: Clock }));
+    if (mode === "snooze") return [...SNOOZE_CHOICES.map((item) => ({ ...item, icon: Clock })), { key: "d", label: "Pick date…", icon: CalendarDays }].filter((item) => item.label.toLowerCase().includes(q));
     // A character is picked by typing what sets the face apart (or a name to give them), so
     // the whole set is one keystroke away without a grid to arrow around.
     if (mode === "character") {
@@ -884,6 +885,17 @@ export function ActionSubmenu({
 
   useWatchEffect(() => { setHighlightIndex(0); }, [search]);
 
+  // Snooze's Pick date… swaps the list for the day-and-time form.
+  const [snoozePicking, setSnoozePicking] = useState(false);
+  const [snoozeOpenedAt] = useState(() => Date.now());
+  const snoozeTargets = (until: number, said: string) => {
+    undoAsOne(`Snoozed ${counted(targets.length, "session")}`, () => {
+      for (const target of targets) useInboxStore.getState().snoozeSession(target._id, until);
+    });
+    toast.success(`Snoozed ${said}`);
+    onClose();
+  };
+
   const selectItem = useCallback((index: number) => {
     const item = items[index] as any;
     if (!item) return;
@@ -903,12 +915,8 @@ export function ActionSubmenu({
       return;
     }
     if (mode === "snooze") {
-      const until = snoozeUntil(item.key as SnoozeKey);
-      undoAsOne(`Snoozed ${counted(targets.length, "session")}`, () => {
-        for (const target of targets) useInboxStore.getState().snoozeSession(target._id, until);
-      });
-      toast.success(`Snoozed for ${item.label}`);
-      onClose();
+      if (item.key === "d") { setSnoozePicking(true); return; }
+      snoozeTargets(snoozeUntil(item.key as SnoozeKey), `for ${item.label}`);
       return;
     }
 
@@ -1416,7 +1424,8 @@ export function ActionSubmenu({
       {(mode === "blocker" || mode === "related") && (
         <RelationQueryHint mode={mode} search={search} matched={items.length > 0} targets={targets as TaskItem[]} />
       )}
-      <div ref={listRef} className="max-h-[320px] overflow-y-auto py-1">
+      {snoozePicking && <div className="px-2 py-1"><SnoozeDateForm now={snoozeOpenedAt} onPick={(until) => snoozeTargets(until, `until ${snoozeAtLabel(until, snoozeOpenedAt)}`)} onCancel={onClose} /></div>}
+      <div ref={listRef} hidden={snoozePicking} className="max-h-[320px] overflow-y-auto py-1">
         {items.length === 0 && !((mode === "blocker" || mode === "related") && relationQueryError(search, mode, false)) && (
           <div className="px-4 py-6 text-center text-sm text-sol-text-dim">No results</div>
         )}

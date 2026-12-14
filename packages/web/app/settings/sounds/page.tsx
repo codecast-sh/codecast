@@ -1,6 +1,6 @@
 import { useState } from "react";
 import {
-  MessageSquare, MousePointerClick, Phone, Play, Radio, Terminal, Volume2, VolumeX,
+  MessageSquare, MonitorSpeaker, MousePointerClick, Phone, Play, Radio, Terminal, Volume2, VolumeX,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useInboxStore, type ClientUI } from "../../../store/inboxStore";
@@ -12,6 +12,7 @@ import {
   previewSoundCategory, SOUND_CATEGORIES,
   type SoundCategory,
 } from "../../../lib/sounds";
+import { canMuteDevice, setDeviceMuted, useDeviceMuted } from "../../../lib/deviceMute";
 import { useWalkieDoor } from "../../../hooks/useWalkie";
 import { WalkieCuesBlock } from "../../../components/settings/WalkieCuesBlock";
 // Re-exported so the existing import path keeps working.
@@ -27,20 +28,39 @@ const CATEGORY_ICONS: Record<SoundCategory, LucideIcon> = {
 
 /** Every switch here gates a cue in lib/sounds.ts; every row can be
  *  auditioned. Previews play even for a switched-off category — hearing a cue
- *  is the only honest basis for deciding whether to enable it. */
+ *  is the only honest basis for deciding whether to enable it.
+ *
+ *  Two scopes on one page: "This device" (desktop app only) is this machine's
+ *  alone, and everything under it syncs. While the device is muted the synced
+ *  rows stay editable, for the other devices, but are dimmed and cannot
+ *  preview, since nothing here can be heard. */
 export default function SoundsSettingsPage() {
   const enabled = useInboxStore((s) => s.clientState?.ui?.sounds_enabled !== false);
   const updateUI = useInboxStore((s) => s.updateClientUI);
+  const deviceMuted = useDeviceMuted();
 
   return (
     <SettingsPanel>
+      {canMuteDevice() && (
+        <SettingsSection title="This device" icon={MonitorSpeaker}>
+          <SettingsRow
+            label="Mute this device"
+            description="This computer only: no cues, voices or notification chimes. Your other devices keep their sound."
+          >
+            <Switch checked={deviceMuted} onCheckedChange={setDeviceMuted} aria-label="Mute this device" />
+          </SettingsRow>
+        </SettingsSection>
+      )}
+
       <SettingsSection
         title="Sound"
-        icon={enabled ? Volume2 : VolumeX}
-        description="Sound preferences sync across your devices. Agent-controlled tabs stay quiet."
+        icon={enabled && !deviceMuted ? Volume2 : VolumeX}
+        description={deviceMuted
+          ? "Synced across your devices. Muted on this one."
+          : "Synced across your devices. Agent-controlled tabs stay quiet."}
         actions={<Switch checked={enabled} onCheckedChange={(v) => updateUI({ sounds_enabled: v })} aria-label="Sound effects" />}
       >
-        <VolumeRow disabled={!enabled} />
+        <VolumeRow disabled={!enabled} deviceMuted={deviceMuted} />
       </SettingsSection>
 
       <SettingsSection
@@ -48,16 +68,16 @@ export default function SoundsSettingsPage() {
         description="Choose which moments make a sound. The play button previews each one."
       >
         {SOUND_CATEGORIES.map((c) => (
-          <CategoryRow key={c.id} id={c.id} prefKey={c.key} label={c.label} desc={c.desc} masterOn={enabled} />
+          <CategoryRow key={c.id} id={c.id} prefKey={c.key} label={c.label} desc={c.desc} masterOn={enabled} deviceMuted={deviceMuted} />
         ))}
       </SettingsSection>
 
-      <WalkieSection />
+      <WalkieSection deviceMuted={deviceMuted} />
     </SettingsPanel>
   );
 }
 
-function VolumeRow({ disabled }: { disabled: boolean }) {
+function VolumeRow({ disabled, deviceMuted }: { disabled: boolean; deviceMuted: boolean }) {
   const stored = useInboxStore((s) => {
     const v = s.clientState?.ui?.sound_volume;
     return typeof v === "number" ? v : 1;
@@ -72,7 +92,7 @@ function VolumeRow({ disabled }: { disabled: boolean }) {
     <SettingsRow
       label="Volume"
       description="Every cue, scaled together. 100% is the level each cue was tuned at."
-      disabled={disabled}
+      disabled={disabled || deviceMuted}
     >
       <div className="flex w-48 items-center gap-3 sm:w-64">
         <Slider
@@ -97,12 +117,13 @@ function VolumeRow({ disabled }: { disabled: boolean }) {
   );
 }
 
-function CategoryRow({ id, prefKey, label, desc, masterOn }: {
+function CategoryRow({ id, prefKey, label, desc, masterOn, deviceMuted }: {
   id: SoundCategory;
   prefKey: keyof ClientUI;
   label: string;
   desc: string;
   masterOn: boolean;
+  deviceMuted: boolean;
 }) {
   const on = useInboxStore((s) => s.clientState?.ui?.[prefKey] !== false);
   const snoozedUntil = useInboxStore((s) => (id === "chat" ? s.clientState?.ui?.chat_snooze_until ?? 0 : 0));
@@ -112,7 +133,7 @@ function CategoryRow({ id, prefKey, label, desc, masterOn }: {
     <SettingsRow
       icon={CATEGORY_ICONS[id]}
       label={label}
-      disabled={!masterOn}
+      disabled={!masterOn || deviceMuted}
       description={
         <>
           {desc}
@@ -132,7 +153,7 @@ function CategoryRow({ id, prefKey, label, desc, masterOn }: {
         </>
       }
     >
-      <PreviewButton label={label} onClick={() => previewSoundCategory(id)} />
+      <PreviewButton label={label} disabled={deviceMuted} onClick={() => previewSoundCategory(id)} />
       <Switch
         checked={on}
         disabled={!masterOn}
