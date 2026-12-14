@@ -9,7 +9,7 @@
       "title": "Pull requests wait twenty minutes for the browser tests"
     },
     "segment": {
-      "why": "This change edits CI, so CI cannot vouch for it. Approve to land it on main, revise to send a note to its session, or drop it.\n\nThe CI files it changes:\n- `.github/workflows/ci.yml`",
+      "why": "Every change to CI goes to a person before it lands on main: that is the rule here, since CI cannot vouch for a change to itself.\n\nThe CI files it changes:\n- `.github/workflows/ci.yml`",
       "files": {
         "ci.json": "{\n \"head\": \"4f1c2aa\",\n \"checks\": [\n  {\n   \"name\": \"unit\",\n   \"conclusion\": \"success\"\n  },\n  {\n   \"name\": \"browser\",\n   \"conclusion\": \"skipped\"\n  }\n ]\n}",
         "review.json": "{\n \"verdict\": \"approve\",\n \"note\": \"The browser suite now runs only on pushes to main. A pull request that breaks a browser flow will be caught after it merges, not before.\"\n}"

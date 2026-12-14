@@ -203,7 +203,9 @@ is_read() {
     stack) case "${2:-}" in show|ls|list) return 0 ;; *) return 1 ;; esac ;;
     state) [ "${2:-}" = show ] ;;
     # A project's expectations; propose, apply and drop write. `routine` prints a pass.
-    expectations) [ "${2:-}" = show ] || [ "${2:-}" = routine ] ;;
+    expectations) [ "${2:-}" = show ] || [ "${2:-}" = ls ] || [ "${2:-}" = routine ] ;;
+    # The flow library and one flow's stations, printed; run, edit, push and the rest write or start runs.
+    flow) case "${2:-}" in ls|show) return 0 ;; *) return 1 ;; esac ;;
     # The line's reads (learning-loop.md LL4, LL7): the setup pass, the profile
     # unpublished, moments listed, the budget unset, and a judge's request
     # printed without sending (a sent try spends the team's budget).

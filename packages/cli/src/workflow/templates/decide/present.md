@@ -1,10 +1,12 @@
 A run brought a change this far and its flow asks a person before it lands.
 The flow's reason for asking: $why
 
-That reason is a lead, never the card's words. When it states a rule a person
-set for changes like this one, whether to ask is settled: present it. Otherwise
-read "Whether to ask at all" in the base brief first, and when none of its
-classes applies, post nothing: say so in one plain line on the task
+That reason is a lead, never the card's words. When it states a standing rule
+that changes like this one go to a person, the rule is that person's direction
+on record and settles whether to ask: present it, even where you would not
+have asked, and leave the rule to its owner. Otherwise read "Whether to ask at
+all" in the base brief first, and when none of its classes applies, post
+nothing: say so in one plain line on the task
 (`cast task comment $task_id "..." -t progress`) and pin a report with
 `"card": false` and `why`. The change does not go on unasked: the run stops
 for the flow's owner, who corrects why the flow asks here.

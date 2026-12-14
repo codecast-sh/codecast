@@ -81,7 +81,7 @@ digraph change {
   // CI cannot vouch for a change to CI itself: the card the person answers asks that (Verdicts' card: the CI files, and
   // on a second ask what changed in them since the approval), then the reviewer's own question, which its note answers.
   ci_card [label="Why a person", shape=parallelogram, timeout=120,
-    script="cast task comment \"$task_id\" \"This change edits CI, so CI can't vouch for it: a person decides whether it ships.\" -t review >/dev/null; printf '%s\\n' \"$verdicts.json.card\" \"**The reviewer's question:** $review_question\""]
+    script="cast task comment \"$task_id\" \"This change edits CI, so CI can't vouch for it: a person decides whether it ships.\" -t review >/dev/null; printf '%s\\n' \"Every change to CI goes to a person before it merges: that is this flow's rule, since CI cannot vouch for a change to itself.\" \"$verdicts.json.card\" \"**The reviewer's question:** $review_question\""]
   // A question typed at the approval card goes to its presenter, which carries the reviewer's note. A person's Ship holds
   // for the task's later rounds and runs until a person answers otherwise, a change of the task merges, or the change
   // edits a CI file the approved one did not (Verdicts, from the server's record: convex lib/ciApproval.ts).

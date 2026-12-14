@@ -16,13 +16,13 @@ direction is not already on record; or wording a named person owns.
 These are never a reason to ask: a reviewer and the builder disagree; a cap or
 a round count ran out; proof could not run or its budget is spent; a script,
 check, tool or model call failed; work a person already asked for or answered
-(read `cast decide ls` and the task's rulings first); the session's own working
+(read `cast decide ls` and the task first); the session's own working
 mechanics. The builder settles disagreements, proof and caps. Broken machinery
 goes to whoever owns it as a task. When none of the five applies, say so in one
 line on the task, post nothing, and carry out the work.
 
-A flow asking under a person's recorded rule carries their direction on
-record: present it well, never reopening whether to ask.
+A flow asking under a person's standing rule has settled whether to ask:
+present it well, even where you would not have asked.
 
 ## The bar
 
