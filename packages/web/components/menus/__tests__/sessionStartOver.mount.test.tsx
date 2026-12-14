@@ -26,7 +26,16 @@ mock.module("convex/react", () => ({
   useQueries: () => ({}),
   useMutation: () => async () => undefined,
   useAction: () => async () => undefined,
-  useConvex: () => ({ query: async () => null, mutation: async () => null }),
+  useConvex: () => ({ query: async () => ({ messages: firstPage }), mutation: async () => null }),
+}));
+
+// The start of the conversation the server returns, and the spawns the action makes.
+let firstPage: any[] = [];
+let spawns: any[] = [];
+const realSpawn = { ...(await import("../../../lib/spawnSession")) };
+mock.module("../../../lib/spawnSession", () => ({
+  ...realSpawn,
+  spawnSessionWithPrompt: (input: any) => { spawns.push(input); return { stubId: "stub-1" }; },
 }));
 
 const React = await import("react");
@@ -50,7 +59,9 @@ const startOverItem = () => items().find((el) => /start (it )?over|restart|re-?r
 
 beforeEach(() => {
   calls = [];
-  useInboxStore.setState({ sessions: {}, conversations: {}, agentTasks: {}, buckets: {}, bucketAssignments: {}, currentUser: { _id: "me" } } as any);
+  spawns = [];
+  firstPage = [];
+  useInboxStore.setState({ sessions: {}, conversations: {}, agentTasks: {}, buckets: {}, bucketAssignments: {}, currentUser: { _id: "me" }, navigateToSession: (id: string) => calls.push(`open ${id}`) } as any);
   root = createRoot(w.document.getElementById("root"));
 });
 afterEach(async () => { await React.act(async () => root.unmount()); await tick(); w.document.body.innerHTML = '<div id="root"></div>'; });
@@ -70,6 +81,53 @@ describe("starting a request over in a fresh session", () => {
     const item = startOverItem();
     expect(item, `no start-over action among: ${items().map((el) => el.textContent?.trim()).join(" | ")}`).toBeDefined();
     await press(item!);
+    expect(calls).not.toContain("kill");
+  });
+
+  const CONV = "jd7a2b3c4d5e6f7g8h9j0k1m2n3p4q5r"; // a server session: the prompt is read from the server
+  const LONG = `${PROMPT}\n\n${"and keep every detail of this long prompt exactly as typed. ".repeat(20).trimEnd()}`;
+  const mount = async (session: InboxSession) => {
+    useInboxStore.setState({ sessions: { [session._id]: session } } as any);
+    await React.act(async () => root.render(
+      <DropdownMenu open>
+        <DropdownMenuTrigger asChild><button type="button">open</button></DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <SessionMenuItems session={session} onClose={() => calls.push("close")} onKill={() => calls.push("kill")} />
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    ));
+    await press(startOverItem()!);
+    await tick();
+  };
+  const q = (sel: string) => w.document.querySelector(sel) as HTMLElement | null;
+
+  test("confirming starts the same folder, agent and model with the first prompt word for word, then kills the old one", async () => {
+    firstPage = [
+      { _id: "m0", role: "user", content: "<system-reminder>context</system-reminder>", timestamp: 1 },
+      { _id: "m1", role: "user", content: LONG, timestamp: 2 },
+      { _id: "m2", role: "assistant", content: "ok", timestamp: 3 },
+    ];
+    await mount(row(CONV, { model: "claude-opus-5-5" }));
+    expect(q('[data-switch-row="This session"]')?.textContent).toMatch(/Killed · its conversation stays/);
+    await press(q("[data-switch-confirm]")!);
+    expect(spawns).toEqual([{ prompt: LONG, agentType: "claude_code", projectPath: "/repo", model: "claude-opus-5-5", failureLabel: "Failed to start the session over" }]);
+    expect(calls).toEqual(["open stub-1", "kill"]);
+  });
+
+  test("cancelling starts nothing and kills nothing", async () => {
+    firstPage = [{ _id: "m1", role: "user", content: PROMPT, timestamp: 2 }];
+    await mount(row(CONV));
+    await press(q("[data-switch-cancel]")!);
+    expect(spawns).toEqual([]);
+    expect(calls).not.toContain("kill");
+  });
+
+  test("an already-killed session only starts the new one", async () => {
+    firstPage = [{ _id: "m1", role: "user", content: PROMPT, timestamp: 2 }];
+    await mount(row(CONV, { inbox_killed_at: NOW - 1000, inbox_dismissed_at: NOW - 1000 }));
+    expect(q('[data-switch-row="This session"]')?.textContent).toMatch(/Already killed/);
+    await press(q("[data-switch-confirm]")!);
+    expect(spawns.map((s) => s.prompt)).toEqual([PROMPT]);
     expect(calls).not.toContain("kill");
   });
 });

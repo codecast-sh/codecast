@@ -71,6 +71,7 @@ import { getLabelColor } from "../../lib/labelColors";
 import { canControlModel } from "../../lib/modelSwitch";
 import { isSessionKilled, isSessionSetAside } from "../../lib/sessionRetirement";
 import { KillSelection } from "../BulkMoveSessions";
+import { StartOverItem } from "./StartOver";
 import { teamMembersOf } from "../../lib/activeTeam";
 
 // Menu CONTENT per object type — the items every right-click surface renders
@@ -664,6 +665,7 @@ export function SessionMenuItems({
           Close
         </CtxItem>
       )}
+      <StartOverItem session={session} onKill={onKill} />
       {onKill && !isSessionKilled(session) && (
         <KillSelection sessions={[session]} onKill={onKill} onClear={() => {}} item label="Kill session" />
       )}
