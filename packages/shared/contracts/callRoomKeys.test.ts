@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { callDisplayTitle, callLength, isMeetRoomKey, isRecRoomKey, isRoomlessKey, meetRoomKey, parseRoomKey } from "./callRoomKeys";
+import { callDisplayTitle, callLength, isCallLive, isMeetRoomKey, isRecRoomKey, isRoomlessKey, meetRoomKey, parseRoomKey } from "./callRoomKeys";
 
 describe("callDisplayTitle", () => {
   test("a call's own title wins over every place name", () => {
@@ -51,15 +51,28 @@ describe("callDisplayTitle", () => {
 });
 
 describe("callLength", () => {
+  const ran = (ended_at: number | null) => callLength({ started_at: 0, ended_at });
   test("seconds under a minute, minutes, then hours with a space", () => {
-    expect(callLength(0, 31_000)).toBe("31s");
-    expect(callLength(0, 2_000)).toBe("2s");
-    expect(callLength(0, 200)).toBe("1s");
-    expect(callLength(0, 59_600)).toBe("1m");
-    expect(callLength(0, 12 * 60_000 + 20_000)).toBe("12m");
-    expect(callLength(0, 74 * 60_000)).toBe("1h 14m");
-    expect(callLength(0, 120 * 60_000)).toBe("2h");
-    expect(callLength(0, null)).toBe("live");
+    expect(ran(31_000)).toBe("31s");
+    expect(ran(2_000)).toBe("2s");
+    expect(ran(200)).toBe("1s");
+    expect(ran(59_600)).toBe("1m");
+    expect(ran(12 * 60_000 + 20_000)).toBe("12m");
+    expect(ran(74 * 60_000)).toBe("1h 14m");
+    expect(ran(120 * 60_000)).toBe("2h");
+    expect(ran(null)).toBe("live");
+  });
+
+  test("a call waiting out its grace ran until its room emptied", () => {
+    expect(callLength({ started_at: 0, ended_at: null, idle_since: 25 * 60_000 })).toBe("25m");
+  });
+});
+
+describe("isCallLive", () => {
+  test("live until the last person hangs up, not until the grace runs out", () => {
+    expect(isCallLive({ status: "live", started_at: 0 })).toBe(true);
+    expect(isCallLive({ status: "live", started_at: 0, idle_since: 60_000 })).toBe(false);
+    expect(isCallLive({ status: "ended", started_at: 0, ended_at: 60_000 })).toBe(false);
   });
 });
 
