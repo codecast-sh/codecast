@@ -1,16 +1,17 @@
 // The inbox's first run, read off one store state: a signed-in person with no
-// machine and no conversation, who is offered the hosted assistant or their
-// own machine (EmptyState's onboarding variant). Pure and free of the store,
-// so the store's create path reads it (createSessionFromStub) as well as the
-// surfaces (lib/firstRun.ts).
-import { cliNeverConnected } from "../lib/cliConnected";
+// conversation yet, who is offered the hosted assistant or their own machine
+// (EmptyState's onboarding variant). A machine that has checked in does not
+// end it: its sessions sync after the first heartbeat, and until one lands the
+// card says the machine is connected rather than the board saying there is
+// nothing. Pure and free of the store; the surfaces read it through
+// lib/firstRun.ts.
 import { isConvexId } from "../lib/entityLinks";
 import { inboxFloorStamped } from "../hooks/syncMetaKeys";
 
 export type FirstRun = "unknown" | "yes" | "no";
 
 export type FirstRunState = {
-  currentUser?: (Parameters<typeof cliNeverConnected>[0] & { _id?: { toString(): string } }) | null;
+  currentUser?: { _id?: { toString(): string } } | null;
   sessions: Record<string, unknown>;
   pendingSessionCreates: Record<string, unknown>;
   syncMeta: Parameters<typeof inboxFloorStamped>[0]["syncMeta"];
@@ -22,7 +23,6 @@ export type FirstRunState = {
  *  id with no create in flight) is not a conversation yet. */
 export function firstRun(s: FirstRunState): FirstRun {
   if (s.currentUser == null) return "unknown";
-  if (!cliNeverConnected(s.currentUser)) return "no";
   for (const id in s.sessions) if (isConvexId(id) || s.pendingSessionCreates[id]) return "no";
   return inboxFloorStamped(s, s.currentUser._id?.toString()) ? "yes" : "unknown";
 }

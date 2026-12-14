@@ -1,4 +1,4 @@
-// The inbox's first run: the card shows only once an empty cache is known to
+// The inbox's first run lasts until the first conversation: the card shows only once an empty cache is known to
 // be the truth, and an unsent composer stub is not a conversation.
 import { describe, expect, test } from "bun:test";
 import { inboxCrawlWsKey } from "../../hooks/useSyncInboxSessions";
@@ -14,8 +14,10 @@ describe("firstRun", () => {
     expect(firstRun({ ...base, currentUser: undefined })).toBe("unknown");
   });
 
-  test("a machine that has ever checked in ends it", () => {
-    expect(firstRun({ ...base, currentUser: { _id: "u_me", cli_version: "1.2.0" } })).toBe("no");
+  test("a machine checking in does not end it: its sessions are still on the way", () => {
+    const connected = { ...base, currentUser: { _id: "u_me", cli_version: "1.2.0" } };
+    expect(firstRun(connected)).toBe("yes");
+    expect(firstRun({ ...connected, sessions: { [REAL_ID]: {} } })).toBe("no");
   });
 
   test("an empty cold cache is unknown until the sessions floor is cut", () => {

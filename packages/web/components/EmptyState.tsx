@@ -5,7 +5,7 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { copyToClipboard } from "../lib/utils";
 import { track } from "../lib/analytics";
 import { useWatchEffect } from "../hooks/useWatchEffect";
-import { cliJustConnected, markCliConnected } from "../lib/cliConnected";
+import { cliJustConnected, cliNeverConnected, markCliConnected } from "../lib/cliConnected";
 import { bridge, type DaemonSetupState } from "../lib/desktop";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { Cloud, MessageSquare, TerminalSquare } from "lucide-react";
@@ -310,11 +310,14 @@ const SETUP_GUIDE = (
 );
 
 // The first run for a signed-in person with no machine: connect the coding
-// tools on their own machine. A machine that just connected replaces it with
-// the wait for its sessions.
+// tools on their own machine. A machine that has connected (this tab ran the
+// connect, or the account's daemon has checked in from anywhere) replaces it
+// with the wait for its sessions.
 function OnboardingEmptyState({ hasOtherSessions }: { hasOtherSessions?: boolean }) {
-  const [connected, setConnected] = useState(() => cliJustConnected());
-  const onConnected = () => setConnected(true);
+  const [justConnected, setJustConnected] = useState(() => cliJustConnected());
+  const machineCheckedIn = useInboxStore((s) => s.currentUser != null && !cliNeverConnected(s.currentUser));
+  const connected = justConnected || machineCheckedIn;
+  const onConnected = () => setJustConnected(true);
   if (hasOtherSessions && !connected) {
     return (
       <div className="flex flex-col items-center justify-center py-16 text-center px-4">

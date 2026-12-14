@@ -28,6 +28,7 @@ import { CloudPlacementStrip } from "../../components/CloudPlacementStrip";
 import { ActivityFeed } from "../../components/ActivityFeed";
 import { EmptyState } from "../../components/EmptyState";
 import { useFirstRun } from "../../lib/firstRun";
+import { cliNeverConnected } from "../../lib/cliConnected";
 import { PlanContextPanel } from "../../components/PlanContextPanel";
 import { TriggerContextPanel } from "../../components/TriggerContextPanel";
 import { stashAfterSend } from "../../store/undoActions";
@@ -386,14 +387,15 @@ export function QueuePageClient() {
   const trackedSessions = useTrackedStore([s => sessionsWakeSig(s.sessions)]);
   const sessions = trackedSessions.sessions;
   const clientStateInitialized = useInboxStore((s) => s.clientStateInitialized);
-  // No machine and no conversation (lib/firstRun.ts); the string stays
-  // stable across heartbeat churn on currentUser.
+  // No conversation yet (lib/firstRun.ts), with or without a machine; the
+  // string stays stable across heartbeat churn on currentUser.
   const showFirstRun = useFirstRun() === "yes";
-  // A first run with no team, before the person has walked the setup flow:
-  // that flow is the start (/start), so the inbox hands them to it once.
-  // Finishing or skipping it stamps setup_done_at.
+  // A first run with no machine and no team, before the person has walked the
+  // setup flow: that flow is the start (/start), so the inbox hands them to it
+  // once. Finishing or skipping it stamps setup_done_at. A machine that has
+  // connected keeps them here, on the card that waits for its sessions.
   const sendToSetup = useInboxStore((s) =>
-    showFirstRun && s.clientStateInitialized && !s.clientState.ui?.setup_done_at
+    showFirstRun && cliNeverConnected(s.currentUser) && s.clientStateInitialized && !s.clientState.ui?.setup_done_at
     && !(s.currentUser as any)?.team_id && (s.teams ?? []).length === 0);
   const currentSessionId = useInboxStore((s) => s.currentSessionId);
   const advanceToNext = useInboxStore((s) => s.advanceToNext);
@@ -789,8 +791,9 @@ export function QueuePageClient() {
     setShowMySessions(true);
   }, [setShowMySessions]);
 
-  // The first run: no machine has ever checked in and there is nothing to
-  // show, so the home (board or feed alike) offers the two starts instead.
+  // The first run: no conversation has synced yet, so the home (board or feed
+  // alike) offers the starts instead, or, once a machine has connected, says
+  // its sessions are on the way.
   const firstRun = (
     <div className="h-full overflow-y-auto" data-main-scroll>
       <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-8">
