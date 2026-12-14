@@ -528,7 +528,6 @@ function refreezeWords(err: unknown, graph: WorkflowGraph, options: RunOptions):
   return `${said}. ${worktreeMovedRestartWords(worktreeMovedRestart(flow, options.taskId, String(err.branch)))}`;
 }
 
-/** The last thing a station said in words: a segment's exit steps only say which exit they took. */
 // A checkout's change names who wrote each file (flows.md FL4), so a station the subject would do goes to the writers
 // of the files the finding names: each gets the station's brief, quietly, with a line naming its own files among the
 // failing ones. Files the finding names that no session wrote go to the run's subject (the session that ran the pass)
@@ -2528,7 +2527,7 @@ async function driveRun(
   }
 
   if (current.type === "exit" && !state.failed) {
-    console.log(`\n${c.bold}${c.green}━━━ ${completeBanner(lastSaid(state.completed, state.context))} ━━━${c.reset}`);
+    console.log(`\n${c.bold}${c.green}━━━ ${completeBanner(lastSaid(graph, state.completed, state.context))} ━━━${c.reset}`);
     console.log(`${c.dim}Nodes: ${state.completed.join(" → ")}${c.reset}`);
     // A reject verdict ends the run but not the task: it sits at open as
     // blocked until a person decides (the-line.md L4).
@@ -2553,7 +2552,7 @@ async function driveRun(
 
     // A retired subject is not told, nor one already stopped: the send would revive it just to read that the run is
     // over. A failed run's end message (below) revives it on purpose, so the failure reaches someone.
-    if (!retired) await tellSubject(options, state.context, runEndMessage(graph, { taskId: options.taskId, endLabel: current.label, failed: false, lastOutput: lastSaid(state.completed, state.context) }), { key: "end", unless: (row) => !!row?.is_killed });
+    if (!retired) await tellSubject(options, state.context, runEndMessage(graph, { taskId: options.taskId, endLabel: current.label, failed: false, lastOutput: lastSaid(graph, state.completed, state.context) }), { key: "end", unless: (row) => !!row?.is_killed });
 
     // Log completion to bound plan
     if (options.planId && options.apiToken && options.convexSiteUrl && !options.dryRun) {

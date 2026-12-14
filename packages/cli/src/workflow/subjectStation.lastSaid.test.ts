@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import * as path from "node:path";
+import { parseWorkflowFile } from "./parser";
 import { lastSaid } from "./subjectStation";
+
+const change = parseWorkflowFile(path.join(import.meta.dir, "templates", "change.cast"));
 
 describe("lastSaid: the words a run's end message carries", () => {
   test("a station that answered in JSON after an older station's words ends the run on its label, not the older words", () => {
@@ -11,11 +15,18 @@ describe("lastSaid: the words a run's end message carries", () => {
       "retest.output": '{"green":true}',
       "merge.output": '{"sha":"0a28bd30aa","branch":"nopr-landing"}',
     };
-    expect(lastSaid(completed, context)).toBeUndefined();
+    expect(lastSaid({ nodes: new Map() }, completed, context)).toBeUndefined();
   });
 
-  test("the newest station that printed words speaks; ones that printed nothing are passed over", () => {
-    expect(lastSaid(["land", "deploy", "exit"], { "land.output": '{"sha":"abc"}', "deploy.output": "Live: c98b8b5 on backend dp-5336\n" })).toBe("Live: c98b8b5 on backend dp-5336");
-    expect(lastSaid(["land", "exit"], { "land.output": "Landed abc on main" })).toBe("Landed abc on main");
+  test("the Ship flow ends on Go live's words, past the deploy segment's own exit step", () => {
+    // Go live is direct_deploy__wait; direct_deploy__live is the segment's exit step, which only says which exit it took.
+    expect(change.nodes.get("direct_deploy__live")?.segment_exit).toBe("done");
+    const completed = ["land", "direct_deploy__wait", "direct_deploy__live", "exit"];
+    const context = {
+      "land.output": '{"sha":"c98b8b5"}',
+      "direct_deploy__wait.output": "Live: c98b8b5 on backend dp-5336\n",
+      "direct_deploy__live.output": '{"exit": "live"}',
+    };
+    expect(lastSaid(change, completed, context)).toBe("Live: c98b8b5 on backend dp-5336");
   });
 });
