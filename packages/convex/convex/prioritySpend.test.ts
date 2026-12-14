@@ -121,6 +121,14 @@ describe("the priority-session spend cap", () => {
     expect(await w.t.mutation((internal as any).prioritySpendHold.releaseCapHeld, job.args[0])).toEqual({ released: 0 });
   });
 
+  test("over the cap, the model/effort picker's raw slash command, sent from no session, is the person's act and goes straight in", async () => {
+    const w = await world();
+    await w.turn(w.ww, 5, NOON - HOUR / 2);
+    const res = await w.t.mutation((api as any).pendingMessages.sendSessionMessage, { api_token: ADA, to: "jx7pri1", body: "/model sonnet", raw: true });
+    expect((await w.t.run((ctx: any): Promise<any> => ctx.db.get(res.message_id))).status).toBe("pending");
+    expect(await w.releases()).toHaveLength(0);
+  });
+
   test("over the cap, the person's own message goes straight in, carrying what waited", async () => {
     const w = await world();
     await w.turn(w.s, 5, NOON - HOUR / 2);
@@ -263,6 +271,20 @@ describe("held wakes on a session that ended", () => {
     expect((await w.t.run((ctx: any): Promise<any> => ctx.db.get(held._id))).status).toBe("cancelled");
     // Nothing is scheduled again: only the first release job is there.
     expect(await w.releases()).toHaveLength(1);
+  });
+
+  test("are dropped on a session that was killed or replaced, so the old session never wakes beside the new one", async () => {
+    for (const gone of [{ inbox_killed_at: NOON + HOUR }, "replaced"] as const) {
+      const w = await world();
+      await w.turn(w.s, 5, NOON - HOUR / 2);
+      const held = await w.send(w.s, { origin: "scheduler" });
+      expect(held.status).toBe("held");
+      const [job] = await w.releases();
+      await w.t.run((ctx: any) => (gone === "replaced" ? ctx.db.patch(w.p1, { session_id: w.n }) : ctx.db.patch(w.s, gone)));
+      setSystemTime(new Date(DAY_END + 60_000));
+      expect(await w.t.mutation((internal as any).prioritySpendHold.releaseCapHeld, job.args[0])).toEqual({ released: 0, dropped: 1 });
+      expect((await w.t.run((ctx: any): Promise<any> => ctx.db.get(held._id))).status).toBe("cancelled");
+    }
   });
 });
 

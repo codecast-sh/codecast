@@ -60,7 +60,7 @@ export async function deleteSessionAsOwner(ctx: any, userId: Id<"users">, conver
   // Its priority lets it go: the next note starts a new one (prioritySessions ensurePrioritySession).
   if (ownPriority) {
     await cancelNextLooks(ctx, ownPriority);
-    await ctx.db.patch(ownPriority._id, { session_id: undefined });
+    await ctx.db.patch(ownPriority._id, { session_id: undefined, session_deleted_at: Date.now() });
   }
 
   await killConversation(ctx, ownerId, { conversation_id: conversationId, mark_completed: true }, { cause: "delete" });

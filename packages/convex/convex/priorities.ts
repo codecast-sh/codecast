@@ -36,7 +36,7 @@ import { passTiming } from "./priorityPassSweep";
 import { doArchive, doCorrect, doCorrectionDelete, doMerge, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doSnooze, doUndoPriorityDone } from "./priorityWrite";
 import { refsOf } from "./lib/priorityRefs";
 import { linkWork, unlinkWork } from "./lib/priorityLinks";
-import { findConversationByAnyRef } from "./conversationSessionLookup";
+import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { markNotesSeen, sessionFieldsFor, tellPriority } from "./prioritySessions";
 import { inRollout, prioritySessionsOn } from "./lib/prioritySessionGate";
 import { actingPersonOf } from "./lib/userSend";
@@ -465,10 +465,16 @@ export const cliDone = cliWrite({ short_id: v.string(), at: v.optional(v.number(
 
 export const cliMerge = cliWrite({ short_id: v.string(), into: v.string() }, (ctx, viewer, args) => doMerge(ctx, viewer, args.short_id, args.into), (a) => [a.short_id, a.into]);
 
-// `step_key` is ignored: an older CLI still sends it.
+// `step_key` is ignored: an older CLI still sends it. The priority the session left is written too (`moved_from`).
 export const cliMoveSession = cliWrite(
   { session: v.string(), short_id: v.string(), step_key: v.optional(v.string()) },
-  (ctx, viewer, args) => doSessionMove(ctx, viewer, args.session, args.short_id),
+  async (ctx, viewer, args) => {
+    const conv = await findConversationByAnyRefWhere(ctx, args.session, (c) => String(c.user_id) === String(viewer));
+    const left: Priority | null = conv?.priority_id ? await ctx.db.get(conv.priority_id) : null;
+    const res = await doSessionMove(ctx, viewer, args.session, args.short_id);
+    return left && !("error" in res) ? { ...res, moved_from: left.short_id } : res;
+  },
+  (a, res) => [a.short_id, res?.moved_from],
 );
 
 // The priority the session left is the one written.

@@ -180,6 +180,7 @@ import { parseServesHint } from "@codecast/shared/contracts/priorities";
 import { stageTextAlert } from "./lib/textRail";
 import { focusHolds } from "./lib/priorityFocus";
 import { prioritySessionHideRefusal, schedulePrioritySessionPin } from "./prioritySessions";
+import { killRetires } from "./lib/prioritySessionRow";
 export { generateShareToken, isNonEmptyMessage };
 
 // Single relevance-ranked search-index lookup shared by every message-search
@@ -14317,8 +14318,8 @@ export async function killConversation(ctx: any, userId: Id<"users">, args: { co
     // from both — killing an anchor is dormancy, not death. Same guard as
     // applyHideTransition: the two kill surfaces must agree about anchors, or
     // the web button and `cast kill` leave the same session in different
-    // states (its queue survives one and not the other).
-    if (!conv.persistent) {
+    // states (its queue survives one and not the other). A priority's own session retires (killRetires).
+    if (await killRetires(ctx, conv)) {
       canceledSchedules = await cancelTasksBoundToConversation(ctx, conv.user_id, args.conversation_id);
       if (conv.user_id !== userId) {
         canceledSchedules += await cancelTasksBoundToConversation(ctx, userId, args.conversation_id);

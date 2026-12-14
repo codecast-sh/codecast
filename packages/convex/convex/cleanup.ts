@@ -13,6 +13,7 @@ import { cascadeTakesDown, finishedByRow, holdFactsOnServer, nestedGroupOf } fro
 import { leadStillInClose, standsApartFromLead, stillHolds } from "@codecast/shared/contracts/closeCascade";
 import { releaseDeadParentChildrenLater } from "./lib/agentOwnerWaits";
 import { scheduleSessionWaiters } from "./lib/workerSettleTrigger";
+import { killRetires } from "./lib/prioritySessionRow";
 
 // ---------------------------------------------------------------------------
 // Abandoned empty-conversation GC.
@@ -437,7 +438,7 @@ export async function applyHideTransition(
     // again with it.)
     //
     // A close is not a retirement either: it keeps both, for every session.
-    if (!doc?.persistent && !opts?.close) {
+    if (!opts?.close && doc && (await killRetires(ctx, doc))) {
       canceledSchedules = await cancelTasksBoundToConversation(ctx, doc.user_id, doc._id);
       canceledMessages = await cancelQueuedMessagesOnKill(ctx, doc._id);
     }
