@@ -141,7 +141,16 @@ them, and that state used to block every Convex deploy from the tree.
 A level is all or nothing: one file changed here and upstream without a
 clean three-way merge holds the whole checkout where it is, because moving
 HEAD past a file still at its old base's content is the stale copy above.
-The writer of that file is the one who can unblock it.
+A file that already carries upstream's change is kept as it is even when its
+own edit sits beside upstream's hunk, where the merge reads a conflict, but
+only beside hunks where upstream added lines and removed none, or when the
+edit only deletes lines. Beside a hunk where upstream removed lines, an added
+line could be an edited copy of what it removed, which no reading of the lines
+tells from an edit to its neighbour; keeping it would revert upstream's change
+on the next ship with nobody told, so the file holds and reaches a person.
+The writer of a held file is the one who can unblock it: they are told to
+copy upstream's change in and keep their own edit at least one line away
+from it.
 
 A change the change flow froze from this checkout's edits lands from its own
 worktree and leaves those edits here. So Land levels the checkout right after
