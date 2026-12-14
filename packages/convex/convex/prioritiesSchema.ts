@@ -110,6 +110,8 @@ export const priorityTables = {
     plan_id: v.optional(v.id("plans")),
     /** Its done condition, one line, written by its owner or its priority session (`cast priorities set --done-when`). */
     done_when: v.optional(v.string()),
+    /** The newest note its priority session has read in `cast priorities show`: `show` lists the notes after it. */
+    notes_seen_at: v.optional(v.number()),
     /** How many sessions it holds (conversations.priority_id), kept by the pass as it maps them. */
     session_count: v.optional(v.number()),
     /** The count passed SESSION_COUNT_CAP: it is kept by the moves, not counted. */
