@@ -19,6 +19,7 @@ import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
 import { resolveFromCall } from "./callReads";
 import type { Doc, Id } from "./_generated/dataModel";
 import { type Result, readable } from "./priorityRead";
+import { ensurePrioritySession } from "./prioritySessions";
 
 type Ctx = { db: any; scheduler?: any };
 const MAX_TITLE = 200;
@@ -38,12 +39,15 @@ async function ownerFor(ctx: Ctx, viewer: Id<"users">, workspace: string, owner:
  * A new active priority in `workspace` (one createWorkContext resolved, so
  * the caller is a member), owned by the caller or a teammate
  * there, last in its owner's order (as a restore places one). Status and rank
- * stay the pass's to change, as for one it created.
+ * stay the pass's to change, as for one it created. For an owner in the
+ * priority-sessions rollout its session starts at once; one the listener
+ * starts from a call passes the call's `passages`, which its brief's short
+ * first turn reads.
  */
 export async function doCreate(
   ctx: Ctx,
   viewer: Id<"users">,
-  args: { workspace: string; title: string; summary?: string; owner?: string; from_call?: string },
+  args: { workspace: string; title: string; summary?: string; owner?: string; from_call?: string; passages?: string },
 ): Promise<Result<{ short_id: string; title: string; owner_id: Id<"users"> }>> {
   const title = args.title.trim();
   if (!title) return { error: "a priority needs a title" };
@@ -53,7 +57,7 @@ export async function doCreate(
   if (typeof owner === "object") return owner;
   const from_call = (await resolveFromCall(ctx, viewer, args.from_call)) ?? undefined;
   const now = Date.now();
-  const { short_id } = await insertPriority(ctx, {
+  const { id, short_id } = await insertPriority(ctx, {
     user_id: owner,
     workspace: args.workspace,
     title,
@@ -67,6 +71,8 @@ export async function doCreate(
     from_call,
   }, now);
   await askRerun(ctx, owner, args.workspace);
+  const passages = args.passages?.trim();
+  await ensurePrioritySession(ctx, id, { now, ...(passages ? { origin: `the listener started it from a call. The passages it started from:\n\n${passages}` } : {}) });
   return { short_id, title, owner_id: owner };
 }
 
