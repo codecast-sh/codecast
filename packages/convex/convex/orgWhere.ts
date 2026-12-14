@@ -24,6 +24,7 @@ import { computeProjectContext, sessionProject } from "./projectContext";
 import { teamHasFeature } from "./lib/teamFeatureGuard";
 import { teamRooms } from "./chatAccess";
 import { prioritiesOn } from "./lib/priorityPassSchedule";
+import { prioritiesContextFor } from "./lib/prioritiesContext";
 
 type Ref = OrgWhere["work"]["task"];
 
@@ -103,6 +104,9 @@ export async function computeOrgWhere(ctx: { db: any }, userId: Id<"users">, tea
   const filesIn = conv ? conv.team_id : teamId;
   const priorities = await prioritiesOn(ctx, filesIn ? `team:${filesIn}` : `user:${conv?.user_id ?? userId}`);
   if (!roles.length && !project_context && !chat && !priorities) return null;
+  // The <priorities> text, built for the session's owner (the caller when there is no session), never anyone else.
+  const owner: Id<"users"> = conv ? (conv.owner_user_id ?? conv.user_id) : userId;
+  const context = priorities ? await prioritiesContextFor(ctx, userId, owner, filesIn ? `team:${filesIn}` : `user:${owner}`) : null;
 
   return {
     workspace: org.workspace,
@@ -133,6 +137,7 @@ export async function computeOrgWhere(ctx: { db: any }, userId: Id<"users">, tea
     project_context,
     chat,
     ...(priorities ? { priorities } : {}),
+    ...(context ? { priorities_context: context.text, ...(context.for_other ? { priorities_context_for_other: true } : {}) } : {}),
   };
 }
 
