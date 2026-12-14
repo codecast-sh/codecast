@@ -9,6 +9,7 @@ import {
   runStableContextServed,
   refreshStableCache,
   whereForNewSession,
+  prioritiesContextOf,
   STABLE_CONTEXT_BUDGET,
   ensureStableHookForLaunch,
   installStableHookCodex,
@@ -205,6 +206,23 @@ describe("stable-context at session start", () => {
       expect(built!.text.includes("<org-context")).toBe(org);
       expect(built!.text.includes(PRIORITIES_CONTEXT)).toBe(priorities);
     }
+  });
+
+  test("the server's <priorities> text, built for the session's owner, wins over the compiled one; without it the compiled text stays", async () => {
+    const own = "<priorities>\n- pri-7: Ship the beta\n</priorities>";
+    for (const [w, want, not] of [[{ ...where, priorities: true, priorities_context: own }, own, PRIORITIES_CONTEXT], [{ ...where, priorities: true }, PRIORITIES_CONTEXT, own]] as const) {
+      globalThis.fetch = (async (input: unknown, init?: RequestInit) =>
+        String(input).endsWith("/cli/org/where") ? new Response(JSON.stringify(w), { status: 200 }) : serve()(input as any, init)) as typeof fetch;
+      const built = await buildStableContext(config, { mode: "team", global: false, cwd: "/repo", cacheDir: scratch() });
+      expect(built!.text).toContain(want);
+      expect(built!.text).not.toContain(not);
+    }
+  });
+
+  test("a new session reuses a cached <priorities> text only when it was built for the caller", () => {
+    const own = "<priorities>\n- pri-7: Ship the beta\n</priorities>";
+    expect(prioritiesContextOf(whereForNewSession({ ...where, priorities: true, priorities_context: own }, "jx7cccccccccccccccc"))).toBe(own);
+    expect(prioritiesContextOf(whereForNewSession({ ...where, priorities: true, priorities_context: own, priorities_context_for_other: true }, "jx7cccccccccccccccc"))).toBe(PRIORITIES_CONTEXT);
   });
 
   test("a failed read keeps the cached copy", async () => {
