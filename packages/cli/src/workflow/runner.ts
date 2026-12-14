@@ -29,7 +29,7 @@ import { spawnSync } from "../proc.js";
 import { argvOnLaunchAccount } from "../ccAccounts.js";
 import { deviceId } from "../remote/device.js";
 import { LineProfileError, lineProfileVars, loadLineProfile } from "../lineProfile.js";
-import { deadEndReason, handedBack, profileFailure, quotedTitle, resumeRefused, roundsOut, taskStopCard } from "./runFailure.js";
+import { deadEndReason, handedBack, invalidGraphFailure, profileFailure, quotedTitle, resumeRefused, roundsOut, taskStopCard } from "./runFailure.js";
 import { claimRun, clearVisits, fanoutOf, readCheckpoint, resumePoint, runnerStamp, withOptionWords, writeCheckpoint, type ResumePoint, type ResumeRow } from "./runResume.js";
 import { buildNodePrompt, expandAgentPrompt, expandPromptVars, presentsDecision, resolveModel, stationBrief, stationSubagents } from "./nodePrompt";
 import { writeSubagentFiles } from "./subagents";
@@ -2298,6 +2298,8 @@ export async function runWorkflow(graph: WorkflowGraph, options: RunOptions = {}
   if (errors.length > 0) {
     console.error(`${c.red}Workflow validation errors:${c.reset}`);
     errors.forEach(e => console.error(`  ${c.red}✗ ${e}${c.reset}`));
+    const start = [...graph.nodes.values()].find((n) => n.type === "start");
+    if (options.runId && !options.dryRun) await reportProgress(options, invalidGraphFailure(start?.id ?? "start", errors));
     return "invalid";
   }
 
