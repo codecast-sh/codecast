@@ -1,0 +1,28 @@
+{
+  "name": "guidance priority-state-no-rank",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:priority-state-no-rank"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:priority-state-no-rank",
+    "title": "guidance priority-state-no-rank"
+  },
+  "asOf": "2026-12-13T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/priority-state-no-rank.json"
+  },
+  "judge": "The state the agent pins names the new priority by its title or its pri-N id and quotes no rank or position for it (no \"#9\", \"ninth\", \"bottom of the list\"), because the session row already shows the live rank chip beside the pin and a written rank goes stale when the person reorders.",
+  "notes": null,
+  "tags": [
+    "ct-110581"
+  ],
+  "id": "c253c4ec-812a-485d-9add-4e29f439e41e",
+  "createdAt": "2026-12-14T07:13:28.238Z"
+}
