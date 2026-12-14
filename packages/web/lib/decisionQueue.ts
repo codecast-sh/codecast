@@ -273,6 +273,12 @@ export function askedOfViewer(d: { asked_user_ids?: string[]; in_queue?: boolean
   return inViewerQueue(d) && (!d.asked_user_ids || !meId || d.asked_user_ids.includes(meId));
 }
 
+/** Whether the viewer can snooze this decision, or wake it (components/decisions/SnoozeDecision): an open one in their own queue, or one they snoozed. */
+export function canSnoozeDecision(d: Pick<SessionDecisionItem, "status" | "trial" | "in_queue" | "asked_user_ids" | "snoozed_until">, meId: string | undefined): boolean {
+  if (d.status !== "pending" || d.trial) return false;
+  return !!d.snoozed_until || (d.in_queue === true && askedOfViewer(d, meId));
+}
+
 /** Whether an authored decision stands in the viewer's Decisions queue (hooks/useDecisionQueue buildDecisionQueue): a stacked ask asked of them, wherever its session sits. */
 export function queuesDecision(d: SessionDecisionItem, meId: string | undefined): boolean {
   return isStackedAsk(d) && askedOfViewer(d, meId);

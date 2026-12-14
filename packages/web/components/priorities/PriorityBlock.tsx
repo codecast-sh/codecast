@@ -10,6 +10,7 @@ import { pastBadge, priorityHref, rankProvenance, wakesLabel, type PriorityRow }
 import { isSleeping } from "../../lib/priorityFilters";
 import type { ListLayout, PriorityModel } from "../../lib/priorityList";
 import { TOUCH_AREA } from "../../lib/priorityList";
+import { durationLabel, ongoingDays } from "../../lib/priorityTimeline";
 import { cn } from "../../lib/utils";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { usePriorityWrites } from "../../hooks/usePriorities";
@@ -46,7 +47,10 @@ const lowerHalf = (e: DragEvent<HTMLElement>) => {
   return e.clientY > r.top + r.height / 2;
 };
 
-const C_RANK = "text-center text-ui tabular-nums text-sol-text-dim";
+const C_RANK = "flex items-center justify-center";
+/** The rank in an orange square (PriorityRef's RankMark), the size and weight of a Completed entry's filled node (timelineParts TimelineNode). */
+const RANK_BADGE = "inline-grid shrink-0 place-items-center rounded-[4px] bg-sol-orange px-[3px] font-bold leading-none tabular-nums text-sol-bg";
+const RANK_SIZE = { wide: "h-[18px] min-w-[18px] text-[11px]", phone: "h-4 min-w-4 text-[10px]" } as const;
 
 
 
@@ -99,24 +103,25 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       data-dragging={drag?.dragging || undefined}
       onDragOver={drag?.accepts ? (e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; drag.hover(row, lowerHalf(e)); } : undefined}
       onDrop={drag?.accepts ? (e) => { e.preventDefault(); drag.drop(row, lowerHalf(e)); } : undefined}
-      // The rule between rows is the top border of a row that follows another (PrioritySections draws one flat list).
       // A row off screen skips its style, layout and paint (content-visibility), sized by its last drawn height, else a
       // typical row's; its containment clips paint at the row's edge, so a touch area or focus ring past the edge keeps 12px.
       className={cn(
-        "relative list-none border-sol-border/50 py-1 [[data-priority]+&]:border-t [content-visibility:auto] [overflow-clip-margin:12px]",
-        mountedCompact ? "[contain-intrinsic-size:auto_36px]" : wide ? "[contain-intrinsic-size:auto_136px]" : "[contain-intrinsic-size:auto_160px]",
+        "relative list-none py-1 [content-visibility:auto] [overflow-clip-margin:12px]",
+        mountedCompact ? "[contain-intrinsic-size:auto_44px]" : wide ? "[contain-intrinsic-size:auto_136px]" : "[contain-intrinsic-size:auto_160px]",
         drag?.dragging && "opacity-40",
       )}
     >
       {/* Inside the row's box: its containment clips anything drawn past its edge, and the next row paints over it. */}
       {drag?.over && <span aria-hidden data-drop-at={drag.over} className={cn("pointer-events-none absolute inset-x-0 z-10 h-0.5 rounded-full bg-sol-blue", drag.over === "before" ? "top-0" : "bottom-0")} />}
-      {/* A full row's 12px top (4 of the row's own, 8 here); its 8px bottom is the row's 4 and the wrap's 4. */}
-      <div aria-hidden data-row-spacer hidden={compact || undefined} className="h-2" />
+      {/* The rule between full rows, over a row that follows another (PrioritySections draws one flat list); a compact list has none, as the Completed timeline. */}
+      <span aria-hidden data-row-rule hidden={compact || undefined} className="pointer-events-none absolute inset-x-0 top-0 h-px bg-sol-border/50 [:not([data-priority]+[data-priority])>&]:hidden" />
+      {/* 12px over every head (4 of the row's own, 8 here): a full row's 8px bottom is the row's 4 and the wrap's 4, a compact row's the row's 4, so compact rows sit 16px apart as Completed entries do. */}
+      <div aria-hidden data-row-spacer className="h-2" />
       {/* A phone-width list draws no day strip: its title takes the room, wrapping when it does not fit. */}
       <div data-priority-head data-kb-focus={headFocus} className={cn("group/head relative grid items-center gap-x-2", headFocus && KB_FOCUS, face
         ? (wide ? "grid-cols-[20px_24px_minmax(0,1fr)_auto]" : mark ? "grid-cols-[16px_24px_minmax(0,1fr)_auto]" : "grid-cols-[16px_24px_minmax(0,1fr)]")
         : (wide ? "grid-cols-[20px_minmax(0,1fr)_auto]" : mark ? "grid-cols-[16px_minmax(0,1fr)_auto]" : "grid-cols-[16px_minmax(0,1fr)]"))}>
-        <Rank row={row} drag={drag} />
+        <Rank row={row} drag={drag} layout={layout} />
         {face && <span data-priority-face className="flex justify-center"><OwnerFace row={row} /></span>}
         <span className="flex min-w-0 items-center gap-1">
           <span data-head-title className="flex min-w-0 flex-1 items-center gap-1">
@@ -134,6 +139,10 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
             {sleeping && row.snoozed_until != null && <span data-wakes className="shrink-0 whitespace-nowrap text-meta text-sol-text-dim">{wakesLabel(row.snoozed_until, Date.now())}</span>}
             {pending && <PendingMark />}
           </span>
+          {/* Compact, how long an active one has run, at the head's end as a Completed entry's days (hover actions cover it). */}
+          {row.status === "active" && (
+            <span data-priority-days hidden={!compact || undefined} className="shrink-0 whitespace-nowrap pl-3 text-meta tabular-nums text-sol-text-dim">{durationLabel(ongoingDays(row, Date.now()))}</span>
+          )}
           {!renaming && (
             <span data-head-actions className={HEAD_ACTIONS}>
               {row.mine && row.status === "active" && <ClearFinished model={model} />}
@@ -164,7 +173,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
  * the row's ⋯ says it too, for a finger). On the owner's desktop list it is a
  * drag handle, and the arrow keys step it.
  */
-function Rank({ row, drag }: { row: PriorityRow; drag?: RankDrag }) {
+function Rank({ row, drag, layout }: { row: PriorityRow; drag?: RankDrag; layout: ListLayout }) {
   const writes = usePriorityWrites();
   // A step down moves this row's <li> in the DOM, and Chrome drops the focus of an element moved that way: put it back once the move paints.
   const stepped = useRef(false);
@@ -175,7 +184,8 @@ function Rank({ row, drag }: { row: PriorityRow; drag?: RankDrag }) {
   }, [row.rank, row.short_id]);
   const why = rankProvenance(row);
   const said = row.rank == null ? undefined : `#${row.rank}${why ? ` · ${why}` : ""}`;
-  if (!drag || row.rank == null) return <span className={C_RANK} title={said} data-rank={row.rank ?? undefined} data-rank-source={row.rank == null ? undefined : row.rank_source}>{row.rank ?? ""}</span>;
+  const badge = row.rank == null ? null : <span className={cn(RANK_BADGE, RANK_SIZE[layout])}>{row.rank}</span>;
+  if (!drag || row.rank == null) return <span className={C_RANK} title={said} data-rank={row.rank ?? undefined} data-rank-source={row.rank == null ? undefined : row.rank_source}>{badge}</span>;
   return (
     <button
       type="button"
@@ -197,7 +207,7 @@ function Rank({ row, drag }: { row: PriorityRow; drag?: RankDrag }) {
       }}
       className={cn(C_RANK, TOUCH_AREA, "-mx-1 cursor-grab rounded px-1 hover:bg-sol-bg-alt hover:text-sol-text active:cursor-grabbing")}
     >
-      {row.rank}
+      {badge}
     </button>
   );
 }
