@@ -18,6 +18,7 @@ Otherwise, your first turns are the most important ones you will spend. Take the
 1. **Research what already exists.** Read it, don't skim it:
    - everything already under it: its tasks, plans and calls, and the newest 15 of its sessions (\`cast priorities show {id}\`);
    - earlier work on the same result that was filed elsewhere or never filed (\`cast search\`, \`cast context\`, \`cast task ls -q\`, \`cast plan ls -q\`);
+   - what was said about it on recent calls, filed under it or not: list them (\`cast calls\`), and read the transcripts of the ones that touch it (\`cast call <id> --transcript\`);
    - the code and systems it touches.
 
    Go past those only when something you read points there. Note what was tried, what was decided, and what was dropped.

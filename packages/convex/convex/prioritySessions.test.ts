@@ -110,6 +110,21 @@ describe("cast priorities tell", () => {
     expect(m.content).toContain("beta is done when ten people use it");
   });
 
+  test("a machine the owner named takes the session, even one reserved; unnamed again, the always-on pick does", async () => {
+    const w = await world();
+    await w.t.run((ctx: any) => ctx.db.insert("devices", { user_id: w.ada, device_id: "dev-home", label: "home", platform: "darwin", reserved_for: "home server", last_seen: NOW, created_at: NOW } as any));
+    const setHost = (internal as any).prioritySessions.setHost;
+    expect(await w.t.mutation(setHost, { userId: w.ada, device: "home" })).toEqual({ device_id: "dev-home", dry_run: true });
+    expect((await w.t.run((ctx: any) => ctx.db.get(w.ada))).priority_session_device_id).toBeUndefined();
+    await w.t.mutation(setHost, { userId: w.ada, device: "home", apply: true });
+    const res = await w.tell(ADA, {});
+    const conv: any = await w.t.run((ctx: any) => ctx.db.get(res.session.conversation_id));
+    expect(conv.owner_device_id).toBe("dev-home");
+    await w.t.mutation(setHost, { userId: w.ada, device: null, apply: true });
+    expect((await w.t.run((ctx: any) => ctx.db.get(w.ada))).priority_session_device_id).toBeUndefined();
+    await expect(w.t.mutation(setHost, { userId: w.ada, device: "nowhere" })).rejects.toThrow(/Unknown device/);
+  });
+
   test("with no session, it spawns one: persistent, private, Opus on the always-on host, filed under it at person strength, its brief first", async () => {
     const w = await world();
     const res = await w.tell(ADA, {});
