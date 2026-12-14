@@ -323,9 +323,10 @@ function newProjectFor(s: { drafts: Record<string, any>; pendingMessages: Record
   return { title: promptTitle(text) || "New project", client_key: newProjectKeyOf(stubId), ...(description ? { description } : {}), ...(team ? { team_id: team } : {}) };
 }
 
+// The title the server stores at create (convex lib/provisionalTitle), so the
+// stub and the row that supersedes it carry one name.
 function stubTitle(agentType: string, firstMessage?: string): string {
-  if (!isHostedAgentType(agentType)) return "New session";
-  return promptTitle(firstMessage) || "New conversation";
+  return promptTitle(firstMessage) || (isHostedAgentType(agentType) ? "New conversation" : "New session");
 }
 import { defaultAgentType } from "../lib/defaultAgent";
 import { retryHostedStart } from "../lib/startHostedConversation";
@@ -1635,6 +1636,8 @@ export type SessionDecisionItem = {
   /** Whether it sits in the viewer's own queue (convex decisionRowsForViewer). A row the team's line decisions
    *  brought in that is not the viewer's says false; the queue surfaces read inViewerQueue. */
   in_queue?: boolean;
+  /** When the viewer's snooze ends (convex sessionDecisions.snooze): out of their queue until then; null when not snoozed. */
+  snoozed_until?: number | null;
   /** The workspace the team's line decisions read it from (sessionDecisions.listOpenForLines); that feed prunes by it. */
   line_workspace?: string;
   /** A line decision's problem: the worst finding's severity, 1 to 10, when a judge scored one. */

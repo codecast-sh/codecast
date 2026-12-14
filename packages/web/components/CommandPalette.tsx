@@ -230,7 +230,7 @@ import { pickWhoRows, type PalettePickExtra, type PalettePickKind, type PaletteP
 import { Button } from "./ui/button";
 
 const api = _api as any;
-import { SESSION_SNOOZE_CHOICES, sessionSnoozeUntil, type SessionSnoozeKey } from "@codecast/shared/contracts";
+import { SNOOZE_CHOICES, snoozeUntil, type SnoozeKey } from "@codecast/shared/contracts";
 import { hoverFocus } from "../shortcuts/focusSource";
 import { SwitchReview, type SwitchLedger } from "./consequential/ConsequentialSwitch";
 import { killReviewOf } from "./consequential/killReview";
@@ -636,7 +636,7 @@ export function ActionSubmenu({
 
   const items = useMemo(() => {
     const q = search.toLowerCase();
-    if (mode === "snooze") return SESSION_SNOOZE_CHOICES.filter((item) => item.label.includes(q)).map((item) => ({ ...item, icon: Clock }));
+    if (mode === "snooze") return SNOOZE_CHOICES.filter((item) => item.label.includes(q)).map((item) => ({ ...item, icon: Clock }));
     // A character is picked by typing what sets the face apart (or a name to give them), so
     // the whole set is one keystroke away without a grid to arrow around.
     if (mode === "character") {
@@ -903,7 +903,7 @@ export function ActionSubmenu({
       return;
     }
     if (mode === "snooze") {
-      const until = sessionSnoozeUntil(item.key as SessionSnoozeKey);
+      const until = snoozeUntil(item.key as SnoozeKey);
       undoAsOne(`Snoozed ${counted(targets.length, "session")}`, () => {
         for (const target of targets) useInboxStore.getState().snoozeSession(target._id, until);
       });

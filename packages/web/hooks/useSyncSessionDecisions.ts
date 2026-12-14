@@ -17,8 +17,8 @@ const api = _api as any;
 // way (convex decisionRowsForViewer), each prunes only the rows it answers
 // for, and `in_queue` says which rows are the viewer's own (inViewerQueue).
 
-/** The queue feed answers for every row in the viewer's queue, and for one it holds there but for its ended session. */
-const QUEUE_SYNC = { isDelta: true, pruneAbsentScope: (r: SessionDecisionItem) => r.in_queue !== false || r.asker_ended === true };
+/** The queue feed answers for every row in the viewer's queue, for one it holds there but for its ended session, and for one the viewer snoozed. */
+export const QUEUE_SYNC = { isDelta: true, pruneAbsentScope: (r: SessionDecisionItem) => r.in_queue !== false || r.asker_ended === true || !!r.snoozed_until };
 
 // useQueryNoThrow because the queue only enriches the inbox — the app must
 // keep rendering if the function is missing (deploy gap) or errors.
