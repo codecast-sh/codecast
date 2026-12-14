@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import {
-  Animated, Easing, Keyboard, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, StyleSheet,
+  Animated, Easing, Keyboard, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet,
   View, useWindowDimensions,
 } from 'react-native';
+import { snoozeAt, snoozeAtLabel, snoozeDay } from '@codecast/shared/contracts/snooze';
+import { monthCells, SNOOZE_TIMES } from '@/lib/snoozePick';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from 'expo-haptics';
@@ -106,7 +108,9 @@ function PopupView({ popup }: { popup: Popup & { id: number } }) {
           >
             {popup.kind === 'alert'
               ? <DialogBody title={popup.title} message={popup.message} buttons={popup.buttons} leave={leave} />
-              : <PromptBody popup={popup} leave={leave} />}
+              : popup.kind === 'date'
+                ? <DateBody popup={popup} leave={leave} />
+                : <PromptBody popup={popup} leave={leave} />}
           </Animated.View>
         </KeyboardAvoidingView>
       )}
@@ -263,7 +267,78 @@ function PromptBody({ popup, leave }: { popup: Extract<Popup, { kind: 'prompt' }
   );
 }
 
+const WEEKDAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+
+/** A month calendar (no day before today) and a row of time chips; No time wakes at 9 AM. Its button names the wake time it sets. */
+function DateBody({ popup, leave }: { popup: Extract<Popup, { kind: 'date' }>; leave: (then?: () => void) => void }) {
+  const Theme = useTheme();
+  const [now] = useState(() => Date.now());
+  const today = snoozeDay(now);
+  const [month, setMonth] = useState(() => { const d = new Date(now); return { y: d.getFullYear(), m: d.getMonth() }; });
+  const [day, setDay] = useState<string | null>(null);
+  const [time, setTime] = useState<string | null>(null);
+  const at = day ? snoozeAt(day, time) : null;
+  const until = at != null && at > Date.now() ? at : null;
+  const dayOf = (d: number) => `${month.y}-${String(month.m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const shift = (by: number) => setMonth(({ y, m }) => { const d = new Date(y, m + by, 1); return { y: d.getFullYear(), m: d.getMonth() }; });
+  const atFirstMonth = dayOf(1) <= today;
+  const confirm: AlertButton = { text: until ? `Snooze until ${snoozeAtLabel(until, now)}` : at != null ? 'That time has passed' : 'Pick a day', onPress: () => { if (until) popup.onPick(until); } };
+  const chip = (key: string, label: string, value: string | null) => {
+    const on = time === value;
+    return (
+      <Pressable key={key} onPress={() => setTime(value)} style={({ pressed }) => [styles.chip, on && { backgroundColor: Theme.text, borderColor: Theme.text }, pressed && styles.pressed]} accessibilityRole="button" accessibilityState={{ selected: on }}>
+        <Text style={[styles.chipLabel, on && { color: Theme.bg }]}>{label}</Text>
+      </Pressable>
+    );
+  };
+  return (
+    <DialogBody title={popup.title} buttons={[{ text: 'Cancel', style: 'cancel' }, confirm]} leave={leave} disabled={(b) => b === confirm && !until}>
+      <View style={styles.monthRow}>
+        <Pressable onPress={() => shift(-1)} disabled={atFirstMonth} hitSlop={8} style={[styles.monthArrow, atFirstMonth && { opacity: 0.25 }]} accessibilityLabel="Previous month">
+          <Feather name="chevron-left" size={20} color={Theme.text} />
+        </Pressable>
+        <Text style={styles.monthLabel}>{new Date(month.y, month.m, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}</Text>
+        <Pressable onPress={() => shift(1)} hitSlop={8} style={styles.monthArrow} accessibilityLabel="Next month">
+          <Feather name="chevron-right" size={20} color={Theme.text} />
+        </Pressable>
+      </View>
+      <View style={styles.grid}>
+        {WEEKDAYS.map((w, i) => <Text key={`w${i}`} style={styles.weekday}>{w}</Text>)}
+        {monthCells(month.y, month.m).map((d, i) => {
+          if (d == null) return <View key={`c${i}`} style={styles.cell} />;
+          const value = dayOf(d);
+          const past = value < today;
+          const on = value === day;
+          return (
+            <Pressable key={`c${i}`} disabled={past} onPress={() => setDay(value)} style={styles.cell} accessibilityRole="button" accessibilityState={{ selected: on, disabled: past }} accessibilityLabel={value}>
+              <View style={[styles.dayDot, on && { backgroundColor: Theme.text }, value === today && !on && { borderWidth: 1, borderColor: Theme.border }]}>
+                <Text style={[styles.dayLabel, past && { color: Theme.textMuted0 }, on && { color: Theme.bg, fontWeight: '700' }]}>{d}</Text>
+              </View>
+            </Pressable>
+          );
+        })}
+      </View>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chips} contentContainerStyle={styles.chipsRow}>
+        {chip('none', 'No time', null)}
+        {SNOOZE_TIMES.map((t) => chip(t.value, t.label, t.value))}
+      </ScrollView>
+    </DialogBody>
+  );
+}
+
 const styles = themedStyles((Theme) => StyleSheet.create({
+  monthRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: Spacing.md },
+  monthArrow: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  monthLabel: { fontSize: 15, fontWeight: '600', color: Theme.text },
+  grid: { flexDirection: 'row', flexWrap: 'wrap' },
+  weekday: { width: `${100 / 7}%`, textAlign: 'center', fontSize: 12, color: Theme.textMuted, paddingVertical: 4 },
+  cell: { width: `${100 / 7}%`, height: 44, alignItems: 'center', justifyContent: 'center' },
+  dayDot: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  dayLabel: { fontSize: 15, color: Theme.text },
+  chips: { marginTop: Spacing.md, flexGrow: 0 },
+  chipsRow: { gap: Spacing.sm },
+  chip: { height: 36, paddingHorizontal: Spacing.md, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: Theme.bgAlt, borderWidth: StyleSheet.hairlineWidth, borderColor: Theme.border },
+  chipLabel: { fontSize: 14, color: Theme.text },
   backdrop: { backgroundColor: 'rgba(0, 0, 0, 0.42)' },
   sheetSlot: { flex: 1, justifyContent: 'flex-end' },
   dialogSlot: { flex: 1, alignItems: 'center', justifyContent: 'center' },

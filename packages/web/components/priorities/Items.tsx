@@ -60,7 +60,7 @@ const SMALL = "inline-flex min-h-6 items-center gap-1 rounded px-1 -ml-1 text-me
  * Memoized: its model is the same object while the row has nothing new to
  * draw (hooks/usePriorityModels useRowModels).
  */
-export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, page = false }: {
+export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, page = false, quiet = false }: {
   model: PriorityModel;
   /** The keyboard focus's key when it is on one of these items. */
   kbFocus?: string;
@@ -68,6 +68,8 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
   focusSession?: string | null;
   /** A priority's own page: nothing folds; low-priority tasks follow the open items quiet, and the completed ones draw as a timeline. */
   page?: boolean;
+  /** Every line quiet (a completed priority's leftovers on the Completed timeline): its titles dimmed, its marks at full strength. */
+  quiet?: boolean;
 }) {
   const { row, open, low, done } = model;
   // Its own clock for the lines' ages, re-rendering only when one of them would read differently.
@@ -75,8 +77,8 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
   const holds = (list: readonly ItemLine[]) => !!focusSession && list.some((d) => d.id === focusSession || d.short_id === focusSession);
   const [doneOpen, setDoneOpen] = useState(() => holds(done));
   const [lowOpen, setLowOpen] = useState(() => holds(low));
-  const line = (item: ItemLine, quiet?: boolean, dated?: boolean) => (
-    <ItemRow key={`${item.kind}:${item.id}`} item={item} now={now} owner={row.mine} quiet={quiet || (item.kind === "session" && !onCriticalPath(item))} dated={dated} kbFocus={kbFocus === itemFocusKey(row.short_id, item.short_id) ? kbFocus : undefined} focused={!!focusSession && (item.id === focusSession || item.short_id === focusSession)} />
+  const line = (item: ItemLine, dim?: boolean, dated?: boolean) => (
+    <ItemRow key={`${item.kind}:${item.id}`} item={item} now={now} owner={row.mine} quiet={quiet || dim || (item.kind === "session" && !onCriticalPath(item))} dated={dated} kbFocus={kbFocus === itemFocusKey(row.short_id, item.short_id) ? kbFocus : undefined} focused={!!focusSession && (item.id === focusSession || item.short_id === focusSession)} />
   );
   const quietLine = (item: ItemLine) => line(item, true);
   const cut = !!(row.items_cut || row.items_partial);
