@@ -2,12 +2,12 @@
 // codecast's and Union's do (needs, job outputs feeding an `if:`, a matrix, a local composite action, event and
 // matrix conditions, a darwin job, a secret, verify reading needs.*.result), run for a push and for a pull request.
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseCiConfig, type CiConfig } from "@codecast/shared/contracts/ciConfig";
 import { runCi } from "./command.js";
-import { LocalExecutor, sh } from "./executor.js";
+import { LocalExecutor, sh, sweepStaleHomes } from "./executor.js";
 import { Masker, maskForms, mask } from "./mask.js";
 import { runCommit } from "./run.js";
 import { jobHash, parseCommandFile, runConclusion, runnerCpus, runnerName } from "./runRules.js";
@@ -165,6 +165,17 @@ describe("a commit's CI, run from its own ci.yml", () => {
 });
 
 describe("the pieces", () => {
+  test("a run's start removes HOMEs older than any live run, and leaves fresh ones and other folders", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "castci-sweep-"));
+    const old = path.join(dir, "castci-home-old"), fresh = path.join(dir, "castci-home-fresh"), other = path.join(dir, "other-old");
+    for (const d of [old, fresh, other]) mkdirSync(path.join(d, "cache"), { recursive: true });
+    const hoursAgo = new Date(Date.now() - 7 * 60 * 60 * 1000);
+    for (const d of [old, other]) utimesSync(d, hoursAgo, hoursAgo);
+    expect(sweepStaleHomes(dir)).toEqual([old]);
+    expect([old, fresh, other].map((d) => existsSync(d))).toEqual([false, true, true]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   test("a runner removes the temp HOME it made, and keeps one it was handed", () => {
     const made = new LocalExecutor(config());
     expect(existsSync(made.home)).toBe(true);

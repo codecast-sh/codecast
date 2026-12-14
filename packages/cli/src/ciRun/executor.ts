@@ -428,6 +428,29 @@ function installedTool(root: string, version: string, valid: RegExp, binName: st
   return bin;
 }
 
+/** Longer than any local run lives (the change flow stops Local CI at 30 minutes), so a HOME this old is no live run's. */
+export const STALE_HOME_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Removes the castci-home-* folders under `dir` older than `maxAgeMs`: the HOMEs of runs that were killed, cancelled or
+ * timed out before dispose() ran, a few GB each.
+ */
+export function sweepStaleHomes(dir: string = os.tmpdir(), maxAgeMs = STALE_HOME_MS, now = Date.now()): string[] {
+  const removed: string[] = [];
+  let names: string[] = [];
+  try { names = readdirSync(dir); } catch { return removed; }
+  for (const name of names) {
+    if (!name.startsWith("castci-home-")) continue;
+    const full = path.join(dir, name);
+    try {
+      if (now - statSync(full).mtimeMs < maxAgeMs) continue;
+      rmSync(full, { recursive: true, force: true });
+      removed.push(full);
+    } catch { /* another run took it, or it is not ours to remove */ }
+  }
+  return removed;
+}
+
 /** A runner's environment on the person's own machine: a temp HOME, no walls. */
 export class LocalExecutor implements Executor {
   readonly sandboxed = false;
@@ -440,6 +463,7 @@ export class LocalExecutor implements Executor {
   private readonly ownsHome: boolean;
   constructor(readonly config: CiConfig, root?: string) {
     this.ownsHome = !root;
+    if (this.ownsHome) sweepStaleHomes();
     this.home = root ?? mkdtempSync(path.join(os.tmpdir(), "castci-home-"));
     this.os = process.platform === "darwin" ? "darwin" : "linux";
   }
