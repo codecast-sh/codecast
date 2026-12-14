@@ -25,6 +25,11 @@ jobs = ["build"]
 vault = "r2-endpoint"
 jobs = ["build"]
 
+# Read access to github.com/ashot/imsg, for the imsg packages/cli/scripts/imsg-source-ref pins (a read-only deploy key).
+[secrets.IMSG_DEPLOY_KEY]
+vault = "imsg-deploy-key"
+jobs = ["build"]
+
 # Signing happens on Ashot's Main Mac with the identity in its login keychain (sd-5228): the certificate never leaves
 # it, so no signing secret is granted here, and the workflow's codecast branch uses that keychain in place of importing
 # one. The driver hands finalize the builder's manifest and when its uploads began.
