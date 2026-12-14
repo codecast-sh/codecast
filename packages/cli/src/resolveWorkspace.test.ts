@@ -77,11 +77,13 @@ describe("READS may default", () => {
     });
   });
 
-  test("inside a session stamped with one of your teams, that team wins over the pointer", () => {
+  test("inside a session, its own workspace wins over the pointer", () => {
     expect(resolveWorkspaceForRead(roster(), undefined, `team:${ACME}`)).toEqual({ kind: "team", teamId: ACME, name: "Acme" });
-    // --team still wins; a personal stamp, an unknown team or no session falls back to the pointer.
+    // A personal session (~/.claude) reads personal, whatever team the person last looked at.
+    expect(resolveWorkspaceForRead(roster(), undefined, "personal")).toEqual({ kind: "personal" });
+    // --team still wins; an unknown team or no session falls back to the pointer.
     expect(resolveWorkspaceForRead(roster(), "Codecast Labs", `team:${ACME}`)).toMatchObject({ teamId: CODECAST });
-    expect(resolveWorkspaceForRead(roster(), undefined, "personal")).toMatchObject({ teamId: CODECAST });
+    expect(resolveWorkspaceForRead(roster(), "Codecast Labs", "personal")).toMatchObject({ teamId: CODECAST });
     expect(resolveWorkspaceForRead(roster(), undefined, "team:k57someoneelsesteam000000000000")).toMatchObject({ teamId: CODECAST });
     expect(resolveWorkspaceForRead(roster(), undefined, null)).toMatchObject({ teamId: CODECAST });
   });

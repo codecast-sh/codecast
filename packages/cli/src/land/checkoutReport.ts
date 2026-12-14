@@ -24,13 +24,13 @@ import {
   toldOf, type CheckoutLevel, type CheckoutReport, type CheckoutSession, type CheckoutTold,
 } from "@codecast/shared/contracts/checkouts";
 import { defaultConfigDir } from "../config/configDir.js";
+import { claudeProjectDirName } from "../projectPathResolver.js";
+import { getAllSyncRecords } from "../syncLedger.js";
 import { gitTry } from "../wipSnapshot.js";
-import { attributeEdits, isMidTurn, type Attribution } from "./attribute.js";
+import { attributeEdits, isMidTurn, relIn, type Attribution } from "./attribute.js";
 import { heldBrief, type SendBrief } from "./levelConflicts.js";
 import { isTransientSkip, type LevelSweepOutcome } from "./levelSweep.js";
 import { attributionSince, upstreamRef } from "./shipCheckout.js";
-import { RUN_OPTIONS } from "@codecast/shared/contracts/commandRun";
-import { shellArg } from "@codecast/shared/contracts/shellWords";
 
 type Post = (urlPath: string, body: Record<string, unknown>) => Promise<any>;
 
@@ -47,8 +47,8 @@ type Episode = { key: string; files: string[]; reason: string; since: number; to
   seen?: Record<string, number>;
   /** The files each reader has been told of (by conversation, "" for the finding): told again only about one it was not. */
   toldFiles?: Record<string, string[]>;
-  /** When the checkout's person was asked (askOwner), and the card: once an episode. */
-  owner?: { at: number; decision: string | null } };
+  /** When the clearing agent was started (startClearer), and its session: once an episode. `decision` is an older daemon's card. */
+  owner?: { at: number; agent?: string | null; decision?: string | null } };
 
 /** The last grouping of a root's uncommitted paths, kept while the same paths stay dirty (attribution reads every transcript). */
 type Grouped = { sig: string; at: number; uncommitted: CheckoutReport["uncommitted"] };
@@ -231,21 +231,18 @@ export function listFile(r: Pick<CheckoutReport, "device_id" | "path">, who: str
 export const LEVEL_SEND_BACKOFF_MAX_MS = 60 * 60_000;
 
 /**
- * How long a level may stay held before the checkout's person is asked. The writers hear first (LEVEL_STUCK_FILE_MS),
+ * How long a level may stay held before an agent is started to clear it. The writers hear first (LEVEL_STUCK_FILE_MS),
  * but they are often finished sessions, and the finding for the rest reached nobody: one held file kept a checkout
  * 723 commits behind for 16 days (ct-110113).
  */
 export const LEVEL_OWNER_MS = 60 * 60_000;
 
-/** The attempts key for the person's card. */
+/** The attempts key for the clearing agent's start. */
 const OWNER = "owner";
+/** Marks an episode that has logged finding no session to nest the clearing agent under. */
+const OWNER_NOBODY = "owner:nobody";
 
-const hoursSince = (since: number, now: number) => {
-  const h = Math.floor((now - since) / 3_600_000);
-  return h >= 48 ? `${Math.floor(h / 24)} days` : h === 1 ? "an hour" : `${h} hours`;
-};
-
-/** The brief of the agent the card's Yes starts in the checkout. */
+/** The brief of the agent started in the checkout to clear the held files. */
 export function ownerBrief(root: string, upstream: string | null, files: string[], list: string): string {
   const main = upstream ?? "origin/main";
   return [
@@ -256,52 +253,76 @@ export function ownerBrief(root: string, upstream: string | null, files: string[
   ].join("\n\n");
 }
 
-/** What the episode has done about the held files so far, as the card says it: only what its record shows. */
-export function whyStill(level: Extract<CheckoutLevel, { state: "stuck" }>, attribution: Pick<Attribution, "owners">): string {
-  const told = new Set(level.told.flatMap((t) => (t.to === "session" ? [t.conversation_id] : [])));
-  const asked = level.files.filter((f) => { const c = attribution.owners.get(f)?.conversationId; return !!c && told.has(c); }).length;
-  const rest = level.files.length - asked;
-  const parts = [
-    asked === level.files.length && asked === 1 ? "The session that wrote it was asked to settle it and has not."
-      : asked === level.files.length ? "The sessions that wrote them were asked to settle them and have not."
-      : asked ? `For ${asked} of them, the sessions that wrote them were asked to settle them and have not.` : "",
-    rest ? `${rest === level.files.length ? (rest === 1 ? "It has" : "They have") : `The other ${rest} ${rest === 1 ? "has" : "have"}`} no session that could be asked: none wrote ${rest === 1 ? "it" : "them"}, or the one that did could not be reached.` : "",
-  ];
-  return parts.filter(Boolean).join(" ");
-}
-
 /**
- * Ask the checkout's person about a level held past LEVEL_OWNER_MS: one card whose Yes starts an agent in the checkout
- * that sorts the held files out (ownerBrief). It hangs on the session that last wrote a held file, else on the newest
- * session with work in the checkout, whose machine and folder the Yes runs in; with neither there is no session to
- * ask from and the Deploys page's stuck row stands. Returns the decision, or null when there was nobody to ask from.
+ * Clear a level held past LEVEL_OWNER_MS: start one agent in the checkout, briefed (ownerBrief) to save every held edit
+ * as a patch and take main's version, leaving a still-working writer's file to it. Nothing is lost, so no person is
+ * asked. The agent nests under the session that last wrote a held file, else the newest session with work in the
+ * checkout, else the newest session that worked in the checkout at all (newestSessionOnMachine), so its result reaches
+ * a session and not anyone's inbox. A checkout left behind by sessions long gone is the one most in need of clearing,
+ * so it is never skipped for want of a writer. Returns the agent's session, or null when no session on this machine
+ * worked in the checkout to nest it under.
  */
-export async function askOwner(post: Post, report: CheckoutReport, level: Extract<CheckoutLevel, { state: "stuck" }>, attribution: Pick<Attribution, "owners">, opts: { now: number; host?: string; dir?: string }): Promise<{ decision: string | null } | null> {
+export async function startClearer(post: Post, report: CheckoutReport, level: Extract<CheckoutLevel, { state: "stuck" }>, attribution: Pick<Attribution, "owners">, opts: { dir?: string; newestSession?: (root: string) => string | null } = {}): Promise<{ agent: string | null } | null> {
   const writers = level.files.map((f) => attribution.owners.get(f)).filter((w): w is NonNullable<typeof w> => !!w).sort((a, b) => b.lastActivity - a.lastActivity);
-  const session = writers[0]?.sessionId ?? report.uncommitted.sessions[0]?.session_id ?? null;
-  if (!session) return null;
+  const parent = writers[0]?.sessionId ?? report.uncommitted.sessions[0]?.session_id ?? (opts.newestSession ?? newestSessionOnMachine)(report.path);
+  if (!parent) return null;
   const list = listFile(report, OWNER, opts.dir);
   fs.mkdirSync(path.dirname(list), { recursive: true });
   fs.writeFileSync(list, `${level.files.join("\n")}\n`);
-  const host = opts.host ?? os.hostname();
   const repo = report.repository.split("/").pop() ?? report.repository;
-  const n = level.files.length;
-  const files = n === 1 ? "a file" : `${n} files`;
-  const shown = level.files.slice(0, 8).map((f) => `- \`${f}\``).join("\n") + (n > 8 ? `\n- and ${n - 8} more` : "");
-  const result = await post("/cli/decide", {
-    session_id: session,
-    question: `Your ${repo} checkout on ${host} has been stuck behind main for ${hoursSince(level.since, opts.now)}. Start an agent there to clear the ${n === 1 ? "file" : "files"} holding it?`,
-    context_md: [
-      `**What happened.** Since ${new Date(level.since).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}, ${report.path} has not moved onto main, because ${files} with uncommitted edits ${n === 1 ? "does" : "do"} not merge with main's newer version${report.behind ? `. It is ${report.behind.toLocaleString("en-US")} commits behind, and every session working there reads that old code` : ""}:\n${shown}`,
-      `**Why it needs you.** ${whyStill(level, attribution)}`,
-      `**The choice.** Yes starts an agent in that checkout. Where an edit already shipped it takes main's version; it asks any writer still working to settle its own file, and saves every other edit as a patch file in the repository's git folder before taking main's. Then it moves the checkout onto main. Not now leaves it stuck; it stays on the Deploys page.`,
-    ].join("\n\n"),
-    options: RUN_OPTIONS.map((o) => ({ ...o })),
-    run: `spawn -C ${shellArg(report.path)} -- ${shellArg(ownerBrief(report.path, report.upstream, level.files, list))}`,
-    blocking: true,
-    kind: "single",
+  const result = await post("/cli/spawn", {
+    prompt: ownerBrief(report.path, report.upstream, level.files, list),
+    project_path: report.path,
+    git_root: report.path,
+    title: `Clear the ${level.files.length === 1 ? "file" : "files"} holding ${repo} behind main`,
+    parent_session: parent,
+    device: report.device_id,
   });
-  return { decision: typeof result?.short_id === "string" ? result.short_id : typeof result?.id === "string" ? result.id : null };
+  return { agent: typeof result?.short_id === "string" ? result.short_id : typeof result?.conversation_id === "string" ? result.conversation_id : null };
+}
+
+/**
+ * The newest session this machine's daemon syncs that worked in `root`: its folder, a folder under it or one of its
+ * worktrees (`.codecast/worktrees/...`). A session elsewhere on the machine is never picked, since the clearing agent
+ * reports to it. A project dir's name only narrows the candidates: it maps `/` and `-` alike, so `~/code/sit-data`
+ * shares `~/code/sit`'s prefix; each is confirmed by the folder its transcript records.
+ */
+export function newestSessionOnMachine(root: string): string | null {
+  const name = claudeProjectDirName(root);
+  const candidates = Object.entries(getAllSyncRecords())
+    .filter(([file, record]) => {
+      if (!record.conversationId || file.includes(`${path.sep}subagents${path.sep}`)) return false;
+      const dir = path.basename(path.dirname(file));
+      return dir === name || dir.startsWith(`${name}-`);
+    })
+    .sort(([, a], [, b]) => b.lastSyncedAt - a.lastSyncedAt);
+  for (const [file, record] of candidates) {
+    const cwd = transcriptCwd(file);
+    if (cwd && (samePath(cwd, root) || relIn(root, cwd) !== null)) return record.sourceGeneration?.sessionId ?? path.basename(file).replace(/\.jsonl$/, "");
+  }
+  return null;
+}
+
+/** The folder a transcript records its session working in: the first line in its head that carries a `cwd`. */
+function transcriptCwd(file: string): string | null {
+  let head = "";
+  try {
+    const fd = fs.openSync(file, "r");
+    try {
+      const buf = Buffer.alloc(256 * 1024);
+      head = buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, 0)).toString("utf-8");
+    } finally { fs.closeSync(fd); }
+  } catch { return null; }
+  for (const line of head.split("\n")) {
+    if (!line.includes('"cwd"')) continue;
+    try { const cwd = JSON.parse(line)?.cwd; if (typeof cwd === "string" && cwd) return cwd; } catch { /* a line cut at the head's end */ }
+  }
+  return null;
+}
+
+function samePath(a: string, b: string): boolean {
+  if (path.resolve(a) === path.resolve(b)) return true;
+  try { return fs.realpathSync(a) === fs.realpathSync(b); } catch { return false; }
 }
 
 /** After the n-th failed send to one reader, the wait before the next: 1, 2, 4 ... minutes, at most LEVEL_SEND_BACKOFF_MAX_MS. */
@@ -388,7 +409,7 @@ export async function tellWriters(deps: { post: Post; sendBrief: SendBrief }, re
  * After a sweep: each root's level state moved on, a stuck episode past LEVEL_STUCK_FILE_MS filed once, and every
  * checkout whose report changed sent (checkouts.report). Roots no longer on disk are reported gone.
  */
-export async function reportCheckouts(outcomes: LevelSweepOutcome[], deps: { post: Post; sendBrief: SendBrief; deviceId: string; repositoryOf: (root: string) => string | null; now?: number; log?: (line: string) => void; stateFile?: string; host?: string; budgetMs?: number; askDir?: string }): Promise<{ sent: number; filed: number }> {
+export async function reportCheckouts(outcomes: LevelSweepOutcome[], deps: { post: Post; sendBrief: SendBrief; deviceId: string; repositoryOf: (root: string) => string | null; now?: number; log?: (line: string) => void; stateFile?: string; host?: string; budgetMs?: number; askDir?: string; newestSession?: (root: string) => string | null }): Promise<{ sent: number; filed: number }> {
   const now = deps.now ?? Date.now();
   const passEnds = Date.now() + (deps.budgetMs ?? REPORT_BUDGET_MS);
   const left = () => Math.max(0, passEnds - Date.now());
@@ -445,28 +466,28 @@ export async function reportCheckouts(outcomes: LevelSweepOutcome[], deps: { pos
         if (!(e instanceof DeferFiling)) log(`[LEVEL] ${o.root}: could not file the stuck level: ${(e as Error)?.message ?? e}`);
       }
     }
-    // Held past LEVEL_OWNER_MS: the checkout's person hears, once an episode.
+    // Held past LEVEL_OWNER_MS: an agent is started to clear it, once an episode.
     const held = next.state.stuck;
     if (level.state === "stuck" && held && !held.owner && now - level.since >= LEVEL_OWNER_MS && "result" in o && report.head_sha === o.result.from && now >= (held.attempts?.[OWNER]?.next ?? 0)) {
       try {
+        // A partial read still names a session to nest under, so a checkout whose transcripts never finish reading (one
+        // stuck for weeks) is not skipped for it: the agent saves every held edit, whoever wrote it.
         const attribution = read.attribution ?? await attributeInSlices(o.root, level.files, now, left());
-        if (attribution.partial) throw new DeferFiling();
-        // The report's level, with whoever this pass told.
-        const asked = await askOwner(deps.post, report, report.level.state === "stuck" ? report.level : level, attribution, { now, host: deps.host, dir: deps.askDir });
-        if (asked) {
-          next.state.stuck = { ...held, owner: { at: now, decision: asked.decision } };
-          log(`[LEVEL] ${o.root}: stuck since ${new Date(level.since).toISOString()} on ${level.files.length} file(s); asked its person${asked.decision ? ` (${asked.decision})` : ""}`);
+        const started = await startClearer(deps.post, report, level, attribution, { dir: deps.askDir, newestSession: deps.newestSession });
+        if (started) {
+          next.state.stuck = { ...held, owner: { at: now, agent: started.agent } };
+          log(`[LEVEL] ${o.root}: stuck since ${new Date(level.since).toISOString()} on ${level.files.length} file(s); started an agent to clear it${started.agent ? ` (${started.agent})` : ""}`);
         } else {
-          // No session to ask from yet: look again later, not every pass (each look reads transcripts).
+          // No session on this machine worked in it yet: look again later, not every pass (each look reads transcripts).
+          // Said once an episode, under its own key: the owner's backoff count also counts failed starts.
           const n = (held.attempts?.[OWNER]?.n ?? 0) + 1;
-          next.state.stuck = { ...held, attempts: { ...(held.attempts ?? {}), [OWNER]: { n, next: now + levelSendBackoffMs(n) } } };
+          if (!held.attempts?.[OWNER_NOBODY]) log(`[LEVEL] ${o.root}: stuck since ${new Date(level.since).toISOString()}; no session on this machine worked in it to start a clearing agent under`);
+          next.state.stuck = { ...held, attempts: { ...(held.attempts ?? {}), [OWNER]: { n, next: now + levelSendBackoffMs(n) }, [OWNER_NOBODY]: { n: 1, next: 0 } } };
         }
       } catch (e) {
-        if (!(e instanceof DeferFiling)) {
-          const n = (held.attempts?.[OWNER]?.n ?? 0) + 1;
-          next.state.stuck = { ...held, attempts: { ...(held.attempts ?? {}), [OWNER]: { n, next: now + levelSendBackoffMs(n) } } };
-          log(`[LEVEL] ${o.root}: could not ask its person: ${(e as Error)?.message ?? e}`);
-        }
+        const n = (held.attempts?.[OWNER]?.n ?? 0) + 1;
+        next.state.stuck = { ...held, attempts: { ...(held.attempts ?? {}), [OWNER]: { n, next: now + levelSendBackoffMs(n) } } };
+        log(`[LEVEL] ${o.root}: could not start an agent to clear it: ${(e as Error)?.message ?? e}`);
       }
     }
     const hash = checkoutHash(report);

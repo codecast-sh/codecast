@@ -14,8 +14,8 @@ import { useInboxStore } from "../../store/inboxStore";
 import { rankTitle, workspaceMarkOf, type PriorityRankLabel } from "../../store/priorityOrder";
 
 /**
- * On a session card filed under one of the viewer's priorities: the target,
- * its rank and title ("◎ #2 Trusted evals", the title cut to fit), then that
+ * On a session card filed under one of the viewer's priorities: the target
+ * and its rank ("◎ #2"; the title is in its card and its label), then that
  * workspace's icon when the priority is in another workspace than the active
  * one. It behaves as the `pri-N` pill does (priorities/PriorityRef): a mouse
  * hovers it for the priority's card and clicks through to its page; a finger
@@ -39,14 +39,12 @@ export function PriorityRankChip({ rank, sessionId, neutral = false, workspaceMa
       data-priority-rank={rank.rank}
       data-priority-workspace={rank.workspace ?? undefined}
       data-priority-neutral={neutral ? "" : undefined}
-      // Gives way after the task chip (shrink 10) and the project chip (1000): the priority is what the row is for.
-      className="inline-flex min-w-[4.5rem] shrink-[5]"
+      className="inline-flex shrink-0"
       onClick={(e) => e.stopPropagation()}
     >
-      <PriorityChipLink shortId={rank.shortId} sessionId={sessionId} neutral={neutral} label={rankTitle(rank, mark)} className="max-w-[14rem]">
+      <PriorityChipLink shortId={rank.shortId} sessionId={sessionId} neutral={neutral} label={rankTitle(rank, mark)}>
         <Mark id="inbox.priority_rank" quiet><Target className="size-3 shrink-0" aria-hidden /></Mark>
         <span className="shrink-0 tabular-nums">#{rank.rank}</span>
-        {rank.title && <span className="min-w-0 truncate">{rank.title}</span>}
         {mark && workspaceMark && (
           <Mark id="inbox.priority_workspace" tinted quiet>
             {mark.personal

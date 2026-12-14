@@ -597,6 +597,14 @@ export async function resolveCreationPrivacy(
   };
 }
 
+/** A new session's fallback team: the caller's active team, only for a person with no folder rules at all. With rules, a session
+ *  none covers (an unmapped folder, or no folder yet) is personal until its folder decides (buildPathRestampUpdate). */
+export async function fallbackTeamForNoRules(ctx: DbCtx, ownerId: Id<"users">, activeTeamId: Id<"teams"> | undefined): Promise<Id<"teams"> | undefined> {
+  if (!activeTeamId) return undefined;
+  const rule = await ctx.db.query("directory_team_mappings").withIndex("by_user_id", (q: any) => q.eq("user_id", ownerId)).first();
+  return rule ? undefined : activeTeamId;
+}
+
 /**
  * A worker under a parent (`cast spawn --subagent`, an agent's own subagent)
  * shares exactly as its parent does: its output is part of the parent's work,
