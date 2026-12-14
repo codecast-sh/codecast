@@ -8,6 +8,7 @@ import { MarkdownRenderer } from "../../tools/MarkdownRenderer";
 import { PublishedPageEmbed } from "../../PublishedPageEmbed";
 import { useHeldOption } from "../../../lib/agentTabGuard";
 import { useApproveGate } from "../../../lib/passkeyPresence";
+import { PresenceWaitLine } from "../../decisions/DecisionOptionList";
 
 // The question kind: a pending decision (cast decide / AskUserQuestion),
 // answerable in place. The row is the question itself; open, the context,
@@ -47,12 +48,14 @@ export function QuestionExpanded({ card, focusComposer }: { card: ThreadCardMode
   );
   const answerText = useCallback(() => {
     const t = text.trim();
-    if (t) useInboxStore.getState().answerDecision(d._id, { text: t });
-  }, [d._id, text]);
-  const dismiss = useCallback(
-    () => useInboxStore.getState().answerDecision(d._id, { dismiss: true }),
-    [d._id],
-  );
+    if (!t) return;
+    gate.stop();
+    useInboxStore.getState().answerDecision(d._id, { text: t });
+  }, [d._id, text, gate]);
+  const dismiss = useCallback(() => {
+    gate.stop();
+    useInboxStore.getState().answerDecision(d._id, { dismiss: true });
+  }, [d._id, gate]);
 
   return (
     <div className="th-card-open th-card-open-question">
@@ -71,11 +74,13 @@ export function QuestionExpanded({ card, focusComposer }: { card: ThreadCardMode
               {d.default_option === i && <span className="th-question-default"> · default</span>}
               {held(i) && <span className="th-question-default"> · {held(i)}</span>}
               {gate.gated(i) && !held(i) && <Fingerprint aria-label="Asks for Touch ID" className="th-question-default inline w-3 h-3 ml-1 align-[-2px]" />}
+              {gate.gated(i) && !held(i) && gate.wait && <span data-presence-waiting className="th-question-default"> · Confirm in your browser</span>}
             </span>
             {o.description && <span className="th-question-option-desc">{o.description}</span>}
           </button>
         ))}
       </div>
+      {gate.wait && <PresenceWaitLine wait={gate.wait} className="mt-2" />}
       <div className="th-question-free">
         <input
           type="text"

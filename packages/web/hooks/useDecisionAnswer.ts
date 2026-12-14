@@ -24,7 +24,7 @@ export function useDecisionAnswer(item: QueueItem | null) {
   const resolveSessionQuestion = useInboxStore((s) => s.resolveSessionQuestion);
   const decisionRow = useInboxStore((s) => (item?.source === "decide" && item.decisionId ? s.sessionDecisions[item.decisionId] : undefined));
   // Approving an Ask first read confirms with Touch ID first (lib/passkeyPresence).
-  const { gated, answer: gatedAnswer } = useApproveGate(decisionRow);
+  const { gated, answer: gatedAnswer, wait, stop: stopWait } = useApproveGate(decisionRow);
 
   const conversationId = item?.conversationId ?? null;
   const needsMessages = !!item && item.source !== "decide";
@@ -70,6 +70,7 @@ export function useDecisionAnswer(item: QueueItem | null) {
     const trimmed = text.trim();
     if (!item || !trimmed) return;
     if (item.source === "decide" && item.decisionId) {
+      stopWait();
       answerDecision(item.decisionId, { text: trimmed });
     } else {
       // No parsed poll needed: the free-text payload is the decline-then-type
@@ -77,7 +78,7 @@ export function useDecisionAnswer(item: QueueItem | null) {
       // how a buffered question (present in no transcript yet) gets answered.
       sendToSession(item.conversationId, buildFreeTextPayload(trimmed));
     }
-  }, [item, answerDecision]);
+  }, [item, answerDecision, stopWait]);
 
   // "I am not going to answer this." A `cast decide` row resolves as dismissed
   // (the agent is not told); a poll/permission card is marked resolved in the
@@ -85,9 +86,11 @@ export function useDecisionAnswer(item: QueueItem | null) {
   // returns only if the agent speaks again (the session itself keeps waiting).
   const dismiss = useCallback(() => {
     if (!item) return;
-    if (item.source === "decide" && item.decisionId) answerDecision(item.decisionId, { dismiss: true });
-    else resolveSessionQuestion(item.conversationId);
-  }, [item, answerDecision, resolveSessionQuestion]);
+    if (item.source === "decide" && item.decisionId) {
+      stopWait();
+      answerDecision(item.decisionId, { dismiss: true });
+    } else resolveSessionQuestion(item.conversationId);
+  }, [item, answerDecision, resolveSessionQuestion, stopWait]);
 
-  return { messages, needsMessages, poll, recentText, question, options, permissions, isPermissionCard, isInfraDialog, answer, gated, answerFreeText, dismiss };
+  return { messages, needsMessages, poll, recentText, question, options, permissions, isPermissionCard, isInfraDialog, answer, gated, wait, answerFreeText, dismiss };
 }
