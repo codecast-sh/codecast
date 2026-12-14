@@ -2,17 +2,29 @@
 // is. A start can ask for one (`backend` on start_session), else
 // CODECAST_CLAUDE_BACKEND on the daemon, else config `claude_backend` (the
 // person's Settings choice, mirrored by the heartbeat), else
-// DEFAULT_CLAUDE_BACKEND.
+// DEFAULT_CLAUDE_BACKEND. That default is tmux only where tmux is installed:
+// on a machine without it a tmux start can only fail ("tmux is not
+// installed"), so a start nobody chose a backend for runs on the SDK backend,
+// which needs no tmux. A backend someone chose is kept either way.
 
 import * as fs from "node:fs";
 import { execFileAsync } from "../proc.js";
+import { hasTmux } from "../tmux.js";
 import { asClaudeBackend, DEFAULT_CLAUDE_BACKEND, type ClaudeBackend } from "@codecast/shared/contracts";
 import { MINIMUM_CLAUDE_VERSION, versionAtLeast } from "./session.js";
 
 export type { ClaudeBackend };
 
-export function chooseClaudeBackend(requested: unknown, env: Record<string, string | undefined>, configured: unknown): ClaudeBackend {
-  return asClaudeBackend(requested) ?? asClaudeBackend(env.CODECAST_CLAUDE_BACKEND) ?? asClaudeBackend(configured) ?? DEFAULT_CLAUDE_BACKEND;
+export function chooseClaudeBackend(
+  requested: unknown,
+  env: Record<string, string | undefined>,
+  configured: unknown,
+  machine: { hasTmux?: boolean } = {},
+): ClaudeBackend {
+  const chosen = asClaudeBackend(requested) ?? asClaudeBackend(env.CODECAST_CLAUDE_BACKEND) ?? asClaudeBackend(configured);
+  if (chosen) return chosen;
+  if (!(machine.hasTmux ?? hasTmux())) return "sdk";
+  return DEFAULT_CLAUDE_BACKEND;
 }
 
 const versions = new Map<string, { mtimeMs: number; version: string | null }>();
