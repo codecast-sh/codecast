@@ -288,18 +288,35 @@ const LIFECYCLE_NAME = "priorities";
  * message after its brief (ensurePrioritySession). Nothing for an owner
  * outside the rollout.
  */
-export async function wakeOnRestore(ctx: any, priorityId: Id<"priorities">, how: "restored" | "woke from its snooze"): Promise<void> {
+export async function wakeOnRestore(ctx: any, priorityId: Id<"priorities">, how: "restored" | "woke from its snooze" | "snooze ended"): Promise<void> {
   const p: Priority | null = await ctx.db.get(priorityId);
   if (!p || !(await prioritySessionsOn(ctx, p))) return;
   const person = await personOf(ctx, p);
+  const said = (name: string) => how === "snooze ended" ? `${name}'s snooze of it ran out` : `${name} ${how === "restored" ? "restored it" : "woke it from its snooze"}`;
   await tellPriority(ctx, p, {
-    text: `${person} ${how === "restored" ? "restored it" : "woke it from its snooze"}: it is active again.`,
+    text: `${said(person)}: it is active again.`,
     wake: true,
     source: { kind: "settle" },
     from_name: LIFECYCLE_NAME,
-    origin: (name) => `${name} ${how === "restored" ? "restored it" : "woke it from its snooze"}.`,
+    origin: (name) => `${said(name)}.`,
   });
 }
+
+/**
+ * A snooze ran out (scheduled by doSnooze): its session is told and woken, as
+ * an unsnooze does. Only while the priority is still active and snoozed until
+ * this same time: a re-snooze, an earlier wake or a set-aside since makes this
+ * one a no-op.
+ */
+export const wakeFromSnooze = internalMutation({
+  args: { priority_id: v.id("priorities"), snoozed_until: v.number() },
+  handler: async (ctx, args) => {
+    const p: Priority | null = await ctx.db.get(args.priority_id);
+    if (!p || p.status !== "active" || p.snoozed_until !== args.snoozed_until) return { woke: false };
+    await wakeOnRestore(ctx, p._id, "snooze ended");
+    return { woke: true };
+  },
+});
 
 /**
  * The priority went to sleep (set aside, snoozed, merged away): its session's
