@@ -520,6 +520,7 @@ import type * as lib_priorityPassSchedule from "../lib/priorityPassSchedule.js";
 import type * as lib_priorityRoutes from "../lib/priorityRoutes.js";
 import type * as lib_prioritySessionBrief from "../lib/prioritySessionBrief.js";
 import type * as lib_prioritySessionCount from "../lib/prioritySessionCount.js";
+import type * as lib_prioritySessionRow from "../lib/prioritySessionRow.js";
 import type * as lib_prioritySessionVisibility from "../lib/prioritySessionVisibility.js";
 import type * as lib_priorityTaskTier from "../lib/priorityTaskTier.js";
 import type * as lib_problemEvidence from "../lib/problemEvidence.js";
@@ -1546,6 +1547,7 @@ declare const fullApi: ApiFromModules<{
   "lib/priorityRoutes": typeof lib_priorityRoutes;
   "lib/prioritySessionBrief": typeof lib_prioritySessionBrief;
   "lib/prioritySessionCount": typeof lib_prioritySessionCount;
+  "lib/prioritySessionRow": typeof lib_prioritySessionRow;
   "lib/prioritySessionVisibility": typeof lib_prioritySessionVisibility;
   "lib/priorityTaskTier": typeof lib_priorityTaskTier;
   "lib/problemEvidence": typeof lib_problemEvidence;
