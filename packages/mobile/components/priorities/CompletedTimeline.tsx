@@ -4,7 +4,7 @@
 // strip), then a faint green spine down the rank column
 // with a check node per completed priority (an ✕ for one the person closed
 // unfinished), newest first under its local week ("W50: Dec 6 – 12"); one the
-// person hid is left out. Each entry is one line: its title (to its screen)
+// person hid is left out. Each entry is one line: its title (to its session when one ran it, else its screen, as an open row's)
 // and, when it left something open, a chevron; then where its items' ages end
 // its workspace's mark (when several are shown) and how many days it took,
 // then ⋯ (the owner's Restore and Hide from timeline) in its items' ⋯ column.
@@ -24,6 +24,7 @@ import { finishedSessions, leftoverModel, type PriorityModel } from '@codecast/w
 import { durationLabel, type CompletedTimeline as Timeline } from '@codecast/web/lib/priorityTimeline';
 import { workspaceLabel } from '@codecast/web/lib/prioritySections';
 import { showActionSheet } from '@/lib/popups';
+import { priorityTitleRoute } from '@/lib/prioritiesList';
 import { More, priorityMenuSheet, type OwnOf } from './PriorityParts';
 import { ItemList } from './Items';
 import { OwnerFace, WorkspaceMark } from './PrioritiesToolbar';
@@ -111,7 +112,7 @@ const Entry = memo(function Entry({ model, days, newest, face, workspace, compac
         <TimelineNode closed={closed} newest={newest} green={green} nodeID={`priorities-completed-node-${row.short_id}`} />
         {face && <OwnerFace row={row} />}
         <RNView style={styles.headTitle}>
-          <TouchableOpacity style={styles.titlePress} onPress={openPriority} accessibilityRole="link" testID={`priorities-completed-open-${row.short_id}`}>
+          <TouchableOpacity style={styles.titlePress} onPress={() => router.push(priorityTitleRoute(model) as never)} accessibilityRole="link" testID={`priorities-completed-open-${row.short_id}`}>
             <RNText style={styles.title}>{row.title}</RNText>
           </TouchableOpacity>
           {/* After the title, as a Sleeping or Stashed fold's chevron follows its label: the days keep their edge. */}

@@ -3,7 +3,8 @@
 // (where the rows draw their day strips), then a green spine down the rank column
 // with a check node per completed priority (an ✕ for one the person closed
 // unfinished), newest first under its local week ("W50: Dec 6 – 12"). Each
-// entry is one line: its title (to its page), its hover actions (a chevron
+// entry is one line: its title (to its session when one ran it, else its
+// page, as an open row's title), its hover actions (a chevron
 // that expands it, Restore and Hide for the owner, ⋯), then at the right edge
 // its workspace's mark (when several are shown) and how many days it took,
 // flush right. Expanded, whatever it left open (lib/priorityList
@@ -129,8 +130,9 @@ const Entry = memo(function Entry({ model, days, layout, newest, face, workspace
         <div data-timeline-head data-kb-focus={headFocus} className={cn("group/head relative flex min-w-0 items-center gap-1.5", headFocus && KB_FOCUS)}>
           {face && <OwnerFace row={row} />}
           <Link
-            href={priorityHref(row.short_id)}
+            href={model.session?.href ?? priorityHref(row.short_id)}
             data-priority-title
+            data-opens={model.session ? "session" : "page"}
             title={row.title}
             className={cn("min-w-0 text-sol-text-muted decoration-sol-text-dim/50 hover:text-sol-text hover:underline [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:py-[13px]", "break-words", wide ? "text-body" : "text-ui")}
           >
@@ -149,7 +151,7 @@ const Entry = memo(function Entry({ model, days, layout, newest, face, workspace
             )}
             {row.mine && <ClearFinished model={leftovers} />}
             {row.mine && row.status === "done" && <TimelineEntryActions row={row} />}
-            <PriorityMenu row={row} />
+            <PriorityMenu row={row} openPage={!!model.session} />
           </span>
           {/* At the right edge, as the items' lines end: the workspace's mark (several shown), then the days, flush right. */}
           <span data-timeline-end className="ml-auto flex shrink-0 items-center gap-1 pl-3">
