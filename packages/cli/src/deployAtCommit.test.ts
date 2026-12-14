@@ -82,7 +82,7 @@ describe("a deploy step in a checkout behind its commit", () => {
   });
 
   test("a step runs in a clean worktree of the commit, so a helper the commit added is there and the tree goes after", async () => {
-    // Union's deploy.sh called outreach/scripts/deploy/ci-verdict.sh, which its commit added and the checkout lacked.
+    // A send script that calls a helper its commit added, which the checkout behind it lacks.
     write(other, "scripts/helper.sh", "#!/bin/bash\necho \"helper at $(git rev-parse --short HEAD)\"\n", 0o755);
     write(other, "scripts/send.sh", "#!/bin/bash\n\"$(dirname \"$0\")/helper.sh\"\n", 0o755);
     git(other, "add", "-A");
