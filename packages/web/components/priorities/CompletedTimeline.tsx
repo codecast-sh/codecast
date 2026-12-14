@@ -9,7 +9,9 @@
 // flush right. Expanded, whatever it left open (lib/priorityList
 // leftoverModel: open items off the critical path) follows, drawn quiet in
 // the list's own lines (components/priorities/Items); every entry starts
-// folded. Nothing here animates in a loop (the typing budget).
+// folded. The titles are muted and regular weight, as everything here is
+// quiet (timelineParts): it must not pull the eye from the open priorities.
+// Nothing here animates in a loop (the typing budget).
 import { memo } from "react";
 import { ChevronRight } from "lucide-react";
 import Link from "next/link";
@@ -130,7 +132,7 @@ const Entry = memo(function Entry({ model, days, layout, newest, face, workspace
             href={priorityHref(row.short_id)}
             data-priority-title
             title={row.title}
-            className={cn("min-w-0 font-semibold text-sol-text decoration-sol-text-dim/50 hover:underline [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:py-[13px]", "break-words", wide ? "text-body" : "text-ui")}
+            className={cn("min-w-0 text-sol-text-muted decoration-sol-text-dim/50 hover:text-sol-text hover:underline [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:py-[13px]", "break-words", wide ? "text-body" : "text-ui")}
           >
             {row.title}
           </Link>
@@ -158,7 +160,7 @@ const Entry = memo(function Entry({ model, days, layout, newest, face, workspace
         {hasLeftovers && open && (
           // Compact hides them without unmounting, as a row's items (PriorityBlock data-items-wrap).
           <div data-timeline-leftovers hidden={compact || undefined} className="mt-0.5">
-            <ItemList model={leftovers} page kbFocus={focus && focus !== headFocus ? focus : undefined} />
+            <ItemList model={leftovers} page quiet kbFocus={focus && focus !== headFocus ? focus : undefined} />
           </div>
         )}
       </div>
