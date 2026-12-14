@@ -35,6 +35,11 @@ export interface StableContextData {
   global?: boolean;
   injected_at: number;
   items: StableContextItem[];
+  /** Whether the injected text carried the org block (`<org-context>`), and
+   *  its size in bytes: what the org-comms monitor reads to tell whether a
+   *  session's start showed it the org guidance. Absent on older records. */
+  org?: boolean;
+  bytes?: number;
 }
 
 /** Per-session launch prefs chosen on the new-session page. Ride the
