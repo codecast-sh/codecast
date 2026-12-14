@@ -88,7 +88,7 @@ describe("how the CLI shows a read card", () => {
   const row = (extra: Partial<DecisionRow>): DecisionRow => ({ id: "x", short_id: "sd-42", question: "Retry?", options: [{ label: "Yes" }], blocking: true, status: "checking", created_at: Date.now(), ...extra });
   test("a card with its readers says nobody is asked yet, its page and where the read stands", () => {
     const text = formatDecisionList([row({ report_url: "https://codecast.sh/a/abc123", read: { version: 2, passed: 1, of: 2, started: 2, verdicts: [{ angle: "cold", verdict: "pass" }] } })]);
-    expect(text).toContain("with its readers, nobody asked yet (read: 1 of 2 passed (version 2; cold pass))");
+    expect(text).toContain("with its readers (read: 1 of 2 passed (version 2; cold pass)); the people it asks can already answer it");
     expect(text).toContain("page: https://codecast.sh/a/abc123");
   });
   test("a read that never started says so", () => {

@@ -27,7 +27,7 @@ import { MarkdownRenderer } from "../tools/MarkdownRenderer";
 import { hasCanvasFence } from "../HtmlSnippet";
 import { plainParagraphs } from "@codecast/shared/contracts/plainText";
 import { decisionWords } from "@codecast/shared/contracts/changeCard";
-import { CHECKING_LABEL } from "@codecast/shared/contracts/decisionChecking";
+import { CHECKING_LABEL, checkingAnswerableBy } from "@codecast/shared/contracts/decisionChecking";
 import { TOUCH_HEIGHT } from "../../lib/narrowTouch";
 import { priorityCardAnswerWord, priorityCardAsk } from "../../lib/priorityCardDecision";
 import "./decisions.css";
@@ -74,6 +74,7 @@ export function DecisionCompactCard({
     (st) => decision.stack_id ? st.decisionStacks[decision.stack_id]?.title : undefined,
     // The attached document: the host keeps it for every open decision (useSyncOpenDecisionDetails).
     (st) => (st as any).decisionDetails?.[decision._id]?.doc?.content as string | undefined,
+    (st) => st.currentUser?._id,
   ]);
   const answerDecision = useInboxStore((st) => st.answerDecision);
   const adoptDecision = useInboxStore((st) => st.adoptDecision);
@@ -90,6 +91,7 @@ export function DecisionCompactCard({
   return (
     <DecisionCompactCardView
       decision={decision}
+      meId={s.currentUser?._id}
       session={session}
       task={task}
       stack={stack}
@@ -126,6 +128,7 @@ const SETTLED_STATE: Record<string, { label: string; className: string }> = {
  *  the app feeds it fixtures. */
 export function DecisionCompactCardView({
   decision,
+  meId,
   session,
   task,
   stack,
@@ -145,6 +148,8 @@ export function DecisionCompactCardView({
   embedded = false,
 }: {
   decision: SessionDecisionItem;
+  /** The viewer: a card still with its readers answers for the people it asks. */
+  meId?: string;
   askedOf?: string;
   /** The decision's attached document, when it has one: its words join the context. */
   docContent?: string;
@@ -173,7 +178,7 @@ export function DecisionCompactCardView({
   const m = useIsModernStyle();
   const taskHref = useTaskHref();
   const kind = decision.kind ?? "single";
-  const pending = decision.status === "pending";
+  const pending = decision.status === "pending" || checkingAnswerableBy(decision, meId);
   const rec = ladderRecommendation(decision);
   const pageCount = optionPageSlugs(decision.options).length;
   // The answer controls carry the card's recommendation, so the proof line
@@ -246,7 +251,7 @@ export function DecisionCompactCardView({
               ),
             },
             { key: "asked", className: "cc-nowrap", node: asked },
-            ...(!pending ? [{ key: "state", className: `cc-nowrap ${SETTLED_STATE[decision.status]?.className ?? "text-sol-text-dim"}`, node: SETTLED_STATE[decision.status]?.label ?? decision.status }] : []),
+            ...(decision.status !== "pending" ? [{ key: "state", className: `cc-nowrap ${SETTLED_STATE[decision.status]?.className ?? "text-sol-text-dim"}`, node: SETTLED_STATE[decision.status]?.label ?? decision.status }] : []),
             { key: "chips", plain: true, className: "flex-wrap items-center gap-2 min-w-0", node: (
               <>
                 <DecisionThreadUnread decisionId={decision._id} href={decisionHref(decision)} />
