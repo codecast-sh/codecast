@@ -4,7 +4,7 @@
 // lib/priorityList buildModels).
 import { describe, expect, it } from 'bun:test';
 import type { PriorityItem } from '@codecast/shared/contracts/priorities';
-import { buildModels, finishedSessions, lastDays, leftoverModel, type ItemLine } from '@codecast/web/lib/priorityList';
+import { buildModels, doneLineMark, finishedSessions, lastDays, leftoverModel, workModel, type ItemLine } from '@codecast/web/lib/priorityList';
 import { withLiveTasks } from '@codecast/web/lib/priorityLive';
 import type { PriorityWrites } from '@codecast/web/lib/priorities';
 import { buildSections, itemRows, pageControls, sectionItems } from '@codecast/web/lib/prioritySections';
@@ -15,6 +15,7 @@ import {
   dayBar, dayLabel, foldCounts, groupBySheet, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, toggleHidden, viewOptionsSheet,
   moveToItems, priorityMenu, rowBadge, sessionMenu, sessionTargets, snoozeItems, standingOf,
   clearFinishedAlert, itemActions, sessionSnoozeItems, type ItemStore,
+  priorityTitleRoute, prioritySessionRoute, sessionCardRoute,
 } from './prioritiesList';
 
 const NOW = Date.now();
@@ -654,5 +655,48 @@ describe("an item's own actions (web's hover cluster) and Clear finished", () =>
     expect(alert.buttons.map((b) => b.text)).toEqual(['Cancel', 'Close 2']);
     alert.buttons[1].onPress!();
     expect(calls).toEqual([['closeSessions', ['conv-a', 'conv-b']]]);
+  });
+});
+
+describe('a priority its own session runs (design doc pl-1202, ct-110189)', () => {
+  // pri-7's own session is conv-b (dormant on the server), filed among its items as it is on the server.
+  const own = row({ session_run: true, session_id: 'conv-b', done_when: 'Every eval runs on prod code' });
+
+  it("its owner's title opens the session's native screen; any other row's opens the priority's screen", () => {
+    expect(priorityTitleRoute(model(own))).toBe('/session/conv-b');
+    expect(priorityTitleRoute(model(row()))).toBe('/priority/pri-7');
+    // A teammate's row a session runs: told no session, so its title opens the priority.
+    expect(priorityTitleRoute(model(row({ mine: false, session_run: true, done_when: 'x' })))).toBe('/priority/pri-7');
+  });
+
+  it("opens the session the inbox's verdict names (a role's session riding its lead), never a web page", () => {
+    const m = buildModels([own], undefined, (id) => (id === 'conv-b' ? { mark: 'needs_you', asks: true, target: 'conv-lead' } : undefined), lastDays(10, NOW))[0];
+    expect(m.session).toEqual({ id: 'conv-b', mark: 'needs_you', href: '/conversation/conv-lead' });
+    expect(prioritySessionRoute(m.session!)).toBe('/session/conv-lead');
+    expect(priorityTitleRoute(m)).toBe('/session/conv-lead');
+  });
+
+  it("its open card opens the decision's own screen", () => {
+    expect(sessionCardRoute('dec1')).toBe('/decisions/dec1');
+  });
+
+  it("its done line is led by the session's state while it has one to show, else by the flag", () => {
+    expect(doneLineMark(model(own).session)).toBe('flag'); // dormant
+    expect(doneLineMark(model(own, ['conv-b']).session)).toBe('needs_you');
+    expect(doneLineMark(undefined)).toBe('flag');
+  });
+
+  it('its own session is not listed again among the work, which is otherwise unchanged', () => {
+    const m = model(own);
+    expect(m.open.map((i) => i.short_id)).toContain('b');
+    expect(workModel(m).open.map((i) => i.short_id)).not.toContain('b');
+    const plain = model(row());
+    expect(workModel(plain)).toBe(plain);
+  });
+
+  it("its ⋯ names Open page, since the title opens the session; an ordinary row's keeps Open", () => {
+    const { writes } = recorder();
+    expect(priorityMenu(own, [own], writes, noUi).items[0].label).toBe('Open page');
+    expect(priorityMenu(row(), [row()], writes, noUi).items[0].label).toBe('Open');
   });
 });
