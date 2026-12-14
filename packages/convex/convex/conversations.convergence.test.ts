@@ -508,4 +508,23 @@ describe("named sessions read alone classify as the full inbox does", () => {
     // Any user wide filing read makes every watch re-run on any label edit.
     expect(indexes.filter((i) => /^(inbox_buckets|bucket_assignments)\.by_user_id$/.test(i))).toEqual([]);
   }, 120_000);
+
+  test("a listed row whose short id another session shares carries the prefix that reaches it", async () => {
+    const world = genWorld(SEEDS[0], 80, EPOCH, ME);
+    const top = world.conversations.filter((c: any) => !c.is_subagent && !c.parent_conversation_id);
+    const [shared, alone] = [top[0], top[1]];
+    const short = String(shared._id).slice(0, 7);
+    shared.short_id = short;
+    alone.short_id = String(alone._id).slice(0, 7);
+    // A newer session, someone else's, whose id starts with the same 7 chars:
+    // `cast read <short id>` would open it, not the row listed.
+    const twin = { ...clone(shared), _id: `${short}${String(shared._id)[7] === "q" ? "r" : "q"}twin`, user_id: "users_other", short_id: short };
+    world.conversations.push(twin);
+    const ctx = { db: indexedDb(clone(world)), auth: { getUserIdentity: async () => ({ subject: `${ME}|session` }) } };
+    const out = await (inboxForCLI as any)._handler(ctx, { api_token: "t", show_all: true, session_ids: [shared._id, alone._id] });
+    const row = (id: string) => out.sessions.find((r: any) => r.id === id);
+    expect(row(shared._id).short_id).toBe(String(shared._id).slice(0, 8));
+    expect(twin._id.startsWith(row(shared._id).short_id)).toBe(false);
+    expect(row(alone._id).short_id).toBe(alone.short_id);
+  }, 120_000);
 });

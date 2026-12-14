@@ -90,3 +90,10 @@ describe("a worker waiting in the work queue", () => {
     expect(settleRows(feedToSessions(feed(false, "done")).sessions, watched, new Set(), settled).map((e) => e.to)).toEqual(["done"]);
   });
 });
+
+describe("feedToSessions", () => {
+  test("keeps the server's distinct short id so team listings print the ref that reaches the row", () => {
+    const out = feedToSessions({ conversations: [{ id: "jx71mcb0qea36qgd", short_id: "jx71mcb0", title: "t" }, { id: "jx7solo0aaaaaaaa", title: "u" }] });
+    expect(out.sessions.map((s: any) => s.short_id)).toEqual(["jx71mcb0", undefined]);
+  });
+});

@@ -85,7 +85,7 @@ export function settleRows(rows: any[], watched: Set<string>, settled: Set<strin
 // the solo inbox returns, so one renderer/loop serves both scopes.
 export function feedToSessions(feed: any): { sessions: any[]; counts: any; scope: unknown } {
   const sessions = (feed.conversations || []).map((c: any) => ({
-    id: c.id, session_id: c.session_id, title: c.title, project_path: c.project_path,
+    id: c.id, ...(c.short_id ? { short_id: c.short_id } : {}), session_id: c.session_id, title: c.title, project_path: c.project_path,
     updated_at: c.updated_at, message_count: c.message_count, agent_type: c.agent_type,
     agent_status: c.agent_status, work_state: c.work_state || "idle", with_owner: c.with_owner ?? null, is_pinned: !!c.is_pinned,
     bucket: c.bucket ?? null, below_fold: !!c.below_fold,
