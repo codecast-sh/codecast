@@ -388,6 +388,26 @@ export type PriorityDetail = PriorityRow & {
   shipped_sessions: string[];
   /** pl-1199 deploy window: its mapped sessions, as `sessions`. CLI binaries built while priorities had milestones read it unguarded and list it; it goes once they have updated. */
   other_sessions: PrioritySession[];
+  /** Priority sessions (its owner only, with the experiment on): its session, null when none runs yet. */
+  priority_session?: PrioritySessionInfo | null;
+  /** Its done condition (its owner only, with the experiment on). */
+  done_when?: string;
+  /** The notes its session has not looked at yet, oldest first (its owner only, with the experiment on). */
+  notes_since?: PriorityNoteOut[];
+};
+
+/** A priority's own session as `show` tells its owner: its short id, its pinned status ("starting" before its first pin), and whether its host is offline. */
+export type PrioritySessionInfo = { short_id: string; state: string; host_offline: boolean };
+
+/** A note to a priority (convex priority_notes): who it came from, the line it was stamped with, and its words. */
+export type PriorityNoteOut = {
+  source_kind: "session" | "listener" | "settle";
+  /** The short id of the session it was told from (a session note). */
+  source_session?: string;
+  source_line?: string;
+  text: string;
+  wake: boolean;
+  created_at: number;
 };
 
 /** Typed messages per local day: one lane per priority, and "unassigned" for sessions no priority holds. */
