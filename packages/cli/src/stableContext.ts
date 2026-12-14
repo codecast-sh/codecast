@@ -128,6 +128,10 @@ function within<T>(p: Promise<T | null>, ms?: number): Promise<T | null> {
   });
 }
 
+/** The <priorities> text session start injects: the server's, built for the session's owner, else (a server from before it) today's compiled text where priorities are on. */
+export const prioritiesContextOf = (where: OrgWhere | null | undefined): string =>
+  where?.priorities_context ?? (where?.priorities ? PRIORITIES_CONTEXT : "");
+
 /** A per-session org read is the session's own only while it is fresh: a binding moves. */
 const SESSION_WHERE_MAX_AGE_MS = 10 * 60_000;
 
@@ -147,6 +151,8 @@ export function whereForNewSession(base: OrgWhere, session?: string): OrgWhere {
     chain: [],
     roles: base.roles.map((r) => ({ ...r, seat: false })),
     project_context: null,
+    // Text built for another person's session lists their priorities: the new session gets today's text until its own read.
+    ...(base.priorities_context_for_other ? { priorities_context: undefined, priorities_context_for_other: undefined } : {}),
   };
 }
 
@@ -412,8 +418,9 @@ export async function buildStableContext(
   try {
     // What agents must act on (the org, the person's priorities, the mods' objects and blocks) leads;
     // the feed is background and gives up its oldest conversations to fit.
-    const orgBlock = `${reads.where?.roles?.length ? `\n\n${orgContextBlock(reads.where)}` : ""}${reads.where?.priorities ? `\n\n${PRIORITIES_CONTEXT}` : ""}`;
-    if (reads.where?.priorities) (await import("./prioritiesOn.js")).notePrioritiesOn();
+    const prioritiesBlock = prioritiesContextOf(reads.where);
+    const orgBlock = `${reads.where?.roles?.length ? `\n\n${orgContextBlock(reads.where)}` : ""}${prioritiesBlock ? `\n\n${prioritiesBlock}` : ""}`;
+    if (prioritiesBlock) (await import("./prioritiesOn.js")).notePrioritiesOn();
     // The session's project (session-projects.md SP6). After compaction or a
     // resume the task context hook brings it back, so it is not printed twice.
     // Its instructions give way to fit the budget beside the org, mods and
