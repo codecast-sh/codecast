@@ -11,10 +11,10 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { spawn, spawnSync } from "./proc.js";
+import { spawn, spawnSync, type ChildProcess } from "./proc.js";
 import { deployCauseLine, deployNoteHeadline, deployStepCommand, LINE_DEPLOY_GRAPH, LINE_DEPLOY_STEP_LABELS, LINE_DEPLOY_STEPS, type LineDeployProfile, type LineDeployStep } from "@codecast/shared/contracts/lineDeploy";
 import { resolveCastInvocation } from "./castInvocation.js";
-import { behindCommit, commandAtCommit } from "./deployAtCommit.js";
+import { behindCommit, stepCheckout } from "./deployAtCommit.js";
 import type { ResolvedLineProfile } from "./lineProfile.js";
 import { groupQueueBySession, splitQueue, targetFromLineDeploy, type DeployTarget, type QueueCommit, type TargetDevPush } from "@codecast/shared/contracts/deployTargets";
 
@@ -38,9 +38,14 @@ export type Post = (path: string, body: Record<string, unknown>) => Promise<any>
  */
 const SCRUBBED_ENV = /^(OPENROUTER|ANTHROPIC|OPENAI|GEMINI|GOOGLE_API|GOOGLE_GENERATIVE_AI|FAL|REPLICATE|XAI|GROQ|MISTRAL|DEEPSEEK|COHERE|PERPLEXITY|ELEVENLABS|AWS)_[A-Z0-9_]*$|^FAL_KEY$/;
 
+/**
+ * The env a step's command runs with: the station's, less the keys above and less CODECAST_CWD, which names the
+ * directory the deploy was started from. A `cast` command the step runs reads the directory it runs in, as in a
+ * person's shell: the step's own, or wherever its script went (publish-flows.sh publishes from the tree it made).
+ */
 export function deployEnv(base: NodeJS.ProcessEnv, vars: Record<string, string>): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(base)) if (!SCRUBBED_ENV.test(k)) env[k] = v;
+  for (const [k, v] of Object.entries(base)) if (!SCRUBBED_ENV.test(k) && k !== "CODECAST_CWD") env[k] = v;
   for (const [k, v] of Object.entries(vars)) env[`CAST_DEPLOY_${k.toUpperCase()}`] = v;
   return env;
 }
@@ -167,9 +172,12 @@ export function runDeployGraphAsync(deploy: string, root: string, onLine: (line:
   });
 }
 
-function shellExec(command: string, env: NodeJS.ProcessEnv, cwd: string, onData: (chunk: string) => void): Promise<number> {
+/** Given `onChild`, the command runs in a process group of its own, handed over so a stop can end the whole group
+ *  before the tree it runs in goes (deployAtCommit.ts). */
+function shellExec(command: string, env: NodeJS.ProcessEnv, cwd: string, onData: (chunk: string) => void, onChild?: (child: ChildProcess) => void): Promise<number> {
   return new Promise((resolve) => {
-    const child = spawn("bash", ["-c", command], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("bash", ["-c", command], { cwd, env, stdio: ["ignore", "pipe", "pipe"], ...(onChild ? { detached: true } : {}) });
+    onChild?.(child);
     child.stdout.on("data", (b) => onData(String(b)));
     child.stderr.on("data", (b) => onData(String(b)));
     child.on("close", (code) => resolve(code ?? 1));
@@ -198,9 +206,10 @@ export async function runDeployStep(opts: {
   read: DeployRead;
   post: Post;
   log?: (line: string) => void;
-  exec?: (cmd: string, env: NodeJS.ProcessEnv, cwd: string, onData: (chunk: string) => void) => Promise<number>;
+  exec?: (cmd: string, env: NodeJS.ProcessEnv, cwd: string, onData: (chunk: string) => void, onChild?: (child: ChildProcess) => void) => Promise<number>;
   head?: (root: string) => { sha: string | null; branch: string };
-  atCommit?: typeof commandAtCommit;
+  /** Where the step runs (stepCheckout). */
+  checkout?: typeof stepCheckout;
   /** A post whose failure must not end the step (the send's waiting line); else `post`. */
   report?: Post;
 }): Promise<{ code: number; note: string | null }> {
@@ -263,10 +272,17 @@ export async function runDeployStep(opts: {
   const version = opts.step === "finish" ? ((await opts.read(opts.deploy))?.version ?? d.version ?? "") : (d.version ?? "");
   if (opts.step === "finish" && /\$version\b/.test(command) && !version) return { code: 1, note: `${opts.deploy} went live with no version recorded, so "${command}" has nothing to name` };
   const env = deployEnv(process.env, { sha, id: opts.deploy, actor, ...(d.url ? { url: d.url } : {}), ...(version ? { version } : {}) });
-  // A checkout behind the deploy's commit runs the script as that commit has it (deployAtCommit.ts).
-  const pinned = await (opts.atCommit ?? commandAtCommit)(opts.root, sha, expandDeployCommand(command, { sha, deploy: opts.deploy, actor, version }));
-  if (pinned.said) log(`${pinned.said}\n`);
-  const code = await (opts.exec ?? shellExec)(pinned.command, { ...env, ...pinned.env }, opts.root, onData);
+  // A checkout whose HEAD does not hold the deploy's commit on the default branch runs the step in a clean worktree at
+  // that commit (deployAtCommit.ts).
+  const at = await (opts.checkout ?? stepCheckout)(opts.root, sha, command, { log });
+  if ("error" in at) return { code: 1, note: at.error };
+  if (at.said) log(`${at.said}\n`);
+  let code: number;
+  try {
+    code = await (opts.exec ?? shellExec)(expandDeployCommand(command, { sha, deploy: opts.deploy, actor, version }), env, at.cwd, onData, at.onChild);
+  } finally {
+    await at.release();
+  }
   // Named by now so the steps after can follow it; a report that failed while the send ran is sent again here.
   await urlReport;
   await sayUrl(runUrl(tail));
@@ -560,8 +576,9 @@ export function targetDeployProfile(t: DeployTarget, action: "deploy" | "redeplo
  */
 export async function deployProfileFor(d: { target: string; action?: string | null; sha?: string | null }, root: string): Promise<{ profile: Partial<LineDeployProfile> | null; root: string; why?: string }> {
   if (d.action) {
-    // A checkout behind the deploy's commit sends what that commit declares (deployAtCommit.ts). A deploy that names no
-    // commit yet sends origin's head, which its first step fixes as its sha: read that, fetched, as the steps will.
+    // A checkout whose HEAD does not hold the deploy's commit on the default branch sends what that commit declares
+    // (deployAtCommit.ts). A deploy that names no commit yet sends origin's head, which its first step fixes as its sha:
+    // read that, fetched, as the steps will.
     const sha = d.sha ?? originHead(root).sha;
     const behind = sha && (await behindCommit(root, sha)) === "behind" ? sha : null;
     const t = (behind ? (await commitTargets(root, behind)).targets : await checkoutTargets(root)).find((x) => x.name === d.target);

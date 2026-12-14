@@ -69,7 +69,8 @@ export function registerDeployCommand(program: Command, deps: GroupDeps): void {
       if (pinned && "error" in pinned) { console.error(pinned.error); process.exit(1); }
       const sha = pinned?.sha ?? options.carrying ?? head.sha;
       if (!sha) { console.error(`Could not read origin/${head.branch} here`); process.exit(1); }
-      // A checkout behind the release's commit sends the targets that commit declares, not its older files (deployAtCommit.ts).
+      // A checkout whose HEAD does not hold the release's commit on the default branch sends the targets that commit
+      // declares, not its own files (deployAtCommit.ts).
       const { behindCommit } = await import("./deployAtCommit.js");
       const behind = (await behindCommit(cwd, sha)) === "behind";
       const declared = behind ? (await commitTargets(cwd, sha)).targets : await checkoutTargets(cwd);

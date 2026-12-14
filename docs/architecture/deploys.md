@@ -529,19 +529,26 @@ runs the line-deploy graph with the target's commands
 target read from elsewhere gets a live step (`cast line deploy await-live`)
 that waits for its reader to record the sha. Its other steps run the
 target's own commands (DP10), and a rollback runs none of them. A checkout
-whose HEAD does not hold the deploy's commit (a shared checkout with others'
-edits is not kept level) runs what that commit declares, not its older files
-(`deployAtCommit.ts`). The commit is the deploy's sha, or, for a deploy that
-names none yet (a target whose command takes no `$sha`, asked for by `cast
+whose HEAD does not hold the deploy's commit on the default branch (a shared
+checkout with others' edits is not kept level, and a CI runner's worktree is
+left at the branch it tested last) runs what that commit declares, not its own
+files (`deployAtCommit.ts`). The commit is the deploy's sha, or, for a deploy
+that names none yet (a target whose command takes no `$sha`, asked for by `cast
 deploy` or the Deploys page), origin's head, fetched, which the first step then
 fixes as its sha. The step reads the target as that commit's deploy.toml has
-it, and runs a shell script the command starts as the commit has it, with
-`bash -c` from the checkout's root so `$0` is still its path; a script that
-runs itself again from disk (backend's deploy.sh) then runs the checkout's
-copy, and the step's log says so. A commit the checkout lacks is fetched from
-origin first; one origin does not have either leaves the checkout's own files,
-and the log says that too. `cast deploy` plans from the commit's targets the
-same way. A send that prints `Waiting for …` (a release in
+it, and runs its command in a clean worktree at the commit, made and set up the
+way `cast ws acquire` makes one (the Merge station's scratch tree,
+`mergeScratch.ts`) and released when the command ends, so every file the
+command reaches is the commit's: dp-5517 ran main's deploy.sh in a checkout 287
+commits behind, which lacked the ci-verdict.sh it calls. The checkout itself is
+never touched. A tree that cannot be made fails the step after three tries. A
+step that only follows the deploy (`cast line deploy ci`, `follow`,
+`await-live`) reads nothing from the repository and runs where it is. A commit
+the checkout lacks is fetched from origin first; one origin does not have
+either leaves the checkout's own files, and the log says so. `cast deploy` plans
+from the commit's targets the same way. A step's command runs without the
+deploy's `CODECAST_CWD`, so a `cast` command in it reads the directory it runs
+in, as in a person's shell. A send that prints `Waiting for …` (a release in
 flight, CI on main) puts that line on the running deploy's note, and the line
 it moves on with after it, so whoever waits on the deploy reads why: `cli: dp-13
 goes out after the CLI release in flight (runs 4604…), then sends 1a2b3c4`. The steps:

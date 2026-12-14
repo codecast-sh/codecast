@@ -103,7 +103,7 @@ describe("a deploy step", () => {
       onData("still polling\n");
       return 0;
     };
-    const send = await runDeployStep({ step: "send", deploy: "dp-3", root: tmp(), profile: { command: "./release.sh" }, read: s.read, post: s.post, log: () => {}, exec, atCommit: async (_r: string, _s: string, command: string) => ({ command, env: {} }), head: () => ({ sha: "abc1234def", branch: "main" }) } as any);
+    const send = await runDeployStep({ step: "send", deploy: "dp-3", root: tmp(), profile: { command: "./release.sh" }, read: s.read, post: s.post, log: () => {}, exec, checkout: async (root: string) => ({ cwd: root, said: null, release: async () => {} }), head: () => ({ sha: "abc1234def", branch: "main" }) } as any);
     expect(send.code).toBe(0);
     expect(sawUrlBeforeExit).toBe(true);
     expect(s.posts.filter((p: any[]) => p[1].url).length).toBe(1);

@@ -47,7 +47,9 @@ export type DeployLiveReader =
 export type DeployTarget = {
   /** The target's name, as deploys and markers name it: `backend`, `web`, `cli`. */
   name: string;
-  /** What sends it, run from the checkout's root; `$sha`, `$deploy` and `$actor` expand. Absent for a `push` target. */
+  /** What sends it, run from the checkout's root, or from a clean worktree at the deploy's commit when the checkout's
+   *  HEAD does not hold it on the default branch (deployAtCommit.ts); `$sha`, `$deploy` and `$actor` expand. Absent
+   *  for a `push` target. */
   command?: string;
   runs: DeployTargetRuns;
   live: DeployLiveReader;

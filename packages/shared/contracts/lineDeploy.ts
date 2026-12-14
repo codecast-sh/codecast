@@ -32,7 +32,9 @@ export const LINE_DEPLOY_GRAPH = "line-deploy";
 
 /** The `[line.deploy]` section of a line profile (line-profile.md LP2). */
 export type LineDeployProfile = {
-  /** The team's deploy path (the send step), run from the checkout's root. $sha, $deploy and $actor expand. */
+  /** The team's deploy path (the send step), run from the checkout's root, or from a clean worktree at the deploy's
+   *  commit when the checkout's HEAD does not hold it on the default branch (deployAtCommit.ts). $sha, $deploy and
+   *  $actor expand. */
   command: string | null;
   /** The surface or environment its markers report ("backend", "production"): how the marker finds the deploy it finishes. */
   target: string | null;
