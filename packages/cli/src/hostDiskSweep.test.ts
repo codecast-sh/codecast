@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { sweepHostDisk } from "./hostDiskSweep.js";
 import { LANDED_REF } from "./remote/session-move.js";
-import { moveToTrash, SWEEPING_PREFIX, TRASH_GRACE_MS } from "./workspace/trash.js";
+import { moveToTrash, SWEEPING_PREFIX, TRASH_GRACE_MS, TRASH_PREFIX } from "./workspace/trash.js";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim();
 
@@ -86,7 +86,8 @@ test("a line run's worktree goes once no live run works in it; what it left unco
   const { runTreesInUseVia } = await import("./worktreeGc.js");
   const r = await sweepHostDisk({ workDir: work, inUsePaths: [], runTreesInUse: runTreesInUseVia(async () => new Set(["run_live"])), log: () => {} });
   expect(r.released).toEqual([failed]);
-  expect(r.kept).toEqual([{ path: live, reason: "a live run works in it" }]);
+  // The released tree's trash is listed as kept while its detached rm still runs.
+  expect(r.kept.filter((k) => !path.basename(k.path).startsWith(TRASH_PREFIX))).toEqual([{ path: live, reason: "a live run works in it" }]);
   expect(git(repo, "branch", "--list", "codecast/agentwatch-ct-1")).toContain("codecast/agentwatch-ct-1");
   expect(git(repo, "show", "codecast/agentwatch-ct-1:scratch.log")).toBe("left over");
 });
