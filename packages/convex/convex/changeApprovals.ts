@@ -46,6 +46,7 @@ import { normalizeRepository, repositoryKeyOfRemote } from "@codecast/shared/con
 import { canAccessConversation } from "./lib/access";
 import { requireInstallationRevoker } from "./githubApp";
 import { patchPullRequest } from "./prShepherd";
+import { listOpenPRs } from "./prBaseSweep";
 import { coveredHeads, runAttempt } from "./orgLineMerge";
 import { approvalContext, askerOf, changeJudgedFiles, gateOf, isCam, isReleaseCaptain, landingApprovals, mayReadGate, preBuildYes } from "./lib/changeApprovalRows";
 import { askReviewForMechanism, cardPeople, cardStale, postApprovalCard, withdrawApprovalCard, type CardReason } from "./lib/changeApprovalCards";
@@ -308,7 +309,7 @@ export const sweep = internalAction({
     let n = 0;
     let pulls = 0;
     for (const repository of repositories) {
-      const numbers: number[] = await ctx.runQuery(internal.changeApprovals.openNumbers, { repository });
+      const numbers = await openNumbers(ctx, repository);
       for (const pr_number of numbers.slice(0, SWEEP_PRS)) {
         pulls++;
         await ctx.scheduler.runAfter(n++ * SWEEP_SPACING_MS, internal.changeApprovals.evaluate, { repository, pr_number, post: true });
@@ -329,21 +330,18 @@ export const optedRepositories = internalQuery({
   },
 });
 
+/** The numbers of a repository's open pull requests, listed a page at a time (prBaseSweep.listOpenPRs). */
+async function openNumbers(ctx: { runQuery: any }, repository: string): Promise<number[]> {
+  return [...new Set((await listOpenPRs(ctx, repository)).map((pr) => pr.number))];
+}
+
 /** Re-post every open pull request of a repository: main's judges file changed under them. */
 export const evaluateOpen = internalAction({
   args: { repository: v.string() },
   handler: async (ctx, args): Promise<{ posted: number }> => {
-    const numbers: number[] = await ctx.runQuery(internal.changeApprovals.openNumbers, { repository: normalizeRepository(args.repository) });
+    const numbers = await openNumbers(ctx, normalizeRepository(args.repository));
     for (const n of numbers) await ctx.scheduler.runAfter(0, internal.changeApprovals.evaluate, { repository: args.repository, pr_number: n, post: true });
     return { posted: numbers.length };
-  },
-});
-
-export const openNumbers = internalQuery({
-  args: { repository: v.string() },
-  handler: async (ctx, args): Promise<number[]> => {
-    const rows = await ctx.db.query("pull_requests").withIndex("by_repository_state", (q) => q.eq("repository", args.repository).eq("state", "open")).take(500);
-    return [...new Set(rows.map((r) => r.number))];
   },
 });
 

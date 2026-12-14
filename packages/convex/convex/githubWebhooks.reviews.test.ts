@@ -2,7 +2,8 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { armedTriggerRows, makeFakeDb } from "./testDb";
 import { getFunctionName } from "convex/server";
 import { processReviewEvent, processReviewCommentEvent, processPushEvent } from "./githubWebhooks";
-import { BASE_SWEEP_WINDOW_MS, wake } from "./prShepherd";
+import { wake } from "./prShepherd";
+import { BASE_SWEEP_WINDOW_MS } from "./lib/baseSweep";
 
 const TEAM = "team_1" as any;
 const CONV = "conv_1" as any;
@@ -426,7 +427,7 @@ describe("push", () => {
     expect(ctx.db._tables.commits[0].conversation_id).toBeUndefined();
   });
 
-  test("a push to a base branch asks every PR aimed at it to recheck", async () => {
+  test("a push to a base branch schedules a sweep of the PRs aimed at it", async () => {
     const ctx = context(pushPayload({ ref: "refs/heads/main" }), undefined, "push", {
       conversations: [],
     });
@@ -438,9 +439,10 @@ describe("push", () => {
     } finally {
       clock.mockRestore();
     }
-    const refresh = ctx._scheduled.filter((s: any) => s.args?.pr_ids?.includes(PR) && s.args?.attempt === 0);
-    expect(refresh).toHaveLength(1);
-    expect(refresh[0].at).toBe(8 * BASE_SWEEP_WINDOW_MS);
+    const sweep = ctx._scheduled.filter((s: any) => getFunctionName(s.reference).includes("prBaseSweep:sweepBase"));
+    expect(sweep).toHaveLength(1);
+    expect(sweep[0].args).toEqual({ repository: "codecast-sh/codecast", base: { branch: "main", sha: expect.any(String) } });
+    expect(sweep[0].at).toBe(8 * BASE_SWEEP_WINDOW_MS);
   });
 
   test("a tag push is not a branch push: it stores no commits (changesDeploy.test.ts covers the release it records)", async () => {

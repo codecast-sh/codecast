@@ -325,7 +325,9 @@ describe("the run behind it", () => {
         const name = getFunctionName(ref);
         if (name === "changeApprovals:optedRepositories") return [REPO];
         if (name === "changeApprovals:sweepLandings") return a.repository === REPO ? ["run9"] : [];
-        return a.repository === REPO ? [7, 8] : [];
+        // The open pull requests come a page at a time (prBaseSweep.listOpenPRs); one page holds them all here.
+        if (name === "prBaseSweep:openPRsPage") return { prs: a.repository === REPO ? [{ _id: "pr7", number: 7 }, { _id: "pr8", number: 8 }] : [], cursor: null };
+        throw new Error(`unexpected query ${name}`);
       },
       scheduler: { runAfter: async (ms: number, _ref: any, a: any) => { scheduled.push([ms, a.pr_number ?? a.run_id]); } },
     };

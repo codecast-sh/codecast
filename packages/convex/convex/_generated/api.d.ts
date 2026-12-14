@@ -809,6 +809,7 @@ import type * as planLog from "../planLog.js";
 import type * as planTaskProjectBackfill from "../planTaskProjectBackfill.js";
 import type * as planTemplates from "../planTemplates.js";
 import type * as plans from "../plans.js";
+import type * as prBaseSweep from "../prBaseSweep.js";
 import type * as prCli from "../prCli.js";
 import type * as prDetails from "../prDetails.js";
 import type * as prGuides from "../prGuides.js";
@@ -1832,6 +1833,7 @@ declare const fullApi: ApiFromModules<{
   planTaskProjectBackfill: typeof planTaskProjectBackfill;
   planTemplates: typeof planTemplates;
   plans: typeof plans;
+  prBaseSweep: typeof prBaseSweep;
   prCli: typeof prCli;
   prDetails: typeof prDetails;
   prGuides: typeof prGuides;

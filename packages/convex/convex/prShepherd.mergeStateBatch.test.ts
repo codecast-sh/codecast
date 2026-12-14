@@ -8,7 +8,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { BASE_SWEEP_WINDOW_MS, baseSweepAt } from "./prShepherd";
+import { BASE_SWEEP_WINDOW_MS, baseSweepAt } from "./lib/baseSweep";
 
 setDefaultTimeout(60_000);
 
@@ -18,6 +18,7 @@ const modules = {
   "./githubWebhooks.ts": () => import("./githubWebhooks"),
   "./githubApp.ts": () => import("./githubApp"),
   "./prShepherd.ts": () => import("./prShepherd"),
+  "./prBaseSweep.ts": () => import("./prBaseSweep"),
   "./changes.ts": () => import("./changes"),
   "./changesSchedule.ts": () => import("./changesSchedule"),
   "./teamFeatures.ts": () => import("./teamFeatures"),
@@ -80,6 +81,11 @@ describe("merge state refresh after a push to a base branch", () => {
       }),
     } as any));
     await t.mutation(internal.githubWebhooks.processPushEvent, { event_id });
+    // The push schedules one sweep; the sweep lists the PRs when it runs.
+    const sweeps = (await pending()).filter((j) => j.name.endsWith(":sweepBase"));
+    expect(sweeps).toHaveLength(1);
+    stubGitHub("abc");
+    await t.action(internal.prBaseSweep.sweepBase, sweeps[0].args[0] as any);
 
     const jobs = await pending();
     expect(jobs.filter((j) => j.name.endsWith(":refreshMergeState"))).toHaveLength(0);
@@ -88,7 +94,18 @@ describe("merge state refresh after a push to a base branch", () => {
     const scheduled = batches.flatMap((j) => (j.args[0] as any).pr_ids as string[]);
     expect(new Set(scheduled)).toEqual(new Set(ids.onMain as string[]));
     expect(scheduled).not.toContain(ids.elsewhere);
-    expect(batches.every((j) => (j.args[0] as any).base?.sha === "abc" && (j.args[0] as any).base?.branch === "main")).toBe(true);
+    // The sweep checked the branch head before listing, so its batches do not ask again.
+    expect(batches.every((j) => (j.args[0] as any).base === undefined)).toBe(true);
+  });
+
+  // Every push in a window schedules a sweep for its end: only the branch head's lists the PRs.
+  test("a sweep whose push is no longer the branch head lists nothing and schedules nothing", async () => {
+    const { t, pending } = await setup(25);
+    const calls = stubGitHub("newer");
+    const count = await t.action(internal.prBaseSweep.sweepBase, { repository: REPO, base: { branch: "main", sha: "older" } });
+    expect(count).toBe(0);
+    expect(calls.filter((u) => !u.endsWith("/branches/main"))).toHaveLength(0);
+    expect((await pending()).filter((j) => j.name.endsWith(":refreshMergeStates"))).toHaveLength(0);
   });
 
   test("pushes inside one window schedule their sweeps for the same instant, the window's end", async () => {
@@ -105,9 +122,9 @@ describe("merge state refresh after a push to a base branch", () => {
     };
     await push(1, "first");
     await push(2, "second");
-    const batches = (await pending()).filter((j) => j.name.endsWith(":refreshMergeStates"));
-    expect(batches.map((j) => (j.args[0] as any).base.sha).sort()).toEqual(["first", "second"]);
-    const at = new Set(batches.map((j) => j.scheduledTime));
+    const sweeps = (await pending()).filter((j) => j.name.endsWith(":sweepBase"));
+    expect(sweeps.map((j) => (j.args[0] as any).base.sha).sort()).toEqual(["first", "second"]);
+    const at = new Set(sweeps.map((j) => j.scheduledTime));
     expect(at.size).toBe(1);
     expect([...at][0] % BASE_SWEEP_WINDOW_MS).toBe(0);
   });

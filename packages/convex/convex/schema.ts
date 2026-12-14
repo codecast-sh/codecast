@@ -4191,6 +4191,9 @@ export default defineSchema({
     // Open PRs of one repository: check and push webhooks look a head sha or a
     // base branch up among these, never among every PR the repository ever had.
     .index("by_repository_state", ["repository", "state"])
+    // The open PRs aimed at one base branch: what a push to that branch sweeps
+    // (prShepherd.sweepBase), so a push to a branch no PR targets reads nothing.
+    .index("by_repository_state_base", ["repository", "state", "base_ref"])
     .index("by_repository_head", ["repository", "head_sha"])
     .index("by_shepherd_conversation", ["shepherd_conversation_id"])
     // A team's pull requests touched in a trailing window (page data readers).

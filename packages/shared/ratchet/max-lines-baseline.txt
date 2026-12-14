@@ -126,7 +126,6 @@ packages/convex/convex/pendingMessages.test.ts 950
 packages/convex/convex/pendingMessages.ts 2950
 packages/convex/convex/plans.ts 1950
 packages/convex/convex/prCli.ts 1100
-packages/convex/convex/prShepherd.ts 850
 packages/convex/convex/pushRouter.test.ts 950
 packages/convex/convex/repos.ts 1400
 packages/convex/convex/schema.ts 10350
