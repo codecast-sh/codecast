@@ -200,12 +200,13 @@ export function formatHistory(res: PriorityHistory): string[] {
   ];
 }
 
-/** The workspace a verb reads, resolved the way every work command does (see objCommand.ts). */
-async function scope(deps: PublishDeps, team: string | undefined): Promise<{ team_id?: string; personal?: boolean }> {
-  const { loadWorkspaceRoster, resolveWorkspaceForRead } = await import("./resolveWorkspace.js");
+/** The workspace a verb reads: --team, else the calling session's own (a ~/.claude session reads personal), else the active team. */
+async function scope(deps: PublishDeps, team: string | undefined, session: string | undefined): Promise<{ team_id?: string; personal?: boolean }> {
+  const { loadWorkspaceRoster, resolveWorkspaceForRead, sessionTeamStamp } = await import("./resolveWorkspace.js");
   const roster = await loadWorkspaceRoster(async () => await apiPost(deps, "/cli/teams", {}, { read: true }));
+  const stamp = team ? null : await sessionTeamStamp((route, body) => apiPost(deps, route, body, { read: true, exitOnError: false }), session);
   try {
-    const ws = resolveWorkspaceForRead(roster, team);
+    const ws = resolveWorkspaceForRead(roster, team, stamp);
     return ws.kind === "team" ? { team_id: ws.teamId } : { personal: true };
   } catch (err) {
     fail(err instanceof Error ? err.message : String(err));
@@ -229,7 +230,7 @@ async function callId(deps: PublishDeps, ref: string): Promise<string> {
   return findCallIdIn((urlPath, body) => apiPost(deps, urlPath, body, { read: true }), ref).catch((err: Error) => fail(err.message));
 }
 
-const TEAM_HELP = "Which workspace (default: your active team, as the app shows)";
+const TEAM_HELP = "Which workspace (default: this session's own, else your active team, as the app shows)";
 
 /** The deps `cast priorities` reads: the group's, whose `flow.callingSession` names the calling session only from exact evidence. */
 type PrioritiesDeps = PublishDeps & { flow?: { callingSession: () => string | undefined } };
@@ -253,7 +254,7 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
     .argument("[words...]")
     .action(async (words: string[], options: { all?: boolean; team?: string; json?: boolean }) => {
       if (words.length) fail(`"${words[0]}" is not a priorities command${words[0] === "milestone" ? `: ${MILESTONES_GONE}` : ""} (cast priorities --help lists them)`);
-      const res = await apiPost(deps, "/cli/priorities/list", { ...(options.all ? { all: true } : { status: "active" }), ...(await scope(deps, options.team)) }, { read: true });
+      const res = await apiPost(deps, "/cli/priorities/list", { ...(options.all ? { all: true } : { status: "active" }), ...(await scope(deps, options.team, exactSession())) }, { read: true });
       const list = res as PriorityList;
       const rows: PriorityRow[] = list.priorities ?? [];
       if (options.json) return console.log(JSON.stringify(rows, null, 2));
@@ -488,7 +489,7 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
     .action(async (options: { days: string; team?: string; json?: boolean }) => {
       const days = Number(options.days);
       if (!Number.isInteger(days) || days < 1) fail(`--days takes a whole number from 1, got "${options.days}"`);
-      const res = await apiPost(deps, "/cli/priorities/history", { days, tz_offset_minutes: new Date().getTimezoneOffset(), ...(await scope(deps, options.team)) }, { read: true });
+      const res = await apiPost(deps, "/cli/priorities/history", { days, tz_offset_minutes: new Date().getTimezoneOffset(), ...(await scope(deps, options.team, exactSession())) }, { read: true });
       if (options.json) return console.log(JSON.stringify(res, null, 2));
       for (const line of formatHistory(res)) console.log(line);
     });
@@ -499,7 +500,7 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
     .option("--team <name|id|personal>", TEAM_HELP)
     .option("--json", "As JSON")
     .action(async (options: { team?: string; json?: boolean }) => {
-      const res = await apiPost(deps, "/cli/priorities/run", await scope(deps, options.team));
+      const res = await apiPost(deps, "/cli/priorities/run", await scope(deps, options.team, exactSession()));
       if (options.json) return console.log(JSON.stringify(res, null, 2));
       console.log(res.note);
       for (const s of res.skipped ?? []) console.log(`not run in ${s.workspace}: ${s.reason}`);
