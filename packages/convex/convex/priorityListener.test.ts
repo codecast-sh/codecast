@@ -124,9 +124,12 @@ describe("when a call ends", () => {
     expect(runs).toHaveLength(1);
     expect(runs[0]).toMatchObject({ status: "ok", model: LISTENER_MODEL });
     expect(runs[0].cost_usd).toBeGreaterThan(0);
-    // A re-summary of the same call listens no more.
+    // A re-summary of the same call listens no more, even after a recording attached later sent its summary back to pending.
+    await w.land();
+    await w.t.run((ctx: any) => ctx.db.patch(w.call, { summary_status: "pending" }));
     await w.land();
     expect(model.prompts).toHaveLength(1);
+    expect(await w.runs()).toHaveLength(1);
   });
 
   test("a listener call past the person's daily ceiling is skipped and recorded, and asks no model", async () => {
@@ -178,6 +181,22 @@ describe("its reply", () => {
     const [brief] = await w.pendingTo(made.session_id);
     expect(brief.content).toContain("the listener started it from a call");
     expect(brief.content).toContain("cl-9:3 Ana: I'm also taking on a pricing page relaunch");
+  });
+
+  test("rank: a declaration always places at 1; one citing any line not the person's own is a proposal", async () => {
+    const w = await world();
+    w.reply({
+      rank: [
+        // Declared at 3 by the model: a declaration puts it at 1 all the same.
+        { priority: "pri-103", position: 3, declared: true, lines: ["cl-9:4"] },
+        // The person's line and Ben's together: not the person's own words, so a proposal (and one that would invert two placed ones).
+        { priority: "pri-102", position: 1, declared: true, lines: ["cl-9:4", "cl-9:5"] },
+      ],
+    });
+    await w.land();
+    expect(await w.order()).toEqual(["pri-103", "pri-101", "pri-102"]);
+    expect((await w.get(w.docs)).person_pos).toBeLessThan(1);
+    expect((await w.get(w.grader)).person_pos).toBe(2);
   });
 
   test("rank: a declaration in the person's own words is their placement; a 'declaration' citing only someone else is a proposal, and one that would invert two placed priorities is dropped", async () => {

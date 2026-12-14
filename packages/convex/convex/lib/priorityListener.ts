@@ -100,7 +100,7 @@ export const LISTENER_SCHEMA = {
         priority: { ...STRING, description: "An existing priority's id, or the title of one you start." },
         position: { type: "integer" },
         declared: { type: "boolean", description: "True only for a declaration in the person's own words (their top priority, it comes first, it blocks their other work)." },
-        lines: { ...LINES, description: "The line ids where the call reorders it; for a declaration, the person's own." },
+        lines: { ...LINES, description: "The line ids where the call reorders it; for a declaration, only the person's own lines that say it." },
       }),
     },
     merge: { type: "array", items: item({ a: STRING, b: STRING, lines: LINES }) },
@@ -126,8 +126,9 @@ export const startTitle = (raw: string): string => raw.trim().split(/\s+/).filte
  * The reply as the listener writes it: every line id and priority id not in
  * the input dropped (an entry left with no line, or naming no priority, goes),
  * a rank naming neither an input priority nor a title it starts dropped, a
- * declaration that cites none of the person's own lines read as a proposal,
- * and a merge of one priority with itself dropped. `dropped` says what went.
+ * declaration placed at 1 (Prompt 3: a declaration puts that result at 1)
+ * and read as a proposal unless every line it cites is the person's own, and
+ * a merge of one priority with itself dropped. `dropped` says what went.
  */
 export function parseListenerOutput(json: unknown, input: ListenerInput): { output: ListenerOutput; dropped: string[] } {
   const o = (json && typeof json === "object" ? json : {}) as Record<string, unknown>;
@@ -166,10 +167,10 @@ export function parseListenerOutput(json: unknown, input: ListenerInput): { outp
     const position = Number(r?.position);
     if (!named || !Number.isInteger(position) || position < 1) { dropped.push(`rank: ${raw || "(empty)"} names no priority or position`); continue; }
     const lines = known(r?.lines, `rank ${named}`);
-    // A declaration is the person's own words: one that cites none of their lines is a proposal like any other.
-    const declared = r?.declared === true && lines.some((l) => mine.has(l));
-    if (r?.declared === true && !declared) dropped.push(`rank ${named}: a declaration with none of the person's own lines, read as a proposal`);
-    rank.push({ priority: named, position, declared, lines });
+    // A declaration is the person's own words, and puts the result at 1: one citing any line not theirs (or none) is a proposal like any other.
+    const declared = r?.declared === true && lines.length > 0 && lines.every((l) => mine.has(l));
+    if (r?.declared === true && !declared) dropped.push(`rank ${named}: a declaration citing lines that are not all the person's own, read as a proposal`);
+    rank.push({ priority: named, position: declared ? 1 : position, declared, lines });
   }
   const merge: ListenerOutput["merge"] = [];
   for (const m of arr(o.merge)) {
