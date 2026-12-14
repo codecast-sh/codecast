@@ -82,6 +82,28 @@ describe("cast ship land", () => {
     } finally { s.done(); }
   }, T);
 
+  test("main moves under a before-merge step on paths it does not deploy: the refused push goes onto main again and lands", async () => {
+    const s = setup();
+    try {
+      // Another landing pushes while this one's deploy runs. git's refusal is seven lines with the advice hints on, and
+      // the one naming it a non-fast-forward is the second.
+      const other = join(s.root, "other-lander");
+      const once = join(s.root, "moved");
+      s.profile([
+        `if [ ! -e ${once} ]; then touch ${once}`,
+        `git clone -q ${s.origin} ${other} && cd ${other} && echo theirs > other.txt && git add other.txt`,
+        `git -c user.email=t@t -c user.name=t -c advice.pushNonFFCurrent=true commit -qm other && git push -q origin HEAD:main; fi`,
+      ].join("; "));
+      const head = s.branch("api/route.ts", "export {}\n");
+      const r = await s.land(head);
+      expect(r.code).toBe(0);
+      expect(s.originMain()).toBe(r.line);
+      expect(s.git(s.work, "fetch", "-q", "origin")).toBe("");
+      expect(s.git(s.work, "show", `${r.line}:other.txt`)).toBe("theirs");
+      expect(s.git(s.work, "show", `${r.line}:api/route.ts`)).toBe("export {}");
+    } finally { s.done(); }
+  }, T);
+
   test("a failing before-merge step lands nothing (exit 2)", async () => {
     const s = setup();
     try {
