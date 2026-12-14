@@ -9,7 +9,7 @@ import { parseCiConfig, type CiConfig } from "@codecast/shared/contracts/ciConfi
 import { runCi } from "./command.js";
 import { LocalExecutor, sh, sweepStaleHomes } from "./executor.js";
 import { Masker, maskForms, mask } from "./mask.js";
-import { runCommit } from "./run.js";
+import { CHECKOUT_OTHER_SCRIPT, runCommit } from "./run.js";
 import { jobHash, parseCommandFile, runConclusion, runnerCpus, runnerName } from "./runRules.js";
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), "castci-test-"));
@@ -387,5 +387,83 @@ describe("an infra run under a lease goes again once on another host", () => {
     expect(posts.filter((p) => p !== "heartbeat")).toEqual(["finish infra"]);
     expect(recorded).toEqual([path.join(out, "verdict.json")]);
     expect(JSON.parse(readFileSync(path.join(out, "verdict.json"), "utf-8")).conclusion).toBe("infra");
+  }, 60_000);
+});
+
+describe("a checkout of another repository at a path (a release's private dependency)", () => {
+  // A fake git on PATH records what the step asked for, so this never reaches GitHub.
+  const fake = (name: string) => {
+    const bin = path.join(tmp, `fakegit-${name}`);
+    mkdirSync(bin, { recursive: true });
+    const log = path.join(bin, "log");
+    writeFileSync(path.join(bin, "git"), `#!/bin/bash
+echo "ARGS $*" >> ${JSON.stringify(log)}
+if [ "$3" = fetch ]; then
+  echo "SSH $GIT_SSH_COMMAND" >> ${JSON.stringify(log)}
+  k="$(echo "$GIT_SSH_COMMAND" | sed -n 's/.*-i \\([^ ]*\\).*/\\1/p')"
+  [ -n "$k" ] && { echo "KEY $(cat "$k")" >> ${JSON.stringify(log)}; echo "MODE $(stat -f %Lp "$k" 2>/dev/null || stat -c %a "$k")" >> ${JSON.stringify(log)}; echo "HOSTS $(cat "$(dirname "$k")/known_hosts")" >> ${JSON.stringify(log)}; echo "$k" > ${JSON.stringify(log)}.keypath; }
+fi
+[ "$3" = rev-parse ] && echo abc123
+exit 0
+`, { mode: 0o755 });
+    return { bin, log };
+  };
+  const runStep = (bin: string, env: Record<string, string>) =>
+    sh("bash", ["-c", CHECKOUT_OTHER_SCRIPT], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CHECKOUT_KNOWN_HOSTS: "github.com ssh-ed25519 KEY", CHECKOUT_REF: "", CHECKOUT_SSH_KEY: "", ...env } });
+
+  test("with a deploy key: ssh to GitHub with the key in a 0600 file, GitHub's host key only, at the ref, and the key gone after", () => {
+    const { bin, log } = fake("ssh");
+    const dest = path.join(tmp, "co-ssh", ".dep");
+    const r = runStep(bin, { CHECKOUT_REPOSITORY: "ashot/imsg", CHECKOUT_PATH: dest, CHECKOUT_REF: "1d93aec", CHECKOUT_SSH_KEY: "-----KEY-----" });
+    expect(r.code).toBe(0);
+    const text = readFileSync(log, "utf-8");
+    expect(text).toContain(`ARGS -C ${dest} fetch -q --depth 1 git@github.com:ashot/imsg.git 1d93aec`);
+    expect(text).toContain(`ARGS -C ${dest} checkout -q --detach FETCH_HEAD`);
+    expect(text).toContain("ssh -F /dev/null -i ");
+    expect(text).toContain("IdentitiesOnly=yes");
+    expect(text).toContain("StrictHostKeyChecking=yes");
+    expect(text).toContain("KEY -----KEY-----");
+    expect(text).toContain("MODE 600");
+    expect(text).toContain("HOSTS github.com ssh-ed25519 KEY");
+    expect(existsSync(readFileSync(`${log}.keypath`, "utf-8").trim())).toBe(false);
+  });
+
+  test("without a key: https, at the default branch", () => {
+    const { bin, log } = fake("https");
+    const dest = path.join(tmp, "co-https", "dep");
+    expect(runStep(bin, { CHECKOUT_REPOSITORY: "o/public", CHECKOUT_PATH: dest }).code).toBe(0);
+    expect(readFileSync(log, "utf-8")).toContain(`fetch -q --depth 1 https://github.com/o/public.git HEAD`);
+  });
+
+  const WITH_DEP = (p: string) => `
+name: Release
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: o/dep
+          path: ${p}
+`;
+  test("a path that leaves the workspace is the runner's refusal, before anything runs", async () => {
+    const f = fixture("dep-path");
+    const g = (...a: string[]) => sh("git", ["-C", f.dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a]).out;
+    writeFileSync(path.join(f.dir, ".github", "workflows", "dep.yml"), WITH_DEP("../outside"));
+    g("add", ".");
+    g("commit", "-qm", "dep workflow");
+    const tip = g("rev-parse", "HEAD");
+    const cfg = parseCiConfig({ repository: "o/fixture" });
+    if ("problems" in cfg) throw new Error(cfg.problems.join("; "));
+    const r = await runCommit({
+      repository: "o/fixture", sha: tip, event: "workflow_dispatch", workflow: ".github/workflows/dep.yml", inputs: {},
+      source: path.join(f.dir, ".git"), out: path.join(tmp, "out-dep-path"), id: `${tip.slice(0, 12)}-dp`, host: "test-host", lane: "linux",
+      config: cfg.config, secrets: {}, executor: new LocalExecutor(cfg.config, path.join(tmp, "home-dep-path")), masker: new Masker(),
+    });
+    if (!r.triggered) throw new Error(r.why);
+    expect(r.verdict.conclusion).toBe("infra");
   }, 60_000);
 });

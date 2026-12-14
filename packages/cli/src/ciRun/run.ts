@@ -31,6 +31,30 @@ import type { Masker } from "./mask.js";
 import { mintAppToken } from "./githubApp.js";
 import { cachePaths, cacheStore, cacheVersion, entryName, formatBytes, listArgv, packArgv, pickEntry, unpackArgvs, type CachePath, type CacheStore } from "./cache.js";
 
+/** GitHub's published ssh host key: a checkout over ssh trusts this and nothing it is shown on first contact. */
+const GITHUB_KNOWN_HOSTS = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+
+/** The step checkoutOther runs: every input comes in env, so the key never reaches the logged script or argv. */
+export const CHECKOUT_OTHER_SCRIPT = `set -euo pipefail
+rm -rf "$CHECKOUT_PATH"
+mkdir -p "$CHECKOUT_PATH"
+git -C "$CHECKOUT_PATH" init -q
+if [ -n "$CHECKOUT_SSH_KEY" ]; then
+  __k="$(mktemp -d)"
+  trap 'rm -rf "$__k"' EXIT
+  printf '%s\\n' "$CHECKOUT_SSH_KEY" > "$__k/key"
+  printf '%s\\n' "$CHECKOUT_KNOWN_HOSTS" > "$__k/known_hosts"
+  chmod 600 "$__k/key"
+  export GIT_SSH_COMMAND="ssh -F /dev/null -i $__k/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$__k/known_hosts -o StrictHostKeyChecking=yes"
+  __url="git@github.com:$CHECKOUT_REPOSITORY.git"
+else
+  __url="https://github.com/$CHECKOUT_REPOSITORY.git"
+fi
+git -C "$CHECKOUT_PATH" fetch -q --depth 1 "$__url" "\${CHECKOUT_REF:-HEAD}"
+git -C "$CHECKOUT_PATH" checkout -q --detach FETCH_HEAD
+echo "checked out $CHECKOUT_REPOSITORY at $(git -C "$CHECKOUT_PATH" rev-parse HEAD) into $CHECKOUT_PATH"
+`;
+
 export type RunInput = {
   repository: string;
   sha: string;
@@ -546,6 +570,28 @@ async function runRunner(input: RunInput, workflow: Workflow, id: string, job: W
     return { ...step, outputs };
   };
 
+  /**
+   * actions/checkout of another GitHub repository into `path` under the workspace, as GitHub's checkout does it (a
+   * release building a private dependency from source): at `ref` (default branch when empty), over ssh with
+   * `ssh-key` (a deploy key, written to a 0600 temp file and gone when the step ends), GitHub's pinned host key and
+   * none of the machine's own ssh config (a person's Mac may route github.com elsewhere, as through port 443),
+   * else over https. Nothing persists credentials.
+   */
+  const checkoutOther = async (uses: string, w: Record<string, unknown>): Promise<{ ok: boolean; outputs: Record<string, string> }> => {
+    const repository = String(w.repository);
+    const rel = String(w.path ?? "");
+    const ref = String(w.ref ?? "");
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) throw new Infra(`${uses}: repository "${repository}" is not owner/name`);
+    if (!rel || path.isAbsolute(rel) || rel.split(/[\\/]/).includes("..")) throw new Infra(`${uses} of ${repository} needs a path inside the workspace (got "${rel}")`);
+    if (ref && !/^[\w./-]+$/.test(ref)) throw new Infra(`${uses}: ref "${ref}" is not a branch, tag or commit`);
+    const sshKey = w["ssh-key"] ? String(w["ssh-key"]) : "";
+    const r = await runScript(`${uses} (${repository} into ${rel})`, CHECKOUT_OTHER_SCRIPT, {
+      cwd: root,
+      env: { CHECKOUT_REPOSITORY: repository, CHECKOUT_PATH: path.join(root, rel), CHECKOUT_REF: ref, CHECKOUT_SSH_KEY: sshKey, CHECKOUT_KNOWN_HOSTS: GITHUB_KNOWN_HOSTS },
+    });
+    return { ok: r.code === 0, outputs: {} };
+  };
+
   /** A `uses:` step: an action this runner knows, a local composite, or ci.toml's word on it. */
   const runUses = async (step: WorkflowStep, ctx: ExprContext, depth: number): Promise<{ ok: boolean; outputs: Record<string, string>; timedOut?: boolean }> => {
     const uses = String(step.uses);
@@ -572,8 +618,10 @@ async function runRunner(input: RunInput, workflow: Workflow, id: string, job: W
         const co = ex.git(["checkout", "-q", "--detach", ref], root);
         if (co.code !== 0) { log.line(`##[error]checkout ${ref}: ${co.err}`); return { ok: false, outputs: {} }; }
         log.line(`checked out ${ref}`);
+      } else if (withArgs.repository !== undefined && String(withArgs.repository) !== input.repository) {
+        return checkoutOther(uses, withArgs);
       } else if (withArgs.path !== undefined || withArgs.repository !== undefined) {
-        throw new Infra(`${uses} with path or repository: this runner checks out the commit's own repository at its root only`);
+        throw new Infra(`${uses} with path or repository: this runner checks out the commit's own repository at its root, or another repository at a path`);
       }
       // A dispatched workflow (a release) and any job granted a GITHUB_TOKEN get the origin GitHub's checkout leaves:
       // the repository on GitHub, and with a token, the token in an http header of this checkout's own config
