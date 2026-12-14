@@ -96,6 +96,7 @@ import { SEGMENT_WRITE_BATCH, parseTranscriptionSegments, transcribeAudio } from
 export { parseTranscriptionSegments };
 import { HUDDLE_GRACE_MS, quietSince, withinHuddleGrace } from "./lib/huddleGrace";
 import { CATCH_UP_QUIET_MS, CONTEXT_MIN_GAP_MS, sessionDeliveryVerdict, type DeliverReason } from "./lib/sessionDelivery";
+import { chunkWithScreen, type ShareEvent } from "./lib/shareFrames";
 import { callSpeakerValidator, lineSpeakerNames } from "./lib/callSpeakers";
 import { callFilmed, callTasks, canReadCall, getCallCore, listCallsCore, listPersonalCallsCore, resolveCallRef, routeView, shapeCallRow } from "./callReads";
 import { campplusEngine, runSpeechPipeline, scribeWordsSource } from "./lib/speechPipeline";
@@ -137,6 +138,7 @@ export type Route = {
   hold_until?: number;
   briefed_chunks?: number;
   context_at?: number;
+  frames_at?: number;
   role?: "scribe";
 };
 
@@ -153,6 +155,8 @@ const DELIVER_REASON = v.union(
 // final delivery backs off from DELIVER_RETRY_MS, a catch up that found the
 // room talking waits one more quiet window.
 export const DELIVER_RETRY_MAX = 3;
+/** The most screen events one delivery run reads (readUnsent). */
+export const SCREEN_EVENTS_READ = 40;
 export const DELIVER_RETRY_MS = 5_000;
 // The longest a fed agent may hold the room off in one ask.
 export const HOLD_MAX_MS = 30 * 60_000;
@@ -2651,9 +2655,28 @@ export const readUnsent = internalQuery({
       else pacing[r.target] = p;
     }
     const nameOf = await lineSpeakerNames(ctx, t);
+    // Screen events no fed agent has had yet: from the oldest watermark of
+    // the routes the share feed set one on (callShareFeed). Bounded: an agent
+    // that has been away gets the newest, and a delivery carries only the
+    // newest few pictures anyway (eventsForDelivery).
+    const frameMarks = t.routes.map((r) => r.frames_at).filter((n): n is number => typeof n === "number");
+    const screen = frameMarks.length
+      ? await ctx.db
+          .query("call_share_frames")
+          .withIndex("by_transcript_at", (q) => q.eq("transcript_id", args.transcript_id).gt("at", Math.min(...frameMarks)))
+          .order("desc")
+          .take(SCREEN_EVENTS_READ)
+      : [];
     return {
       now,
       dead,
+      screen: screen.reverse().map((e) => ({
+        at: e.at,
+        kind: e.kind,
+        names: e.names,
+        ...(e.reason ? { reason: e.reason } : {}),
+        ...(e.storage_id ? { storage_id: String(e.storage_id) } : {}),
+      })),
       transcript: {
         _id: t._id,
         room_key: t.room_key,
@@ -2695,6 +2718,8 @@ export const markRouteSent = internalMutation({
     addressed_at: v.optional(v.number()),
     // Scribe's end of call went out (callChat.foldScribe).
     scribe_end: v.optional(v.boolean()),
+    // The newest screen event the chunk carried (callShareFeed).
+    frames_at: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const t = await ctx.db.get(args.transcript_id);
@@ -2708,6 +2733,7 @@ export const markRouteSent = internalMutation({
               ...r,
               sent_seq: Math.max(r.sent_seq, args.sent_seq),
               ...(args.context_at ? { context_at: args.context_at } : {}),
+              ...(args.frames_at !== undefined ? { frames_at: Math.max(r.frames_at ?? 0, args.frames_at) } : {}),
               ...(args.full_brief === undefined
                 ? {}
                 : { briefed_chunks: args.full_brief ? 1 : (r.briefed_chunks ?? 0) + 1 }),
@@ -2831,7 +2857,7 @@ export const deliverRoutes = internalAction({
       transcript_id: args.transcript_id,
     });
     if (!data) return;
-    const { transcript, segments, pacing, now, dead } = data;
+    const { transcript, segments, pacing, now, dead, screen } = data;
     const reason: DeliverReason = args.reason ?? "flush";
     const attempt = args.attempt ?? 0;
     let failed = false;
@@ -2849,12 +2875,22 @@ export const deliverRoutes = internalAction({
         continue;
       }
       const unsent = segments.filter((s: { seq: number }) => s.seq > route.sent_seq);
+      // What the room saw on its shared screen since this agent last heard,
+      // for a session the share feed is showing it to (frames_at set).
+      const seen: ShareEvent[] =
+        route.kind === "session" && route.frames_at !== undefined ? screen.filter((e: ShareEvent) => e.at > route.frames_at!) : [];
       // Scribe's final pass waits for word that the call is over, so the
       // stop sends it one last message even when no words are left.
       const scribeEnd = args.ended === true && route.kind === "session" && route.role === "scribe";
-      if (unsent.length === 0 && !scribeEnd) continue;
-      const chunk = unsent.length ? formatChunk(unsent) : "";
+      if (unsent.length === 0 && seen.length === 0 && !scribeEnd) continue;
+      // The lines, with each screen event where it happened among them and
+      // the frames as the message's images, in the order the lines number them.
+      const placed = route.kind === "session"
+        ? chunkWithScreen(unsent, seen, { short_id: transcript.short_id, started_at: transcript.started_at })
+        : { text: unsent.length ? formatChunk(unsent) : "", images: [] as string[] };
+      const chunk = placed.text;
       const maxSeq = unsent.length ? unsent[unsent.length - 1].seq : route.sent_seq;
+      const framesAt = seen.length ? seen[seen.length - 1].at : undefined;
       // Delivery acts as whoever pointed the route at the call — a
       // participant feeding an agent speaks as themselves. Routes from before
       // added_by existed fall back to the scribe.
@@ -2870,7 +2906,14 @@ export const deliverRoutes = internalAction({
           // the call and bypasses the pacing: a busy agent still gets the end.
           const verdict = args.include_after_routes
             ? ({ deliver: true, lane: "context", held: false } as const)
-            : sessionDeliveryVerdict({ reason, now, route, pacing: target, unsent });
+            : sessionDeliveryVerdict({
+                reason,
+                now,
+                route,
+                pacing: target,
+                // A screen event paces like a wordless line said at its moment.
+                unsent: [...unsent, ...seen.map((e) => ({ text: "", ended_at: e.at }))],
+              });
           // The watermark stays put: the words wait for the turn's end, the
           // hold's end or the next lull, whichever delivers them.
           if (!verdict.deliver) {
@@ -2903,7 +2946,8 @@ export const deliverRoutes = internalAction({
                 as_user: asUser,
                 to: route.target,
                 body: `${header}\n\n${chunk}`,
-                client_id: deliveryClientId(transcript._id, route.target, maxSeq),
+                ...(placed.images.length ? { image_storage_ids: placed.images as Id<"_storage">[] } : {}),
+                client_id: deliveryClientId(transcript._id, route.target, maxSeq, framesAt),
               })
             : { fresh: false };
           // Only a stop that queued the end owes Scribe its fold: a retry
@@ -2945,6 +2989,7 @@ export const deliverRoutes = internalAction({
           kind: route.kind,
           target: route.target,
           sent_seq: maxSeq,
+          ...(framesAt !== undefined ? { frames_at: framesAt } : {}),
           full_brief: fullBrief,
           ...(contextLane ? { context_at: now } : {}),
           ...(askLane ? { addressed_at: now } : {}),
@@ -2991,6 +3036,6 @@ export const deliverRoutes = internalAction({
 
 /** The pending-message client_id of one chunk to one session: the same words
  *  to the same route carry the same id, so a repeat is deduped at insert. */
-export function deliveryClientId(transcriptId: string, target: string, maxSeq: number): string {
-  return `${transcriptId}:${target}:${maxSeq}`;
+export function deliveryClientId(transcriptId: string, target: string, maxSeq: number, framesAt?: number): string {
+  return `${transcriptId}:${target}:${maxSeq}${framesAt === undefined ? "" : `:f${framesAt}`}`;
 }

@@ -42,6 +42,7 @@ import { teamFeatureOffMessage, teamHasFeature } from "./teamFeatures";
 import { ensureOwnRoute, huddleAlive, idleLiveTranscriptsForRoom, resumeOrEndHuddle } from "./transcripts";
 import { liveRoomRun, noteRecordedPeople, nudgeRecordingForShare, recordingConfigured, recordingOutage, roomFilming, roomRecordingState, stopRoomRecording } from "./lib/callRecordingRuns";
 import { liveTranscriptFor, postEvent } from "./callChat";
+import { kickShareFeed } from "./callShareFeed";
 import { grantRoomBoard } from "./callStage";
 import { admittedGuests, guestKnocks, projectGuest } from "./callGuests";
 import { endGuestAdmissions } from "./lib/callGuestAdmission";
@@ -489,6 +490,10 @@ export const heartbeat = mutation({
       // A screen share just began: if the room is recording, its own file
       // should start now rather than at the recording loop's next look.
       if (args.sharing === true && !row.sharing) await nudgeRecordingForShare(ctx, args.room_key);
+      // Every beat of a share keeps the room's fed agents shown the screen
+      // (callShareFeed): a loop is started when none runs and the room is
+      // filmed and feeds one.
+      if (args.sharing ?? row.sharing) await kickShareFeed(ctx, args.room_key);
       const patch: Record<string, unknown> = { last_seen: now };
       if (args.muted !== undefined) patch.muted = args.muted;
       if (args.camera !== undefined) patch.camera = args.camera;

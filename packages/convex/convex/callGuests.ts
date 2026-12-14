@@ -103,6 +103,7 @@ import { sha256Hex } from "./lib/hash";
 import { requireUser } from "./lib/requireUser";
 import { newSlug } from "./lib/slug";
 import { nudgeRecordingForShare, roomFilming, roomRecordingState } from "./lib/callRecordingRuns";
+import { kickShareFeed } from "./callShareFeed";
 import { guestNoticeValidator } from "./lib/callValidators";
 import { personImage, publicPersonLabel, teammateLabel } from "./lib/personLabel";
 import {
@@ -1081,6 +1082,7 @@ export const guestHeartbeat = mutation({
       }
       const sharing = args.in_media === true && args.sharing === true;
       if (sharing && !guest.sharing) await nudgeRecordingForShare(ctx, guest.room_key);
+      if (sharing) await kickShareFeed(ctx, guest.room_key);
       await ctx.db.patch(guest._id, {
         last_seen: now,
         ...(args.in_media ? { media_seen_at: now } : {}),

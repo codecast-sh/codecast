@@ -8608,6 +8608,10 @@ export default defineSchema({
         // Session routes: when the last context lane chunk went out; the next
         // waits CONTEXT_MIN_GAP_MS unless a line names the agent.
         context_at: v.optional(v.number()),
+        // Session routes: screen events (call_share_frames) at or before this
+        // have been delivered. Set by the share feed when it first has
+        // something for this agent (callShareFeed); absent, none are owed.
+        frames_at: v.optional(v.number()),
         // Session routes: "scribe" marks the call's Scribe, the silent agent
         // keeping its board (transcriptsScribe.inviteScribe). At most one per call.
         role: v.optional(v.literal("scribe")),
