@@ -24,24 +24,36 @@ import { computeProjectContext, sessionProject } from "./projectContext";
 import { teamHasFeature } from "./lib/teamFeatureGuard";
 import { teamRooms } from "./chatAccess";
 import { prioritiesOn } from "./lib/priorityPassSchedule";
+import { resolveTeamForPath, type DirectoryMapping } from "./privacy";
 
 type Ref = OrgWhere["work"]["task"];
 
 export const where = query({
-  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), session: v.optional(v.string()) },
+  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), session: v.optional(v.string()), cwd: v.optional(v.string()) },
   handler: async (ctx, args): Promise<OrgWhere | null> => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return null;
     const conv: any = args.session
       ? await findConversationByAnyRefWhere(ctx, args.session, (c: any) => String(c.user_id) === String(userId))
       : null;
-    // The session's own team first: the org it works in is the one its work
-    // is routed to, whichever team the person is looking at.
-    const teamId: Id<"teams"> | undefined = args.team_id ?? conv?.team_id ?? (await activeTeamMembershipFor(ctx, userId))?.teamId;
+    const teamId = await orgWhereTeam(ctx, userId, args, conv);
     if (!(await requireWorkspaceCaller(ctx, args.api_token, teamId))) return null;
     return computeOrgWhere(ctx, userId, teamId, conv);
   },
 });
+
+/**
+ * The org a read is about: the team named, else the session's own workspace, which its folder decided, whichever team
+ * the person is looking at. A session with no team is personal, and so is one in an unmapped folder that has not
+ * synced yet (`cwd`, sent at its start). Only a read from outside any session follows the person's active team.
+ */
+export async function orgWhereTeam(ctx: { db: any }, userId: Id<"users">, args: { team_id?: Id<"teams">; cwd?: string }, conv: { team_id?: Id<"teams"> } | null): Promise<Id<"teams"> | undefined> {
+  if (args.team_id) return args.team_id;
+  if (conv) return conv.team_id;
+  if (!args.cwd) return (await activeTeamMembershipFor(ctx, userId))?.teamId;
+  const mappings = await ctx.db.query("directory_team_mappings").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  return resolveTeamForPath(mappings as DirectoryMapping[], args.cwd, undefined).teamId;
+}
 
 /** The reading behind org.where, for a caller already let into the workspace. */
 export async function computeOrgWhere(ctx: { db: any }, userId: Id<"users">, teamId: Id<"teams"> | undefined, conv: any): Promise<OrgWhere | null> {
