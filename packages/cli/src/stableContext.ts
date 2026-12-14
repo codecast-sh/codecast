@@ -183,7 +183,7 @@ async function liveStableReads(
     within(feed, budgetMs),
     within(fetchModsGuide(siteUrl, config.auth_token, opts.cwd), budgetMs),
     within(fetchDirectoryPool(siteUrl, config.auth_token, opts.cwd), budgetMs),
-    within(fetchOrgWhere(siteUrl, config.auth_token, opts.session), budgetMs),
+    within(fetchOrgWhere(siteUrl, config.auth_token, opts.session, opts.cwd), budgetMs),
     // Nothing read back: this checkout's own flows go up when they changed, for the web's Ship picker.
     within(sendRepoFlows(siteUrl, config.auth_token, opts.cwd), budgetMs),
   ]);
@@ -342,7 +342,7 @@ export async function prepareLaunchStableContext(config: StableContextConfig | n
   if (!file) return;
   const auth = { auth_token: config.auth_token, convex_url: config.convex_url };
   const scope = stableScope(auth, opts);
-  const own = await within(fetchOrgWhere(scope.siteUrl, auth.auth_token, opts.session), LAUNCH_ORG_BUDGET_MS);
+  const own = await within(fetchOrgWhere(scope.siteUrl, auth.auth_token, opts.session, opts.cwd), LAUNCH_ORG_BUDGET_MS);
   if (own) writeJson(scope.sessionFile(opts.session), { at: Date.now(), where: own });
   const built = await buildStableContext(config, { ...opts, start: { budgetMs: LAUNCH_ORG_BUDGET_MS, source: "startup" } });
   if (!built) return;
@@ -400,7 +400,7 @@ export async function buildStableContext(
     if (own && Date.now() - own.at <= SESSION_WHERE_MAX_AGE_MS) reads.where = own.where;
     else if (opts.start?.source && opts.start.source !== "startup") {
       // A resumed session has a title, a binding and perhaps a lead of its own: ask, briefly.
-      reads.where = (await within(fetchOrgWhere(scope.siteUrl, auth.auth_token, opts.session), opts.start.budgetMs))
+      reads.where = (await within(fetchOrgWhere(scope.siteUrl, auth.auth_token, opts.session, opts.cwd), opts.start.budgetMs))
         ?? (reads.where && whereForNewSession(reads.where, opts.session));
     } else reads.where = reads.where && whereForNewSession(reads.where, opts.session);
   } else {
@@ -473,12 +473,15 @@ export async function buildStableContext(
   }
 }
 
-/** Where the session sits in the org (shared/contracts/orgWhere), or null when the read fails. */
-async function fetchOrgWhere(siteUrl: string, apiToken: string, session?: string): Promise<OrgWhere | null> {
+/**
+ * Where the session sits in the org (shared/contracts/orgWhere), or null when the read fails. `cwd` is the session's
+ * folder: before its row has synced, the folder's rules say which org it is in, never the person's active team.
+ */
+async function fetchOrgWhere(siteUrl: string, apiToken: string, session?: string, cwd?: string): Promise<OrgWhere | null> {
   const response = await fetch(`${siteUrl}/cli/org/where`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ api_token: apiToken, session }),
+    body: JSON.stringify({ api_token: apiToken, session, ...(cwd ? { cwd } : {}) }),
     signal: AbortSignal.timeout(15_000),
   });
   if (!response.ok) return null;

@@ -17,8 +17,8 @@ export const sessionTypes = new Set([
   "daemon_overloaded",
   // A laptop under sustained load: every agent on it slows down.
   "machine_overloaded",
-  // The hourly fold-up of sessions waiting for input. Names no conversation —
-  // it opens the inbox.
+  // The hourly fold-up of sessions waiting for input. Naming one session, it
+  // opens it; naming several, the inbox.
   "sessions_need_input",
   // New replies in a session the reader subscribed to every message of.
   "session_activity",
