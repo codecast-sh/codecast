@@ -582,7 +582,7 @@ async function runRunner(input: RunInput, workflow: Workflow, id: string, job: W
     const rel = String(w.path ?? "");
     const ref = String(w.ref ?? "");
     if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) throw new Infra(`${uses}: repository "${repository}" is not owner/name`);
-    if (!rel || path.isAbsolute(rel) || rel.split(/[\\/]/).includes("..")) throw new Infra(`${uses} of ${repository} needs a path inside the workspace (got "${rel}")`);
+    if (!rel || path.isAbsolute(rel) || rel.split(/[\\/]/).includes("..") || path.resolve(root, rel) === path.resolve(root)) throw new Infra(`${uses} of ${repository} needs a path inside the workspace (got "${rel}")`);
     if (ref && !/^[\w./-]+$/.test(ref)) throw new Infra(`${uses}: ref "${ref}" is not a branch, tag or commit`);
     const sshKey = w["ssh-key"] ? String(w["ssh-key"]) : "";
     const r = await runScript(`${uses} (${repository} into ${rel})`, CHECKOUT_OTHER_SCRIPT, {

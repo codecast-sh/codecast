@@ -401,7 +401,7 @@ echo "ARGS $*" >> ${JSON.stringify(log)}
 if [ "$3" = fetch ]; then
   echo "SSH $GIT_SSH_COMMAND" >> ${JSON.stringify(log)}
   k="$(echo "$GIT_SSH_COMMAND" | sed -n 's/.*-i \\([^ ]*\\).*/\\1/p')"
-  [ -n "$k" ] && { echo "KEY $(cat "$k")" >> ${JSON.stringify(log)}; echo "MODE $(stat -f %Lp "$k" 2>/dev/null || stat -c %a "$k")" >> ${JSON.stringify(log)}; echo "HOSTS $(cat "$(dirname "$k")/known_hosts")" >> ${JSON.stringify(log)}; echo "$k" > ${JSON.stringify(log)}.keypath; }
+  [ -n "$k" ] && { echo "KEY $(cat "$k")" >> ${JSON.stringify(log)}; echo "MODE $(stat -c %a "$k" 2>/dev/null || stat -f %Lp "$k")" >> ${JSON.stringify(log)}; echo "HOSTS $(cat "$(dirname "$k")/known_hosts")" >> ${JSON.stringify(log)}; echo "$k" > ${JSON.stringify(log)}.keypath; }
 fi
 [ "$3" = rev-parse ] && echo abc123
 exit 0
@@ -449,10 +449,10 @@ jobs:
           repository: o/dep
           path: ${p}
 `;
-  test("a path that leaves the workspace is the runner's refusal, before anything runs", async () => {
-    const f = fixture("dep-path");
+  test.each([["../outside", "leaves"], [".", "is"]])("a path %s (outside the workspace, or its root) is the runner's refusal, before anything runs", async (p, tag) => {
+    const f = fixture(`dep-path-${tag}`);
     const g = (...a: string[]) => sh("git", ["-C", f.dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a]).out;
-    writeFileSync(path.join(f.dir, ".github", "workflows", "dep.yml"), WITH_DEP("../outside"));
+    writeFileSync(path.join(f.dir, ".github", "workflows", "dep.yml"), WITH_DEP(p));
     g("add", ".");
     g("commit", "-qm", "dep workflow");
     const tip = g("rev-parse", "HEAD");
@@ -460,8 +460,8 @@ jobs:
     if ("problems" in cfg) throw new Error(cfg.problems.join("; "));
     const r = await runCommit({
       repository: "o/fixture", sha: tip, event: "workflow_dispatch", workflow: ".github/workflows/dep.yml", inputs: {},
-      source: path.join(f.dir, ".git"), out: path.join(tmp, "out-dep-path"), id: `${tip.slice(0, 12)}-dp`, host: "test-host", lane: "linux",
-      config: cfg.config, secrets: {}, executor: new LocalExecutor(cfg.config, path.join(tmp, "home-dep-path")), masker: new Masker(),
+      source: path.join(f.dir, ".git"), out: path.join(tmp, `out-dep-path-${tag}`), id: `${tip.slice(0, 12)}-dp${tag}`, host: "test-host", lane: "linux",
+      config: cfg.config, secrets: {}, executor: new LocalExecutor(cfg.config, path.join(tmp, `home-dep-path-${tag}`)), masker: new Masker(),
     });
     if (!r.triggered) throw new Error(r.why);
     expect(r.verdict.conclusion).toBe("infra");
