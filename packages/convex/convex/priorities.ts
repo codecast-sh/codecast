@@ -38,7 +38,7 @@ import { refsOf } from "./lib/priorityRefs";
 import { linkWork, unlinkWork } from "./lib/priorityLinks";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { markNotesSeen, sessionFieldsFor, tellPriority } from "./prioritySessions";
-import { prioritySessionsOn } from "./lib/prioritySessionGate";
+import { inRollout, prioritySessionsOn } from "./lib/prioritySessionGate";
 import { actingPersonOf } from "./lib/userSend";
 import { priorityOfOwnSession } from "./lib/prioritySessionRow";
 
@@ -493,6 +493,9 @@ export const cliSnooze = cliWrite({ short_id: v.string(), until: v.union(v.numbe
 
 export const cliRestore = cliWrite({ short_id: v.string() }, (ctx, viewer, args) => doSetAside(ctx, viewer, args.short_id, false));
 
+/** Why Run now refuses a person in the priority-sessions rollout. */
+export const LISTENER_REPLACES_PASS = "The call listener replaces the priorities pass for you here: it runs when a call ends, so there is no pass to run.";
+
 /**
  * One pass now, for the caller, in the named workspace (one they belong to)
  * or in every workspace of theirs with the feature on. Returns at once with
@@ -508,6 +511,7 @@ async function runFor(ctx: any, viewer: Id<"users">, named: string | undefined):
   let first = false;
   for (const workspace of named ? [named] : held) {
     if (!(await featureOn(workspace))) continue;
+    if (await inRollout(ctx, viewer, workspace)) { skipped.push({ workspace, reason: LISTENER_REPLACES_PASS }); continue; }
     // runNow's own checks, read-only: reserve decides for real when the pass starts.
     const catchUp = !(await hasOkRun(ctx, viewer, workspace));
     const blocked = await runBlocker(ctx, viewer, workspace, now, true, catchUp);

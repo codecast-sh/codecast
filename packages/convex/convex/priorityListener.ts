@@ -1,0 +1,264 @@
+// The call listener (design doc pl-1202): for a person in the priority-sessions
+// rollout it replaces the priorities pass. When a call's summary first lands
+// (lib/priorityAfterCall), one Sonnet call per such person on the call runs
+// Prompt 3 (lib/priorityListener.ts) over their priorities and the call's
+// transcript, and its reply is written here: routed passages become notes to
+// the priorities' sessions (tellPriority, kind listener), a result they took
+// on becomes a priority whose session starts from those passages, ranks are
+// written (a declaration in their own words as their placement, everything
+// else held to their placed pairs), and a merge goes on a priority card they
+// answer. Each call is a priority_pass_runs row, so its cost counts against
+// the pass's daily ceiling (PRIORITY_PASS_DAILY_USD) and shows where a pass's
+// does.
+
+import { v } from "convex/values";
+import { internalAction, internalMutation, internalQuery } from "./functions";
+import { internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
+import type { PriorityCardGroup, PriorityChange } from "@codecast/shared/contracts/priorityCard";
+import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
+import { runModelCall } from "./modelCalls";
+import { activeGroup } from "./lib/priorityGroup";
+import { inRollout } from "./lib/prioritySessionGate";
+import { passOn } from "./lib/priorityPassSchedule";
+import { sessionVisibility } from "./lib/prioritySessionVisibility";
+import { lineSpeakerNames } from "./lib/callSpeakers";
+import { dropDeclined, type CardDraft } from "./lib/priorityCardPass";
+import {
+  LISTENER_LINES, LISTENER_MAX_TOKENS, LISTENER_MODEL, LISTENER_SCHEMA, PRIORITY_LISTENER_SYSTEM,
+  listenerPriorities, listenerPrompt, parseListenerOutput, passagesOf, proposeRanks,
+  type ListenerInput, type ListenerOutput,
+} from "./lib/priorityListener";
+import { callSegments, cursorFor, passReadsCall } from "./priorityPassInputs";
+import { PASS_TIMEOUT_MS, PRIORITY_PASS_DAILY_USD, callScope, runsOfDay } from "./priorityPassRun";
+import { declinedMergesFor, openCards, postPriorityCard } from "./priorityCardPost";
+import { tellPriority } from "./prioritySessions";
+import { doCreate } from "./priorityCreate";
+import { doMove } from "./priorityWrite";
+
+// Codegen catches up on the next push.
+const self = (internal as any).priorityListener;
+const passRun = (internal as any).priorityPassRun;
+
+type Priority = Doc<"priorities">;
+type Counts = { created: number; updated: number; merged: number; mapped_sessions: number };
+const NO_COUNTS: Counts = { created: 0, updated: 0, merged: 0, mapped_sessions: 0 };
+
+export type ListenResult = { status: "ok" | "error" | "skipped"; reason?: string; cost_usd?: number; dropped?: string[] };
+
+type ListenGate =
+  | { on: false; reason: string }
+  | { on: true; workspace: string; cursor_at: number; budgeted: boolean; input: ListenerInput };
+
+/**
+ * What the listener reads for one person and one call, or why it does not
+ * run: the person in the rollout in the call's team (and a member there, not
+ * an agent account), the call one the pass would read for them
+ * (passReadsCall), and a transcript with lines.
+ */
+export const listenInputs = internalQuery({
+  args: { user_id: v.id("users"), transcript_id: v.id("transcripts") },
+  handler: async (ctx, args): Promise<ListenGate> => {
+    const t: Doc<"transcripts"> | null = await ctx.db.get(args.transcript_id);
+    if (!t?.team_id) return { on: false, reason: "no such team call" };
+    const workspace = `team:${t.team_id}`;
+    if (!(await inRollout(ctx, args.user_id, workspace)) || !(await passOn(ctx, args.user_id, workspace))) return { on: false, reason: "the listener is not on for this person here" };
+    if (!(await passReadsCall(ctx, sessionVisibility(ctx), args.user_id, t))) return { on: false, reason: "the call is not one the listener reads for this person" };
+    const me = String(args.user_id);
+    const { segments, isMine } = await callSegments(ctx, t, me);
+    const nameOf = await lineSpeakerNames(ctx, t);
+    const callId = t.short_id ?? String(t._id);
+    const lines = segments
+      .filter((s) => s.text.trim())
+      .slice(0, LISTENER_LINES)
+      .map((s) => ({ id: `${callId}:${s.seq}`, speaker: nameOf(s) || "Someone", mine: isMine(s), text: s.text.trim() }));
+    if (!lines.length) return { on: false, reason: "the call has no lines" };
+    const group = await activeGroup(ctx, args.user_id, workspace);
+    const standing = new Map<string, string | undefined>();
+    for (const p of group) {
+      const conv: Doc<"conversations"> | null = p.session_id ? await ctx.db.get(p.session_id) : null;
+      standing.set(String(p._id), conv?.thread_state);
+    }
+    const person: Doc<"users"> | null = await ctx.db.get(args.user_id);
+    const budget = await ctx.db.query("team_budgets").withIndex("by_workspace", (q: any) => q.eq("workspace", workspace)).first();
+    return {
+      on: true, workspace, cursor_at: await cursorFor(ctx, args.user_id, workspace, Date.now()), budgeted: (budget?.cap_usd ?? 0) > 0,
+      input: {
+        person: person?.name?.trim() || "the person",
+        call: { id: callId, title: t.title ?? "Call" },
+        priorities: listenerPriorities(group, (p) => standing.get(String(p._id))),
+        lines,
+      },
+    };
+  },
+});
+
+/**
+ * Holds a run row for one listener call before it pays, refused once the
+ * person's runs here (passes and listener calls, outside a first catch-up)
+ * cost PRIORITY_PASS_DAILY_USD in the last day; that refusal is recorded, as
+ * the pass records its own. Two calls ending together both listen: no other
+ * run holds the pair.
+ */
+export const reserveListen = internalMutation({
+  args: { user_id: v.id("users"), workspace: v.string(), started_at: v.number(), cursor_at: v.number(), model: v.string() },
+  handler: async (ctx, args): Promise<{ run_id: Id<"priority_pass_runs"> } | { refused: string }> => {
+    const spent = (await runsOfDay(ctx, args.user_id, args.workspace, args.started_at)).filter((r) => !r.catch_up).reduce((sum, r) => sum + (r.cost_usd ?? 0), 0);
+    if (spent >= PRIORITY_PASS_DAILY_USD) {
+      await ctx.db.insert("priority_pass_runs", { ...args, finished_at: args.started_at, status: "skipped", error: "daily ceiling", counts: NO_COUNTS });
+      return { refused: `Priorities spent today's $${PRIORITY_PASS_DAILY_USD.toFixed(2)} here; the listener skipped this call.` };
+    }
+    return { run_id: await ctx.db.insert("priority_pass_runs", { ...args, finished_at: args.started_at, status: "running", counts: NO_COUNTS }) };
+  },
+});
+
+/** One of the person's priorities in the workspace by short id, not merged away. */
+async function mine(ctx: { db: any }, userId: Id<"users">, workspace: string, shortId: string): Promise<Priority | null> {
+  const p: Priority | null = await ctx.db.query("priorities").withIndex("by_short_id", (q: any) => q.eq("short_id", shortId)).first();
+  return p && String(p.user_id) === String(userId) && p.workspace === workspace && p.status !== "merged" ? p : null;
+}
+
+/** The call line a note names: one line (`cl-42:15`), or the span its lines cover (`cl-42:15-21`), which renders as that excerpt. */
+export function callLineOf(lines: readonly string[]): string | undefined {
+  const parsed = lines.map((l) => /^(.*):(\d+)$/.exec(l)).filter((m): m is RegExpExecArray => !!m);
+  if (!parsed.length) return undefined;
+  const seqs = parsed.map((m) => Number(m[2]));
+  const lo = Math.min(...seqs), hi = Math.max(...seqs);
+  return lo === hi ? `${parsed[0][1]}:${lo}` : `${parsed[0][1]}:${lo}-${hi}`;
+}
+
+/**
+ * Writes one listener reply for the person, against their rows as they are
+ * now, and settles its run row: routes as notes (tellPriority, source
+ * listener, the call line stamped here), starts as new priorities with their
+ * passages (doCreate starts the session), declared ranks as the person's
+ * placements (doMove), every other rank held to their placed pairs
+ * (proposeRanks), and merges on a priority card (postPriorityCard), nothing
+ * merged until they accept it. A person who left the rollout since gets
+ * nothing written.
+ */
+export const applyListen = internalMutation({
+  args: {
+    user_id: v.id("users"), workspace: v.string(), started_at: v.number(), cursor_at: v.number(), model: v.string(), cost_usd: v.optional(v.number()),
+    run_id: v.id("priority_pass_runs"), input: v.any(), output: v.any(), dropped: v.array(v.string()),
+  },
+  handler: async (ctx, args): Promise<{ counts: Counts; dropped: string[] }> => {
+    const { user_id, workspace } = args;
+    const input = args.input as ListenerInput;
+    const output = args.output as ListenerOutput;
+    const dropped = [...args.dropped];
+    const now = Date.now();
+    const settle = async (status: "ok" | "skipped", counts: Counts, error?: string) =>
+      ctx.db.patch(args.run_id, { status, counts, cost_usd: args.cost_usd, finished_at: Date.now(), ...(error ? { error } : {}) });
+    if (!(await inRollout(ctx, user_id, workspace))) {
+      await settle("skipped", NO_COUNTS, "the listener is off for this person now");
+      return { counts: NO_COUNTS, dropped };
+    }
+    const counts: Counts = { ...NO_COUNTS };
+    const header = `From the call ${input.call.id}, "${input.call.title}":`;
+
+    for (const r of output.route) {
+      const p = await mine(ctx, user_id, workspace, r.priority);
+      if (!p) { dropped.push(`route ${r.priority}: no longer one of theirs`); continue; }
+      const res = await tellPriority(ctx, p, { text: `${header}\n\n${passagesOf(r.lines, input)}`, wake: r.wake, source: { kind: "listener", call_line: callLineOf(r.lines) }, now });
+      if ("error" in res) dropped.push(`route ${r.priority}: ${res.error}`);
+      else counts.updated++;
+    }
+
+    const started = new Map<string, string>();
+    for (const s of output.start) {
+      const res = await doCreate(ctx, user_id, { workspace, title: s.title, from_call: input.call.id, passages: `${header}\n\n${passagesOf(s.lines, input)}` });
+      if ("error" in res) { dropped.push(`start "${s.title}": ${res.error}`); continue; }
+      started.set(s.title.toLowerCase(), res.short_id);
+      counts.created++;
+    }
+    const idOf = (named: string) => started.get(named.toLowerCase()) ?? named;
+
+    // Declarations first, each the person's newest placement; then the listener's own proposals, held to the placed pairs as they then stand.
+    for (const r of output.rank.filter((x) => x.declared)) {
+      const res = await doMove(ctx, user_id, idOf(r.priority), r.position);
+      if ("error" in res) dropped.push(`rank ${r.priority}: ${res.error}`);
+    }
+    const proposals = output.rank.filter((x) => !x.declared).map((r) => ({ priority: idOf(r.priority), position: r.position }));
+    if (proposals.length) {
+      const group = await activeGroup(ctx, user_id, workspace);
+      const ranked = proposeRanks(group, proposals);
+      dropped.push(...ranked.dropped);
+      for (const w of ranked.writes) {
+        const row = group.find((p) => p.short_id === w.short_id);
+        if (row) await ctx.db.patch(row._id, { ai_rank: w.ai_rank, updated_at: now });
+      }
+    }
+
+    await settle("ok", counts);
+    if (output.merge.length) {
+      const draft = await mergeDraft(ctx, user_id, workspace, output.merge, input, dropped);
+      if (draft.changes.length) {
+        const posted = await postPriorityCard(ctx, { user_id, workspace, run_id: args.run_id, cost_usd: args.cost_usd, from: args.cursor_at, to: args.cursor_at, created: {} }, draft, now, await openCards(ctx, user_id, workspace));
+        if (posted && "skipped" in posted) await ctx.db.patch(args.run_id, { error: posted.skipped });
+      }
+    }
+    return { counts, dropped };
+  },
+});
+
+/**
+ * The card's merges: each pair as the absorbed priority (the lower ranked of
+ * the two) into the survivor, its passages as evidence; a merge the person
+ * declined before is left off (dropDeclined).
+ */
+async function mergeDraft(ctx: { db: any }, userId: Id<"users">, workspace: string, merges: ListenerOutput["merge"], input: ListenerInput, dropped: string[]): Promise<CardDraft> {
+  const order = effectivePriorityOrder(await activeGroup(ctx, userId, workspace));
+  const rankOf = (id: string) => { const i = order.findIndex((p) => p.short_id === id); return i < 0 ? null : i + 1; };
+  const changes: PriorityChange[] = [];
+  const groups: PriorityCardGroup[] = [];
+  const lineAt = new Map(input.lines.map((l) => [l.id, l]));
+  for (const m of merges) {
+    const a = await mine(ctx, userId, workspace, m.a);
+    const b = await mine(ctx, userId, workspace, m.b);
+    if (!a || !b) { dropped.push(`merge ${m.a} ${m.b}: not both still theirs`); continue; }
+    const [into, gone] = (rankOf(a.short_id) ?? Infinity) <= (rankOf(b.short_id) ?? Infinity) ? [a, b] : [b, a];
+    const change: PriorityChange = {
+      id: `c${changes.length + 1}`, kind: "merge", priority: into.short_id, target: gone.short_id, from: gone.title,
+      evidence: m.lines.map((id) => lineAt.get(id)).filter((l): l is NonNullable<typeof l> => !!l).map((l) => ({ kind: "event" as const, text: `${l.speaker}: ${l.text}`, ref: l.id })),
+    };
+    changes.push(change);
+    const group = groups.find((g) => g.priority === into.short_id);
+    if (group) group.changes.push(change.id);
+    else groups.push({ priority: into.short_id, rank: rankOf(into.short_id), title: into.title, changes: [change.id] });
+  }
+  return dropDeclined({ changes, groups, typed: [], sessions: 0, calls: 1 }, await declinedMergesFor(ctx, userId, workspace));
+}
+
+/**
+ * One listener call for one person and one call (scheduled by
+ * lib/priorityAfterCall when the call's summary first lands). Skips, without a
+ * row, when the listener is not on for them or the call has no lines; past the
+ * day's ceiling it records the skip; a failed call or write records an error
+ * with what it cost.
+ */
+export const listen = internalAction({
+  args: { user_id: v.id("users"), transcript_id: v.id("transcripts") },
+  handler: async (ctx, args): Promise<ListenResult> => {
+    const gate: ListenGate = await ctx.runQuery(self.listenInputs, args);
+    if (!gate.on) return { status: "skipped", reason: gate.reason };
+    const started_at = Date.now();
+    const base = { user_id: args.user_id, workspace: gate.workspace, started_at, cursor_at: gate.cursor_at, model: LISTENER_MODEL };
+    const held: { run_id: Id<"priority_pass_runs"> } | { refused: string } = await ctx.runMutation(self.reserveListen, base);
+    if ("refused" in held) return { status: "skipped", reason: held.refused };
+    const spec = { model: LISTENER_MODEL, max_tokens: LISTENER_MAX_TOKENS, system: PRIORITY_LISTENER_SYSTEM, prompt: listenerPrompt(gate.input), output: "json" as const, output_schema: LISTENER_SCHEMA as unknown as Record<string, unknown> };
+    const reply = await runModelCall(ctx, callScope(gate.workspace), "grouping", spec, "Priorities listener", PASS_TIMEOUT_MS, { budgeted: gate.budgeted });
+    const fail = async (error: string): Promise<ListenResult> => {
+      await ctx.runMutation(passRun.recordRun, { ...base, run_id: held.run_id, cost_usd: reply.cost_usd, status: "error", error: error.slice(0, 500) });
+      return { status: "error", reason: error, cost_usd: reply.cost_usd };
+    };
+    if (!reply.ok) return fail(reply.reason === "budget" ? `budget: ${reply.error}` : reply.error);
+    const { output, dropped } = parseListenerOutput(reply.json, gate.input);
+    try {
+      const res: { counts: Counts; dropped: string[] } = await ctx.runMutation(self.applyListen, { ...base, run_id: held.run_id, cost_usd: reply.cost_usd, input: gate.input, output, dropped });
+      return { status: "ok", cost_usd: reply.cost_usd, dropped: res.dropped };
+    } catch (e) {
+      return fail(`writing the listener's reply failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  },
+});
