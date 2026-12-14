@@ -44,6 +44,7 @@ import {
   type PoolState,
 } from "./state.js";
 import { POOL_MAX_SLOTS, clearDemand } from "./demand.js";
+import { deleteInBackground, moveToTrash } from "../trash.js";
 import type { Workspace, WorkspaceState } from "../types.js";
 
 const WORKTREES_DIR = ".codecast/worktrees";
@@ -405,13 +406,10 @@ async function teardownSlotArtifacts(
   if (!slot.workspaceName) return;
   const state = readState(repoRoot, slot.workspaceName);
   if (!state) return;
-  try {
-    await execFileAsync("git", ["worktree", "remove", "--force", state.path], {
-      cwd: repoRoot,
-    });
-  } catch {
-    await fs.promises.rm(state.path, { recursive: true, force: true });
-  }
+  // A rename into the trash, then the bytes at background IO priority (trash.ts): `git worktree remove --force` would
+  // unlink the slot's node_modules file by file at full priority, inside the daemon that warms the pool.
+  if (fs.existsSync(state.path)) deleteInBackground(moveToTrash(state.path));
+  await execFileAsync("git", ["worktree", "prune"], { cwd: repoRoot }).catch(() => {});
   // Why the branch goes too: slot ids repeat (pool-0 is warmed again and
   // again), and `git worktree remove` keeps the branch. The next warm would
   // then fail to create codecast/pool-0, fall back to attaching the surviving

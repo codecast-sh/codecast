@@ -295,9 +295,9 @@ describe("machine_slot= in a flow", () => {
 
   test("names a slot of this machine's caps, on a command station", () => {
     expect(validateWorkflow(graph(`shape=parallelogram, script="true", machine_slot="local_ci"`))).toEqual([]);
-    expect(validateWorkflow(graph(`shape=parallelogram, script="true", machine_slot="local_cii"`))).toEqual([`s [machine_slot="local_cii"]: local_cii names no machine slot; the slots: local_ci, worktree`]);
+    expect(validateWorkflow(graph(`shape=parallelogram, script="true", machine_slot="local_cii"`))).toEqual([`s [machine_slot="local_cii"]: local_cii names no machine slot; the slots: local_ci, worktree, materialize`]);
     // The typecheck watchers' count is a machine cap, but not one a station takes a place in.
-    expect(validateWorkflow(graph(`shape=parallelogram, script="true", machine_slot="check"`))).toEqual([`s [machine_slot="check"]: check names no machine slot; the slots: local_ci, worktree`]);
+    expect(validateWorkflow(graph(`shape=parallelogram, script="true", machine_slot="check"`))).toEqual([`s [machine_slot="check"]: check names no machine slot; the slots: local_ci, worktree, materialize`]);
     expect(validateWorkflow(graph(`prompt="Do it", machine_slot="local_ci"`))).toEqual([`s [machine_slot="local_ci"]: only a command station (shape=parallelogram) takes a machine slot`]);
   });
 

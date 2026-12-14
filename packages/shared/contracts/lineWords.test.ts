@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { deadEndWords, failReasonWords, lineCommentWords } from "./lineWords";
+import { deadEndWords, failReasonWords, lineCommentWords, machineDeathOf } from "./lineWords";
 import { groundedWords, needsWords } from "./goalsBrief";
 
 describe("the line's notes in plain words (learning-loop.md LL6)", () => {
@@ -37,5 +37,42 @@ describe("the line's notes in plain words (learning-loop.md LL6)", () => {
     expect(needsWords("prompt", "low")).toBe("A prompt change");
     expect(groundedWords({ goal_ref: "none", category: "data", risk: "review", readiness: "needs_context" }))
       .toBe("Grounded: serves no goal in the brief. Needs a data fix; the change should be reviewed before it ships. Needs more context first.");
+  });
+});
+
+describe("a run its machine killed, told from one its work stopped (ct-106765)", () => {
+  // The runner's words on Union's line, Dec 12 to 14.
+  test("an auth error, a hang, a start that failed, a runner that never started, a checkout gone", () => {
+    expect(machineDeathOf("hand jx77sye at build stopped on an auth error before doing the work")).toEqual({ kind: "signed_out", station: "build" });
+    expect(machineDeathOf("hand jx78x7q killed after 31m at build (it showed no work for 30m)")).toEqual({ kind: "no_work", station: "build" });
+    expect(machineDeathOf("hand jx7aaaa at prove never ran a turn: its session holds no messages and no result")).toEqual({ kind: "no_start", station: "prove" });
+    expect(machineDeathOf("hand jx7aaaa at triage could not start: tmux: no server running")).toEqual({ kind: "no_start", station: "triage" });
+    expect(machineDeathOf('Critique: design principles: spawn failed: Documents read from or written to the "devices" table changed while this mutation was being run and on every subsequent retry. Another call to this mutation changed the document with ID "vs7dyp9p18tgtpehjmbewbj6jn8gt447". See https://docs.convex.dev/error#1')).toEqual({ kind: "no_start", station: null });
+    expect(machineDeathOf("spawn failed")).toEqual({ kind: "no_start", station: null });
+    expect(machineDeathOf("No runner started it: a machine took the run 10 minutes ago and nothing claimed it. Rerun it.")).toEqual({ kind: "no_runner", station: null });
+    expect(machineDeathOf("cannot resume on this machine: its checkout /Users/ec2-user/.intern-data/worktrees/cs-mxm1bq7p-kkfl is gone")).toEqual({ kind: "checkout_gone", station: null });
+  });
+
+  test("a fan-out is the machine's only when every branch that failed is", () => {
+    const signedOut = "Critique: correctness: hand jx78d4p at c_correctness stopped on an auth error before doing the work\nCritique: needs an engineer: hand jx7fh07 at c_intent stopped on an auth error before doing the work";
+    expect(machineDeathOf(signedOut)).toEqual({ kind: "signed_out", station: "c_correctness" });
+    expect(machineDeathOf("Critique: correctness: hand jx78d4p at c_correctness stopped on an auth error before doing the work\nCritique: reach: failed")).toBeNull();
+  });
+
+  test("a time limit, a decision, a cancel, a verdict and a person's stop are the run's own", () => {
+    for (const reason of [
+      "hand jx71sgd killed after 1440m at build (it ran 1440m, its station's limit)",
+      "hand jx7aaaa at build stopped on an safety error before doing the work",
+      "hand jx7aaaa at build stopped on an context error before doing the work",
+      "spawn failed: @line has started its 40 hands today",
+      "Cancelled by user",
+      "the runner was stopped (SIGINT) at build",
+      "max_visits=12 exceeded on intent_seen",
+      "Stopped: Land sent the change back 3 times, the most one run allows, and the last round still found something",
+      "no outgoing edge from land__unshipped (outcome failure)",
+      "the flow is not valid: land__review's prompt is @change/review.md and no file is there beside the flow",
+      "",
+      undefined,
+    ]) expect(machineDeathOf(reason)).toBeNull();
   });
 });

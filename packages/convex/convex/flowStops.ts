@@ -182,7 +182,7 @@ export async function recordRunStop(ctx: any, runId: Id<"workflow_runs">, now: n
  * resuming it would race the run that replaced it. Given the stop's
  * `workspace`, its task must be in it too.
  */
-async function standsForTask(ctx: any, run: Doc<"workflow_runs">, workspace?: string): Promise<boolean> {
+export async function standsForTask(ctx: any, run: Doc<"workflow_runs">, workspace?: string): Promise<boolean> {
   if (!run.task_id) return false;
   const task: Doc<"tasks"> | null = await ctx.db.get(run.task_id);
   if (!task || isTerminalTaskStatus(task.status)) return false;
@@ -274,7 +274,7 @@ export async function heldByIncident(ctx: { db: any }, run: Doc<"workflow_runs">
 
 /** Whether a line carries out the run's queued resume (orgLine.planQueuedResumes): a role's run, whether or not lines
  *  run now, so switching Flows off holds it until they are back on (linesRunIn's promise). */
-async function lineResumes(ctx: any, run: Doc<"workflow_runs">): Promise<boolean> {
+export async function lineResumes(ctx: any, run: Doc<"workflow_runs">): Promise<boolean> {
   return !!run.org_role_id && !!(await ctx.db.get(run.org_role_id));
 }
 

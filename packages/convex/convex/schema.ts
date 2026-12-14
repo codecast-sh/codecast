@@ -9187,6 +9187,9 @@ export default defineSchema({
     // (cast workflow resume --queue): the line's sweep resumes it there, ahead
     // of new starts (orgLine.planSweep), onto the current flow when asked.
     resume_queued: v.optional(v.object({ at: v.string(), current_flow: v.optional(v.boolean()), by: v.id("users"), since: v.number() })),
+    // The run's resumes after its machine killed it (machineDeaths.ts): the station, how many times in a row it resumed
+    // there, when, the failure last read (its updated_at then), and whether the run gave up after the last try.
+    machine_tries: v.optional(v.object({ station: v.string(), tries: v.number(), at: v.number(), failed_at: v.number(), gave_up: v.optional(v.boolean()) })),
     // The run's last stop at a stop exit (flowStops.ts): the station to resume it at, the key a shared exit's stop files
     // under, and the incident that holds it (its task waits on it; the run resumes at stop_station when it closes).
     stop_station: v.optional(v.string()),

@@ -17,6 +17,7 @@ import {
   validateWorkspace,
 } from "./lifecycle.js";
 import { readState, setState, writeState } from "./contract.js";
+import { pollUntil } from "../test-helpers/pollUntil.js";
 
 let repoRoot: string;
 let codecastDir: string | undefined;
@@ -154,7 +155,7 @@ describe("workspace port reservations", () => {
     const longAgo = new Date(Date.now() - 60 * 60_000);
     fs.utimesSync(path.join(worktreesDir, fresh!), longAgo, longAgo);
     await acquireWorkspace(repoRoot, "later-one", opts);
-    expect(fs.readdirSync(worktreesDir).filter((n) => n.startsWith("_trash-"))).toEqual([]);
+    await pollUntil(() => fs.readdirSync(worktreesDir).filter((n) => n.startsWith("_trash-")).length === 0, "the due trash to be deleted");
   });
 
   test("a failed trash rename preserves the tree and reservation for retry", async () => {
@@ -993,4 +994,32 @@ describe("shared directories", () => {
     // The checkout materialized its own copy; a link there would read as a diff.
     expect(fs.lstatSync(path.join(r.workspace.path, "vendor")).isSymbolicLink()).toBe(false);
   });
+});
+
+describe("materialize slot", () => {
+  test("one place spans a checkout and its install: the next tree waits for both, says so once, then starts", async () => {
+    process.env.CAST_MATERIALIZE_MAX = "1";
+    const said: string[] = [];
+    const spy = spyOn(process.stderr, "write").mockImplementation(((chunk: string | Uint8Array) => {
+      said.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write);
+    try {
+      const log = path.join(repoRoot, "setup.log");
+      fs.mkdirSync(path.join(repoRoot, ".codecast"), { recursive: true });
+      // Each install notes which trees exist as it starts, then takes a moment.
+      const install = `echo start $(basename $PWD) $(command ls -1 .. | command grep -v _trash | LC_ALL=C sort | tr '\\n' ,) >> ${log}; sleep 0.4; echo end $(basename $PWD) >> ${log}`;
+      fs.writeFileSync(path.join(repoRoot, ".codecast/workspace.toml"), `[setup]\ninstall = [${JSON.stringify(install)}]\n`);
+      const opts = { skipHooks: true, skipPool: true, noPortProbe: true };
+      await Promise.all([acquireWorkspace(repoRoot, "one", opts), acquireWorkspace(repoRoot, "two", opts)]);
+      const lines = fs.readFileSync(log, "utf-8").trim().split("\n");
+      const [first, second] = [lines[0]!.split(" ")[1], lines[2]!.split(" ")[1]];
+      expect(lines).toEqual([`start ${first} ${first},`, `end ${first}`, `start ${second} ${[first, second].sort().join(",")},`, `end ${second}`]);
+      const waits = said.filter((s) => s.startsWith("waiting to make"));
+      expect(waits).toEqual([`waiting to make worktree ${second}: all 1 materialize slots on this machine are taken; it starts in turn when one frees (cast slot ls lists them)\n`]);
+    } finally {
+      spy.mockRestore();
+      delete process.env.CAST_MATERIALIZE_MAX;
+    }
+  }, 30_000);
 });

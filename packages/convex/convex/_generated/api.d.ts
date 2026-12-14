@@ -719,6 +719,7 @@ import type * as liveSearch from "../liveSearch.js";
 import type * as localFirstCommands from "../localFirstCommands.js";
 import type * as localViewRevisions from "../localViewRevisions.js";
 import type * as loopState from "../loopState.js";
+import type * as machineDeaths from "../machineDeaths.js";
 import type * as machineResources from "../machineResources.js";
 import type * as machineResourcesSchema from "../machineResourcesSchema.js";
 import type * as mailCli from "../mailCli.js";
@@ -1756,6 +1757,7 @@ declare const fullApi: ApiFromModules<{
   localFirstCommands: typeof localFirstCommands;
   localViewRevisions: typeof localViewRevisions;
   loopState: typeof loopState;
+  machineDeaths: typeof machineDeaths;
   machineResources: typeof machineResources;
   machineResourcesSchema: typeof machineResourcesSchema;
   mailCli: typeof mailCli;
