@@ -27,7 +27,7 @@ import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversatio
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
 import { runLocalCommand } from "./localFirstCommands";
-import { composerChannel, insertEnqueuedPendingMessage, putAheadOfMachineRows, isAlreadyRepended, releaseQueuedRows, reviveConversationOnDelivery, UNOWNED_TARGET_DEVICE } from "./pendingMessageWrites";
+import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, isAlreadyRepended, releaseQueuedRows, reviveConversationOnDelivery, UNOWNED_TARGET_DEVICE } from "./pendingMessageWrites";
 import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, sessionMessageIntentOf, trustedAgentStatus, restoreFrameTags, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
@@ -47,7 +47,7 @@ import { hostedInputWaits } from "./assistant/input";
 import { isConversationSafetyBlocked, type ConversationSafetyState } from "./conversationSafety";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { countersFor } from "./lib/orgCaps";
-import { capHoldUntil } from "./lib/prioritySpend";
+import { holdOnSpendCap } from "./prioritySpendHold";
 import { liveRolesByHandle } from "./lib/orgAccess";
 import { byQueueOrder, headOfEachQueue, isControlMessage, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
 export { headOfEachQueue, isControlMessage };
@@ -133,23 +133,6 @@ export async function getAuthenticatedActor(
   }
 
   return null;
-}
-
-type WakeScheduler = { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> };
-
-/** The one wake rule for a hosted conversation: a row became pending, so the
- *  turn engine runs (assistant/entry.ts wake). A safety stop never starts a
- *  turn. Returns false for any other conversation, which a daemon serves. */
-export async function wakeHostedConversation(
-  ctx: { scheduler?: WakeScheduler },
-  conversation: any,
-  cause: WakeCause,
-): Promise<boolean> {
-  if (!isHostedAgentType(conversation?.agent_type)) return false;
-  if (isConversationSafetyBlocked(conversation)) return true;
-  if (!ctx.scheduler) throw new Error("A hosted conversation needs a scheduler to wake");
-  await ctx.scheduler.runAfter(0, internal.assistant.entry.wake, { conversation_id: conversation._id, cause });
-  return true;
 }
 
 type PendingStatus = "pending" | "injected" | "delivered" | "failed" | "undeliverable" | "cancelled" | "held";
@@ -475,9 +458,7 @@ export async function enqueuePendingMessage(
     // (account-switch "continue", undeliverable receipts, model/effort slash
     // commands) that leave `origin` unset.
     human?: boolean;
-    // A program's words for a person's own act (setting a session's goal):
-    // not `human`, since a person did not write them, but never held by a
-    // priority session's spend cap, which holds only machine wakes.
+    // A program's words for a person's own act: never held by a priority session's spend cap (prioritySpendHold).
     personAct?: boolean;
     // Sent from a signed-in person's web or phone composer, never through an
     // API token (schema pending_messages.channel). Set only through
@@ -577,31 +558,8 @@ export async function enqueuePendingMessage(
     }
   }
 
-  // A machine wake into a priority's own session, once its owner's priority
-  // sessions spent the day's cap, waits for the owner's next day: parked as
-  // "held" and released then (releaseCapHeld). A person's own words never wait,
-  // and they carry what waits into the turn they start, as for a deferred note.
-  if (fields.human !== true && !fields.personAct && !fields.hold && !fields.defer && !fields.queue && ctx.scheduler) {
-    const until = await capHoldUntil(ctx, conversation, Date.now());
-    if (until !== null) {
-      const messageId = await insertEnqueuedPendingMessage(ctx, {
-        conversationId: conversation._id,
-        fromUserId,
-        ownerUserId: conversation.user_id,
-        fromConversationId: fields.from_conversation_id,
-        content: fields.content,
-        imageStorageId: fields.image_storage_id,
-        imageStorageIds: fields.image_storage_ids,
-        clientId: fields.client_id,
-        origin: fields.origin,
-        quiet: fields.quiet,
-        createdAt: Date.now(),
-        held: true,
-      });
-      await ctx.scheduler.runAfter(Math.max(0, until - Date.now()), internal.pendingMessages.releaseCapHeld, { conversation_id: conversation._id, message_ids: [messageId] });
-      return messageId;
-    }
-  }
+  const capHeld = await holdOnSpendCap(ctx, conversation, fromUserId, fields);
+  if (capHeld) return capHeld;
 
   // Any message that will reach a session inside its parent's process takes
   // it over: delivering it resumes the child as its own process once the
@@ -750,50 +708,6 @@ export async function enqueuePendingMessage(
 
   return messageId;
 }
-
-/**
- * The owner's next day came for wakes a priority session's spend cap held
- * (enqueuePendingMessage): they go to the session now, with the notes
- * deferred beside them, the way the send that was held would have woken it.
- * Still over the cap (the owner's zone moved), they wait for the next day
- * again. Rows a person's message already carried in are done; on a session
- * that has ended they are dropped (cancelled); idempotent.
- */
-export const releaseCapHeld = internalMutation({
-  args: { conversation_id: v.id("conversations"), message_ids: v.array(v.id("pending_messages")) },
-  handler: async (ctx, args): Promise<{ released: number; dropped?: number; until?: number }> => {
-    const conversation: any = await ctx.db.get(args.conversation_id);
-    const waiting = (await Promise.all(args.message_ids.map((id) => ctx.db.get(id)))).filter((r: any) => r?.status === "held" && !r.queued);
-    // The session ended while they waited: nothing will read them, so they are
-    // dropped. The priority's notes still hold the words, and its next session reads those.
-    if (!conversation || conversation.ended_at) {
-      for (const row of waiting) await ctx.db.patch(row!._id, { status: "cancelled" });
-      return { released: 0, dropped: waiting.length };
-    }
-    if (!waiting.length) return { released: 0 };
-    const now = Date.now();
-    const until = await capHoldUntil(ctx, conversation, now);
-    if (until !== null) {
-      await ctx.scheduler.runAfter(Math.max(0, until - now), internal.pendingMessages.releaseCapHeld, args);
-      return { released: 0, until };
-    }
-    const held: any[] = await ctx.db.query("pending_messages")
-      .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversation._id).eq("status", "held")).collect();
-    let released = 0;
-    for (const row of held) if (!row.queued) { await ctx.db.patch(row._id, { status: "pending" }); released++; }
-    if (!isConversationSafetyBlocked(conversation)) await requestRemoteWake(ctx, conversation);
-    await wakeHostedConversation(ctx, conversation, "routine");
-    await ctx.db.patch(conversation._id, {
-      updated_at: now,
-      has_pending_messages: true,
-      ...(conversation.status === "completed" ? { status: "active" } : {}),
-      ...wakeHideFields(conversation, { machine: true }),
-      ...(conversation.reported_to_parent_at ? { reported_to_parent_at: undefined } : {}),
-    });
-    await hideViewerClosesOnWake(ctx, conversation);
-    return { released };
-  },
-});
 
 // A role and the standing session that hears for it, or null when the role
 // cannot be reached: retired, no live session, or its workspace has the org

@@ -7,7 +7,7 @@
 // one or two rows, never the transcript. It lags turns by the fold's delay.
 // A session's lifetime spend is its usage_totals (sessionCost).
 // Over the daily cap, a machine wake into a priority session waits for the
-// person's next day (pendingMessages.enqueuePendingMessage, releaseCapHeld).
+// person's next day (prioritySpendHold holdOnSpendCap, releaseCapHeld).
 // Leaf, no function definitions.
 
 import type { Doc, Id } from "../_generated/dataModel";
