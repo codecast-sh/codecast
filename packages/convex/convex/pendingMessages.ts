@@ -475,6 +475,10 @@ export async function enqueuePendingMessage(
     // (account-switch "continue", undeliverable receipts, model/effort slash
     // commands) that leave `origin` unset.
     human?: boolean;
+    // A program's words for a person's own act (setting a session's goal):
+    // not `human`, since a person did not write them, but never held by a
+    // priority session's spend cap, which holds only machine wakes.
+    personAct?: boolean;
     // Sent from a signed-in person's web or phone composer, never through an
     // API token (schema pending_messages.channel). Set only through
     // composerChannel, when the composer's own submit hands over its words;
@@ -577,7 +581,7 @@ export async function enqueuePendingMessage(
   // sessions spent the day's cap, waits for the owner's next day: parked as
   // "held" and released then (releaseCapHeld). A person's own words never wait,
   // and they carry what waits into the turn they start, as for a deferred note.
-  if (fields.human !== true && !fields.hold && !fields.defer && !fields.queue && ctx.scheduler) {
+  if (fields.human !== true && !fields.personAct && !fields.hold && !fields.defer && !fields.queue && ctx.scheduler) {
     const until = await capHoldUntil(ctx, conversation, Date.now());
     if (until !== null) {
       const messageId = await insertEnqueuedPendingMessage(ctx, {
@@ -752,14 +756,20 @@ export async function enqueuePendingMessage(
  * (enqueuePendingMessage): they go to the session now, with the notes
  * deferred beside them, the way the send that was held would have woken it.
  * Still over the cap (the owner's zone moved), they wait for the next day
- * again. Rows a person's message already carried in are done; idempotent.
+ * again. Rows a person's message already carried in are done; on a session
+ * that has ended they are dropped (cancelled); idempotent.
  */
 export const releaseCapHeld = internalMutation({
   args: { conversation_id: v.id("conversations"), message_ids: v.array(v.id("pending_messages")) },
-  handler: async (ctx, args): Promise<{ released: number; until?: number }> => {
+  handler: async (ctx, args): Promise<{ released: number; dropped?: number; until?: number }> => {
     const conversation: any = await ctx.db.get(args.conversation_id);
-    if (!conversation || conversation.ended_at) return { released: 0 };
     const waiting = (await Promise.all(args.message_ids.map((id) => ctx.db.get(id)))).filter((r: any) => r?.status === "held" && !r.queued);
+    // The session ended while they waited: nothing will read them, so they are
+    // dropped. The priority's notes still hold the words, and its next session reads those.
+    if (!conversation || conversation.ended_at) {
+      for (const row of waiting) await ctx.db.patch(row!._id, { status: "cancelled" });
+      return { released: 0, dropped: waiting.length };
+    }
     if (!waiting.length) return { released: 0 };
     const now = Date.now();
     const until = await capHoldUntil(ctx, conversation, now);

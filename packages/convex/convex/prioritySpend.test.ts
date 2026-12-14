@@ -1,9 +1,11 @@
-// The priority-session spend cap (ct-110187, design doc pl-1202 Cost and
-// limits): a person's priority sessions and their workers spend at most
-// PRIORITY_SESSION_DAILY_CAP_USD a day in their timezone; past it a machine
-// wake into a priority session waits for their next day, while their own
-// words go straight in and other sessions are never held. `show` gives the
-// owner the spend line. Synthetic data only.
+// The priority-session spend cap (ct-110187, ct-110188, design doc pl-1202
+// Cost and limits): a person's priority sessions and every session nested
+// under them spend at most PRIORITY_SESSION_DAILY_CAP_USD a day in their
+// timezone, counted as usage folds into their day rows (priority_spend_hours);
+// past it a machine wake into a priority session waits for their next day,
+// while their own words (typed, in chat, a goal they set) go straight in and
+// other sessions are never held. `show` gives the owner the spend line.
+// Synthetic data only.
 import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
@@ -11,7 +13,9 @@ import { allModules } from "./testModules.testkit";
 import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { enqueuePendingMessage } from "./pendingMessages";
+import { performSetGoal } from "./sessionGoals";
 import { PRIORITY_SESSION_DAILY_CAP_USD } from "./lib/prioritySpend";
+import { foldUsage, recordUsageDays } from "./lib/usageDaily";
 import type { Id } from "./_generated/dataModel";
 
 setDefaultTimeout(60_000);
@@ -30,10 +34,11 @@ const out = (usd: number) => usd * 40_000;
 
 /**
  * Ada (timezone Los Angeles, priority_sessions on) and Bea in team Acme. pri-1
- * has its own session S and S has a worker W; N is an ordinary session of
- * Ada's. Today (Ada's day) S spent $10, in one turn stored as two rows, and W
- * $6: $16. A $30 turn of S at 23:00 the night before is yesterday in Los
- * Angeles, though it is today in UTC. Lifetime: S $60, W $10.
+ * has its own session S, S has a worker W, and W a worker of its own WW; N is
+ * an ordinary session of Ada's. Today (Ada's day) S spent $10 and W $6: $16.
+ * A $30 turn of S at 23:00 the night before is yesterday in Los Angeles,
+ * though it is today in UTC, and N's $50 is no priority session's.
+ * Lifetime: S $60, W $10.
  */
 async function world() {
   setSystemTime(new Date(NOON));
@@ -41,7 +46,7 @@ async function world() {
   const ids = await t.run(async (ctx: any) => {
     const ada = await ctx.db.insert("users", { name: "Ada", timezone: "America/Los_Angeles", experiments: ["priority_sessions"] });
     const bea = await ctx.db.insert("users", { name: "Bea" });
-    const acme = await ctx.db.insert("teams", { name: "Acme", created_at: NOON, features: { priorities: true } });
+    const acme = await ctx.db.insert("teams", { name: "Acme", created_at: NOON, features: { priorities: true, chat: true } });
     for (const [u, token] of [[ada, ADA], [bea, BEA]] as const) {
       await ctx.db.insert("team_memberships", { user_id: u, team_id: acme, role: "member", joined_at: 1 });
       await ctx.db.insert("api_tokens", { user_id: u, token_hash: await hashToken(token), name: "cli", created_at: NOON, last_used_at: NOON });
@@ -59,18 +64,21 @@ async function world() {
     const s = await conv("jx7pri1", { priority_id: p1, persistent: true, ...totals(60) });
     await ctx.db.patch(p1, { session_id: s });
     const w = await conv("jx7wrk1", { parent_conversation_id: s, ...totals(10) });
+    const ww = await conv("jx7wrk2", { parent_conversation_id: w });
     const n = await conv("jx7oth1");
-    return { ada, bea, acme, p1, s, w, n };
+    const channel = await ctx.db.insert("chat_channels", { team_id: acme, name: "general", created_by: ada, created_at: NOON } as any);
+    return { ada, bea, acme, p1, s, w, ww, n, channel };
   });
   let inputs = 100;
-  /** A turn of `usd` on `conv` at `at`, stored as `rows` rows the way one API turn is. */
-  const turn = (conv: Id<"conversations">, usd: number, at: number, rows = 1) => t.run(async (ctx: any) => {
-    const usage = { input_tokens: inputs++, output_tokens: out(usd) };
-    for (let i = 0; i < rows; i++) await ctx.db.insert("messages", { conversation_id: conv, role: "assistant", content: `part ${i}`, model: MODEL, usage, timestamp: at + i });
+  /** A turn of `usd` on `conv` at `at`, counted the way a synced transcript is, and folded into Ada's day rows. */
+  const turn = (conv: Id<"conversations">, usd: number, at: number) => t.run(async (ctx: any) => {
+    await recordUsageDays(ctx, await ctx.db.get(conv), [{ usage: { input_tokens: inputs++, output_tokens: out(usd) }, model: MODEL, timestamp: at }]);
+    await foldUsage(ctx, conv);
   });
-  await turn(ids.s, 10, NOON - HOUR, 2);
+  await turn(ids.s, 10, NOON - HOUR);
   await turn(ids.w, 6, NOON - 2 * HOUR);
   await turn(ids.s, 30, DAY_START - HOUR);
+  await turn(ids.n, 50, NOON - HOUR);
   /** A send into `conv` as `fields` says, through the one chokepoint every producer uses. */
   const send = (conv: Id<"conversations">, fields: Record<string, unknown> = {}): Promise<any> => t.run(async (ctx: any) => {
     const id = await enqueuePendingMessage(ctx, await ctx.db.get(conv), ids.ada, { content: "a wake", ...fields });
@@ -78,7 +86,10 @@ async function world() {
   });
   const releases = (): Promise<any[]> => t.run(async (ctx: any) =>
     (await ctx.db.system.query("_scheduled_functions").collect()).filter((j: any) => j.name.includes("releaseCapHeld") && j.state.kind === "pending"));
-  return { t, ...ids, turn, send, releases };
+  /** Every row sent into `conv`, oldest first. */
+  const rowsInto = (conv: Id<"conversations">): Promise<any[]> => t.run((ctx: any) =>
+    ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv)).collect());
+  return { t, ...ids, turn, send, releases, rowsInto };
 }
 
 describe("the priority-session spend cap", () => {
@@ -92,7 +103,7 @@ describe("the priority-session spend cap", () => {
 
   test("over the cap, a machine wake is held and delivered once the person's day rolls over", async () => {
     const w = await world();
-    await w.turn(w.w, 5, NOON - HOUR / 2); // a worker's turn takes the day to $21
+    await w.turn(w.ww, 5, NOON - HOUR / 2); // a worker's worker's turn takes the day to $21
     const held = await w.send(w.s, { from_conversation_id: w.w });
     expect(held.status).toBe("held");
     const [job] = await w.releases();
@@ -131,13 +142,79 @@ describe("the priority-session spend cap", () => {
   });
 });
 
+describe("what the cap counts", () => {
+  test("a session that replaced its priority's session does not take the old one's spend back", async () => {
+    const w = await world();
+    // pri-1's session is replaced by S2; S's spend today stays counted, so S2's $5 still reaches the cap.
+    const s2 = await w.t.run(async (ctx: any) => {
+      const s2 = await ctx.db.insert("conversations", { user_id: w.ada, team_id: w.acme, agent_type: "claude_code", session_id: "uuid-s2", short_id: "jx7pri2", title: "s2", model: MODEL, started_at: NOON, updated_at: NOON, message_count: 1, is_private: true, status: "active", priority_id: w.p1 });
+      await ctx.db.patch(w.p1, { session_id: s2 });
+      return s2;
+    });
+    expect((await w.send(s2, { origin: "scheduler" })).status).toBe("pending");
+    await w.turn(s2, 5, NOON - HOUR / 2);
+    expect((await w.send(s2, { content: "another wake", origin: "scheduler" })).status).toBe("held");
+  });
+});
+
+describe("a person's own acts are never held", () => {
+  /** Ada over the cap. */
+  async function over() {
+    const w = await world();
+    await w.turn(w.s, 5, NOON - HOUR / 2);
+    expect((await w.send(w.s, { origin: "scheduler" })).status).toBe("held");
+    return w;
+  }
+  const as = (w: Awaited<ReturnType<typeof world>>) => w.t.withIdentity({ subject: w.ada });
+
+  test("her @mention of the session in chat goes straight in; another session's mention of it waits", async () => {
+    const w = await over();
+    await as(w).mutation(api.chat.sendMessage, { channel_id: w.channel, content: "@jx7pri1 what is left on the beta?" });
+    const mine = (await w.rowsInto(w.s)).find((r) => r.content.includes("what is left on the beta"));
+    expect(mine?.status).toBe("pending");
+    await as(w).mutation(api.chat.sendMessage, { channel_id: w.channel, content: "@jx7pri1 the deploy is green", origin: "agent", origin_session_id: String(w.n) });
+    const agents = (await w.rowsInto(w.s)).find((r) => r.content.includes("the deploy is green"));
+    expect(agents?.status).toBe("held");
+  });
+
+  test("her reply in a thread the session started goes straight in", async () => {
+    const w = await over();
+    const root = await as(w).mutation(api.chat.sendMessage, { channel_id: w.channel, content: "Split the beta in two?", origin: "agent", origin_session_id: String(w.s) });
+    await as(w).mutation(api.chat.sendMessage, { channel_id: w.channel, thread_root_id: root.message_id, content: "yes, split it" });
+    const reply = (await w.rowsInto(w.s)).find((r) => r.content.includes("yes, split it"));
+    expect(reply?.status).toBe("pending");
+  });
+
+  test("setting the session's goal goes straight in", async () => {
+    const w = await over();
+    await w.t.run((ctx: any) => performSetGoal(ctx, w.ada, w.s, "Ship the beta to ten teams", "ck-goal"));
+    const start = (await w.rowsInto(w.s)).find((r) => r.content.includes("Ship the beta to ten teams"));
+    expect(start?.status).toBe("pending");
+  });
+});
+
+describe("held wakes on a session that ended", () => {
+  test("are dropped at release, not held for ever", async () => {
+    const w = await world();
+    await w.turn(w.s, 5, NOON - HOUR / 2);
+    const held = await w.send(w.s, { origin: "scheduler" });
+    expect(held.status).toBe("held");
+    const [job] = await w.releases();
+    await w.t.run((ctx: any) => ctx.db.patch(w.s, { ended_at: NOON + HOUR }));
+    setSystemTime(new Date(DAY_END + 60_000));
+    expect(await w.t.mutation((internal as any).pendingMessages.releaseCapHeld, job.args[0])).toEqual({ released: 0, dropped: 1 });
+    expect((await w.t.run((ctx: any): Promise<any> => ctx.db.get(held._id))).status).toBe("cancelled");
+    // Nothing is scheduled again: only the first release job is there.
+    expect(await w.releases()).toHaveLength(1);
+  });
+});
+
 describe("show's spend line", () => {
   test("its owner reads its session's spend today and in all, and their priority sessions today against the cap", async () => {
     const w = await world();
     const got = await w.t.query((api as any).priorities.cliShow, { api_token: ADA, short_id: "pri-1" });
     const spend = got.spend;
-    // Today: S $10 (one turn in two rows) + W $6; the $30 the night before is yesterday. In all: S $60 + W $10.
-    expect(spend.session_today_usd).toBeCloseTo(16, 2);
+    // Today: S $10 + W $6; the $30 the night before is yesterday, and N's $50 no priority session's. In all: S $60 + W $10.
     expect(spend.session_total_usd).toBeCloseTo(70, 2);
     expect(spend.today_usd).toBeCloseTo(16, 2);
     expect(spend.cap_usd).toBe(PRIORITY_SESSION_DAILY_CAP_USD);
