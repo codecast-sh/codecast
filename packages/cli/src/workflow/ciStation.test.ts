@@ -547,6 +547,11 @@ describe("cast flow ci: the verdict on the server", () => {
       const { verdicts, json } = await run(edit, server);
       expect(verdicts).toEqual([{ run_id: "wr-1", node_id: "ci", green: true, head_sha: HEAD, ci_changed: true }]);
       expect(json).toMatchObject({ green: true, ci_changed: true });
+      // With the head's tree read, the verdict names the CI files it edits: a person's approval holds only while the
+      // change edits no CI file it did not then (convex lib/ciApproval.ts). Unread, it names none, and a person is asked.
+      server.got.length = 0;
+      const read = fakeGh({ polls: [{ rollup: [check("lint", "SUCCESS", 1, 1)] }], logs: { 1: mergeLog(HEAD, MAIN) }, files: [".github/workflows/ci.yml", "src/app.ts"], tree: ["100644 111 .github/workflows/ci.yml", "100644 aaa src/app.ts"] });
+      expect((await run(read, server)).verdicts).toEqual([{ run_id: "wr-1", node_id: "ci", green: true, head_sha: HEAD, ci_changed: true, ci_files: [".github/workflows/ci.yml"] }]);
     } finally {
       server.stop();
     }

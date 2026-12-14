@@ -36,6 +36,7 @@ import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, projectLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
 import { findDecision, isAskingSession, ownedDecision, resolvedSummary, userMayRead } from "./lib/decisionAccess";
 import { gateMirror, gateResponseOf, optionMoves } from "./lib/gateChoices";
+import { ciEditStamp } from "./lib/ciApproval";
 import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
 import { pendingQueueDecisions, syncDecisionInbox, viewerSnoozedUntil } from "./lib/decisionInbox";
 import { settleDecisionWaiting } from "./lib/decisionRing";
@@ -844,6 +845,9 @@ async function settleGateRun(ctx: Ctx, row: DecisionRow, verdict: Verdict, now: 
     await ctx.db.patch(run._id, { ...endRunFields(run, "failed", now), fail_reason: "gate dismissed", updated_at: now });
     return true;
   }
+  // A run paused here on CI's word that the change edits CI: the answer records the CI files a Ship approves (lib/ciApproval.ts).
+  const ciEdit = ciEditStamp(run);
+  if (ciEdit) await ctx.db.patch(row._id, { ci_edit: ciEdit });
   const key: string | undefined = verdict.answer_index !== undefined ? run.gate_choices?.[verdict.answer_index]?.key : undefined;
   const response = gateResponseOf(key, verdict.answer_text, answerLabel(row, verdict));
   await ctx.db.patch(run._id, { gate_response: response, status: "running", updated_at: now });
