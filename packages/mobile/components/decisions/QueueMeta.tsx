@@ -6,8 +6,9 @@ import { getProjectName } from '@codecast/web/store/inboxStore';
 import { formatTimeAgo } from '@codecast/web/lib/messageNavigator';
 import type { QueueItem } from '@codecast/web/lib/decisionQueue';
 
-// The asking session in one line: its project, then its title.
+// The asking session in one line: its project, then its title. A card codecast asked names codecast instead.
 export function askingSessionLine(item: QueueItem): string {
+  if (item.askerLabel) return item.askerLabel;
   const s = item.session;
   if (!s) return '';
   const project = s.git_root || s.project_path ? getProjectName(s.git_root, s.project_path) : '';

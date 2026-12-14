@@ -1626,6 +1626,8 @@ export type SessionDecisionItem = {
   gate_node_id?: string;
   /** Asked by a trial run (convex lib/trialDecision): its answer records what the person would have done and ships nothing. */
   trial?: boolean;
+  /** Codecast itself asked (a stuck checkout's card): every surface names this as the asker, never the session it hangs on. */
+  asker_label?: string;
   holder?: { kind: "user" | "role"; id: string };
   holder_key?: string;
   /** A person handed it to a teammate or a role (convex decisionHandoff), with their note; null when nobody did. */

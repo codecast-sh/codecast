@@ -126,7 +126,7 @@ export function InboxDecisionQueue({
           key,
           card,
           conversationId: item.conversationId,
-          title: item.session?.title || item.sessionTitle || "Session",
+          title: item.askerLabel || item.session?.title || item.sessionTitle || "Session",
           where: whereOf(item.session, item.projectPath),
           flow: flowOf(item.session, item.runId),
           asks: [],

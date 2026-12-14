@@ -47,6 +47,8 @@ export type QueueItem = {
   // The asking session's name as the decision row recorded it, for a session
   // this client holds no row for.
   sessionTitle?: string;
+  // Codecast itself asked (a stuck checkout's card): the asker every surface names in place of the session.
+  askerLabel?: string;
   // Where the asking session runs, as the decision row recorded it (source "decide").
   projectPath?: string;
   // The flow run that asked, when a flow's station asked it.
@@ -333,6 +335,7 @@ export function decisionQueueItems(
       conversationId: d.conversation_id,
       session: sessions[d.conversation_id],
       sessionTitle: d.session_title,
+      askerLabel: d.asker_label,
       projectPath: d.project_path,
       runId: d.workflow_run_id,
       question: d.question,
@@ -538,8 +541,9 @@ export function numberedQueue(fullQueue: readonly QueueItem[], matches?: (conver
   return fullQueue.map((item, i) => ({ item, n: i + 1 })).filter(({ item }) => !matches || matches(item.conversationId));
 }
 
-/** The card an ask draws in on the inbox's Decisions section: a priority card's own, never its session's. */
-export const decisionGroupKey = (item: QueueItem, priorityCard: boolean) => (priorityCard ? `card:${item.key}` : item.conversationId);
+/** The card an ask draws in on the inbox's Decisions section: a priority card's own, and one codecast asked its own,
+ *  never its session's. */
+export const decisionGroupKey = (item: QueueItem, priorityCard: boolean) => (priorityCard ? `card:${item.key}` : item.askerLabel ? `asker:${item.key}` : item.conversationId);
 
 /** The asking sessions the inbox files that hold nothing in the queue: each its own card after it. */
 export function askingOutsideQueue<T extends { _id: string }>(queue: readonly QueueItem[], extraSessions: readonly T[]): T[] {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
+  decisionGroupKey,
   decisionQueueItems,
   isStackedAsk,
   queueTier,
@@ -195,5 +196,21 @@ describe("isStackedAsk", () => {
   });
   it("keeps an advisory ask someone filed into a named stack", () => {
     expect(isStackedAsk(d({ blocking: false, default_option: 0, stack_id: "ds1" }))).toBe(true);
+  });
+});
+
+describe("a card codecast asked", () => {
+  const row = (over: Partial<SessionDecisionItem> = {}): SessionDecisionItem =>
+    ({ _id: "d1", conversation_id: "s1", session_id: "s", question: "Stuck?", options: [], status: "pending", blocking: true, created_at: T0, session_title: "Still happening?", ...over }) as SessionDecisionItem;
+
+  it("carries codecast as the asker into the queue", () => {
+    const [q] = decisionQueueItems({ d1: row({ asker_label: "codecast, which keeps this checkout on main" }) }, { s1: session({ title: "Still happening?" } as any) });
+    expect(q.askerLabel).toBe("codecast, which keeps this checkout on main");
+  });
+
+  it("draws in a card of its own, never its session's", () => {
+    const [own, borrowed] = decisionQueueItems({ d1: row(), d2: row({ _id: "d2", asker_label: "codecast" }) }, {}).sort((a, b) => a.key.localeCompare(b.key));
+    expect(decisionGroupKey(own, false)).toBe("s1");
+    expect(decisionGroupKey(borrowed, false)).toBe("asker:decide:d2");
   });
 });

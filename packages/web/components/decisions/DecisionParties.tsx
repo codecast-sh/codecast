@@ -22,8 +22,7 @@ import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 /** The asking session's store row, as far as the line draws it. */
 export type AskingSessionRow = { _id?: string; title?: string; project_path?: string; status?: string; [key: string]: unknown };
 
-/** `asker_label`: codecast itself asked (a stuck checkout's card), so its words stand in for the session it hangs on. */
-type AskingDecision = Pick<SessionDecisionItem, "conversation_id" | "_id" | "question" | "session_title" | "project_path" | "priority_card"> & { asker_label?: string };
+type AskingDecision = Pick<SessionDecisionItem, "conversation_id" | "_id" | "question" | "session_title" | "project_path" | "priority_card" | "asker_label">;
 
 /** The asking session as one line: a live dot, its name, its project. The
  *  name comes from the store row when the session is cached, else the row's
