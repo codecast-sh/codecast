@@ -57,7 +57,11 @@ export async function deleteSessionAsOwner(ctx: any, userId: Id<"users">, conver
   if (conv.persistent && !ownPriority) throw new Error("A role's standing session cannot be deleted");
   const ownerId: Id<"users"> = conv.user_id;
   // The kill below spares a persistent session's triggers (killConversation); a deleted one's would fire into nothing.
-  if (ownPriority) await cancelNextLooks(ctx, ownPriority);
+  // Its priority lets it go: the next note starts a new one (prioritySessions ensurePrioritySession).
+  if (ownPriority) {
+    await cancelNextLooks(ctx, ownPriority);
+    await ctx.db.patch(ownPriority._id, { session_id: undefined });
+  }
 
   await killConversation(ctx, ownerId, { conversation_id: conversationId, mark_completed: true }, { cause: "delete" });
 
