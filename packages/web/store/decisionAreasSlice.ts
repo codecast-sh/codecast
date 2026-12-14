@@ -10,8 +10,12 @@
 //   applies a move only when the rule still gives it to them; the echo
 //   settles any it skipped.
 //
+// - snoozeDecision: the viewer sets an open decision aside until a time (or
+//   wakes it, null): out of their queue, with its wake time on the row
+//   (convex sessionDecisions snoozeCore).
+//
 // Spread into the org slice (orgSlice createOrgSlice), so the store gains
-// both without a line of its own.
+// them without a line of its own.
 import { action } from "./mutativeMiddleware";
 import type { AreaAssignment } from "@codecast/shared/contracts/decisionAreas";
 import { teamMembersOf } from "../lib/activeTeam";
@@ -21,10 +25,21 @@ export type ShareOutMoveInput = { decision_id: string; to: string };
 export type DecisionAreasSliceActions = {
   applyDecisionAreas: (teamId: string, assignments: AreaAssignment[]) => void;
   shareOutDecisions: (teamId: string, moves: ShareOutMoveInput[]) => void;
+  snoozeDecision: (decisionId: string, until: number | null) => void;
 };
 
 export function createDecisionAreasSlice(): DecisionAreasSliceActions {
   return {
+    snoozeDecision: action(function (this: any, decisionId: string, until: number | null) {
+      const row = this.sessionDecisions[decisionId];
+      if (!row || row.status !== "pending") return;
+      const asleep = until !== null && until > Date.now();
+      row.snoozed_until = asleep ? until : null;
+      row.in_queue = !asleep;
+      const detail = this.decisionDetails[decisionId];
+      if (detail) detail.decision = { ...row };
+    }) as DecisionAreasSliceActions["snoozeDecision"],
+
     applyDecisionAreas: action(function (this: any, _teamId: string, assignments: AreaAssignment[]) {
       const given = new Map(assignments.map((a) => [String(a.user_id), a]));
       for (const m of teamMembersOf(this)) {
@@ -45,6 +60,7 @@ export function createDecisionAreasSlice(): DecisionAreasSliceActions {
         row.holder_key = `user:${mv.to}`;
         row.asked_user_ids = [mv.to];
         row.in_queue = mv.to === me;
+        row.snoozed_until = null; // a snooze sits on the queue row the move replaces
         row.updated_at = now;
       }
     }) as DecisionAreasSliceActions["shareOutDecisions"],
