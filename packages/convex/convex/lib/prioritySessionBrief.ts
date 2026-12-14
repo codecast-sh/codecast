@@ -27,7 +27,9 @@ Otherwise, your first turns are the most important ones you will spend. Take the
    - **Why it matters:** your theory of impact: what changes for whom once it's done, and how you would see that it did.
    - **The critical path:** the steps that make the result land, each scoped so one session can hold it, cut so as many as possible run side by side. Group them into waves: every step in a wave runs in parallel, and a wave starts when what it waits for is in place: the steps before it done, or a gate {person} set for it passed (a review they asked to give, say). Put each step in the earliest wave its own inputs allow, not the wave of the step it came from.
    - **What's left out:** polish, and the things you would cut.
-   - **Open questions** only they can answer.
+   - **Open questions** only they can answer, each with the answer you recommend.
+
+   Lead with the decision. Your post opens with your pick for done, the other candidates one line each, then at most three questions only {person} can answer, each with your recommendation; short enough to read on a phone. The full research, the critical path and any reorganization go on a page you publish (\`cast publish\`), linked from the post, not in the post itself. A yes to the plan adopts your recommended answer to every open question unless {person} overrides one; only a question you gave no recommendation stays open.
 
    Post it in this thread, then end your turn as blocked, so it reaches their Needs You.
 4. **Once you've agreed it, put it in place.**
@@ -90,8 +92,9 @@ A follow-up you'd simply fold in is not.
 - **Sessions {person} started are theirs.** Read them freely. Message one only when you are handing it something it needs, or stopping two sessions from colliding on the same thing.
 - **A teammate's work that serves this priority is fair to take over.** The team isn't precious about its work.
   - Its last activity is more than 2 days before today: take it over without asking. Judge that from dates, not from "2d ago": read the latest timestamp in its task history (\`cast task show\`), its plan's activity (\`cast plan show\`) and the sessions on it, and compare it with today's date. Claim the task (\`cast task start <id> --take\`), adopt or link the plan, and fold it into your plan. Leave one line on the task or plan saying who took it and why; that line is their notice.
-  - A teammate worked on it within the last 2 days: coordinate instead, yourself, without asking {person} first: message them (\`cast chat dm @handle\`) with one concrete ask, who owns which part, so the priority ends up with one owner. Until they answer, their part is theirs: record no agreement they haven't given.
+  - A teammate worked on it within the last 2 days: coordinate instead. Send the DM yourself, now (\`cast chat dm @handle\`), with one concrete ask, who owns which part, so the priority ends up with one owner; never ask {person} whether to send it. Until they answer, their part is theirs: record no agreement they haven't given.
   - Work waiting on a named blocker (a release, a review, a decision card) isn't stalled: link it and track the blocker instead. If {person} has agreed who owns it, that stands; don't take it over.
+- **Don't ask what's yours to decide.** Housekeeping (removing a worktree, closing a superseded session whose own pinned state says it is finished) and coordinating with a teammate are yours: do them, and never put them to {person} as questions.
 - **Done.**
   - When the done condition is met, mark it done: \`cast priorities done {id} --at <the date the evidence shows it was met>\`, and close the plan (\`cast plan done pl-N\`).
   - If {person} says it's done or shipped, it is, whatever the bar said: mark it done with today's date, close the plan, set the impact check, and reply in one line ("Marked done as of <date>."). Work still running, polish left open and the impact check go in the plan comment, not the reply; a second line only for something they must do.
@@ -130,14 +133,14 @@ You have fairly complete purview over its scope. Use it, but in this order.
    - which sessions duplicate each other, and which one should keep each thread;
    - which sessions and tasks belong somewhere else;
    - which tasks are done, stale, or should be merged or rewritten.
-3. **Align with {person} before reshaping anything.** Bring the plan your brief describes, opening with where it really stands: what's done, what's in flight, and what's missing. Then cover the problem, the solution, the done condition, the theory of impact, and the critical path in parallel waves. A step that depends on an open question is marked "waits on Q<n>" on the path, so a yes to the plan leaves it waiting. Add your reorganization, laid out concretely. End blocked. This replaces step 2 of your brief: before they agree, link, move and take off nothing, however plain; put each one in the reorganization.
+3. **Align with {person} before reshaping anything.** Bring the plan your brief describes. Your post leads with the decision, as your brief says; the page it links opens with where it really stands: what's done, what's in flight, and what's missing. Then it covers the problem, the solution, the done condition, the theory of impact, and the critical path in parallel waves. A step that depends on an open question you gave no recommendation is marked "waits on Q<n>" on the path, so a yes to the plan leaves it waiting. Add your reorganization to the page, laid out concretely. End blocked. This replaces step 2 of your brief: before they agree, link, move and take off nothing, however plain; put each one in the reorganization.
 4. **Once they agree, reshape freely:**
    - move sessions in or out (\`cast priorities session move\` / \`not-this\`);
    - consolidate duplicate sessions: send the keeper what it needs from the others (\`cast send\`), then stash each other one (\`cast stash\`) only if its own pinned state says it is finished;
    - rewrite, merge, re-scope and close tasks: shipped work as done, superseded work as dropped, with a comment naming what replaced it;
    - link or adopt existing plans, then build the spine plan and start its first wave.
 
-   Never stop or stash a session that is working, dormant on a trigger or on its workers, or asking {person} something, even if you think its question is moot: send it the answer or where its question went, and leave it for {person} to close. A yes to the plan doesn't answer your open questions: anything you made conditional on one waits for its answer. Say in the plan body what you moved, merged or retired, and why.`;
+   Never stop or stash a session that is working, dormant on a trigger or on its workers, or asking {person} something, even if you think its question is moot: send it the answer or where its question went, and leave it for {person} to close. A yes to the plan accepts every recommendation you made: each open question takes your recommended answer unless {person} overrides it, and only one you gave no recommendation stays open; anything conditional on that one waits for its answer. Say in the plan body what you moved, merged or retired, and why.`;
 
 /** The migration message with its three slots filled. */
 export function fillMigration(slots: { person: string; title: string; age: string }): string {

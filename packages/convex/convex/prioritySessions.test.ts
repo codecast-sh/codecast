@@ -482,3 +482,65 @@ describe("its session, its notes and what the session read are its owner's alone
     });
   }
 });
+
+describe("a priority the person creates by typing", () => {
+  const create = (w: any, args: Record<string, unknown> = {}) => w.t.mutation(pri.cliCreate, { api_token: ADA, title: "Launch day", workspace: "team", team_id: w.acme, ...args });
+  const briefOf = async (w: any, title: string): Promise<string> => {
+    // By title: the fixture's pri-1 was inserted by hand, so the new one's short id can repeat it.
+    const p: any = await w.t.run((ctx: any) => ctx.db.query("priorities").filter((q: any) => q.eq(q.field("title"), title)).first());
+    const [brief] = await w.pendingTo(p.session_id);
+    return brief.content;
+  };
+
+  test("its session's brief gives the person's latest typed line in the session they created it from", async () => {
+    const w = await world();
+    const res = await create(w, { conversation_id: "uuid-jx7ada1" });
+    expect(res.error).toBeUndefined();
+    expect(await briefOf(w, "Launch day")).toContain('Why it was started: Ada created it from session jx7ada1, after typing: "beta is done when ten people use it".');
+  });
+
+  test("from no session of theirs, or a turn a teammate drives, the brief says only that they created it", async () => {
+    const w = await world();
+    const bare = await create(w);
+    expect(await briefOf(w, "Launch day")).toContain("Why it was started: Ada created it.\n");
+    await w.t.run((ctx: any) => ctx.db.patch(w.adaConv, { last_turn_origin: "person", last_turn_by: w.bea }));
+    const driven = await create(w, { title: "Launch night", conversation_id: "uuid-jx7ada1" });
+    const brief = await briefOf(w, "Launch night");
+    expect(brief).toContain("Why it was started: Ada created it.\n");
+    expect(brief).not.toContain("ten people");
+  });
+});
+
+describe("adoptPrioritySession", () => {
+  const adopt = (w: any, args: Record<string, unknown>) => w.t.mutation((internal as any).prioritySessions.adoptPrioritySession, { priority: "pri-1", conversation: "jx7ada1", ...args });
+
+  test("a dry run changes nothing; applied, the hand-started session becomes the priority's own, at person strength, and nothing is sent", async () => {
+    const w = await world();
+    expect(await adopt(w, {})).toMatchObject({ priority: "pri-1", conversation: "jx7ada1", adopted: false, dry_run: true });
+    expect((await w.row()).session_id).toBeUndefined();
+    expect(await adopt(w, { apply: true })).toMatchObject({ adopted: true, dry_run: false });
+    expect((await w.row()).session_id).toBe(w.adaConv);
+    const conv: any = await w.t.run((ctx: any) => ctx.db.get(w.adaConv));
+    expect(conv).toMatchObject({ priority_id: w.p1, priority_set_by: "person" });
+    expect(await w.pendingTo(w.adaConv)).toEqual([]);
+    const starts: any[] = await w.t.run((ctx: any) => ctx.db.query("daemon_commands").collect());
+    expect(starts).toEqual([]);
+    // Idempotent: a second run finds it adopted.
+    expect(await adopt(w, { apply: true })).toMatchObject({ adopted: false, already: true });
+    // And a tell finds it running rather than starting another.
+    expect((await w.tell(ADA, {})).session.state).toBe("running");
+  });
+
+  test("refuses a session the owner does not own, a dead one, a priority with another live session, and an owner outside the rollout", async () => {
+    const w = await world();
+    expect((await adopt(w, { conversation: "jx7bea1", apply: true })).error).toContain("not a session");
+    await w.seatSession();
+    expect((await adopt(w, { apply: true })).error).toContain("already has a live session");
+    await w.t.run((ctx: any) => ctx.db.patch(w.adaConv, { ended_at: NOW }));
+    expect((await adopt(w, { apply: true })).error).toContain("has ended");
+    const off = await world({ flag: false });
+    expect((await adopt(off, { apply: true })).error).toContain("not on");
+    expect((await off.row()).session_id).toBeUndefined();
+    expect((await w.row()).session_id).not.toBe(w.adaConv);
+  });
+});
