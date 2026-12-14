@@ -344,6 +344,23 @@ export async function resolveResumeCwd(input: ResumeCwdInput): Promise<string | 
   return null;
 }
 
+/**
+ * The folder a resumed session runs in on this machine when that is not the
+ * one it recorded (it moved here from another machine): the checkout a reparent
+ * prepared, else this machine's mapping of a recorded folder it lacks. Null when
+ * it runs where it recorded, so there is nothing to place.
+ */
+export async function arrivedFolder(opts: {
+  checkout?: string;
+  recorded?: string;
+  exists: (p: string) => boolean;
+  resolve: (recorded: string) => Promise<string | null>;
+}): Promise<string | null> {
+  if (opts.checkout) return opts.checkout;
+  if (!opts.recorded || opts.exists(opts.recorded)) return null;
+  return opts.resolve(opts.recorded).catch(() => null);
+}
+
 export interface PickProjectPathInput {
   /** decodeProjectDirName(slug) — the path implied by the ~/.claude/projects folder name. */
   decodedSlugPath: string;
