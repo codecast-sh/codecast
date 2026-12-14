@@ -251,7 +251,7 @@ describe('the menus press web\'s writes', () => {
     const { calls, writes } = recorder();
     const at = new Date(2026, 11, 12, 15, 0).getTime(); // a Saturday afternoon
     const items = snoozeItems(row(), writes, at);
-    expect(items.map((i) => i.label)).toEqual(['1 day', '3 days', '1 week', '1 month']);
+    expect(items.map((i) => i.label)).toEqual(['1 day', '3 days', '1 week', '1 month', 'Pick date…']);
     items[0].onPress();
     expect(calls).toEqual([['snooze', 'pri-7', new Date(2026, 11, 13, 15, 0).getTime()]]);
   });
@@ -566,7 +566,7 @@ describe("an item's own actions (web's hover cluster) and Clear finished", () =>
     expect(calls).toEqual([['stashSession', 'conv-b'], ['closeSession', 'conv-b']]);
     const at = new Date(2026, 11, 12, 15, 0).getTime();
     const presets = sessionSnoozeItems('conv-b', st, at);
-    expect(presets.map((i) => i.label)).toEqual(['1 day', '3 days', '1 week', '1 month']);
+    expect(presets.map((i) => i.label)).toEqual(['1 day', '3 days', '1 week', '1 month', 'Pick date…']);
     presets[0].onPress();
     expect(calls.at(-1)).toEqual(['snoozeSession', 'conv-b', new Date(2026, 11, 13, 15, 0).getTime()]);
   });

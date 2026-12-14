@@ -1,6 +1,6 @@
 import { useState } from "react";
 import {
-  MessageSquare, MousePointerClick, Phone, Play, Radio, Terminal, Volume2, VolumeX,
+  MessageSquare, MonitorSpeaker, MousePointerClick, Phone, Play, Radio, Terminal, Volume2, VolumeX,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useInboxStore, type ClientUI } from "../../../store/inboxStore";
@@ -12,6 +12,7 @@ import {
   previewSoundCategory, SOUND_CATEGORIES,
   type SoundCategory,
 } from "../../../lib/sounds";
+import { canMuteDevice, setDeviceMuted, useDeviceMuted } from "../../../lib/deviceMute";
 import { useWalkieDoor } from "../../../hooks/useWalkie";
 import { WalkieCuesBlock } from "../../../components/settings/WalkieCuesBlock";
 // Re-exported so the existing import path keeps working.
