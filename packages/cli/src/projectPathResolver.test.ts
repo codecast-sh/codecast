@@ -1,5 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import {
+  arrivedFolder,
   conventionSeed,
   resolveLocalProjectPath,
   resolveLocalRepoPath,
@@ -400,6 +401,22 @@ describe("resolveResumeCwd", () => {
       expect(cwd).toBeNull();
       expect(seen).toEqual(["/Users/ec2-user/src/server"]);
     });
+  });
+});
+
+describe("arrivedFolder", () => {
+  const exists = (p: string) => p === "/Users/jason" || p === "/Users/jason/code/sit";
+
+  test("a session moved from Linux to a Mac is placed where it resumed (jx7ft821 kept /home/jason)", async () => {
+    expect(await arrivedFolder({ recorded: "/home/jason", exists, resolve: async () => "/Users/jason" })).toBe("/Users/jason");
+  });
+
+  test("a reparent's checkout wins; a folder this machine has is left alone; a failed mapping places nothing", async () => {
+    const resolve = async () => { throw new Error("must not resolve"); };
+    expect(await arrivedFolder({ checkout: "/Users/jason/code/sit", recorded: "/home/jason/sit", exists, resolve })).toBe("/Users/jason/code/sit");
+    expect(await arrivedFolder({ recorded: "/Users/jason/code/sit", exists, resolve })).toBeNull();
+    expect(await arrivedFolder({ recorded: undefined, exists, resolve })).toBeNull();
+    expect(await arrivedFolder({ recorded: "/home/jason/gone", exists, resolve })).toBeNull();
   });
 });
 
