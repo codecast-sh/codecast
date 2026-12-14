@@ -24,6 +24,10 @@ describe("cast never loads the .env of the directory it runs in", () => {
     }
   });
 
+  test("cast's own self-spawn under bun passes --no-env-file (dp-5502)", () => {
+    expect(read("packages/cli/src/castInvocation.ts")).toMatch(/isBunRuntime\(argv\[0\]\) \? \["--no-env-file", entry\]/);
+  });
+
   test("every launcher that runs cast through bun passes --no-env-file", () => {
     const launchers: Array<[string, RegExp]> = [
       ["packages/cli/scripts/codecast-local", /exec bun [^\n]*main\.ts/],
