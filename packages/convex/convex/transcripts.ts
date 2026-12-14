@@ -1475,8 +1475,7 @@ export const setSummary = internalMutation({
       await scheduleHuddleDigest(ctx, t, args);
       await announceCallEnded(ctx, t, args);
     }
-    // The call listener runs once per call (its first final summary); the pass, for everyone else, on each.
-    if (args.summary_status === "done" && (args.summary?.trim() || args.action_items?.length)) await afterCallLanded(ctx, t, t.summary_status !== "done");
+    if (args.summary_status === "done" && (args.summary?.trim() || args.action_items?.length)) await afterCallLanded(ctx, t);
     // A recording is the one transcript whose owner walked away from it. They
     // pressed stop, put the phone in a pocket, and the words, the summary and
     // the action items land minutes later with nothing on screen to see them
