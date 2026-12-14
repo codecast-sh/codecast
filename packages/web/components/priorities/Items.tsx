@@ -88,7 +88,7 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
     // The list read none of a cut row's items: its page has them. On that page they are still loading, so it draws nothing yet.
     if (cut && page) return null;
     if (cut) return <Link data-items-more href={priorityHref(row.short_id)} className={SMALL}>Its items are on its page</Link>;
-    // A priority a session runs has its session above, in its title and done line (PrioritySessionLines): never "nothing linked".
+    // A priority a session runs: its title opens its session and its goal line sits above (PriorityGoalLine), so never "nothing linked".
     return row.session_run ? null : <p data-items-empty className="py-1 text-meta text-sol-text-dim">Nothing linked yet</p>;
   }
   if (page) {
