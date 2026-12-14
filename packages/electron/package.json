@@ -43,6 +43,7 @@
       "paletteFace.js",
       "composeShot.js",
       "meetingDetector.js",
+      "liveCallFile.js",
       "agentDock.js",
       "notificationRouter.js",
       "osPermissions.js",
