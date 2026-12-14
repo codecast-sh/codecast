@@ -1,11 +1,12 @@
 // One priority on /priorities: its rank, its title, and its ten days of
-// typing, with its actions (Snooze, Defer, Stash, Close, ⋯) over the strip's
+// typing, with its actions (New session, Mark done, Close, ⋯) over the strip's
 // end on hover (the ⋯ alone after the title on touch); then every open item
 // and its done ones folded (Items). On a desktop list the owner's
 // rank is a drag handle (arrow keys step it); the owner double-clicks the
 // title to rename it. A sleeping one says when it wakes. On its owner's row
-// of a priority a session runs, the title opens that session, and its card
-// and done condition sit under the title (PrioritySessionLines).
+// of a priority a session runs, the title opens that session, which shows
+// among the work only while it needs you (workModel); its goal sits under the
+// title (PriorityGoalLine).
 import { memo, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import Link from "next/link";
 import { pastBadge, priorityHref, rankProvenance, wakesLabel, type PriorityRow } from "../../lib/priorities";
@@ -19,7 +20,8 @@ import { usePriorityWrites } from "../../hooks/usePriorities";
 import { DayStrip } from "./parts";
 import { WorkspaceMark } from "./PrioritiesToolbar";
 import { ItemList } from "./Items";
-import { PrioritySessionLines } from "./PrioritySessionLines";
+import { PriorityGoalLine } from "./PriorityGoalLine";
+import { RANK_FILL } from "../../lib/priorities";
 import { PriorityMenu, PriorityRowActions, TitleInput } from "./controls";
 import { ClearFinished } from "./ItemActions";
 import { HEAD_ACTIONS } from "./hoverActions";
@@ -50,8 +52,8 @@ const lowerHalf = (e: DragEvent<HTMLElement>) => {
   return e.clientY > r.top + r.height / 2;
 };
 
-/** The rank in a filled blue disc, the size of a Completed entry's node (timelineParts TimelineNode). Blue, not orange: a ranked priority is calm, not urgent. */
-const RANK_BADGE = "inline-grid shrink-0 place-items-center rounded-full bg-sol-blue px-[2px] text-mark font-semibold leading-none tabular-nums text-sol-bg";
+/** The rank in a filled cyan disc, the size of a Completed entry's node (timelineParts TimelineNode). Its fill is every rank badge's (lib/priorities RANK_FILL). */
+const RANK_BADGE = cn("inline-grid shrink-0 place-items-center rounded-full px-[2px] text-mark font-semibold leading-none tabular-nums", RANK_FILL);
 const RANK_SIZE = { wide: "h-4 min-w-4", phone: "h-3.5 min-w-3.5" } as const;
 
 
@@ -165,7 +167,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       </div>
       {drawn && (
         <div data-items-wrap hidden={compact || undefined} className={cn(wide ? "ml-[28px] mt-1 pb-1" : "ml-[24px] mt-1 pb-1", "empty:hidden")}>
-          <PrioritySessionLines row={row} session={model.session} />
+          <PriorityGoalLine row={row} />
           <ItemList model={workModel(model)} kbFocus={headFocus ? undefined : focus} />
         </div>
       )}
