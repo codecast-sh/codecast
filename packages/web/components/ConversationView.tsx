@@ -5200,11 +5200,38 @@ const ConversationViewInner = (
         />
       )}
 
+      {diffExpanded && gitDiffData && (gitDiffData.git_diff?.trim() || gitDiffData.git_diff_staged?.trim()) && (
+        <GitDiffPanel
+          gitDiff={gitDiffData.git_diff}
+          gitDiffStaged={gitDiffData.git_diff_staged}
+        />
+      )}
+
+      {/* A pinned lead (the scope page's introduction) sits above the feed, in
+          view however far the feed is scrolled; the chronological lead (the
+          proposal letter) stays inside it at the transcript's start. */}
+      {leadNode && leadPinned && <div className="shrink-0 border-b" style={{ borderColor: "color-mix(in srgb, var(--sol-border) 22%, transparent)" }} data-lead-pinned>{leadNode}</div>}
+      {/* Open proposals this session posted, pinned over the transcript wherever the thread is opened. A pinned lead (the org drawer's set) already shows them. */}
+      {conversation && !guest && !(leadNode && leadPinned) && (
+        <ErrorBoundary name="ThreadSuggestions" level="inline" fallback={null}>
+          <ThreadSuggestions conversationId={conversation._id.toString()} />
+        </ErrorBoundary>
+      )}
+      {/* A typed "ship" on a change that touches judged files: the one-click approval of that list (ct-100350). */}
+      {conversation && !guest && (
+        <ErrorBoundary name="ShipApprovalPrompt" level="inline" fallback={null}>
+          <ShipApprovalPrompt conversationId={conversation._id.toString()} />
+        </ErrorBoundary>
+      )}
+      <div className={`flex-1 min-h-0 relative flex ${isImageLightboxActive ? "invisible" : ""}`}>
+      {messageNav}
+      {/* The sticky prompt card pins to the feed's own top, so it never covers
+          what sits between the header and the feed (open proposals, a pinned
+          lead, the ship approval). */}
       {showSticky && activeStickyMsg && (
         <div
           ref={stickyElRef}
-          className="absolute left-0 right-0 z-[15] px-2 sm:px-3 md:px-4 pt-1 cursor-pointer"
-          style={{ top: headerHeight }}
+          className="absolute left-0 right-0 top-0 z-[15] px-2 sm:px-3 md:px-4 pt-1 cursor-pointer"
           onClick={() => {
             if (activeStickyMsg.index >= 0) {
               virtualizer.scrollToIndex(activeStickyMsg.index, { align: 'start' });
@@ -5292,32 +5319,6 @@ const ConversationViewInner = (
           </div>
         </div>
       )}
-
-      {diffExpanded && gitDiffData && (gitDiffData.git_diff?.trim() || gitDiffData.git_diff_staged?.trim()) && (
-        <GitDiffPanel
-          gitDiff={gitDiffData.git_diff}
-          gitDiffStaged={gitDiffData.git_diff_staged}
-        />
-      )}
-
-      {/* A pinned lead (the scope page's introduction) sits above the feed, in
-          view however far the feed is scrolled; the chronological lead (the
-          proposal letter) stays inside it at the transcript's start. */}
-      {leadNode && leadPinned && <div className="shrink-0 border-b" style={{ borderColor: "color-mix(in srgb, var(--sol-border) 22%, transparent)" }} data-lead-pinned>{leadNode}</div>}
-      {/* Open proposals this session posted, pinned over the transcript wherever the thread is opened. A pinned lead (the org drawer's set) already shows them. */}
-      {conversation && !guest && !(leadNode && leadPinned) && (
-        <ErrorBoundary name="ThreadSuggestions" level="inline" fallback={null}>
-          <ThreadSuggestions conversationId={conversation._id.toString()} />
-        </ErrorBoundary>
-      )}
-      {/* A typed "ship" on a change that touches judged files: the one-click approval of that list (ct-100350). */}
-      {conversation && !guest && (
-        <ErrorBoundary name="ShipApprovalPrompt" level="inline" fallback={null}>
-          <ShipApprovalPrompt conversationId={conversation._id.toString()} />
-        </ErrorBoundary>
-      )}
-      <div className={`flex-1 min-h-0 relative flex ${isImageLightboxActive ? "invisible" : ""}`}>
-      {messageNav}
       {(isJumpingToTarget || (targetMessageId && timeline.length === 0)) && (
         <div
           className="absolute inset-x-0 z-20 flex justify-center pt-3 sm:pt-4 pointer-events-none"
