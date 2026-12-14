@@ -180,7 +180,7 @@ function rowMarksSig(row: PriorityRow, live: (conversationId: string) => DrawnMa
     out += d ? `${d.mark}.${d.asks ? 1 : 0}.${d.target};` : "-;";
   };
   for (const i of itemsOf(row)) if (i.kind === "session") sign(i.id);
-  // Its own session (row.session_id), which its row's done line draws.
+  // Its own session (row.session_id): its title opens it, and its work lists it while it needs you (workModel).
   if (row.session_id) sign(row.session_id);
   return out;
 }
