@@ -1416,6 +1416,7 @@ http.route({
           // LM5: the expectations proposal the decision settles.
           proposal: body.proposal, ...decisionImpactOf(body),
           ...(body.check === true ? { check: true } : {}), // the CLI started the card's readers (decideCheck.ts), so it waits for them
+          ...(typeof body.asker_label === "string" ? { asker_label: body.asker_label } : {}), // codecast asked, not the session it hangs on
         });
       }
 

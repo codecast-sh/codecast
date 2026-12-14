@@ -17,7 +17,8 @@
 // - Ring settled elsewhere (answered on web, caller hung up, TTL) → we
 //   reportCallEnded so the lock-screen UI goes away. The signal is the bridge's
 //   own calls.ringLive watch on the invite, held for as long as the ring is up,
-//   independent of any screen being mounted and of sign-in (the module's own
+//   independent of any screen being mounted and of sign-in, over a socket the
+//   ring proves and replaces if iOS killed it (the module's own
 //   incomingCallTimeout, set to the invite TTL, is the backstop).
 // - Mute from the system UI (lock screen / CarPlay) → setMuted. Ours → CallKit
 //   setMuted, so the system UI never lies.
@@ -30,6 +31,7 @@ import { convex } from "../convex";
 import { parseCallRingPush } from "@codecast/shared/contracts";
 import { captureError } from "../analytics";
 import { nativeModulePresent } from "../optionalNative";
+import { nudgeSocket } from "../socketNudge";
 import {
   acceptInvite,
   declineInvite,
@@ -128,19 +130,29 @@ function setActive(next: Active | null): void {
 // after a desktop answer. The invite row is written before its push is sent,
 // so `false` always means the ring settled (answered or declined elsewhere,
 // cancelled, expired) and never "not synced yet".
+//
+// The push usually wakes an app that was suspended, not killed, and stays in
+// the background while the phone is locked, so nothing else brings back the
+// socket iOS killed meanwhile. That socket can still claim "ready", and Convex
+// only gives up on it after 60 s, past the ring's own 45 s timeout: the phone
+// rang its full TTL after the call was answered on web. So the ring proves the
+// socket with its own watch (a new invite id, which no cache holds) and
+// replaces it when the answer does not come.
 function watchRing(ring: Active): void {
   const watch = convex.watchQuery(api.calls.ringLive, { invite_id: ring.inviteId });
-  const read = () => {
-    let live: boolean | undefined;
+  const current = (): boolean | undefined => {
     try {
-      live = watch.localQueryResult();
+      return watch.localQueryResult();
     } catch {
-      return;
+      return undefined;
     }
-    if (live === false) void endCallKitRingIfStale(ring.ckId);
+  };
+  const read = () => {
+    if (current() === false) void endCallKitRingIfStale(ring.ckId);
   };
   stopRingWatch = watch.onUpdate(read);
   read();
+  nudgeSocket(() => () => current() !== undefined);
 }
 
 // ── outbound: our state → CallKit ─────────────────────────────────────────
