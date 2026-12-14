@@ -28,7 +28,7 @@ import * as path from "node:path";
 import { execFileAsync } from "./proc.js";
 import { LANDED_REF, MOVE_CLONE_RE } from "./remote/session-move.js";
 import { releaseSessionWorktree, type GcVerdict, type RunTreesInUse } from "./worktreeGc.js";
-import { sweepTrashAtLowPriority, TRASH_GRACE_MS, TRASH_PREFIX } from "./workspace/trash.js";
+import { removeAtLowPriority, sweepTrashAtLowPriority, TRASH_GRACE_MS, TRASH_PREFIX } from "./workspace/trash.js";
 
 async function git(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
@@ -81,7 +81,11 @@ export async function sweepHostDisk(opts: SweepOpts & { workDir: string; checkou
       result.kept.push({ path: dir, reason });
       continue;
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    await removeAtLowPriority([dir]);
+    if (fs.existsSync(dir)) {
+      result.kept.push({ path: dir, reason: "its delete did not finish; the next sweep tries again" });
+      continue;
+    }
     opts.log(`[DISK] released move clone ${dir}`);
     result.released.push(dir);
   }
