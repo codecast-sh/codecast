@@ -26,6 +26,7 @@ import { modelCallProblem } from "@codecast/shared/contracts/modelCall";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
 import { passOn, personTyped } from "./lib/priorityPassSchedule";
+import { inRollout } from "./lib/prioritySessionGate";
 import { askRerun } from "./lib/priorityClassifierHook";
 import { addRefs, refsOf, settleStatus } from "./lib/priorityLinks";
 import { appendCallItems, callIdOf, type StoredCallItem } from "./lib/priorityCallItems";
@@ -172,10 +173,11 @@ export const reserve = internalMutation({
   },
 });
 
-type Gate = { on: boolean; cursor_at: number; budgeted: boolean; cards?: boolean; declined?: Array<{ absorbed: string; into: string }> };
+type Gate = { on: boolean; listener?: boolean; cursor_at: number; budgeted: boolean; cards?: boolean; declined?: Array<{ absorbed: string; into: string }> };
 
 /**
- * Whether the pass may write here (passOn), the cursor, whether the workspace
+ * Whether the pass may write here (passOn), whether the call listener replaces
+ * it for the person here (the priority-sessions rollout), the cursor, whether the workspace
  * pays for model calls, and whether the person's merges go on a card (the
  * priority_cards experiment), with the merges they declined there.
  */
@@ -183,6 +185,7 @@ export const passGate = internalQuery({
   args: { user_id: v.id("users"), workspace: v.string() },
   handler: async (ctx, args): Promise<Gate> => {
     const on = await passOn(ctx, args.user_id, args.workspace);
+    if (on && (await inRollout(ctx, args.user_id, args.workspace))) return { on, listener: true, cursor_at: 0, budgeted: false };
     const budget = await ctx.db.query("team_budgets").withIndex("by_workspace", (q: any) => q.eq("workspace", args.workspace)).first();
     const cards = await hasExperiment(ctx, args.user_id, PRIORITY_CARDS_EXPERIMENT);
     return {
@@ -629,6 +632,8 @@ async function pass(ctx: any, args: PassArgs): Promise<PassResult> {
     await ctx.runMutation(self.recordRun, { ...base, cursor_at: gate.cursor_at, status: "skipped", error: "the priorities feature is off here" });
     return { status: "skipped", reason: "feature_off" };
   }
+  // In the priority-sessions rollout the call listener replaces the pass: no run, chain or catch-up starts, and none is recorded.
+  if (gate.listener) return { status: "skipped", reason: "listener" };
   const held: Reservation = await ctx.runMutation(self.reserve, { ...base, cursor_at: gate.cursor_at, run_now: !!args.now, ...(args.catch_up !== undefined ? { catch_up: args.catch_up } : {}) });
   if ("refused" in held) {
     // The day's ceiling holds back the model, not letting go of sessions that left: that costs nothing.
