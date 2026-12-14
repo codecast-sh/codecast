@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { orderTaskSessions, sessionHoldsTask, taskSessionAction, type TaskSessionRead } from "../taskSessionAction";
+import { orderTaskSessions, sessionHoldsTask, taskSessionAction, workingSessionIds, type TaskSessionRead } from "../taskSessionAction";
 
 const open = { status: "open" };
 const session = (over: Partial<TaskSessionRead>): TaskSessionRead => ({ _id: "c1", live: false, updated: 1, own: true, messages: 12, ...over });
@@ -70,5 +70,22 @@ describe("sessionHoldsTask", () => {
   });
   test("a finished session holds nothing", () => {
     expect(sessionHoldsTask("completed", now, now)).toBe(false);
+  });
+});
+
+describe("workingSessionIds", () => {
+  const task = { _id: "t1", conversation_ids: ["filer", "worker"], created_from_conversation: "filer" };
+  test("the session that filed a follow-up does not work it, so it neither holds nor resumes it", () => {
+    expect(workingSessionIds(task, { active_task: null })).toEqual(["worker"]);
+    expect(workingSessionIds({ ...task, conversation_ids: ["filer"] }, { active_task: { _id: "other" } })).toEqual([]);
+  });
+  test("a live filer not bound to the task leaves Start on its follow-up", () => {
+    const ids = workingSessionIds({ ...task, conversation_ids: ["filer"] }, { active_task: null });
+    const { sessions } = orderTaskSessions(ids, { filer: session({ _id: "filer", live: true }) }, null);
+    expect(taskSessionAction(open, sessions[0])).toBe("start");
+  });
+  test("the filer counts once it took the task on", () => {
+    expect(workingSessionIds(task, { active_task: { _id: "t1" } })).toEqual(["filer", "worker"]);
+    expect(workingSessionIds({ ...task, linked_conversations: [{ _id: "filer", is_owner: true }] }, undefined)).toEqual(["filer", "worker"]);
   });
 });
