@@ -209,7 +209,7 @@ async function scopedBy(ctx: any, userId: Id<"users">, person: boolean, sites: s
  * cookies their laptop stores with their token are theirs. Either Save sign-in
  * on the Vault page (requestSigninCapture's vault_capture_signin, pending until
  * the daemon reports it), or Run on an agent's `save-signin --from-chrome` card
- * (lib/commandRuns.ts: pressed signed in with Touch ID; its run_cast is acked
+ * (lib/commandRuns.ts: pressed by the person, signed in; its run_cast is acked
  * at start, so the decision's run state is what says it is still going).
  */
 async function captureAskedFor(ctx: any, userId: Id<"users">, sites: string[]): Promise<boolean> {

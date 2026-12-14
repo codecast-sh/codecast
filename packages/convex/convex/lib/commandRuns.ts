@@ -13,7 +13,7 @@ import { isSessionOwner } from "../sessionOwners";
 type Ctx = { db: any };
 type Row = { _id: Id<"session_decisions">; conversation_id: Id<"conversations">; options: Array<{ label: string }>; run?: CommandRun };
 type Verdict = { status: string; answer_index?: number };
-type By = { kind: string; user_id?: Id<"users">; signed_in?: boolean; presence?: string };
+type By = { kind: string; user_id?: Id<"users">; signed_in?: boolean };
 /** Delivers the answer into the asking session, with the run's result after the tag. */
 export type DeliverRunAnswer = (detail: string) => Promise<void>;
 
@@ -117,5 +117,5 @@ export async function clientRunAnswerRefusal(ctx: Ctx, content: string, clientId
   if (clientId === decisionAnswerClientId(answer.id)) return null;
   const id = ctx.db.normalizeId?.("session_decisions", answer.id);
   const row = id ? await ctx.db.get(id) : null;
-  return row?.run ? "This app is out of date: Run on this card needs the current version, which confirms with Touch ID and returns the command's output" : null;
+  return row?.run ? "This app is out of date: Run on this card needs the current version, which returns the command's output" : null;
 }
