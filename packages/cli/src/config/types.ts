@@ -188,6 +188,9 @@ export interface Config extends CloudSessionSyncSettings {
   // machine-wide; anything else (or unset) leaves it on. Set via
   // `cast config browser_capture off`; `--no-capture` overrides per command.
   browser_capture?: string;
+  // "strict" binds each Vault secret to its Sites for `cast browser
+  // type-secret`; unset types it on any https page. browser/secretType.ts.
+  vault_sites?: string;
   chat_enabled?: boolean;
   chat_version?: string;
   calls_enabled?: boolean;
