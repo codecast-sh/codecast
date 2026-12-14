@@ -72,7 +72,7 @@ export function InboxViewOptions(props: {
     // Against the one default rule (resolveCardBars), not a literal.
     (p.showCardBars && p.cardBars !== resolveCardBars({}));
   return (
-    <DropdownMenu>
+    <DropdownMenu modal={false}>
       <ShortcutTooltip label="View options" side="bottom">
         <DropdownMenuTrigger asChild>
           <button

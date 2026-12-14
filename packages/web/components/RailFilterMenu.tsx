@@ -409,7 +409,7 @@ export function RailFilterMenu({
   return (
     // Narrowing, the terms truncate but keep about their first 6 characters and the × (the row sheds Group and Sort's values next: useRailHead).
     <div data-sv-rail-filter {...OWNS_MODIFIER_CLICK} className={`flex items-center text-meta ${faceText.length > 6 ? "min-w-[calc(6ch+3.5rem)] flex-shrink" : "flex-shrink-0"}`}>
-      <DropdownMenu open={open} onOpenChange={onOpenChange}>
+      <DropdownMenu modal={false} open={open} onOpenChange={onOpenChange}>
         <ShortcutTooltip label={faceTitle} side="bottom">
           <DropdownMenuTrigger asChild>
             <button
