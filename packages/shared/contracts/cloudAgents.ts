@@ -511,12 +511,15 @@ export interface CloudAgentSetupBlock {
   cli_signed_out?: boolean;
 }
 
-/** The agents a machine cannot start a session for, from its blocks, each with the sign-in it lacks (`codex login`). */
+/**
+ * The agents a machine cannot start a session for, from its blocks, each with the sign-in it lacks: the code-based one
+ * (`codex login --device-auth`), since the person reading it is rarely at that machine's browser (ct-110976).
+ */
 export function signedOutAgents(blocks: readonly Pick<CloudAgentSetupBlock, "provider" | "cli_signed_out">[] | null | undefined): Array<{ agent: AgentClientId; login: string }> {
   const out: Array<{ agent: AgentClientId; login: string }> = [];
   for (const b of blocks ?? []) {
     const spec = b.cli_signed_out ? SPECS.find((s) => s.id === b.provider) : undefined;
-    if (spec?.login && !out.some((o) => o.agent === spec.agentType)) out.push({ agent: spec.agentType, login: spec.login.argv.join(" ") });
+    if (spec?.login && !out.some((o) => o.agent === spec.agentType)) out.push({ agent: spec.agentType, login: spec.login.headlessArgv.join(" ") });
   }
   return out;
 }
