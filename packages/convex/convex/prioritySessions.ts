@@ -189,9 +189,9 @@ const NOTES_SHOWN = 50;
 /**
  * What `show` adds for the owner of a priority in the rollout: its session
  * (its pinned status, and whether its host is offline), its done condition,
- * and the notes since its session last looked. Its last look is its last
- * pinned state (every turn of a priority session ends with one); before its
- * first, every note is new.
+ * and the notes its session has not read: those after the newest one it read
+ * in `show` (notes_seen_at, markNotesSeen). Before its first look, every note
+ * is new.
  */
 export async function sessionFieldsFor(ctx: Ctx, p: Priority, now: number): Promise<{ priority_session: PrioritySessionInfo | null; done_when?: string; notes_since: PriorityNoteOut[] }> {
   const conv: Conv | null = p.session_id ? await ctx.db.get(p.session_id) : null;
@@ -206,7 +206,7 @@ export async function sessionFieldsFor(ctx: Ctx, p: Priority, now: number): Prom
       host_offline: !host || now - host.last_seen >= DEVICE_ONLINE_MS,
     };
   }
-  const notes = await listPriorityNotes(ctx, p._id, { since: conv && !sessionDead(conv) ? conv.thread_state_at : undefined, limit: NOTES_SHOWN });
+  const notes = await listPriorityNotes(ctx, p._id, { since: p.notes_seen_at, limit: NOTES_SHOWN });
   const shortOf = new Map<string, string>();
   for (const n of notes) {
     if (!n.source_conversation_id || shortOf.has(String(n.source_conversation_id))) continue;
@@ -225,4 +225,13 @@ export async function sessionFieldsFor(ctx: Ctx, p: Priority, now: number): Prom
       created_at: n.created_at,
     })),
   };
+}
+
+/**
+ * The priority's own session read its notes up to `seenAt` in `show`: the
+ * next `show` lists only the notes after it. Never moves back, so a note told
+ * mid-turn, after that `show`, is listed at the next one.
+ */
+export async function markNotesSeen(ctx: Ctx, p: Priority, seenAt: number): Promise<void> {
+  if (seenAt > (p.notes_seen_at ?? 0)) await ctx.db.patch(p._id, { notes_seen_at: seenAt });
 }
