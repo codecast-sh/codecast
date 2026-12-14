@@ -4,7 +4,7 @@ import { SessionTaskChip } from "../work/SessionTaskChip";
 import { Pin, Star, Square, Workflow, X } from "lucide-react";
 import { runHref } from "../../lib/decisionLinks";
 import Link from "next/link";
-import { withSafetyBlock, isClosedSession, isClosedHidden, isDimmed, underOwnersModel, type UserRest } from "@codecast/shared/contracts";
+import { withSafetyBlock, isClosedSession, isClosedHidden, isDimmed, underOwnersModel, type ThreadStateStatus, type UserRest } from "@codecast/shared/contracts";
 import { NOTICE_DOT, NOTICE_ROW_WORD } from "../../lib/hostedNotice";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { drawsNested, formatIdleDuration, formatRowTime, sessionCardTitle } from "../../lib/sessionCard";
@@ -56,6 +56,13 @@ import { SessionCloseTip } from "./SessionCloseTip";
 import { CardAuthor } from "./CardAuthor";
 
 const NO_PRS: readonly LinkedPr[] = [];
+
+/** The state line keeps to one line, except when it waits on the person: that
+ *  line is what they must do (a code, an address, a step), so it wraps whole,
+ *  long addresses broken anywhere, and they can act without opening the thread. */
+function stateLineClip(status: ThreadStateStatus | null): string {
+  return status === "blocked" ? "whitespace-normal [overflow-wrap:anywhere]" : "truncate";
+}
 
 // The inbox session card as a pure view: everything it draws arrives as props,
 // and every gesture that reaches past the card leaves through a handler. The
@@ -346,7 +353,7 @@ export function SessionCardView({
                 className={`w-2 h-2 mt-[3px] shrink-0 ${stateView.status ? THREAD_STATE_STATUS_META[stateView.status].dot : THREAD_STATE_PIN_CLASS[stateView.freshness]}`}
                 strokeWidth={2.4}
               />
-              <span className="text-meta text-sol-text-secondary truncate leading-snug">
+              <span className={`text-meta text-sol-text-secondary ${stateLineClip(stateView.status)} leading-snug`}>
                 {stateView.cardLine}
               </span>
             </div>
@@ -593,7 +600,7 @@ export function SessionCardView({
                     {THREAD_STATE_STATUS_META[stateView.status].label}
                   </span>
                 )}
-                <span className="min-w-0 text-meta truncate leading-snug text-sol-text-secondary">
+                <span className={`min-w-0 text-meta ${stateLineClip(stateView.status)} leading-snug text-sol-text-secondary`}>
                   {stateView.cardLine}
                 </span>
               </div>
