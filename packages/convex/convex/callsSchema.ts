@@ -148,6 +148,49 @@ export const callTables = {
     nudged_at: v.optional(v.number()),
   }).index("by_run", ["run_id"]),
 
+  // The loop that shows a live huddle's fed agents its shared screen
+  // (callShareFeed.ts), one row per room. `gen` is the current loop, as in
+  // call_recording_loops. `sharing` is who the feed last said was sharing,
+  // so a start or a stop is said once. `kept_thumb` is the last kept frame's
+  // change-test picture (lib/shareFrames.thumbnail, 64x36 luma), `kept_at`
+  // when frames were kept in the last minute (the cap), and `start_pending`
+  // asks the next look for a frame whatever changed (a share began, or an
+  // agent joined mid-share).
+  call_share_feeds: defineTable({
+    room_key: v.string(),
+    transcript_id: v.id("transcripts"),
+    gen: v.number(),
+    looping: v.boolean(),
+    looked_at: v.number(),
+    sharing: v.array(v.string()),
+    start_pending: v.optional(v.boolean()),
+    kept_thumb: v.optional(v.bytes()),
+    kept_at: v.optional(v.array(v.number())),
+  })
+    .index("by_room", ["room_key"])
+    .index("by_transcript", ["transcript_id"]),
+
+  // What a live huddle's fed agents are told about its shared screen: a share
+  // starting or stopping, and the frames kept of it (a storage object each,
+  // the recording's live picture at `at`). deliverRoutes places each among
+  // the transcript lines it was said beside, the frames as images. A frame
+  // belongs to the recording run it was taken from, so deleting the run
+  // (deleteRecordingRun) or the call deletes its pictures too.
+  call_share_frames: defineTable({
+    transcript_id: v.id("transcripts"),
+    run_id: v.optional(v.id("call_recordings")),
+    at: v.number(),
+    kind: v.union(v.literal("start"), v.literal("frame"), v.literal("stop")),
+    names: v.string(),
+    reason: v.optional(v.union(v.literal("ended"), v.literal("unfilmed"))),
+    storage_id: v.optional(v.id("_storage")),
+    width: v.optional(v.number()),
+    height: v.optional(v.number()),
+    bytes: v.optional(v.number()),
+  })
+    .index("by_transcript_at", ["transcript_id", "at"])
+    .index("by_run", ["run_id"]),
+
   // Text chat alongside a huddle: one thread per room, visible on the call
   // stage and the call page. Keyed by room so the chat works before the
   // huddle has a record; `transcript_id` says which huddle a line belongs to.

@@ -1688,6 +1688,43 @@ describe("delivering the words to the routes", () => {
     expect((await named.db.get("f1" as any)).addressed_at).toBeGreaterThan(0);
   });
 
+  test("the shared screen rides the chunk: each frame beside its lines, as the message's images", async () => {
+    // started_at 1_000: line 3 ends at 3_000, line 4 at 5_000.
+    const screen = [
+      { _id: "e0", transcript_id: "t1", at: 900, kind: "frame", names: "Cam", storage_id: "old" },
+      { _id: "e1", transcript_id: "t1", at: 2_000, kind: "start", names: "Cam" },
+      { _id: "e2", transcript_id: "t1", at: 4_000, kind: "frame", names: "Cam", storage_id: "img1" },
+    ];
+    const c = actionCtx({ transcripts: [huddle([route({ frames_at: 1_000 })], { short_id: "cl-9" })], call_share_frames: screen });
+    await (deliverRoutes as any)._handler(c, { transcript_id: "t1", include_after_routes: false, reason: "flush" });
+    expect(c.sends).toHaveLength(1);
+    expect(c.sends[0].image_storage_ids).toEqual(["img1"]);
+    expect(c.sends[0].body.split("\n\n").pop().split("\n")).toEqual([
+      "[Screen] Cam is sharing a screen.",
+      "**Ada**: the build is red",
+      "[Screen] Cam's screen at cl-9@0:03: image 1 attached below.",
+      "**Ada**: and the deploy waits",
+    ]);
+    expect(c.sends[0].client_id).toBe("t1:conv1:4:f4000");
+    expect((await c.db.get("t1" as any)).routes[0]).toMatchObject({ sent_seq: 4, frames_at: 4_000 });
+
+    // A frame with no words since goes on its own, as context.
+    const quiet = actionCtx({
+      transcripts: [huddle([route({ sent_seq: 4, frames_at: 4_000 })], { short_id: "cl-9" })],
+      call_share_frames: [...screen, { _id: "e3", transcript_id: "t1", at: 9_000, kind: "frame", names: "Cam", storage_id: "img2" }],
+    });
+    await (deliverRoutes as any)._handler(quiet, { transcript_id: "t1", include_after_routes: false, reason: "flush" });
+    expect(quiet.sends.map((s: any) => s.image_storage_ids)).toEqual([["img2"]]);
+    expect((await quiet.db.get("t1" as any)).routes[0].frames_at).toBe(9_000);
+
+    // A route the share feed never marked (an agent fed before any share, a
+    // doc) gets the words and no pictures.
+    const plain = actionCtx({ transcripts: [huddle([route()])], call_share_frames: screen });
+    await (deliverRoutes as any)._handler(plain, { transcript_id: "t1", include_after_routes: false, reason: "flush" });
+    expect(plain.sends[0].image_storage_ids).toBeUndefined();
+    expect(plain.sends[0].body).not.toContain("[Screen]");
+  });
+
   test("the call's final delivery retries with backoff, a bounded number of times", async () => {
     const c = actionCtx({ transcripts: [huddle([route()], { status: "ended" })] }, { sendFails: 1 });
     await (deliverRoutes as any)._handler(c, { transcript_id: "t1", include_after_routes: true });
