@@ -246,7 +246,7 @@ export function priorDoneOf(row: Pick<PriorityRow, "status" | "status_set_by" | 
   if (row.status !== "active" && row.status !== "quiet" && row.status !== "set_aside") return null;
   return {
     status: row.status,
-    ...(row.status_set_by === "person" || row.status_set_by === "session" ? { status_set_by: row.status_set_by } : {}),
+    ...(row.status_set_by === "person" ? { status_set_by: "person" as const } : {}),
     ...(row.person_pos != null ? { person_pos: row.person_pos } : {}),
     ...(row.ai_rank != null ? { ai_rank: row.ai_rank } : {}),
     ...(row.snoozed_until != null ? { snoozed_until: row.snoozed_until } : {}),

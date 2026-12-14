@@ -140,14 +140,6 @@ export function sourceWord(d: Pick<TeamDeployRow, "source" | "url">): string {
   return src;
 }
 
-/** Who sent a deploy, as every surface names it: one that went out by itself (policy auto, trigger "schedule") says so
- *  beside the person it ran as, who never pressed it. */
-export function startedByWords(d: Pick<TeamDeployRow, "source" | "url" | "trigger"> & { started_by?: string | { name: string } | null }): string {
-  const who = typeof d.started_by === "string" ? d.started_by : d.started_by?.name ?? null;
-  if (d.trigger === "schedule") return who ? `auto, as ${who}` : "auto";
-  return who ?? sourceWord(d);
-}
-
 /** A deploy's sessions as the server sent them: an older row lists conversation ids alone. */
 export const sessionsOf = (d: Pick<TeamDeployRow, "sessions">): DeploySession[] =>
   (d.sessions ?? []).map((x) => (typeof x === "string" ? { conversation_id: x } : x));

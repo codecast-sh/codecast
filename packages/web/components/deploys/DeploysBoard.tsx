@@ -20,7 +20,7 @@ import {
 } from "../../lib/deploys/board";
 import { carriedMatches, commitMatches, deployMatches, focusWord, reachDeployOn, rowMatches, type DeployFocus } from "../../lib/deploys/focus";
 import { changeSpot, type Held, type HoldWord, type Spot } from "../../lib/deploys/spot";
-import { isGoing, isOpen, openWords, rebuiltOnly, rollbackTarget, sessionWords, sessionsOf, sourceWord, startedByWords, supersededBy, targetNow, type DeployProductionRow, type DeployTargetRow, type TeamDeployRow } from "../../lib/deploys/targets";
+import { isGoing, isOpen, openWords, rebuiltOnly, rollbackTarget, sessionWords, sessionsOf, sourceWord, supersededBy, targetNow, type DeployProductionRow, type DeployTargetRow, type TeamDeployRow } from "../../lib/deploys/targets";
 import { rollBackHere, rollbackOffer, type Press, type RollbackPress } from "../../lib/deploys/press";
 import { landFocus } from "../../lib/deploys/landFocus";
 import { ageShort } from "../../lib/lineFlow";
@@ -374,7 +374,7 @@ function DeployCard({ card, view, mine, me, focus, now, target: t, production, d
         <span className="dpp-meta">
           {lead.sha ? <code className="dpp-sha">{short(lead.sha)}</code> : null}
           {lead.sha ? <CiMark repository={lead.repository ?? t.repository} sha={lead.sha} /> : null}
-          <span className="dpp-by">{startedByWords(lead)}</span>
+          <span className="dpp-by">{lead.started_by ?? sourceWord(lead)}</span>
           {lead.action !== "deploy" ? <span className="dpp-fact">{lead.action === "rollback" ? "rolled back" : "redeployed"} to {lead.rollback_of ?? short(lead.sha)}</span> : null}
           {earlier.length ? (
             <span className="dpp-fact">same commit {earlier.map((d, i) => (
@@ -514,7 +514,7 @@ export function DeployDetail({ d, now }: { d: TeamDeployRow; now: number }) {
     <div className="dpp-detail" data-deploy-detail={d.short_id}>
       <dl>
         <dt>Sent</dt><dd><code>{short(d.previous_sha)}</code> → <code>{short(d.sha)}</code>{d.version && !(d.sha ?? "").startsWith(d.version.slice(0, 7)) ? <span className="dpp-ver"> {d.version}</span> : null}</dd>
-        <dt>By</dt><dd>{startedByWords(d)} · {new Date(d.created_at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}{d.live_at && d.live_at - d.created_at >= 60_000 ? ` · live after ${ageShort(d.live_at - d.created_at)}` : ""}</dd>
+        <dt>By</dt><dd>{d.started_by ?? sourceWord(d)} · {new Date(d.created_at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}{d.live_at && d.live_at - d.created_at >= 60_000 ? ` · live after ${ageShort(d.live_at - d.created_at)}` : ""}</dd>
         {origin ? <><dt>From</dt><dd data-deploy-origin>{origin}</dd></> : null}
         {changeGroups(d, names).map((g) => <DeployNames key={g.kind} g={g} />)}
         {d.note ? <><dt>Note</dt><dd>{d.note}</dd></> : null}

@@ -31,18 +31,8 @@ export const PRIORITY_STATUSES: PriorityStatus[] = ["active", "done", "quiet", "
 /** A milestone's tier, from before milestones went (pl-1199): read only by the priorityStepsToRefs backfill. */
 export type PriorityStepTier = "critical" | "polish";
 
-/**
- * Who last decided a field the person can also set. The pass never overwrites
- * "person"; "session" is the priority's own session (a done it marked), held
- * the same way: neither the pass nor the path moves it (personHeld, pathStatus).
- */
-export type PrioritySetBy = "pass" | "person" | "session";
-
-/** A status the pass and the path leave alone: set by the person or by the priority's own session. */
-export const heldSetBy = (by: string | null | undefined): boolean => by === "person" || by === "session";
-
-/** The experiment that gives one person priority sessions (users.experiments): one long-running session owns each of their priorities. */
-export const PRIORITY_SESSIONS_EXPERIMENT = "priority_sessions";
+/** Who last decided a field the person can also set. The pass never overwrites "person". */
+export type PrioritySetBy = "pass" | "person";
 
 /**
  * What the person's own done replaced, which its undo puts back: a
@@ -163,9 +153,9 @@ export function criticalPath(tasks: readonly PathTask[]): CriticalPath {
   return { done: done.length, total: critical.length, done_at: finished ? Math.max(...done.map((t) => t.closed_at ?? t.updated_at)) : null };
 }
 
-/** A priority the person set aside, marked done or closed themselves (or its priority session marked done), or hid from the timeline once done: the pass links nothing new to it, merges nothing into it, makes no task for it and re-tiers none of its tasks. One they reopened is theirs to have worked on: not held. */
+/** A priority the person set aside, marked done or closed themselves, or hid from the timeline once done: the pass links nothing new to it, merges nothing into it, makes no task for it and re-tiers none of its tasks. One they reopened is theirs to have worked on: not held. */
 export const personHeld = (p: { status: string; status_set_by?: string | null; archived?: boolean | null }): boolean =>
-  p.status === "set_aside" || (p.status === "done" && (heldSetBy(p.status_set_by) || !!p.archived));
+  p.status === "set_aside" || (p.status === "done" && (p.status_set_by === "person" || !!p.archived));
 
 /**
  * The status a priority's critical path gives it: done once it has a critical
@@ -184,19 +174,14 @@ export const personHeld = (p: { status: string; status_set_by?: string | null; a
  * finishes it, its path complete with more critical tasks than it had when
  * they restored it (`reopened_total`). The reopening alone never finishes it.
  * A person's active one with no `reopened_total` (a restore of a quiet or
- * pass-done priority before restores kept one) is the path's. A status its
- * priority session set stands always. `sessionRun` (its owner has priority
- * sessions and it has its session) leaves every status as stored: its session
- * judges done, and the path only counts. The server writes it (convex
- * lib/priorityLinks settleStatus).
+ * pass-done priority before restores kept one) is the path's. The server
+ * writes it (convex lib/priorityLinks settleStatus).
  */
 export function pathStatus(
   p: { status: string; status_set_by?: string | null; archived?: boolean | null; critical_done?: number | null; critical_total?: number | null; reopened_total?: number | null },
   path: Pick<CriticalPath, "done" | "total">,
-  opts: { sessionRun?: boolean } = {},
 ): "done" | "active" | null {
   if (p.status === "set_aside" || p.status === "merged" || p.archived) return null;
-  if (opts.sessionRun || p.status_set_by === "session") return null;
   const complete = path.total > 0 && path.done === path.total;
   // Critical tasks open when it last settled; null when it never stored its counts.
   const wasOpen = p.critical_total == null ? null : p.critical_total - (p.critical_done ?? 0);
@@ -301,7 +286,7 @@ export type PriorityRow = {
   ai_rank: number | null;
   /** "person": its owner placed it; "ai": the pass did ("ranked by AI"); null for a teammate, who is not told who placed it. */
   rank_source: PriorityRankSource | null;
-  /** "person" when the person marked it done or merged it, "session" when its priority session marked it done: the pass leaves its status alone. */
+  /** "person" when the person marked it done or merged it: the pass leaves its status alone. */
   status_set_by: PrioritySetBy;
   serves: string | null;
   /**
@@ -331,12 +316,6 @@ export type PriorityRow = {
   snoozed_until?: number | null;
   /** The person hid it from the Completed timeline. */
   archived?: boolean;
-  /** Its priority session judges its done (its owner has priority sessions, and it has its session): its path only counts, so a live view never marks it done (pathStatus `sessionRun`). */
-  session_run?: boolean;
-  /** With session_run, to its owner alone: its session's conversation id, which the list's title opens and reads the state and open card of. */
-  session_id?: string;
-  /** Its done condition: with session_run, to anyone who reads the row (done conditions are teammate-visible); in `show`, to its owner with the experiment on. */
-  done_when?: string;
   /** Mapped sessions the reader can open, counted among the newest read (50 in a list, 200 in `show`). */
   session_count: number;
   /** More sessions were mapped than were read: show the count as "50+". */
@@ -394,31 +373,6 @@ export type PriorityDetail = PriorityRow & {
   shipped_sessions: string[];
   /** pl-1199 deploy window: its mapped sessions, as `sessions`. CLI binaries built while priorities had milestones read it unguarded and list it; it goes once they have updated. */
   other_sessions: PrioritySession[];
-  /** Priority sessions (its owner only, with the experiment on): its session, null when none runs yet. */
-  priority_session?: PrioritySessionInfo | null;
-  /** The notes its session has not looked at yet, oldest first (its owner only, with the experiment on). */
-  notes_since?: PriorityNoteOut[];
-  /** How many more unread notes wait past `notes_since`, when it was cut at its cap; the next `show` lists them. */
-  notes_more?: number;
-  /** What its session and the person's priority sessions spend (its owner only, with the experiment on). */
-  spend?: PrioritySpend;
-};
-
-/** A priority's spend line: its session with its workers in all, and all the person's priority sessions today against the daily cap, past which their wakes wait for the next day. Dollars at API list price. */
-export type PrioritySpend = { session_total_usd: number; today_usd: number; cap_usd: number };
-
-/** A priority's own session as `show` tells its owner: its short id, its pinned status ("starting" before its first pin), and whether its host is offline. */
-export type PrioritySessionInfo = { short_id: string; state: string; host_offline: boolean };
-
-/** A note to a priority (convex priority_notes): who it came from, the line it was stamped with, and its words. */
-export type PriorityNoteOut = {
-  source_kind: "session" | "listener" | "settle";
-  /** The short id of the session it was told from (a session note). */
-  source_session?: string;
-  source_line?: string;
-  text: string;
-  wake: boolean;
-  created_at: number;
 };
 
 /** Typed messages per local day: one lane per priority, and "unassigned" for sessions no priority holds. */

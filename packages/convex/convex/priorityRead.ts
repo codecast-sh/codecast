@@ -8,7 +8,6 @@ import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
 import { rankSourceOf } from "@codecast/shared/contracts/priorities";
 import { FEATURE, REF_JUDGE_BUDGET, TEAMMATE_SESSIONS, featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 import { activeGroup, positionOf, positionsOf } from "./lib/priorityGroup";
-import { sessionRun } from "./lib/prioritySessionGate";
 import { passTiming } from "./priorityPassSweep";
 import { rowPinPredatesTurn } from "@codecast/shared/contracts/inboxPlacement";
 import { isSettleVerdictCurrent } from "@codecast/shared/contracts";
@@ -194,7 +193,7 @@ async function correctionPending(ctx: Ctx, viewer: Id<"users">, p: Priority): Pr
  * lists at most `limit` sessions. The critical-path counts are the
  * priority's own, over every linked task.
  */
-function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number | null, items: PriorityItem[], mapped: Mapped, pending: boolean, run: boolean, limit = Infinity): PriorityRow {
+function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number | null, items: PriorityItem[], mapped: Mapped, pending: boolean, limit = Infinity): PriorityRow {
   const { count, more } = sessionCount(viewer, p, mapped);
   return {
     _id: p._id,
@@ -222,9 +221,6 @@ function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number
     ...(p.abandoned ? { abandoned: true } : {}),
     ...(p.snoozed_until ? { snoozed_until: p.snoozed_until } : {}),
     ...(p.archived ? { archived: true } : {}),
-    // Its session judges done (lib/prioritySessionGate sessionRun): a live view never finishes it off its path. Anyone who reads
-    // the row reads that and its done condition; only its owner is sent the session's id (the list's title opens it).
-    ...(run ? { session_run: true, ...(p.done_when ? { done_when: p.done_when } : {}), ...(isOwner(viewer, p) && p.session_id ? { session_id: String(p.session_id) } : {}) } : {}),
     session_count: count,
     session_count_more: more,
     sessions: mapped.filter((c): c is PrioritySession => c !== null).slice(0, limit),
@@ -423,7 +419,7 @@ export async function echo(ctx: Ctx, viewer: Id<"users">, id: Id<"priorities">):
   const r = await readerFor(ctx, viewer);
   const mapped = await mappedSessions(r, p, listRead(viewer, p));
   const items = await itemsFor(r, linkReads(ctx, r), p, null, listRead(viewer, p), Date.now());
-  return { ...rowFor(viewer, p, ownerOf(await owners(ctx, [p]), p), await positionOf(ctx, r, p), items, mapped, await correctionPending(ctx, viewer, p), await sessionRun(ctx, p), LIST_SESSIONS), items_partial: true };
+  return { ...rowFor(viewer, p, ownerOf(await owners(ctx, [p]), p), await positionOf(ctx, r, p), items, mapped, await correctionPending(ctx, viewer, p), LIST_SESSIONS), items_partial: true };
 }
 
 /**
@@ -548,13 +544,12 @@ export async function listFor(ctx: Ctx, viewer: Id<"users">, args: { workspace?:
   const out: PriorityRow[] = await Promise.all(rows.map(async (p) => {
     // Full items (its tasks and plans read) for OWN_LINKED of the viewer's own active priorities and TEAMMATE_LINKED teammates' (the read cap), the newest stashed (OWN_STASHED_LINKED, TEAMMATE_STASHED_LINKED) and completed ones (OWN_DONE_LINKED, TEAMMATE_DONE_LINKED); every other row lists the sessions it read already, marked partial so a client never takes them for full ones.
     const refs = (await refsOf.get(String(p._id))) ?? null;
-    const [items, mapped, pending, run] = await Promise.all([
+    const [items, mapped, pending] = await Promise.all([
       itemsFor(r, reads, p, refs, refs ? Math.max(LINK_MAPPED_READ, listRead(viewer, p)) : listRead(viewer, p), now),
       mappedSessions(r, p, listRead(viewer, p)),
       correctionPending(ctx, viewer, p),
-      sessionRun(ctx, p),
     ]);
-    const row = rowFor(viewer, p, ownerOf(people, p), positions.get(String(p._id)) ?? null, items, mapped, pending, run, LIST_SESSIONS);
+    const row = rowFor(viewer, p, ownerOf(people, p), positions.get(String(p._id)) ?? null, items, mapped, pending, LIST_SESSIONS);
     if (!refs) row.items_partial = true;
     if (r.refsCut(p)) row.items_cut = true;
     return row;
@@ -583,7 +578,7 @@ export async function showFor(ctx: Ctx, viewer: Id<"users">, shortId: string): P
   const corrections = await correctionsOf(ctx, viewer, p);
   // The page and the reference card draw every item, for any priority the viewer can read.
   const items = await itemsFor(r, linkReads(ctx, r), p, await r.refsFor(p), SHOW_SESSIONS, Date.now());
-  const row = rowFor(viewer, p, ownerOf(await owners(ctx, [p]), p), await positionOf(ctx, r, p), items, mapped, corrections.some((c) => c.status === "pending"), await sessionRun(ctx, p));
+  const row = rowFor(viewer, p, ownerOf(await owners(ctx, [p]), p), await positionOf(ctx, r, p), items, mapped, corrections.some((c) => c.status === "pending"));
   return { ...row, corrections: corrections.map(correctionOut), shipped_sessions: await shippedOf(ctx, items), other_sessions: row.sessions };
 }
 

@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import type { PriorityItem } from "@codecast/shared/contracts/priorities";
 import type { PriorityRow } from "../priorities";
 import { buildModels, lastDays, type PriorityModel } from "../priorityList";
-import { focusAction, focusStops, headingAncestors, itemFocusKey, moveFocus, resolveFocus, rowItems, timelineItems, timelineStops, type FocusStop, type NavItem } from "../priorityNav";
+import { focusAction, focusStops, headingAncestors, itemFocusKey, moveFocus, resolveFocus, timelineItems, timelineStops, type FocusStop, type NavItem } from "../priorityNav";
 
 const NOW = Date.now();
 const HOUR = 3_600_000;
@@ -160,33 +160,6 @@ describe("focusAction", () => {
   test("an item the model no longer has, or no model: nothing", () => {
     expect(focusAction(it("gone"), m)).toBeNull();
     expect(focusAction(it("w"), undefined)).toBeNull();
-  });
-});
-
-describe("a priority's own session", () => {
-  const mine = (id: string): PriorityItem => ({ ...session(id, "needs_you"), mine: true, started_by_viewer: true });
-  const rowStop: FocusStop = { key: "row:p6", kind: "row", short_id: "p6", under: [] };
-
-  test("Enter on a row its session runs opens that session, where its title goes", () => {
-    const m = model(row("p6", { items: [session("own", "dormant")], session_id: "conv-own" }));
-    expect(focusAction(rowStop, m)).toEqual({ open: m.session!.href });
-    expect(m.session!.href).toBe("/conversation/conv-own");
-  });
-
-  test("with no live mark, a stale Needs you on the viewer's own session reads idle, as its line does", () => {
-    const m = model(row("p6", { items: [mine("own")], session_id: "conv-own" }));
-    expect(m.session!.mark).toBe("idle");
-    // A teammate's stays as the server says.
-    expect(model(row("p6", { items: [session("own", "needs_you")], session_id: "conv-own" })).session!.mark).toBe("needs_you");
-  });
-});
-
-describe("a list row's item stops", () => {
-  test("are the open work it draws, never its own session, which its title opens", () => {
-    const r = row("p6", { session_id: "conv-own", items: [session("own", "dormant"), session("w", "dormant"), task("ct-6")] });
-    expect(rowItems(model(r))).toEqual(expect.arrayContaining(["w", "ct-6"]));
-    expect(rowItems(model(r))).not.toContain("own");
-    expect(model(r).open.map((i) => i.short_id)).toContain("own");
   });
 });
 

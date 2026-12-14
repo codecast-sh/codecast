@@ -3,22 +3,19 @@
 // end on hover (the ⋯ alone after the title on touch); then every open item
 // and its done ones folded (Items). On a desktop list the owner's
 // rank is a drag handle (arrow keys step it); the owner double-clicks the
-// title to rename it. A sleeping one says when it wakes. On its owner's row
-// of a priority a session runs, the title opens that session, and its card
-// and done condition sit under the title (PrioritySessionLines).
+// title to rename it. A sleeping one says when it wakes.
 import { memo, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import Link from "next/link";
 import { pastBadge, priorityHref, rankProvenance, wakesLabel, type PriorityRow } from "../../lib/priorities";
 import { isSleeping } from "../../lib/priorityFilters";
 import type { ListLayout, PriorityModel } from "../../lib/priorityList";
-import { TOUCH_AREA, workModel } from "../../lib/priorityList";
+import { TOUCH_AREA } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { usePriorityWrites } from "../../hooks/usePriorities";
 import { DayStrip } from "./parts";
 import { WorkspaceMark } from "./PrioritiesToolbar";
 import { ItemList } from "./Items";
-import { PrioritySessionLines } from "./PrioritySessionLines";
 import { PriorityMenu, PriorityRowActions, TitleInput } from "./controls";
 import { ClearFinished } from "./ItemActions";
 import { HEAD_ACTIONS } from "./hoverActions";
@@ -128,7 +125,6 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
             ) : (
               <PriorityTitleLink
                 row={row}
-                href={model.session?.href}
                 onRename={() => setRenaming(true)}
                 // Under a coarse pointer 13px above and below an 18px line make it a 44px target, and never less. A title is whole, wrapping when it does not fit; Compact keeps every title to one line.
                 className={cn("min-w-0 font-semibold text-sol-text decoration-sol-text-dim/50 hover:underline [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:py-[13px]", compact ? "truncate" : "whitespace-normal break-words", wide ? "text-body" : "text-ui", past && "text-sol-text-muted")}
@@ -142,7 +138,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
             <span data-head-actions className={HEAD_ACTIONS}>
               {row.mine && row.status === "active" && <ClearFinished model={model} />}
               <PriorityRowActions row={row} />
-              <PriorityMenu row={row} openPage={!!model.session} onRename={() => setRenaming(true)} />
+              <PriorityMenu row={row} onRename={() => setRenaming(true)} />
             </span>
           )}
         </span>
@@ -156,8 +152,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       </div>
       {drawn && (
         <div data-items-wrap hidden={compact || undefined} className={cn(wide ? "ml-[28px] mt-1 pb-1" : "ml-[24px] mt-1 pb-1", "empty:hidden")}>
-          <PrioritySessionLines row={row} session={model.session} />
-          <ItemList model={workModel(model)} kbFocus={headFocus ? undefined : focus} />
+          <ItemList model={model} kbFocus={headFocus ? undefined : focus} />
         </div>
       )}
     </li>
@@ -211,8 +206,7 @@ function Rank({ row, drag }: { row: PriorityRow; drag?: RankDrag }) {
 const DOUBLE_CLICK_MS = 400;
 
 /**
- * The priority's title on the list: a real link to its page (or `href`, its
- * own session, on its owner's row of a priority a session runs), which the owner
+ * The priority's title on the list: a real link to its page, which the owner
  * also double-clicks to rename. So the owner's plain click waits
  * DOUBLE_CLICK_MS before it navigates, and a second click inside that cancels
  * it. A modified or middle click, a keyboard Enter (a click with no
@@ -220,7 +214,7 @@ const DOUBLE_CLICK_MS = 400;
  * as any link does. The deferred navigation re-clicks the link, so it routes
  * as every link click does.
  */
-function PriorityTitleLink({ row, href, onRename, className }: { row: PriorityRow; href?: string; onRename: () => void; className: string }) {
+function PriorityTitleLink({ row, onRename, className }: { row: PriorityRow; onRename: () => void; className: string }) {
   const pendingNav = useRef<ReturnType<typeof setTimeout> | null>(null);
   // The deferred click, let through to the link's own navigation.
   const passing = useRef(false);
@@ -233,9 +227,8 @@ function PriorityTitleLink({ row, href, onRename, className }: { row: PriorityRo
   useMountEffect(() => cancel);
   return (
     <Link
-      href={href ?? priorityHref(row.short_id)}
+      href={priorityHref(row.short_id)}
       data-priority-title
-      data-opens={href ? "session" : "page"}
       data-rename-return
       title={row.title}
       onClick={row.mine ? (e) => {

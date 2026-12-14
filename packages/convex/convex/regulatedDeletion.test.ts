@@ -9,7 +9,6 @@ import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { artifactPlan, callPlan, conversationRowPlan, LEFT_OUT, teamDeletionSteps } from "./lib/deletionPlans";
 import type { PurgeNode } from "./lib/purgeTree";
-import { CONVERSATION_ROW_TABLES } from "./lib/conversationRows";
 import { DELETION_PASS_BUDGET } from "./regulatedDeletion";
 
 setDefaultTimeout(240_000);
@@ -147,29 +146,12 @@ describe("coverage map", () => {
   });
 
   test("every table keyed by a conversation, team, workspace or call is in a plan or left out with a reason", () => {
-    const keys = ["conversation_id", "source_conversation_id", "team_id", "workspace", "scope_key", "transcript_id", "artifact_id"];
+    const keys = ["conversation_id", "team_id", "workspace", "scope_key", "transcript_id", "artifact_id"];
     const missing = Object.entries(tables)
       .filter(([name, t]) => !covered.has(name) && !(name in LEFT_OUT) && Object.keys(t.validator.fields).some((f) => keys.includes(f)))
       .map(([name]) => name);
     expect(missing).toEqual([]);
     expect(Object.keys(LEFT_OUT).filter((name) => covered.has(name) || !tables[name])).toEqual([]);
-  });
-
-  test("a table that copies a session's words under source_conversation_id is reached from the session's plan", () => {
-    const fromSession = new Set<string>();
-    const walkSession = (n: PurgeNode) => { if (n.field === "source_conversation_id") fromSession.add(n.table); n.children?.forEach(walkSession); };
-    conversationRowPlan().forEach(walkSession);
-    // A note to a priority's session copies the line it came from (lib/priorityNotes).
-    expect(fromSession.has("priority_notes")).toBe(true);
-    // And the ordinary session delete (sessionDelete purgeConversationRows) reaches each of them the same way: one list, so the two paths agree.
-    expect([...fromSession].filter((table) => !CONVERSATION_ROW_TABLES.some(([t, , f]) => t === table && f === "source_conversation_id"))).toEqual([]);
-  });
-
-  test("a table that copies a call's lines under source_transcript_id is reached from the call's plan", () => {
-    // A listener note copies the call's lines, other speakers' included (priorityListener).
-    expect(callPlan().children!.some((n) => n.table === "priority_notes" && n.field === "source_transcript_id")).toBe(true);
-    // A listener run's drop reasons can quote what the model drew from the call.
-    expect(callPlan().children!.some((n) => n.table === "priority_pass_runs" && n.field === "transcript_id")).toBe(true);
   });
 
   test("a retired table whose rows were never purged stays defined and deleted with its workspace", () => {

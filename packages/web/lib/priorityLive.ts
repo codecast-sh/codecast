@@ -105,7 +105,7 @@ export function withLiveTasks(row: PriorityRow, tasks: Tasks, plans?: Plans): Pr
   });
   const counts = { ...row.counts, critical_done: Math.max(0, done), critical_total: Math.max(0, total) };
   // Against the counts the server settled at, as it judges a reopen.
-  const status = pathStatus({ ...row, ...row.counts }, { done: counts.critical_done, total: counts.critical_total }, { sessionRun: !!row.session_run });
+  const status = pathStatus({ ...row, ...row.counts }, { done: counts.critical_done, total: counts.critical_total });
   const out: PriorityRow = { ...row, items: next, counts };
   if (status === "done") {
     out.status = "done";

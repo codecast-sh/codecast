@@ -11,12 +11,13 @@ import { internalQuery } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { placedAcrossWorkspaces, sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
-import { callSegments, passReadsCall } from "./priorityCallReads";
+import { canReadCall } from "./transcripts";
+import { isRestricted } from "./chatAccess";
 import { isStandingSession } from "./lib/orgOwnership";
 import { notMaterial } from "./lib/priorityFixSessions";
 import { isWorker, personTyped } from "./lib/priorityPassSchedule";
 import { refsOf } from "./lib/priorityRefs";
-import { isRunLog } from "@codecast/shared/contracts";
+import { isRunLog, parseRoomKey } from "@codecast/shared/contracts";
 import { isCriticalTask } from "@codecast/shared/contracts/priorities";
 import { PLAN_TASKS_READ } from "./lib/priorityLinks";
 import { vendorRefusalFromDb } from "./lib/vendorGuard";
@@ -50,6 +51,8 @@ const PR_ROWS_READ = 8;
 const PRIORITIES_READ = 200;
 /** The newest calls one pass looks through for the ones the person was in; the prompt keeps fewer (PRIORITY_PASS_CAPS.calls). */
 const CALLS_READ = 30;
+/** The lines of one call read for what the person said on it (an hour's call holds about a thousand). */
+const CALL_SEGMENTS_READ = 3_000;
 /** Tasks made from one call read for the ones assigned to the person. */
 const CALL_TASKS_READ = 50;
 /** A line shorter than this many words ("Yeah", "Okay", "Mhm") says nothing about their work. */
@@ -386,6 +389,28 @@ async function correctionsFor(ctx: { db: any }, userId: Id<"users">, workspace: 
 }
 
 /**
+ * Whether the whole team may read a call's record: not a private huddle, not
+ * a people room, a channel room only for an open channel, a session room only
+ * for a team-visible session, and a recording or meeting bot's call only once
+ * its creator shared it with the team.
+ */
+async function teamWideCall(ctx: { db: any }, vis: SessionVisibility, t: Doc<"transcripts">): Promise<boolean> {
+  if (t.private) return false;
+  const room = parseRoomKey(t.room_key);
+  if (!room) return false;
+  if (room.kind === "rec" || room.kind === "meet") return !!t.rec_shared && !t.screen_recording;
+  if (room.kind === "channel") {
+    const channel: Doc<"chat_channels"> | null = await ctx.db.get(room.channelId as Id<"chat_channels">);
+    return !!channel && !channel.archived_at && !isRestricted(channel);
+  }
+  if (room.kind === "session") {
+    const conv: Doc<"conversations"> | null = await ctx.db.get(room.conversationId as Id<"conversations">);
+    return !!conv && (await vis.listedTo(conv, t.team_id));
+  }
+  return false;
+}
+
+/**
  * What the person said on a call: their own turns (a run of their lines with
  * no one else between), oldest first, each holding its lines of at least
  * CALL_LINE_MIN_WORDS words. A diarized line carries a voice key, which is
@@ -394,12 +419,17 @@ async function correctionsFor(ctx: { db: any }, userId: Id<"users">, workspace: 
  * what they said of their own work.
  */
 async function saidOn(ctx: { db: any }, t: Doc<"transcripts">, me: string): Promise<NonNullable<PassCall["said"]>> {
-  const { segments, isMine } = await callSegments(ctx, t, me);
+  const segments: Doc<"transcript_segments">[] = await ctx.db
+    .query("transcript_segments")
+    .withIndex("by_transcript_seq", (q: any) => q.eq("transcript_id", t._id))
+    .take(CALL_SEGMENTS_READ);
+  const voiceOf = new Map<string, string>();
+  for (const sp of t.speakers ?? []) if (sp.source === "person" && sp.user_id) voiceOf.set(sp.key, String(sp.user_id));
   const turns: NonNullable<PassCall["said"]> = [];
   let lastMine = false;
   for (const s of segments) {
     const text = s.text.trim();
-    const mine = isMine(s);
+    const mine = (voiceOf.get(s.speaker_id) ?? s.speaker_id) === me;
     // Anyone else's line ends their turn; their own short one ("Yeah.") neither shows nor ends it.
     if (!mine) lastMine = lastMine && !text;
     else if (text.split(/\s+/).length >= CALL_LINE_MIN_WORDS) {
@@ -441,7 +471,8 @@ async function callsIn(ctx: { db: any }, vis: SessionVisibility, userId: Id<"use
   for (const t of rows) {
     const landed = t.summary_at ?? t.ended_at;
     if (!t.ended_at || !landed || landed <= since || landed > until || !fresh(landed) || !(t.summary?.trim() || t.action_items?.length)) continue;
-    if (!(await passReadsCall(ctx, vis, userId, t))) continue;
+    const joined = (t.participants ?? []).some((p) => String(p.id) === me) || (t.recorded_people ?? []).some((id) => String(id) === me) || String(t.started_by) === me;
+    if (!joined || !(await teamWideCall(ctx, vis, t)) || !(await canReadCall(ctx, userId, t))) continue;
     kept.push({ t, landed });
   }
   kept.sort((a, b) => a.landed - b.landed);

@@ -1368,7 +1368,7 @@ export const create = mutation({
     if (found_during) await recordTaskChange(ctx, id, { user_id: auth.userId, actor_type: originConv ? "agent" : "user", conversation_id: created_from_conversation }, [["found_during", "", found_during]], now);
     if (priorityNote) await insertTaskComment(ctx, id, { author: (await resolveActor(ctx, auth.userId, originConv)).name || "unknown", text: priorityNote, comment_type: "note", conversation_id: created_from_conversation }, auth.userId);
     const waits = await addWaitsAtCreate(ctx, auth.userId, short_id, args);
-    if (underPriority) await linkTaskUnder(ctx, underPriority, { short_id }, originConv);
+    if (underPriority) await linkTaskUnder(ctx, underPriority, { short_id });
 
     // Subtasks carry plan_id for context but never join plan.task_ids — the
     // parent is the plan's unit of progress, so a decomposition can't inflate

@@ -411,9 +411,6 @@ export default defineSchema({
     // Its own field, not a notification_preferences key: the phone rebuilds
     // that object by hand on every toggle.
     priority_focus: v.optional(priorityFocusValidator),
-    // Their priority-session migration is under way (prioritySessions startMigration): while set,
-    // each priority session's settled pin starts the next one; cleared when none is left.
-    priority_migration_at: v.optional(v.number()),
     team_conversations_last_seen: v.optional(v.number()),
     cli_version: v.optional(v.string()),
     cli_platform: v.optional(v.string()),
@@ -4924,10 +4921,6 @@ export default defineSchema({
     unattended: v.optional(v.boolean()),
     token_hours: v.array(v.number()),
     spend_hours: v.array(v.number()),
-    // The part of spend_hours that priority sessions and the sessions nested
-    // under them spent (lib/prioritySessionRow.spendsForPrioritySession), the
-    // running count the priority-session spend cap reads (lib/prioritySpend).
-    priority_spend_hours: v.optional(v.array(v.number())),
     updated_at: v.number(),
   })
     .index("by_user_day", ["user_id", "day_start"])
@@ -5395,8 +5388,6 @@ export default defineSchema({
       // A deploy took off what the recipient's uncommitted push had put on its
       // target (deploys.noticeDroppedWork). Entity is the dropping deploy.
       v.literal("deploy_dropped_work"),
-      // A deploy that went out by itself (policy auto) failed, addressed to the person it ran as (deploys.onDeployStatus).
-      v.literal("auto_deploy_failed"),
       // Production is still paused and the recipient lifts it (deployPause.remindPauses), in working hours.
       v.literal("production_paused"),
       // The last blocker of a task assigned to the recipient cleared and no

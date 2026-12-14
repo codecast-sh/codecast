@@ -39,7 +39,7 @@ describe("only the places the person types", () => {
     const w = await typedWorld();
     await w.send(w.ana, w.teamConv, w.now - H, "get grader faults under ten percent");
     const plan = (session: string): MergePlan => ({
-      creates: [{ ref: "new-1", title: "Trusted evals", summary: "", status: "active", ai_rank: 1, serves: null, last_active_at: w.now, first_seen_at: w.now, written_at: w.now } as any],
+      creates: [{ ref: "new-1", title: "Trusted evals", summary: "", status: "active", ai_rank: 1, serves: null, last_active_at: w.now, first_seen_at: w.now, pass_at: w.now } as any],
       updates: [], merges: [], sessions: [{ session: "jx7team", priority: "new-1" }, { session, priority: "new-1" }], unmap: [], notes: [], rewritten: [],
     });
     await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: w.now, from_cursor: 1, cursor_at: 2, model: "m", plan: plan("jx7wrkr") });

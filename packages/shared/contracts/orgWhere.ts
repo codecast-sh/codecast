@@ -29,12 +29,8 @@ export type OrgWhere = {
   project_context?: ProjectContext | null;
   /** Team chat as it touches this session; null when the team has chat off. */
   chat?: { rooms: OrgChatRoom[]; handle: string | null } | null;
-  /** The priorities feature is on where the session counts. A CLI older than `priorities_context` prints PRIORITIES_CONTEXT from it; drop it once those have updated. */
+  /** The priorities feature is on where the session counts: session start then says how to act on the person's own priorities (PRIORITIES_CONTEXT). */
   priorities?: boolean;
-  /** The <priorities> text session start injects, built on the server for the session's owner (convex lib/prioritiesContext). */
-  priorities_context?: string;
-  /** That text lists someone other than the caller (a session a teammate owns): never reused for another session. */
-  priorities_context_for_other?: boolean;
 };
 
 /** A room that touches the session: the team's default room, one it sits in

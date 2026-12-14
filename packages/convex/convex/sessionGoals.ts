@@ -99,12 +99,8 @@ async function takeDownGoalPin(ctx: MutationCtx, conv: Doc<"conversations">) {
   await writeWaitingOn(ctx, conv, null);
 }
 
-/**
- * Sets a goal on a session, replacing any it had, and sends the agent the start.
- * `personAct`: a person set it themselves (not a session through the CLI), so a
- * priority session's spend cap never holds the start.
- */
-export async function performSetGoal(ctx: MutationCtx, userId: Id<"users">, conversationId: string, objective: string, personAct: boolean, clientKey?: string) {
+/** Sets a goal on a session, replacing any it had, and sends the agent the start. */
+export async function performSetGoal(ctx: MutationCtx, userId: Id<"users">, conversationId: string, objective: string, clientKey?: string) {
   const conv = await steerableConversation(ctx, userId, conversationId);
   const problem = goalObjectiveProblem(objective);
   if (problem) throw new Error(problem);
@@ -118,7 +114,6 @@ export async function performSetGoal(ctx: MutationCtx, userId: Id<"users">, conv
   await enqueuePendingMessage(ctx, conv, userId, {
     content: formatGoalMessage({ kind: "start", round: 0, of: GOAL_MAX_ROUNDS, objective: text }),
     origin: "scheduler",
-    personAct,
     client_id: loopClientId(key, "start"),
   });
   const previous = await readSessionGoal(ctx, conv._id);
@@ -155,7 +150,7 @@ export type GoalControl = "pause" | "resume" | "clear";
  * turn a judge may still be reading, so a verdict that lands after it changes
  * nothing.
  */
-export async function performGoalControl(ctx: MutationCtx, userId: Id<"users">, conversationId: string, op: GoalControl, personAct: boolean) {
+export async function performGoalControl(ctx: MutationCtx, userId: Id<"users">, conversationId: string, op: GoalControl) {
   const conv = await steerableConversation(ctx, userId, conversationId);
   const goal = await readSessionGoal(ctx, conv._id);
   if (!goal || goal.status === "cleared") throw new Error("This session has no goal");
@@ -174,7 +169,6 @@ export async function performGoalControl(ctx: MutationCtx, userId: Id<"users">, 
     await enqueuePendingMessage(ctx, conv, userId, {
       content: formatGoalMessage({ kind: "resume", round: 0, of: goal.max_rounds, objective: goal.objective }),
       origin: "scheduler",
-      personAct,
       client_id: loopClientId(goal.client_key, `resume:${now}`),
     });
     await ctx.db.patch(goal._id, { ...GOAL_RESUME_RESET, judged_status_ts: undefined, last_activity_at: now, updated_at: now });
@@ -399,7 +393,7 @@ export const cliSet = mutation({
   handler: async (ctx, args) => {
     const { userId, conv } = await cliConversation(ctx, args.api_token, args.session);
     await refuseSelfSteer(ctx, userId, conv, args.from_session);
-    return view(await performSetGoal(ctx, userId, conv._id, args.objective, !args.from_session?.trim()), conv);
+    return view(await performSetGoal(ctx, userId, conv._id, args.objective), conv);
   },
 });
 
@@ -408,7 +402,7 @@ export const cliControl = mutation({
   handler: async (ctx, args) => {
     const { userId, conv } = await cliConversation(ctx, args.api_token, args.session);
     if (args.op === "resume") await refuseSelfSteer(ctx, userId, conv, args.from_session);
-    return view(await performGoalControl(ctx, userId, conv._id, args.op, !args.from_session?.trim()), conv);
+    return view(await performGoalControl(ctx, userId, conv._id, args.op), conv);
   },
 });
 

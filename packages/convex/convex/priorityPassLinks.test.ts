@@ -145,7 +145,7 @@ describe("what the pass links", () => {
   test("a plan made before milestones went (on an open priority card) writes no milestone", async () => {
     const w = await world();
     const legacy = {
-      creates: [{ ref: "new-1", first_seen_at: 1, title: "Old", summary: "", status: "active", ai_rank: 1, serves: null, steps: [{ key: "s1", title: "x", tier: "critical", tier_set_by: "pass", refs: [], done: false }], last_active_at: 1, done_at: null, written_at: 1 }],
+      creates: [{ ref: "new-1", first_seen_at: 1, title: "Old", summary: "", status: "active", ai_rank: 1, serves: null, steps: [{ key: "s1", title: "x", tier: "critical", tier_set_by: "pass", refs: [], done: false }], last_active_at: 1, done_at: null, pass_at: 1 }],
       updates: [], merges: [], sessions: [{ session: "jx7team", priority: "new-1", step_key: "s1" }], unmap: [], notes: [], rewritten: [],
     };
     await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m", plan: legacy });
