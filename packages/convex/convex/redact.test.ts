@@ -37,6 +37,12 @@ describe("redactSecrets", () => {
       "{ API_TOKEN: 'abcdefghijkl', x: 1 }",
       "SESSION_TOKEN=q8Z2mW9xL4vT7nB1raw, user=bob",
       "AUTH_SECRET: a1b2c3d4e5f6;",
+      "export DB_PASSWORD=correcthorsebattery; npm start",
+      "mysql_password=hunterhunter,",
+      "fn(API_TOKEN=abcdefghijklmnop)",
+      "AUTH_TOKEN: abcdefghijklmnopQRSTUVWXyz}",
+      "DB_PASSWORD=correct.horse.battery;",
+      "SESSION_TOKEN=_underscoredsecret,",
     ]) expect(redactSecrets(line)).toContain("[REDACTED_API_KEY]");
   });
 });
