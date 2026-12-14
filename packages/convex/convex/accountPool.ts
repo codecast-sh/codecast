@@ -98,17 +98,29 @@ export function deviceMayHold(share: Share, device: HoldingDevice, ownerRows: Sh
 /** One account in one pool, as the web keys it before the server row exists. */
 export const poolShareKey = (email: string, teamId?: string | null) => `${normalizeEmail(email)}|${teamId ?? "personal"}`;
 
+/** Is this user on this team? PoolReads passes a memoized one. */
+type MemberCheck = (userId: Id<"users">, teamId: Id<"teams">) => Promise<boolean>;
+
 /** A team share counts while its contributor is still on its team; a personal one always. */
-export async function shareCounts(ctx: Ctx, share: Share): Promise<boolean> {
-  return !share.team_id || isTeamMember(ctx, share.user_id, share.team_id);
+export async function shareCounts(
+  ctx: Ctx,
+  share: Share,
+  member: MemberCheck = (u, t) => isTeamMember(ctx, u, t),
+): Promise<boolean> {
+  return !share.team_id || member(share.user_id, share.team_id);
 }
 
 /** May `userId`'s machines draw on this share? The owner's always; a
  *  teammate's while both people are on the team. */
-export async function mayDraw(ctx: Ctx, share: Share, userId: Id<"users">): Promise<boolean> {
+export async function mayDraw(
+  ctx: Ctx,
+  share: Share,
+  userId: Id<"users">,
+  member: MemberCheck = (u, t) => isTeamMember(ctx, u, t),
+): Promise<boolean> {
   if (String(userId) === String(share.user_id)) return true;
   if (!share.team_id) return false;
-  return (await shareCounts(ctx, share)) && (await isTeamMember(ctx, userId, share.team_id));
+  return (await shareCounts(ctx, share, member)) && (await member(userId, share.team_id));
 }
 
 /** Every row of one account: what servingRow decides between. */
@@ -151,6 +163,80 @@ export function sealerFor(share: Pick<Share, "email" | "holder_device_id">, devi
 
 async function holderDevice(ctx: Ctx, share: Share, now = Date.now()): Promise<Doc<"devices"> | null> {
   return sealerFor(share, await ownerDevices(ctx, share.user_id), now);
+}
+
+/**
+ * The rows one pool read keeps going back to, each read once. Overlaying a
+ * machine's profiles asks, per pool copy and per unmeasured email, for the
+ * holder's whole devices list (rows of several KB, up to ~70 KB), the viewer's
+ * teams and every member of them, and the same membership checks again; the
+ * web's account list overlays every machine it shows. Without this the same
+ * rows were read dozens of times a call (listAccountProfiles: ~5.7 MB a call,
+ * ~200 GB an hour). Only for reads with no write between them: a caller makes
+ * one per query, or per overlay inside a mutation.
+ */
+export class PoolReads {
+  private memo = new Map<string, Promise<any>>();
+  constructor(readonly ctx: Ctx) {}
+
+  private once<T>(key: string, read: () => Promise<T>): Promise<T> {
+    let hit = this.memo.get(key);
+    if (!hit) {
+      hit = read();
+      this.memo.set(key, hit);
+    }
+    return hit;
+  }
+
+  /** Seed a user's devices the caller already read. */
+  knowDevices(userId: Id<"users">, devices: Doc<"devices">[]): void {
+    this.memo.set(`devices|${userId}`, Promise.resolve(devices));
+  }
+
+  devices(userId: Id<"users">): Promise<Doc<"devices">[]> {
+    return this.once(`devices|${userId}`, () => ownerDevices(this.ctx, userId));
+  }
+
+  member(userId: Id<"users">, teamId: Id<"teams">): Promise<boolean> {
+    return this.once(`member|${userId}|${teamId}`, () => isTeamMember(this.ctx, userId, teamId));
+  }
+
+  rows(userId: Id<"users">, email: string): Promise<Share[]> {
+    return this.once(`rows|${userId}|${email}`, () => accountRows(this.ctx, userId, email));
+  }
+
+  share(id: string): Promise<Share | null> {
+    return this.once(`share|${id}`, () => shareById(this.ctx, id));
+  }
+
+  /** The user and everyone on a team with them. */
+  teammates(userId: Id<"users">): Promise<string[]> {
+    return this.once(`teammates|${userId}`, async () => {
+      const ids = new Set<string>([String(userId)]);
+      const memberships = await this.ctx.db
+        .query("team_memberships")
+        .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
+        .collect();
+      for (const membership of memberships) {
+        if (!membership.team_id) continue;
+        const members = await this.ctx.db
+          .query("team_memberships")
+          .withIndex("by_team_id", (q: any) => q.eq("team_id", membership.team_id))
+          .collect();
+        for (const member of members) ids.add(String(member.user_id));
+      }
+      return [...ids];
+    });
+  }
+
+  /** mayDraw over memoized membership reads. */
+  mayDraw(share: Share, userId: Id<"users">): Promise<boolean> {
+    return mayDraw(this.ctx, share, userId, (u, t) => this.member(u, t));
+  }
+
+  async holder(share: Share, now = Date.now()): Promise<Doc<"devices"> | null> {
+    return sealerFor(share, await this.devices(share.user_id), now);
+  }
 }
 
 /**
@@ -475,31 +561,18 @@ function accountUsage(holderUsage: any, drawerUsage: any): any {
  *  local copy the pool pass never stamped. A copy whose own holder has no
  *  reading must not be the meter: auto-switch scores "no reading" as unknown
  *  and leaves the account for whichever other login has a number. */
-async function bestSharedUsage(ctx: Ctx, userId: Id<"users">, emails: readonly string[]): Promise<any | undefined> {
+async function bestSharedUsage(reads: PoolReads, userId: Id<"users">, emails: readonly string[]): Promise<any | undefined> {
   const want = normalizeEmail(emails[0] ?? "");
   if (!want) return undefined;
-  const userIds = new Set<string>([String(userId)]);
-  const memberships = await ctx.db
-    .query("team_memberships")
-    .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
-    .collect();
-  for (const membership of memberships) {
-    if (!membership.team_id) continue;
-    const members = await ctx.db
-      .query("team_memberships")
-      .withIndex("by_team_id", (q: any) => q.eq("team_id", membership.team_id))
-      .collect();
-    for (const member of members) userIds.add(String(member.user_id));
-  }
   let best: { at: number; usage: any } | undefined;
-  for (const uid of userIds) {
+  for (const uid of await reads.teammates(userId)) {
     const seen = new Set<string>();
     for (const raw of emails) {
-      for (const share of await accountRows(ctx, uid as Id<"users">, raw)) {
+      for (const share of await reads.rows(uid as Id<"users">, raw)) {
         if (seen.has(String(share._id)) || normalizeEmail(share.email) !== want) continue;
         seen.add(String(share._id));
-        if (!(await mayDraw(ctx, share, userId))) continue;
-        const holder = holderProfile(await holderDevice(ctx, share), share.email);
+        if (!(await reads.mayDraw(share, userId))) continue;
+        const holder = holderProfile(await reads.holder(share), share.email);
         const usage = holder?.usage;
         const at = usage?.fetched_at;
         if (!usage || typeof at !== "number" || at <= 0) continue;
@@ -515,7 +588,7 @@ async function bestSharedUsage(ctx: Ctx, userId: Id<"users">, emails: readonly s
  *  named like one (`pool-…`), so an ordinary account that has not been probed
  *  yet does not pay for a team scan. */
 async function fillUnmeasuredSharedUsage<P extends { name?: string; email?: string; pool_share_id?: string; usage?: any }>(
-  ctx: Ctx,
+  reads: PoolReads,
   userId: Id<"users">,
   profiles: P[],
 ): Promise<P[]> {
@@ -535,7 +608,7 @@ async function fillUnmeasuredSharedUsage<P extends { name?: string; email?: stri
   if (need.size === 0) return profiles;
   const meters = new Map<string, any>();
   for (const key of need) {
-    const usage = await bestSharedUsage(ctx, userId, rawByEmail.get(key) ?? []);
+    const usage = await bestSharedUsage(reads, userId, rawByEmail.get(key) ?? []);
     if (usage) meters.set(key, usage);
   }
   if (meters.size === 0) return profiles;
@@ -563,20 +636,22 @@ export async function poolUsageOverlay<P extends { name?: string; email?: string
   // up to 50 parked conversations, so a caller overlaying several machines
   // reads them once and passes them to each.
   caps?: number[],
+  // Shared reads when the caller overlays several machines in one query.
+  reads: PoolReads = new PoolReads(ctx),
 ): Promise<P[]> {
   const out: P[] = [];
   if (profiles.some((p) => p.pool_share_id)) {
     for (const p of profiles) {
       if (!p.pool_share_id) { out.push(p); continue; }
-      const share = await shareById(ctx, p.pool_share_id);
-      if (!share || !(await mayDraw(ctx, share, userId))) continue;
-      const holder = holderProfile(await holderDevice(ctx, share), share.email);
+      const share = await reads.share(p.pool_share_id);
+      if (!share || !(await reads.mayDraw(share, userId))) continue;
+      const holder = holderProfile(await reads.holder(share), share.email);
       out.push({ ...p, usage: accountUsage(holder?.usage, p.usage) });
     }
   } else {
     out.push(...profiles);
   }
-  const filled = await fillUnmeasuredSharedUsage(ctx, userId, out);
+  const filled = await fillUnmeasuredSharedUsage(reads, userId, out);
   return withSpendCap(filled, caps ?? await spendCapsOf(ctx, userId, Date.now()));
 }
 

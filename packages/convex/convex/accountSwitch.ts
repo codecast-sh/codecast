@@ -71,7 +71,7 @@ import {
 } from "./ccAccountsShared";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { awaitsManualTarget, decideSwitchAhead, dropLineHostRefused, holdsManualTarget, hostsLineWork } from "./ccSwitchAhead";
-import { poolUsageOverlay } from "./accountPool";
+import { PoolReads, poolUsageOverlay } from "./accountPool";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet } from "./lib/hostRecovery";
@@ -2516,10 +2516,11 @@ export const listAccountProfiles = query({
     if (!userId) return null;
     const now = Date.now();
     const user = await ctx.db.get(userId);
-    const devices = (await ctx.db
+    const ownDevices = await ctx.db
       .query("devices")
       .withIndex("by_user_id", (q) => q.eq("user_id", userId))
-      .collect()).map((d) => withPersonRecovery(d, user));
+      .collect();
+    const devices = ownDevices.map((d) => withPersonRecovery(d, user));
     // Old daemons report only the machine-wide codex_usage snapshot; shape it
     // as a single-profile inventory so the web renders one code path. The
     // legacy field names match the new usage shape except plan_type, which
@@ -2548,8 +2549,12 @@ export const listAccountProfiles = query({
     );
     // A pool copy shows its holder's meter (poolUsageOverlay), the one home.
     const profilesOf = new Map<string, any[]>();
+    // One set of pool reads for every machine shown: they overlay the same
+    // shares, holders and teammates.
     const caps = await spendCapsOf(ctx, userId, now);
-    for (const d of shown) profilesOf.set(d.device_id, await poolUsageOverlay(ctx, userId, d.cc_accounts?.profiles ?? [], caps));
+    const reads = new PoolReads(ctx);
+    reads.knowDevices(userId, ownDevices);
+    for (const d of shown) profilesOf.set(d.device_id, await poolUsageOverlay(ctx, userId, d.cc_accounts?.profiles ?? [], caps, reads));
     return {
       devices: shown
         .map((d) => ({
