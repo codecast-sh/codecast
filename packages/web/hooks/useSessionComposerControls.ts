@@ -22,6 +22,16 @@ export function composerAgentStatus(
   return agentStatus as AgentStatus | undefined;
 }
 
+/** Whether a session's turn is running and Escape can stop it: the agent says it
+ *  is mid-turn, or it is not idle and the transcript shows it thinking or moving.
+ *  The composer's Stop and the header's Stop both read this, so they agree. */
+export function turnIsRunning(o: { canEscape: boolean; hosted: boolean; agentStatus: string | undefined; isThinking?: boolean; isConversationLive?: boolean }): boolean {
+  if (!o.canEscape || o.hosted) return false;
+  const s = o.agentStatus;
+  if (s === "thinking" || s === "working" || s === "compacting" || s === "permission_blocked") return true;
+  return s !== "idle" && (!!o.isThinking || !!o.isConversationLive);
+}
+
 /** Escape to the agent (interrupt). The daemon judges whether the agent is
  *  mid-turn (cli/src/escapeInterrupt.ts); the press time rides along so an
  *  Escape aimed at the previous turn cannot cancel the one a queued message

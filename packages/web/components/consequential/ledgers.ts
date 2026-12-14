@@ -376,6 +376,28 @@ export function killSessionsLedger(r: { total: number; working: string[]; lost?:
   };
 }
 
+/** Force stop from inside one conversation: the kill (killSession), for when Stop does not end the turn. */
+export function forceStopLedger(r: { title: string; working: boolean; subagents: number }): SwitchLedger {
+  return {
+    name: "Force stop",
+    subject: r.title,
+    shift: ["Running", "Killed"],
+    figures: [
+      { value: r.working ? "1" : "0", label: "turn cut off", tone: r.working ? "warn" : undefined },
+      { value: String(r.subagents), label: r.subagents === 1 ? "subagent ends" : "subagents end", tone: r.subagents ? "warn" : undefined },
+    ],
+    rows: [
+      { k: "Agent", v: "Process ended" },
+      { k: "Lost", v: r.working ? "This turn's unfinished work" : "Nothing in flight", tone: r.working ? "warn" : undefined },
+      { k: "Triggers", v: "Canceled" },
+      { k: "Conversation", v: "Kept, under Killed" },
+      { k: "To undo", v: "Restore · turn lost" },
+    ],
+    confirm: "Force stop",
+    keep: "Keep running",
+  };
+}
+
 /** A session's change sent through a flow of the pool (docs/architecture/flows.md FL4): the session freezes its own
  *  edits, binds them to a task, and its machine runs each step; an agent step starts a session of its own, a check runs
  *  a command that only looks, an automatic step runs one that acts (a rebase, a ship), and a person's step is a

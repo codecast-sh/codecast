@@ -77,11 +77,10 @@ import { useSharedDraft } from "../hooks/useSharedDraft";
 import { SharedCarets } from "./SharedCarets";
 import { findSecrets, type FoundSecret } from "@codecast/shared/contracts/secretShapes";
 import { ComposerCatch } from "./secrets/ComposerCatch";
-import { runningSubagents } from "../lib/runningSubagents";
-import { StopConfirm, type StopRequest } from "./conversation/StopConfirm";
-import { stopNeedsConfirm } from "../lib/stopNeedsConfirm";
 import { lazyNamed } from "../lib/lazyNamed";
 import { AttachedImage, AttachedImageNotes, AttachedImagePinCount } from "./ImageGallery";
+import { turnIsRunning } from "../hooks/useSessionComposerControls";
+import { useStopConfirm } from "../hooks/useStopConfirm";
 
 const api = _typedApi as any;
 const ComposeEditor = lazyNamed(() => import("./editor/ComposeEditor"), "ComposeEditor");
@@ -1903,15 +1902,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     setSelectedQueueIndex(null);
   };
   // A turn this composer can stop: the agent is mid-turn and Escape reaches it.
-  const turnRunning = !!onSendEscape && !hostedConversation && (isAgentActive || (agentStatus !== "idle" && (!!isThinking || !!isConversationLive)));
+  const turnRunning = turnIsRunning({ canEscape: !!onSendEscape, hosted: hostedConversation, agentStatus, isThinking, isConversationLive });
   // Stopping a turn stops the subagents it launched, so with any running the
   // stop names them first (StopConfirm).
-  const [stopRequest, setStopRequest] = useState<StopRequest | null>(null);
-  const confirmStop = (run: () => void, send = false) => {
-    const subagents = runningSubagents(useInboxStore.getState().messages[conversationId]);
-    if (stopNeedsConfirm(subagents)) setStopRequest({ subagents, run, send });
-    else run();
-  };
+  const { confirmStop, stopDialog } = useStopConfirm(conversationId, () => requestAnimationFrame(() => textareaRef.current?.focus()));
   const interruptTurn = () => confirmStop(() => onSendEscape?.());
   // Stop & send (⇧Esc): stop the running turn, then deliver the text once it
   // has stopped. A plain send still lands mid-turn.
@@ -2401,7 +2395,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       onSubmit={handleFormSubmit}
       foot={composerFoot && !composeMode ? <ComposerFoot start={composerFoot} end={<>{rowActions}{sendButton}</>} /> : undefined}
       before={<>
-          <StopConfirm request={stopRequest} onClose={() => { setStopRequest(null); requestAnimationFrame(() => textareaRef.current?.focus()); }} />
+          {stopDialog}
           {serverDeleted && !isRestarting && canResume && (
             <div className={`mx-auto mb-2 ${inline ? "" : "px-4"} ${colWidth} ${lightboxImageIndex !== null ? "hidden" : ""}`}>
               <div className="flex items-center justify-between gap-3 rounded-lg border border-sol-orange/40 bg-sol-orange/10 px-3 py-2">

@@ -56,3 +56,29 @@ test("the status shows until a stop goes wrong; then the verdict and its fix tak
   expect(m.el().dataset.interruptVerdict).toBeUndefined();
   m.React.act(() => m.root.unmount());
 });
+
+test("a running turn offers Stop beside the status, and a stop that went wrong offers Force stop", async () => {
+  const m = await mount();
+  m.useInboxStore.setState({ sessionCommands: {} } as any);
+  const presses: string[] = [];
+  const { SessionStatusSlot } = await import("./SessionStatusSlot");
+  const draw = () => m.React.act(() => {
+    m.root.render(m.React.createElement(SessionStatusSlot, {
+      conversationId: CONV, agentStatus: "working", disconnected: false, live: false, onRestart: () => presses.push("restart"),
+      onStop: () => presses.push("stop"), onForceStop: () => presses.push("force"),
+    }));
+  });
+  draw();
+  const stop = document.querySelector("[data-cc-header-stop]") as HTMLButtonElement;
+  expect(stop?.textContent).toBe("Stop");
+  m.React.act(() => { stop.click(); });
+  expect(presses).toEqual(["stop"]);
+
+  m.stop({ requested_at: Date.now() - 2_000, executed_at: Date.now(), error: "No running process for session ab" });
+  draw();
+  const force = document.querySelector("[data-cc-force-stop]") as HTMLButtonElement;
+  expect(force?.textContent).toBe("Force stop");
+  m.React.act(() => { force.click(); });
+  expect(presses).toEqual(["stop", "force"]);
+  m.React.act(() => m.root.unmount());
+});

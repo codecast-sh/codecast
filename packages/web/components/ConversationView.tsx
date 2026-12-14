@@ -15,7 +15,7 @@ import { knownPullRequestIds, madeInTranscript, transcriptGitOutcomes } from "..
 import { useConversationCommits, useConversationPullRequests, useSyncConversationCommits, useSyncConversationPullRequestLinks, useSyncConversationPullRequests } from "../hooks/useSyncTimeline";
 import { BranchCodeLink } from "./repo/RepositoryLinks";
 import { captureException } from "@sentry/react";
-import { RefreshCw as PaletteRestart, Copy as PaletteCopy, Search as PaletteSearch, MessageCircleQuestion as PaletteAsk, Eye as PaletteEye, Pin as PalettePin, GitBranch as PaletteBranch, Rows3 as PaletteRows } from "lucide-react";
+import { RefreshCw as PaletteRestart, OctagonX as PaletteStop, Copy as PaletteCopy, Search as PaletteSearch, MessageCircleQuestion as PaletteAsk, Eye as PaletteEye, Pin as PalettePin, GitBranch as PaletteBranch, Rows3 as PaletteRows } from "lucide-react";
 import { usePaletteSessionCommands } from "../lib/paletteSessionCommands";
 import Link from "next/link";
 import { dragCarriesPane } from "../lib/stage";
@@ -28,7 +28,9 @@ import { useDeferUntilSettled } from "../hooks/useDeferUntilSettled";
 import { msUntilInputQuiet, TYPING_QUIET_MS } from "../lib/inputQuiet";
 import { useShortcutContext, usePaneShortcutAction, isMac, hasOpenModal, withShortcut } from "../shortcuts";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
-import { composerAgentStatus, useManagedSessionFields, useSessionEscape } from "../hooks/useSessionComposerControls";
+import { composerAgentStatus, turnIsRunning, useManagedSessionFields, useSessionEscape } from "../hooks/useSessionComposerControls";
+import { useStopConfirm } from "../hooks/useStopConfirm";
+import { useForceStop } from "../hooks/useForceStop";
 import { useStorageImageUrls } from "../hooks/useStorageImageUrl";
 import { extractSessionImages, mergeSessionImages, type SessionImageEntry } from "../lib/sessionImages";
 import { isRemoteImageSrc } from "../lib/trustedImageOrigins";
@@ -167,7 +169,7 @@ import { askSideQuestion } from "../lib/sideAnswers";
 import { openSessionAtMessage } from "../lib/openSessionAtMessage";
 import type { MentionItem } from "./editor/MentionList";
 import { HeaderPinMenuItem } from "./anchor/AnchorPanel";
-import { Headphones, MessageSquare, CornerDownRight, Split, Workflow, Loader2, Bot, Forward, ArrowRightLeft, Cpu, FolderTree, ChevronLeft } from "lucide-react";
+import { Headphones, MessageSquare, CornerDownRight, Split, Workflow, Loader2, Bot, Forward, ArrowRightLeft, Cpu, FolderTree, ChevronLeft, Square, OctagonX } from "lucide-react";
 import { openInEditor } from "../lib/filesPane";
 import { openForwardToChat } from "../lib/forwardToChat";
 import { useCallsAvailable, useTeamFeature } from "../lib/teamFeatures";
@@ -3757,7 +3759,18 @@ const ConversationViewInner = (
   // A session with an agent process of its own (not a cloud agent's): the one a restart or a resume command reaches.
   // A share guest has no machine for a resume command to run on, and the hosted assistant has no process at all.
   const hasLocalAgent = !guest && !!conversation?.session_id && !cloudAgentActions.cloud && !isHostedAgentType(conversation?.agent_type);
+  // Stopping from the header and the menu, not only the composer: Stop (the
+  // composer's Escape, through the same subagent question) while a turn runs,
+  // and Force stop (the kill) for an agent the Stop does not reach.
+  const headerAgentStatus = composerAgentStatus(managedSession?.agent_status, { active: conversation?.status === "active", disconnected: isSessionDisconnected });
+  const headerTurnRunning = turnIsRunning({ canEscape: effectiveIsOwner && hasLocalAgent && conversation?.status === "active", hosted: false, agentStatus: headerAgentStatus, isThinking, isConversationLive });
+  const canForceStop = !!isOwner && hasLocalAgent && conversation?.status === "active";
+  const { confirmStop: confirmHeaderStop, stopDialog: headerStopDialog } = useStopConfirm(conversation?._id);
+  const stopTurnFromHeader = useCallback(() => confirmHeaderStop(handleSendEscape), [confirmHeaderStop, handleSendEscape]);
+  const { requestForceStop, forceStopDialog } = useForceStop(conversation?._id, { title: truncatedTitle || "This session", working: headerTurnRunning });
   usePaletteSessionCommands(conversation?._id, [
+    { key: "view_stop", label: "Stop turn", icon: PaletteStop, available: headerTurnRunning, run: stopTurnFromHeader },
+    { key: "view_force_stop", label: "Force stop…", icon: PaletteStop, available: canForceStop, run: requestForceStop },
     ...cloudAgentActions.palette,
     { key: "view_restart", label: "Restart session", icon: PaletteRestart, available: !!isOwner && hasLocalAgent, run: handleRestartSession },
     { key: "view_profile_pin", label: conversation?.profile_pinned_at ? "Unpin from public profile" : "Pin to public profile", icon: PalettePin, available: !!isOwner, run: togglePublicProfilePin },
@@ -4620,7 +4633,7 @@ const ConversationViewInner = (
 
         // A hosted conversation says its state once, in the composer's status
         // line (HostedStatusLine) or its approval card, never as a header pill.
-        status={isHostedAgentType(conversation?.agent_type) ? null : <><SessionStatusSlot conversationId={conversation?._id} agentStatus={managedSession?.agent_status} disconnected={isSessionDisconnected} live={isConversationLive} onRestart={handleRestartSession} /><DormantWakeChip conversationId={conversation?._id} /><RewindStagedChip conversationId={conversation?._id} forkedFrom={conversation?.forked_from} /></>}
+        status={isHostedAgentType(conversation?.agent_type) ? null : <><SessionStatusSlot conversationId={conversation?._id} agentStatus={managedSession?.agent_status} disconnected={isSessionDisconnected} live={isConversationLive} onRestart={handleRestartSession} onStop={headerTurnRunning ? stopTurnFromHeader : undefined} onForceStop={canForceStop ? requestForceStop : undefined} /><DormantWakeChip conversationId={conversation?._id} /><RewindStagedChip conversationId={conversation?._id} forkedFrom={conversation?.forked_from} /></>}
 
         // The facts strip: what this session is (agent and model), where
         // its code sits, and what it is for (task, plan, workflow run),
@@ -5029,6 +5042,18 @@ const ConversationViewInner = (
                         {isHeaderRestarting ? "Restarting…" : "Restart session"}
                       </DropdownMenuItem>
                     )}
+                    {headerTurnRunning && (
+                      <DropdownMenuItem onSelect={() => { setTimeout(stopTurnFromHeader); }}>
+                        <Square className="w-3 h-3 mr-1.5 text-sol-red" />
+                        Stop turn
+                      </DropdownMenuItem>
+                    )}
+                    {canForceStop && (
+                      <DropdownMenuItem onSelect={() => { setTimeout(requestForceStop); }} className="text-sol-red focus:text-sol-red">
+                        <OctagonX className="w-3 h-3 mr-1.5" />
+                        Force stop…
+                      </DropdownMenuItem>
+                    )}
                     {isOwner && (
                       <>
                         {/* One row for the whole session control panel (model,
@@ -5127,6 +5152,8 @@ const ConversationViewInner = (
                       </>
                     )}
                   </DropdownMenuContent>                </DropdownMenu>
+                {headerStopDialog}
+                {forceStopDialog}
         </>)}
         end={headerEnd}
         strips={<>

@@ -93,6 +93,9 @@ import { unitCommentItem, withComments } from '@/components/comments/messageComm
 import type { CommentUnit } from '@/lib/messageComments';
 import { openSelectText } from '@/components/SelectTextSheet';
 import { readableText } from '@/lib/markdown';
+import { forceStopLedger } from '@codecast/web/components/consequential/ledgers';
+import { ledgerLines } from '@codecast/web/components/consequential/roleOnline';
+import { runningSubagents } from '@codecast/web/lib/runningSubagents';
 import { ComposeButton } from '@/components/session/ComposeButton';
 import { ScreenRecordingCard } from '@/components/ScreenRecordingCard';
 import { ComposerOwnerStrip } from '@/components/session/OwnerComposerLines';
@@ -3748,6 +3751,27 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     router.back();
   }, [id, stashSession, router]);
 
+  // Force stop: the inbox's Kill, from inside the conversation, for an agent
+  // the composer's Stop does not reach. Reviewed first (the turn is lost).
+  const killSession = useInboxStore((s) => s.killSession);
+  const canForceStop = !!conversation?.is_own && !hosted && !!conversation?.session_id && conversation?.status === 'active' && !!id && isConvexId(id);
+  const handleForceStop = useCallback(() => {
+    if (!id) return;
+    const l = forceStopLedger({
+      title: conversation?.title || 'This session',
+      working: agentWorking,
+      subagents: runningSubagents(useInboxStore.getState().messages[id]).length,
+    });
+    appAlert(`${l.name}: ${l.subject}`, ledgerLines(l).join('\n'), [
+      { text: l.keep ?? 'Not now', style: 'cancel' },
+      { text: l.confirm, style: 'destructive', onPress: () => {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+        killSession(id);
+        router.back();
+      } },
+    ]);
+  }, [id, conversation?.title, agentWorking, killSession, router]);
+
   const lastMessageAt = conversation?.messages?.length
     ? conversation.messages[conversation.messages.length - 1]?.timestamp
     : undefined;
@@ -3889,6 +3913,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     ],
     [
       ...(isRealConversation && internals ? [{ key: 'restart', label: isRestarting ? 'Restarting…' : 'Restart session', icon: 'rotate-cw' as const, onPress: () => { if (!isRestarting) restartSession(); } }] : []),
+      ...(canForceStop ? [{ key: 'force-stop', label: 'Force stop', icon: 'x-octagon' as const, destructive: true, onPress: handleForceStop }] : []),
       ...(terminalReachable && terminalMine ? [{ key: 'terminal', label: 'Terminal', icon: 'terminal' as const, onPress: openTerminal }] : []),
       ...(conversation?.session_id && internals ? [{ key: 'resume', label: 'Copy resume command', icon: 'clipboard' as const, onPress: handleCopyResume }] : []),
     ],
