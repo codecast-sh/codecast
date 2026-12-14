@@ -4,7 +4,7 @@
 // finishes it; a used or expired challenge says so; an agent's tab gets a
 // disabled control. Convex is faked; navigator.credentials is mocked.
 // Run: cd packages/web && bun test app/confirm/page.mount.test.tsx
-import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, jest, mock, test } from "bun:test";
 import { act } from "react";
 import { JSDOM } from "jsdom";
 import { getFunctionName } from "convex/server";
@@ -126,5 +126,30 @@ describe("/confirm", () => {
     await act(async () => window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter" })));
     expect(ceremonies).toEqual([]);
     await m.unmount();
+  });
+  // ct-111058: the challenge read can be held for many seconds (the shared
+  // Convex client pauses while a sign-in token refresh runs), and the page sat
+  // on a bare "Loading" spinner with no end, no explanation and no next step.
+  // A read that has not answered within ~10 seconds gives way to a screen that
+  // says so and offers a way on: "Try again" and "Start again from Codecast".
+  test("a challenge that never loads gives way to an explanation and a next step", async () => {
+    challenge = undefined;
+    jest.useFakeTimers();
+    try {
+      const m = await mount();
+      expect(m.container.querySelector("h1")!.textContent).toBe("Loading");
+      await act(async () => {
+        jest.advanceTimersByTime(12_000);
+      });
+      const text = m.container.textContent ?? "";
+      expect(m.container.querySelector("h1")!.textContent).not.toBe("Loading");
+      expect(text).toContain("Start again from Codecast");
+      const retry = [...m.container.querySelectorAll("button")].find((b) => /try again/i.test(b.textContent ?? ""));
+      expect(retry).toBeDefined();
+      expect((retry as HTMLButtonElement).disabled).toBe(false);
+      await m.unmount();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
