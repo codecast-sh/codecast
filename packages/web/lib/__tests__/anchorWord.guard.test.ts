@@ -69,11 +69,21 @@ const ALLOWED: ReadonlyArray<[string, string]> = [
 
 describe("the word anchor is retired from what a person reads (S22)", () => {
   test("no string a person reads says anchor", () => {
+    // Only a file holding the letters can hold the word. git grep finds them
+    // without reading 70 MB of source into this process, which under a loaded
+    // machine ran this test past its timeout; the walk still decides which
+    // files count, and the tokenizer below runs only on lines with the letters.
+    const grep = Bun.spawnSync(["git", "grep", "-l", "-i", "--untracked", "-e", "anchor", "--", ...ROOTS.map((r) => r.slice(REPO.length + 1))], { cwd: REPO });
+    expect(grep.exitCode === 0 || grep.exitCode === 1).toBe(true);
+    const mentions = new Set(grep.stdout.toString().split("\n").filter(Boolean));
     const offenders: string[] = [];
     for (const root of ROOTS) {
       for (const file of walkSources(root)) {
         const rel = file.slice(REPO.length + 1);
-        for (const { line, n } of codeLines(readFileSync(file, "utf8"))) {
+        if (!mentions.has(rel)) continue;
+        const text = readFileSync(file, "utf8");
+        for (const { line, n } of codeLines(text)) {
+          if (!/anchor/i.test(line)) continue;
           const hit = readable(line).some((s) => WORD.test(s.replace(COMMAND, "")));
           if (!hit) continue;
           if (ALLOWED.some(([f, text]) => rel === f && line.includes(text))) continue;
