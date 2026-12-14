@@ -31,6 +31,7 @@ import { useInboxStore } from "../../store/inboxStore";
 import { RoundStrip } from "./RoundStrip";
 import { HandToAgentReview } from "./HandToAgent";
 import { isConvexId } from "../../lib/entityLinks";
+import { navigateHere } from "../../lib/openIntent";
 import { ReactionEmojiField } from "./ReactionEmojiField";
 import { bridge } from "../../lib/desktop";
 // One chat message.
@@ -96,6 +97,23 @@ function headerTime(ts: number, now: number): string {
 export function relativeReplyTime(ts: number, now: number): string {
   const age = compactAge(Math.max(0, now - ts));
   return age === "just now" ? age : `${age} ago`;
+}
+
+/** A huddle digest is about one call, and its summary is the biggest thing in
+ *  the row: clicking the text opens that call (ct-111069), the way a person
+ *  expects, not only the small "call page" link under it. A click that lands
+ *  on something of its own (a reference, a link, a band a reference opened)
+ *  keeps it, and a click that ends a text selection only selects. A handler,
+ *  not a link around the text: the summary holds reference pills and cards,
+ *  which are links themselves. navigateHere routes it like any in-app open,
+ *  Cmd-click into a background tab included (lib/openIntent). */
+function openCallFromText(e: React.MouseEvent<HTMLElement>, transcriptId: string) {
+  if (e.button !== 0 || e.defaultPrevented) return;
+  const target = e.target as Element;
+  if (target.closest?.("a, button, input, textarea, select, summary, label, video, audio, [role=button], [role=link], [data-reveal-slot]")) return;
+  const selection = window.getSelection?.();
+  if (selection && !selection.isCollapsed && selection.toString().trim()) return;
+  navigateHere(`/calls/${transcriptId}`);
 }
 
 /** Reactions the toolbar shows directly, one tap each, no picker. */
@@ -474,14 +492,18 @@ export const ChatMessage = memo(function ChatMessage({
         ) : (
           <div className="ch-msg-body">
             <RevealHost persistKey={message.id}>
-              <ReactMarkdown
-                remarkPlugins={remarkPlugins}
-                rehypePlugins={MESSAGE_MD_REHYPE}
-                components={getChatMdComponents()}
-              >
-                {/* The digest's lead line moved into the header above. */}
-                {callHead ? callHead.body : message.content}
-              </ReactMarkdown>
+              {message.call && callHead ? (
+                <div className="ch-call-text" title="Open the call" onClick={(e) => openCallFromText(e, message.call!.transcriptId)}>
+                  {/* The digest's lead line moved into the header above. */}
+                  <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={MESSAGE_MD_REHYPE} components={getChatMdComponents()}>
+                    {callHead.body}
+                  </ReactMarkdown>
+                </div>
+              ) : (
+                <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={MESSAGE_MD_REHYPE} components={getChatMdComponents()}>
+                  {message.content}
+                </ReactMarkdown>
+              )}
             </RevealHost>
             {message.attachments && message.attachments.length > 0 && (
               <ChatAttachments messageId={message.id} attachments={message.attachments} />
