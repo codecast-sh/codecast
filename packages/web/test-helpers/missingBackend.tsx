@@ -109,6 +109,8 @@ export type MissingBackend = {
   refused: Set<string>;
 };
 
+// An answer is the value a function returns, or a function of the call's
+// args for a query asked about more than one object.
 type Answers = Record<string, unknown>;
 
 export async function installMissingBackend(opts: { answers?: Answers } = {}): Promise<MissingBackend> {
@@ -123,21 +125,24 @@ export async function installMissingBackend(opts: { answers?: Answers } = {}): P
     }
   };
   // The hook contract: the answer, or the Error a missing function produces.
-  const resolve = (ref: unknown): unknown => {
+  const resolve = (ref: unknown, args?: unknown): unknown => {
     const name = nameOf(ref);
-    if (name in answers) return answers[name];
+    if (name in answers) {
+      const answer = answers[name];
+      return typeof answer === "function" ? answer(args) : answer;
+    }
     refused.add(name);
     return missingFunctionError(name);
   };
-  const failing = (ref: unknown) => {
-    const value = resolve(ref);
+  const failing = (ref: unknown, args?: unknown) => {
+    const value = resolve(ref, args);
     return value instanceof Error ? Promise.reject(value) : Promise.resolve(value);
   };
   const mutation = () => Object.assign(async () => undefined, { withOptimisticUpdate: () => mutation() });
-  const watch = (ref: unknown) => ({
+  const watch = (ref: unknown, args?: unknown) => ({
     onUpdate: () => noop,
     localQueryResult: () => {
-      const value = resolve(ref);
+      const value = resolve(ref, args);
       if (value instanceof Error) throw value;
       return value;
     },
@@ -165,15 +170,15 @@ export async function installMissingBackend(opts: { answers?: Answers } = {}): P
     useConvexConnectionState: () => client.connectionState(),
     useQuery: (ref: unknown, args?: unknown) => {
       if (args === "skip") return undefined;
-      const value = resolve(ref);
+      const value = resolve(ref, args);
       if (value instanceof Error) throw value;
       return value;
     },
     useQueries: (queries: Record<string, { query: unknown; args: unknown }>) =>
-      Object.fromEntries(Object.entries(queries).map(([key, q]) => [key, resolve(q.query)])),
+      Object.fromEntries(Object.entries(queries).map(([key, q]) => [key, resolve(q.query, q.args)])),
     usePaginatedQuery: (ref: unknown, args?: unknown) => {
       if (args === "skip") return { results: [], status: "LoadingFirstPage", isLoading: true, loadMore: noop };
-      const value = resolve(ref);
+      const value = resolve(ref, args);
       if (value instanceof Error) throw value;
       return { results: value, status: "Exhausted", isLoading: false, loadMore: noop };
     },
