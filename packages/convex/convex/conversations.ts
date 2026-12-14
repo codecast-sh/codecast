@@ -1626,12 +1626,12 @@ export const createConversation = mutation({
       }
     }
 
-    // A subagent shares as its parent does; a fork (parent_message_uuid) and a
-    // top-level session resolve from their own path.
+    // A subagent shares as its parent does; a fork (parent_message_uuid) and a top-level session resolve from their own path, never from
+    // args.team_id, the caller's active team: an unmapped folder is personal, whether the path came now or comes later (setProjectPath).
     const subagentParent = parentConversationId && !args.parent_message_uuid ? await ctx.db.get(parentConversationId) : null;
     const { team_id: resolvedTeamId, is_private: isPrivate, auto_shared: autoShared, team_visibility: inheritedTeamVisibility } =
       inheritedChildPrivacy(subagentParent, args.user_id) ??
-      (await resolveCreationPrivacy(ctx, args.user_id, conversationPath, args.team_id as Id<"teams"> | undefined, startedAt, args.git_remote_url));
+      (await resolveCreationPrivacy(ctx, args.user_id, conversationPath, undefined, startedAt, args.git_remote_url));
 
     const conversationId = await ctx.db.insert("conversations", {
       user_id: args.user_id,
