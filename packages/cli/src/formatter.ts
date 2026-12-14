@@ -131,6 +131,8 @@ interface ContextMessage {
 
 interface SearchConversation extends SessionPresence {
   id: string;
+  /** The prefix that reaches this row: its short id, longer when another session shares it. */
+  short_id?: string;
   title: string;
   project_path: string | null;
   updated_at: string;
@@ -236,7 +238,7 @@ export function formatSearchSessions(result: SearchResult, options: SearchOption
     // A row with no message snippet matched on its title or summary.
     const hits = conv.matches.length === 0 ? "title" : `${conv.matches.length} match${conv.matches.length === 1 ? "" : "es"}`;
     return [
-      `${c.cyan}${truncateId(conv.id)}${c.reset}`,
+      `${c.cyan}${conv.short_id ?? truncateId(conv.id)}${c.reset}`,
       hits.padEnd(10),
       conv.title,
       `${c.dim}${[
@@ -501,7 +503,7 @@ export function formatSearchResults(result: SearchResult, options: SearchOptions
 
     const userDisplay = conv.user?.name || conv.user?.email;
     const meta = [
-      `${c.cyan}${truncateId(conv.id)}${c.reset}`,
+      `${c.cyan}${conv.short_id ?? truncateId(conv.id)}${c.reset}`,
       formatSessionPresence(conv),
       `${c.dim}${conv.message_count} msgs${c.reset}`,
       truncatePath(conv.project_path) ? `${c.dim}${truncatePath(conv.project_path)}${c.reset}` : "",

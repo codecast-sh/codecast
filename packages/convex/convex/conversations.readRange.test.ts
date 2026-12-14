@@ -424,5 +424,10 @@ describe("a short id two conversations share, against the real queries", () => {
     const result = await readConversationRange(steps, { api_token: token, conversation_id: prefix });
     expect(result.conversation.id).toBe(older);
     expect(result.conversation.same_short_id).toBeUndefined();
+    // Its header still prints the prefix that reaches it, never the shared
+    // short id (jx7fqs8 copied jx74a65 from jx74a65t's header and reached jx74a653).
+    const ref: string = result.conversation.short_id;
+    expect(ref.length).toBeGreaterThan(7);
+    expect(older.startsWith(ref) && !newer.startsWith(ref)).toBe(true);
   });
 });

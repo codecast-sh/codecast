@@ -418,3 +418,20 @@ describe("hit facts: commits, pull requests, failed tools", () => {
     expect(conv.session_tallies).toEqual({ failed_tools: 0, commits: 0 });
   });
 });
+
+describe("row ids", () => {
+  // jx7fqs8, 2026-12-14: a hit printed as jx74a65, the agent sent to it, and the
+  // send reached an old subagent sharing that short id instead of the Desk lead.
+  test("a hit whose short id another session shares carries the prefix that reaches it", async () => {
+    const { t, unrelated, lead } = await seed();
+    await t.run(async (ctx) => {
+      const shortId = String(unrelated).slice(0, 7);
+      await ctx.db.patch(unrelated, { short_id: shortId } as any);
+      await ctx.db.patch(lead, { short_id: shortId } as any);
+    });
+    const r = await search(t, { query: "zebra migration" });
+    const row = r.conversations.find((c: any) => c.title === "unrelated session");
+    expect(row.short_id.length).toBeGreaterThan(7);
+    expect(String(unrelated).startsWith(row.short_id) && !String(lead).startsWith(row.short_id)).toBe(true);
+  });
+});
