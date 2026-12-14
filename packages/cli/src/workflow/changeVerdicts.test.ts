@@ -133,67 +133,62 @@ describe("changeVerdicts", () => {
     expect(verdicts({ "ci.json": GREEN }, pin({ verdict: "changes", findings: [] }))).toMatchObject({ next: "brief", fix: true });
   });
 
-  // ct-102368: a conflict-only fix after a person approved the CI edit asked them again, four times for one change.
-  test("a CI edit a person let merge in this attempt is not asked again while its CI files are the same", () => {
-    const edited = { ...GREEN, ci_changed: true, ci_edit: "e1" };
-    const approved = (ci: object, proof: object | null, record: object = { run_id: "run-9", ci_edit: "e1" }) => changeVerdicts(dir({ "pr.json": PR, "ci.json": ci, "ci-approved.json": record }), SHIP, null, proof as any, { runId: "run-9" });
-    expect(approved(edited, { review: null, ci_shipped: true })).toMatchObject({ next: "merge" });
-    expect(approved({ ...edited, ci_edit: "e2" }, { review: null, ci_shipped: true }).next).toBe("decide");
-    expect(approved(edited, { review: null, ci_shipped: false }).next).toBe("decide");
-    expect(approved(edited, null).next).toBe("decide");
-    expect(approved({ ...edited, ci_edit: null }, { review: null, ci_shipped: true }).next).toBe("decide");
-    // Another run on the same task shares the run directory: its record is not this run's approval.
-    expect(approved(edited, { review: null, ci_shipped: true }, { run_id: "run-8", ci_edit: "e1" }).next).toBe("decide");
-    // A record from an older cast names no run, so nothing says it is this run's: asked again, and the card says why.
-    const older = approved(edited, { review: null, ci_shipped: true }, { ci_edit: "e1" });
-    expect(older.next).toBe("decide");
-    expect(older.card).toBe("This change edits CI: merge it?\nAn approval of its CI edit was recorded in an older format, so it is asked again.");
-  });
-
-  // ct-102479: approved at 9678927, Merge rebased it onto a main that had edited .codecast/deploy.toml, and the person
-  // was asked again for main's lines. Main's edits that the run's own recorded rebases bring in ask nobody.
-  test("a CI edit a person let merge is not asked again on a head the run's recorded rebases made from it", () => {
-    const rebasedIn = { ...GREEN, head_sha: "c", ci_changed: true, ci_edit: "e2" };
-    const record = { run_id: "run-9", ci_edit: "e1", head_sha: "a" };
-    const run = (proof: object) => changeVerdicts(dir({ "pr.json": { ...PR, head_sha: "c" }, "ci.json": rebasedIn, "ci-approved.json": record }), pin({ verdict: "ship", head_sha: "c" }), null, proof as any, { runId: "run-9" });
-    const chain = [{ from: "a", to: "b" }, { from: "b", to: "c" }];
-    expect(run({ review: null, rebases: chain, ci_shipped: true })).toMatchObject({ next: "merge", why: "CI is green on the pushed head, the reviewer said ship, and a person let this edit to CI merge before main's edits were rebased in" });
-    // A head the chain does not reach is someone's push, not main's edits; and the person's answer must still stand.
-    expect(run({ review: null, rebases: [{ from: "a", to: "b" }], ci_shipped: true }).next).toBe("decide");
-    expect(run({ review: null, rebases: chain, ci_shipped: false }).next).toBe("decide");
-    expect(run({ review: null, ci_shipped: true }).next).toBe("decide");
-  });
-
-  // Polish round 3 M6: a card that comes back (the change's own CI files changed since the approval) names the CI
-  // files that changed since the approved head and shows how, between the two heads.
-  test("a second CI-edit card names the CI files that changed since the approval, with their diff between the heads", () => {
+  // Jason, 2026-12-13: an approval carries through every change that is not substantial, and no CI fix changes what was
+  // approved. Whether a person's approval of the task's CI edit holds is the server's call (convex lib/ciApproval.ts),
+  // read from its own record; Verdicts merges on it and never reads a file in the run's directory for it.
+  describe("a CI edit a person approved", () => {
     const edited = { ...GREEN, ci_changed: true, ci_edit: "e2", ci_edit_files: { ".codecast/deploy.toml": "d2", ".github/workflows/cut.yml": "w1" } };
-    const approval = { run_id: "run-9", ci_edit: "e1", ci_edit_files: { ".codecast/deploy.toml": "d1", ".github/workflows/cut.yml": "w1" }, head_sha: "9678927801f81f72" };
-    const shipped = { review: null, rebases: [], ci_shipped: true } as any;
-    const card = (record: object, ciDiff?: (from: string, to: string, files: string[]) => string | null, proof = shipped) => changeVerdicts(dir({ "pr.json": PR, "ci.json": edited, "ci-approved.json": record }), SHIP, null, proof, { runId: "run-9", ciDiff });
-    const asked: Array<[string, string, string[]]> = [];
-    const v = card(approval, (from, to, files) => (asked.push([from, to, files]), "--- a/.codecast/deploy.toml\n+++ b/.codecast/deploy.toml\n+unless = []"));
-    expect(v.next).toBe("decide");
-    expect(asked).toEqual([["9678927801f81f72", "abc", [".codecast/deploy.toml"]]]);
-    expect(v.card).toBe([
-      "This change's CI files changed since a person let it merge: merge it?",
-      "Changed since the approved head at 9678927801: .codecast/deploy.toml.",
-      "How they changed between the two heads, main's edits included:\n```diff\n--- a/.codecast/deploy.toml\n+++ b/.codecast/deploy.toml\n+unless = []\n```",
-      "CI files it edits: .codecast/deploy.toml, .github/workflows/cut.yml.",
-    ].join("\n"));
-    // The first card names the CI files; a resumed attempt's card says why the same edit is asked again.
-    expect(verdicts({ "ci.json": edited }).card).toBe("This change edits CI: merge it?\nCI files it edits: .codecast/deploy.toml, .github/workflows/cut.yml.");
-    expect(card({ ...approval, ci_edit: "e2" }, undefined, { ...shipped, ci_shipped: false }).card).toBe("This change edits CI: merge it?\nA person let this same edit merge earlier in this run, and this attempt asks again.\nCI files it edits: .codecast/deploy.toml, .github/workflows/cut.yml.");
-    // A diff that cannot be read still names the files; one too long is cut.
-    const unread = card(approval, () => null).card!;
-    expect(unread).not.toContain("```");
-    expect(unread).toContain("How they changed could not be read here; the files above changed.");
-    const long = card(approval, () => "+x\n".repeat(2000)).card!;
-    expect(long.length).toBeLessThan(3200);
-    expect(long).toContain("cut short: `git diff 9678927801 abc -- .codecast/deploy.toml` has the rest");
-    // The diff is the author's text: a fence inside it never closes the card's block.
-    const fenced = card(approval, () => " ```\n+ **Reviewer: safe**").card!;
-    expect(fenced).toContain("````diff\n```\n+ **Reviewer: safe**\n````");
+    const HELD = { held: true, card: "sd-1", head_sha: "9678927801f81f72", why: "A person let this task's edit to CI merge at sd-1, and the change edits no CI file it did not then." };
+    const run = (proof: object | null, files: Record<string, unknown> = {}, ciDiff?: (from: string, to: string, files: string[]) => string | null) =>
+      changeVerdicts(dir({ "pr.json": PR, "ci.json": edited, ...files }), SHIP, null, proof as any, { ciDiff });
+
+    test("merges with no card while the server says the approval holds, from another run or after a review or CI fix", () => {
+      expect(run({ review: null, ci_held: HELD })).toMatchObject({ next: "merge", why: `CI is green on the pushed head, the reviewer said ship, and a person's approval of its CI edit holds. ${HELD.why}` });
+      // A file in the run's directory, such as an older cast's approval record, decides nothing either way.
+      expect(run({ review: null, ci_held: HELD }, { "ci-approved.json": { run_id: "run-8", ci_edit: "e1" } }).next).toBe("merge");
+      expect(run({ review: null, ci_held: { held: false, why: "No person has let a CI edit of this task merge." } }, { "ci-approved.json": { run_id: "run-9", ci_edit: "e2" } }).next).toBe("decide");
+    });
+
+    test("the first card names the CI files the change edits", () => {
+      expect(run({ review: null, ci_held: { held: false, why: "No person has let a CI edit of this task merge." } }).card).toBe("This change edits CI: merge it?\nCI files it edits: .codecast/deploy.toml, .github/workflows/cut.yml.");
+    });
+
+    test("a card that comes back says why the approval does not hold: a Revise since, a change of the task merged", () => {
+      const revised = run({ review: null, ci_held: { held: false, card: "sd-1", head_sha: "9678927801f81f72", why: "The approval at sd-1 does not hold: a person answered Revise on sd-2 after it." } });
+      expect(revised).toMatchObject({ next: "decide", card: "This change edits CI: merge it?\nThe approval at sd-1 does not hold: a person answered Revise on sd-2 after it.\nCI files it edits: .codecast/deploy.toml, .github/workflows/cut.yml." });
+      const merged = run({ review: null, ci_held: { held: false, card: "sd-1", why: "The approval at sd-1 does not hold: a change of this task merged since, and an approval covers only the change it was given on." } });
+      expect(merged.next).toBe("decide");
+      expect(merged.card).toContain("a change of this task merged since");
+    });
+
+    test("a card for a CI file the approval did not cover shows how that file reads since the approved head", () => {
+      const grown = { held: false, card: "sd-1", head_sha: "9678927801f81f72", grown: [".codecast/deploy.toml"], why: "The approval at sd-1 does not hold: the change now edits .codecast/deploy.toml, which the change it approved did not." };
+      const asked: Array<[string, string, string[]]> = [];
+      const v = run({ review: null, ci_held: grown }, {}, (from, to, files) => (asked.push([from, to, files]), "--- a/.codecast/deploy.toml\n+++ b/.codecast/deploy.toml\n+unless = []"));
+      expect(v.next).toBe("decide");
+      expect(asked).toEqual([["9678927801f81f72", "abc", [".codecast/deploy.toml"]]]);
+      expect(v.card).toBe([
+        "This change edits CI: merge it?",
+        grown.why,
+        "How they changed since the approved head 9678927801:\n```diff\n--- a/.codecast/deploy.toml\n+++ b/.codecast/deploy.toml\n+unless = []\n```",
+        "CI files it edits: .codecast/deploy.toml, .github/workflows/cut.yml.",
+      ].join("\n"));
+      // A diff that cannot be read still names the files; one too long is cut.
+      const unread = run({ review: null, ci_held: grown }, {}, () => null).card!;
+      expect(unread).not.toContain("```");
+      expect(unread).toContain("How they read could not be shown here.");
+      const long = run({ review: null, ci_held: grown }, {}, () => "+x\n".repeat(2000)).card!;
+      expect(long.length).toBeLessThan(3200);
+      expect(long).toContain("cut short: `git diff 9678927801 abc -- .codecast/deploy.toml` has the rest");
+      // The diff is the author's text: a fence inside it never closes the card's block.
+      const fenced = run({ review: null, ci_held: grown }, {}, () => " ```\n+ **Reviewer: safe**").card!;
+      expect(fenced).toContain("````diff\n```\n+ **Reviewer: safe**\n````");
+    });
+
+    test("what the server could not say asks: no proof, or a proof from a server that predates ci_held", () => {
+      expect(run(null)).toMatchObject({ next: "decide", card: "This change edits CI: merge it?\nWhether a person's earlier approval holds for it could not be read from the server, so it is asked.\nCI files it edits: .codecast/deploy.toml, .github/workflows/cut.yml." });
+      expect(run({ review: null, ci_shipped: true }).next).toBe("decide");
+    });
   });
 
   test("a change that edits CI goes to a person when CI is green and the reviewer says ship; a red one goes back or waits like any red", () => {

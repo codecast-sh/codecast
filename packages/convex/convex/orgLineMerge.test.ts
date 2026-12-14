@@ -1,22 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { makeFakeDb, schemaIndexes } from "./testDb";
-import schema from "./schema";
+import { makeFakeDb } from "./testDb";
 import { resumeFailedRunCore } from "./failedRunResume";
 import { landAgainCore, reaskRunCore } from "./workflow_runs";
 import { restartRunFresh } from "./lineTrial";
 import { MERGE_AUTHORITY_ID, checkMergeCore, clearForMergeCore, mergeAllowance, performSetLineMerge, prUrlFromEvidence, mergeProofCore, recordCiVerdictCore, recordMergeCore, recordReviewVerdictCore, recordRunLandingCore, recordRunPrCore, recordStationRebaseCore } from "./orgLineMerge";
 import { lineOfRole } from "./orgRoles";
+import { DAY, HEAD, HOST, NOW, TEAM, card, solo } from "./orgLineMerge.testkit";
 
 // The line's merge step on the server (the-line.md L12): the allowance read
 // from the role row, the switch a person flips, and the record after a merge.
 
-const HOST = "u".repeat(31) + "h";
-const TEAM = "teams_acme" as any;
 const ROLE = "org_roles_growth";
 const STANDING = "conversations_standing";
-const NOW = Date.now();
-const DAY = 86_400_000;
-const HEAD = "a".repeat(40);
 
 const grant = (over: Record<string, any> = {}) => ({ id: MERGE_AUTHORITY_ID, kind: "write", label: "Merge", limit: { per_day: 2 }, granted_by: HOST, granted_at: NOW - DAY, ...over });
 
@@ -145,51 +140,8 @@ describe("recordMergeCore", () => {
 // A run no role is behind merges on a person's word (orgLineMerge.personAuthorized): a Ship on a card of the task,
 // or the stamp a script station of its own graph wrote (clearForMergeCore) in its current attempt.
 describe("a merge no role is behind", () => {
-  function solo(opts: { indexes?: boolean } = {}) {
-    const tables: Record<string, any[]> = {
-      users: [{ _id: HOST, name: "Host", email: "host@x.ai" }],
-      team_memberships: [{ _id: "m1", user_id: HOST, team_id: TEAM, role: "admin", joined_at: 1 }],
-      teams: [{ _id: TEAM, name: "Acme", features: { org: true } }],
-      org_roles: [], anchors: [],
-      conversations: [
-        { _id: "conversations_hand", session_id: "hand", user_id: HOST, team_id: TEAM, status: "active", title: "Implement", agent_type: "claude_code", message_count: 1, updated_at: NOW, owner_device_id: "dev" },
-        { _id: "conversations_rev", short_id: "jx7revw", session_id: "rev-agent-uuid", user_id: HOST, team_id: TEAM, status: "active", title: "Review", agent_type: "claude_code", message_count: 1, updated_at: NOW },
-      ],
-      tasks: [{ _id: "tasks_1", short_id: "ct-7", title: "Add the thing", status: "open", user_id: HOST, team_id: TEAM, workspace: `team:${TEAM}`, created_at: 1, updated_at: 1 }],
-      // The composed graph the runner pushed at start: CI and Intent gate are script stations, the rest are sessions';
-      // CI and the reviewer both lead to the gate.
-      workflows: [{ _id: "workflows_change", user_id: HOST, name: "change", slug: "change", edges: [
-        { from: "ci", to: "verdicts" }, { from: "review__review", to: "verdicts" }, { from: "verdicts", to: "intent_gate" },
-      ], nodes: [
-        { id: "ci", label: "CI", shape: "parallelogram", type: "command", script: "cast flow ci --pr 5 --dir \"$run_dir\"" },
-        { id: "review__review", label: "Review", shape: "box", type: "agent", reviewer: true },
-        { id: "verdicts", label: "Verdicts", shape: "tripleoctagon", type: "fanin" },
-        { id: "intent_gate", label: "Land without asking?", shape: "parallelogram", type: "command", script: "bun gate.ts" },
-        { id: "fix_review", label: "Address review", shape: "box", type: "agent", backend: "subject" },
-        { id: "implement", label: "Implement", shape: "box", type: "agent" },
-        { id: "rebase", label: "Rebase", shape: "parallelogram", type: "command", script: "@line/rebase.sh" },
-      ] }],
-      workflow_runs: [{ _id: "workflow_runs_1", user_id: HOST, task_id: "tasks_1", workflow_id: "workflows_change", primary_conversation_id: "conversations_hand", status: "running", workspace: `team:${TEAM}`, team_id: TEAM, runner_device: "dev",
-        ci_verdict: { node_id: "ci", green: true, head_sha: HEAD, at: NOW, attempt: NOW },
-        review_verdict: { node_id: "review__review", verdict: "ship", head_sha: HEAD, round: "r1", at: NOW, attempt: NOW },
-        current_node_id: "intent_gate", node_statuses: [
-          { node_id: "ci", status: "completed", outcome: "success", completed_at: NOW },
-          { node_id: "review__review", status: "completed", outcome: "success", session_id: "rev", completed_at: NOW },
-          { node_id: "intent_gate", status: "running" },
-        ], created_at: NOW, updated_at: NOW }],
-      session_decisions: [], projects: [], daemon_commands: [], managed_sessions: [],
-      task_comments: [], pending_messages: [], org_role_history: [], org_changes: [], docs: [], counters: [], thread_reads: [], entity_subscriptions: [],
-    };
-    const db = makeFakeDb(tables, opts.indexes ? { indexes: schemaIndexes(schema as any) } : {});
-    const ctx: any = { db, scheduler: { runAfter: async () => {} } };
-    return { ctx, tables, run: () => tables.workflow_runs[0] };
-  }
-  // A gate card on the task, answered Ship by the host unless the test says otherwise.
-  const card = (id: string, over: Record<string, any> = {}) => ({
-    _id: id, short_id: id.replace("_", "-"), task_id: "tasks_1", status: "answered", answer_index: 0, options: [{ label: "Ship" }, { label: "Revise" }, { label: "Drop" }],
-    answered_by: { kind: "user", id: HOST }, created_at: NOW - DAY, resolved_at: NOW - DAY, user_id: HOST, conversation_id: "conversations_hand", session_id: "hand", question: "Ship?", blocking: true, ...over,
-  });
-  const merged = { run_id: "workflow_runs_1", sha: "abc123def456", branch: "codecast/line-ct-7", into: "main" };
+  // solo() and card() (orgLineMerge.testkit.ts): one change-flow run, and a gate card on its task answered Ship.
+  const merged ={ run_id: "workflow_runs_1", sha: "abc123def456", branch: "codecast/line-ct-7", into: "main" };
   const check = (ctx: any) => checkMergeCore(ctx, HOST as any, "workflow_runs_1");
   const clear = (ctx: any, why = "founder-intent read: ship", head_sha = HEAD) => clearForMergeCore(ctx, HOST as any, { run_id: "workflow_runs_1", why, head_sha }, NOW + 1);
 
@@ -437,12 +389,12 @@ describe("a merge no role is behind", () => {
   test("merge proof: the runner reads this attempt's reviewed head and rebase links, nothing older and nobody else", async () => {
     const s = solo();
     Object.assign(s.run(), { station_rebases: [{ from: "1".repeat(40), to: "2".repeat(40), at: NOW, attempt: NOW - 1 }, { from: HEAD, to: "c".repeat(40), at: NOW, attempt: NOW }] });
-    expect(await mergeProofCore(s.ctx, HOST as any, "workflow_runs_1")).toEqual({ review: { verdict: "ship", head_sha: HEAD, node_id: "review__review" }, rebases: [{ from: HEAD, to: "c".repeat(40) }], ci_shipped: false });
+    expect(await mergeProofCore(s.ctx, HOST as any, "workflow_runs_1")).toMatchObject({ review: { verdict: "ship", head_sha: HEAD, node_id: "review__review" }, rebases: [{ from: HEAD, to: "c".repeat(40) }], ci_shipped: false });
     // A person's Ship on the run's own card in this attempt: the change flow asks nobody again for the same CI edit.
     s.tables.session_decisions.push(card("session_decisions_1", { workflow_run_id: "workflow_runs_1", resolved_at: NOW + 1 }));
     expect(await mergeProofCore(s.ctx, HOST as any, "workflow_runs_1")).toMatchObject({ ci_shipped: true });
     s.run().visits_reset_at = NOW + 2;
-    expect(await mergeProofCore(s.ctx, HOST as any, "workflow_runs_1")).toEqual({ review: null, rebases: [], ci_shipped: false });
+    expect(await mergeProofCore(s.ctx, HOST as any, "workflow_runs_1")).toMatchObject({ review: null, rebases: [], ci_shipped: false });
     await expect(mergeProofCore(s.ctx, "users_someone" as any, "workflow_runs_1")).rejects.toThrow("Only the run's own runner");
   });
 
@@ -498,7 +450,7 @@ describe("a merge no role is behind", () => {
     await expect(land(SQUASH)).rejects.toThrow("is not a running script station");
   });
 
-  test("a change that edits CI clears only once a person answered Ship on this run's own card in this attempt", async () => {
+  test("with no list of the CI files it edits, a change that edits CI clears only once a person answered Ship on this run's own card in this attempt", async () => {
     const refusal = "this change edits CI; a person must answer Ship on this run's card";
     const flagged = solo();
     flagged.run().ci_verdict.ci_changed = true;
