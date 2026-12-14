@@ -37,7 +37,44 @@ export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: R
   await ctx.db.patch(task._id, patch);
   if (task.originating_conversation_id) await refreshArmedTriggerKind(ctx, task.originating_conversation_id);
   const next = { ...task, ...patch };
+  await followShepherdTrigger(ctx, task, next.status);
   if (("run_at" in patch || "status" in patch) && next.status === "scheduled") await scheduleProjectFire(ctx, next, next.run_at);
+}
+
+/** A trigger in one of these states never fires again unless a person or a restore re-arms it. */
+export function triggerSpent(status: string): boolean {
+  return status === "completed" || status === "failed" || status === "cancelled";
+}
+
+// A pull request is shepherded only while its trigger can fire: a cancel, a
+// kill or a spent retry turns shepherding off, and re-arming that same trigger
+// turns it back on.
+async function followShepherdTrigger(ctx: TaskCtx, task: Doc<"agent_tasks">, status: string): Promise<void> {
+  const home = task.originating_conversation_id;
+  if (!home || task.event_filter?.event_type !== "pr_shepherd") return;
+  if (triggerSpent(task.status) === triggerSpent(status)) return;
+  const prs: Doc<"pull_requests">[] = await ctx.db
+    .query("pull_requests")
+    .withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", home))
+    .collect();
+  const pr = prs.find((row) => row.shepherd_task_id === task._id);
+  if (pr) await ctx.db.patch(pr._id, { shepherd_enabled: !triggerSpent(status) && pr.state === "open" });
+}
+
+/**
+ * Keep the trigger on the session that shepherds the pull request. Left on the
+ * earlier one, its wakes go there and killing that session cancels it.
+ */
+export async function moveShepherdTask(ctx: TaskCtx, task: Doc<"agent_tasks">, conversationId: Id<"conversations">): Promise<void> {
+  if (String(task.originating_conversation_id) === String(conversationId)) return;
+  const conversation = await ctx.db.get(conversationId);
+  if (!conversation) return;
+  await patchTask(ctx, task, {
+    originating_conversation_id: conversationId,
+    user_id: conversation.user_id,
+    project_path: conversation.project_path,
+  });
+  await refreshArmedTriggerKind(ctx, conversationId);
 }
 
 /** A project trigger whose runs are turns in the project's main session: the
