@@ -25,7 +25,9 @@ export function genCommentId(): string {
 
 // Create a pending comment anchored to a block (quote = full block) or a
 // sub-selection (quote = highlighted text), make its message the review target,
-// and open its note editor focused. Returns the new comment id.
+// and open its note editor focused. Returns the comment's id: quoting words
+// already in the batch reopens that quote rather than adding a second copy,
+// which would show as two chips and go out twice on send.
 export function createReviewComment(
   conversationId: string,
   messageId: string,
@@ -33,6 +35,13 @@ export function createReviewComment(
   quote: string,
 ): string {
   const s = useInboxStore.getState();
+  const have = (s.reviewComments[conversationId] ?? []).find((c) =>
+    c.messageId === messageId && c.blockIndex === blockIndex && c.quote === quote && !c.image && !c.page && !c.proposal);
+  if (have) {
+    s.setReviewTarget(messageId, blockIndex);
+    s.setReviewEditingId(have.id);
+    return have.id;
+  }
   const id = genCommentId();
   // The quote is committed at once (it shows up as a chip in the rail and a
   // row in the batch tray) and the note editor opens on it right away, since a
