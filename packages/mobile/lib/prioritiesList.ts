@@ -160,7 +160,7 @@ export function standingOf(row: Pick<PriorityRow, 'status' | 'snoozed_until'>, n
 /**
  * The priority's ⋯ (web's PriorityMenu): who placed it, then for the owner
  * Rename and the verbs for where it stands (open: the moves, which stand in
- * for web's drag, Snooze…, Defer, Stash, Mark done, Close, Merge into…; sleeping: Wake now, Close; stashed or
+ * for web's drag, Snooze…, Stash, Mark done, Close, Merge into…; sleeping: Wake now, Close; stashed or
  * quiet: Restore, Close; done or closed: Restore, Hide from timeline), Clear
  * finished… when `ui` offers it (never on a stashed one, as on web) and
  * New session; Open and Copy link for anyone. `own` is the owner's active
@@ -183,7 +183,6 @@ export function priorityMenu(row: PriorityRow, own: readonly PriorityRow[], writ
       if (rank != null && count > 1) items.push({ label: 'Move to #…', icon: 'hash', onPress: ui.moveTo });
       items.push(
         { label: 'Snooze…', icon: 'clock', onPress: ui.snooze },
-        { label: 'Defer', icon: 'chevrons-down', onPress: () => writes.defer(id) },
         { label: 'Stash', icon: 'archive', onPress: () => writes.setAside(id) },
         { label: 'Mark done', icon: 'check', onPress: () => writes.markDone(id) },
         close,
