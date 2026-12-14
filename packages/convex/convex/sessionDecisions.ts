@@ -1303,10 +1303,14 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     const joined = stack ? await joinStack(ctx, stack, existing as any, now) : {};
     const followed = await followOptions(ctx, existing as DecisionRow, args.options, now);
     const queue = !!given || (!hears && routed.trial !== "owner");
+    // A teammate's card reaching a new area owner is told through noticeAreaOwner (its own switch), as at a first ask.
+    const inQueue = (await ctx.db.query("decision_inbox").withIndex("by_decision", (q: any) => q.eq("decision_id", existing._id)).collect()).map((r: any) => String(r.user_id));
+    const byArea = !given && !!areaOwner && String(areaOwner) !== String(conversation.user_id);
+    const newOwner = byArea && !inQueue.includes(String(areaOwner)) ? areaOwner! : undefined;
     await ctx.db.patch(existing._id, {
       ...followed,
       // Asked again with readers: a new version, read again before anyone is asked.
-      ...(checked ? { ...nextReadFields(existing, undefined), held_delivery: { queue, announce: true, carried: false } } : {}),
+      ...(checked ? { ...nextReadFields(existing, undefined), held_delivery: { queue, announce: !byArea, carried: false, ...(newOwner ? { area_owner: newOwner } : {}) } } : {}),
       options: args.options,
       context_md: args.context_md,
       report_slug: args.report_slug,
@@ -1332,8 +1336,9 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       session_title: conversation.title,
       project_path: conversation.project_path,
     });
-    if (!checked) await syncDecisionInbox(ctx, existing._id, given ?? people, now, queue);
+    if (!checked) await syncDecisionInbox(ctx, existing._id, given ?? people, now, queue, { announce: !byArea });
     const updated = await ctx.db.get(existing._id);
+    if (!checked && queue && newOwner && updated) await noticeAreaOwner(ctx, newOwner, updated, conversation.user_id);
     if (updated) await refreshHolder(ctx, updated, now);
     if (!checked) await escalateIfWaitedOn(ctx, existing._id, now);
     return {
