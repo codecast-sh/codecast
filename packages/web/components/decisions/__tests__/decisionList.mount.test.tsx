@@ -154,3 +154,16 @@ test("Every flow narrows the page to the flows' decisions, rows and owners uncha
   expect([sd1.querySelector("[data-decision-reach]")?.textContent, sd1.querySelector("[data-decision-findings]")?.textContent]).toEqual(["3", "12"]);
   await m.unmount();
 });
+
+test("a search finds a decision on another tab, not only the open one (ct-111185)", async () => {
+  // Mine is the default tab and holds only sd-3; sd-4 belongs to Sam and lives on Team.
+  search = new URLSearchParams("");
+  const m = await mount(<DecisionsList />);
+  expect(rows()).toEqual(["sd-3@user:u1"]);
+  await click(host.querySelector("button[aria-label='Search']"));
+  const input = host.querySelector<HTMLInputElement>("input[placeholder='Search...']")!;
+  const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => { setter.call(input, "Question d4"); input.dispatchEvent(new dom.window.Event("input", { bubbles: true })); });
+  expect(rows().map((r) => r.split("@")[0])).toContain("sd-4");
+  await m.unmount();
+});
