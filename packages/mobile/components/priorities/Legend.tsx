@@ -27,14 +27,16 @@ function Row({ icon, word }: { icon: ReactNode; word: string }) {
 
 const Head = ({ children }: { children: string }) => <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.head}>{children.toUpperCase()}</RNText>;
 
+const TRIGGER_SLOP = { top: 7, bottom: 7, left: 6, right: 6 };
+
 /** The ⓘ, a 44pt press, and the sheet it opens. */
 export function Legend() {
   const Theme = useTheme();
   const [open, setOpen] = useState(false);
   return (
     <>
-      <TouchableOpacity onPress={() => setOpen(true)} style={styles.trigger} accessibilityRole="button" accessibilityLabel="What the icons mean" testID="priorities-legend">
-        <Feather name="info" size={17} color={Theme.textDim} />
+      <TouchableOpacity onPress={() => setOpen(true)} style={styles.trigger} hitSlop={TRIGGER_SLOP} activeOpacity={0.7} accessibilityRole="button" accessibilityLabel="What the icons mean" testID="priorities-legend">
+        <Feather name="info" size={16} color={Theme.textMuted} />
       </TouchableOpacity>
       <BottomSheet visible={open} onClose={() => setOpen(false)}>
         <RNText style={styles.title}>What the icons mean</RNText>
@@ -60,7 +62,8 @@ export function Legend() {
 }
 
 const styles = themedStyles((Theme) => StyleSheet.create({
-  trigger: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  // A header icon's box (components/nav/ScreenHeader), its press reaching 44pt.
+  trigger: { width: 32, height: 30, marginRight: -6, alignItems: 'center', justifyContent: 'center' },
   title: { fontSize: 16, fontWeight: '600', color: Theme.text, paddingHorizontal: 20, paddingTop: 4, paddingBottom: 8 },
   scroll: { maxHeight: 620 },
   body: { paddingHorizontal: 20, paddingBottom: 8 },

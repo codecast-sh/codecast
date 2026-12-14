@@ -332,6 +332,10 @@ export default defineSchema({
       // you). Absent reads as the `mention` switch they used to ride
       // (shared decisionPushOn), so no backfill is needed.
       decision: v.optional(v.boolean()),
+      // A teammate's decision shared out to this person because they cover its
+      // project (decision_assigned). Absent reads as `decision`
+      // (shared decisionAreasPushOn).
+      decision_areas: v.optional(v.boolean()),
     })),
     // Cooldown stamp for the email digest — at most one digest per cooldown
     // window, and items created before this stamp are never re-emailed.

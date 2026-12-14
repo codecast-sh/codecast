@@ -51,7 +51,21 @@
 /* Where the page sits (components/nav/PlaceCrumbs) gives way first on a
  * phone-width pane: the back control before it still names where it goes. */
 @container (max-width: 480px) {
-  [data-cc-page-head] [data-cc-place-crumbs] {
+  [data-cc-page-head] [data-cc-place-crumbs],
+  [data-cc-page-lead] > [data-cc-back-divider] {
     display: none;
   }
+}
+
+/* A header whose name has a line of its own (titleLine) shares its first line
+ * between the way back and the actions; the lead is the container that rule
+ * above reads, so the place gives way once the lead itself runs short. */
+[data-cc-page-lead] {
+  container-type: inline-size;
+}
+
+/* There the way back's hairline divides it from the place alone: with no
+ * place after it (none to name, or given way above), it goes too. */
+[data-cc-page-lead] > [data-cc-back-divider]:last-child {
+  display: none;
 }
