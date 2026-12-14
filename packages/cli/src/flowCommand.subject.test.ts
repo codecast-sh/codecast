@@ -4,7 +4,7 @@
 // shell, the session that owns the task is.
 import { describe, expect, test } from "bun:test";
 import { landedOutput } from "./flowCommand";
-import { callingSubject } from "./flowRunSubject";
+import { callingSubject, changeTitleOf } from "./flowRunSubject";
 import { changeReturnWords } from "./workflow/flowChangeFile";
 
 const FULL = "jx756fbmcg1nk6fckmvf4xvhsh8hj4bw";
@@ -43,6 +43,17 @@ describe("callingSubject", () => {
   test("a subagent's run, or --no-subject, has none: the session the task's change came from does not stand in", async () => {
     const madeBy = { short_id: "ct-9", change_session: { short_id: "jx756fb", conversation_id: FULL } };
     expect(await callingSubject({ cliPost: async () => madeBy }, false, "ct-9")).toBeUndefined();
+  });
+});
+
+// A change run with --task landed as "feat(cli): recover lost work", its session's title, not its task's (Dec 13).
+describe("changeTitleOf", () => {
+  const post = (task: any, session: any) => async (route: string) => (route === "/cli/work/get" ? task : { sessions: [session] });
+  test("a session's change on a task is named for the task, else for the session", async () => {
+    const session = { id: FULL, title: "Recover lost work" };
+    expect(await changeTitleOf("ct-9", FULL, { cliPost: post({ short_id: "ct-9", title: "Level the checkout at Land" }, session) })).toBe("Level the checkout at Land");
+    expect(await changeTitleOf(undefined, FULL, { cliPost: post(null, session) })).toBe("Recover lost work");
+    expect(await changeTitleOf("ct-9", FULL, { cliPost: async (route) => { if (route === "/cli/work/get") throw new Error("down"); return { sessions: [session] }; } })).toBe("Recover lost work");
   });
 });
 
