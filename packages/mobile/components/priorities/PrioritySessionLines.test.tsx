@@ -2,8 +2,8 @@
 // look; ct-110189), drawn over host stand-ins for React Native: its open card
 // line, yellow, opening the decision's screen, only while it has one; its done
 // line, led by the session's state while it has one to show and by the flag
-// while it sleeps, opening the session's native screen; a teammate's done
-// line led by the flag, opening nothing; and the priority screen's Open
+// while it sleeps, on one line, opening the priority's screen; a teammate's
+// done line led by the flag, opening it too; and the priority screen's Open
 // session, only when a session runs it for the reader.
 import { afterEach, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
@@ -72,34 +72,37 @@ describe("its owner's row", () => {
     expect(r.root.findAll((n) => typeof n.props.testID === 'string' && n.props.testID.startsWith('priorities-session-card-'))).toHaveLength(0);
   });
 
-  test("its done line is led by the session's state while it shows one, and opens the session's screen", () => {
+  test("its done line is led by the session's state while it shows one, on one line, and opens the priority's screen", () => {
     const r = render(<lines.PrioritySessionLines row={own} session={session('needs_you')} />);
     const [done] = byId(r.root, 'priorities-done-line-pri-1');
     expect(textOf(done)).toBe(DONE_WHEN);
+    // One line: the priority screen holds it whole.
+    expect(done.findByType('Text' as any).props.numberOfLines).toBe(1);
     expect(done.type).toBe('TouchableOpacity');
     expect(done.findByType('SessionStatusMark' as any).props.status).toBe('needs_you');
     press(done);
-    expect(pushed).toEqual([`/session/${SESSION}`]);
+    expect(pushed).toEqual(['/priority/pri-1']);
   });
 
-  test('while its session sleeps, the flag leads it (never the work\'s moon), muted, and it still opens the session', () => {
+  test('while its session sleeps, the flag leads it (never the work\'s moon), muted, and it still opens the priority', () => {
     const r = render(<lines.PrioritySessionLines row={own} session={session('dormant')} />);
     const [done] = byId(r.root, 'priorities-done-line-pri-1');
     expect(done.findAllByType('SessionStatusMark' as any)).toHaveLength(0);
     expect(done.findByType('Feather' as any).props.name).toBe('flag');
     expect(JSON.stringify(done.findByType('Text' as any).props.style)).toContain('color:textMuted');
     press(done);
-    expect(pushed).toEqual([`/session/${SESSION}`]);
+    expect(pushed).toEqual(['/priority/pri-1']);
   });
 });
 
 describe("anyone else's row", () => {
-  test('a teammate reads the done condition led by the flag, opening nothing, and no card', () => {
+  test('a teammate reads the done condition led by the flag, opening the priority, and no card', () => {
     setCards([CARD]);
     const r = render(<lines.PrioritySessionLines row={own} />);
     const [done] = byId(r.root, 'priorities-done-line-pri-1');
-    expect(done.type).toBe('View');
     expect(done.findByType('Feather' as any).props.name).toBe('flag');
+    press(done);
+    expect(pushed).toEqual(['/priority/pri-1']);
     expect(r.root.findAll((n) => typeof n.props.testID === 'string' && n.props.testID.startsWith('priorities-session-card-'))).toHaveLength(0);
   });
 

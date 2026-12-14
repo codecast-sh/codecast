@@ -2,9 +2,10 @@
 // (design doc pl-1202, Approved look): its session's open card, yellow, which
 // opens in place to be answered; then its done condition, led by the
 // session's state while it has one to show and by the done condition's flag
-// while it sleeps (lib/priorityList doneLineMark), lighter than the work, and
-// opening the session. A teammate reads the done condition alone, led by the
-// flag: they are not told the session. The work follows, as for any priority.
+// while it sleeps (lib/priorityList doneLineMark), lighter than the work, on
+// one line, opening the priority's page (the title opens the session). A
+// teammate reads the done condition alone, led by the flag: they are not told
+// the session. The work follows, as for any priority.
 import { useState } from "react";
 import Link from "next/link";
 import { CircleHelp, Flag } from "lucide-react";
@@ -14,6 +15,7 @@ import { SessionStatusMark } from "../inbox/SessionStatusMark";
 import { DecisionCompactCard } from "../decisions/DecisionCompactCard";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { doneLineMark, openCardIdOf, type PrioritySessionLine } from "../../lib/priorityList";
+import { priorityHref } from "../../lib/priorities";
 import { cn } from "../../lib/utils";
 
 const LINE = "-mx-1.5 flex min-h-7 min-w-0 items-start gap-x-2 rounded-control px-1.5 py-1 text-left text-ui leading-5 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:py-3";
@@ -48,21 +50,19 @@ function CardLine({ decision }: { decision: SessionDecisionItem }) {
 }
 
 /**
- * The done line: the done condition, led by its session's state or the flag
- * (doneLineMark), in the work's muted weight. On its owner's row it opens the
- * session, so a "needs you" there is never a line that cannot be acted on.
+ * The done line: the done condition on one line, cut with an ellipsis, led by
+ * its session's state or the flag (doneLineMark), in the work's muted weight.
+ * It opens the priority's page, which holds the condition whole; the title
+ * opens the session, so a "needs you" here is one click from acting on it.
  */
-function DoneLine({ doneWhen, session }: { doneWhen: string; session?: PrioritySessionLine }) {
+function DoneLine({ shortId, doneWhen, session }: { shortId: string; doneWhen: string; session?: PrioritySessionLine }) {
   const mark = doneLineMark(session);
-  const body = (
-    <>
+  return (
+    <Link href={priorityHref(shortId)} data-done-line data-session-state={session?.mark} data-opens="page" className={cn(LINE, "text-sol-text-muted hover:bg-sol-bg-alt/60")}>
       <span className={GLYPH}>{mark === "flag" ? <Flag aria-hidden data-done-flag className="size-3.5 text-sol-text-dim" /> : <SessionStatusMark status={mark} size={12} />}</span>
-      <span className="min-w-0 break-words">{doneWhen}</span>
-    </>
+      <span data-done-text title={doneWhen} className="min-w-0 truncate">{doneWhen}</span>
+    </Link>
   );
-  return session
-    ? <Link href={session.href} data-done-line data-session-state={session.mark} data-opens="session" className={cn(LINE, "text-sol-text-muted hover:bg-sol-bg-alt/60")}>{body}</Link>
-    : <div data-done-line className={cn(LINE, "text-sol-text-muted")}>{body}</div>;
 }
 
 function OwnCardLine({ sessionId }: { sessionId: string }) {
@@ -71,13 +71,13 @@ function OwnCardLine({ sessionId }: { sessionId: string }) {
 }
 
 /** Both lines, each only when it has something to say; nothing for a priority no session runs. */
-export function PrioritySessionLines({ row, session }: { row: Pick<PriorityRow, "session_run" | "done_when">; session?: PrioritySessionLine }) {
+export function PrioritySessionLines({ row, session }: { row: Pick<PriorityRow, "short_id" | "session_run" | "done_when">; session?: PrioritySessionLine }) {
   if (!row.session_run) return null;
   if (!session && !row.done_when) return null;
   return (
     <div data-session-lines>
       {session && <OwnCardLine sessionId={session.id} />}
-      {row.done_when && <DoneLine doneWhen={row.done_when} session={session} />}
+      {row.done_when && <DoneLine shortId={row.short_id} doneWhen={row.done_when} session={session} />}
     </div>
   );
 }

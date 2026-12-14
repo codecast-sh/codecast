@@ -3,7 +3,8 @@
 // with the day under each, then every item (its sessions, tasks and plans,
 // best first, then its low-priority tasks as quiet lines, then its completed
 // ones as the Completed timeline; components/priorities/Items), and the
-// owner's corrections to the pass. On its owner's screen of a priority its
+// owner's corrections to the pass. Its done condition shows whole under the
+// title (the list's done line holds one line of it). On its owner's screen of a priority its
 // own session runs, Open session under the title opens that session's
 // screen. The header's line, beside "‹ Priorities",
 // carries the owner's New session and the priority's ⋯ (Rename, the verbs for
@@ -68,6 +69,7 @@ export default function PriorityScreen() {
 }
 
 function PriorityBody({ row }: { row: PriorityView }) {
+  const Theme = useTheme();
   const now = useCoarseNow(30_000);
   const days = useMemo(() => lastDays(LIST_DAYS, now), [now]);
   const todayIndex = days.indexOf(localDayKey(now));
@@ -105,6 +107,13 @@ function PriorityBody({ row }: { row: PriorityView }) {
             {pending && <PendingMark />}
           </RNView>
         )}
+
+        {row.done_when ? (
+          <RNView style={styles.doneWhen} testID="priority-done-when">
+            <RNView style={styles.doneFlag}><Feather name="flag" size={12} color={Theme.textDim} /></RNView>
+            <RNText style={styles.doneText}>{row.done_when}</RNText>
+          </RNView>
+        ) : null}
 
         {model.session ? <RNView style={styles.openSession}><OpenSessionButton session={model.session} /></RNView> : null}
 
@@ -144,6 +153,10 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   dim: { fontSize: 12, color: Theme.textMuted, fontVariant: ['tabular-nums'] },
   items: { marginTop: Spacing.md },
   openSession: { marginBottom: Spacing.md },
+  // Its done condition whole, as the list's done line is led: the flag, then the words, wrapping.
+  doneWhen: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginBottom: Spacing.md },
+  doneFlag: { width: 16, height: 20, alignItems: 'center', justifyContent: 'center' },
+  doneText: { flex: 1, minWidth: 0, fontSize: 14.5, lineHeight: 20, color: Theme.textMuted },
   correction: { gap: 2, paddingHorizontal: Spacing.md, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Theme.bgHighlight },
   correctionText: { fontSize: 14.5, color: Theme.text, lineHeight: 20 },
 }));
