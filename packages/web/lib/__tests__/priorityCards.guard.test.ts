@@ -57,6 +57,7 @@ const CLASSIFIED: Record<string, Kind> = {
   "components/conversation/HostedApprovalCard.tsx:HostedApprovalCard": { ignores: "a hosted session's permission ask, never a decide row" },
   "components/conversation/PermissionAsk.tsx:PermissionAskCard": { ignores: "a session's permission ask, never a decide row" },
   "components/conversation/blocks/castBlocks.tsx:CastDecideBlock": { ignores: "a `cast decide` the session ran itself; a pass's card is never asked from a transcript" },
+  "components/decisions/DecisionDocument.tsx:DecisionNext": { ignores: "picks the next item in the person's queue, where a card belongs; a card has a decisionId, so it opens as its own decision, never as its session" },
   "components/decisions/DecisionAnswering.tsx:useDecisionAnswering": { ignores: "answers the decision on screen; for a card that is the card's own answer" },
   "components/decisions/DecisionQueueList.tsx:DecisionQueueList": { ignores: "decide rows group through groupDecisions (decisionScopeKey files a card under Priorities); its conversationId list is terminal asks" },
   "components/decisions/InboxDecisionQueue.tsx:QueueCard": { ignores: "one asking session's card; InboxDecisionQueue draws a priority card on its own row and never hands one to it" },
