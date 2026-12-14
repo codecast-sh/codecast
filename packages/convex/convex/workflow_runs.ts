@@ -53,6 +53,7 @@ import { isPriorityCard } from "./lib/priorityCardAccess";
 import { workspaceOfArgs } from "./lib/workspaceArg";
 import { checkVerdictOf, shipTrackOf } from "./lib/shipTrack";
 import { isFlowStop } from "./flowStops";
+import { machineDeathOf } from "@codecast/shared/contracts/lineWords";
 
 export { withAgentSessions };
 
@@ -1378,6 +1379,8 @@ export const updateProgress = mutation({
       if (taskId) await settleRunTask(ctx, { ...run, node_statuses: nodeStatuses }, args.run_status, args.fail_reason, now);
       // A stop exit files the stop, which may make an incident of it (flowStops.ts), in its own transaction.
       if (args.run_status === "failed" && isFlowStop(args.fail_reason)) await ctx.scheduler.runAfter(0, internal.flowStops.recordStop, { run_id: args.run_id });
+      // A run its machine killed resumes itself where it died (machineDeaths.ts), in its own transaction.
+      if (args.run_status === "failed" && machineDeathOf(args.fail_reason)) await ctx.scheduler.runAfter(0, internal.machineDeaths.noteMachineDeath, { run_id: args.run_id });
 
       if (planId) {
         const planUpdates: Record<string, any> = { updated_at: now };
@@ -1792,6 +1795,8 @@ export const liveRunsForDevice = mutation({
       runs.push(...rows.filter((r) => r.user_id === auth.userId).map((r) => ({ run_id: r._id, status: r.status, current_node_id: r.current_node_id ?? null, updated_at: r.updated_at, restart_at: r.restart_runner_at ?? null })));
     }
     const failed = await failStrandedPendingRuns(ctx, auth.userId, Date.now());
+    // A run no runner started is its machine's death, so it starts again by itself (machineDeaths.ts).
+    for (const runId of failed) await ctx.scheduler.runAfter(0, internal.machineDeaths.noteMachineDeath, { run_id: runId as Id<"workflow_runs"> });
     return { runs, failed };
   },
 });

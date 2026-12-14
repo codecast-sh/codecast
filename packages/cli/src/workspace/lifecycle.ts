@@ -13,6 +13,7 @@
  *   7. Create git worktree + branch
  *   8. Copy gitignored files; symlink setup.share directories
  *   9. Run setup (install → generate → migrate)
+ *      Steps 7 to 9 hold one place in the machine's materialize slot (materializing below).
  *  10. Run after-create hook
  *  11. Validate contract; persist state = "ready" | "broken"
  *  12. Return Workspace
@@ -21,6 +22,7 @@
 import { execFileAsync, execSync } from "../proc.js";
 import { execFileSync } from "../proc.js";
 import { execFileSyncToFile, execFileToFile, halfMadeWorktree, ownCheckout } from "../worktreeLegacy.js";
+import { takeMachineSlot } from "../machineSlot.js";
 import { randomUUID } from "node:crypto";
 import { WIP_REF_PREFIX, WIP_SNAPSHOT_SUBJECT } from "../wipSnapshot.js";
 import * as fs from "node:fs";
@@ -73,6 +75,25 @@ const BRANCH_PREFIX = "codecast/";
  */
 export const ROOT_WORKSPACE_NAME = "shared-checkout";
 
+/**
+ * Take a place in this machine's materialize slot (machineCaps.ts, default 2) for making `what`: a checkout and its
+ * setup install are tens of thousands of small writes, and six at once pinned a 3,000 IOPS volume while two on a Mac
+ * froze the daemon's own renames for seconds (Dec 14). Every process that makes a worktree here (cast ws acquire, a
+ * line run's tree, a merge scratch tree, the warm pool, the daemon) comes through this file, so the cap holds across
+ * all of them. Waiters start in turn, and one that waits says so once on stderr. A holder that dies frees its place
+ * (lockFile.ts acquireFileSlot). No signal handlers: a flow runner's own must run first, and the exit listener and
+ * the dead-pid reclaim give the place back.
+ */
+async function materializing(what: string): Promise<() => void> {
+  const slot = await takeMachineSlot("materialize", {
+    what,
+    signals: false,
+    onWait: (why) => process.stderr.write(`waiting to make ${what}: ${why}; it starts in turn when one frees (cast slot ls lists them)\n`),
+  });
+  if (!slot.release) throw new Error(`could not make ${what}: ${slot.why}`);
+  return slot.release;
+}
+
 export interface AcquireResult {
   workspace: Workspace;
   /** True if the workspace was created fresh; false if attached to existing. */
@@ -100,7 +121,8 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
   if (name === ROOT_WORKSPACE_NAME) {
     throw new Error(`'${ROOT_WORKSPACE_NAME}' is reserved for the main checkout — use cast ws root`);
   }
-  await sweepTrash(path.join(repoRoot, WORKTREES_DIR));
+  // Not awaited: the trash goes at background IO priority (trash.ts), which a busy disk can hold back for minutes.
+  void sweepTrash(path.join(repoRoot, WORKTREES_DIR));
   const previous = readState(repoRoot, name);
   const savedInputRoot = previous?.env.CODECAST_WORKSPACE_INPUT_ROOT;
   const inputRoot = savedInputRoot ?? (opts.inputRoot ? fs.realpathSync(opts.inputRoot) : undefined);
@@ -236,35 +258,41 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
     // Create git worktree (or attach to existing branch if already present;
     // never with a start point, where a collision falls back to altBranch).
     const freshWorktree = !fs.existsSync(ctxBase.worktreePath);
-    const created = await createGitWorktree(repoRoot, name, branch, opts.startPoint, opts.altBranch);
-    const worktreePath = created.path;
-    ctxBase.branch = created.branch;
-    if (created.branch !== branch) {
-      // The alternate name won: record it NOW, so a failure in copy or setup
-      // leaves a record naming this worktree's own branch (release and heal
-      // act on the branch git created, never on the primary's owner).
-      writeState(repoRoot, { ...readState(repoRoot, name)!, branch: created.branch, updatedAt: new Date().toISOString() });
-    }
-    if (seed?.snapshot) {
-      // A snapshot start point: turn it back into uncommitted work at once,
-      // so the branch never points at the snapshot commit (which carries the
-      // laptop's uncommitted files) even when setup fails a moment later.
-      gitArgv(worktreePath, ["reset", "-q", "--mixed", seed.seedBase]);
-    }
+    const release = await materializing(`worktree ${name}`);
+    let created: { path: string; branch: string };
+    try {
+      created = await createGitWorktree(repoRoot, name, branch, opts.startPoint, opts.altBranch);
+      const worktreePath = created.path;
+      ctxBase.branch = created.branch;
+      if (created.branch !== branch) {
+        // The alternate name won: record it NOW, so a failure in copy or setup
+        // leaves a record naming this worktree's own branch (release and heal
+        // act on the branch git created, never on the primary's owner).
+        writeState(repoRoot, { ...readState(repoRoot, name)!, branch: created.branch, updatedAt: new Date().toISOString() });
+      }
+      if (seed?.snapshot) {
+        // A snapshot start point: turn it back into uncommitted work at once,
+        // so the branch never points at the snapshot commit (which carries the
+        // laptop's uncommitted files) even when setup fails a moment later.
+        gitArgv(worktreePath, ["reset", "-q", "--mixed", seed.seedBase]);
+      }
 
-    // Copy gitignored files from main worktree.
-    copyWorkspaceFiles(manifest, repoRoot, worktreePath, inputRoot, freshWorktree);
+      // Copy gitignored files from main worktree.
+      copyWorkspaceFiles(manifest, repoRoot, worktreePath, inputRoot, freshWorktree);
 
-    // Borrow the shared dependency directories before setup runs, so an
-    // install in the worktree finds them already there (ct-49541).
-    linkSharedDirectories(inputRoot ?? repoRoot, worktreePath, manifest.setup.share);
+      // Borrow the shared dependency directories before setup runs, so an
+      // install in the worktree finds them already there (ct-49541).
+      linkSharedDirectories(inputRoot ?? repoRoot, worktreePath, manifest.setup.share);
 
-    // Run setup commands.
-    if (!opts.skipSetup) {
-      await runSetup(manifest, worktreePath, {
-        env: buildHookEnv(ctxBase, "after-create"),
-        stream: null,
-      });
+      // Run setup commands.
+      if (!opts.skipSetup) {
+        await runSetup(manifest, worktreePath, {
+          env: buildHookEnv(ctxBase, "after-create"),
+          stream: null,
+        });
+      }
+    } finally {
+      release();
     }
 
     // No Chrome here: a workspace's browser starts only when something asks
@@ -277,7 +305,7 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
     // Validate contract and persist final state.
     const ws: Workspace = {
       name,
-      path: worktreePath,
+      path: created.path,
       branch: created.branch,
       resourceIndex: portAlloc.resourceIndex,
       manifest,
@@ -362,7 +390,12 @@ async function acquireRootCheckoutUnlocked(repoRoot: string, opts: RootCheckoutO
     if (!opts.skipSetup) {
       // The setup log goes under the state dir, not `<root>/.codecast/logs`:
       // the root is a real checkout and an untracked log would dirty it.
-      await runSetup(manifest, root, { env: initialEnv, stream: null, logDir: path.join(root, WORKSPACES_STATE_DIR, name, "logs") });
+      const release = await materializing(`the setup of ${root}`);
+      try {
+        await runSetup(manifest, root, { env: initialEnv, stream: null, logDir: path.join(root, WORKSPACES_STATE_DIR, name, "logs") });
+      } finally {
+        release();
+      }
     }
     // A browser someone started keeps running across a refresh; none starts here.
     const chrome = liveChrome(existing?.chrome);
@@ -509,22 +542,27 @@ async function healWorkspaceUnlocked(repoRoot: string, name: string): Promise<Wo
   }
   state = refreshRootBranch(repoRoot, state, { persist: true });
   setState(repoRoot, name, "creating");
-  if (!fs.existsSync(state.path) && state.startPoint && state.seedBase && name !== ROOT_WORKSPACE_NAME) {
-    await recreateSeededWorktree(repoRoot, name, state.branch, state.startPoint, state.seedBase);
+  const release = await materializing(name === ROOT_WORKSPACE_NAME ? `the setup of ${state.path}` : `worktree ${name}`);
+  try {
+    if (!fs.existsSync(state.path) && state.startPoint && state.seedBase && name !== ROOT_WORKSPACE_NAME) {
+      await recreateSeededWorktree(repoRoot, name, state.branch, state.startPoint, state.seedBase);
+    }
+    // Re-copy gitignored files (idempotent) then re-run setup. The root record
+    // copies only from a recorded input snapshot (overwriting), never from
+    // itself.
+    if (name === ROOT_WORKSPACE_NAME) {
+      const inputRoot = state.env.CODECAST_WORKSPACE_INPUT_ROOT;
+      if (inputRoot && fs.existsSync(inputRoot)) copyFiles(state.manifest, inputRoot, state.path, { log: () => {}, overwrite: true });
+    } else {
+      copyWorkspaceFiles(state.manifest, repoRoot, state.path, state.env.CODECAST_WORKSPACE_INPUT_ROOT);
+    }
+    await runSetup(state.manifest, state.path, {
+      env: state.env,
+      stream: null,
+    });
+  } finally {
+    release();
   }
-  // Re-copy gitignored files (idempotent) then re-run setup. The root record
-  // copies only from a recorded input snapshot (overwriting), never from
-  // itself.
-  if (name === ROOT_WORKSPACE_NAME) {
-    const inputRoot = state.env.CODECAST_WORKSPACE_INPUT_ROOT;
-    if (inputRoot && fs.existsSync(inputRoot)) copyFiles(state.manifest, inputRoot, state.path, { log: () => {}, overwrite: true });
-  } else {
-    copyWorkspaceFiles(state.manifest, repoRoot, state.path, state.env.CODECAST_WORKSPACE_INPUT_ROOT);
-  }
-  await runSetup(state.manifest, state.path, {
-    env: state.env,
-    stream: null,
-  });
 
   // Heal never starts a browser; a dead one's record is dropped.
   const chrome = liveChrome(state.chrome);

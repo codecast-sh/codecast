@@ -25,12 +25,12 @@ import { mailFilterAdmits } from "./lib/whiskEvents";
 import { triggerRunPrivateTo } from "./lib/personalTriggerRun";
 import { restoreToInbox } from "./inboxFilters";
 import { resurfaceViewerTriageOnPin } from "./lib/viewerTriage";
-import { configuredCloudWakeHosts, getCloudWakeHostForConversation } from "./cloudWake";
+import { configuredCloudWakeHosts, getCloudWakeHostForConversation, requestDeviceWake } from "./cloudWake";
 import { enqueuePendingMessage, reachableRole } from "./pendingMessages";
 import { roleReportsOf } from "./orgPeople";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
 import { reportWaitsWords } from "@codecast/shared/contracts/personProfile";
-import { isHostedAgentType, triggerFiringSource, triggerFiringContinues, TRIGGER_PRECHECK_MESSAGE_CHARS, normalizeThreadState, runOwnerWakeOf, runParentOf, runResultThreadOf, triggerRunFrame, formatScheduledTask, isChatTriggerEvent, isPageTriggerEvent, imessageFilterAdmits, type RoleCard, type RunOutcome, type WaitingSession } from "@codecast/shared/contracts";
+import { isHostedAgentType, triggerFiringSource, triggerFiringContinues, triggerFiringGated, describeTriggerPrecheckFailure, TRIGGER_PRECHECK_MESSAGE_CHARS, normalizeThreadState, runOwnerWakeOf, runParentOf, runResultThreadOf, triggerRunFrame, formatScheduledTask, isChatTriggerEvent, isPageTriggerEvent, imessageFilterAdmits, type RoleCard, type RunOutcome, type WaitingSession } from "@codecast/shared/contracts";
 import type { AreaChange } from "@codecast/shared/contracts/orgAreas";
 import { isOrgReviewFocusKey, type OrgReviewFocusKey } from "@codecast/shared/contracts/orgReview";
 import { findRoleEventTrigger, ROLE_NEEDS_INPUT_SPEC, roleEventSpecsFor, roleMachineAway, type RoleEventSpec } from "./lib/orgRoutine";
@@ -998,10 +998,21 @@ export const resolveTask = query({
 });
 
 // The conversation a trigger fires into from the server rather than from a
-// daemon: a hosted conversation (agent_type "codecast", whose turn engine the
-// enqueue wakes), or one a configured cloud wake host serves. Null leaves the
-// trigger to the owner's daemon (getDueTasks / claimTask).
+// daemon; null leaves the trigger to the owner's daemon (getDueTasks /
+// claimTask). Only a machine can run a precheck, so a firing one gates stays
+// with the daemon even when its session sits on a cloud host: fired from here
+// it ran ungated (tr-13060 woke its session on Dec 14 while its gate exited 1
+// on that very box). A hosted session has no machine, and the dispatcher
+// refuses its gated firings (dispatchCloudTriggers).
 async function cloudTriggerConversation(ctx: TaskCtx, task: Doc<"agent_tasks">) {
+  const conversation = await serverHomeOf(ctx, task);
+  return conversation && !isHostedAgentType(conversation.agent_type) && triggerFiringGated(task) ? null : conversation;
+}
+
+// The session a trigger's runs reach from the server: a hosted conversation
+// (agent_type "codecast", whose turn engine the enqueue wakes), or one a
+// configured cloud wake host serves.
+async function serverHomeOf(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   if (!task.originating_conversation_id) return null;
   const conversation = await ctx.db.get(task.originating_conversation_id);
   if (!conversation) return null;
@@ -1011,6 +1022,20 @@ async function cloudTriggerConversation(ctx: TaskCtx, task: Doc<"agent_tasks">) 
   if (task.user_id !== conversation.user_id) return null;
   if (configuredCloudWakeHosts().length === 0) return null;
   return await getCloudWakeHostForConversation(ctx, conversation) ? conversation : null;
+}
+
+/** Wake the machine a gated firing waits for, when it is a remote host that
+ *  has powered itself off: the device the trigger was made on, which alone
+ *  may claim it (the daemon's canServeTask), else the session's own. */
+async function wakeGateMachine(ctx: TaskCtx, task: Doc<"agent_tasks">, conversation: Doc<"conversations">): Promise<void> {
+  const deviceId = task.created_device_id ?? conversation.owner_device_id;
+  if (!deviceId) return;
+  const device = await ctx.db
+    .query("devices")
+    .withIndex("by_user_device", (q: any) => q.eq("user_id", task.user_id).eq("device_id", deviceId))
+    .first();
+  if (!device?.is_remote || Date.now() - device.last_seen < DEVICE_ONLINE_MS) return;
+  await requestDeviceWake(ctx, device);
 }
 
 // The frame a trigger run arrives in, built in one place for every writer (the
@@ -1267,7 +1292,7 @@ export const dispatchCloudTriggers = internalMutation({
         .paginate({ cursor: args.cursor ?? null, numItems: 50 });
     let dispatched = 0;
     for (const task of page.page) {
-      const conversation = await cloudTriggerConversation(ctx, task);
+      const conversation = await serverHomeOf(ctx, task);
       if (!conversation) continue;
       if (await roleTriggerHeld(ctx, task)) continue;
       // Armed before the owner's plan shrank, before limits existed, or by
@@ -1277,6 +1302,15 @@ export const dispatchCloudTriggers = internalMutation({
       if (refusal) {
         await applyPause(ctx, task);
         console.warn("hosted_routine_paused", { task_id: task._id, reason: refusal });
+        continue;
+      }
+      // Only a machine runs a precheck. A cloud host's daemon claims this
+      // firing and runs the gate (cloudTriggerConversation); firing into the
+      // host used to wake it, so the machine that runs the gate is woken when
+      // it has powered itself off. A hosted session has no machine to run it.
+      if (triggerFiringGated(task)) {
+        if (isHostedAgentType(conversation.agent_type)) await refuseUnrunGate(ctx, task, "a hosted session has no machine to run it on");
+        else await wakeGateMachine(ctx, task, conversation);
         continue;
       }
       const clientId = `cloud-trigger:${task._id}:${task.run_count}`;
@@ -1862,10 +1896,7 @@ export const skipTaskRun = mutation({
     if (!task || task.user_id !== auth.userId) return false;
     if (task.status !== "running" || task.lease_holder !== args.daemon_id) return false;
 
-    const now = Date.now();
-    await ctx.db.insert("agent_task_precheck_skips", {
-      task_id: args.task_id,
-      user_id: auth.userId,
+    await recordPrecheckSkip(ctx, task, {
       command: args.command,
       exit_code: args.exit_code,
       timed_out: args.timed_out,
@@ -1873,25 +1904,49 @@ export const skipTaskRun = mutation({
       output: args.output,
       reason: args.reason,
       source: task.last_run_source ?? args.source ?? triggerFiringSource(task.schedule_type),
-      created_at: now,
-    });
-
-    await patchTask(ctx, task, {
-      ...nextArmingAfterRun(task, now),
-      last_precheck_skip_at: now,
-      last_precheck_skip_reason: args.reason,
-      // A firing that recorded its skip worked: retries count failures in a row,
-      // never across healthy firings. A skip ran no agent, so it says nothing
-      // about the last real run: failed_slots and last_run_failed stand until a
-      // clean run or a re-arm (ct-95585).
-      retry_count: 0,
-      ...(args.precheck_state !== undefined && sameGate(task, args.command, args.precheck_mode) ? { precheck_state: args.precheck_state } : {}),
-      lease_holder: undefined,
-      lease_expires_at: undefined,
-    });
+    }, args.precheck_state !== undefined && sameGate(task, args.command, args.precheck_mode) ? { precheck_state: args.precheck_state } : {});
     return true;
   },
 });
+
+/** A firing its precheck gates where no machine can run the gate (a hosted
+ *  session, a project's trigger): refused, never run ungated, and recorded
+ *  as a daemon records a gate that could not run. */
+export async function refuseUnrunGate(ctx: TaskCtx, task: Doc<"agent_tasks">, why: string): Promise<void> {
+  const unrun = { command: task.precheck ?? "", timedOut: false, durationMs: 0, error: why };
+  await recordPrecheckSkip(ctx, task, {
+    command: unrun.command,
+    timed_out: false,
+    duration_ms: 0,
+    reason: describeTriggerPrecheckFailure(unrun),
+    source: triggerFiringSource(task.schedule_type, task.requested_run_source),
+  }, claimRunSourceFields(task));
+}
+
+/** The run record of a firing its gate refused, and the trigger re-armed
+ *  exactly as a finished run would re-arm it. */
+async function recordPrecheckSkip(
+  ctx: TaskCtx,
+  task: Doc<"agent_tasks">,
+  skip: { command: string; exit_code?: number; timed_out: boolean; duration_ms: number; output?: string; reason: string; source: string },
+  also: Record<string, unknown>,
+): Promise<void> {
+  const now = Date.now();
+  await ctx.db.insert("agent_task_precheck_skips", { task_id: task._id, user_id: task.user_id, ...skip, created_at: now });
+  await patchTask(ctx, task, {
+    ...nextArmingAfterRun(task, now),
+    last_precheck_skip_at: now,
+    last_precheck_skip_reason: skip.reason,
+    // A firing that recorded its skip worked: retries count failures in a row,
+    // never across healthy firings. A skip ran no agent, so it says nothing
+    // about the last real run: failed_slots and last_run_failed stand until a
+    // clean run or a re-arm (ct-95585).
+    retry_count: 0,
+    lease_holder: undefined,
+    lease_expires_at: undefined,
+    ...also,
+  });
+}
 
 /** A `changes` gate spends its first firing recording what it watches, so a
  *  trigger that fires once would never run. */

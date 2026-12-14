@@ -345,6 +345,8 @@ export interface Config extends CloudSessionSyncSettings {
   local_ci?: { per_machine?: number };
   // Places in the named slot worktree (default one per 16 GB of memory): `cast slot run --name worktree`.
   worktree?: { per_machine?: number };
+  // Places in the named slot materialize (default 2): worktrees being checked out and installed at once (workspace/lifecycle.ts).
+  materialize?: { per_machine?: number };
 
   // --- Server-stamped bookkeeping (index.ts) ---
   created_at?: string;
