@@ -9,6 +9,7 @@ import { roleRunner } from "./seatPlace";
 import type { Id } from "../_generated/dataModel";
 import { coverDepth, isWholeWorkspaceRole, ownerOf, ownsWork, type OwnedWork } from "@codecast/shared/contracts/orgLead";
 import { rolesInBoundary } from "./orgAccess";
+import { priorityOfOwnSession } from "./prioritySessionRow";
 
 type Ctx = { db: any; scheduler?: any };
 
@@ -109,6 +110,8 @@ export const isStandingSession = (c: { standing_role_id?: unknown; anchor_id?: u
 export async function holdChangeFor(ctx: Ctx, c: any): Promise<HoldChange> {
   if (!c) return { kind: "keep", why: "no session" };
   if (isStandingSession(c)) return { kind: "keep", why: "standing session" };
+  // A priority's own session is its owner's, whatever team plan it binds (design doc pl-1202).
+  if (await priorityOfOwnSession(ctx, c)) return { kind: "keep", why: "a priority's own session" };
   if (c.inbox_killed_at || c.status === "done" || c.status === "killed") return { kind: "keep", why: "done" };
   if (c.org_role_id && c.org_role_hold !== "bound") return { kind: "keep", why: "filed" };
   const roles = await rolesInBoundary(ctx, c.team_id ? { team_id: c.team_id } : { scope_user_id: c.user_id });
