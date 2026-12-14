@@ -6,8 +6,6 @@ import { isCriticalTask, type PriorityHistory, type PriorityItem, type PriorityI
 import { orderItems } from "@codecast/shared/contracts/priorityDerive";
 import type { SessionStatus } from "./sessionStatus";
 import type { DrawnMark } from "../store/inboxMark";
-import type { SessionDecisionItem } from "../store/inboxStore";
-import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 
 export const LIST_DAYS = 10;
 const DAY = 86_400_000;
@@ -141,7 +139,7 @@ export type PriorityModel = {
   done: ItemLine[];
   /** Messages typed into it per shown day. */
   counts: number[];
-  /** Its own session, on its owner's row of a priority a session runs (row.session_id): what its title opens, and the state its done line's glyph draws. */
+  /** Its own session, on its owner's row of a priority a session runs (row.session_id): what its title opens. */
   session?: PrioritySessionLine;
 };
 
@@ -149,43 +147,15 @@ export type PriorityModel = {
 export type PrioritySessionLine = { id: string; mark: SessionStatus; href: string };
 
 /**
- * The done line's glyph (web and phone): its session's state while that has
- * something to say (working, needs you, an error, done…), else the done
- * condition's own flag: for a session asleep or idle, for a teammate (who is
- * not told the session) and for a row whose session the reader was not sent.
- * So a quiet session's done line never wears the work items' moon or ring,
- * and never reads as one more item.
+ * A priority's goal (its done condition) as the conditions it lists: one per
+ * line when it is written in lines (a leading "-", "*" or "•" dropped), else
+ * one per clause of a ";" list (a last clause's "and " dropped). A goal with
+ * no list is one condition.
  */
-export function doneLineMark(session: PrioritySessionLine | undefined): SessionStatus | "flag" {
-  return session && session.mark !== "dormant" && session.mark !== "idle" ? session.mark : "flag";
-}
-
-/** The done line of a priority a session runs before its session and person have agreed what done means (no done_when yet). */
-export const NO_DONE_WHEN = "No goal agreed yet";
-
-type Decisions = Record<string, SessionDecisionItem | undefined>;
-const openCards = new WeakMap<object, Map<string, string>>();
-/**
- * Each session's open card (a pending `cast decide`, never a pass's priority card), by conversation id: its
- * newest. Built once per decisions collection, so every row reads it for one
- * lookup and a row's subscription returns the same id until a card moves.
- */
-export function openCardIdOf(decisions: Decisions | undefined, conversationId: string): string | null {
-  if (!decisions) return null;
-  let by = openCards.get(decisions);
-  if (!by) {
-    by = new Map();
-    const at = new Map<string, number>();
-    for (const d of Object.values(decisions)) {
-      // A pass's priority card is its person's, never its session's question (isPriorityCard).
-      if (!d || d.status !== "pending" || d.asker_ended || isPriorityCard(d)) continue;
-      if ((at.get(d.conversation_id) ?? -1) >= d.created_at) continue;
-      at.set(d.conversation_id, d.created_at);
-      by.set(d.conversation_id, d._id);
-    }
-    openCards.set(decisions, by);
-  }
-  return by.get(conversationId) ?? null;
+export function goalParts(goal: string): string[] {
+  const lines = goal.split(/\n+/).map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, "").trim()).filter(Boolean);
+  const parts = lines.length > 1 ? lines : goal.split(/;\s+/).map((p, i) => (i > 0 ? p.replace(/^and\s+/i, "") : p).trim()).filter(Boolean);
+  return parts.length ? parts : [goal.trim()];
 }
 
 /** The row's own session (row.session_id), the inbox's verdict laid over it as over any item; undefined when the row names none. */
@@ -242,16 +212,17 @@ export function itemSessionIds(row: Pick<PriorityRow, "items" | "session_id">): 
 
 const workMemo = new WeakMap<PriorityModel, PriorityModel>();
 /**
- * A model's work without its own session (model.session), which web's list
- * row draws as its title and done line, never again among the work. The same
- * object while the model is.
+ * A list row's work (web and phone): its own session (model.session), which
+ * its title opens, is listed among the work only while it needs you, as the
+ * same line any session there draws; else it is left out. Its page lists it
+ * always. The same object while the model is.
  */
 export function workModel(m: PriorityModel): PriorityModel {
   const own = m.session?.id;
   if (!own) return m;
   let out = workMemo.get(m);
   if (!out) {
-    const keep = (i: ItemLine) => !(i.kind === "session" && i.id === own);
+    const keep = (i: ItemLine) => !(i.kind === "session" && i.id === own) || i.state === "needs_you";
     out = { ...m, open: m.open.filter(keep), low: m.low.filter(keep), done: m.done.filter(keep) };
     workMemo.set(m, out);
   }

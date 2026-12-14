@@ -1,9 +1,11 @@
 "use client";
 // /priorities/pri-N: one priority's own page, the thing a reference opens and
 // Share sends. It is the list's row made bigger: the title (the owner
-// double-clicks it to rename) and its done condition whole, ten days of typing across the page with a date
-// under each, then every item in one flat list, best first, its done ones
-// folded (components/priorities/Items), and the owner's corrections to the
+// double-clicks it to rename); for a priority a session runs, its goal whole,
+// condition by condition; ten days of typing across the page with a date
+// under each; then every item (its own session among them) in one flat
+// list, best first, its done ones folded (components/priorities/Items), and
+// the owner's corrections to the
 // pass when there are any. The
 // row is the store's (priorityDetails, fed from priorities.show); typing per
 // day is an enrichment read beside it, as on the list. The top line holds
@@ -13,7 +15,7 @@
 // session's ⋯, and a delete on each correction.
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, ArrowLeft, Flag, SquarePen, Target, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, SquarePen, Target, X } from "lucide-react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import type { PriorityHistory } from "@codecast/shared/contracts/priorities";
 import type { PriorityView } from "../../lib/priorityDetail";
@@ -31,8 +33,9 @@ import { SkeletonRows } from "../ui/skeleton";
 import { PageFrame } from "../ui/page-header";
 import { pastBadge, priorityHref, wakesLabel } from "../../lib/priorities";
 import { isSleeping } from "../../lib/priorityFilters";
-import { LIST_DAYS, lastDays, localDayKey } from "../../lib/priorityList";
+import { LIST_DAYS, goalParts, lastDays, localDayKey } from "../../lib/priorityList";
 import { DayStrip } from "./parts";
+import { GoalGlyph } from "./GoalGlyph";
 import { PriorityTitleInput } from "./PriorityBlock";
 import { ItemList } from "./Items";
 import { OwnerFace } from "./PriorityRef";
@@ -135,14 +138,10 @@ function PriorityBody({ row }: { row: PriorityView }) {
             {isSleeping(row) && row.snoozed_until != null && <span data-wakes className="whitespace-nowrap text-meta text-sol-text-dim">{wakesLabel(row.snoozed_until, Date.now())}</span>}
           </div>
         </div>
-        {/* Its done condition whole: the list's done line holds one line of it. */}
-        {row.done_when && (
-          <p data-priority-done-when className="mt-2 flex items-start gap-2 text-ui leading-5 text-sol-text-muted">
-            <span className="flex h-5 w-4 shrink-0 items-center justify-center"><Flag aria-hidden className="size-3.5 text-sol-text-dim" /></span>
-            <span className="min-w-0 whitespace-pre-wrap break-words">{row.done_when}</span>
-          </p>
-        )}
       </header>
+
+      {/* Its goal whole, condition by condition (the list's goal line holds one line of it); "No goal yet" while none is written. */}
+      {row.session_run && <GoalSection goal={row.done_when} />}
 
       <section data-ten-days className="mt-4">
         <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={Math.max(1, ...model.counts)} pending={!history} page />
@@ -183,6 +182,33 @@ function PriorityBody({ row }: { row: PriorityView }) {
         </section>
       )}
     </article>
+  );
+}
+
+/** The goal: its conditions as a quiet list under a small heading, or "No goal yet" beside the dashed flag. */
+function GoalSection({ goal }: { goal: string | undefined }) {
+  const parts = goal?.trim() ? goalParts(goal) : [];
+  return (
+    <section data-priority-goal={parts.length ? "defined" : "none"} className="mt-4">
+      <h2 className={HEAD}>
+        <Mark id={parts.length ? "priority.goal" : "priority.no_goal"} quiet><GoalGlyph defined={parts.length > 0} className="size-3 self-center" /></Mark>
+        Goal
+      </h2>
+      {parts.length === 0 ? (
+        <p data-goal-empty className="text-ui text-sol-text-dim">No goal yet</p>
+      ) : parts.length === 1 ? (
+        <p data-goal-part className="max-w-[72ch] whitespace-pre-wrap break-words text-ui leading-5 text-sol-text-muted">{parts[0]}</p>
+      ) : (
+        <ul className="max-w-[72ch] space-y-1">
+          {parts.map((p, i) => (
+            <li key={i} data-goal-part className="flex gap-2 text-ui leading-5 text-sol-text-muted">
+              <span aria-hidden className="mt-2 h-[4px] w-[4px] shrink-0 rounded-full bg-sol-text-dim opacity-70" />
+              <span className="min-w-0 break-words">{p}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
