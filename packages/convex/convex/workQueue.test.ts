@@ -653,7 +653,7 @@ describe("rank follows the priority until a drag", () => {
 
   // A session filed onto another workspace's priority (priority_across) ranks
   // by that list, which its own workspace's queue still orders it by.
-  test("a session the classifier files onto a team priority takes that priority's team rank", async () => {
+  test("a session following a parent filed across onto a team priority takes that priority's team rank", async () => {
     const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
     await w.priority("own-1", 1, `user:${w.user}`);
     await w.priority("t-1", 1);
@@ -661,7 +661,7 @@ describe("rank follows the priority until a drag", () => {
     const t3 = await w.priority("t-3", 3);
     const [a, b] = [await w.conv("a"), await w.conv("b")];
     for (const id of [a, b]) expect(await w.start(id)).toBeNull();
-    expect(await w.t.run(async (ctx) => linkSession(ctx, (await ctx.db.get(b))!, t3, "classifier"))).toBe(true);
+    expect(await w.t.run(async (ctx) => linkSession(ctx, (await ctx.db.get(b))!, t3, "link", { follows: true }))).toBe(true);
     const row = await w.row(b);
     expect(row.priority_across).toBe(true);
     expect(row.start_queue.rank).toBe(3);
