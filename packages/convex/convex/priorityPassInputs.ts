@@ -411,6 +411,21 @@ async function teamWideCall(ctx: { db: any }, vis: SessionVisibility, t: Doc<"tr
 }
 
 /**
+ * A call's lines, in order (at most CALL_SEGMENTS_READ), and whether one is the
+ * person's own: a diarized line carries a voice key, which is theirs only when
+ * a person said so (source "person"), never on a voice match's guess.
+ */
+export async function callSegments(ctx: { db: any }, t: Doc<"transcripts">, me: string): Promise<{ segments: Doc<"transcript_segments">[]; isMine: (s: Pick<Doc<"transcript_segments">, "speaker_id">) => boolean }> {
+  const segments: Doc<"transcript_segments">[] = await ctx.db
+    .query("transcript_segments")
+    .withIndex("by_transcript_seq", (q: any) => q.eq("transcript_id", t._id))
+    .take(CALL_SEGMENTS_READ);
+  const voiceOf = new Map<string, string>();
+  for (const sp of t.speakers ?? []) if (sp.source === "person" && sp.user_id) voiceOf.set(sp.key, String(sp.user_id));
+  return { segments, isMine: (s) => (voiceOf.get(s.speaker_id) ?? s.speaker_id) === me };
+}
+
+/**
  * What the person said on a call: their own turns (a run of their lines with
  * no one else between), oldest first, each holding its lines of at least
  * CALL_LINE_MIN_WORDS words. A diarized line carries a voice key, which is
@@ -419,17 +434,12 @@ async function teamWideCall(ctx: { db: any }, vis: SessionVisibility, t: Doc<"tr
  * what they said of their own work.
  */
 async function saidOn(ctx: { db: any }, t: Doc<"transcripts">, me: string): Promise<NonNullable<PassCall["said"]>> {
-  const segments: Doc<"transcript_segments">[] = await ctx.db
-    .query("transcript_segments")
-    .withIndex("by_transcript_seq", (q: any) => q.eq("transcript_id", t._id))
-    .take(CALL_SEGMENTS_READ);
-  const voiceOf = new Map<string, string>();
-  for (const sp of t.speakers ?? []) if (sp.source === "person" && sp.user_id) voiceOf.set(sp.key, String(sp.user_id));
+  const { segments, isMine } = await callSegments(ctx, t, me);
   const turns: NonNullable<PassCall["said"]> = [];
   let lastMine = false;
   for (const s of segments) {
     const text = s.text.trim();
-    const mine = (voiceOf.get(s.speaker_id) ?? s.speaker_id) === me;
+    const mine = isMine(s);
     // Anyone else's line ends their turn; their own short one ("Yeah.") neither shows nor ends it.
     if (!mine) lastMine = lastMine && !text;
     else if (text.split(/\s+/).length >= CALL_LINE_MIN_WORDS) {
@@ -452,6 +462,13 @@ async function callTasksFor(ctx: { db: any }, t: Doc<"transcripts">, me: string,
   return out;
 }
 
+/** Whether the pass (and the listener) reads a call for the person: they were in it (spoke, were filmed, or ran the scribe), the whole team may read it, and so may they. */
+export async function passReadsCall(ctx: { db: any }, vis: SessionVisibility, userId: Id<"users">, t: Doc<"transcripts">): Promise<boolean> {
+  const me = String(userId);
+  const joined = (t.participants ?? []).some((p) => String(p.id) === me) || (t.recorded_people ?? []).some((id) => String(id) === me) || String(t.started_by) === me;
+  return joined && (await teamWideCall(ctx, vis, t)) && (await canReadCall(ctx, userId, t));
+}
+
 /**
  * The team's calls whose summary landed in (since, until] and that `fresh`
  * keeps (a summary below the cursor counts only if it landed after the run
@@ -471,8 +488,7 @@ async function callsIn(ctx: { db: any }, vis: SessionVisibility, userId: Id<"use
   for (const t of rows) {
     const landed = t.summary_at ?? t.ended_at;
     if (!t.ended_at || !landed || landed <= since || landed > until || !fresh(landed) || !(t.summary?.trim() || t.action_items?.length)) continue;
-    const joined = (t.participants ?? []).some((p) => String(p.id) === me) || (t.recorded_people ?? []).some((id) => String(id) === me) || String(t.started_by) === me;
-    if (!joined || !(await teamWideCall(ctx, vis, t)) || !(await canReadCall(ctx, userId, t))) continue;
+    if (!(await passReadsCall(ctx, vis, userId, t))) continue;
     kept.push({ t, landed });
   }
   kept.sort((a, b) => a.landed - b.landed);

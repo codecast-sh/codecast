@@ -86,7 +86,7 @@ import { stopRoomRecording } from "./lib/callRecordingRuns";
 import { endGuestAdmissions, noteGuestAttendance } from "./lib/callGuestAdmission";
 import { scheduleFaceJoin, scheduleFaceLeave } from "./callFace";
 import { scheduleTriggerMatch } from "./lib/triggerMatch";
-import { passesAfterCall } from "./lib/priorityPassSchedule";
+import { afterCallLanded } from "./lib/priorityAfterCall";
 import { siteUrl } from "./lib/siteUrl";
 import { slackSend } from "./lib/slackSend";
 import { CHEAP_MODEL, postMessages, replyText, type SurfaceRequest } from "./lib/anthropic";
@@ -1475,7 +1475,8 @@ export const setSummary = internalMutation({
       await scheduleHuddleDigest(ctx, t, args);
       await announceCallEnded(ctx, t, args);
     }
-    if (args.summary_status === "done" && (args.summary?.trim() || args.action_items?.length)) await passesAfterCall(ctx, t);
+    // The call listener runs once per call (its first final summary); the pass, for everyone else, on each.
+    if (args.summary_status === "done" && (args.summary?.trim() || args.action_items?.length)) await afterCallLanded(ctx, t, t.summary_status !== "done");
     // A recording is the one transcript whose owner walked away from it. They
     // pressed stop, put the phone in a pocket, and the words, the summary and
     // the action items land minutes later with nothing on screen to see them
