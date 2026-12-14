@@ -226,7 +226,7 @@ is_read() {
     # What a connected product lets codecast read; every other connector verb runs an action.
     connector) case "${2:-}" in ls|readers) return 0 ;; *) return 1 ;; esac ;;
     # A finder's observations; add, move, merge and split write.
-    signal) case "${2:-}" in ls|show) return 0 ;; *) return 1 ;; esac ;;
+    signal) case "${2:-}" in ls|list|show) return 0 ;; *) return 1 ;; esac ;;
     # Mod objects' reads; create, set, done, archive and restore write.
     obj|objects) case "${2:-}" in kinds|ls|list|show) return 0 ;; *) return 1 ;; esac ;;
     # A mod's reads; new, push, publish, enable, call and the rest write.
