@@ -266,7 +266,9 @@ export const priorityTables = {
   })
     .index("by_priority_created", ["priority_id", "created_at"])
     // An account's deletion reaches its notes by owner (accountDelete).
-    .index("by_owner_created", ["owner", "created_at"]),
+    .index("by_owner_created", ["owner", "created_at"])
+    // A regulated delete of a session reaches the notes it told, with the line copied from it (lib/deletionPlans).
+    .index("by_source_conversation", ["source_conversation_id"]),
 
   // What the person told the pass about one of their priorities, in their
   // words. Every later pass in its workspace reads

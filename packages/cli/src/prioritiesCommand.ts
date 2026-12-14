@@ -229,6 +229,8 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
   // detectCurrentSessionId's "most recently written session file" guess: a note
   // or a done stamped with the wrong session puts words in the wrong mouth.
   const exactSession = (): string | undefined => deps.flow?.callingSession() || undefined;
+  // The calling session for a write any caller may make: the server stamps the priority's own session's writes (written_at, a done "by session").
+  const calledFrom = (): { conversation_id?: string } => ((id) => (id ? { conversation_id: id } : {}))(exactSession());
   const pri = program.command("priorities").description(commandGroup("priorities").description);
 
   pri
@@ -317,7 +319,7 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
     .action(async (id: string, words: string[], options: { json?: boolean }) => {
       const title = words.join(" ").trim();
       if (!title) fail("a priority needs a title");
-      const row: PriorityRow = await apiPost(deps, "/cli/priorities/rename", { short_id: priorityId(id), title });
+      const row: PriorityRow = await apiPost(deps, "/cli/priorities/rename", { short_id: priorityId(id), title, ...calledFrom() });
       if (options.json) return console.log(JSON.stringify(row, null, 2));
       console.log(`ok ${row.short_id} renamed`);
     });
@@ -334,9 +336,8 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
       } catch (err) {
         fail(err instanceof Error ? err.message : String(err));
       }
-      const sessionId = at != null ? exactSession() : undefined;
-      if (at != null && !sessionId) fail("done --at runs from one of your sessions; codecast could not tell which session this is");
-      const row: PriorityRow = await apiPost(deps, "/cli/priorities/done", { short_id: priorityId(id), ...(at != null ? { at, conversation_id: sessionId } : {}) });
+      if (at != null && !exactSession()) fail("done --at runs from one of your sessions; codecast could not tell which session this is");
+      const row: PriorityRow = await apiPost(deps, "/cli/priorities/done", { short_id: priorityId(id), ...(at != null ? { at } : {}), ...calledFrom() });
       if (options.json) return console.log(JSON.stringify(row, null, 2));
       console.log(`ok ${row.short_id} done${at != null ? ` as of ${new Date(at).toLocaleDateString()}` : ""}`);
     });
@@ -364,8 +365,7 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
     .requiredOption("--done-when <line>", "Its done condition, one line")
     .option("--json", "As JSON")
     .action(async (id: string, options: { doneWhen: string; json?: boolean }) => {
-      const sessionId = deps.detectCurrentSessionId();
-      const res = await apiPost(deps, "/cli/priorities/set", { short_id: priorityId(id), done_when: options.doneWhen, ...(sessionId ? { conversation_id: sessionId } : {}) });
+      const res = await apiPost(deps, "/cli/priorities/set", { short_id: priorityId(id), done_when: options.doneWhen, ...calledFrom() });
       if (options.json) return console.log(JSON.stringify(res, null, 2));
       console.log(`ok ${res.short_id} done when: ${res.done_when ?? "(cleared)"}`);
     });
@@ -379,8 +379,7 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
       .description(description)
       .option("--json", "As JSON")
       .action(async (id: string, ref: string, options: { json?: boolean }) => {
-        const sessionId = deps.detectCurrentSessionId();
-        const res = await apiPost(deps, "/cli/priorities/link", { short_id: priorityId(id), ref, ...(unlink ? { unlink: true } : {}), ...(sessionId ? { conversation_id: sessionId } : {}) });
+        const res = await apiPost(deps, "/cli/priorities/link", { short_id: priorityId(id), ref, ...(unlink ? { unlink: true } : {}), ...calledFrom() });
         if (options.json) return console.log(JSON.stringify(res, null, 2));
         console.log(`ok ${res.ref} ${unlink ? "unlinked from" : res.linked ? "linked to" : "was already on"} ${res.short_id}`);
       });
@@ -431,7 +430,7 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
     .option("--json", "The priority as JSON")
     .action(async (sessionId: string, to: string, options: { json?: boolean }) => {
       const short_id = priorityTarget(to);
-      const row: PriorityRow = await apiPost(deps, "/cli/priorities/session-move", { session: sessionId, short_id });
+      const row: PriorityRow = await apiPost(deps, "/cli/priorities/session-move", { session: sessionId, short_id, ...calledFrom() });
       if (options.json) return console.log(JSON.stringify(row, null, 2));
       console.log(`ok ${sessionId} -> ${short_id}`);
     });
@@ -441,7 +440,7 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
     .description("Take a session off its priority; the pass never puts it back there")
     .option("--json", "The priority it left as JSON")
     .action(async (sessionId: string, options: { json?: boolean }) => {
-      const row: PriorityRow = await apiPost(deps, "/cli/priorities/session-not-this", { session: sessionId });
+      const row: PriorityRow = await apiPost(deps, "/cli/priorities/session-not-this", { session: sessionId, ...calledFrom() });
       if (options.json) return console.log(JSON.stringify(row, null, 2));
       console.log(`ok ${sessionId} is not part of ${row.short_id}`);
     });
