@@ -1,7 +1,7 @@
 // The per-session classifier (priorityClassifier.ts, lib/priorityClassifierHook.ts):
 // a session's first typed message, title or pin asks it, behind its flag, and
 // later ones ask again only while its last answer was "new"; it reads only
-// the person's active priorities in every workspace it is on in, with the
+// the person's active priorities in the session's own workspace, with the
 // tasks each links and their plan and project; it never reads a role's seat or
 // a machine's run; it files the session on a priority through linkSession as
 // the classifier's, under the person and known links and at the pass's
@@ -74,6 +74,10 @@ const pin = async (w: World, conv: Id<"conversations">, text: string) => {
 const classifications = (w: World, conv?: Id<"conversations">) =>
   w.t.run(async (ctx) => (await ctx.db.query("priority_classifications").collect()).filter((r) => !conv || r.conversation_id === conv));
 const classifierPrompts = () => model.prompts.filter(isClassifier);
+
+/** Ana puts her team session on her personal priority herself (priorityWrite doSessionMove): a filing across. */
+const fileAcrossByHand = (w: Awaited<ReturnType<typeof classifierWorld>>) =>
+  w.t.run((ctx: any) => ctx.db.patch(w.teamConv, { title: "Laptop memory leak, from the team repo", priority_id: w.personal, priority_set_by: "person", priority_across: true }));
 
 describe("when it asks", () => {
   test("a session's first title asks once; a later pin does not ask again", async () => {
@@ -232,7 +236,7 @@ describe("when it asks", () => {
 });
 
 describe("what it reads", () => {
-  test("the person's active priorities in every workspace the classifier is on in, each with its tasks, plan and project, and no milestones", async () => {
+  test("the person's active priorities in the session's own workspace, each with its tasks, plan and project, and no milestones", async () => {
     const w = await classifierWorld();
     let prompt = "";
     model.reply = (p) => ((prompt = p), answer("new"));
@@ -240,10 +244,8 @@ describe("what it reads", () => {
     expect(prompt).toContain('pri-1 "Trusted evals"');
     expect(prompt).toContain('  - task ct-11 "Retry flaky grader calls" (in_progress) · plan pl-7 "Grader rollout" · project "Evals"');
     expect(prompt).toContain('pri-2 "Simple deploys"');
-    // The personal workspace's too: people work across their workspaces.
-    expect(prompt).toContain("Laptop stops crashing");
-    // Not one set aside, not a teammate's.
-    for (const absent of ["Old migration", "Ben's launch"]) expect(prompt).not.toContain(absent);
+    // Not one set aside, not a teammate's, and not one in the person's other workspaces: the folder decides where a session counts.
+    for (const absent of ["Old migration", "Ben's launch", "Laptop stops crashing"]) expect(prompt).not.toContain(absent);
     expect(prompt).not.toMatch(/milestone|pri-\d+\/s\d/i);
     expect(PRIORITY_CLASSIFIER_SYSTEM).not.toMatch(/milestone|pri-N\/sK/i);
     expect(prompt).toContain("Title: Retry the flaky grader");
@@ -273,14 +275,38 @@ describe("what it reads", () => {
     expect(shown).toEqual(["ct-202", "ct-201", "ct-200", "ct-11", "ct-119", "ct-118", "ct-117", "ct-116", "ct-115", "ct-114", "ct-113", "ct-112"]);
   });
 
-  test("a session is filed onto the best fit in any of the person's workspaces, marked across only when that is another than its own", async () => {
+  test("a session is filed only onto a priority in its own workspace, however well another workspace's fits", async () => {
     const w = await classifierWorld();
     model.reply = () => answer("pri-3");
     await title(w, w.personalConv, "Find the memory leak");
     expect(await w.conversation(w.personalConv)).toMatchObject({ priority_id: w.personal, priority_set_by: "classifier" });
     expect((await w.conversation(w.personalConv))?.priority_across).toBeUndefined();
+    // A team folder's session: the personal priority was never a candidate, so a reply naming it places nothing.
     await title(w, w.teamConv, "Laptop memory leak, from the team repo");
-    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: w.personal, priority_set_by: "classifier", priority_across: true });
+    expect((await w.conversation(w.teamConv))?.priority_id).toBeUndefined();
+    // And linkSession refuses a classifier's filing across outright.
+    expect(await w.t.run(async (ctx: any) => linkSession(ctx, (await ctx.db.get(w.teamConv))!, w.personal, "classifier"))).toBe(false);
+    // A personal folder's session is never filed onto a team priority either.
+    const personalConv2 = await w.t.run(async (ctx: any) => {
+      const id = await ctx.db.insert("conversations", { ...(await ctx.db.get(w.personalConv)), _id: undefined, _creationTime: undefined, session_id: "s-personal-2", short_id: "jx7pers2", priority_id: undefined, priority_set_by: undefined } as any);
+      return id;
+    });
+    expect(await w.t.run(async (ctx: any) => linkSession(ctx, (await ctx.db.get(personalConv2))!, w.grader, "classifier"))).toBe(false);
+  });
+
+  test("a classifier's filing across, made before it stopped crossing, is let go by its priority's pass; the person's own stays", async () => {
+    const w = await classifierWorld();
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.patch(w.teamConv, { title: "Laptop memory leak, from the team repo", priority_id: w.personal, priority_set_by: "classifier", priority_across: true });
+      await ctx.db.patch(w.otherConv, { title: "Laptop crash dump, by hand", priority_id: w.personal, priority_set_by: "person", priority_across: true });
+    });
+    await w.send(w.ana, w.personalConv, w.now - H, "personal work");
+    model.reply = () => JSON.stringify({ priorities: [], unassigned: [] });
+    await w.t.action(pass.runPass, { user_id: w.ana, workspace: `user:${w.ana}` });
+    const legacy = await w.conversation(w.teamConv);
+    expect(legacy?.priority_id).toBeUndefined();
+    expect(legacy?.priority_across).toBeUndefined();
+    expect(await w.conversation(w.otherConv)).toMatchObject({ priority_id: w.personal, priority_set_by: "person", priority_across: true });
   });
 
   test("a session in a team without the classifier is never read by it, whichever of the person's other workspaces have it on", async () => {
@@ -337,9 +363,7 @@ describe("what it reads", () => {
 
   test("a session filed across that then moves into its priority's workspace is that workspace's pass's to read again", async () => {
     const w = await classifierWorld();
-    model.reply = () => answer("pri-3");
-    await title(w, w.teamConv, "Laptop memory leak, from the team repo");
-    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: w.personal, priority_across: true });
+    await fileAcrossByHand(w);
     // Made private: it now runs in the personal workspace, where its priority is.
     await w.t.run((ctx: any) => ctx.db.patch(w.teamConv, { is_private: true, team_visibility: "private" }));
     await w.send(w.ana, w.teamConv, w.now - H, "the leak is in the renderer");
@@ -348,11 +372,9 @@ describe("what it reads", () => {
     expect(model.prompts.filter((p) => !isClassifier(p)).some((p) => p.includes("Laptop memory leak, from the team repo"))).toBe(true);
   });
 
-  test("a pass reads no session filed onto its priority from another workspace, and neither lets it go nor moves it", async () => {
+  test("a pass reads no session the person filed onto its priority from another workspace, and neither lets it go nor moves it", async () => {
     const w = await classifierWorld();
-    model.reply = () => answer("pri-3");
-    await title(w, w.teamConv, "Laptop memory leak, from the team repo");
-    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: w.personal, priority_across: true });
+    await fileAcrossByHand(w);
     await w.send(w.ana, w.personalConv, w.now - H, "personal work");
     await w.send(w.ana, w.teamConv, w.now - H, "the secret team plan");
     model.reply = () => JSON.stringify({ priorities: [], unassigned: [] });
