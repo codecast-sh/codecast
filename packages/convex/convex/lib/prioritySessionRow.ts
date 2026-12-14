@@ -31,3 +31,21 @@ export async function adoptSpinePlanOnBind(
   await ctx.db.patch(p._id, { plan_id: plan._id });
   return true;
 }
+
+/** How far up its parents a session is looked at for a priority's own session (a worker's worker is two). */
+const MAX_NEST_DEPTH = 8;
+
+/**
+ * Whether a conversation's spend is a priority session's: it is a priority's
+ * own session, or nested (parent_conversation_id, any depth up to
+ * MAX_NEST_DEPTH) under one. Its workers' workers count; a session filed
+ * under a priority it does not own does not.
+ */
+export async function spendsForPrioritySession(ctx: { db: any }, conv: Doc<"conversations"> | null): Promise<boolean> {
+  let c = conv;
+  for (let depth = 0; c && depth <= MAX_NEST_DEPTH; depth++) {
+    if (await priorityOfOwnSession(ctx, c)) return true;
+    c = c.parent_conversation_id ? await ctx.db.get(c.parent_conversation_id) : null;
+  }
+  return false;
+}
