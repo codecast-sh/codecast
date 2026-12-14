@@ -14,3 +14,20 @@ export async function priorityOfOwnSession(
   const p: Doc<"priorities"> | null = await ctx.db.get(conv.priority_id);
   return p && String(p.session_id ?? "") === String(conv._id) ? p : null;
 }
+
+/**
+ * A session bound a plan (`cast plan bind`): when it is some priority's own
+ * session, that plan is the priority's spine (priorities.plan_id), whose body a
+ * respawn reads as its memory, when the plan is of the priority's workspace. Only a bind: the session links other plans that
+ * serve it during research, and a link names none of them its spine.
+ */
+export async function adoptSpinePlanOnBind(
+  ctx: { db: any },
+  conv: Pick<Doc<"conversations">, "_id"> & Partial<Pick<Doc<"conversations">, "priority_id">>,
+  plan: Pick<Doc<"plans">, "_id" | "workspace">,
+): Promise<boolean> {
+  const p = await priorityOfOwnSession(ctx, conv);
+  if (!p || p.workspace !== plan.workspace || String(p.plan_id ?? "") === String(plan._id)) return false;
+  await ctx.db.patch(p._id, { plan_id: plan._id });
+  return true;
+}
