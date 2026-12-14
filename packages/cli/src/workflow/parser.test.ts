@@ -325,6 +325,25 @@ describe("parseWorkflowBase", () => {
     expect(parseWorkflowBase(src, path.dirname(file))!.nodes.has("extra")).toBe(false);
   });
 
+  // A worktree lives under its main checkout (.codecast/worktrees/<name>): once the main checkout's change.cast differed
+  // from the worktree's, the worktree's read the main one as its base and every run failed with "local_ci
+  // [before=direct_review]: change already has a station local_ci".
+  test("a flow in a worktree nested in another checkout never reads that checkout's flows", () => {
+    const main = fs.mkdtempSync(path.join(os.tmpdir(), "cast-wf-nest-"));
+    fs.mkdirSync(path.join(main, ".git"));
+    const ext = (label: string) => `digraph change {\n  graph [extends="change"]\n  extra [label="${label}", before="land", shape=parallelogram, script="true"]\n}\n`;
+    fs.mkdirSync(path.join(main, ".codecast", "flows"), { recursive: true });
+    fs.writeFileSync(path.join(main, ".codecast", "flows", "change.cast"), ext("Main's"));
+    const tree = path.join(main, ".codecast", "worktrees", "wt");
+    fs.mkdirSync(path.join(tree, ".codecast", "flows"), { recursive: true });
+    fs.writeFileSync(path.join(tree, ".git"), `gitdir: ${path.join(main, ".git", "worktrees", "wt")}\n`);
+    const file = path.join(tree, ".codecast", "flows", "change.cast");
+    fs.writeFileSync(file, ext("Worktree's"));
+    const g = parseWorkflowFile(file);
+    expect(g.nodes.get("extra")!.label).toBe("Worktree's");
+    expect(g.nodes.has("land")).toBe(true);
+  });
+
   test("a base named as a file beside the graph, and none when it extends nothing", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-wf-base-"));
     fs.writeFileSync(path.join(dir, "base.cast"), `digraph base {\n  start [shape=Mdiamond]\n  done [shape=Msquare]\n  start -> done\n}\n`);
