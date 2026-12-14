@@ -16,6 +16,7 @@
     "./contracts/closeCascade": "./contracts/closeCascade.ts",
     "./contracts/runsInParent": "./contracts/runsInParent.ts",
     "./contracts/claudeSubagentSession": "./contracts/claudeSubagentSession.ts",
+    "./contracts/dispatchActions": "./contracts/dispatchActions.ts",
     "./contracts/resourceOffloadIntent": "./contracts/resourceOffloadIntent.ts",
     "./contracts/moveRehearsal": "./contracts/moveRehearsal.ts",
     "./contracts/managedPolicy": "./contracts/managedPolicy.ts",

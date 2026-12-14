@@ -85,13 +85,16 @@ release();
     try {
       mkdirSync(join(r.root, ".git", "codecast"), { recursive: true });
       // This very process's pid, but a start time from before it began: the reboot-reused-pid case.
-      writeFileSync(join(r.root, ".git", "codecast", "merge.lock"), `${process.pid} Mon Jan  1 00:00:00 2001`);
+      const planted = `${process.pid} Mon Jan  1 00:00:00 2001`;
+      writeFileSync(join(r.root, ".git", "codecast", "merge.lock"), planted);
       const said: string[] = [];
       const release = await takeMergeLock(r.root, (l) => said.push(l));
       expect(said).toEqual([]);
       const held = readFileSync(join(r.root, ".git", "codecast", "merge.lock"), "utf-8");
       expect(held.startsWith(`${process.pid} `)).toBe(true);
-      expect(held).not.toContain("2001");
+      // The start time is rewritten to this process's; match on it, since the pid itself may contain "2001".
+      expect(held).not.toBe(planted);
+      expect(held.slice(`${process.pid} `.length)).not.toContain("2001");
       release();
     } finally { r.done(); }
   }, { timeout: 30_000 });
