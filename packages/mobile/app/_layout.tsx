@@ -26,6 +26,7 @@ import { Mono, markLateFacesLoaded, uiFace, useFacesVersion, useLateFacesLoaded 
 import { resolveMobileLook } from '@/lib/mobileLook';
 import { ensureModernFaces } from '@/lib/modernFaces';
 import { followServerUiKey, useInboxStore } from '@codecast/web/store/inboxStore';
+import { normalizeLocale, setActiveLocale } from '@codecast/shared/i18n';
 import { convex } from '@/lib/convex';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { bindCloseAdviceCall } from '@codecast/web/lib/closeAdviceBar';
@@ -305,6 +306,8 @@ function RootLayoutNav() {
   useServerBootRecovery();
   const scheme = useActiveScheme();
   const look = useActiveLook();
+  const locale = useInboxStore((s) => normalizeLocale(s.clientState?.ui?.locale));
+  useEffect(() => { setActiveLocale(locale); }, [locale]);
   const lateFaces = useLateFacesLoaded();
   const faces = useFacesVersion();
   const navTheme = useMemo(() => solarizedNavTheme(scheme, look, lateFaces), [scheme, look, lateFaces, faces]);

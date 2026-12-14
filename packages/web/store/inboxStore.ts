@@ -1982,6 +1982,8 @@ export type AnchorPanelTarget = { kind: "anchor"; id: string } | { kind: "sessio
 
 export type ClientUI = HuddleClientUI & import("../lib/sessionStarts").StartsClientUI & {
   theme?: "light" | "dark";
+  /** Interface language ("en" | "zh-CN"). Stamped so it follows the person across devices, and mirrored in criticalUiPrefs for zero-flash first paint. */
+  locale?: import("@codecast/shared/i18n").AppLocale;
   // Sessions whose canvas is on (lib/sessionCanvas): conversation id → the
   // page the person pinned, null for "the latest page". Absent is off.
   // `closed`: a window closed its pane (lib/sessionCanvas setSessionCanvas);

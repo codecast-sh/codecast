@@ -11,12 +11,13 @@
 import { createContext, memo, useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import ReactMarkdownBase from "react-markdown";
 import type { SideAnswerRow } from "@codecast/shared/contracts";
-import { formatDateFull, relTimeShort } from "@codecast/shared/time";
+import { formatDateFullFor, relTimeShortFor } from "@codecast/shared/time";
 import { Loader2, MessageCircleQuestion, X } from "lucide-react";
 import { entityRemarkPlugins } from "../../lib/remarkEntityIds";
 import { MESSAGE_MD_COMPONENTS } from "../messageMarkdown";
 import { askCiteTarget, linkAskCitations } from "../../lib/askSession";
 import { askSideQuestion, sideAnswerView, visibleSideAnswers } from "../../lib/sideAnswers";
+import { useLocale } from "../../hooks/useI18n";
 import { useSideAnswers } from "../../hooks/useSideAnswers";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { MenuKeyCaps, KeyCap } from "../KeyboardShortcutsHelp";
@@ -67,11 +68,14 @@ function PartialNote() {
 
 function Entry({ row, now, onAskAgain }: { row: SideAnswerRow; now: number; onAskAgain: (question: string) => void }) {
   const view = sideAnswerView(row, now);
+  // The locale comes from a hook and goes in as an argument: this file is React
+  // Compiler compiled, which would cache a formatter that read the active locale itself.
+  const locale = useLocale();
   return (
     <div className="py-3 first:pt-1" data-side-answer={row.status}>
       <div className="flex items-baseline gap-2 mb-1.5">
         <div className="flex-1 min-w-0 text-[12px] font-medium text-sol-text-secondary break-words line-clamp-3" title={row.question}>{row.question}</div>
-        <span className="shrink-0 text-meta tabular-nums text-sol-text-dim" title={formatDateFull(row.created_at)}>{relTimeShort(row.created_at, now)}</span>
+        <span className="shrink-0 text-meta tabular-nums text-sol-text-dim" title={formatDateFullFor(row.created_at, locale)}>{relTimeShortFor(row.created_at, now, locale)}</span>
       </div>
       {view.kind === "answered" ? (
         <>

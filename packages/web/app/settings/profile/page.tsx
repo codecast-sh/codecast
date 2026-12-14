@@ -9,6 +9,8 @@ import {
 } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { personalSettingOn } from "@codecast/shared/contracts";
+import { SUPPORTED_LOCALES, type AppLocale } from "@codecast/shared/i18n";
+import { useI18n } from "../../../hooks/useI18n";
 import { Input } from "../../../components/ui/input";
 import { Button } from "../../../components/ui/button";
 import { Textarea } from "../../../components/ui/textarea";
@@ -119,6 +121,7 @@ function ProfileSection({ user }: { user: any }) {
 
 function AppearanceSection() {
   const { theme, toggleTheme, visualStyle, setVisualStyle } = useTheme();
+  const { locale, setLocale, t } = useI18n();
   const options = ([
     { value: "modern", label: "Modern", description: <StyleOptionPreview variant="modern" caption="Sans type, grouped navigation, one page header" /> },
     { value: "classic", label: "Mono", description: <StyleOptionPreview variant="classic" caption="Monospace, compact, information-dense" /> },
@@ -128,6 +131,22 @@ function AppearanceSection() {
     <SettingsSection title="Appearance" icon={Palette} description="Choose the visual language for every Codecast surface.">
       <SettingsRow label={<label htmlFor="dark-mode">Dark mode</label>} description="Applies to all your windows and popups, on every device.">
         <Switch id="dark-mode" checked={theme === "dark"} onCheckedChange={toggleTheme} aria-label="Dark mode" />
+      </SettingsRow>
+      <SettingsRow
+        label={<label htmlFor="interface-language">{t("Language")}</label>}
+        description={t("Choose the language used across the Codecast interface.")}
+      >
+        <SelectBox
+          id="interface-language"
+          aria-label={t("Language")}
+          value={locale}
+          onChange={(e) => setLocale(e.target.value as AppLocale)}
+          className="h-8 rounded-md bg-sol-bg text-xs"
+        >
+          {SUPPORTED_LOCALES.map((opt) => (
+            <option key={opt.id} value={opt.id}>{opt.nativeLabel}</option>
+          ))}
+        </SelectBox>
       </SettingsRow>
       <SettingsField label="Interface style">
         <SettingsOptionGroup

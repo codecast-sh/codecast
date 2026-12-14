@@ -32,6 +32,7 @@ import { liveActivityNative } from '@/modules/codecast-live-activity';
 import type { MobileSettingsSection } from '@/lib/settingsSections';
 import { SettingsScroll, SettingsGroup, ToggleRow, NavRow, SettingsSwitch, settingsStyles } from './SettingsUI';
 import { STYLE_ROW_SHOWN, StyleRow } from './StyleRow';
+import { LanguageRow } from './LanguageRow';
 import { TextSizeRow } from './TextSizeRow';
 import { serverImageSource } from '@/lib/serverSources';
 
@@ -408,6 +409,7 @@ function AppearancePage() {
           }
         />
         {STYLE_ROW_SHOWN ? <StyleRow /> : null}
+        <LanguageRow />
         <TextSizeRow />
         <ToggleRow
           label="Image Thumbnails"

@@ -71,6 +71,11 @@
           for (var i = 0; i < names.length; i++) document.documentElement.style.setProperty(names[i], themeVars[names[i]]);
           if (names.length) document.documentElement.setAttribute('data-theme-vars', names.join(' '));
         } catch (e) {}
+        // Mirror the saved interface locale onto <html lang> before first paint.
+        try {
+          var critUi = JSON.parse(localStorage.getItem('codecast-critical-ui') || '{}');
+          if (critUi && critUi.locale === 'zh-CN') document.documentElement.lang = 'zh-CN';
+        } catch (e) {}
       })();
     </script>
     <script>

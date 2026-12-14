@@ -33,7 +33,7 @@ function parseMessage(source: string): MessageNode[] {
   const skipSpace = () => {
     while (at < source.length && /\s/.test(source[at])) at++;
   };
-  const fail = (detail: string) => {
+  const fail = (detail: string): never => {
     throw new MessageSyntaxError(detail, source, at);
   };
   const readName = () => {
@@ -120,7 +120,7 @@ function parseMessage(source: string): MessageNode[] {
       else by[selector] = body;
       if (selector === "other") other = body;
     }
-    if (!other) fail("a plural or select needs an other {} choice");
+    if (!other) throw new MessageSyntaxError("a plural or select needs an other {} choice", source, at);
     return { exact, by, other };
   };
 

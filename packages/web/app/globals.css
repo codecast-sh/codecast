@@ -487,9 +487,9 @@ html, body {
 }
 
 :root, .hero-sandbox {
-  --font-mono: "JetBrains Mono", monospace;
+  --font-mono: "JetBrains Mono", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", monospace;
   --font-ui: var(--font-mono);
-  --font-serif: "Fraunces", serif;
+  --font-serif: "Fraunces", "Songti SC", "Noto Serif SC", serif;
 
   /* Inline-review comment rail width + gap (single source of truth: the message
      body splits content|rail by these, and the action toolbar offsets by them). */
@@ -576,7 +576,7 @@ html, body {
 
 .minimal-style {
   color-scheme: light;
-  --font-ui: "SF Pro Text", "SF Pro Display", "Helvetica Neue", ui-sans-serif, sans-serif;
+  --font-ui: "SF Pro Text", "SF Pro Display", "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", ui-sans-serif, sans-serif;
   --sol-bg: #ffffff;
   --sol-bg-alt: #f7f7f5;
   --sol-bg-highlight: #ececea;
@@ -4381,7 +4381,7 @@ diffs-container {
    :root token block, which sets --font-ui at the same specificity.
    lib/__tests__/interfaceFont.guard.test.ts holds Classic mono and this sans. */
 .modern-style {
-  --font-ui: "Instrument Sans Variable", "Instrument Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-ui: "Instrument Sans Variable", "Instrument Sans", system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
 }
 .modern-style body {
   font-family: var(--font-ui);

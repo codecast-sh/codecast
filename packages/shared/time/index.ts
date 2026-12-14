@@ -115,11 +115,7 @@ export function targetDayPassed(ts: number, now: number = Date.now()): boolean {
   return targetDayOf(ts)! < today;
 }
 
-// Compact relative age, e.g. "now", "3m", "2h", "5d" (no "ago" suffix — meant
-// for tight badges/chips). For full "3m ago" phrasing use formatRelative.
-// Pass `now` when the caller already holds a shared clock (useCoarseNow), so
-// every stamp on a surface ages off the same tick.
-export function relTimeShort(ms: number, now: number = Date.now(), locale: AppLocale = getActiveLocale()): string {
+export function relTimeShortFor(ms: number, now: number, locale: AppLocale): string {
   const diff = now - ms;
   if (locale === "zh-CN") {
     if (diff < MINUTE) return "刚刚";
@@ -133,10 +129,18 @@ export function relTimeShort(ms: number, now: number = Date.now(), locale: AppLo
   return `${Math.floor(diff / DAY)}d`;
 }
 
+// Compact relative age, e.g. "now", "3m", "2h", "5d" (no "ago" suffix — meant
+// for tight badges/chips). For full "3m ago" phrasing use formatRelative.
+// Pass `now` when the caller already holds a shared clock (useCoarseNow), so
+// every stamp on a surface ages off the same tick.
+export function relTimeShort(ms: number, now: number = Date.now(), locale: AppLocale = getActiveLocale()): string {
+  return relTimeShortFor(ms, now, locale);
+}
+
 /** "just now" / "12m ago" / "3h ago" / "2d ago" — relTimeShort with the
  *  suffix; one set of thresholds for every relative stamp. */
 export function formatRelative(ts: number, now: number = Date.now(), locale: AppLocale = getActiveLocale()): string {
-  const short = relTimeShort(ts, now, locale);
+  const short = relTimeShortFor(ts, now, locale);
   if (locale === "zh-CN") return short === "刚刚" ? "刚刚" : `${short}前`;
   return short === "now" ? "just now" : `${short} ago`;
 }
@@ -152,12 +156,16 @@ export function formatShortDate(ts: number, now: number = Date.now(), locale: Ap
     : formatterFor("shortYear", { month: "short", day: "numeric", year: "numeric" }, intl)).format(d);
 }
 
-/** The long form a relative stamp's tooltip shows. */
-export function formatDateFull(ts: number, locale: AppLocale = getActiveLocale()): string {
+export function formatDateFullFor(ts: number, locale: AppLocale): string {
   return formatterFor("full", {
     weekday: "long", month: "long", day: "numeric", year: "numeric",
     hour: "2-digit", minute: "2-digit",
   }, intlLocaleFor(locale)).format(ts);
+}
+
+/** The long form a relative stamp's tooltip shows. */
+export function formatDateFull(ts: number, locale: AppLocale = getActiveLocale()): string {
+  return formatDateFullFor(ts, locale);
 }
 
 /** The one rule for a human-facing stamp: relative while it is recent
