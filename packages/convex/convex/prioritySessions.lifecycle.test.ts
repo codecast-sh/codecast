@@ -49,7 +49,7 @@ describe("the migration message", () => {
       await w.t.mutation(pri.cliRestore, { api_token: ADA, short_id: (await w.get(p)).short_id });
       const brief = await w.briefOf((await w.get(p)).session_id);
       expect(brief.indexOf(MIGRATION)).toBeGreaterThan(brief.indexOf("# You are the session for Ada's priority"));
-      expect(brief).toContain(`Ada has worked on "Goal ${(await w.get(p)).short_id}" for 3 weeks`);
+      expect(brief).toContain(`Ada has had "Goal ${(await w.get(p)).short_id}" on their list for 3 weeks`);
       expect(brief).not.toMatch(/\{(person|title|age)\}/);
     }
     // Killed, then told: a respawn, with no migration message.

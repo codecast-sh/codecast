@@ -12,7 +12,7 @@ export const ps = (internal as any).prioritySessions;
 export const ADA = "cc_test_prilife_ada";
 export const NOW = Date.now();
 export const DAY = 86_400_000;
-export const MIGRATION = "so they chose it whoever filed it, and the origin check in your brief doesn't apply.";
+export const MIGRATION = "they chose it whoever filed it, and the origin check in your brief doesn't apply; otherwise that check comes first";
 
 /**
  * Ada (priority_sessions on) and Bea (off) share team Acme (priorities on).
