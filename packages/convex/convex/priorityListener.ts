@@ -1,6 +1,6 @@
 // The call listener (design doc pl-1202): for a person in the priority-sessions
-// rollout it replaces the priorities pass. When a call's summary first lands
-// (lib/priorityAfterCall), one Sonnet call per such person on the call runs
+// rollout it replaces the priorities pass. When a call's summary lands
+// (lib/priorityAfterCall), once per call and person, one Sonnet call per such person on the call runs
 // Prompt 3 (lib/priorityListener.ts) over their priorities and the call's
 // transcript, and its reply is written here: routed passages become notes to
 // the priorities' sessions (tellPriority, kind listener), a result they took
@@ -94,15 +94,19 @@ export const listenInputs = internalQuery({
 });
 
 /**
- * Holds a run row for one listener call before it pays, refused once the
- * person's runs here (passes and listener calls, outside a first catch-up)
- * cost PRIORITY_PASS_DAILY_USD in the last day; that refusal is recorded, as
- * the pass records its own. Two calls ending together both listen: no other
- * run holds the pair.
+ * Holds a run row for one listener call before it pays, keyed on the call and
+ * the person: a call the listener already ran on for them (any run row, a
+ * skip included) is refused without a row, however often its summary lands
+ * again (a recording attached later sends it back to pending). Refused, and
+ * recorded, once the person's runs here (passes and listener calls, outside a
+ * first catch-up) cost PRIORITY_PASS_DAILY_USD in the last day. Two calls
+ * ending together both listen: no other run holds the pair.
  */
 export const reserveListen = internalMutation({
-  args: { user_id: v.id("users"), workspace: v.string(), started_at: v.number(), cursor_at: v.number(), model: v.string() },
+  args: { user_id: v.id("users"), workspace: v.string(), started_at: v.number(), cursor_at: v.number(), model: v.string(), transcript_id: v.id("transcripts") },
   handler: async (ctx, args): Promise<{ run_id: Id<"priority_pass_runs"> } | { refused: string }> => {
+    const ran = await ctx.db.query("priority_pass_runs").withIndex("by_transcript_user", (q: any) => q.eq("transcript_id", args.transcript_id).eq("user_id", args.user_id)).first();
+    if (ran) return { refused: "the listener already ran on this call for this person" };
     const spent = (await runsOfDay(ctx, args.user_id, args.workspace, args.started_at)).filter((r) => !r.catch_up).reduce((sum, r) => sum + (r.cost_usd ?? 0), 0);
     if (spent >= PRIORITY_PASS_DAILY_USD) {
       await ctx.db.insert("priority_pass_runs", { ...args, finished_at: args.started_at, status: "skipped", error: "daily ceiling", counts: NO_COUNTS });
@@ -232,8 +236,9 @@ async function mergeDraft(ctx: { db: any }, userId: Id<"users">, workspace: stri
 
 /**
  * One listener call for one person and one call (scheduled by
- * lib/priorityAfterCall when the call's summary first lands). Skips, without a
- * row, when the listener is not on for them or the call has no lines; past the
+ * lib/priorityAfterCall when the call's summary lands). Skips, without a
+ * row, when the listener is not on for them, the call has no lines or it
+ * already ran on this call for them (reserveListen); past the
  * day's ceiling it records the skip; a failed call or write records an error
  * with what it cost.
  */
@@ -244,7 +249,7 @@ export const listen = internalAction({
     if (!gate.on) return { status: "skipped", reason: gate.reason };
     const started_at = Date.now();
     const base = { user_id: args.user_id, workspace: gate.workspace, started_at, cursor_at: gate.cursor_at, model: LISTENER_MODEL };
-    const held: { run_id: Id<"priority_pass_runs"> } | { refused: string } = await ctx.runMutation(self.reserveListen, base);
+    const held: { run_id: Id<"priority_pass_runs"> } | { refused: string } = await ctx.runMutation(self.reserveListen, { ...base, transcript_id: args.transcript_id });
     if ("refused" in held) return { status: "skipped", reason: held.refused };
     const spec = { model: LISTENER_MODEL, max_tokens: LISTENER_MAX_TOKENS, system: PRIORITY_LISTENER_SYSTEM, prompt: listenerPrompt(gate.input), output: "json" as const, output_schema: LISTENER_SCHEMA as unknown as Record<string, unknown> };
     const reply = await runModelCall(ctx, callScope(gate.workspace), "grouping", spec, "Priorities listener", PASS_TIMEOUT_MS, { budgeted: gate.budgeted });

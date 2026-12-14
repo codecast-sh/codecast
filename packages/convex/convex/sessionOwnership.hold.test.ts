@@ -67,6 +67,20 @@ describe("the hold a binding gives or takes", () => {
     expect(row(db, 1).org_role_hold).toBeUndefined();
   });
 
+  test("a priority's own session binding a plan in a lead's area stays its owner's; another session on the same plan is filed", async () => {
+    const db = fixtures();
+    const ctx = ctxOf(db);
+    db._tables.plans.push({ _id: "plans_growth", short_id: "pl-1", title: "Growth plan", user_id: ME, team_id: TEAM, workspace: WS, status: "active", project_id: P, created_at: 1, updated_at: NOW });
+    db._tables.priorities = [{ _id: "priorities_p1", user_id: ME, workspace: WS, short_id: "pri-1", title: "Grow", status: "active", session_id: "conversations_s1" }];
+    await performCreateRole(ctx, ME as any, { name: "Growth", handle: "growth", team_id: TEAM, scope: { project_ids: [P as any], plan_ids: [] } });
+    db._tables.conversations.push(conv(1, { priority_id: "priorities_p1", active_plan_id: "plans_growth" }), conv(2, { priority_id: "priorities_p1", active_plan_id: "plans_growth" }));
+    expect(await holdChangeFor(ctx, row(db, 1))).toMatchObject({ kind: "keep", why: "a priority's own session" });
+    expect(await applyHoldChange(ctx, "conversations_s1" as any)).toEqual({ change: "keep" });
+    expect(row(db, 1).org_role_id).toBeUndefined();
+    // Filed under the priority but not its own session: the binding files it as before.
+    expect(await applyHoldChange(ctx, "conversations_s2" as any)).toEqual({ change: "file", role: "growth" });
+  });
+
   test("a binding outside any lead's area, a whole-workspace role, or another person's session moves nothing", async () => {
     const db = fixtures();
     const ctx = ctxOf(db);
