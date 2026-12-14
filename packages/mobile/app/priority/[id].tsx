@@ -3,7 +3,9 @@
 // with the day under each, then every item (its sessions, tasks and plans,
 // best first, then its low-priority tasks as quiet lines, then its completed
 // ones as the Completed timeline; components/priorities/Items), and the
-// owner's corrections to the pass. The header's line, beside "‹ Priorities",
+// owner's corrections to the pass. On its owner's screen of a priority its
+// own session runs, Open session under the title opens that session's
+// screen. The header's line, beside "‹ Priorities",
 // carries the owner's Brainstorm and the priority's ⋯ (Rename, the verbs for
 // where it stands, Brainstorm, Copy pri-N, Copy link, Share…); a sleeping one
 // says when it wakes under its title. Store-fed: priorities.show feeds priorityDetails (web
@@ -31,6 +33,7 @@ import type { PriorityView } from '@codecast/web/lib/priorityDetail';
 import { ObjectHeader, ObjectMissing, SectionLabel, objectStyles } from '@/components/objects/ObjectParts';
 import { DayStrip, PendingMark, brainstorm, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';
 import { ItemList } from '@/components/priorities/Items';
+import { OpenSessionButton } from '@/components/priorities/PrioritySessionLines';
 
 const api = _api as any;
 
@@ -103,6 +106,8 @@ function PriorityBody({ row }: { row: PriorityView }) {
           </RNView>
         )}
 
+        {model.session ? <RNView style={styles.openSession}><OpenSessionButton session={model.session} /></RNView> : null}
+
         <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={Math.max(1, ...model.counts)} page />
 
         <RNView style={styles.items}>
@@ -138,6 +143,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   badges: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: -6, marginBottom: Spacing.md },
   dim: { fontSize: 12, color: Theme.textMuted, fontVariant: ['tabular-nums'] },
   items: { marginTop: Spacing.md },
+  openSession: { marginBottom: Spacing.md },
   correction: { gap: 2, paddingHorizontal: Spacing.md, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Theme.bgHighlight },
   correctionText: { fontSize: 14.5, color: Theme.text, lineHeight: 20 },
 }));
