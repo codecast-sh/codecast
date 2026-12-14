@@ -138,6 +138,9 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // or retired, and one a block brought back files by its facts (the faf_ rows
   // in buckets.json). No older fixture moved.
   35: "d16c0c9a3eca109e",
+  // v36: a pinned standing session files under pinned, where the palette says
+  // it is (ct-111003); anchor_quiet loses its pin and anchor_pinned carries it.
+  36: "a141985bf09e904b",
 };
 
 type Expected = {
