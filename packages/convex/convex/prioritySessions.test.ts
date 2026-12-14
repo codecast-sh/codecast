@@ -133,13 +133,14 @@ describe("cast priorities tell", () => {
   test("a session that was killed, ended or deleted is replaced, from its plan's body", async () => {
     for (const end of ["killed", "ended", "deleted"] as const) {
       const w = await world();
-      const old = await w.seatSession(end === "killed" ? { inbox_killed_at: NOW } : end === "ended" ? { ended_at: NOW } : {});
-      if (end === "deleted") await w.t.run((ctx: any) => ctx.db.delete(old));
+      const old = await w.seatSession();
+      // Its session bound its spine plan while it ran (`cast plan bind`), then ended.
       await w.t.run(async (ctx: any) => {
         const doc = await ctx.db.insert("docs", { user_id: w.ada, title: "Beta plan", content: "Done when ten people use it. Decided: invite-only.", created_at: NOW, updated_at: NOW } as any);
-        const plan = await ctx.db.insert("plans", { user_id: w.ada, workspace: w.ws, short_id: "pl-9", title: "Beta", status: "active", source: "agent", doc_id: doc, created_at: NOW, updated_at: NOW } as any);
-        await ctx.db.patch(w.p1, { plan_id: plan });
+        await ctx.db.insert("plans", { user_id: w.ada, workspace: w.ws, team_id: w.acme, short_id: "pl-9", title: "Beta", status: "active", source: "agent", doc_id: doc, created_at: NOW, updated_at: NOW } as any);
       });
+      await w.t.mutation((api as any).plans.bindSession, { api_token: ADA, short_id: "pl-9", conversation_id: "uuid-jx7pri1" });
+      await w.t.run((ctx: any) => (end === "deleted" ? ctx.db.delete(old) : ctx.db.patch(old, end === "killed" ? { inbox_killed_at: NOW } : { ended_at: NOW })));
       const res = await w.tell(ADA, {});
       expect(res.session.state).toBe("spawned");
       expect(String((await w.row()).session_id)).not.toBe(String(old));
