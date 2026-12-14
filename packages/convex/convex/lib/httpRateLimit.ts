@@ -7,6 +7,13 @@
 import { internal } from "../_generated/api";
 
 /**
+ * Rows a key is spread across when every caller of a route shares it (one
+ * ingest source, one public repository), so a burst of requests does not
+ * queue its writes on one document. See ipRateLimit.takeFromWindow.
+ */
+export const SHARED_KEY_SHARDS = 8;
+
+/**
  * The caller's address as our own front proxy recorded it: the RIGHTMOST
  * X-Forwarded-For entry, the one the proxy in front of the backend
  * (infra/convex-host/Caddyfile) appends or sets. Anything to its left, and
@@ -38,6 +45,9 @@ function tooManyRequests(retryAfterMs: number, extraHeaders: Record<string, stri
  * open, because a limiter blip locking the fleet out is worse than the abuse.
  * Routes where heavy contention on one counter row IS what the flood looks like
  * fail closed instead, and answer 503.
+ *
+ * `shards` spreads a key that many requests share across that many rows
+ * (SHARED_KEY_SHARDS); the limit stays `max` per window.
  */
 export async function keyRateLimited(
   ctx: any,
@@ -45,9 +55,10 @@ export async function keyRateLimited(
   max: number,
   windowMs: number,
   failClosed = false,
+  shards = 1,
 ): Promise<Response | null> {
   try {
-    const res = await ctx.runMutation(internal.ipRateLimit.bump, { key, max, window_ms: windowMs });
+    const res = await ctx.runMutation(internal.ipRateLimit.bump, { key, max, window_ms: windowMs, ...(shards > 1 ? { shards } : {}) });
     if (!res.ok) return tooManyRequests(res.retry_after_ms ?? windowMs, {});
   } catch {
     if (!failClosed) return null;
