@@ -15,6 +15,7 @@ import { openLink } from '@/lib/links';
 import { SlackLogo } from '@/components/SlackLogo';
 import { MobileIdentityFace, MobileSessionIdentityLine } from '@/components/identity';
 import type { IdentityRow } from '@codecast/web/lib/sessionIdentity';
+import { serverImageSource } from '@/lib/serverSources';
 
 // One chat message on mobile. The same rules as the web row, in RN idiom:
 // a fixed avatar gutter that keeps its width when a message is grouped under
@@ -47,7 +48,7 @@ function AttachmentImage({ storageId, previewUrl, onOpen }: {
       style={[styles.attachment, { width: side, height: side * 0.75 }]}
     >
       {url ? (
-        <Image source={{ uri: url }} style={styles.attachmentImg} resizeMode="cover" />
+        <Image source={serverImageSource(url)} style={styles.attachmentImg} resizeMode="cover" />
       ) : null}
     </TouchableOpacity>
   );
@@ -239,7 +240,7 @@ export function ChatAvatar({ author, size = 26 }: { author: ChatAuthorLite; size
     return <MobileIdentityFace row={author.session?.identity} size={size} fallback={chip} />;
   }
   if (author.avatarUrl) {
-    return <Image source={{ uri: author.avatarUrl }} style={[styles.avatar, { width: size, height: size }]} />;
+    return <Image source={serverImageSource(author.avatarUrl)} style={[styles.avatar, { width: size, height: size }]} />;
   }
   if (author.slack?.isBot) {
     return (

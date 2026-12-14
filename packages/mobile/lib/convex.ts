@@ -2,6 +2,7 @@ import { isVideoSrc, MEDIA_ORIGIN } from "@codecast/shared/contracts/castPlayer"
 import { ConvexReactClient } from "convex/react";
 import { countingWebSocket } from "./socketStats";
 import { BOOT_SERVER } from "./serverConfig";
+import { installServerFetch, serverWebSocket } from "./accessHeadersConfig";
 import { STORE_SHOTS } from "./storeShots/flag";
 
 // The stored server (lib/serverConfig), else the build's own: unset means
@@ -34,11 +35,16 @@ export function isTrustedVideoSrc(src: string): boolean {
   return origin === CONVEX_ORIGIN || origin === MEDIA_ORIGIN;
 }
 
+// On a self-hosted server, every request to it carries its access headers
+// (lib/accessHeadersConfig), before anything here or in the auth library
+// fetches.
+if (!STORE_SHOTS) installServerFetch();
+
 // Store shots mode (lib/storeShots/flag) swaps in an offline stub: the app
 // renders the fixture world and no socket opens.
 export const convex: ConvexReactClient = STORE_SHOTS
   ? require("./storeShots/convexStub").storeShotsConvex
   : new ConvexReactClient(CONVEX_URL, {
       unsavedChangesWarning: false,
-      webSocketConstructor: countingWebSocket(),
+      webSocketConstructor: countingWebSocket(serverWebSocket()),
     });

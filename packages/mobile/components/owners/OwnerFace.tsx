@@ -15,12 +15,13 @@ import { coOwnersOf, type CoOwners } from '@codecast/web/lib/coOwners';
 import { ownersReadOf } from '@codecast/web/store/sessionOwnersSlice';
 import { teamMembersOf } from '@codecast/web/lib/activeTeam';
 import { roleLikeOf, shownParentOf, type OwnerPerson, type OwnerRoleFace, type SessionOwnersView } from '@codecast/web/hooks/useSessionOwners';
+import { serverImageSource } from '@/lib/serverSources';
 
 /** A person's face: their picture, else their initials on a tinted disc that
  *  stands off any header. Under 20pt one letter, which fits the disc. */
 export function PersonFace({ name, image, size = 18 }: { name: string; image?: string | null; size?: number }) {
   const Theme = useTheme();
-  if (image) return <Image source={{ uri: image }} style={{ width: size, height: size, borderRadius: size / 2 }} accessibilityLabel={name} />;
+  if (image) return <Image source={serverImageSource(image)} style={{ width: size, height: size, borderRadius: size / 2 }} accessibilityLabel={name} />;
   const initials = name.split(' ').map((w) => w[0]).join('').slice(0, size < 20 ? 1 : 2).toUpperCase();
   return (
     <View

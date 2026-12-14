@@ -43,6 +43,7 @@ import { openInBrowser, openLink } from '@/lib/links';
 import { optionalNative } from '@/lib/optionalNative';
 import { useAndroidImeInset } from '@/hooks/useAndroidImeInset';
 import { PageCommentBar, useOpenedFromSession, usePageComments } from '@/components/comments/pageComments';
+import { serverWebNavigationAllowed, serverWebSource } from '@/lib/serverSources';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const WebViewComp: any = optionalNative('RNCWebViewModule', () => require('react-native-webview').WebView);
@@ -179,12 +180,12 @@ export default function PageScreen() {
             <WebViewComp
               key={src}
               ref={webview}
-              source={{ uri: src }}
+              source={serverWebSource(src)}
               injectedJavaScript={promptComments?.injectedJavaScript}
               onMessage={promptComments?.onMessage}
               originWhitelist={[origin]}
               onShouldStartLoadWithRequest={(req: { url: string; isTopFrame?: boolean }) => {
-                if (req.isTopFrame === false || req.url.startsWith(origin) || req.url === 'about:blank') return true;
+                if (serverWebNavigationAllowed(src, req)) return true;
                 void openLink(req.url);
                 return false;
               }}

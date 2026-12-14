@@ -52,6 +52,7 @@ import type { CommentUnit } from '@/lib/messageComments';
 
 export { LinkText, linkifyPlainText, HighlightedCodeText } from './CodeText';
 import { CodeBlockFullscreen } from './CodeBlockFullscreen';
+import { serverImageSource } from '@/lib/serverSources';
 export { CodeBlockFullscreen } from './CodeBlockFullscreen';
 
 // Trailing "<name> <entity-id>" inside an @[…] mention — same shape web's
@@ -310,7 +311,7 @@ function MarkdownImage({ src, alt, tiled }: { src: string; alt: string; tiled?: 
     <RNView style={tiled ? mdStyles.imageTile : undefined}>
       <TouchableOpacity onPress={() => setFull(true)} onLongPress={messageLongPress ? () => messageLongPress() : undefined} activeOpacity={0.85}>
         <RNImage
-          source={{ uri: src }}
+          source={serverImageSource(src)}
           style={[mdStyles.image, tiled && mdStyles.imageTiled]}
           resizeMode="cover"
           accessibilityLabel={alt}
@@ -321,7 +322,7 @@ function MarkdownImage({ src, alt, tiled }: { src: string; alt: string; tiled?: 
 <OutsideMessage>
       <Modal visible={full} transparent animationType="fade" onRequestClose={() => setFull(false)}>
         <TouchableOpacity style={mdStyles.imageModal} activeOpacity={1} onPress={() => setFull(false)}>
-          <RNImage source={{ uri: src }} style={mdStyles.imageFull} resizeMode="contain" />
+          <RNImage source={serverImageSource(src)} style={mdStyles.imageFull} resizeMode="contain" />
         </TouchableOpacity>
       </Modal>
       </OutsideMessage>

@@ -74,6 +74,7 @@ import { appAlert } from "@/lib/popups";
 import { CallBoardButton } from "@/components/calls/CallBoardButton";
 import { CallThreadButton } from "@/components/calls/CallThreadButton";
 import { FadeGradient } from "@/components/CollapsibleBody";
+import { serverImageSource } from '@/lib/serverSources';
 
 // The call stage, phone-shaped. The same design intents as the web stage,
 // re-derived for a hand-held portrait screen:
@@ -305,7 +306,7 @@ export default function CallScreen() {
                     style={[styles.bigAvatar, speaking.has(p.identity) && styles.speakingRing]}
                   >
                     {p.image ? (
-                      <Image source={{ uri: p.image }} style={styles.bigAvatarImage} />
+                      <Image source={serverImageSource(p.image)} style={styles.bigAvatarImage} />
                     ) : (
                       <Text style={styles.bigAvatarLetter}>
                         {(p.name || "?").charAt(0).toUpperCase()}

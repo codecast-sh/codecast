@@ -36,6 +36,7 @@ import { useSessionOwners } from '@codecast/web/hooks/useSessionOwners';
 import { OwnerFaces, ownersSpoken } from '@/components/owners/OwnerFace';
 import { OwnersSheetBody } from '@/components/owners/OwnersSheetBody';
 import { ownersModelOnFor } from '@codecast/web/store/sessionOwnersSlice';
+import { serverImageSource } from '@/lib/serverSources';
 
 /** The lobe's owners faces, read only for a session under the model. */
 function OwnersLobe({ conversationId }: { conversationId: string }) {
@@ -67,7 +68,7 @@ function OwnersSheet({ conversationId, onClose }: { conversationId: string; onCl
 function OwnerAvatar({ name, image, size = 18 }: { name: string; image?: string; size?: number }) {
   const Theme = useTheme();
   if (image) {
-    return <Image source={{ uri: image }} style={{ width: size, height: size, borderRadius: size / 2 }} />;
+    return <Image source={serverImageSource(image)} style={{ width: size, height: size, borderRadius: size / 2 }} />;
   }
   const initials = name.split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase();
   return (
