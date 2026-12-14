@@ -20,10 +20,15 @@ import {
   CALL_PUSH_TYPE_RING,
   LIVE_ACTIVITY_ATTRIBUTES_TYPE,
   LIVE_ACTIVITY_DETAIL_LIMIT,
+  LIVE_ACTIVITY_DISMISS_AFTER_MS,
   LIVE_ACTIVITY_DISPLAYED_SESSIONS,
   LIVE_ACTIVITY_SCHEMA_VERSION,
+  LIVE_ACTIVITY_STALE_MS,
   LIVE_ACTIVITY_STATUSES,
   LIVE_ACTIVITY_TITLE_LIMIT,
+  deriveLiveActivityState,
+  type LiveActivityContentState,
+  type LiveActivitySessionInput,
 } from "@codecast/shared/contracts";
 import { ROUTING_KEYS } from "./pushPrivacy";
 
@@ -172,6 +177,70 @@ export function parseRelayReceiptIds(body: unknown): { ids: string[] } | { error
   return { ids: [...new Set(ids as string[])] };
 }
 
+// A strip row with its words taken out: the project as its title, and a
+// detail only the status implies.
+export function stripLiveActivitySession(row: LiveActivitySessionInput): LiveActivitySessionInput {
+  const detail = row.status === "waiting" ? "Waiting for your input" : row.status === "failed" ? "The agent stopped" : null;
+  return { ...row, title: row.project ?? "Session", detail };
+}
+
+// Strip an already-merged state too. Aggregate fields come from the original
+// because the wire holds only the displayed sessions.
+export function stripLiveActivityContentState(state: LiveActivityContentState): LiveActivityContentState {
+  const sessions: LiveActivitySessionInput[] = state.sessions.map((session) => ({
+    ...session,
+    detail: session.detail ?? null,
+    project: session.project ?? null,
+    startedAt: Date.parse(session.startedAt),
+    updatedAt: Date.parse(session.updatedAt),
+  }));
+  const stripped = deriveLiveActivityState(sessions.map(stripLiveActivitySession), Date.parse(state.updatedAt));
+  return {
+    ...stripped,
+    live: state.live,
+    waiting: state.waiting,
+    overflow: state.overflow,
+    status: state.status,
+    headline: state.sessions.length > 1 ? state.headline : stripped.headline,
+  };
+}
+
+export interface LiveActivityPushArgs {
+  event: "start" | "update" | "end";
+  content_state: LiveActivityContentState;
+  alert?: { title: string; body: string };
+  urgent: boolean;
+  now: number;
+}
+
+// The alert body when the strip has no detail. A banner that repeats the
+// headline reads as a bug.
+export function liveActivityStrapline(state: LiveActivityContentState): string {
+  if (state.waiting > 0) return "An agent needs you";
+  if (state.live > 1) return `${state.live} sessions on your Lock Screen`;
+  return "Now on your Lock Screen";
+}
+
+// Apple's Live Activity payload. Attributes belong only on a start, stale-date
+// on every event and a dismissal date on the final picture.
+export function buildLiveActivityPayload(args: LiveActivityPushArgs): { aps: Record<string, unknown> } {
+  const seconds = Math.floor(args.now / 1000);
+  const aps: Record<string, unknown> = {
+    timestamp: seconds,
+    event: args.event,
+    "content-state": args.content_state,
+    "stale-date": Math.floor((args.now + LIVE_ACTIVITY_STALE_MS) / 1000),
+    "relevance-score": args.content_state.waiting > 0 ? 100 : args.content_state.live > 0 ? 50 : 10,
+  };
+  if (args.event === "start") {
+    aps["attributes-type"] = LIVE_ACTIVITY_ATTRIBUTES_TYPE;
+    aps.attributes = {};
+    aps.alert = args.alert ?? { title: args.content_state.headline, body: liveActivityStrapline(args.content_state) };
+  }
+  if (args.event === "end") aps["dismissal-date"] = Math.floor((args.now + LIVE_ACTIVITY_DISMISS_AFTER_MS) / 1000);
+  return { aps };
+}
+
 // Live Activities share the relay account and token, but not the ordinary push
 // budgets. A sender coalesces each activity to one update per 15 seconds. These
 // windows allow twice the ordinary push volume without letting activity traffic
@@ -187,10 +256,27 @@ export const LIVE_ACTIVITY_RELAY_MAX_BODY_BYTES = 8192;
 // APNs caps the payload at 4 KB. Reserve 512 bytes for the relay account stamp.
 export const LIVE_ACTIVITY_RELAY_MAX_PAYLOAD_BYTES = 3584;
 
+const jsonBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+
+/** The payload as the relay accepts it. Long or multi-byte strings can pass its
+ *  byte cap, so rows give up their detail first, then leave from the bottom
+ *  into `overflow`. */
+export function buildRelayLiveActivityPayload(args: LiveActivityPushArgs): { aps: Record<string, unknown> } {
+  let state = args.content_state;
+  for (;;) {
+    const payload = buildLiveActivityPayload({ ...args, content_state: state });
+    if (jsonBytes(payload) <= LIVE_ACTIVITY_RELAY_MAX_PAYLOAD_BYTES) return payload;
+    if (state.sessions.some((session) => session.detail !== undefined)) {
+      state = { ...state, sessions: state.sessions.map(({ detail: _detail, ...session }) => session) };
+    } else if (state.sessions.length > 1) {
+      state = { ...state, sessions: state.sessions.slice(0, -1), overflow: state.overflow + 1 };
+    } else return payload;
+  }
+}
+
 const APNS_DEVICE_TOKEN = /^[0-9a-f]{32,256}$/i;
 const LIVE_ACTIVITY_EVENTS = new Set(["start", "update", "end"]);
 const LIVE_ACTIVITY_CLOCK_SKEW_MS = 5 * 60_000;
-const LIVE_ACTIVITY_MAX_SESSION_AGE_MS = 366 * 24 * 3600_000;
 const LIVE_ACTIVITY_MAX_APNS_DELAY_S = 24 * 3600;
 
 export interface LiveActivityRelayRequest {
@@ -239,8 +325,9 @@ function contentStateError(value: unknown, now: number): string | null {
     if (!isStr(session.agent, 64) || session.agent.length === 0) return `sessions[${index}].agent is not valid`;
     if (session.project !== undefined && (!isStr(session.project, 256) || session.project.length === 0)) return `sessions[${index}].project is not valid`;
     if (typeof session.status !== "string" || !LIVE_ACTIVITY_STATUSES.includes(session.status as any)) return `sessions[${index}].status is not valid`;
+    // No age limit: a session resumed after a year still starts when it did.
     for (const key of ["startedAt", "updatedAt"]) {
-      if (!isoTimeInRange(session[key], now - LIVE_ACTIVITY_MAX_SESSION_AGE_MS, now + LIVE_ACTIVITY_CLOCK_SKEW_MS)) {
+      if (!isoTimeInRange(session[key], 1, now + LIVE_ACTIVITY_CLOCK_SKEW_MS)) {
         return `sessions[${index}].${key} is not valid`;
       }
     }
@@ -295,7 +382,7 @@ export function parseRelayLiveActivity(body: unknown, now = Date.now()): { reque
     if (!isInt(aps["dismissal-date"], aps.timestamp as number, nowSeconds + LIVE_ACTIVITY_MAX_APNS_DELAY_S)) return { error: "payload.aps.dismissal-date is not valid" };
   }
 
-  if (new TextEncoder().encode(JSON.stringify(payload)).length > LIVE_ACTIVITY_RELAY_MAX_PAYLOAD_BYTES) return { error: "payload is too large" };
+  if (jsonBytes(payload) > LIVE_ACTIVITY_RELAY_MAX_PAYLOAD_BYTES) return { error: "payload is too large" };
   return { request: request as unknown as LiveActivityRelayRequest };
 }
 
@@ -303,13 +390,22 @@ export function parseRelayLiveActivity(body: unknown, now = Date.now()): { reque
 export async function sendLiveActivityThroughRelay(
   relay: PushRelayConfig,
   request: LiveActivityRelayRequest,
-): Promise<{ ok: boolean; status: number; reason?: string }> {
+): Promise<{ ok: boolean; status: number; reason?: string; retryAfterMs?: number }> {
   try {
     const res = await fetch(relay.liveActivityUrl, { method: "POST", headers: pushRelayHeaders(relay), body: JSON.stringify(request) });
     const body: unknown = await res.json().catch(() => null);
     const result = body && typeof body === "object" ? (body as Record<string, unknown>) : null;
     const reason = typeof result?.reason === "string" ? result.reason : typeof result?.error === "string" ? result.error : undefined;
-    return { ok: res.ok && result?.ok === true, status: res.status, ...(reason ? { reason } : {}) };
+    const apnsStatus = typeof result?.apns_status === "number" ? result.apns_status : undefined;
+    const retryAfterHeader = res.headers.get("retry-after");
+    const retryAfter = retryAfterHeader === null ? Number.NaN : Number(retryAfterHeader);
+    const retryAfterMs = Number.isFinite(retryAfter) && retryAfter >= 0 ? retryAfter * 1000 : undefined;
+    return {
+      ok: res.ok && result?.ok === true,
+      status: apnsStatus ?? res.status,
+      ...(reason ? { reason } : {}),
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+    };
   } catch {
     return { ok: false, status: 0, reason: "Push relay could not be reached" };
   }

@@ -13,12 +13,14 @@ import schema from "../schema";
 import { internal } from "../_generated/api";
 import { allModules } from "../testModules.testkit";
 import { APNS_LIVE_ACTIVITY_TOPIC } from "../apns";
-import { buildLiveActivityPayload } from "../liveActivity";
+import { buildLiveActivityPayload, liveActivitySessionOf, stripLiveActivityContentState } from "../liveActivity";
+import { sha256Hex } from "./hash";
 import {
   LIVE_ACTIVITY_RELAY_LIMITS,
   LIVE_ACTIVITY_RELAY_MAX_BODY_BYTES,
   PUSH_RELAY_LIVE_ACTIVITY_PATH,
   PUSH_RELAY_LIMITS,
+  buildRelayLiveActivityPayload,
   parseRelayLiveActivity,
   type LiveActivityRelayRequest,
 } from "./pushRelay";
@@ -133,6 +135,9 @@ describe("Live Activity relay input", () => {
       expect(parseRelayLiveActivity(wire(event), NOW), event).toHaveProperty("request");
     }
     expect(wire().payload.aps["attributes-type"]).toBe(LIVE_ACTIVITY_ATTRIBUTES_TYPE);
+    // A session resumed after years keeps its own start time.
+    const longAgo = new Date(NOW - 10 * 366 * 24 * 3600_000).toISOString();
+    expect(parseRelayLiveActivity(withSession({ startedAt: longAgo, updatedAt: longAgo }), NOW)).toHaveProperty("request");
   });
 
   test("refuses envelope fields, destination selectors, bad tokens and priorities", () => {
@@ -188,7 +193,7 @@ describe("Live Activity relay input", () => {
       { project: "x".repeat(257) },
       { status: "idle" },
       { startedAt: "yesterday" },
-      { startedAt: new Date(NOW - 367 * 24 * 3600_000).toISOString() },
+      { startedAt: new Date(0).toISOString() },
       { updatedAt: new Date(NOW + 301_000).toISOString() },
     ];
     for (const patch of cases) expect(refused(withSession(patch)), JSON.stringify(patch)).toContain("sessions[0]");
@@ -226,6 +231,52 @@ describe("Live Activity relay input", () => {
     delete missingDismissal.payload.aps["dismissal-date"];
     expect(refused(missingDismissal)).toContain("dismissal-date is required");
     expect(refused({ ...wire("update"), payload: { aps: { ...wire("update").payload.aps, "dismissal-date": Math.floor(NOW / 1000) } } })).toContain("dismissal-date is not accepted");
+  });
+
+  test("sender edge cases always produce a relay-valid payload in both content modes", () => {
+    const old = NOW - 10 * 366 * 24 * 3600_000;
+    const verdict = { state: "working", agentStatus: "working", activity: { isUnresponsive: false }, awaitingInput: false, lastMsg: null };
+    const conversations = [
+      { title: "", project_path: "/src/codecast", subtitle: "" },
+      { title: "   ", project_path: "/src/   ", subtitle: "   " },
+      { title: undefined, project_path: undefined, thread_state: "  \n " },
+      { title: "x".repeat(5000), project_path: `/src/${"p".repeat(500)}`, subtitle: "y".repeat(5000) },
+      // Three bytes a character: four such rows pass the relay's byte cap.
+      { title: "漢".repeat(500), project_path: `/src/${"漢".repeat(500)}`, subtitle: "漢".repeat(500), agent_type: "a".repeat(100) },
+    ];
+    for (const [i, conv] of conversations.entries()) {
+      const rows = [1, 2, 3, 4].map((n) =>
+        liveActivitySessionOf({ _id: `conv${n}`.padEnd(200, "i"), _creationTime: old, ...conv }, verdict, old)!);
+      for (const count of [1, 4]) {
+        const full = deriveLiveActivityState(rows.slice(0, count), NOW);
+        for (const stripped of [false, true]) {
+          const state = stripped ? stripLiveActivityContentState(full) : full;
+          for (const event of ["start", "update", "end"] as const) {
+            const payload = buildRelayLiveActivityPayload({ event, content_state: state, urgent: event !== "update", now: NOW });
+            const request = { token: "a".repeat(64), priority: event === "update" ? 5 as const : 10 as const, payload };
+            const label = `conversation ${i}, ${count} rows, stripped=${stripped}, ${event}`;
+            expect((parseRelayLiveActivity(request, NOW) as { error?: string }).error, label).toBeUndefined();
+            const sent = payload.aps["content-state"] as ReturnType<typeof deriveLiveActivityState>;
+            expect(sent.sessions.length + sent.overflow, label).toBe(count);
+          }
+        }
+      }
+    }
+  });
+
+  test("stripped multi-session detail does not repeat the project", () => {
+    const rows = ["First", "Second"].map((title, index) => ({
+      id: `conv${index}`,
+      title,
+      agent: "claude",
+      project: "codecast",
+      status: "working" as const,
+      startedAt: NOW - 60_000 + index,
+      updatedAt: NOW - 1_000,
+    }));
+    const stripped = stripLiveActivityContentState(deriveLiveActivityState(rows, NOW));
+    expect(stripped.detail).toBe("codecast");
+    expect(stripped.detail).not.toContain("codecast · codecast");
   });
 });
 
@@ -276,6 +327,36 @@ describe("the Live Activity relay route", () => {
       expect(row.body.aps["content-state"].codecast_relay_account).toBeUndefined();
     }
     expect(JSON.stringify(sent)).not.toContain(ACCOUNT_TOKEN);
+  });
+
+  test("returns APNs failures as 502 and records a hashed caller audit row", async () => {
+    globalThis.fetch = (async () => new Response(JSON.stringify({ reason: "InvalidProviderToken" }), { status: 403, headers: { "apns-id": "apns-test-id" } })) as any;
+    const { t, user, relay } = await setup();
+    const res = await relay(wire("update", Date.now()));
+    expect(res.status).toBe(502);
+    expect(await res.json()).toMatchObject({ ok: false, status: 502, apns_status: 403, reason: "InvalidProviderToken", apns_id: "apns-test-id" });
+    const rows = await t.run((ctx) => ctx.db.query("live_activity_relay_sends").collect());
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      owner_id: user,
+      token_hash: await sha256Hex("a".repeat(64)),
+      event: "update",
+      apns_status: 403,
+      apns_id: "apns-test-id",
+    });
+    expect(JSON.stringify(rows)).not.toContain("a".repeat(64));
+  });
+
+  test("send records expire with the ticket records", async () => {
+    const { t, user } = await setup();
+    const row = { owner_id: user, token_hash: "h", event: "end" as const, apns_status: 200 };
+    await t.run(async (ctx) => {
+      await ctx.db.insert("live_activity_relay_sends", { ...row, sent_at: Date.now() - 24 * 3600_000 - 1 });
+      await ctx.db.insert("live_activity_relay_sends", { ...row, token_hash: "fresh", sent_at: Date.now() });
+    });
+    expect(await t.mutation(internal.pushReceipts.pruneRelayTickets, {})).toEqual({ deleted: 1 });
+    const kept = await t.run((ctx) => ctx.db.query("live_activity_relay_sends").collect());
+    expect(kept.map((send) => send.token_hash)).toEqual(["fresh"]);
   });
 
   test("destination selectors and a malformed content state never reach APNs", async () => {
@@ -358,7 +439,7 @@ describe("the Live Activity relay sender", () => {
     user_id: user,
     event: "start" as const,
     token: "b".repeat(64),
-    environment: "sandbox" as const,
+    environment: "production" as const,
     content_state: contentState(now),
     urgent: true,
     now,
@@ -367,9 +448,9 @@ describe("the Live Activity relay sender", () => {
   test("uses APNs unless both relay variables are set", async () => {
     const sent = captureFetch();
     const { t, user } = await setup();
-    await t.action(internal.liveActivity.push, args(user));
+    await t.action(internal.liveActivity.push, { ...args(user), environment: "sandbox" as const });
     process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
-    await t.action(internal.liveActivity.push, args(user));
+    await t.action(internal.liveActivity.push, { ...args(user), environment: "sandbox" as const });
     process.env.PUSH_RELAY_TOKEN = RELAY_TOKEN;
     await t.action(internal.liveActivity.push, args(user));
     expect(sent.map((row) => new URL(row.url).host)).toEqual(["api.sandbox.push.apple.com", "api.sandbox.push.apple.com", "convex.codecast.sh"]);
@@ -378,6 +459,28 @@ describe("the Live Activity relay sender", () => {
     expect(sent[2].body.topic).toBeUndefined();
     expect(sent[2].body.environment).toBeUndefined();
     expect(parseRelayLiveActivity(sent[2].body)).toHaveProperty("request");
+  });
+
+  test("skips a sandbox token without sending, retrying or clearing it", async () => {
+    process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
+    process.env.PUSH_RELAY_TOKEN = RELAY_TOKEN;
+    const sent = captureFetch();
+    const { t, user } = await setup();
+    await t.run((ctx) => ctx.db.insert("live_activities", { user_id: user, push_to_start_token: "b".repeat(64), environment: "sandbox", updated_at: Date.now() }));
+    const errors: string[] = [];
+    const realError = console.error;
+    console.error = (...args: any[]) => void errors.push(args.join(" "));
+    try {
+      const result = await t.action(internal.liveActivity.push, { ...args(user), environment: "sandbox" as const });
+      expect(result).toMatchObject({ ok: false, status: 0 });
+    } finally {
+      console.error = realError;
+    }
+    expect(errors).toHaveLength(1);
+    expect(sent).toHaveLength(0);
+    const row = await t.run((ctx) => ctx.db.query("live_activities").first());
+    expect(row?.push_to_start_token).toBe("b".repeat(64));
+    expect(row?.retry_count).toBeUndefined();
   });
 
   test("strips at send by default and keeps full content only with the opt-in", async () => {
@@ -406,9 +509,9 @@ describe("the Live Activity relay sender", () => {
   test("a relayed dead-token answer keeps the existing token cleanup", async () => {
     process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
     process.env.PUSH_RELAY_TOKEN = RELAY_TOKEN;
-    globalThis.fetch = (async () => new Response(JSON.stringify({ ok: false, status: 400, reason: "BadDeviceToken" }), { status: 400 })) as any;
+    globalThis.fetch = (async () => new Response(JSON.stringify({ ok: false, status: 502, apns_status: 400, reason: "BadDeviceToken" }), { status: 502 })) as any;
     const { t, user } = await setup();
-    await t.run((ctx) => ctx.db.insert("live_activities", { user_id: user, push_to_start_token: "b".repeat(64), environment: "sandbox", updated_at: Date.now() }));
+    await t.run((ctx) => ctx.db.insert("live_activities", { user_id: user, push_to_start_token: "b".repeat(64), environment: "production", updated_at: Date.now() }));
     const realError = console.error;
     console.error = () => undefined;
     try {

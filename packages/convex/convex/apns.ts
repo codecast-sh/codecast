@@ -43,6 +43,7 @@ export interface ApnsSendResult {
   ok: boolean;
   status: number;
   reason?: string;
+  apnsId?: string;
 }
 
 // APNs said this token no longer addresses anything: the app was removed, the
@@ -144,10 +145,11 @@ export async function sendApns(ctx: Pick<ActionCtx, "runQuery" | "runMutation">,
     headers,
     body: JSON.stringify(args.payload),
   });
-  if (res.status === 200) return { ok: true, status: 200 };
+  const apnsId = res.headers.get("apns-id") ?? undefined;
+  if (res.status === 200) return { ok: true, status: 200, ...(apnsId ? { apnsId } : {}) };
   let reason: string | undefined;
   try {
     reason = (await res.json())?.reason;
   } catch {}
-  return { ok: false, status: res.status, reason };
+  return { ok: false, status: res.status, reason, ...(apnsId ? { apnsId } : {}) };
 }

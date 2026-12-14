@@ -5611,6 +5611,19 @@ export default defineSchema({
     // an unchanged derivation pushes nothing and a status change is urgent.
     last_state_key: v.optional(v.string()),
     last_status_key: v.optional(v.string()),
+    // Refused relay sends (lib/liveActivityRefresh): the digest of the send
+    // being retried, its attempt count, and the time before which nothing is
+    // sent. An end keeps its final picture here because its binding has already
+    // left the running-activity fields.
+    retry_key: v.optional(v.string()),
+    retry_count: v.optional(v.number()),
+    retry_after_at: v.optional(v.number()),
+    pending_end: v.optional(v.object({
+      token: v.string(),
+      activity_id: v.string(),
+      environment: v.union(v.literal("production"), v.literal("sandbox")),
+      content_state: v.any(),
+    })),
     // The status key at the moment the person swiped the activity away. No
     // start goes out for that same picture: a dismissal is an answer, and
     // only a new event (a row entering, leaving or changing status) earns

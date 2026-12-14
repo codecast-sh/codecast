@@ -340,6 +340,9 @@ describe("liveActivitySessionOf", () => {
     );
     expect(row).toMatchObject({ title: "Migrating the sync layer", detail: "parser.ts", project: "codecast", agent: "codex", status: "working" });
   });
+  test("a blank title falls back to the project", () => {
+    expect(liveActivitySessionOf({ ...conv, title: "   " }, verdict("working"), NOW)?.title).toBe("codecast");
+  });
   test("a waiting row leads with the question", () => {
     const row = liveActivitySessionOf(
       conv,

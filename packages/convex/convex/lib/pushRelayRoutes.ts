@@ -9,7 +9,8 @@ import { httpAction } from "../_generated/server";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { clientIp, keyRateLimited } from "./httpRateLimit";
-import { APNS_LIVE_ACTIVITY_TOPIC, sendApns } from "../apns";
+import { APNS_LIVE_ACTIVITY_TOPIC, sendApns, type ApnsSendResult } from "../apns";
+import { sha256Hex } from "./hash";
 import {
   LIVE_ACTIVITY_RELAY_LIMITS,
   LIVE_ACTIVITY_RELAY_MAX_BODY_BYTES,
@@ -172,8 +173,9 @@ export const pushRelayLiveActivity = httpAction(async (ctx, request) => {
     codecast_relay: "codecast.sh",
     codecast_relay_account: String(who.user_id),
   };
+  let result: ApnsSendResult;
   try {
-    const result = await sendApns(ctx, {
+    result = await sendApns(ctx, {
       token: parsed.request.token,
       topic: APNS_LIVE_ACTIVITY_TOPIC,
       pushType: "liveactivity",
@@ -181,11 +183,30 @@ export const pushRelayLiveActivity = httpAction(async (ctx, request) => {
       environment: "production",
       payload,
     });
-    const status = result.status === 0 ? 503 : result.status;
-    return json(status, { ...result, status });
   } catch {
-    return json(502, { ok: false, status: 502, reason: "APNs could not be reached" });
+    result = { ok: false, status: 0, reason: "APNs could not be reached" };
   }
+  // APNs has answered. A failed audit write must not read as a failed send,
+  // which the sender would repeat.
+  try {
+    await ctx.runMutation(internal.pushReceipts.recordLiveActivityRelaySend, {
+      owner_id: who.user_id,
+      token_hash: await sha256Hex(parsed.request.token),
+      event: parsed.request.payload.aps.event as "start" | "update" | "end",
+      apns_status: result.status,
+      apns_id: result.apnsId,
+    });
+  } catch (error) {
+    console.error("Live Activity relay send was not recorded:", who.user_id, error);
+  }
+  if (result.ok) return json(200, { ok: true, status: 200, ...(result.apnsId ? { apns_id: result.apnsId } : {}) });
+  return json(502, {
+    ok: false,
+    status: 502,
+    reason: result.reason,
+    apns_status: result.status,
+    ...(result.apnsId ? { apns_id: result.apnsId } : {}),
+  });
 });
 
 export const pushRelayReceipts = httpAction(async (ctx, request) => {
