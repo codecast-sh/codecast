@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
 
 // Bun loads the .env of the directory a process starts in into process.env:
 // `bun file.ts` does unless given --no-env-file, and a `bun build --compile`
@@ -22,6 +22,37 @@ describe("cast never loads the .env of the directory it runs in", () => {
       const off = (text.match(/--no-compile-autoload-dotenv/g) ?? []).length;
       expect({ rel, compiles: compiles > 0, off: off >= compiles }).toEqual({ rel, compiles: true, off: true });
     }
+  });
+
+  test("every self-spawn of cast from source goes through noEnvFileArgs or resolveCastInvocation (dp-5502)", () => {
+    // A file that spawns its own runtime (process.execPath), or builds the from-source entry of cast to spawn, must
+    // take bun's flag from the one helper. Test files and test-helpers spawn throwaway scripts, not cast.
+    const exempt: Record<string, string> = {
+      // The daemon's self-replacement copies process.argv as it is, in the daemon's own cwd (launchd starts it in /),
+      // so it is only as clean as the start that launched it, which index.ts covers.
+      "daemon.ts": "respawn copies the running daemon's argv",
+      // Shipped to a remote host as one self-contained function (it may import nothing), and its `exec` child runs that
+      // runner script on the host, never cast's entry in a project's folder.
+      "run/hostRunner.ts": "self-contained remote runner",
+    };
+    const src = join(repo, "packages/cli/src");
+    const spawnsSelf = /\b(?:spawn|spawnSync|execFile|execFileSync|fork)\(process\.execPath\b|argv: \[process\.execPath\b/;
+    const buildsSourceEntry = /startsWith\("\/\$bunfs\/"\)/;
+    const offenders: string[] = [];
+    const walk = (dir: string) => {
+      for (const ent of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, ent.name);
+        if (ent.isDirectory()) { if (!["test-helpers", "__tests__", "node_modules"].includes(ent.name)) walk(full); continue; }
+        if (!ent.name.endsWith(".ts") || /\.test\.ts$|\.d\.ts$/.test(ent.name)) continue;
+        const rel = relative(src, full);
+        if (rel === "castInvocation.ts" || rel in exempt) continue;
+        const text = readFileSync(full, "utf8");
+        if (!spawnsSelf.test(text) && !buildsSourceEntry.test(text)) continue;
+        if (!/\b(?:noEnvFileArgs|resolveCastInvocation)\(/.test(text)) offenders.push(rel);
+      }
+    };
+    walk(src);
+    expect(offenders).toEqual([]);
   });
 
   test("every launcher that runs cast through bun passes --no-env-file", () => {

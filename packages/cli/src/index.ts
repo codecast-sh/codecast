@@ -245,6 +245,7 @@ import { defaultConfigDir } from "./config/configDir.js";
 import { readLocalConversationMap } from "./localConversationMap.js";
 import { clearTaskPulse, clearTaskPulseIfBound, readTaskPulseFor, recordTaskFiled, recordTaskStart, writeTaskPulse } from "./taskPulse.js";
 import type { MachineCapKey } from "./machineCaps.js";
+import { noEnvFileArgs } from "./castInvocation.js";
 
 const program = new Command();
 // Both SessionStart hooks print into the agent's context, so neither may meet the update notice.
@@ -1092,9 +1093,9 @@ function startDaemonQuiet(): void {
   const daemonJsPath = path.join(__dirname, "daemon.js");
 
   if (fs.existsSync(daemonTsPath)) {
-    child = spawn(process.execPath, [daemonTsPath], { detached: true, stdio: "ignore", env: scrubAgentEnv({ ...process.env }) });
+    child = spawn(process.execPath, [...noEnvFileArgs(), daemonTsPath], { detached: true, stdio: "ignore", env: scrubAgentEnv({ ...process.env }) });
   } else if (fs.existsSync(daemonJsPath)) {
-    child = spawn(process.execPath, [daemonJsPath], { detached: true, stdio: "ignore", env: scrubAgentEnv({ ...process.env }) });
+    child = spawn(process.execPath, [...noEnvFileArgs(), daemonJsPath], { detached: true, stdio: "ignore", env: scrubAgentEnv({ ...process.env }) });
   } else {
     child = spawn(process.execPath, ["_daemon"], { detached: true, stdio: "ignore", env: scrubAgentEnv({ ...process.env }) });
   }
@@ -1689,14 +1690,14 @@ function startDaemon(opts: { afterStop?: boolean } = {}): void {
 
   if (fs.existsSync(daemonTsPath)) {
     // Dev mode: run daemon.ts with bun
-    child = spawn(process.execPath, [daemonTsPath], {
+    child = spawn(process.execPath, [...noEnvFileArgs(), daemonTsPath], {
       detached: true,
       stdio: "ignore",
       env: scrubAgentEnv({ ...process.env }),
     });
   } else if (fs.existsSync(daemonJsPath)) {
     // Built JS mode: run daemon.js
-    child = spawn(process.execPath, [daemonJsPath], {
+    child = spawn(process.execPath, [...noEnvFileArgs(), daemonJsPath], {
       detached: true,
       stdio: "ignore",
       env: scrubAgentEnv({ ...process.env }),
