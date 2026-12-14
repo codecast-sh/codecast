@@ -13,6 +13,7 @@ import { ageLabel, itemActionable, itemAgeAt, itemTitle, raisableTask, sessionRo
 import { pastBadge, rankProvenance, wakesLabel, type PriorityWrites } from '@codecast/web/lib/priorities';
 import { snoozeChoices } from '@codecast/shared/contracts/snooze';
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from '@codecast/web/lib/prioritySections';
+import type { ViewOptionsState } from '@codecast/web/lib/priorityGlance';
 import {
   DEFAULT_FILTERS, ITEM_FACETS, ITEM_LABEL, SORTS, SORT_LABEL, STATUS_FACETS, STATUS_LABEL, isSleeping, rememberedFilters, storedFilters, storedSort,
   type FacetCounts, type FilterPerson, type FilterState, type ItemFacet, type PriorityFilters, type PrioritySort, type StatusFacet,
@@ -422,10 +423,6 @@ export function viewOptionsSheet(view: ViewOptionsState, onChange: (patch: { com
     ...(folds ? [{ label: folds.allFolded ? 'Expand all' : 'Collapse all', icon: folds.allFolded ? 'chevrons-down' as const : 'chevrons-up' as const, onPress: folds.onToggle }] : []),
   ];
 }
-
-/** What View options reads of the view (hooks/usePriorityList PrioritiesViewPrefs), and whether it is off its default (the face's dot). */
-export type ViewOptionsState = { compact: boolean; showCompleted: boolean; completedOpen: boolean };
-export const viewOffDefault = (v: ViewOptionsState): boolean => v.compact || !v.showCompleted || v.completedOpen;
 
 /** Sort as a picker sheet, like Group by: the five sorts, the current one checked. */
 export function sortSheet(value: PrioritySort, choose: (s: PrioritySort) => void): SheetItem[] {

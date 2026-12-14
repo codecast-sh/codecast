@@ -12,7 +12,7 @@ import { DEFAULT_FILTERS, facetCounts, kindsOfModels, pageRows, peopleOf } from 
 import { completedTimeline } from '@codecast/web/lib/priorityTimeline';
 import {
   CLEAR_ALL_FILTERS, completedBar, filterSheetSections, faceWords, hiddenByFiltersText, prefAfter, sortSheet, viewOfPref,
-  dayBar, dayLabel, foldCounts, groupBySheet, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, toggleHidden, viewOffDefault, viewOptionsSheet,
+  dayBar, dayLabel, foldCounts, groupBySheet, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, toggleHidden, viewOptionsSheet,
   moveToItems, priorityMenu, rowBadge, sessionMenu, sessionTargets, snoozeItems, standingOf,
   clearFinishedAlert, itemActions, sessionSnoozeItems, type ItemStore,
 } from './prioritiesList';
@@ -485,7 +485,6 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
     expect(viewOptionsSheet({ compact: true, showCompleted: true, completedOpen: true }, () => {}, { allFolded: true, onToggle: () => {} }).map((i) => [i.label, !!i.selected]))
       .toEqual([['One line per priority', true], ['Show completed', true], ['Expand completed', true], ['Expand all', false]]);
     expect(viewOptionsSheet({ ...DEFAULT, showCompleted: false }, () => {}).map((i) => i.label)).toEqual(['One line per priority', 'Show completed']);
-    expect([viewOffDefault(DEFAULT), viewOffDefault({ ...DEFAULT, showCompleted: false }), viewOffDefault({ ...DEFAULT, completedOpen: true })]).toEqual([false, true, true]);
   });
 
   it('Sort offers the five sorts, the current one checked, and a press on it changes nothing', () => {

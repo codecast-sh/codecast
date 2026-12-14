@@ -17,6 +17,7 @@ import {
   GROUP_SHORT, ITEM_FACETS, ITEM_LABEL, SORTS, SORT_LABEL, SORT_SHORT, STATUS_FACETS, STATUS_LABEL, filterTerms,
   type FacetCounts, type FilterPerson, type ItemFacet, type PrioritySort, type StatusFacet,
 } from "../../lib/priorityFilters";
+import { viewOffDefault } from "../../lib/priorityGlance";
 import { CLEAR_ALL_FILTERS, type PrioritiesViewPatch, type PrioritiesViewPrefs, type PriorityFiltersState } from "../../hooks/usePriorities";
 import { COARSE_TALL, TOUCH_AREA } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
@@ -367,13 +368,12 @@ function SortMenu({ value, onChange }: { value: PrioritySort; onChange: (s: Prio
 /** How the list is drawn, behind the rail's own options button (components/InboxViewOptions): one line per priority, the Completed timeline shown and its entries
  * expanded, and fold every heading. Its dot says the view is off its default. */
 function ViewOptions({ view, onChange, folds }: { view: PrioritiesViewPrefs; onChange: (patch: PrioritiesViewPatch) => void; folds?: { allFolded: boolean; onToggle: () => void } }) {
-  const offDefault = view.compact || !view.showCompleted || view.completedOpen;
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
         <button type="button" data-priorities-view-options aria-label="View options" title="View options" className={cn("cc-panel__btn relative data-[state=open]:bg-sol-text/[0.06] data-[state=open]:text-sol-text", COARSE_SQUARE)}>
           <SlidersHorizontal className="size-3" aria-hidden />
-          {offDefault && <span data-off-default aria-hidden className="absolute right-0 top-0 size-1.5 rounded-full bg-sol-cyan ring-1 ring-sol-bg" />}
+          {viewOffDefault(view) && <span data-off-default aria-hidden className="absolute right-0 top-0 size-1.5 rounded-full bg-sol-cyan ring-1 ring-sol-bg" />}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-52 text-xs">

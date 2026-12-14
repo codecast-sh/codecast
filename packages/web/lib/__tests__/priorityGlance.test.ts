@@ -6,7 +6,7 @@ import type { PriorityItem, PrioritySessionState } from "@codecast/shared/contra
 import { itemStateOfSession } from "@codecast/shared/contracts/priorityDerive";
 import type { PriorityRow } from "../priorities";
 import type { DrawnMark } from "../../store/inboxMark";
-import { activeUnder, foldAll, headingKeys, helpingOn, helpingTitle, isAllFolded, toggleFold, visibleItems } from "../priorityGlance";
+import { activeUnder, foldAll, headingKeys, helpingOn, helpingTitle, isAllFolded, toggleFold, viewOffDefault, visibleItems } from "../priorityGlance";
 import { buildSections, sectionItems, type SectionItem } from "../prioritySections";
 import { focusStops, type NavItem } from "../priorityNav";
 
@@ -200,4 +200,9 @@ describe("words", () => {
     expect(title({ session_state: "dormant" })).toBe("Ship it — Fix the bug — Sleeping");
     expect(title({ session_state: "done", shipped: true })).toBe("Ship it — Fix the bug — Shipped");
   });
+});
+
+test("View options is off its default while one line per priority is on, completed is hidden, or completed starts expanded", () => {
+  const DEFAULT = { compact: false, showCompleted: true, completedOpen: false };
+  expect([DEFAULT, { ...DEFAULT, compact: true }, { ...DEFAULT, showCompleted: false }, { ...DEFAULT, completedOpen: true }].map(viewOffDefault)).toEqual([false, true, true, true]);
 });

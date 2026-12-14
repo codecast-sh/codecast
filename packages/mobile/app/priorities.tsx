@@ -212,7 +212,10 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
         <HelpingOn items={helping} />
         {allHidden ? (
           <EmptyList icon="eye-off" title="Every workspace is hidden" action="Show all" onAction={() => filtering.set({ hidden: [] })} testID="priorities-all-hidden">{hiddenLine}</EmptyList>
-        ) : !items.some((i) => i.kind !== 'heading') && (!view.showCompleted || timeline.count === 0) ? (
+        ) : !items.some((i) => i.kind !== 'heading') && !view.showCompleted && timeline.count > 0 ? (
+          // Only completed priorities match, and View options hides them: the way back is that option, not the filters.
+          <EmptyList icon="eye-off" title="Completed priorities are hidden" action="Show completed" onAction={() => setView({ show_completed: true })} testID="priorities-completed-hidden" />
+        ) : !items.some((i) => i.kind !== 'heading') && timeline.count === 0 ? (
           <EmptyList icon="search" title="No priorities match" action="Clear filters" onAction={clearAll} testID="priorities-no-match">{hiddenLine}</EmptyList>
         ) : (
           <>

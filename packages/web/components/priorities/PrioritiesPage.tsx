@@ -369,7 +369,10 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
           <EmptyState icon={EyeOff} title="Every workspace is hidden" action={{ label: "Show all", onClick: () => filtering.set({ hidden: [] }) }}>
             {hiddenNow && hiddenNow.count > 0 && <p className="text-meta text-sol-text-muted"><HiddenByFiltersText count={hiddenNow.count} needsYou={hiddenNow.needsYou} /></p>}
           </EmptyState>
-        ) : !drawsAny(sections) && (!showCompleted || timeline.count === 0) ? (
+        ) : !drawsAny(sections) && !showCompleted && timeline.count > 0 ? (
+          // Only completed priorities match, and View options hides them: the way back is that option, not the filters.
+          <EmptyState icon={EyeOff} title="Completed priorities are hidden" action={{ label: "Show completed", onClick: () => setView({ show_completed: true }) }} />
+        ) : !drawsAny(sections) && timeline.count === 0 ? (
           <EmptyState icon={SearchX} title="No priorities match" action={{ label: "Clear filters", onClick: clearAll }}>
             {hiddenNow && hiddenNow.count > 0 && <p className="text-meta text-sol-text-muted"><HiddenByFiltersText count={hiddenNow.count} needsYou={hiddenNow.needsYou} /></p>}
           </EmptyState>

@@ -342,6 +342,17 @@ test("View options: Expand completed opens every Completed entry (a chevron stil
     expect(c.querySelector("[data-timeline-entry]")).toBeNull();
     expect(document.querySelector("[data-expand-completed]")).toBeNull();
     await press("Escape");
+    // Nothing else matching, the page says completed ones are hidden and offers the option back, not Clear filters.
+    setPref({ ...pref(), filters: { people: [], statuses: ["completed"], items: [], critical: false, plan: false } });
+    await settle();
+    expect(c.textContent).toContain("Completed priorities are hidden");
+    expect(c.textContent).not.toContain("Clear filters");
+    await click([...c.querySelectorAll("button")].find((b) => b.textContent === "Show completed") ?? null);
+    expect(pref()?.show_completed).toBe(true);
+    expect(c.querySelector('[data-timeline-entry="pri-4"]')).not.toBeNull();
+    await click(c.querySelector("[data-clear-filters]"));
+    await pick("[data-show-completed]");
+    await press("Escape");
     for (let i = 0; i < 12; i++) await press("j");
     expect(focusedKeys(c)[0]).not.toMatch(/pri-4/);
   } finally {
