@@ -611,7 +611,7 @@ export const bindSession = mutation({
     // A priority's own session is private to its owner even when its priority is a team's: it may bind a plan of its
     // priority's workspace, its spine (adoptSpinePlanOnBind below).
     const spineFor = await priorityOfOwnSession(ctx, conv);
-    if (spineFor?.workspace !== plan.workspace) {
+    if (!spineFor || spineFor.workspace !== plan.workspace) {
       requireWorkspaceMatch(
         workspaceForConversation(conv),
         workspaceForResource(plan),
