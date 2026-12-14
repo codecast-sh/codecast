@@ -8,8 +8,9 @@
 // its ⋯, then every open item (its sessions, plans and critical tasks, best
 // first: components/priorities/Items), and one fold line, "4 done, 6 low priority". Each item line opens its
 // native screen. On its owner's row of a priority its own session runs, the
-// title opens that session's screen, and its open card and done condition sit
-// between the title and the work (components/priorities/PrioritySessionLines).
+// title opens that session's screen, which shows among the work only while it
+// needs you (web lib/priorityList workModel); its goal sits between the title
+// and the work (components/priorities/PriorityGoalLine).
 // Each group ends in its "Sleeping n" fold (snoozed, each saying when it
 // wakes; it wakes on time, hooks/usePriorityList) and its "Stashed n" fold
 // (stashed, and quiet ones idle since a date), and under every section
@@ -55,7 +56,7 @@ import { SessionStatusMark } from '@/components/marks';
 import { ObjectMissing, objectStyles } from '@/components/objects/ObjectParts';
 import { More, PendingMark, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';
 import { ItemList } from '@/components/priorities/Items';
-import { PrioritySessionLines } from '@/components/priorities/PrioritySessionLines';
+import { PriorityGoalLine } from '@/components/priorities/PriorityGoalLine';
 import { OwnerFace, PrioritiesToolbar } from '@/components/priorities/PrioritiesToolbar';
 import { Legend } from '@/components/priorities/Legend';
 import { PriorityHeading } from '@/components/priorities/PriorityHeading';
@@ -328,7 +329,7 @@ const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, fa
       )}
       {!compact && (
         <RNView style={styles.items}>
-          <PrioritySessionLines row={row} session={model.session} />
+          <PriorityGoalLine row={row} />
           <ItemList model={workModel(model)} now={now} own={own} />
         </RNView>
       )}
