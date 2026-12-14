@@ -8,7 +8,8 @@
 // and, when it left something open, a chevron; then where its items' ages end
 // its workspace's mark (when several are shown) and how many days it took,
 // then ⋯ (the owner's Restore and Hide from timeline) in its items' ⋯ column.
-// Every entry starts folded (View options' Expand completed starts them open); its chevron opens whatever it left open (web
+// The last week's entries start open, the rest folded (View options' Expand recently completed and Expand completed,
+// web lib/priorityTimeline startsOpen); its chevron opens whatever it left open (web
 // lib/priorityList leftoverModel: open items off the critical path), in the
 // list's own item lines (components/priorities/Items), quiet; compact draws the head alone.
 // Titles are muted and regular weight, as everything here is quiet
@@ -21,7 +22,7 @@ import { useRouter } from 'expo-router';
 import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
 import { finishedSessions, leftoverModel, type PriorityModel } from '@codecast/web/lib/priorityList';
-import { durationLabel, type CompletedTimeline as Timeline } from '@codecast/web/lib/priorityTimeline';
+import { durationLabel, startsOpen, type CompletedTimeline as Timeline } from '@codecast/web/lib/priorityTimeline';
 import { workspaceLabel } from '@codecast/web/lib/prioritySections';
 import { showActionSheet } from '@/lib/popups';
 import { More, priorityMenuSheet, type OwnOf } from './PriorityParts';
@@ -36,8 +37,8 @@ export function CompletedTimeline({ timeline, models, now, own, compact, expande
   own: OwnOf;
   /** One line per priority: the head alone. */
   compact: boolean;
-  /** View options' Expand completed: where every entry starts, open or folded. */
-  expanded: boolean;
+  /** View options' Expand completed and Expand recently completed: which entries start open. */
+  expanded: { completedOpen: boolean; recentOpen: boolean };
   /** A teammate's priority is on the page: each entry shows its owner's face. */
   faces: boolean;
   /** More than one workspace is shown: each entry names its workspace. */
@@ -56,11 +57,12 @@ export function CompletedTimeline({ timeline, models, now, own, compact, expande
           <TimelineDayLabel label={week.label} />
           {week.entries.map((e) => {
             const m = models.get(e.row.short_id);
+            const open = startsOpen(e.at, now, expanded);
             return m ? (
               <Entry
-                // Changing Expand completed starts every entry over from it, its chevron flips included.
-                key={`${e.row.short_id}:${expanded}`}
-                expanded={expanded}
+                // Changing either option starts every entry over from it, its chevron flips included.
+                key={`${e.row.short_id}:${open}`}
+                expanded={open}
                 model={m}
                 days={e.days}
                 newest={e.row.short_id === newest}

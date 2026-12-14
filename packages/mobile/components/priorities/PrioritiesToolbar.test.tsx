@@ -68,7 +68,7 @@ function render({ workspaces = [A], hidden = [], off = [], text = '', filters = 
   let r!: import('react-test-renderer').ReactTestRenderer;
   TestRenderer.act(() => {
     r = TestRenderer.create(
-      <toolbar.PrioritiesToolbar controls={controls} view={{ groupBy: 'workspace_person', compact, collapsed: [], showCompleted: true, completedOpen: false }} groupBy="workspace_person" onChange={(p) => viewPatches.push(p)} filtering={filtering} off={off} counts={COUNTS} people={[ASHOT]} folds={folds} />,
+      <toolbar.PrioritiesToolbar controls={controls} view={{ groupBy: 'workspace_person', compact, collapsed: [], showCompleted: true, completedOpen: false, recentOpen: true }} groupBy="workspace_person" onChange={(p) => viewPatches.push(p)} filtering={filtering} off={off} counts={COUNTS} people={[ASHOT]} folds={folds} />,
     );
   });
   return { root: r.root, patches, viewPatches };

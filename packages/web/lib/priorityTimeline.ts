@@ -39,6 +39,11 @@ export type CompletedTimeline = TimelineCounts & {
 };
 
 const DAY = 86_400_000;
+/** How long a completed priority counts as recently shipped. */
+const RECENT = 7 * DAY;
+/** Whether a Completed entry starts open: every one under View options' Expand completed, the last week's under Expand recently completed. */
+export const startsOpen = (at: number, now: number, view: { completedOpen: boolean; recentOpen: boolean }): boolean =>
+  view.completedOpen || (view.recentOpen && now - at < RECENT);
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 

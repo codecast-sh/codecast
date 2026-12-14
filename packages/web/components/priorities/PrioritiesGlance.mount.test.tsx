@@ -315,29 +315,34 @@ test("Collapse all (in View options) folds every heading drawn; Expand all opens
   }
 }, 60_000);
 
-test("View options: Expand completed opens every Completed entry (a chevron still folds one), Show completed off drops the timeline and its stops", async () => {
+test("View options: the last week's Completed entries start open, Expand completed opens every one (a chevron still folds one), Show completed off drops the timeline and its stops", async () => {
   const done = row(4, "Fix laptop load", null, [task("ct-43", "Faster boot", "open", "low")], { status: "done", done_at: Date.now() - 3_600_000 });
-  const p = await page([...ROWS, done]);
+  const old = row(7, "Old cleanup", null, [task("ct-71", "Sweep logs", "open", "low")], { status: "done", done_at: Date.now() - 20 * 86_400_000 });
+  const p = await page([...ROWS, done, old]);
   const c = p.container;
-  const entryItems = () => c.querySelectorAll('[data-timeline-entry="pri-4"] [data-item]').length;
+  const itemsOf = (id: string) => c.querySelectorAll(`[data-timeline-entry="${id}"] [data-item]`).length;
+  const entryItems = () => itemsOf("pri-4");
   // A checkbox pick keeps the menu open (onSelect preventDefault), so open it only when it is closed.
   const pick = async (sel: string) => { if (!document.querySelector("[data-compact-toggle]")) await openViewOptions(c); await click(document.querySelector(sel)); await settle(); };
   try {
     expect(c.querySelector("[data-priorities-view-options] [data-off-default]")).toBeNull();
+    expect([entryItems(), itemsOf("pri-7")]).toEqual([1, 0]);
     await openViewOptions(c);
     expect(document.querySelector("[data-show-completed]")!.getAttribute("aria-checked")).toBe("true");
+    expect(document.querySelector("[data-expand-recent]")!.getAttribute("aria-checked")).toBe("true");
     expect(document.querySelector("[data-expand-completed]")!.getAttribute("aria-checked")).toBe("false");
-    await click(document.querySelector("[data-expand-completed]"));
-    await settle();
-    expect(pref()?.completed_open).toBe(true);
-    expect(entryItems()).toBe(1);
+    await pick("[data-expand-recent]");
+    expect([pref()?.recent_open, entryItems(), itemsOf("pri-7")]).toEqual([false, 0, 0]);
     expect(c.querySelector("[data-priorities-view-options] [data-off-default]")).not.toBeNull();
+    await pick("[data-expand-completed]");
+    expect([pref()?.completed_open, entryItems(), itemsOf("pri-7")]).toEqual([true, 1, 1]);
+    await press("Escape");
     await click(c.querySelector('[data-timeline-entry="pri-4"] [data-row-act="expand"]'));
     expect(entryItems()).toBe(0);
     await pick("[data-expand-completed]");
     expect([pref()?.completed_open, entryItems()]).toEqual([false, 0]);
-    await pick("[data-expand-completed]");
-    expect(entryItems()).toBe(1);
+    await pick("[data-expand-recent]");
+    expect([pref()?.recent_open, entryItems(), itemsOf("pri-7")]).toEqual([true, 1, 0]);
     await pick("[data-show-completed]");
     expect(pref()?.show_completed).toBe(false);
     expect(c.querySelector("[data-timeline-entry]")).toBeNull();
