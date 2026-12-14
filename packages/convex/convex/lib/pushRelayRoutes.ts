@@ -1,20 +1,25 @@
 // The relay side of lib/pushRelay.ts, as it runs on codecast.sh: a self-hosted
-// deployment posts its Expo pushes here with a codecast.sh account token, and
-// they go on to Expo with this deployment's EXPO_ACCESS_TOKEN. Expo's answer
-// comes back unchanged, so the sender keeps its own ticket and receipt
-// handling. Accepted ticket ids are stored by owner for receipt authorization.
-// Kept out of http.ts, which may not grow.
+// deployment posts Expo pushes and Live Activity APNs requests here with a
+// codecast.sh account token. Expo answers come back unchanged, so the sender
+// keeps its own ticket and receipt handling. Accepted ticket ids are stored by
+// owner for receipt authorization. Live Activities go only to the official
+// app's production liveactivity topic. Kept out of http.ts, which may not grow.
 import type { HttpRouter } from "convex/server";
 import { httpAction } from "../_generated/server";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { clientIp, keyRateLimited } from "./httpRateLimit";
+import { APNS_LIVE_ACTIVITY_TOPIC, sendApns } from "../apns";
 import {
+  LIVE_ACTIVITY_RELAY_LIMITS,
+  LIVE_ACTIVITY_RELAY_MAX_BODY_BYTES,
   PUSH_RELAY_LIMITS,
+  PUSH_RELAY_LIVE_ACTIVITY_PATH,
   PUSH_RELAY_MAX_BODY_BYTES,
   PUSH_RELAY_RECEIPTS_PATH,
   PUSH_RELAY_SEND_PATH,
   expoPushHeaders,
+  parseRelayLiveActivity,
   parseRelayMessages,
   parseRelayReceiptIds,
 } from "./pushRelay";
@@ -23,8 +28,8 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
 
 /** The request's JSON body, read only through the byte cap and cancelled on overflow. */
-async function readBody(request: Request): Promise<{ body: unknown } | Response> {
-  if (Number(request.headers.get("content-length") ?? 0) > PUSH_RELAY_MAX_BODY_BYTES) return json(413, { error: "Request too large" });
+async function readBody(request: Request, maxBytes = PUSH_RELAY_MAX_BODY_BYTES): Promise<{ body: unknown } | Response> {
+  if (Number(request.headers.get("content-length") ?? 0) > maxBytes) return json(413, { error: "Request too large" });
   if (!request.body) return json(400, { error: "Body must be JSON" });
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -33,11 +38,11 @@ async function readBody(request: Request): Promise<{ body: unknown } | Response>
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      const remaining = PUSH_RELAY_MAX_BODY_BYTES + 1 - size;
+      const remaining = maxBytes + 1 - size;
       const chunk = value.slice(0, remaining);
       chunks.push(chunk);
       size += chunk.length;
-      if (size > PUSH_RELAY_MAX_BODY_BYTES) {
+      if (size > maxBytes) {
         await reader.cancel().catch(() => undefined);
         return json(413, { error: "Request too large" });
       }
@@ -76,12 +81,12 @@ async function caller(ctx: any, request: Request): Promise<{ user_id: Id<"users"
 }
 
 /** Admits all related windows together. Fails closed: a limiter error answers 503. */
-async function spend(ctx: any, takes: Array<{ key: string; n: number; max: number; window_ms: number }>): Promise<Response | null> {
+async function spend(ctx: any, takes: Array<{ key: string; n: number; max: number; window_ms: number }>, error = "Too many pushes"): Promise<Response | null> {
   try {
     const res: { ok: boolean; retry_after_ms?: number } = await ctx.runMutation(internal.ipRateLimit.takeMany, { takes });
     if (res.ok) return null;
     const fallback = Math.max(...takes.map((take) => take.window_ms));
-    return json(429, { error: "Too many pushes" }, { "Retry-After": String(Math.ceil((res.retry_after_ms ?? fallback) / 1000)) });
+    return json(429, { error }, { "Retry-After": String(Math.ceil((res.retry_after_ms ?? fallback) / 1000)) });
   } catch {
     return json(503, { error: "Temporarily unavailable, retry shortly" }, { "Retry-After": "5" });
   }
@@ -145,6 +150,44 @@ export const pushRelaySend = httpAction(async (ctx, request) => {
   );
 });
 
+export const pushRelayLiveActivity = httpAction(async (ctx, request) => {
+  const who = await caller(ctx, request);
+  if (who instanceof Response) return who;
+  const read = await readBody(request, LIVE_ACTIVITY_RELAY_MAX_BODY_BYTES);
+  if (read instanceof Response) return read;
+  const parsed = parseRelayLiveActivity(read.body);
+  if ("error" in parsed) return json(400, { error: parsed.error });
+  const limited = await spend(ctx, [
+    { key: `live-activity-relay-min:${who.user_id}`, n: 1, ...LIVE_ACTIVITY_RELAY_LIMITS.updates_per_minute },
+    { key: `live-activity-relay-hour:${who.user_id}`, n: 1, ...LIVE_ACTIVITY_RELAY_LIMITS.updates_per_hour },
+    { key: "live-activity-relay-global-min", n: 1, ...LIVE_ACTIVITY_RELAY_LIMITS.global_updates_per_minute },
+    { key: "live-activity-relay-global-hour", n: 1, ...LIVE_ACTIVITY_RELAY_LIMITS.global_updates_per_hour },
+  ], "Too many Live Activity updates");
+  if (limited) return limited;
+
+  // The caller cannot choose an APNs destination. Custom top-level keys carry
+  // the same provenance as an ordinary relayed push without changing content-state.
+  const payload = {
+    ...parsed.request.payload,
+    codecast_relay: "codecast.sh",
+    codecast_relay_account: String(who.user_id),
+  };
+  try {
+    const result = await sendApns(ctx, {
+      token: parsed.request.token,
+      topic: APNS_LIVE_ACTIVITY_TOPIC,
+      pushType: "liveactivity",
+      priority: parsed.request.priority,
+      environment: "production",
+      payload,
+    });
+    const status = result.status === 0 ? 503 : result.status;
+    return json(status, { ...result, status });
+  } catch {
+    return json(502, { ok: false, status: 502, reason: "APNs could not be reached" });
+  }
+});
+
 export const pushRelayReceipts = httpAction(async (ctx, request) => {
   const who = await caller(ctx, request);
   if (who instanceof Response) return who;
@@ -164,5 +207,6 @@ export const pushRelayReceipts = httpAction(async (ctx, request) => {
 
 export function registerPushRelayRoutes(http: HttpRouter): void {
   http.route({ path: PUSH_RELAY_SEND_PATH, method: "POST", handler: pushRelaySend });
+  http.route({ path: PUSH_RELAY_LIVE_ACTIVITY_PATH, method: "POST", handler: pushRelayLiveActivity });
   http.route({ path: PUSH_RELAY_RECEIPTS_PATH, method: "POST", handler: pushRelayReceipts });
 }

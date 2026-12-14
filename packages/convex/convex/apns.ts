@@ -20,6 +20,7 @@ import { internal } from "./_generated/api";
 import type { ActionCtx } from "./_generated/server";
 
 export const APNS_BUNDLE_ID = "com.ashotp.codecast";
+export const APNS_LIVE_ACTIVITY_TOPIC = `${APNS_BUNDLE_ID}.push-type.liveactivity`;
 
 export type ApnsEnvironment = "production" | "sandbox";
 

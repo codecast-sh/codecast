@@ -115,8 +115,14 @@ function createCtx(seed: Record<string, Rec[]>) {
 
 const NOW = 1_754_000_000_000;
 const realNow = Date.now;
+const RELAY_ENV_KEYS = ["PUSH_RELAY_URL", "PUSH_RELAY_TOKEN", "PUSH_RELAY_FULL_CONTENT"];
+const originalRelayEnv = Object.fromEntries(RELAY_ENV_KEYS.map((key) => [key, process.env[key]]));
 afterEach(() => {
   Date.now = realNow;
+  for (const key of RELAY_ENV_KEYS) {
+    if (originalRelayEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = originalRelayEnv[key];
+  }
 });
 function freezeTime(at: number) {
   Date.now = () => at;
@@ -257,6 +263,19 @@ describe("resolveLiveActivityPush", () => {
     expect(
       resolveLiveActivityPush({ ...base, activityBound: true, lastStateKey: "S0", lastStatusKey: "conv1:waiting|0", lastPushAt: NOW - 1 }),
     ).toEqual({ action: "update", urgent: true });
+  });
+  test("a relay coalesces urgent updates but never holds an end", () => {
+    const bound = {
+      ...base,
+      activityBound: true,
+      coalesceUrgent: true,
+      lastStateKey: "S0",
+      lastStatusKey: "conv1:waiting|0",
+      lastPushAt: NOW - 1,
+    };
+    expect(resolveLiveActivityPush(bound)).toEqual({ action: "wait", at: NOW - 1 + LIVE_ACTIVITY_PUSH_INTERVAL_MS });
+    expect(resolveLiveActivityPush({ ...bound, now: NOW + LIVE_ACTIVITY_PUSH_INTERVAL_MS })).toEqual({ action: "update", urgent: true });
+    expect(resolveLiveActivityPush({ ...bound, quiet: true })).toEqual({ action: "end" });
   });
   test("quiet ends a bound activity and waits on an unbound start", () => {
     expect(resolveLiveActivityPush({ ...base, quiet: true, activityBound: true })).toEqual({ action: "end" });
@@ -484,6 +503,66 @@ describe("performLiveActivityRefresh", () => {
     const w = world({ row: { activity_id: "act1", activity_token: "act-token", last_state_key: "S0" } });
     await w.ctx.db.patch("conv1", { is_subagent: true });
     expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "end" });
+  });
+  test("a relayed start is stripped to project and status by default", async () => {
+    process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
+    process.env.PUSH_RELAY_TOKEN = "relay-token";
+    freezeTime(NOW);
+    const w = world();
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "start" });
+    const [push] = pushes(w);
+    expect(push.args.content_state.headline).toBe("codecast");
+    expect(push.args.content_state.sessions[0]).toMatchObject({ title: "codecast", project: "codecast", status: "working" });
+    expect(push.args.alert.title).toBe("codecast");
+    expect(JSON.stringify(push.args)).not.toContain("Fix the parser");
+  });
+
+  test("PUSH_RELAY_FULL_CONTENT=1 keeps the session words on a relayed start", async () => {
+    process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
+    process.env.PUSH_RELAY_TOKEN = "relay-token";
+    process.env.PUSH_RELAY_FULL_CONTENT = "1";
+    freezeTime(NOW);
+    const w = world();
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "start" });
+    const [push] = pushes(w);
+    expect(push.args.content_state.headline).toBe("Fix the parser");
+    expect(push.args.content_state.sessions[0].title).toBe("Fix the parser");
+    expect(push.args.alert.title).toBe("Fix the parser");
+  });
+
+  test("a relayed burst sends the latest state when the coalescing window opens", async () => {
+    process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
+    process.env.PUSH_RELAY_TOKEN = "relay-token";
+    process.env.PUSH_RELAY_FULL_CONTENT = "1";
+    freezeTime(NOW);
+    const w = world({ row: { activity_id: "act1", activity_token: "act-token", last_state_key: "S0", last_status_key: "conv1:working|0", last_push_at: NOW - 1_000 } });
+    await w.ctx.db.patch("ms1", { agent_status: "idle", agent_status_updated_at: NOW - 60_000 });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "wait" });
+    expect(pushes(w)).toHaveLength(0);
+
+    freezeTime(NOW + 1_000);
+    await w.ctx.db.patch("conv1", { title: "Latest relay title" });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "wait" });
+    expect(pushes(w)).toHaveLength(0);
+
+    freezeTime(NOW + LIVE_ACTIVITY_PUSH_INTERVAL_MS);
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "update" });
+    expect(pushes(w)).toHaveLength(1);
+    expect(pushes(w)[0].args.content_state.headline).toBe("Latest relay title");
+    expect(pushes(w)[0].args.content_state.status).toBe("waiting");
+  });
+
+  test("an end bypasses a pending relayed update", async () => {
+    process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
+    process.env.PUSH_RELAY_TOKEN = "relay-token";
+    freezeTime(NOW);
+    const w = world({ row: { activity_id: "act1", activity_token: "act-token", last_state_key: "S0", last_status_key: "conv1:working|0", last_push_at: NOW - 1_000 } });
+    await w.ctx.db.patch("ms1", { agent_status: "idle", agent_status_updated_at: NOW - 60_000 });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "wait" });
+    await w.ctx.db.patch("conv1", { inbox_killed_at: NOW });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "end" });
+    expect(pushes(w)).toHaveLength(1);
+    expect(pushes(w)[0].args.event).toBe("end");
   });
 });
 

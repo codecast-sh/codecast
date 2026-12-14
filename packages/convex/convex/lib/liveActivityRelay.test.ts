@@ -1,0 +1,422 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { convexTest } from "convex-test";
+import { httpRouter } from "convex/server";
+import { hashToken } from "@platform/auth/convex";
+import {
+  deriveLiveActivityState,
+  LIVE_ACTIVITY_ATTRIBUTES_TYPE,
+  LIVE_ACTIVITY_DETAIL_LIMIT,
+  LIVE_ACTIVITY_DISPLAYED_SESSIONS,
+  LIVE_ACTIVITY_TITLE_LIMIT,
+} from "@codecast/shared/contracts";
+import schema from "../schema";
+import { internal } from "../_generated/api";
+import { allModules } from "../testModules.testkit";
+import { APNS_LIVE_ACTIVITY_TOPIC } from "../apns";
+import { buildLiveActivityPayload } from "../liveActivity";
+import {
+  LIVE_ACTIVITY_RELAY_LIMITS,
+  LIVE_ACTIVITY_RELAY_MAX_BODY_BYTES,
+  PUSH_RELAY_LIVE_ACTIVITY_PATH,
+  PUSH_RELAY_LIMITS,
+  parseRelayLiveActivity,
+  type LiveActivityRelayRequest,
+} from "./pushRelay";
+import { registerPushRelayRoutes } from "./pushRelayRoutes";
+
+setDefaultTimeout(120_000);
+
+const router = httpRouter();
+registerPushRelayRoutes(router);
+const modules = { ...allModules, "./http.ts": async () => ({ default: router }) };
+const ACCOUNT_TOKEN = "r".repeat(64);
+const RELAY_TOKEN = "s".repeat(64);
+const NOW = 1_800_000_000_000;
+const ENV_KEYS = ["PUSH_RELAY_URL", "PUSH_RELAY_TOKEN", "PUSH_RELAY_FULL_CONTENT", "APNS_KEY_ID", "APNS_TEAM_ID", "APNS_AUTH_KEY", "APNS_ENV"];
+
+let pem: string;
+beforeAll(async () => {
+  const keys = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const pkcs8 = Buffer.from(await crypto.subtle.exportKey("pkcs8", keys.privateKey)).toString("base64");
+  pem = ["-----BEGIN PRIVATE KEY-----", pkcs8, "-----END PRIVATE KEY-----"].join("\n");
+});
+
+const realFetch = globalThis.fetch;
+let savedEnv: Record<string, string | undefined> = {};
+beforeEach(() => {
+  savedEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
+  for (const key of ENV_KEYS) delete process.env[key];
+  process.env.APNS_KEY_ID = "KEYID12345";
+  process.env.APNS_TEAM_ID = "TEAMID1234";
+  process.env.APNS_AUTH_KEY = pem;
+});
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  for (const key of ENV_KEYS) {
+    if (savedEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = savedEnv[key];
+  }
+});
+
+function contentState(now = NOW) {
+  return deriveLiveActivityState([{
+    id: "conv1",
+    title: "Fix the parser",
+    detail: "A session detail",
+    agent: "claude",
+    project: "codecast",
+    status: "working",
+    startedAt: now - 60_000,
+    updatedAt: now - 1_000,
+  }], now);
+}
+
+function wire(event: "start" | "update" | "end" = "start", now = NOW): LiveActivityRelayRequest {
+  return {
+    token: "a".repeat(64),
+    priority: event === "update" ? 5 : 10,
+    payload: buildLiveActivityPayload({ event, content_state: contentState(now), urgent: event !== "update", now }),
+  };
+}
+
+const refused = (body: unknown) => (parseRelayLiveActivity(body, NOW) as { error?: string }).error;
+
+function withState(patch: Record<string, unknown>): LiveActivityRelayRequest {
+  const request = wire();
+  request.payload.aps["content-state"] = { ...contentState(), ...patch };
+  return request;
+}
+
+function withSession(patch: Record<string, unknown>): LiveActivityRelayRequest {
+  const request = wire();
+  const state = contentState();
+  state.sessions[0] = { ...state.sessions[0], ...patch } as any;
+  request.payload.aps["content-state"] = state;
+  return request;
+}
+
+type Sent = { url: string; headers: Record<string, string>; body: any };
+function captureFetch(): Sent[] {
+  const sent: Sent[] = [];
+  globalThis.fetch = (async (url: any, init: any) => {
+    sent.push({ url: String(url), headers: { ...(init?.headers ?? {}) }, body: init?.body ? JSON.parse(init.body) : null });
+    if (String(url).startsWith("https://convex.codecast.sh")) {
+      return new Response(JSON.stringify({ ok: true, status: 200 }), { status: 200 });
+    }
+    return new Response(null, { status: 200 });
+  }) as any;
+  return sent;
+}
+
+async function setup(options: { relayEnabled?: boolean } = {}) {
+  const t = convexTest(schema, modules);
+  const user = await t.run(async (ctx) => {
+    const user = await ctx.db.insert("users", {
+      name: "Sam",
+      email: "sam@selfhost.dev",
+      ...(options.relayEnabled === false ? {} : { push_relay_enabled: true }),
+    } as any);
+    await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(ACCOUNT_TOKEN), name: "push relay", created_at: 1, last_used_at: 1 } as any);
+    return user;
+  });
+  const relay = (body: unknown, token: string | null = ACCOUNT_TOKEN, ip = "203.0.113.9") => t.fetch(PUSH_RELAY_LIVE_ACTIVITY_PATH, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-forwarded-for": ip, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify(body),
+  });
+  return { t, user, relay };
+}
+
+describe("Live Activity relay input", () => {
+  test("accepts exactly the start, update and end payloads the sender builds", () => {
+    for (const event of ["start", "update", "end"] as const) {
+      expect(parseRelayLiveActivity(wire(event), NOW), event).toHaveProperty("request");
+    }
+    expect(wire().payload.aps["attributes-type"]).toBe(LIVE_ACTIVITY_ATTRIBUTES_TYPE);
+  });
+
+  test("refuses envelope fields, destination selectors, bad tokens and priorities", () => {
+    expect(refused(null)).toContain("object");
+    expect(refused({})).toContain("required");
+    for (const key of ["topic", "pushType", "environment", "host", "codecast_relay", "codecast_relay_account", "extra"]) {
+      expect(refused({ ...wire(), [key]: "attacker" }), key).toContain("not accepted");
+    }
+    expect(refused({ ...wire(), token: "not-a-token" })).toContain("token");
+    expect(refused({ ...wire(), token: "a".repeat(257) })).toContain("token");
+    expect(refused({ ...wire(), priority: 1 })).toContain("priority");
+    expect(refused({ ...wire(), priority: 5 })).toContain("10");
+    expect(refused({ ...wire("end"), priority: 5 })).toContain("10");
+    expect(refused({ ...wire(), payload: { ...wire().payload, extra: true } })).toContain("payload.extra");
+    expect(refused({ ...wire(), payload: { aps: { ...wire().payload.aps, extra: true } } })).toContain("aps.extra");
+    expect(refused({ ...wire(), payload: { aps: { ...wire().payload.aps, event: "ring" } } })).toContain("event");
+  });
+
+  test("validates every content-state field and refuses unknown or missing keys", () => {
+    expect(refused(withState({ extra: true }))).toContain("not accepted");
+    const missing = contentState() as any;
+    delete missing.headline;
+    expect(refused(withState({ headline: undefined }))).toContain("headline");
+    expect(refused({ ...wire(), payload: { aps: { ...wire().payload.aps, "content-state": missing } } })).toContain("headline");
+    const cases = [
+      { version: 2 },
+      { headline: "x".repeat(LIVE_ACTIVITY_TITLE_LIMIT + 1) },
+      { headline: 7 },
+      { detail: "x".repeat(LIVE_ACTIVITY_DETAIL_LIMIT + 1) },
+      { detail: 7 },
+      { status: "ringing" },
+      { live: -1 },
+      { live: 0, waiting: 1 },
+      { waiting: 1.5 },
+      { overflow: -1 },
+      { sessions: {} },
+      { sessions: Array.from({ length: LIVE_ACTIVITY_DISPLAYED_SESSIONS + 1 }, () => contentState().sessions[0]) },
+      { updatedAt: "not-a-date" },
+      { updatedAt: new Date(NOW - 301_000).toISOString() },
+      { updatedAt: new Date(NOW + 301_000).toISOString() },
+    ];
+    for (const patch of cases) expect(refused(withState(patch)), JSON.stringify(patch)).toContain("content-state");
+  });
+
+  test("validates every session field, its lengths and its ISO dates", () => {
+    expect(refused(withSession({ extra: true }))).toContain("not accepted");
+    const cases = [
+      { id: "x".repeat(129) },
+      { title: "x".repeat(LIVE_ACTIVITY_TITLE_LIMIT + 1) },
+      { detail: "x".repeat(LIVE_ACTIVITY_DETAIL_LIMIT + 1) },
+      { detail: null },
+      { agent: "x".repeat(65) },
+      { project: "x".repeat(257) },
+      { status: "idle" },
+      { startedAt: "yesterday" },
+      { startedAt: new Date(NOW - 367 * 24 * 3600_000).toISOString() },
+      { updatedAt: new Date(NOW + 301_000).toISOString() },
+    ];
+    for (const patch of cases) expect(refused(withSession(patch)), JSON.stringify(patch)).toContain("sessions[0]");
+    const missing = wire();
+    const state = contentState() as any;
+    delete state.sessions[0].agent;
+    missing.payload.aps["content-state"] = state;
+    expect(refused(missing)).toContain("agent is required");
+  });
+
+  test("validates start attributes and alert, and forbids them on updates", () => {
+    const wrongType = wire();
+    wrongType.payload.aps["attributes-type"] = "OtherAttributes";
+    expect(refused(wrongType)).toContain("attributes-type");
+    expect(refused({ ...wire(), payload: { aps: { ...wire().payload.aps, attributes: { extra: "x" } } } })).toContain("attributes");
+    expect(refused({ ...wire(), payload: { aps: { ...wire().payload.aps, alert: { title: "Hi", body: "There", extra: true } } } })).toContain("alert.extra");
+    expect(refused({ ...wire(), payload: { aps: { ...wire().payload.aps, alert: { title: "x".repeat(LIVE_ACTIVITY_TITLE_LIMIT + 1), body: "There" } } } })).toContain("alert.title");
+    expect(refused({ ...wire(), payload: { aps: { ...wire().payload.aps, alert: { title: "Hi", body: "x".repeat(LIVE_ACTIVITY_DETAIL_LIMIT + 1) } } } })).toContain("alert.body");
+    const missingAlert = wire();
+    delete missingAlert.payload.aps.alert;
+    expect(refused(missingAlert)).toContain("alert is required");
+    expect(refused({ ...wire("update"), payload: { aps: { ...wire("update").payload.aps, alert: { title: "Hi", body: "There" } } } })).toContain("alert is not accepted");
+    expect(refused({ ...wire("update"), payload: { aps: { ...wire("update").payload.aps, attributes: {} } } })).toContain("attributes is not accepted");
+  });
+
+  test("bounds APNs timestamps, dismissal and relevance", () => {
+    for (const timestamp of [Math.floor(NOW / 1000) - 301, Math.floor(NOW / 1000) + 301, 1.5]) {
+      expect(refused({ ...wire(), payload: { aps: { ...wire().payload.aps, timestamp } } })).toContain("timestamp");
+    }
+    expect(refused({ ...wire(), payload: { aps: { ...wire().payload.aps, "stale-date": Math.floor(NOW / 1000) - 1 } } })).toContain("stale-date");
+    expect(refused({ ...wire(), payload: { aps: { ...wire().payload.aps, "stale-date": Math.floor(NOW / 1000) + 24 * 3600 + 1 } } })).toContain("stale-date");
+    expect(refused({ ...wire(), payload: { aps: { ...wire().payload.aps, "relevance-score": 101 } } })).toContain("relevance-score");
+    expect(refused({ ...wire("end"), payload: { aps: { ...wire("end").payload.aps, "dismissal-date": Math.floor(NOW / 1000) + 24 * 3600 + 1 } } })).toContain("dismissal-date");
+    const missingDismissal = wire("end");
+    delete missingDismissal.payload.aps["dismissal-date"];
+    expect(refused(missingDismissal)).toContain("dismissal-date is required");
+    expect(refused({ ...wire("update"), payload: { aps: { ...wire("update").payload.aps, "dismissal-date": Math.floor(NOW / 1000) } } })).toContain("dismissal-date is not accepted");
+  });
+});
+
+describe("the Live Activity relay route", () => {
+  test("requires a live account token and shares the unknown-token IP budget", async () => {
+    const sent = captureFetch();
+    const { relay } = await setup();
+    expect((await relay(wire("start", Date.now()), null)).status).toBe(401);
+    expect((await relay(wire("start", Date.now()), "z".repeat(64))).status).toBe(401);
+    const statuses: number[] = [];
+    for (let i = 0; i <= PUSH_RELAY_LIMITS.unknown_token_per_minute.max; i++) {
+      statuses.push((await relay(wire("start", Date.now()), "z".repeat(64), "198.51.100.7")).status);
+    }
+    expect(statuses.slice(0, -1).every((status) => status === 401)).toBe(true);
+    expect(statuses.at(-1)).toBe(429);
+    expect(sent).toHaveLength(0);
+  });
+
+  test("an account without relay enablement gets the same 403", async () => {
+    const sent = captureFetch();
+    const { t, user, relay } = await setup({ relayEnabled: false });
+    expect((await relay(wire("start", Date.now()))).status).toBe(403);
+    expect(sent).toHaveLength(0);
+    await t.mutation(internal.pushReceipts.setPushRelayEnabled, { user_id: user, enabled: true });
+    expect((await relay(wire("start", Date.now()))).status).toBe(200);
+  });
+
+  test("uses only the official production topic and stamps the sending account", async () => {
+    process.env.APNS_ENV = "sandbox";
+    const sent = captureFetch();
+    const { user, relay } = await setup();
+    for (const event of ["start", "update", "end"] as const) {
+      const res = await relay(wire(event, Date.now()));
+      expect(res.status, event).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, status: 200 });
+    }
+    expect(sent.map((row) => row.url)).toEqual([
+      `https://api.push.apple.com/3/device/${"a".repeat(64)}`,
+      `https://api.push.apple.com/3/device/${"a".repeat(64)}`,
+      `https://api.push.apple.com/3/device/${"a".repeat(64)}`,
+    ]);
+    expect(sent.map((row) => row.headers["apns-priority"])).toEqual(["10", "5", "10"]);
+    for (const row of sent) {
+      expect(row.headers["apns-topic"]).toBe(APNS_LIVE_ACTIVITY_TOPIC);
+      expect(row.headers["apns-push-type"]).toBe("liveactivity");
+      expect(row.body.codecast_relay).toBe("codecast.sh");
+      expect(row.body.codecast_relay_account).toBe(String(user));
+      expect(row.body.aps["content-state"].codecast_relay_account).toBeUndefined();
+    }
+    expect(JSON.stringify(sent)).not.toContain(ACCOUNT_TOKEN);
+  });
+
+  test("destination selectors and a malformed content state never reach APNs", async () => {
+    const sent = captureFetch();
+    const { relay } = await setup();
+    for (const patch of [{ topic: "attacker" }, { pushType: "voip" }, { environment: "sandbox" }, { host: "https://attacker.test" }]) {
+      expect((await relay({ ...wire("start", Date.now()), ...patch })).status).toBe(400);
+    }
+    expect((await relay(withState({ extra: true }))).status).toBe(400);
+    expect(sent).toHaveLength(0);
+  });
+
+  test("per-account minute and hour refusals return Retry-After without spending global budgets", async () => {
+    const sent = captureFetch();
+    const { t, user, relay } = await setup();
+    for (const [key, limit] of [
+      [`live-activity-relay-min:${user}`, LIVE_ACTIVITY_RELAY_LIMITS.updates_per_minute],
+      [`live-activity-relay-hour:${user}`, LIVE_ACTIVITY_RELAY_LIMITS.updates_per_hour],
+    ] as const) {
+      await t.run((ctx) => ctx.db.insert("ip_rate_limits", { key, count: limit.max, window_start: Date.now() }));
+      const res = await relay(wire("start", Date.now()));
+      expect(res.status).toBe(429);
+      expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(0);
+    }
+    const globals = await t.run((ctx) => ctx.db.query("ip_rate_limits").collect());
+    expect(globals.filter((row) => row.key.includes("global"))).toEqual([]);
+    expect(sent).toHaveLength(0);
+  });
+
+  test("global refusals are atomic across all four counters", async () => {
+    const sent = captureFetch();
+    const { t, relay } = await setup();
+    const counts = () => t.run(async (ctx) => Object.fromEntries((await ctx.db.query("ip_rate_limits").collect()).map((row) => [row.key, row.count])));
+    for (const [key, limit] of [
+      ["live-activity-relay-global-min", LIVE_ACTIVITY_RELAY_LIMITS.global_updates_per_minute],
+      ["live-activity-relay-global-hour", LIVE_ACTIVITY_RELAY_LIMITS.global_updates_per_hour],
+    ] as const) {
+      await t.run((ctx) => ctx.db.insert("ip_rate_limits", { key, count: limit.max, window_start: Date.now() }));
+      const before = await counts();
+      const res = await relay(wire("start", Date.now()));
+      expect(res.status).toBe(429);
+      expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(0);
+      expect(await counts()).toEqual(before);
+    }
+    expect(sent).toHaveLength(0);
+  });
+
+  test("cancels a chunked body at the Live Activity byte cap", async () => {
+    const sent = captureFetch();
+    const { t } = await setup();
+    let cancelled = false;
+    let overflowSent = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"token":'));
+      },
+      pull(controller) {
+        if (overflowSent) return;
+        overflowSent = true;
+        controller.enqueue(new Uint8Array(LIVE_ACTIVITY_RELAY_MAX_BODY_BYTES).fill(120));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const res = await t.fetch(PUSH_RELAY_LIVE_ACTIVITY_PATH, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${ACCOUNT_TOKEN}` },
+      body: stream,
+      duplex: "half",
+    } as any);
+    expect(res.status).toBe(413);
+    expect(cancelled).toBe(true);
+    expect(sent).toHaveLength(0);
+  });
+});
+
+describe("the Live Activity relay sender", () => {
+  const args = (user: any, now = Date.now()) => ({
+    user_id: user,
+    event: "start" as const,
+    token: "b".repeat(64),
+    environment: "sandbox" as const,
+    content_state: contentState(now),
+    urgent: true,
+    now,
+  });
+
+  test("uses APNs unless both relay variables are set", async () => {
+    const sent = captureFetch();
+    const { t, user } = await setup();
+    await t.action(internal.liveActivity.push, args(user));
+    process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
+    await t.action(internal.liveActivity.push, args(user));
+    process.env.PUSH_RELAY_TOKEN = RELAY_TOKEN;
+    await t.action(internal.liveActivity.push, args(user));
+    expect(sent.map((row) => new URL(row.url).host)).toEqual(["api.sandbox.push.apple.com", "api.sandbox.push.apple.com", "convex.codecast.sh"]);
+    expect(sent[2].url).toBe(`https://convex.codecast.sh${PUSH_RELAY_LIVE_ACTIVITY_PATH}`);
+    expect(sent[2].headers.Authorization).toBe(`Bearer ${RELAY_TOKEN}`);
+    expect(sent[2].body.topic).toBeUndefined();
+    expect(sent[2].body.environment).toBeUndefined();
+    expect(parseRelayLiveActivity(sent[2].body)).toHaveProperty("request");
+  });
+
+  test("strips at send by default and keeps full content only with the opt-in", async () => {
+    process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
+    process.env.PUSH_RELAY_TOKEN = RELAY_TOKEN;
+    const sent = captureFetch();
+    const { t, user } = await setup();
+    const fullAlert = { title: "Fix the parser", body: "A session detail" };
+    await t.action(internal.liveActivity.push, { ...args(user), alert: fullAlert });
+    const stripped = sent[0].body.payload.aps;
+    expect(stripped["content-state"].headline).toBe("codecast");
+    expect(stripped["content-state"].sessions[0].title).toBe("codecast");
+    expect(stripped.alert.title).toBe("codecast");
+    expect(JSON.stringify(stripped)).not.toContain("Fix the parser");
+    expect(JSON.stringify(stripped)).not.toContain("A session detail");
+    expect(parseRelayLiveActivity(sent[0].body)).toHaveProperty("request");
+
+    process.env.PUSH_RELAY_FULL_CONTENT = "1";
+    await t.action(internal.liveActivity.push, { ...args(user), alert: fullAlert });
+    expect(sent[1].body.payload.aps["content-state"].headline).toBe("Fix the parser");
+    expect(sent[1].body.payload.aps["content-state"].sessions[0].detail).toBe("A session detail");
+    expect(sent[1].body.payload.aps.alert).toEqual(fullAlert);
+    expect(parseRelayLiveActivity(sent[1].body)).toHaveProperty("request");
+  });
+
+  test("a relayed dead-token answer keeps the existing token cleanup", async () => {
+    process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
+    process.env.PUSH_RELAY_TOKEN = RELAY_TOKEN;
+    globalThis.fetch = (async () => new Response(JSON.stringify({ ok: false, status: 400, reason: "BadDeviceToken" }), { status: 400 })) as any;
+    const { t, user } = await setup();
+    await t.run((ctx) => ctx.db.insert("live_activities", { user_id: user, push_to_start_token: "b".repeat(64), environment: "sandbox", updated_at: Date.now() }));
+    const realError = console.error;
+    console.error = () => undefined;
+    try {
+      await t.action(internal.liveActivity.push, args(user));
+    } finally {
+      console.error = realError;
+    }
+    const row = await t.run((ctx) => ctx.db.query("live_activities").first());
+    expect((await t.run((ctx) => ctx.db.get(row!._id)))?.push_to_start_token).toBeUndefined();
+  });
+});

@@ -3,14 +3,13 @@
 // ("push security") without cutting self-hosters off.
 //
 // Two sides share this leaf. The sender is any deployment with PUSH_RELAY_URL
-// and PUSH_RELAY_TOKEN set: notifications.sendPushNotification and the receipt
-// sweep post to the relay instead of exp.host. The relay is codecast.sh's own
-// route (lib/pushRelayRoutes.ts): it checks the codecast.sh account token,
-// rate-limits per account and forwards to Expo with codecast.sh's
-// EXPO_ACCESS_TOKEN. Unset, every deployment talks to exp.host exactly as before.
+// and PUSH_RELAY_TOKEN set: notifications.sendPushNotification, the receipt
+// sweep and liveActivity.push post to the relay instead of Expo or APNs. The
+// relay is codecast.sh's own route (lib/pushRelayRoutes.ts): it checks the
+// codecast.sh account token, rate-limits per account and forwards with its own
+// Expo access token or APNs key. Unset, every deployment sends directly as before.
 //
-// Only Expo pushes go through it. Live Activities and CallKit rings go to APNs
-// directly (apns.ts) with the deployment's own key, never through the relay.
+// CallKit rings never go through it. They keep using direct APNs (apnsVoip.ts).
 //
 // A leaf with no Convex imports, so actions, routes and tests all use it.
 import {
@@ -19,12 +18,19 @@ import {
   CALL_PUSH_SOUND,
   CALL_PUSH_TYPE_MISSED,
   CALL_PUSH_TYPE_RING,
+  LIVE_ACTIVITY_ATTRIBUTES_TYPE,
+  LIVE_ACTIVITY_DETAIL_LIMIT,
+  LIVE_ACTIVITY_DISPLAYED_SESSIONS,
+  LIVE_ACTIVITY_SCHEMA_VERSION,
+  LIVE_ACTIVITY_STATUSES,
+  LIVE_ACTIVITY_TITLE_LIMIT,
 } from "@codecast/shared/contracts";
 import { ROUTING_KEYS } from "./pushPrivacy";
 
 /** Under /cli/, a prefix both public proxies forward to HTTP actions (infra/convex-host, infra/convex-proxy). */
 export const PUSH_RELAY_SEND_PATH = "/cli/push-relay/send";
 export const PUSH_RELAY_RECEIPTS_PATH = "/cli/push-relay/receipts";
+export const PUSH_RELAY_LIVE_ACTIVITY_PATH = "/cli/push-relay/live-activity";
 
 /** Expo's own cap on messages per send request and ids per receipts request. */
 export const PUSH_RELAY_MAX_MESSAGES = 100;
@@ -47,13 +53,13 @@ export const PUSH_RELAY_LIMITS = {
   unknown_token_per_minute: { max: 20, window_ms: 60_000 },
 } as const;
 
-export type PushRelayConfig = { sendUrl: string; receiptsUrl: string; token: string; fullContent: boolean };
+export type PushRelayConfig = { sendUrl: string; receiptsUrl: string; liveActivityUrl: string; token: string; fullContent: boolean };
 
 /**
- * The relay this deployment sends through, or null to talk to exp.host.
+ * The relay this deployment sends through, or null to talk to Expo and APNs.
  * PUSH_RELAY_URL is the relay's origin (https://convex.codecast.sh), and both
- * variables must be set. PUSH_RELAY_FULL_CONTENT=1 sends pushes as built;
- * otherwise a relayed push is the stripped one (lib/pushPrivacy.ts).
+ * variables must be set. PUSH_RELAY_FULL_CONTENT=1 sends pushes and Live
+ * Activities as built; otherwise both are stripped before they leave.
  */
 export function pushRelayConfig(env: Record<string, string | undefined> = process.env): PushRelayConfig | null {
   const base = env.PUSH_RELAY_URL?.trim().replace(/\/+$/, "");
@@ -62,6 +68,7 @@ export function pushRelayConfig(env: Record<string, string | undefined> = proces
   return {
     sendUrl: `${base}${PUSH_RELAY_SEND_PATH}`,
     receiptsUrl: `${base}${PUSH_RELAY_RECEIPTS_PATH}`,
+    liveActivityUrl: `${base}${PUSH_RELAY_LIVE_ACTIVITY_PATH}`,
     token,
     fullContent: env.PUSH_RELAY_FULL_CONTENT === "1",
   };
@@ -88,9 +95,9 @@ const PRIORITIES = new Set(["default", "normal", "high"]);
 const INTERRUPTION_LEVELS = new Set(["active", "passive", "time-sensitive"]);
 const MAX_TTL_S = 28 * 24 * 3600;
 
-const isStr = (v: unknown, max: number) => typeof v === "string" && v.length <= max;
+const isStr = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
 const isInt = (v: unknown, min: number, max: number) => typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
-const isPlainObject = (v: unknown) => !!v && typeof v === "object" && !Array.isArray(v);
+const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 // Direct regulated pushes keep call routing ids (pushPrivacy.ts). The relay
 // deliberately does not: none of its notification types may open or ring a call.
@@ -163,4 +170,147 @@ export function parseRelayReceiptIds(body: unknown): { ids: string[] } | { error
   if (ids.length > PUSH_RELAY_MAX_RECEIPT_IDS) return { error: `at most ${PUSH_RELAY_MAX_RECEIPT_IDS} ids per request` };
   if (!ids.every((id) => typeof id === "string" && RECEIPT_ID.test(id))) return { error: "ids must be Expo ticket ids" };
   return { ids: [...new Set(ids as string[])] };
+}
+
+// Live Activities share the relay account and token, but not the ordinary push
+// budgets. A sender coalesces each activity to one update per 15 seconds. These
+// windows allow twice the ordinary push volume without letting activity traffic
+// starve notification delivery.
+export const LIVE_ACTIVITY_RELAY_LIMITS = {
+  updates_per_minute: { max: 600, window_ms: 60_000 },
+  updates_per_hour: { max: 10_000, window_ms: 3_600_000 },
+  global_updates_per_minute: { max: 6_000, window_ms: 60_000 },
+  global_updates_per_hour: { max: 100_000, window_ms: 3_600_000 },
+} as const;
+
+export const LIVE_ACTIVITY_RELAY_MAX_BODY_BYTES = 8192;
+// APNs caps the payload at 4 KB. Reserve 512 bytes for the relay account stamp.
+export const LIVE_ACTIVITY_RELAY_MAX_PAYLOAD_BYTES = 3584;
+
+const APNS_DEVICE_TOKEN = /^[0-9a-f]{32,256}$/i;
+const LIVE_ACTIVITY_EVENTS = new Set(["start", "update", "end"]);
+const LIVE_ACTIVITY_CLOCK_SKEW_MS = 5 * 60_000;
+const LIVE_ACTIVITY_MAX_SESSION_AGE_MS = 366 * 24 * 3600_000;
+const LIVE_ACTIVITY_MAX_APNS_DELAY_S = 24 * 3600;
+
+export interface LiveActivityRelayRequest {
+  token: string;
+  priority: 5 | 10;
+  payload: { aps: Record<string, unknown> };
+}
+
+function keyError(value: Record<string, unknown>, allowed: readonly string[], required: readonly string[] = allowed): string | null {
+  for (const key of Object.keys(value)) if (!allowed.includes(key)) return `${key} is not accepted`;
+  for (const key of required) if (!Object.prototype.hasOwnProperty.call(value, key)) return `${key} is required`;
+  return null;
+}
+
+function isoTimeInRange(value: unknown, min: number, max: number): boolean {
+  if (typeof value !== "string" || value.length > 64) return false;
+  const time = Date.parse(value);
+  return Number.isFinite(time) && time >= min && time <= max && new Date(time).toISOString() === value;
+}
+
+function contentStateError(value: unknown, now: number): string | null {
+  if (!isPlainObject(value)) return "must be an object";
+  const state = value as Record<string, unknown>;
+  const keys = ["version", "headline", "detail", "status", "live", "waiting", "overflow", "sessions", "updatedAt"];
+  const wrongKeys = keyError(state, keys);
+  if (wrongKeys) return wrongKeys;
+  if (state.version !== LIVE_ACTIVITY_SCHEMA_VERSION) return "version is not valid";
+  if (!isStr(state.headline, LIVE_ACTIVITY_TITLE_LIMIT) || state.headline.length === 0) return "headline is not valid";
+  if (state.detail !== null && (!isStr(state.detail, LIVE_ACTIVITY_DETAIL_LIMIT) || state.detail.length === 0)) return "detail is not valid";
+  if (typeof state.status !== "string" || !LIVE_ACTIVITY_STATUSES.includes(state.status as any)) return "status is not valid";
+  for (const key of ["live", "waiting", "overflow"]) if (!isInt(state[key], 0, 99_999)) return `${key} is not valid`;
+  if ((state.waiting as number) > (state.live as number)) return "waiting is not valid";
+  if (!Array.isArray(state.sessions) || state.sessions.length > LIVE_ACTIVITY_DISPLAYED_SESSIONS) return "sessions is not valid";
+  if (!isoTimeInRange(state.updatedAt, now - LIVE_ACTIVITY_CLOCK_SKEW_MS, now + LIVE_ACTIVITY_CLOCK_SKEW_MS)) return "updatedAt is not valid";
+
+  const sessionKeys = ["id", "title", "detail", "agent", "project", "status", "startedAt", "updatedAt"];
+  const requiredSessionKeys = sessionKeys.filter((key) => key !== "detail" && key !== "project");
+  for (const [index, row] of state.sessions.entries()) {
+    if (!isPlainObject(row)) return `sessions[${index}] must be an object`;
+    const session = row as Record<string, unknown>;
+    const wrongSessionKeys = keyError(session, sessionKeys, requiredSessionKeys);
+    if (wrongSessionKeys) return `sessions[${index}].${wrongSessionKeys}`;
+    if (!isStr(session.id, 128) || session.id.length === 0) return `sessions[${index}].id is not valid`;
+    if (!isStr(session.title, LIVE_ACTIVITY_TITLE_LIMIT) || session.title.length === 0) return `sessions[${index}].title is not valid`;
+    if (session.detail !== undefined && (!isStr(session.detail, LIVE_ACTIVITY_DETAIL_LIMIT) || session.detail.length === 0)) return `sessions[${index}].detail is not valid`;
+    if (!isStr(session.agent, 64) || session.agent.length === 0) return `sessions[${index}].agent is not valid`;
+    if (session.project !== undefined && (!isStr(session.project, 256) || session.project.length === 0)) return `sessions[${index}].project is not valid`;
+    if (typeof session.status !== "string" || !LIVE_ACTIVITY_STATUSES.includes(session.status as any)) return `sessions[${index}].status is not valid`;
+    for (const key of ["startedAt", "updatedAt"]) {
+      if (!isoTimeInRange(session[key], now - LIVE_ACTIVITY_MAX_SESSION_AGE_MS, now + LIVE_ACTIVITY_CLOCK_SKEW_MS)) {
+        return `sessions[${index}].${key} is not valid`;
+      }
+    }
+  }
+  return null;
+}
+
+/** One complete Live Activity APNs request, or the field the relay refuses. */
+export function parseRelayLiveActivity(body: unknown, now = Date.now()): { request: LiveActivityRelayRequest } | { error: string } {
+  if (!isPlainObject(body)) return { error: "Body must be an object" };
+  const request = body as Record<string, unknown>;
+  const requestKeys = keyError(request, ["token", "priority", "payload"]);
+  if (requestKeys) return { error: requestKeys };
+  if (typeof request.token !== "string" || !APNS_DEVICE_TOKEN.test(request.token)) return { error: "token is not valid" };
+  if (request.priority !== 5 && request.priority !== 10) return { error: "priority is not valid" };
+  if (!isPlainObject(request.payload)) return { error: "payload must be an object" };
+  const payload = request.payload as Record<string, unknown>;
+  const payloadKeys = keyError(payload, ["aps"]);
+  if (payloadKeys) return { error: `payload.${payloadKeys}` };
+  if (!isPlainObject(payload.aps)) return { error: "payload.aps must be an object" };
+  const aps = payload.aps as Record<string, unknown>;
+  if (typeof aps.event !== "string" || !LIVE_ACTIVITY_EVENTS.has(aps.event)) return { error: "payload.aps.event is not valid" };
+  const event = aps.event;
+  const commonKeys = ["timestamp", "event", "content-state", "stale-date", "relevance-score"];
+  const eventKeys = event === "start" ? ["attributes-type", "attributes", "alert"] : event === "end" ? ["dismissal-date"] : [];
+  const apsKeys = keyError(aps, [...commonKeys, ...eventKeys]);
+  if (apsKeys) return { error: `payload.aps.${apsKeys}` };
+
+  const nowSeconds = Math.floor(now / 1000);
+  const minTime = nowSeconds - LIVE_ACTIVITY_CLOCK_SKEW_MS / 1000;
+  const maxTime = nowSeconds + LIVE_ACTIVITY_CLOCK_SKEW_MS / 1000;
+  if (!isInt(aps.timestamp, minTime, maxTime)) return { error: "payload.aps.timestamp is not valid" };
+  if (!isInt(aps["stale-date"], aps.timestamp as number, nowSeconds + LIVE_ACTIVITY_MAX_APNS_DELAY_S)) return { error: "payload.aps.stale-date is not valid" };
+  if (typeof aps["relevance-score"] !== "number" || !Number.isFinite(aps["relevance-score"]) || aps["relevance-score"] < 0 || aps["relevance-score"] > 100) {
+    return { error: "payload.aps.relevance-score is not valid" };
+  }
+  const stateError = contentStateError(aps["content-state"], now);
+  if (stateError) return { error: `payload.aps.content-state.${stateError}` };
+
+  if (event === "start") {
+    if (request.priority !== 10) return { error: "priority must be 10 for a start" };
+    if (aps["attributes-type"] !== LIVE_ACTIVITY_ATTRIBUTES_TYPE) return { error: "payload.aps.attributes-type is not valid" };
+    if (!isPlainObject(aps.attributes) || Object.keys(aps.attributes).length > 0) return { error: "payload.aps.attributes is not valid" };
+    if (!isPlainObject(aps.alert)) return { error: "payload.aps.alert must be an object" };
+    const alert = aps.alert as Record<string, unknown>;
+    const alertKeys = keyError(alert, ["title", "body"]);
+    if (alertKeys) return { error: `payload.aps.alert.${alertKeys}` };
+    if (!isStr(alert.title, LIVE_ACTIVITY_TITLE_LIMIT) || alert.title.length === 0) return { error: "payload.aps.alert.title is not valid" };
+    if (!isStr(alert.body, LIVE_ACTIVITY_DETAIL_LIMIT) || alert.body.length === 0) return { error: "payload.aps.alert.body is not valid" };
+  } else if (event === "end") {
+    if (request.priority !== 10) return { error: "priority must be 10 for an end" };
+    if (!isInt(aps["dismissal-date"], aps.timestamp as number, nowSeconds + LIVE_ACTIVITY_MAX_APNS_DELAY_S)) return { error: "payload.aps.dismissal-date is not valid" };
+  }
+
+  if (new TextEncoder().encode(JSON.stringify(payload)).length > LIVE_ACTIVITY_RELAY_MAX_PAYLOAD_BYTES) return { error: "payload is too large" };
+  return { request: request as unknown as LiveActivityRelayRequest };
+}
+
+/** Send one already-built Live Activity request through the configured relay. */
+export async function sendLiveActivityThroughRelay(
+  relay: PushRelayConfig,
+  request: LiveActivityRelayRequest,
+): Promise<{ ok: boolean; status: number; reason?: string }> {
+  try {
+    const res = await fetch(relay.liveActivityUrl, { method: "POST", headers: pushRelayHeaders(relay), body: JSON.stringify(request) });
+    const body: unknown = await res.json().catch(() => null);
+    const result = body && typeof body === "object" ? (body as Record<string, unknown>) : null;
+    const reason = typeof result?.reason === "string" ? result.reason : typeof result?.error === "string" ? result.error : undefined;
+    return { ok: res.ok && result?.ok === true, status: res.status, ...(reason ? { reason } : {}) };
+  } catch {
+    return { ok: false, status: 0, reason: "Push relay could not be reached" };
+  }
 }

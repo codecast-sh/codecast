@@ -3,8 +3,7 @@
 // Expo pushes, spends from a per-account budget and forwards to Expo with its
 // own access token. The sender (a self-hosted deployment) posts there only
 // when PUSH_RELAY_URL and PUSH_RELAY_TOKEN are set, strips the push unless it
-// opted into full content, and never sends a Live Activity or CallKit ring
-// through it.
+// opted into full content, and never sends a CallKit ring through it.
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { httpRouter } from "convex/server";
@@ -21,6 +20,7 @@ import { internal } from "../_generated/api";
 import { allModules } from "../testModules.testkit";
 import {
   PUSH_RELAY_LIMITS,
+  PUSH_RELAY_LIVE_ACTIVITY_PATH,
   PUSH_RELAY_MAX_BODY_BYTES,
   PUSH_RELAY_MAX_MESSAGES,
   PUSH_RELAY_RECEIPTS_PATH,
@@ -152,6 +152,7 @@ describe("relay input", () => {
     expect(pushRelayConfig({ PUSH_RELAY_URL: "https://convex.codecast.sh/", PUSH_RELAY_TOKEN: RELAY_TOKEN })).toEqual({
       sendUrl: `https://convex.codecast.sh${PUSH_RELAY_SEND_PATH}`,
       receiptsUrl: `https://convex.codecast.sh${PUSH_RELAY_RECEIPTS_PATH}`,
+      liveActivityUrl: `https://convex.codecast.sh${PUSH_RELAY_LIVE_ACTIVITY_PATH}`,
       token: RELAY_TOKEN,
       fullContent: false,
     });
@@ -530,7 +531,7 @@ describe("the sender", () => {
     expect(sent[0].body).toEqual({ ids: ["ticket-1"] });
   });
 
-  test("a CallKit ring and a Live Activity go to APNs with the deployment's own key, never through the relay", async () => {
+  test("a CallKit ring keeps using direct APNs when the relay is configured", async () => {
     process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
     process.env.PUSH_RELAY_TOKEN = RELAY_TOKEN;
     const keys = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
@@ -548,15 +549,6 @@ describe("the sender", () => {
       caller_id: "caller-1",
       caller_name: "Ada",
     });
-    await t.action(internal.liveActivity.push, {
-      user_id: user,
-      event: "start",
-      token: "b".repeat(64),
-      environment: "production",
-      content_state: {},
-      urgent: true,
-      now: Date.now(),
-    });
-    expect(sent.map((s) => new URL(s.url).host)).toEqual(["api.push.apple.com", "api.push.apple.com"]);
+    expect(sent.map((s) => new URL(s.url).host)).toEqual(["api.push.apple.com"]);
   });
 });

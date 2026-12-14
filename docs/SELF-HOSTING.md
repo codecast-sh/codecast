@@ -451,7 +451,7 @@ A `codecast://server?url=https://convex.yourdomain.com` link opens the same form
 
 Links the app copies or shares point at your server's web app, the `SITE_URL` it reports. If the screen says the server needs an update, deploy the current `packages/convex` to it.
 
-These need codecast.sh and don't work on a custom server: universal links, native passkey sign-in (passkey actions go through your web app instead), call rings, Live Activities and the media.codecast.sh video player.
+These need codecast.sh and don't work on a custom server: universal links, native passkey sign-in (passkey actions go through your web app instead), call rings and the media.codecast.sh video player.
 
 To ship your own branded build instead, follow the rest of this step.
 
@@ -484,9 +484,9 @@ npx eas env:create preview --name EXPO_PUBLIC_CONVEX_URL --value "https://convex
 
 ### Push notifications on a self-hosted server
 
-Phone pushes go through Expo. A deployment that serves the official app, not one you built from Step 6, can send them through codecast.sh instead: set `PUSH_RELAY_URL` to `https://convex.codecast.sh` and `PUSH_RELAY_TOKEN` to an API token of a codecast.sh account. A relayed push names the event and the project and carries ids only, so no session text leaves your server, and the app loads the full text when it opens. `PUSH_RELAY_FULL_CONTENT=1` sends the full text instead. Live Activities and CallKit rings go to APNs directly with the `APNS_*` key, never through the relay.
+Phone pushes go through Expo, and the iOS Live Activity strip goes through APNs. A deployment that serves the official app, not one you built from Step 6, can send both through codecast.sh instead: set `PUSH_RELAY_URL` to `https://convex.codecast.sh` and `PUSH_RELAY_TOKEN` to an API token of a codecast.sh account. Relayed pushes and Live Activities default to the event, project and status, with no session words. `PUSH_RELAY_FULL_CONTENT=1` sends full session text in both. Live Activity content-state is not encrypted because the widget renders it directly. Without both relay variables, pushes and Live Activities keep their existing direct delivery.
 
-The relay rejects incoming huddle, missed huddle and guest-waiting notifications in both stripped and full-content modes. iOS CallKit rings use direct APNs and require separate configuration.
+The relay rejects incoming huddle, missed huddle and guest-waiting notifications in both stripped and full-content modes. iOS CallKit rings always use direct APNs and require separate configuration. They are not relayed.
 
 ### Build
 
@@ -705,9 +705,9 @@ Without it, findings are grouped by word overlap.
 | `AUTH_GITHUB_SECRET` | For GitHub login | GitHub OAuth client secret |
 | `AUTH_APPLE_ID` | For Apple login | Apple Services ID |
 | `AUTH_APPLE_SECRET` | For Apple login | Apple JWT client secret |
-| `PUSH_RELAY_URL` | For phone push through codecast.sh | The relay's origin, `https://convex.codecast.sh` |
-| `PUSH_RELAY_TOKEN` | For phone push through codecast.sh | A codecast.sh account API token the relay checks |
-| `PUSH_RELAY_FULL_CONTENT` | No | `1` sends relayed pushes with their full text (default: event and project only) |
+| `PUSH_RELAY_URL` | For phone push and Live Activity relay | The relay's origin, `https://convex.codecast.sh` |
+| `PUSH_RELAY_TOKEN` | For phone push and Live Activity relay | A codecast.sh account API token the relay checks |
+| `PUSH_RELAY_FULL_CONTENT` | No | `1` sends relayed pushes and Live Activities with full session text (default: event, project and status only) |
 | `ANTHROPIC_API_KEY` | Recommended | AI summaries, title generation, insights |
 | `OPENAI_API_KEY` | Optional | Embeddings for grouping findings |
 | `ANTHROPIC_BASE_URL` | Optional | Anthropic API endpoint, for a gateway or a regional endpoint (default `https://api.anthropic.com`) |

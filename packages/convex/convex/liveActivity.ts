@@ -1,5 +1,5 @@
 // The Lock Screen Live Activity: one merged strip per phone showing every live
-// session's work state, pushed from here through APNs.
+// session's work state, pushed from here through APNs or the self-hosted relay.
 //
 // Why a server-side merge: each daemon reports only its own sessions, and the
 // phone shows ONE activity (several would fight for Lock Screen space and hit
@@ -36,7 +36,8 @@ import { coalesceLiveActivityRefresh, scheduleLiveActivityRefresh } from "./lib/
 import { deriveConversationVerdict, auqQuestionPreview, notifPreview } from "./notifications";
 import { needsInputKind, HEARTBEAT_ALIVE_MS } from "./inboxFilters";
 import { isAgentSpawnedConversation } from "./ccAccountsShared";
-import { APNS_BUNDLE_ID, apnsTokenIsDead, sendApns, type ApnsEnvironment } from "./apns";
+import { APNS_LIVE_ACTIVITY_TOPIC, apnsTokenIsDead, sendApns, type ApnsEnvironment } from "./apns";
+import { pushRelayConfig, sendLiveActivityThroughRelay } from "./lib/pushRelay";
 import { readPresence } from "./pushRouter";
 import { pushesStrippedFor } from "./lib/pushPrivacy";
 import { focusHolds } from "./lib/priorityFocus";
@@ -283,6 +284,28 @@ export function stripLiveActivitySession(row: LiveActivitySessionInput): LiveAct
   return { ...row, title: row.project ?? "Session", detail };
 }
 
+// The send action strips too, so work queued before the relay was configured
+// cannot carry a full state through it. Aggregate fields come from the original
+// merge because the wire holds only the displayed sessions.
+export function stripLiveActivityContentState(state: LiveActivityContentState): LiveActivityContentState {
+  const sessions: LiveActivitySessionInput[] = state.sessions.map((session) => ({
+    ...session,
+    detail: session.detail ?? null,
+    project: session.project ?? null,
+    startedAt: Date.parse(session.startedAt),
+    updatedAt: Date.parse(session.updatedAt),
+  }));
+  const stripped = deriveLiveActivityState(sessions.map(stripLiveActivitySession), Date.parse(state.updatedAt));
+  return {
+    ...stripped,
+    live: state.live,
+    waiting: state.waiting,
+    overflow: state.overflow,
+    status: state.status,
+    headline: state.sessions.length > 1 ? state.headline : stripped.headline,
+  };
+}
+
 // Every session that belongs on the user's strip right now. Managed rows are
 // read back far enough to catch a failure still inside its linger; the
 // derivation drops what has expired.
@@ -344,6 +367,9 @@ export interface LiveActivityConditions {
   // holds ordinary pushes). A start is the one push that alerts, and the
   // likeliest cause of one is the person's own message starting a session.
   present: boolean;
+  // Relay traffic holds even a status change until the interval. The scheduled
+  // refresh re-derives the latest state, and an end still bypasses the wait.
+  coalesceUrgent?: boolean;
 }
 
 // Pure. Tested directly; performLiveActivityRefresh only executes it.
@@ -360,7 +386,7 @@ export function resolveLiveActivityPush(c: LiveActivityConditions): LiveActivity
     if (c.lastStateKey === c.stateKey) return { action: "none" };
     const urgent = c.lastStatusKey !== null && c.lastStatusKey !== c.statusKey;
     const ready = (c.lastPushAt ?? 0) + LIVE_ACTIVITY_PUSH_INTERVAL_MS;
-    if (!urgent && c.now < ready) return { action: "wait", at: ready };
+    if ((!urgent || c.coalesceUrgent) && c.now < ready) return { action: "wait", at: ready };
     return { action: "update", urgent };
   }
   if (startPending) return { action: "wait", at: c.startSentAt! + LIVE_ACTIVITY_START_GRACE_MS };
@@ -387,7 +413,11 @@ export async function performLiveActivityRefresh(
   const now = Date.now();
   const user = await ctx.db.get(userId);
   const enabled = !!user && user.notification_preferences?.live_activity !== false;
-  const sessions = enabled ? await collectLiveActivitySessions(ctx, userId, now) : [];
+  const relay = pushRelayConfig();
+  const collected = enabled ? await collectLiveActivitySessions(ctx, userId, now) : [];
+  // Strip before deriving so the state key, alert and payload all describe the
+  // same relay-safe picture. The app's own currentState remains unchanged.
+  const sessions = relay && !relay.fullContent ? collected.map(stripLiveActivitySession) : collected;
   const state = deriveLiveActivityState(sessions, now);
   const quiet = isLiveActivityQuiet(state);
   const stateKey = liveActivityStateKey(state);
@@ -412,6 +442,7 @@ export async function performLiveActivityRefresh(
     lastStatusKey: row.last_status_key ?? null,
     dismissedStatusKey: row.dismissed_status_key ?? null,
     present,
+    coalesceUrgent: relay !== null,
   });
 
   // Captured before the patches below: a row read is a snapshot in Convex,
@@ -522,9 +553,7 @@ export const refresh = internalMutation({
   handler: (ctx, args) => performLiveActivityRefresh(ctx, args.user_id, args.due),
 });
 
-// ── The APNs send ────────────────────────────────────────────────────────────
-
-const LIVE_ACTIVITY_TOPIC = `${APNS_BUNDLE_ID}.push-type.liveactivity`;
+// ── The send ─────────────────────────────────────────────────────────────────
 
 export interface LiveActivityPushArgs {
   event: "start" | "update" | "end";
@@ -538,7 +567,7 @@ export interface LiveActivityPushArgs {
 // `attributes` its non-state fields (none); both only on a start. `stale-date`
 // always, so a dead server greys the strip out instead of lying. The end
 // carries the final picture and a dismissal date so "All clear" lingers.
-export function buildLiveActivityPayload(args: LiveActivityPushArgs): Record<string, unknown> {
+export function buildLiveActivityPayload(args: LiveActivityPushArgs): { aps: Record<string, unknown> } {
   const seconds = Math.floor(args.now / 1000);
   const aps: Record<string, unknown> = {
     timestamp: seconds,
@@ -571,16 +600,25 @@ export const push = internalAction({
     now: v.number(),
   },
   handler: async (ctx, args) => {
-    const res = await sendApns(ctx, {
-      token: args.token,
-      topic: LIVE_ACTIVITY_TOPIC,
-      pushType: "liveactivity",
-      // A start must go at 10 (Apple ignores power-considerate starts); a
-      // routine update rides at 5 so a quiet phone is not woken for it.
-      priority: args.urgent || args.event !== "update" ? 10 : 5,
-      environment: args.environment as ApnsEnvironment,
-      payload: buildLiveActivityPayload(args),
-    });
+    // A start must go at 10 (Apple ignores power-considerate starts); a routine
+    // update rides at 5 so a quiet phone is not woken for it.
+    const priority = args.urgent || args.event !== "update" ? 10 : 5;
+    const relay = pushRelayConfig();
+    const contentState = relay && !relay.fullContent ? stripLiveActivityContentState(args.content_state) : args.content_state;
+    const alert = relay && !relay.fullContent && args.event === "start"
+      ? { title: contentState.headline, body: contentState.detail ?? strapline(contentState) }
+      : args.alert;
+    const payload = buildLiveActivityPayload({ ...args, content_state: contentState, alert });
+    const res = relay
+      ? await sendLiveActivityThroughRelay(relay, { token: args.token, priority, payload })
+      : await sendApns(ctx, {
+          token: args.token,
+          topic: APNS_LIVE_ACTIVITY_TOPIC,
+          pushType: "liveactivity",
+          priority,
+          environment: args.environment as ApnsEnvironment,
+          payload,
+        });
     if (res.ok) return res;
     if (apnsTokenIsDead(res)) {
       await ctx.runMutation(internal.liveActivity.clearDeadToken, {
@@ -643,7 +681,7 @@ export const probeLiveActivityConfig = internalAction({
     const state = deriveLiveActivityState([], now);
     const res = await sendApns(ctx, {
       token: "00".repeat(32),
-      topic: LIVE_ACTIVITY_TOPIC,
+      topic: APNS_LIVE_ACTIVITY_TOPIC,
       pushType: "liveactivity",
       priority: 10,
       environment: args.environment,
