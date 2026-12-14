@@ -8,24 +8,24 @@ import { sessionOwnsTask } from "./liveEntities";
 export type TaskSessionAction = "start" | "resume" | null;
 
 /** `hidden`: the server will not show the viewer this session (a teammate's
- *  private one, or deleted), so it neither holds the task nor gets a chip. */
-export type TaskSessionRead = { _id: string; live: boolean; updated: number; own: boolean; messages: number; agentType?: string; hidden?: boolean };
+ *  private one, or deleted), so it neither holds the task nor gets a chip.
+ *  `filer`: the session filed the task and does not work it (see
+ *  filerWorksTask), so it is shown but neither holds nor resumes the task. */
+export type TaskSessionRead = { _id: string; live: boolean; updated: number; own: boolean; messages: number; agentType?: string; hidden?: boolean; filer?: boolean };
 
-/** The sessions that work a task, out of its `conversation_ids`. The session
- *  that filed it is linked too (an agent's follow-ups name it), but filing is
- *  not working: it counts only when it owns the task, by the page's own rule
- *  (sessionOwnsTask). Otherwise a running session's follow-ups would look
- *  held by it, and Resume would wake the filer instead of starting one. */
-export function workingSessionIds(
-  task: { _id?: string; conversation_ids?: string[] | null; created_from_conversation?: string | null; linked_conversations?: Array<{ _id: string; is_owner?: boolean }> | null },
+/** Whether the session that filed a task also works it. An agent's follow-ups
+ *  link the session that filed them, but filing is not working: a follow-up
+ *  it only filed stays open or in the backlog. It works the task once the task
+ *  is bound to it (the page's own rule, sessionOwnsTask) or the task has moved
+ *  on to in progress or in review, which agents often do without binding. */
+export function filerWorksTask(
+  task: { _id?: string; status?: string | null; created_from_conversation?: string | null; linked_conversations?: Array<{ _id: string; is_owner?: boolean }> | null },
   originRow: { active_task?: { _id: string } | null } | null | undefined,
-): string[] {
+): boolean {
+  if (task.status === "in_progress" || task.status === "in_review") return true;
   const origin = task.created_from_conversation ? String(task.created_from_conversation) : null;
-  return (task.conversation_ids ?? []).map(String).filter((id) => {
-    if (id !== origin) return true;
-    const snapshot = task.linked_conversations?.find((c) => String(c._id) === id) ?? {};
-    return sessionOwnsTask(snapshot, originRow, task._id ? String(task._id) : null);
-  });
+  const snapshot = task.linked_conversations?.find((c) => String(c._id) === origin) ?? {};
+  return sessionOwnsTask(snapshot, originRow, task._id ? String(task._id) : null);
 }
 
 /** Whether a session still holds its task. A sleeping session does (its
@@ -41,23 +41,28 @@ export function sessionHoldsTask(status: string | undefined, updatedAt: number |
 
 /** The task's sessions as a surface shows them: the one it just started or
  *  resumed (`pressedId`) counts as live and yours before its row says so;
- *  hidden ones drop out; live first, then most recent. `settled` once every
- *  session has been read, since an unread one may be the live one. */
-export function orderTaskSessions(ids: string[], reads: Record<string, TaskSessionRead>, pressedId: string | null): { sessions: TaskSessionRead[]; settled: boolean } {
+ *  hidden ones drop out; the sessions working it first (live first, then most
+ *  recent), the filer that only filed it (`filerId`) after them. `settled`
+ *  once every session has been read, since an unread one may be the live one. */
+export function orderTaskSessions(ids: string[], reads: Record<string, TaskSessionRead>, pressedId: string | null, filerId: string | null = null): { sessions: TaskSessionRead[]; settled: boolean } {
   const sessions = ids
     .map((id): TaskSessionRead => (id === pressedId
       ? { ...(reads[id] ?? { _id: id, messages: 0 }), own: true, live: true, updated: Infinity, hidden: false }
       : reads[id] ?? { _id: id, live: false, updated: 0, own: false, messages: 0 }))
     .filter((s) => !s.hidden)
-    .sort((a, b) => Number(b.live) - Number(a.live) || b.updated - a.updated);
+    .map((s) => (s._id === filerId && s._id !== pressedId ? { ...s, filer: true } : s))
+    .sort((a, b) => Number(!!a.filer) - Number(!!b.filer) || Number(b.live) - Number(a.live) || b.updated - a.updated);
   return { sessions, settled: ids.every((id) => id === pressedId || id in reads) };
 }
 
+/** `top` is the first session working the task (orderTaskSessions puts a
+ *  filer that only filed it last); a filer never holds or resumes it. */
 export function taskSessionAction(
   task: { status?: string | null; cause?: unknown } | null | undefined,
   top: TaskSessionRead | null | undefined,
 ): TaskSessionAction {
   if (!task || task.status === "done" || task.status === "dropped" || task.cause) return null;
+  if (top?.filer) top = null;
   if (top?.live) return null;
   // A session with no messages never started an agent, so there is nothing to resume.
   if (top && top.own && top.messages > 0) return "resume";

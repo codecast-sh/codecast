@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { orderTaskSessions, sessionHoldsTask, taskSessionAction, workingSessionIds, type TaskSessionRead } from "../taskSessionAction";
+import { filerWorksTask, orderTaskSessions, sessionHoldsTask, taskSessionAction, type TaskSessionRead } from "../taskSessionAction";
 
 const open = { status: "open" };
 const session = (over: Partial<TaskSessionRead>): TaskSessionRead => ({ _id: "c1", live: false, updated: 1, own: true, messages: 12, ...over });
@@ -73,19 +73,41 @@ describe("sessionHoldsTask", () => {
   });
 });
 
-describe("workingSessionIds", () => {
-  const task = { _id: "t1", conversation_ids: ["filer", "worker"], created_from_conversation: "filer" };
-  test("the session that filed a follow-up does not work it, so it neither holds nor resumes it", () => {
-    expect(workingSessionIds(task, { active_task: null })).toEqual(["worker"]);
-    expect(workingSessionIds({ ...task, conversation_ids: ["filer"] }, { active_task: { _id: "other" } })).toEqual([]);
+describe("the session that filed a task", () => {
+  const followUp = { _id: "t1", status: "open", created_from_conversation: "filer" };
+  const read = (over: Partial<TaskSessionRead>) => session({ _id: "filer", live: true, ...over });
+  const actionFor = (task: any, reads: Record<string, TaskSessionRead>, ids: string[], originRow?: any) => {
+    const filerId = filerWorksTask(task, originRow) ? null : "filer";
+    const { sessions } = orderTaskSessions(ids, reads, null, filerId);
+    return { sessions, action: taskSessionAction(task, sessions.find((s) => !s.filer)) };
+  };
+
+  test("a live filer does not hold a follow-up it only filed: Start shows, and the filer stays as the chip", () => {
+    const { sessions, action } = actionFor(followUp, { filer: read({}) }, ["filer"], { active_task: null });
+    expect(action).toBe("start");
+    expect(sessions[0]).toMatchObject({ _id: "filer", filer: true });
   });
-  test("a live filer not bound to the task leaves Start on its follow-up", () => {
-    const ids = workingSessionIds({ ...task, conversation_ids: ["filer"] }, { active_task: null });
-    const { sessions } = orderTaskSessions(ids, { filer: session({ _id: "filer", live: true }) }, null);
-    expect(taskSessionAction(open, sessions[0])).toBe("start");
+  test("a finished filer of yours is never resumed on a follow-up it only filed", () => {
+    expect(actionFor(followUp, { filer: read({ live: false }) }, ["filer"], { active_task: null }).action).toBe("start");
   });
-  test("the filer counts once it took the task on", () => {
-    expect(workingSessionIds(task, { active_task: { _id: "t1" } })).toEqual(["filer", "worker"]);
-    expect(workingSessionIds({ ...task, linked_conversations: [{ _id: "filer", is_owner: true }] }, undefined)).toEqual(["filer", "worker"]);
+  test("a filer still building a task it moved to review holds it, though bound elsewhere (ct-110166)", () => {
+    const task = { ...followUp, status: "in_review" };
+    const reads = { filer: read({ updated: 5 }), review: session({ _id: "review", live: false, updated: 9 }) };
+    const { sessions, action } = actionFor(task, reads, ["filer", "review"], { active_task: { _id: "other" } });
+    expect(action).toBeNull();
+    expect(sessions[0]._id).toBe("filer");
+  });
+  test("an in-progress task's filer holds it too", () => {
+    expect(actionFor({ ...followUp, status: "in_progress" }, { filer: read({}) }, ["filer"], { active_task: null }).action).toBeNull();
+  });
+  test("a filer bound to its open task holds it", () => {
+    expect(actionFor(followUp, { filer: read({}) }, ["filer"], { active_task: { _id: "t1" } }).action).toBeNull();
+    expect(actionFor({ ...followUp, linked_conversations: [{ _id: "filer", is_owner: true }] }, { filer: read({}) }, ["filer"], undefined).action).toBeNull();
+  });
+  test("a session working the follow-up leads the chip, ahead of the filer", () => {
+    const reads = { filer: read({ updated: 9 }), worker: session({ _id: "worker", live: false, updated: 1 }) };
+    const { sessions, action } = actionFor(followUp, reads, ["filer", "worker"], { active_task: null });
+    expect(sessions.map((s) => s._id)).toEqual(["worker", "filer"]);
+    expect(action).toBe("resume");
   });
 });
