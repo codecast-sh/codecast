@@ -7,12 +7,11 @@
 
 import { v } from "convex/values";
 import { isBelowMinimum } from "@platform/flags";
-import { PRIORITY_SESSIONS_EXPERIMENT, effectivePriorityOrder, type PriorityNoteOut, type PrioritySessionInfo } from "@codecast/shared/contracts/priorities";
+import { effectivePriorityOrder, type PriorityNoteOut, type PrioritySessionInfo } from "@codecast/shared/contracts/priorities";
 import { deviceWakesOnUse, formatSessionMessage, isReservedDevice } from "@codecast/shared/contracts";
 import { internalMutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
-import { hasExperiment } from "./lib/experiments";
-import { prioritiesOn } from "./lib/priorityPassSchedule";
+import { prioritySessionsOn } from "./lib/prioritySessionGate";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { insertPriorityNote, listPriorityNotes, type PriorityNoteSource } from "./lib/priorityNotes";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
@@ -35,11 +34,6 @@ type Conv = Doc<"conversations">;
 
 /** The model every priority session runs on. */
 export const PRIORITY_SESSION_MODEL = "opus";
-
-/** The owner is in the rollout: priorities on in the priority's workspace, and the experiment on for them. */
-export async function prioritySessionsOn(ctx: Ctx, p: Pick<Priority, "user_id" | "workspace">): Promise<boolean> {
-  return (await hasExperiment(ctx, p.user_id, PRIORITY_SESSIONS_EXPERIMENT)) && (await prioritiesOn(ctx, p.workspace));
-}
 
 /** A session that will not run again: gone, killed, ended or completed. One parked on a usage limit or an offline host is none of these. */
 export function sessionDead(c: Pick<Conv, "inbox_killed_at" | "ended_at" | "status"> | null): boolean {
