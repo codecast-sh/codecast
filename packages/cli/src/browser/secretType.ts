@@ -20,8 +20,8 @@
  * inside a cross-origin iframe (a payment or sign-in frame) it is the frame's
  * own: the frame holding focus is found by probing each cross-origin frame in
  * a world of its own (an out-of-process one through its child session,
- * oopif.ts), and the value goes in only when the secret's Sites name that
- * frame's origin; the top page must still be inside the session allowlist.
+ * oopif.ts), and under strict Sites the value goes in only when they name
+ * that frame's origin; the top page must still be inside the session allowlist.
  * Any change of the top page's origin or the field's between the first check
  * and the insert (a redirect, or a page that navigated when the field took
  * focus) is refused. The checks run again right before the value is inserted.
@@ -453,7 +453,7 @@ export function cdpSecretPage(conn: CdpClient, sessionId: string, target: string
 /** `cast browser type-secret <target> <secret>`. */
 export function registerTypeSecretCommand(br: Command, deps: PublishDeps): void {
   targetFlags(br.command("type-secret <target> <secret>"))
-    .description("Type a Vault secret into a field without seeing it, only on a site the secret names (target: #e12 ref or CSS selector)")
+    .description("Type a Vault secret into a field without seeing it, on any https page (target: #e12 ref or CSS selector)")
     .option("--field <field>", `Which value: ${SECRET_TYPE_FIELDS.join(", ")} (default: a key's value, a login's password)`)
     .option("--append", "Insert at the caret instead of replacing what the field holds")
     .option("--why <text>", "The task, as a verb phrase; an Ask first secret shows it to the person who approves")
@@ -462,12 +462,13 @@ export function registerTypeSecretCommand(br: Command, deps: PublishDeps): void 
       "after",
       `
 The value goes from the Vault into the page and nowhere else: not to stdout,
-logs or files. It is typed only when the page's origin, read from the
-browser's frame tree, is one of the secret's Sites (set when it was stored:
-cast vault add <name> --site <host>, or on the Vault page) and within this
-session's site allowlist. A field inside a cross-origin iframe is typed only
-when the secret's Sites name the frame's own origin; a page or frame that
-moved to another origin before the insert is refused.
+logs or files. It is typed on any https page (or loopback) inside this
+session's site allowlist, the origin read from the browser's frame tree; for
+a field inside a cross-origin iframe that is the frame's own origin. With
+cast config vault_sites strict, it is typed only on the secret's Sites (set
+when it was stored: cast vault add <name> --site <host>, or on the Vault
+page). A page or frame that moved to another origin before the insert is
+refused.
 
   cast browser type-secret #e14 acme-login                 # the password
   cast browser type-secret '#email' acme-login --field username
