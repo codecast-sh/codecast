@@ -95,6 +95,7 @@ const { createDaemonSetup } = require("./daemonSetup");
 const { createShellAuthority, originOf, trustedShellUrl, installShellCapabilities, shellOrigins, localDevCertVerifier, LOCAL_DEV_URL, LOCAL_DEV_FLAG, CUSTOM_SERVER_FLAG } = require("./shellAuthority");
 const { resolveServer, createServerSwitch } = require("./customServer");
 const { createSettingsFile } = require("./settingsFile");
+const { createDeviceMute } = require("./deviceMute");
 const { createEditUndo } = require("./editUndo");
 const { createMenuKeys } = require("./menuKeys");
 const { recoveryPageUrl, isRecoveryUrl, attachCrashRecovery, attachGpuRecovery } = require("./shellRecovery");
@@ -118,10 +119,12 @@ const INSET_TITLE_BAR = process.platform === "darwin"
 let modernNotify = null;
 // `target` is a banner's click target ({ route, kind }), carried on the banner
 // itself so a click still lands after a relaunch (osPermissions.notify).
+// A muted device (deviceMute.js) posts its banners without the chime.
 function showNativeNotification(title, body, onClick, target) {
-  if (modernNotify && modernNotify(title, body, onClick, target ? JSON.stringify(target) : undefined)) return;
+  const silent = deviceMute.isMuted();
+  if (modernNotify && modernNotify(title, body, onClick, target ? JSON.stringify(target) : undefined, silent)) return;
   if (!Notification.isSupported()) return;
-  const notif = new Notification({ title, body, silent: false, urgency: "critical" });
+  const notif = new Notification({ title, body, silent, urgency: "critical" });
   if (onClick) notif.on("click", onClick);
   notif.on("close", () => { notificationRefs = notificationRefs.filter(n => n !== notif); });
   notificationRefs.push(notif);
@@ -133,6 +136,14 @@ function showNativeNotification(title, body, onClick, target) {
 const settingsFile = createSettingsFile(() => path.join(app.getPath("userData"), "settings.json"));
 const loadFullSettings = settingsFile.load;
 const updateSettings = settingsFile.update;
+
+const deviceMute = createDeviceMute({
+  settings: settingsFile,
+  allWebContents: () => webContents.getAllWebContents(),
+  broadcast: (channel, value) => {
+    for (const win of BrowserWindow.getAllWindows()) if (shellAuthority.isShell(win.webContents)) win.webContents.send(channel, value);
+  },
+});
 
 const PROD_URL = "https://codecast.sh";
 // Dev mode. Must be https: the http origin 301-redirects to https (nginx
@@ -3928,6 +3939,8 @@ shellIpc.handle("get-meeting-detect", () => ({
   supported: canDetectMeetings(),
 }));
 shellIpc.handle("set-meeting-detect", (_e, patch) => saveMeetingDetect(patch || {}));
+shellIpc.handle("get-device-muted", () => deviceMute.isMuted());
+shellIpc.handle("set-device-muted", (_e, muted) => deviceMute.set(muted === true));
 
 const SHORTCUT_HANDLERS = {
   toggleWindow: () => {
@@ -3993,6 +4006,7 @@ app.on("web-contents-created", (_event, contents) => {
   if (contents.getType() !== "remote") attachSpellMenu(contents, Menu);
   editUndo.observe(contents);
   if (contents.getType() !== "remote") rendererLog.attach(contents);
+  deviceMute.apply(contents);
 });
 
 app.whenReady().then(() => {

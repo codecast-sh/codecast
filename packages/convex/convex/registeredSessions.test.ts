@@ -34,6 +34,8 @@ async function setup() {
       await ctx.db.insert("team_memberships", { user_id: user, team_id: team, role: "member", joined_at: 0, visibility: "full" } as any);
       await ctx.db.patch(user, { active_team_id: team } as any);
     }
+    // The owner's work folder shares with the team, as a synced session there would.
+    const workMapping = await ctx.db.insert("directory_team_mappings", { user_id: owner, path_prefix: "/home/me/work", team_id: team, auto_share: true, created_at: now } as any);
     const daemonConv = await ctx.db.insert("conversations", {
       user_id: owner, team_id: team, is_private: false, agent_type: "claude_code", session_id: "ordinary", short_id: "jx7ordi",
       started_at: now, updated_at: now, message_count: 1, status: "active", owner_device_id: DEVICE,
@@ -46,7 +48,7 @@ async function setup() {
       user_id: mate, team_id: team, is_private: false, agent_type: "claude_code", session_id: "mate-sess", short_id: "jx7mate",
       started_at: now, updated_at: now, message_count: 1, status: "active", owner_device_id: "dev-mate",
     } as any);
-    return { owner, mate, team, daemonConv, senderConv, mateConv };
+    return { owner, mate, team, workMapping, daemonConv, senderConv, mateConv };
   });
   const register = (extra: Record<string, unknown> = {}) =>
     t.mutation(api.registeredSessions.registerSession, {
@@ -106,9 +108,7 @@ describe("registerSession visibility", () => {
 
   test("a folder the owner locked stays private and unreachable for a teammate", async () => {
     const s = await setup();
-    await s.t.run((ctx) => ctx.db.insert("directory_team_mappings", {
-      user_id: s.owner, path_prefix: "/home/me/work", auto_share: false, private: true, created_at: Date.now(),
-    } as any));
+    await s.t.run((ctx) => ctx.db.patch(s.workMapping, { team_id: undefined, auto_share: false, private: true } as any));
     const { conversation_id, short_id } = await s.register();
     const row = await s.conv(conversation_id);
     expect(row.is_private).toBe(true);
@@ -125,10 +125,31 @@ describe("registerSession visibility", () => {
       user_id: s.owner, path_prefix: "/home/me/elsewhere", auto_share: false, private: true,
       repository: repositoryKeyOfRemote(remote), created_at: Date.now(),
     } as any));
-    const { conversation_id, short_id } = await s.register({ git_remote_url: remote });
+    const { conversation_id, short_id } = await s.register({ git_remote_url: remote, cwd: "/home/me/scratch/wt/" });
     const row = await s.conv(conversation_id);
     expect(row.is_private).toBe(true);
     expect(row.team_id).toBeUndefined();
+    await expect(s.send(MATE_TOKEN, short_id)).rejects.toThrow();
+  });
+
+  test("a team folder that does not auto-share stays private but routed to its team, as a synced session there is", async () => {
+    const s = await setup();
+    await s.t.run((ctx) => ctx.db.patch(s.workMapping, { auto_share: false } as any));
+    const { conversation_id, short_id } = await s.register();
+    const row = await s.conv(conversation_id);
+    expect(row.is_private).toBe(true);
+    expect(row.team_id).toBe(s.team);
+    expect(row.auto_shared).toBeUndefined();
+    await expect(s.send(MATE_TOKEN, short_id)).rejects.toThrow();
+  });
+
+  test("a folder mapped to no team stays personal, whatever team the owner has active", async () => {
+    const s = await setup();
+    const { conversation_id, short_id } = await s.register({ cwd: "/home/me/.claude" });
+    const row = await s.conv(conversation_id);
+    expect(row.is_private).toBe(true);
+    expect(row.team_id).toBeUndefined();
+    expect(row.auto_shared).toBeUndefined();
     await expect(s.send(MATE_TOKEN, short_id)).rejects.toThrow();
   });
 
@@ -136,6 +157,7 @@ describe("registerSession visibility", () => {
     const s = await setup();
     await s.t.run(async (ctx) => {
       for (const m of await ctx.db.query("team_memberships").collect()) await ctx.db.delete(m._id);
+      await ctx.db.delete(s.workMapping);
       await ctx.db.patch(s.owner, { active_team_id: undefined } as any);
     });
     const { conversation_id } = await s.register();

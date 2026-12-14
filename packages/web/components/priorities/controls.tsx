@@ -6,7 +6,7 @@
 // confirm flow (components/consequential) first. New session opens the docked
 // new-session composer for new work under the priority, filed under it and
 // prefilled to read it first. Menus mount their Radix roots only when first used.
-import { cloneElement, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactElement, type ReactNode, type Ref } from "react";
+import { cloneElement, createContext, useContext, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactElement, type ReactNode, type Ref } from "react";
 import { toast } from "sonner";
 import { ArrowUpLeft, Check, ChevronsDown, Clock, EyeOff, Link as LinkIcon, MoreHorizontal, Share2, SquarePen, X } from "lucide-react";
 import { ShortcutTooltip } from "../ShortcutTooltip";
@@ -20,6 +20,7 @@ import { SwitchReview, type SwitchLedger } from "../consequential/ConsequentialS
 import { usePriorities, usePriorityWrites } from "../../hooks/usePriorities";
 import { priorityHref, rankProvenance, type PriorityWrites } from "../../lib/priorities";
 import { snoozeChoices } from "@codecast/shared/contracts/snooze";
+import { PickDateItem, SnoozeDateForm } from "../SnoozeDateForm";
 import { itemsOf } from "../../lib/priorityList";
 import { isSleeping } from "../../lib/priorityFilters";
 import { openPrioritySession } from "../../lib/openPrioritySession";
@@ -58,6 +59,9 @@ function menuButtonClass(reveal?: string) {
   );
 }
 
+/** Closes the LazyMenu around it: for a pick a menu item does not make (a form's submit). */
+const CloseMenu = createContext<() => void>(() => {});
+
 /**
  * A ⋯ menu whose Radix root mounts the first time a mouse or focus comes to
  * its button, and stays (a list draws one per row, most never
@@ -88,7 +92,7 @@ export function LazyMenu({ button, label, children, onOpenChange }: { button: Re
             <DropdownMenuTrigger asChild>{cloneElement(button, { ref: el })}</DropdownMenuTrigger>
           </ShortcutTooltip>
         ) : <DropdownMenuTrigger asChild>{cloneElement(button, { ref: el })}</DropdownMenuTrigger>}
-        {children}
+        <CloseMenu.Provider value={() => setOpen(false)}>{children}</CloseMenu.Provider>
       </DropdownMenu>
     );
   }
@@ -156,15 +160,20 @@ export function RowAct({ label, act, icon, onClick, className }: { label: string
   );
 }
 
-/** Snooze's choices (shared contracts snooze), each a wake time from the moment the menu opens. */
+/** Snooze's choices (shared contracts snooze), each a wake time from the moment the menu opens, then Pick date…. */
 function SnoozeItems({ onPick }: { onPick: (until: number) => void }) {
   // The menu's content mounts when it opens: the choices count from then.
   const [now] = useState(() => Date.now());
+  const [picking, setPicking] = useState(false);
+  const close = useContext(CloseMenu);
+  if (picking) return <SnoozeDateForm now={now} onPick={(until) => { close(); onPick(until); }} onCancel={close} />;
   return (
     <>
       {snoozeChoices(now).map((p) => (
         <DropdownMenuItem key={p.key} data-snooze={p.key} onSelect={() => onPick(p.until)}>{p.label}</DropdownMenuItem>
       ))}
+      <DropdownMenuSeparator />
+      <PickDateItem onPick={() => setPicking(true)} />
     </>
   );
 }

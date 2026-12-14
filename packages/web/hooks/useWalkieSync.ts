@@ -36,6 +36,7 @@ import {
 import { dmRoomEmptied, otherJoinedLive, senderHearingFrom, useWalkieStatus } from "./useWalkie";
 import { machineDoorNow, subscribeMachineDoor, walkieDoorOpen } from "../lib/calls/walkieDoor";
 import { voiceHostElsewhere } from "../lib/desktop";
+import { useDeviceMuted } from "../lib/deviceMute";
 import { readJoinPrefs } from "../lib/calls/joinPrefs";
 import { setCamera } from "../lib/calls/callManager";
 import { soundWalkieJoined } from "../lib/sounds";
@@ -104,11 +105,13 @@ export function useWalkieSync(): void {
   const now = useNowWhen((n) => (snoozedUntil > n ? "shut" : "open"), 30_000);
   const snoozed = snoozedUntil > now;
 
+  const deviceMuted = useDeviceMuted();
   const doorOpen = walkieDoorOpen({
     callsOn,
     atMachine: machine.atMachine,
     leader: machine.leader,
     snoozed,
+    deviceMuted,
     pref: s.currentUser?.walkie_pref,
     status: s.currentUser?.status,
   });
