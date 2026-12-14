@@ -31,9 +31,17 @@ A task's urgency ("make ct-12 high priority") is the task's own priority, not th
 /** Filled in when the person has no active priority. */
 export const NO_PRIORITY_LINES = "(none yet)";
 
-/** One line per priority, in the order given: `- <pri-N>: <title>`. */
-export const priorityLines = (rows: ReadonlyArray<Pick<Doc<"priorities">, "short_id" | "title">>): string =>
-  rows.length ? rows.map((p) => `- ${p.short_id}: ${p.title.replace(/\s+/g, " ").trim()}`).join("\n") : NO_PRIORITY_LINES;
+/** The most priorities the start text lists; the rest are one `cast priorities ls` away. */
+export const MAX_PRIORITY_LINES = 30;
+
+/** One line per priority, in the order given: `- <pri-N>: <title>`, the first MAX_PRIORITY_LINES and a count of the rest. */
+export function priorityLines(rows: ReadonlyArray<Pick<Doc<"priorities">, "short_id" | "title">>): string {
+  if (!rows.length) return NO_PRIORITY_LINES;
+  const lines = rows.slice(0, MAX_PRIORITY_LINES).map((p) => `- ${p.short_id}: ${p.title.replace(/\s+/g, " ").trim()}`);
+  const more = rows.length - lines.length;
+  if (more > 0) lines.push(`… and ${more} more (\`cast priorities ls\`)`);
+  return lines.join("\n");
+}
 
 /**
  * The <priorities> text for a session whose owner is `owner`, read by
