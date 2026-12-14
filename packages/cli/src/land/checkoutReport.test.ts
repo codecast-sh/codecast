@@ -5,7 +5,6 @@ import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import { CHECKOUT_PATHS_MAX, levelAskClientId, LEVEL_STUCK_FILE_MS, type CheckoutLevel, type CheckoutTold } from "@codecast/shared/contracts/checkouts";
 import { conflictGroups, dirtyPaths, groupUncommitted, LEVEL_OWNER_MS, LEVEL_SEND_BACKOFF_MAX_MS, levelSendBackoffMs, loadCheckoutState, nextLevel, reportCheckouts, tellWriters } from "./checkoutReport.js";
-import { parseRunCommand, RUN_OPTIONS } from "@codecast/shared/contracts/commandRun";
 import type { SessionEdits } from "./attribute.js";
 import type { LevelResult } from "./level.js";
 import { updateSyncRecord } from "../syncLedger.js";
@@ -280,21 +279,23 @@ describe("reporting a machine's checkouts", () => {
     expect(posts.filter((p) => p !== "/cli/checkouts/report")).toEqual([]);
   });
 
-  test("held past an hour, the checkout's person gets one card whose Yes starts an agent there; a card that failed to post is asked again later", async () => {
+  test("held past an hour, an agent is started in the checkout to clear it, nested under the file's writer and with no card to a person; a start that failed is tried again later", async () => {
     const root = repo();
     const head = sh(root, "rev-parse", "HEAD");
     fs.writeFileSync(path.join(root, "a.ts"), "edited a.ts\n");
     const transcript = path.join(configDir, "owner-writer.jsonl");
     fs.writeFileSync(transcript, JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), cwd: root, message: { role: "assistant", content: [{ type: "tool_use", name: "Edit", input: { file_path: path.join(root, "a.ts") } }] } }) + "\n");
     updateSyncRecord(transcript, { conversationId: "conv_owner_writer" });
-    const cards: any[] = [];
+    const spawns: any[] = [];
+    const paths: string[] = [];
     let refuse = true;
     const deps = {
       post: async (p: string, b: any) => {
-        if (p !== "/cli/decide") return {};
+        paths.push(p);
+        if (p !== "/cli/spawn") return {};
         if (refuse) { refuse = false; throw new Error("the server is down"); }
-        cards.push(structuredClone(b));
-        return { id: "row1", short_id: "sd-1" };
+        spawns.push(structuredClone(b));
+        return { conversation_id: "conv_clearer", short_id: "jx1" };
       },
       sendBrief: async () => "sent" as const,
       deviceId: "dev-9", repositoryOf: () => "acme/app", stateFile: path.join(configDir, "state-9.json"), host: "laptop", askDir: configDir,
@@ -302,28 +303,23 @@ describe("reporting a machine's checkouts", () => {
     const outcome = refused(root, ["a.ts"], undefined, head);
     const t0 = Date.now() - LEVEL_OWNER_MS - 2 * MIN;
     await reportCheckouts([outcome], { ...deps, now: t0 });
-    // Past the writers' grace but inside the hour: the writer hears, the person does not.
+    // Past the writers' grace but inside the hour: the writer hears, no agent starts.
     await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_STUCK_FILE_MS + MIN });
-    expect(cards).toEqual([]);
+    expect(spawns).toEqual([]);
 
-    // Past the hour the first post fails, and it is not tried again inside its backoff.
+    // Past the hour the first start fails, and it is not tried again inside its backoff.
     await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS });
     await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS + MIN / 2 });
-    expect(cards).toEqual([]);
+    expect(spawns).toEqual([]);
     await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS + 2 * MIN });
-    expect(cards).toHaveLength(1);
-    const card = cards[0];
-    expect(card.session_id).toBe("owner-writer");
-    expect(card.question).toBe("Your app checkout on laptop has been stuck behind main for an hour. Start an agent there to clear the file holding it?");
-    expect(card.context_md).toContain("- `a.ts`");
-    // Its writer was told at the 30-minute mark, which the card says, and nothing it cannot show.
-    expect(card.context_md).toContain("**Why it needs you.** The session that wrote it was asked to settle it and has not.");
-    expect(card.options.map((o: { label: string }) => o.label)).toEqual(RUN_OPTIONS.map((o) => o.label));
-    expect(card.blocking).toBe(true);
-    // The Yes runs one cast command: an agent started in the checkout, briefed with the held files' list.
-    const parsed = parseRunCommand(card.run);
-    expect("argv" in parsed && parsed.argv.slice(0, 4)).toEqual(["spawn", "-C", root, "--"]);
-    const brief = "argv" in parsed ? parsed.argv[4] : "";
+    expect(spawns).toHaveLength(1);
+    const spawn = spawns[0];
+    // A worker under the writer's session on this machine, in the checkout; nobody is asked.
+    expect(spawn.parent_session).toBe("owner-writer");
+    expect(spawn.device).toBe("dev-9");
+    expect(spawn.project_path).toBe(root);
+    expect(paths).not.toContain("/cli/decide");
+    const brief: string = spawn.prompt;
     expect(brief).toContain(`cast land level --checkout ${root}`);
     expect(brief).toContain("save the edit first");
     // It saves and takes main's version without moving the checkout other sessions work in.
@@ -334,7 +330,7 @@ describe("reporting a machine's checkouts", () => {
 
     // Once an episode.
     await reportCheckouts([outcome], { ...deps, now: t0 + 2 * LEVEL_OWNER_MS });
-    expect(cards).toHaveLength(1);
+    expect(spawns).toHaveLength(1);
   });
 
   test("past the grace, each writer gets one machine-wake brief about its own files with their merge files, the rest one finding; a failed send is asked again with the same client id", async () => {
