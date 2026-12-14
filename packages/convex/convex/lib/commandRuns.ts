@@ -40,6 +40,18 @@ export async function commandRunRefusal(ctx: Ctx, row: Row, by: By, verdict?: Ve
 }
 
 /**
+ * What an older client's Touch ID confirmation for Run names: the command,
+ * when the run still waits and `userId` may press it; else null. Run takes no
+ * Touch ID now, but a phone or tab from before still asks for one before it
+ * answers, so the challenge opens and the answer ignores its grant. Drop once
+ * no client asks (ct-111061 follow-up).
+ */
+export async function runPresenceLabel(ctx: Ctx, row: Row, userId: Id<"users">): Promise<string | null> {
+  if (row.run?.state !== "waiting") return null;
+  return (await mayRun(ctx, await ctx.db.get(row.conversation_id), userId)) ? commandLine(row.run.argv) : null;
+}
+
+/**
  * A run decision was resolved. Returns true when the answer's delivery is
  * this file's: a Run that went to the machine is delivered with its result
  * when the machine reports (applyCommandRunReport), and one that cannot start

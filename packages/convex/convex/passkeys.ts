@@ -41,6 +41,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { consumePresence, grantChallengeId, grantString } from "./lib/presence";
 import { pendingApprovals } from "./lib/secretApprovals";
+import { runPresenceLabel } from "./lib/commandRuns";
 import { heldKeysFor } from "./lib/accessKeys";
 import { sha256Hex } from "./lib/hash";
 import { passkeyOrigins, siteUrl } from "./lib/siteUrl";
@@ -192,9 +193,14 @@ async function presenceSubject(ctx: any, userId: Id<"users">, action: PresenceAc
     const id = ctx.db.normalizeId("session_decisions", target);
     const row = id ? await ctx.db.get(id) : null;
     if (!row) return missing;
+    // A run card from a client that still confirms Run with Touch ID (runPresenceLabel).
+    if (row.run) {
+      const label = await runPresenceLabel(ctx, row, userId);
+      return label ? { label } : missing;
+    }
     if (String(row.user_id) !== String(userId)) return missing;
     const approvals = await pendingApprovals(ctx, row._id);
-    if (!approvals.length) return { error: "Only an Ask first read takes Touch ID" };
+    if (!approvals.length) return { error: "Only an Ask first read or a Run card takes Touch ID" };
     const [conversation, ...secrets] = await Promise.all([ctx.db.get(approvals[0].conversation_id), ...approvals.map((a) => ctx.db.get(a.secret_id))]);
     const names = secrets.filter(Boolean).map((s: any) => s.name);
     return names.length && conversation ? { label: `${names.join(", ")} for ${conversation.short_id ?? "a session"}` } : missing;
