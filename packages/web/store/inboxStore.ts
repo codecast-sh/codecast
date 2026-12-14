@@ -323,9 +323,10 @@ function newProjectFor(s: { drafts: Record<string, any>; pendingMessages: Record
   return { title: promptTitle(text) || "New project", client_key: newProjectKeyOf(stubId), ...(description ? { description } : {}), ...(team ? { team_id: team } : {}) };
 }
 
+// The title the server stores at create (convex lib/provisionalTitle), so the
+// stub and the row that supersedes it carry one name.
 function stubTitle(agentType: string, firstMessage?: string): string {
-  if (!isHostedAgentType(agentType)) return "New session";
-  return promptTitle(firstMessage) || "New conversation";
+  return promptTitle(firstMessage) || (isHostedAgentType(agentType) ? "New conversation" : "New session");
 }
 import { defaultAgentType } from "../lib/defaultAgent";
 import { retryHostedStart } from "../lib/startHostedConversation";
@@ -9443,11 +9444,21 @@ function recordCurrentConversationPointer(
 // here makes that effect a no-op and lets a tab remember an in-pane navigation
 // across a tab switch. Only inbox tabs carry `?s=`; /tasks, /docs, etc. are left
 // untouched.
+function focusedLeafOf(tab: AppTab) {
+  return tab.layout && tab.focusedLeafId ? findStageLeaf(tab.layout, tab.focusedLeafId) : null;
+}
+
 function syncActiveInboxTabPath(draft: Draft, id: string | null) {
   const tabId = draft.activeTabId;
   if (!tabId) return;
   const tab = draft.tabs.find((t) => t.id === tabId);
-  if (!tab || tab.path.split("?")[0] !== "/inbox") return;
+  if (!tab) return;
+  // A focused, unpinned session pane (/conversation/<id>) is the session view
+  // too: left alone, a notification click moved the store and the URL while
+  // the pane kept its old session. It takes the inbox spelling, which follows
+  // every later selection and loads a session the store lacks.
+  const sessionPane = !!id && !!directConversationId(tab.path) && !focusedLeafOf(tab)?.pinned;
+  if (!sessionPane && tab.path.split("?")[0] !== "/inbox") return;
   // A null selection (dismissed the last session) clears the param to a bare
   // /inbox, so the re-assert effect reads no target instead of `?s=null`.
   const next = id ? `/inbox?s=${id}` : "/inbox";
@@ -14134,6 +14145,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
     } else {
       this.pendingNavigateId = id;
       this.viewingDismissedId = null;
+      // Only the inbox consumes pendingNavigateId: a focused session pane
+      // becomes one, or the link waits on a pane that never takes it.
+      const tab = this.tabs.find((t) => t.id === this.activeTabId);
+      if (tab && directConversationId(tab.path)) syncActiveInboxTabPath(this, id);
     }
   }),
 

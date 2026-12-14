@@ -1,10 +1,11 @@
 // The per-session classifier, run (lib/priorityClassifier.ts is its pure
 // core, lib/priorityClassifierHook.ts says when it runs and what it may
-// spend): for one pending ask, read the person's active priorities in every
-// workspace the classifier is on in for them (lib/priorityClassifierHook
-// classifierWorkspaces) and the session itself, ask the cheap model once,
+// spend): for one pending ask, read the person's active priorities in the
+// session's own workspace and the session itself, ask the cheap model once,
 // and link the session through lib/priorityLinks linkSession as the
-// classifier's. "new" leaves the session to the pass.
+// classifier's. "new" leaves the session to the pass. The session's folder
+// decides its workspace, so a guess never files it into another one: only
+// the person does (priorityWrite doSessionMove).
 
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery } from "./functions";
@@ -15,7 +16,7 @@ import { callScope } from "./priorityPassRun";
 import { sessionTasks } from "./priorityPassInputs";
 import { linkSession, refsOf } from "./lib/priorityLinks";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
-import { classifierOn, classifierReads, classifierWorkspaces, rerunUnassigned } from "./lib/priorityClassifierHook";
+import { classifierOn, classifierReads, rerunUnassigned } from "./lib/priorityClassifierHook";
 import { notMaterial } from "./lib/priorityFixSessions";
 import { personTyped } from "./lib/priorityPassSchedule";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
@@ -64,23 +65,20 @@ export async function classifierTasks(ctx: { db: any }, shortIds: Iterable<strin
   return out;
 }
 
-/** The person's active priorities in these workspaces as candidates, most recently active first, up to the cap across them all. */
-async function candidatesFor(ctx: { db: any }, userId: Id<"users">, workspaces: readonly string[]) {
-  const rows: Doc<"priorities">[] = [];
-  for (const workspace of workspaces) {
-    rows.push(...(await ctx.db
-      .query("priorities")
-      .withIndex("by_user_workspace_active", (q: any) => q.eq("user_id", userId).eq("workspace", workspace))
-      .order("desc")
-      .take(4 * CLASSIFIER_CAPS.priorities)));
-  }
+/** The person's active priorities in the session's workspace as candidates, most recently active first, up to the cap. */
+async function candidatesFor(ctx: { db: any }, userId: Id<"users">, workspace: string) {
+  const rows: Doc<"priorities">[] = await ctx.db
+    .query("priorities")
+    .withIndex("by_user_workspace_active", (q: any) => q.eq("user_id", userId).eq("workspace", workspace))
+    .order("desc")
+    .take(4 * CLASSIFIER_CAPS.priorities);
   const active = rows.filter((p) => p.status === "active").sort((a, b) => b.last_active_at - a.last_active_at).slice(0, CLASSIFIER_CAPS.priorities);
   const withSessions = [];
   const tasks = new Map<string, ClassifierTask>();
   const vis = sessionVisibility(ctx);
   for (const p of active) {
-    // Its examples only from its own workspace, whose consent classifierWorkspaces checked: never a session filed here
-    // from another (placedAcrossWorkspaces), which may be one a team without the classifier, or a regulated one, holds.
+    // Its examples only from its own workspace: never a session the person filed here from another
+    // (placedAcrossWorkspaces), which may be one a team without the classifier, or a regulated one, holds.
     const held: Doc<"conversations">[] = await ctx.db.query("conversations").withIndex("by_priority", (q: any) => q.eq("priority_id", p._id)).order("desc")
       .filter((q: any) => q.neq(q.field("priority_across"), true)).take(EXAMPLES_READ);
     const examples: Doc<"conversations">[] = [];
@@ -148,14 +146,15 @@ export const classifierInput = internalQuery({
     if (!(await personTyped(ctx, conv))) return { skip: "nobody typed there" };
     const why = await notMaterial(ctx)(conv);
     if (why) return { skip: why === "fix" ? "fix work" : "a workflow station" };
-    // The ask's workspace is where it is billed (lib/priorityClassifierHook askClassifier); the candidates are every workspace of the person's it is on in.
+    // The ask's workspace is the session's (lib/priorityClassifierHook askClassifier): it pays, and only its priorities are candidates.
+    if ((await sessionVisibility(ctx).workspaceOf(conv)) !== row.workspace) return { skip: "the session left its workspace since it was asked" };
     if (!(await classifierOn(ctx, row.user_id, row.workspace))) return { skip: "the classifier is off here" };
-    const priorities = await candidatesFor(ctx, row.user_id, await classifierWorkspaces(ctx, row.user_id));
+    const priorities = await candidatesFor(ctx, row.user_id, row.workspace);
     if (!priorities.length) return { skip: "no active priorities" };
     const user = await ctx.db.get(row.user_id);
     const budget = await ctx.db.query("team_budgets").withIndex("by_workspace", (q: any) => q.eq("workspace", row.workspace)).first();
     return {
-      input: { person: user?.name ?? "this person", priorities, session: await sessionFor(ctx, conv, await sessionVisibility(ctx).workspaceOf(conv)) },
+      input: { person: user?.name ?? "this person", priorities, session: await sessionFor(ctx, conv, row.workspace) },
       workspace: row.workspace,
       conversation_id: conv._id,
       budgeted: (budget?.cap_usd ?? 0) > 0,
