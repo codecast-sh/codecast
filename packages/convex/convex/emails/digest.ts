@@ -35,6 +35,7 @@ import { deliver } from "./send";
 import { notificationDigest, type DigestEntry, type DigestSection } from "./templates";
 import { BRAND } from "./render";
 import { decisionOwnerOf } from "@codecast/shared/contracts/decisionAreas";
+import { snoozedNow } from "../lib/decisionRing";
 
 // The scheduling policy — grace, window, cooldown, presence, lookback, the
 // per-sweep and per-section caps, the sweep loop, the unsubscribe token and its
@@ -292,12 +293,15 @@ const OWNED_READ_CAP = 500;
 async function ownedPendingDecisions(ctx: { db: any }, userId: Id<"users">): Promise<Doc<"session_decisions">[]> {
   const out = new Map<string, Doc<"session_decisions">>();
   const queued = await ctx.db.query("decision_inbox").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending")).take(OWNED_READ_CAP);
+  // One they snoozed waits until it wakes, whichever read found it.
+  const snoozed = new Set<string>();
   for (const r of queued) {
+    if (snoozedNow(r)) { snoozed.add(String(r.decision_id)); continue; }
     const d: Doc<"session_decisions"> | null = await ctx.db.get(r.decision_id);
     if (d) out.set(String(d._id), d);
   }
   const asked: Doc<"session_decisions">[] = await ctx.db.query("session_decisions").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending")).take(OWNED_READ_CAP);
-  for (const d of asked) out.set(String(d._id), d);
+  for (const d of asked) if (!snoozed.has(String(d._id))) out.set(String(d._id), d);
   return [...out.values()].filter((d) => d.status === "pending" && !d.trial && digestOwnerOf(d) === String(userId));
 }
 
