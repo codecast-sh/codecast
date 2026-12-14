@@ -93,3 +93,26 @@ describe("inheritedChildPrivacy", () => {
     expect(inheritedChildPrivacy({ user_id: owner, team_id: team, is_private: true }, owner)).toMatchObject({ is_private: true, team_id: team, auto_shared: undefined });
   });
 });
+
+describe("a session created before its folder is known", () => {
+  test("takes no team from the caller's active team, and its folder decides once it is stamped", async () => {
+    const { t, ids } = await sharedParentInUnmappedFolder();
+    // The daemon sends its configured (active) team, and the session has no folder yet.
+    const id = await t.mutation(api.conversations.createConversation, {
+      user_id: ids.jason, team_id: ids.team, agent_type: "claude_code", session_id: "pathless-session", api_token: TOKEN,
+    } as any);
+    const row: any = await t.run((ctx) => ctx.db.get(id as any));
+    expect(row.team_id).toBeUndefined();
+    expect(row.is_private).toBe(true);
+  });
+
+  test("a session in a folder no rule covers is personal too, the same whether its folder came at creation or later", async () => {
+    const { t, ids } = await sharedParentInUnmappedFolder();
+    const id = await t.mutation(api.conversations.createConversation, {
+      user_id: ids.jason, team_id: ids.team, agent_type: "claude_code", session_id: "pathed-session", project_path: "/Users/jasonbenn/.claude", api_token: TOKEN,
+    } as any);
+    const row: any = await t.run((ctx) => ctx.db.get(id as any));
+    expect(row.team_id).toBeUndefined();
+    expect(row.is_private).toBe(true);
+  });
+});

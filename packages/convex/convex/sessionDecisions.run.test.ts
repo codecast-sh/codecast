@@ -9,7 +9,8 @@ import schema from "./schema";
 import { hashToken } from "./apiTokens";
 import { allModules } from "./testModules.testkit";
 import { seedPresence } from "./passkeys.testkit";
-import { RUN_OPTION, SKIP_OPTION } from "@codecast/shared/contracts/commandRun";
+import { RUN_OPTION, SKIP_OPTION, fallbackLine } from "@codecast/shared/contracts/commandRun";
+import { runPresenceLabel } from "./lib/commandRuns";
 import { formatDecisionAnswer, parseDecisionAnswer } from "@codecast/shared/contracts";
 import { isHumanOnlyCategory } from "./lib/decisionCategory";
 
@@ -114,6 +115,28 @@ test("a person's Run goes to the session's machine, and the report delivers the 
   expect(await messages()).toHaveLength(1);
   // Another account cannot report on it.
   await expect(t.mutation(api.sessionDecisions.reportCommandRun, { api_token: BEN_TOKEN, decision_id: id, state: "done" })).rejects.toThrow(/not found/);
+});
+
+test("a run named for another of the person's machines goes there; a machine that is not theirs is refused at ask", async () => {
+  const { t, ask, as, ana, ben, row, commands } = await seed();
+  await t.run(async (ctx: any) => {
+    await ctx.db.insert("devices", { user_id: ana, device_id: "dev-ana-box", label: "Linux - box", platform: "linux", last_seen: Date.now() } as any);
+    await ctx.db.insert("devices", { user_id: ben, device_id: "dev-ben", label: "Ben's Mac", platform: "darwin", last_seen: Date.now() } as any);
+  });
+  const onBox = (run_on: string) => t.mutation(api.sessionDecisions.ask, { api_token: ANA_TOKEN, session_id: "sess-ana-1", question: `Level the checkout on ${run_on}?`, options: [], run: "land level", run_on });
+  expect((await onBox("dev-ben")).error).toContain("No machine");
+  // Elsewhere it carries that machine's name and not the session's folder, which is on the session's machine.
+  const byLabel = (await row((await onBox("Linux - box")).id)).run;
+  expect(byLabel).toMatchObject({ device_id: "dev-ana-box", on: "Linux - box" });
+  expect(byLabel.cwd).toBeUndefined();
+  expect(fallbackLine(byLabel)).toBe("cast land level  # on Linux - box");
+  const { id } = await onBox("dev-ana-box");
+  expect(await t.run((ctx: any) => ctx.db.get(id).then((r: any) => runPresenceLabel(ctx, r, ana)))).toBe("cast land level on Linux - box");
+  await as(ana).mutation(api.sessionDecisions.resolve, { decision_id: id, status: "answered", answer_index: 0, grant: await seedPresence(t, ana, "approve", String(id)) });
+  expect((await commands()).map((c: any) => c.target_device_id)).toEqual(["dev-ana-box"]);
+  // No machine named, or "laptop", keeps the session's own.
+  expect((await row((await ask(GRANT)).id)).run.device_id).toBe("dev-ana");
+  expect((await row((await onBox("laptop")).id)).run.device_id).toBe("dev-ana");
 });
 
 test("a machine that cannot take the run fails the card and tells the session", async () => {
