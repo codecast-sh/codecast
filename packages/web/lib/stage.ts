@@ -488,14 +488,17 @@ export function pinnedStageTarget(): StageLeaf | "new" | null {
 }
 
 /** Show `path` in `target` and focus it (focus follows what opened); a pane
- *  already showing the path is focused instead of doubled. */
+ *  already showing the path is focused instead of doubled. The target takes
+ *  focus without mirroring its old path into the address bar: that write
+ *  named the conversation being replaced, and Back then landed there, so the
+ *  one entry this opening makes is the path itself. */
 function showInPane(tab: AppTab, target: StageLeaf, path: string) {
   const existing = leavesOf(tab.layout).find((l) => l.path === path);
   if (existing) {
     if (existing.id !== tab.focusedLeafId) stageFocus(existing.id);
     return;
   }
-  if (target.id !== tab.focusedLeafId) stageFocus(target.id);
+  if (target.id !== tab.focusedLeafId) useInboxStore.getState().stageFocusLeaf(target.id);
   tabNavigate(path, "push");
 }
 

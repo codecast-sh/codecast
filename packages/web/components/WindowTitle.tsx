@@ -8,6 +8,8 @@ import { pathLabel } from "../lib/pathLabel";
 import { tabTitle } from "../lib/tabTitle";
 import { activeWorkspaceKey } from "../lib/workspaceScope";
 import { useInboxStore } from "../store/inboxStore";
+import { findLeaf } from "../store/stageSplit";
+import { stageLeafSession } from "../lib/stage";
 import { teamMembersOf } from "../lib/activeTeam";
 
 // The window title's one writer, as a leaf: the title moves with every
@@ -36,10 +38,15 @@ function useWindowTitle(path: string) {
   const { mentions } = useChatUnread();
   const title = useInboxStore((s) => {
     const label = pathLabel(path);
-    // An inbox window titles by the session it is SHOWING (the store pointer);
-    // the URL's ?s= deep link is the fallback inside tabTitle.
+    // An inbox window titles by the session it is SHOWING: the focused stage
+    // pane's conversation when a split shows one (a pane never moves the
+    // store pointer), else the store pointer; the URL's ?s= deep link is the
+    // fallback inside tabTitle.
     const inboxish = path.startsWith("/inbox") || path.startsWith("/conversation");
-    const sessionId = inboxish ? s.currentSessionId ?? undefined : undefined;
+    const tab = s.tabs.find((t) => t.id === s.activeTabId);
+    const pane = tab?.layout ? findLeaf(tab.layout, tab.focusedLeafId ?? "") : null;
+    const paneSession = pane ? stageLeafSession(pane.path)?.sessionId : undefined;
+    const sessionId = inboxish ? paneSession ?? s.currentSessionId ?? undefined : undefined;
     // The same arguments the tab strip passes, so a tab and its window name a
     // goal, role, project or person the same way.
     const rest = tabTitle({ id: "window", path, sessionId, title: "", createdAt: 0 }, s.sessions, s.chatChannels, teamMembersOf(s), s.currentUser?._id, s.initiatives, activeWorkspaceKey(s.clientState.ui?.active_team_id, s.currentUser?._id), s);
