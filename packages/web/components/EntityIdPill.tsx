@@ -117,7 +117,8 @@ import { ModPaneEmbed } from "./mods/ModPaneEmbed";
 import { OBJECT_REF_PREFIX } from "@codecast/shared/contracts/mods";
 import { actionsRunKey } from "@codecast/shared/contracts/deploys";
 import { DeployPillSuffix } from "./deploys/deployRefLook";
-import { PriorityPill } from "./priorities/PriorityRef";
+import { PriorityPill, RankMark } from "./priorities/PriorityRef";
+import { useTaskPriority } from "../hooks/useTaskPriority";
 import { DeployHoverContent, ProductionReach } from "./deploys/DeployHoverContent";
 import { RefChangeSegment } from "./changes/RefChangeSegment";
 import { usePrFace } from "../hooks/useRefLifecycle";
@@ -159,8 +160,10 @@ function taskPreview(description: string): string {
     .slice(0, 900);
 }
 
-function TaskHoverContent({ task }: { task: any }) {
+/** `showPriority` false: on a priority's own rows, where the priority is the page. */
+function TaskHoverContent({ task, showPriority = true }: { task: any; showPriority?: boolean }) {
   const { icon: StatusIcon, color: statusColor, label: statusLabel } = taskVisual(task.status);
+  const linked = useTaskPriority(showPriority ? task : null);
   const priority = taskPriorityBadge(task.priority);
   const kind = task.task_type && task.task_type !== "task" ? task.task_type : null;
   const labels: string[] = task.labels ?? [];
@@ -193,6 +196,14 @@ function TaskHoverContent({ task }: { task: any }) {
           </div>
         </div>
       </div>
+
+      {linked && (
+        // The priority it serves, under its title: the card sits inside a link, so this names it rather than linking.
+        <div data-task-priority={linked.short_id} className="flex min-w-0 items-center gap-1.5 pl-[22px] text-meta text-sol-cyan" title={`${linked.short_id}: ${linked.title}`}>
+          <RankMark rank={linked.rank} />
+          <span className="truncate">{linked.title}</span>
+        </div>
+      )}
 
       {task.description && (
         <p className="text-meta text-sol-text-muted line-clamp-[8] leading-relaxed whitespace-pre-line pl-[22px]">
@@ -302,7 +313,7 @@ export function WorkItemHoverContent({ id, kind }: { id: string; kind: "task" | 
   return (
     <>
       <div className="p-3">
-        {!entity ? <div className="text-meta text-sol-text-dim">{id}</div> : kind === "task" ? <TaskHoverContent task={entity} /> : <PlanHoverContent plan={entity} />}
+        {!entity ? <div className="text-meta text-sol-text-dim">{id}</div> : kind === "task" ? <TaskHoverContent task={entity} showPriority={false} /> : <PlanHoverContent plan={entity} />}
       </div>
       {/* The same band a task reference's card ends with: who works it, Start or Resume, Open. */}
       {kind === "task" && entity && <TaskCardBand task={entity} open={<RevealOpenLink href={href} label="Open task" variant="compact" />} />}
