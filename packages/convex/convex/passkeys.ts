@@ -193,7 +193,7 @@ async function presenceSubject(ctx: any, userId: Id<"users">, action: PresenceAc
     const id = ctx.db.normalizeId("session_decisions", target);
     const row = id ? await ctx.db.get(id) : null;
     if (!row) return missing;
-    // A run card from a client that still confirms Run with Touch ID (runPresenceLabel).
+    // A run card from a client that still confirms Run with Touch ID (runPresenceLabel; removed by ct-111135).
     if (row.run) {
       const label = await runPresenceLabel(ctx, row, userId);
       return label ? { label } : missing;
