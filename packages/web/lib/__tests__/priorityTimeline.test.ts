@@ -7,7 +7,7 @@ import { describe, expect, test } from "bun:test";
 import { effectivePriorityOrder, type PriorityItem, type PriorityItemState } from "@codecast/shared/contracts/priorities";
 import { ownerGroups, paintMove, storedMove, withLiveRanks, type PriorityRow } from "../priorities";
 import { DEFAULT_FILTERS, completedRows, facetCounts, isCompleted, isOpen, parseFilterParams, statusOf, storedFilters, type KindsOf, type PriorityFilters } from "../priorityFilters";
-import { completedAt, completedTimeline, dayKeyIn, dayLabel, durationLabel, itemsTimeline, weekLabel, weekNumber } from "../priorityTimeline";
+import { completedAt, completedTimeline, dayKeyIn, dayLabel, durationLabel, itemsTimeline, startsOpen, weekLabel, weekNumber } from "../priorityTimeline";
 import { withLiveTasks } from "../priorityLive";
 import { buildSections } from "../prioritySections";
 
@@ -113,6 +113,15 @@ describe("local days", () => {
   test("words for the meta line", () => {
     expect([durationLabel(0), durationLabel(1), durationLabel(6)]).toEqual(["<1 day", "1 day", "6 days"]);
   });
+});
+
+test("an entry starts open when it completed in the last week (Expand recently completed) or Expand completed is on", () => {
+  const now = Date.UTC(2026, 11, 14);
+  const day = 86_400_000;
+  const opens = (view: { completedOpen: boolean; recentOpen: boolean }) => [now - day, now - 6 * day, now - 7 * day, now - 30 * day].map((at) => startsOpen(at, now, view));
+  expect(opens({ completedOpen: false, recentOpen: true })).toEqual([true, true, false, false]);
+  expect(opens({ completedOpen: false, recentOpen: false })).toEqual([false, false, false, false]);
+  expect(opens({ completedOpen: true, recentOpen: false })).toEqual([true, true, true, true]);
 });
 
 // Sat Nov 28 2026 is the day NOW falls on in Los Angeles.
