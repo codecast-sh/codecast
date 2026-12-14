@@ -51,6 +51,12 @@ export type RegistryEntry = {
   // documents persisted under the wrong collection, which would otherwise
   // linger in the never-pruned cache forever as phantoms.
   validRow?: (row: any) => boolean;
+  // A persisted collection's Dexie schema ("_id, doc_id"): secondary indexes
+  // let a slice be read off disk without a scan. Default "_id".
+  indexes?: string;
+  // Trims a persisted row on the way in at hydration; a row it changes is
+  // written back so disk shrinks with memory. Sees the loaded lock map.
+  hydrateRow?: (row: any, ctx: { pending: Record<string, any> }) => any;
   // Fields on a localFirst collection that auto pending protection must skip.
   // For an append-stream field (a row's comment list) the optimistic local
   // value contains stub content the server echo can never match, so a field
@@ -58,6 +64,10 @@ export type RegistryEntry = {
   // until the server's authoritative set reconciles it. Stale locks on these
   // fields are also dropped at cache hydration.
   unprotectedFields?: readonly string[];
+  // Hold the collection sharded (shards.ts): a write copies only the buckets
+  // it touches. Readers and writers go through the shards.ts accessors.
+  // Collections only; not with an altKey sync.
+  large?: boolean;
 };
 
 // ---------------------------------------------------------------------------
@@ -90,6 +100,44 @@ export type PendingEntry = {
   // one moment that the row was gone. A later complete answer for the same
   // scope that carries the row is its newer word, and lifts it.
   pruned?: true;
+  // The write that planted this lock reached the server (its send was
+  // acknowledged, or after a reload no outbox row carries it any more). The
+  // server holds that value or a newer one, so the lock stops protecting: the
+  // next push that carries the row is the server's word on it, an echo or
+  // not, and a complete answer that lacks a created row means it is gone.
+  landed?: true;
+  // The row version (updated_at / updatedAt) the landed write produced, when
+  // the acknowledgement said (PlatformConfig.ackVersion). The lock then yields
+  // only to a push at or after it, so no stale push can bring back the value
+  // the write replaced, whatever order the transport delivers in.
+  landedAt?: number | string;
+  // Planted while an older send of the same cell was unsettled. The server
+  // may still hold the value from before that send, and it can equal this
+  // lock's value, so an equal push is no echo of this write yet. Cleared
+  // once no older send of the cell is unsettled; a landed lock yields anyway.
+  behind?: true;
+  // A host's mirror of a follower window's unconfirmed write (F17): it holds
+  // the follower's value here until that write is echoed, acknowledged or
+  // refused. It protects the value, never the row: it goes with its row.
+  mirror?: true;
+  // A mirror's follower: the outbox owner of the window whose write it holds. When that window is gone and no
+  // outbox row on disk carries the write, nothing can send it any more, and the mirror goes (departed owner).
+  origin?: string;
+  // An acknowledgement the app recorded on the lock (codecast: the sync-log
+  // positions its write was acknowledged at). The app retires such a lock
+  // itself, when its cursor passes that position; the engine never settles it
+  // on a guess, on any page, after any reload (F34).
+  ack?: unknown;
+  // A field lock's rollback base: the server's value for the cell when the
+  // lock was planted (SEEN_ABSENT for an absent field). A lock that replaces
+  // another inherits that lock's base, never its value, unless the server
+  // took that value (landed, acknowledged) or showed a newer one (seen), so
+  // a refusal never restores a value only a superseded write held (F42).
+  base?: unknown;
+  // The cell showed an unconfirmed value whose server base nobody knew (a
+  // relay from an older host): a refusal restores the shown value with the
+  // row's version dropped, so the next push of the row replaces it (F45).
+  baseStale?: true;
 };
 
 export type OutboxEntry = {
@@ -116,12 +164,68 @@ export type OutboxEntry = {
   // Outbox ids this row must not overtake (an undo after the write it
   // reverses). A drain holds the row while one of them is still undelivered.
   after?: string[];
+  /** The rows in `after` this row writes back whole (an undo's reversal, or a newer write of every cell an in-flight
+   *  send wrote): it overtakes them, so a page that adopts the outbox drops them rather than replaying their older
+   *  values over this row's (soak 104189: an adopter re-sent an overtaken s.n=1 over the newer s.n=2). */
+  overtakes?: string[];
+  /** The server acknowledged this send; the row only waits to be removed.
+   *  Recorded on disk before the removal, so no page sends it again (F36). */
+  acked?: true;
+  /** When this row's send first left (a live send or a drain's re-send). A row with it went out at least once, so a newer
+   *  write of its cells does not wait behind it; a row without it may never have been sent and still holds such a write. */
+  sentAt?: number;
+  /** Cells this row writes as a same-value (forced) edit: no lock covers them, so no ack refuses their replay; every page drops them behind a newer write of the cell (RC23, mid 473). */
+  forced?: string[];
+  /** The rows in `after` this row's forced cells follow: this page's own held or in-flight writes of the same row (a
+   *  delete, a restore, an edit of the cell). A forced row sent ahead of them lands first and they put the row's older
+   *  value back over it (RC42 soak 101043). Every other `after` a row shares only forced cells with holds nothing (300284,
+   *  162); these do. */
+  forcedAfter?: string[];
 };
 
 /** One field lock an action planted on a localFirst row, and what it replaced. */
 /** What an action tee call carries beyond its patches: `refused` names the
  *  locks a refused dispatch rolled back, so a replica can release its mirror. */
-export type ActionTeeMeta = { refused?: ActionFieldLock[] };
+export type ActionTeeMeta = {
+  refused?: ActionFieldLock[];
+  /** The write's outbox stamp. */
+  ts?: number;
+  /** The locks the write planted (their ids travel with a follower's mut). */
+  locks?: ActionFieldLock[];
+  /** Rows whose create needed a retry before it landed (announced to every window). */
+  recreated?: Array<{ key: string; id: string; ts: number }>;
+  /** Locks of this window's writes that were just acknowledged (a follower forwards them to its host). */
+  acked?: Array<{ key: string; id: string; field: string; lock: string; at?: number | string }>;
+  /** Locks of this window's writes it settled with no acknowledgement, a newer write having taken the cells (a follower forwards them so its host releases its mirrors). */
+  settled?: Array<{ key: string; id: string; field: string; lock: string }>;
+  /** Cells the write names with no lock (same-value edits, forced or no-op): no window mirrors them. */
+  unlocked?: Array<{ storeKey: string; recordId: string; field: string }>;
+};
+
+/** A replicated write as the store sees it (replication.ts ReplicationUpdate). */
+export type ReplicatedWrite = {
+  key: string;
+  upserts?: any[];
+  removes?: string[];
+  wrote?: Record<string, string[]>;
+  fields?: Record<string, Record<string, unknown>>;
+  locks?: Record<string, Record<string, string>>;
+  release?: Record<string, Record<string, unknown>>;
+  /** Per row, fields the write names with no lock (ReplicationUpdate.unlocked). */
+  unlocked?: Record<string, string[]>;
+  rollback?: true;
+  ts?: number;
+  /** Per row, the fields the sending host shows under an unlanded lock (ReplicationUpdate.held). */
+  held?: Record<string, string[]>;
+  heldOwn?: Record<string, string[]>;
+  /** Per row, cells a host relayed held that the server has since confirmed (its lock acked, landed or gone): no row comes with them. */
+  confirmed?: Record<string, string[]>;
+  /** Rows the host has had no server push of since it booted (ReplicationUpdate.unconfirmed). */
+  unconfirmed?: string[];
+  heldBase?: Record<string, Record<string, unknown>>;
+  /** The outbox owner of the follower whose write this is (a mut relayed to the host). */
+  owner?: string;
+};
 
 export type ActionFieldLock = {
   key: string;
@@ -134,6 +238,9 @@ export type ActionFieldLock = {
   hadPrior: boolean;
   // The planted entry's id (PendingEntry.lock), absent on older outbox rows.
   lock?: string;
+  /** The lock's server base and staleness as planted (PendingEntry.base, baseStale), for a page that adopts the row. */
+  serverBase?: unknown;
+  baseStale?: true;
   priorLock?: PendingEntry;
   // A list row the action added (include) or removed (exclude) rather than a
   // field it changed; `rowKey` names the row's identity field and `index`
@@ -141,6 +248,16 @@ export type ActionFieldLock = {
   membership?: "include" | "exclude";
   rowKey?: string;
   index?: number;
+  /**
+   * An exclude lock's row as the server last showed it to this page: `prior` with every cell an unconfirmed write
+   * held set back to that write's server value (seen, else base). Absent when no cell was unconfirmed (`prior` is the
+   * server's row then: serverView "prior"), and on rows written before RC36.
+   */
+  serverPrior?: Record<string, unknown>;
+  /** "prior" when the captured row held no unconfirmed cell. */
+  serverView?: "prior";
+  /** Cells of serverPrior whose server value nobody knew (an unconfirmed write with no base). */
+  unknownFields?: string[];
 };
 
 // ---------------------------------------------------------------------------
@@ -172,9 +289,9 @@ export type SyncOpts = {
   // drafts). To change rows, return a replacement table built from `result`;
   // syncTable commits it. A singleton or list transform edits `result` in place.
   transform?: (draft: any, result: any, incoming: any, initialized: boolean, prev?: any) => Record<string, any> | void;
-  extra?: Record<string, any>;
   // A row the push carries lifts its own exclude tombstone (applySyncTable).
   incomingLiftsExcludes?: boolean;
+  extra?: Record<string, any>;
   // When true, `incoming` is treated as a partial set of changed records:
   // missing rows in `prev` are preserved instead of being dropped. Used for
   // delta-cursor queries. Soft-deletes arrive as updated rows; hard deletes are
@@ -459,6 +576,31 @@ export type DetailTableConfig = {
 // Config
 // ---------------------------------------------------------------------------
 
+/** An app's rules for the IndexedDB cache, beside the ones the registry derives. */
+export type CacheHooks = {
+  /** More tables beside the derived ones (name → Dexie schema), for the app's own stores. */
+  extraTables?: Record<string, string>;
+  /**
+   * Whether a row gone from memory may leave disk. Default diskDeleteAllowed:
+   * an exclude lock removed it, or its id is not a server id.
+   */
+  deleteAllowed?: (key: string, id: string, pending: Record<string, PendingEntry | undefined>) => boolean;
+  /** Whether a collection's next write must diff every row (removals only a full diff finds). */
+  needsFullDiff?: (key: string) => boolean;
+  /** A collection's full diff was written (whatever needsFullDiff was waiting for is spent). */
+  fullDiffWritten?: (key: string) => void;
+  /** At load, which rows of a collection stay (the rest leave disk). `meta` is the loaded meta blobs plus the load's context. */
+  retain?: (key: string, rows: any[], meta: Record<string, any>, now: number) => { keep: any[]; drop: string[] } | undefined;
+  /** At load, after rows and meta are read: the app trims what it returns (a meta blob pruned by the rows' rule). */
+  afterLoad?: (result: Record<string, any>, meta: Record<string, any>, now: number) => void;
+  /** Whether a write may reach disk now (the cache belongs to the signed-in account). Default always. */
+  canWrite?: () => boolean;
+  /** A schema upgrade is blocked by another open tab (true), or went through (false). */
+  onUpgradeBlocked?: (blocked: boolean) => void;
+  /** The outbox entry as stored (strip what cannot be cloned), or null to keep it off disk. */
+  storableOutbox?: (entry: OutboxEntry) => OutboxEntry | null;
+};
+
 export type PlatformConfig = {
   dbName: string;
   dbVersion: number;
@@ -491,6 +633,81 @@ export type PlatformConfig = {
   // Whether an id is a real server id. Stub ids never dispatch, and are the
   // rows an altKey supersede rekeys.
   isServerId?: (id: string) => boolean;
+  /**
+   * The row version a write produced, read from its send's acknowledgement
+   * (the server-stamped updated_at, or a per-document revision compared the
+   * same way). A landed lock then yields only to a push at or after it.
+   * Default: `response.versions[table][id]`. Without a version the engine
+   * relies on the transport delivering results after their acknowledgements
+   * (Convex guarantees it): a landed lock yields to any push of its row that
+   * is not older than the row shown.
+   */
+  ackVersion?: (response: unknown, table: string, id: string) => number | string | undefined;
+  /**
+   * Whether an acknowledgement lands the locks of the write it answers (F9;
+   * default true). Set false when the app retires locks through its own
+   * acknowledgement protocol (codecast: sync-log positions and delivery
+   * receipts): no lock then lands, since the app would never retire it.
+   * Acknowledgements land nothing; where the engine only guesses a write
+   * settled (the reload sweep of locks no outbox row carries, a peer's newer
+   * write overtaking an unanswered send) the lock is released instead, and
+   * the server's next push shows what it holds. Otherwise each lock holds
+   * until its echo or the app's own retirement.
+   */
+  landLocksOnAck?: boolean;
+  /**
+   * Dispatch actions whose server write is only their row patches (no side
+   * effect from the call). A re-send of such a row that a trim emptied writes
+   * nothing, so a drain sends no args-parity copy after it. Unset: every
+   * action is taken to have a side effect (codecast's stash re-runs its
+   * per-viewer hide from the call).
+   */
+  patchOnlyActions?: Iterable<string>;
+  /** A user action's write of the value a server-confirmed row already shows, with nothing pending on the cell, is sent
+   *  as a forced cell (RC30, rule (b), soak 104427): the user's later explicit write wins, as on main, over another
+   *  device's change the page has not seen yet. false keeps it a no-op (the RC22 fallback). Replays never force. */
+  forceSameValueWrites?: boolean;
+  /** Actions whose whole effect is that a row exists again (an undo's restore of a deleted row): like
+   *  dedupedCreateActions, a row of one never sent is retired once a server push shows its row (rule (iii), RC30).
+   *  Every other never-sent row is sent, whatever another writer landed (400470). */
+  restoreActions?: Iterable<string>;
+  /**
+   * Actions whose server mutation deletes the rows their args name. A live send of one waits for every older create
+   * of such a row still on disk that this page does not know landed, whichever page made it: a delete of a row the
+   * page knows only by id plants no lock and no patch, so nothing else tells the engine it deletes (RC35 m30soak
+   * 300026). A delete of a row the page holds is also caught by its exclude lock. Unset: only that lock is read.
+   */
+  deleteActions?: Iterable<string>;
+  /**
+   * Create actions the server deduplicates (a client key or a command
+   * receipt): a re-sent one is answered with the row it made and writes
+   * nothing over a later edit, so a drain sends no args-parity copy after it.
+   * Unset: a re-sent create may write its args again.
+   */
+  dedupedCreateActions?: Iterable<string>;
+  /**
+   * Host: whether a follower's edited field lands here, after the engine's own
+   * ordering checks passed. Return false to drop it (no value, no mirror): for
+   * rules only the app knows, such as a write its own acknowledgement path
+   * already retired, or a field whose value orders itself (a server stamp).
+   */
+  acceptReplicatedField?: (c: {
+    key: string;
+    id: string;
+    field: string;
+    value: unknown;
+    ts: number;
+    row: Record<string, any>;
+    held: PendingEntry | undefined;
+  }) => boolean;
+  /**
+   * Host: whether a follower's action holds a lock on this field. When it
+   * holds none (a field the server stamps, such as a read mark), no
+   * acknowledgement will ever retire a mirror of it here: the accepted value
+   * lands, no mirror is planted, and a lock held on the cell is dropped.
+   * Unset: every field takes a mirror.
+   */
+  replicatedFieldLocks?: (key: string, field: string) => boolean;
   // Commands that predate the receipt envelope but whose server still answers
   // with a receipt; a terminal rejection there must still be interpreted.
   legacyReceiptActions?: ReadonlySet<string>;
@@ -498,6 +715,8 @@ export type PlatformConfig = {
   // by its real server row.
   rekeyExtra?: (draft: any, oldId: string, newId: string) => void;
   detailTables?: Record<string, DetailTableConfig>;
+  // The app's rules for the IndexedDB cache (createIdbCache).
+  cache?: CacheHooks;
   // Age past which an exclude tombstone is dropped at hydration. Include/field
   // entries are local-first writes awaiting acknowledgement: never expired.
   excludeTombstoneTtlMs?: number;
@@ -530,18 +749,59 @@ export type DispatchFn = (
    * through its own acknowledgements stamps the acknowledgement on exactly
    * these: a value match alone also takes in a newer write of the same value.
    */
-  meta?: { locks: ReadonlyArray<{ key: string; lock: string }> },
+  meta?: {
+    locks: ReadonlyArray<{ key: string; lock: string }>;
+    /** "args-parity": a drain sends again a row the server already acknowledged, after re-sending an older row whose write rides only in its args (soak 100088). */
+    reason?: "args-parity";
+  },
 ) => Promise<any>;
 export type MaybePromise<T> = T | Promise<T>;
-export type IDBWriteFn = (patches: any[], state: any) => MaybePromise<void>;
-export type OutboxEnqueueFn = (entry: OutboxEntry) => MaybePromise<void>;
+/** `meta.action` names the action when the write is a user's action (not a sync). */
+/** `rollback`: the write is this window's rollback of a refused write (a replication host relays it marked). */
+export type IDBWriteFn = (patches: any[], state: any, meta?: { action?: string; ts?: number; unlocked?: Array<{ storeKey: string; recordId: string; field: string }>; recreated?: Array<{ key: string; id: string; ts: number }>; rollback?: true }) => MaybePromise<void>;
+/** May return the stamp it stored the row under: a cache that mints a new row's
+ *  stamp inside its write transaction (mintOutboxStamp) returns it, and the
+ *  window adopts it. A row put again (`opts.keepStamp`) keeps its stamp. */
+/** `keepStamp`: the row was put before (that put failed); a cache that mints stamps keeps its own (keptOutboxStamp). */
+export type OutboxEnqueueOptions = { keepStamp?: boolean };
+export type OutboxEnqueueFn = (entry: OutboxEntry, opts?: OutboxEnqueueOptions) => MaybePromise<void | number>;
 export type OutboxRemoveFn = (id: string) => MaybePromise<void>;
 export type OutboxLoadFn = () => Promise<OutboxEntry[]>;
+/**
+ * Rewrite one parked row in a single atomic step: `edit` gets the row as it is
+ * on disk and returns the row to store, or undefined to leave it. A row that is
+ * gone stays gone. Another window may deliver and remove a row between this
+ * window's read and its write, and a plain put would bring the delivered write
+ * back to be sent again.
+ */
+export type OutboxUpdateFn = (id: string, edit: (entry: OutboxEntry) => OutboxEntry | undefined) => Promise<void>;
 
 export type PlatformStoreInternals = {
   _setDispatch: (fn: DispatchFn | null, options?: { owner?: object }) => void;
   _clearDispatch: (owner: object) => void;
   _drainOutbox: () => void;
+  /** Replication: the host echoed this window's own write (wire to the follower's onOwnEcho). */
+  _noteOwnEcho: (updates: ReplicatedWrite[]) => void;
+  /** Replication: another window's user write, in the host's order (wire to onPeerWrite; allPlaced on the host). */
+  _notePeerWrite: (updates: ReplicatedWrite[], allPlaced: boolean) => void;
+  /** Replication, host: a follower's edited fields, applied under mirrored locks (the host runtime calls this). */
+  _applyReplicatedFields: (u: ReplicatedWrite) => void;
+  /** Replication, host: a follower's write was acknowledged; its mirrored locks land. */
+  _notePeerAck: (acks: Array<{ key: string; id: string; field: string; lock: string; at?: number | string }>) => void;
+  /** Replication, host: a follower settled these locks with no acknowledgement; the mirrors held for them go. */
+  _notePeerSettled: (settled: Array<{ key: string; id: string; field: string; lock: string }>) => void;
+  /** A follower window closed: its mirrors that no outbox row carries go. */
+  _notePeerGone: (owner: string) => void;
+  /** This window's outbox owner id, which a follower names on its writes. */
+  _outboxOwnerOf: () => string;
+  /** Replication: a window's create of these rows needed a retry; this window's writes of them after it go again. */
+  _noteRecreated: (rows: Array<{ key: string; id: string; ts: number }>) => void;
+  /** Replication: the highest stamp the host's stream has carried (a snapshot); this window stamps past it. */
+  _noteStamp: (ts: number) => void;
+  /** Replication, follower: a snapshot from the host is about to apply; its rows never retire this window's own locks. */
+  _noteSnapshotRows: (updates: ReplicatedWrite[]) => void;
+  /** A host sync relay with cells it shows under its locks: this window's locks on them are held through the apply. */
+  _noteHeldRows: (updates: ReplicatedWrite[]) => void;
   _hasBootOutboxDrained: () => boolean;
   _isDispatchWired: () => boolean;
   _setIDBWrite: (fn: IDBWriteFn | null) => void;
@@ -549,10 +809,14 @@ export type PlatformStoreInternals = {
     enqueue: OutboxEnqueueFn | null,
     remove: OutboxRemoveFn | null,
     load: OutboxLoadFn | null,
+    /** Without it, a rewrite is a put: safe only where one window writes the outbox. */
+    update?: OutboxUpdateFn | null,
   ) => void;
   _clearRuntimeBindings: () => void;
   _setDispatchError: (fn: (action: string, error: unknown, args?: unknown) => void) => void;
   _setStorageHealth: (fn: ((healthy: boolean, elapsedMs: number) => void) | null) => void;
   _setActionTee: (fn: ((actionName: string, patches: any[], state: any, meta?: ActionTeeMeta) => void) | null) => void;
+  /** Runs a host's application of a follower's replicated rows; rows it writes are not server-confirmed until a server push. */
+  _withRelayedApply?: (fn: () => void) => void;
   _dispatch: (action: string, args: any, patches?: any, result?: any) => Promise<any>;
 };
