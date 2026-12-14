@@ -43,11 +43,11 @@ export function CriticalMeter({ done, total, size = "card", className }: { done:
   );
 }
 
-/** A priority's mark: its rank in an orange square, or the target when it has none (not active). */
+/** A priority's mark: its rank in a cyan square (cyan is every priority surface's colour), or the target when it has none (not active). */
 export function RankMark({ rank, className }: { rank: number | null; className?: string }) {
   if (rank == null) return <Target data-rank-mark="none" className={cn("inline size-[0.95em] shrink-0 opacity-80", className)} aria-hidden />;
   return (
-    <span data-rank-mark={rank} role="img" aria-label={`Rank ${rank}`} className={cn("inline-grid h-[1.25em] min-w-[1.25em] shrink-0 place-items-center rounded-[0.3em] bg-sol-orange px-[0.25em] text-[0.75em] font-bold leading-none tabular-nums text-sol-bg", className)}>
+    <span data-rank-mark={rank} role="img" aria-label={`Rank ${rank}`} className={cn("inline-grid h-[1.25em] min-w-[1.25em] shrink-0 place-items-center rounded-[0.3em] bg-sol-cyan px-[0.25em] text-[0.75em] font-bold leading-none tabular-nums text-sol-bg", className)}>
       {rank}
     </span>
   );
@@ -173,7 +173,7 @@ export function PriorityPill({ row, href, label, suffix, wide }: { row: Priority
       }}
       title={row.title}
       className={cn(
-        "not-prose entity-ref rounded-[0.2em] bg-sol-orange/[0.08] px-[0.2em] align-baseline text-[1em] font-medium text-sol-orange no-underline decoration-current/40 underline-offset-2 hover:bg-sol-orange/[0.16] hover:underline",
+        "not-prose entity-ref rounded-[0.2em] bg-sol-cyan/10 px-[0.2em] align-baseline text-[1em] font-medium text-sol-cyan no-underline decoration-current/40 underline-offset-2 hover:bg-sol-cyan/[0.16] hover:underline",
         wide ? "inline leading-[1.55] [box-decoration-break:clone] [-webkit-box-decoration-break:clone]" : "inline-flex max-w-[24em] items-center gap-[0.3em] leading-snug",
       )}
     >

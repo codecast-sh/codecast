@@ -268,7 +268,8 @@ await test("priorities-load", "/priorities mounts 112 active priorities with one
       // "Where your messages went" and the Completed header's counts are gone (was 12,208).
       // ct-110213: New session joins the owner's open rows' hover actions (was 11,973).
       // ct-110204: Completed entries start folded, what they left open unmounted until the chevron; no Closed pill (was 12,165).
-      domNodes: 12015,
+      // ct-111166: the last week's Completed entries start open, drawing what they left open (was 12,015).
+      domNodes: 12207,
       // Radix roots mounted: the toolbar's four (Filter, Sort and Group by
       // are three; was two before Filter and Sort). Every strip shares one
       // day card (parts DayCardHost) and each ⋯, its Correct… and the
@@ -299,7 +300,8 @@ await test("priorities-chip", "turning one workspace chip off re-renders none of
       // "Where your messages went" and the Completed header's counts are gone (was 8,787).
       // ct-110213: New session joins the owner's open rows' hover actions (was 8,611).
       // ct-110204: Completed entries start folded; no Closed pill (was 8,771).
-      priorities: 80, domNodes: 8665,
+      // ct-111166: the last week's Completed entries start open (was 8,665).
+      priorities: 80, domNodes: 8801,
       // The 80 rows still shown keep every prop (was 80 renders: the link
       // lookups changed whenever the set of shown sessions did). The list
       // renders for the pref write and again for the address (the hidden
@@ -326,7 +328,8 @@ await test("priorities-groupby", "switching Group by to person moves every prior
       // "Where your messages went" and the Completed header's counts are gone (was 12,242).
       // ct-110213: New session joins the owner's open rows' hover actions (was 12,007).
       // ct-110204: Completed entries start folded; no Closed pill (was 12,199).
-      priorities: 112, domNodes: 12049,
+      // ct-111166: the last week's Completed entries start open (was 12,049).
+      priorities: 112, domNodes: 12241,
       // The sections are one flat keyed list (PrioritySections), so each
       // block keeps its identity and only moves; only headings mount (was
       // 112 PriorityBlock, 299 MilestoneRow and 112 DayStrip mounts).
@@ -359,7 +362,8 @@ for (const [workload, what] of [["priorities-compact", "Compact hides every prio
         // ct-110213: New session joins the owner's open rows' hover actions (was 11,974 and 11,973).
         // ct-110204: Completed entries start folded; Compact also drops their chevrons (was 12,166 and 12,165).
         // ct-110205: Compact draws each active row's days (was 11,974 compact).
-        priorities: 112, domNodes: workload === "priorities-compact" ? 12086 : 12015,
+        // ct-111166: the last week's Completed entries start open; compact keeps what they left open mounted, hidden (was 12,086 and 12,015).
+        priorities: 112, domNodes: workload === "priorities-compact" ? 12278 : 12207,
         // Every block's shape changes; its items and strip are memoized and keep (was 112 DayStrip).
         rendered: { PrioritiesView: 1, PriorityBlock: 112, ItemRow: 0, DayStrip: 0 },
         mounted: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
@@ -447,7 +451,8 @@ await test("priorities-filter", "picking a person in the Filter menu renders and
       // ct-109788: no face on a row while one person is picked (was 1,195).
       // "Where your messages went" and the Completed header's counts are gone (was 1,184).
       // ct-110204: Mate 1's Completed entry starts folded (was 949).
-      priorities: 8, domNodes: 939,
+      // ct-111166: it completed in the last week, so it starts open again (was 939).
+      priorities: 8, domNodes: 952,
       // The list renders for the pref and again for the address (as for a
       // chip); the eight rows that stay keep every prop.
       rendered: { PrioritiesView: 2, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
@@ -472,7 +477,8 @@ await test("priorities-sort", "a sort change moves every priority without mounti
       // "Where your messages went" and the Completed header's counts are gone (was 12,208).
       // ct-110213: New session joins the owner's open rows' hover actions (was 11,973).
       // ct-110204: Completed entries start folded; no Closed pill (was 12,165).
-      priorities: 112, domNodes: 12015,
+      // ct-111166: the last week's Completed entries start open (was 12,015).
+      priorities: 112, domNodes: 12207,
       // Only the viewer's 48 active rows render: their rank stops being a
       // drag handle (drag needs rank order). Their item lines are memoized
       // and keep (was 128 MilestoneRow renders, 14.6 ms of React).
