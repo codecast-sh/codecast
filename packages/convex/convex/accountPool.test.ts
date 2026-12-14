@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { dispatch } from "./dispatch";
-import { ensurePersonalShares, listPool, performSetAccountDevices, performSetAccountShares, poolForDevice, poolUsageOverlay, storePoolCopies, poolProfileName, SEALER_STALE_MS } from "./accountPool";
+import { ensurePersonalShares, listPool, PoolReads, performSetAccountDevices, performSetAccountShares, poolForDevice, poolUsageOverlay, storePoolCopies, poolProfileName, SEALER_STALE_MS } from "./accountPool";
 import { fallbackProfiles } from "./ccAccountsShared";
 import { rollUpUsage } from "./messages";
 import { fold } from "./usageDays";
@@ -220,6 +220,30 @@ describe("sharing an account into the team's pool", () => {
     owned.usage = usage(44);
     await share(db, []);
     expect(await poolUsageOverlay({ db }, JASON as any, jasonProfiles)).toHaveLength(1);
+  });
+
+  test("overlaying several machines in one query reads each holder's devices and each team once", async () => {
+    const db = fixture();
+    await share(db);
+    const shareId = db._tables.account_shares[0]._id;
+    const machine = [
+      { name: "pool-claude4", email: "claude4@x.com", pool_share_id: shareId },
+      { name: "pool-claude4-local", email: "claude4@x.com" },
+    ];
+    const reads: Record<string, number> = {};
+    const counting = Object.create(db);
+    counting.query = (table: string) => {
+      reads[table] = (reads[table] ?? 0) + 1;
+      return db.query(table);
+    };
+    const shared = new PoolReads({ db: counting });
+    const outs = [];
+    for (let i = 0; i < 3; i++) outs.push(await poolUsageOverlay({ db: counting }, JASON as any, machine, [], shared));
+    for (const out of outs) expect(out.map((p) => p.usage?.session?.percent)).toEqual([12, 12]);
+    // Unshared reads give the same answer.
+    expect((await poolUsageOverlay({ db }, JASON as any, machine, [])).map((p) => p.usage?.session?.percent)).toEqual([12, 12]);
+    // One devices read for the holder, Ashot, across all three machines.
+    expect(reads.devices).toBe(1);
   });
 
   test("tokens are stamped with the account the machine ran on, and every member sees who spent each pool account", async () => {
