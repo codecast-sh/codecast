@@ -176,12 +176,14 @@ export async function findingRoots(cwd: string, worktree: string | undefined): P
 }
 
 /**
- * What the run said last, for its end message: the newest station that printed anything speaks for the run. One that
- * printed only JSON said nothing for a person, so the end gives just its label, and never reaches past it to an older
- * station's words: a retest that landed a newer commit must not end on the approval's "shipped <the older commit>".
+ * What the run said last, for its end message: the newest station that printed anything speaks for the run. A
+ * segment's exit steps only say which exit they took, so they are passed over. A station that answered only in JSON
+ * said nothing for a person, so the end gives just its label, and never reaches past it to an older station's words:
+ * a retest that landed a newer commit must not end on the approval's "shipped <the older commit>".
  */
-export function lastSaid(completed: readonly string[], context: Record<string, string>): string | undefined {
+export function lastSaid(graph: Pick<WorkflowGraph, "nodes">, completed: readonly string[], context: Record<string, string>): string | undefined {
   for (const id of [...completed].reverse()) {
+    if (graph.nodes.get(id)?.segment_exit) continue;
     const out = context[`${id}.output`]?.trim();
     if (out) return out.startsWith("{") ? undefined : out;
   }
