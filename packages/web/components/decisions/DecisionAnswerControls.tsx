@@ -1,7 +1,7 @@
 "use client";
 
 import { Button } from "../ui/button";
-import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ArrowDown, ArrowUp, Check, Square, CheckSquare } from "lucide-react";
 import type { SessionDecisionItem, DecisionAnswerInput } from "../../store/inboxStore";
 import { KeyCap } from "../KeyboardShortcutsHelp";
@@ -35,7 +35,7 @@ import { approvalOptionsAsShown } from "@codecast/shared/contracts/assistant";
 type AnswerControlsProps = Parameters<typeof GenericAnswerControls>[0] & { record?: string; describe?: boolean; caption?: boolean };
 export function DecisionAnswerControls(props: AnswerControlsProps) {
   const indexes = cardAnswerIndexes(props.decision);
-  if (indexes) return <ChangeCardAnswer decision={props.decision} indexes={indexes} onAnswer={props.onAnswer} onDismiss={props.onDismiss} keys={props.keys} keyScope={props.keyScope} size={props.size} record={props.record} describe={props.describe} caption={props.caption} />;
+  if (indexes) return <ChangeCardAnswer decision={props.decision} indexes={indexes} onAnswer={props.onAnswer} onDismiss={props.onDismiss} keys={props.keys} keyScope={props.keyScope} size={props.size} record={props.record} describe={props.describe} caption={props.caption} snooze={props.snooze} />;
   const { record: _record, describe: _describe, caption: _caption, ...rest } = props;
   return <GenericAnswerControls {...rest} />;
 }
@@ -48,10 +48,13 @@ function GenericAnswerControls({
   keyScope,
   size = "full",
   recommendation,
+  snooze,
 }: {
   decision: SessionDecisionItem;
   onAnswer: (input: DecisionAnswerInput) => void;
   onDismiss?: () => void;
+  /** The decision page's Snooze, last in the row beside Pass to and Dismiss. */
+  snooze?: ReactNode;
   keys?: boolean;
   keyScope?: RefObject<HTMLElement | null>;
   /** "line" is a change card's chip row in the queue; other kinds draw it as compact. */
@@ -286,10 +289,11 @@ function GenericAnswerControls({
           </div>
         </div>
       )}
-      {dismissBtn && (
+      {(dismissBtn || snooze) && (
         <div className="mt-3 flex items-center gap-4 text-meta text-sol-text-dim">
           {canPass && <PassDecision decisionId={decision._id} open={passOpen} onOpenChange={setPassOpen} keys={keys} />}
           {dismissBtn}
+          {snooze}
         </div>
       )}
     </div>
