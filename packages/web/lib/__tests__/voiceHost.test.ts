@@ -164,7 +164,7 @@ describe("the door: the host hears for the whole app", () => {
   // several voices, one per window. With a host, the host is the leader and
   // nobody else is — the shell's notification leader (the buddy list, the
   // focused window) keeps the ring and the knock and gives up the walkie.
-  const open = { callsOn: true, atMachine: true, snoozed: false, pref: "team", status: "online" };
+  const open = { callsOn: true, atMachine: true, snoozed: false, deviceMuted: false, pref: "team", status: "online" };
 
   it("opens for the leader and shuts for everybody else", () => {
     expect(walkieDoorOpen({ ...open, leader: true })).toBe(true);
