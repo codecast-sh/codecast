@@ -128,7 +128,7 @@ export function DecisionOptionRow({
       </span>
       {held && <span data-held className="shrink-0 self-center inline-flex items-center gap-1 text-meta font-medium text-sol-text-dim"><Lock className="w-3 h-3" />{held}</span>}
       {gated && !held && !waiting && <Fingerprint data-gated aria-label="Asks for Touch ID" className="shrink-0 self-center w-3.5 h-3.5 text-sol-text-dim" />}
-      {gated && !held && waiting && <span data-presence-waiting className="shrink-0 self-center inline-flex items-center gap-1 text-meta font-medium text-sol-yellow"><Fingerprint className="w-3.5 h-3.5 animate-pulse" />{CONFIRM_IN_BROWSER}</span>}
+      {gated && !held && waiting && <span data-presence-waiting className="shrink-0 self-center inline-flex items-center gap-1 text-meta font-medium text-sol-yellow"><Fingerprint className="w-3.5 h-3.5" />{CONFIRM_IN_BROWSER}</span>}
       {suggested && <span data-cc-suggested className="shrink-0 self-center text-meta font-medium text-sol-text-dim">Suggested</span>}
       {trailing && <span className="shrink-0 flex items-center gap-0.5 self-center">{trailing}</span>}
     </>
