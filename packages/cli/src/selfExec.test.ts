@@ -3,11 +3,15 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { selfExecInfo } from "./selfExec.js";
 
+// Under bun the entry follows --no-env-file, so the caller's folder's .env stays out of the re-exec (dp-5502).
+const entryOf = (args: string[]) => args.find((a) => !a.startsWith("--"))!;
+
 test("from source, a verb re-execs this tree's main.ts and the daemon its own module", () => {
   const { args } = selfExecInfo("sim", "reap");
-  expect(args[0]).toBe(path.join(import.meta.dir, "main.ts"));
-  expect(fs.existsSync(args[0])).toBe(true);
-  expect(selfExecInfo("_daemon").args[0]).toBe(path.join(import.meta.dir, "daemon.ts"));
+  expect(args[0]).toBe("--no-env-file");
+  expect(entryOf(args)).toBe(path.join(import.meta.dir, "main.ts"));
+  expect(fs.existsSync(entryOf(args))).toBe(true);
+  expect(entryOf(selfExecInfo("_daemon").args)).toBe(path.join(import.meta.dir, "daemon.ts"));
 });
 
 test("a bundle outside any dist/ or build/ directory re-execs its main.js", async () => {
@@ -17,7 +21,7 @@ test("a bundle outside any dist/ or build/ directory re-execs its main.js", asyn
     expect(built.success).toBe(true);
     fs.writeFileSync(path.join(dir, "main.js"), "");
     const mod = await import(path.join(dir, "selfExec.js"));
-    expect(mod.selfExecInfo("browser", "reap").args[0]).toBe(path.join(fs.realpathSync(dir), "main.js"));
+    expect(entryOf(mod.selfExecInfo("browser", "reap").args)).toBe(path.join(fs.realpathSync(dir), "main.js"));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

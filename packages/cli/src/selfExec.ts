@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { noEnvFileArgs } from "./castInvocation.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // This module's own extension says whether it runs from source (.ts) or a bundle (.js). Guessing
@@ -22,5 +23,5 @@ export function selfExecInfo(...argv: string[]): { executablePath: string; args:
   const command = argv[0];
   let file = command === "_daemon" ? "daemon" : command === "_watchdog" ? "index" : "main";
   if (file === "main" && !fs.existsSync(path.resolve(here, file + ext))) file = "index";
-  return { executablePath: execPath, args: [path.resolve(here, file + ext), ...argv] };
+  return { executablePath: execPath, args: [...noEnvFileArgs(execPath), path.resolve(here, file + ext), ...argv] };
 }

@@ -245,6 +245,16 @@ import { defaultConfigDir } from "./config/configDir.js";
 import { readLocalConversationMap } from "./localConversationMap.js";
 import { clearTaskPulse, clearTaskPulseIfBound, readTaskPulseFor, recordTaskFiled, recordTaskStart, writeTaskPulse } from "./taskPulse.js";
 import type { MachineCapKey } from "./machineCaps.js";
+import { noEnvFileArgs } from "./castInvocation.js";
+
+/**
+ * How a daemon started outside launchd and systemd is spawned. It runs from the filesystem root, as a launchd daemon
+ * does, never the caller's folder: the daemon respawns itself after an update or a crash with its own argv (which
+ * drops bun's --no-env-file) in the folder it inherited, and bun loads that folder's .env (dp-5502).
+ */
+function daemonSpawnOptions() {
+  return { detached: true, stdio: "ignore" as const, env: scrubAgentEnv({ ...process.env }), cwd: path.parse(process.execPath).root };
+}
 
 const program = new Command();
 // Both SessionStart hooks print into the agent's context, so neither may meet the update notice.
@@ -1092,11 +1102,11 @@ function startDaemonQuiet(): void {
   const daemonJsPath = path.join(__dirname, "daemon.js");
 
   if (fs.existsSync(daemonTsPath)) {
-    child = spawn(process.execPath, [daemonTsPath], { detached: true, stdio: "ignore", env: scrubAgentEnv({ ...process.env }) });
+    child = spawn(process.execPath, [...noEnvFileArgs(), daemonTsPath], daemonSpawnOptions());
   } else if (fs.existsSync(daemonJsPath)) {
-    child = spawn(process.execPath, [daemonJsPath], { detached: true, stdio: "ignore", env: scrubAgentEnv({ ...process.env }) });
+    child = spawn(process.execPath, [...noEnvFileArgs(), daemonJsPath], daemonSpawnOptions());
   } else {
-    child = spawn(process.execPath, ["_daemon"], { detached: true, stdio: "ignore", env: scrubAgentEnv({ ...process.env }) });
+    child = spawn(process.execPath, ["_daemon"], daemonSpawnOptions());
   }
 
   child.unref();
@@ -1689,26 +1699,14 @@ function startDaemon(opts: { afterStop?: boolean } = {}): void {
 
   if (fs.existsSync(daemonTsPath)) {
     // Dev mode: run daemon.ts with bun
-    child = spawn(process.execPath, [daemonTsPath], {
-      detached: true,
-      stdio: "ignore",
-      env: scrubAgentEnv({ ...process.env }),
-    });
+    child = spawn(process.execPath, [...noEnvFileArgs(), daemonTsPath], daemonSpawnOptions());
   } else if (fs.existsSync(daemonJsPath)) {
     // Built JS mode: run daemon.js
-    child = spawn(process.execPath, [daemonJsPath], {
-      detached: true,
-      stdio: "ignore",
-      env: scrubAgentEnv({ ...process.env }),
-    });
+    child = spawn(process.execPath, [...noEnvFileArgs(), daemonJsPath], daemonSpawnOptions());
   } else {
     // Binary mode: spawn self with _daemon argument
     // Use process.execPath which is the actual executable path in compiled binaries
-    child = spawn(process.execPath, ["_daemon"], {
-      detached: true,
-      stdio: "ignore",
-      env: scrubAgentEnv({ ...process.env }),
-    });
+    child = spawn(process.execPath, ["_daemon"], daemonSpawnOptions());
   }
 
   child.unref();

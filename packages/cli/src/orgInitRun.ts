@@ -27,6 +27,7 @@ import { metricLine } from "@codecast/shared/contracts/initiative";
 import { reachedBreakdown, reachedTotal } from "@codecast/shared/contracts/orgAreas";
 import { formatDuration, parseDuration } from "./stackCommand.js";
 import { HEAD_OF_PEOPLE_HANDLE, isHeadOfPeopleRole, ORG_INIT_LABEL, type OrgInitDeps, type OrgInitMode, type OrgInitSummary } from "./orgInit.js";
+import { noEnvFileArgs } from "./castInvocation.js";
 
 // ── The prompt ───────────────────────────────────────────────────────────────
 //
@@ -129,7 +130,7 @@ export function proposalUrl(deps: OrgInitDeps, shortId: string): string {
 // the compiled binary (execPath alone takes subcommands).
 function selfCommand(): string[] {
   const script = process.argv[1];
-  return script && /\.(ts|js)$/.test(script) && fs.existsSync(script) ? [process.execPath, script] : [process.execPath];
+  return script && /\.(ts|js)$/.test(script) && fs.existsSync(script) ? [process.execPath, ...noEnvFileArgs(), script] : [process.execPath];
 }
 
 function spawnAnalyzer(prompt: string, label: string): Promise<number> {

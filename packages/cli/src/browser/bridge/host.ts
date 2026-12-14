@@ -79,6 +79,7 @@ import { fetchBridge, RETIRING_HEADER } from "./retiring.js";
 import {
   consumePairingCode, hasPendingCodes, hmacHex, isProfileKey, issueProfileKey, matchPendingCode, pairingPath, profileSlug, readPairing, recordPairingFailure, xorHex, type ProfileRecord,
 } from "./pairing.js";
+import { noEnvFileArgs } from "../../castInvocation.js";
 
 // ---------------------------------------------------------------------------
 // Config and lifecycle (used by the CLI)
@@ -479,7 +480,7 @@ export const bridgeHostPlistXml = launchdJobPlistXml;
 const respawnDetached: BridgeHostStarter = (state) => {
   const base = path.basename(process.execPath).toLowerCase();
   const viaRuntime = base.includes("bun") || base.includes("node");
-  const args = viaRuntime ? [process.argv[1], "browser", "bridge-host"] : ["browser", "bridge-host"];
+  const args = viaRuntime ? [...noEnvFileArgs(), process.argv[1], "browser", "bridge-host"] : ["browser", "bridge-host"];
   fs.mkdirSync(browserHome(), { recursive: true, mode: 0o700 });
   if (startLaunchdJob({ label: `sh.codecast.bridge-host.${state.port}`, argv: [process.execPath, ...args], plistPath: path.join(browserHome(), "bridge-host.plist"), logPath: bridgeHostLogPath() })) return;
   const log = fs.openSync(bridgeHostLogPath(), "a", 0o600);
