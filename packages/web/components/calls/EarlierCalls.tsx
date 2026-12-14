@@ -70,7 +70,7 @@ export const EarlierCalls = memo(function EarlierCalls({
                 <Phone className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span className="rt-earlier-title">{names[i]}</span>
                 <span className="rt-earlier-meta">
-                  {fmtClock(c.started_at)} · {fmtCallLength(c.started_at, c.ended_at)}
+                  {fmtClock(c.started_at)} · {fmtCallLength(c)}
                 </span>
               </Link>
             </li>

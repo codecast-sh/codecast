@@ -13,6 +13,12 @@ import { isOpen, isSleeping } from "./priorityFilters";
 
 export type { PriorityRow };
 
+/**
+ * A rank badge's fill and digits: cyan, every priority surface's colour, taken 30% toward the theme's text so the
+ * background-coloured digits stay legible in every theme (cream on the classic light cyan alone is about 2.9:1).
+ */
+export const RANK_FILL = "bg-[color-mix(in_srgb,var(--sol-cyan)_70%,var(--sol-text))] text-sol-bg";
+
 /** When the viewer's pass here runs, beside the list's rows (shared/contracts PriorityList). */
 export type PriorityListMeta = Pick<PriorityList, "next_pass_at" | "behind_by_ms">;
 
