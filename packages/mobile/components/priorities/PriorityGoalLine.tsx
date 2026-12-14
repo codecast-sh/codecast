@@ -2,16 +2,19 @@
 // pl-1202): under the title of a priority its session runs, its goal on one
 // line, led by its own glyph (web GoalGlyph, drawn natively), a flag, dashed
 // with "No goal agreed yet" while none is written; opening the priority's screen,
-// which holds the goal whole. It never draws the session's state: the session
-// shows among the work while it needs you (web lib/priorityList workModel).
+// which holds the goal whole. The goal line never draws the session's state: the session
+// shows among the work while it needs you (web lib/priorityList workModel),
+// and while it does not, its pinned state reads on a line below (OwnSessionPin).
 // And the priority screen's Goal section and Open session. Every press opens
 // a native screen.
 import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { useRouter } from 'expo-router';
+import Feather from '@expo/vector-icons/Feather';
 import { Text as RNText } from '@/components/Themed';
 import { themedStyles, useTheme } from '@/constants/Theme';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
-import { goalParts, type PrioritySessionLine } from '@codecast/web/lib/priorityList';
+import { goalParts, ownSessionUnlisted, type PriorityModel, type PrioritySessionLine } from '@codecast/web/lib/priorityList';
+import { useSessionPin } from '@codecast/web/hooks/useSessionPin';
 import { GoalGlyph } from '@codecast/web/components/priorities/GoalGlyph';
 import { SessionStatusMark } from '@/components/marks';
 import { SvgGlyph } from '@/components/marks/WebGlyph';
@@ -42,6 +45,22 @@ export function PriorityGoalLine({ row }: { row: Pick<PriorityRow, 'short_id' | 
     >
       <RNView style={styles.mark}><GoalMark defined={!!goal} size={13} testID={goal ? 'priorities-goal' : 'priorities-no-goal'} /></RNView>
       <RNText style={[styles.text, { color: goal ? Theme.textMuted : Theme.textDim }]} numberOfLines={1}>{goal || 'No goal agreed yet'}</RNText>
+    </TouchableOpacity>
+  );
+}
+
+/** Under the goal line, while the priority's own session is not listed among its work: where that session stands (its pinned state, the inbox card's line), opening the session's screen. */
+export function OwnSessionPin({ model }: { model: PriorityModel }) {
+  const Theme = useTheme();
+  const router = useRouter();
+  const own = ownSessionUnlisted(model);
+  const pin = useSessionPin(own?.id);
+  const route = own ? prioritySessionRoute(own) : null;
+  if (!pin || !route) return null;
+  return (
+    <TouchableOpacity style={styles.line} onPress={() => router.push(route as never)} activeOpacity={0.6} accessibilityRole="link" testID={`priorities-own-pin-${model.row.short_id}`}>
+      <RNView style={styles.mark}><Feather name="map-pin" size={11} color={Theme.textDim} /></RNView>
+      <RNText style={[styles.text, { color: Theme.textMuted }]} numberOfLines={2}>{pin.line}</RNText>
     </TouchableOpacity>
   );
 }

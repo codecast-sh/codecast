@@ -56,7 +56,7 @@ import { SessionStatusMark } from '@/components/marks';
 import { ObjectMissing, objectStyles } from '@/components/objects/ObjectParts';
 import { More, PendingMark, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';
 import { ItemList } from '@/components/priorities/Items';
-import { PriorityGoalLine } from '@/components/priorities/PriorityGoalLine';
+import { OwnSessionPin, PriorityGoalLine } from '@/components/priorities/PriorityGoalLine';
 import { OwnerFace, PrioritiesToolbar } from '@/components/priorities/PrioritiesToolbar';
 import { Legend } from '@/components/priorities/Legend';
 import { PriorityHeading } from '@/components/priorities/PriorityHeading';
@@ -330,6 +330,7 @@ const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, fa
       {!compact && (
         <RNView style={styles.items}>
           <PriorityGoalLine row={row} />
+          <OwnSessionPin model={model} />
           <ItemList model={workModel(model)} now={now} own={own} />
         </RNView>
       )}
