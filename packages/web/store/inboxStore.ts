@@ -273,6 +273,7 @@ import { stampSessionCommand } from "./sessionCommandStamp";
 // Imported for internal use AND re-exported so the many call sites that import
 // `isConvexId` from the store keep working.
 import { isConvexId } from "../lib/entityLinks";
+import { teamDeleteFallback } from "../lib/teamDeleteFallback";
 import { noteReopenedBlank } from "../lib/navTrail";
 import { pathOnMyMachines, savedDefaultProject, wakesOnUse, type MachineCandidate } from "../lib/machinePicker";
 import type { DeviceNameSource } from "@codecast/shared/contracts";
@@ -15465,9 +15466,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const team = (get().teams ?? []).find((t: any) => t?._id === teamId);
     if (!team) throw new Error("Team not found");
     const previousActiveTeamId = get().clientState.ui?.active_team_id;
-    const fallback = (get().teams ?? [])
-      .filter((t: any) => t?._id !== teamId && isConvexId(String(t?._id)))
-      .sort((a: any, b: any) => (a?.joined_at ?? 0) - (b?.joined_at ?? 0))[0];
+    const fallback = teamDeleteFallback(get().teams as any[], teamId);
     try {
       await get().dispatchDeleteTeam(teamId, confirmName, fallback?._id, !!opts?.permanent);
     } catch (error) {

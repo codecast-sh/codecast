@@ -32,7 +32,7 @@ import { TeamTemplateLearning } from "../../../components/settings/TeamTemplateL
 import { TeamModelBudget } from "../../../components/settings/TeamModelBudget";
 import { TeamDomainAccess } from "../../../components/settings/TeamDomainAccess";
 import { TeamAppsPolicy } from "../../../components/installedApps/TeamAppsPolicy";
-import { Github, TriangleAlert, Users } from "lucide-react";
+import { CircleCheck, Github, Users } from "lucide-react";
 import { SelectBox } from "../../../components/ui/select-box";
 import {
   SettingsField, SettingsPanel, SettingsSection, SettingsRow,
@@ -40,7 +40,9 @@ import {
 import { TeamMachines } from "../../../components/settings/TeamMachines";
 import { TeamWorkspaceAgent } from "../../../components/settings/TeamWorkspaceAgent";
 import { SwitchReview } from "../../../components/consequential/ConsequentialSwitch";
-import { destroyTeamLedger, regulatedTeam } from "../../../components/consequential/deletionLedgers";
+import { deleteTeamLedger, destroyTeamLedger, regulatedTeam } from "../../../components/consequential/deletionLedgers";
+import { teamDeleteFallback } from "../../../lib/teamDeleteFallback";
+import { clearSettingsAnchor, peekSettingsAnchor } from "../../../lib/settingsSections";
 import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
 import { modernPill } from "../../../components/ui/modernLook";
 
@@ -74,13 +76,17 @@ export default function TeamPage() {
   const [isSavingIcon, setIsSavingIcon] = useState(false);
   const [memberToRemove, setMemberToRemove] = useState<Id<"users"> | null>(null);
   const [isRemoving, setIsRemoving] = useState(false);
+  const teams = useInboxStore((s) => s.teams);
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const [deleteTyped, setDeleteTyped] = useState("");
-  const [isDeleting, setIsDeleting] = useState(false);
+  // The team this panel just deleted, held so the panel says so instead of
+  // silently showing the team the workspace moved to. Shown only while the
+  // store agrees the team is gone: a refused delete puts the row back.
+  const [deleted, setDeleted] = useState<{ id: string; name: string; members: number | undefined; landsIn: string; permanent: boolean } | null>(null);
+  // A link to #delete-team (the palette's "Delete team") opens the review once.
+  const [deleteAnchor, setDeleteAnchor] = useState(() => (peekSettingsAnchor() ?? (typeof window === "undefined" ? "" : window.location.hash)) === "#delete-team");
   // A regulated team's delete takes its data with it, for good (regulatedDeletion.destroyTeam).
-  const [destroyOpen, setDestroyOpen] = useState(false);
   const regulated = !!regulatedTeam(team ? [team] : [], team?._id);
-  const destroyPreview = useQueryNoThrow(api.regulatedDeletion.destroyPreview, destroyOpen && effectiveTeamId ? { team_id: effectiveTeamId } : "skip").data;
+  const destroyPreview = useQueryNoThrow(api.regulatedDeletion.destroyPreview, deleteOpen && regulated && effectiveTeamId ? { team_id: effectiveTeamId } : "skip").data;
   const [roleChangeInProgress, setRoleChangeInProgress] = useState<Id<"users"> | null>(null);
   const [githubOrgName, setGithubOrgName] = useState("");
   const [isSyncingGithub, setIsSyncingGithub] = useState(false);
@@ -92,9 +98,14 @@ export default function TeamPage() {
   const dialogTeamId = team?._id;
   useWatchEffect(() => {
     setDeleteOpen(false);
-    setDeleteTyped("");
-    setDestroyOpen(false);
   }, [dialogTeamId]);
+  useWatchEffect(() => {
+    if (!deleteAnchor || !dialogTeamId) return;
+    clearSettingsAnchor();
+    setDeleteAnchor(false);
+    setDeleteOpen(true);
+  }, [deleteAnchor, dialogTeamId]);
+  const deletedGone = !!deleted && !(teams ?? []).some((t: any) => String(t?._id) === deleted.id);
 
   if (!user) {
     return null;
@@ -143,41 +154,34 @@ export default function TeamPage() {
     }
   };
 
-  // The typed name is the guard against deleting the wrong team: two teams
-  // can look alike in the switcher, but only one has this exact name. The
-  // server checks the same string, so the dialog is a courtesy, not the lock.
-  const deleteNameMatches = deleteTyped.trim() === (team?.name ?? "").trim();
-  const closeDelete = () => {
-    if (isDeleting) return;
-    setDeleteOpen(false);
-    setDeleteTyped("");
-  };
-  const handleDeleteTeam = async () => {
-    if (!effectiveTeamId || !team || !deleteNameMatches || isDeleting) return;
-    const name = team.name;
-    setIsDeleting(true);
-    try {
-      await useInboxStore.getState().deleteTeam(effectiveTeamId, deleteTyped);
-      setDeleteOpen(false);
-      setDeleteTyped("");
-      toast.success(`Deleted ${name}`);
-    } catch (error: any) {
-      toast.error(error?.message?.replace(/^.*Uncaught Error: /, "") || "Could not delete the team");
-    } finally {
-      setIsDeleting(false);
-    }
-  };
+  // Accounts only: the roster also carries synthetic identities (Slack shadow
+  // people, role bots) that chat mentions need but that have no login, so no
+  // seat to manage here. An agent account with its own login stays.
+  const people = (teamMembers ?? []).filter(
+    (m): m is NonNullable<typeof m> => !!m && !(m.is_bot && m.bot_kind),
+  );
+  const memberCount = people.length;
+  const landsIn = effectiveTeamId ? teamDeleteFallback(teams as any[], String(effectiveTeamId))?.name ?? "Personal" : "Personal";
 
-  const handleDestroyTeam = async () => {
+  // The review asks for the team's exact name: two teams can look alike in
+  // the switcher, but only one has this name. The store removes the team and
+  // moves the workspace in the same tick, so the result shows at once; a
+  // refused delete puts both back and says why.
+  const handleDeleteTeam = () => {
     if (!effectiveTeamId || !team) return;
+    const id = String(effectiveTeamId);
     const name = team.name;
-    setDestroyOpen(false);
-    try {
-      await useInboxStore.getState().deleteTeam(effectiveTeamId, name, { permanent: true });
-      toast.success(`Deleting ${name} and all its data`);
-    } catch (error: any) {
-      toast.error(error?.message?.replace(/^.*Uncaught (Convex)?Error: /, "") || "Could not delete the team");
-    }
+    setDeleteOpen(false);
+    setDeleted({ id, name, members: membersUnknown ? undefined : memberCount, landsIn, permanent: regulated });
+    // The toast is the server's word that it is done, and it outlives the
+    // panel: a first-run account left with no team is sent to setup.
+    useInboxStore.getState().deleteTeam(id, name, regulated ? { permanent: true } : undefined).then(
+      () => toast.success(regulated ? `Deleting ${name} and all its data` : `Deleted ${name}`),
+      (error: any) => {
+        setDeleted(null);
+        toast.error(error?.message?.replace(/^.*Uncaught (Convex)?Error: /, "") || "Could not delete the team");
+      },
+    );
   };
 
   const handleRoleChange = async (memberId: Id<"users">, newRole: "member" | "admin") => {
@@ -239,6 +243,38 @@ export default function TeamPage() {
     router.push(path);
   };
 
+  if (deleted && deletedGone) {
+    const stay = deleted.landsIn !== "Personal";
+    return (
+      <SettingsPanel>
+        <div data-team-deleted={deleted.name}>
+        <SettingsSection title="Team" icon={Users}>
+          <SettingsRow
+            icon={CircleCheck}
+            className="[&_svg]:text-sol-green"
+            label={<span className="font-medium">{deleted.name} deleted</span>}
+          />
+          {deleted.members !== undefined && (
+            <SettingsRow label="Members">{`${deleted.members} lost access`}</SettingsRow>
+          )}
+          {deleted.permanent && <SettingsRow label="Data">Deleting for good</SettingsRow>}
+          <SettingsRow label="You're in">{deleted.landsIn}</SettingsRow>
+          <div className="flex justify-end gap-2 px-4 py-3 sm:px-5">
+            {stay && (
+              <Button size="sm" variant="outline" onClick={() => setDeleted(null)} data-team-deleted-next>
+                {deleted.landsIn} settings
+              </Button>
+            )}
+            <Button size="sm" variant="cyan" onClick={() => useInboxStore.getState().closeSettingsModal()} data-team-deleted-done>
+              Done
+            </Button>
+          </div>
+        </SettingsSection>
+        </div>
+      </SettingsPanel>
+    );
+  }
+
   if (!effectiveTeamId || !team) {
     return (
       <SettingsPanel>
@@ -264,14 +300,6 @@ export default function TeamPage() {
       </SettingsPanel>
     );
   }
-
-  // Accounts only: the roster also carries synthetic identities (Slack shadow
-  // people, role bots) that chat mentions need but that have no login, so no
-  // seat to manage here. An agent account with its own login stays.
-  const people = (teamMembers ?? []).filter(
-    (m): m is NonNullable<typeof m> => !!m && !(m.is_bot && m.bot_kind),
-  );
-  const memberCount = people.length;
 
   return (
     <SettingsPanel>
@@ -347,6 +375,19 @@ export default function TeamPage() {
               disabled={isSavingIcon}
             />
           </SettingsField>
+        )}
+        {isAdmin && (
+          <SettingsRow label={regulated ? "Delete team and all data" : "Delete team"}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setDeleteOpen(true)}
+              className="border-sol-red/60 text-sol-red hover:bg-sol-red/10 hover:text-sol-red"
+              data-delete-team
+            >
+              Delete…
+            </Button>
+          </SettingsRow>
         )}
       </SettingsSection>
 
@@ -519,102 +560,15 @@ export default function TeamPage() {
         />
       )}
 
-      {isAdmin && (
-        <SettingsSection
-          title="Danger zone"
-          icon={TriangleAlert}
-          description="Deleting a team ends it for everyone. Nothing here can be undone from the app."
-          className="[&_h3]:text-sol-red [&_svg]:text-sol-red"
-        >
-          {regulated ? (
-            <SettingsRow
-              label="Delete team and all data"
-              description="Sessions, calls, pages and files are deleted for good. Members lose access at once."
-            >
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setDestroyOpen(true)}
-                className="border-sol-red/60 text-sol-red hover:bg-sol-red/10 hover:text-sol-red"
-                data-destroy-team
-              >
-                Delete team and data
-              </Button>
-            </SettingsRow>
-          ) : (
-            <SettingsRow
-              label="Delete this team"
-              description={membersUnknown
-                ? "Every member loses access the moment you confirm."
-                : memberCount === 1
-                ? "You are the only member. The team ends the moment you confirm."
-                : `${memberCount} members lose access the moment you confirm.`}
-            >
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setDeleteOpen(true)}
-                className="border-sol-red/60 text-sol-red hover:bg-sol-red/10 hover:text-sol-red"
-              >
-                Delete team
-              </Button>
-            </SettingsRow>
-          )}
-        </SettingsSection>
-      )}
-
-      {destroyOpen && (
+      {deleteOpen && (
         <SwitchReview
-          ledger={destroyTeamLedger({ team: team.name, preview: destroyPreview })}
-          onClose={() => setDestroyOpen(false)}
-          onConfirm={() => void handleDestroyTeam()}
+          ledger={regulated
+            ? destroyTeamLedger({ team: team.name, preview: destroyPreview })
+            : deleteTeamLedger({ team: team.name, members: membersUnknown ? undefined : memberCount, landsIn, admin: isAdmin })}
+          onClose={() => setDeleteOpen(false)}
+          onConfirm={handleDeleteTeam}
         />
       )}
-
-      <Dialog open={deleteOpen} onOpenChange={(open) => { if (!open) closeDelete(); }}>
-        <DialogContent className="bg-sol-bg border-sol-border">
-          <DialogHeader>
-            <DialogTitle className="text-sol-text">Delete {team.name}?</DialogTitle>
-            <DialogDescription className="text-sol-text-muted">
-              This ends the team for every member, now.
-            </DialogDescription>
-          </DialogHeader>
-          <ul className="space-y-1.5 text-sm text-sol-text-muted">
-            <li className="flex gap-2"><span className="text-sol-red">•</span>Every member loses access, and their workspace moves to another team or to personal.</li>
-            <li className="flex gap-2"><span className="text-sol-red">•</span>Sessions, tasks, docs and plans shared in this team stop being reachable. Personal work is untouched.</li>
-            <li className="flex gap-2"><span className="text-sol-red">•</span>Team chat and calls close, the invite link stops working, and the team&apos;s agent is retired.</li>
-          </ul>
-          <div className="space-y-1.5">
-            <label htmlFor="delete-team-confirm" className="block text-xs text-sol-text-muted">
-              Type <span className="font-mono text-sol-red">{team.name}</span> to confirm
-            </label>
-            <Input
-              id="delete-team-confirm"
-              value={deleteTyped}
-              onChange={(e) => setDeleteTyped(e.target.value)}
-              placeholder="Team name"
-              autoComplete="off"
-              spellCheck={false}
-              disabled={isDeleting}
-              onKeyDown={(e) => { if (e.key === "Enter" && deleteNameMatches) void handleDeleteTeam(); }}
-              className="bg-sol-bg border-sol-border text-sol-text"
-              autoFocus
-            />
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={closeDelete} disabled={isDeleting}>
-              Cancel
-            </Button>
-            <Button
-              onClick={handleDeleteTeam}
-              disabled={!deleteNameMatches || isDeleting}
-              variant="red"
-            >
-              {isDeleting ? "Deleting..." : "Delete team"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       <Dialog open={!!memberToRemove} onOpenChange={() => setMemberToRemove(null)}>
         <DialogContent className="bg-sol-bg border-sol-border">
