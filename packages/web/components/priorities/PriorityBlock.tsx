@@ -51,7 +51,7 @@ const lowerHalf = (e: DragEvent<HTMLElement>) => {
 };
 
 /** The rank in a faint orange ring, the size and weight of a Completed entry's node (timelineParts TimelineNode), in the rank's orange (PriorityRef's RankMark). */
-const RANK_BADGE = "inline-grid shrink-0 place-items-center rounded-full border border-sol-orange/45 bg-sol-bg px-[2px] text-mark font-semibold leading-none tabular-nums text-sol-orange";
+const RANK_BADGE = "inline-grid shrink-0 place-items-center rounded-full bg-sol-blue px-[2px] text-mark font-semibold leading-none tabular-nums text-sol-bg";
 const RANK_SIZE = { wide: "h-4 min-w-4", phone: "h-3.5 min-w-3.5" } as const;
 
 
