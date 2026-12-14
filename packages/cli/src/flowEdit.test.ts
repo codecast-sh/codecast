@@ -22,7 +22,7 @@ const flowFile = (root: string) => fs.readFileSync(path.join(root, ".codecast/fl
 describe("cast flow edit change", () => {
   test("a station added before the review on codecast's own flow runs on the way a fix that changed nothing takes", () => {
     const own = path.resolve(import.meta.dir, "../../../.codecast/flows");
-    const root = repo(Object.fromEntries(["change.cast", "change/local_ci_fix.md", "change/local_ci.sh", "change/edits_ci.sh"].map((f) => [`.codecast/flows/${f}`, fs.readFileSync(path.join(own, f), "utf8")])));
+    const root = repo(Object.fromEntries(["change.cast", "change/local_ci_fix.md", "change/local_ci.sh"].map((f) => [`.codecast/flows/${f}`, fs.readFileSync(path.join(own, f), "utf8")])));
     edit(root, { op: "add", station: "lint", before: "direct_review", run: "bun run lint" });
     const g = parseWorkflowFile(path.join(root, ".codecast/flows/change.cast"));
     const on = (id: string) => g.edges.filter((e) => e.from === id && !/failure/.test(e.condition ?? "")).map((e) => e.to);
