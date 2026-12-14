@@ -14,7 +14,7 @@
 import { deepStrictEqual } from "node:assert/strict";
 import type { Report, Workload } from "./harness";
 
-const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus"];
+const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus", "priorities-open"];
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
@@ -523,6 +523,20 @@ await test("priorities-focus", "j twice re-renders only the two priorities the f
       rendered: { PrioritiesView: 2, PriorityBlock: 3, ItemRow: 2, DayStrip: 0, HelpingOnStrip: 0 },
       mounted: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
     });
+  }
+});
+
+// Opening a session from /priorities (ct-111040): the click's own task
+// lays nothing out. Switching the tab to the conversation mounts a whole
+// transcript, which measures itself; done inside the click (the store write
+// wakes the tab stage synchronously, and the conversation route's redirect to
+// the inbox runs in the same flush), that layout is forced while the person
+// waits on their click: 90-250 ms of it per click in the recording behind the
+// task. The conversation still opens; it does its measuring after the click.
+await test("priorities-open", "opening a session from /priorities forces no layout inside the click", async () => {
+  await setup("priorities-open");
+  for (const r of await twice()) {
+    expect({ layoutReadsInClick: r.counts.layoutReadsInClick, where: r.detail.layoutReadsInClick.slice(0, 12) }).toEqual({ layoutReadsInClick: 0, where: [] });
   }
 });
 

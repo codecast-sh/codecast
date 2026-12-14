@@ -7,7 +7,7 @@ import type { useInboxStore } from "../store/inboxStore";
 import type { Report } from "./harness";
 import { freezeCoarseClocks, frozenTicks } from "./clocks";
 
-export const PRIORITIES_WORKLOADS = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus"] as const;
+export const PRIORITIES_WORKLOADS = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus", "priorities-open"] as const;
 export type PrioritiesWorkload = (typeof PRIORITIES_WORKLOADS)[number];
 type Bench = { run: () => Promise<Report>; reset: () => Promise<void> };
 
@@ -30,6 +30,10 @@ export type Lent = {
   /** Stops measure() walking the page for shadow roots. */
   skipShadowScan: () => void;
   inboxPanel: (modern?: boolean) => Promise<{ show: () => Promise<void> }>;
+  /** Every layout read counted since the process started (measure() resets only its own list). */
+  layoutReadsSoFar: () => string[];
+  /** Seeds a conversation's cached transcript. */
+  seedMessages: (id: string, n: number) => void;
 };
 
 // A workload may answer some queries by function name (the /priorities
@@ -174,6 +178,7 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
   const host = h.mount();
   const drawn = () => host.querySelectorAll("li[data-priority]").length;
   const expected = world.rows.filter((r) => r.status === "active").length;
+  if (mode === "priorities-open") return setupPrioritiesOpen(h, { host, drawn, expected, linked: convId(1) });
   const show = async () => {
     await h.render(mode === "priorities-focus" ? <ShortcutProvider><PrioritiesPage /></ShortcutProvider> : <PrioritiesPage />);
     await until(() => drawn() === expected && !!host.querySelector(`[data-section="${PRI_SPACES[0]}"]`), "every active priority to draw");
@@ -347,4 +352,66 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
     }
   }
   throw new Error(`perf harness: no /priorities workload ${mode}`);
+}
+
+// Opening a session from /priorities (ct-111040): the real tab shell
+// (TabContent, its route panes, the conversation route and the inbox it hands
+// off to) with the active tab on /priorities, every linked session's
+// transcript cached. A run clicks a session line on the page and waits until
+// the conversation is drawn; reset goes back to /priorities.
+// What it holds is where the work lands, not only what it costs: a click's
+// own task (its listeners and the microtasks after them, what a browser's
+// long-animation-frame entry attributes to `DIV#root.onclick`) must lay out
+// nothing. Reads counted between the click and a setImmediate queued before
+// it (it runs once that task's microtasks have drained, before anything the
+// task scheduled for later) were in the click. In the recording behind
+// ct-111040 they were 90-250 ms of forced layout per click, 284-696 ms of
+// blocked main thread.
+async function setupPrioritiesOpen(h: Lent, page: { host: HTMLElement; drawn: () => number; expected: number; linked: string }): Promise<Bench> {
+  const { w, act, useInboxStore, measure, settle, until } = h;
+  const { host, drawn, expected } = page;
+  const { TabContent } = await import("../components/TabContent");
+  const { tabNavigate } = await import("../src/compat/tabRouting");
+  // Every session the page links has its transcript cached, as a warm app has the ones it shows.
+  for (const id of Object.keys(useInboxStore.getState().sessions).slice(0, 300)) h.seedMessages(id, 60);
+  await act(async () => { useInboxStore.setState({ tabs: [{ id: "tab_perf", path: "/priorities", title: "Priorities" }], activeTabId: "tab_perf" } as any); });
+  w.history.replaceState(null, "", "/priorities");
+  await h.render(<TabContent />);
+  const onPriorities = async () => {
+    await until(() => drawn() === expected, "every active priority to draw");
+    await settle();
+  };
+  await onPriorities();
+  const lines = () => [...host.querySelectorAll<HTMLAnchorElement>('[data-tab-id] a[href^="/conversation/"]')];
+  // The cached transcript's last answer (harness messages(): "Last line of answer 59 in <id's last six>").
+  const conversationShown = (id: string) => !!host.querySelector("[data-tab-id]")?.textContent?.includes(`Last line of answer 59 in ${id.slice(-6)}`);
+  let k = 0;
+  const open = async (record: boolean) => {
+    const link = lines()[(k++ * 7) % lines().length];
+    if (!link) throw new Error("perf harness: /priorities drew no session line");
+    const id = link.getAttribute("href")!.split("/").pop()!.split("?")[0];
+    const before = h.layoutReadsSoFar().length;
+    // Queued before the click, so it runs right after the click's task (and its microtasks) ends.
+    const clickTaskOver = new Promise<number>((r) => setImmediate(() => r(h.layoutReadsSoFar().length)));
+    link.dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true, button: 0, detail: 1 }));
+    const after = await clickTaskOver;
+    const inClick = h.layoutReadsSoFar().slice(before, after);
+    await until(() => conversationShown(id), `the conversation ${id} to open`);
+    await settle();
+    return record ? { inClick, id } : null;
+  };
+  const back = async () => { await act(async () => { tabNavigate("/priorities", "push"); }); await onPriorities(); };
+  // The first open loads the conversation route's lazy pieces; runs measure a warm app.
+  await open(false);
+  await back();
+  return {
+    run: async () => {
+      let inClick: string[] = [];
+      const r = await measure(async () => { inClick = (await open(true))!.inClick; });
+      r.counts.layoutReadsInClick = inClick.length;
+      r.detail.layoutReadsInClick = [...new Set(inClick)];
+      return r;
+    },
+    reset: back,
+  };
 }
