@@ -349,6 +349,23 @@ describe("ct-110184 review fixes", () => {
     expect(serving).toBeDefined();
   });
 
+  test("binding refuses a plan of another workspace from the priority's own session, and a team plan from a private session that is no priority's", async () => {
+    const w = await world();
+    await w.seat(w.p1, "jx7pri1");
+    await w.t.run(async (ctx: any) => {
+      const beta = await ctx.db.insert("teams", { name: "Beta", created_at: NOW });
+      await ctx.db.insert("team_memberships", { user_id: w.ada, team_id: beta, role: "member", joined_at: 1 });
+      await ctx.db.insert("plans", { user_id: w.ada, workspace: `team:${beta}`, team_id: beta, short_id: "pl-7", title: "Beta's", status: "active", source: "agent", created_at: NOW, updated_at: NOW } as any);
+      // A team plan from before the stored workspace key: its team decides.
+      await ctx.db.insert("plans", { user_id: w.ada, team_id: w.acme, short_id: "pl-8", title: "Acme's", status: "active", source: "agent", created_at: NOW, updated_at: NOW } as any);
+    });
+    await w.conv("jx7priv");
+    const bind = (short_id: string, session: string) => w.t.mutation((api as any).plans.bindSession, { api_token: ADA, short_id, conversation_id: `uuid-${session}` });
+    await expect(bind("pl-7", "jx7pri1")).rejects.toThrow(/another workspace/);
+    await expect(bind("pl-8", "jx7priv")).rejects.toThrow(/another workspace/);
+    expect((await w.get(w.p1)).plan_id).toBeUndefined();
+  });
+
   test("a server wake skips a priority that is asleep, set aside or done: the note is written, nothing is delivered", async () => {
     for (const patch of [{ snoozed_until: NOW + DAY }, { status: "set_aside" }, { status: "done", done_at: NOW }]) {
       const w = await world();

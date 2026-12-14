@@ -166,8 +166,12 @@ export const priorityTables = {
     repeats: v.optional(v.boolean()),
     /** A run of the pair's first catch-up: spent from PRIORITY_PASS_FIRST_USD, never from the daily ceiling. */
     catch_up: v.optional(v.boolean()),
+    /** A call listener's run: the call it listened to. One per call and person, however often the call's summary lands. */
+    transcript_id: v.optional(v.id("transcripts")),
   })
     .index("by_user_workspace_started", ["user_id", "workspace", "started_at"])
+    // Whether the listener already ran on a call for a person (priorityListener reserveListen).
+    .index("by_transcript_user", ["transcript_id", "user_id"])
     // Whether a pair has finished an ok run (priorityPassRun hasOkRun): one indexed read, however many runs it has.
     .index("by_user_workspace_status", ["user_id", "workspace", "status"]),
 
