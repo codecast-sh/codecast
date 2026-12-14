@@ -2,15 +2,17 @@ import { internalMutation, mutation } from "./functions";
 import type { MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
-import { bumpWindow } from "./ipRateLimit";
+import { bumpWindow, windowSpent } from "./ipRateLimit";
 import { sessionLabel } from "./lib/decisionRing";
-import { AGENT_NOTICE_PER_WINDOW, AGENT_NOTICE_WINDOW_MS, checkAgentNotice } from "@codecast/shared/contracts";
+import { AGENT_NOTICE_PER_WINDOW, AGENT_NOTICE_USER_PER_WINDOW, AGENT_NOTICE_WINDOW_MS, checkAgentNotice } from "@codecast/shared/contracts";
 import { v, type ObjectType } from "convex/values";
 import { commentIdValidator } from "./lib/conversationCommentRows";
 import { enqueuePush } from "./pushRouter";
 import { isTeamMember } from "./privacy";
 import { ENTITY_TYPE, NOTIFICATION_TYPE } from "./lib/notificationTypes";
 import { isEphemeralTask } from "./lib/taskExecution";
+import { projectNameOf, pushesStrippedFor, stripPushContent } from "./lib/pushPrivacy";
+import { buildExpoPushMessage, EXPO_PUSH_MESSAGE_MAX_BYTES, expoPushMessageBytes } from "./lib/expoPushMessage";
 import { sessionNotifyLevel } from "./lib/sessionWatch";
 import { decisionPushOn, sessionIdleOn } from "@codecast/shared/contracts";
 
@@ -252,6 +254,24 @@ const EMIT_ARGS = {
   time_sensitive: v.optional(v.boolean()),
 };
 
+function notificationPushData(args: ObjectType<typeof EMIT_ARGS>): Record<string, any> {
+  return {
+    entity_type: args.entity_type,
+    entity_id: args.entity_id,
+    conversationId: args.conversation_id,
+    decision_id: args.decision_id,
+    type: args.event_type,
+    link: args.link,
+    // Chat taps route on these ids: mobile opens /chat/<channelId>,
+    // or the thread screen when threadRootId is present — a reply's
+    // words live in the thread, so that is where the tap must land.
+    channelId: args.entity_type === "chat_channel" ? args.entity_id : undefined,
+    messageId: args.chat_message_id,
+    threadRootId: args.chat_thread_root_id,
+    ...(args.time_sensitive ? { timeSensitive: true } : {}),
+  };
+}
+
 // The one fan-out. Callable inside a mutation's own transaction, so a
 // caller with a plain ctx (sessionDecisions) notifies without a nested
 // runMutation.
@@ -369,21 +389,7 @@ export async function emitNotification(ctx: MutationCtx, args: ObjectType<typeof
         title: actorName,
         subtitle: args.push_subtitle,
         body: args.push_body ?? args.message,
-        data: {
-          entity_type: args.entity_type,
-          entity_id: args.entity_id,
-          conversationId: args.conversation_id,
-          decision_id: args.decision_id,
-          type: args.event_type,
-          link: args.link,
-          // Chat taps route on these ids: mobile opens /chat/<channelId>,
-          // or the thread screen when threadRootId is present — a reply's
-          // words live in the thread, so that is where the tap must land.
-          channelId: args.entity_type === "chat_channel" ? args.entity_id : undefined,
-          messageId: args.chat_message_id,
-          threadRootId: args.chat_thread_root_id,
-          ...(args.time_sensitive ? { timeSensitive: true } : {}),
-        },
+        data: notificationPushData(args),
       });
     }
   }
@@ -399,6 +405,51 @@ export const emit = internalMutation({
 // ── An agent alerts its own person (`cast alert`) ───────────────────────────
 
 export type AgentNoticeResult = { ok: true; delivered: boolean } | { ok: false; error: string };
+
+// The ring stamp is minted only when the outbox flushes. Reserve the largest
+// real values here so accepting an alert cannot depend on a short early seq.
+const AGENT_NOTICE_RING_HEADROOM = {
+  notificationSeq: Number.MAX_SAFE_INTEGER,
+  notificationEpoch: "00000000-0000-0000-0000-000000000000",
+  notificationKey: `00000000-0000-0000-0000-000000000000.${Number.MAX_SAFE_INTEGER}`,
+};
+
+/** The exact single-push wire shape, with delivery-time headroom, for preflight and boundary tests. */
+export function agentNoticeExpoMessage(opts: {
+  pushToken?: string;
+  sessionLabel: string;
+  title: string;
+  body: string;
+  link?: string;
+  urgent?: boolean;
+  conversationId: string;
+  project: string | null;
+  strip: boolean;
+}): Record<string, any> {
+  const data = {
+    ...notificationPushData({
+      event_type: "agent_notice",
+      entity_type: "conversation",
+      entity_id: opts.conversationId,
+      conversation_id: opts.conversationId,
+      link: opts.link,
+      time_sensitive: opts.urgent,
+    } as ObjectType<typeof EMIT_ARGS>),
+    ...AGENT_NOTICE_RING_HEADROOM,
+  };
+  const content = {
+    title: opts.sessionLabel,
+    subtitle: opts.body ? opts.title : undefined,
+    body: opts.body || opts.title,
+    data,
+  };
+  return buildExpoPushMessage({
+    push_token: opts.pushToken ?? "",
+    ...content,
+    interruption_level: opts.urgent ? "time-sensitive" : undefined,
+    badge: 99,
+  }, opts.strip ? stripPushContent(content, opts.project) : content);
+}
 
 /**
  * An agent's alert to the person who owns its session, and only to them: there
@@ -424,24 +475,61 @@ export async function agentNoticeCore(
   }
   const owner = await ctx.db.get(conv.user_id);
   if (!owner || owner.is_bot) return { ok: false, error: "This session runs as an agent account, so it has no person to alert" };
-  const spent = await bumpWindow(ctx.db, `agent-notice:conversation:${conv._id}`, AGENT_NOTICE_PER_WINDOW, AGENT_NOTICE_WINDOW_MS);
-  if (!spent.ok) {
-    const minutes = Math.max(1, Math.ceil((spent.retry_after_ms ?? AGENT_NOTICE_WINDOW_MS) / 60_000));
+  const message = checked.body ? `${checked.title}: ${checked.body}` : checked.title;
+  const duplicate = (await ctx.db
+    .query("notifications")
+    .withIndex("by_recipient_conversation", (q: any) =>
+      q.eq("recipient_user_id", conv.user_id).eq("conversation_id", conv._id))
+    .collect()).find((n: any) => n.type === "agent_notice" && !n.read && n.message === message);
+  if (duplicate) return { ok: true, delivered: true };
+
+  const label = sessionLabel(conv);
+  const bytes = expoPushMessageBytes(agentNoticeExpoMessage({
+    pushToken: owner.push_token,
+    sessionLabel: label,
+    title: checked.title,
+    body: checked.body,
+    link: checked.link,
+    urgent: args.urgent,
+    conversationId: String(conv._id),
+    project: projectNameOf(conv.project_path),
+    strip: await pushesStrippedFor(ctx, owner._id),
+  }));
+  if (bytes > EXPO_PUSH_MESSAGE_MAX_BYTES) {
+    return { ok: false, error: `The alert, link and session name are too large for a phone push (${bytes} UTF-8 bytes; maximum ${EXPO_PUSH_MESSAGE_MAX_BYTES}); shorten them or leave it in the session` };
+  }
+
+  const userBudgetKey = `agent-notice:user:${userId}`;
+  const conversationBudgetKey = `agent-notice:conversation:${conv._id}`;
+  // Preflight writes nothing: a refusal, a muted recipient and an idempotent
+  // repeat must leave both windows exactly as they were.
+  const userWait = await windowSpent(ctx.db, userBudgetKey, AGENT_NOTICE_USER_PER_WINDOW, AGENT_NOTICE_WINDOW_MS);
+  if (userWait !== null) {
+    const minutes = Math.max(1, Math.ceil(userWait / 60_000));
+    return { ok: false, error: `Your sessions have sent ${AGENT_NOTICE_USER_PER_WINDOW} alerts in ${AGENT_NOTICE_WINDOW_MS / 60_000} minutes; try again in ${minutes} minute${minutes === 1 ? "" : "s"}, or leave it in the session` };
+  }
+  const conversationWait = await windowSpent(ctx.db, conversationBudgetKey, AGENT_NOTICE_PER_WINDOW, AGENT_NOTICE_WINDOW_MS);
+  if (conversationWait !== null) {
+    const minutes = Math.max(1, Math.ceil(conversationWait / 60_000));
     return { ok: false, error: `This session has sent ${AGENT_NOTICE_PER_WINDOW} alerts in ${AGENT_NOTICE_WINDOW_MS / 60_000} minutes; try again in ${minutes} minute${minutes === 1 ? "" : "s"}, or leave it in the session` };
   }
   const { notified } = await emitNotification(ctx, {
     event_type: "agent_notice",
-    actor_name: sessionLabel(conv),
+    actor_name: label,
     entity_type: "conversation",
     entity_id: String(conv._id),
     conversation_id: conv._id,
     direct_recipient_id: conv.user_id,
-    message: checked.body ? `${checked.title}: ${checked.body}` : checked.title,
+    message,
     push_subtitle: checked.body ? checked.title : undefined,
     push_body: checked.body || checked.title,
     ...(checked.link ? { link: checked.link } : {}),
     ...(args.urgent ? { time_sensitive: true } : {}),
   });
+  if (notified > 0) {
+    await bumpWindow(ctx.db, userBudgetKey, AGENT_NOTICE_USER_PER_WINDOW, AGENT_NOTICE_WINDOW_MS);
+    await bumpWindow(ctx.db, conversationBudgetKey, AGENT_NOTICE_PER_WINDOW, AGENT_NOTICE_WINDOW_MS);
+  }
   return { ok: true, delivered: notified > 0 };
 }
 

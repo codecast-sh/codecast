@@ -519,12 +519,6 @@ export const INDIVIDUAL_PUSH_TYPES: ReadonlySet<string> = new Set([
   "decision_assigned",
 ]);
 
-/**
- * What one flush sends, in order: the newest three unique questions on their
- * own pushes, oldest first, then older questions and everything else folded
- * into one. Two questions of one type about the same thing (one session asking
- * for permission twice inside the window) are one push, the newer.
- */
 const DECISION_EVENT_PUSH_TYPES: ReadonlySet<string> = new Set([
   "decision_passed",
   "decision_escalated",
@@ -533,6 +527,12 @@ const DECISION_EVENT_PUSH_TYPES: ReadonlySet<string> = new Set([
 
 export type PlannedPushBatch<T> = { rows: T[]; aggregate: boolean };
 
+/**
+ * What one flush sends, in order: the newest three unique questions on their
+ * own pushes, oldest first, then older questions and everything else folded
+ * into one. Two questions of one type about the same thing (one session asking
+ * for permission twice inside the window) are one push, the newer.
+ */
 export function planPushBatches<T extends { type?: string; created_at?: number; data?: any }>(rows: T[]): PlannedPushBatch<T>[] {
   const questions = new Map<string, T>();
   const rest: T[] = [];

@@ -10,6 +10,8 @@ export const AGENT_NOTICE_BODY_MAX = 1_000;
 export const AGENT_NOTICE_LINK_MAX = 2_000;
 /** Alerts one session may send inside one window. */
 export const AGENT_NOTICE_PER_WINDOW = 5;
+/** Alerts one person may receive across all their sessions inside one window. */
+export const AGENT_NOTICE_USER_PER_WINDOW = 20;
 export const AGENT_NOTICE_WINDOW_MS = 10 * 60_000;
 
 export type AgentNoticeCheck =
