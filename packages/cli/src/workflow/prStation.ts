@@ -29,12 +29,18 @@ export type PrRecord = {
 /** The reviewer's ship on a head, as the server recorded it for the run's attempt: what a round on that head reuses. */
 export type StandingReview = { verdict: "ship"; head_sha: string };
 
+/**
+ * A person's approval of a CI edit as the server reads it: `card` the approval read (absent when none was ever given),
+ * `head_sha` the head it was asked on, `grown` the CI files the change edits now that it did not then.
+ */
+export type CiApproval = { held: boolean; why: string; card?: string; head_sha?: string; grown?: string[] };
+
 /** What the server holds for the run's current attempt (`/cli/workflow-runs/merge-proof`): the review Merge clears on. */
 export type MergeProof = {
   review: { verdict: string; head_sha: string } | null;
   rebases?: RebaseLink[];
-  /** A person answered Ship on one of the run's own cards in this attempt (what Merge needs for a change to CI). */
-  ci_shipped?: boolean;
+  /** Whether a person's approval of a CI edit on the run's task holds for this change (convex lib/ciApproval.ts). */
+  ci_held?: CiApproval;
 };
 
 /** `new_round`: origin's branch moved by someone other than the run's stations, so the round's review no longer stands. */

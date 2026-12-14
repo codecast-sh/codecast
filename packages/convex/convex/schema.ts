@@ -5719,6 +5719,9 @@ export default defineSchema({
     // the node that asked. finalizeAnswer resumes the run.
     workflow_run_id: v.optional(v.id("workflow_runs")),
     gate_node_id: v.optional(v.string()),
+    // The gate asked it about a change that edits CI (lib/ciApproval.ts): the head CI judged and the CI files it edits
+    // (absent when the CI station could not read them). A person's Ship on it holds for the task until its change merges.
+    ci_edit: v.optional(v.object({ head_sha: v.string(), files: v.optional(v.array(v.string())) })),
     // What a person's Ship on this card approves (changeApprovals.ts): the run's pull request, the judged diff's key
     // and its judged files as they stood when it was asked. Absent when the run had no pull request yet.
     // whole_key: the run's card also approves the whole diff it showed, which covers a mechanism.
@@ -9114,8 +9117,9 @@ export default defineSchema({
     merge_cleared: v.optional(v.object({ at: v.number(), node_id: v.string(), why: v.string(), by: v.id("users"), attempt: v.number() })),
     // The CI station's verdict as it reported it from its own running node (orgLineMerge.recordCiVerdict): green or
     // not on which pull-request head, in which attempt. A clearance to land needs a green one on the head it merges.
-    // `ci_changed`: the pull request edits CI's own config, so a clearance also needs a person's Ship on the run's card.
-    ci_verdict: v.optional(v.object({ node_id: v.string(), green: v.boolean(), head_sha: v.string(), ci_changed: v.optional(v.boolean()), at: v.number(), attempt: v.number() })),
+    // `ci_changed`: the pull request edits CI's own config, so a clearance also needs a person's approval that holds for
+    // it (lib/ciApproval.ts); `ci_files`: the CI files it edits, absent when the station could not read them.
+    ci_verdict: v.optional(v.object({ node_id: v.string(), green: v.boolean(), head_sha: v.string(), ci_changed: v.optional(v.boolean()), ci_files: v.optional(v.array(v.string())), at: v.number(), attempt: v.number() })),
     // The reviewer's verdict as its own session reported it (orgLineMerge.recordReviewVerdict): on which head, in which round.
     // `mechanism`: the reviewer's answer to whether the change is a mechanism (UL5); absent is not said.
     review_verdict: v.optional(v.object({ node_id: v.string(), verdict: v.string(), head_sha: v.string(), round: v.optional(v.string()), mechanism: v.optional(v.boolean()), at: v.number(), attempt: v.number() })),
