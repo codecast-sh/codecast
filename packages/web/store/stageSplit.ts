@@ -78,8 +78,9 @@ export function findLeaf(root: StageNode | null | undefined, id: string): StageL
  *  alone, the store and the URL moved while the pane kept its old session.
  *  Navigation alone calls this; a close or a cleared selection leaves a pane
  *  on its own session. A session the store lacks takes the inbox spelling,
- *  since only the inbox loads a row by id (pendingNavigateId). Returns `tabs`
- *  itself when nothing moves, so the caller's write is a no-op. */
+ *  since only the inbox loads a row by id (pendingNavigateId). A pane already
+ *  showing the session is focused instead of doubled (as lib/stage showInPane
+ *  does). Returns `tabs` itself when nothing moves: the write is a no-op. */
 export function followSessionPane<T extends { id: string; path: string; layout?: StageNode; focusedLeafId?: string }>(
   tabs: T[],
   activeTabId: string | null,
@@ -90,8 +91,11 @@ export function followSessionPane<T extends { id: string; path: string; layout?:
   const shown = tab && directConversationId(tab.path);
   if (!tab || !shown || shown === id || !tab.layout || !tab.focusedLeafId) return tabs;
   if (findLeaf(tab.layout, tab.focusedLeafId)?.pinned) return tabs;
-  const path = tabSafePath(cached ? `/conversation/${id}` : `/inbox?s=${id}`);
-  const moved = { ...tab, path, layout: setLeafPath(tab.layout, tab.focusedLeafId, path) };
+  const existing = leavesOf(tab.layout).find((l) => directConversationId(l.path) === id);
+  const path = existing?.path ?? tabSafePath(cached ? `/conversation/${id}` : `/inbox?s=${id}`);
+  const moved = existing
+    ? { ...tab, path, focusedLeafId: existing.id }
+    : { ...tab, path, layout: setLeafPath(tab.layout, tab.focusedLeafId, path) };
   return tabs.map((t) => (t === tab ? moved : t));
 }
 

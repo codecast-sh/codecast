@@ -213,6 +213,17 @@ describe("a focused session pane follows navigation", () => {
     expect(panePath()).toBe(`/conversation/${A}`);
   });
 
+  it("a deep link to a session another pane shows focuses that pane instead of doubling it", () => {
+    split({ path: `/conversation/${A}` }, A);
+    state().stageInsertLeaf({ leafId: "pane" }, "right", `/conversation/${B}`);
+    const other = leavesOf(activeTab().layout!).find((l) => l.path === `/conversation/${B}`)!;
+    state().stageFocusLeaf("pane");
+    state().navigateToSession(B, "deeplink");
+    expect(panePath()).toBe(`/conversation/${A}`);
+    expect(activeTab().focusedLeafId).toBe(other.id);
+    expect(activeTab().path).toBe(`/conversation/${B}`);
+  });
+
   // A pane usually opens without moving the selection (drag, open beside), so
   // the selection can be another session while the pane shows its own.
   it("closing a session or clearing the selection leaves the pane alone", () => {
