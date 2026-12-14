@@ -140,7 +140,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
         </div>
       </header>
 
-      {/* Its goal whole, condition by condition (the list's goal line holds one line of it); "No goal yet" while none is written. */}
+      {/* Its goal whole, condition by condition (the list's goal line holds one line of it); "No goal agreed yet" while none is written. */}
       {row.session_run && <GoalSection goal={row.done_when} />}
 
       <section data-ten-days className="mt-4">
@@ -185,7 +185,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
   );
 }
 
-/** The goal: its conditions as a quiet list under a small heading, or "No goal yet" beside the dashed flag. */
+/** The goal: its conditions as a quiet list under a small heading, or "No goal agreed yet" beside the dashed flag. */
 function GoalSection({ goal }: { goal: string | undefined }) {
   const parts = goal?.trim() ? goalParts(goal) : [];
   return (
@@ -195,7 +195,7 @@ function GoalSection({ goal }: { goal: string | undefined }) {
         Goal
       </h2>
       {parts.length === 0 ? (
-        <p data-goal-empty className="text-ui text-sol-text-dim">No goal yet</p>
+        <p data-goal-empty className="text-ui text-sol-text-dim">No goal agreed yet</p>
       ) : parts.length === 1 ? (
         <p data-goal-part className="max-w-[72ch] whitespace-pre-wrap break-words text-ui leading-5 text-sol-text-muted">{parts[0]}</p>
       ) : (

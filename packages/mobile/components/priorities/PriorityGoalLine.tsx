@@ -1,7 +1,7 @@
 // The phone's twin of web components/priorities/PriorityGoalLine (design doc
 // pl-1202): under the title of a priority its session runs, its goal on one
 // line, led by its own glyph (web GoalGlyph, drawn natively), a flag, dashed
-// with "No goal yet" while none is written; opening the priority's screen,
+// with "No goal agreed yet" while none is written; opening the priority's screen,
 // which holds the goal whole. It never draws the session's state: the session
 // shows among the work while it needs you (web lib/priorityList workModel).
 // And the priority screen's Goal section and Open session. Every press opens
@@ -37,16 +37,16 @@ export function PriorityGoalLine({ row }: { row: Pick<PriorityRow, 'short_id' | 
       onPress={() => router.push(`/priority/${row.short_id}` as never)}
       activeOpacity={0.6}
       accessibilityRole="link"
-      accessibilityLabel={goal ? `Goal: ${goal}. Opens the priority` : 'No goal yet. Opens the priority'}
+      accessibilityLabel={goal ? `Goal: ${goal}. Opens the priority` : 'No goal agreed yet. Opens the priority'}
       testID={`priorities-goal-line-${row.short_id}`}
     >
       <RNView style={styles.mark}><GoalMark defined={!!goal} size={13} testID={goal ? 'priorities-goal' : 'priorities-no-goal'} /></RNView>
-      <RNText style={[styles.text, { color: goal ? Theme.textMuted : Theme.textDim }]} numberOfLines={1}>{goal || 'No goal yet'}</RNText>
+      <RNText style={[styles.text, { color: goal ? Theme.textMuted : Theme.textDim }]} numberOfLines={1}>{goal || 'No goal agreed yet'}</RNText>
     </TouchableOpacity>
   );
 }
 
-/** The priority screen's Goal: a small heading, then its conditions as a quiet list, or "No goal yet". */
+/** The priority screen's Goal: a small heading, then its conditions as a quiet list, or "No goal agreed yet". */
 export function GoalSection({ goal }: { goal: string | undefined }) {
   const parts = goal?.trim() ? goalParts(goal) : [];
   return (
@@ -55,7 +55,7 @@ export function GoalSection({ goal }: { goal: string | undefined }) {
         <GoalMark defined={parts.length > 0} size={11} />
         <RNText style={styles.headText}>GOAL</RNText>
       </RNView>
-      {parts.length === 0 ? <RNText style={styles.empty} testID="priority-goal-empty">No goal yet</RNText> : null}
+      {parts.length === 0 ? <RNText style={styles.empty} testID="priority-goal-empty">No goal agreed yet</RNText> : null}
       {parts.length === 1 ? <RNText style={styles.part} testID="priority-goal-part">{parts[0]}</RNText> : null}
       {parts.length > 1 ? parts.map((p, i) => (
         <RNView key={i} style={styles.bulleted}>

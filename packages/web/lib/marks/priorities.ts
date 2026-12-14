@@ -10,5 +10,5 @@ const mark = (id: string, name: string, meaning: string, oneGlyph?: true): MarkD
 export const priorityMarks: MarkDef[] = [
   mark("ten_days", "Last 10 days", "Messages typed each day; outlined is today", true),
   mark("goal", "Goal", "What done means for a priority its session runs"),
-  mark("no_goal", "No goal yet", "Its session has not written what done means"),
+  mark("no_goal", "No goal agreed yet", "Its session has not written what done means"),
 ];

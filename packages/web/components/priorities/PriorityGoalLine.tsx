@@ -22,7 +22,7 @@ export function PriorityGoalLine({ row }: { row: Pick<PriorityRow, "short_id" | 
       <span className="flex h-5 w-4 shrink-0 items-center justify-center">
         <Mark id={goal ? "priority.goal" : "priority.no_goal"} labeled={!goal}><GoalGlyph defined={!!goal} className="size-3.5 text-sol-text-dim" /></Mark>
       </span>
-      <span data-goal-text title={goal} className="min-w-0 truncate">{goal || "No goal yet"}</span>
+      <span data-goal-text title={goal} className="min-w-0 truncate">{goal || "No goal agreed yet"}</span>
     </Link>
   );
 }

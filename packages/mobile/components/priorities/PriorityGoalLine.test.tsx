@@ -1,7 +1,7 @@
 // A priority its own session runs, on the phone (design doc pl-1202;
 // ct-110189, ct-110988), drawn over host stand-ins for React Native: its goal
 // line, one line led by its own flag (never the session's state), dashed with
-// "No goal yet" while none is written, opening the priority's screen, for its
+// "No goal agreed yet" while none is written, opening the priority's screen, for its
 // owner and a teammate alike; the priority screen's Goal section, condition
 // by condition; and its Open session, only when a session runs it for the
 // reader.
@@ -63,10 +63,10 @@ describe('the goal line', () => {
     expect(pushed).toEqual(['/priority/pri-1']);
   });
 
-  test('with no goal written: No goal yet beside the dashed flag, still opening the priority', () => {
+  test('with no goal written: No goal agreed yet beside the dashed flag, still opening the priority', () => {
     const r = render(<lines.PriorityGoalLine row={{ short_id: 'pri-1', session_run: true }} />);
     const [line] = byId(r.root, 'priorities-goal-line-pri-1');
-    expect(textOf(line)).toBe('No goal yet');
+    expect(textOf(line)).toBe('No goal agreed yet');
     expect(dashed(byId(r.root, 'priorities-no-goal')[0])).toBe(true);
     press(line);
     expect(pushed).toEqual(['/priority/pri-1']);
@@ -83,9 +83,9 @@ describe("the priority screen's Goal", () => {
     expect(byId(r.root, 'priority-goal-part').map(textOf)).toEqual(['Deploys run unwatched', 'evals run nightly', 'a red one says why']);
   });
 
-  test('says No goal yet while none is written', () => {
+  test('says No goal agreed yet while none is written', () => {
     const r = render(<lines.GoalSection goal={undefined} />);
-    expect(textOf(byId(r.root, 'priority-goal-empty')[0])).toBe('No goal yet');
+    expect(textOf(byId(r.root, 'priority-goal-empty')[0])).toBe('No goal agreed yet');
     expect(byId(r.root, 'priority-goal-part')).toHaveLength(0);
   });
 });
