@@ -165,6 +165,17 @@ describe("a commit's CI, run from its own ci.yml", () => {
 });
 
 describe("the pieces", () => {
+  test("a runner removes the temp HOME it made, and keeps one it was handed", () => {
+    const made = new LocalExecutor(config());
+    expect(existsSync(made.home)).toBe(true);
+    made.dispose();
+    expect(existsSync(made.home)).toBe(false);
+    const handed = mkdtempSync(path.join(os.tmpdir(), "castci-handed-"));
+    new LocalExecutor(config(), handed).dispose();
+    expect(existsSync(handed)).toBe(true);
+    rmSync(handed, { recursive: true, force: true });
+  });
+
   test("GITHUB_OUTPUT and GITHUB_ENV files, heredocs included", () => {
     expect(parseCommandFile("a=1\nb<<EOF\nx\ny\nEOF\nc=z=w\n")).toEqual({ a: "1", b: "x\ny", c: "z=w" });
   });

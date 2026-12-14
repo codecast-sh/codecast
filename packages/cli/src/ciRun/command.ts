@@ -251,7 +251,8 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
     const masker = new Masker((n) => !!config.secrets[n]?.public);
     const merged = { ...envSecrets(config), ...secrets };
     masker.addAll(merged);
-    const r = await runCommit({ ...base_, secrets: merged, executor: new LocalExecutor(config), masker, say: deps.log, onVerdict: () => void beat() });
+    const executor = new LocalExecutor(config);
+    const r = await runCommit({ ...base_, secrets: merged, executor, masker, say: deps.log, onVerdict: () => void beat() }).finally(() => executor.dispose());
     if (!r.triggered) { deps.log(`not run: ${r.why} (GitHub runs no CI for it either)`); rmSync(out, { recursive: true, force: true }); concluded("not_triggered"); return 0; }
     verdict = r.verdict;
   } else {

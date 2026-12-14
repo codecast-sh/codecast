@@ -436,9 +436,16 @@ export class LocalExecutor implements Executor {
   readonly home: string;
   readonly opt = null;
   readonly os: JobOs;
+  /** Whether this runner made its temp HOME, and so removes it in dispose(). */
+  private readonly ownsHome: boolean;
   constructor(readonly config: CiConfig, root?: string) {
+    this.ownsHome = !root;
     this.home = root ?? mkdtempSync(path.join(os.tmpdir(), "castci-home-"));
     this.os = process.platform === "darwin" ? "darwin" : "linux";
+  }
+  /** Removes the temp HOME this runner made (a few GB of tool caches per run), never one it was handed. */
+  dispose() {
+    if (this.ownsHome) rmSync(this.home, { recursive: true, force: true });
   }
   basePath() {
     return ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":");
