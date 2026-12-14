@@ -14,7 +14,8 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { type Ctx, OWN_SCAN_READ, type Priority, type Result, correctionOut, echo, owned } from "./priorityRead";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { appendCallItems } from "./lib/priorityCallItems";
-import { cancelNextLooks, mergeSessions, prioritySessionsOn, wakeOnRestore } from "./prioritySessions";
+import { cancelNextLooks, mergeSessions, wakeOnRestore } from "./prioritySessions";
+import { prioritySessionsOn } from "./lib/prioritySessionGate";
 import { internal } from "./_generated/api";
 
 /** Where the person moves a priority: a position (1 = first), or one up or down from where it shows. */

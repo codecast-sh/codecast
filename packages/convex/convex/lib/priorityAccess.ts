@@ -2,7 +2,8 @@
 //
 // A priority is readable by its owner, and by a teammate holding its
 // `workspace` key only while the owner lists their sessions to that team
-// (lib/prioritySessionVisibility, the one predicate the pass uses too), and
+// (lib/prioritySessionVisibility, the one predicate the pass uses too), or,
+// for one its priority session runs, while it links team work they may read, and
 // not while it needs a rewrite (prioritiesSchema needs_rewrite): its title and
 // summary may tell of a session gone from the team.
 
@@ -12,6 +13,7 @@ import { sessionVisibility, type SessionVisibility } from "./prioritySessionVisi
 import { teamOwnershipJudge } from "../sessionOwners";
 import type { PriorityLinkRef } from "@codecast/shared/contracts/priorities";
 import { refsOf } from "./priorityRefs";
+import { prioritySessionsOn } from "./prioritySessionGate";
 import type { Doc, Id } from "../_generated/dataModel";
 import { canReadCall } from "../callReads";
 
@@ -25,6 +27,8 @@ export const priorityWrittenAt = (p: Pick<Priority, "written_at" | "pass_at">): 
  * ones its row counts ("4+" past that).
  */
 export const TEAMMATE_SESSIONS = 4;
+/** A priority its session runs: the most of its links a teammate's judgment reads for team work it may see (judge). */
+export const TEAMMATE_REFS = 4;
 /** The viewer's co-owned sessions read in one go (Reader.owns); past it, one read per session judged. */
 const VIEWER_OWNED_READ = 500;
 /**
@@ -107,7 +111,9 @@ export type Reader = {
    * 0: neither a pass nor its session has written it, so its title and summary hold nothing
    * from the owner's sessions), or, in a team, sees at least one of the
    * owner's own newest TEAMMATE_SESSIONS sessions on it listed to that team
-   * (a teammate's session on it never counts). Judged once a call per priority, looking further back within the call's ACCESS_WIDEN_BUDGET.
+   * (a teammate's session on it never counts), or, for an owner in the
+   * priority-sessions rollout, one of its first TEAMMATE_REFS links is a task
+   * or plan in its team's workspace that they may read. Judged once a call per priority, looking further back within the call's ACCESS_WIDEN_BUDGET.
    * `narrow` reads TEAMMATE_SESSIONS + 1 sessions first instead of
    * ACCESS_SESSIONS_READ, for a rank judging a whole group (lib/priorityGroup
    * positionOf) whose sessions nothing else reads; the verdict is the same.
@@ -195,6 +201,10 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget
       if (owners.length >= TEAMMATE_SESSIONS || window.length < n) break;
     }
     for (const c of owners.slice(0, TEAMMATE_SESSIONS)) if (await vis.listedTo(c, ws.teamId)) return true;
+    // A priority its session runs (an owner in the rollout) is listed by its work too: its transcripts stay private, so
+    // a task or plan it links in its team's workspace, which the viewer may read, is the evidence.
+    if (!(await prioritySessionsOn(ctx, p))) return false;
+    for (const ref of refsOf(p).slice(0, TEAMMATE_REFS)) if (await refShown(ref, p.workspace)) return true;
     return false;
   };
   const canRead = (p: Priority, narrow = false) => {
@@ -208,8 +218,9 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget
   let refsLeft = opts.refBudget ?? Infinity;
   let refused = 0;
   const cutIds = new Set<string>();
-  const refShown = (ref: PriorityLinkRef) => {
-    const key = `${ref.kind}:${ref.id}`;
+  /** `workspace`: shown only when the task or plan is filed in that workspace (a priority's team work, judge). */
+  const refShown = (ref: PriorityLinkRef, workspace?: string) => {
+    const key = `${ref.kind}:${ref.id}:${workspace ?? ""}`;
     if (!shown.has(key)) {
       if (refsLeft <= 0) {
         refused++;
@@ -219,7 +230,7 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget
       shown.set(key, (async () => {
         const table = ref.kind === "task" ? "tasks" : "plans";
         const row = await ctx.db.query(table).withIndex("by_short_id", (q: any) => q.eq("short_id", ref.id)).first();
-        return !!row && authorizedFor(await accessStampFor(ctx, table, row), String(viewer), held);
+        return !!row && (workspace === undefined || row.workspace === workspace) && authorizedFor(await accessStampFor(ctx, table, row), String(viewer), held);
       })());
     }
     return shown.get(key)!;
