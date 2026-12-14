@@ -43,12 +43,13 @@ export function SessionStatusSlot({
   const { drawnInSplit: chipSays, workState } = useHeaderPlacement(conversationId);
   if (!verdict || !row || !conversationId) {
     const pill = chipSays ? null : <AgentStatusPill agentStatus={agentStatus} disconnected={disconnected} live={live} placed={workState} />;
-    if (!onStop) return pill;
+    // Stop is the pill's sibling, never its wrapper: a turn starting or ending
+    // then inserts one button rather than re-parenting the pill.
     return (
-      <span className="inline-flex items-center gap-1 flex-shrink-0">
+      <>
         {pill}
-        <button type="button" data-cc-header-stop onClick={onStop} title="Stop this turn" className={`${CHIP} border-sol-red/40 text-sol-red hover:bg-sol-red/10`}>Stop</button>
-      </span>
+        {onStop && <button type="button" data-cc-header-stop onClick={onStop} title="Stop this turn" className={`${CHIP} flex-shrink-0 border-sol-red/40 text-sol-red hover:bg-sol-red/10`}>Stop</button>}
+      </>
     );
   }
   const failed = verdict === "failed";

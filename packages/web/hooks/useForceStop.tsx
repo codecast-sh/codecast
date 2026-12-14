@@ -10,7 +10,7 @@ import { useState, type ReactNode } from "react";
 import { runningSubagents } from "../lib/runningSubagents";
 import { useInboxStore } from "../store/inboxStore";
 import { SwitchReview } from "../components/consequential/ConsequentialSwitch";
-import { forceStopLedger } from "../components/consequential/ledgers";
+import { forceStopLedger } from "../components/consequential/forceStopLedger";
 
 export function useForceStop(conversationId: string | undefined, o: { title: string; working: boolean }): { requestForceStop: () => void; forceStopDialog: ReactNode } {
   const [reviewing, setReviewing] = useState(false);

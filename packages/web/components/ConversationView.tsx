@@ -28,9 +28,9 @@ import { useDeferUntilSettled } from "../hooks/useDeferUntilSettled";
 import { msUntilInputQuiet, TYPING_QUIET_MS } from "../lib/inputQuiet";
 import { useShortcutContext, usePaneShortcutAction, isMac, hasOpenModal, withShortcut } from "../shortcuts";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
-import { composerAgentStatus, turnIsRunning, useManagedSessionFields, useSessionEscape } from "../hooks/useSessionComposerControls";
-import { useStopConfirm } from "../hooks/useStopConfirm";
-import { useForceStop } from "../hooks/useForceStop";
+import { composerAgentStatus, useManagedSessionFields, useSessionEscape } from "../hooks/useSessionComposerControls";
+import { useSessionStopControls } from "../hooks/useSessionStopControls";
+import { StopMenuItems } from "./conversation/StopMenuItems";
 import { useStorageImageUrls } from "../hooks/useStorageImageUrl";
 import { extractSessionImages, mergeSessionImages, type SessionImageEntry } from "../lib/sessionImages";
 import { isRemoteImageSrc } from "../lib/trustedImageOrigins";
@@ -169,7 +169,7 @@ import { askSideQuestion } from "../lib/sideAnswers";
 import { openSessionAtMessage } from "../lib/openSessionAtMessage";
 import type { MentionItem } from "./editor/MentionList";
 import { HeaderPinMenuItem } from "./anchor/AnchorPanel";
-import { Headphones, MessageSquare, CornerDownRight, Split, Workflow, Loader2, Bot, Forward, ArrowRightLeft, Cpu, FolderTree, ChevronLeft, Square, OctagonX } from "lucide-react";
+import { Headphones, MessageSquare, CornerDownRight, Split, Workflow, Loader2, Bot, Forward, ArrowRightLeft, Cpu, FolderTree, ChevronLeft } from "lucide-react";
 import { openInEditor } from "../lib/filesPane";
 import { openForwardToChat } from "../lib/forwardToChat";
 import { useCallsAvailable, useTeamFeature } from "../lib/teamFeatures";
@@ -3759,15 +3759,7 @@ const ConversationViewInner = (
   // A session with an agent process of its own (not a cloud agent's): the one a restart or a resume command reaches.
   // A share guest has no machine for a resume command to run on, and the hosted assistant has no process at all.
   const hasLocalAgent = !guest && !!conversation?.session_id && !cloudAgentActions.cloud && !isHostedAgentType(conversation?.agent_type);
-  // Stopping from the header and the menu, not only the composer: Stop (the
-  // composer's Escape, through the same subagent question) while a turn runs,
-  // and Force stop (the kill) for an agent the Stop does not reach.
-  const headerAgentStatus = composerAgentStatus(managedSession?.agent_status, { active: conversation?.status === "active", disconnected: isSessionDisconnected });
-  const headerTurnRunning = turnIsRunning({ canEscape: effectiveIsOwner && hasLocalAgent && conversation?.status === "active", hosted: false, agentStatus: headerAgentStatus, isThinking, isConversationLive });
-  const canForceStop = !!isOwner && hasLocalAgent && conversation?.status === "active";
-  const { confirmStop: confirmHeaderStop, stopDialog: headerStopDialog } = useStopConfirm(conversation?._id);
-  const stopTurnFromHeader = useCallback(() => confirmHeaderStop(handleSendEscape), [confirmHeaderStop, handleSendEscape]);
-  const { requestForceStop, forceStopDialog } = useForceStop(conversation?._id, { title: truncatedTitle || "This session", working: headerTurnRunning });
+  const { turnRunning: headerTurnRunning, stopTurn: stopTurnFromHeader, canForceStop, requestForceStop, dialogs: stopDialogs } = useSessionStopControls({ conversationId: conversation?._id, title: truncatedTitle || "This session", owner: !!isOwner && hasLocalAgent, canEscape: !!effectiveIsOwner && hasLocalAgent, active: conversation?.status === "active", agentStatus: managedSession?.agent_status, disconnected: isSessionDisconnected, isThinking, isConversationLive, sendEscape: handleSendEscape });
   usePaletteSessionCommands(conversation?._id, [
     { key: "view_stop", label: "Stop turn", icon: PaletteStop, available: headerTurnRunning, run: stopTurnFromHeader },
     { key: "view_force_stop", label: "Force stop…", icon: PaletteStop, available: canForceStop, run: requestForceStop },
@@ -5042,18 +5034,7 @@ const ConversationViewInner = (
                         {isHeaderRestarting ? "Restarting…" : "Restart session"}
                       </DropdownMenuItem>
                     )}
-                    {headerTurnRunning && (
-                      <DropdownMenuItem onSelect={() => { setTimeout(stopTurnFromHeader); }}>
-                        <Square className="w-3 h-3 mr-1.5 text-sol-red" />
-                        Stop turn
-                      </DropdownMenuItem>
-                    )}
-                    {canForceStop && (
-                      <DropdownMenuItem onSelect={() => { setTimeout(requestForceStop); }} className="text-sol-red focus:text-sol-red">
-                        <OctagonX className="w-3 h-3 mr-1.5" />
-                        Force stop…
-                      </DropdownMenuItem>
-                    )}
+                    <StopMenuItems onStop={headerTurnRunning ? stopTurnFromHeader : undefined} onForceStop={canForceStop ? requestForceStop : undefined} />
                     {isOwner && (
                       <>
                         {/* One row for the whole session control panel (model,
@@ -5152,8 +5133,7 @@ const ConversationViewInner = (
                       </>
                     )}
                   </DropdownMenuContent>                </DropdownMenu>
-                {headerStopDialog}
-                {forceStopDialog}
+                {stopDialogs}
         </>)}
         end={headerEnd}
         strips={<>

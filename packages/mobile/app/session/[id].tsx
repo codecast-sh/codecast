@@ -93,7 +93,7 @@ import { unitCommentItem, withComments } from '@/components/comments/messageComm
 import type { CommentUnit } from '@/lib/messageComments';
 import { openSelectText } from '@/components/SelectTextSheet';
 import { readableText } from '@/lib/markdown';
-import { forceStopLedger } from '@codecast/web/components/consequential/ledgers';
+import { forceStopLedger } from '@codecast/web/components/consequential/forceStopLedger';
 import { ledgerLines } from '@codecast/web/components/consequential/roleOnline';
 import { runningSubagents } from '@codecast/web/lib/runningSubagents';
 import { ComposeButton } from '@/components/session/ComposeButton';

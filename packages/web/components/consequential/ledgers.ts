@@ -3,6 +3,7 @@
 // on hand, and every row is a label and a value a glance takes in.
 import type { SwitchLedger } from "./ConsequentialSwitch";
 export { openAccountLedger } from "./accountLedgers";
+export { forceStopLedger } from "./forceStopLedger";
 import { MERGES_NEVER, RUNNING_ROW, STOP, costFigure, dayCostFigure, listRow, dayLimitFigure, plural, priceRow, startingRow, usd, type RunCost } from "./lineStartLedger";
 
 const compact = (n: number) => (n >= 1_000_000 ? `${+(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
@@ -373,28 +374,6 @@ export function killSessionsLedger(r: { total: number; working: string[]; lost?:
     ],
     confirm: one ? "Kill it" : `Kill ${r.total}`,
     keep: w ? "Keep running" : one ? "Keep it" : "Keep them",
-  };
-}
-
-/** Force stop from inside one conversation: the kill (killSession), for when Stop does not end the turn. */
-export function forceStopLedger(r: { title: string; working: boolean; subagents: number }): SwitchLedger {
-  return {
-    name: "Force stop",
-    subject: r.title,
-    shift: ["Running", "Killed"],
-    figures: [
-      { value: r.working ? "1" : "0", label: "turn cut off", tone: r.working ? "warn" : undefined },
-      { value: String(r.subagents), label: r.subagents === 1 ? "subagent ends" : "subagents end", tone: r.subagents ? "warn" : undefined },
-    ],
-    rows: [
-      { k: "Agent", v: "Process ended" },
-      { k: "Lost", v: r.working ? "This turn's unfinished work" : "Nothing in flight", tone: r.working ? "warn" : undefined },
-      { k: "Triggers", v: "Canceled" },
-      { k: "Conversation", v: "Kept, under Killed" },
-      { k: "To undo", v: "Restore · turn lost" },
-    ],
-    confirm: "Force stop",
-    keep: "Keep running",
   };
 }
 
