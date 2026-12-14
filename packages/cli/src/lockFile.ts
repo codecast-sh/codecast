@@ -346,12 +346,32 @@ export function listFileSlots(dir: string): { holding: SlotEntry[]; waiting: Slo
   };
 }
 
+/** How many live waiters in `waitingDir` came before `ticket` (arrival time, then file name). */
+function waitersAhead(waitingDir: string, ticket: string, at: number): number {
+  const mine = path.basename(ticket);
+  let names: string[] = [];
+  try { names = fs.readdirSync(waitingDir).filter((f) => f.endsWith(".json") && f !== mine); } catch { return 0; }
+  let ahead = 0;
+  for (const name of names) {
+    try {
+      const e = JSON.parse(fs.readFileSync(path.join(waitingDir, name), "utf-8")) as Partial<SlotEntry>;
+      const theirs = Number(e.at) || 0;
+      if (typeof e.pid === "number" && isPidAlive(e.pid) && (theirs < at || (theirs === at && name < mine))) ahead++;
+    } catch {
+      /* gone, or mid-write: a ticket is written before its owner's first try, so it is not ahead yet */
+    }
+  }
+  return ahead;
+}
+
 /**
  * Take one of `slots` interchangeable locks in `dir`, queueing until one frees:
  * a machine-wide cap on how many of something run at once. A slot is held for
  * as long as its holder lives (no staleness bound, since the work it guards
- * may run for an hour); a holder that died frees it on the next try. A caller
- * that has to wait says so in `dir/waiting`, so a listing shows the queue.
+ * may run for an hour); a holder that died frees it on the next try. Every
+ * caller leaves a ticket in `dir/waiting` before its first try, so a listing
+ * shows the queue and waiters start in the order they came: a caller tries
+ * only while fewer live waiters are ahead of it than there are free places.
  */
 export async function acquireFileSlot(
   dir: string,
@@ -363,16 +383,25 @@ export async function acquireFileSlot(
     room?: () => number;
     /** Asked before every try: true gives the wait up (the run it was for ended). */
     stop?: () => boolean;
+    /** How long a waiter sleeps between tries (default 1 s). */
+    pollMs?: number;
   } = {},
 ): Promise<() => void> {
   const deadline = Date.now() + (opts.waitMs ?? Number.POSITIVE_INFINITY);
-  const ticket = path.join(dir, "waiting", `${process.pid}-${Math.random().toString(36).slice(2, 8)}.json`);
+  const waitingDir = path.join(dir, "waiting");
+  const ticket = path.join(waitingDir, `${process.pid}-${Math.random().toString(36).slice(2, 8)}.json`);
+  const at = Date.now();
   const leave = () => fs.rmSync(ticket, { force: true });
+  let announced = false;
   try {
+    fs.mkdirSync(waitingDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(ticket, JSON.stringify({ pid: process.pid, at, ...(opts.what ? { what: opts.what } : {}) }), { mode: 0o600 });
+    process.once("exit", leave);
     for (;;) {
       if (opts.stop?.()) throw new Error(`the wait for ${opts.describe ?? "a slot"} was given up`);
       const room = Math.min(slots, opts.room?.() ?? slots);
-      const open = room >= slots ? slots : room > 0 && listFileSlots(dir).holding.length < room ? room : 0;
+      const free = room - listFileSlots(dir).holding.length;
+      const open = free > 0 && waitersAhead(waitingDir, ticket, at) < free ? room : 0;
       for (let i = 0; i < open; i++) {
         try {
           return await acquireFileLock(path.join(dir, `slot-${i}.lock`), { waitMs: 0, staleMs: Number.POSITIVE_INFINITY, describe: opts.describe, what: opts.what, signals: opts.signals });
@@ -381,13 +410,11 @@ export async function acquireFileSlot(
         }
       }
       if (Date.now() > deadline) throw new Error(`all ${slots} ${opts.describe ?? "slots"} are taken; try again later`);
-      if (!fs.existsSync(ticket)) {
-        fs.mkdirSync(path.dirname(ticket), { recursive: true, mode: 0o700 });
-        fs.writeFileSync(ticket, JSON.stringify({ pid: process.pid, at: Date.now(), ...(opts.what ? { what: opts.what } : {}) }), { mode: 0o600 });
-        process.once("exit", leave);
+      if (!announced) {
+        announced = true;
         opts.onWait?.();
       }
-      await sleep(1_000);
+      await sleep(opts.pollMs ?? 1_000);
     }
   } finally {
     leave();
