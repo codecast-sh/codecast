@@ -221,9 +221,9 @@ describe("restore, snooze, set aside and merge", () => {
     const worker = await w.conv("jx7wrk1", { parent_conversation_id: absorbed, is_subagent: true });
     await w.t.run(async (ctx: any) => {
       const doc = await ctx.db.insert("docs", { user_id: w.ada, title: "pri-1 plan", content: "Done when ten people use it.", created_at: NOW, updated_at: NOW } as any);
-      const plan = await ctx.db.insert("plans", { user_id: w.ada, workspace: w.ws, short_id: "pl-7", title: "pri-1", status: "active", source: "agent", doc_id: doc, created_at: NOW, updated_at: NOW } as any);
-      await ctx.db.patch(w.p1, { plan_id: plan });
+      await ctx.db.insert("plans", { user_id: w.ada, workspace: w.ws, team_id: w.acme, short_id: "pl-7", title: "pri-1", status: "active", source: "agent", doc_id: doc, created_at: NOW, updated_at: NOW } as any);
     });
+    await w.t.mutation((api as any).plans.bindSession, { api_token: ADA, short_id: "pl-7", conversation_id: "uuid-jx7pri1" });
     await w.t.mutation(pri.cliMerge, { api_token: ADA, short_id: "pri-1", into: "pri-2" });
     const told: any[] = await w.t.run((ctx: any) => ctx.db.query("pending_messages").filter((q: any) => q.eq(q.field("conversation_id"), survivor)).collect());
     expect(told.map((m) => m.content).join("\n")).toContain("Done when ten people use it.");
@@ -246,6 +246,9 @@ describe("focus, delete and the stash and kill guard", () => {
   test("its person may delete it, though it is persistent; a persistent session that is no priority's is still refused", async () => {
     const w = await world();
     const s = await w.seat(w.p1, "jx7pri1");
+    // It bound its spine plan while it ran.
+    await w.t.run((ctx: any) => ctx.db.insert("plans", { user_id: w.ada, workspace: w.ws, team_id: w.acme, short_id: "pl-3", title: "pri-1", status: "active", source: "agent", created_at: NOW, updated_at: NOW } as any));
+    await w.t.mutation((api as any).plans.bindSession, { api_token: ADA, short_id: "pl-3", conversation_id: "uuid-jx7pri1" });
     const look = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", {
       user_id: w.ada, title: "next look", prompt: "review pri-1", status: "scheduled", originating_conversation_id: s, created_at: NOW, updated_at: NOW,
     } as any));
@@ -255,10 +258,6 @@ describe("focus, delete and the stash and kill guard", () => {
     expect((await w.get(look)).status).toBe("cancelled");
     // Its priority lets it go, and the next note respawns one, as a respawn (no migration message).
     expect((await w.get(w.p1)).session_id).toBeUndefined();
-    await w.t.run(async (ctx: any) => {
-      const plan = await ctx.db.insert("plans", { user_id: w.ada, workspace: w.ws, short_id: "pl-3", title: "pri-1", status: "active", source: "agent", created_at: NOW, updated_at: NOW } as any);
-      await ctx.db.patch(w.p1, { plan_id: plan });
-    });
     await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "still on", wake: false, source_kind: "settle" });
     const again = await w.sessionOf(w.p1);
     const brief = await w.briefOf(again._id);
@@ -295,5 +294,90 @@ describe("focus, delete and the stash and kill guard", () => {
     // The same stash from Ada's own session, which is no priority's: allowed.
     await hide("jx7ask1", "dismiss", "uuid-jx7ada1");
     expect((await w.get(asking)).inbox_stashed_at).toBeDefined();
+  });
+});
+
+describe("ct-110184 review fixes", () => {
+  test("every write verb from the priority's own session bumps its written_at; the same verb from another session does not", async () => {
+    const w = await world();
+    await w.seat(w.p1, "jx7pri1");
+    const writtenAt = async () => (await w.get(w.p1)).written_at;
+    const verbs: Array<[string, Record<string, unknown>]> = [
+      ["cliMove", { short_id: "pri-1", to: 2 }],
+      ["cliCorrect", { short_id: "pri-1", text: "it is about the beta" }],
+      ["cliSnooze", { short_id: "pri-1", until: Date.now() + DAY }],
+      ["cliSnooze", { short_id: "pri-1", until: null }],
+      ["cliSetAside", { short_id: "pri-1" }],
+      ["cliRestore", { short_id: "pri-1" }],
+      ["cliClose", { short_id: "pri-1" }],
+    ];
+    for (const [fn, args] of verbs) {
+      // From Ada's other session: no bump.
+      await w.t.run((ctx: any) => ctx.db.patch(w.p1, { written_at: 1 }));
+      const other = await w.t.mutation(pri[fn], { api_token: ADA, ...args, conversation_id: "uuid-jx7ada1" });
+      expect(other?.error).toBeUndefined();
+      expect(await writtenAt()).toBe(1);
+      // Undo the write so the own session's same verb is a write again.
+      if (fn === "cliSnooze" && args.until !== null) await w.t.mutation(pri.cliSnooze, { api_token: ADA, short_id: "pri-1", until: null });
+      if (fn === "cliSnooze" && args.until === null) await w.t.mutation(pri.cliSnooze, { api_token: ADA, short_id: "pri-1", until: Date.now() + DAY });
+      if (fn === "cliSetAside" || fn === "cliClose") await w.t.mutation(pri.cliRestore, { api_token: ADA, short_id: "pri-1" });
+      if (fn === "cliRestore") await w.t.mutation(pri.cliSetAside, { api_token: ADA, short_id: "pri-1" });
+      await w.t.run((ctx: any) => ctx.db.patch(w.p1, { written_at: 1 }));
+      const own = await w.t.mutation(pri[fn], { api_token: ADA, ...args, conversation_id: "uuid-jx7pri1" });
+      expect(own?.error).toBeUndefined();
+      expect(await writtenAt()).toBeGreaterThan(1);
+    }
+    // A merge from the absorbed priority's own session bumps it; from no session, nothing.
+    await w.t.mutation(pri.cliRestore, { api_token: ADA, short_id: "pri-1" });
+    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { written_at: 1 }));
+    await w.t.mutation(pri.cliMerge, { api_token: ADA, short_id: "pri-1", into: "pri-2", conversation_id: "uuid-jx7pri1" });
+    expect(await writtenAt()).toBeGreaterThan(1);
+  });
+
+  test("the priority's own session binding a plan makes it the spine (plan_id); a link, or another session's bind, does not", async () => {
+    const w = await world();
+    await w.seat(w.p1, "jx7pri1");
+    const plan = (short_id: string) => w.t.run((ctx: any) => ctx.db.insert("plans", { user_id: w.ada, workspace: w.ws, team_id: w.acme, short_id, title: short_id, status: "active", source: "agent", created_at: NOW, updated_at: NOW } as any));
+    const serving = await plan("pl-2");
+    const spine = await plan("pl-3");
+    await w.t.mutation(pri.cliLink, { api_token: ADA, short_id: "pri-1", ref: "pl-2", conversation_id: "uuid-jx7pri1" });
+    expect((await w.get(w.p1)).plan_id).toBeUndefined();
+    await w.t.mutation((api as any).plans.bindSession, { api_token: ADA, short_id: "pl-2", conversation_id: "uuid-jx7ada1" });
+    expect((await w.get(w.p1)).plan_id).toBeUndefined();
+    await w.t.mutation((api as any).plans.bindSession, { api_token: ADA, short_id: "pl-3", conversation_id: "uuid-jx7pri1" });
+    expect(String((await w.get(w.p1)).plan_id)).toBe(String(spine));
+    expect(serving).toBeDefined();
+  });
+
+  test("a server wake skips a priority that is asleep, set aside or done: the note is written, nothing is delivered", async () => {
+    for (const patch of [{ snoozed_until: NOW + DAY }, { status: "set_aside" }, { status: "done", done_at: NOW }]) {
+      const w = await world();
+      const s = await w.seat(w.p1, "jx7pri1");
+      await w.t.run((ctx: any) => ctx.db.patch(w.p1, patch));
+      const res = await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "Its critical path is complete.", wake: true, source_kind: "settle" });
+      expect(res).toMatchObject({ delivered: false, session: { state: "running" } });
+      const notes: any[] = await w.t.run((ctx: any) => ctx.db.query("priority_notes").collect());
+      expect(notes).toHaveLength(1);
+      expect(((await w.t.run((ctx: any) => ctx.db.query("pending_messages").filter((q: any) => q.eq(q.field("conversation_id"), s)).collect())) as any[])).toEqual([]);
+    }
+  });
+
+  test("a snooze's end wakes once: two ends at the same time, or an unsnooze after it ran out, wake nothing more", async () => {
+    const w = await world();
+    const s = await w.seat(w.p1, "jx7pri1");
+    const wakes = async () => ((await w.t.run((ctx: any) => ctx.db.query("pending_messages").filter((q: any) => q.eq(q.field("conversation_id"), s)).collect())) as any[]).filter((m) => m.content.includes("ran out") || m.content.includes("woke it")).length;
+    const until = Date.now() + DAY;
+    await w.t.mutation(pri.cliSnooze, { api_token: ADA, short_id: "pri-1", until });
+    await w.t.mutation(pri.cliSnooze, { api_token: ADA, short_id: "pri-1", until });
+    // The end comes: the snooze is over in the row too.
+    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { snoozed_until: until }));
+    expect(await w.t.mutation(ps.wakeFromSnooze, { priority_id: w.p1, snoozed_until: until })).toEqual({ woke: true });
+    expect((await w.get(w.p1)).snoozed_until).toBeUndefined();
+    expect(await w.t.mutation(ps.wakeFromSnooze, { priority_id: w.p1, snoozed_until: until })).toEqual({ woke: false });
+    expect(await wakes()).toBe(1);
+    // A snooze that ran out with no end fired yet (the row still says it): the person's unsnooze wakes nothing.
+    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { snoozed_until: Date.now() - 1_000 }));
+    await w.t.mutation(pri.cliSnooze, { api_token: ADA, short_id: "pri-1", until: null });
+    expect(await wakes()).toBe(1);
   });
 });

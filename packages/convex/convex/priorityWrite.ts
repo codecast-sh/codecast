@@ -90,7 +90,8 @@ export async function doSetAside(ctx: Ctx, viewer: Id<"users">, shortId: string,
   if (p.status === "active") {
     if (p.snoozed_until == null) return { error: `${p.short_id} is already active` };
     await ctx.db.patch(p._id, { snoozed_until: undefined, updated_at: now });
-    await wakeOnRestore(ctx, p._id, "woke from its snooze");
+    // A snooze that already ran out woke it then.
+    if (p.snoozed_until > now) await wakeOnRestore(ctx, p._id, "woke from its snooze");
     return echo(ctx, viewer, p._id);
   }
   if (p.status === "merged") return { error: `${p.short_id} is merged; only a stashed, quiet, sleeping or done priority is restored` };
@@ -133,7 +134,6 @@ export async function doPriorityDone(ctx: Ctx, viewer: Id<"users">, shortId: str
     await ctx.db.patch(p._id, {
       status: "done", status_set_by: by, done_at: opts.at ?? (p.status === "done" ? p.done_at ?? now : now),
       abandoned: abandon || undefined, snoozed_until: undefined, ...UNRANKED, updated_at: now,
-      ...(by === "session" ? { written_at: now } : {}),
     });
   }
   return echo(ctx, viewer, p._id);
@@ -155,7 +155,7 @@ export async function doSnooze(ctx: Ctx & { scheduler: any }, viewer: Id<"users"
   if (until != null) {
     await cancelNextLooks(ctx, p);
     if (p.session_id && (await prioritySessionsOn(ctx, p))) await ctx.scheduler.runAt(until, internal.prioritySessions.wakeFromSnooze, { priority_id: p._id, snoozed_until: until });
-  } else if (p.snoozed_until != null) await wakeOnRestore(ctx, p._id, "woke from its snooze");
+  } else if (p.snoozed_until != null && p.snoozed_until > Date.now()) await wakeOnRestore(ctx, p._id, "woke from its snooze");
   return echo(ctx, viewer, p._id);
 }
 

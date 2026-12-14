@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { claimShareToken } from "./lib/shareToken";
 import { linkFromPlan } from "./lib/priorityLinks";
+import { adoptSpinePlanOnBind, priorityOfOwnSession } from "./lib/prioritySessionRow";
 import { charterPatch, planCharterArgs } from "./lib/orgCharter";
 import { resolveActor } from "./lib/actor";
 import { mutation, query } from "./functions";
@@ -607,11 +608,16 @@ export const bindSession = mutation({
     if (!conv) {
       notFound("Conversation not found");
     }
-    requireWorkspaceMatch(
-      workspaceForConversation(conv),
-      workspaceForResource(plan),
-      "conversation",
-    );
+    // A priority's own session is private to its owner even when its priority is a team's: it may bind a plan of its
+    // priority's workspace, its spine (adoptSpinePlanOnBind below).
+    const spineFor = await priorityOfOwnSession(ctx, conv);
+    if (spineFor?.workspace !== plan.workspace) {
+      requireWorkspaceMatch(
+        workspaceForConversation(conv),
+        workspaceForResource(plan),
+        "conversation",
+      );
+    }
 
     const sessionIds = plan.session_ids || [];
     if (!sessionIds.some(id => id === conv._id)) {
@@ -646,6 +652,8 @@ export const bindSession = mutation({
     await ctx.db.patch(conv._id, { plan_ids: planIds, active_plan_id: plan._id });
     // A plan a priority links maps a session mapped nowhere yet to that priority (lib/priorityLinks).
     await linkFromPlan(ctx, conv, plan);
+    // A priority's own session binding a plan makes it that priority's spine.
+    await adoptSpinePlanOnBind(ctx, conv, plan);
     // The binding may file the session under the lead that owns the plan (S35).
     await ctx.scheduler.runAfter(0, internal.sessionOwnership.reconcileHold, { conversation_id: conv._id });
 
