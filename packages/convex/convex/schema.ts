@@ -287,8 +287,6 @@ export default defineSchema({
       // here — a preference key the row cannot hold is a mute that silently
       // never applies.
       session_assigned: v.optional(v.boolean()),
-      // An agent's `cast alert` to its session's owner. Absent reads as ON.
-      agent_notice: v.optional(v.boolean()),
       task_activity: v.optional(v.boolean()),
       doc_activity: v.optional(v.boolean()),
       plan_activity: v.optional(v.boolean()),
@@ -5429,10 +5427,7 @@ export default defineSchema({
       v.literal("metric_alert"),
       // A role's standing session failed over off a quiet host, or could not
       // (roleFailover.ts). Entity is the role: it opens the role's page.
-      v.literal("role_moved"),
-      // An agent's own alert to the person who owns its session (`cast alert`,
-      // notificationRouter.agentNoticeCore). Entity is the session.
-      v.literal("agent_notice")
+      v.literal("role_moved")
     ),
     actor_user_id: v.optional(v.id("users")),
     // Display identity for actors without an account (an anonymous artifact
@@ -5482,9 +5477,6 @@ export default defineSchema({
     message: v.string(),
     read: v.boolean(),
     created_at: v.number(),
-    // Delivery state for an unread agent alert's idempotency and urgent upgrade.
-    // Optional so existing rows need no backfill; absent reads as not urgent.
-    time_sensitive: v.optional(v.boolean()),
     // A row that belongs in the list but must not interrupt: no desktop
     // banner, no push. The needs-input digest writes these while its window is
     // open, then one aggregate row carries the alert for all of them.

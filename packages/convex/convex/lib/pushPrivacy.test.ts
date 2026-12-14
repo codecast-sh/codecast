@@ -88,19 +88,6 @@ describe("push payloads leaving for Expo", () => {
     expect(sent[0].body).toBe(push.body);
     expect(sent[0].data).toEqual(push.data);
   });
-
-  test("an over-budget wire message is refused before Expo", async () => {
-    let posts = 0;
-    globalThis.fetch = (async () => {
-      posts++;
-      return new Response(JSON.stringify({ data: { status: "ok", id: "should-not-send" } }));
-    }) as any;
-    const { t, user, conv } = await setup(false);
-    await expect(t.action(internal.notifications.sendPushNotification, {
-      ...sessionPush(user, conv), body: "€".repeat(2_000),
-    })).rejects.toThrow("4096");
-    expect(posts).toBe(0);
-  });
 });
 
 describe("stripPushContent", () => {

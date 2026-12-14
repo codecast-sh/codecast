@@ -1326,7 +1326,6 @@ export const updateNotificationPreferences = mutation({
       session_idle: v.optional(v.boolean()),
       session_error: v.optional(v.boolean()),
       session_assigned: v.optional(v.boolean()),
-      agent_notice: v.optional(v.boolean()),
       task_activity: v.optional(v.boolean()),
       doc_activity: v.optional(v.boolean()),
       plan_activity: v.optional(v.boolean()),

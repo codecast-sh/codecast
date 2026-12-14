@@ -51,7 +51,6 @@ import { clearPushTokenIfCurrent, reportPushFailures } from "./pushReceipts";
 import { sessionLabel } from "./lib/sessionLabel";
 import { projectNameOf, pushesStrippedFor, stripPushContent, type PushContent } from "./lib/pushPrivacy";
 import { expoPushHeaders, pushRelayConfig, pushRelayHeaders } from "./lib/pushRelay";
-import { buildExpoPushMessage, EXPO_PUSH_MESSAGE_MAX_BYTES, serializeExpoPushMessage, utf8ByteLength } from "./lib/expoPushMessage";
 
 export const sendPushNotification = internalAction({
   args: {
@@ -94,16 +93,33 @@ export const sendPushNotification = internalAction({
     });
     const stripped = relay || privacy.strip ? stripPushContent({ title: args.title, subtitle: args.subtitle, body: args.body, data: args.data }, privacy.project) : null;
     const content: PushContent = privacy.strip ? stripped! : { title: args.title, subtitle: args.subtitle, body: args.body, data: relay ? stripped!.data : args.data };
-    const message = buildExpoPushMessage(args, content);
-    const wire = serializeExpoPushMessage(message);
-    if (utf8ByteLength(wire) > EXPO_PUSH_MESSAGE_MAX_BYTES) {
-      throw new Error(`Refusing an Expo push message over ${EXPO_PUSH_MESSAGE_MAX_BYTES} UTF-8 bytes`);
-    }
+    const message = {
+      to: args.push_token,
+      // 'default' until a native build ships the bundled chat sound; then the
+      // chat channel flips to 'chat.caf' (asset + plugin config already in the
+      // mobile app — see packages/mobile/app.json).
+      sound: args.sound ?? 'default',
+      ...(args.category_id ? { categoryId: args.category_id } : {}),
+      ...(args.ttl !== undefined ? { ttl: args.ttl } : {}),
+      title: content.title,
+      ...(content.subtitle ? { subtitle: content.subtitle } : {}),
+      body: content.body,
+      data: content.data || {},
+      priority: 'high',
+      ...(args.channel_id ? { channelId: args.channel_id } : {}),
+      ...(args.interruption_level ? { interruptionLevel: args.interruption_level } : {}),
+      ...(args.badge !== undefined ? { badge: args.badge } : {}),
+      // A push about a conversation passes through the app's notification
+      // service extension first, which reads the conversation's new rows into
+      // the app's shared container so opening it shows them at once. A binary
+      // without the extension shows the push unchanged.
+      ...(args.data?.conversationId ? { mutableContent: true } : {}),
+    };
 
     try {
       const response = relay
         ? await fetch(relay.sendUrl, { method: 'POST', headers: pushRelayHeaders(relay), body: JSON.stringify({ messages: [message] }) })
-        : await fetch('https://exp.host/--/api/v2/push/send', { method: 'POST', headers: expoPushHeaders(), body: wire });
+        : await fetch('https://exp.host/--/api/v2/push/send', { method: 'POST', headers: expoPushHeaders(), body: JSON.stringify(message) });
 
       const responseData = await response.json();
       // The relay refused the request itself (token, budget, input): no ticket to read.

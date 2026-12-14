@@ -151,34 +151,3 @@ describe("a flush with several questions waiting", () => {
     expect(pushes[3].data).toMatchObject({ type: "aggregate", count: 1 });
   });
 });
-
-describe("sendPushBatch urgency", () => {
-  test.each([
-    { name: "urgent-only", urgent: [true], expected: "time-sensitive" },
-    { name: "plain-only", urgent: [false], expected: undefined },
-    { name: "mixed urgent+plain aggregate", urgent: [true, false], expected: "time-sensitive" },
-  ])("$name flush has the right interruption level", async ({ urgent, expected }) => {
-    const t = convexTest(schema, allModules);
-    const pushes = await t.run(async (ctx: any) => {
-      const userId = await ctx.db.insert("users", {
-        name: "Ada", push_token: "ExponentPushToken[x]", notifications_enabled: true, machine_wide_presence: false,
-      } as any);
-      const user = await ctx.db.get(userId);
-      for (const [i, timeSensitive] of urgent.entries()) {
-        await enqueuePush(ctx, {
-          user,
-          type: "agent_notice",
-          title: "Session",
-          body: `Alert ${i}`,
-          data: { type: "agent_notice", ...(timeSensitive ? { timeSensitive: true } : {}) },
-        });
-      }
-      for (const row of await ctx.db.query("push_outbox").collect()) await ctx.db.patch(row._id, { due_at: Date.now() - 1 });
-      await performPushFlush(ctx, userId);
-      return ctx.db.query("push_ring").collect();
-    });
-    expect(pushes).toHaveLength(1);
-    expect(pushes[0].type).toBe(urgent.length > 1 ? "aggregate" : "agent_notice");
-    expect(pushes[0].interruption_level).toBe(expected);
-  });
-});
