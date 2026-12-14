@@ -173,7 +173,9 @@ const SOURCE_NAME = { session: undefined, listener: "call listener", settle: "cr
  * that was already running, the way `cast send` delivers (enqueuePendingMessage:
  * a session parked or whose host is offline gets it queued); a session started
  * just now reads it in `show` on its first turn. Without `wake` nothing is
- * delivered. Refused, changing nothing, for an owner outside the rollout.
+ * delivered, and the server's own notes (listener, settle) never wake the
+ * session of a priority that is asleep, set aside or done: the note waits for
+ * its next look. Refused, changing nothing, for an owner outside the rollout.
  */
 export async function tellPriority(
   ctx: any,
@@ -187,7 +189,8 @@ export async function tellPriority(
   const noteId = await insertPriorityNote(ctx, { priority_id: p._id, text, wake: args.wake, source: args.source, now: args.now });
   if (!noteId) return { error: `no priority ${p.short_id}` };
   let delivered = false;
-  if (args.wake && session.state === "running") {
+  const wakes = args.wake && (args.source.kind === "session" || prioritySpawnable(p, args.now ?? Date.now()));
+  if (wakes && session.state === "running") {
     const target: Conv = await ctx.db.get(session.conversation_id);
     const from: Conv | null = args.source.kind === "session" ? await ctx.db.get(args.source.conversation_id) : null;
     const note: Doc<"priority_notes"> = await ctx.db.get(noteId);
@@ -302,13 +305,15 @@ export async function wakeOnRestore(ctx: any, priorityId: Id<"priorities">, how:
  * A snooze ran out (scheduled by doSnooze): its session is told and woken, as
  * an unsnooze does. Only while the priority is still active and snoozed until
  * this same time: a re-snooze, an earlier wake or a set-aside since makes this
- * one a no-op.
+ * one a no-op. It clears the snooze, so a second end scheduled for the same
+ * time, or a later unsnooze, wakes nothing more.
  */
 export const wakeFromSnooze = internalMutation({
   args: { priority_id: v.id("priorities"), snoozed_until: v.number() },
   handler: async (ctx, args) => {
     const p: Priority | null = await ctx.db.get(args.priority_id);
     if (!p || p.status !== "active" || p.snoozed_until !== args.snoozed_until) return { woke: false };
+    await ctx.db.patch(p._id, { snoozed_until: undefined });
     await wakeOnRestore(ctx, p._id, "snooze ended");
     return { woke: true };
   },

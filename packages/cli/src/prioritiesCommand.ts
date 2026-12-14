@@ -307,7 +307,7 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
     .action(async (id: string, n: string, options: { json?: boolean }) => {
       const rank = Number(n);
       if (!Number.isInteger(rank) || rank < 1) fail(`a rank is a whole number from 1, got "${n}"`);
-      const row: PriorityRow = await apiPost(deps, "/cli/priorities/move", { short_id: priorityId(id), to: rank });
+      const row: PriorityRow = await apiPost(deps, "/cli/priorities/move", { short_id: priorityId(id), to: rank, ...calledFrom() });
       if (options.json) return console.log(JSON.stringify(row, null, 2));
       console.log(`ok ${row.short_id} now #${row.rank}`);
     });
@@ -395,7 +395,7 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
       .description(description)
       .option("--json", "The updated priority as JSON")
       .action(async (id: string, options: { json?: boolean }) => {
-        const row: PriorityRow = await apiPost(deps, path, { short_id: priorityId(id) });
+        const row: PriorityRow = await apiPost(deps, path, { short_id: priorityId(id), ...calledFrom() });
         if (options.json) return console.log(JSON.stringify(row, null, 2));
         console.log(`ok ${row.short_id} ${said}`);
       });
@@ -406,7 +406,7 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
     .description("Snooze an active priority: it keeps its rank and sleeps until then (2d, 1w, 12h or a date like 2026-12-20); restore wakes it early")
     .option("--json", "The updated priority as JSON")
     .action(async (id: string, until: string, options: { json?: boolean }) => {
-      const row: PriorityRow = await apiPost(deps, "/cli/priorities/snooze", { short_id: priorityId(id), until: parseSnoozeUntil(until) });
+      const row: PriorityRow = await apiPost(deps, "/cli/priorities/snooze", { short_id: priorityId(id), until: parseSnoozeUntil(until), ...calledFrom() });
       if (options.json) return console.log(JSON.stringify(row, null, 2));
       console.log(`ok ${row.short_id} sleeps until ${new Date(row.snoozed_until ?? 0).toLocaleString()}`);
     });
@@ -417,7 +417,7 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
     .requiredOption("--into <id>", "The priority that stays")
     .option("--json", "The surviving priority as JSON")
     .action(async (id: string, options: { into: string; json?: boolean }) => {
-      const row: PriorityRow = await apiPost(deps, "/cli/priorities/merge", { short_id: priorityId(id), into: priorityId(options.into) });
+      const row: PriorityRow = await apiPost(deps, "/cli/priorities/merge", { short_id: priorityId(id), into: priorityId(options.into), ...calledFrom() });
       if (options.json) return console.log(JSON.stringify(row, null, 2));
       console.log(`ok ${priorityId(id)} merged into ${row.short_id}`);
     });
@@ -453,7 +453,7 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
       const short_id = priorityTarget(target);
       const text = words.join(" ").trim();
       if (!text) fail("a correction needs words");
-      const c: PriorityCorrection = await apiPost(deps, "/cli/priorities/correct", { short_id, text });
+      const c: PriorityCorrection = await apiPost(deps, "/cli/priorities/correct", { short_id, text, ...calledFrom() });
       if (options.json) return console.log(JSON.stringify(c, null, 2));
       console.log(`ok correction ${c._id} on ${short_id}: the next pass reads it`);
     });

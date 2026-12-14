@@ -297,3 +297,88 @@ describe("focus, delete and the stash and kill guard", () => {
     expect((await w.get(asking)).inbox_stashed_at).toBeDefined();
   });
 });
+
+describe("ct-110184 review fixes", () => {
+  test("every write verb from the priority's own session bumps its written_at; the same verb from another session does not", async () => {
+    const w = await world();
+    await w.seat(w.p1, "jx7pri1");
+    const writtenAt = async () => (await w.get(w.p1)).written_at;
+    const verbs: Array<[string, Record<string, unknown>]> = [
+      ["cliMove", { short_id: "pri-1", to: 2 }],
+      ["cliCorrect", { short_id: "pri-1", text: "it is about the beta" }],
+      ["cliSnooze", { short_id: "pri-1", until: Date.now() + DAY }],
+      ["cliSnooze", { short_id: "pri-1", until: null }],
+      ["cliSetAside", { short_id: "pri-1" }],
+      ["cliRestore", { short_id: "pri-1" }],
+      ["cliClose", { short_id: "pri-1" }],
+    ];
+    for (const [fn, args] of verbs) {
+      // From Ada's other session: no bump.
+      await w.t.run((ctx: any) => ctx.db.patch(w.p1, { written_at: 1 }));
+      const other = await w.t.mutation(pri[fn], { api_token: ADA, ...args, conversation_id: "uuid-jx7ada1" });
+      expect(other?.error).toBeUndefined();
+      expect(await writtenAt()).toBe(1);
+      // Undo the write so the own session's same verb is a write again.
+      if (fn === "cliSnooze" && args.until !== null) await w.t.mutation(pri.cliSnooze, { api_token: ADA, short_id: "pri-1", until: null });
+      if (fn === "cliSnooze" && args.until === null) await w.t.mutation(pri.cliSnooze, { api_token: ADA, short_id: "pri-1", until: Date.now() + DAY });
+      if (fn === "cliSetAside" || fn === "cliClose") await w.t.mutation(pri.cliRestore, { api_token: ADA, short_id: "pri-1" });
+      if (fn === "cliRestore") await w.t.mutation(pri.cliSetAside, { api_token: ADA, short_id: "pri-1" });
+      await w.t.run((ctx: any) => ctx.db.patch(w.p1, { written_at: 1 }));
+      const own = await w.t.mutation(pri[fn], { api_token: ADA, ...args, conversation_id: "uuid-jx7pri1" });
+      expect(own?.error).toBeUndefined();
+      expect(await writtenAt()).toBeGreaterThan(1);
+    }
+    // A merge from the absorbed priority's own session bumps it; from no session, nothing.
+    await w.t.mutation(pri.cliRestore, { api_token: ADA, short_id: "pri-1" });
+    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { written_at: 1 }));
+    await w.t.mutation(pri.cliMerge, { api_token: ADA, short_id: "pri-1", into: "pri-2", conversation_id: "uuid-jx7pri1" });
+    expect(await writtenAt()).toBeGreaterThan(1);
+  });
+
+  test("the priority's own session binding a plan makes it the spine (plan_id); a link, or another session's bind, does not", async () => {
+    const w = await world();
+    await w.seat(w.p1, "jx7pri1");
+    const plan = (short_id: string) => w.t.run((ctx: any) => ctx.db.insert("plans", { user_id: w.ada, workspace: w.ws, team_id: w.acme, short_id, title: short_id, status: "active", source: "agent", created_at: NOW, updated_at: NOW } as any));
+    const serving = await plan("pl-2");
+    const spine = await plan("pl-3");
+    await w.t.mutation(pri.cliLink, { api_token: ADA, short_id: "pri-1", ref: "pl-2", conversation_id: "uuid-jx7pri1" });
+    expect((await w.get(w.p1)).plan_id).toBeUndefined();
+    await w.t.mutation((api as any).plans.bindSession, { api_token: ADA, short_id: "pl-2", conversation_id: "uuid-jx7ada1" });
+    expect((await w.get(w.p1)).plan_id).toBeUndefined();
+    await w.t.mutation((api as any).plans.bindSession, { api_token: ADA, short_id: "pl-3", conversation_id: "uuid-jx7pri1" });
+    expect(String((await w.get(w.p1)).plan_id)).toBe(String(spine));
+    expect(serving).toBeDefined();
+  });
+
+  test("a server wake skips a priority that is asleep, set aside or done: the note is written, nothing is delivered", async () => {
+    for (const patch of [{ snoozed_until: NOW + DAY }, { status: "set_aside" }, { status: "done", done_at: NOW }]) {
+      const w = await world();
+      const s = await w.seat(w.p1, "jx7pri1");
+      await w.t.run((ctx: any) => ctx.db.patch(w.p1, patch));
+      const res = await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "Its critical path is complete.", wake: true, source_kind: "settle" });
+      expect(res).toMatchObject({ delivered: false, session: { state: "running" } });
+      const notes: any[] = await w.t.run((ctx: any) => ctx.db.query("priority_notes").collect());
+      expect(notes).toHaveLength(1);
+      expect(((await w.t.run((ctx: any) => ctx.db.query("pending_messages").filter((q: any) => q.eq(q.field("conversation_id"), s)).collect())) as any[])).toEqual([]);
+    }
+  });
+
+  test("a snooze's end wakes once: two ends at the same time, or an unsnooze after it ran out, wake nothing more", async () => {
+    const w = await world();
+    const s = await w.seat(w.p1, "jx7pri1");
+    const wakes = async () => ((await w.t.run((ctx: any) => ctx.db.query("pending_messages").filter((q: any) => q.eq(q.field("conversation_id"), s)).collect())) as any[]).filter((m) => m.content.includes("ran out") || m.content.includes("woke it")).length;
+    const until = Date.now() + DAY;
+    await w.t.mutation(pri.cliSnooze, { api_token: ADA, short_id: "pri-1", until });
+    await w.t.mutation(pri.cliSnooze, { api_token: ADA, short_id: "pri-1", until });
+    // The end comes: the snooze is over in the row too.
+    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { snoozed_until: until }));
+    expect(await w.t.mutation(ps.wakeFromSnooze, { priority_id: w.p1, snoozed_until: until })).toEqual({ woke: true });
+    expect((await w.get(w.p1)).snoozed_until).toBeUndefined();
+    expect(await w.t.mutation(ps.wakeFromSnooze, { priority_id: w.p1, snoozed_until: until })).toEqual({ woke: false });
+    expect(await wakes()).toBe(1);
+    // A snooze that ran out with no end fired yet (the row still says it): the person's unsnooze wakes nothing.
+    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { snoozed_until: Date.now() - 1_000 }));
+    await w.t.mutation(pri.cliSnooze, { api_token: ADA, short_id: "pri-1", until: null });
+    expect(await wakes()).toBe(1);
+  });
+});
