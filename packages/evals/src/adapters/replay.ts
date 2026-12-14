@@ -406,7 +406,7 @@ export async function replayRep(p: PreparedFreeze, rep: number, reps: number, o:
         const checks = [...(impl.checks?.(loaded.snap, result, label) ?? [])];
         let judged: { costUsd: number; model: string } | null = null;
         if (f.judge) {
-          const transcript = judgeMomentOf(impl, loaded.snap, f.asOf, { fakes: Boolean(o.fakes) });
+          const transcript = [...judgeMomentOf(impl, loaded.snap, f.asOf, { fakes: Boolean(o.fakes) }), ...(impl.judgeNotes?.(loaded.snap, result) ?? [])];
           const calls = agents.flatMap((a) => a.calls);
           const [ran, failed] = [fakedWrites(calls), failedWrites(calls)];
           const texts = [...(agents.length ? agents.flatMap((a) => a.said) : [result.reply]), ...(ran.length || failed.length ? [ranLine(ran, failed)] : [])];
