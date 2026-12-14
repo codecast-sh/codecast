@@ -2,8 +2,22 @@
 // thresholds for every relative stamp, and one rule for when a stamp stops
 // being relative and becomes a calendar date, so the same doc reads the same
 // age on every surface.
+//
+// Keeps zero static imports of ../i18n so CLI entry points that import this
+// module stay off the i18n module graph; ../i18n/activeLocale pushes updates
+// here via setTimeLocale().
 
-import { getActiveLocale, type AppLocale } from "../i18n/activeLocale";
+export type TimeLocale = "en" | "zh-CN";
+
+let activeTimeLocale: TimeLocale = "en";
+
+export function getTimeLocale(): TimeLocale {
+  return activeTimeLocale;
+}
+
+export function setTimeLocale(locale: TimeLocale): void {
+  activeTimeLocale = locale;
+}
 
 const MINUTE = 60_000;
 const HOUR = 3_600_000;
@@ -46,7 +60,7 @@ function formatterFor(key: string, options: Intl.DateTimeFormatOptions, intlLoca
   return f;
 }
 
-function intlLocaleFor(locale: AppLocale): string {
+function intlLocaleFor(locale: TimeLocale): string {
   return locale === "zh-CN" ? "zh-CN" : "en-US";
 }
 
@@ -102,7 +116,7 @@ export function targetDayOf(ts?: number | null): string | undefined {
 /** A stored target stamp → "Oct 30", with the year when it is not this one:
  *  the stored day in every timezone, where formatShortDate would name the
  *  viewer's local day of the stamp's instant. */
-export function formatTargetDay(ts: number, now: number = Date.now(), locale: AppLocale = getActiveLocale()): string {
+export function formatTargetDay(ts: number, now: number = Date.now(), locale: TimeLocale = getTimeLocale()): string {
   const [y, m, d] = targetDayOf(ts)!.split("-").map(Number);
   return formatShortDate(new Date(y, m - 1, d, 12).getTime(), now, locale);
 }
@@ -115,7 +129,7 @@ export function targetDayPassed(ts: number, now: number = Date.now()): boolean {
   return targetDayOf(ts)! < today;
 }
 
-export function relTimeShortFor(ms: number, now: number, locale: AppLocale): string {
+export function relTimeShortFor(ms: number, now: number, locale: TimeLocale): string {
   const diff = now - ms;
   if (locale === "zh-CN") {
     if (diff < MINUTE) return "刚刚";
@@ -133,13 +147,13 @@ export function relTimeShortFor(ms: number, now: number, locale: AppLocale): str
 // for tight badges/chips). For full "3m ago" phrasing use formatRelative.
 // Pass `now` when the caller already holds a shared clock (useCoarseNow), so
 // every stamp on a surface ages off the same tick.
-export function relTimeShort(ms: number, now: number = Date.now(), locale: AppLocale = getActiveLocale()): string {
+export function relTimeShort(ms: number, now: number = Date.now(), locale: TimeLocale = getTimeLocale()): string {
   return relTimeShortFor(ms, now, locale);
 }
 
 /** "just now" / "12m ago" / "3h ago" / "2d ago" — relTimeShort with the
  *  suffix; one set of thresholds for every relative stamp. */
-export function formatRelative(ts: number, now: number = Date.now(), locale: AppLocale = getActiveLocale()): string {
+export function formatRelative(ts: number, now: number = Date.now(), locale: TimeLocale = getTimeLocale()): string {
   const short = relTimeShortFor(ts, now, locale);
   if (locale === "zh-CN") return short === "刚刚" ? "刚刚" : `${short}前`;
   return short === "now" ? "just now" : `${short} ago`;
@@ -147,7 +161,7 @@ export function formatRelative(ts: number, now: number = Date.now(), locale: App
 
 /** "Aug 2" — the short calendar form for a date that is past the relative
  *  range; the year is added only when it is not the current one. */
-export function formatShortDate(ts: number, now: number = Date.now(), locale: AppLocale = getActiveLocale()): string {
+export function formatShortDate(ts: number, now: number = Date.now(), locale: TimeLocale = getTimeLocale()): string {
   const d = new Date(ts);
   const sameYear = d.getFullYear() === new Date(now).getFullYear();
   const intl = intlLocaleFor(locale);
@@ -156,7 +170,7 @@ export function formatShortDate(ts: number, now: number = Date.now(), locale: Ap
     : formatterFor("shortYear", { month: "short", day: "numeric", year: "numeric" }, intl)).format(d);
 }
 
-export function formatDateFullFor(ts: number, locale: AppLocale): string {
+export function formatDateFullFor(ts: number, locale: TimeLocale): string {
   return formatterFor("full", {
     weekday: "long", month: "long", day: "numeric", year: "numeric",
     hour: "2-digit", minute: "2-digit",
@@ -164,14 +178,14 @@ export function formatDateFullFor(ts: number, locale: AppLocale): string {
 }
 
 /** The long form a relative stamp's tooltip shows. */
-export function formatDateFull(ts: number, locale: AppLocale = getActiveLocale()): string {
+export function formatDateFull(ts: number, locale: TimeLocale = getTimeLocale()): string {
   return formatDateFullFor(ts, locale);
 }
 
 /** The one rule for a human-facing stamp: relative while it is recent
  *  ("3h ago"), a calendar date once it is older than a week ("Aug 2",
  *  "Aug 2, 2025"). */
-export function formatDateSmart(ts: number, now: number = Date.now(), locale: AppLocale = getActiveLocale()): string {
+export function formatDateSmart(ts: number, now: number = Date.now(), locale: TimeLocale = getTimeLocale()): string {
   return now - ts < RELATIVE_WINDOW_MS ? formatRelative(ts, now, locale) : formatShortDate(ts, now, locale);
 }
 
@@ -190,7 +204,7 @@ export function wasEdited(row: DatedRow): boolean {
 
 /** The short label for a row's dates: "Created 3h ago", or when it was edited
  *  later, "Created Aug 2 · Updated 3h ago". */
-export function describeDates(row: DatedRow, now: number = Date.now(), locale: AppLocale = getActiveLocale()): string {
+export function describeDates(row: DatedRow, now: number = Date.now(), locale: TimeLocale = getTimeLocale()): string {
   const createdPrefix = locale === "zh-CN" ? "创建于 " : "Created ";
   const updatedPrefix = locale === "zh-CN" ? "更新于 " : "Updated ";
   const created = `${createdPrefix}${formatDateSmart(row.created_at, now, locale)}`;
@@ -199,7 +213,7 @@ export function describeDates(row: DatedRow, now: number = Date.now(), locale: A
 }
 
 /** The long form for a tooltip: one full date per line. */
-export function describeDatesFull(row: DatedRow, locale: AppLocale = getActiveLocale()): string {
+export function describeDatesFull(row: DatedRow, locale: TimeLocale = getTimeLocale()): string {
   const createdPrefix = locale === "zh-CN" ? "创建于 " : "Created ";
   const updatedPrefix = locale === "zh-CN" ? "更新于 " : "Updated ";
   const created = `${createdPrefix}${formatDateFull(row.created_at, locale)}`;

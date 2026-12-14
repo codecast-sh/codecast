@@ -164,3 +164,8 @@ export type DecisionRowStamps = {
   /** The workspace the Team view read it from (decisionTeamList.listForTeam); that feed prunes by it. */
   team_workspace?: string;
 };
+
+/** Interface language slice of ClientUI: stamped across devices and mirrored in criticalUiPrefs for zero-flash first paint. */
+export type LocaleClientUI = {
+  locale?: import("@codecast/shared/i18n").AppLocale;
+};

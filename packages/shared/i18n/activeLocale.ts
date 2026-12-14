@@ -8,6 +8,8 @@
 // This module is the one part of i18n that carries no catalog, so a CLI or
 // server bundle that imports ../time never pulls the translations in.
 
+import { setTimeLocale } from "../time";
+
 export type AppLocale = "en" | "zh-CN";
 
 export const DEFAULT_LOCALE: AppLocale = "en";
@@ -48,6 +50,7 @@ export function setActiveLocale(locale: unknown): void {
   const next = normalizeLocale(locale);
   if (next === activeLocale) return;
   activeLocale = next;
+  setTimeLocale(next);
   for (const listener of [...listeners]) listener(next);
 }
 

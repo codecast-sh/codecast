@@ -1972,7 +1972,7 @@ export type DocDetail = DocItem & {
 
 import type { KeyBindingOverride } from "@codecast/shared/contracts/keyBindings";
 export type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, ClientLayouts, ClientDismissed, ClientTips } from "./clientPrefsTypes";
-import type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, DecisionViewPrefs, DecisionRowStamps, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, ClientLayouts, ClientDismissed, ClientTips } from "./clientPrefsTypes";
+import type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, DecisionViewPrefs, DecisionRowStamps, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, ClientLayouts, ClientDismissed, ClientTips, LocaleClientUI } from "./clientPrefsTypes";
 import { watchRailFilter } from "./railFilterPersist";
 import { arrangeOfMode, arrangeRows, groupsOfModes, modeOfArrange, nextInboxGroup, resolveInboxArrange, resolveInboxOldestFirst, storedInboxArrange, resolveInboxViewMode, type InboxArrange } from "./inboxArrange";
 import { showsModern } from "../lib/modernStyle";
@@ -1980,10 +1980,8 @@ import { showsModern } from "../lib/modernStyle";
 /** What the header slide-over shows (components/anchor/AnchorPanel). */
 export type AnchorPanelTarget = { kind: "anchor"; id: string } | { kind: "session"; id: string };
 
-export type ClientUI = HuddleClientUI & import("../lib/sessionStarts").StartsClientUI & {
+export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionStarts").StartsClientUI & {
   theme?: "light" | "dark";
-  /** Interface language ("en" | "zh-CN"). Stamped so it follows the person across devices, and mirrored in criticalUiPrefs for zero-flash first paint. */
-  locale?: import("@codecast/shared/i18n").AppLocale;
   // Sessions whose canvas is on (lib/sessionCanvas): conversation id → the
   // page the person pinned, null for "the latest page". Absent is off.
   // `closed`: a window closed its pane (lib/sessionCanvas setSessionCanvas);

@@ -487,9 +487,9 @@ html, body {
 }
 
 :root, .hero-sandbox {
-  --font-mono: "JetBrains Mono", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", monospace;
+  --font-mono: "JetBrains Mono", monospace;
   --font-ui: var(--font-mono);
-  --font-serif: "Fraunces", "Songti SC", "Noto Serif SC", serif;
+  --font-serif: "Fraunces", serif;
 
   /* Inline-review comment rail width + gap (single source of truth: the message
      body splits content|rail by these, and the action toolbar offsets by them). */
@@ -4382,6 +4382,12 @@ diffs-container {
    lib/__tests__/interfaceFont.guard.test.ts holds Classic mono and this sans. */
 .modern-style {
   --font-ui: "Instrument Sans Variable", "Instrument Sans", system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+}
+/* CJK fallback for mono/serif when Simplified Chinese is active; keeps :root's
+   --font-mono in sync with @platform/evals' vendored tokens.css fallback. */
+html[lang="zh-CN"] {
+  --font-mono: "JetBrains Mono", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", monospace;
+  --font-serif: "Fraunces", "Songti SC", "Noto Serif SC", serif;
 }
 .modern-style body {
   font-family: var(--font-ui);
