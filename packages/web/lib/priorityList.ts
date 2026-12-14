@@ -6,6 +6,8 @@ import { isCriticalTask, type PriorityHistory, type PriorityItem, type PriorityI
 import { orderItems } from "@codecast/shared/contracts/priorityDerive";
 import type { SessionStatus } from "./sessionStatus";
 import type { DrawnMark } from "../store/inboxMark";
+import type { SessionDecisionItem } from "../store/inboxStore";
+import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 
 export const LIST_DAYS = 10;
 const DAY = 86_400_000;
@@ -145,6 +147,43 @@ export type PriorityModel = {
 
 /** A priority's own session as its row draws it: its state (the inbox's mark, else the server's), and where its title goes. */
 export type PrioritySessionLine = { id: string; mark: SessionStatus; href: string };
+
+/**
+ * The done line's glyph (web and phone): its session's state while that has
+ * something to say (working, needs you, an error, done…), else the done
+ * condition's own flag: for a session asleep or idle, for a teammate (who is
+ * not told the session) and for a row whose session the reader was not sent.
+ * So a quiet session's done line never wears the work items' moon or ring,
+ * and never reads as one more item.
+ */
+export function doneLineMark(session: PrioritySessionLine | undefined): SessionStatus | "flag" {
+  return session && session.mark !== "dormant" && session.mark !== "idle" ? session.mark : "flag";
+}
+
+type Decisions = Record<string, SessionDecisionItem | undefined>;
+const openCards = new WeakMap<object, Map<string, string>>();
+/**
+ * Each session's open card (a pending `cast decide`, never a pass's priority card), by conversation id: its
+ * newest. Built once per decisions collection, so every row reads it for one
+ * lookup and a row's subscription returns the same id until a card moves.
+ */
+export function openCardIdOf(decisions: Decisions | undefined, conversationId: string): string | null {
+  if (!decisions) return null;
+  let by = openCards.get(decisions);
+  if (!by) {
+    by = new Map();
+    const at = new Map<string, number>();
+    for (const d of Object.values(decisions)) {
+      // A pass's priority card is its person's, never its session's question (isPriorityCard).
+      if (!d || d.status !== "pending" || d.asker_ended || isPriorityCard(d)) continue;
+      if ((at.get(d.conversation_id) ?? -1) >= d.created_at) continue;
+      at.set(d.conversation_id, d.created_at);
+      by.set(d.conversation_id, d._id);
+    }
+    openCards.set(decisions, by);
+  }
+  return by.get(conversationId) ?? null;
+}
 
 /** The row's own session (row.session_id), the inbox's verdict laid over it as over any item; undefined when the row names none. */
 function ownSessionOf(row: PriorityRow, live: (conversationId: string) => DrawnMark | undefined): PrioritySessionLine | undefined {
