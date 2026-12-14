@@ -80,7 +80,7 @@ describe("[ship] flow: a pass runs through a flow", () => {
     expect(shipKeyRefusal(parseManifestText(`[ship]\nflow = "change"\n`).ship!)).toBeNull();
   });
 
-  test("set, the pass is the named flow's checkout change; a dry run only plans; steering flags and --no-fetch are refused", () => {
+  test("set, the pass is the named flow's checkout change; a dry run only plans; steering flags but --hold and --no-fetch are refused", () => {
     expect(checkoutFlowArgs(undefined, {})).toBeNull();
     expect(checkoutFlowArgs("change", {})).toEqual(["flow", "run", "change", "--checkout"]);
     expect(checkoutFlowArgs("  change \n", {})).toEqual(["flow", "run", "change", "--checkout"]);
@@ -88,7 +88,9 @@ describe("[ship] flow: a pass runs through a flow", () => {
     expect(checkoutFlowArgs("change", { json: true })).toEqual(["flow", "run", "change", "--checkout", "--json"]);
     expect(() => checkoutFlowArgs("change", { fetch: false })).toThrow("--no-fetch only steers");
     expect(checkoutFlowArgs("change", { dryRun: true })).toBeNull();
-    expect(() => checkoutFlowArgs("change", { hold: "s:jx7abc1", push: false })).toThrow("--hold, --no-push only steer a pass cast ship checkout pushes itself");
+    expect(checkoutFlowArgs("change", { hold: "s:jx7abc1" })).toEqual(["flow", "run", "change", "--checkout", "--hold", "s:jx7abc1"]);
+    expect(() => checkoutFlowArgs("change", { hold: "s:jx7abc1", push: false })).toThrow("--no-push only steers a pass cast ship checkout pushes itself");
+    expect(() => checkoutFlowArgs("change", { only: "s:jx7abc1", push: false })).toThrow("--only, --no-push only steer a pass cast ship checkout pushes itself");
     expect(() => checkoutFlowArgs("change", { plan: true })).toThrow("--plan only steers");
   });
 
