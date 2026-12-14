@@ -29,7 +29,7 @@ import { isBackgroundBashToolCall } from "../../monitorRows";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { copyToClipboard } from "../../../lib/utils";
 import { usePendingMessageStatus, queuedToStartIn } from "../../../hooks/useSyncPendingPermissions";
-import { startQueuedSessionNow } from "../../../hooks/useWorkQueue";
+import { startQueuedSessionNow, useCanStartQueuedNow } from "../../../hooks/useWorkQueue";
 import { extractAgentSetup, hasAgentSetupMarker, isHostedAgentType, queuedWords, stripMentionContext, stripPastedContent } from "@codecast/shared/contracts";
 import { AgentToolSetupCard } from "./AgentToolSetupCard";
 import { SentFileBlock, type SentFileData } from "../../tools/SentFileBlock";
@@ -225,6 +225,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
   // A hosted conversation has no machine or process: its pending notes speak
   // of the assistant picking the message up, not of delivery to an agent.
   const hostedConversation = useIsHostedConversation(conversationId);
+  const canStartNow = useCanStartQueuedNow(conversationId);
   const [isExpanded, setIsExpanded] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
   const [contentExpanded, setContentExpanded] = useState(false);
@@ -771,7 +772,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
         <div className="flex items-center flex-wrap gap-2 mt-2 pl-8 text-xs text-sol-text-muted" data-testid="pending-message-waiting-to-start">
           <span className="w-1.5 h-1.5 rounded-full bg-sol-text-dim/70 flex-shrink-0" />
           <span>Waiting to start · <Link href="/resources#queue" onClick={(e) => e.stopPropagation()} className="underline decoration-sol-text-dim/50 underline-offset-2 hover:decoration-current">{queuedWords(queuedPlace)}</Link></span>
-          {conversationId && (
+          {conversationId && canStartNow && (
             <button
               type="button"
               data-testid="pending-message-start-now"

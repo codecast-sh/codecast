@@ -56,15 +56,24 @@ describe("workQueuePlaces", () => {
     expect(places()).toEqual({ x: 1, b: 2, c: 3 });
   });
 
-  it("Start now ends the conversation's 'Waiting to start' at once, and a refused start puts it back", async () => {
+  it("Start now ends the conversation's 'Waiting to start' at once, and the server's answer settles it", async () => {
     const row = (key: number | null) => ({ _id: "a", session_id: "s-a", start_queue_key: key, updated_at: 1 });
     useInboxStore.getState().syncTable("sessions", [row(5)] as any);
     const waiting = () => (useInboxStore.getState().sessions as any).a?.start_queue_key ?? null;
-    expect(waiting()).toBe(5);
     await useInboxStore.getState().startQueuedNow("a");
     expect(waiting()).toBeNull();
-    // The server answered and the session is still queued: its row wins.
-    useInboxStore.getState().syncTable("sessions", [{ ...row(5), updated_at: 2 }] as any);
-    expect(waiting()).toBe(5);
+    useInboxStore.getState().syncTable("sessions", [{ ...row(null), updated_at: 2 }] as any);
+    expect(waiting()).toBeNull();
   });
+
+  it("a refused Start now puts the wait back with no new row from the server", async () => {
+    const row = { _id: "a", session_id: "s-a", start_queue_key: 5, updated_at: 1 };
+    useInboxStore.getState().syncTable("sessions", [row] as any);
+    const waiting = () => (useInboxStore.getState().sessions as any).a?.start_queue_key ?? null;
+    useInboxStore.getState()._setDispatch(async () => { throw new Error("[CONVEX M(dispatch:dispatch)] Uncaught Error: Not found"); }, { owner });
+    const started = useInboxStore.getState().startQueuedNow("a");
+    expect(waiting()).toBeNull();
+    await expect(started).rejects.toThrow("Not found");
+    expect(waiting()).toBe(5);
+});
 });

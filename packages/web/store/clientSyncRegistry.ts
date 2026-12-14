@@ -171,10 +171,6 @@ export const CLIENT_SYNC_REGISTRY = {
       ],
     },
     localFirst: true,
-    // Start now clears the queue key on the draft so "Waiting to start" ends
-    // at once; the server's next row always wins it back (a refused start
-    // stays queued), the way workQueuePlaces does, never a held null.
-    unprotectedFields: ["start_queue_key"],
     // Inbox triage gestures (dismiss/stash/pin) write the session row itself,
     // but the server-side row is the conversation. Without this mapping the
     // gesture only reached the server through the parallel write to
@@ -203,7 +199,7 @@ export const CLIENT_SYNC_REGISTRY = {
     dispatchTable: { table: "conversations", kind: "collection" },
     // The daemon rewrites peer_transfer every few seconds, so a lock on it
     // would never see its echo and would freeze the strip.
-    unprotectedFields: ["peer_transfer", "start_queue_key"],
+    unprotectedFields: ["peer_transfer"],
   },
   tasks: {
     writtenBy: ["tasks"],

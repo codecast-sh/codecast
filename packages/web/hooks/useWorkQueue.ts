@@ -44,15 +44,35 @@ function untitledNamesSig(s: any): string {
 /**
  * Start a queued session now, whatever its machine's load: the queue page's
  * row and the conversation's "Waiting to start" line press the same thing.
- * Resolves to the device it went to; a refusal toasts and rejects.
+ * Resolves to the device it went to. A refusal, returned or thrown, toasts and
+ * rejects; the store puts a refused start's wait back (start_queue_key is a
+ * protected field).
  */
 export async function startQueuedSessionNow(id: string): Promise<string | null> {
-  const res = await useInboxStore.getState().startQueuedNow(id);
+  let res: Awaited<ReturnType<ReturnType<typeof useInboxStore.getState>["startQueuedNow"]>>;
+  try {
+    res = await useInboxStore.getState().startQueuedNow(id);
+  } catch (e) {
+    toast.error(refusalText(e));
+    throw e;
+  }
   if (res?.error) {
     toast.error(res.error);
     throw new Error(res.error);
   }
   return res?.device ?? null;
+}
+
+const refusalText = (e: unknown): string =>
+  (e instanceof Error ? e.message : String(e ?? "")).replace(/^.*(ConvexError|Uncaught Error):\s*/, "").split("\n")[0] || "Could not start it";
+
+/** Only the session's owner may start it (workQueue.startNow); a teammate reading it gets no Start now. */
+export function useCanStartQueuedNow(id: string | undefined): boolean {
+  return useInboxStore((s) => {
+    if (!id) return false;
+    const owner = ((s.conversations as any)[id] ?? (s.sessions as any)[id])?.user_id;
+    return !owner || owner === s.currentUser?._id;
+  });
 }
 
 /** /resources' queue: the rows in queue order with what each draws, or undefined while the feature is off or the queue has not loaded. */

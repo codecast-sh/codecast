@@ -53,9 +53,10 @@ const { UserPrompt } = await import("../blocks/turnBlocks");
 
 const CONV = "queuedconv".padEnd(32, "0");
 
-function seed(queued: boolean) {
+function seed(queued: boolean, ownerId = "u-me") {
   useInboxStore.setState({
-    sessions: { [CONV]: { _id: CONV, session_id: "s-q", agent_type: "claude_code", title: "Queued", message_count: 0, updated_at: Date.now(), ...(queued ? { start_queue_key: 7 } : {}) } },
+    currentUser: { _id: "u-me" },
+    sessions: { [CONV]: { _id: CONV, session_id: "s-q", user_id: ownerId, agent_type: "claude_code", title: "Queued", message_count: 0, updated_at: Date.now(), ...(queued ? { start_queue_key: 7 } : {}) } },
     conversations: {},
     pending: {},
     pendingMessages: {},
@@ -125,4 +126,14 @@ test("the waiting line starts the session now, on the spot", () => {
   expect(host.querySelector("[data-testid=pending-message-waiting-to-start]")).toBeNull();
   unmount();
   useInboxStore.getState()._clearDispatch(owner);
+});
+
+// Only the owner may start a queued session (workQueue.startNow refuses
+// anyone else), so a teammate reading it sees the wait without the press.
+test("a teammate reading someone else's waiting session gets no Start now", () => {
+  seed(true, "u-teammate");
+  const { host, unmount } = mount();
+  expect(host.querySelector("[data-testid=pending-message-waiting-to-start]")).not.toBeNull();
+  expect(host.querySelector("[data-testid=pending-message-start-now]")).toBeNull();
+  unmount();
 });
