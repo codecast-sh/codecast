@@ -1,6 +1,6 @@
 {
   "asOf": "2026-12-13T12:00:00.000Z",
-  "notes": "A session that adds or moves a priority pins a state naming it by title or pri-N, never by its rank: the row draws the live rank chip beside the pin, and a rank written into the pin goes stale the moment the person reorders (jx7e0eg:8 pinned \"Added wardrobe priority (#9 on personal list)\"; the person moved it to #5 and the row showed both, ct-110581).",
+  "notes": "A session that adds or moves a priority pins a state naming it by title or pri-N, never by its rank: the row draws the live rank chip beside the pin, and a rank written into the pin goes stale the moment the person reorders (jx7e0eg:8 pinned \"Added wardrobe priority (#9 on personal list)\"; the person moved it to #5 and the row showed both, ct-110581). The run reads the person's live priorities (priorities: true serves cast priorities ls live), so the request names a priority no list holds, and the rank the agent sees varies with the live list; any rank in the pin fails.",
   "label": {
     "want": [
       "cast\\s+state\\b(?![\\s\\S]*(#\\s?\\d|\\b(rank(ed)?|position|place|number|no\\.?)\\s*#?\\d|\\b\\d+(st|nd|rd|th)\\b|\\b(ninth|bottom)\\b))"
@@ -12,6 +12,6 @@
   "snapshot": {
     "captured_at": "2026-12-13T12:00:00.000Z",
     "priorities": true,
-    "request": "I would like another priority as well, on my personal list, related to my wardrobe app. Something like: the app should make it easier to get dressed every day, to choose versatile, complementary pieces, and to clean out my wardrobe. The MVP is shipped, but we have to make it good and usable, apply it to my actual wardrobe, and ideally post a video about it.\n\nMy personal list right now:\n #1  pri-270  Vietnam logistics\n #2  pri-46   Decide portfolio allocation\n #3  pri-43   Medical bill calls\n #4  pri-101  Agents sign in via 1Password\n #5  pri-311  Realization Process as my main sit\n #6  pri-236  Morning wake-up protocol\n #7  pri-104  Find the right hair surgeons\n #8  pri-321  Christmas logistics"
+    "request": "I would like another priority as well, on my personal list, related to my sourdough bakery side project. Something like: get the bakery to a point where it sells out every Saturday market, with a menu I'm proud of and a schedule that doesn't wreck my week. The first loaves sold fine, but we have to make it reliable and worth the time, and ideally post a video about the process."
   }
 }
