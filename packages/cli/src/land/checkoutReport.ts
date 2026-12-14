@@ -298,6 +298,8 @@ export async function askOwner(post: Post, report: CheckoutReport, level: Extrac
     ].join("\n\n"),
     options: RUN_OPTIONS.map((o) => ({ ...o })),
     run: `spawn -C ${shellArg(report.path)} -- ${shellArg(ownerBrief(report.path, report.upstream, level.files, list))}`,
+    // The session it hangs on only gives the card a machine and folder; codecast is the one asking.
+    asker_label: "codecast, which keeps this checkout on main",
     blocking: true,
     kind: "single",
   });

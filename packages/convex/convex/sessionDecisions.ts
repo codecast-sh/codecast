@@ -1083,6 +1083,8 @@ export type AskArgs = {
   /** A pointer card: answering resolves it and delivers nothing into the
    *  asking session (a staffing proposal's queue card, org-staffing.md S4). */
   silent?: boolean;
+  /** Codecast itself asked (a daemon's card), so the card names this as its asker instead of the session it hangs on. */
+  asker_label?: string;
   default_option?: number;
   /** How much getting it answered matters, 1-5, and the one-line why (shared/contracts/decisionImpact.ts). */
   impact?: number;
@@ -1392,6 +1394,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     asked_message_count: conversation.message_count,
     session_title: conversation.title,
     project_path: conversation.project_path,
+    ...(args.asker_label ? { asker_label: args.asker_label } : {}),
   });
   // The role hears first; when it cannot, the decision is the people's.
   // A role whose recommendation carried over from the card this one replaces has said its piece: the people see it now.
@@ -1453,6 +1456,7 @@ export const ask = mutation({
     proposal: v.optional(v.string()),
     // The asker starts the card's readers (cli decideCheck.ts): it waits in `checking` until they pass it.
     check: v.optional(v.boolean()),
+    asker_label: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
