@@ -161,15 +161,22 @@ describe('withAccessHeaders', () => {
     expect(calls[0].init?.headers).toMatchObject({ 'x-own': '1', 'CF-Access-Client-Secret': 's3cr3t-value-0123456789' });
   });
 
-  test('reports a proxy denial from the server origin only', async () => {
+  test('reports a proxy denial from the server origin only and throws it as transient', async () => {
     const denied: number[] = [];
     const html = fakeFetch({ status: 403, contentType: 'text/html; charset=utf-8' });
-    await withAccessHeaders(html.fn, { serverUrl: SERVER, headers: CF, onDenied: (s) => denied.push(s) })(`${SERVER}/api/query`);
+    await expect(withAccessHeaders(html.fn, { serverUrl: SERVER, headers: CF, onDenied: (s) => denied.push(s) })(`${SERVER}/api/query`)).rejects.toThrow(TypeError);
     const elsewhere = fakeFetch({ status: 403, contentType: 'text/html' });
     await withAccessHeaders(elsewhere.fn, { serverUrl: SERVER, headers: CF, onDenied: (s) => denied.push(s) })('https://other.example.com/x');
     const convexAuth = fakeFetch({ status: 401, contentType: 'application/json' });
     await withAccessHeaders(convexAuth.fn, { serverUrl: SERVER, headers: CF, onDenied: (s) => denied.push(s) })(`${SERVER}/api/query`);
     expect(denied).toEqual([403]);
+  });
+
+  test('throws a cross-origin login page instead of returning HTML to the auth parser', async () => {
+    const denied: number[] = [];
+    const login = fakeFetch({ status: 200, contentType: 'text/html', url: 'https://team.cloudflareaccess.com/cdn-cgi/access/login' });
+    await expect(withAccessHeaders(login.fn, { serverUrl: SERVER, headers: CF, onDenied: (s) => denied.push(s) })(`${SERVER}/api/action`)).rejects.toThrow(TypeError);
+    expect(denied).toEqual([200]);
   });
 });
 
@@ -276,7 +283,7 @@ describe('redactAccessHeaders', () => {
   });
 });
 
-describe('serverImageSource', () => {
+describe('serverSources', () => {
   test('adds the headers only to a uri on the server origin', async () => {
     const { serverImageSource, serverWebSource, setServerSourceHeaders } = await import('./serverSources');
     expect(serverImageSource(`${SERVER}/api/storage/abc`)).toEqual({ uri: `${SERVER}/api/storage/abc` });
@@ -286,5 +293,22 @@ describe('serverImageSource', () => {
     expect(serverImageSource('https://avatars.githubusercontent.com/u/1')).toEqual({ uri: 'https://avatars.githubusercontent.com/u/1' });
     expect(serverImageSource('file:///var/mobile/a.png')).toEqual({ uri: 'file:///var/mobile/a.png' });
     setServerSourceHeaders('', []);
+  });
+
+  test('blocks cross-origin top-level WebView redirects before they load', async () => {
+    const { serverWebNavigationAllowed } = await import('./serverSources');
+    const source = `${SERVER}/cli/a/slug?embed=1`;
+    expect(serverWebNavigationAllowed(source, { url: `${SERVER}/cli/a/other` })).toBe(true);
+    expect(serverWebNavigationAllowed(source, { url: 'about:blank' })).toBe(true);
+    expect(serverWebNavigationAllowed(source, { url: 'https://cdn.example.net/x', isTopFrame: false })).toBe(true);
+    for (const url of [
+      'https://team.cloudflareaccess.com/cdn-cgi/access/login',
+      'https://convex.example.com.evil.com/cli/a/slug',
+      'https://convex.example.com@evil.com/cli/a/slug',
+      'http://convex.example.com/cli/a/slug',
+      'file:///tmp/page.html',
+    ]) {
+      expect(serverWebNavigationAllowed(source, { url })).toBe(false);
+    }
   });
 });

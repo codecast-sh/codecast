@@ -46,7 +46,7 @@ describe('accessHeadersConfig on a self-hosted server', () => {
     config.installServerFetch();
     await fetch(`${SERVER}/api/query`);
     await fetch('https://elsewhere.example.com/x');
-    await fetch(`${SERVER}/denied`);
+    await expect(fetch(`${SERVER}/denied`)).rejects.toThrow(TypeError);
     off();
     expect(seen[0].headers).toEqual({ 'P-Access-Token-Id': 'token-id-1', 'P-Access-Token': 'token-secret-abcdef' });
     expect(seen[1].headers).toBeUndefined();

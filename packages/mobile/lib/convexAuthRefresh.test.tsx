@@ -7,6 +7,7 @@ import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 import { ConvexAuthProvider, useAuthActions } from '@convex-dev/auth/react';
 import { useConvexAuth } from 'convex/react';
+import { withAccessHeaders } from './accessHeaders';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 // React Native has a `window` with no location and no event listeners.
@@ -96,6 +97,33 @@ describe('patched @convex-dev/auth refresh', () => {
     // A failure in transit is no logout: the attempts run out quietly and the token stays.
     expect(error).toBeUndefined();
     expect(calls).toBe(3);
+    expect(storage.items[REFRESH]).toBe('refresh-1');
+  }, 10_000);
+
+  it('keeps the refresh token when an access proxy returns a login page', async () => {
+    const storage = memoryStorage({ [JWT]: 'old-jwt', [REFRESH]: 'refresh-1' });
+    const { client, setAuthCalls } = fakeConvex(() => ({}));
+    let calls = 0;
+    const denied: number[] = [];
+    fetchImpl = async () => {
+      calls++;
+      const login = new Response('<html>Sign in through the proxy</html>', { status: 200, headers: { 'Content-Type': 'text/html' } });
+      Object.defineProperty(login, 'url', { value: 'https://team.cloudflareaccess.com/cdn-cgi/access/login' });
+      return login;
+    };
+    globalThis.fetch = withAccessHeaders(globalThis.fetch, {
+      serverUrl: ADDRESS,
+      headers: [{ name: 'CF-Access-Client-Id', value: 'id' }, { name: 'CF-Access-Client-Secret', value: 'secret' }],
+      onDenied: (status) => denied.push(status),
+    });
+    await mount(client, storage);
+    let error: unknown;
+    await act(async () => {
+      await setAuthCalls[0].fetchToken({ forceRefreshToken: true }).catch((e) => { error = e; });
+    });
+    expect(error).toBeUndefined();
+    expect(calls).toBe(3);
+    expect(denied).toEqual([200, 200, 200]);
     expect(storage.items[REFRESH]).toBe('refresh-1');
   }, 10_000);
 

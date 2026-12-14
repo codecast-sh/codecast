@@ -57,7 +57,7 @@ describe('accessHeadersConfig on Android', () => {
   test('the sign-in check fetch sends no access headers but still classifies a denial', async () => {
     const denied: number[] = [];
     const checked = config.fetchWithHeaders(SERVER, HEADERS, (status) => denied.push(status));
-    await checked(`${SERVER}/api/query`, { headers: { 'X-Own': '1' } });
+    await expect(checked(`${SERVER}/api/query`, { headers: { 'X-Own': '1' } })).rejects.toThrow(TypeError);
     expect(seen).toHaveLength(1);
     expect(seen[0].init?.headers).toEqual({ 'X-Own': '1' });
     expect(JSON.stringify(seen[0].init)).not.toContain('token-secret-abcdef');

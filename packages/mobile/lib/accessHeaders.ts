@@ -152,7 +152,8 @@ type FetchLike = (input: any, init?: any) => Promise<Response>;
 /**
  * `baseFetch` that adds the access headers to requests for the server's exact
  * origin (never replacing a header the caller set) and reports a proxy denial
- * from that origin to `onDenied`. Every other request passes through as is.
+ * from that origin to `onDenied`. A recognized denial throws TypeError so the
+ * caller treats it as a transient failure. Every other request passes through.
  */
 export function withAccessHeaders<F extends FetchLike>(
   baseFetch: F,
@@ -173,10 +174,18 @@ export function withAccessHeaders<F extends FetchLike>(
       nextInit = { ...(init ?? {}), headers: merged };
     }
     const res = await baseFetch(input, nextInit);
+    let denied = false;
     try {
       const contentType = res.headers?.get?.('content-type') ?? null;
-      if (opts.onDenied && isProxyDenial({ status: res.status, contentType, finalUrl: res.url || null }, opts.serverUrl)) opts.onDenied(res.status);
+      denied = isProxyDenial({ status: res.status, contentType, finalUrl: res.url || null }, opts.serverUrl);
     } catch {}
+    if (denied) {
+      try { opts.onDenied?.(res.status); } catch {}
+      // A login page is not a Convex response. In particular, the auth refresh
+      // parser must see a transient network failure, not HTML it treats as a
+      // permanent token refusal.
+      throw new TypeError(`Access proxy refused the server request (${res.status})`);
+    }
     return res;
   };
   return wrapped as F;
