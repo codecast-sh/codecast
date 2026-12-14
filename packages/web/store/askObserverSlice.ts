@@ -26,8 +26,9 @@ export function createAskObserverSlice(): AskObserverSliceActions {
     dismissObserverSuggestion: action(function (this: any, decisionId: string) {
       const row = this.sessionDecisions?.[decisionId];
       if (!row || row.status !== "suggested" || row.observer?.state !== "open") return;
-      // Keep observer.at (the creation stamp) unchanged so the server echo
-      // matches this object and releases its local-first field protection.
+      // The server never echoes a dismissed row: listForUser stops sending it and
+      // the queue feed's prune drops it (QUEUE_SYNC). `observer` is not one of the
+      // collection's locked dispatch fields, so nothing waits on an echo.
       row.observer.state = "dismissed";
     }) as AskObserverSliceActions["dismissObserverSuggestion"],
   };
