@@ -62,7 +62,7 @@ export function ModernAnsweredRow({ verb = "Answered", question, answer, closed,
   const words = (
     <>
       <Icon data-cc-row-icon aria-hidden className={`w-4 h-4 shrink-0 ${closed ? "" : "text-sol-green"}`} strokeWidth={1.75} />
-      <span data-cc-row-verb>{verb}</span>
+      <span data-cc-row-verb>{verb}</span>{" "}
       <span data-cc-row-text>{question}</span>
       {answer != null && answer !== "" && (
         <span data-cc-row-meta className={`max-w-[45%] overflow-hidden text-ellipsis ${closed ? "" : "!text-sol-text"}`}>{answer}</span>

@@ -13,7 +13,7 @@ import { MessageReview } from "../../MessageReview";
 import { fmtDuration } from "../../triggerCadence";
 import { monitorRowsFor, effectiveMonitorStatus, isWatchHostDead, reportSaysDead, type MonitorStatus } from "../../monitorRows";
 import { OptionPreview } from "../../tools/AskUserQuestionToolView";
-import { buildPollPayload, pollCardAnswers, pollClosedLabel, pollDeadline, pollKeyForOption, POLL_TIMED_OUT, SYNTHETIC_POLL_OPTION } from "../../../lib/pollPayload";
+import { buildPollPayload, pollCardAnswers, withTypedWords, pollClosedLabel, pollDeadline, pollKeyForOption, POLL_TIMED_OUT, SYNTHETIC_POLL_OPTION } from "../../../lib/pollPayload";
 import { useImageGallery, useGalleryMessageId } from "../../ImageGallery";
 import { useInboxStore } from "../../../store/inboxStore";
 import { Radar, Terminal } from "lucide-react";
@@ -442,11 +442,12 @@ function AskUserQuestionCard({ tool, result, onSendMessage, parsedInput, deadlin
                   } else if (isMultiQuestion) {
                     setSelections(prev => ({ ...prev, [i]: [sel] }));
                   } else {
-                    const newSels = { ...selections, [i]: [sel] };
+                    // Words already typed under Other go out with the option, not after it.
+                    const newSels = { ...selections, [i]: [withTypedWords(sel, otherTexts[i])] };
                     _askUserSentState.set(tool.id, newSels);
                     setSelections(newSels);
                     setSent(true);
-                    onSendMessage!(JSON.stringify({ __cc_poll: true, keys: [pollKey], display: cleanLabel }));
+                    onSendMessage!(buildPayload(newSels));
                   }
                 };
                 // Rich row: a numbered index slot (becomes a check when chosen) plus the
@@ -613,6 +614,8 @@ function AskUserQuestionCard({ tool, result, onSendMessage, parsedInput, deadlin
       })}
       {closedLabel ? (
         <div className="text-meta text-sol-text-dim">{closedLabel}</div>
+      ) : sent && !result && !expired ? (
+        <div className="text-meta text-sol-text-dim">Sent · waiting for the agent</div>
       ) : isInteractive && deadline ? (
         <div className="text-meta text-sol-yellow tabular-nums">Auto-denies in {deadline.left}</div>
       ) : null}

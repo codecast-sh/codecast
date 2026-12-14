@@ -3,7 +3,7 @@ import { Check } from "lucide-react";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { OptionPreview } from "../../tools/AskUserQuestionToolView";
-import { buildPollPayload, pollCardAnswers, pollClosedLabel, pollKeyForOption, POLL_TIMED_OUT, SYNTHETIC_POLL_OPTION, type PollQuestion, type PollSelection, type PollSelections } from "../../../lib/pollPayload";
+import { buildPollPayload, pollCardAnswers, withTypedWords, pollClosedLabel, pollKeyForOption, POLL_TIMED_OUT, SYNTHETIC_POLL_OPTION, type PollQuestion, type PollSelection, type PollSelections } from "../../../lib/pollPayload";
 import { ModernAnsweredRow, ModernAskCard } from "../ModernAsk";
 import type { ToolCall, ToolResult } from "../types";
 import { sentByCall } from "../../../lib/modernAskSent";
@@ -54,6 +54,9 @@ export function ModernAskUserQuestion({ tool, result, onSendMessage, parsedInput
 
   if (!open) {
     const closed = expired ? POLL_TIMED_OUT : pollClosedLabel(result, answers);
+    // Sent from here and the agent has not taken it yet: say it went out
+    // rather than reading as settled.
+    const awaiting = sent && !result && !expired;
     return (
       <div data-cc-ask-settled>
         {questions.map((q, i) => {
@@ -61,7 +64,7 @@ export function ModernAskUserQuestion({ tool, result, onSendMessage, parsedInput
           return (
             <ModernAnsweredRow
               key={i}
-              verb={closed && !picked ? "Asked" : "Answered"}
+              verb={closed && !picked ? "Asked" : awaiting ? "Sent" : "Answered"}
               question={q.question}
               answer={picked ? picked.replace(RECOMMENDED, "") : closed ?? (sent ? "Sent" : undefined)}
               closed={!picked}
@@ -84,7 +87,8 @@ export function ModernAskUserQuestion({ tool, result, onSendMessage, parsedInput
     } else if (needsSubmit) {
       setSelections((prev) => ({ ...prev, [qi]: [sel] }));
     } else {
-      send({ 0: [sel] }, JSON.stringify({ __cc_poll: true, keys: [sel.key], display: sel.label }));
+      // Words already typed in the field go out with the option, not after it.
+      send({ 0: [withTypedWords(sel, texts[qi])] });
     }
   };
   const typed = (qi: number) => {
