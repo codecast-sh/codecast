@@ -236,7 +236,7 @@ async function racedBrief(root: string, r: LevelResult, paths: string[], merges:
   for (const p of paths) {
     lines.push("", `${p} changed upstream in:`, ...(await upstreamCommits(root, r.from, r.to, [p])), action(root, p, merges.get(p) ?? { kind: "none" }, r.to));
   }
-  lines.push("", `Edit only the ${one ? "file" : "files"} named here. ${LEVEL_FORBID}`, "Once your file carries upstream's change, nothing else is needed.");
+  lines.push("", `Edit only the ${one ? "file" : "files"} named here. ${LEVEL_FORBID}`, "Copy upstream's change in and keep your own edit at least one line away from it; nothing else is needed.");
   return formatSessionMessage("codecast", lines.join("\n"), { name: "level sweep" });
 }
 
