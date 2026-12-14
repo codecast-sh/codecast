@@ -229,6 +229,14 @@ export function workModel(m: PriorityModel): PriorityModel {
   return out;
 }
 
+/** A list row's own session while its work leaves it out (workModel): where it stands then reads under the goal line (web and phone). */
+export function ownSessionUnlisted(m: PriorityModel): PrioritySessionLine | undefined {
+  const own = m.session;
+  if (!own) return undefined;
+  const w = workModel(m);
+  return [w.open, w.low, w.done].some((l) => l.some((i) => i.kind === "session" && i.id === own.id)) ? undefined : own;
+}
+
 // ── Layout ───────────────────────────────────────────────────────────────
 
 export type ListLayout = "phone" | "wide";
