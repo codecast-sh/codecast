@@ -9434,6 +9434,10 @@ function recordCurrentConversationPointer(
   draft.lastFocusedConversationId = id ?? null;
 }
 
+function focusedLeafOf(tab: AppTab) {
+  return tab.layout && tab.focusedLeafId ? findStageLeaf(tab.layout, tab.focusedLeafId) : null;
+}
+
 // Keep the active inbox tab's stored `?s=` in lockstep with the session it shows.
 // That path is the source of `paramSessionId` in the inbox (QueuePageClient reads
 // it through the per-tab navigation context). In-pane session selection used to
@@ -9447,7 +9451,13 @@ function syncActiveInboxTabPath(draft: Draft, id: string | null) {
   const tabId = draft.activeTabId;
   if (!tabId) return;
   const tab = draft.tabs.find((t) => t.id === tabId);
-  if (!tab || tab.path.split("?")[0] !== "/inbox") return;
+  if (!tab) return;
+  // A focused, unpinned session pane (/conversation/<id>) is the session view
+  // too: left alone, a notification click moved the store and the URL while
+  // the pane kept its old session. It takes the inbox spelling, which follows
+  // every later selection and loads a session the store lacks.
+  const sessionPane = !!id && !!directConversationId(tab.path) && !focusedLeafOf(tab)?.pinned;
+  if (!sessionPane && tab.path.split("?")[0] !== "/inbox") return;
   // A null selection (dismissed the last session) clears the param to a bare
   // /inbox, so the re-assert effect reads no target instead of `?s=null`.
   const next = id ? `/inbox?s=${id}` : "/inbox";
@@ -14134,6 +14144,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
     } else {
       this.pendingNavigateId = id;
       this.viewingDismissedId = null;
+      // Only the inbox consumes pendingNavigateId: a focused session pane
+      // becomes one, or the link waits on a pane that never takes it.
+      const tab = this.tabs.find((t) => t.id === this.activeTabId);
+      if (tab && directConversationId(tab.path)) syncActiveInboxTabPath(this, id);
     }
   }),
 
