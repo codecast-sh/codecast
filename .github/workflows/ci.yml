@@ -400,9 +400,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Fewer unit shards on a push to main than on a pull request (see
-        # typecheck), and more on a runner with no job cap (CI_WIDE).
-        part: ${{ fromJSON(vars.CI_WIDE == 'true' && '["1/4","2/4","3/4","4/4","e2e"]' || github.event_name == 'push' && '["1/2","2/2","e2e"]' || '["1/3","2/3","3/3","e2e"]') }}
+        # Three unit shards on a push and a pull request alike: with two, the
+        # longest shard set main's verify time. Four on a runner with no job
+        # cap (CI_WIDE).
+        part: ${{ fromJSON(vars.CI_WIDE == 'true' && '["1/4","2/4","3/4","4/4","e2e"]' || '["1/3","2/3","3/3","e2e"]') }}
     name: test-cli (${{ matrix.part }})
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
