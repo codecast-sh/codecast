@@ -4,11 +4,14 @@
 // override the pass then keeps. Only the owner sees a write; a teammate's
 // menu holds Copy link alone. A merge cannot be taken back, so it opens the
 // confirm flow (components/consequential) first. Brainstorm opens the docked
-// new-session composer, prefilled to think the priority through. Menus mount
+// new-session composer, prefilled to think the priority through; a priority
+// its own session runs has none (that session is where it is thought
+// through), and on the list its ⋯ opens its page instead. Menus mount
 // their Radix roots only when first used.
 import { cloneElement, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactElement, type ReactNode, type Ref } from "react";
 import { toast } from "sonner";
-import { ArrowUpLeft, Check, ChevronsDown, Clock, EyeOff, Link as LinkIcon, MoreHorizontal, Share2, SquarePen, X } from "lucide-react";
+import { ArrowUpLeft, Check, ChevronsDown, Clock, ExternalLink, EyeOff, Link as LinkIcon, MoreHorizontal, Share2, SquarePen, X } from "lucide-react";
+import Link from "next/link";
 import { ShortcutTooltip } from "../ShortcutTooltip";
 import { SessionStatusMark } from "../inbox/SessionStatusMark";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
@@ -225,11 +228,14 @@ export function TimelineEntryActions({ row }: { row: PriorityRow }) {
  * The priority's ⋯: who placed it, then the owner's verbs for where it
  * stands (open: Snooze…, Defer, Stash, Mark done, Close, Merge into…;
  * sleeping, stashed or quiet: Restore, Close; done or closed: Restore, Hide
- * from timeline), Brainstorm, and Copy link for anyone. Rename is a
+ * from timeline), Brainstorm (not on a priority its session runs), and Copy
+ * link for anyone; on its list row Open page leads when its title opens its session. Rename is a
  * double-click on the title; only a coarse pointer keeps it here (`onRename`).
  */
-export function PriorityMenu({ row, reveal, label, className, onRename, onShare }: {
+export function PriorityMenu({ row, reveal, label, className, onRename, onShare, openPage }: {
   row: PriorityRow;
+  /** Its list row, whose title opens its session: the menu leads with Open page. */
+  openPage?: boolean;
   reveal?: string;
   label?: string;
   className?: string;
@@ -251,6 +257,12 @@ export function PriorityMenu({ row, reveal, label, className, onRename, onShare 
       >
         <DropdownMenuContent align="end" className={cn("min-w-[12rem]", TOUCH_ITEMS)} onClick={stop} onCloseAutoFocus={(e) => e.preventDefault()}>
           {why && <DropdownMenuLabel data-menu-rank-by className="text-meta font-normal text-sol-text-dim">#{row.rank} · {why}</DropdownMenuLabel>}
+          {openPage && (
+            <>
+              <DropdownMenuItem asChild data-act="open-page"><Link href={priorityHref(row.short_id)}><ExternalLink className={ITEM_ICON} />Open page</Link></DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          )}
           {row.mine && onRename && <DropdownMenuItem data-act="rename" onSelect={afterMenu(onRename)} className="[@media(pointer:fine)]:hidden">Rename</DropdownMenuItem>}
           {row.mine && <OwnerPriorityItems row={row} onMerge={setMerging} />}
           <DropdownMenuItem data-act="copy-link" onSelect={() => copyLink(row.short_id)}><LinkIcon className={ITEM_ICON} />Copy link</DropdownMenuItem>
@@ -318,8 +330,12 @@ function OwnerPriorityItems({ row, onMerge }: { row: PriorityRow; onMerge: (into
           <DropdownMenuItem data-act="hide" onSelect={() => (row.archived ? writes.archive(id, false) : hideFromTimeline(writes, row))}><EyeOff className={ITEM_ICON} />{row.archived ? "Show in timeline" : "Hide from timeline"}</DropdownMenuItem>
         </>
       )}
-      <DropdownMenuSeparator />
-      <DropdownMenuItem data-act="brainstorm" onSelect={() => openBrainstorm(row)}><SquarePen className={ITEM_ICON} />Brainstorm</DropdownMenuItem>
+      {!row.session_id && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem data-act="brainstorm" onSelect={() => openBrainstorm(row)}><SquarePen className={ITEM_ICON} />Brainstorm</DropdownMenuItem>
+        </>
+      )}
     </>
   );
 }

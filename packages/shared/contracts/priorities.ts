@@ -333,6 +333,10 @@ export type PriorityRow = {
   archived?: boolean;
   /** Its priority session judges its done (its owner has priority sessions, and it has its session): its path only counts, so a live view never marks it done (pathStatus `sessionRun`). */
   session_run?: boolean;
+  /** With session_run, to its owner alone: its session's conversation id, which the list's title opens and reads the state and open card of. */
+  session_id?: string;
+  /** Its done condition: with session_run, to anyone who reads the row (done conditions are teammate-visible); in `show`, to its owner with the experiment on. */
+  done_when?: string;
   /** Mapped sessions the reader can open, counted among the newest read (50 in a list, 200 in `show`). */
   session_count: number;
   /** More sessions were mapped than were read: show the count as "50+". */
@@ -392,16 +396,14 @@ export type PriorityDetail = PriorityRow & {
   other_sessions: PrioritySession[];
   /** Priority sessions (its owner only, with the experiment on): its session, null when none runs yet. */
   priority_session?: PrioritySessionInfo | null;
-  /** Its done condition (its owner only, with the experiment on). */
-  done_when?: string;
   /** The notes its session has not looked at yet, oldest first (its owner only, with the experiment on). */
   notes_since?: PriorityNoteOut[];
   /** What its session and the person's priority sessions spend (its owner only, with the experiment on). */
   spend?: PrioritySpend;
 };
 
-/** A priority's spend line: its session with its workers today and in all, and all the person's priority sessions today against the daily cap, past which their wakes wait for the next day. Dollars at API list price. */
-export type PrioritySpend = { session_today_usd: number; session_total_usd: number; today_usd: number; cap_usd: number };
+/** A priority's spend line: its session with its workers in all, and all the person's priority sessions today against the daily cap, past which their wakes wait for the next day. Dollars at API list price. */
+export type PrioritySpend = { session_total_usd: number; today_usd: number; cap_usd: number };
 
 /** A priority's own session as `show` tells its owner: its short id, its pinned status ("starting" before its first pin), and whether its host is offline. */
 export type PrioritySessionInfo = { short_id: string; state: string; host_offline: boolean };
