@@ -337,6 +337,34 @@ describe("reporting a machine's checkouts", () => {
     expect(cards).toHaveLength(1);
   });
 
+  test("a checkout no reachable session wrote still asks its person, from the newest session on the machine; with none at all it says so once and looks again later", async () => {
+    const root = repo();
+    const head = sh(root, "rev-parse", "HEAD");
+    fs.writeFileSync(path.join(root, "a.ts"), "edited by a session long gone\n");
+    const cards: any[] = [];
+    const lines: string[] = [];
+    let newest: string | null = null;
+    const deps = {
+      post: async (p: string, b: any) => { if (p === "/cli/decide") { cards.push(structuredClone(b)); return { short_id: "sd-2" }; } return {}; },
+      sendBrief: async () => "sent" as const,
+      deviceId: "dev-10", repositoryOf: () => "acme/app", stateFile: path.join(configDir, "state-10.json"), host: "box", askDir: configDir,
+      newestSession: () => newest, log: (l: string) => lines.push(l),
+    };
+    const outcome = refused(root, ["a.ts"], undefined, head);
+    const t0 = Date.now() - LEVEL_OWNER_MS - 2 * MIN;
+    await reportCheckouts([outcome], { ...deps, now: t0 });
+    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS });
+    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS + MIN / 2 });
+    expect(cards).toEqual([]);
+    expect(lines.filter((l) => l.includes("no session on this machine to ask its person from"))).toHaveLength(1);
+
+    newest = "machine-newest";
+    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS + 2 * MIN });
+    expect(cards).toHaveLength(1);
+    expect(cards[0].session_id).toBe("machine-newest");
+    expect(cards[0].context_md).toContain("**Why it needs you.** It has no session that could be asked");
+  });
+
   test("past the grace, each writer gets one machine-wake brief about its own files with their merge files, the rest one finding; a failed send is asked again with the same client id", async () => {
     const root = repo();
     for (const f of ["b.ts", "c.ts"]) fs.writeFileSync(path.join(root, f), "one\n");
