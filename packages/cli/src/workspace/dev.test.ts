@@ -25,7 +25,21 @@ afterAll(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-function manifest(services: Record<string, ServiceSpec>, base = 47310): WorkspaceManifest {
+/**
+ * The first of `n` consecutive free ports, from a random start so concurrent runs do not collide. The range stays
+ * below every OS's ephemeral range (Linux 32768+, macOS and Windows 49152+): isPortFree probes 127.0.0.1, and on
+ * Linux an outbound connection holding the port on another address still refuses the 0.0.0.0 bind `serve` makes.
+ */
+async function freePorts(n: number): Promise<number> {
+  for (let tries = 0; tries < 50; tries++) {
+    const base = 20_000 + Math.floor(Math.random() * 12_000);
+    const free = await Promise.all(Array.from({ length: n }, (_, i) => isPortFree(base + i)));
+    if (!free.includes(false)) return base;
+  }
+  throw new Error(`no ${n} consecutive free ports`);
+}
+
+function manifest(services: Record<string, ServiceSpec>, base: number): WorkspaceManifest {
   return {
     setup: { copy: [], share: [], install: [], generate: [], migrate: [] },
     ports: { web: { base, range: 1 } }, services, env: {}, teardown: { run: [] },
@@ -38,12 +52,13 @@ const SERVER = `exec bun -e 'Bun.serve({ port: Number(process.env.PORT_WEB), fet
 describe("cast dev engine", () => {
   test("starts a server on a free port, reuses it, reports it, stops it", async () => {
     const checkout = fs.mkdtempSync(path.join(tmp, "repo-"));
-    const m = manifest({ web: { mode: "isolated", start: SERVER, port: "web" } });
+    const base = await freePorts(1);
+    const m = manifest({ web: { mode: "isolated", start: SERVER, port: "web" } }, base);
     const [svc] = devServices(m);
     const first = await ensureService(svc, { checkout, manifest: m, timeoutSec: 30 });
     expect(first.state).toBe("started");
     if (first.state !== "started") return;
-    expect(first.record.port).toBeGreaterThanOrEqual(47310);
+    expect(first.record.port).toBe(base);
     expect(await (await fetch(first.record.url)).text()).toBe("ok");
 
     const again = await ensureService(svc, { checkout, manifest: m, timeoutSec: 30 });
@@ -58,15 +73,16 @@ describe("cast dev engine", () => {
 
   test("a server that exits is reported with its output", async () => {
     const checkout = fs.mkdtempSync(path.join(tmp, "repo-"));
-    const m = manifest({ web: { mode: "isolated", start: "echo boom on $PORT_WEB; exit 3" } });
+    const base = await freePorts(1);
+    const m = manifest({ web: { mode: "isolated", start: "echo boom on $PORT_WEB; exit 3" } }, base);
     const status = await ensureService(devServices(m)[0], { checkout, manifest: m, timeoutSec: 20 });
     expect(status.state).toBe("failed");
-    if (status.state === "failed") expect(status.logTail).toContain("boom on 473");
+    if (status.state === "failed") expect(status.logTail).toContain(`boom on ${base}`);
   }, 30_000);
 
   test("the [vault] env reaches the server; a refusal fails the start before anything runs", async () => {
     const checkout = fs.mkdtempSync(path.join(tmp, "repo-"));
-    const m = manifest({ web: { mode: "isolated", start: "echo key=$STRIPE_KEY; exit 3" } }, 47320);
+    const m = manifest({ web: { mode: "isolated", start: "echo key=$STRIPE_KEY; exit 3" } }, await freePorts(1));
     let asked = 0;
     const status = await ensureService(devServices(m)[0], { checkout, manifest: m, timeoutSec: 20, secretEnv: async () => (asked++, { STRIPE_KEY: "fake-value" }) });
     expect(asked).toBe(1);
@@ -124,19 +140,6 @@ describe("cast dev never calls another checkout's server its own", () => {
     for (const child of running) { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* gone */ } }
   });
 
-  /**
-   * The first of `n` consecutive free ports, from a random start so concurrent runs do not collide. The range stays
-   * below every OS's ephemeral range (Linux 32768+, macOS and Windows 49152+): isPortFree probes 127.0.0.1, and on
-   * Linux an outbound connection holding the port on another address still refuses the 0.0.0.0 bind `serve` makes.
-   */
-  async function freePorts(n: number): Promise<number> {
-    for (let tries = 0; tries < 50; tries++) {
-      const base = 20_000 + Math.floor(Math.random() * 12_000);
-      const free = await Promise.all(Array.from({ length: n }, (_, i) => isPortFree(base + i)));
-      if (!free.includes(false)) return base;
-    }
-    throw new Error(`no ${n} consecutive free ports`);
-  }
 
   function gitRepo(): string {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(tmp, "checkout-")));
