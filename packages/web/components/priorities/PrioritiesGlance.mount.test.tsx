@@ -13,7 +13,7 @@
 // the strip stays when the filters match no priority; a heading inside a
 // section counts its active priorities.
 // Run: cd packages/web && bun test --isolate components/priorities/PrioritiesGlance.mount.test.tsx
-import { afterEach, expect, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
 import { installDom, installMissingBackend, seedViewer, TEAM_ID, VIEWER_ID } from "../../test-helpers/missingBackend";
 
 installDom("https://app.test/priorities");
@@ -63,8 +63,9 @@ function Page({ initial }: { initial: unknown[] }) {
 const page = (rows: unknown[] = ROWS) => mount(<ShortcutProvider><Probe /><Page initial={rows} /></ShortcutProvider>);
 
 const pref = () => useInboxStore.getState().clientState.ui?.priorities_view;
-const setPref = (v: Record<string, unknown> | undefined) => useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, priorities_view: v } } }));
-afterEach(() => setPref(undefined));
+// Everyone shown unless `v` names filters: filters never chosen show only the viewer's own.
+const setPref = (v: Record<string, unknown> | undefined) => useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, priorities_view: { filters: { people: [] }, ...v } } } }));
+beforeEach(() => setPref(undefined));
 
 const click = (el: Element | null) => act(async () => { (el as HTMLElement).click(); });
 async function press(key: string) {
@@ -115,6 +116,9 @@ test("after the sections, j walks the Completed timeline: each entry, then what 
   try {
     expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
     expect(c.querySelector('[data-timeline-entry="pri-4"]')).not.toBeNull();
+    // Folded by default: no Closed pill, nothing it left open drawn until its chevron expands it.
+    expect(c.querySelector('[data-timeline-entry="pri-4"] [data-item]')).toBeNull();
+    await click(c.querySelector('[data-timeline-entry="pri-4"] [data-row-act="expand"]'));
     // Only the open low task is drawn under it, quiet: no toggle, and nothing done or critical.
     expect([...c.querySelectorAll('[data-timeline-entry="pri-4"] [data-item]')].map((e) => [e.getAttribute("data-item"), e.hasAttribute("data-quiet")])).toEqual([["ct-43", true]]);
     expect(c.querySelector("[data-timeline-critical]")).toBeNull();

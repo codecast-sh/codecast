@@ -182,11 +182,13 @@ describe("the Completed timeline's stops", () => {
     expect(timelineItems(model)).toEqual(["s2"]);
   });
 
-  test("each entry, then what it draws; Compact keeps the entries alone; they follow the sections' stops", () => {
+  test("each entry, then what it draws once expanded; Compact keeps the entries alone; they follow the sections' stops", () => {
     const of = () => ["ct-2"];
-    expect(timelineStops([done], { compact: false, itemsOf: of }).map((s) => s.key)).toEqual(["row:pri-9", "it:pri-9/ct-2"]);
-    expect(timelineStops([done], { compact: true, itemsOf: of }).map((s) => s.key)).toEqual(["row:pri-9"]);
-    const stops = [...focusStops([{ kind: "row", key: "pri-1", row: row("pri-1"), under: [] }], { folded: NONE, compact: true, itemsOf: () => [] }), ...timelineStops([done], { compact: true, itemsOf: of })];
+    const open = new Set(["pri-9"]);
+    expect(timelineStops([done], { compact: false, open: NONE, itemsOf: of }).map((s) => s.key)).toEqual(["row:pri-9"]);
+    expect(timelineStops([done], { compact: false, open, itemsOf: of }).map((s) => s.key)).toEqual(["row:pri-9", "it:pri-9/ct-2"]);
+    expect(timelineStops([done], { compact: true, open, itemsOf: of }).map((s) => s.key)).toEqual(["row:pri-9"]);
+    const stops = [...focusStops([{ kind: "row", key: "pri-1", row: row("pri-1"), under: [] }], { folded: NONE, compact: true, itemsOf: () => [] }), ...timelineStops([done], { compact: true, open, itemsOf: of })];
     expect(moveFocus(stops, "row:pri-1", 1)).toBe("row:pri-9");
     expect(focusAction(stops[1], m)).toEqual({ open: "/priorities/pri-9" });
   });

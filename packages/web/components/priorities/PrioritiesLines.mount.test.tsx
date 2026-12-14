@@ -20,7 +20,7 @@ const { act } = React as any;
 const { useInboxStore } = await import("../../store/inboxStore");
 const { default: PrioritiesPage } = await import("./PrioritiesPage");
 const { default: PrioritiesRoute } = await import("../../app/priorities/page");
-const { DAY, HISTORY, HOUR, NOW, ROWS, block, itemIds, listOf, mount, plan, row, seedNeedsYou, sess, states, task, view } = await import("../../test-helpers/prioritiesList");
+const { DAY, EVERYONE_PATH, HISTORY, HOUR, NOW, ROWS, block, itemIds, listOf, mount, plan, row, seedNeedsYou, sess, states, task, view } = await import("../../test-helpers/prioritiesList");
 
 const line = (b: Element, shortId: string) => b.querySelector(`li[data-item="${shortId}"]`) as HTMLElement;
 const href = (b: Element, shortId: string) => line(b, shortId).querySelector("[data-item-link]")!.getAttribute("href");
@@ -290,7 +290,7 @@ test("a row with no items says so; one whose items the list cut links to its pag
   const empty = row(55, "Nothing yet", 1, []);
   const cut = row(56, "A cut priority", 2, [], { mine: false, user_id: "someone-else", owner: "Sam Teammate", person_pos: null, rank_source: null, items_cut: true });
   const partial = row(57, "A partial priority", 3, [task("ct-5701", "The one it kept", "open", "high")], { items_partial: true });
-  const page = await mount(view({ rows: [empty, cut, partial] }));
+  const page = await mount(view({ rows: [empty, cut, partial] }), EVERYONE_PATH);
   try {
     const e = block(page.container, "pri-55");
     expect(e.querySelector("[data-items-empty]")!.textContent).toBe("Nothing linked yet");
