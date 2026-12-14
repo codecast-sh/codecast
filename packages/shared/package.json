@@ -12,6 +12,7 @@
     ".": "./index.ts",
     "./network": "./network/index.ts",
     "./contracts": "./contracts/index.ts",
+    "./contracts/agentNotice": "./contracts/agentNotice.ts",
     "./contracts/agentAccess": "./contracts/agentAccess.ts",
     "./contracts/closeCascade": "./contracts/closeCascade.ts",
     "./contracts/runsInParent": "./contracts/runsInParent.ts",
