@@ -297,7 +297,8 @@ export async function doCorrect(ctx: Ctx & { scheduler: any }, viewer: Id<"users
     ...(client_key ? { client_key } : {}),
   };
   const id = await ctx.db.insert("priority_corrections", row);
-  await passActivity(ctx, viewer, p.workspace);
+  // A person in the priority-sessions rollout has no pass to ask: the listener replaces it.
+  if (!(await prioritySessionsOn(ctx, p))) await passActivity(ctx, viewer, p.workspace);
   return correctionOut({ _id: id, _creationTime: 0, ...row });
 }
 
