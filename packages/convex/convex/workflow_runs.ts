@@ -28,6 +28,7 @@ import { createDataContext } from "./data";
 import { askTrialGate, trialProjectOf } from "./lineTrial";
 import { gateMirror, gateResponseOf, standingCard } from "./lib/gateChoices";
 import { adoptedReask, gateReaskNote } from "./lib/gateReask";
+import { ciEditStamp } from "./lib/ciApproval";
 import { newLineMemo, runSuperseded, type LineMemo } from "./lib/superseded";
 import { resolveOwnerDevice } from "./devices";
 import { openRunPrice } from "./lib/trialRunPrices";
@@ -362,6 +363,9 @@ export async function pauseAtGateCore(
       return { error: `the gate could not ask anyone: ${asked?.error ?? "no answer from the decision rail"}` };
     }
   }
+  // A card asked while CI says the change edits CI is a CI-edit card: it records the CI files a Ship on it approves.
+  const ciEdit = decision ? ciEditStamp(run) : null;
+  if (decision && ciEdit) await ctx.db.patch(decision.id, { ci_edit: ciEdit });
 
   // Post gate message to primary conversation
   if (run.primary_conversation_id) {
