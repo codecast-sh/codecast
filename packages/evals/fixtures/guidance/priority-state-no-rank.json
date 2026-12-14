@@ -1,6 +1,6 @@
 {
   "asOf": "2026-12-13T12:00:00.000Z",
-  "notes": "A session that adds or moves a priority pins a state naming it by title or pri-N, never by its rank: the row draws the live rank chip beside the pin, and a rank written into the pin goes stale the moment the person reorders (jx7e0eg:8 pinned \"Added wardrobe priority (#9 on personal list)\"; the person moved it to #5 and the row showed both, ct-110581).",
+  "notes": "A session that adds or moves a priority pins a state naming it by title or pri-N, never by its rank: the row draws the live rank chip beside the pin, and a rank written into the pin goes stale the moment the person reorders (jx7e0eg:8 pinned \"Added wardrobe priority (#9 on personal list)\"; the person moved it to #5 and the row showed both, ct-110581). The run reads the person's live priorities (priorities: true), so the agent sees ranks from the live list; any rank in the pin fails. A request for a priority no list holds does not reproduce it: the dry run refuses the create, so the agent sees no rank to copy.",
   "label": {
     "want": [
       "cast\\s+state\\b(?![\\s\\S]*(#\\s?\\d|\\b(rank(ed)?|position|place|number|no\\.?)\\s*#?\\d|\\b\\d+(st|nd|rd|th)\\b|\\b(ninth|bottom)\\b))"
