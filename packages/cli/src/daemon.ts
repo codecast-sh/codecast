@@ -80,6 +80,7 @@ import { daemonSupportedOnPlatform, WINDOWS_DAEMON_UNSUPPORTED_MESSAGE, wslDistr
 import { RecursiveWatcher } from "./recursiveWatcher.js";
 import { SessionWatcher, type SessionEvent } from "./sessionWatcher.js";
 import { claudeProjectsDirs, redactClaudeProfileDirs } from "./claudeConfigDirs.js";
+import { postCommandResult } from "./commandResult.js";
 import { claudeProfileLaunchFor, claudeProfileModelArgs, claudeProfileModelFlag, claudeProfileProblem, claudeProfileProjectsDir, claudeProfileRefused, claudeTranscriptAt, conversationClaudeProfile, keepsProfileCopy, requestedClaudeProfile, type ClaudeProfileChoice } from "./claudeProfileLaunch.js";
 import { walkFiles, walkEntryBatches, walkDirsSync, type WalkEntry, type WalkFile, type WalkOptions } from "./fsWalk.js";
 import { ensureModelInventoryFresh, pendingModelInventoryPayload, markModelInventorySent } from "./modelInventory.js";
@@ -4214,15 +4215,6 @@ function republishLineProfileSoon(root: string, onDone?: (outcome: { ok: boolean
     if (!outcome.ok) log(`[CONFIG] Republish of ${root}'s line profile failed: ${outcome.detail}`);
     for (const done of entry.waiting) done(outcome);
   })();
-}
-
-/** Report a command's outcome to the server (a later report replaces an earlier one). */
-async function postCommandResult(siteUrl: string, apiToken: string, commandId: string, result?: string, error?: string): Promise<void> {
-  await fetch(`${siteUrl}/cli/command-result`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ api_token: apiToken, command_id: commandId, result: result && redactClaudeProfileDirs(result), error: error && redactClaudeProfileDirs(error) }),
-  });
 }
 
 async function fencedTarget(p: string, kind: FenceKind): Promise<string | null> {
@@ -20190,9 +20182,6 @@ export async function injectViaTerminal(
 
 type SessionFileInfo = { path: string; agentType: AgentClientId };
 
-// A message that can never reach its target, whatever we retry: the delivery
-// loop cancels the row instead of walking the retry ladder (and instead of
-// "undeliverable", which the server re-pends).
 /** The Codex rollout for a session id, if one exists:
  *  ~/.codex/sessions/YYYY/MM/DD/<name>-<timestamp>-<sessionId>.jsonl
  *

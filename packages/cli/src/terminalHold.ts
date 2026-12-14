@@ -29,7 +29,9 @@ export class RunLimitHoldError extends Error {
   }
 }
 
-/** A message that can never be delivered: cancelled, never retried. */
+// A message that can never reach its target, whatever we retry: the delivery
+// loop cancels the row instead of walking the retry ladder (and instead of
+// "undeliverable", which the server re-pends).
 export class UndeliverableMessageError extends Error {}
 
 // A conversation whose agent this daemon cannot start blank (anything but

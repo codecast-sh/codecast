@@ -21,6 +21,7 @@ import {
 } from "./claudeProfileLaunch.js";
 import { redactClaudeProfileDirs, rememberClaudeProfileDir, resetClaudeConfigDirsCache } from "./claudeConfigDirs.js";
 import { foregroundClaudeProfile } from "./claudeProfileCli.js";
+import { postCommandResult } from "./commandResult.js";
 import { UndeliverableMessageError } from "./terminalHold.js";
 import { buildClaudeResumeCommand, resetSessionFileIndexForTests, setSyncServiceForTests } from "./daemon.js";
 import { claudeProjectDirName } from "./projectPathResolver.js";
@@ -139,7 +140,7 @@ describe("a profile launch", () => {
     expect(text).toBe("EACCES: permission denied, open '<claude-profile:claude-go>/projects/slug/s.jsonl'");
     expectNothingLocal(text);
     const daemon = fs.readFileSync(path.join(import.meta.dir, "daemon.ts"), "utf8");
-    for (const sink of ["enqueueRemoteLog", "log", "postCommandResult"]) {
+    for (const sink of ["enqueueRemoteLog", "log"]) {
       expect(functionBlock(daemon, sink).text).toContain("redactClaudeProfileDirs(");
     }
   });
@@ -236,12 +237,25 @@ describe("what leaves the machine", () => {
       .toBe("<claude-profile:claude-link>/projects/x and <claude-profile:claude-link>/y");
   });
 
-  test("the daemon learns the profile dirs before it starts, and redacts command results", () => {
+  test("the daemon learns the profile dirs before it starts", () => {
     const main = functionBlock(daemon(), "main").text;
     const discovery = main.indexOf("await collectClaudeProviderProfileDirs()");
     expect(discovery).toBeGreaterThan(0);
     expect(discovery).toBeLessThan(main.indexOf("new SessionWatcher()"));
-    expect(functionBlock(daemon(), "postCommandResult").text).toContain("result: result && redactClaudeProfileDirs(result)");
+  });
+
+  test("a command's result and error are reported without the profile's dir", async () => {
+    rememberClaudeProfileDir(profileDir, "claude-go");
+    const realFetch = globalThis.fetch;
+    let body = "";
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => { body = String(init?.body); return new Response("{}"); }) as typeof fetch;
+    try {
+      await postCommandResult("https://convex.invalid", "api", "cmd1", `read ${profileDir}/a`, `lost ${profileDir}/b`);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(JSON.parse(body)).toMatchObject({ command_id: "cmd1", result: "read <claude-profile:claude-go>/a", error: "lost <claude-profile:claude-go>/b" });
+    expectNothingLocal(body);
   });
 });
 
