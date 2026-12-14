@@ -106,7 +106,8 @@ describe("cast ws destroy on a name with no workspace record", () => {
     expect(await destroyWorkspace(repoRoot, "onefix-ct-4")).toBe("unrecorded");
     const longAgo = new Date(Date.now() - 60 * 60_000);
     for (const t of trash()) fs.utimesSync(path.join(worktrees(), t), longAgo, longAgo);
-    expect(sweepTrashDetached(worktrees())).toHaveLength(1);
+    // The in-process delete (the path without the priority tool): it, like rm -rf, removes the link and never follows it.
+    expect(sweepTrashDetached(worktrees(), (_f, _a, removePlain) => removePlain())).toHaveLength(1);
     await pollUntil(() => trash().length === 0, "the detached rm deletes the trashed folder");
     expect(fs.readFileSync(path.join(shared, "dep.js"), "utf8")).toBe("kept");
   });

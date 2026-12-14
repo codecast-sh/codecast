@@ -17,7 +17,7 @@ import {
   validateWorkspace,
 } from "./lifecycle.js";
 import { readState, setState, writeState } from "./contract.js";
-import { pollUntil } from "../test-helpers/pollUntil.js";
+import { SWEEPING_PREFIX } from "./trash.js";
 
 let repoRoot: string;
 let codecastDir: string | undefined;
@@ -155,9 +155,10 @@ describe("workspace port reservations", () => {
     const longAgo = new Date(Date.now() - 60 * 60_000);
     fs.utimesSync(path.join(worktreesDir, fresh!), longAgo, longAgo);
     await acquireWorkspace(repoRoot, "later-one", opts);
-    // Acquire claims it at once and never waits on the bytes; a detached rm deletes them.
+    // Acquire claims it at once and never waits on the bytes: what is left is a
+    // claim a detached low-priority rm deletes in its own time (trash.test covers the delete).
     expect(fs.existsSync(path.join(worktreesDir, fresh!))).toBe(false);
-    await pollUntil(() => fs.readdirSync(worktreesDir).every((n) => !n.startsWith("_trash-")), "the detached rm deletes the claimed trash");
+    expect(fs.readdirSync(worktreesDir).filter((n) => n.startsWith("_trash-") && !n.startsWith(SWEEPING_PREFIX))).toEqual([]);
   }, 20000);
 
   test("a failed trash rename preserves the tree and reservation for retry", async () => {
