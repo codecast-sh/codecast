@@ -37,6 +37,7 @@ mock.module('@/constants/fonts', () => ({ codeFont: { fontFamily: 'mono' } }));
 mock.module('@/components/marks', () => ({ SessionStatusMark: host('SessionStatusMark'), TaskStatusMark: host('TaskStatusMark') }));
 mock.module('@/lib/popups', () => ({
   appAlert: () => {},
+  appPickDate: () => {},
   showActionSheet: (title: string, items: Array<{ label: string; onPress: () => void }>) => { sheetItems.push(items); sheets.push({ title, labels: items.map((i) => i.label) }); },
 }));
 mock.module('./PriorityParts', () => ({
@@ -241,7 +242,7 @@ describe('ItemList', () => {
     ]);
     // Snooze… opens the presets as a second sheet; a preset snoozes the session's conversation.
     sheetItems[0][0].onPress();
-    expect(sheets[3].labels).toEqual(['1 day', '3 days', '1 week', '1 month']);
+    expect(sheets[3].labels).toEqual(['1 day', '3 days', '1 week', '1 month', 'Pick date…']);
     sheetItems[3][0].onPress();
     sheetItems[1][0].onPress();
     expect(stored.map((c) => c.slice(0, 2))).toEqual([['snoozeSession', 'conv-w'], ['closeTask', 'ct-1']]);

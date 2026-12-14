@@ -3,7 +3,7 @@ import { mutation, query } from "./functions";
 import { getAuthenticatedUserId, bounceFromEndedSession, NON_TERMINAL_PENDING_STATUSES } from "./pendingMessages";
 import { checkRateLimit } from "./rateLimit";
 import { isDeletedSession } from "./lib/deletedSessions";
-import { buildShareUpdate, conversationRepository, matchDirectoryMapping, type DirectoryMapping } from "./privacy";
+import { resolveCreationPrivacy } from "./privacy";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { deliveryTargetValidator, sameDeliveryTarget } from "./lib/registerOnly";
 import { deviceTokenCaller } from "./devices";
@@ -100,16 +100,10 @@ export const registerSession = mutation({
     const shortId = id.toString().slice(0, 7);
     await ctx.db.patch(id, { short_id: shortId });
     const conv = (await ctx.db.get(id))!;
-    const mappings = await ctx.db
-      .query("directory_team_mappings")
-      .withIndex("by_user_id", (q) => q.eq("user_id", userId))
-      .collect();
-    if (!matchDirectoryMapping(mappings as DirectoryMapping[], args.cwd, conversationRepository(conv))?.private) {
-      const share = await buildShareUpdate(ctx, conv, userId);
-      if (share.team_id) {
-        await patchConversationVisibility(ctx, conv, { ...share, auto_shared: true }, userId);
-      }
-    }
+    // Routed and shared by the folder's own rule, through the creation chokepoint every synced session uses: an unmapped
+    // folder is personal, never the active team's.
+    const privacy = await resolveCreationPrivacy(ctx, userId, args.cwd, undefined, now, args.git_remote_url);
+    if (privacy.team_id) await patchConversationVisibility(ctx, conv, privacy, userId);
     await endSupersededRows(ctx, (await ctx.db.get(id))!);
     return { conversation_id: id, short_id: shortId };
   },

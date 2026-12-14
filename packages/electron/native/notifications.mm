@@ -27,12 +27,13 @@
 //   requestAuthorization() → raises the macOS Allow / Don't Allow prompt
 //                           (a no-op once decided). Fire-and-forget: the
 //                           caller re-polls for the answer.
-//   post(title, body, payload?)
+//   post(title, body, payload?, silent?)
 //                         → delivers a notification; returns its identifier,
 //                           or null outside a bundle. `payload` is an opaque
 //                           string kept on the notification and handed back
 //                           on click, so a banner outlives the process that
-//                           posted it.
+//                           posted it. `silent` true posts it with no sound
+//                           (a muted device, deviceMute.js).
 //   onActivate(cb)        → cb(identifier, payload) when the human clicks one
 //                           of ours. Installs this addon as the center's
 //                           delegate, chained in front of any delegate already
@@ -250,10 +251,12 @@ static NSString *ReadString(napi_env env, napi_value value) {
 }
 
 static napi_value Post(napi_env env, napi_callback_info info) {
-  size_t argc = 3;
-  napi_value argv[3];
+  size_t argc = 4;
+  napi_value argv[4];
   napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
   if (!InsideBundle() || argc < 2) return Null(env);
+  bool silent = false;
+  if (argc >= 4) napi_get_value_bool(env, argv[3], &silent);
 
   ClaimDelegate();
   NSString *identifier = [kOurPrefix stringByAppendingString:[[NSUUID UUID] UUIDString]];
@@ -261,7 +264,7 @@ static napi_value Post(napi_env env, napi_callback_info info) {
     UNMutableNotificationContent *content = [UNMutableNotificationContent new];
     content.title = ReadString(env, argv[0]);
     content.body = ReadString(env, argv[1]);
-    content.sound = [UNNotificationSound defaultSound];
+    content.sound = silent ? nil : [UNNotificationSound defaultSound];
     napi_valuetype payloadType = napi_undefined;
     if (argc >= 3 && napi_typeof(env, argv[2], &payloadType) == napi_ok && payloadType == napi_string) {
       content.userInfo = @{kPayloadKey : ReadString(env, argv[2])};
