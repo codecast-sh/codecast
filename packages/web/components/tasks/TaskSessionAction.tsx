@@ -18,7 +18,7 @@ import { AgentTypeIcon } from "../AgentTypeIcon";
 import { EntityIdPill } from "../EntityIdPill";
 import { RevealHostCtx } from "../../lib/revealHost";
 import { useEntityResolution } from "../../lib/entityDisplay";
-import { orderTaskSessions, sessionHoldsTask, taskSessionAction, workingSessionIds, type TaskSessionRead } from "../../lib/taskSessionAction";
+import { filerWorksTask, orderTaskSessions, sessionHoldsTask, taskSessionAction, type TaskSessionRead } from "../../lib/taskSessionAction";
 
 function agentLabelOf(agentType: string): string {
   return AGENT_LAUNCH_OPTIONS.find((a: { convexType: string }) => a.convexType === agentType)?.label ?? "Agent";
@@ -37,7 +37,7 @@ export function SessionChip({ id }: { id: string }) {
 }
 
 /** Reports one session as its own pill reads it, so a session this window
- *  has not cached still counts. Only once the row is in hand: an unresolved
+ *  has not cached still counts. Only once its status is known: an unresolved
  *  session is unknown, not finished. A session the server will not show the
  *  viewer (a teammate's private one, a deleted one) is reported hidden: the
  *  store's copy of it may be stale, so it says nothing about who holds the task. */
@@ -49,16 +49,19 @@ function SessionProbe({ id, onRead }: { id: string; onRead: (read: TaskSessionRe
   const own = !denied && !!entity?.is_own;
   const messages = entity?.message_count ?? 0;
   const agentType: string | undefined = entity?.agent_type;
-  const ready = !!entity || !!served;
+  // A store copy with no status (a seed from another collection) says nothing
+  // about liveness yet: wait for the server rather than read it as finished.
+  const ready = !!served || (!!entity && status !== undefined);
   useWatchEffect(() => {
     if (ready) onRead({ _id: id, live, updated, own, messages, agentType, hidden: denied });
   }, [ready, id, live, updated, own, messages, agentType, denied, onRead]);
   return null;
 }
 
-/** The sessions working the task (live first, then most recent) and what one
- *  press does. The session that filed it counts only when it owns it
- *  (workingSessionIds). */
+/** The task's linked sessions and what one press does. The session that filed
+ *  it is shown, but holds and resumes the task only when it works it
+ *  (filerWorksTask). `top` is the chip the card shows; `worker` the first
+ *  session working the task, which decides the press and is what Resume wakes. */
 function useTaskSessionAction(task: { _id?: string; conversation_ids?: string[] | null; created_from_conversation?: string | null; linked_conversations?: Array<{ _id: string; is_owner?: boolean }> | null; status?: string | null; cause?: unknown } | null | undefined) {
   // The session this surface just started or resumed leads, live, before its row says so.
   const [pressedId, setPressedId] = useState<string | null>(null);
@@ -74,15 +77,17 @@ function useTaskSessionAction(task: { _id?: string; conversation_ids?: string[] 
   const origin = task?.created_from_conversation ? String(task.created_from_conversation) : null;
   const originTaskId = useInboxStore((s) => (origin ? (s.sessions[origin] as any)?.active_task?._id : undefined));
   const originHasRefs = useInboxStore((s) => (origin ? !!s.sessions[origin] && "active_task" in (s.sessions[origin] as any) : false));
-  const linked = task ? workingSessionIds(task, originHasRefs ? { active_task: originTaskId ? { _id: originTaskId } : null } : undefined) : [];
+  const filerId = task && origin && !filerWorksTask(task, originHasRefs ? { active_task: originTaskId ? { _id: originTaskId } : null } : undefined) ? origin : null;
+  const linked = (task?.conversation_ids ?? []).map(String);
   const ids = pressedId && !linked.includes(pressedId) ? [pressedId, ...linked] : linked;
-  const { sessions, settled } = orderTaskSessions(ids, reads, pressedId);
-  const top = sessions[0] ?? null;
+  const { sessions, settled } = orderTaskSessions(ids, reads, pressedId, filerId);
+  const worker = sessions.find((s) => !s.filer) ?? null;
   return {
     probes: ids.map((id) => <SessionProbe key={id} id={id} onRead={onRead} />),
-    top,
+    top: sessions[0] ?? null,
+    worker,
     rest: Math.max(0, sessions.length - 1),
-    action: settled ? taskSessionAction(task, top) : null,
+    action: settled ? taskSessionAction(task, worker) : null,
     pressedId,
     onPressed: setPressedId,
   };
@@ -162,13 +167,13 @@ export function TaskSessionButton({ action, shortId, session, onPick, onPressed 
  *  once pressed. Nothing while a session holds the task (its section below
  *  the header shows it). */
 export function TaskHeadSessionControl({ task, onPick }: { task: any; onPick?: () => void }) {
-  const { probes, top, action, pressedId, onPressed } = useTaskSessionAction(task);
+  const { probes, worker, action, pressedId, onPressed } = useTaskSessionAction(task);
   return (
     <>
       {probes}
       {pressedId
         ? <SessionChip id={pressedId} />
-        : action && task.short_id && <TaskSessionButton action={action} shortId={task.short_id} session={top} onPick={onPick} onPressed={onPressed} />}
+        : action && task.short_id && <TaskSessionButton action={action} shortId={task.short_id} session={worker} onPick={onPick} onPressed={onPressed} />}
     </>
   );
 }
@@ -176,7 +181,7 @@ export function TaskHeadSessionControl({ task, onPick }: { task: any; onPick?: (
 /** The hover card's band for a task: on the left the session working it (one
  *  chip, "+N" for the rest); on the right Start or Resume beside Open. */
 export function TaskCardBand({ task, open }: { task: any; open: React.ReactNode }) {
-  const { probes, top, rest, action, onPressed } = useTaskSessionAction(task);
+  const { probes, top, worker, rest, action, onPressed } = useTaskSessionAction(task);
   return (
     <div className="flex items-center justify-between gap-2 border-t border-sol-border/60 px-3 py-1.5" onClick={(e) => e.stopPropagation()}>
       {probes}
@@ -187,7 +192,7 @@ export function TaskCardBand({ task, open }: { task: any; open: React.ReactNode 
         )}
       </span>
       <span className="inline-flex shrink-0 items-center gap-1.5">
-        {action && task.short_id && <TaskSessionButton action={action} shortId={task.short_id} session={top} onPressed={onPressed} />}
+        {action && task.short_id && <TaskSessionButton action={action} shortId={task.short_id} session={worker} onPressed={onPressed} />}
         {open}
       </span>
     </div>
