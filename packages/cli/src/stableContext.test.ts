@@ -222,8 +222,26 @@ describe("stable-context at session start", () => {
 
   test("a new session reuses a cached <priorities> text only when it was built for the caller", () => {
     const own = "<priorities>\n- pri-7: Ship the beta\n</priorities>";
-    expect(prioritiesContextOf(whereForNewSession({ ...where, priorities: true, priorities_context: own }, "jx7cccccccccccccccc"))).toBe(own);
-    expect(prioritiesContextOf(whereForNewSession({ ...where, priorities: true, priorities_context: own, priorities_context_for_other: true }, "jx7cccccccccccccccc"))).toBe(PRIORITIES_CONTEXT);
+    expect(prioritiesContextOf(whereForNewSession({ ...where, priorities: true, priorities_context: own }, "jx7cccccccccccccccc", true))).toBe(own);
+    expect(prioritiesContextOf(whereForNewSession({ ...where, priorities: true, priorities_context: own, priorities_context_for_other: true }, "jx7cccccccccccccccc", true))).toBe(PRIORITIES_CONTEXT);
+  });
+
+  test("the folder's cached <priorities> text speaks only for the caller's own terminal start; a launch or resume without its own read gets today's text", async () => {
+    const own = "<priorities>\n- pri-7: Ship the beta\n</priorities>";
+    const cacheDir = scratch();
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) =>
+      String(input).endsWith("/cli/org/where") ? new Response(JSON.stringify({ ...where, priorities: true, priorities_context: own }), { status: 200 }) : serve()(input as any, init)) as typeof fetch;
+    await refreshStableCache(config, { mode: "team", global: false, cwd: "/repo", cacheDir });
+    // The session's own read fails: only the cache can answer.
+    globalThis.fetch = serve(["/cli/org/where", "/cli/feed"]);
+    const start = (s: { source: string; launched?: boolean }) =>
+      buildStableContext(config, { mode: "team", global: false, cwd: "/repo", session: "jx7ffffffffffffffff", cacheDir, start: { budgetMs: 200, ...s } });
+    expect((await start({ source: "startup" }))!.text).toContain(own);
+    for (const s of [{ source: "startup", launched: true }, { source: "resume" }, { source: "resume", launched: true }]) {
+      const text = (await start(s))!.text;
+      expect(text).not.toContain("pri-7");
+      expect(text).toContain(PRIORITIES_CONTEXT);
+    }
   });
 
   test("a failed read keeps the cached copy", async () => {
