@@ -7,6 +7,8 @@ crons.interval("recover pending sync delivery", { minutes: 1 }, (internal as any
 
 // Read Expo push receipts, where a revoked APNs key shows (pushReceipts.ts).
 crons.interval("check push receipts", { minutes: 30 }, (internal as any).pushReceipts.sweep, {});
+// Relay tickets live only as long as Expo keeps their receipts (pushReceipts.ts).
+crons.interval("prune push relay tickets", { hours: 1 }, (internal as any).pushReceipts.pruneRelayTickets, {});
 // Outside agents over MCP: expired codes, unapproved clients, lapsed grants (mcpAuth.sweep).
 // Receipts of new-mail events from Whisk past their week (whiskEvents.ts).
 crons.interval("prune whisk mail receipts", { hours: 6 }, (internal as any).whiskEvents.pruneReceipts, {});

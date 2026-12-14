@@ -60,6 +60,52 @@ export const recordTicket = internalMutation({
   },
 });
 
+/** Staff/internal opt-in for the codecast.sh relay. There is no public writer. */
+export const setPushRelayEnabled = internalMutation({
+  args: { user_id: v.id("users"), enabled: v.boolean() },
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.user_id, { push_relay_enabled: args.enabled ? true : undefined });
+  },
+});
+
+/** Tickets Expo accepted for one relay caller; error results are never recorded. */
+export const recordRelayTickets = internalMutation({
+  args: { owner_id: v.id("users"), ticket_ids: v.array(v.string()) },
+  handler: async (ctx, args) => {
+    const sent_at = Date.now();
+    for (const ticket_id of args.ticket_ids) {
+      await ctx.db.insert("push_relay_tickets", { ticket_id, owner_id: args.owner_id, sent_at });
+    }
+  },
+});
+
+/** The caller's own unexpired ticket ids, in request order and without duplicates. */
+export const ownedRelayTickets = internalQuery({
+  args: { owner_id: v.id("users"), ids: v.array(v.string()) },
+  handler: async (ctx, args): Promise<string[]> => {
+    const cutoff = Date.now() - RECEIPT_EXPIRES_MS;
+    const owned: string[] = [];
+    for (const id of new Set(args.ids)) {
+      const rows = await ctx.db.query("push_relay_tickets").withIndex("by_ticket_id", (q) => q.eq("ticket_id", id)).collect();
+      if (rows.some((row) => row.owner_id === args.owner_id && row.sent_at > cutoff)) owned.push(id);
+    }
+    return owned;
+  },
+});
+
+/** Expo has dropped these receipts, so old senders stop asking for them. */
+export const pruneRelayTickets = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const rows = await ctx.db
+      .query("push_relay_tickets")
+      .withIndex("by_sent_at", (q) => q.lt("sent_at", Date.now() - RECEIPT_EXPIRES_MS))
+      .take(5000);
+    for (const row of rows) await ctx.db.delete(row._id);
+    return { deleted: rows.length };
+  },
+});
+
 export const readyTickets = internalQuery({
   args: { before: v.number(), limit: v.number() },
   handler: async (ctx, args) => {
@@ -161,8 +207,11 @@ export const sweep = internalAction({
 // the same token check every `cast` route makes, device binding included.
 export const pushRelayCaller = internalQuery({
   args: { api_token: v.string() },
-  handler: async (ctx, args): Promise<{ user_id: Id<"users"> } | null> => {
+  handler: async (ctx, args): Promise<{ user_id: Id<"users">; push_relay_enabled: boolean } | null> => {
     const result = await verifyApiToken(ctx, args.api_token);
-    return result ? { user_id: result.userId as Id<"users"> } : null;
+    if (!result) return null;
+    const user_id = result.userId as Id<"users">;
+    const user = await ctx.db.get(user_id);
+    return { user_id, push_relay_enabled: user?.push_relay_enabled === true };
   },
 });

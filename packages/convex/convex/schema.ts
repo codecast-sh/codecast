@@ -243,6 +243,9 @@ export default defineSchema({
     github_username: v.optional(v.string()),
     github_avatar_url: v.optional(v.string()),
     github_access_token: v.optional(v.string()),
+    // May this account send and read receipts through codecast.sh's push relay.
+    // Absent is off; only the internal setPushRelayEnabled mutation writes it.
+    push_relay_enabled: v.optional(v.boolean()),
     push_token: v.optional(v.string()),
     // PushKit VoIP token (hex device token, iOS only). Rings the phone through
     // CallKit even when the app is killed; sent DIRECTLY to APNs (the Expo push

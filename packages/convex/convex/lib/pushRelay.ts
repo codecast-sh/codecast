@@ -13,6 +13,14 @@
 // directly (apns.ts) with the deployment's own key, never through the relay.
 //
 // A leaf with no Convex imports, so actions, routes and tests all use it.
+import {
+  CALL_GUEST_WAITING_PUSH_TYPE,
+  CALL_PUSH_CATEGORY,
+  CALL_PUSH_SOUND,
+  CALL_PUSH_TYPE_MISSED,
+  CALL_PUSH_TYPE_RING,
+} from "@codecast/shared/contracts";
+import { ROUTING_KEYS } from "./pushPrivacy";
 
 /** Under /cli/, a prefix both public proxies forward to HTTP actions (infra/convex-host, infra/convex-proxy). */
 export const PUSH_RELAY_SEND_PATH = "/cli/push-relay/send";
@@ -30,7 +38,11 @@ export const PUSH_RELAY_MAX_BODY_BYTES = PUSH_RELAY_MAX_MESSAGES * PUSH_RELAY_MA
 export const PUSH_RELAY_LIMITS = {
   messages_per_minute: { max: 300, window_ms: 60_000 },
   messages_per_hour: { max: 5_000, window_ms: 3_600_000 },
+  /** Shared across every relay account, after that account's own admission. */
+  global_messages_per_minute: { max: 3_000, window_ms: 60_000 },
+  global_messages_per_hour: { max: 50_000, window_ms: 3_600_000 },
   receipt_requests_per_minute: { max: 30, window_ms: 60_000 },
+  global_receipt_requests_per_minute: { max: 300, window_ms: 60_000 },
   /** Requests with a missing or unknown token, per IP. */
   unknown_token_per_minute: { max: 20, window_ms: 60_000 },
 } as const;
@@ -80,6 +92,28 @@ const isStr = (v: unknown, max: number) => typeof v === "string" && v.length <= 
 const isInt = (v: unknown, min: number, max: number) => typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
 const isPlainObject = (v: unknown) => !!v && typeof v === "object" && !Array.isArray(v);
 
+// Direct regulated pushes keep call routing ids (pushPrivacy.ts). The relay
+// deliberately does not: none of its notification types may open or ring a call.
+const RELAY_ROUTING_KEYS: readonly string[] = ROUTING_KEYS.filter((key) => key !== "room_key" && key !== "invite_id");
+const ROUTING_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const BLOCKED_PUSH_TYPES = new Set<string>([CALL_PUSH_TYPE_RING, CALL_PUSH_TYPE_MISSED, CALL_GUEST_WAITING_PUSH_TYPE]);
+
+function validRelayData(data: unknown): boolean {
+  if (!isPlainObject(data)) return false;
+  for (const [key, value] of Object.entries(data as Record<string, unknown>)) {
+    if (!RELAY_ROUTING_KEYS.includes(key)) return false;
+    if (key === "count") {
+      if (!isInt(value, 0, 99_999)) return false;
+    } else if (key === "notificationSeq") {
+      if (!isInt(value, 0, 1_000_000_000)) return false;
+    } else if (typeof value !== "string" || !ROUTING_ID.test(value)) {
+      return false;
+    }
+  }
+  const type = (data as { type?: unknown }).type;
+  return typeof type !== "string" || !BLOCKED_PUSH_TYPES.has(type);
+}
+
 // Every field the sender writes (notifications.sendPushNotification), and no
 // other: an Expo option nobody here sends has no reason to cross the relay.
 const FIELD_RULES: Record<string, (v: unknown) => boolean> = {
@@ -87,12 +121,12 @@ const FIELD_RULES: Record<string, (v: unknown) => boolean> = {
   title: (v) => isStr(v, 512),
   subtitle: (v) => isStr(v, 512),
   body: (v) => isStr(v, 2048),
-  data: isPlainObject,
-  sound: (v) => typeof v === "string" && SHORT_NAME.test(v),
+  data: validRelayData,
+  sound: (v) => typeof v === "string" && v !== CALL_PUSH_SOUND && SHORT_NAME.test(v),
   ttl: (v) => isInt(v, 0, MAX_TTL_S),
   priority: (v) => typeof v === "string" && PRIORITIES.has(v),
   channelId: (v) => typeof v === "string" && SHORT_NAME.test(v),
-  categoryId: (v) => typeof v === "string" && SHORT_NAME.test(v),
+  categoryId: (v) => typeof v === "string" && v !== CALL_PUSH_CATEGORY && SHORT_NAME.test(v),
   interruptionLevel: (v) => typeof v === "string" && INTERRUPTION_LEVELS.has(v),
   badge: (v) => isInt(v, 0, 99_999),
   mutableContent: (v) => typeof v === "boolean",
@@ -126,5 +160,5 @@ export function parseRelayReceiptIds(body: unknown): { ids: string[] } | { error
   if (!Array.isArray(ids) || ids.length === 0) return { error: "ids must be a non-empty array" };
   if (ids.length > PUSH_RELAY_MAX_RECEIPT_IDS) return { error: `at most ${PUSH_RELAY_MAX_RECEIPT_IDS} ids per request` };
   if (!ids.every((id) => typeof id === "string" && RECEIPT_ID.test(id))) return { error: "ids must be Expo ticket ids" };
-  return { ids: ids as string[] };
+  return { ids: [...new Set(ids as string[])] };
 }

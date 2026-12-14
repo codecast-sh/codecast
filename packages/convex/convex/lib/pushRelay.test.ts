@@ -9,11 +9,19 @@ import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from
 import { convexTest } from "convex-test";
 import { httpRouter } from "convex/server";
 import { hashToken } from "@platform/auth/convex";
+import {
+  CALL_GUEST_WAITING_PUSH_TYPE,
+  CALL_PUSH_CATEGORY,
+  CALL_PUSH_SOUND,
+  CALL_PUSH_TYPE_MISSED,
+  CALL_PUSH_TYPE_RING,
+} from "@codecast/shared/contracts";
 import schema from "../schema";
 import { internal } from "../_generated/api";
 import { allModules } from "../testModules.testkit";
 import {
   PUSH_RELAY_LIMITS,
+  PUSH_RELAY_MAX_BODY_BYTES,
   PUSH_RELAY_MAX_MESSAGES,
   PUSH_RELAY_RECEIPTS_PATH,
   PUSH_RELAY_SEND_PATH,
@@ -23,6 +31,7 @@ import {
   pushRelayConfig,
 } from "./pushRelay";
 import { registerPushRelayRoutes } from "./pushRelayRoutes";
+import { stripPushContent } from "./pushPrivacy";
 
 setDefaultTimeout(120_000);
 
@@ -68,10 +77,15 @@ function captureFetch(): Sent[] {
 
 const push = (over: Record<string, unknown> = {}) => ({ to: PUSH_TOKEN, title: "Hi", body: "There", data: { type: "session_idle" }, priority: "high", ...over });
 
-async function setup() {
+async function setup(options: { relayEnabled?: boolean } = {}) {
   const t = convexTest(schema, modules);
   const user = await t.run(async (ctx) => {
-    const user = await ctx.db.insert("users", { name: "Sam", email: "sam@selfhost.dev", push_token: PUSH_TOKEN } as any);
+    const user = await ctx.db.insert("users", {
+      name: "Sam",
+      email: "sam@selfhost.dev",
+      push_token: PUSH_TOKEN,
+      ...(options.relayEnabled === false ? {} : { push_relay_enabled: true }),
+    } as any);
     await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(ACCOUNT_TOKEN), name: "push relay", created_at: 1, last_used_at: 1 } as any);
     return user;
   });
@@ -84,9 +98,22 @@ async function setup() {
   return { t, user, relay };
 }
 
+async function addAccount(t: ReturnType<typeof convexTest>, token: string, email: string) {
+  return await t.run(async (ctx) => {
+    const user = await ctx.db.insert("users", { name: email, email, push_relay_enabled: true } as any);
+    await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(token), name: "push relay", created_at: 1, last_used_at: 1 } as any);
+    return user;
+  });
+}
+
 describe("relay input", () => {
-  test("takes a batch of plain Expo pushes and nothing else", () => {
-    expect(parseRelayMessages({ messages: [push(), push({ ttl: 45, sound: "huddle-ring.caf", categoryId: "huddle_ring", interruptionLevel: "time-sensitive", badge: 3, mutableContent: true, subtitle: "#t", channelId: "chat" })] })).toHaveProperty("messages");
+  test("takes a batch of plain Expo pushes with flat routing ids and nothing else", () => {
+    const routing = {
+      type: "chat_reply", count: 2, conversationId: "conv-1", taskId: "task-1", entity_type: "message", entity_id: "entity-1",
+      channelId: "channel-1", messageId: "message-1", threadRootId: "thread-1", recordingId: "recording-1",
+      notificationSeq: 7, notificationEpoch: crypto.randomUUID(), notificationKey: `${crypto.randomUUID()}.7`,
+    };
+    expect(parseRelayMessages({ messages: [push({ data: routing }), push({ ttl: 45, sound: "default", categoryId: "chat", interruptionLevel: "time-sensitive", badge: 3, mutableContent: true, subtitle: "#t", channelId: "chat" })] })).toHaveProperty("messages");
     const refused = (body: unknown) => (parseRelayMessages(body) as { error?: string }).error;
     expect(refused({})).toContain("non-empty");
     expect(refused({ messages: [] })).toContain("non-empty");
@@ -98,11 +125,21 @@ describe("relay input", () => {
     expect(refused({ messages: [push({ interruptionLevel: "critical" })] })).toContain("interruptionLevel");
     expect(refused({ messages: [push({ data: ["x"] })] })).toContain("data");
     expect(refused({ messages: [push({ ttl: -1 })] })).toContain("ttl");
-    expect(refused({ messages: [push({ data: { blob: "x".repeat(5000) } })] })).toContain("bytes");
+    expect(refused({ messages: [push({ data: { blob: "x".repeat(5000) } })] })).toContain("data");
+    for (const data of [
+      { unknown: "x" }, { link: "/chat/c1" }, { url: "https://example.test" },
+      { codecast_relay: "codecast.sh" }, { codecast_relay_account: "forged" },
+      { room_key: "room-1" }, { invite_id: "invite-1" },
+      { conversationId: { nested: "x" } }, { conversationId: "not an id" }, { conversationId: "x".repeat(129) },
+      { count: -1 }, { count: 1.5 }, { count: 100_000 },
+      { notificationSeq: -1 }, { notificationSeq: 1.5 }, { notificationSeq: 1_000_000_001 },
+    ]) expect(refused({ messages: [push({ data })] }), JSON.stringify(data)).toContain("data");
+    expect(refused({ messages: [push({ sound: CALL_PUSH_SOUND })] })).toContain("sound");
+    expect(refused({ messages: [push({ categoryId: CALL_PUSH_CATEGORY })] })).toContain("categoryId");
   });
 
   test("takes ticket ids for receipts and nothing else", () => {
-    expect(parseRelayReceiptIds({ ids: ["0a1b2c3d-aaaa-bbbb-cccc-1234567890ab"] })).toEqual({ ids: ["0a1b2c3d-aaaa-bbbb-cccc-1234567890ab"] });
+    expect(parseRelayReceiptIds({ ids: ["0a1b2c3d-aaaa-bbbb-cccc-1234567890ab", "0a1b2c3d-aaaa-bbbb-cccc-1234567890ab"] })).toEqual({ ids: ["0a1b2c3d-aaaa-bbbb-cccc-1234567890ab"] });
     expect(parseRelayReceiptIds({ ids: [] })).toHaveProperty("error");
     expect(parseRelayReceiptIds({ ids: ["../x"] })).toHaveProperty("error");
     expect(parseRelayReceiptIds({ ids: Array.from({ length: 1001 }, (_, i) => `id-${i}`) })).toHaveProperty("error");
@@ -133,6 +170,17 @@ describe("the relay route", () => {
     expect(sent).toHaveLength(0);
   });
 
+  test("a valid token on an account without the internal opt-in gets 403 for send and receipts", async () => {
+    const sent = captureFetch();
+    const { t, user, relay } = await setup({ relayEnabled: false });
+    expect((await t.run((ctx) => ctx.db.get(user)))?.push_relay_enabled).toBeUndefined();
+    expect((await relay(PUSH_RELAY_SEND_PATH, { messages: [push()] })).status).toBe(403);
+    expect((await relay(PUSH_RELAY_RECEIPTS_PATH, { ids: ["ticket-1"] })).status).toBe(403);
+    expect(sent).toHaveLength(0);
+    await t.mutation(internal.pushReceipts.setPushRelayEnabled, { user_id: user, enabled: true });
+    expect((await relay(PUSH_RELAY_SEND_PATH, { messages: [push()] })).status).toBe(200);
+  });
+
   test("an address that keeps presenting unknown tokens is cut off", async () => {
     captureFetch();
     const { relay } = await setup();
@@ -149,21 +197,44 @@ describe("the relay route", () => {
     const { relay } = await setup();
     expect((await relay(PUSH_RELAY_SEND_PATH, { messages: [push(), push({ to: "nope" })] })).status).toBe(400);
     expect((await relay(PUSH_RELAY_SEND_PATH, { messages: Array.from({ length: PUSH_RELAY_MAX_MESSAGES + 1 }, () => push()) })).status).toBe(400);
+    expect((await relay(PUSH_RELAY_SEND_PATH, { messages: [push({ data: { url: "https://attacker.test" } })] })).status).toBe(400);
+    expect((await relay(PUSH_RELAY_SEND_PATH, { messages: [push({ data: { codecast_relay: "codecast.sh" } })] })).status).toBe(400);
+    expect((await relay(PUSH_RELAY_SEND_PATH, { messages: [push({ sound: CALL_PUSH_SOUND })] })).status).toBe(400);
+    expect((await relay(PUSH_RELAY_SEND_PATH, { messages: [push({ categoryId: CALL_PUSH_CATEGORY })] })).status).toBe(400);
+    expect(sent).toHaveLength(0);
+  });
+
+  test("rejects every call notification type in full-content and stripped form without sound or category", async () => {
+    const sent = captureFetch();
+    const { relay } = await setup();
+    for (const type of [CALL_PUSH_TYPE_RING, CALL_PUSH_TYPE_MISSED, CALL_GUEST_WAITING_PUSH_TYPE]) {
+      const full = push({ data: { type, invite_id: "invite-1", room_key: "room-1" } });
+      const stripped = stripPushContent(full, null);
+      for (const message of [full, { ...stripped, to: PUSH_TOKEN, priority: "high" }]) {
+        expect((await relay(PUSH_RELAY_SEND_PATH, { messages: [message] })).status).toBe(400);
+      }
+    }
     expect(sent).toHaveLength(0);
   });
 
   test("forwards the batch to Expo with codecast.sh's access token and returns Expo's tickets", async () => {
     process.env.EXPO_ACCESS_TOKEN = EXPO_TOKEN;
     const sent = captureFetch();
-    const { relay } = await setup();
+    const { t, user, relay } = await setup();
     const res = await relay(PUSH_RELAY_SEND_PATH, { messages: [push(), push({ title: "Two" })] });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ data: [{ status: "ok", id: "ticket-1" }] });
     expect(sent).toHaveLength(1);
     expect(sent[0].url).toBe("https://exp.host/--/api/v2/push/send");
     expect(sent[0].headers.Authorization).toBe(`Bearer ${EXPO_TOKEN}`);
-    expect(sent[0].body).toEqual([push(), push({ title: "Two" })]);
+    const provenance = { codecast_relay: "codecast.sh", codecast_relay_account: String(user) };
+    expect(sent[0].body).toEqual([
+      { ...push(), data: { ...push().data, ...provenance } },
+      { ...push({ title: "Two" }), data: { ...push().data, ...provenance } },
+    ]);
     expect(JSON.stringify(sent[0])).not.toContain(ACCOUNT_TOKEN);
+    const tickets = await t.run((ctx) => ctx.db.query("push_relay_tickets").collect());
+    expect(tickets.map((row) => [row.ticket_id, row.owner_id])).toEqual([["ticket-1", user]]);
   });
 
   test("forwards without an Authorization header while codecast.sh has no access token", async () => {
@@ -176,7 +247,8 @@ describe("the relay route", () => {
   test("relays receipts for the ticket ids it is given", async () => {
     process.env.EXPO_ACCESS_TOKEN = EXPO_TOKEN;
     const sent = captureFetch();
-    const { relay } = await setup();
+    const { t, user, relay } = await setup();
+    await t.run((ctx) => ctx.db.insert("push_relay_tickets", { ticket_id: "ticket-1", owner_id: user, sent_at: Date.now() }));
     const res = await relay(PUSH_RELAY_RECEIPTS_PATH, { ids: ["ticket-1"] });
     expect(await res.json()).toEqual({ data: { "ticket-1": { status: "ok" } } });
     expect(sent[0].url).toBe("https://exp.host/--/api/v2/push/getReceipts");
@@ -184,16 +256,137 @@ describe("the relay route", () => {
     expect(sent[0].body).toEqual({ ids: ["ticket-1"] });
   });
 
-  test("spends from a per-account message budget", async () => {
+  test("a per-account rejection does not drain either shared send budget", async () => {
     const sent = captureFetch();
-    const { relay } = await setup();
+    const { t, relay } = await setup();
     const batch = { messages: Array.from({ length: PUSH_RELAY_MAX_MESSAGES }, () => push()) };
     const full = PUSH_RELAY_LIMITS.messages_per_minute.max / PUSH_RELAY_MAX_MESSAGES;
     for (let i = 0; i < full; i++) expect((await relay(PUSH_RELAY_SEND_PATH, batch)).status).toBe(200);
+    const globalSpent = () => t.run(async (ctx) => {
+      const rows = await ctx.db.query("ip_rate_limits").collect();
+      return Object.fromEntries(rows.filter((row) => row.key.startsWith("push-relay-global-")).map((row) => [row.key, row.count]));
+    });
+    const before = await globalSpent();
     const over = await relay(PUSH_RELAY_SEND_PATH, { messages: [push()] });
     expect(over.status).toBe(429);
     expect(Number(over.headers.get("Retry-After"))).toBeGreaterThan(0);
+    expect(await globalSpent()).toEqual(before);
     expect(sent).toHaveLength(full);
+  });
+  test("shared send minute and hour budgets cover every account", async () => {
+    const sent = captureFetch();
+    const { t, relay } = await setup();
+    const otherToken = "t".repeat(64);
+    await addAccount(t, otherToken, "other@selfhost.dev");
+    await t.run((ctx) => ctx.db.insert("ip_rate_limits", {
+      key: "push-relay-global-min", count: PUSH_RELAY_LIMITS.global_messages_per_minute.max - 1, window_start: Date.now(),
+    }));
+    expect((await relay(PUSH_RELAY_SEND_PATH, { messages: [push()] })).status).toBe(200);
+    expect((await relay(PUSH_RELAY_SEND_PATH, { messages: [push()] }, otherToken)).status).toBe(429);
+    await t.run(async (ctx) => {
+      const minute = await ctx.db.query("ip_rate_limits").withIndex("by_key", (q) => q.eq("key", "push-relay-global-min")).first();
+      await ctx.db.patch(minute!._id, { count: 0 });
+      const hour = await ctx.db.query("ip_rate_limits").withIndex("by_key", (q) => q.eq("key", "push-relay-global-hour")).first();
+      await ctx.db.patch(hour!._id, { count: PUSH_RELAY_LIMITS.global_messages_per_hour.max });
+    });
+    expect((await relay(PUSH_RELAY_SEND_PATH, { messages: [push()] })).status).toBe(429);
+    expect(sent).toHaveLength(1);
+  });
+
+  test("shared receipt budget is spent only after per-account admission", async () => {
+    const sent = captureFetch();
+    const { t, user, relay } = await setup();
+    await t.run((ctx) => ctx.db.insert("push_relay_tickets", { ticket_id: "ticket-1", owner_id: user, sent_at: Date.now() }));
+    await t.run((ctx) => ctx.db.insert("ip_rate_limits", {
+      key: `push-relay-receipts:${user}`, count: PUSH_RELAY_LIMITS.receipt_requests_per_minute.max, window_start: Date.now(),
+    }));
+    expect((await relay(PUSH_RELAY_RECEIPTS_PATH, { ids: ["ticket-1"] })).status).toBe(429);
+    expect(await t.run(async (ctx) => ctx.db.query("ip_rate_limits").withIndex("by_key", (q) => q.eq("key", "push-relay-receipts-global")).first())).toBeNull();
+    await t.run(async (ctx) => {
+      const account = await ctx.db.query("ip_rate_limits").withIndex("by_key", (q) => q.eq("key", `push-relay-receipts:${user}`)).first();
+      await ctx.db.patch(account!._id, { count: 0 });
+      await ctx.db.insert("ip_rate_limits", {
+        key: "push-relay-receipts-global", count: PUSH_RELAY_LIMITS.global_receipt_requests_per_minute.max, window_start: Date.now(),
+      });
+    });
+    expect((await relay(PUSH_RELAY_RECEIPTS_PATH, { ids: ["ticket-1"] })).status).toBe(429);
+    expect(sent).toHaveLength(0);
+  });
+
+  test("receipts forward only the caller's unexpired ids, deduped, and all-foreign requests skip Expo", async () => {
+    const sent = captureFetch();
+    const { t, user, relay } = await setup();
+    const other = await addAccount(t, "t".repeat(64), "other@selfhost.dev");
+    await t.run(async (ctx) => {
+      await ctx.db.insert("push_relay_tickets", { ticket_id: "own", owner_id: user, sent_at: Date.now() });
+      await ctx.db.insert("push_relay_tickets", { ticket_id: "foreign", owner_id: other, sent_at: Date.now() });
+      await ctx.db.insert("push_relay_tickets", { ticket_id: "expired", owner_id: user, sent_at: Date.now() - 24 * 3600_000 - 1 });
+    });
+    const res = await relay(PUSH_RELAY_RECEIPTS_PATH, { ids: ["own", "foreign", "own", "expired"] });
+    expect(res.status).toBe(200);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].body).toEqual({ ids: ["own"] });
+    const empty = await relay(PUSH_RELAY_RECEIPTS_PATH, { ids: ["foreign", "expired"] });
+    expect(await empty.json()).toEqual({ data: {} });
+    expect(sent).toHaveLength(1);
+  });
+
+  test("records only successful Expo tickets for the caller", async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls++;
+      return new Response(JSON.stringify({ data: [
+        { status: "ok", id: "accepted-1" },
+        { status: "error", id: "refused" },
+        { status: "ok", id: "accepted-2" },
+      ] }));
+    }) as any;
+    const { t, user, relay } = await setup();
+    expect((await relay(PUSH_RELAY_SEND_PATH, { messages: [push()] })).status).toBe(200);
+    const rows = await t.run((ctx) => ctx.db.query("push_relay_tickets").collect());
+    expect(rows.map((row) => [row.ticket_id, row.owner_id])).toEqual([["accepted-1", user], ["accepted-2", user]]);
+    expect(await (await relay(PUSH_RELAY_RECEIPTS_PATH, { ids: ["refused"] })).json()).toEqual({ data: {} });
+    expect(calls).toBe(1);
+  });
+
+  test("prunes relay tickets older than 24 hours and keeps fresh ones", async () => {
+    const { t, user } = await setup();
+    await t.run(async (ctx) => {
+      await ctx.db.insert("push_relay_tickets", { ticket_id: "old", owner_id: user, sent_at: Date.now() - 24 * 3600_000 - 1 });
+      await ctx.db.insert("push_relay_tickets", { ticket_id: "fresh", owner_id: user, sent_at: Date.now() });
+    });
+    expect(await t.mutation(internal.pushReceipts.pruneRelayTickets, {})).toEqual({ deleted: 1 });
+    const rows = await t.run((ctx) => ctx.db.query("push_relay_tickets").collect());
+    expect(rows.map((row) => row.ticket_id)).toEqual(["fresh"]);
+  });
+
+  test("cancels a chunked body at the byte cap without calling Expo", async () => {
+    const sent = captureFetch();
+    const { t } = await setup();
+    let cancelled = false;
+    let overflowSent = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"messages":'));
+      },
+      pull(controller) {
+        if (overflowSent) return;
+        overflowSent = true;
+        controller.enqueue(new Uint8Array(PUSH_RELAY_MAX_BODY_BYTES).fill(120));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const res = await t.fetch(PUSH_RELAY_SEND_PATH, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${ACCOUNT_TOKEN}` },
+      body: stream,
+      duplex: "half",
+    } as any);
+    expect(res.status).toBe(413);
+    expect(cancelled).toBe(true);
+    expect(sent).toHaveLength(0);
   });
 });
 

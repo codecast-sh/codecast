@@ -486,6 +486,8 @@ npx eas env:create preview --name EXPO_PUBLIC_CONVEX_URL --value "https://convex
 
 Phone pushes go through Expo. A deployment that serves the official app, not one you built from Step 6, can send them through codecast.sh instead: set `PUSH_RELAY_URL` to `https://convex.codecast.sh` and `PUSH_RELAY_TOKEN` to an API token of a codecast.sh account. A relayed push names the event and the project and carries ids only, so no session text leaves your server, and the app loads the full text when it opens. `PUSH_RELAY_FULL_CONTENT=1` sends the full text instead. Live Activities and CallKit rings go to APNs directly with the `APNS_*` key, never through the relay.
 
+The relay rejects incoming huddle, missed huddle and guest-waiting notifications in both stripped and full-content modes. iOS CallKit rings use direct APNs and require separate configuration.
+
 ### Build
 
 ```bash

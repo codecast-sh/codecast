@@ -83,10 +83,8 @@ export const sendPushNotification = internalAction({
     ttl: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<any> => {
-    // A regulated recipient's push says only what happened and where; the
-    // words stay on our servers (pushPrivacy.ts). So does every push a
-    // self-hosted deployment sends through the codecast.sh relay, unless it
-    // opts into full content (lib/pushRelay.ts).
+    // A regulated recipient's push says only what happened and where; the words
+    // stay home, as they do for relayed pushes without full content (lib/pushRelay.ts).
     const relay = pushRelayConfig();
     const privacy: { strip: boolean; project: string | null } = await ctx.runQuery(internal.notifications.pushPrivacyFor, {
       user_id: args.user_id,

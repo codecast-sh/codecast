@@ -68,7 +68,7 @@ export const PUSH_TYPE_LABELS: Record<string, [string, string]> = {
 
 // The only data keys a stripped push keeps: ids and stamps the app routes and
 // dedupes on. Anything else a sender adds later stays home until it is named here.
-const ROUTING_KEYS = [
+export const ROUTING_KEYS = [
   "type", "count",
   "conversationId", "taskId", "entity_type", "entity_id",
   "channelId", "messageId", "threadRootId",
