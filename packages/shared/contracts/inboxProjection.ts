@@ -152,7 +152,7 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // v32: a classifier machine_wait files dormant behind a verified wake, else needs_input.
 // v33: a refuted done claim needs input (doneClaimRefuted); an agent-held wait files dormant, a handed one done.
 // v34: a pinned block holds over the daemon's waiting (open background work), as over every structural park.
-export const INBOX_PROJECTION_VERSION = 35 as const; // v35: a fire-and-forget session under its birth hide is in no list (isFireAndForgetHidden).
+export const INBOX_PROJECTION_VERSION = 36 as const; // v36: a pinned standing session files under pinned (ct-111003).
 
 export type InboxProjection = {
   v: typeof INBOX_PROJECTION_VERSION;
@@ -514,8 +514,8 @@ export function placeInboxRow(input: InboxPlacementInput): InboxPlacement {
   // A standing session is hidden while it runs its own machine-driven turns,
   // and surfaces when it needs a person: hard blocked, asking (a `cast decide`
   // in its own thread is how a lead raises a choice, org-staffing.md S28), or
-  // answering a turn a person started, whose reply is theirs to read.
-  else if (input.isAnchor && !isHardBlocked(input) && !input.asking && !input.personTurn) bucket = "hidden";
+  // answering a turn a person started, whose reply is theirs to read. Pinned, it files under pinned.
+  else if (input.isAnchor && !input.pinned && !isHardBlocked(input) && !input.asking && !input.personTurn) bucket = "hidden";
   // A killed row is triaged: its prompt or pending decide has nobody to answer
   // it, so it never files as a question (the replica's asking derivation and
   // the web decision queue already skip killed rows; the two-replica

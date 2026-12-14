@@ -333,6 +333,14 @@
       "updated_at": "E-34m",
       "message_count": 5,
       "is_idle": true,
+      "anchor_id": "anchors_1"
+    },
+    {
+      "_id": "anchor_pinned",
+      "status": "active",
+      "updated_at": "E-33m",
+      "message_count": 5,
+      "is_idle": true,
       "anchor_id": "anchors_1",
       "inbox_pinned_at": "E-1h"
     },
@@ -676,7 +684,7 @@
     "tally": {
       "shown": {
         "questions": 1,
-        "pinned": 3,
+        "pinned": 4,
         "new": 2,
         "needs_input": 32,
         "done": 6,
@@ -703,7 +711,7 @@
         "hidden": 0
       }
     },
-    "set_digest": "61b8227650bd9c0e",
+    "set_digest": "a84a083b2421a5a7",
     "placements": {
       "anchorblockedz130000000000000000": [
         "needs_input",
@@ -712,6 +720,11 @@
       ],
       "anchordeadz100000000000000000000": [
         "needs_input",
+        "needs_input",
+        false
+      ],
+      "anchorpinnedz1200000000000000000": [
+        "pinned",
         "needs_input",
         false
       ],
@@ -1034,6 +1047,7 @@
     "sort_at": {
       "anchorblockedz130000000000000000": -2100000,
       "anchordeadz100000000000000000000": -2160000,
+      "anchorpinnedz1200000000000000000": -1980000,
       "anchorquietz11000000000000000000": -2040000,
       "apierrorz80000000000000000000000": -1200000,
       "askchildliftz1200000000000000000": -1680000,
@@ -1165,6 +1179,7 @@
       "pinned": [
         "pinnedneedsz11000000000000000000",
         "pinnedworkingz130000000000000000",
+        "anchorpinnedz1200000000000000000",
         "killedpinnedz1200000000000000000"
       ],
       "stashed": [
