@@ -60,6 +60,7 @@
       "winInstaller.js",
       "smokeTest.js",
       "rendererLog.js",
+      "deviceMute.js",
       "preload.js",
       "native/notifications.node",
       "assets/icon.png",

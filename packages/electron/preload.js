@@ -237,6 +237,14 @@ contextBridge.exposeInMainWorld("__CODECAST_ELECTRON__", {
   setMenuKeys: (keys) => ipcRenderer.send("set-menu-keys", keys ?? null),
   getMeetingDetect: () => ipcRenderer.invoke("get-meeting-detect"),
   setMeetingDetect: (patch) => ipcRenderer.invoke("set-meeting-detect", patch ?? {}),
+  // Mute this device (deviceMute.js): kept in this machine's settings.json.
+  getDeviceMuted: () => ipcRenderer.invoke("get-device-muted"),
+  setDeviceMuted: (muted) => ipcRenderer.invoke("set-device-muted", muted === true),
+  onDeviceMutedChanged: (cb) => {
+    const handler = (_event, muted) => cb(muted === true);
+    ipcRenderer.on("device-muted-changed", handler);
+    return () => ipcRenderer.removeListener("device-muted-changed", handler);
+  },
   // The meeting-offer window: the record-this-meeting card as a small
   // chromeless corner window (route /meeting-offer). It renders the offer AND
   // runs the recording it starts, so the shell only reshapes the window

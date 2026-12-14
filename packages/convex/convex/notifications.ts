@@ -1062,7 +1062,7 @@ export async function performIdleDigestFlush(
     .collect();
   const waiting = rows.filter((n: any) => n.quiet && n.type === "session_idle" && !n.read);
 
-  const titles: string[] = [];
+  const titles: string[] = [], named = new Set<string>();
   for (const row of waiting) {
     const conv = row.conversation_id ? await ctx.db.get(row.conversation_id) : null;
     if (!conv || conv.inbox_killed_at || conv.inbox_stashed_at || conv.inbox_dismissed_at) continue;
@@ -1075,7 +1075,9 @@ export async function performIdleDigestFlush(
     // reads as answered.
     if (!String(conv.needs_input_notified_key ?? "").startsWith(`${conv.message_count || 0}:`)) continue;
     titles.push(sessionLabel(conv));
+    named.add(String(conv._id));
   }
+  const only = named.size === 1 ? [...named][0] : undefined; // one named: the banner opens it
 
   if (titles.length === 0) {
     // Close the window without spending an alert.
@@ -1095,8 +1097,7 @@ export async function performIdleDigestFlush(
   const notifId = await ctx.db.insert("notifications", {
     recipient_user_id: user._id,
     type: "sessions_need_input",
-    // No conversation on purpose: the alert points at the inbox, not at one
-    // session out of several.
+    ...(only ? { conversation_id: only } : {}),
     message,
     read: false,
     created_at: now,
@@ -1108,7 +1109,7 @@ export async function performIdleDigestFlush(
       type: "sessions_need_input",
       title,
       body: message,
-      data: { type: "sessions_need_input", count: titles.length },
+      data: { type: "sessions_need_input", count: titles.length, ...(only ? { conversationId: only } : {}) },
     });
   }
   return { notified: true, count: titles.length };
