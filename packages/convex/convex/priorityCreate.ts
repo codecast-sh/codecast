@@ -23,6 +23,7 @@ import { ensurePrioritySession } from "./prioritySessions";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { actingPersonOf } from "./lib/userSend";
 import { latestLineFrom } from "./lib/priorityNotes";
+import { priorityOfOwnSession } from "./lib/prioritySessionRow";
 
 type Ctx = { db: any; scheduler?: any };
 const MAX_TITLE = 200;
@@ -46,7 +47,8 @@ async function ownerFor(ctx: Ctx, viewer: Id<"users">, workspace: string, owner:
  * priority-sessions rollout its session starts at once; one the listener
  * starts from a call passes the call's `passages`, which its brief's short
  * first turn reads; one a person typed passes their words as `origin`
- * (typedOrigin).
+ * (typedOrigin). One a teammate files for its owner says so, which gives it
+ * the same short first turn: the owner decides whether it is theirs.
  */
 export async function doCreate(
   ctx: Ctx,
@@ -76,7 +78,9 @@ export async function doCreate(
   }, now);
   await askRerun(ctx, owner, args.workspace);
   const passages = args.passages?.trim();
-  const origin = passages ? `the listener started it from a call. The passages it started from:\n\n${passages}` : args.origin;
+  const byTeammate = String(owner) !== String(viewer) ? `${(await ctx.db.get(viewer))?.name?.trim() || "a teammate"} created it for them, so it is theirs to take on or set aside.` : undefined;
+  const origin = passages ? `the listener started it from a call. The passages it started from:\n\n${passages}`
+    : byTeammate ? `${byTeammate}${args.origin ? ` ${args.origin}` : ""}` : args.origin;
   await ensurePrioritySession(ctx, id, { now, ...(origin ? { origin } : {}) });
   return { short_id, title, owner_id: owner };
 }
@@ -110,8 +114,13 @@ export async function priorityForTask(ctx: Ctx, viewer: Id<"users">, shortId: st
   return p;
 }
 
-/** Link the task to `p` (a known link, so the pass keeps it); a critical one filed on a finished priority reopens it. */
-export async function linkTaskUnder(ctx: Ctx, p: Doc<"priorities">, task: { short_id: string }): Promise<void> {
+/**
+ * Link the task to `p` (a known link, so the pass keeps it); a critical one
+ * filed on a finished priority reopens it. Filed from the priority's own
+ * session, it is that session's write: its written_at bumps.
+ */
+export async function linkTaskUnder(ctx: Ctx, p: Doc<"priorities">, task: { short_id: string }, from?: Doc<"conversations"> | null): Promise<void> {
   await addRefs(ctx, p._id, [{ kind: "task", id: task.short_id, by: "link" }]);
+  if (from && String((await priorityOfOwnSession(ctx, from))?._id ?? "") === String(p._id)) await ctx.db.patch(p._id, { written_at: Date.now() });
   await askRerun(ctx, p.user_id, p.workspace);
 }

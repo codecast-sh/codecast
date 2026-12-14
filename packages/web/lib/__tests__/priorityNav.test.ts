@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import type { PriorityItem } from "@codecast/shared/contracts/priorities";
 import type { PriorityRow } from "../priorities";
 import { buildModels, lastDays, type PriorityModel } from "../priorityList";
-import { focusAction, focusStops, headingAncestors, itemFocusKey, moveFocus, resolveFocus, timelineItems, timelineStops, type FocusStop, type NavItem } from "../priorityNav";
+import { focusAction, focusStops, headingAncestors, itemFocusKey, moveFocus, resolveFocus, rowItems, timelineItems, timelineStops, type FocusStop, type NavItem } from "../priorityNav";
 
 const NOW = Date.now();
 const HOUR = 3_600_000;
@@ -160,6 +160,15 @@ describe("focusAction", () => {
   test("an item the model no longer has, or no model: nothing", () => {
     expect(focusAction(it("gone"), m)).toBeNull();
     expect(focusAction(it("w"), undefined)).toBeNull();
+  });
+});
+
+describe("a list row's item stops", () => {
+  test("are the open work it draws, never its own session, which its title opens", () => {
+    const r = row("p6", { session_id: "conv-own", items: [session("own", "dormant"), session("w", "dormant"), task("ct-6")] });
+    expect(rowItems(model(r))).toEqual(expect.arrayContaining(["w", "ct-6"]));
+    expect(rowItems(model(r))).not.toContain("own");
+    expect(model(r).open.map((i) => i.short_id)).toContain("own");
   });
 });
 

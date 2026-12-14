@@ -51,6 +51,12 @@ export async function personPrioritySpendToday(ctx: Ctx, userId: Id<"users">, no
   return { usd, day };
 }
 
+/** The end of the person's day when their priority sessions spent the cap today, else null. */
+export async function ownerCapHoldUntil(ctx: Ctx, userId: Id<"users">, now: number): Promise<number | null> {
+  const { usd, day } = await personPrioritySpendToday(ctx, userId, now);
+  return usd >= PRIORITY_SESSION_DAILY_CAP_USD ? day.end : null;
+}
+
 /**
  * Until when a machine wake into `conversation` waits: the end of its owner's
  * day, when it is a priority's own session and the owner's priority sessions
@@ -58,9 +64,7 @@ export async function personPrioritySpendToday(ctx: Ctx, userId: Id<"users">, no
  */
 export async function capHoldUntil(ctx: Ctx, conversation: Pick<Doc<"conversations">, "_id"> & Partial<Doc<"conversations">>, now: number): Promise<number | null> {
   const p = await priorityOfOwnSession(ctx, conversation);
-  if (!p) return null;
-  const { usd, day } = await personPrioritySpendToday(ctx, p.user_id, now);
-  return usd >= PRIORITY_SESSION_DAILY_CAP_USD ? day.end : null;
+  return p ? ownerCapHoldUntil(ctx, p.user_id, now) : null;
 }
 
 /** The spend line `show` gives a priority's owner: its session's lifetime, and all their priority sessions today. */
