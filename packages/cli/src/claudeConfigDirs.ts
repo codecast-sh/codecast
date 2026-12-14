@@ -121,6 +121,8 @@ const profileDirs = new Map<string, string>();
 
 export function rememberClaudeProfileDir(dir: string, id: string): void {
   profileDirs.set(dir, id);
+  // A path the OS hands back (a process cwd, an fs error) is the resolved one.
+  try { profileDirs.set(fs.realpathSync(dir), id); } catch {}
 }
 
 /** `text` with each known profile dir replaced by the profile's id. */

@@ -143,6 +143,7 @@ import { listedBlockers, listedReady } from "./listedReadiness.js";
 import { checkoutWords } from "./checkoutWords.js";
 import { applyBlockers, BLOCKER_REFS_HELP, createPlanSteps, planStepBase, planTemplate, offFrontierLines, registerTaskGraphCommands, routeBlockerRef, splitRefs, stepsFromText, stepsFromTitles, supersededLine, taskGraphSections, waitAddedLine, waitScope, writerOf, type GraphDeps } from "./taskGraphCommands.js";
 import type { PlanStep } from "@codecast/shared/tasks";
+import type { ForegroundClaudeProfile } from "./claudeProfileCli.js";
 import { TASK_STATUS_CATEGORIES } from "@codecast/shared/tasks";
 import { ensureTmux, tryInstallTmux, tmuxRun, hasTmux, listCodecastPanes, pickPaneForSession } from "./tmux.js";
 import { routeTmuxArgs, socketOfTmuxEnv } from "./tmuxRoute.js";
@@ -8470,10 +8471,11 @@ async function convertAndLaunch(
     }
 
     const { jsonl, sessionId } = generateClaudeCodeJsonl(data, { tailMessages });
-    writeClaudeCodeSession(jsonl, sessionId, projectPath || undefined);
+    const profile = await (await import("./claudeProfileCli.js")).foregroundClaudeProfile(config, sessionId, conversationId);
+    writeClaudeCodeSession(jsonl, sessionId, projectPath || undefined, profile?.projectsDir);
     console.log(`  Written Claude Code session: ${sessionId}`);
     const resolvedArgs = extraArgs ?? getAgentArgs(config, "claude");
-    launchClaude(sessionId, resolvedArgs, showArgsHint, projectPath);
+    launchClaude(sessionId, resolvedArgs, showArgsHint, projectPath, profile);
   }
 }
 
@@ -8482,9 +8484,9 @@ interface ReconstitutionContext {
   config: Config;
 }
 
-function claudeSessionPath(sessionId: string, projectPath?: string | null): string {
+function claudeSessionPath(sessionId: string, projectPath?: string | null, projectsDir = path.join(os.homedir(), ".claude", "projects")): string {
   const projectSlug = claudeProjectDirName(projectPath || process.cwd());
-  const projectDir = path.join(os.homedir(), ".claude", "projects", projectSlug);
+  const projectDir = path.join(projectsDir, projectSlug);
   return path.join(projectDir, `${sessionId}.jsonl`);
 }
 
@@ -8514,10 +8516,11 @@ async function ensureLocalSession(
   sessionId: string,
   projectPath: string | null | undefined,
   reconCtx?: ReconstitutionContext,
+  projectsDir?: string,
 ): Promise<string> {
   if (!CLAUDE_UUID_RE.test(sessionId)) return sessionId;
 
-  const filePath = claudeSessionPath(sessionId, projectPath);
+  const filePath = claudeSessionPath(sessionId, projectPath, projectsDir);
   if (fs.existsSync(filePath)) {
     // The original JSONL still exists. The daemon already has a mapping for
     // this sessionId; nothing to reconstitute or re-link.
@@ -8549,7 +8552,7 @@ async function ensureLocalSession(
   // Write the daemon cache mapping BEFORE writeClaudeCodeSession so it's on
   // disk when the daemon's JSONL watcher fires.
   linkSessionToConversation(newSessionId, reconCtx.conversationId);
-  const result = writeClaudeCodeSession(jsonl, newSessionId, projectPath || undefined);
+  const result = writeClaudeCodeSession(jsonl, newSessionId, projectPath || undefined, projectsDir);
   console.log(`  Reconstituted as: ${newSessionId} (${result.filePath})`);
   return newSessionId;
 }
@@ -8562,9 +8565,10 @@ async function launchSession(sessionId: string, agentType?: string, extraArgs?: 
     return;
   }
   if (client === "claude") {
-    const resolvedId = await ensureLocalSession(sessionId, projectPath, reconCtx);
+    const profile = await (await import("./claudeProfileCli.js")).foregroundClaudeProfile(readConfig(), sessionId, reconCtx?.conversationId);
+    const resolvedId = await ensureLocalSession(sessionId, projectPath, reconCtx, profile?.projectsDir);
     if (reconCtx) await (await import("./resumeOwnership.js")).adoptForForegroundResume(reconCtx.conversationId, projectPath);
-    launchClaude(resolvedId, extraArgs, showArgsHint, projectPath);
+    launchClaude(resolvedId, extraArgs, showArgsHint, projectPath, profile);
     return;
   }
   // cursor/gemini/opencode/pi have no local foreground launcher: cursor is an IDE,
@@ -8674,12 +8678,10 @@ function openInNewTab(cmd: string, cwd?: string | null): void {
   }
 }
 
-function launchClaude(sessionId: string, extraArgs?: string, showArgsHint?: boolean, projectPath?: string | null): void {
+function launchClaude(sessionId: string, extraArgs?: string, showArgsHint?: boolean, projectPath?: string | null, profile?: ForegroundClaudeProfile | null): void {
   let resumeId = sessionId;
   if (!CLAUDE_UUID_RE.test(sessionId)) {
-    const projectSlug = claudeProjectDirName(projectPath || process.cwd());
-    const projectDir = path.join(os.homedir(), ".claude", "projects", projectSlug);
-    const oldPath = path.join(projectDir, `${sessionId}.jsonl`);
+    const oldPath = claudeSessionPath(sessionId, projectPath, profile?.projectsDir);
     const rewrite = rewriteSubagentJsonlToUuid(sessionId, oldPath);
     if (rewrite.rewrote) {
       console.log(`Converted subagent session ${sessionId} -> ${rewrite.resumeId}`);
@@ -8706,13 +8708,14 @@ function launchClaude(sessionId: string, extraArgs?: string, showArgsHint?: bool
 
   // Override the recorded model with its live short alias so the resume never
   // lands on a retired pinned snapshot (see resumeModelFlagFromFile).
-  const modelFlag = resumeModelFlagFromFile(claudeSessionPath(resumeId, projectPath), combined || "");
+  const transcript = claudeSessionPath(resumeId, projectPath, profile?.projectsDir);
+  const modelFlag = profile ? profile.modelFlag(transcript, combined || "") : resumeModelFlagFromFile(transcript, combined || "");
   if (modelFlag) {
     args.push(...modelFlag.trim().split(/\s+/));
   }
   // Effort twin: re-pin a session-scoped /effort (or picker) switch on resume —
   // without the flag the resumed session falls back to the global default.
-  const effortFlag = resumeEffortFlagFromFile(claudeSessionPath(resumeId, projectPath), combined || "");
+  const effortFlag = resumeEffortFlagFromFile(transcript, combined || "");
   if (effortFlag) {
     args.push(...effortFlag.trim().split(/\s+/));
   }
@@ -8736,7 +8739,7 @@ function launchClaude(sessionId: string, extraArgs?: string, showArgsHint?: bool
 
   console.log("");
 
-  const claude = spawn("claude", args, {
+  const claude = spawn(`${profile?.prefix ?? ""}claude`, args, {
     stdio: "inherit",
     shell: true,
     cwd,
@@ -12542,9 +12545,12 @@ program
           }
 
           const { jsonl, sessionId } = generateClaudeCodeJsonl(data, { tailMessages });
-          writeClaudeCodeSession(jsonl, sessionId, launchCwd.path);
+          const profile = await (await import("./claudeProfileCli.js")).foregroundClaudeProfile(config, sessionId, result.conversation_id);
+          if (profile) linkSessionToConversation(sessionId, result.conversation_id);
+          const written = writeClaudeCodeSession(jsonl, sessionId, launchCwd.path, profile?.projectsDir);
           const resolvedArgs = options.claudeArgs ?? getAgentArgs(config, "claude") ?? "";
-          const launchCmd = `claude --resume ${sessionId}${resumeModelFlag(jsonl, resolvedArgs)}${resumeEffortFlag(jsonl, resolvedArgs)}${resolvedArgs ? " " + resolvedArgs : ""}`;
+          const modelFlag = profile ? profile.modelFlag(written.filePath, resolvedArgs) : resumeModelFlag(jsonl, resolvedArgs);
+          const launchCmd = `${profile?.prefix ?? ""}claude --resume ${sessionId}${modelFlag}${resumeEffortFlag(jsonl, resolvedArgs)}${resolvedArgs ? " " + resolvedArgs : ""}`;
           console.log(`\nResume command:\n  cast resume ${sessionId}`);
           openInNewTab(launchCmd, launchCwd.path);
         }

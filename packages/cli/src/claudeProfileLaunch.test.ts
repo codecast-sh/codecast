@@ -19,7 +19,9 @@ import {
   requestedClaudeProfile,
   type ClaudeProfileServer,
 } from "./claudeProfileLaunch.js";
-import { redactClaudeProfileDirs, resetClaudeConfigDirsCache } from "./claudeConfigDirs.js";
+import { redactClaudeProfileDirs, rememberClaudeProfileDir, resetClaudeConfigDirsCache } from "./claudeConfigDirs.js";
+import { foregroundClaudeProfile } from "./claudeProfileCli.js";
+import { UndeliverableMessageError } from "./terminalHold.js";
 import { buildClaudeResumeCommand, resetSessionFileIndexForTests, setSyncServiceForTests } from "./daemon.js";
 import { claudeProjectDirName } from "./projectPathResolver.js";
 import { SessionWatcher } from "./sessionWatcher.js";
@@ -203,6 +205,121 @@ describe("which profile a conversation has", () => {
     expect(await conversationClaudeProfile(down, "conv1")).toEqual({ id: "claude-go", model: "glm-5.4" });
     expect(await conversationClaudeProfile(down, "other")).toBeNull();
   });
+
+  test("a row that answers without a profile wins over what this machine remembered", async () => {
+    await claudeProfileLaunchFor(server(null), "conv1", { id: "claude-go" });
+    expect(await conversationClaudeProfile(server({}), "conv1")).toBeNull();
+  });
+
+  test("a session without a profile is asked about once", async () => {
+    const svc = server({});
+    for (let i = 0; i < 4; i++) expect(await claudeProfileLaunchFor(svc, "conv1")).toBeNull();
+    expect(svc.reads()).toBe(1);
+    // A failed read is asked again.
+    const unread = server(null);
+    await claudeProfileLaunchFor(unread, "conv2");
+    await claudeProfileLaunchFor(unread, "conv2");
+    expect(unread.reads()).toBe(2);
+  });
+});
+
+describe("what leaves the machine", () => {
+  const daemon = () => fs.readFileSync(path.join(import.meta.dir, "daemon.ts"), "utf8");
+
+  test("a symlinked profile dir is redacted by its resolved path too", () => {
+    const real = path.join(fs.realpathSync(home), "kept-elsewhere");
+    fs.mkdirSync(real);
+    const link = path.join(home, ".claude-link");
+    fs.symlinkSync(real, link);
+    rememberClaudeProfileDir(link, "claude-link");
+    expect(redactClaudeProfileDirs(`${real}/projects/x and ${link}/y`))
+      .toBe("<claude-profile:claude-link>/projects/x and <claude-profile:claude-link>/y");
+  });
+
+  test("the daemon learns the profile dirs before it starts, and redacts command results", () => {
+    const main = functionBlock(daemon(), "main").text;
+    const discovery = main.indexOf("await collectClaudeProviderProfileDirs()");
+    expect(discovery).toBeGreaterThan(0);
+    expect(discovery).toBeLessThan(main.indexOf("new SessionWatcher()"));
+    expect(functionBlock(daemon(), "postCommandResult").text).toContain("result: result && redactClaudeProfileDirs(result)");
+  });
+});
+
+describe("a message for a profile that is gone", () => {
+  test("is cancelled, not retried", async () => {
+    fs.rmSync(profileDir, { recursive: true });
+    await expect(claudeProfileLaunchFor(undefined, undefined, { id: "claude-go" })).rejects.toBeInstanceOf(UndeliverableMessageError);
+    const daemon = fs.readFileSync(path.join(import.meta.dir, "daemon.ts"), "utf8");
+    const deliver = functionBlock(daemon, "deliverMessageIntoSession").text;
+    const check = deliver.indexOf('=== "claude") await claudeProfileLaunchFor(syncService, conversationId)');
+    expect(check).toBeGreaterThan(0);
+    expect(check).toBeLessThan(deliver.indexOf("markInjectedBestEffort(syncService, messageId, undefined, { conversationId });\n  const outcome"));
+  });
+});
+
+describe("codecast's hooks in a profile's config dir", () => {
+  const settings = () => JSON.parse(fs.readFileSync(path.join(profileDir, "settings.json"), "utf8"));
+
+  test("are added before the first launch, beside the profile's own settings", async () => {
+    expect(settings().hooks).toBeUndefined();
+    await claudeProfileLaunchFor(undefined, undefined, { id: "claude-go" });
+    expect(Object.keys(settings().hooks)).toEqual(expect.arrayContaining(["PermissionRequest", "Stop", "UserPromptSubmit"]));
+    expect(settings().env).toEqual({ ANTHROPIC_BASE_URL: URL_SENTINEL, ANTHROPIC_AUTH_TOKEN: TOKEN_SENTINEL });
+  });
+
+  test("are left out on a messaging-only machine", async () => {
+    fs.mkdirSync(path.join(home, ".codecast"), { recursive: true });
+    fs.writeFileSync(path.join(home, ".codecast", "config.json"), JSON.stringify({ messaging_only: true }));
+    await claudeProfileLaunchFor(undefined, undefined, { id: "claude-go" });
+    expect(settings().hooks).toBeUndefined();
+  });
+});
+
+describe("cast resume and cast fork --resume", () => {
+  test("run claude under the session's profile, with its model", async () => {
+    const profile = await foregroundClaudeProfile(null, SESSION, "conv1", server({ claude_profile: "claude-go", claude_profile_model: "glm-5.4" }));
+    expect(run(profile!.prefix, "printenv CLAUDE_CONFIG_DIR").stdout.trim()).toBe(profileDir);
+    expect(profile!.projectsDir).toBe(path.join(profileDir, "projects"));
+    expect(profile!.modelFlag(path.join(cwd, "none.jsonl"), "")).toBe(" --model glm-5.4");
+    expect(profile!.modelFlag(path.join(cwd, "none.jsonl"), "--model opus")).toBe("");
+  });
+
+  test("find the conversation of a session this machine mapped", async () => {
+    fs.mkdirSync(path.join(home, ".codecast"), { recursive: true });
+    fs.writeFileSync(path.join(home, ".codecast", "conversations.json"), JSON.stringify({ [SESSION]: "conv1" }));
+    expect(await foregroundClaudeProfile(null, SESSION, undefined, server({ claude_profile: "claude-go" }))).not.toBeNull();
+    expect(await foregroundClaudeProfile(null, "unmapped", undefined, server({ claude_profile: "claude-go" }))).toBeNull();
+  });
+
+  test("stop, rather than use the default account, when the profile is gone", async () => {
+    fs.rmSync(profileDir, { recursive: true });
+    const exit = process.exit;
+    const error = console.error;
+    const said: string[] = [];
+    process.exit = ((code: number) => { throw new Error(`exit ${code}`); }) as never;
+    console.error = (line: string) => { said.push(line); };
+    try {
+      await expect(foregroundClaudeProfile(null, SESSION, "conv1", server({ claude_profile: "claude-go" }))).rejects.toThrow("exit 1");
+    } finally {
+      process.exit = exit;
+      console.error = error;
+    }
+    expect(said.join()).toContain('"claude-go" is not on this machine');
+    expect(said.join()).not.toContain(home);
+  });
+
+  test("every foreground claude launch asks for it", () => {
+    const index = fs.readFileSync(path.join(import.meta.dir, "index.ts"), "utf8");
+    for (const name of ["launchSession", "convertAndLaunch"]) {
+      const body = functionBlock(index, name).text;
+      expect(body).toContain("foregroundClaudeProfile(");
+      expect(body).toMatch(/launchClaude\([^\n]*, profile\)/);
+    }
+    expect(functionBlock(index, "launchClaude").text).toContain("spawn(`${profile?.prefix ?? \"\"}claude`");
+    const fork = index.slice(index.indexOf("Cannot open forked session"));
+    expect(fork.slice(0, fork.indexOf("openInNewTab(launchCmd"))).toContain("foregroundClaudeProfile(");
+    expect(fork).toContain("`${profile?.prefix ?? \"\"}claude --resume ");
+  });
 });
 
 describe("the model of a profile resume", () => {
@@ -227,6 +344,16 @@ describe("the model of a profile resume", () => {
   test("follows an in-session /model switch", () => {
     expect(claudeProfileModelArgs(transcript([switched("opus"), answered]), "glm-5.4")).toEqual(["--model", "opus"]);
     expect(claudeProfileModelArgs(transcript([switched("opus"), switched("default")]), "glm-5.4")).toEqual([]);
+  });
+
+  test("follows a switch to one of the provider's own models", () => {
+    const after = (to: string) => claudeProfileModelArgs(transcript([switched(to), answered]), "glm-5.4")[1];
+    expect(after("kimi-k3.1-pro")).toBe("kimi-k3.1-pro");
+    expect(after("\u001b[1mkimi-k3.1-pro\u001b[22m and saved as your default for new sessions")).toBe("kimi-k3.1-pro");
+    expect(after("claude-opus-4-1")).toBe("claude-opus-4-1");
+    expect(after("Opus 4.6")).toBe("opus");
+    // A display name's word is no id, so the model stays.
+    expect(after("Kimi K3")).toBe("glm-5.4");
   });
 });
 

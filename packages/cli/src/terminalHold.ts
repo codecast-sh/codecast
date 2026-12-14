@@ -29,6 +29,9 @@ export class RunLimitHoldError extends Error {
   }
 }
 
+/** A message that can never be delivered: cancelled, never retried. */
+export class UndeliverableMessageError extends Error {}
+
 // A conversation whose agent this daemon cannot start blank (anything but
 // Claude, with no transcript to resume and no registered session, or one that
 // runs only in a worktree its start makes: isolatedStart.ts). Retrying on

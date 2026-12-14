@@ -16,9 +16,11 @@ import { FLEET_GATE_ACCOUNT } from "./ccAccounts.js";
 import { claudeProjectsDirs } from "./claudeConfigDirs.js";
 import { collectClaudeProviderProfileDirs } from "./claudeProfileInventory.js";
 import { defaultConfigDir } from "./config/configDir.js";
+import { messagingOnly } from "./fastPath.js";
 import { STORE_OUTRANKING_ENV } from "./processEnv.js";
 import { claudeModelSwitchFromFile } from "./resumeCommand.js";
 import { watchNewClaudeConfigDirs } from "./sessionWatcher.js";
+import { UndeliverableMessageError } from "./terminalHold.js";
 
 /** A session's profile: its id, and the profile model picked at create. */
 export type ClaudeProfileChoice = { id: string; model?: string };
@@ -40,8 +42,9 @@ export type ClaudeProfileServer = {
   setSessionError?: (conversationId: string, error?: string) => Promise<void>;
 } | null | undefined;
 
-/** The message names the id and nothing about the machine. */
-export class ClaudeProfileUnavailableError extends Error {
+/** The message names the id and nothing about the machine. Terminal for a
+ *  message being delivered: a retry finds the same missing profile. */
+export class ClaudeProfileUnavailableError extends UndeliverableMessageError {
   constructor(profileId: string) {
     const named = isClaudeProviderProfileId(profileId) ? ` "${profileId}"` : "";
     super(`Claude provider profile${named} is not on this machine. Restore it, or start a new session.`);
@@ -72,14 +75,21 @@ function remember(conversationId: string, choice: ClaudeProfileChoice): void {
   atomicWriteFile(path.join(defaultConfigDir(), MEMO_FILE), JSON.stringify(Object.fromEntries(entries)), { mode: 0o600 });
 }
 
+// A row never gains a profile (it is set as the row is made), so one that
+// answered without stays without, and costs no second read.
+const unprofiled = new WeakMap<object, Set<string>>();
+
 /** The profile a conversation runs under, or null. The server row is the
- *  record. This machine's memo covers a row it could not read, so a failed read
- *  never turns a profile session into a default account one. */
+ *  record. This machine's memo covers only a row it could not read, so a failed
+ *  read never turns a profile session into a default account one. */
 export async function conversationClaudeProfile(server: ClaudeProfileServer, conversationId: string | undefined): Promise<ClaudeProfileChoice | null> {
-  if (!conversationId) return null;
-  const row = await server?.getProjectInfo?.(conversationId).catch(() => null);
-  if (row?.claude_profile) return { id: row.claude_profile, model: row.claude_profile_model ?? undefined };
-  return readMemo()[conversationId] ?? null;
+  if (!conversationId || (server && unprofiled.get(server)?.has(conversationId))) return null;
+  const row = server?.getProjectInfo ? await server.getProjectInfo(conversationId).catch(() => null) : null;
+  if (!row) return readMemo()[conversationId] ?? null;
+  if (row.claude_profile) return { id: row.claude_profile, model: row.claude_profile_model ?? undefined };
+  const known = unprofiled.get(server!) ?? new Set<string>();
+  unprofiled.set(server!, known.add(conversationId));
+  return null;
 }
 
 /** The launch for profile `id`, from this machine's disk as it is now. Throws
@@ -92,6 +102,7 @@ export async function claudeProfileLaunch(choice: ClaudeProfileChoice): Promise<
   atomicWriteFile(envFile, `export CLAUDE_CONFIG_DIR=${shellQuote(found.dir)}\n`, { mode: 0o600 });
   // A dir made since boot is watched from now, or this session would not sync.
   watchNewClaudeConfigDirs();
+  await installProfileHooks();
   return {
     id: choice.id,
     model: shellSafeModel(choice.model),
@@ -99,6 +110,15 @@ export async function claudeProfileLaunch(choice: ClaudeProfileChoice): Promise<
     prefix: `unset ${INHERITED_ACCOUNT_ENV.join(" ")}; . ${shellQuote(envFile)} && `,
     account: FLEET_GATE_ACCOUNT,
   };
+}
+
+/** A profile dir made after `cast setup` has no status or permission hooks,
+ *  and otherwise only CLI commands add them: sync them before it launches. */
+async function installProfileHooks(): Promise<void> {
+  const { readLocalConfig } = await import("./config/readLocalConfig.js");
+  const config = readLocalConfig();
+  if (messagingOnly(config)) return;
+  (await import("./harnessHooksInstall.js")).syncHarnessHooks(config);
 }
 
 /** The profile launch for a conversation, or null when it has no profile.

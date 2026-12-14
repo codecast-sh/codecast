@@ -83,7 +83,7 @@ import { claudeProjectsDirs, redactClaudeProfileDirs } from "./claudeConfigDirs.
 import { claudeProfileLaunchFor, claudeProfileModelArgs, claudeProfileModelFlag, claudeProfileProblem, claudeProfileProjectsDir, claudeProfileRefused, claudeTranscriptAt, conversationClaudeProfile, keepsProfileCopy, requestedClaudeProfile, type ClaudeProfileChoice } from "./claudeProfileLaunch.js";
 import { walkFiles, walkEntryBatches, walkDirsSync, type WalkEntry, type WalkFile, type WalkOptions } from "./fsWalk.js";
 import { ensureModelInventoryFresh, pendingModelInventoryPayload, markModelInventorySent } from "./modelInventory.js";
-import { ensureClaudeProfileInventoryFresh, pendingClaudeProfileInventoryPayload, markClaudeProfileInventorySent } from "./claudeProfileInventory.js";
+import { collectClaudeProviderProfileDirs, ensureClaudeProfileInventoryFresh, pendingClaudeProfileInventoryPayload, markClaudeProfileInventorySent } from "./claudeProfileInventory.js";
 import { reconcileClaudeSettingsModel } from "./claudeDefaultModel.js";
 import { formatHarnessChange, harnessCauseEnv, markHarnessChangesSent, removeHarnessFile, unsentHarnessChanges, withHarnessCause, writeHarnessFile, type HarnessChange } from "./harness.js";
 import { ensureCapabilityInventoryFresh, pendingCapabilityPayload, markCapabilityPayloadSent, pendingCapabilityContents, markCapabilityContentsSent, startCapabilitySourceWatcher, recordConvergenceSignals } from "./capabilities/heartbeat.js";
@@ -364,7 +364,7 @@ import { hasSessionServer, listEveryServer, sessionServerSockets, sessionSocketN
 import { ghosttyPane } from "./ghostty.js";
 import type { PaneTransport } from "./paneTransport.js";
 import { HERD_SESSION, findHerdrPaneForTty, herdrRequest, herdrSocketPath, herdrSocketPaths, openHerdrTab } from "./herdr.js";
-import { BlankStartHoldError, PromotionHoldError, RunLimitHoldError, TerminalHoldError } from "./terminalHold.js";
+import { BlankStartHoldError, PromotionHoldError, RunLimitHoldError, TerminalHoldError, UndeliverableMessageError } from "./terminalHold.js";
 import { ForeignWriterHoldError, foreignSessionWriter, foreignWriterScreen, parsePsRows, PS_ROWS_ARGS, type PsRow } from "./foreignSessionWriter.js";
 import { HERD_TAKE_PATH, SwapHeldError, abortableWait, closeHerdrPane, pollUntilUp, serveHerdTake, swapHeld, takeBusy, type HerdTakeDeps } from "./herdTake.js";
 import { herdViewerAlive } from "./herdViewer.js";
@@ -4221,7 +4221,7 @@ async function postCommandResult(siteUrl: string, apiToken: string, commandId: s
   await fetch(`${siteUrl}/cli/command-result`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ api_token: apiToken, command_id: commandId, result, error: error && redactClaudeProfileDirs(error) }),
+    body: JSON.stringify({ api_token: apiToken, command_id: commandId, result: result && redactClaudeProfileDirs(result), error: error && redactClaudeProfileDirs(error) }),
   });
 }
 
@@ -6482,7 +6482,8 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
         binaryArgs: sanitizeBinaryArgs(binaryArgs),
         stableEnvVars: /^[a-z0-9]+$/i.test(conversationId) ? { [STABLE_ENV_CONVERSATION_ID]: conversationId } : {},
         launchToken: launchTokenLedger().issue(`cc-claude-${conversationId.slice(-12)}`, sessionId),
-        account: pin?.cc_account ?? undefined, claudeProfile: profile ?? undefined,
+        account: pin?.cc_account ?? undefined,
+        claudeProfile: profile ?? undefined,
         ...(pin?.cc_account_auto ? { accountPinBy: "machine" as const } : {}),
         transcriptPath: transcript?.agentType === "claude" ? transcript.path : undefined,
       });
@@ -8000,7 +8001,8 @@ async function executeRemoteCommand(
                 portIndex: worktreeResult?.portIndex,
                 stableEnvVars,
                 launchToken,
-                account: requestedAccount, claudeProfile: claudeProfile ?? undefined,
+                account: requestedAccount,
+                claudeProfile: claudeProfile ?? undefined,
                 ...(parsed.cc_account_auto === true ? { accountPinBy: "machine" as const } : {}),
                 steps: startSteps,
               });
@@ -20191,8 +20193,6 @@ type SessionFileInfo = { path: string; agentType: AgentClientId };
 // A message that can never reach its target, whatever we retry: the delivery
 // loop cancels the row instead of walking the retry ladder (and instead of
 // "undeliverable", which the server re-pends).
-class UndeliverableMessageError extends Error {}
-
 /** The Codex rollout for a session id, if one exists:
  *  ~/.codex/sessions/YYYY/MM/DD/<name>-<timestamp>-<sessionId>.jsonl
  *
@@ -28826,6 +28826,8 @@ async function deliverMessageIntoSession(
   if (!tmuxAvailable) {
     logDelivery(`CANNOT auto-resume: tmux is not installed. Install with: brew install tmux`);
   }
+  // A profile that left this machine is terminal for the message: it throws here rather than retrying.
+  if ((agentTypeHint ?? detectedType) === "claude") await claudeProfileLaunchFor(syncService, conversationId);
   // Mark "injected" best-effort (non-blocking) before the resume. autoResumeSession spins up
   // tmux + Claude and injects the content; the echo ack in addMessages flips the row
   // to "delivered" when Claude echoes the message to JSONL, so this status write is not
@@ -31593,6 +31595,8 @@ async function main(): Promise<void> {
 
   // Nobody watches the daemon: a locked keychain fails its calls instead of prompting (proc.ts).
   refuseKeychainCallsWhileLocked();
+  // Logs are uploaded: learn the provider profile dirs to redact before anything names one.
+  await collectClaudeProviderProfileDirs().catch(() => {});
 
   // The control plane outranks the work it supervises (threadQos.ts).
   if (!raiseThreadToInteractiveQos() && process.platform === "darwin") log("[RESOURCES] could not raise the daemon thread to interactive QoS; it competes with the fleet at default priority");

@@ -2235,7 +2235,9 @@ export class SyncService {
           git_root: result.git_root ?? null,
           git_remote_url: result.git_remote_url ?? null,
           effort: result.effort ?? null,
-          cc_account: result.cc_account ?? null, claude_profile: result.claude_profile ?? null, claude_profile_model: result.claude_profile_model ?? null,
+          cc_account: result.cc_account ?? null,
+          claude_profile: result.claude_profile ?? null,
+          claude_profile_model: result.claude_profile_model ?? null,
           ...(result.cc_account_auto === true ? { cc_account_auto: true } : {}),
           execution_protocol_state: result.execution_protocol_state ?? null,
         };
