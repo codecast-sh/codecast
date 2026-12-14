@@ -24,6 +24,19 @@ describe("cast never loads the .env of the directory it runs in", () => {
     }
   });
 
+  test("cast's own self-spawn under bun passes --no-env-file (dp-5502)", () => {
+    expect(read("packages/cli/src/castInvocation.ts")).toMatch(/prefixArgs: \[\.\.\.noEnvFileArgs\(argv\[0\]\), entry\]/);
+  });
+
+  test("the daemon start and the bridge host's fallback spawn from source pass it too", () => {
+    const index = read("packages/cli/src/index.ts");
+    for (const entry of ["daemonTsPath", "daemonJsPath"]) {
+      const spawns = index.match(new RegExp(`spawn\\(process\\.execPath, \\[[^\\]]*${entry}\\]`, "g")) ?? [];
+      expect({ entry, spawns: spawns.length > 0, all: spawns.every((s) => s.includes("...noEnvFileArgs()")) }).toEqual({ entry, spawns: true, all: true });
+    }
+    expect(read("packages/cli/src/browser/bridge/host.ts")).toMatch(/\[\.\.\.noEnvFileArgs\(\), process\.argv\[1\], "browser", "bridge-host"\]/);
+  });
+
   test("every launcher that runs cast through bun passes --no-env-file", () => {
     const launchers: Array<[string, RegExp]> = [
       ["packages/cli/scripts/codecast-local", /exec bun [^\n]*main\.ts/],
