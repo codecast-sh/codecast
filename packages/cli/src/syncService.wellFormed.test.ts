@@ -1,6 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { wellFormedJsonBody } from "./wireWellFormed.js";
-import { SyncService } from "./syncService.js";
+import { SyncService, wellFormedJsonBody } from "./syncService.js";
 
 // What serde_json (the backend's args parser) refuses: a \udXXX escape that is
 // not half of a high+low pair.
