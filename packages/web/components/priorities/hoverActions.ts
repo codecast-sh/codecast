@@ -37,14 +37,14 @@ export const HEAD_ACTIONS = [
 
 /*
  * A Completed entry's chevron on a touch screen: a 44px press area around its
- * 22px button, as the ⋯'s (controls menuButtonClass), and 20px of room before
- * the ⋯ so neither area covers the other.
+ * 22px button (11px a side), as the ⋯ has (controls menuButtonClass), and 22px
+ * of room before the ⋯ so neither area covers the other.
  */
 export const TOUCH_CHEVRON = [
   "[@media(pointer:coarse)]:relative",
-  "[@media(pointer:coarse)]:mr-5",
+  "[@media(pointer:coarse)]:mr-[22px]",
   "[@media(pointer:coarse)]:after:absolute",
-  "[@media(pointer:coarse)]:after:-inset-2.5",
+  "[@media(pointer:coarse)]:after:-inset-[11px]",
   "[@media(pointer:coarse)]:after:content-['']",
 ].join(" ");
 
