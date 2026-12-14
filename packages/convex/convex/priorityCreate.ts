@@ -20,6 +20,9 @@ import { resolveFromCall } from "./callReads";
 import type { Doc, Id } from "./_generated/dataModel";
 import { type Result, readable } from "./priorityRead";
 import { ensurePrioritySession } from "./prioritySessions";
+import { findConversationByAnyRef } from "./conversationSessionLookup";
+import { actingPersonOf } from "./lib/userSend";
+import { latestLineFrom } from "./lib/priorityNotes";
 
 type Ctx = { db: any; scheduler?: any };
 const MAX_TITLE = 200;
@@ -42,12 +45,13 @@ async function ownerFor(ctx: Ctx, viewer: Id<"users">, workspace: string, owner:
  * stay the pass's to change, as for one it created. For an owner in the
  * priority-sessions rollout its session starts at once; one the listener
  * starts from a call passes the call's `passages`, which its brief's short
- * first turn reads.
+ * first turn reads; one a person typed passes their words as `origin`
+ * (typedOrigin).
  */
 export async function doCreate(
   ctx: Ctx,
   viewer: Id<"users">,
-  args: { workspace: string; title: string; summary?: string; owner?: string; from_call?: string; passages?: string },
+  args: { workspace: string; title: string; summary?: string; owner?: string; from_call?: string; passages?: string; origin?: string },
 ): Promise<Result<{ short_id: string; title: string; owner_id: Id<"users"> }>> {
   const title = args.title.trim();
   if (!title) return { error: "a priority needs a title" };
@@ -72,8 +76,25 @@ export async function doCreate(
   }, now);
   await askRerun(ctx, owner, args.workspace);
   const passages = args.passages?.trim();
-  await ensurePrioritySession(ctx, id, { now, ...(passages ? { origin: `the listener started it from a call. The passages it started from:\n\n${passages}` } : {}) });
+  const origin = passages ? `the listener started it from a call. The passages it started from:\n\n${passages}` : args.origin;
+  await ensurePrioritySession(ctx, id, { now, ...(origin ? { origin } : {}) });
   return { short_id, title, owner_id: owner };
+}
+
+/**
+ * Why a priority a person typed was started, in their own words: their latest
+ * line typed in the session they created it from (latestLineFrom, the stamp
+ * `tell` uses), for its session's brief. Undefined, so the brief says only
+ * that they created it, when the call names no session of theirs that they
+ * are driving, or they typed nothing there.
+ */
+export async function typedOrigin(ctx: Ctx, viewer: Id<"users">, conversationRef: string | undefined): Promise<string | undefined> {
+  const conv: Doc<"conversations"> | null = conversationRef ? await findConversationByAnyRef(ctx, conversationRef, viewer) : null;
+  if (!conv || String(conv.user_id) !== String(viewer) || String(actingPersonOf(conv, viewer)) !== String(viewer)) return undefined;
+  const line = (await latestLineFrom(ctx, conv._id, viewer))?.trim();
+  if (!line) return undefined;
+  const me: Doc<"users"> | null = await ctx.db.get(viewer);
+  return `${me?.name?.trim() || "the person"} created it from session ${conv.short_id ?? String(conv._id)}, after typing: "${line}".`;
 }
 
 /**
