@@ -254,17 +254,31 @@ describe("flag on: the header's owners segment and menu", () => {
     expect($("[data-owners-menu]")).toBeNull();
   });
 
+  const teamSession = () => useInboxStore.setState((s: any) => ({ teams: [{ _id: "fixture-team", name: "Codecast", features: { team_sessions: true } }], sessions: { [S]: { ...s.sessions[S], team_session: true, team_id: "fixture-team" } } }));
+
   test("a team session shows the team and offers Take ownership", async () => {
-    useInboxStore.setState((s: any) => ({ teams: [{ _id: "fixture-team", name: "Codecast", features: { team_sessions: true } }], sessions: { [S]: { ...s.sessions[S], team_session: true, team_id: "fixture-team" } } }));
+    teamSession();
     await render(<OwnersSegment conversationId={S} />);
     expect($("[data-owners-seg]")!.textContent).toBe("Team");
     await click($("[data-owners-seg]"));
     expect($$("[data-owner-row]").map(rowText)).toEqual(["Everyone on CodecastTeam session"]);
     expect($("[data-owners-team]")).toBeNull();
-    expect($("[data-owners-menu] input")).toBeNull();
     await click($("[data-owners-take]"));
     await settle();
     expect(sent.filter((x) => x.action === "reparentOrgSession").map((x) => x.args[1])).toEqual([{ kind: "user", owners: ["me"], mode: "set" }]);
+  });
+
+  test("a team session is handed to a teammate, who replaces the team on Save", async () => {
+    teamSession();
+    await render(<OwnersSegment conversationId={S} />);
+    await click($("[data-owners-seg]"));
+    expect($$("[data-owner-candidate]").every((c) => c.getAttribute("data-owner-candidate")!.startsWith("p:"))).toBe(true);
+    await click($("[data-owner-candidate='p:armen']"));
+    expect($$("[data-owner-row]").map(rowText)).toEqual(["Everyone on CodecastTeam session · ends on save", "Armen PetrosianOwner · new"]);
+    expect($$("[data-chip-label]").map((c) => c.textContent)).toEqual(["+ Armen", "Everyone on Codecast"]);
+    await click($("[data-owners-save]"));
+    await settle();
+    expect(sent.filter((x) => x.action === "reparentOrgSession").map((x) => x.args[1])).toEqual([{ kind: "user", owners: ["armen"], mode: "set" }]);
   });
 
   test("keyboard: arrows walk, Enter adds, ⌘↵ saves", async () => {

@@ -201,6 +201,14 @@ describe("applyOwnersChange", () => {
     expect(people(db)).toEqual([ME, MATE, THIRD]);
   });
 
+  test("anyone on the team of a team session may hand it to a person, which ends the team session", async () => {
+    const db = fixtures(true, { team_owner_team_id: TEAM }, { session_team_owners: [{ _id: "sto1", conversation_id: S, team_id: TEAM, added_by: ME, added_at: 1 }], viewer_triage: [] });
+    await performReparentSession(ctxOf(db), MATE as any, { session_id: S, target: { kind: "user", owners: [ME], mode: "set" } });
+    expect(people(db)).toEqual([ME]);
+    expect(db._tables.session_team_owners).toEqual([]);
+    expect(conv(db).team_owner_team_id).toBeUndefined();
+  });
+
   test("never a bot, never outside the team, and a session keeps an owner", async () => {
     const fresh = fixtures(true);
     await expect(performApplyOwnersChange(ctxOf(fresh), ME as any, { session_id: S, add: [BOT] })).rejects.toThrow(/agent account/);
