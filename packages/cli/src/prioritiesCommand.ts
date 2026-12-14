@@ -288,9 +288,12 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
       const short_id = priorityId(id);
       const res = await apiPost(deps, "/cli/priorities/show", { short_id }, { read: true });
       // Read from the priority's own session, the notes it was shown are read: the next show lists only later ones (the server ignores any other session).
+      // Best effort: a refused mark (another person driving the turn, a server hiccup) never stops the read printing.
       const shown: PriorityNoteOut[] = res.notes_since ?? [];
       const session = exactSession();
-      if (shown.length && session) await apiPost(deps, "/cli/priorities/notes-seen", { short_id, seen_at: Math.max(...shown.map((n) => n.created_at)), conversation_id: session });
+      if (shown.length && session) {
+        await apiPost(deps, "/cli/priorities/notes-seen", { short_id, seen_at: Math.max(...shown.map((n) => n.created_at)), conversation_id: session }, { exitOnError: false }).catch(() => {});
+      }
       if (options.json) return console.log(JSON.stringify(res, null, 2));
       for (const line of formatPriorityDetail(res)) console.log(line);
     });
