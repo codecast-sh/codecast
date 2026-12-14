@@ -224,6 +224,50 @@ describe("a focused session pane follows navigation", () => {
     expect(activeTab().path).toBe(`/conversation/${B}`);
   });
 
+  const twoPanes = (left: string, right: string, current: string) => {
+    declareViewNav("gesture");
+    useInboxStore.setState({
+      sessions: { [A]: row(A), [B]: row(B), [X]: row(X) },
+      currentSessionId: current,
+      viewingDismissedId: null,
+      pendingNavigateId: null,
+      tabs: [tab({
+        path: right,
+        layout: { type: "split", id: "root", dir: "row", sizes: [50, 50], children: [
+          { type: "leaf", id: "left", path: left },
+          { type: "leaf", id: "pane", path: right },
+        ] },
+        focusedLeafId: "pane",
+      })],
+      activeTabId: "t1",
+    } as any);
+  };
+  const leftPath = () => findLeaf(activeTab().layout!, "left")!.path;
+
+  // An inbox leaf draws the current session, so it is where a link shows.
+  it("beside the inbox, a deep link focuses the inbox and the pane keeps its session", () => {
+    for (const target of [A, C]) {
+      twoPanes(`/inbox?s=${X}`, `/conversation/${B}`, X);
+      state().navigateToSession(target, "deeplink");
+      expect(panePath()).toBe(`/conversation/${B}`);
+      expect(leftPath()).toBe(`/inbox?s=${target}`);
+      expect(activeTab().focusedLeafId).toBe("left");
+      expect(activeTab().path).toBe(`/inbox?s=${target}`);
+    }
+    expect(state().pendingNavigateId).toBe(C);
+  });
+
+  it("an anchored pane follows, and an anchored pane showing the target is found", () => {
+    twoPanes(`/conversation/${A}`, `/conversation/${B}#msg-m1`, B);
+    state().navigateToSession(A, "deeplink");
+    expect(activeTab().focusedLeafId).toBe("left");
+    expect(panePath()).toBe(`/conversation/${B}#msg-m1`);
+    twoPanes(`/conversation/${A}#msg-m1`, `/conversation/${B}`, B);
+    state().navigateToSession(A, "deeplink");
+    expect(activeTab().focusedLeafId).toBe("left");
+    expect(panePath()).toBe(`/conversation/${B}`);
+  });
+
   // A pane usually opens without moving the selection (drag, open beside), so
   // the selection can be another session while the pane shows its own.
   it("closing a session or clearing the selection leaves the pane alone", () => {

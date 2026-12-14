@@ -74,13 +74,16 @@ export function findLeaf(root: StageNode | null | undefined, id: string): StageL
 }
 
 /** A navigation to `id` (a notification, a link) with a session pane focused
- *  (`/conversation/<x>`, an unpinned split leaf) re-points that pane: left
- *  alone, the store and the URL moved while the pane kept its old session.
- *  Navigation alone calls this; a close or a cleared selection leaves a pane
- *  on its own session. A session the store lacks takes the inbox spelling,
- *  since only the inbox loads a row by id (pendingNavigateId). A pane already
- *  showing the session is focused instead of doubled (as lib/stage showInPane
- *  does). Returns `tabs` itself when nothing moves: the write is a no-op. */
+ *  (`/conversation/<x>`, an unpinned split leaf) moves focus to where `id`
+ *  shows: left alone, the store and the URL moved while the pane kept its old
+ *  session. Navigation alone calls this; a close or a cleared selection leaves
+ *  a pane on its own session. Like lib/stage showInPane, it never doubles a
+ *  session or drops the one being read: a pane already showing `id` takes the
+ *  focus; else an unpinned inbox leaf does, since it draws the current session
+ *  (its `?s=` moves along, and it loads a row the store lacks); else the
+ *  focused pane re-points, taking the inbox spelling for a session the store
+ *  lacks (only the inbox loads one by id, through pendingNavigateId). Returns
+ *  `tabs` itself when nothing moves, so the caller's write is a no-op. */
 export function followSessionPane<T extends { id: string; path: string; layout?: StageNode; focusedLeafId?: string }>(
   tabs: T[],
   activeTabId: string | null,
@@ -88,15 +91,22 @@ export function followSessionPane<T extends { id: string; path: string; layout?:
   cached: boolean,
 ): T[] {
   const tab = tabs.find((t) => t.id === activeTabId);
-  const shown = tab && directConversationId(tab.path);
+  const shown = tab && paneSession(tab.path);
   if (!tab || !shown || shown === id || !tab.layout || !tab.focusedLeafId) return tabs;
   if (findLeaf(tab.layout, tab.focusedLeafId)?.pinned) return tabs;
-  const existing = leavesOf(tab.layout).find((l) => directConversationId(l.path) === id);
-  const path = existing?.path ?? tabSafePath(cached ? `/conversation/${id}` : `/inbox?s=${id}`);
-  const moved = existing
-    ? { ...tab, path, focusedLeafId: existing.id }
-    : { ...tab, path, layout: setLeafPath(tab.layout, tab.focusedLeafId, path) };
-  return tabs.map((t) => (t === tab ? moved : t));
+  const leaves = leavesOf(tab.layout);
+  const existing = leaves.find((l) => paneSession(l.path) === id);
+  const inbox = existing ? undefined : leaves.find((l) => !l.pinned && l.path.split("?")[0] === "/inbox");
+  const leafId = (existing ?? inbox)?.id ?? tab.focusedLeafId;
+  const path = existing?.path ?? tabSafePath(cached && !inbox ? `/conversation/${id}` : `/inbox?s=${id}`);
+  const layout = existing ? tab.layout : setLeafPath(tab.layout, leafId, path);
+  return tabs.map((t) => (t === tab ? { ...tab, path, layout, focusedLeafId: leafId } : t));
+}
+
+/** A pane path's session, its `#msg-<id>` anchor allowed (lib/stage
+ *  stageLeafSession, which this module cannot import: it imports the store). */
+function paneSession(path: string): string | null {
+  return directConversationId(path.split("#")[0]);
 }
 
 export function findBranch(root: StageNode | null | undefined, id: string): StageBranch | null {
