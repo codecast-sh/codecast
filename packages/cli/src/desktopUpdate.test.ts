@@ -3,7 +3,18 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
-import { archiveRefusal, macosMeetsMinimum, shouldApplyWhileRunning, shouldAttemptDesktopUpdate, stagingPaths, swapInBundle, waitForAppSwap, wantsReinstall } from "./desktopUpdate";
+import { archiveRefusal, macosMeetsMinimum, shouldApplyWhileRunning, shouldAttemptDesktopUpdate, shouldRelaunch, stagingPaths, swapInBundle, waitForAppSwap, wantsReinstall } from "./desktopUpdate";
+
+// An update swapped in while the app was closed must leave it closed: the
+// updater once reopened an app a person had quit on purpose, and a silenced
+// home server started chiming again (2026-12-13).
+describe("shouldRelaunch", () => {
+  it("reopens only an app that was running, or one this run installed fresh", () => {
+    expect(shouldRelaunch({ running: true, installed: true })).toBe(true);
+    expect(shouldRelaunch({ running: false, installed: true })).toBe(false);
+    expect(shouldRelaunch({ running: false, installed: false })).toBe(true);
+  });
+});
 
 // Gate at the very top of checkForDesktopUpdate. The dev-mode skip exists so a
 // developer's source checkout (cast/daemon under `bun src/…`) doesn't auto-swap
