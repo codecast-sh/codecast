@@ -874,6 +874,8 @@ export function formatFeedResults(result: FeedResult, options: FeedOptions = {})
 
 interface MonitorSession {
   id: string;
+  /** The ref that reaches this row: a longer prefix when its short id is shared. */
+  short_id?: string;
   session_id: string;
   title: string;
   project_path: string | null;
@@ -1047,7 +1049,7 @@ export function formatMonitor(result: MonitorResult, options: MonitorOptions = {
 
   const renderRow = (s: MonitorSession) => {
     const badge = s.with_owner ? `${formatStateBadge({ ...s, work_state: "dormant" })} ${c.dim}with ${s.with_owner}${c.reset}` : formatStateBadge(s);
-    const idPart = `${c.magenta}${truncateId(s.id)}${c.reset}`;
+    const idPart = `${c.magenta}${s.short_id ?? truncateId(s.id)}${c.reset}`;
     const mark = changes[s.id] ? `  ${changeLabel(changes[s.id])}` : "";
     // Second-party-owned rows: show who runs it (this inbox shows it because
     // the caller OWNS it), or who it's assigned to when the caller is the runner.

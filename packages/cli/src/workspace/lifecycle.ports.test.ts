@@ -11,7 +11,8 @@ import { readState, setState, writeState } from "./contract.js";
 
 let repoRoot: string;
 let codecastDir: string | undefined;
-const opts = { skipSetup: true, skipHooks: true, skipPool: true };
+// Exact ports are asserted, so allocation reads the reservations alone, not what else the host has bound.
+const opts = { skipSetup: true, skipHooks: true, skipPool: true, noPortProbe: true };
 
 beforeEach(() => {
   repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ws-ports-"));
