@@ -10,7 +10,9 @@
 // then ⋯ (the owner's Restore and Hide from timeline) in its items' ⋯ column.
 // Every entry starts folded (View options' Expand completed starts them open); its chevron opens whatever it left open (web
 // lib/priorityList leftoverModel: open items off the critical path), in the
-// list's own item lines (components/priorities/Items); compact draws the head alone.
+// list's own item lines (components/priorities/Items), quiet; compact draws the head alone.
+// Titles are muted and regular weight, as everything here is quiet
+// (timelineParts): it must not pull the eye from the open priorities.
 // Nothing here animates.
 import { memo, useState } from 'react';
 import Feather from '@expo/vector-icons/Feather';
@@ -140,7 +142,7 @@ const Entry = memo(function Entry({ model, days, newest, face, workspace, compac
       </RNView>
       {hasLeftovers && open && (
         <RNView style={styles.body} testID={`priorities-completed-leftovers-${row.short_id}`}>
-          <ItemList model={leftovers} now={now} own={own} page />
+          <ItemList model={leftovers} now={now} own={own} page quiet />
         </RNView>
       )}
     </RNView>
@@ -155,7 +157,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', gap: GAP, minHeight: 44 },
   headTitle: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 },
   titlePress: { flexShrink: 1, minHeight: 44, justifyContent: 'center', paddingVertical: 4 },
-  title: { fontSize: 15, fontWeight: '700', color: Theme.text, lineHeight: 20 },
+  title: { fontSize: 15, fontWeight: '400', color: Theme.textMuted, lineHeight: 20 },
   // No gap before ⋯: the days end where an item's age does, against its ⋯ column (Items row).
   end: { flexDirection: 'row', alignItems: 'center', flexShrink: 0 },
   workspace: { marginRight: 4 },
