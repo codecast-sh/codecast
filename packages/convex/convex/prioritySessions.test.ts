@@ -9,6 +9,7 @@ import { allModules } from "./testModules.testkit";
 import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { PRIORITY_SESSION_BRIEF } from "./lib/prioritySessionBrief";
+import { settleStatus } from "./lib/priorityLinks";
 import type { Id } from "./_generated/dataModel";
 
 setDefaultTimeout(60_000);
@@ -188,13 +189,15 @@ describe("cast priorities done --at, set --done-when, link and unlink", () => {
     const w = await world();
     await w.seatSession();
     const at = NOW - 3 * DAY;
-    const before = (await w.row()).written_at;
+    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { written_at: 1 }));
     await w.t.mutation(pri.cliDone, { api_token: ADA, short_id: "pri-1", at, conversation_id: "uuid-jx7pri1" });
     const p = await w.row();
     expect([p.status, p.status_set_by, p.done_at]).toEqual(["done", "session", at]);
-    expect(p.written_at).toBeGreaterThanOrEqual(before);
+    expect(p.written_at).toBeGreaterThanOrEqual(NOW);
+    // From another session of the owner's: the person's done, and written_at stays where its session left it.
+    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { written_at: 2 }));
     await w.t.mutation(pri.cliDone, { api_token: ADA, short_id: "pri-1", at: at + DAY, conversation_id: "uuid-jx7ada1" });
-    expect(((r) => [r.status_set_by, r.done_at])(await w.row())).toEqual(["person", at + DAY]);
+    expect(((r) => [r.status_set_by, r.done_at, r.written_at])(await w.row())).toEqual(["person", at + DAY, 2]);
   });
 
   test("set --done-when writes the done condition, and its own session's write bumps written_at", async () => {
@@ -278,5 +281,118 @@ describe("cast priorities show", () => {
       await ctx.db.patch(host._id, { last_seen: NOW - DAY });
     });
     expect((await w.t.query(pri.cliShow, { api_token: ADA, short_id: "pri-1" })).priority_session).toMatchObject({ host_offline: true });
+  });
+});
+
+describe("the done rule: settleStatus for a priority its session runs", () => {
+  /** pri-1 links ct-5 (Bea's) and ct-6 (Ada's), both high and open; `close` marks one done and runs the settle a task write schedules. */
+  async function pathWorld(opts: { flag?: boolean; seat?: boolean } = {}) {
+    const w = await world({ flag: opts.flag });
+    if (opts.seat !== false) await w.seatSession();
+    const tasks = await w.t.run(async (ctx: any) => {
+      const mk = (user_id: Id<"users">, short_id: string) => ctx.db.insert("tasks", { user_id, team_id: w.acme, workspace: w.ws, short_id, title: short_id, task_type: "task", priority: "high", source: "human", status: "open", created_at: 1, updated_at: 1 } as any);
+      const t5 = await mk(w.bea, "ct-5");
+      const t6 = await mk(w.ada, "ct-6");
+      await ctx.db.patch(w.p1, { refs: [{ kind: "task", id: "ct-5", by: "person" }, { kind: "task", id: "ct-6", by: "person" }], critical_done: 0, critical_total: 2 });
+      return { t5, t6 };
+    });
+    const close = async (task: Id<"tasks">, status = "done") => {
+      await w.t.run((ctx: any) => ctx.db.patch(task, { status, closed_at: status === "done" ? NOW : undefined, updated_at: NOW }));
+      await w.t.mutation((internal as any).priorityTaskSettle.settleLinkedTask, { taskId: task, planIds: [] });
+    };
+    const tells = (): Promise<any[]> => w.t.run(async (ctx: any) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((j: any) => j.name.includes("tellFromServer")));
+    return { ...w, ...tasks, close, tells };
+  }
+
+  test("a teammate closing the last critical task of a rollout owner's priority moves only the counts, and wakes its session once", async () => {
+    const w = await pathWorld();
+    await w.close(w.t6);
+    expect(await w.tells()).toEqual([]);
+    // Bea, outside the rollout, closes the last one: the owner's flag decides.
+    await w.close(w.t5);
+    const p = await w.row();
+    expect([p.status, p.done_at, p.critical_done, p.critical_total]).toEqual(["active", undefined, 2, 2]);
+    const [job] = await w.tells();
+    expect(job.args[0]).toMatchObject({ priority_id: w.p1, wake: true, source_kind: "settle" });
+    await w.t.mutation((internal as any).prioritySessions.tellFromServer, job.args[0]);
+    const [m] = await w.pendingTo(p.session_id);
+    expect(m.content).toContain("Its critical path is complete");
+    // Later settles of a path still complete tell nothing more.
+    await w.t.mutation((internal as any).priorityTaskSettle.settleLinkedTask, { taskId: w.t5, planIds: [] });
+    await w.t.run((ctx: any) => settleStatus(ctx, w.p1));
+    expect(await w.tells()).toHaveLength(1);
+    // Reopened and completed again: a new completion, a new wake.
+    await w.close(w.t5, "open");
+    await w.close(w.t5);
+    expect(await w.tells()).toHaveLength(2);
+    expect((await w.row()).status).toBe("active");
+  });
+
+  test("an owner outside the rollout: the path still finishes it exactly as before, and nothing is told", async () => {
+    const w = await pathWorld({ flag: false });
+    // A session id left on it does not make it session-run: the owner's flag decides.
+    await w.close(w.t6);
+    await w.close(w.t5);
+    const p = await w.row();
+    expect([p.status, p.done_at, p.critical_done, p.critical_total]).toEqual(["done", NOW, 2, 2]);
+    expect(await w.tells()).toEqual([]);
+  });
+
+  test("a rollout owner's priority with no session yet is the path's, as before", async () => {
+    const w = await pathWorld({ seat: false });
+    await w.close(w.t6);
+    await w.close(w.t5);
+    expect((await w.row()).status).toBe("done");
+  });
+
+  test("its row tells every reader the session judges done, never which session", async () => {
+    const w = await pathWorld();
+    for (const token of [ADA, BEA]) expect((await w.t.query(pri.cliShow, { api_token: token, short_id: "pri-1" })).session_run).toBe(true);
+    const theirs = await w.t.query(pri.cliShow, { api_token: BEA, short_id: "pri-1" });
+    expect(JSON.stringify(theirs)).not.toContain("jx7pri1");
+    expect(JSON.stringify(theirs)).not.toContain("session_id");
+  });
+});
+
+describe("every write by a priority session bumps written_at", () => {
+  /** Each verb any caller may make, from `from` (a session id the CLI sends). */
+  const VERBS: Array<[string, (w: any, from: string) => Promise<any>]> = [
+    ["rename", (w, from) => w.t.mutation(pri.cliRename, { api_token: ADA, short_id: "pri-1", title: "Ship the beta to ten people", conversation_id: from })],
+    ["done", (w, from) => w.t.mutation(pri.cliDone, { api_token: ADA, short_id: "pri-1", conversation_id: from })],
+    ["session move", (w, from) => w.t.mutation(pri.cliMoveSession, { api_token: ADA, session: "jx7oth1", short_id: "pri-1", conversation_id: from })],
+    ["not-this", (w, from) => w.t.mutation(pri.cliSessionNotThis, { api_token: ADA, session: "jx7ada1", conversation_id: from })],
+    ["set", (w, from) => w.t.mutation(pri.cliSet, { api_token: ADA, short_id: "pri-1", done_when: "ten people use it", conversation_id: from })],
+    ["link", (w, from) => w.t.mutation(pri.cliLink, { api_token: ADA, short_id: "pri-1", ref: "ct-5", conversation_id: from })],
+  ];
+
+  for (const [verb, run] of VERBS) {
+    test(`${verb}: from its own session written_at bumps; from another session of the owner's it stays`, async () => {
+      for (const [from, bumps] of [["uuid-jx7ada1", false], ["uuid-jx7pri1", true]] as const) {
+        const w = await world();
+        await w.seatSession();
+        await w.t.run(async (ctx: any) => {
+          await ctx.db.patch(w.p1, { written_at: 1 });
+          await ctx.db.insert("conversations", { user_id: w.ada, team_id: w.acme, agent_type: "claude_code", session_id: "uuid-jx7oth1", short_id: "jx7oth1", title: "other", started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active" });
+          await ctx.db.insert("tasks", { user_id: w.ada, team_id: w.acme, workspace: w.ws, short_id: "ct-5", title: "invite flow", task_type: "task", priority: "high", source: "human", status: "open", created_at: 1, updated_at: 1 } as any);
+        });
+        const res = await run(w, from);
+        expect(res?.error).toBeUndefined();
+        const p = await w.row();
+        if (bumps) expect(p.written_at).toBeGreaterThanOrEqual(NOW);
+        else expect(p.written_at).toBe(1);
+        if (verb === "done") expect(p.status_set_by).toBe(bumps ? "session" : "person");
+      }
+    });
+  }
+
+  test("a teammate driving the turn in the priority's session: the write is the person's, and written_at stays", async () => {
+    const w = await world();
+    const session = await w.seatSession();
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.patch(w.p1, { written_at: 1 });
+      await ctx.db.patch(session, { last_turn_origin: "person", last_turn_by: w.bea });
+    });
+    await w.t.mutation(pri.cliDone, { api_token: ADA, short_id: "pri-1", conversation_id: "uuid-jx7pri1" });
+    expect(((r) => [r.status_set_by, r.written_at])(await w.row())).toEqual(["person", 1]);
   });
 });

@@ -45,6 +45,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { attributePlans, type PlanFacts } from "@codecast/shared/contracts/priorityDerive";
 import { pathStatus, personHeld, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
 import { criticalPathOf, movedDoneAt, settleStatus } from "./lib/priorityLinks";
+import { sessionRun } from "./lib/prioritySessionGate";
 import { stepTaskRefs } from "./lib/priorityRefs";
 import { moveSessionCount } from "./lib/prioritySessionCount";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -163,9 +164,10 @@ export const run = internalMutation({
       if (dryRun) {
         if (p.status === "merged") continue;
         const path = await criticalPathOf(ctx, { refs, workspace: p.workspace });
-        const next = pathStatus(p, path);
+        const run = await sessionRun(ctx, p);
+        const next = pathStatus(p, path, { sessionRun: run });
         tally(next);
-        if (next === null && movedDoneAt(p, path) != null) counts.done_at_moved++;
+        if (next === null && movedDoneAt(p, path, { sessionRun: run }) != null) counts.done_at_moved++;
         continue;
       }
       await ctx.db.patch(p._id, { refs, steps: undefined, step_key_max: undefined });
