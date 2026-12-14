@@ -8,7 +8,7 @@ import type { Command } from "commander";
 import { apiPost, type PublishDeps } from "./castApi.js";
 import { commandGroup } from "./commandGroupLookup.js";
 import { ago, sparkline } from "./externalDataCli.js";
-import { MILESTONES_GONE, isCriticalTask, type PriorityCorrection, type PriorityDetail, type PriorityHistory, type PriorityItem, type PriorityList, type PriorityRow } from "@codecast/shared/contracts/priorities";
+import { MILESTONES_GONE, isCriticalTask, type PriorityCorrection, type PriorityDetail, type PriorityHistory, type PriorityItem, type PriorityList, type PriorityNoteOut, type PriorityRow } from "@codecast/shared/contracts/priorities";
 
 function fail(message: string): never {
   console.error(`Error: ${message}`);
@@ -58,6 +58,28 @@ export function parseSnoozeUntil(text: string, now: number = Date.now()): number
   const at = Date.parse(t);
   if (/^\d{4}-\d{2}-\d{2}T/.test(t) && Number.isFinite(at)) return at;
   throw new Error(`"${text}" is neither a span ahead (12h, 2d, 1w) nor a date (2026-12-20)`);
+}
+
+/** When a priority was done (`done --at`): a date (2026-12-20, read as that day's start) or a date and time. */
+export function parseDoneAt(text: string): number {
+  const t = text.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(t)) {
+    const [y, m, d] = t.split("-").map(Number);
+    return new Date(y, m - 1, d).getTime();
+  }
+  const at = Date.parse(t);
+  if (/^\d{4}-\d{2}-\d{2}T/.test(t) && Number.isFinite(at)) return at;
+  throw new Error(`"${text}" is not a date (2026-12-20, or 2026-12-20T15:00)`);
+}
+
+const NOTE_FROM: Record<PriorityNoteOut["source_kind"], string> = { session: "session", listener: "call", settle: "critical path" };
+
+/** One note: when, where it came from (the session, or the call line), its words, and the line it was stamped with. */
+export function formatNote(n: PriorityNoteOut, now = Date.now()): string[] {
+  const from = n.source_kind === "session" ? `${NOTE_FROM.session} ${n.source_session ?? "?"}` : n.source_kind === "listener" && n.source_line ? `call ${n.source_line}` : NOTE_FROM[n.source_kind];
+  const out = [`  ${ago(n.created_at, now)}  ${from}${n.wake ? " · woke it" : ""}: ${n.text}`];
+  if (n.source_kind === "session" && n.source_line) out.push(`      from "${clip(n.source_line, 160)}"`);
+  return out;
 }
 
 const STATUS_WORD: Record<string, string> = { active: "active", done: "done", quiet: "quiet", set_aside: "stashed", merged: "merged" };
@@ -134,6 +156,16 @@ export function formatPriorityDetail(p: PriorityDetail, now = Date.now()): strin
   if (p.corrections?.length) {
     out.push("", "Corrections");
     for (const c of p.corrections) out.push(`  ${c.status === "pending" ? "pending" : "applied"}  ${c.text}  ${c._id}`);
+  }
+  // Priority sessions: only its owner, in the rollout, is sent these.
+  if (p.priority_session !== undefined) {
+    const s = p.priority_session;
+    out.push("", `Session: ${s ? `${s.short_id} ${s.state}${s.host_offline ? " · host offline" : ""}` : "none yet"}`);
+  }
+  if (p.done_when) out.push(`Done when: ${p.done_when}`);
+  if (p.notes_since) {
+    out.push("", p.notes_since.length ? "Notes since you last looked" : "No notes since you last looked.");
+    for (const n of p.notes_since) out.push(...formatNote(n, now));
   }
   return out;
 }
@@ -274,9 +306,71 @@ export function registerPrioritiesCommand(program: Command, deps: PublishDeps): 
       console.log(`ok ${row.short_id} renamed`);
     });
 
+  pri
+    .command("done <id>")
+    .description("Mark a priority done; the pass keeps it done")
+    .option("--at <date>", "When it was met (2026-12-20); from the priority's own session, marked done by that session")
+    .option("--json", "The updated priority as JSON")
+    .action(async (id: string, options: { at?: string; json?: boolean }) => {
+      let at: number | undefined;
+      try {
+        at = options.at ? parseDoneAt(options.at) : undefined;
+      } catch (err) {
+        fail(err instanceof Error ? err.message : String(err));
+      }
+      const sessionId = deps.detectCurrentSessionId();
+      const row: PriorityRow = await apiPost(deps, "/cli/priorities/done", { short_id: priorityId(id), ...(at != null ? { at, ...(sessionId ? { conversation_id: sessionId } : {}) } : {}) });
+      if (options.json) return console.log(JSON.stringify(row, null, 2));
+      console.log(`ok ${row.short_id} done${at != null ? ` as of ${new Date(at).toLocaleDateString()}` : ""}`);
+    });
+
+  pri
+    .command("tell <id> <words...>")
+    .description("Tell a priority's session something (a note it reads at its next look); its session starts if it has none")
+    .option("--wake", "Wake the session now: said it's done, dropped, its aim or done condition changed")
+    .option("--json", "As JSON")
+    .action(async (id: string, words: string[], options: { wake?: boolean; json?: boolean }) => {
+      const text = words.join(" ").trim();
+      if (!text) fail("a note needs words");
+      const sessionId = deps.detectCurrentSessionId();
+      if (!sessionId) fail("tell runs from one of your sessions; none was detected here");
+      const res = await apiPost(deps, "/cli/priorities/tell", { short_id: priorityId(id), text, ...(options.wake ? { wake: true } : {}), conversation_id: sessionId });
+      if (options.json) return console.log(JSON.stringify(res, null, 2));
+      const s = res.session;
+      const session = s.state === "spawned" ? `; started its session ${s.short_id}` : s.state === "waits" ? "; it waits until the priority is restored" : "";
+      console.log(`ok note on ${res.short_id}${res.delivered ? ", woke its session" : ""}${session}`);
+    });
+
+  pri
+    .command("set <id>")
+    .description("Set a priority's done condition")
+    .requiredOption("--done-when <line>", "Its done condition, one line")
+    .option("--json", "As JSON")
+    .action(async (id: string, options: { doneWhen: string; json?: boolean }) => {
+      const sessionId = deps.detectCurrentSessionId();
+      const res = await apiPost(deps, "/cli/priorities/set", { short_id: priorityId(id), done_when: options.doneWhen, ...(sessionId ? { conversation_id: sessionId } : {}) });
+      if (options.json) return console.log(JSON.stringify(res, null, 2));
+      console.log(`ok ${res.short_id} done when: ${res.done_when ?? "(cleared)"}`);
+    });
+
+  for (const [verb, unlink, description] of [
+    ["link", false, "Link a task or plan (ct-N, pl-N) to a priority; the pass keeps it there"],
+    ["unlink", true, "Take a task or plan (ct-N, pl-N) off a priority's links"],
+  ] as const) {
+    pri
+      .command(`${verb} <id> <ref>`)
+      .description(description)
+      .option("--json", "As JSON")
+      .action(async (id: string, ref: string, options: { json?: boolean }) => {
+        const sessionId = deps.detectCurrentSessionId();
+        const res = await apiPost(deps, "/cli/priorities/link", { short_id: priorityId(id), ref, ...(unlink ? { unlink: true } : {}), ...(sessionId ? { conversation_id: sessionId } : {}) });
+        if (options.json) return console.log(JSON.stringify(res, null, 2));
+        console.log(`ok ${res.ref} ${unlink ? "unlinked from" : res.linked ? "linked to" : "was already on"} ${res.short_id}`);
+      });
+  }
+
   for (const [verb, path, said, description] of [
     ["set-aside", "/cli/priorities/set-aside", "set aside", "Set a priority aside; the pass leaves it there until you restore it"],
-    ["done", "/cli/priorities/done", "done", "Mark a priority done; the pass keeps it done"],
     ["close", "/cli/priorities/close", "closed", "Close a priority unfinished: it shows with an ✕ in the Completed timeline"],
     ["restore", "/cli/priorities/restore", "active", "Bring a stashed, quiet, sleeping or closed priority back to active"],
   ] as const) {
