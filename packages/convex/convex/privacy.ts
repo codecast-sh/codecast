@@ -598,6 +598,24 @@ export async function resolveCreationPrivacy(
 }
 
 /**
+ * The team a new session falls back to when no folder rule decides: the
+ * caller's active team, but only for a person with no folder rules at all, who
+ * has never said where any folder belongs. Once a person has rules, a session
+ * no rule covers (an unmapped folder, or no folder yet) is personal until its
+ * folder decides (buildPathRestampUpdate), whether that folder came at creation
+ * or later.
+ */
+export async function fallbackTeamForNoRules(
+  ctx: DbCtx,
+  ownerId: Id<"users">,
+  activeTeamId: Id<"teams"> | undefined,
+): Promise<Id<"teams"> | undefined> {
+  if (!activeTeamId) return undefined;
+  const rule = await ctx.db.query("directory_team_mappings").withIndex("by_user_id", (q: any) => q.eq("user_id", ownerId)).first();
+  return rule ? undefined : activeTeamId;
+}
+
+/**
  * A worker under a parent (`cast spawn --subagent`, an agent's own subagent)
  * shares exactly as its parent does: its output is part of the parent's work,
  * so a teammate who can read the parent must be able to open the worker card
