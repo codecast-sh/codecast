@@ -2924,7 +2924,10 @@ async function runNodeLoop(
       // A dead station says why it left no answer; a routable outcome no edge
       // takes names the fields its edges route on.
       const saysWhy = stationDead || faninFailed || (current.type === "parallel_fanout" && outcome === "failure");
-      state.failReason = noSlot ? state.context[`${current.id}.output`] : saysWhy && state.context["last_error"] ? state.context["last_error"] : deadEndReason(graph, current.id, outcome, state.context);
+      // A segment's stop exit the flow does not route on (Land's Not merged on the direct path) ends the run in its
+      // own words: they carry why its station failed, which a dead end's words dropped (ct-111061).
+      const stopWords = current.segment_exit === "stop" ? state.context["stop_reason"] : undefined;
+      state.failReason = noSlot ? state.context[`${current.id}.output`] : saysWhy && state.context["last_error"] ? state.context["last_error"] : stopWords || deadEndReason(graph, current.id, outcome, state.context);
       // The station's own error stopped the run, whatever handoff the task reads (runFailure handedBack).
       if (saysWhy && state.context["last_error"]) state.context["stopped_on_error"] = current.id;
       else delete state.context["stopped_on_error"];
