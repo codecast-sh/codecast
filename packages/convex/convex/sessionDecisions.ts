@@ -43,7 +43,7 @@ import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/dec
 import { pendingQueueDecisions, syncDecisionInbox, viewerSnoozedUntil } from "./lib/decisionInbox";
 import { settleDecisionWaiting } from "./lib/decisionRing";
 import { answerLabel, normalizeVerdict, verdictOfRow, type Verdict } from "./lib/decisionVerdict";
-import { noticeAreaOwner, routeByArea } from "./decisionRouting";
+import { areaHandoff, noticeAreaOwner, routeByArea } from "./decisionRouting";
 import { settleAreasCard } from "./decisionAreas";
 import { settleFolderMoveCard } from "./lib/folderMove";
 export { syncDecisionInbox };
@@ -424,10 +424,12 @@ export async function rerouteRow(ctx: Ctx, conversation: any, row: DecisionRow, 
   const climbs = !row.hops?.length && ladder.hops.length > 0;
   // A card some person's queue already held was handed up (or never heard):
   // it stays in the queue of whoever it moves to, never in nobody's.
-  const queued = !!(await ctx.db.query("decision_inbox").withIndex("by_decision", (q: any) => q.eq("decision_id", row._id)).first());
+  const area = await areaHandoff(ctx, row._id, areaOwner, conversation.user_id);
   await ctx.db.patch(row._id, { asked_user_ids: people, ...(climbs ? { hops: ladder.hops } : {}) });
   const woken = climbs ? await tellHearingRole(ctx, hears, row, now) : [];
-  await syncDecisionInbox(ctx, row._id, people, now, trial !== "owner" && (queued || !hears || (climbs && woken.length === 0)));
+  const queue = trial !== "owner" && (area.queued || !hears || (climbs && woken.length === 0));
+  await syncDecisionInbox(ctx, row._id, people, now, queue, { announce: !area.byArea });
+  if (queue && area.newOwner) await noticeAreaOwner(ctx, area.newOwner, row, conversation.user_id);
   const updated = await ctx.db.get(row._id);
   if (updated) await refreshHolder(ctx, updated, now);
 }
@@ -1299,10 +1301,11 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     const joined = stack ? await joinStack(ctx, stack, existing as any, now) : {};
     const followed = await followOptions(ctx, existing as DecisionRow, args.options, now);
     const queue = !!given || (!hears && routed.trial !== "owner");
+    const area = await areaHandoff(ctx, existing._id, given ? null : areaOwner, conversation.user_id);
     await ctx.db.patch(existing._id, {
       ...followed,
       // Asked again with readers: a new version, read again before anyone is asked.
-      ...(checked ? { ...nextReadFields(existing, undefined), held_delivery: { queue, announce: true, carried: false } } : {}),
+      ...(checked ? { ...nextReadFields(existing, undefined), held_delivery: { queue, announce: !area.byArea, carried: false, ...(area.newOwner ? { area_owner: area.newOwner } : {}) } } : {}),
       options: args.options,
       context_md: args.context_md,
       report_slug: args.report_slug,
@@ -1328,8 +1331,9 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       session_title: conversation.title,
       project_path: conversation.project_path,
     });
-    if (!checked) await syncDecisionInbox(ctx, existing._id, given ?? people, now, queue);
+    if (!checked) await syncDecisionInbox(ctx, existing._id, given ?? people, now, queue, { announce: !area.byArea });
     const updated = await ctx.db.get(existing._id);
+    if (!checked && queue && area.newOwner && updated) await noticeAreaOwner(ctx, area.newOwner, updated, conversation.user_id);
     if (updated) await refreshHolder(ctx, updated, now);
     if (!checked) await escalateIfWaitedOn(ctx, existing._id, now);
     return {
