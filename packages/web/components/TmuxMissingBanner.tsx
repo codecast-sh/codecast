@@ -4,7 +4,11 @@ import { useInboxStore } from "../store/inboxStore";
 import { copyToClipboard } from "../lib/utils";
 import { useCurrentUser } from "../hooks/useCurrentUser";
 import { useStatusNotice, type StatusNotice } from "../hooks/useStatusNotice";
+import { TMUX_NEEDED_FOR, tmuxInstallCommand } from "../lib/setupProgress";
 
+// Dismissing this corner notice does not drop the reminder: the setup
+// checklist and its nudge strip keep an "Install tmux" step until the daemon
+// reports tmux installed (lib/setupProgress).
 const DISMISS_DURATION_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 export function TmuxMissingBanner() {
@@ -31,8 +35,7 @@ function useTmuxMissingNotice(): StatusNotice | null {
   const lastSeen = user?.daemon_last_seen || user?.last_heartbeat;
   if (!lastSeen || Date.now() - lastSeen > 24 * 60 * 60 * 1000) return null;
 
-  const isMac = user?.cli_platform === "darwin";
-  const installCmd = isMac ? "brew install tmux" : "sudo apt-get install -y tmux";
+  const installCmd = tmuxInstallCommand(user?.cli_platform);
 
   const handleCopy = async () => {
     await copyToClipboard(installCmd);
@@ -46,7 +49,7 @@ function useTmuxMissingNotice(): StatusNotice | null {
     title: "tmux is not installed on your machine",
     detail: (
       <>
-        inbox messaging and remote session control require it. Install with{" "}
+        {TMUX_NEEDED_FOR} need it. Install with{" "}
         <button
           onClick={handleCopy}
           className="inline-flex items-center gap-1 px-1.5 py-0.5 font-mono text-xs bg-sol-bg-inset text-sol-text-muted rounded cursor-pointer hover:bg-sol-bg-highlight hover:text-sol-text transition-colors"

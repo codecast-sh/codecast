@@ -1,21 +1,24 @@
 "use client";
 // The nudge-slot strip for the setup step that matters most right now
 // (lib/setupProgress pickSetupNudge): working solo, a team of one, nothing
-// shared with the team, agent features off. "Later" snoozes that step, each
+// shared with the team, agent features off. A missing tmux comes first: agents
+// on this computer cannot take messages until it is installed. "Later" snoozes that step, each
 // time for longer, so it keeps asking without nagging.
 
 import { useState } from "react";
-import { Bot, FolderGit2, UserPlus, Users } from "lucide-react";
+import { Bot, FolderGit2, Terminal, UserPlus, Users } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { useSetupProgress } from "../../hooks/useSetupProgress";
-import { nudgeCountKey, nudgeSnoozeKey, pickSetupNudge, type SetupStep } from "../../lib/setupProgress";
+import { TMUX_NEEDED_FOR, nudgeCountKey, nudgeSnoozeKey, pickSetupNudge, type SetupStep } from "../../lib/setupProgress";
 import { SetupStepAction } from "./SetupStepAction";
 
-const ICON = { team: Users, invite: UserPlus, share_repo: FolderGit2, agents: Bot } as const;
+const ICON = { tmux: Terminal, team: Users, invite: UserPlus, share_repo: FolderGit2, agents: Bot } as const;
 
 function copyFor(step: SetupStep, team: any | null): { lead: string; rest: string } {
   switch (step.key) {
+    case "tmux":
+      return { lead: "tmux is not installed on your computer.", rest: `Install it, or ${TMUX_NEEDED_FOR} fail.` };
     case "team":
       return { lead: "You're working solo.", rest: "Start a team so teammates can follow your agents live and pick up where you stop." };
     case "invite":
