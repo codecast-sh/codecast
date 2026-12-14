@@ -96,7 +96,7 @@ async function insertPendingMessageRow(
   fields: PendingMessageInsertFields,
   delivery?: PendingMessageDeliveryAllocation,
   resendOfDeliveryId?: string,
-): Promise<Id<"pending_messages">> {
+): Promise<{ id: Id<"pending_messages">; conversation: any }> {
   if (delivery) validateDelivery(fields.clientId, delivery);
   if (resendOfDeliveryId !== undefined) {
     const originalDeliveryId = requireCanonicalId(
@@ -119,7 +119,7 @@ async function insertPendingMessageRow(
   }
 
   const conversation = await ctx.db.get(fields.conversationId);
-  return await ctx.db.insert("pending_messages", {
+  const id = await ctx.db.insert("pending_messages", {
     conversation_id: fields.conversationId,
     target_device_id: conversation?.owner_device_id || UNOWNED_TARGET_DEVICE,
     kill_generation: conversation?.pending_kill_generation ?? 0,
@@ -151,6 +151,7 @@ async function insertPendingMessageRow(
       ? { resend_of_delivery_id: resendOfDeliveryId }
       : {}),
   });
+  return { id, conversation };
 }
 
 /**
@@ -194,10 +195,11 @@ export async function insertEnqueuedPendingMessage(
     delivery?: PendingMessageDeliveryAllocation;
   },
 ): Promise<Id<"pending_messages">> {
-  const id = await insertPendingMessageRow(ctx, fields, fields.delivery);
+  const { id, conversation } = await insertPendingMessageRow(ctx, fields, fields.delivery);
   // The first words into a row nobody named (the composer's pre-made
-  // session, a fire-and-forget start) name it until the titler runs.
-  if (!fields.held) await nameUntitledSession(ctx, fields.conversationId, fields.content);
+  // session, a fire-and-forget start) name it until the titler runs. It reuses
+  // the row the insert read, so a batch of sends (a takeover) reads nothing more.
+  if (!fields.held) await nameUntitledSession(ctx, conversation, fields.content);
   return id;
 }
 
@@ -210,12 +212,13 @@ export async function insertRiskResendPendingMessage(
     resendOfDeliveryId: string;
   },
 ): Promise<Id<"pending_messages">> {
-  return await insertPendingMessageRow(
+  const { id } = await insertPendingMessageRow(
     ctx,
     fields,
     fields.delivery,
     fields.resendOfDeliveryId,
   );
+  return id;
 }
 
 /**
