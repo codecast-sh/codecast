@@ -22,7 +22,7 @@ import { VerdictLabel } from "./ReviewVerdictLabel";
 import { ProsePlacementChip } from "./comments/AnchorPlacementNote";
 import { resolveProseAnchor, type ProsePlacement } from "@codecast/shared/comments";
 import { AvatarImg } from "../lib/avatarCache";
-import { getQuoteUnits, quoteUnitAt, unitTop } from "../lib/quoteUnits";
+import { getQuoteUnits, quoteUnitAt, unitText, unitTop } from "../lib/quoteUnits";
 import { createReviewComment, exitReviewMode, setBlockVerdict, undoLastVerdict } from "../lib/reviewActions";
 import { quoteSelectionIntoReply } from "../lib/quoteSelection";
 import { stepReviewBlock } from "../lib/reviewNav";
@@ -239,7 +239,7 @@ function MessageReviewImpl({ conversationId, messageId, content, renderBlock, li
         ? prev
         : next,
     );
-    const texts = units.map((u) => u.innerText ?? u.textContent ?? "");
+    const texts = units.map(unitText);
     setBlockTexts((prev) => (prev.length === texts.length && prev.every((t, i) => t === texts[i]) ? prev : texts));
     // Empty space to the left of the content, inside the scroll viewport. Use it
     // for the rail (at whatever width fits) so the text column keeps full width;
@@ -364,7 +364,7 @@ function MessageReviewImpl({ conversationId, messageId, content, renderBlock, li
 
   const blockText = useCallback((i: number): string => {
     const el = getQuoteUnits(contentRef.current)[i];
-    return el ? el.innerText : "";
+    return el ? unitText(el) : "";
   }, []);
 
   const startComment = useCallback(
