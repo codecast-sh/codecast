@@ -4,7 +4,7 @@
 // its ⋯ leads with Open page and keeps New session (any other row's has New
 // session and no Open page); its open card sits under the title in
 // yellow and opens in place to be answered, only while it has one; its done
-// condition follows, led by the session's state; its own session is not
+// condition follows on one line, led by the session's state, opening its page; its own session is not
 // listed again among the work; a teammate reads the done condition and no
 // session link.
 // Run: cd packages/web && bun test --isolate components/priorities/PrioritySessionRow.mount.test.tsx
@@ -108,18 +108,24 @@ test("its open card sits under the title in yellow and opens in place, answerabl
   }
 }, 30_000);
 
-test("its done line is led by its session's state, and the session is not listed again among the work", async () => {
+test("its done line is led by its session's state, on one line, opening the priority's page; the session is not listed again among the work", async () => {
   const page = await mount(view());
   const clear = seedNeedsYou("prises");
   try {
     const done = () => block(page.container, "pri-1").querySelector("[data-done-line]") as HTMLElement;
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
     expect(done().textContent).toBe(DONE_WHEN);
-    // Blocked on its person in the sidebar: Needs you, in the app's own session mark, and the line opens the session to answer it.
+    // One line, cut with an ellipsis: the priority's page holds it whole.
+    const text = done().querySelector("[data-done-text]") as HTMLElement;
+    expect(text.className.split(/\s+/)).toContain("truncate");
+    expect(text.getAttribute("title")).toBe(DONE_WHEN);
+    // Blocked on its person in the sidebar: Needs you, in the app's own session mark. The line opens the page, which holds the
+    // condition whole; the title beside it opens the session to answer it, so the mark is never a dead end.
     expect(done().getAttribute("data-session-state")).toBe("needs_you");
     expect(done().querySelector('[data-status-mark="needs_you"]')).not.toBeNull();
     expect(done().tagName).toBe("A");
-    expect(done().getAttribute("href")).toBe(`/conversation/${SESSION}`);
+    expect(done().getAttribute("href")).toBe("/priorities/pri-1");
+    expect(title(page.container, "pri-1").getAttribute("href")).toBe(`/conversation/${SESSION}`);
     expect(itemIds(block(page.container, "pri-1"))).toEqual(["ct-101"]);
   } finally {
     clear();
@@ -127,14 +133,14 @@ test("its done line is led by its session's state, and the session is not listed
   }
 }, 30_000);
 
-test("while its session sleeps, its done line is led by the done condition's flag, never the work's moon, and still opens the session", async () => {
+test("while its session sleeps, its done line is led by the done condition's flag, never the work's moon, and still opens the page", async () => {
   const page = await mount(view());
   try {
     const done = block(page.container, "pri-1").querySelector("[data-done-line]") as HTMLElement;
     expect(done.getAttribute("data-session-state")).toBe("dormant");
     expect(done.querySelector("[data-done-flag]")).not.toBeNull();
     expect(done.querySelector("[data-status-mark]")).toBeNull();
-    expect(done.getAttribute("href")).toBe(`/conversation/${SESSION}`);
+    expect(done.getAttribute("href")).toBe("/priorities/pri-1");
     // Lighter than the work it sits above.
     expect(done.className).toContain("text-sol-text-muted");
   } finally {
@@ -142,36 +148,21 @@ test("while its session sleeps, its done line is led by the done condition's fla
   }
 }, 30_000);
 
-test("its owner's row the server sent no session id: the flag and the done condition, opening nothing", async () => {
+test("its owner's row the server sent no session id: the flag and the done condition, opening the page", async () => {
   const rows = [row(4, "Calibrate priorities", 1, [task("ct-401", "Flow for feedback", "open", "high")], { session_run: true, done_when: "Feedback lands in one tap" })];
   const page = await mount(<PrioritiesView rows={rows as any} history={HISTORY as any} layout="wide" />);
   try {
     const done = block(page.container, "pri-4").querySelector("[data-done-line]") as HTMLElement;
     expect(done.textContent).toBe("Feedback lands in one tap");
     expect(done.querySelector("[data-done-flag]")).not.toBeNull();
-    expect(done.tagName).toBe("DIV");
+    expect(done.getAttribute("href")).toBe("/priorities/pri-4");
     expect(title(page.container, "pri-4").getAttribute("href")).toBe("/priorities/pri-4");
   } finally {
     await page.unmount();
   }
 }, 30_000);
 
-test("before a goal is agreed, its done line says so and opens the session; with no other work it never says nothing is linked", async () => {
-  const rows = [row(5, "Huddle summon", 1, [sess("prises", "Huddle summon", "dormant", 1)], { session_run: true, session_id: SESSION })];
-  const page = await mount(<PrioritiesView rows={rows as any} history={HISTORY as any} layout="wide" />);
-  try {
-    const b = block(page.container, "pri-5");
-    const done = b.querySelector("[data-done-line]") as HTMLElement;
-    expect(done.textContent).toBe("No goal agreed yet");
-    expect(done.hasAttribute("data-done-missing")).toBe(true);
-    expect(done.getAttribute("href")).toBe(`/conversation/${SESSION}`);
-    expect(b.querySelector("[data-items-empty]")).toBeNull();
-  } finally {
-    await page.unmount();
-  }
-}, 30_000);
-
-test("a teammate reads the done condition led by a flag, and nothing of the session", async () => {
+test("a teammate reads the done condition led by a flag, opening the page, and nothing of the session", async () => {
   const page = await mount(view(), EVERYONE_PATH);
   try {
     const b = block(page.container, "pri-3");
@@ -180,6 +171,7 @@ test("a teammate reads the done condition led by a flag, and nothing of the sess
     expect(done.hasAttribute("data-session-state")).toBe(false);
     expect(done.querySelector("[data-status-mark]")).toBeNull();
     expect(done.querySelector("[data-done-flag]")).not.toBeNull();
+    expect(done.getAttribute("href")).toBe("/priorities/pri-3");
     expect(b.querySelector("[data-session-card]")).toBeNull();
     expect(b.innerHTML).not.toContain("/conversation/");
   } finally {

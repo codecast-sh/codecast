@@ -1,7 +1,7 @@
 "use client";
 // /priorities/pri-N: one priority's own page, the thing a reference opens and
 // Share sends. It is the list's row made bigger: the title (the owner
-// double-clicks it to rename), ten days of typing across the page with a date
+// double-clicks it to rename) and its done condition whole, ten days of typing across the page with a date
 // under each, then every item in one flat list, best first, its done ones
 // folded (components/priorities/Items), and the owner's corrections to the
 // pass when there are any. The
@@ -13,7 +13,7 @@
 // session's ⋯, and a delete on each correction.
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, ArrowLeft, SquarePen, Target, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Flag, SquarePen, Target, X } from "lucide-react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import type { PriorityHistory } from "@codecast/shared/contracts/priorities";
 import type { PriorityView } from "../../lib/priorityDetail";
@@ -135,6 +135,13 @@ function PriorityBody({ row }: { row: PriorityView }) {
             {isSleeping(row) && row.snoozed_until != null && <span data-wakes className="whitespace-nowrap text-meta text-sol-text-dim">{wakesLabel(row.snoozed_until, Date.now())}</span>}
           </div>
         </div>
+        {/* Its done condition whole: the list's done line holds one line of it. */}
+        {row.done_when && (
+          <p data-priority-done-when className="mt-2 flex items-start gap-2 text-ui leading-5 text-sol-text-muted">
+            <span className="flex h-5 w-4 shrink-0 items-center justify-center"><Flag aria-hidden className="size-3.5 text-sol-text-dim" /></span>
+            <span className="min-w-0 whitespace-pre-wrap break-words">{row.done_when}</span>
+          </p>
+        )}
       </header>
 
       <section data-ten-days className="mt-4">
