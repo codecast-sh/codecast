@@ -8,6 +8,7 @@ import { closeDomWindow } from "../../../test-helpers/domGlobals";
 import { useInboxStore } from "../../../store/inboxStore";
 import { buildDecisionQueue } from "../../../hooks/useDecisionQueue";
 import { pendingDecisionConvIds } from "../../../lib/decisionQueue";
+import { QUEUE_SYNC } from "../../../hooks/useSyncSessionDecisions";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true, url: "https://codecast.sh/conversation/c1" });
 const restoreGlobals = replaceGlobals({
@@ -76,6 +77,12 @@ test("Dismiss paints at once and rides dispatch", async () => {
   expect(host.querySelectorAll("[data-observer-suggestion]")).toHaveLength(0);
   expect(calls[0]).toEqual(["dismissObserverSuggestion", ["sd1"]]);
   await act(async () => root.unmount());
+});
+
+test("a suggestion the server closed leaves the store with the next queue answer", () => {
+  // The answer after a resolve or a dismiss elsewhere simply stops sending sd1.
+  s().syncTable("sessionDecisions", [s().sessionDecisions.sd3], QUEUE_SYNC);
+  expect(Object.keys(s().sessionDecisions)).toEqual(["sd3"]);
 });
 
 test("never enters the queue or lifts the session as asking", () => {
