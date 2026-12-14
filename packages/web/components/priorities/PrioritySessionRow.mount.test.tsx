@@ -4,7 +4,7 @@
 // opens its page); its ⋯ leads with Open page and keeps New session (any
 // other row's has New session and no Open page); its goal line follows the
 // title on one line, led by its own flag, never the session's state, and
-// opens its page, dashed with "No goal yet" while none is written; its own
+// opens its page, dashed with "No goal agreed yet" while none is written; its own
 // session is listed among the work, as any session is, only while it needs
 // you; a teammate reads the goal and no session link.
 // Run: cd packages/web && bun test --isolate components/priorities/PrioritySessionRow.mount.test.tsx
@@ -118,13 +118,13 @@ test("its own session is listed among the work, its usual line and mark, only wh
   }
 }, 30_000);
 
-test("with no goal written, its line reads No goal yet beside the dashed flag, and still opens its page", async () => {
+test("with no goal written, its line reads No goal agreed yet beside the dashed flag, and still opens its page", async () => {
   const rows = [row(4, "Calibrate priorities", 1, [task("ct-401", "Flow for feedback", "open", "high")], { session_run: true, session_id: SESSION })];
   const page = await mount(<PrioritiesView rows={rows as any} history={HISTORY as any} layout="wide" />);
   try {
     const goal = block(page.container, "pri-4").querySelector("[data-goal-line]") as HTMLAnchorElement;
     expect(goal.getAttribute("data-goal-line")).toBe("none");
-    expect(goal.textContent).toBe("No goal yet");
+    expect(goal.textContent).toBe("No goal agreed yet");
     expect(goal.querySelector('[data-mark="priority.no_goal"] [data-goal-glyph="none"]')!.getAttribute("stroke-dasharray")).toBeTruthy();
     expect(goal.getAttribute("href")).toBe("/priorities/pri-4");
   } finally {
