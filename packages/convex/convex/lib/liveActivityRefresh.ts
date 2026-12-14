@@ -79,6 +79,8 @@ function refreshDueAt(row: any, opts: { urgent?: boolean; delayMs?: number }, no
 
 export const LIVE_ACTIVITY_MAX_SEND_ATTEMPTS = 5;
 const MAX_RETRY_DELAY_MS = 3_600_000;
+// One exhausted shared budget hands every account the same Retry-After.
+const RETRY_JITTER = 0.2;
 
 export type LiveActivitySend = {
   user_id: Id<"users">;
@@ -86,6 +88,8 @@ export type LiveActivitySend = {
   token: string;
   activity_id?: string;
   state_key?: string;
+  /** The status key the phone had before an update, restored if it is refused. */
+  prev_status_key?: string;
   retry_count?: number;
 };
 
@@ -108,29 +112,41 @@ export async function settleLiveActivitySend(ctx: { db: any }, send: LiveActivit
   const row = await liveActivityRow(ctx, send.user_id);
   if (!row) return;
   if (send.event === "end") {
-    if (isPendingEnd(row, send)) await ctx.db.patch(row._id, { pending_end: undefined, ...NO_RETRY, updated_at: Date.now() });
+    if (isPendingEnd(row, send)) await ctx.db.patch(row._id, { pending_end: undefined, updated_at: Date.now() });
   } else if (row.last_state_key === send.state_key) {
     await ctx.db.patch(row._id, { ...NO_RETRY, updated_at: Date.now() });
   }
 }
 
-/** A refused send: make the refresh able to send it again, and arm one. */
+/** A refused send: make the refresh able to send it again, and arm one. An end
+ *  counts its attempts on its own marker, so a start or update sent beside it
+ *  keeps its own count. */
 export async function recordRefusedLiveActivitySend(
   ctx: { db: any; scheduler: any },
-  send: LiveActivitySend & { retry_after_ms?: number },
+  send: LiveActivitySend & { retry_after_ms?: number; final?: boolean },
 ): Promise<void> {
   const row = await liveActivityRow(ctx, send.user_id);
-  // Superseded: a newer picture or a newer activity owns the row now.
   if (!row) return;
+  const end = send.event === "end" ? row.pending_end : undefined;
+  // Superseded: a newer picture or a newer end owns the row now.
   if (send.event === "end" ? !isPendingEnd(row, send) : row.last_state_key !== send.state_key) return;
-  const count = (send.retry_count ?? 0) + 1;
+  // A refusal that would only repeat spends the whole bound at once.
+  const count = send.final ? LIVE_ACTIVITY_MAX_SEND_ATTEMPTS : (end ? end.attempts : (send.retry_count ?? 0)) + 1;
   const spent = count >= LIVE_ACTIVITY_MAX_SEND_ATTEMPTS;
-  const delayMs = Math.min(Math.max(send.retry_after_ms ?? 0, LIVE_ACTIVITY_PUSH_INTERVAL_MS), MAX_RETRY_DELAY_MS);
+  const wait = Math.min(Math.max(send.retry_after_ms ?? 0, LIVE_ACTIVITY_PUSH_INTERVAL_MS), MAX_RETRY_DELAY_MS);
+  const delayMs = Math.round(wait * (1 + Math.random() * RETRY_JITTER));
   await ctx.db.patch(row._id, {
-    retry_key: await retryKey(send.event, send.token, send.state_key ?? ""),
-    retry_count: count,
     retry_after_at: Date.now() + delayMs,
-    ...(send.event !== "end" ? { last_state_key: undefined } : spent ? { pending_end: undefined } : {}),
+    ...(send.event === "end"
+      ? { pending_end: spent ? undefined : { ...end, attempts: count, in_flight: false } }
+      : {
+          retry_key: await retryKey(send.event, send.token, send.state_key ?? ""),
+          retry_count: count,
+          last_state_key: undefined,
+          // The phone never got this picture, so the next one is compared with
+          // what it does have and an urgent change stays urgent.
+          ...(send.event === "update" ? { last_status_key: send.prev_status_key } : {}),
+        }),
     updated_at: Date.now(),
   });
   if (!spent) await coalesceLiveActivityRefresh(ctx, send.user_id, { delayMs });

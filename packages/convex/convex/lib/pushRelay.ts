@@ -390,7 +390,7 @@ export function parseRelayLiveActivity(body: unknown, now = Date.now()): { reque
 export async function sendLiveActivityThroughRelay(
   relay: PushRelayConfig,
   request: LiveActivityRelayRequest,
-): Promise<{ ok: boolean; status: number; reason?: string; retryAfterMs?: number }> {
+): Promise<{ ok: boolean; status: number; reason?: string; retryAfterMs?: number; final?: boolean }> {
   try {
     const res = await fetch(relay.liveActivityUrl, { method: "POST", headers: pushRelayHeaders(relay), body: JSON.stringify(request) });
     const body: unknown = await res.json().catch(() => null);
@@ -400,11 +400,18 @@ export async function sendLiveActivityThroughRelay(
     const retryAfterHeader = res.headers.get("retry-after");
     const retryAfter = retryAfterHeader === null ? Number.NaN : Number(retryAfterHeader);
     const retryAfterMs = Number.isFinite(retryAfter) && retryAfter >= 0 ? retryAfter * 1000 : undefined;
+    // The same request would be refused again: the relay's own 400, 401 or 403,
+    // or an APNs answer behind it that is neither a throttle nor a server fault.
+    // APNs status 0 means the relay never reached APNs.
+    const final = apnsStatus === undefined
+      ? res.status === 400 || res.status === 401 || res.status === 403
+      : apnsStatus !== 0 && apnsStatus !== 429 && apnsStatus < 500;
     return {
       ok: res.ok && result?.ok === true,
       status: apnsStatus ?? res.status,
       ...(reason ? { reason } : {}),
       ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+      ...(final ? { final } : {}),
     };
   } catch {
     return { ok: false, status: 0, reason: "Push relay could not be reached" };

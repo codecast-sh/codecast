@@ -511,7 +511,7 @@ describe("performLiveActivityRefresh", () => {
     process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
     process.env.PUSH_RELAY_TOKEN = "relay-token";
     freezeTime(NOW);
-    const w = world();
+    const w = world({ row: { environment: "production" } });
     expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "start" });
     const [push] = pushes(w);
     expect(push.args.content_state.headline).toBe("codecast");
@@ -525,7 +525,7 @@ describe("performLiveActivityRefresh", () => {
     process.env.PUSH_RELAY_TOKEN = "relay-token";
     process.env.PUSH_RELAY_FULL_CONTENT = "1";
     freezeTime(NOW);
-    const w = world();
+    const w = world({ row: { environment: "production" } });
     expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "start" });
     const [push] = pushes(w);
     expect(push.args.content_state.headline).toBe("Fix the parser");
@@ -538,7 +538,7 @@ describe("performLiveActivityRefresh", () => {
     process.env.PUSH_RELAY_TOKEN = "relay-token";
     process.env.PUSH_RELAY_FULL_CONTENT = "1";
     freezeTime(NOW);
-    const w = world({ row: { activity_id: "act1", activity_token: "act-token", last_state_key: "S0", last_status_key: "conv1:working|0", last_push_at: NOW - 1_000 } });
+    const w = world({ row: { environment: "production", activity_id: "act1", activity_token: "act-token", last_state_key: "S0", last_status_key: "conv1:working|0", last_push_at: NOW - 1_000 } });
     await w.ctx.db.patch("ms1", { agent_status: "idle", agent_status_updated_at: NOW - 60_000 });
     expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "wait" });
     expect(pushes(w)).toHaveLength(0);
@@ -559,7 +559,7 @@ describe("performLiveActivityRefresh", () => {
     process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
     process.env.PUSH_RELAY_TOKEN = "relay-token";
     freezeTime(NOW);
-    const w = world({ row: { activity_id: "act1", activity_token: "act-token", last_state_key: "S0", last_status_key: "conv1:working|0", last_push_at: NOW - 1_000 } });
+    const w = world({ row: { environment: "production", activity_id: "act1", activity_token: "act-token", last_state_key: "S0", last_status_key: "conv1:working|0", last_push_at: NOW - 1_000 } });
     await w.ctx.db.patch("ms1", { agent_status: "idle", agent_status_updated_at: NOW - 60_000 });
     expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "wait" });
     await w.ctx.db.patch("conv1", { inbox_killed_at: NOW });

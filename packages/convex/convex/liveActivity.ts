@@ -136,16 +136,27 @@ export const reportActivity = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
+    const row = await rowFor(ctx, userId);
+    const ending = !!row?.pending_end && row.pending_end.activity_id === args.activity_id;
+    // The activity being ended, reported after another replaced it (the app
+    // adopts every one still running): keep ending it, at its current token.
+    if (ending && (row.activity_id || row.start_sent_at)) {
+      const token = args.token.toLowerCase();
+      if (row.pending_end!.token !== token) {
+        // An end in flight to the old token can no longer answer for the marker.
+        await ctx.db.patch(row._id, { pending_end: { ...row.pending_end!, token, in_flight: false } });
+        await scheduleLiveActivityRefresh(ctx, userId, { urgent: true });
+      }
+      return { ok: true };
+    }
     await upsertRow(ctx, userId, {
       activity_id: args.activity_id,
       activity_token: args.token.toLowerCase(),
       environment: args.environment,
       start_sent_at: undefined,
       dismissed_status_key: undefined,
-      // The device's report supersedes an end still waiting to be resent.
-      pending_end: undefined,
-      retry_key: undefined,
-      retry_count: undefined,
+      // Bound again, so the usual decision ends it if it should end.
+      ...(ending ? { pending_end: undefined } : {}),
     });
     await scheduleLiveActivityRefresh(ctx, userId, { urgent: true });
     return { ok: true };
@@ -403,8 +414,15 @@ export async function performLiveActivityRefresh(
   const user = await ctx.db.get(userId);
   const enabled = !!user && user.notification_preferences?.live_activity !== false;
   const relay = pushRelayConfig();
-  // Only production tokens are relayed, and only a relayed send is retried.
-  const relayed = relay !== null && row.environment === "production";
+  // The relay sends to production only, so under it a sandbox row has no token
+  // to address: nothing is derived, sent or written beyond saying so once.
+  if (relay && row.environment !== "production") {
+    if (!row.relay_skip_logged) {
+      console.error(`Live Activity relay skips a ${row.environment} phone; only production is supported`);
+      await ctx.db.patch(row._id, { relay_skip_logged: true });
+    }
+    return { action: "none", reason: "relay_sandbox" };
+  }
   const collected = enabled ? await collectLiveActivitySessions(ctx, userId, now) : [];
   // Strip before deriving so the state key, alert and payload all describe the
   // same relay-safe picture. The app's own currentState remains unchanged.
@@ -442,39 +460,38 @@ export async function performLiveActivityRefresh(
   const startToken = row.push_to_start_token;
   const activityToken = row.activity_token;
   const activityId = row.activity_id;
+  const previousStatusKey = row.last_status_key;
 
-  // An end the relay refused: the row has let go of the activity, so the end is
-  // resent from its marker. New work or a new activity drops it.
-  const pending = row.pending_end;
-  const stale = !!pending && (!quiet || activityBound || !relayed);
-  const resendEnd = !!pending && !stale && (row.retry_count ?? 0) > 0;
+  // A refused end keeps its marker until it lands, whatever has happened since:
+  // it names an activity the row has let go of, which stays on the phone beside
+  // any newer one until it is ended. Only the relay leaves markers.
+  const marker = row.pending_end;
+  const endDue = !!relay && !!marker && !marker.in_flight;
   // A refused send holds every send until its retry time.
-  const holdMs = relayed ? (row.retry_after_at ?? 0) - now : 0;
+  const holdMs = relay ? (row.retry_after_at ?? 0) - now : 0;
   const sends = decision.action === "start" || decision.action === "update" || decision.action === "end";
-  if (holdMs > 0 && (sends || resendEnd)) {
+  if (holdMs > 0 && (sends || endDue)) {
     await coalesceLiveActivityRefresh(ctx, userId, { delayMs: holdMs });
     return { action: "wait" };
   }
-  if (stale) await ctx.db.patch(row._id, { pending_end: undefined, retry_key: undefined, retry_count: undefined, updated_at: now });
-  if (resendEnd) {
-    // The hold covers this attempt's flight, so no second copy leaves beside it.
-    await ctx.db.patch(row._id, { last_push_at: now, retry_after_at: now + LIVE_ACTIVITY_PUSH_INTERVAL_MS, updated_at: now });
+  if (marker && !relay) await ctx.db.patch(row._id, { pending_end: undefined, updated_at: now });
+  // Queued ahead of whatever the decision sends.
+  if (endDue) {
+    await ctx.db.patch(row._id, { pending_end: { ...marker!, in_flight: true }, updated_at: now });
     await ctx.scheduler.runAfter(0, internal.liveActivity.push, {
       user_id: userId,
       event: "end",
-      token: pending!.token,
-      activity_id: pending!.activity_id,
-      environment: pending!.environment,
-      content_state: { ...pending!.content_state, updatedAt: new Date(now).toISOString() },
-      retry_count: row.retry_count,
+      token: marker!.token,
+      activity_id: marker!.activity_id,
+      environment: marker!.environment,
+      content_state: { ...marker!.content_state, updatedAt: new Date(now).toISOString() },
       urgent: true,
       now,
     });
-    return { action: "end" };
   }
 
   const sendToken = decision.action === "start" ? startToken : decision.action === "update" ? activityToken : undefined;
-  const attempts = relayed && sendToken ? await liveActivityAttempts(row, decision.action, sendToken, stateKey) : undefined;
+  const attempts = relay && sendToken ? await liveActivityAttempts(row, decision.action, sendToken, stateKey) : undefined;
   // Refused too often: nothing is sent until the picture changes.
   const spent = (attempts?.retry_count ?? 0) >= LIVE_ACTIVITY_MAX_SEND_ATTEMPTS;
 
@@ -520,6 +537,7 @@ export async function performLiveActivityRefresh(
         environment: row.environment,
         content_state: state,
         state_key: stateKey,
+        prev_status_key: previousStatusKey,
         retry_count: attempts?.retry_count,
         urgent: next.urgent,
         now,
@@ -534,11 +552,9 @@ export async function performLiveActivityRefresh(
         last_push_at: now,
         last_state_key: undefined,
         last_status_key: undefined,
-        ...(relayed
+        ...(relay
           ? {
-              pending_end: { token: activityToken!, activity_id: activityId!, environment: row.environment, content_state: state },
-              retry_key: undefined,
-              retry_count: 0,
+              pending_end: { token: activityToken!, activity_id: activityId!, environment: row.environment, content_state: state, attempts: 0, in_flight: true },
             }
           : {}),
         updated_at: now,
@@ -572,7 +588,8 @@ export async function performLiveActivityRefresh(
     const at = Math.min(expiry ?? Infinity, now + LIVE_ACTIVITY_SWEEP_INTERVAL_MS);
     await coalesceLiveActivityRefresh(ctx, userId, { delayMs: at - now });
   }
-  return spent ? { action: "none", reason: "retry_exhausted" } : { action: decision.action };
+  if (spent) return { action: "none", reason: "retry_exhausted" };
+  return { action: endDue && decision.action === "none" ? "end" : decision.action };
 }
 
 export const requestRefresh = internalMutation({
@@ -597,6 +614,7 @@ export const push = internalAction({
     content_state: v.any(),
     alert: v.optional(v.object({ title: v.string(), body: v.string() })),
     state_key: v.optional(v.string()),
+    prev_status_key: v.optional(v.string()),
     retry_count: v.optional(v.number()),
     urgent: v.boolean(),
     now: v.number(),
@@ -616,7 +634,7 @@ export const push = internalAction({
       : args.alert;
     const build = relay ? buildRelayLiveActivityPayload : buildLiveActivityPayload;
     const payload = build({ ...args, content_state: contentState, alert });
-    const res: ApnsSendResult & { retryAfterMs?: number } = relay
+    const res: ApnsSendResult & { retryAfterMs?: number; final?: boolean } = relay
       ? await sendLiveActivityThroughRelay(relay, { token: args.token, priority, payload })
       : await sendApns(ctx, {
           token: args.token,
@@ -632,6 +650,7 @@ export const push = internalAction({
       token: args.token,
       activity_id: args.activity_id,
       state_key: args.state_key,
+      prev_status_key: args.prev_status_key,
       retry_count: args.retry_count,
     };
     if (res.ok) {
@@ -647,7 +666,7 @@ export const push = internalAction({
         activity_id: args.activity_id,
       });
     } else if (relay) {
-      await ctx.runMutation(internal.liveActivity.recordLiveActivityFailure, { ...send, retry_after_ms: res.retryAfterMs });
+      await ctx.runMutation(internal.liveActivity.recordLiveActivityFailure, { ...send, retry_after_ms: res.retryAfterMs, final: res.final });
     }
     console.error(`APNs live activity ${args.event} failed:`, res.status, res.reason);
     return res;
@@ -660,6 +679,7 @@ const SEND_RECORD = {
   token: v.string(),
   activity_id: v.optional(v.string()),
   state_key: v.optional(v.string()),
+  prev_status_key: v.optional(v.string()),
   retry_count: v.optional(v.number()),
 };
 
@@ -669,7 +689,7 @@ export const finishLiveActivitySend = internalMutation({
 });
 
 export const recordLiveActivityFailure = internalMutation({
-  args: { ...SEND_RECORD, retry_after_ms: v.optional(v.number()) },
+  args: { ...SEND_RECORD, retry_after_ms: v.optional(v.number()), final: v.optional(v.boolean()) },
   handler: (ctx, args) => recordRefusedLiveActivitySend(ctx, args),
 });
 
@@ -701,7 +721,7 @@ export const clearDeadToken = internalMutation({
       return;
     }
     if (row.pending_end?.token === args.token) {
-      await ctx.db.patch(row._id, { pending_end: undefined, retry_key: undefined, retry_count: undefined, updated_at: Date.now() });
+      await ctx.db.patch(row._id, { pending_end: undefined, updated_at: Date.now() });
     }
     if (row.activity_token === args.token) {
       await ctx.db.patch(row._id, {
