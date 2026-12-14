@@ -92,15 +92,24 @@ async function readProfile(dir: string): Promise<ClaudeProviderProfile | null> {
   return { id, models: [...models.values()] };
 }
 
+/** Where a dir really is, so a symlink to the default dir is still the default. */
+async function realDir(dir: string): Promise<string> {
+  try {
+    return await fs.promises.realpath(dir);
+  } catch {
+    return path.resolve(dir);
+  }
+}
+
 /** Read every provider profile found through the existing config-dir discovery. */
 export async function collectClaudeProviderProfiles(home?: string): Promise<ClaudeProviderProfile[]> {
-  const defaultDir = path.resolve(defaultClaudeConfigDir(home));
+  const defaultDir = await realDir(defaultClaudeConfigDir(home));
   const profiles: ClaudeProviderProfile[] = [];
   const seen = new Set<string>();
   // An id is a basename, so two dirs can share one (CLAUDE_CONFIG_DIR outside
   // $HOME): the first in sorted path order wins.
   for (const dir of await claudeConfigDirsAsync(home)) {
-    if (path.resolve(dir) === defaultDir) continue;
+    if ((await realDir(dir)) === defaultDir) continue;
     const profile = await readProfile(dir);
     if (!profile || seen.has(profile.id)) continue;
     seen.add(profile.id);

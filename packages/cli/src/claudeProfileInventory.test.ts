@@ -75,6 +75,24 @@ describe("Claude provider profile discovery", () => {
     expect(await collectClaudeProviderProfiles(home)).toEqual([]);
   });
 
+  test("a symlink to the default dir is not a profile", async () => {
+    const dir = path.join(home, ".claude");
+    fs.writeFileSync(path.join(dir, ".claude.json"), "{}");
+    writeSettings(dir, providerSettings({ ANTHROPIC_MODEL: "default-model" }));
+    fs.symlinkSync(dir, path.join(home, ".claude-link"));
+    expect(await collectClaudeProviderProfiles(home)).toEqual([]);
+    resetClaudeConfigDirsCache();
+    process.env.CLAUDE_CONFIG_DIR = path.join(home, ".claude-link");
+    expect(await collectClaudeProviderProfiles(home)).toEqual([]);
+  });
+
+  test("the dir a symlinked ~/.claude points at is not a profile", async () => {
+    fs.rmdirSync(path.join(home, ".claude"));
+    const target = configDir(".claude-main", providerSettings({ ANTHROPIC_MODEL: "default-model" }));
+    fs.symlinkSync(target, path.join(home, ".claude"));
+    expect(await collectClaudeProviderProfiles(home)).toEqual([]);
+  });
+
   test("derives the id and merges aliases and picker options by model id", async () => {
     configDir(".claude-go", providerSettings({
       ANTHROPIC_MODEL: "shared-model",
