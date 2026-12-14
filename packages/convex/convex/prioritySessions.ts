@@ -7,7 +7,7 @@
 
 import { v } from "convex/values";
 import { isBelowMinimum } from "@platform/flags";
-import { PRIORITY_SESSIONS_EXPERIMENT, type PriorityNoteOut, type PrioritySessionInfo } from "@codecast/shared/contracts/priorities";
+import { PRIORITY_SESSIONS_EXPERIMENT, effectivePriorityOrder, type PriorityNoteOut, type PrioritySessionInfo } from "@codecast/shared/contracts/priorities";
 import { deviceWakesOnUse, formatSessionMessage, isReservedDevice } from "@codecast/shared/contracts";
 import { internalMutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -16,7 +16,11 @@ import { prioritiesOn } from "./lib/priorityPassSchedule";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { insertPriorityNote, listPriorityNotes, type PriorityNoteSource } from "./lib/priorityNotes";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
-import { fillBrief } from "./lib/prioritySessionBrief";
+import { fillBrief, fillMigration } from "./lib/prioritySessionBrief";
+import { priorityOfOwnSession } from "./lib/prioritySessionRow";
+import { cancelTasksOriginatingFrom } from "./lib/agentTaskRows";
+import { activeGroup } from "./lib/priorityGroup";
+import { killConversation } from "./conversations";
 import { sessionMover } from "./priorityPassSessions";
 import { pickFailoverHost } from "./roleFailover";
 import { getSystemConfig } from "./systemConfig";
@@ -71,15 +75,48 @@ function originOf(p: Priority, respawn: boolean, person: string): string {
   return `${person} created it.`;
 }
 
-/** The brief (Prompt 1), filled, with the spine plan's body after it as the session's memory. */
-async function briefFor(ctx: Ctx, p: Priority, origin: string | undefined, respawn: boolean): Promise<string> {
+/** Why a session was started, said by its caller; a function gets the owner's name. */
+export type Origin = string | ((person: string) => string);
+
+/** The owner's name as the prompts say it. */
+async function personOf(ctx: Ctx, p: Pick<Priority, "user_id">): Promise<string> {
   const owner: Doc<"users"> | null = await ctx.db.get(p.user_id);
-  const person = owner?.name?.trim() || "the person";
-  const brief = fillBrief({ person, title: p.title, id: p.short_id, origin: origin ?? originOf(p, respawn, person) });
+  return owner?.name?.trim() || "the person";
+}
+
+/** The body of a priority's spine plan, or null when it has none. */
+async function planBodyOf(ctx: Ctx, p: Priority): Promise<{ short_id: string; body: string } | null> {
   const plan: Doc<"plans"> | null = p.plan_id ? await ctx.db.get(p.plan_id) : null;
   const doc: Doc<"docs"> | null = plan?.doc_id ? await ctx.db.get(plan.doc_id) : null;
   const body = doc?.content?.trim();
-  return plan && body ? `${brief}\n\n---\n\n# Your memory: the body of its plan ${plan.short_id}\n\n${body}` : brief;
+  return plan && body ? { short_id: plan.short_id, body } : null;
+}
+
+/** How long ago, said plainly: "3 days", "5 weeks", "4 months". */
+export function ageLabel(ms: number): string {
+  const days = Math.max(1, Math.round(ms / 86_400_000));
+  const n = (k: number, unit: string) => `${k} ${unit}${k === 1 ? "" : "s"}`;
+  return days < 14 ? n(days, "day") : days < 60 ? n(Math.round(days / 7), "week") : n(Math.round(days / 30), "month");
+}
+
+/**
+ * The brief (Prompt 1), filled, with the spine plan's body after it as the
+ * session's memory; for `migrating`, the migration message (Prompt 2) right
+ * after it.
+ */
+async function briefFor(ctx: Ctx, p: Priority, origin: Origin | undefined, respawn: boolean, migrating: boolean, now: number): Promise<string> {
+  const person = await personOf(ctx, p);
+  const why = typeof origin === "function" ? origin(person) : origin;
+  const brief = fillBrief({ person, title: p.title, id: p.short_id, origin: why ?? originOf(p, respawn, person) });
+  const plan = await planBodyOf(ctx, p);
+  const withMemory = plan ? `${brief}\n\n---\n\n# Your memory: the body of its plan ${plan.short_id}\n\n${plan.body}` : brief;
+  return migrating ? `${withMemory}\n\n---\n\n${fillMigration({ person, title: p.title, age: ageLabel(now - p.first_seen_at) })}` : withMemory;
+}
+
+/** Work already filed under a priority: a session on it, or a task linked to it. */
+async function hasFiledWork(ctx: Ctx, p: Priority): Promise<boolean> {
+  if ((p.refs ?? []).some((r) => r.kind === "task")) return true;
+  return !!(await ctx.db.query("conversations").withIndex("by_priority", (q: any) => q.eq("priority_id", p._id)).first());
 }
 
 export type EnsuredSession =
@@ -97,7 +134,7 @@ export type EnsuredSession =
  * brief its first message. A set-aside, sleeping, done or merged priority
  * gets none ("waits").
  */
-export async function ensurePrioritySession(ctx: any, priorityId: Id<"priorities">, opts: { origin?: string; now?: number } = {}): Promise<EnsuredSession> {
+export async function ensurePrioritySession(ctx: any, priorityId: Id<"priorities">, opts: { origin?: Origin; now?: number } = {}): Promise<EnsuredSession> {
   const now = opts.now ?? Date.now();
   const p: Priority | null = await ctx.db.get(priorityId);
   if (!p || !(await prioritySessionsOn(ctx, p))) return { state: "off" };
@@ -107,11 +144,14 @@ export async function ensurePrioritySession(ctx: any, priorityId: Id<"priorities
 
   const ws = parseWorkspaceKey(p.workspace);
   const device = await alwaysOnHost(ctx, p.user_id, now);
+  // Its first session ever, while work is already filed under it (the flag turning on, or a restore of one that
+  // predates priority sessions): the migration message follows the brief. A respawn after a kill never gets it.
+  const migrating = !p.session_id && (await hasFiledWork(ctx, p));
   const { conversationId, shortId } = await spawnSessionCore(ctx, p.user_id, {
     agentType: "claude_code",
     model: PRIORITY_SESSION_MODEL,
     title: `${p.short_id} ${p.title}`.slice(0, 80),
-    prompt: await briefFor(ctx, p, opts.origin, !!p.session_id),
+    prompt: await briefFor(ctx, p, opts.origin, !!p.session_id, migrating, now),
     targetDeviceId: device,
     queueable: true,
     privacy: { team_id: ws?.type === "team" ? ws.teamId : undefined, ...PRIVATE_LOCK },
@@ -142,12 +182,12 @@ const SOURCE_NAME = { session: undefined, listener: "call listener", settle: "cr
 export async function tellPriority(
   ctx: any,
   p: Priority,
-  args: { text: string; wake: boolean; source: PriorityNoteSource; now?: number },
+  args: { text: string; wake: boolean; source: PriorityNoteSource; now?: number; origin?: Origin; from_name?: string },
 ): Promise<TellOut | { error: string }> {
   if (!(await prioritySessionsOn(ctx, p))) return { error: `priority sessions are not on for ${p.short_id}'s owner` };
   const text = args.text.trim();
   if (!text) return { error: "a note needs words" };
-  const session = await ensurePrioritySession(ctx, p._id, { now: args.now });
+  const session = await ensurePrioritySession(ctx, p._id, { now: args.now, origin: args.origin });
   const noteId = await insertPriorityNote(ctx, { priority_id: p._id, text, wake: args.wake, source: args.source, now: args.now });
   if (!noteId) return { error: `no priority ${p.short_id}` };
   let delivered = false;
@@ -158,7 +198,7 @@ export async function tellPriority(
     const said = note.source_line ? `\nThe line it came from: "${note.source_line}"` : "";
     const body = `A note on ${p.short_id}: ${text}${said}\n\nIt is with the others in \`cast priorities show ${p.short_id}\`.`;
     await enqueuePendingMessage(ctx, target, p.user_id, {
-      content: formatSessionMessage(from?.short_id ?? "unknown", body, { name: SOURCE_NAME[args.source.kind], intent: "inform" }),
+      content: formatSessionMessage(from?.short_id ?? "unknown", body, { name: args.from_name ?? SOURCE_NAME[args.source.kind], intent: "inform" }),
       ...(from ? { from_conversation_id: from._id } : {}),
     });
     delivered = true;
@@ -235,3 +275,123 @@ export async function sessionFieldsFor(ctx: Ctx, p: Priority, now: number): Prom
 export async function markNotesSeen(ctx: Ctx, p: Priority, seenAt: number): Promise<void> {
   if (seenAt > (p.notes_seen_at ?? 0)) await ctx.db.patch(p._id, { notes_seen_at: seenAt });
 }
+
+// ── The lifecycle (pl-1202 "Code-side lifecycle") ──────────────────────────
+
+/** The sender name on the server's own lifecycle notes (restore, merge). */
+const LIFECYCLE_NAME = "priorities";
+
+/**
+ * The person brought a priority back (restore, unsnooze): its session is told
+ * and woken, and one is started when it has none, the way `tell --wake` does.
+ * Its first session ever, on a priority with work filed, gets the migration
+ * message after its brief (ensurePrioritySession). Nothing for an owner
+ * outside the rollout.
+ */
+export async function wakeOnRestore(ctx: any, priorityId: Id<"priorities">, how: "restored" | "woke from its snooze"): Promise<void> {
+  const p: Priority | null = await ctx.db.get(priorityId);
+  if (!p || !(await prioritySessionsOn(ctx, p))) return;
+  const person = await personOf(ctx, p);
+  await tellPriority(ctx, p, {
+    text: `${person} ${how === "restored" ? "restored it" : "woke it from its snooze"}: it is active again.`,
+    wake: true,
+    source: { kind: "settle" },
+    from_name: LIFECYCLE_NAME,
+    origin: (name) => `${name} ${how === "restored" ? "restored it" : "woke it from its snooze"}.`,
+  });
+}
+
+/**
+ * The priority went to sleep (set aside, snoozed, merged away): its session's
+ * armed next looks, every trigger the session originated, are cancelled, so
+ * nothing wakes it until the person brings it back.
+ */
+export async function cancelNextLooks(ctx: any, p: Pick<Priority, "session_id">): Promise<number> {
+  return p.session_id ? cancelTasksOriginatingFrom(ctx, p.session_id) : 0;
+}
+
+/**
+ * A merge, after doMerge moved the links: the absorbed priority's plan body
+ * goes to the survivor's session as a note (spawning it if needed), and the
+ * absorbed priority's session and its subagent workers are killed, its next
+ * looks cancelled first.
+ */
+export async function mergeSessions(ctx: any, absorbed: Priority, survivor: Priority): Promise<void> {
+  if (!(await prioritySessionsOn(ctx, absorbed))) return;
+  await cancelNextLooks(ctx, absorbed);
+  const plan = await planBodyOf(ctx, absorbed);
+  const person = await personOf(ctx, absorbed);
+  const text = `${person} merged ${absorbed.short_id} "${absorbed.title}" into this priority. ` +
+    (plan ? `The body of its plan ${plan.short_id}, its session's memory:\n\n${plan.body}` : "It had no plan; its tasks, plans and sessions are now linked here.");
+  await tellPriority(ctx, survivor, { text, wake: true, source: { kind: "settle" }, from_name: LIFECYCLE_NAME });
+  const conv: Conv | null = absorbed.session_id ? await ctx.db.get(absorbed.session_id) : null;
+  // killConversation takes its nested workers (cast spawn --subagent) down with it.
+  if (conv && !sessionDead(conv)) await killConversation(ctx, conv.user_id, { conversation_id: conv._id, mark_completed: true }, { cause: "priority-merged" });
+}
+
+// ── Migration: one priority at a time, when the flag turns on ──────────────
+
+/** A priority session that has not ended its first turn with a settled pin yet (dormant, blocked or done): the one migration waits on. */
+function awaitingFirstPin(c: Conv): boolean {
+  return !sessionDead(c) && (c.thread_state_status == null || c.thread_state_status === "working");
+}
+
+export type MigrationStep = { started: string | null; waiting_on: string | null; remaining: number; dry_run: boolean };
+
+/**
+ * The next step of the owner's migration: start the session of their
+ * top-ranked active priority that has none (effectivePriorityOrder, each
+ * workspace's #1 before any #2), unless one of their priority sessions is
+ * still on its first turn, which the step waits on. Only active priorities
+ * migrate; a set-aside or sleeping one gets its session when it is restored
+ * (wakeOnRestore). `apply: false` says what it would do and changes nothing.
+ */
+export async function migrateNext(ctx: any, userId: Id<"users">, opts: { apply: boolean; now?: number }): Promise<MigrationStep> {
+  const now = opts.now ?? Date.now();
+  const mine: Priority[] = await ctx.db.query("priorities").withIndex("by_user_workspace_active", (q: any) => q.eq("user_id", userId)).collect();
+  const workspaces = [...new Set(mine.filter((p) => p.status === "active").map((p) => p.workspace))];
+  const ranked: Array<{ p: Priority; at: number }> = [];
+  for (const ws of workspaces) effectivePriorityOrder(await activeGroup(ctx, userId, ws)).forEach((p, i) => ranked.push({ p, at: i }));
+  ranked.sort((a, b) => a.at - b.at);
+  const step = (started: string | null, waiting_on: string | null, remaining: number): MigrationStep => ({ started, waiting_on, remaining, dry_run: !opts.apply });
+  const open: Priority[] = [];
+  let waiting: string | null = null;
+  for (const { p } of ranked) {
+    if (!(await prioritySessionsOn(ctx, p)) || !prioritySpawnable(p, now)) continue;
+    const c: Conv | null = p.session_id ? await ctx.db.get(p.session_id) : null;
+    if (c && awaitingFirstPin(c)) waiting ??= p.short_id;
+    if (!p.session_id) open.push(p);
+  }
+  const next = open[0];
+  if (waiting || !next) return step(null, waiting, open.length);
+  if (!opts.apply) return step(next.short_id, null, open.length);
+  await ensurePrioritySession(ctx, next._id, { now, origin: (person) => `priority sessions were turned on for ${person}, and this priority predates them.` });
+  return step(next.short_id, null, open.length - 1);
+}
+
+/**
+ * Turn priority sessions on for a person: start their migration with its
+ * first step (migrateNext). Run by hand after deploy, a dry run unless
+ * `apply`; a second run changes nothing while a migrated session is still on
+ * its first turn. Each next step starts when the previous session pins its
+ * first settled state (onPrioritySessionPin).
+ */
+export const startMigration = internalMutation({
+  args: { userId: v.id("users"), apply: v.optional(v.boolean()) },
+  handler: async (ctx, args) => migrateNext(ctx, args.userId, { apply: !!args.apply }),
+});
+
+/**
+ * A priority's own session pinned a settled state (conversations
+ * performSetThreadState): the end of a turn, so its owner's migration takes
+ * its next step. No polling: this is the only thing that advances it.
+ */
+export const onPrioritySessionPin = internalMutation({
+  args: { conversation_id: v.id("conversations") },
+  handler: async (ctx, args) => {
+    const conv: Conv | null = await ctx.db.get(args.conversation_id);
+    const p = await priorityOfOwnSession(ctx, conv);
+    if (!p || !(await prioritySessionsOn(ctx, p))) return null;
+    return migrateNext(ctx, p.user_id, { apply: true });
+  },
+});
