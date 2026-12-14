@@ -50,8 +50,8 @@ const lowerHalf = (e: DragEvent<HTMLElement>) => {
   return e.clientY > r.top + r.height / 2;
 };
 
-/** The rank in a filled blue disc, the size of a Completed entry's node (timelineParts TimelineNode). Blue, not orange: a ranked priority is calm, not urgent. */
-const RANK_BADGE = "inline-grid shrink-0 place-items-center rounded-full bg-sol-blue px-[2px] text-mark font-semibold leading-none tabular-nums text-sol-bg";
+/** The rank in a filled cyan disc, the size of a Completed entry's node (timelineParts TimelineNode). Cyan, every priority surface's colour (the chip, the pill, the card's badge). */
+const RANK_BADGE = "inline-grid shrink-0 place-items-center rounded-full bg-sol-cyan px-[2px] text-mark font-semibold leading-none tabular-nums text-sol-bg";
 const RANK_SIZE = { wide: "h-4 min-w-4", phone: "h-3.5 min-w-3.5" } as const;
 
 
