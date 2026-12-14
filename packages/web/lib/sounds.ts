@@ -4,6 +4,7 @@ import { agentAlertsSuppressed, deliverAlert, reportAlertError } from "./notific
 import type { CueSpec } from "./cueSpec";
 import { afterCommit } from "@platform/engine";
 import { loadSample, scheduleCue } from "./cuePlay";
+import { isDeviceMuted } from "./deviceMute";
 import {
   CALL_JOIN,
   CALL_RING,
@@ -125,7 +126,7 @@ function play(
 // A cue asked for inside an action body plays when that action commits, and
 // never for a draft the undo engine throws away (a refused redo).
 function playCue(spec: CueSpec) {
-  if (!isSupported()) return;
+  if (!isSupported() || isDeviceMuted()) return;
   afterCommit(() => {
     try {
       scheduleCue(getCtx(), spec, volumeFactor());
@@ -526,7 +527,7 @@ export function soundSend() {
 }
 
 function playSendMotif() {
-  if (!isSupported()) return;
+  if (!isSupported() || isDeviceMuted()) return;
   try {
     const ac = getCtx();
     const master = ac.createGain();

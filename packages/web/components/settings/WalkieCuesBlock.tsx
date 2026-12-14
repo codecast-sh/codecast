@@ -2,6 +2,7 @@
 // and the call settings panel.
 import { Button } from "../ui/button";
 import { previewWalkieCue, WALKIE_PREVIEWS } from "../../lib/sounds";
+import { useDeviceMuted } from "../../lib/deviceMute";
 
 /** The six walkie cues, each with a button that plays it.
  *
@@ -11,6 +12,7 @@ import { previewWalkieCue, WALKIE_PREVIEWS } from "../../lib/sounds";
  *  before the founder put it in words. This block is where they can be heard
  *  on demand, which is the only way that stays checkable. */
 export function WalkieCuesBlock() {
+  const deviceMuted = useDeviceMuted();
   return (
     <div className="px-4 py-3.5 sm:px-5">
       <div className="text-sm text-sol-text">The six cues</div>
@@ -21,7 +23,7 @@ export function WalkieCuesBlock() {
       </p>
       <div className="mt-2.5 flex flex-wrap gap-1.5">
         {WALKIE_PREVIEWS.map((cue) => (
-          <Button key={cue.id} variant="outline" size="sm" onClick={() => previewWalkieCue(cue.spec)}>
+          <Button key={cue.id} variant="outline" size="sm" disabled={deviceMuted} onClick={() => previewWalkieCue(cue.spec)}>
             {cue.label}
           </Button>
         ))}

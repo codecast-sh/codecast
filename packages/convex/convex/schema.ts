@@ -5369,8 +5369,8 @@ export default defineSchema({
       // has stalled (org-roles-run-work.md R6); one a day at most.
       v.literal("goal_stall"),
       // The needs-input digest: one row naming every session that started
-      // waiting inside the window. Names no conversation on purpose — it
-      // points at the inbox, not at one session out of several.
+      // waiting inside the window. Names a conversation only when one session
+      // waits; naming several, it points at the inbox.
       v.literal("sessions_need_input"),
       // New messages in a session the recipient subscribed to every message of.
       v.literal("session_activity"),

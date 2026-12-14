@@ -136,6 +136,29 @@ describe("one arrival, one sound", () => {
     }
   });
 
+  // Mute this device (lib/deviceMute.ts): the machine's own setting outranks
+  // every synced switch, and the previews too, since nobody here can hear them.
+  test("a muted device plays no cue, previews included", async () => {
+    const { setDeviceMuted } = await import("../deviceMute");
+    setDeviceMuted(true);
+    try {
+      soundChatMessage("muted-device");
+      soundIdle();
+      soundCallRing();
+      soundSend();
+      previewSoundCategory("chat");
+      previewSoundCategory("sessions");
+      await settle();
+      expect(oscStarts).toBe(0);
+      expect(bufferStarts).toBe(0);
+    } finally {
+      setDeviceMuted(false);
+    }
+    soundSend();
+    await settle();
+    expect(oscStarts).toBeGreaterThan(0);
+  });
+
   test("a ring cancelled while its delivery waits stays silent", async () => {
     const previous = useInboxStore.getState().myCalls;
     useInboxStore.setState({ myCalls: { ...previous, incoming: [{ _id: "cancelled-invite" }] } });

@@ -153,7 +153,7 @@ export * from "./triggerLifecycle";
 // (bench/bootGraph.guard.test.ts): the barrel is on every entry's static
 // graph, so a re-export here is paid by `cast --help`.
 
-export { SNOOZE_CHOICES, snoozeChoices, snoozeUntil, type SnoozeKey } from "./snooze";
+export { SNOOZE_CHOICES, SNOOZE_DEFAULT_HOUR, snoozeAt, snoozeAtLabel, snoozeChoices, snoozeDay, snoozeUntil, type SnoozeKey } from "./snooze";
 export * from "./unattended";
 export * from "./handoffPrompt";
 export * from "./browserExtension";
