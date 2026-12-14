@@ -7,12 +7,14 @@
 // fetched upstream, so every stage tests the change on what it would land on.
 //
 // Every file the session wrote goes in. A file another session also changed
-// goes in with only this session's lines when every writer's edits replay onto
-// the committed file and together account for it (ownLines.ts); otherwise it
+// goes in with only this session's lines when its own edits replay and the
+// other writers' lines can be told apart from them (ownLines.ts); otherwise it
 // goes in whole, carrying the other session's lines too, and the change names
 // it as shared with why. Dropping a file the session wrote would run the flow
 // on part of its change, which is worse than carrying a neighbour's edit the
-// change names.
+// change names. A file whose last commit came after the session's edits (another
+// change landed on it) is still the session's when those edits replay onto it
+// and are still uncommitted.
 //
 // A checkout's change (`cast flow run --checkout`) is the whole shared tree's
 // uncommitted pass, cut the way `cast ship checkout` plans one: a commit per
@@ -33,7 +35,7 @@ import { git, gitTry } from "../wipSnapshot.js";
 import { BRIEF_TREE, branchChangePaths, heldDir, type FrozenChange } from "./flowChangeFile.js";
 import { readRebaseChain } from "./rebaseRecord.js";
 import { originSupersedes, originTip } from "./originBranch.js";
-import { ownVersion, sessionTranscripts, type Writer } from "./ownLines.js";
+import { ownVersion, sessionTranscripts, writesTo, type Writer, type Writes } from "./ownLines.js";
 import { shippingUnpushed, unpushedCommits } from "./unpushedCommits.js";
 import { worktreeMovedWords } from "@codecast/shared/contracts/runRestart";
 import { reclaimMovedWorktree } from "./movedWorktree.js";
@@ -52,12 +54,16 @@ export function sessionMatches(s: Pick<SessionEdits, "conversationId" | "session
 
 const idOf = (s: SessionEdits) => s.conversationId?.slice(0, 7) ?? s.sessionId.slice(0, 8);
 
-/** Each path's last commit time on HEAD (ms); a path no commit holds is absent. */
-async function lastCommitTimes(root: string, paths: string[]): Promise<Map<string, number>> {
-  const out = new Map<string, number>();
+/** How many of a file's last commits a writer's edits are replayed from (ownLines.ts replayWriter). */
+const REPLAY_WINDOWS = 3;
+
+/** Each path's last commit times on HEAD (ms), oldest first, up to REPLAY_WINDOWS; a path no commit holds is absent. */
+async function lastCommitTimes(root: string, paths: string[]): Promise<Map<string, number[]>> {
+  const out = new Map<string, number[]>();
   for (const p of paths) {
-    const t = Number(await git(root, ["log", "-1", "--format=%ct", "HEAD", "--", p]).catch(() => ""));
-    if (t) out.set(p, t * 1000);
+    const times = (await git(root, ["log", `-${REPLAY_WINDOWS}`, "--format=%ct", "HEAD", "--", p]).catch(() => ""))
+      .split("\n").map(Number).filter(Boolean).map((t) => t * 1000).sort((a, b) => a - b);
+    if (times.length) out.set(p, times);
   }
   return out;
 }
@@ -166,39 +172,64 @@ export async function previewSessionChange(root: string, session: string, only?:
   const heldWhy = heldReason({ credentials, stale });
   const mine = attribution.sessions.find((s) => sessionMatches(s, session));
   if (!mine) throw new NoSessionChange(root, session);
-  // A write is in a file's uncommitted diff only when it came after the file's last commit.
-  const committedAt = await lastCommitTimes(root, frozen.changes.map((c) => c.path));
-  const inDiff = (s: SessionEdits, p: string) => (s.edits.get(p) ?? 0) > (committedAt.get(p) ?? 0);
-  const ownPaths = frozen.changes.map((c) => c.path).filter((p) => inDiff(mine, p));
+  // A write is in a file's uncommitted diff when it came after the file's last commit. One from before its last few
+  // commits' oldest may still be, when another change landed on the file since: those are replayed (ownLines.ts).
+  const commits = await lastCommitTimes(root, frozen.changes.map((c) => c.path));
+  const inDiff = (s: SessionEdits, p: string) => (s.edits.get(p) ?? 0) > (commits.get(p)?.at(-1) ?? 0);
+  const mayHold = (s: SessionEdits, p: string) => (s.edits.get(p) ?? 0) > (commits.get(p)?.[0] ?? 0);
+  // Each writer's transcripts are read once, for every changed file: a long session's run to hundreds of MB.
+  const changedPaths = frozen.changes.map((c) => c.path);
+  const writesOf = new Map<SessionEdits, Map<string, Writes>>();
+  const writer = (s: SessionEdits, p: string): Writer => {
+    if (!writesOf.has(s)) writesOf.set(s, writesTo(sessionTranscripts(s), root, changedPaths));
+    return { id: idOf(s), writes: writesOf.get(s)!.get(p) ?? { ops: [], lastSeen: 0 }, lastWrite: s.edits.get(p) ?? 0, client: s.client, recent: inDiff(s, p) };
+  };
+  const othersOf = (p: string) => attribution.sessions.filter((s) => s !== mine && mayHold(s, p));
+  const texts = (p: string) => {
+    const blob = frozen.changes.find((c) => c.path === p)?.blob;
+    return { base: gitText(root, `${frozen.base}:${p}`), now: blob ? gitText(root, blob) : null };
+  };
+  const ownCuts = new Map<string, ReturnType<typeof ownVersion>>();
+  const cutOf = (p: string) => {
+    if (!ownCuts.has(p)) {
+      const { base, now } = texts(p);
+      ownCuts.set(p, base === undefined || now === undefined
+        ? { ok: false, why: "it is not UTF-8 text" }
+        : ownVersion({ base, frozen: now, windows: commits.get(p) ?? [], mine: writer(mine, p), others: othersOf(p).map((s) => writer(s, p)) }));
+    }
+    return ownCuts.get(p)!;
+  };
+  // A file whose last commit came after the session's writes (another change landed on it) is still the session's
+  // when its edits replay onto it and are still uncommitted.
+  const regained = new Set(changedPaths.filter((p) => {
+    if (inDiff(mine, p) || !mayHold(mine, p) || !named(mine, p) || heldWhy(p)) return false;
+    const own = cutOf(p);
+    return own.ok && own.content !== texts(p).base;
+  }));
+  const ownPaths = changedPaths.filter((p) => inDiff(mine, p) || regained.has(p));
   const wrote = ownPaths.filter((p) => named(mine, p));
   // An entry that names none of the session's changed files is said, never dropped in silence.
   const unmatched = entries.filter((entry) => !ownPaths.some((p) => names(entry, p))).map(({ e }) => e);
   const held = wrote.filter((p) => heldWhy(p)).map((p) => ({ path: p, why: heldWhy(p)! }));
   const kept = wrote.filter((p) => !heldWhy(p)).sort();
-  // A file another session also changed goes in with only this session's lines when every writer's replayed edits
-  // account for it (ownLines.ts); one the session left as committed drops out. The rest go in whole, named as shared
-  // with why.
-  const transcriptsOf = new Map<SessionEdits, string[]>();
-  const writer = (s: SessionEdits, p: string): Writer => {
-    if (!transcriptsOf.has(s)) transcriptsOf.set(s, sessionTranscripts(s));
-    return { id: idOf(s), transcripts: transcriptsOf.get(s)!, lastWrite: s.edits.get(p) ?? 0, client: s.client };
-  };
+  // A file another session also changed goes in with only this session's lines when they can be told apart
+  // (ownLines.ts); one the session left as committed drops out. The rest go in whole, named as shared with why.
   const cuts = new Map<string, string>();
   const unchanged = new Set<string>();
   const shared: FrozenChange["shared"] = [];
   for (const p of kept) {
-    const others = attribution.sessions.filter((s) => s !== mine && inDiff(s, p));
-    if (!others.length) continue;
-    const change = frozen.changes.find((c) => c.path === p);
-    const base = gitText(root, `${frozen.base}:${p}`);
-    const now = change?.blob ? gitText(root, change.blob) : null;
-    const own = base === undefined || now === undefined
-      ? { ok: false as const, why: "it is not UTF-8 text" }
-      : ownVersion({ root, rel: p, base, frozen: now, since: committedAt.get(p) ?? 0, mine: writer(mine, p), others: others.map((s) => writer(s, p)) });
+    const others = othersOf(p);
+    if (!others.length && !regained.has(p)) continue;
+    const own = cutOf(p);
+    // Nobody else's lines are in it: it goes in as it is. A cut that fails with no other session writing the file
+    // since its last commit goes in whole unnamed, as it did before writers from earlier commits were looked at.
+    const recent = others.filter((s) => inDiff(s, p)).map(idOf);
+    if (own.ok ? !own.also.length && !regained.has(p) : !recent.length) continue;
+    const base = texts(p).base;
     const blob = own.ok && own.content !== base ? spawnSync("git", ["-C", root, "hash-object", "-w", "--stdin"], { input: own.content, encoding: "utf-8" }) : null;
-    if (!own.ok) shared.push({ path: p, also: others.map(idOf), why: own.why });
+    if (!own.ok) shared.push({ path: p, also: recent, why: own.why });
     else if (!blob) unchanged.add(p);
-    else if (blob.status !== 0) shared.push({ path: p, also: others.map(idOf), why: `its cut could not be stored: ${blob.stderr.trim()}` });
+    else if (blob.status !== 0) shared.push({ path: p, also: own.also, why: `its cut could not be stored: ${blob.stderr.trim()}` });
     else cuts.set(p, blob.stdout.trim());
   }
   const paths = kept.filter((p) => !unchanged.has(p));
