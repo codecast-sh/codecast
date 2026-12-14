@@ -180,10 +180,10 @@ describe('the menus press web\'s writes', () => {
     let movedTo = false;
     const { title, items } = priorityMenu(row(), own, writes, { ...noUi, moveTo: () => { movedTo = true; }, snooze: () => { snoozed = true; }, newSession: () => { started = true; } }, NOW);
     expect(title).toBe('#2 · you placed it');
-    expect(items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Move up', 'Move down', 'Move to #…', 'Snooze…', 'Defer', 'Stash', 'Mark done', 'Close', 'Merge into…', 'New session', 'Copy link']);
-    for (const label of ['Move up', 'Move down', 'Move to #…', 'Snooze…', 'Defer', 'Stash', 'Mark done', 'Close', 'New session']) items.find((i) => i.label === label)!.onPress();
+    expect(items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Move up', 'Move down', 'Move to #…', 'Snooze…', 'Stash', 'Mark done', 'Close', 'Merge into…', 'New session', 'Copy link']);
+    for (const label of ['Move up', 'Move down', 'Move to #…', 'Snooze…', 'Stash', 'Mark done', 'Close', 'New session']) items.find((i) => i.label === label)!.onPress();
     expect(snoozed && started && movedTo).toBe(true);
-    expect(calls).toEqual([['move', 'pri-7', 'up'], ['move', 'pri-7', 'down'], ['defer', 'pri-7'], ['setAside', 'pri-7'], ['markDone', 'pri-7'], ['close', 'pri-7']]);
+    expect(calls).toEqual([['move', 'pri-7', 'up'], ['move', 'pri-7', 'down'], ['setAside', 'pri-7'], ['markDone', 'pri-7'], ['close', 'pri-7']]);
     // The first has no Move up, the last no Move down; Move to #… lists every open place, its own marked.
     expect(labels(own[0])).not.toContain('Move up');
     expect(labels(own[2])).not.toContain('Move down');

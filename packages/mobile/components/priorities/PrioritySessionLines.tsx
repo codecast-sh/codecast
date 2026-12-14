@@ -3,7 +3,8 @@
 // runs, its session's open card, yellow, opening the decision's screen to be
 // answered; then its done condition, led by the session's state while it has
 // one to show and by the done condition's flag while it sleeps (web
-// lib/priorityList doneLineMark), lighter than the work, opening the session.
+// lib/priorityList doneLineMark), lighter than the work, on one line, opening
+// the priority's screen (the title opens the session).
 // A teammate reads the done condition alone, led by the flag: they are not
 // told the session. And the priority screen's Open session. Every press opens
 // a native screen (lib/prioritiesList prioritySessionRoute, sessionCardRoute).
@@ -64,31 +65,24 @@ function CardLine({ decision }: { decision: SessionDecisionItem }) {
   );
 }
 
-/** The done line: the done condition, led by its session's state or the flag, muted; on its owner's row it opens the session. */
+/** The done line: the done condition on one line, led by its session's state or the flag, muted, opening the priority's screen, which holds it whole (the title opens the session). */
 function DoneLine({ row, doneWhen, session }: { row: Pick<PriorityRow, 'short_id'>; doneWhen: string; session?: PrioritySessionLine }) {
   const Theme = useTheme();
   const router = useRouter();
   const mark = doneLineMark(session);
-  const route = session ? prioritySessionRoute(session) : null;
-  const body = (
-    <>
-      <RNView style={styles.mark} testID={`priorities-done-mark-${row.short_id}`}>
-        {mark === 'flag' ? <Feather name="flag" size={12} color={Theme.textDim} testID="priorities-done-flag" /> : <SessionStatusMark status={mark} size={12} />}
-      </RNView>
-      <RNText style={[styles.text, { color: Theme.textMuted }]}>{doneWhen}</RNText>
-    </>
-  );
-  if (!route) return <RNView style={styles.line} testID={`priorities-done-line-${row.short_id}`}>{body}</RNView>;
   return (
     <TouchableOpacity
       style={styles.line}
-      onPress={() => router.push(route as never)}
+      onPress={() => router.push(`/priority/${row.short_id}` as never)}
       activeOpacity={0.6}
       accessibilityRole="link"
-      accessibilityLabel={`Done when: ${doneWhen}. Opens its session`}
+      accessibilityLabel={`Done when: ${doneWhen}. Opens the priority`}
       testID={`priorities-done-line-${row.short_id}`}
     >
-      {body}
+      <RNView style={styles.mark} testID={`priorities-done-mark-${row.short_id}`}>
+        {mark === 'flag' ? <Feather name="flag" size={12} color={Theme.textDim} testID="priorities-done-flag" /> : <SessionStatusMark status={mark} size={12} />}
+      </RNView>
+      <RNText style={[styles.text, { color: Theme.textMuted }]} numberOfLines={1}>{doneWhen}</RNText>
     </TouchableOpacity>
   );
 }

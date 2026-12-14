@@ -9,7 +9,7 @@
 // row's ⋯ leads with Open page. Menus mount their Radix roots only when first used.
 import { cloneElement, createContext, useContext, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactElement, type ReactNode, type Ref } from "react";
 import { toast } from "sonner";
-import { ArrowUpLeft, Check, ChevronsDown, Clock, ExternalLink, EyeOff, Link as LinkIcon, MoreHorizontal, Share2, SquarePen, X } from "lucide-react";
+import { ArrowUpLeft, Check, Clock, ExternalLink, EyeOff, Link as LinkIcon, MoreHorizontal, Share2, SquarePen, X } from "lucide-react";
 import Link from "next/link";
 import { ShortcutTooltip } from "../ShortcutTooltip";
 import { SessionStatusMark } from "../inbox/SessionStatusMark";
@@ -195,11 +195,11 @@ export function SnoozeButton({ onPick }: { onPick: (until: number) => void }) {
 }
 
 /**
- * The row's hover actions, the session card's set in the session card's
- * glyphs: an open priority starts a new session under it, snoozes, defers to the bottom, stashes or closes;
+ * The row's hover actions, in the session card's glyphs: an open priority
+ * starts a new session under it, is marked done or closes;
  * a sleeping one wakes now or closes; a stashed or quiet one restores or
- * closes; a done one restores. The rest stays in the ⋯. Mouse only: a touch
- * screen keeps the ⋯ alone.
+ * closes; a done one restores. The rest (Snooze…, Stash, Merge into…) stays
+ * in the ⋯. Mouse only: a touch screen keeps the ⋯ alone.
  */
 export function PriorityRowActions({ row }: { row: PriorityRow }) {
   const writes = usePriorityWrites();
@@ -211,9 +211,7 @@ export function PriorityRowActions({ row }: { row: PriorityRow }) {
     <span data-row-actions className="flex shrink-0 items-center [@media(hover:none)]:hidden [@media(pointer:coarse)]:hidden">
       {standing === "open" ? [
         <RowAct key="new-session" label="New session" act="new-session" icon={<SquarePen className={ICON} />} onClick={() => openPrioritySession(row)} />,
-        <SnoozeButton key="snooze" onPick={(until) => writes.snooze(id, until)} />,
-        <RowAct key="defer" label="Defer to the bottom" act="defer" icon={<ChevronsDown className={ICON} />} onClick={() => writes.defer(id)} />,
-        <RowAct key="stash" label="Stash" act="stash" icon={<StashGlyph />} onClick={() => writes.setAside(id)} />,
+        <RowAct key="mark-done" label="Mark done" act="mark-done" icon={<Check className={ICON} />} onClick={() => writes.markDone(id)} />,
         close,
       ] : [
         <RowAct key="restore" label={standing === "sleeping" ? "Wake now" : "Restore"} act="restore" icon={<ArrowUpLeft className={ICON} />} onClick={() => writes.restore(id)} />,
@@ -236,7 +234,7 @@ export function TimelineEntryActions({ row }: { row: PriorityRow }) {
 
 /**
  * The priority's ⋯: who placed it, then the owner's verbs for where it
- * stands (open: Snooze…, Defer, Stash, Mark done, Close, Merge into…;
+ * stands (open: Snooze…, Stash, Mark done, Close, Merge into…;
  * sleeping, stashed or quiet: Restore, Close; done or closed: Restore, Hide
  * from timeline), New session, and Copy link for anyone; on its list row Open
  * page leads when its title opens its session. Rename is a
@@ -306,7 +304,6 @@ function OwnerPriorityItems({ row, onMerge }: { row: PriorityRow; onMerge: (into
               <SnoozeItems onPick={(until) => writes.snooze(id, until)} />
             </DropdownMenuSubContent>
           </DropdownMenuSub>
-          <DropdownMenuItem data-act="defer" onSelect={() => writes.defer(id)}><ChevronsDown className={ITEM_ICON} />Defer</DropdownMenuItem>
           <DropdownMenuItem data-act="stash" onSelect={() => writes.setAside(id)}><ItemStashGlyph />Stash</DropdownMenuItem>
           <DropdownMenuItem data-act="mark-done" onSelect={() => writes.markDone(id)}><Check className={ITEM_ICON} />Mark done</DropdownMenuItem>
           {close}
