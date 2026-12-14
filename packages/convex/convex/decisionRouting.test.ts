@@ -236,6 +236,24 @@ describe("an ownership change", () => {
     expect(row(tables, r.id).holder).toEqual({ kind: "user", id: KIM });
   });
 
+  test("a decision rerouted to a new area owner is told under their area switch, never the Decisions one", async () => {
+    for (const [prefs, notices] of [[undefined, ["decision_assigned"]], [{ decision: true, decision_areas: false }, []]] as const) {
+      const { ctx, tables } = seed();
+      const r = await ask(ctx, { task: "ct-3" });
+      expect(askedOf(tables, r.id)).toEqual([HOST]);
+      tables.team_memberships.find((m: any) => m.user_id === KIM).focus_project_ids = [DESK, LOOSE];
+      tables.users.find((u: any) => u._id === KIM).notification_preferences = prefs;
+      tables.users.find((u: any) => u._id === KIM).push_token = "tok";
+      tables.push_outbox = [];
+      tables.session_owners.push({ _id: "so_new", conversation_id: "conversations_ask", user_id: SAM, added_by: HOST, added_at: NOW });
+      await reroutePendingDecisionsForConversation(ctx, "conversations_ask" as any, NOW);
+      expect(askedOf(tables, r.id)).toEqual([KIM]);
+      const toKim = (rows: any[]) => rows.filter((x: any) => String(x.recipient_user_id ?? x.user_id) === KIM).map((x: any) => x.type);
+      expect(toKim(tables.notifications)).toEqual([...notices]);
+      expect(toKim(tables.push_outbox).filter((t: string) => t !== "decision_assigned")).toEqual([]);
+    }
+  });
+
   test("a decision nobody covers still follows the session's new owner", async () => {
     const { ctx, tables } = seed();
     const r = await ask(ctx, { task: "ct-3" });
