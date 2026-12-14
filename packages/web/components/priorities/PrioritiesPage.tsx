@@ -266,7 +266,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const timelineEntries = useMemo(() => timeline.weeks.flatMap((w) => w.entries), [timeline]);
   const timelineRows = useMemo(() => timelineEntries.map((e) => e.row), [timelineEntries]);
   // The Completed entries expanded, by short id. View options' Expand recently completed and Expand completed say where they
-  // start (the last week's open by default, lib/priorityTimeline startsOpen); a chevron flips one from there, and changing
+  // start (the last week's open by default, closed ones aside, lib/priorityTimeline startsOpen); a chevron flips one from there, and changing
   // either option starts them all over.
   const { showCompleted, completedOpen, recentOpen } = view;
   const base = completedOpen ? "all" : recentOpen ? "recent" : "none";
@@ -275,7 +275,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const flips = flipped.base === base ? flipped.ids : NO_KEYS;
   const toggleCompleted = useCallback((id: string) => setFlipped((f) => ({ base: f.base, ids: toggled(f.ids, id) })), []);
   const openCompleted = useMemo<ReadonlySet<string>>(
-    () => new Set(timelineEntries.filter((e) => startsOpen(e.at, now, { completedOpen, recentOpen }) !== flips.has(e.row.short_id)).map((e) => e.row.short_id)),
+    () => new Set(timelineEntries.filter((e) => startsOpen(e, now, { completedOpen, recentOpen }) !== flips.has(e.row.short_id)).map((e) => e.row.short_id)),
     [completedOpen, recentOpen, timelineEntries, flips, now],
   );
   const byId = useMemo(() => new Map(models.map((m) => [m.row.short_id, m])), [models]);
