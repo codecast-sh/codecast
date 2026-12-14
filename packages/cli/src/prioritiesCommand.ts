@@ -8,7 +8,7 @@ import type { Command } from "commander";
 import { apiPost, type PublishDeps } from "./castApi.js";
 import { commandGroup } from "./commandGroupLookup.js";
 import { ago, sparkline } from "./externalDataCli.js";
-import { MILESTONES_GONE, isCriticalTask, type PriorityCorrection, type PriorityDetail, type PriorityHistory, type PriorityItem, type PriorityList, type PriorityNoteOut, type PriorityRow } from "@codecast/shared/contracts/priorities";
+import { MILESTONES_GONE, isCriticalTask, type PriorityCorrection, type PriorityDetail, type PriorityHistory, type PriorityItem, type PriorityList, type PriorityNoteOut, type PriorityRow, type PrioritySpend } from "@codecast/shared/contracts/priorities";
 
 function fail(message: string): never {
   console.error(`Error: ${message}`);
@@ -130,6 +130,14 @@ function itemNotes(item: PriorityItem): string[] {
 }
 
 /** One priority: its line of facts, its summary, and its items best first, done ones last, each with its title. */
+const usd = (n: number) => `$${n.toFixed(2)}`;
+
+/** Its session (with its workers) today and in all; all the person's priority sessions today against the cap. */
+export function formatSpend(s: PrioritySpend): string {
+  const over = s.today_usd >= s.cap_usd;
+  return `Spend: ${usd(s.session_today_usd)} today, ${usd(s.session_total_usd)} in all · your priority sessions today ${usd(s.today_usd)} of ${usd(s.cap_usd)}${over ? ", wakes held until tomorrow" : ""}`;
+}
+
 export function formatPriorityDetail(p: PriorityDetail, now = Date.now()): string[] {
   const facts = [
     statusWord(p, now),
@@ -163,6 +171,7 @@ export function formatPriorityDetail(p: PriorityDetail, now = Date.now()): strin
     const s = p.priority_session;
     out.push("", `Session: ${s ? `${s.short_id} ${s.state}${s.host_offline ? " · host offline" : ""}` : "none yet"}`);
   }
+  if (p.spend) out.push(formatSpend(p.spend));
   if (p.done_when) out.push(`Done when: ${p.done_when}`);
   if (p.notes_since) {
     out.push("", p.notes_since.length ? "Notes since you last looked" : "No notes since you last looked.");
