@@ -9,6 +9,8 @@ import { api } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 import { claudeProfileCarry } from "./sessionLaunch";
+import { performBeginSession } from "./sessionMigrations";
+import { enqueueStartSession } from "./devices";
 
 const TOKEN = "claude-profile-start-token";
 const PATH = "/Users/me/app";
@@ -120,14 +122,19 @@ describe("a start under a Claude provider profile", () => {
     expect((await starts()).at(-1)!.args.model).toBeUndefined();
   });
 
-  test("a restart after the profile left the machine says so and starts nothing", async () => {
-    const { t, authed, create, starts, rows } = await setup();
+  test("a restart after the profile left the machine says so and changes nothing", async () => {
+    const { t, user, authed, create, starts, rows } = await setup();
     const id = await create({ claude_profile: "claude-go" });
     await t.run(async (ctx) => {
       const laptop = (await ctx.db.query("devices").collect()).find((d) => d.device_id === "laptop")!;
       await ctx.db.patch(laptop._id, { claude_profiles: { hash: "c", collected_at: 2, can_launch: true, profiles: [] } });
     });
-    await authed.mutation(api.conversations.reconfigureSession, { conversation_id: id as any, effort: "high" });
+    await expect(authed.mutation(api.conversations.reconfigureSession, { conversation_id: id as any, effort: "high" }))
+      .rejects.toThrow('This machine has no Claude provider profile "claude-go"');
+    expect(await starts()).toHaveLength(1);
+    expect((await rows())[0].effort).toBeUndefined();
+    // A start with no request to refuse says why on the row.
+    await t.run((ctx) => enqueueStartSession(ctx, user, { conversationId: id as any, agentType: "claude" }));
     expect(await starts()).toHaveLength(1);
     expect((await rows())[0].session_error).toBe('This machine has no Claude provider profile "claude-go"');
   });
@@ -159,5 +166,134 @@ describe("a start under a Claude provider profile", () => {
     expect((await stored())?.can_launch).toBeUndefined();
     expect(await report({ can_launch: true })).toEqual({ recorded: true });
     expect((await stored())?.can_launch).toBe(true);
+  });
+});
+
+// Every path that hands a profile session to another machine refuses one that
+// could not start it, before the row or the old machine is touched.
+describe("a profile session and other machines", () => {
+  async function profiled() {
+    const s = await setup();
+    const id = await s.create({ claude_profile: "claude-go" }) as any;
+    const snapshot = () => s.t.run(async (ctx) => ({
+      row: await ctx.db.get(id),
+      rows: (await ctx.db.query("conversations").collect()).length,
+      commands: (await ctx.db.query("daemon_commands").collect()).map((c) => [c.command, c.target_device_id]),
+    }));
+    return { ...s, id, snapshot, before: await snapshot() };
+  }
+  const REFUSALS = [
+    ["desktop", /no Claude provider profile "claude-go"/],
+    ["old", /Update codecast/],
+  ] as const;
+
+  const MOVES: Array<[string, (s: Awaited<ReturnType<typeof profiled>>, device: string) => Promise<unknown>]> = [
+    ["a move", (s, device) => s.authed.mutation(api.devices.moveSessionToDevice, { conversation_id: s.id, owner_device_id: device, project_path: PATH, api_token: TOKEN })],
+    ["a reassign", (s, device) => s.authed.mutation(api.devices.reassignToDevice, { conversation_id: s.id, device_id: device, api_token: TOKEN })],
+    ["a reparent", (s, device) => s.authed.mutation(api.devices.reparentSessionToDevice, { session_id: s.id, device_id: device, api_token: TOKEN })],
+    ["an ownership flip", (s, device) => s.authed.mutation(api.devices.setConversationOwner, { conversation_id: s.id, owner_device_id: device, api_token: TOKEN })],
+    ["a reconfigure", (s, device) => s.authed.mutation(api.conversations.reconfigureSession, { conversation_id: s.id, target_device_id: device, effort: "high" })],
+  ];
+
+  for (const [name, move] of MOVES) {
+    test.each(REFUSALS)(`${name} to "%s" is refused with nothing changed`, async (device, message) => {
+      const s = await profiled();
+      await expect(move(s, device)).rejects.toThrow(message);
+      expect(await s.snapshot()).toEqual(s.before);
+    });
+  }
+
+  test("a reassign to a machine that reports the profile goes through", async () => {
+    const s = await profiled();
+    await s.t.run(async (ctx) => {
+      const desktop = (await ctx.db.query("devices").collect()).find((d) => d.device_id === "desktop")!;
+      await ctx.db.patch(desktop._id, { claude_profiles: { hash: "d", collected_at: 2, can_launch: true, profiles: PROFILES } });
+    });
+    await s.authed.mutation(api.devices.reassignToDevice, { conversation_id: s.id, device_id: "desktop", api_token: TOKEN });
+    expect((await s.snapshot()).row!.owner_device_id).toBe("desktop");
+  });
+
+  test("a move to a cloud host without the profile queues no transfer", async () => {
+    const s = await profiled();
+    await s.t.run((ctx) => ctx.db.insert("devices", { user_id: s.user, device_id: "box", label: "box", platform: "linux", is_remote: true, last_seen: Date.now() }));
+    await expect(s.authed.mutation(api.devices.moveToRemote, { conversation_id: s.id, to_device_id: "box", api_token: TOKEN }))
+      .rejects.toThrow(/no Claude provider profile/);
+    expect(await s.snapshot()).toEqual(s.before);
+  });
+
+  test("a batch migration fails at its first step, before the source is torn down", async () => {
+    const s = await profiled();
+    const result = await s.t.run(async (ctx) => {
+      const now = Date.now();
+      await ctx.db.patch(s.id, { session_id: "s-1" });
+      await ctx.db.insert("migration_batches", {
+        user_id: s.user, batch_id: "mg-1", to_device_id: "desktop", created_at: now, updated_at: now,
+        wait_for_idle_ms: 0, concurrency: 1, executor_device_ids: ["laptop"],
+      });
+      const row = await ctx.db.insert("session_migrations", {
+        user_id: s.user, batch_id: "mg-1", conversation_id: s.id, direction: "to_cloud", to_device_id: "desktop",
+        executor_device_id: "laptop", status: "queued", position: 0, attempt: 0, created_at: now, updated_at: now,
+      });
+      return performBeginSession(ctx, s.user, { migration_id: row, device_id: "laptop" });
+    });
+    expect(result).toEqual({ ok: false, reason: 'This machine has no Claude provider profile "claude-go"' });
+    expect((await s.snapshot()).row!.migration).toBeUndefined();
+  });
+
+  test.each(REFUSALS)('a fork whose source machine is now "%s" is refused before it exists', async (device, message) => {
+    const s = await profiled();
+    await s.t.run((ctx) => ctx.db.patch(s.id, { owner_device_id: device }));
+    const before = await s.snapshot();
+    await expect(s.authed.mutation(api.conversations.forkFromMessage, { conversation_id: s.id, api_token: TOKEN }))
+      .rejects.toThrow(message);
+    expect(await s.snapshot()).toEqual(before);
+  });
+
+  test("a fork stays on the source's machine and keeps the profile", async () => {
+    const s = await profiled();
+    // Another machine would win path routing once the source's looks offline.
+    await s.t.run(async (ctx) => {
+      for (const d of await ctx.db.query("devices").collect()) {
+        if (d.device_id === "laptop") await ctx.db.patch(d._id, { last_seen: 0 });
+      }
+    });
+    await s.authed.mutation(api.conversations.forkFromMessage, { conversation_id: s.id, api_token: TOKEN });
+    const forks = await s.t.run(async (ctx) => (await ctx.db.query("conversations").collect()).filter((c) => c._id !== s.id));
+    expect(forks).toHaveLength(1);
+    expect(forks[0]).toMatchObject({ claude_profile: "claude-go", owner_device_id: "laptop" });
+  });
+
+  test("a handoff to Claude is refused, since it would run on the default account", async () => {
+    const s = await profiled();
+    const handoff = (agent_type: "claude_code" | "codex") => s.authed.mutation(api.spawn.createSessionFromCli, {
+      api_token: TOKEN, handoff_from_session: s.id, agent_type, prompt: "continue",
+    });
+    await expect(handoff("claude_code")).rejects.toThrow(/handoff can't carry/);
+    expect((await s.snapshot()).rows).toBe(1);
+    await handoff("codex");
+    expect((await s.snapshot()).rows).toBe(2);
+  });
+
+  test("a hosted session refuses a profile instead of ignoring it", async () => {
+    const { create, rows } = await setup();
+    await expect(create({ agent_type: "codecast", claude_profile: "claude-go" })).rejects.toThrow("claude_profile only applies to Claude Code sessions");
+    expect(await rows()).toEqual([]);
+  });
+
+  test("a cloud create parks for the host's placement, which then refuses a host without the profile", async () => {
+    const s = await setup();
+    const box = await s.t.run((ctx) => ctx.db.insert("devices", {
+      user_id: s.user, device_id: "box", label: "box", platform: "linux", is_remote: true, last_seen: Date.now(),
+      claude_profiles: { hash: "e", collected_at: 1, can_launch: true, profiles: PROFILES },
+    }));
+    const id = await s.create({ claude_profile: "claude-go", cloud_device_id: "box", target_device_id: undefined }) as any;
+    const [row] = await s.rows();
+    expect(row).toMatchObject({ claude_profile: "claude-go", owner_device_id: "box", cloud_placement: "pending" });
+    expect(await s.starts()).toEqual([]);
+    await s.t.run((ctx) => ctx.db.patch(box, { claude_profiles: { hash: "f", collected_at: 2, can_launch: true, profiles: [] } }));
+    await expect(s.authed.mutation(api.cloud.placeConversation, {
+      api_token: TOKEN, conversation_id: id, device_id: "box", project_path: PATH, start: true,
+    })).rejects.toThrow(/no Claude provider profile/);
+    expect((await s.rows())[0].cloud_placement).toBe("pending");
   });
 });

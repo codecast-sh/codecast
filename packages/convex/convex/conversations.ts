@@ -13,7 +13,7 @@ import { clipText } from "./lib/wellFormed";
 import { enqueueStartSession, resolveOwnerDevice } from "./devices";
 import { fleetRowFields, outcomeOfDeclaration, subagentEnded } from "./subagentFleet";
 import { leaveStartQueue, startQueuedForResume } from "./workQueue";
-import { CLOUD_UNPARK_PATCH, enqueueCloudSpawn, parkOnCloudHost, resolveCloudDevice, supersedeCloudSpawns, unparkForMove } from "./cloudPlacement";
+import { CLOUD_UNPARK_PATCH, parkOnCloudHost, resolveCloudDevice, supersedeCloudSpawns, unparkForMove } from "./cloudPlacement";
 import { cloudSeedArg, cloudStartFromArg, effectiveStartFrom, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
 import { cloudPlacementFor,
   checkoutInUseMessage,
@@ -21,7 +21,9 @@ import { cloudPlacementFor,
   agentTypeChangeRefusal,
   titleLine,
 } from "@codecast/shared/contracts";
-import { claudeProfileCarry } from "./sessionLaunch";
+import { enqueueCloudSpawn } from "./cloudPlacement";
+import { SHARE_HIDDEN_CONVERSATION_FIELDS } from "./lib/shareHiddenFields";
+import { claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, requireClaudeProfileRestart } from "./sessionLaunch";
 import { isConversationSafetyBlocked, safetyBlockPatch } from "./conversationSafety";
 import { onFreshApiErrorPark } from "./accountSwitch";
 import { callerFirst, findConversationBySessionReference, resolveConversationRefRanked, findConversationByAnyRefWhere, findConversationByAnyRef, otherShortIdMatches, distinctShortRef, withDistinctShortIds } from "./conversationSessionLookup";
@@ -1145,35 +1147,6 @@ export function conversationForAccess<T extends Record<string, any>>(
   }
   return publicConversation as T;
 }
-
-/**
- * Conversation fields a share-link viewer never gets: the owner's machine,
- * accounts, team, unsent draft, launch flags and host paths. The read-only
- * share view draws none of them; they only describe the owner's setup.
- */
-const SHARE_HIDDEN_CONVERSATION_FIELDS = [
-  "stable_context",
-  "team_id",
-  "owner_device_id",
-  "subagent_slot_device",
-  "claude_profile", "claude_profile_model", "cc_account",
-  "cc_account_auto",
-  "cc_account_model_pin",
-  "codex_account",
-  "cli_flags",
-  "draft_message",
-  "fork_daemon_args",
-  "local_mirror",
-  "migration",
-  "cloud_placement_token",
-  "cloud_seed",
-  "cloud_checkout_path",
-  "worktree_path",
-  "needs_input_notified_key",
-  "hand_wake_notified_key",
-  "title_embedding",
-  "peer_transfer",
-] as const;
 
 /**
  * A session its viewer's team sees as a summary: what it was about (title,
@@ -2309,7 +2282,9 @@ export const getProjectInfo = query({
       // conversation row is the only durable record.
       effort: conv.effort ?? null,
       // Same for the Claude account: a resume re-sources its token file, else it hops to the keychain.
-      cc_account: conv.cc_account ?? null, claude_profile: conv.claude_profile, claude_profile_model: conv.claude_profile_model,
+      cc_account: conv.cc_account ?? null,
+      claude_profile: conv.claude_profile,
+      claude_profile_model: conv.claude_profile_model,
       cc_account_auto: conv.cc_account_auto === true, // the machine's pin, not a person's: yields when spent (chooseLaunchAccount)
       // Lets the daemon refuse a legacy start_session that was enqueued before
       // this conversation crossed onto the fenced execution rail.
@@ -6080,7 +6055,8 @@ export const forkConversation = mutation({
       subtitle: original.subtitle,
       project_hash: original.project_hash,
       project_path: original.project_path,
-      model: original.model, ...claudeProfileCarry(original, authUserId),
+      model: original.model,
+      ...claudeProfileCarry(original, authUserId),
       started_at: now,
       updated_at: now,
       message_count: 0,
@@ -6374,7 +6350,9 @@ export const forkFromMessage = mutation({
     // The fork lives where the parent's transcript lives: route daemon commands
     // to the parent's owner device (it has the JSONL and the checkout). Falls
     // back to project-root routing when the parent has no live owner.
-    const ownerTarget = args.cloud_device_id ?? await resolveOwnerDevice(ctx, userId, {
+    // A fork under the source's provider profile stays on the source's machine, or is refused here.
+    const profileTarget = await claudeProfileForkTarget(ctx, userId, original, daemonAgentType, args.cloud_device_id);
+    const ownerTarget = profileTarget ?? args.cloud_device_id ?? await resolveOwnerDevice(ctx, userId, {
       projectPath: original.project_path,
       gitRoot: original.git_root,
       ownerDeviceId: original.owner_device_id ?? null,
@@ -6415,7 +6393,8 @@ export const forkFromMessage = mutation({
       subtitle: original.subtitle,
       project_hash: original.project_hash,
       project_path: forkProjectPath,
-      model: isAgentSwitch ? undefined : original.model, ...claudeProfileCarry(original, userId),
+      model: isAgentSwitch ? undefined : original.model,
+      ...claudeProfileCarry(original, userId),
       started_at: now,
       updated_at: now,
       message_count: 0,
@@ -13066,10 +13045,11 @@ export const reconfigureSession = mutation({
     const launchCfg = AGENT_MODEL_CONFIG[modelAgentKey(reconfAgent)];
     const launchModelOpt = args.model ? findModelOption(reconfAgent, args.model) : undefined;
     if (args.model !== undefined) {
-      if (!launchModelOpt || (conv.claude_profile && args.model !== "default" && modelAgentKey(reconfAgent) === "claude")) throw new Error(launchModelOpt ? "Can't change the model of a Claude provider profile session yet" : `Unknown model: ${args.model}`);
-      if (conv.claude_profile && args.model === "default") patch.claude_profile_model = undefined;
-      patch.model = !launchModelOpt.cliAlias ? undefined
-        : modelAgentKey(reconfAgent) === "claude" ? `claude-${launchModelOpt.key}` : launchModelOpt.key;
+      if (!launchModelOpt) throw new Error(`Unknown model: ${args.model}`);
+      Object.assign(patch, claudeProfileModelPatch(conv, reconfAgent, args.model));
+      patch.model = launchModelOpt.cliAlias
+        ? (modelAgentKey(reconfAgent) === "claude" ? `claude-${launchModelOpt.key}` : launchModelOpt.key)
+        : undefined;
     }
     if (args.effort !== undefined) {
       // "default" clears the pin: no stamp, no --effort flag — the agent's own
@@ -13107,6 +13087,8 @@ export const reconfigureSession = mutation({
       if (unparkToHost) Object.assign(patch, CLOUD_UNPARK_PATCH, { session_error: undefined });
     }
 
+    // A machine that can't start the session's provider profile refuses before the row changes.
+    await requireClaudeProfileRestart(ctx, { ...conv, ...patch }, args.cloud_device_id ?? args.target_device_id ?? conv.owner_device_id);
     await ctx.db.patch(args.conversation_id, patch);
     // A project-path change re-resolves team/privacy; if the access inputs
     // actually moved, advance the comment view head (matrix SRV-02). Guarded

@@ -49,7 +49,7 @@ import { resolveWorkerParentConversation, resolveTaskGitContext } from "./lib/ta
 import { api, internal } from "./_generated/api";
 import { SETTINGS_SIDE_EFFECTS } from "./dispatchSettings";
 import { sentryStatusFor } from "./sources/sentry";
-import { AGENT_MODEL_CONFIG, findModelOption, modelAgentKey, fromConvexAgentType, type ConvexAgentType,
+import { fromConvexAgentType, type ConvexAgentType,
   isHostedAgentType,
   checkoutInUseMessage,
   normalizeCloudWorkspace,
@@ -81,7 +81,7 @@ import type { CloudHostAction, LocalMirrorMode, MirrorResolve } from "@codecast/
 import { effectiveStartFrom, parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
 import { findSharedCheckoutOccupant } from "./cloudPlacement";
 import { findConversationBySessionReference } from "./conversationSessionLookup";
-import { claudeProfileCreate, findAgentBoxSessionCreatedBy, retainSessionCreator, sessionLaunchRunner } from "./sessionLaunch";
+import { claudeProfileCreate, findAgentBoxSessionCreatedBy, refuseHostedClaudeProfile, retainSessionCreator, sessionLaunchRunner, stampLaunchModel } from "./sessionLaunch";
 import {
   BUCKETS_VIEW_CONTRACT_ID,
   BUCKETS_VIEW_KEY,
@@ -1207,6 +1207,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     const onCastMachine = isHostedAgentType(opts.agent_type) && castMachinesEnabledFor(userId);
     if (onCastMachine) opts = { ...opts, agent_type: "pi", target_device_id: undefined, cloud_device_id: undefined };
     if (handThread && isHostedAgentType(opts.agent_type)) throw new Error("A thread can only be handed to an agent on a machine");
+    refuseHostedClaudeProfile(opts);
     if (isHostedAgentType(opts.agent_type)) {
       const started = await startHostedConversationFor(ctx as any, userId, {
         session_id: opts.session_id,
@@ -1248,7 +1249,13 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
         // that follow-up was lost, an idempotent replay must repair the source
         // relation instead of returning before it has a chance to converge.
         if (opts.linked_object?.id && !handThread) {
-          await linkConversationToObject(ctx, userId, opts.linked_object.type, opts.linked_object.id, existing._id);
+          await linkConversationToObject(
+            ctx,
+            userId,
+            opts.linked_object.type,
+            opts.linked_object.id,
+            existing._id,
+          );
         }
         return existing._id;
       }
@@ -1395,7 +1402,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       user_id: runnerUserId,
       ...(runnerUserId !== userId ? { author_user_id: userId } : {}),
       team_id: resolvedTeamId,
-      ...(projectId ? { project_id: projectId } : {}), ...profiled.fields,
+      ...(projectId ? { project_id: projectId } : {}),
+      ...profiled.fields,
       agent_type: agentType,
       session_id: sessionId,
       project_path: resolvedProjectPath,
@@ -1457,18 +1465,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     await linkStartedSession(ctx, userId, conversationId, opts);
 
     const daemonType = fromConvexAgentType(agentType);
-    // Per-session model/effort (validated against the shared contract; "default"
-    // = omit). Stamped on the conversation so the badge is right from t=0 — the
-    // rollup confirms/corrects from the first turn's switch echo or model field.
-    const modelOpt = opts.model ? findModelOption(agentType, opts.model) : undefined;
-    const effortOk = opts.effort && AGENT_MODEL_CONFIG[modelAgentKey(agentType)]?.efforts.includes(opts.effort);
-    const requestedModel = modelOpt?.cliAlias ? modelOpt.key : undefined;
-    if (requestedModel || effortOk) {
-      await ctx.db.patch(conversationId, {
-        ...(requestedModel ? { model: daemonType === "claude" ? `claude-${requestedModel}` : requestedModel } : {}),
-        ...(effortOk ? { effort: opts.effort } : {}),
-      });
-    }
+    // Per-session model/effort, stamped on the row and passed to the start.
+    const launch = await stampLaunchModel(ctx, conversationId, agentType, opts);
     // A cloud session starts nowhere yet: the browser cannot SSH, so an online
     // local daemon prepares the host (wake, refresh the checkout, acquire a
     // worktree) and then places the row, and placement is what enqueues the
@@ -1532,8 +1530,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       // surfaces, e.g. mobile). target_picked false is the picker's untouched default, which the work queue does not
       // pin to; an older tab sends none, a pin as before.
       ...(opts.target_device_id ? { targetDeviceId: opts.target_device_id, ...(opts.target_picked === false ? { targetIsDefault: true } : {}) } : {}),
-      ...(requestedModel ? { model: requestedModel } : {}),
-      ...(effortOk ? { effort: opts.effort } : {}),
+      ...launch,
       ...(opts.stable_mode ? { stableMode: opts.stable_mode } : {}),
       ...(opts.stable_exclude?.length ? { stableExclude: opts.stable_exclude } : {}),
       ...(asDef.definition ? { definition: asDef.definition } : {}),

@@ -31,7 +31,7 @@ import { localAgentTypeOf, findModelOption, deviceDisplayName, formatMachineSwit
   deviceWakesOnUse,
   posixRepoBasename,
 } from "@codecast/shared/contracts";
-import { isTeamMachineFor, listTeamMachines, resolveSessionLaunchDevice, retainSessionCreator, teammateCloudHost, claudeProfileStart } from "./sessionLaunch";
+import { isTeamMachineFor, listTeamMachines, resolveSessionLaunchDevice, retainSessionCreator, teammateCloudHost, claudeProfileStart, enqueueTargetedResume, requireClaudeProfileOn } from "./sessionLaunch";
 import { notifySessionExecutionTaken } from "./sessionAssignmentNotifications";
 import { releasePreviousOwner } from "./sessionRelease";
 import { cloudPlacementNeeded, findSharedCheckoutOccupant, parkOnCloudHost, unparkForMove } from "./cloudPlacement";
@@ -318,7 +318,11 @@ export async function enqueueStartSession(
     }
   }
 
-  const args: Record<string, any> = { agent_type: opts.agentType, conversation_id: opts.conversationId, ...profiled?.args };
+  const args: Record<string, any> = {
+    agent_type: opts.agentType,
+    conversation_id: opts.conversationId,
+    ...profiled?.args,
+  };
   if (projectPath) args.project_path = projectPath;
   if (opts.sessionId) args.session_id = opts.sessionId;
   if (opts.isolated) args.isolated = true;
@@ -519,6 +523,7 @@ export async function performMoveSessionToDevice(
     const occupant = await findSharedCheckoutOccupant(ctx, userId, args.owner_device_id, { projectPath: args.project_path, excludeId: args.conversation_id.toString(), sharedWith: args.shared_with, merging: true });
     if (occupant) throw new Error(checkoutInUseMessage(args.project_path, occupant));
   }
+  requireClaudeProfileOn(conv, dest);
 
   await ctx.db.patch(args.conversation_id, {
     owner_device_id: args.owner_device_id,
@@ -561,26 +566,6 @@ export async function performMoveSessionToDevice(
     newDeviceId: args.owner_device_id,
   });
   return { ok: true, command_id: commandId, owner_device_id: args.owner_device_id };
-}
-
-/**
- * Resume a session on one device. Targeted, so only that daemon acts:
- * untargeted, every daemon of the user's fetched it and had to decline via
- * the owner guard.
- */
-export async function enqueueTargetedResume(ctx: { db: any }, userId: Id<"users">, conv: any, deviceId: string, projectPath: string | undefined): Promise<string> {
-  return await ctx.db.insert("daemon_commands", {
-    user_id: userId,
-    command: "resume_session" as const,
-    args: JSON.stringify({
-      session_id: conv.session_id,
-      agent_type: localAgentTypeOf(conv.agent_type),
-      conversation_id: conv._id,
-      project_path: projectPath,
-    }),
-    created_at: Date.now(),
-    target_device_id: deviceId,
-  });
 }
 
 export const moveSessionToDevice = mutation({
@@ -640,6 +625,7 @@ export const moveToRemote = mutation({
       : online.find((d: any) => d.is_remote && !isReservedDevice(d)) ??
         [...devices].sort(mostRecent).find((d: any) => d.is_remote && !isReservedDevice(d));
     if (!dest) throw new Error("No destination device (provision one: cast browser hosts provision)");
+    requireClaudeProfileOn(conv, dest);
     // Early refusal, before a command is queued: the move would land in the
     // destination's main checkout of this repo, which a shared session may hold.
     if (conv.project_path && dest.is_remote) {
@@ -711,6 +697,7 @@ export async function performReassignToDevice(
     });
   }
 
+  requireClaudeProfileOn(conv, device);
   const queued = await startQueuedOn(ctx, args.conversation_id, args.device_id, { requestId: args.request_id });
   if (queued) return { ok: true, command_id: queued.commandId, device_id: args.device_id, label: device.label };
 
@@ -881,6 +868,7 @@ export async function performReparentSessionToDevice(
   assertNotRegisterOnly(conv);
   const device = await resolveSessionLaunchDevice(ctx, userId, args.device_id);
   if (!device) throw new Error("Unknown device: choose one of your machines or one your team shares");
+  requireClaudeProfileOn(conv, device);
   const pinned = await templateMoveRefusal(ctx, conv, args.device_id);
   if (pinned) throw new Error(`This session can't move: ${pinned}`);
   // Whose daemon and account the session runs under after the move.
@@ -2094,6 +2082,7 @@ export const setConversationOwner = mutation({
     const device = args.owner_device_id
       ? await ownDevice(ctx, userId, args.owner_device_id)
       : null;
+    if (args.owner_device_id) requireClaudeProfileOn(conv, device);
     await ctx.db.patch(args.conversation_id, {
       owner_device_id: args.owner_device_id,
       ...(await unparkForMove(ctx, conv, device)),

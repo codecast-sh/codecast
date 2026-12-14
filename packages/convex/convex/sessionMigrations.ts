@@ -47,7 +47,8 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
 import { Id } from "./_generated/dataModel";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
-import { enqueueTargetedResume, findPullableConversation, performMoveSessionToDevice, performReassignToDevice } from "./devices";
+import { findPullableConversation, performMoveSessionToDevice, performReassignToDevice } from "./devices";
+import { claudeProfileMoveRefusal, enqueueTargetedResume } from "./sessionLaunch";
 import { templateHostOf } from "./lib/templateHost";
 export { templateHostOf };
 import { findSharedCheckoutOccupant } from "./cloudPlacement";
@@ -612,6 +613,8 @@ export async function performBeginSession(
   const owner = conv.owner_device_id ? devices.find((d: any) => d.device_id === conv.owner_device_id) : undefined;
   const target = devices.find((d: any) => d.device_id === row.to_device_id);
   if (!target) return fail("the destination device is no longer registered");
+  const profileRefusal = claudeProfileMoveRefusal(conv, target);
+  if (profileRefusal) return fail(profileRefusal);
   // The direction was decided at planning time; refuse if the world moved.
   if (row.direction === "to_cloud" && owner?.is_remote) return fail("the session is already on a cloud host");
   if (row.direction === "to_local" && !owner?.is_remote) return fail("the session is no longer on a cloud host");

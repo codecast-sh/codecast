@@ -14,7 +14,7 @@ import { checkoutInUseMessage, deviceDisplayName, fireAndForgetBirthFields, from
 import { resolveDefinitionFor } from "./agentDefinitions";
 import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant, resolveCloudDevice } from "./cloudPlacement";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
-import { listTeamMachines, retainSessionCreator, sessionLaunchRunner } from "./sessionLaunch";
+import { listTeamMachines, refuseClaudeProfileHandoff, retainSessionCreator, sessionLaunchRunner } from "./sessionLaunch";
 import { listSessionOwnerIds, ownersModelOn, ownPeerByItsSpawnersHuman } from "./sessionOwners";
 import { actsForRole } from "@codecast/shared/contracts/sessionOwners";
 import { roleOfConversation } from "./lib/actor";
@@ -506,6 +506,7 @@ export const createSessionFromCli = mutation({
       prompt: args.prompt,
       isolated: args.isolated,
     });
+    refuseClaudeProfileHandoff(handoffFrom, asDef.agentType ?? args.agent_type);
 
     let targetDeviceId: string | null = null;
     let targetIsDefault = false;
