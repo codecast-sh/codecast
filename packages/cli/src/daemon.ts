@@ -79,7 +79,8 @@ import { TurnClaimLedger, TurnClaimRecovery, awaitingResume, claimTransition, ty
 import { daemonSupportedOnPlatform, WINDOWS_DAEMON_UNSUPPORTED_MESSAGE, wslDistroName } from "./windowsSupport.js";
 import { RecursiveWatcher } from "./recursiveWatcher.js";
 import { SessionWatcher, type SessionEvent } from "./sessionWatcher.js";
-import { claudeProjectsDirs } from "./claudeConfigDirs.js";
+import { claudeProjectsDirs, redactClaudeProfileDirs } from "./claudeConfigDirs.js";
+import { claudeProfileLaunchFor, claudeProfileModelArgs, claudeProfileModelFlag, claudeProfileProblem, claudeProfileProjectsDir, claudeProfileRefused, claudeTranscriptAt, conversationClaudeProfile, keepsProfileCopy, requestedClaudeProfile, type ClaudeProfileChoice } from "./claudeProfileLaunch.js";
 import { walkFiles, walkEntryBatches, walkDirsSync, type WalkEntry, type WalkFile, type WalkOptions } from "./fsWalk.js";
 import { ensureModelInventoryFresh, pendingModelInventoryPayload, markModelInventorySent } from "./modelInventory.js";
 import { ensureClaudeProfileInventoryFresh, pendingClaudeProfileInventoryPayload, markClaudeProfileInventorySent } from "./claudeProfileInventory.js";
@@ -3549,7 +3550,8 @@ function shouldUploadLog(level: LogLevel): boolean {
 
 function enqueueRemoteLog(entry: RemoteLog): void {
   if (!shouldUploadLog(entry.level)) return;
-  remoteLogQueue.push(entry);
+  if (entry.metadata?.stack) entry.metadata = { ...entry.metadata, stack: redactClaudeProfileDirs(entry.metadata.stack) };
+  remoteLogQueue.push({ ...entry, message: redactClaudeProfileDirs(entry.message) });
   if (remoteLogQueue.length > MAX_LOG_QUEUE_SIZE) {
     remoteLogQueue.shift();
   }
@@ -3587,6 +3589,7 @@ function scheduleLogFlush(): void {
 
 function log(message: string, level: LogLevel = "info", metadata?: RemoteLog["metadata"]): void {
   if (level === "debug" && !DEBUG_LOG_ENABLED) return;
+  message = redactClaudeProfileDirs(message);
   const timestamp = new Date().toISOString();
   const levelTag = level === "info" ? "" : `[${level.toUpperCase()}] `;
   const line = `[${timestamp}] ${levelTag}${message}\n`;
@@ -4218,7 +4221,7 @@ async function postCommandResult(siteUrl: string, apiToken: string, commandId: s
   await fetch(`${siteUrl}/cli/command-result`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ api_token: apiToken, command_id: commandId, result, error }),
+    body: JSON.stringify({ api_token: apiToken, command_id: commandId, result, error: error && redactClaudeProfileDirs(error) }),
   });
 }
 
@@ -6325,6 +6328,7 @@ async function startClaudeSdkSession(o: {
   account?: string;
   /** The machine chose `account` (cc_account_auto), so a spent account yields (chooseLaunchAccount). */
   accountPinBy?: "machine";
+  claudeProfile?: ClaudeProfileChoice;
   /** Where Claude wrote this session, when it already did (found by id, not guessed from cwd). */
   transcriptPath?: string;
   steps?: ReturnType<typeof stepTimer>;
@@ -6336,7 +6340,8 @@ async function startClaudeSdkSession(o: {
     conversationId: o.conversationId,
     sessionId: o.sessionId,
     // A start that names a session Claude already wrote continues it.
-    resume: !!o.transcriptPath || fs.existsSync(path.join(process.env.HOME || "", ".claude", "projects", claudeProjectDirName(o.cwd), `${o.sessionId}.jsonl`)),
+    resume: !!o.transcriptPath || fs.existsSync(claudeTranscriptAt(claudeProjectDirName(o.cwd), o.sessionId)),
+    ...(o.claudeProfile ? { claudeProfile: { id: o.claudeProfile.id, model: o.claudeProfile.model } } : {}),
     cwd: o.cwd,
     executable: o.binary,
     args: [...o.binaryArgs, ...(definition?.args ?? [])],
@@ -6410,6 +6415,8 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
   if (transcript && transcript.agentType !== "claude" && transcript.agentType !== "grok") return { error: `A ${transcript.agentType} session has no direct backend` };
   const config = readConfig() ?? {};
   const binary = launchBinary(agent, { warn: log });
+  const profileProblem = agent === "claude" ? await claudeProfileProblem(syncServiceRef, conversationId) : undefined;
+  if (profileProblem) return { error: profileProblem };
   // The mode the session runs in now, read before the old backend stops: the
   // resume on the other side keeps it (a person who moved a session out of
   // bypass must not get bypass back by switching backends).
@@ -6456,8 +6463,10 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
     },
     startSdk: async () => {
       if (agent === "grok") return startGrokDirectSession({ conversationId, sessionId, cwd: cwd!, ...(permissionMode && { permissionMode }) });
+      const profile = await conversationClaudeProfile(syncServiceRef, conversationId);
       const { binaryArgs } = buildLaunchArgs({
         agentType: "claude",
+        modelAlias: profile ? claudeProfileModelArgs(transcript?.path, profile.model)[1] : undefined,
         configuredArgs: getConfiguredAgentArgs("claude", config),
         permFlags: claudePermissionFlagsFor(permissionMode, config),
         defaultFlags: getDefaultParamFlags("claude", config),
@@ -6473,7 +6482,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
         binaryArgs: sanitizeBinaryArgs(binaryArgs),
         stableEnvVars: /^[a-z0-9]+$/i.test(conversationId) ? { [STABLE_ENV_CONVERSATION_ID]: conversationId } : {},
         launchToken: launchTokenLedger().issue(`cc-claude-${conversationId.slice(-12)}`, sessionId),
-        account: pin?.cc_account ?? undefined,
+        account: pin?.cc_account ?? undefined, claudeProfile: profile ?? undefined,
         ...(pin?.cc_account_auto ? { accountPinBy: "machine" as const } : {}),
         transcriptPath: transcript?.agentType === "claude" ? transcript.path : undefined,
       });
@@ -7735,6 +7744,8 @@ async function executeRemoteCommand(
 
         // Before the old backend is torn down or a worktree made, so a refused start leaves both as they were.
         if ((error = await refuseMissingAgent(agentType, "start_session", conversationId))) break;
+        // A provider profile that is not on this machine throws here, with the running backend untouched.
+        const claudeProfile = agentType === "claude" ? await claudeProfileLaunchFor(syncServiceRef, conversationId, requestedClaudeProfile(parsed)) : null;
         // One backend per conversation. A cross-agent reconfigure (Codex<->Claude)
         // or a same-agent restart enqueues a fresh start_session; tear down whatever
         // backend is currently bound BEFORE spawning so the prior agent's app-server
@@ -7796,7 +7807,7 @@ async function executeRemoteCommand(
           configuredArgs: getConfiguredAgentArgs(agentType, config),
           permFlags: getPermissionFlags(agentType, config),
           defaultFlags: getDefaultParamFlags(agentType as AgentClientId, config),
-          modelAlias: requestedModelOpt?.cliAlias,
+          modelAlias: claudeProfile ? claudeProfile.model : requestedModelOpt?.cliAlias,
           requestedEffort,
           assignedClaudeSessionId,
           hasCodexPermissionMode: !!config.agent_permission_modes?.codex,
@@ -7854,7 +7865,7 @@ async function executeRemoteCommand(
         // the launch falls back to the keychain login — which the OAuth refresh
         // gate must then treat as held. Attribute what runs, not what was asked.
         const { prefix: accountPrefix, account: launchedAccount } = agentType === "claude"
-          ? launchAccountPrefix(requestedAccount, log, { pinBy: parsed.cc_account_auto === true ? "machine" : "person" })
+          ? claudeProfile ?? launchAccountPrefix(requestedAccount, log, { pinBy: parsed.cc_account_auto === true ? "machine" : "person" })
           : { prefix: "", account: undefined };
         // Launch through the disclaim wrapper so the agent is TCC
         // self-responsible: privacy prompts name the agent (its own signed
@@ -7989,7 +8000,7 @@ async function executeRemoteCommand(
                 portIndex: worktreeResult?.portIndex,
                 stableEnvVars,
                 launchToken,
-                account: requestedAccount,
+                account: requestedAccount, claudeProfile: claudeProfile ?? undefined,
                 ...(parsed.cc_account_auto === true ? { accountPinBy: "machine" as const } : {}),
                 steps: startSteps,
               });
@@ -8060,7 +8071,7 @@ async function executeRemoteCommand(
           if (launchPrompt && conversationId && assignedClaudeSessionId) {
             carryLaunchPrompt(launchPrompt.messageId, {
               conversationId, tmuxSession, projectPath: cwd, sessionId: assignedClaudeSessionId,
-              transcript: path.join(process.env.HOME || "", ".claude", "projects", claudeProjectDirName(cwd), `${assignedClaudeSessionId}.jsonl`),
+              transcript: path.join(claudeProfile?.projectsDir ?? path.join(process.env.HOME || "", ".claude", "projects"), claudeProjectDirName(cwd), `${assignedClaudeSessionId}.jsonl`),
             }, launchPrompt.text);
           }
           await typeIntoPane(tmuxSession, cmdText);
@@ -9009,6 +9020,7 @@ async function executeRemoteCommand(
         const resumeAgentType: AgentClientId | undefined =
           normalizedResumeAgent === "claude" ? undefined : normalizedResumeAgent;
         if (resumeAgentType === undefined && (error = await refuseMissingAgent("claude", "resume_session", conversationId))) break;
+        if (resumeAgentType === undefined && (error = await claudeProfileProblem(syncServiceRef, conversationId))) break;
         // Skip if a resume is already in flight for this session. An in-place
         // agent switch must not join that promise: it is the OLD agent, and
         // adopting it would silently no-op the switch.
@@ -9077,7 +9089,7 @@ async function executeRemoteCommand(
                   } else {
                     let reconJsonl: string;
                     ({ jsonl: reconJsonl, sessionId: newSessionId } = generateClaudeCodeJsonl(exportData, { tailMessages, cwd }));
-                    ({ filePath: reconFilePath } = writeClaudeCodeSession(reconJsonl, newSessionId, cwd));
+                    ({ filePath: reconFilePath } = writeClaudeCodeSession(reconJsonl, newSessionId, cwd, await claudeProfileProjectsDir(syncServiceRef, conversationId)));
                   }
                   if (reconFilePath) setPosition(reconFilePath, fs.statSync(reconFilePath).size);
                   rebindConversationSession(sessionId, newSessionId, conversationId, cwd);
@@ -9487,7 +9499,7 @@ async function executeRemoteCommand(
                   const TOKEN_BUDGET = CLAUDE_AUTO_TRIM_TARGET_TOKENS;
                   const tailMessages = chooseClaudeTailMessagesForTokenBudget(exportData, TOKEN_BUDGET);
                   ({ jsonl: reconJsonl, sessionId: newSessionId } = generateClaudeCodeJsonl(exportData, { tailMessages, sessionId, cwd }));
-                  ({ filePath: reconFilePath } = writeClaudeCodeSession(reconJsonl, newSessionId, cwd));
+                  ({ filePath: reconFilePath } = writeClaudeCodeSession(reconJsonl, newSessionId, cwd, await claudeProfileProjectsDir(syncServiceRef, conversationId)));
                 }
                 if (reconFilePath) setPosition(reconFilePath, fs.statSync(reconFilePath).size);
                 log(`[REMOTE] Reconstituted ${reconAgent} JSONL for ${sessionId.slice(0, 8)} (${exportData.messages.length} msgs)`);
@@ -9560,8 +9572,8 @@ async function executeRemoteCommand(
             const blankSessionId = blankAgentType === "claude" ? randomUUID() : undefined;
             const safeBlankArgs = sanitizeBinaryArgs(buildBlankLaunchArgs(blankAgentType, config, blankSessionId));
             // Same account rule as every other Claude launch (blankLaunchAccount).
-            const blankAccount = blankAgentType === "claude" ? await blankLaunchAccount(conversationId) : { prefix: "" as string, account: undefined as string | undefined };
-            const blankCmdText = `${blankAccount.prefix}${AGENT_ENV_SCRUB}${launchTokenEnv(launchTokenLedger().issue(tmuxSession, blankSessionId))} ${[blankBinary, ...safeBlankArgs].join(" ")}${await replyStreamFragment(blankAgentType, getAgentArgs(config, "claude") ?? "")}`;
+            const blankAccount = blankAgentType === "claude" ? await blankLaunchAccount(conversationId) : { prefix: "" as string, account: undefined as string | undefined, model: undefined };
+            const blankCmdText = `${blankAccount.prefix}${AGENT_ENV_SCRUB}${launchTokenEnv(launchTokenLedger().issue(tmuxSession, blankSessionId))} ${[blankBinary, ...safeBlankArgs, ...claudeProfileModelArgs(undefined, blankAccount.model)].join(" ")}${await replyStreamFragment(blankAgentType, getAgentArgs(config, "claude") ?? "")}`;
             try {
               await tmuxExec(["new-session", "-d", ...TMUX_SIZE_ARGS, "-s", tmuxSession, "-c", cwd], { timeout: 5000 });
               // Tag like the other creation paths so this session is discoverable
@@ -26295,7 +26307,7 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
         return resumeInFlight.get(sessionId) === promise ? out : "superseded";
       },
     };
-    const resumed = await (resumeInnerForTests ?? autoResumeSessionInner)(sessionId, content, titleCache, cwdOverride, conversationId, agentTypeHint, resumeOpts);
+    const resumed = await (resumeInnerForTests ?? autoResumeSessionInner)(sessionId, content, titleCache, cwdOverride, conversationId, agentTypeHint, resumeOpts).catch((err) => claudeProfileRefused(err, logDelivery));
     if (resumed && resumeInFlight.get(sessionId) === promise) clearHibernationPark(sessionId, conversationId);
     return resumed;
   });
@@ -26573,6 +26585,8 @@ export async function buildClaudeResumeCommand(a: {
   );
   let resumeId = sessionId;
   let resumeJsonlPath = jsonlPath;
+  // Resolved before the relocation: a profile session's transcript belongs in the profile's own dir.
+  const profile = await claudeProfileLaunchFor(syncServiceRef, conversationId);
   try {
     const rewrite = rewriteSubagentJsonlToUuid(sessionId, jsonlPath);
     if (rewrite.rewrote) {
@@ -26604,9 +26618,10 @@ export async function buildClaudeResumeCommand(a: {
   try {
     const resumeFile = findSessionFile(resumeId);
     if (resumeFile) {
-      const cwdProjectDir = path.join(process.env.HOME || "", ".claude", "projects", claudeProjectDirName(cwd));
+      const cwdProjectDir = path.join(profile?.projectsDir ?? path.join(process.env.HOME || "", ".claude", "projects"), claudeProjectDirName(cwd));
       const desiredPath = path.join(cwdProjectDir, `${resumeId}.jsonl`);
-      if (path.resolve(resumeFile.path) !== path.resolve(desiredPath)) {
+      if (keepsProfileCopy(profile, desiredPath, resumeFile.path)) resumeJsonlPath = desiredPath;
+      else if (path.resolve(resumeFile.path) !== path.resolve(desiredPath)) {
         fs.mkdirSync(cwdProjectDir, { recursive: true });
         fs.copyFileSync(resumeFile.path, desiredPath);
         log(`Relocated session ${resumeId.slice(0, 8)} JSONL into resume cwd dir (${cwd})`);
@@ -26620,7 +26635,7 @@ export async function buildClaudeResumeCommand(a: {
   // window read above — the first assistant line (where the model field first
   // appears) can sit well past it. Reads the UUID copy when one was made:
   // the fork-artifact source is deleted above.
-  const modelFlag = resumeModelFlagFromFile(resumeJsonlPath, extraFlags);
+  const modelFlag = profile ? claudeProfileModelFlag(resumeJsonlPath, profile.model, extraFlags) : resumeModelFlagFromFile(resumeJsonlPath, extraFlags);
   // Effort twin: transcript switch echoes win; else the conversation row
   // (a session launched with --effort that never switched in-session leaves
   // no transcript trace, so without this a restart silently drops it).
@@ -26652,13 +26667,13 @@ export async function buildClaudeResumeCommand(a: {
   // resume lands on the keychain login after all — and then it DOES hold the
   // credential the refresh gate protects. Attribute what happens, not what
   // was asked for.
-  const { prefix: resumeAccountPrefix, account: resumeAccount } = launchAccountPrefix(pinnedAccount, log, { pinBy });
+  const { prefix: resumeAccountPrefix, account: resumeAccount } = profile ?? launchAccountPrefix(pinnedAccount, log, { pinBy });
   const replyStream = await replyStreamFragment("claude", getAgentArgs(config, "claude") ?? "");
   const resumeCmd = `${launchBinary("claude", { warn: log })} --resume ${resumeId}${modelFlag}${effortFlag}${extraFlags ? " " + extraFlags : ""}${replyStream}`;
   if (a.keychain) {
     // The active profile already runs on the keychain, so only another account is displaced.
-    const displacedAccount = resumeAccount !== undefined && resumeAccount !== activeProfileName() ? resumeAccount : undefined;
-    return { resumeCmd, resumeAccountPrefix: ACCOUNT_LAUNCH_UNSET, resumeAccount: undefined, displacedAccount };
+    const displacedAccount = !profile && resumeAccount !== undefined && resumeAccount !== activeProfileName() ? resumeAccount : undefined;
+    return { resumeCmd, resumeAccountPrefix: profile?.prefix ?? ACCOUNT_LAUNCH_UNSET, resumeAccount: undefined, displacedAccount };
   }
   return { resumeCmd, resumeAccountPrefix, resumeAccount };
 }
@@ -26794,13 +26809,13 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     const { fetchSessionForResume } = await import("./sessionTransfer.js");
     const home = process.env.HOME || os.homedir();
     const svc = syncServiceRef;
-    const fetchIt = () => fetchSessionForResume({
+    const fetchIt = async () => fetchSessionForResume({
       svc,
       conversationId,
       sessionId,
       deviceId: deviceId(),
       home,
-      projectsDir: path.join(home, ".claude", "projects"),
+      projectsDir: (await claudeProfileProjectsDir(svc, conversationId)) ?? path.join(home, ".claude", "projects"),
       localCwd: (recorded) => resolveResumeCwdOrRefuse({ recordedCwd: recorded, cwdOverride, conversationId }),
       bind: () => mapSessionToConversation(sessionId, conversationId),
       log: logDelivery,
@@ -26863,7 +26878,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
       } else {
         const tailMessages = chooseClaudeAutoTrim(data);
         ({ jsonl, sessionId: reconId } = generateClaudeCodeJsonl(data, { tailMessages, sessionId, cwd: reconCwd }));
-        result = writeClaudeCodeSession(jsonl, reconId, reconCwd);
+        result = writeClaudeCodeSession(jsonl, reconId, reconCwd, await claudeProfileProjectsDir(syncServiceRef, conversationId));
       }
       logDelivery(`Reconstituted ${sessionId.slice(0, 8)} (${data.messages.length} msgs)`);
       if (conversationId && reconId !== sessionId) {
@@ -27449,7 +27464,7 @@ async function repairAndResumeSession(
         }
 
         if (targetSessionId !== sessionId) {
-          const { filePath: repairFilePath } = writeClaudeCodeSession(jsonl, targetSessionId, projectPath);
+          const { filePath: repairFilePath } = writeClaudeCodeSession(jsonl, targetSessionId, projectPath, await claudeProfileProjectsDir(syncServiceRef, convId));
           setPosition(repairFilePath, fs.statSync(repairFilePath).size);
           rebindConversationSession(sessionId, targetSessionId, convId);
           if (titleCache[sessionId] && !titleCache[targetSessionId]) {
@@ -27479,7 +27494,7 @@ async function repairAndResumeSession(
           writeCodexSession(jsonl, sessionId, "rollout");
           log(`Wrote new Codex session file for ${sessionId.slice(0, 8)}`);
         } else {
-          const { filePath: repairFilePath } = writeClaudeCodeSession(jsonl, sessionId, projectPath);
+          const { filePath: repairFilePath } = writeClaudeCodeSession(jsonl, sessionId, projectPath, await claudeProfileProjectsDir(syncServiceRef, convId));
           setPosition(repairFilePath, fs.statSync(repairFilePath).size);
           log(`Wrote new session file for ${sessionId.slice(0, 8)}`);
         }
@@ -27717,7 +27732,10 @@ async function recoverBlankCodexForDelivery(
  *  answer for a parked row, else the raw row), else the launch profile after
  *  a token switch, else the keychain. Without this a token switched fleet
  *  quietly regrew sessions on the keychain login every time one lost its pane. */
-async function blankLaunchAccount(conversationId: string | undefined): Promise<{ prefix: string; account?: string }> {
+async function blankLaunchAccount(conversationId: string | undefined): Promise<{ prefix: string; account?: string; model?: string }> {
+  // A provider profile session runs on its own credentials and its own model, never on a Claude account.
+  const profile = await claudeProfileLaunchFor(syncServiceRef, conversationId);
+  if (profile) return profile;
   let pin: string | undefined;
   let pinBy: "person" | "machine" = "person";
   if (conversationId && syncServiceRef) {
@@ -27863,7 +27881,7 @@ async function startFreshSessionForDelivery(
   const safeBlankArgs = sanitizeBinaryArgs(buildBlankLaunchArgs("claude", config, blankSessionId));
   // Same account rule as every other Claude launch (blankLaunchAccount).
   const blankAccount = await blankLaunchAccount(conversationId);
-  const blankCmdText = `${blankAccount.prefix}${AGENT_ENV_SCRUB}${launchTokenEnv(launchTokenLedger().issue(tmuxSession, blankSessionId))} ${["claude", ...safeBlankArgs].join(" ")}${await replyStreamFragment("claude", getAgentArgs(config, "claude") ?? "")}`;
+  const blankCmdText = `${blankAccount.prefix}${AGENT_ENV_SCRUB}${launchTokenEnv(launchTokenLedger().issue(tmuxSession, blankSessionId))} ${["claude", ...safeBlankArgs, ...claudeProfileModelArgs(undefined, blankAccount.model)].join(" ")}${await replyStreamFragment("claude", getAgentArgs(config, "claude") ?? "")}`;
 
   // The lookups above took time; a start_session that arrived during them owns the launch.
   const raced = startedSessionTmux.get(conversationId);
@@ -27974,7 +27992,7 @@ async function materializeSession(
         } else {
           let jsonl: string;
           ({ jsonl, sessionId } = generateClaudeCodeJsonl(exportData, { tailMessages, sessionId: convSessionId, cwd: projectPath }));
-          ({ filePath: matFilePath } = writeClaudeCodeSession(jsonl, sessionId, projectPath));
+          ({ filePath: matFilePath } = writeClaudeCodeSession(jsonl, sessionId, projectPath, await claudeProfileProjectsDir(syncServiceRef, conversationId)));
         }
         setPosition(matFilePath, fs.statSync(matFilePath).size);
       }
@@ -33266,15 +33284,15 @@ async function main(): Promise<void> {
       return [cmd, ...prefixArgs];
     },
     // A Claude account pin is Claude's; a Grok host carries only its provider keys.
-    shellPrefix: (account, agent, pinBy) => agent === "grok"
+    shellPrefix: async (account, agent, pinBy, spec) => agent === "grok"
       ? providerKeySourcePrefix("grok", CONFIG_DIR)
-      : `${launchAccountPrefix(account, log, { pinBy }).prefix}${providerKeySourcePrefix("claude", CONFIG_DIR)}`,
+      : `${((spec?.claudeProfile ? await claudeProfileLaunchFor(syncServiceRef, spec.conversationId ?? undefined, spec.claudeProfile) : null) ?? launchAccountPrefix(account, log, { pinBy })).prefix}${providerKeySourcePrefix("claude", CONFIG_DIR)}`,
     activity: (convId, sessionId, a, launchToken) => {
       const spec = claudeSdkBackend?.specFor(convId);
       const cwd = spec?.cwd;
       const transcriptPath = spec?.agent === "grok"
         ? findSessionFile(sessionId, { staleOk: true })?.path
-        : claudeTranscriptFor(sessionId) ?? (cwd ? path.join(os.homedir(), ".claude", "projects", claudeProjectDirName(cwd), `${sessionId}.jsonl`) : undefined);
+        : claudeTranscriptFor(sessionId) ?? (cwd ? claudeTranscriptAt(claudeProjectDirName(cwd), sessionId) : undefined);
       hookStatusGate.deliver(sessionId, normalizeHookStatus({
         status: a.status,
         ts: a.ts,
@@ -33393,7 +33411,7 @@ async function main(): Promise<void> {
     mayResume: async (convId, sessionId, userInitiated) => !backendSwitchHeld(convId, sessionId) && resumeAllowed(sessionId, convId, userInitiated ? { userInitiated: true } : undefined),
     resumeCwd: async (convId, sessionId, cwd) => { const placed = await resolveResumeCwdOrRefuse({ recordedCwd: cwd, conversationId: convId }); return placed ? { cwd: placed } : { refused: await refuseResumeNoLocalCheckout(sessionId, convId, cwd) }; },
     transcriptExists: (sessionId, cwd, agent) => agent === "grok" ? findSessionFile(sessionId, { staleOk: true })?.agentType === "grok"
-      : !!claudeTranscriptFor(sessionId) || fs.existsSync(path.join(os.homedir(), ".claude", "projects", claudeProjectDirName(cwd), `${sessionId}.jsonl`)),
+      : !!claudeTranscriptFor(sessionId) || fs.existsSync(claudeTranscriptAt(claudeProjectDirName(cwd), sessionId)),
     // Grok records no delivery uuid, so a resend after a host death is decided by the host's own message-id dedupe alone.
     transcriptHas: async (sessionId, uuid) => {
       const file = claudeTranscriptFor(sessionId);
@@ -33414,11 +33432,11 @@ async function main(): Promise<void> {
       const cwd = claudeSdkBackend?.specFor(convId)?.cwd;
       if (cwd) void bindSdkSession(convId, sessionId, cwd).catch((err) => log(`[claude-sdk] rebind after resume failed: ${err instanceof Error ? err.message : String(err)}`));
     },
-    resumeModelEffort: (sessionId, cwd) => {
-      const file = claudeTranscriptFor(sessionId) ?? path.join(os.homedir(), ".claude", "projects", claudeProjectDirName(cwd), `${sessionId}.jsonl`);
+    resumeModelEffort: (sessionId, cwd, profile) => {
+      const file = claudeTranscriptFor(sessionId) ?? claudeTranscriptAt(claudeProjectDirName(cwd), sessionId);
       const split = (flag: string) => flag.trim() ? flag.trim().split(/\s+/).slice(0, 2) : [];
       try {
-        return { model: split(resumeModelFlagFromFile(file, "")), effort: split(resumeEffortFlagFromFile(file, "")) };
+        return { model: profile ? claudeProfileModelArgs(file, profile.model) : split(resumeModelFlagFromFile(file, "")), effort: split(resumeEffortFlagFromFile(file, "")) };
       } catch {
         return { model: [], effort: [] };
       }

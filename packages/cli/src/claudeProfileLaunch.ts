@@ -1,0 +1,201 @@
+// Launching Claude Code under a machine-local provider profile.
+//
+// The server knows a profile by id only. This turns the id into the profile's
+// config dir on this machine at every launch, so a session whose profile moved
+// or went away fails instead of running on the default account. Claude Code
+// reads the profile's own settings env from that dir: the endpoint, credentials
+// and model mapping are never read or forwarded here. The dir stays local. It is
+// written to a 0600 file the launch sources, so it is on no command line, in no
+// log or error, and in nothing sent to the server.
+
+import * as fs from "fs";
+import * as path from "path";
+import { isClaudeProviderModelId, isClaudeProviderProfileId } from "@codecast/shared/contracts/modelOptions";
+import { atomicWriteFile } from "./atomicWrite.js";
+import { FLEET_GATE_ACCOUNT } from "./ccAccounts.js";
+import { claudeProjectsDirs } from "./claudeConfigDirs.js";
+import { collectClaudeProviderProfileDirs } from "./claudeProfileInventory.js";
+import { defaultConfigDir } from "./config/configDir.js";
+import { STORE_OUTRANKING_ENV } from "./processEnv.js";
+import { claudeModelSwitchFromFile } from "./resumeCommand.js";
+import { watchNewClaudeConfigDirs } from "./sessionWatcher.js";
+
+/** A session's profile: its id, and the profile model picked at create. */
+export type ClaudeProfileChoice = { id: string; model?: string };
+
+export type ClaudeProfileLaunch = ClaudeProfileChoice & {
+  /** `<config dir>/projects`: where this session's transcripts live. */
+  projectsDir: string;
+  /** Put directly in front of the claude command. It ends in `&&`, so a
+   *  launch that cannot set the config dir starts nothing. */
+  prefix: string;
+  /** What the OAuth refresh gate records: the pane holds no Claude account's
+   *  grant, the same as one on the fleet store. */
+  account: string;
+};
+
+/** The server calls this needs, as SyncService has them. */
+export type ClaudeProfileServer = {
+  getProjectInfo?: (conversationId: string) => Promise<{ claude_profile?: string | null; claude_profile_model?: string | null } | null>;
+  setSessionError?: (conversationId: string, error?: string) => Promise<void>;
+} | null | undefined;
+
+/** The message names the id and nothing about the machine. */
+export class ClaudeProfileUnavailableError extends Error {
+  constructor(profileId: string) {
+    const named = isClaudeProviderProfileId(profileId) ? ` "${profileId}"` : "";
+    super(`Claude provider profile${named} is not on this machine. Restore it, or start a new session.`);
+    this.name = "ClaudeProfileUnavailableError";
+  }
+}
+
+// The config dir outranks none of these: an inherited Claude login or key would
+// be sent to the profile's endpoint, and CODECAST_CC_ACCOUNT would report the
+// session under a Claude account it does not run on.
+const INHERITED_ACCOUNT_ENV = [...STORE_OUTRANKING_ENV, "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CODECAST_CC_ACCOUNT"];
+
+const MEMO_FILE = "claude-profile-sessions.json";
+const MEMO_LIMIT = 500;
+
+function readMemo(): Record<string, ClaudeProfileChoice> {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(defaultConfigDir(), MEMO_FILE), "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function remember(conversationId: string, choice: ClaudeProfileChoice): void {
+  const { [conversationId]: _old, ...rest } = readMemo();
+  const entries = [...Object.entries(rest), [conversationId, choice] as const].slice(-MEMO_LIMIT);
+  atomicWriteFile(path.join(defaultConfigDir(), MEMO_FILE), JSON.stringify(Object.fromEntries(entries)), { mode: 0o600 });
+}
+
+/** The profile a conversation runs under, or null. The server row is the
+ *  record. This machine's memo covers a row it could not read, so a failed read
+ *  never turns a profile session into a default account one. */
+export async function conversationClaudeProfile(server: ClaudeProfileServer, conversationId: string | undefined): Promise<ClaudeProfileChoice | null> {
+  if (!conversationId) return null;
+  const row = await server?.getProjectInfo?.(conversationId).catch(() => null);
+  if (row?.claude_profile) return { id: row.claude_profile, model: row.claude_profile_model ?? undefined };
+  return readMemo()[conversationId] ?? null;
+}
+
+/** The launch for profile `id`, from this machine's disk as it is now. Throws
+ *  ClaudeProfileUnavailableError when no profile of that id is here. */
+export async function claudeProfileLaunch(choice: ClaudeProfileChoice): Promise<ClaudeProfileLaunch> {
+  const found = (await collectClaudeProviderProfileDirs(undefined, { fresh: true })).find((p) => p.profile.id === choice.id);
+  if (!found) throw new ClaudeProfileUnavailableError(choice.id);
+  fs.mkdirSync(defaultConfigDir(), { recursive: true });
+  const envFile = path.join(defaultConfigDir(), `claude-profile-${found.profile.id}.sh`);
+  atomicWriteFile(envFile, `export CLAUDE_CONFIG_DIR=${shellQuote(found.dir)}\n`, { mode: 0o600 });
+  // A dir made since boot is watched from now, or this session would not sync.
+  watchNewClaudeConfigDirs();
+  return {
+    id: choice.id,
+    model: shellSafeModel(choice.model),
+    projectsDir: path.join(found.dir, "projects"),
+    prefix: `unset ${INHERITED_ACCOUNT_ENV.join(" ")}; . ${shellQuote(envFile)} && `,
+    account: FLEET_GATE_ACCOUNT,
+  };
+}
+
+/** The profile launch for a conversation, or null when it has no profile.
+ *  `requested` is what a start command carried (null when it named none), and
+ *  is left out to ask the conversation. A profile that cannot be launched is
+ *  reported on the session and thrown. */
+export async function claudeProfileLaunchFor(
+  server: ClaudeProfileServer,
+  conversationId: string | undefined,
+  requested?: ClaudeProfileChoice | null,
+): Promise<ClaudeProfileLaunch | null> {
+  const choice = requested !== undefined ? requested : await conversationClaudeProfile(server, conversationId);
+  if (!choice) return null;
+  try {
+    const launch = await claudeProfileLaunch(choice);
+    if (conversationId) remember(conversationId, { id: choice.id, model: choice.model });
+    return launch;
+  } catch (err) {
+    if (conversationId && err instanceof ClaudeProfileUnavailableError) await server?.setSessionError?.(conversationId, err.message);
+    throw err;
+  }
+}
+
+/** A preflight for a command that is about to stop or replace a running
+ *  session: the reason its profile cannot launch, or undefined. */
+export async function claudeProfileProblem(server: ClaudeProfileServer, conversationId: string | undefined): Promise<string | undefined> {
+  try {
+    await claudeProfileLaunchFor(server, conversationId);
+    return undefined;
+  } catch (err) {
+    if (err instanceof ClaudeProfileUnavailableError) return err.message;
+    throw err;
+  }
+}
+
+/** Where to write a transcript this machine builds for the conversation:
+ *  undefined (the default dir) unless it has a profile. */
+export async function claudeProfileProjectsDir(server: ClaudeProfileServer, conversationId: string | undefined): Promise<string | undefined> {
+  return (await claudeProfileLaunchFor(server, conversationId))?.projectsDir;
+}
+
+/** For a resume's catch: a profile that cannot launch is a failed resume (the
+ *  session already says why), anything else still throws. */
+export function claudeProfileRefused(err: unknown, log: (line: string) => void): false {
+  if (!(err instanceof ClaudeProfileUnavailableError)) throw err;
+  log(`Not resuming: ${err.message}`);
+  return false;
+}
+
+/** A session's transcript for a cwd slug, in whichever config dir holds it,
+ *  else where the default dir would put it. */
+export function claudeTranscriptAt(cwdSlug: string, sessionId: string): string {
+  const paths = claudeProjectsDirs().map((dir) => path.join(dir, cwdSlug, `${sessionId}.jsonl`));
+  return paths.find((p) => fs.existsSync(p)) ?? paths[0];
+}
+
+/** Whether a resume should keep the copy already in the profile's dir: one as
+ *  new as `source`, so a stale copy elsewhere never overwrites it. */
+export function keepsProfileCopy(profile: ClaudeProfileLaunch | null, copy: string, source: string): boolean {
+  try {
+    return !!profile && fs.statSync(copy).mtimeMs >= fs.statSync(source).mtimeMs;
+  } catch {
+    return false;
+  }
+}
+
+/** The profile a start_session command names, if it names one. */
+export function requestedClaudeProfile(args: { claude_profile?: unknown; model?: unknown }): ClaudeProfileChoice | null {
+  if (typeof args.claude_profile !== "string") return null;
+  return { id: args.claude_profile, model: typeof args.model === "string" ? args.model : undefined };
+}
+
+/**
+ * The --model argv of a resume under a profile. The last in-session /model
+ * switch wins ("default" means no flag), else the model picked at create. The
+ * assistant model names in the transcript are the provider's and are never
+ * turned into an alias, which the profile could map elsewhere.
+ */
+export function claudeProfileModelArgs(jsonlPath: string | undefined, model: string | undefined): string[] {
+  const switched = jsonlPath ? claudeModelSwitchFromFile(jsonlPath) : undefined;
+  const chosen = switched === "default" ? undefined : shellSafeModel(switched ?? model);
+  return chosen ? ["--model", chosen] : [];
+}
+
+/** claudeProfileModelArgs as the resume line's fragment. An explicit --model in
+ *  the configured flags wins, as on any resume. */
+export function claudeProfileModelFlag(jsonlPath: string, model: string | undefined, extraFlags: string): string {
+  if (/(^|\s)--model(\s|=)/.test(extraFlags)) return "";
+  return claudeProfileModelArgs(jsonlPath, model).map((arg) => ` ${arg}`).join("");
+}
+
+/** The model goes on a shell line unquoted, so only the contract's charset
+ *  passes, whatever the server or the memo holds. */
+function shellSafeModel(model: string | undefined): string | undefined {
+  return model && isClaudeProviderModelId(model) ? model : undefined;
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}

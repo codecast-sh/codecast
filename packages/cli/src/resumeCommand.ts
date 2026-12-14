@@ -534,6 +534,14 @@ function lastFlagFromFileWindows(jsonlPath: string, scan: (content: string) => s
   }
 }
 
+// The last in-session /model switch alone ("default" included), for a session
+// whose recorded model names say nothing about which --model to pass: a
+// provider profile maps aliases to its own models.
+const MODEL_SWITCH_RE = /<local-command-stdout>Set model to (?:(?:\\u001b|\x1b)\[\d+m|`)*(opus|sonnet|haiku|fable|default)/gi;
+export function claudeModelSwitchFromFile(jsonlPath: string): string | undefined {
+  return lastFlagFromFileWindows(jsonlPath, (content) => [...content.matchAll(MODEL_SWITCH_RE)].at(-1)?.[1].toLowerCase() ?? "") || undefined;
+}
+
 // Effort twin of claudeModelAlias/resumeModelFlag. Effort has NO per-message
 // field in the transcript — the only signals are the switch echoes: the
 // /effort command's "Set effort level to <x>" and the /model picker's

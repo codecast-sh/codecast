@@ -36,6 +36,15 @@ export declare interface SessionWatcher {
 // reconciliation and `cast status` judge a path exactly as this watcher does.
 export { isTestProjectDir, isWorkflowSnapshot, isWorkflowAgentTranscript, watchFilter, watchDirFilter } from "./syncScope.js";
 
+// Watchers that follow the discovered config dirs and are running.
+const following = new Set<SessionWatcher>();
+
+/** Watch a config dir that appeared since boot, now rather than at the next
+ *  restart: a launch under it would otherwise not sync. */
+export function watchNewClaudeConfigDirs(): void {
+  for (const watcher of following) void watcher.start();
+}
+
 // One recursive watch per Claude config dir's projects tree (claudeConfigDirs.ts):
 // ~/.claude/projects, plus every CLAUDE_CONFIG_DIR a person runs Claude Code
 // under. With no explicit roots, each start() asks again, so a config dir that
@@ -58,11 +67,13 @@ export class SessionWatcher extends EventEmitter {
    *  so boot can order work after it. Callers that do not care may ignore
    *  the promise; the watch itself is live as soon as this returns. */
   start(): Promise<void> {
-    if (this.watchers.length > 0) {
-      return this.whenPrimed();
-    }
+    // Called again, it watches only the dirs that have appeared since.
+    const before = this.watchers.length;
+    const watched = new Set(this.watchers.map((w) => w.root));
+    if (before > 0 && this.fixedRoots) return this.whenPrimed();
+    if (!this.fixedRoots) following.add(this);
 
-    for (const root of this.fixedRoots ?? claudeProjectsDirs()) {
+    for (const root of (this.fixedRoots ?? claudeProjectsDirs()).filter((r) => !watched.has(r))) {
       try {
         if (!fs.existsSync(root)) fs.mkdirSync(root, { recursive: true });
       } catch (err) {
@@ -88,8 +99,8 @@ export class SessionWatcher extends EventEmitter {
 
     // One "ready" for the whole set, once every root's watch is up.
     let pending = this.watchers.length;
-    for (const { watcher } of this.watchers) {
-      watcher.on("ready", () => { if (--pending === 0) this.emit("ready"); });
+    for (const { watcher } of this.watchers.slice(before)) {
+      if (before === 0) watcher.on("ready", () => { if (--pending === 0) this.emit("ready"); });
       watcher.start();
     }
     return this.whenPrimed();
@@ -117,6 +128,7 @@ export class SessionWatcher extends EventEmitter {
   }
 
   stop(): void {
+    following.delete(this);
     for (const { watcher } of this.watchers) watcher.stop();
     this.watchers = [];
   }

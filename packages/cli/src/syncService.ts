@@ -1,4 +1,5 @@
 import { ConvexHttpClient, ConvexClient } from "convex/browser";
+import { redactClaudeProfileDirs } from "./claudeConfigDirs.js";
 import { WriteBudgetBackoff, isWriteBudgetRefusal } from "./writeBudgetBackoff.js";
 import type { PermissionSource } from "./permissionHandler.js";
 import type { PermissionRuleRequest } from "@codecast/shared/contracts/permissionRules";
@@ -2221,7 +2222,7 @@ export class SyncService {
     }
   }
 
-  async getProjectInfo(conversationId: string): Promise<{ project_path: string | null; git_root: string | null; git_remote_url: string | null; effort: string | null; cc_account: string | null; cc_account_auto?: boolean; execution_protocol_state: string | null } | null> {
+  async getProjectInfo(conversationId: string): Promise<{ project_path: string | null; git_root: string | null; git_remote_url: string | null; effort: string | null; cc_account: string | null; cc_account_auto?: boolean; claude_profile?: string | null; claude_profile_model?: string | null; execution_protocol_state: string | null } | null> {
     try {
       return await this.guarded(async () => {
         const result = await this.client.query("conversations:getProjectInfo" as any, {
@@ -2234,7 +2235,7 @@ export class SyncService {
           git_root: result.git_root ?? null,
           git_remote_url: result.git_remote_url ?? null,
           effort: result.effort ?? null,
-          cc_account: result.cc_account ?? null,
+          cc_account: result.cc_account ?? null, claude_profile: result.claude_profile ?? null, claude_profile_model: result.claude_profile_model ?? null,
           ...(result.cc_account_auto === true ? { cc_account_auto: true } : {}),
           execution_protocol_state: result.execution_protocol_state ?? null,
         };
@@ -2412,7 +2413,7 @@ export class SyncService {
         "conversations:setSessionError" as any,
         {
           conversation_id: conversationId,
-          error,
+          error: error && redactClaudeProfileDirs(error),
           ...(opts.force ? { force: true } : {}),
           api_token: this.apiToken,
         }

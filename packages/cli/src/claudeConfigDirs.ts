@@ -92,10 +92,11 @@ export function claudeProjectsDirs(home: string = homeDir()): string[] {
 }
 
 /** claudeConfigDirs through fs.promises, sharing its cache, for callers that
- *  must not block the event loop (the daemon's background refreshes). */
-export async function claudeConfigDirsAsync(home: string = homeDir()): Promise<string[]> {
+ *  must not block the event loop (the daemon's background refreshes). `fresh`
+ *  reads the disk again, for a caller about to act on a dir. */
+export async function claudeConfigDirsAsync(home: string = homeDir(), opts: { fresh?: boolean } = {}): Promise<string[]> {
   const key = cacheKey(home);
-  let dirs = cachedDirs(key);
+  let dirs = opts.fresh ? null : cachedDirs(key);
   if (!dirs) {
     dirs = [defaultClaudeConfigDir(home), ...await discoverClaudeConfigDirsAsync(home, process.env.CLAUDE_CONFIG_DIR || undefined)];
     cache = { key, at: Date.now(), dirs };
@@ -111,4 +112,22 @@ export async function claudeProjectsDirsAsync(home: string = homeDir()): Promise
 /** Tests only: forget the cached answer. */
 export function resetClaudeConfigDirsCache(): void {
   cache = null;
+}
+
+// Provider profile config dirs never leave the machine. Daemon log lines and
+// error texts are uploaded, and a transcript path or an fs error would name one,
+// so every such text passes through here. Profile discovery registers the dirs.
+const profileDirs = new Map<string, string>();
+
+export function rememberClaudeProfileDir(dir: string, id: string): void {
+  profileDirs.set(dir, id);
+}
+
+/** `text` with each known profile dir replaced by the profile's id. */
+export function redactClaudeProfileDirs(text: string): string {
+  // Longest first, so a dir that extends another is not cut at the shorter one.
+  for (const [dir, id] of [...profileDirs].sort(([a], [b]) => b.length - a.length)) {
+    text = text.split(dir).join(`<claude-profile:${id}>`);
+  }
+  return text;
 }
