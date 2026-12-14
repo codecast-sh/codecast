@@ -119,6 +119,7 @@ import {
   WorkspaceUnresolved,
   otherWorkspacesWith,
   elsewhereHint,
+  noTeamMessage,
   type Workspace,
 } from "./resolveWorkspace.js";
 import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
@@ -14226,7 +14227,7 @@ roleGroup
   .option("--add <ref>", "project:<short id|id|title> or plan:<pl-N|id>; repeatable", collectRefs, [])
   .option("--remove <ref>", "project:<ref> or plan:<ref>; repeatable", collectRefs, [])
   .option("--leave-sessions", "With --add: the scope lands and the sessions in it stay with their owner (a role that gains scope otherwise takes over the host's sessions in it)")
-  .option("--team <name|id>", "Team workspace (default: this session's team, else the active workspace)")
+  .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (handle: string, options: any) => {
     if (!options.add.length && !options.remove.length) { console.error("Nothing to change: pass --add and/or --remove."); process.exit(1); }
@@ -14253,7 +14254,7 @@ roleGroup
   .option("--set <slug>", "The workflow slug: a shipped template (line, feature) or one you pushed")
   .option("--merge <on|off>", "The line's merge step (the-line.md L12): on, an approved branch merges into the default branch when checks pass, under the role's merge authority")
   .option("--per-day <n>", "With --merge on: grant (or reset) the merge authority's daily limit", parseInt)
-  .option("--team <name|id>", "Team workspace (default: this session's team, else the active workspace)")
+  .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (handle: string, options: any) => {
     const ws = await sessionWorkspace(options.team);
@@ -14382,7 +14383,7 @@ roleGroup
   .option("-C, --dir <path>", "Project directory the standing session runs in (default: current)")
   .option("--no-session", "Create the role only; start its session later with cast role provision")
   .option("--leave-sessions", "With --project or --plan: the sessions in the scope stay with their owner (the new role otherwise takes over the host's sessions in it)")
-  .option("--team <name|id>", "Team workspace (default: this session's team, else the active workspace)")
+  .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (name: string, options: any) => {
     const ws = await sessionWriteWorkspace(options.team);
@@ -14924,7 +14925,7 @@ org
   .alias("list")
   .description("Show the org tree for this session's team, else the active workspace: people and roles with their session counts")
   .option("--sessions", "Also list the sessions under each person and role")
-  .option("--team <name|id>", "Team workspace (default: this session's team, else the active workspace)")
+  .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (options: any) => {
     const ws = await sessionWorkspace(options.team);
@@ -14963,7 +14964,7 @@ org
   .command("show")
   .description("One role: its scope and every session under it")
   .argument("<role>", "Role short id (or-N), id, or @handle")
-  .option("--team <name|id>", "Team workspace (default: this session's team, else the active workspace)")
+  .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (ref: string, options: any) => {
     const ws = await sessionWorkspace(options.team);
@@ -14990,7 +14991,7 @@ org
 org
   .command("people")
   .description("Everyone in the workspace, one line each: title, what they look after, who they report to")
-  .option("--team <name|id>", "Team workspace (default: this session's team, else the active workspace)")
+  .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (options: any) => {
     const ws = await sessionWorkspace(options.team);
@@ -15014,7 +15015,7 @@ org
   .option("--focus <text>", stdinText("One line: what they look after (\"\" clears)"))
   .option("--labels <list>", "Comma separated labels, e.g. sales,design (\"\" clears)")
   .option("--about <text|->", "The long version in markdown: what they own, what to bring them and what not, how and when to reach them; - reads stdin (\"\" clears)")
-  .option("--team <name|id>", "Team workspace (default: this session's team, else the active workspace)")
+  .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (ref: string, options: any) => {
     const ws = await sessionWorkspace(options.team);
@@ -15042,7 +15043,7 @@ org
   .description("Create a role in this session's team, else the active workspace")
   .argument("<name>", "Display name, e.g. \"Head of Growth\"")
   .requiredOption("--handle <handle>", "Unique handle in the workspace: a-z, 0-9 and -, 2 to 32 chars")
-  .option("--team <name|id>", "Team workspace (default: this session's team, else the active workspace)")
+  .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace)")
   .option("--reports-to <target>", "A role (or-N or @handle) or a person (name, id, or me); default: you")
   .option("--charter <text>", stdinText("One or two sentences on what the role owns"))
   .option("--json", "Machine-readable output")
@@ -15060,7 +15061,7 @@ org
   .argument("<subject>", "A role (or-N or @handle), a person (@handle, name, or me), or a session (id or short id)")
   .requiredOption("--to <target>", "A role (or-N or @handle) or a person (name, id, or me). For a role or a person, a comma list sets everyone it reports to, all equal (the first is where the chart draws it); for a person, none clears it")
   .option("--note <text>", stdinText("A line the agent reads with the move, after the one that says who moved it and where its questions go now"))
-  .option("--team <name|id>", "Team workspace (default: this session's team, else the active workspace)")
+  .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (subject: string, options: any) => {
     const ws = await sessionWorkspace(options.team);
@@ -15086,7 +15087,7 @@ org
   .description("Retire a role; its area falls back to the role that covers it, else its sessions to their owners")
   .argument("<role>", "Role short id (or-N), id, or @handle")
   .option("--standing <keep|retire>", "The standing session: keep it running as a plain agent (default for the head of people) or retire it with the role")
-  .option("--team <name|id>", "Team workspace (default: this session's team, else the active workspace)")
+  .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (ref: string, options: any) => {
     const ws = await sessionWorkspace(options.team);
@@ -15102,7 +15103,7 @@ org
 org
   .command("reset")
   .description("Clear the org: retire every role with its session and triggers, return the sessions under them to their owners, and archive every proposal")
-  .option("--team <name|id>", "Team workspace (default: this session's team, else the active workspace; the confirmation names it)")
+  .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace; the confirmation names it)")
   .option("-y, --yes", "Skip the confirmation")
   .option("--json", "Machine-readable output")
   .action(async (options: any) => {
@@ -15131,7 +15132,7 @@ org
   .option("-n, --limit <n>", "Rows to print", "40")
   .option("--kind <kinds>", "Comma-separated kinds: session,task,plan,doc,artifact,decision,update,commit,run")
   .option("--cursor <cursor>", "Continue from a previous page's next_cursor")
-  .option("--team <name|id>", "Team workspace (default: this session's team, else the active workspace)")
+  .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (ref: string, options: any) => {
     const ws = await sessionWorkspace(options.team);
@@ -15220,7 +15221,7 @@ chat
   .action(async (options: any) => {
     // A read may default: resolved here rather than server-side so the CLI and
     // the web app answer "which workspace" from the same canonical pointer.
-    const ws = await sessionWorkspace(options.team);
+    const ws = await chatReadWorkspace(options.team);
     await requireWorkspaceFeature(ws, "chat");
     const result = await chatReadPost("/cli/chat/channels", workspaceArgs(ws));
     if (options.json) {
@@ -15265,7 +15266,7 @@ chat
   .command("new")
   .description("Create a channel")
   .argument("<name>", "Channel name (normalized to a slug)")
-  .option("--team <name|id>", "Team to create it in (default: this session's team, else your active team)")
+  .option("--team <name|id>", "Team to create it in (default: this session's team; a personal session must name one; else your active team)")
   .option("--topic <text>", stdinText("Channel topic"))
   .option("--community", "A public room on codecast.sh/community: anyone reads, every signed in user posts. Admins of the community team only")
   .option("--private", "Only its members see it. Add people from the app, roles and sessions with cast chat add")
@@ -15308,9 +15309,8 @@ chat
   .option("--team <name|id>", "Team whose #names resolve (default: this session's team, else your active team)")
   .option("--json", "Machine-readable output")
   .action(async (channel: string, agents: string[], options: any) => {
-    const ws = await sessionWorkspace(options.team);
     const result = await cliPost("/cli/chat/add-agents", {
-      channel_id: await resolveChatChannelId(channel, workspaceArgs(ws).team_id),
+      channel_id: await resolveChatChannelId(channel, await chatTeamFor(options.team, channel)),
       refs: agents.map(chatAgentRef),
     });
     if (options.json) {
@@ -15328,9 +15328,8 @@ chat
   .argument("<agent>", "@handle, or-N, a session short id, or this")
   .option("--team <name|id>", "Team whose #names resolve (default: this session's team, else your active team)")
   .action(async (channel: string, agent: string, options: any) => {
-    const ws = await sessionWorkspace(options.team);
     const result = await cliPost("/cli/chat/remove-agent", {
-      channel_id: await resolveChatChannelId(channel, workspaceArgs(ws).team_id),
+      channel_id: await resolveChatChannelId(channel, await chatTeamFor(options.team, channel)),
       ref: chatAgentRef(agent),
     });
     console.log(result.removed
@@ -15362,7 +15361,7 @@ chat
       console.error("Name what to read: cast chat read --channel <#name|@person|id>, or cast chat read --thread <root_id> for one thread");
       process.exit(1);
     }
-    const teamId = workspaceArgs(await sessionWorkspace(options.team)).team_id;
+    const teamId = await chatTeamFor(options.team, options.channel);
     if (options.channel.startsWith("@")) {
       // From inside a session, @person opens the session's own room with them,
       // unless its person let their sessions read their DMs (Settings, Agents):
@@ -15521,7 +15520,7 @@ chat
   .option("--team <name|id>", "Team whose #names and people resolve (default: this session's team, else your active team)")
   .option("--json", "Machine-readable output")
   .action(async (text: string, options: any) => {
-    const channelId = await resolveChatChannelId(options.channel, workspaceArgs(await sessionWorkspace(options.team)).team_id);
+    const channelId = await resolveChatChannelId(options.channel, await chatTeamFor(options.team, options.channel));
     await sendChatLine(channelId, text ?? "", options);
   });
 
@@ -15534,7 +15533,8 @@ chat
   .option("--team <name|id>", "Team the people are in (default: this session's team, else your active team)")
   .option("--json", "Machine-readable output")
   .action(async (people: string, text: string, options: any) => {
-    const room = await openChatDm(people, workspaceArgs(await sessionWorkspace(options.team)).team_id);
+    const handles = people.split(",").map((h) => `@${h.trim().replace(/^@/, "")}`).join(",");
+    const room = await openChatDm(people, await chatTeamFor(options.team, handles));
     if (!options.json) console.log(`${c.dim}to ${room.with.join(", ")}${c.reset}`);
     await sendChatLine(room.channel_id, text ?? "", options);
     const ref = people.split(",").map((h) => `@${h.trim().replace(/^@/, "")}`).join(",");
@@ -15616,7 +15616,7 @@ chat
   .action(async (query: string, options: any) => {
     // Scoped by the same canonical pointer as every other read, rather than by
     // whatever the server happens to think your active team is.
-    const ws = await sessionWorkspace(options.team);
+    const ws = await chatReadWorkspace(options.team);
     await requireWorkspaceFeature(ws, "chat");
     const result = await chatReadPost("/cli/chat/search", {
       q: query,
@@ -17200,10 +17200,43 @@ async function requireOrgFeatureHook(_group: Command, actionCommand: Command): P
   await requireWorkspaceFeature(await sessionWorkspace(typeof team === "string" ? team : undefined), "org");
 }
 
-/** Workspace for an org, role, anchor or chat read: --team, else the calling session's team, else the pointer (sessionTeamStamp). */
+/** Workspace for an org, role or anchor read: --team, else the calling session's own workspace (its team, or personal), else the pointer (sessionTeamStamp). */
 async function sessionWorkspace(team?: string) { return readWorkspace(team, team ? null : await sessionTeamStamp(tryCliPost, callingSession())); }
-/** The same default for a create or reset: --team, else the calling session's team, else the pointer. */
-async function sessionWriteWorkspace(team?: string, opts?: { teamRequired?: boolean }) { return writeWorkspace(team ?? workspaceArgs(await sessionWorkspace()).team_id, opts); }
+/** The same default for a create or reset. A personal session creates in personal, and a team-only create there names no team. */
+async function sessionWriteWorkspace(team?: string, opts: { teamRequired?: boolean } = {}): Promise<Workspace> {
+  if (team) return writeWorkspace(team, opts);
+  const ws = await sessionWorkspace();
+  if (ws.kind === "team") return writeWorkspace(ws.teamId, opts);
+  if (opts.teamRequired) {
+    console.error(noTeamMessage(await workspaceRoster()));
+    process.exit(1);
+  }
+  return ws;
+}
+/** Workspace for a chat read that names no room (channels, search). A personal session's workspace has no chat, so there it reads the pointer's team. */
+async function chatReadWorkspace(team?: string) {
+  const stamp = team ? null : await sessionTeamStamp(tryCliPost, callingSession());
+  return readWorkspace(team, stamp === "personal" ? null : stamp);
+}
+/** The team a chat command naming a room (`#name`, `@people`, an id) resolves it in: --team, else the session's team;
+ *  from a personal session, the one team holding what it names (chatTeam.ts); else the pointer. */
+async function chatTeamFor(team: string | undefined, ref: string): Promise<string | undefined> {
+  if (team) return workspaceArgs(await readWorkspace(team)).team_id;
+  const stamp = await sessionTeamStamp(tryCliPost, callingSession());
+  if (stamp === "personal") {
+    const { teamHoldingChatRef } = await import("./chatTeam.js");
+    const held = await teamHoldingChatRef(await workspaceRoster(), ref, {
+      channels: async (teamId) => (await cliPost("/cli/chat/channels", { team_id: teamId }, { throwOnError: true }))?.channels ?? [],
+      people: async (teamId) => (await cliPost("/cli/chat/people", { team_id: teamId }, { throwOnError: true }))?.people ?? [],
+    });
+    if (held && "error" in held) {
+      console.error(held.error);
+      process.exit(1);
+    }
+    if (held) return held.teamId;
+  }
+  return workspaceArgs(await readWorkspace(undefined, stamp === "personal" ? null : stamp)).team_id;
+}
 
 /** Workspace for a READ. Defaults through the canonical pointer. */
 async function readWorkspace(explicitTeam?: string, sessionStamp?: string | null): Promise<Workspace> {
