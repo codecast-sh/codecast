@@ -32,7 +32,7 @@
 // write (lib/priorityWrites).
 import { Fragment, memo, useCallback, useMemo, useState, type ReactNode } from 'react';
 import { ScrollView, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
-import { Stack, useRouter } from 'expo-router';
+import { useRouter } from 'expo-router';
 import Feather from '@expo/vector-icons/Feather';
 import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, Spacing, themedStyles, useTheme } from '@/constants/Theme';
@@ -59,6 +59,7 @@ import { ItemList } from '@/components/priorities/Items';
 import { PriorityGoalLine } from '@/components/priorities/PriorityGoalLine';
 import { OwnerFace, PrioritiesToolbar } from '@/components/priorities/PrioritiesToolbar';
 import { Legend } from '@/components/priorities/Legend';
+import { ScreenHeader } from '@/components/nav/ScreenHeader';
 import { PriorityHeading } from '@/components/priorities/PriorityHeading';
 import { PriorityFold } from '@/components/priorities/PriorityFold';
 import { HelpingOn } from '@/components/priorities/HelpingOn';
@@ -111,11 +112,13 @@ export default function PrioritiesScreen() {
   return <PrioritiesView rows={rows} history={history} now={now} />;
 }
 
-const legend = () => <Legend />;
-
-/** The screen's title, with the list's count beside it: everyone's active priorities shown, or "n of m" while anything narrows them. */
-function PrioritiesHeader({ count }: { count: string | number | null }) {
-  return <Stack.Screen options={{ title: count != null ? `Priorities · ${count}` : 'Priorities', headerRight: legend }} />;
+/** The screen's header, drawn as Tasks and Docs draw theirs (components/nav/ScreenHeader): the title with the list's count in its pill (everyone's active priorities shown, or "n of m" while anything narrows them), the legend's ⓘ, and the toolbar beneath. */
+function PrioritiesHeader({ count, children }: { count: string | number | null; children?: ReactNode }) {
+  return (
+    <ScreenHeader leading="back" title="Priorities" count={count} right={<Legend />} testID="priorities-header">
+      {children ? <RNView style={styles.toolbar}>{children}</RNView> : null}
+    </ScreenHeader>
+  );
 }
 
 function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: PriorityHistory | undefined; now: number }) {
@@ -200,8 +203,7 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
 
   return (
     <PriorityFiltersProvider value={filtering}>
-      <PrioritiesHeader count={narrowed ? `${counts.listed} of ${counts.total}` : listed} />
-      <ScrollView style={objectStyles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" testID="priorities-screen">
+      <PrioritiesHeader count={narrowed ? `${counts.listed} of ${counts.total}` : listed}>
         <PrioritiesToolbar
           controls={controls}
           view={view}
@@ -213,6 +215,8 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
           people={people}
           folds={items.some((i) => i.kind === 'heading') ? { allFolded: folds.allFolded, onToggle: folds.toggleAll } : undefined}
         />
+      </PrioritiesHeader>
+      <ScrollView style={objectStyles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" testID="priorities-screen">
         {/* Above the sections, whatever the filters leave of them: it reads only the hidden workspaces. */}
         <HelpingOn items={helping} />
         {allHidden ? (
@@ -339,6 +343,8 @@ const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, fa
 
 const styles = themedStyles((Theme) => StyleSheet.create({
   content: { paddingHorizontal: Spacing.lg, paddingTop: Spacing.sm, paddingBottom: 48 },
+  // The toolbar under the header's title row, on its surface, its faces on the content's edge.
+  toolbar: { paddingHorizontal: Spacing.lg, paddingBottom: 2, marginTop: -6 },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 10, backgroundColor: Theme.bg, padding: Spacing.xxl },
   centerText: { fontSize: 14, color: Theme.textMuted, textAlign: 'center' },
   control: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 16, borderRadius: 8, backgroundColor: Theme.bgAlt, borderWidth: StyleSheet.hairlineWidth, borderColor: Theme.borderLight },

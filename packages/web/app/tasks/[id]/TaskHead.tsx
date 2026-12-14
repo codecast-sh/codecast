@@ -229,6 +229,7 @@ export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isIn
       // The peek beside a list is part of the list's page: the list owns the way out.
       back={isInline ? false : undefined}
       crumbs={isInline ? null : undefined}
+      titleLine
       glyph={<StatusIcon className={`size-4 ${status.color}`} />}
       titleNode={edit.editing ? (
         <input
