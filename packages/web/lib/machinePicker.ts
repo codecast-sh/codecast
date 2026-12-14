@@ -46,13 +46,19 @@ export type MachineCandidate = {
 export const wakesOnUse = deviceWakesOnUse;
 
 /**
- * The machines a picker lists: every one still in service, plus the one this
- * session already runs on or has picked, so its chip still says where it is.
- * A dead VM or a cloud host whose instance is gone stays out of the row;
- * Settings → Devices is where it is seen and removed.
+ * The machines a picker or a move menu lists: every one still in service, plus
+ * the ones the session already runs on, has picked or is moving to, so their
+ * rows still say where it is. A dead VM, a laptop's old install that has not
+ * reported in a day, or a cloud host whose instance is gone stays out of the
+ * list; Settings → Devices shows it as inactive and removes it.
  */
-export function listedMachines<T extends MachineCandidate>(machines: T[], keepId?: string | null, now = Date.now()): T[] {
-  return machines.filter((d) => d.device_id === keepId || !machineOutOfService(d, machines, now));
+export function listedMachines<T extends MachineCandidate>(
+  machines: readonly T[],
+  keep?: string | null | ReadonlyArray<string | null | undefined>,
+  now = Date.now(),
+): T[] {
+  const kept = new Set(typeof keep === "string" ? [keep] : (keep ?? []).filter((id): id is string => !!id));
+  return machines.filter((d) => kept.has(d.device_id) || !machineOutOfService(d, machines as T[], now));
 }
 
 /**
@@ -327,11 +333,15 @@ export function defaultMachineId(
   if (hostWithCheckout.length > 0) return stable(hostWithCheckout);
 
   // …otherwise the work queues for a local machine to pick up when it wakes:
-  // one that has the files, else one still in service, else any.
+  // one that has the files and is still in service, else one still in
+  // service, else one that has the files, else any. A laptop reinstalled
+  // under a new device id leaves its old row holding the same home folder;
+  // the server queues for the most recently seen holder, so this ladder must
+  // not hand the tie to the old row by device id.
   const locals = devices.filter((d) => !d.is_remote);
   const holders = projectPath ? locals.filter((d) => deviceServesPath(d, [projectPath])) : [];
   const live = locals.filter((d) => !machineGoneQuiet(d, now));
-  for (const pool of [holders, live, locals]) {
+  for (const pool of [holders.filter((d) => !machineGoneQuiet(d, now)), live, holders, locals]) {
     if (pool.length === 0) continue;
     return owner && pool.some((d) => d.device_id === owner.device_id) ? owner.device_id : stable(preferOpenable(pool, projectPath));
   }

@@ -16,7 +16,7 @@ import { deviceDisplayName, deviceKindLabel, distinctDeviceNames } from "@codeca
 import { useInboxStore } from "../store/inboxStore";
 import { Mark } from "./Mark";
 import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
-import { wakesOnUse } from "../lib/machinePicker";
+import { listedMachines, wakesOnUse } from "../lib/machinePicker";
 import { useSyncDevices } from "../hooks/useSyncDevices";
 import type { RestartPhase, RestartStage } from "../hooks/useSessionRestart";
 import { useConversationCommands } from "../hooks/useSessionCommands";
@@ -343,12 +343,13 @@ export function TeamMachineMoveReview({ conversationId }: { conversationId: stri
 
 /**
  * Dropdown-menu items to move a conversation between devices. Drop inside an open
- * DropdownMenuContent. Shows every device, the machine this window runs on
- * first and tagged "this device"; the session's current machine is marked
- * running, every other usable machine offers "Move to". Offline devices are
- * shown disabled. Below them, the team machines the new-session composer
- * lists (useTeamMachines) offer "Continue on": the cross-account handoff,
- * after a review of whose account it runs under (teamMachineMoveLedger).
+ * DropdownMenuContent. Shows every device still in service (listedMachines),
+ * the machine this window runs on first and tagged "this device"; the
+ * session's current machine is marked running, every other usable machine
+ * offers "Move to". A machine merely offline is shown disabled. Below them,
+ * the team machines the new-session composer lists (useTeamMachines) offer
+ * "Continue on": the cross-account handoff, after a review of whose account
+ * it runs under (teamMachineMoveLedger).
  */
 export function RunOnDeviceItems({
   conversationId,
@@ -359,7 +360,17 @@ export function RunOnDeviceItems({
   ownerDeviceId?: string | null;
   allowRemoteMove?: boolean;
 }) {
-  const { byId, locals, remotes } = useDevices();
+  const { devices, byId } = useDevices();
+  const moving = useMoveInFlight(conversationId);
+  // Only machines still in service, plus the ones this session is tied to. A
+  // laptop's old install that stopped reporting reads exactly like the laptop
+  // (same hostname), so offering it here is a second copy of the machine that
+  // can never run anything; Settings → Devices lists it as inactive.
+  const now = useCoarseNow(60_000);
+  const { locals, remotes } = useMemo(() => {
+    const listed = listedMachines(devices, [ownerDeviceId, moving?.to_device_id], now);
+    return { locals: listed.filter((d) => !d.is_remote), remotes: listed.filter((d) => d.is_remote) };
+  }, [devices, ownerDeviceId, moving?.to_device_id, now]);
   const foreignOwner = useForeignOwnerDevice(
     conversationId,
     !!ownerDeviceId && !byId.get(ownerDeviceId),
@@ -369,8 +380,9 @@ export function RunOnDeviceItems({
     void requestSessionMove(conversationId, { device_id: d.device_id, is_remote: isRemote, label: deviceDisplayName(d) }).catch(() => {});
   const localDeviceId = useInboxStore(localDeviceIdOf);
   const names = useMemo(() => distinctDeviceNames([...locals, ...remotes]), [locals, remotes]);
-  const moving = useMoveInFlight(conversationId);
-  const team = useTeamMachines(useMemo(() => [...locals, ...remotes], [locals, remotes]));
+  // Every device of the viewer's, retired ones included, so an old install
+  // never comes back as a "team machine".
+  const team = useTeamMachines(devices);
   const fromName = ownerDeviceId && byId.get(ownerDeviceId) ? deviceDisplayName(byId.get(ownerDeviceId)!) : null;
   const teamNames = useMemo(() => teamRowNames([...locals, ...remotes], team), [locals, remotes, team]);
 
