@@ -14,6 +14,7 @@
 // it takes the storable spelling (lib/tabSafePath) like the tab's own.
 
 import { tabSafePath } from "../lib/tabSafePath";
+import { directConversationId } from "../lib/desktopHandoff";
 
 export type SplitDir = "row" | "col";
 export type SplitEdge = "left" | "right" | "top" | "bottom";
@@ -70,6 +71,21 @@ export function findLeaf(root: StageNode | null | undefined, id: string): StageL
     if (hit) return hit;
   }
   return null;
+}
+
+/** Which kind of active tab follows a session selection of `id` (inboxStore's
+ *  syncActiveInboxTabPath): an inbox tab always, and a focused, unpinned
+ *  session pane (`/conversation/<id>`, a split's leaf) by taking the inbox
+ *  spelling. Left alone, a notification click moved the store and the URL
+ *  while that pane kept its old session. A pinned pane stays put. */
+export function selectionFollower(
+  tab: { path: string; layout?: StageNode; focusedLeafId?: string },
+  id: string | null,
+): "inbox" | "pane" | null {
+  if (tab.path.split("?")[0] === "/inbox") return "inbox";
+  if (!id || !directConversationId(tab.path)) return null;
+  const leaf = tab.layout && tab.focusedLeafId ? findLeaf(tab.layout, tab.focusedLeafId) : null;
+  return leaf?.pinned ? null : "pane";
 }
 
 export function findBranch(root: StageNode | null | undefined, id: string): StageBranch | null {

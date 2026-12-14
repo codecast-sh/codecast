@@ -336,7 +336,7 @@ import { keepsArrangementToItself, withoutSharedArrangement } from "./agentTabAr
 import { healTabPaths, isNonTabRoute, shellTabPath } from "../lib/tabRoutes";
 import { tabSafePath, tabSafeTitle } from "../lib/tabSafePath";
 import {
-  countLeaves,
+  countLeaves, selectionFollower,
   findLeaf as findStageLeaf,
   insertLeaf as insertStageLeaf,
   seedLeafId as stageSeedLeafId,
@@ -9434,30 +9434,18 @@ function recordCurrentConversationPointer(
   draft.lastFocusedConversationId = id ?? null;
 }
 
-function focusedLeafOf(tab: AppTab) {
-  return tab.layout && tab.focusedLeafId ? findStageLeaf(tab.layout, tab.focusedLeafId) : null;
-}
-
-// Keep the active inbox tab's stored `?s=` in lockstep with the session it shows.
-// That path is the source of `paramSessionId` in the inbox (QueuePageClient reads
-// it through the per-tab navigation context). In-pane session selection used to
-// write currentSessionId + the browser URL but NEVER the tab path, so the two
-// drifted; the inbox's "re-assert my tab's session" effect then snapped the view
-// back to the stale param on every sessions heartbeat (~4s). Aligning the path
-// here makes that effect a no-op and lets a tab remember an in-pane navigation
-// across a tab switch. Only inbox tabs carry `?s=`; /tasks, /docs, etc. are left
-// untouched.
-function syncActiveInboxTabPath(draft: Draft, id: string | null) {
+// Keep the active tab's stored `?s=` in lockstep with the session it shows: it is
+// the source of `paramSessionId` in the inbox (QueuePageClient). In-pane selection
+// used to move currentSessionId and the URL but never the tab path, so the inbox's
+// re-assert effect snapped the view back to the stale param on every heartbeat.
+// Inbox tabs follow, and so does a focused session pane (selectionFollower);
+// /tasks, /docs, etc. are left untouched. `paneOnly`: a session pane alone.
+function syncActiveInboxTabPath(draft: Draft, id: string | null, paneOnly = false) {
   const tabId = draft.activeTabId;
   if (!tabId) return;
   const tab = draft.tabs.find((t) => t.id === tabId);
-  if (!tab) return;
-  // A focused, unpinned session pane (/conversation/<id>) is the session view
-  // too: left alone, a notification click moved the store and the URL while
-  // the pane kept its old session. It takes the inbox spelling, which follows
-  // every later selection and loads a session the store lacks.
-  const sessionPane = !!id && !!directConversationId(tab.path) && !focusedLeafOf(tab)?.pinned;
-  if (!sessionPane && tab.path.split("?")[0] !== "/inbox") return;
+  const follows = tab && selectionFollower(tab, id);
+  if (!follows || (paneOnly && follows !== "pane")) return;
   // A null selection (dismissed the last session) clears the param to a bare
   // /inbox, so the re-assert effect reads no target instead of `?s=null`.
   const next = id ? `/inbox?s=${id}` : "/inbox";
@@ -14144,10 +14132,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     } else {
       this.pendingNavigateId = id;
       this.viewingDismissedId = null;
-      // Only the inbox consumes pendingNavigateId: a focused session pane
-      // becomes one, or the link waits on a pane that never takes it.
-      const tab = this.tabs.find((t) => t.id === this.activeTabId);
-      if (tab && directConversationId(tab.path)) syncActiveInboxTabPath(this, id);
+      syncActiveInboxTabPath(this, id, true); // only an inbox takes pendingNavigateId
     }
   }),
 
