@@ -2,8 +2,8 @@
 // store (the list reads the `priorities` collection, the page its detail) with
 // the store's dispatch captured. Proves, per control, that the press paints at
 // once and rides dispatch to the override of the same name
-// (convex/dispatch.ts): the row's hover actions and ⋯ (Snooze, Defer, Stash,
-// Mark done, Close, Restore, Merge into… behind its review, New session), the
+// (convex/dispatch.ts): the row's hover actions (New session, Mark done,
+// Close) and ⋯ (Snooze, Stash, Mark done, Close, Restore, Merge into… behind its review, New session), the
 // Sleeping fold and its wake, the timeline's ✕ and Hide, a drag of the rank,
 // and the page's New session and correction delete. The page draws every item in one list
 // and highlights the session a link names (`?session=`). Rank provenance
@@ -40,24 +40,32 @@ beforeEach(() => { resetPriorities(); setView(undefined); });
 afterAll(() => (useInboxStore.getState() as any)._clearRuntimeBindings?.());
 
 
-test("the row's ⋯ says who placed it and offers no Move up, down or to; Defer, from the ⋯ or on hover, sends it to the bottom through movePriority", async () => {
+test("the row's ⋯ says who placed it and offers no Move up, down or to, nor Defer", async () => {
   const page = await mount(<Live />);
   try {
     expect(ranks().slice(0, 3)).toEqual(["pri-1#1", "pri-2#2", "pri-3#3"]);
     await key(priorityMenu("pri-1"), "Enter");
     expect(document.querySelector("[data-menu-rank-by]")?.textContent).toBe("#1 · ranked by AI");
     expect(block("pri-1").querySelector("[data-rank-source]")!.getAttribute("title")).toBe("#1 · ranked by AI. Drag to move, or use the arrow keys.");
-    for (const gone of ["move-up", "move-down", "move-to", "correct", "set-aside"]) expect(item(`[data-act="${gone}"]`)).toBeNull();
-    await press(item('[data-act="defer"]'));
+    for (const gone of ["move-up", "move-down", "move-to", "correct", "set-aside", "defer"]) expect(item(`[data-act="${gone}"]`)).toBeNull();
+  } finally {
+    await page.unmount();
+  }
+}, 60_000);
+
+test("an open row's hover strip is New session, Mark done and Close: Mark done rides the ⋯'s write, Close closes", async () => {
+  const page = await mount(<Live />);
+  try {
+    expect(acts(block("pri-1"))).toEqual(["new-session", "mark-done", "close"]);
+    await press(rowAct("pri-1", "mark-done"));
     await tick();
-    expect(ranks().slice(0, 3)).toEqual(["pri-2#1", "pri-3#2", "pri-1#3"]);
-    expect(await dispatched("movePriority")).toEqual([["pri-1", 3]]);
-    // Placed by the person now: the row says so.
-    expect(block("pri-1").querySelector("[data-rank-source]")!.getAttribute("data-rank-source")).toBe("person");
-    await press(rowAct("pri-2", "defer"));
+    expect(block("pri-1")).toBeNull();
+    expect(stored("pri-1").status).toBe("done");
+    expect(toasts).toContain("Marked “Cam's eval requests flow” done");
+    await press(rowAct("pri-2", "close"));
     await tick();
-    expect(ranks().slice(0, 3)).toEqual(["pri-3#1", "pri-1#2", "pri-2#3"]);
-    expect(await dispatched("movePriority")).toEqual([["pri-1", 3], ["pri-2", 3]]);
+    expect(block("pri-2")).toBeNull();
+    expect(await dispatched("closePriority")).toEqual([["pri-2"]]);
   } finally {
     await page.unmount();
   }
@@ -306,7 +314,7 @@ test("the row's actions sit right-justified over the day strip on a mouse, on a 
       expect(headTitle.firstElementChild!.hasAttribute("data-priority-title")).toBe(true);
       const actions = head.querySelector("[data-head-actions]")!;
       expect(actions.querySelector('[data-priority-menu="pri-2"]')).not.toBeNull();
-      expect(acts(actions)).toEqual(["new-session", "snooze", "defer", "stash", "close"]);
+      expect(acts(actions)).toEqual(["new-session", "mark-done", "close"]);
       for (const c of ["absolute", "inset-y-0", "right-0", "pl-10", "opacity-0", "group-hover/head:opacity-100", "bg-[linear-gradient(to_right,transparent,var(--sol-bg)_2.5rem)]"]) expect(actions.className).toContain(`${MOUSE}${c}`);
       // Off a mouse it is in the title's row, shown: none of its classes apply there bare.
       expect(actions.className.split(/\s+/).filter((c) => !c.startsWith(MOUSE))).toEqual(["flex", "shrink-0", "items-center", "gap-0.5"]);
@@ -357,10 +365,11 @@ test("the page: New session beside ⋯ opens the docked composer; a correction's
   }
 }, 60_000);
 
-test("the page: every item in one list, none cut to the list's few, and the header's ⋯ holds the priority's controls", async () => {
+test("the page: its done condition whole, every item in one list, none cut to the list's few, and the header's ⋯ holds the priority's controls", async () => {
   const many = Array.from({ length: 7 }, (_, i) => task(`ct-21${i}`, `Task ${i}`, "open", "high"));
   // The page draws the list's row when the list holds it whole (lib/priorityDetail), so both say the same.
-  const r2 = row(2, "One simple ship flow", 2, many);
+  const doneWhen = "A change lands on main with no one watching.\nEvery target deploys itself, and a red one says why.";
+  const r2 = row(2, "One simple ship flow", 2, many, { session_run: true, done_when: doneWhen });
   useInboxStore.getState().syncTable("priorities", [r2] as any, { isDelta: true });
   answers["priorities:show"] = DETAIL(r2);
   const page = await inRouter(<PriorityPage id="pri-2" />);
@@ -368,9 +377,10 @@ test("the page: every item in one list, none cut to the list's few, and the head
     await page.waitFor(() => !!page.container.querySelector("[data-items]"));
     expect(page.container.querySelectorAll("[data-items] li[data-item]")).toHaveLength(7);
     expect(page.container.querySelector("[data-items-more]")).toBeNull();
+    expect(page.container.querySelector("[data-priority-done-when]")!.textContent).toBe(doneWhen);
     await key(page.container.querySelector('[data-priority-menu="pri-2"]')!, "Enter");
     // Share is the menu's last item: the page has no Share icon of its own.
-    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["rename", "snooze", "defer", "stash", "mark-done", "close", "merge", "new-session", "copy-link", "share"]);
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["rename", "snooze", "stash", "mark-done", "close", "merge", "new-session", "copy-link", "share"]);
   } finally {
     await page.unmount();
   }
@@ -522,7 +532,7 @@ test("the row's ⋯ for a sole priority: who placed it, the session verbs, no Me
     // What a mouse sees: the touch-only Rename is hidden on a fine pointer.
     const seen = [...menu.children].filter((n) => !n.className.includes("[@media(pointer:fine)]:hidden"))
       .map((n) => (n.getAttribute("role") === "separator" ? "|" : n.getAttribute("data-act") ?? (n.hasAttribute("data-menu-rank-by") ? "rank-by" : "?")));
-    expect(seen).toEqual(["rank-by", "snooze", "defer", "stash", "mark-done", "close", "|", "new-session", "copy-link"]);
+    expect(seen).toEqual(["rank-by", "snooze", "stash", "mark-done", "close", "|", "new-session", "copy-link"]);
   } finally {
     await page.unmount();
   }

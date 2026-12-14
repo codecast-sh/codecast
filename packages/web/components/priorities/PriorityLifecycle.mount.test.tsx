@@ -81,7 +81,7 @@ test("the hover actions follow where a priority stands: open, stashed, sleeping,
   useInboxStore.getState().syncTable("priorities", [...rows(), row(6, "Snoozed for a while", 0, [task("ct-601", "Later", "open", "high")], { snoozed_until: NOW + DAY })] as any);
   const page = await mount(<Live />);
   try {
-    expect(acts(block("pri-2"))).toEqual(["new-session", "snooze", "defer", "stash", "close"]);
+    expect(acts(block("pri-2"))).toEqual(["new-session", "mark-done", "close"]);
     expect(acts(block("pri-4"))).toEqual([]);
     // Mouse only: a touch screen keeps the ⋯ alone.
     expect(block("pri-2").querySelector("[data-row-actions]")!.className).toContain("[@media(hover:none)]:hidden");
@@ -106,7 +106,7 @@ test("the hover actions follow where a priority stands: open, stashed, sleeping,
 test("Snooze offers its presets; one puts the priority to sleep in the Sleeping fold at once, the ranks closing over it, and rides snoozePriority", async () => {
   const page = await mount(<Live />);
   try {
-    await key(rowAct("pri-2", "snooze"), "Enter");
+    await openSub(priorityMenu("pri-2"), '[data-act="snooze"]');
     expect([...document.querySelectorAll("[data-snooze]")].map((n) => `${n.getAttribute("data-snooze")}:${n.textContent}`)).toEqual(["1:1 day", "3:3 days", "w:1 week", "m:1 month", "date:Pick date…"]);
     const before = Date.now();
     await press(item('[data-snooze="1"]'));
@@ -140,7 +140,7 @@ test("Pick date… swaps the presets for a day and an optional time, and snoozes
     input.dispatchEvent(new window.Event("input", { bubbles: true }));
   });
   try {
-    await key(rowAct("pri-2", "snooze"), "Enter");
+    await openSub(priorityMenu("pri-2"), '[data-act="snooze"]');
     expect(document.querySelector("[data-snooze-date-form]")).toBeNull();
     await press(item('[data-snooze="date"]'));
     await tick();
@@ -154,7 +154,7 @@ test("Pick date… swaps the presets for a day and an optional time, and snoozes
     await press(submit);
     await tick();
     expect(await dispatched("snoozePriority")).toEqual([["pri-2", snoozeAt(day, "14:30")]]);
-    expect(document.querySelector("[data-snooze-menu]")).toBeNull();
+    expect(document.querySelector('[data-sub-list="snooze"]')).toBeNull();
   } finally {
     await page.unmount();
   }

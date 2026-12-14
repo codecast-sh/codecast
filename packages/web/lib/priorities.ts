@@ -428,8 +428,6 @@ export type PriorityWrites = {
   snooze: (shortId: string, until: number | null) => void;
   /** Hide a done or closed priority from the Completed timeline, or show it again. */
   archive: (shortId: string, archived: boolean) => void;
-  /** To the bottom of its owner's open priorities. */
-  defer: (shortId: string) => void;
   /** The person's title for one of their priorities: the pass keeps it. */
   renamePriority: (shortId: string, title: string) => void;
   markDone: (shortId: string) => void;
