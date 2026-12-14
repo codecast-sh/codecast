@@ -18,6 +18,9 @@ import { IssueLink } from "../../../components/tasks/IssueLink";
 import { CallListFeeder, TaskCallChip } from "../../../components/tasks/TaskCallChip";
 import { TaskCostFact } from "../../../components/tasks/TaskCostFact";
 import { useTaskCost } from "../../../hooks/useTaskCost";
+import { useTaskPriority } from "../../../hooks/useTaskPriority";
+import { PriorityPill } from "../../../components/priorities/PriorityRef";
+import { priorityHref } from "../../../lib/priorities";
 import { PageHeader } from "../../../components/ui/page-header";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
 import { copyToClipboard } from "../../../lib/utils";
@@ -89,6 +92,7 @@ export type TaskTitleEdit = {
 /** Classic: the card header, id + badges + watch, with actions. */
 export function TaskHeadIdRow({ data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close, onPickAgent }: HeadFacts) {
   const cost = useTaskCost(data.short_id, data.workspace);
+  const linked = useTaskPriority(data);
   return (
           <div data-page-head className="flex items-center justify-between mb-3 gap-2">
             <div className="flex items-center gap-2 min-w-0 overflow-hidden text-xs text-sol-text-dim">
@@ -116,6 +120,7 @@ export function TaskHeadIdRow({ data, teamInfo, taskProject, taskTeamId, isInlin
                   <span className="truncate">{taskProject.title}</span>
                 </Link>
               )}
+              {linked && <PriorityFact row={linked} />}
               {/* The call this task was pulled from: its recap and sibling tasks. */}
               {data.from_call && <><TaskCallChip callId={data.from_call} size="head" /><CallListFeeder /></>}
               {!taskTeamId && (
@@ -199,11 +204,21 @@ export function TaskHeadTitle({ title, status, edit }: { title: string; status: 
 
 const FACT = "inline-flex items-center gap-1 rounded-control px-1.5 py-0.5 text-meta";
 
+/** The priority the task serves (lib/taskPriorityLink), as the `pri-N` pill: hover for its card, click for its page. */
+function PriorityFact({ row }: { row: NonNullable<ReturnType<typeof useTaskPriority>> }) {
+  return (
+    <span data-task-priority={row.short_id} className="min-w-0 text-meta">
+      <PriorityPill row={row} href={priorityHref(row.short_id)} label={row.title} />
+    </span>
+  );
+}
+
 /** Modern: the shared page header, pinned above the task's body. */
 export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close, status, edit, onPickAgent }: HeadFacts & { status: TaskStatusLook; edit: TaskTitleEdit }) {
   const StatusIcon = status.icon;
   const cost = useTaskCost(data.short_id, data.workspace);
-  const facts = data.external || teamInfo || taskProject || data.from_call || !taskTeamId || data.source === "insight" || cost;
+  const linked = useTaskPriority(data);
+  const facts = linked || data.external || teamInfo || taskProject || data.from_call || !taskTeamId || data.source === "insight" || cost;
   return (
     <PageHeader
       legacy={null}
@@ -261,6 +276,7 @@ export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isIn
     >
       {facts ? (
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-sol-text-dim">
+          {linked && <PriorityFact row={linked} />}
           {data.external && <IssueLink external={data.external} size="sm" />}
           {teamInfo && <span className={`${FACT} bg-sol-cyan/10 text-sol-cyan`}>{teamInfo.name}</span>}
           {taskProject && (
