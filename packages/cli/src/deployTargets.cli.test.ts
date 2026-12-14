@@ -127,6 +127,81 @@ describe("running a target's deploy", () => {
   });
 });
 
+describe("Live for a target whose deploys run as a workflow", () => {
+  const MIN = 60_000;
+  const URL = "https://github.com/acme/app/actions/runs/49333610089";
+  const PATH = ".github/workflows/deploy.yml";
+  // A clock the waits move: each sleep passes that much time, and none goes past the Live station's cap.
+  const clock = () => {
+    let t = 0;
+    return { now: () => t, sleep: async (ms: number) => { t += ms; if (t > 4 * 60 * MIN) throw new Error("waited past the Live station's timeout"); } };
+  };
+  // dp-5577: Live started as deploy.yml's run entered its eval gate, which was still going 30 minutes later.
+  const gatedRun = (now: () => number, endsAt: number, conclusion = "success") => () =>
+    now() < endsAt ? { status: "in_progress", conclusion: null, path: PATH } : { status: "completed", conclusion, path: PATH };
+
+  test("a target that names a workflow waits on the deploy's run of it", () => {
+    const [production] = parseDeployTargetsText(`
+[[target]]
+name = "production"
+run = "./deploy.sh --sha $sha"
+live = "json:https://api.acme.dev/health#gitSha"
+workflow = "deploy.yml"
+`, []).map((e) => e.target);
+    expect(targetDeployProfile(production!, "deploy").live).toBe("cast line deploy await-live $deploy --workflow deploy.yml");
+  });
+
+  test("Live waits past 30 minutes while the run is going, and passes once the deploy is recorded live", async () => {
+    const c = clock();
+    const lines: string[] = [];
+    const read = async () => ({ status: c.now() < 47 * MIN ? "running" : "live", sha: "b2412d77a5", url: URL });
+    const code = await awaitLive({ deploy: "dp-5577", workflow: "deploy.yml", read, runState: gatedRun(c.now, 45 * MIN), ...c, log: (l) => lines.push(l) });
+    expect(code).toBe(0);
+    expect(c.now()).toBe(47 * MIN);
+    expect(lines).toEqual([
+      "deploy.yml run 49333610089 is in progress: Live waits until it ends",
+      "deploy.yml run 49333610089 succeeded; waiting for dp-5577 to be recorded live",
+      "dp-5577 is live at b2412d77a5",
+    ]);
+  });
+
+  test("the 30 minutes count from the run's end", async () => {
+    const c = clock();
+    const lines: string[] = [];
+    const code = await awaitLive({ deploy: "dp-5577", workflow: "deploy.yml", read: async () => ({ status: "running", url: URL }), runState: gatedRun(c.now, 45 * MIN), ...c, log: (l) => lines.push(l) });
+    expect(code).toBe(1);
+    // The last poll that saw the run going (44:40) plus 30 minutes.
+    expect(c.now()).toBe(44 * MIN + 40_000 + 30 * MIN);
+    expect(lines.at(-1)).toBe("dp-5577 was not recorded live within 30 minutes of its deploy.yml run ending");
+  });
+
+  test("a run that fails or is cancelled fails Live at once", async () => {
+    for (const conclusion of ["failure", "cancelled"]) {
+      const c = clock();
+      const lines: string[] = [];
+      const code = await awaitLive({ deploy: "dp-5577", workflow: "deploy.yml", read: async () => ({ status: "running", url: URL }), runState: gatedRun(c.now, 12 * MIN, conclusion), ...c, log: (l) => lines.push(l) });
+      expect([conclusion, code, c.now()]).toEqual([conclusion, 1, 12 * MIN]);
+      expect(lines.at(-1)).toBe(`dp-5577: its deploy.yml run ended ${conclusion}: ${URL}`);
+    }
+  });
+
+  test("a target with no workflow, a run it cannot read, or one of another workflow keeps the 30 minutes from the start", async () => {
+    const cases: Array<{ workflow?: string; state: (() => { status: string; conclusion: null; path: string } | null) | null; said?: string }> = [
+      { state: null },
+      { workflow: "deploy.yml", state: () => null, said: "Could not read run 49333610089 on GitHub; Live waits 30 minutes" },
+      { workflow: "deploy.yml", state: () => ({ status: "in_progress", conclusion: null, path: ".github/workflows/ci.yml" }), said: "Run 49333610089 is .github/workflows/ci.yml, not deploy.yml; Live waits 30 minutes" },
+    ];
+    for (const k of cases) {
+      const c = clock();
+      const lines: string[] = [];
+      const runState = k.state ?? (() => { throw new Error("a target with no workflow reads no run"); });
+      const code = await awaitLive({ deploy: "dp-1", ...(k.workflow ? { workflow: k.workflow } : {}), read: async () => ({ status: "running", url: URL }), runState, ...c, log: (l) => lines.push(l) });
+      expect([k.workflow ?? "none", code, c.now()]).toEqual([k.workflow ?? "none", 1, 30 * MIN]);
+      expect(lines).toEqual([...(k.said ? [k.said] : []), "dp-1 was not recorded live within 30 minutes"]);
+    }
+  });
+});
+
 describe("a ship pass as codecast records it", () => {
   test("each commit names its session, held groups count their files, target steps keep their target", () => {
     const plan: any = { groups: [{ id: "s:jx7abcd", session: { id: "jx7abcd", conversation_id: "conv1" } }, { id: "unattributed", session: null }] };

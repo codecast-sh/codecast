@@ -556,7 +556,7 @@ export async function commitTargets(root: string, sha: string): Promise<{ target
 /**
  * The step commands a deploy of a target runs (DP13): the send is its command (its rollback for a rollback), and a
  * target codecast reads from elsewhere (GitHub, a release's latest.json) has a live step that waits until that
- * reader records the deploy's sha.
+ * reader records the deploy's sha, and, for a target whose deploys run as a workflow, until that run ends (awaitLive).
  */
 export function targetDeployProfile(t: DeployTarget, action: "deploy" | "redeploy" | "rollback"): Partial<LineDeployProfile> {
   const command = action === "rollback" ? t.rollback ?? null : t.command ?? null;
@@ -564,7 +564,8 @@ export function targetDeployProfile(t: DeployTarget, action: "deploy" | "redeplo
     command,
     target: t.name,
     trigger: "person",
-    ...(t.live.kind !== "marker" ? { live: "cast line deploy await-live $deploy" } : {}),
+    // A workflow is a bare file name (DEPLOY_WORKFLOW_RE), so it needs no quoting.
+    ...(t.live.kind !== "marker" ? { live: `cast line deploy await-live $deploy${t.workflow ? ` --workflow ${t.workflow}` : ""}` } : {}),
     // A rollback puts an earlier version back: the steps a release waits on and follows with do not apply to it.
     ...(action !== "rollback" ? Object.fromEntries((["ci", "gate", "rollout", "finish"] as const).flatMap((k) => (t[k] ? [[k, t[k]]] : []))) : {}),
   };
@@ -589,17 +590,78 @@ export async function deployProfileFor(d: { target: string; action?: string | nu
   return { profile: profile.deploy ?? null, root: profileRoot ?? root, ...(profile.deploy?.command ? {} : { why: "No [line.deploy] command in this checkout's .codecast/line.toml" }) };
 }
 
-/** The live step of a target codecast reads from elsewhere: wait for the deploy to be recorded live (or failed). */
-export async function awaitLive(opts: { deploy: string; read: DeployRead; sleep?: (ms: number) => Promise<void>; pollMs?: number; maxPolls?: number; log?: (l: string) => void }): Promise<number> {
+/**
+ * How long the live step waits for a deploy to be recorded live: from the step's start, or, for a target whose deploys
+ * run as a workflow, from the end of the deploy's run (awaitLive). The Live station's timeout caps the whole wait.
+ */
+export const LIVE_WAIT_MS = 30 * 60_000;
+
+/** A GitHub Actions run as the live step reads it: where it stands, how it ended, and the workflow file it ran. */
+export type ActionsRunState = { status: string; conclusion: string | null; path: string };
+
+/** The run's state from GitHub's API, or null when `gh` cannot read it. */
+function ghRunState(run: { repo: string; id: string }): ActionsRunState | null {
+  const r = ghCli(["api", `repos/${run.repo}/actions/runs/${run.id}`, "--jq", "{status, conclusion, path}"]);
+  if (r.code !== 0) return null;
+  try {
+    const v = JSON.parse(r.out);
+    return { status: String(v.status ?? ""), conclusion: v.conclusion ?? null, path: String(v.path ?? "") };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The live step of a target codecast reads from elsewhere: wait for the deploy to be recorded live (or failed), for
+ * LIVE_WAIT_MS. A target whose deploys run as a workflow (`workflow`, DP11) is recorded live when the deploy's run of
+ * it ends, and a gated run outlasts that wait: dp-5577's deploy.yml run was still in its eval gate when Live gave up.
+ * So while that run is going, Live waits on, and LIVE_WAIT_MS counts from the run's end; a run that ends any way but
+ * success fails Live at once. A run it cannot read, or one of another workflow, leaves the wait as it was.
+ */
+export async function awaitLive(opts: {
+  deploy: string;
+  read: DeployRead;
+  /** The target's deploy workflow (`deploy.yml`). */
+  workflow?: string;
+  /** The run's state on GitHub (ghRunState); null when it cannot be read. */
+  runState?: (run: { repo: string; id: string }) => Promise<ActionsRunState | null> | ActionsRunState | null;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  pollMs?: number;
+  waitMs?: number;
+  log?: (l: string) => void;
+}): Promise<number> {
   const log = opts.log ?? ((l) => console.log(l));
   const sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
-  for (let i = 0; i < (opts.maxPolls ?? 180); i++) {
+  const now = opts.now ?? Date.now;
+  const waitMs = opts.waitMs ?? LIVE_WAIT_MS;
+  let until = now() + waitMs;
+  let ranUntil: number | null = null;
+  let said = "";
+  const say = (l: string) => { if (l !== said) { log(l); said = l; } };
+  for (;;) {
     const d = await opts.read(opts.deploy);
     if (d?.status === "live") { log(`${opts.deploy} is live${d.sha ? ` at ${String(d.sha).slice(0, 10)}` : ""}${d.version ? ` (${d.version})` : ""}`); return 0; }
     if (d?.status === "failed" || d?.status === "cancelled") { log(`${opts.deploy} ${d.status}${d.note ? `: ${d.note}` : ""}`); return 1; }
+    const run = opts.workflow ? actionsRunOf(d?.url) : null;
+    const state = run ? await (opts.runState ?? ghRunState)(run) : null;
+    if (run && state && state.path.split("/").pop() === opts.workflow) {
+      if (state.status !== "completed") {
+        until = now() + waitMs;
+        ranUntil = until;
+        say(`${opts.workflow} run ${run.id} is ${state.status.replace(/_/g, " ")}: Live waits until it ends`);
+      } else if (state.conclusion !== "success") {
+        log(`${opts.deploy}: its ${opts.workflow} run ended ${state.conclusion ?? "with no conclusion"}: ${d.url}`);
+        return 1;
+      } else say(`${opts.workflow} run ${run.id} succeeded; waiting for ${opts.deploy} to be recorded live`);
+    } else if (run) {
+      const why = state ? `Run ${run.id} is ${state.path}, not ${opts.workflow}` : `Could not read run ${run.id} on GitHub`;
+      say(`${why}; Live waits ${Math.round(waitMs / 60_000)} minutes`);
+    }
+    if (now() >= until) break;
     await sleep(opts.pollMs ?? 20_000);
   }
-  log(`${opts.deploy} was not recorded live in time`);
+  log(`${opts.deploy} was not recorded live within ${Math.round(waitMs / 60_000)} minutes${ranUntil === until ? ` of its ${opts.workflow} run ending` : ""}`);
   return 1;
 }
 
