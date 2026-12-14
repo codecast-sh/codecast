@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
@@ -8,6 +8,13 @@ import { enqueuePendingMessage } from "./pendingMessages";
 import { finalizeAnswer } from "./sessionDecisions";
 
 setDefaultTimeout(60_000);
+
+// A settled child that is heard sends its person a push, which pushRouter
+// flushes on a 20s debounce (AWAY_DEBOUNCE_MS). Under real timers that flush
+// outlives the test and fires inside whatever file runs next, calling its
+// fetch mock. Fake timers keep it here.
+beforeEach(() => jest.useFakeTimers());
+afterEach(() => jest.useRealTimers());
 
 // pl-1134: a message that reaches a session inside its parent's process takes
 // it over (the parent is released and told once to stop its copy); a message
