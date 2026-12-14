@@ -13,7 +13,7 @@ import { allModules } from "./testModules.testkit";
 import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { enqueuePendingMessage } from "./pendingMessages";
-import { performSetGoal } from "./sessionGoals";
+import { performGoalControl, performSetGoal } from "./sessionGoals";
 import { PRIORITY_SESSION_DAILY_CAP_USD } from "./lib/prioritySpend";
 import { foldUsage, recordUsageDays } from "./lib/usageDaily";
 import type { Id } from "./_generated/dataModel";
@@ -187,9 +187,66 @@ describe("a person's own acts are never held", () => {
 
   test("setting the session's goal goes straight in", async () => {
     const w = await over();
-    await w.t.run((ctx: any) => performSetGoal(ctx, w.ada, w.s, "Ship the beta to ten teams", "ck-goal"));
+    await w.t.run((ctx: any) => performSetGoal(ctx, w.ada, w.s, "Ship the beta to ten teams", true, "ck-goal"));
     const start = (await w.rowsInto(w.s)).find((r) => r.content.includes("Ship the beta to ten teams"));
     expect(start?.status).toBe("pending");
+  });
+
+  test("her Resume of the session's goal goes straight in", async () => {
+    const w = await over();
+    await w.t.run((ctx: any) => performSetGoal(ctx, w.ada, w.s, "Ship the beta to ten teams", true, "ck-goal"));
+    await w.t.run((ctx: any) => performGoalControl(ctx, w.ada, w.s, "pause", true));
+    await w.t.run((ctx: any) => performGoalControl(ctx, w.ada, w.s, "resume", true));
+    const resume = (await w.rowsInto(w.s)).find((r) => r.client_id?.includes("resume:"));
+    expect(resume?.status).toBe("pending");
+  });
+
+  test("another session setting or resuming the goal through the CLI is no act of hers, and waits", async () => {
+    const w = await over();
+    await w.t.mutation((api as any).sessionGoals.cliSet, { api_token: ADA, session: "jx7pri1", objective: "Ship the beta to ten teams", from_session: "jx7oth1" });
+    const start = (await w.rowsInto(w.s)).find((r) => r.content.includes("Ship the beta to ten teams"));
+    expect(start?.status).toBe("held");
+    await w.t.mutation((api as any).sessionGoals.cliControl, { api_token: ADA, session: "jx7pri1", op: "pause" });
+    await w.t.mutation((api as any).sessionGoals.cliControl, { api_token: ADA, session: "jx7pri1", op: "resume", from_session: "jx7oth1" });
+    const resume = (await w.rowsInto(w.s)).find((r) => r.client_id?.includes("resume:"));
+    expect(resume?.status).toBe("held");
+  });
+
+  test("a bot's mention of the session, or its reply in the session's thread, is no person's act, and waits", async () => {
+    const w = await over();
+    const bot = await w.t.run(async (ctx: any) => {
+      // The bot can name S only when the team can see it.
+      await ctx.db.patch(w.s, { is_private: false, team_visibility: "full" });
+      const bot = await ctx.db.insert("users", { name: "Deploy bot", is_bot: true });
+      await ctx.db.insert("team_memberships", { user_id: bot, team_id: w.acme, role: "member", joined_at: 1 });
+      return bot;
+    });
+    const asBot = w.t.withIdentity({ subject: bot });
+    await asBot.mutation(api.chat.sendMessage, { channel_id: w.channel, content: "@jx7pri1 build 412 passed" });
+    const root = await w.t.withIdentity({ subject: w.ada }).mutation(api.chat.sendMessage, { channel_id: w.channel, content: "Is the build green?", origin: "agent", origin_session_id: String(w.s) });
+    await asBot.mutation(api.chat.sendMessage, { channel_id: w.channel, thread_root_id: root.message_id, content: "build 413 passed" });
+    const rows = await w.rowsInto(w.s);
+    for (const text of ["build 412 passed", "build 413 passed"]) expect(rows.find((r) => r.content.includes(text))?.status).toBe("held");
+  });
+});
+
+describe("chat lines into a session that is no priority's are as they were", () => {
+  // `human` (a person typed into the session) takes down the session's pinned
+  // state, among much else; a chat line is not that, priority sessions or not.
+  test("her mention and her thread reply leave the session's pin standing, and are not marked typed", async () => {
+    const w = await world();
+    await w.t.run((ctx: any) => ctx.db.patch(w.n, { thread_state: "Waiting on Ada for the copy", thread_state_status: "blocked", thread_state_at: NOON }));
+    const as = w.t.withIdentity({ subject: w.ada });
+    await as.mutation(api.chat.sendMessage, { channel_id: w.channel, content: "@jx7oth1 the copy is in the doc" });
+    const root = await as.mutation(api.chat.sendMessage, { channel_id: w.channel, content: "Which headline?", origin: "agent", origin_session_id: String(w.n) });
+    await as.mutation(api.chat.sendMessage, { channel_id: w.channel, thread_root_id: root.message_id, content: "the second one" });
+    const rows = await w.rowsInto(w.n);
+    for (const text of ["the copy is in the doc", "the second one"]) {
+      const row = rows.find((r) => r.content.includes(text));
+      expect(row?.status).toBe("pending");
+      expect(row?.human).toBeUndefined();
+    }
+    expect((await w.t.run((ctx: any): Promise<any> => ctx.db.get(w.n))).thread_state).toBe("Waiting on Ada for the copy");
   });
 });
 
