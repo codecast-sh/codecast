@@ -111,6 +111,14 @@ function isStaleSentDraft(conversationId: string, text: string | null | undefine
 }
 const EMPTY_QUEUE: string[] = [];
 
+/** The answer field of a question docked in the same pane as this composer (ModernDecisionDock), if one is on screen. */
+function dockedAnswerField(composer: HTMLElement): HTMLInputElement | null {
+  for (const el of Array.from(composer.ownerDocument.querySelectorAll<HTMLInputElement>("[data-session-decision] input[data-decision-words]"))) {
+    if (el.closest("[data-session-decision]")?.parentElement?.contains(composer)) return el;
+  }
+  return null;
+}
+
 const ForkReplyInput = memo(function ForkReplyInput({ userName, userAvatar, onForkReply, autoFocusInput }: { userName: string; userAvatar?: string | null; onForkReply: (content: string) => void; autoFocusInput?: boolean }) {
   const [message, setMessage] = useState("");
   const [isForking, setIsForking] = useState(false);
@@ -1183,10 +1191,18 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       // focus never needs to scroll it there; a scrolling focus laid out the
       // whole conversation that had just been swapped in, on every switch.
       const focus = () => textareaRef.current?.focus({ preventScroll: true });
+      // An empty composer opened under a docked question hands the cursor to
+      // the question's answer field: a reply typed here does not answer it
+      // (ct-111256). Only on open, so an ask arriving mid-thought never moves it.
+      const openFocus = () => {
+        const words = textareaRef.current && !textareaRef.current.value ? dockedAnswerField(textareaRef.current) : null;
+        if (words) words.focus({ preventScroll: true });
+        else focus();
+      };
       const isIdTransition = mountConvIdRef.current !== conversationId;
       mountConvIdRef.current = conversationId;
       if (isIdTransition) {
-        if (autoFocusInput) focus();
+        if (autoFocusInput) openFocus();
         return;
       }
       const len = textareaRef.current.value.length;
@@ -1194,7 +1210,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
         focus();
         textareaRef.current.setSelectionRange(len, len);
       } else if (autoFocusInput) {
-        focus();
+        openFocus();
       }
     }
   }, [autoFocusInput, conversationId]);
