@@ -14,7 +14,7 @@ import * as path from "node:path";
 import { spawn, spawnSync } from "./proc.js";
 import { deployCauseLine, deployNoteHeadline, deployStepCommand, LINE_DEPLOY_GRAPH, LINE_DEPLOY_STEP_LABELS, LINE_DEPLOY_STEPS, type LineDeployProfile, type LineDeployStep } from "@codecast/shared/contracts/lineDeploy";
 import { resolveCastInvocation } from "./castInvocation.js";
-import { behindCommit, commandAtCommit } from "./deployAtCommit.js";
+import { behindCommit, stepAtCommit } from "./deployAtCommit.js";
 import type { ResolvedLineProfile } from "./lineProfile.js";
 import { groupQueueBySession, splitQueue, targetFromLineDeploy, type DeployTarget, type QueueCommit, type TargetDevPush } from "@codecast/shared/contracts/deployTargets";
 
@@ -108,7 +108,7 @@ export function formatDeploy(d: any): string {
   const cause = stopped ? deployNoteHeadline(d.note) : null;
   if (cause) out.push(cause);
   out.push(
-    `${d.live_at ? `went live ${when(d.live_at)} · ` : ""}started by ${d.started_by?.name ?? d.source} (${d.trigger}) · reported by ${d.source}${d.url ? ` · ${d.url}` : ""}`,
+    `${d.live_at ? `went live ${when(d.live_at)} · ` : ""}${d.trigger === "schedule" ? `sent automatically as ${d.started_by?.name ?? d.source}` : `started by ${d.started_by?.name ?? d.source} (${d.trigger})`} · reported by ${d.source}${d.url ? ` · ${d.url}` : ""}`,
   );
   if (d.pushed_via || d.machine || d.dirty) {
     const from = [d.pushed_via ? `pushed by ${d.pushed_via}` : "pushed", d.machine ? `on ${d.machine}` : null].filter(Boolean).join(" ");
@@ -200,7 +200,7 @@ export async function runDeployStep(opts: {
   log?: (line: string) => void;
   exec?: (cmd: string, env: NodeJS.ProcessEnv, cwd: string, onData: (chunk: string) => void) => Promise<number>;
   head?: (root: string) => { sha: string | null; branch: string };
-  atCommit?: typeof commandAtCommit;
+  atCommit?: (root: string, sha: string, command: string) => Promise<{ command: string; env: Record<string, string>; said?: string | null; cwd?: string; done?: () => Promise<void> }>;
   /** A post whose failure must not end the step (the send's waiting line); else `post`. */
   report?: Post;
 }): Promise<{ code: number; note: string | null }> {
@@ -263,10 +263,15 @@ export async function runDeployStep(opts: {
   const version = opts.step === "finish" ? ((await opts.read(opts.deploy))?.version ?? d.version ?? "") : (d.version ?? "");
   if (opts.step === "finish" && /\$version\b/.test(command) && !version) return { code: 1, note: `${opts.deploy} went live with no version recorded, so "${command}" has nothing to name` };
   const env = deployEnv(process.env, { sha, id: opts.deploy, actor, ...(d.url ? { url: d.url } : {}), ...(version ? { version } : {}) });
-  // A checkout behind the deploy's commit runs the script as that commit has it (deployAtCommit.ts).
-  const pinned = await (opts.atCommit ?? commandAtCommit)(opts.root, sha, expandDeployCommand(command, { sha, deploy: opts.deploy, actor, version }));
+  // A checkout behind the deploy's commit runs the step in a clean worktree of that commit (deployAtCommit.ts).
+  const pinned = await (opts.atCommit ?? stepAtCommit)(opts.root, sha, expandDeployCommand(command, { sha, deploy: opts.deploy, actor, version }));
   if (pinned.said) log(`${pinned.said}\n`);
-  const code = await (opts.exec ?? shellExec)(pinned.command, { ...env, ...pinned.env }, opts.root, onData);
+  let code: number;
+  try {
+    code = await (opts.exec ?? shellExec)(pinned.command, { ...env, ...pinned.env }, pinned.cwd ?? opts.root, onData);
+  } finally {
+    await pinned.done?.().catch(() => {});
+  }
   // Named by now so the steps after can follow it; a report that failed while the send ran is sent again here.
   await urlReport;
   await sayUrl(runUrl(tail));

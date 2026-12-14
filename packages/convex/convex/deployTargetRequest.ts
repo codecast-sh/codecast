@@ -22,7 +22,7 @@ import { COMMITS_MAX, commitBySha, deployCommitsOf, devPushOver, mainCommitsAfte
 export async function requestTargetDeployCore(
   ctx: any,
   userId: Id<"users">,
-  args: { team_id: Id<"teams">; target: string; repository?: string; action?: "deploy" | "redeploy" | "rollback"; of?: string; sha?: string; here?: boolean; cli?: boolean; client_key?: string; request_id?: string; actor?: string; paused?: boolean },
+  args: { team_id: Id<"teams">; target: string; repository?: string; action?: "deploy" | "redeploy" | "rollback"; of?: string; sha?: string; here?: boolean; cli?: boolean; auto?: boolean; client_key?: string; request_id?: string; actor?: string; paused?: boolean },
 ): Promise<{ _id: string; short_id: string; target: string; action: string; sha: string | null; commits: number }> {
   const workspace = teamKey(args.team_id);
   if (!(await workspaceGrantsAccess(ctx, userId, workspace))) throw new Error("Not a member of that team");
@@ -110,7 +110,8 @@ export async function requestTargetDeployCore(
     team_id: args.team_id,
     target: name,
     status: "requested",
-    trigger: "person",
+    // A deploy that goes out by itself (policy auto) is asked for as the target's publisher, but nobody pressed it.
+    trigger: args.auto ? "schedule" : "person",
     started_by: { kind: args.cli ? "cli" : "person", name: by, user_id: userId },
     source: "codecast",
     event_ids: [],

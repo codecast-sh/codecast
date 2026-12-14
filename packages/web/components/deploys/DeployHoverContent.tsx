@@ -83,7 +83,7 @@ export function DeployHoverContent({ deploy: d, href, onOpen, showOpen }: { depl
               )}
             </div>
             <div className="mt-0.5 text-meta text-sol-text-dim truncate">
-              {startedBy ? `started by ${startedBy} · ` : "started "}{fmtClock(d.created_at, now)}
+              {startedBy ? (d.trigger === "schedule" ? `sent automatically as ${startedBy} · ` : `started by ${startedBy} · `) : "started "}{fmtClock(d.created_at, now)}
               {ended ? ` · ended ${deployAgo(ended, now)}` : ""}
             </div>
           </Link>

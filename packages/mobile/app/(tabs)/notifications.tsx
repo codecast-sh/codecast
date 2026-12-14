@@ -106,6 +106,7 @@ function notificationIcon(type: string): { name: React.ComponentProps<typeof Fon
     case "change_shipped": return { name: "rocket", color: Theme.green };
     case "cause_reopened": return { name: "undo", color: Theme.red };
     case "deploy_dropped_work": return { name: "unlink", color: Theme.orange };
+    case "auto_deploy_failed": return { name: "exclamation-triangle", color: Theme.red };
     case "production_paused": return { name: "pause", color: Theme.orange };
     case "decision_answered_for_you": return { name: "question-circle", color: Theme.yellow };
     case "decision_passed": return { name: "share", color: Theme.yellow };

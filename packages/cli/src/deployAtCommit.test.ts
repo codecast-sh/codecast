@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { commandAtCommit } from "./deployAtCommit";
+import { commandAtCommit, stepAtCommit, type TreeAt } from "./deployAtCommit";
 import { deployProfileFor, runDeployStep } from "./lineDeploy";
 
 const ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1", HOME: os.tmpdir() };
@@ -81,6 +81,38 @@ describe("a deploy step in a checkout behind its commit", () => {
     git(other, "reset", "-q", "--hard", landed);
   });
 
+  test("a step runs in a clean worktree of the commit, so a helper the commit added is there and the tree goes after", async () => {
+    // Union's deploy.sh called outreach/scripts/deploy/ci-verdict.sh, which its commit added and the checkout lacked.
+    write(other, "scripts/helper.sh", "#!/bin/bash\necho \"helper at $(git rev-parse --short HEAD)\"\n", 0o755);
+    write(other, "scripts/send.sh", "#!/bin/bash\n\"$(dirname \"$0\")/helper.sh\"\n", 0o755);
+    git(other, "add", "-A");
+    git(other, "commit", "-qm", "send calls a helper");
+    const withHelper = git(other, "rev-parse", "HEAD");
+    git(checkout, "fetch", "-q", "origin");
+    const trees: string[] = [];
+    const treeAt: TreeAt = async (root, sha) => {
+      const at = path.join(dir, `tree-${trees.length}`);
+      git(root, "worktree", "add", "-q", "--detach", at, sha);
+      trees.push(at);
+      return { path: at, release: async () => { git(root, "worktree", "remove", "--force", at); } };
+    };
+    const step = await stepAtCommit(checkout, withHelper, "scripts/send.sh", treeAt);
+    expect(step.cwd).toBe(trees[0]);
+    expect(step.said).toContain(`running in a clean worktree of ${withHelper.slice(0, 7)}`);
+    const out = execFileSync("bash", ["-c", step.command], { cwd: step.cwd, env: { ...process.env, ...step.env }, encoding: "utf8" });
+    expect(out.trim()).toBe(`helper at ${withHelper.slice(0, 7)}`);
+    await step.done!();
+    expect(fs.existsSync(trees[0])).toBe(false);
+    // A checkout that holds the commit runs in itself, with no worktree.
+    expect((await stepAtCommit(checkout, old, "scripts/send.sh", treeAt)).cwd).toBeUndefined();
+    // A worktree that cannot be made leaves the step in the checkout, with the commit's copy of the script and why.
+    const failed = await stepAtCommit(checkout, withHelper, "scripts/send.sh", async () => { throw new Error("disk full"); });
+    expect(failed.cwd).toBeUndefined();
+    expect(failed.command).toContain("$CAST_DEPLOY_SCRIPT");
+    expect(failed.said).toContain("could not be made (disk full)");
+    git(other, "reset", "-q", "--hard", landed);
+  });
+
   test("a deploy that names no commit yet reads the target as origin's head declares it", async () => {
     // The commit renamed nothing here, but its run line differs from the checkout's: origin's head is the authority.
     expect((await deployProfileFor({ target: "cli", action: "deploy", sha: null }, checkout)).profile?.command).toBe("scripts/send.sh $sha");
@@ -93,7 +125,13 @@ describe("a deploy step in a checkout behind its commit", () => {
     const posts: any[] = [];
     const row = { short_id: "dp-9", status: "running", target: "cli", sha: landed, started_by: { name: "t" } };
     const out: string[] = [];
-    const r = await runDeployStep({ step: "send", deploy: "dp-9", root: checkout, profile, read: async () => row, post: async (_p, b) => { posts.push(b); return {}; }, log: (l) => out.push(l) });
+    // The worktree is the commit's files; making and setting up a real workspace is mergeScratch's to test.
+    const atCommit = (root: string, sha: string, command: string) => stepAtCommit(root, sha, command, async (r, s) => {
+      const at = path.join(dir, "send-tree");
+      git(r, "worktree", "add", "-q", "--detach", at, s);
+      return { path: at, release: async () => { git(r, "worktree", "remove", "--force", at); } };
+    });
+    const r = await runDeployStep({ step: "send", deploy: "dp-9", root: checkout, profile, read: async () => row, post: async (_p, b) => { posts.push(b); return {}; }, log: (l) => out.push(l), atCommit });
     expect(r.code).toBe(0);
     expect(out.join("")).toContain(`new send from scripts/send.sh for ${landed} at ${landed}`);
   });
