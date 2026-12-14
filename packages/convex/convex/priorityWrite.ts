@@ -116,14 +116,17 @@ export async function doSetAside(ctx: Ctx, viewer: Id<"users">, shortId: string,
  * leaves the ranking and the pass keeps it done; a closed one shows an ✕ in
  * the Completed timeline.
  */
-export async function doPriorityDone(ctx: Ctx, viewer: Id<"users">, shortId: string, abandon = false): Promise<Result<PriorityRow>> {
+export async function doPriorityDone(ctx: Ctx, viewer: Id<"users">, shortId: string, abandon = false, opts: { at?: number; by?: "person" | "session" } = {}): Promise<Result<PriorityRow>> {
   const p = await owned(ctx, viewer, shortId);
   if ("error" in p) return p;
-  if (p.status !== "done" || p.status_set_by !== "person" || !!p.abandoned !== abandon) {
+  // Marked by its priority session (`cast priorities done --at`): held as the person's is, with the date the evidence gives.
+  const by = opts.by ?? "person";
+  if (p.status !== "done" || p.status_set_by !== by || !!p.abandoned !== abandon || (opts.at != null && opts.at !== p.done_at)) {
     const now = Date.now();
     await ctx.db.patch(p._id, {
-      status: "done", status_set_by: "person", done_at: p.status === "done" ? p.done_at ?? now : now,
+      status: "done", status_set_by: by, done_at: opts.at ?? (p.status === "done" ? p.done_at ?? now : now),
       abandoned: abandon || undefined, snoozed_until: undefined, ...UNRANKED, updated_at: now,
+      ...(by === "session" ? { written_at: now } : {}),
     });
   }
   return echo(ctx, viewer, p._id);
