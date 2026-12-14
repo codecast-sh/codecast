@@ -4921,6 +4921,10 @@ export default defineSchema({
     unattended: v.optional(v.boolean()),
     token_hours: v.array(v.number()),
     spend_hours: v.array(v.number()),
+    // The part of spend_hours that priority sessions and the sessions nested
+    // under them spent (lib/prioritySessionRow.spendsForPrioritySession), the
+    // running count the priority-session spend cap reads (lib/prioritySpend).
+    priority_spend_hours: v.optional(v.array(v.number())),
     updated_at: v.number(),
   })
     .index("by_user_day", ["user_id", "day_start"])
