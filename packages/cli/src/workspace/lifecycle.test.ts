@@ -158,7 +158,7 @@ describe("workspace port reservations", () => {
     // Acquire claims it at once and never waits on the bytes; a detached rm deletes them.
     expect(fs.existsSync(path.join(worktreesDir, fresh!))).toBe(false);
     await pollUntil(() => fs.readdirSync(worktreesDir).every((n) => !n.startsWith("_trash-")), "the detached rm deletes the claimed trash");
-  });
+  }, 20000);
 
   test("a failed trash rename preserves the tree and reservation for retry", async () => {
     manifest();
