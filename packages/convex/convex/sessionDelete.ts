@@ -4,6 +4,7 @@ import { internalMutation, mutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { killConversation } from "./conversations";
+import { priorityOfOwnSession } from "./lib/prioritySessionRow";
 import { CONVERSATION_ROW_TABLES, conversationRowEffects } from "./lib/conversationRows";
 import { dropPrioritySession } from "./lib/prioritySessionCount";
 import { isRegulatedTeam } from "./lib/accessLog";
@@ -50,7 +51,8 @@ export async function deleteSessionAsOwner(ctx: any, userId: Id<"users">, conver
   const regulatedTeam = conv.team_id && (await isRegulatedTeam(ctx, conv.team_id)) ? conv.team_id : null;
   const allowed = regulatedTeam ? await mayDeleteRegulated(ctx, userId, conv.user_id, regulatedTeam) : conv.user_id === userId;
   if (!allowed) throw new Error("Only the session's owner can delete it");
-  if (conv.persistent) throw new Error("A role's standing session cannot be deleted");
+  // A priority's own session may be deleted: the next note to the priority starts a new one.
+  if (conv.persistent && !(await priorityOfOwnSession(ctx, conv))) throw new Error("A role's standing session cannot be deleted");
   const ownerId: Id<"users"> = conv.user_id;
 
   await killConversation(ctx, ownerId, { conversation_id: conversationId, mark_completed: true }, { cause: "delete" });

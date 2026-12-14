@@ -11,6 +11,7 @@ import { focusLines, focusRings, focusTopFor } from "@codecast/shared/contracts/
 import { activeGroup, positionsOf, type GroupRead } from "./priorityGroup";
 import { sessionSettingOf } from "./sessionWatch";
 import { sessionVisibility } from "./prioritySessionVisibility";
+import { priorityOfOwnSession } from "./prioritySessionRow";
 
 type Ctx = { db: any };
 type FocusUser = Pick<Doc<"users">, "_id" | "priority_focus">;
@@ -51,7 +52,7 @@ export function ownSession(userId: Id<"users">, conv: FocusConv): boolean {
   return String(conv.user_id) === String(userId) || String(conv.owner_user_id ?? "") === String(userId);
 }
 
-export type FocusReason = "off" | "not_yours" | "session_setting" | "all" | "in_top" | "out_of_top" | "no_priority";
+export type FocusReason = "off" | "not_yours" | "session_setting" | "priority_session" | "all" | "in_top" | "out_of_top" | "no_priority";
 
 export type FocusVerdict = { held: boolean; reason: FocusReason; workspace: string | null; top: number | null; priority: OwnPriority | null };
 
@@ -67,6 +68,8 @@ export async function focusExplain(ctx: Ctx, user: FocusUser, conv: FocusConv, r
   if (!ownSession(user._id, conv)) return { held: false, reason: "not_yours", ...none };
   const setting = await sessionSettingOf(ctx, user._id, conv._id);
   if (setting && setting.notify !== "muted") return { held: false, reason: "session_setting", ...none };
+  // A priority's own session reaches its person whatever the priority's rank, so a low-ranked one can still argue for attention.
+  if (await priorityOfOwnSession(ctx, conv)) return { held: false, reason: "priority_session", ...none };
   const priority = await ownPriority(ctx, user._id, conv, readGroup);
   const workspace = priority?.workspace ?? (await sessionVisibility(ctx).workspaceOf(conv as Doc<"conversations">));
   const top = focusTopFor(user.priority_focus, workspace);
@@ -78,8 +81,8 @@ export async function focusExplain(ctx: Ctx, user: FocusUser, conv: FocusConv, r
 /**
  * Whether focus holds this session's alert to this person: the session is
  * theirs (they run or own it), they have not set it to ring (its own notify
- * setting, "all" or "needs_input"), its workspace has a top N, and it serves
- * none of their top N priorities there.
+ * setting, "all" or "needs_input"), it is not a priority's own session, its
+ * workspace has a top N, and it serves none of their top N priorities there.
  */
 export async function focusHolds(ctx: Ctx, user: FocusUser, conv: FocusConv | null | undefined, readGroup?: GroupRead): Promise<boolean> {
   if (!focusLines(user.priority_focus).length || !conv) return false;
