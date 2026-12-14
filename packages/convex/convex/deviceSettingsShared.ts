@@ -11,6 +11,16 @@
 
 import { v } from "convex/values";
 import { CLOUD_AGENT_SETUP_KINDS, CLOUD_SESSION_SOURCES, type CloudSessionSyncField } from "@codecast/shared/contracts";
+import {
+  CLAUDE_PROVIDER_MODEL_ALIASES,
+  MAX_CLAUDE_PROVIDER_MODELS_PER_PROFILE,
+  MAX_CLAUDE_PROVIDER_PROFILES,
+  isClaudeProviderModelId,
+  isClaudeProviderModelName,
+  isClaudeProviderProfileId,
+  type DeviceClaudeProfileInventory,
+  type DeviceModelInventory,
+} from "@codecast/shared/contracts/modelOptions";
 
 const optionalBoolean = v.optional(v.boolean());
 
@@ -66,3 +76,61 @@ export const modelInventoryValidator = v.object({
   collected_at: v.number(),
   clients: v.record(v.string(), v.array(v.string())),
 });
+
+/** Machine-local Claude provider metadata, carried outside model_inventory so
+ *  an older server ignores the whole field rather than rejecting that object. */
+export const claudeProfileInventoryValidator = v.object({
+  hash: v.string(),
+  collected_at: v.number(),
+  profiles: v.array(v.object({
+    id: v.string(),
+    models: v.array(v.object({
+      id: v.string(),
+      name: v.optional(v.string()),
+      aliases: v.array(v.union(...CLAUDE_PROVIDER_MODEL_ALIASES.map((alias) => v.literal(alias)))),
+    })),
+  })),
+});
+
+/** v.object rejects unknown keys. These bounds and charsets cover the values.
+ *  Errors deliberately name no input value, which could be machine-local data. */
+export function validateClaudeProfileInventory<T extends DeviceClaudeProfileInventory | undefined>(inventory: T): T {
+  if (!inventory) return inventory;
+  const valid = /^[a-f0-9]{16}$/.test(inventory.hash) &&
+    Number.isFinite(inventory.collected_at) && inventory.collected_at >= 0 &&
+    inventory.profiles.length <= MAX_CLAUDE_PROVIDER_PROFILES &&
+    new Set(inventory.profiles.map((profile) => profile.id)).size === inventory.profiles.length &&
+    inventory.profiles.every((profile) =>
+      isClaudeProviderProfileId(profile.id) &&
+      profile.models.length <= MAX_CLAUDE_PROVIDER_MODELS_PER_PROFILE &&
+      new Set(profile.models.map((model) => model.id)).size === profile.models.length &&
+      profile.models.every((model) =>
+        isClaudeProviderModelId(model.id) &&
+        (model.name === undefined || isClaudeProviderModelName(model.name)) &&
+        model.aliases.length <= CLAUDE_PROVIDER_MODEL_ALIASES.length &&
+        new Set(model.aliases).size === model.aliases.length &&
+        model.aliases.every((alias) => CLAUDE_PROVIDER_MODEL_ALIASES.includes(alias))
+      )
+    );
+  if (!valid) throw new Error("Invalid Claude profile inventory");
+  return inventory;
+}
+
+/** Hash-gate each independent heartbeat inventory. An absent field never
+ *  clears a report written by a newer daemon. */
+export function heartbeatInventoryPatch(
+  args: { model_inventory?: DeviceModelInventory; claude_profiles?: DeviceClaudeProfileInventory },
+  existingDevice: {
+    model_inventory?: DeviceModelInventory;
+    claude_profiles?: DeviceClaudeProfileInventory;
+  } | null | undefined,
+): { model_inventory?: DeviceModelInventory; claude_profiles?: DeviceClaudeProfileInventory } {
+  return {
+    ...(args.model_inventory !== undefined && args.model_inventory.hash !== existingDevice?.model_inventory?.hash
+      ? { model_inventory: args.model_inventory }
+      : {}),
+    ...(args.claude_profiles !== undefined && args.claude_profiles.hash !== existingDevice?.claude_profiles?.hash
+      ? { claude_profiles: args.claude_profiles }
+      : {}),
+  };
+}

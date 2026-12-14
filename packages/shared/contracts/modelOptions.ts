@@ -215,6 +215,58 @@ export interface DeviceModelInventory {
   clients: { opencode?: string[]; pi?: string[]; antigravity?: string[] };
 }
 
+/** Claude Code aliases whose backing model a provider profile can replace. */
+export const CLAUDE_PROVIDER_MODEL_ALIASES = ["default", "opus", "sonnet", "haiku"] as const;
+export type ClaudeProviderModelAlias = (typeof CLAUDE_PROVIDER_MODEL_ALIASES)[number];
+
+/** One launchable model behind a machine-local Claude provider profile. */
+export interface ClaudeProviderModel {
+  /** The exact model id used for selection, never an alias resolved by the UI. */
+  id: string;
+  /** Optional label from settings. Readers fall back to `id` when absent. */
+  name?: string;
+  /** Every alias that resolves to this id. Empty for an extra picker option. */
+  aliases: ClaudeProviderModelAlias[];
+}
+
+/** Public metadata about a Claude config dir with a provider endpoint configured.
+ *  Credentials, the endpoint, and the dir's path never enter this shape. */
+export interface ClaudeProviderProfile {
+  /** Config dir basename without its leading dot, for example `claude-go`. */
+  id: string;
+  models: ClaudeProviderModel[];
+}
+
+/** Separate from DeviceModelInventory so an older heartbeat route can ignore the
+ *  whole optional field without rejecting the legacy model inventory. */
+export interface DeviceClaudeProfileInventory {
+  /** Stable hash of `profiles`, resent and rewritten only when it changes. */
+  hash: string;
+  collected_at: number;
+  profiles: ClaudeProviderProfile[];
+}
+
+export const MAX_CLAUDE_PROVIDER_PROFILES = 16;
+export const MAX_CLAUDE_PROVIDER_MODELS_PER_PROFILE = 64;
+
+const CLAUDE_PROVIDER_PROFILE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const CLAUDE_PROVIDER_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,119}$/;
+const CLAUDE_PROVIDER_MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._+:@()/-]{0,79}$/;
+
+export function isClaudeProviderProfileId(id: string): boolean {
+  return CLAUDE_PROVIDER_PROFILE_ID_RE.test(id);
+}
+
+/** Bare and provider-format model ids, with the same conservative charset and
+ *  length discipline as dynamic model keys. */
+export function isClaudeProviderModelId(id: string): boolean {
+  return CLAUDE_PROVIDER_MODEL_ID_RE.test(id) && !id.split("/").some((s) => /^\.+$/.test(s));
+}
+
+export function isClaudeProviderModelName(name: string): boolean {
+  return CLAUDE_PROVIDER_MODEL_NAME_RE.test(name);
+}
+
 /** A bare model id from a client's own catalog listing (`agy models`). Same
  *  charset discipline as the path shape: a subset of the daemon's SAFE_ARG_RE. */
 const BARE_MODEL_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/;

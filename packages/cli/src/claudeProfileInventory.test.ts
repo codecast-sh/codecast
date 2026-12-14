@@ -1,0 +1,180 @@
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { resetClaudeConfigDirsCache } from "./claudeConfigDirs.js";
+import {
+  collectClaudeProfileInventory,
+  collectClaudeProviderProfiles,
+  resetClaudeProfileInventoryForTests,
+} from "./claudeProfileInventory.js";
+import { MAX_CLAUDE_PROVIDER_MODELS_PER_PROFILE, MAX_CLAUDE_PROVIDER_PROFILES } from "@codecast/shared/contracts/modelOptions";
+
+let home: string;
+let previousHome: string | undefined;
+let previousConfigDir: string | undefined;
+
+function writeSettings(dir: string, settings: unknown): void {
+  fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify(settings));
+}
+
+function configDir(name: string, settings?: unknown): string {
+  const dir = path.join(home, name);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, ".claude.json"), "{}");
+  if (settings !== undefined) writeSettings(dir, settings);
+  return dir;
+}
+
+function providerSettings(env: Record<string, unknown> = {}, modelPicker?: unknown): Record<string, unknown> {
+  return {
+    env: { ANTHROPIC_BASE_URL: "presence-only", ...env },
+    ...(modelPicker === undefined ? {} : { modelPicker }),
+  };
+}
+
+beforeEach(() => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), "claude-provider-profiles-"));
+  previousHome = process.env.HOME;
+  previousConfigDir = process.env.CLAUDE_CONFIG_DIR;
+  process.env.HOME = home;
+  delete process.env.CLAUDE_CONFIG_DIR;
+  fs.mkdirSync(path.join(home, ".claude"));
+  resetClaudeConfigDirsCache();
+  resetClaudeProfileInventoryForTests();
+});
+
+afterEach(() => {
+  process.env.HOME = previousHome;
+  if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+  else process.env.CLAUDE_CONFIG_DIR = previousConfigDir;
+  resetClaudeConfigDirsCache();
+  resetClaudeProfileInventoryForTests();
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+describe("Claude provider profile discovery", () => {
+  test("the default dir and dirs without a base URL are not profiles", () => {
+    writeSettings(path.join(home, ".claude"), providerSettings({ ANTHROPIC_MODEL: "default-model" }));
+    configDir(".claude-account-2", { env: { ANTHROPIC_MODEL: "plain-subscription-model" } });
+    configDir(".claude-empty", { env: {} });
+    expect(collectClaudeProviderProfiles(home)).toEqual([]);
+  });
+
+  test("derives the id and merges aliases and picker options by model id", () => {
+    configDir(".claude-go", providerSettings({
+      ANTHROPIC_MODEL: "shared-model",
+      ANTHROPIC_MODEL_NAME: "Shared Default",
+      ANTHROPIC_DEFAULT_OPUS_MODEL: "shared-model",
+      ANTHROPIC_DEFAULT_OPUS_MODEL_NAME: "Later Alias Name",
+      ANTHROPIC_DEFAULT_SONNET_MODEL: "sonnet-model",
+      ANTHROPIC_DEFAULT_SONNET_MODEL_NAME: "bad\nname",
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: "haiku-model",
+    }, {
+      options: [
+        { model: "shared-model", label: "Picker Shared" },
+        { model: "extra-model", label: "Extra Model", description: "not reported", behavesAs: "haiku-model" },
+        { model: "plain-extra" },
+        { model: "bad model" },
+        "not-an-object",
+      ],
+    }));
+
+    expect(collectClaudeProviderProfiles(home)).toEqual([{
+      id: "claude-go",
+      models: [
+        { id: "shared-model", name: "Shared Default", aliases: ["default", "opus"] },
+        { id: "sonnet-model", aliases: ["sonnet"] },
+        { id: "haiku-model", aliases: ["haiku"] },
+        { id: "extra-model", name: "Extra Model", aliases: [] },
+        { id: "plain-extra", aliases: [] },
+      ],
+    }]);
+  });
+
+  test("an extra picker model stays selectable when no alias points to it", () => {
+    configDir(".claude-go", providerSettings({}, { options: [{ model: "glm-5.4", label: "GLM 5.4" }] }));
+    expect(collectClaudeProviderProfiles(home)[0].models).toEqual([
+      { id: "glm-5.4", name: "GLM 5.4", aliases: [] },
+    ]);
+  });
+
+  test("malformed settings and malformed ids are skipped without throwing", () => {
+    const bad = configDir(".claude-bad");
+    fs.writeFileSync(path.join(bad, "settings.json"), "{not json");
+    configDir(".Claude Bad!", providerSettings({ ANTHROPIC_MODEL: "hidden-model" }));
+    configDir(".claude-good", providerSettings({ ANTHROPIC_MODEL: "bad model" }));
+    let profiles: ReturnType<typeof collectClaudeProviderProfiles> = [];
+    expect(() => { profiles = collectClaudeProviderProfiles(home); }).not.toThrow();
+    expect(profiles).toEqual([{ id: "claude-good", models: [] }]);
+  });
+
+  test("caps profiles per device and models per profile", () => {
+    const options = Array.from({ length: MAX_CLAUDE_PROVIDER_MODELS_PER_PROFILE + 6 }, (_, index) => ({ model: `model-${index}` }));
+    for (let index = 0; index < MAX_CLAUDE_PROVIDER_PROFILES + 2; index++) {
+      configDir(`.claude-p${String(index).padStart(2, "0")}`, providerSettings({}, index === 0 ? { options } : undefined));
+    }
+    const profiles = collectClaudeProviderProfiles(home);
+    expect(profiles).toHaveLength(MAX_CLAUDE_PROVIDER_PROFILES);
+    expect(profiles[0].id).toBe("claude-p00");
+    expect(profiles.at(-1)?.id).toBe("claude-p15");
+    expect(profiles[0].models).toHaveLength(MAX_CLAUDE_PROVIDER_MODELS_PER_PROFILE);
+    expect(profiles[0].models.at(-1)?.id).toBe(`model-${MAX_CLAUDE_PROVIDER_MODELS_PER_PROFILE - 1}`);
+  });
+});
+
+describe("Claude provider profile report safety and hash", () => {
+  test("the serialized report, logs and errors contain no credentials or paths", () => {
+    const baseUrl1 = ["https://sentinel-provider-one", "invalid"].join(".");
+    const baseUrl2 = ["https://sentinel-provider-two", "invalid"].join(".");
+    const token1 = ["auth", "sentinel-one", "not-for-report"].join("-");
+    const token2 = ["auth", "sentinel-two", "not-for-report"].join("-");
+    const apiKey1 = ["key", "sentinel-one", "not-for-report"].join("-");
+    const apiKey2 = ["key", "sentinel-two", "not-for-report"].join("-");
+    const settings = (baseUrl: string, token: string, apiKey: string) => ({
+      env: {
+        ANTHROPIC_BASE_URL: baseUrl,
+        ANTHROPIC_AUTH_TOKEN: token,
+        ANTHROPIC_API_KEY: apiKey,
+        ANTHROPIC_MODEL: "reportable-model",
+        ANTHROPIC_MODEL_NAME: "Reportable Model",
+      },
+    });
+    const dir = configDir(".claude-go", settings(baseUrl1, token1, apiKey1));
+    const logged: string[] = [];
+    const spies = [spyOn(console, "log"), spyOn(console, "warn"), spyOn(console, "error")];
+    for (const spy of spies) spy.mockImplementation((...args: unknown[]) => { logged.push(args.map(String).join(" ")); });
+    let thrown = "";
+    let serialized = "";
+    let firstHash = "";
+    try {
+      const first = collectClaudeProfileInventory(home);
+      firstHash = first.hash;
+      serialized = JSON.stringify({ version: "test", platform: "linux", claude_profiles: first });
+      writeSettings(dir, settings(baseUrl2, token2, apiKey2));
+      const second = collectClaudeProfileInventory(home);
+      expect(second.hash).toBe(firstHash);
+      serialized += JSON.stringify({ version: "test", platform: "linux", claude_profiles: second });
+    } catch (error) {
+      thrown = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+    const visible = `${serialized}\n${logged.join("\n")}\n${thrown}`;
+    for (const sentinel of [baseUrl1, baseUrl2, token1, token2, apiKey1, apiKey2, home]) {
+      expect(visible).not.toContain(sentinel);
+    }
+    expect(thrown).toBe("");
+    expect(serialized).toContain("reportable-model");
+  });
+
+  test("the hash changes with profiles and stays stable across collection times", () => {
+    const dir = configDir(".claude-go", providerSettings({ ANTHROPIC_DEFAULT_OPUS_MODEL: "model-one" }));
+    const first = collectClaudeProfileInventory(home);
+    const again = collectClaudeProfileInventory(home);
+    expect(again.hash).toBe(first.hash);
+    expect(again.profiles).toEqual(first.profiles);
+    writeSettings(dir, providerSettings({ ANTHROPIC_DEFAULT_OPUS_MODEL: "model-two" }));
+    expect(collectClaudeProfileInventory(home).hash).not.toBe(first.hash);
+  });
+});

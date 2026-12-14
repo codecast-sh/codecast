@@ -1,0 +1,154 @@
+// Machine-local Claude provider profiles. A profile is an extra Claude config
+// dir whose settings env has ANTHROPIC_BASE_URL. Only its derived id and the
+// allowlisted model settings leave the machine. The endpoint, credentials and
+// path are never copied into a report, a hash input, an error or a log line.
+
+import crypto from "crypto";
+import * as fs from "fs";
+import * as path from "path";
+import {
+  MAX_CLAUDE_PROVIDER_MODELS_PER_PROFILE,
+  MAX_CLAUDE_PROVIDER_PROFILES,
+  isClaudeProviderModelId,
+  isClaudeProviderModelName,
+  isClaudeProviderProfileId,
+  type ClaudeProviderModel,
+  type ClaudeProviderModelAlias,
+  type ClaudeProviderProfile,
+  type DeviceClaudeProfileInventory,
+} from "@codecast/shared/contracts/modelOptions";
+import { claudeConfigDirs, defaultClaudeConfigDir } from "./claudeConfigDirs.js";
+
+const REFRESH_MS = 6 * 60 * 60 * 1000;
+const MAX_SETTINGS_BYTES = 1024 * 1024;
+
+type SettingsRecord = Record<string, unknown>;
+
+const ALIAS_SETTINGS: { key: string; nameKey: string; alias: ClaudeProviderModelAlias }[] = [
+  { key: "ANTHROPIC_MODEL", nameKey: "ANTHROPIC_MODEL_NAME", alias: "default" },
+  { key: "ANTHROPIC_DEFAULT_OPUS_MODEL", nameKey: "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME", alias: "opus" },
+  { key: "ANTHROPIC_DEFAULT_SONNET_MODEL", nameKey: "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME", alias: "sonnet" },
+  { key: "ANTHROPIC_DEFAULT_HAIKU_MODEL", nameKey: "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME", alias: "haiku" },
+];
+
+function record(value: unknown): SettingsRecord | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as SettingsRecord : null;
+}
+
+function cleanString(value: unknown, valid: (value: string) => boolean): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const clean = value.trim();
+  return valid(clean) ? clean : undefined;
+}
+
+function readProfile(dir: string): ClaudeProviderProfile | null {
+  const id = path.basename(dir).replace(/^\./, "");
+  if (!isClaudeProviderProfileId(id)) return null;
+  let settings: SettingsRecord;
+  try {
+    const file = path.join(dir, "settings.json");
+    if (!fs.statSync(file).isFile() || fs.statSync(file).size > MAX_SETTINGS_BYTES) return null;
+    const parsed = record(JSON.parse(fs.readFileSync(file, "utf8")));
+    if (!parsed) return null;
+    settings = parsed;
+  } catch {
+    return null;
+  }
+  const env = record(settings.env);
+  // Presence is the profile marker. Do not inspect or copy this key's value.
+  if (!env || !Object.prototype.hasOwnProperty.call(env, "ANTHROPIC_BASE_URL")) return null;
+
+  const models = new Map<string, ClaudeProviderModel>();
+  const add = (rawId: unknown, rawName?: unknown, alias?: ClaudeProviderModelAlias): void => {
+    const id = cleanString(rawId, isClaudeProviderModelId);
+    if (!id) return;
+    const name = cleanString(rawName, isClaudeProviderModelName);
+    let model = models.get(id);
+    if (!model) {
+      if (models.size >= MAX_CLAUDE_PROVIDER_MODELS_PER_PROFILE) return;
+      model = { id, aliases: [] };
+      models.set(id, model);
+    }
+    if (name && !model.name) model.name = name;
+    if (alias && !model.aliases.includes(alias)) model.aliases.push(alias);
+  };
+
+  for (const setting of ALIAS_SETTINGS) {
+    add(env[setting.key], env[setting.nameKey], setting.alias);
+  }
+  // Claude Code 2.1.346 types options as { model, label?, description?,
+  // behavesAs? }[]. Only model and label are reportable display metadata.
+  const picker = record(settings.modelPicker);
+  const options = Array.isArray(picker?.options) ? picker.options : [];
+  for (const option of options) {
+    const row = record(option);
+    if (row) add(row.model, row.label);
+  }
+  return { id, models: [...models.values()] };
+}
+
+/** Read every provider profile found through the existing config-dir discovery. */
+export function collectClaudeProviderProfiles(home?: string): ClaudeProviderProfile[] {
+  const defaultDir = path.resolve(defaultClaudeConfigDir(home));
+  const profiles: ClaudeProviderProfile[] = [];
+  const seen = new Set<string>();
+  for (const dir of claudeConfigDirs(home)) {
+    if (path.resolve(dir) === defaultDir) continue;
+    const profile = readProfile(dir);
+    if (!profile || seen.has(profile.id)) continue;
+    seen.add(profile.id);
+    profiles.push(profile);
+    if (profiles.length >= MAX_CLAUDE_PROVIDER_PROFILES) break;
+  }
+  return profiles;
+}
+
+export function hashClaudeProviderProfiles(profiles: ClaudeProviderProfile[]): string {
+  return crypto.createHash("sha1").update(JSON.stringify(profiles)).digest("hex").slice(0, 16);
+}
+
+/** An empty report is meaningful: it clears profiles removed since the last beat. */
+export function collectClaudeProfileInventory(home?: string): DeviceClaudeProfileInventory {
+  const profiles = collectClaudeProviderProfiles(home);
+  return { hash: hashClaudeProviderProfiles(profiles), collected_at: Date.now(), profiles };
+}
+
+let cached: DeviceClaudeProfileInventory | null = null;
+let lastCollectedAt = 0;
+let lastSentHash: string | null = null;
+let inFlight = false;
+
+/** Recollect in the background. A result rides the next heartbeat. */
+export function ensureClaudeProfileInventoryFresh(): void {
+  if (inFlight || Date.now() - lastCollectedAt < REFRESH_MS) return;
+  inFlight = true;
+  void Promise.resolve()
+    .then(() => collectClaudeProfileInventory())
+    .then((inventory) => {
+      cached = inventory;
+      lastCollectedAt = Date.now();
+    })
+    .catch(() => {
+      // A local read failure retries after the normal refresh interval.
+      lastCollectedAt = Date.now();
+    })
+    .finally(() => {
+      inFlight = false;
+    });
+}
+
+export function pendingClaudeProfileInventoryPayload(): DeviceClaudeProfileInventory | undefined {
+  return cached && cached.hash !== lastSentHash ? cached : undefined;
+}
+
+export function markClaudeProfileInventorySent(hash: string): void {
+  lastSentHash = hash;
+}
+
+/** Tests only: forget both the collected report and its delivery marker. */
+export function resetClaudeProfileInventoryForTests(): void {
+  cached = null;
+  lastCollectedAt = 0;
+  lastSentHash = null;
+  inFlight = false;
+}
