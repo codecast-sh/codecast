@@ -226,6 +226,10 @@ describe("a hosted assistant", () => {
     await kick(t, room);
     await t.mutation(internal.callShareFeed.beginShareLook, { room_key: room, gen: 1 });
     expect((await routeOf(t, call)).frames_at).toBeUndefined();
+    // Found once: the share's next looks read the answer off the loop's row.
+    expect((await feed(t)).no_frames).toEqual([String(conv)]);
+    await t.mutation(internal.callShareFeed.beginShareLook, { room_key: room, gen: 1 });
+    expect((await routeOf(t, call)).frames_at).toBeUndefined();
     await retire(t);
   });
 });

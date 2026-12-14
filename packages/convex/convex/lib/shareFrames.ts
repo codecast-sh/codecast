@@ -9,6 +9,7 @@
 // SHARE_FRAME_MIN_GAP_MS apart and SHARE_FRAMES_PER_MIN a minute, and a
 // delivery carries at most FRAMES_PER_DELIVERY of them.
 import { formatTranscriptChunk, type TranscriptChunkSegment } from "@codecast/shared/contracts";
+import { callRefId } from "@codecast/shared/entities";
 
 /** How often the loop looks at the live picture while somebody shares. */
 export const SHARE_LOOK_MS = 5_000;
@@ -115,15 +116,10 @@ export type ShareEvent = {
   storage_id?: string;
 };
 
-/** A moment of the call as `cast call snap` and the web cite it: `cl-42@12:34`
- *  (h:mm:ss past an hour), from the moment's ms since the call started. */
+/** A moment of the call as `cast call snap` and the web cite it: `cl-42@12:34`,
+ *  from the moment's ms since the call started. */
 export function callMomentRef(shortId: string | null, atMsIntoCall: number): string | null {
-  if (!shortId) return null;
-  const s = Math.max(0, Math.floor(atMsIntoCall / 1000));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const ss = String(s % 60).padStart(2, "0");
-  return `${shortId}@${h ? `${h}:${String(m).padStart(2, "0")}` : m}:${ss}`;
+  return shortId ? callRefId(shortId, null, atMsIntoCall) : null;
 }
 
 /** The events one delivery carries: every notice, and only the newest
@@ -188,4 +184,28 @@ function placeEvent(e: ShareEvent, images: string[], call: { short_id: string | 
 export function sharerNames(names: readonly string[]): string {
   const u = [...new Set(names)].sort();
   return u.length <= 1 ? (u[0] ?? "Someone") : `${u.slice(0, -1).join(", ")} and ${u[u.length - 1]}`;
+}
+
+/**
+ * One route's share of a delivery run (transcripts.deliverRoutes): the screen
+ * events it has not had (only a session the share feed marked, frames_at
+ * set), its chunk with them placed among its lines, the newest event's time
+ * for its watermark, and what the pacing reads, where a screen event counts
+ * as a wordless line said at its moment. A route with no events gets exactly
+ * the plain chunk.
+ */
+export function routeScreen<S extends TranscriptChunkSegment & { ended_at: number }>(
+  route: { kind: string; frames_at?: number },
+  unsent: readonly S[],
+  screen: readonly ShareEvent[],
+  call: { short_id: string | null; started_at: number },
+): { seen: ShareEvent[]; text: string; images: string[]; framesAt: number | undefined; paced: Array<{ text: string; ended_at: number }> } {
+  const seen = route.kind === "session" && route.frames_at !== undefined ? screen.filter((e) => e.at > route.frames_at!) : [];
+  const placed = chunkWithScreen(unsent, seen, call);
+  return {
+    seen,
+    ...placed,
+    framesAt: seen.length ? seen[seen.length - 1].at : undefined,
+    paced: [...unsent, ...seen.map((e) => ({ text: "", ended_at: e.at }))],
+  };
 }
