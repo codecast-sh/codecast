@@ -42,7 +42,7 @@ import * as os from "os";
 import { randomUUID, createHash, randomBytes } from "node:crypto";
 import * as http from "http";
 import { Database } from "bun:sqlite";
-import { childErrorDetail, execSync, execFileSync, exec, execFileAsync as _execFileAsync, refuseKeychainCallsWhileLocked, spawn, spawnSync, whichBin } from "./proc.js";
+import { childErrorDetail, execSync, execFileSync, exec, execFileAsync as _execFileAsync, refuseKeychainCallsWhileLocked, spawn, spawnSync, whichBin, installHintFor } from "./proc.js";
 import { isProcessRunning, readPidFile, releasePidFileIfOwned, tryAcquirePidFileLock } from "./pidFileLock.js";
 export { releasePidFileIfOwned, tryAcquirePidFileLock };
 import { setSlowSyncSink, timeSyncFs } from "./slowSync.js";
@@ -7958,11 +7958,13 @@ async function executeRemoteCommand(
         // a pane. Everything above (cwd, worktree, launch argv, account, stable
         // context, launch token) is the same launch; only the transport differs.
         // A refusal or a host that does not come up starts the tmux session below.
+        let sdkNotStarted: string | null = null;
         if (agentType === "claude" && conversationId && assignedClaudeSessionId && claudeSdkBackend
           && chooseClaudeBackend(parsed.backend, process.env, (activeConfig ?? config).claude_backend) === "sdk") {
           startSteps.mark("prep");
           const refusal = await sdkBackendRefusal(binary);
           startSteps.mark("version");
+          sdkNotStarted = refusal;
           if (refusal) {
             log(`[claude-sdk] ${conversationId.slice(0, 12)} starts in tmux: ${refusal}`, "warn");
           } else {
@@ -7995,6 +7997,7 @@ async function executeRemoteCommand(
               touchHostActivity();
               break;
             } catch (err) {
+              sdkNotStarted = `the SDK host did not start: ${err instanceof Error ? err.message : String(err)}`;
               log(`[claude-sdk] host for ${conversationId.slice(0, 12)} did not start, starting tmux instead: ${err instanceof Error ? err.message : String(err)}`, "warn");
               turnClaims().releaseConversation(conversationId);
               await claudeSdkBackend.stop(conversationId, { forget: true }).catch(() => {});
@@ -8002,8 +8005,10 @@ async function executeRemoteCommand(
           }
         }
 
+        // Named so the conversation's banner says what to do: install tmux,
+        // or why the backend that needs no tmux could not run.
         if (!hasTmux()) {
-          error = "tmux is not installed";
+          error = `tmux is not installed. ${installHintFor("tmux")}${sdkNotStarted ? ` (The SDK backend, which needs no tmux, could not run: ${sdkNotStarted}.)` : ""}`;
           break;
         }
 
