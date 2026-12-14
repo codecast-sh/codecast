@@ -569,6 +569,14 @@ export const WORK_UNDO_POLICY: UndoPolicy = {
       },
     },
   },
+  // A decision's snooze is the viewer's own: undo sets back the wake time it replaced, or wakes it.
+  snoozeDecision: {
+    spec: {
+      label: (ctx) => (ctx.args[1] ? "Snoozed a decision" : "Woke a decision"),
+      inverse: (ctx) =>
+        cellsOf(ctx, "sessionDecisions", "snoozed_until").map((c) => call("snoozeDecision", c.id, typeof c.before === "number" ? c.before : null)),
+    },
+  },
   editProjectUpdate: {
     spec: {
       label: () => "Edited a project update",

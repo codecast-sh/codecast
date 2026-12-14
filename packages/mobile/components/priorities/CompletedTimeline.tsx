@@ -2,20 +2,22 @@
 // CompletedTimeline from the same pure function (web lib/priorityTimeline
 // completedTimeline): a header (no day bars: the list's rows draw no day
 // strip), then a green spine down the rank column
-// with a check node per completed priority (an ✕ and Closed for one the
-// person closed unfinished), newest first under its local week ("W50: Dec 6 – 12"); one the
-// person hid is left out. Each entry is one line: its title (to its screen),
-// then where its items' ages end its workspace's mark (when several are
-// shown) and how many days it took, then ⋯ (the owner's Restore and Hide from
-// timeline) in its items' ⋯ column. Under it, whatever it left open (web lib/priorityList leftoverModel:
-// open items off the critical path), in the list's own item lines
-// (components/priorities/Items); compact draws the head alone.
+// with a check node per completed priority (an ✕ for one the person closed
+// unfinished), newest first under its local week ("W50: Dec 6 – 12"); one the
+// person hid is left out. Each entry is one line: its title (to its screen)
+// and, when it left something open, a chevron; then where its items' ages end
+// its workspace's mark (when several are shown) and how many days it took,
+// then ⋯ (the owner's Restore and Hide from timeline) in its items' ⋯ column.
+// Every entry starts folded; its chevron opens whatever it left open (web
+// lib/priorityList leftoverModel: open items off the critical path), in the
+// list's own item lines (components/priorities/Items); compact draws the head alone.
 // Nothing here animates.
-import { memo } from 'react';
+import { memo, useState } from 'react';
+import Feather from '@expo/vector-icons/Feather';
 import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Text as RNText } from '@/components/Themed';
-import { CHROME_FONT_CAP, themedStyles } from '@/constants/Theme';
+import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
 import { finishedSessions, leftoverModel, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { durationLabel, type CompletedTimeline as Timeline } from '@codecast/web/lib/priorityTimeline';
 import { workspaceLabel } from '@codecast/web/lib/prioritySections';
@@ -84,9 +86,12 @@ const Entry = memo(function Entry({ model, days, newest, face, workspace, compac
   green: string;
 }) {
   const router = useRouter();
+  const Theme = useTheme();
+  const [open, setOpen] = useState(false);
   const { row } = model;
   const closed = row.status === 'done' && !!row.abandoned;
   const leftovers = leftoverModel(model);
+  const hasLeftovers = !compact && (leftovers.open.length > 0 || leftovers.low.length > 0);
   const openPriority = () => router.push(`/priority/${row.short_id}` as never);
   const menu = () => {
     const { title, items } = priorityMenuSheet(row, own, openPriority, finishedSessions(leftovers));
@@ -102,10 +107,19 @@ const Entry = memo(function Entry({ model, days, newest, face, workspace, compac
           <TouchableOpacity style={styles.titlePress} onPress={openPriority} accessibilityRole="link" testID={`priorities-completed-open-${row.short_id}`}>
             <RNText style={styles.title}>{row.title}</RNText>
           </TouchableOpacity>
-          {closed && (
-            <RNView style={styles.pill} testID={`priorities-completed-closed-${row.short_id}`}>
-              <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.pillText}>Closed</RNText>
-            </RNView>
+          {/* After the title, as a Sleeping or Stashed fold's chevron follows its label: the days keep their edge. */}
+          {hasLeftovers && (
+            <TouchableOpacity
+              onPress={() => setOpen((o) => !o)}
+              style={styles.toggle}
+              hitSlop={TOGGLE_SLOP}
+              accessibilityRole="button"
+              accessibilityLabel={open ? 'Collapse' : 'Expand'}
+              accessibilityState={{ expanded: open }}
+              testID={`priorities-completed-toggle-${row.short_id}`}
+            >
+              <Feather name={open ? 'chevron-down' : 'chevron-right'} size={12} color={Theme.textDim} />
+            </TouchableOpacity>
           )}
         </RNView>
         {/* Where the items' ages end: the workspace's mark (several shown), then the days; its ⋯ in the items' ⋯ column. */}
@@ -119,7 +133,7 @@ const Entry = memo(function Entry({ model, days, newest, face, workspace, compac
           <More label={`More for ${row.title}`} onPress={menu} testID={`priorities-completed-menu-${row.short_id}`} />
         </RNView>
       </RNView>
-      {!compact && (leftovers.open.length > 0 || leftovers.low.length > 0) && (
+      {hasLeftovers && open && (
         <RNView style={styles.body} testID={`priorities-completed-leftovers-${row.short_id}`}>
           <ItemList model={leftovers} now={now} own={own} page />
         </RNView>
@@ -128,6 +142,8 @@ const Entry = memo(function Entry({ model, days, newest, face, workspace, compac
   );
 });
 
+const TOGGLE_SLOP = { left: 10, right: 10 };
+
 const styles = themedStyles((Theme) => StyleSheet.create({
   section: { marginTop: 20 },
   entry: { paddingBottom: 6 },
@@ -135,11 +151,11 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   headTitle: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 },
   titlePress: { flexShrink: 1, minHeight: 44, justifyContent: 'center', paddingVertical: 4 },
   title: { fontSize: 15, fontWeight: '700', color: Theme.text, lineHeight: 20 },
-  pill: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 6, borderColor: Theme.border },
-  pillText: { fontSize: 11, fontWeight: '500', lineHeight: 16, color: Theme.textDim },
   // No gap before ⋯: the days end where an item's age does, against its ⋯ column (Items row).
   end: { flexDirection: 'row', alignItems: 'center', flexShrink: 0 },
   workspace: { marginRight: 4 },
   days: { fontSize: 12.5, color: Theme.textDim, fontVariant: ['tabular-nums'] },
+  // 24 wide and 44 tall, with 10 of slop each side: a 44pt target.
+  toggle: { width: 24, height: 44, alignItems: 'center', justifyContent: 'center' },
   body: { marginLeft: RANK + GAP },
 }));

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { useInboxStore, sessionsWakeSig, type InboxSession } from "../inboxStore";
 import { placeSections } from "./placeTestHarness";
-import { SESSION_SNOOZE_CHOICES, sessionSnoozeUntil } from "@codecast/shared/contracts";
+import { SNOOZE_CHOICES, snoozeUntil } from "@codecast/shared/contracts";
 
 const now = Math.floor(Date.now() / 60_000) * 60_000;
 const id = "s".repeat(32);
@@ -11,11 +11,11 @@ beforeEach(() => useInboxStore.getState()._setDispatch(async () => {}, { owner }
 afterEach(() => useInboxStore.getState()._clearDispatch(owner));
 
 test("all duration actions move immediately, dispatch an unopened row, and survive stale sync", () => {
-  for (const choice of SESSION_SNOOZE_CHOICES) {
+  for (const choice of SNOOZE_CHOICES) {
     useInboxStore.setState({ sessions: { [id]: { ...row } }, conversations: {}, currentUser: { _id: "me" }, pending: {}, currentSessionId: null, clientState: { ui: {} } } as any);
     const patches: any[] = [];
     useInboxStore.getState()._setDispatch(async (_action, _args, patch) => { patches.push(patch); }, { owner });
-    const until = sessionSnoozeUntil(choice.key, now);
+    const until = snoozeUntil(choice.key, now);
     useInboxStore.getState().snoozeSession(id, until);
     const state = useInboxStore.getState();
     expect(state.sessions[id].inbox_snoozed_until).toBe(until);
