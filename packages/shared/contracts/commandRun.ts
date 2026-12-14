@@ -15,9 +15,10 @@ export const RUN_OPTION = APPROVAL_ANSWERS.approve;
 export const SKIP_OPTION = APPROVAL_ANSWERS.decline;
 export const RUN_OPTIONS: ReadonlyArray<{ label: string }> = [{ label: RUN_OPTION }, { label: SKIP_OPTION }];
 
-/** The line a person at a terminal types instead of pressing Yes: the command, in the folder it runs in. */
-export function fallbackLine(run: Pick<CommandRun, "argv" | "cwd">): string {
-  return run.cwd ? `cd ${shellArg(run.cwd)} && ${commandLine(run.argv)}` : commandLine(run.argv);
+/** The line a person at a terminal types instead of pressing Yes: the command, in the folder it runs in, and the machine when it is not the session's. */
+export function fallbackLine(run: Pick<CommandRun, "argv" | "cwd" | "on">): string {
+  const line = run.cwd ? `cd ${shellArg(run.cwd)} && ${commandLine(run.argv)}` : commandLine(run.argv);
+  return run.on ? `${line}  # on ${run.on}` : line;
 }
 
 /** waiting: on the card. queued: approved, sent to the machine. running: the machine took it. done/failed: it exited (failed = nonzero, or it could not start). skipped: a person chose Don't run, or the card closed unanswered. */
@@ -27,9 +28,11 @@ export interface CommandRun {
   /** The words after `cast`, exactly as the machine runs them. */
   argv: string[];
   state: CommandRunState;
-  /** The machine that runs it: the asking session's. */
+  /** The machine that runs it: the asking session's, or the one the ask named (`cast decide --on`). */
   device_id?: string;
-  /** Where it runs: the asking session's project folder, so workspace and repo resolve as they would for the agent. */
+  /** That machine's name, set only when it is not the asking session's own, so the card and Touch ID say where it runs. */
+  on?: string;
+  /** Where it runs: the asking session's project folder, so workspace and repo resolve as they would for the agent. Absent on another machine, where that folder is not the session's. */
   cwd?: string;
   exit_code?: number;
   /** Combined stdout and stderr, the tail when long (MAX_RUN_OUTPUT). */

@@ -41,10 +41,11 @@ export async function commandRunRefusal(ctx: Ctx, row: Row, by: By, verdict?: Ve
   return await presenceRefusal(ctx, by.user_id!, "approve", String(row._id), by.presence);
 }
 
-/** What Touch ID confirms for pressing Run on `row`: the command itself, when the run still waits and `userId` may press it; else null. */
+/** What Touch ID confirms for pressing Run on `row`: the command itself, and the machine when it is not the session's, when the run still waits and `userId` may press it; else null. */
 export async function runPresenceLabel(ctx: Ctx, row: Row, userId: Id<"users">): Promise<string | null> {
   if (row.run?.state !== "waiting") return null;
-  return (await mayRun(ctx, await ctx.db.get(row.conversation_id), userId)) ? commandLine(row.run.argv) : null;
+  if (!(await mayRun(ctx, await ctx.db.get(row.conversation_id), userId))) return null;
+  return row.run.on ? `${commandLine(row.run.argv)} on ${row.run.on}` : commandLine(row.run.argv);
 }
 
 /**
