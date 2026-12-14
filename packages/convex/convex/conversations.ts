@@ -181,6 +181,7 @@ import { stageTextAlert } from "./lib/textRail";
 import { focusHolds } from "./lib/priorityFocus";
 import { prioritySessionHideRefusal, schedulePrioritySessionPin } from "./prioritySessions";
 import { killRetires } from "./lib/prioritySessionRow";
+import { queuedResumesByConversation } from "./lib/queuedResume";
 export { generateShareToken, isNonEmptyMessage };
 
 // Single relevance-ranked search-index lookup shared by every message-search
@@ -11437,6 +11438,21 @@ export const inboxForCLI = query({
       if (!requestedIds.has(String(r.id))) continue;
       const conv = await ctx.db.get(r.id as Id<"conversations">);
       r.last_person_turn_at = conv?.last_person_turn_at ?? null;
+    }
+    // A move the destination has not run yet, on the rows named by id (`cast
+    // sessions <id>`, where `cast migrate move` sends a person to check it).
+    // Read only there: the whole inbox would re-run on every daemon command.
+    if (requestedIds.size > 0) {
+      const queued = await queuedResumesByConversation(ctx, userId, now);
+      for (const r of rows) {
+        const q = queued.get(String(r.id));
+        if (!q) continue;
+        const conv = await ctx.db.get(r.id as Id<"conversations">);
+        if (conv?.owner_device_id !== q.device_id) continue;
+        const device = await ctx.db.query("devices")
+          .withIndex("by_user_device", (d: any) => d.eq("user_id", conv.user_id).eq("device_id", q.device_id)).first();
+        r.resume_queued = { machine: device?.label ?? q.device_id.slice(0, 8), queued_at: new Date(q.queued_at).toISOString(), picked_up: q.picked_up_at !== null };
+      }
     }
     // Rows under the cluster cut: listed (and tallied above) under -a, omitted
     // otherwise — either way the figure is the same fold count.

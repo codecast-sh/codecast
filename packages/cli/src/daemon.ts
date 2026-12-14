@@ -1137,7 +1137,7 @@ async function sendReparentNotice(opts: {
   }
 }
 
-// A pulled session resumes in this machine's checkout, not the folder it
+// A pulled or moved session resumes in this machine's checkout, not the folder it
 // recorded on the machine it left. Record where it runs now at once: a role's
 // work, a migration and the next resume all read the session's folder, and
 // the boot sweep would only correct it at the next daemon restart.
@@ -9416,8 +9416,14 @@ async function executeRemoteCommand(
           await clearConversationDeliveryAndResumeState(conversationId, sessionId, "resume_session");
           result = JSON.stringify({ resumed: true, session_id: sessionId });
           log(`[REMOTE] Force-resume succeeded for ${sessionId.slice(0, 8)}`);
+          // A move between one person's machines resumes in this machine's mapping of
+          // the recorded folder (/home/jason → $HOME, another checkout of the repo): record it too.
+          if (conversationId) {
+            const ranIn = reparentCheckout?.path ?? (priorCwd && !fs.existsSync(priorCwd)
+              ? await resolveResumeCwdOrRefuse({ recordedCwd: priorCwd, cwdOverride: priorCwd, conversationId }).catch(() => null) : null);
+            await placeArrivedSession(sessionId, ranIn ?? undefined, priorCwd);
+          }
           if (reparented && conversationId) {
-            await placeArrivedSession(sessionId, reparentCheckout?.path, priorCwd);
             await sendReparentNotice({
               conversationId, sessionId, priorCwd, checkout: reparentCheckout, command: parsed,
             });
