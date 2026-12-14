@@ -26,6 +26,11 @@ test("clicking a call summary's text opens the call", async () => {
   const { createRoot } = await import("react-dom/client");
   const { ConvexProvider } = await import("convex/react");
   const { ChatMessage } = await import("./ChatMessage");
+  // Chat renders inside the tab shell, which always has a tab showing it;
+  // without one the app's in-app open falls back to a full page load, which
+  // jsdom cannot perform or record.
+  const { useInboxStore } = await import("../../store/inboxStore");
+  useInboxStore.getState().openTab({ path: "/chat/c1", title: "Chat", makeActive: true });
   const summary = "Cam and Ashot Petrosian discussed rolling out the market agent system, starting with low-stakes markets.";
   const message: ChatMessageView = {
     id: "digest1",
@@ -63,6 +68,15 @@ test("clicking a call summary's text opens the call", async () => {
       viaLink || viaNav,
       `clicking the call summary text went nowhere: no link to the call around it, no navigation (visited: ${JSON.stringify(visited)}, location: ${dom.window.location.href})`,
     );
+    // A control inside the row keeps its own click: the transcript toggle
+    // opens the transcript in place and does not leave for the call page.
+    const before = visited.length;
+    const toggle = [...document.querySelectorAll(".ch-msg-body button")].find((b) => b.textContent?.includes("transcript"));
+    assert.ok(toggle, "the transcript toggle rendered");
+    await React.act(async () => {
+      toggle!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    });
+    assert.equal(visited.length, before, `the transcript toggle navigated: ${JSON.stringify(visited.slice(before))}`);
   } finally {
     await React.act(async () => root.unmount());
     dom.window.open = open;
