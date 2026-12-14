@@ -1481,7 +1481,7 @@ describe("gatePayload asker", () => {
     const said = Bun.spawnSync(["bash", "-c", expandScriptVars(g.nodes.get("ci_card")!.script!, context)], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
     fs.rmSync(bin, { recursive: true, force: true });
     context["ci_card.output"] = said.stdout.toString().trim();
-    expect(context["ci_card.output"]).toBe(`${card}\n**The reviewer's question:** Can a release go out from any machine?`);
+    expect(context["ci_card.output"]).toBe(`Every change to CI goes to a person before it merges: that is this flow's rule, since CI cannot vouch for a change to itself.\n${card}\n**The reviewer's question:** Can a release go out from any machine?`);
     expect(g.nodes.get("decide__present")!.prompt).toContain("The flow's reason for asking: $ci_card.output");
     expect(gatePayload(g.nodes.get("decide__decide")!, g, { ...context, "decide__present.json": JSON.stringify({ question: "Let this CI change merge?" }) }).prompt).toBe("In acme-app: Let this CI change merge?");
   });
