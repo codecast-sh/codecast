@@ -323,9 +323,10 @@ function newProjectFor(s: { drafts: Record<string, any>; pendingMessages: Record
   return { title: promptTitle(text) || "New project", client_key: newProjectKeyOf(stubId), ...(description ? { description } : {}), ...(team ? { team_id: team } : {}) };
 }
 
+// The title the server stores at create (convex lib/provisionalTitle), so the
+// stub and the row that supersedes it carry one name.
 function stubTitle(agentType: string, firstMessage?: string): string {
-  if (!isHostedAgentType(agentType)) return "New session";
-  return promptTitle(firstMessage) || "New conversation";
+  return promptTitle(firstMessage) || (isHostedAgentType(agentType) ? "New conversation" : "New session");
 }
 import { defaultAgentType } from "../lib/defaultAgent";
 import { retryHostedStart } from "../lib/startHostedConversation";

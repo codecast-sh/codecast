@@ -77,6 +77,17 @@ describe("formatMonitor marks unverifiable liveness", () => {
   });
 });
 
+describe("formatMonitor shows a move its machine has not run yet", () => {
+  test("queued, then picked up; never as a failure", () => {
+    const queuedAt = new Date(Date.now() - 2 * 60_000).toISOString();
+    const queued = strip(formatMonitor(result([session({ resume_queued: { machine: "jb-m2-pro", queued_at: queuedAt, picked_up: false } })]), { all: true }));
+    expect(queued).toContain("⇢ move to jb-m2-pro queued 2 min ago: it starts there once jb-m2-pro picks it up");
+    const starting = strip(formatMonitor(result([session({ resume_queued: { machine: "jb-m2-pro", queued_at: queuedAt, picked_up: true } })]), { all: true }));
+    expect(starting).toContain("⇢ jb-m2-pro picked up the move and is starting it");
+    expect(strip(formatMonitor(result([session()]), { all: true }))).not.toContain("⇢");
+  });
+});
+
 describe("formatMonitor renders the killed marker", () => {
   test("a killed row is badged `killed`", () => {
     const out = strip(formatMonitor(result([session({ is_killed: true })]), { all: true }));
