@@ -9,11 +9,10 @@
  * operation sweeps the trash past its grace period (ct-49542).
  */
 
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { execFileAsync } from "../proc.js";
+import { execFileAsync, spawn } from "../proc.js";
 
 export const TRASH_PREFIX = "_trash-";
 
