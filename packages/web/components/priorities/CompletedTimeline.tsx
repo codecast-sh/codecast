@@ -8,8 +8,8 @@
 // its workspace's mark (when several are shown) and how many days it took,
 // flush right. Expanded, whatever it left open (lib/priorityList
 // leftoverModel: open items off the critical path) follows, drawn quiet in
-// the list's own lines (components/priorities/Items); every entry starts
-// folded. The titles are muted and regular weight, as everything here is
+// the list's own lines (components/priorities/Items); the last week's entries
+// start open, the rest folded (lib/priorityTimeline startsOpen). The titles are muted and regular weight, as everything here is
 // quiet (timelineParts): it must not pull the eye from the open priorities.
 // Nothing here animates in a loop (the typing budget).
 import { memo } from "react";
