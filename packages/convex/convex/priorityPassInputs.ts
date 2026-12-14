@@ -11,13 +11,12 @@ import { internalQuery } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { placedAcrossWorkspaces, sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
-import { canReadCall } from "./transcripts";
-import { isRestricted } from "./chatAccess";
+import { callSegments, passReadsCall } from "./priorityCallReads";
 import { isStandingSession } from "./lib/orgOwnership";
 import { notMaterial } from "./lib/priorityFixSessions";
 import { isWorker, personTyped } from "./lib/priorityPassSchedule";
 import { refsOf } from "./lib/priorityRefs";
-import { isRunLog, parseRoomKey } from "@codecast/shared/contracts";
+import { isRunLog } from "@codecast/shared/contracts";
 import { isCriticalTask } from "@codecast/shared/contracts/priorities";
 import { PLAN_TASKS_READ } from "./lib/priorityLinks";
 import { vendorRefusalFromDb } from "./lib/vendorGuard";
@@ -51,8 +50,6 @@ const PR_ROWS_READ = 8;
 const PRIORITIES_READ = 200;
 /** The newest calls one pass looks through for the ones the person was in; the prompt keeps fewer (PRIORITY_PASS_CAPS.calls). */
 const CALLS_READ = 30;
-/** The lines of one call read for what the person said on it (an hour's call holds about a thousand). */
-const CALL_SEGMENTS_READ = 3_000;
 /** Tasks made from one call read for the ones assigned to the person. */
 const CALL_TASKS_READ = 50;
 /** A line shorter than this many words ("Yeah", "Okay", "Mhm") says nothing about their work. */
@@ -389,43 +386,6 @@ async function correctionsFor(ctx: { db: any }, userId: Id<"users">, workspace: 
 }
 
 /**
- * Whether the whole team may read a call's record: not a private huddle, not
- * a people room, a channel room only for an open channel, a session room only
- * for a team-visible session, and a recording or meeting bot's call only once
- * its creator shared it with the team.
- */
-async function teamWideCall(ctx: { db: any }, vis: SessionVisibility, t: Doc<"transcripts">): Promise<boolean> {
-  if (t.private) return false;
-  const room = parseRoomKey(t.room_key);
-  if (!room) return false;
-  if (room.kind === "rec" || room.kind === "meet") return !!t.rec_shared && !t.screen_recording;
-  if (room.kind === "channel") {
-    const channel: Doc<"chat_channels"> | null = await ctx.db.get(room.channelId as Id<"chat_channels">);
-    return !!channel && !channel.archived_at && !isRestricted(channel);
-  }
-  if (room.kind === "session") {
-    const conv: Doc<"conversations"> | null = await ctx.db.get(room.conversationId as Id<"conversations">);
-    return !!conv && (await vis.listedTo(conv, t.team_id));
-  }
-  return false;
-}
-
-/**
- * A call's lines, in order (at most CALL_SEGMENTS_READ), and whether one is the
- * person's own: a diarized line carries a voice key, which is theirs only when
- * a person said so (source "person"), never on a voice match's guess.
- */
-export async function callSegments(ctx: { db: any }, t: Doc<"transcripts">, me: string): Promise<{ segments: Doc<"transcript_segments">[]; isMine: (s: Pick<Doc<"transcript_segments">, "speaker_id">) => boolean }> {
-  const segments: Doc<"transcript_segments">[] = await ctx.db
-    .query("transcript_segments")
-    .withIndex("by_transcript_seq", (q: any) => q.eq("transcript_id", t._id))
-    .take(CALL_SEGMENTS_READ);
-  const voiceOf = new Map<string, string>();
-  for (const sp of t.speakers ?? []) if (sp.source === "person" && sp.user_id) voiceOf.set(sp.key, String(sp.user_id));
-  return { segments, isMine: (s) => (voiceOf.get(s.speaker_id) ?? s.speaker_id) === me };
-}
-
-/**
  * What the person said on a call: their own turns (a run of their lines with
  * no one else between), oldest first, each holding its lines of at least
  * CALL_LINE_MIN_WORDS words. A diarized line carries a voice key, which is
@@ -460,13 +420,6 @@ async function callTasksFor(ctx: { db: any }, t: Doc<"transcripts">, me: string,
     out.push({ short_id: task.short_id, title: task.title, status: asOf === undefined ? task.status : await taskStatusAsOf(ctx, task, asOf), priority: task.priority, ...(await fixedFor(ctx, task, me)) });
   }
   return out;
-}
-
-/** Whether the pass (and the listener) reads a call for the person: they were in it (spoke, were filmed, or ran the scribe), the whole team may read it, and so may they. */
-export async function passReadsCall(ctx: { db: any }, vis: SessionVisibility, userId: Id<"users">, t: Doc<"transcripts">): Promise<boolean> {
-  const me = String(userId);
-  const joined = (t.participants ?? []).some((p) => String(p.id) === me) || (t.recorded_people ?? []).some((id) => String(id) === me) || String(t.started_by) === me;
-  return joined && (await teamWideCall(ctx, vis, t)) && (await canReadCall(ctx, userId, t));
 }
 
 /**

@@ -29,7 +29,8 @@ import {
   listenerPriorities, listenerPrompt, parseListenerOutput, passagesOf, proposeRanks,
   type ListenerInput, type ListenerOutput,
 } from "./lib/priorityListener";
-import { callSegments, cursorFor, passReadsCall } from "./priorityPassInputs";
+import { cursorFor } from "./priorityPassInputs";
+import { callSegments, passReadsCall } from "./priorityCallReads";
 import { PASS_TIMEOUT_MS, PRIORITY_PASS_DAILY_USD, callScope, runsOfDay } from "./priorityPassRun";
 import { declinedMergesFor, openCards, postPriorityCard } from "./priorityCardPost";
 import { tellPriority } from "./prioritySessions";
