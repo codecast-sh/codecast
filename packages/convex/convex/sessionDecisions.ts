@@ -60,7 +60,7 @@ import { settlePriorityCard } from "./lib/priorityCardApply";
 import { isPriorityCard, priorityCardRefusal, priorityCardVisibleTo } from "./lib/priorityCardAccess";
 import { pendingApproval, secretApprovalRefusal, settleSecretApproval } from "./lib/secretApprovals";
 import { applyCommandRunReport, commandRunRefusal, settleCommandRun } from "./lib/commandRuns";
-import { RUN_OPTION, RUN_OPTIONS, parseRunCommand, type CommandRun } from "@codecast/shared/contracts/commandRun";
+import { RUN_ON_LAPTOP, RUN_OPTION, RUN_OPTIONS, parseRunCommand, type CommandRun } from "@codecast/shared/contracts/commandRun";
 import { proposalAnswersError } from "@codecast/shared/contracts/expectations";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
 import { invalidImpact } from "@codecast/shared/contracts/decisionImpact";
@@ -1079,6 +1079,8 @@ export type AskArgs = {
   card?: ChangeCard;
   /** A cast command for a person to run (`cast decide --run`): the line as the agent wrote it, parsed here (commandRun.ts). */
   run?: string;
+  /** Where `run` runs (`cast decide --on`): one of the session's person's machines, by device id or label. Default: the session's machine. */
+  run_on?: string;
   blocking?: boolean;
   /** A pointer card: answering resolves it and delivers nothing into the
    *  asking session (a staffing proposal's queue card, org-staffing.md S4). */
@@ -1221,11 +1223,21 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   const stack = trialProject ? await trialStackOf(ctx, trialProject, now) : bound.stack;
   if (trialProject) await gateTrialPages(ctx, trialProject, [args.report_slug, ...args.options.map((o) => o.page_slug)], now);
 
+  // A machine named for the run is one of the session's person's: a daemon asking about its own checkout names
+  // itself, since the session it asks from may run elsewhere by now. "laptop" still means the session's machine.
+  let runDevice = conversation.owner_device_id;
+  if (parsedRun && args.run_on && args.run_on !== RUN_ON_LAPTOP) {
+    const on = args.run_on;
+    const mine = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", conversation.user_id)).collect();
+    const device = mine.find((d: Doc<"devices">) => d.device_id === on) ?? mine.find((d: Doc<"devices">) => d.label === on || d.display_name === on);
+    if (!device) return { error: `No machine of this session's person is named "${on}"` };
+    runDevice = device.device_id;
+  }
   const run: CommandRun | undefined = parsedRun
     ? {
         argv: parsedRun.argv,
         state: "waiting",
-        device_id: conversation.owner_device_id,
+        device_id: runDevice,
         cwd: conversation.git_root ?? conversation.project_path,
         at: now,
       }
@@ -1433,6 +1445,7 @@ export const ask = mutation({
     report_slug: v.optional(v.string()),
     card: v.optional(v.any()),
     run: v.optional(v.string()),
+    run_on: v.optional(v.string()),
     blocking: v.optional(v.boolean()),
     default_option: v.optional(v.number()),
     impact: v.optional(v.number()),

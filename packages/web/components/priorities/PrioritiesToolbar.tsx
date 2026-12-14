@@ -4,12 +4,12 @@
 // Not Society Library") with one × that clears it all; its menu lists each
 // facet with its faceted count (lib/priorityFilters). Group and Sort are menus of their own;
 // on the right, Search opens a field across the row, and View options holds
-// one line per priority, Show completed, Expand completed and Collapse all. Every control is the rail's size at
+// one line per priority, Show completed, Expand recently completed, Expand completed and Collapse all. Every control is the rail's size at
 // any width, 44px only under a coarse pointer.
 // The filters ride the address (hooks/usePriorities usePriorityFiltersState);
 // Group and View options ride clientState.ui.priorities_view.
 import { memo, useState, type ReactNode } from "react";
-import { ArrowUpDown, Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, CircleCheck, CircleDashed, Flag, Layers, ListFilter, ListTree, Map as MapIcon, Rows3, Search, SlidersHorizontal, User, X } from "lucide-react";
+import { ArrowUpDown, Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, CircleCheck, CircleDashed, Flag, History, Layers, ListFilter, ListTree, Map as MapIcon, Rows3, Search, SlidersHorizontal, User, X } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { workspaceMarkOf } from "../../store/priorityOrder";
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from "../../lib/prioritySections";
@@ -194,9 +194,9 @@ function Option({ id, checked, count, onToggle, mark, children }: { id: string; 
 /** An option's mark, centred in a 16px box so every section's names line up. */
 const MarkBox = ({ children }: { children: ReactNode }) => <span className="flex size-4 shrink-0 items-center justify-center">{children}</span>;
 
-/** Each status as the page draws it: an active priority's orange rank square, the timeline's check, the folds' session marks. */
+/** Each status as the page draws it: an active priority's blue rank disc, the timeline's check, the folds' session marks. */
 const STATUS_MARK: Record<StatusFacet, ReactNode> = {
-  active: <span aria-hidden className="size-2.5 rounded-[2px] bg-sol-orange" />,
+  active: <span aria-hidden className="size-2.5 rounded-full bg-sol-blue" />,
   completed: <Check className="size-3 text-sol-green" strokeWidth={3} aria-hidden />,
   set_aside: <SessionStatusMark status="stashed" size={12} />,
   quiet: <SessionStatusMark status="idle" size={12} />,
@@ -366,7 +366,7 @@ function SortMenu({ value, onChange }: { value: PrioritySort; onChange: (s: Prio
 }
 
 /** How the list is drawn, behind the rail's own options button (components/InboxViewOptions): one line per priority, the Completed timeline shown and its entries
- * expanded, and fold every heading. Its dot says the view is off its default. */
+ * expanded (the last week's, or all), and fold every heading. Its dot says the view is off its default. */
 function ViewOptions({ view, onChange, folds }: { view: PrioritiesViewPrefs; onChange: (patch: PrioritiesViewPatch) => void; folds?: { allFolded: boolean; onToggle: () => void } }) {
   return (
     <DropdownMenu modal={false}>
@@ -385,6 +385,12 @@ function ViewOptions({ view, onChange, folds }: { view: PrioritiesViewPrefs; onC
           <CircleCheck className="size-3.5 shrink-0 text-sol-text-dim" aria-hidden />
           <span className="flex-1">Show completed</span>
         </DropdownMenuCheckboxItem>
+        {view.showCompleted && (
+          <DropdownMenuCheckboxItem data-expand-recent checked={view.recentOpen} onSelect={(e) => e.preventDefault()} onCheckedChange={(on) => onChange({ recent_open: !!on })} className={OPTION}>
+            <History className="size-3.5 shrink-0 text-sol-text-dim" aria-hidden />
+            <span className="flex-1">Expand recently completed</span>
+          </DropdownMenuCheckboxItem>
+        )}
         {view.showCompleted && (
           <DropdownMenuCheckboxItem data-expand-completed checked={view.completedOpen} onSelect={(e) => e.preventDefault()} onCheckedChange={(on) => onChange({ completed_open: !!on })} className={OPTION}>
             <ListTree className="size-3.5 shrink-0 text-sol-text-dim" aria-hidden />

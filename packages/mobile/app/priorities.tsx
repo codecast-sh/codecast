@@ -239,7 +239,7 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
                 now={now}
                 own={ownOf}
                 compact={view.compact}
-                expanded={view.completedOpen}
+                expanded={view}
                 faces={faces}
                 workspaces={controls.showSectionHeadings}
                 workspaceNames={workspaceNames}
