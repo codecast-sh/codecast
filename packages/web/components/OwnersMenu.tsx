@@ -15,6 +15,8 @@
  * its toast offers Undo. Arrows walk the owners then the candidates, Enter
  * adds, ⌘↵ saves, Escape closes. A staged change survives a stray tap outside.
  * A viewer who may not edit reads the owners, and may only add themselves.
+ * A role's own session lists whom the role reports to: picking one moves the
+ * role there at once (the menu's `seat`), with nothing staged and no Save.
  */
 
 import { useMemo, useRef, useState, type KeyboardEvent } from "react";
@@ -25,7 +27,7 @@ import { useInboxStore } from "../store/inboxStore";
 import { teamMembersOf } from "../lib/activeTeam";
 import { identityRowOf, identitySig } from "../lib/sessionIdentity";
 import { applyOwnersWithToast, ownersTitle } from "../lib/ownersGestures";
-import { useOwnersMenu, type OwnerMenuRow } from "../hooks/useOwnersMenu";
+import { useOwnersMenu, type OwnerCandidate, type OwnerMenuRow } from "../hooks/useOwnersMenu";
 import { roleLikeOf, roleOwnerOf, shownParentOf, useSessionOwners, type OwnerPerson, type OwnerRoleFace, type SessionOwnersView } from "../hooks/useSessionOwners";
 import { useSyncOrgTreeFeeder } from "../hooks/useSyncOrgTree";
 import { useWatchEffect } from "../hooks/useWatchEffect";
@@ -207,6 +209,12 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
     m.setTeamOwned(false).then(() => toast.success("It's yours now"), (e) => toast.error(humanizeConvexError(e, "Could not take ownership")));
     onClose();
   };
+  /** A candidate picked: staged, or on a role's own session the role moves now. */
+  const pick = (c: OwnerCandidate) => {
+    if (!m.seat) { m.add(c); return; }
+    m.moveSeat(c).then((line) => { if (line) toast.success(line); }, () => {});
+    onClose();
+  };
   const addMe = () => {
     if (!m.meId) return;
     applyOwnersWithToast(conversationId, { add: [m.meId] }, { remove: [m.meId] }, "In your inbox");
@@ -216,6 +224,7 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); return; }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); m.move(e.key === "ArrowDown" ? 1 : -1); return; }
+    if (e.key === "Enter" && m.seat) { const c = m.highlightedCandidate(); if (c) { e.preventDefault(); pick(c); } return; }
     if (e.key === "Enter" && m.activate()) e.preventDefault();
   };
 
@@ -226,7 +235,7 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
         <span className="truncate">{r.name}</span>
         <span className="truncate text-meta text-sol-text-dim">{r.sub}</span>
       </span>
-      {!m.readOnly && !(r.kind === "team" && !r.onRemove) && (
+      {!m.readOnly && !m.seat && !(r.kind === "team" && !r.onRemove) && (
         <button type="button" disabled={!r.onRemove} onClick={r.onRemove ?? undefined} title={r.removeLabel} aria-label={r.removeLabel} className={`${ICON_BTN} own-x ${r.onRemove ? "hover:text-sol-red hover:bg-sol-red/10" : "opacity-30"}`}>
           <X className="w-3.5 h-3.5" />
         </button>
@@ -243,7 +252,7 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
 
   return (
     <div onKeyDown={onKeyDown} data-owners-menu ref={menuRef} role="dialog" aria-label="Owners">
-      <div className={LABEL}>Owners · whose inbox</div>
+      <div className={LABEL}>{m.seat ? "Reports to · whose inbox" : "Owners · whose inbox"}</div>
       {rows.map(ownerRow)}
       {m.notice && <div className="px-2 py-1 text-meta text-sol-yellow" role="status" data-owners-notice>{m.notice}</div>}
       {/* Not created yet: the add field is there, off, until it is. */}
@@ -263,7 +272,7 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
         </>
       )}
       {m.teamSession ? null : m.readOnly ? (
-        !view.mine && m.meId && (
+        !view.mine && !m.seat && m.meId && (
           <>
             <div className={SEP} />
             <button type="button" data-owners-add-me className={`${ROW} w-full text-sol-cyan`} onClick={addMe}>
@@ -276,7 +285,7 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
         {!m.teamStaged && <div className={SEP} />}
         {!m.teamStaged && <label className="flex h-8 items-center gap-2 px-2 text-sol-text-dim">
           <Search className="w-3.5 h-3.5" />
-          <input ref={searchRef} autoFocus={autoFocusSearch} value={m.query} onChange={(e) => m.setQuery(e.target.value)} placeholder={m.isStandingThread ? "Add a teammate" : "Add a role or teammate"} aria-label="Add a role or teammate" autoComplete="off" className="min-w-0 flex-1 bg-transparent text-ui text-sol-text placeholder:text-sol-text-dim outline-none" />
+          <input ref={searchRef} autoFocus={autoFocusSearch} value={m.query} onChange={(e) => m.setQuery(e.target.value)} placeholder={m.seat ? "Move the role to a teammate or role" : m.isStandingThread ? "Add a teammate" : "Add a role or teammate"} aria-label="Add a role or teammate" autoComplete="off" className="min-w-0 flex-1 bg-transparent text-ui text-sol-text placeholder:text-sol-text-dim outline-none" />
         </label>}
         <div className="max-h-[320px] overflow-y-auto" data-owner-candidates>
           {m.offerTeam && (
@@ -304,7 +313,7 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
             return (
               <div key={c.key}>
                 {firstOrigin && <div className={LABEL}>Where it came from</div>}
-                {firstRole && <div className={LABEL}>{q || m.moreRoles ? "Roles" : "Suggested roles"}</div>}
+                {firstRole && <div className={LABEL}>{q || m.moreRoles || m.seat ? "Roles" : "Suggested roles"}</div>}
                 {firstTeammate && <div className={LABEL}>Teammates</div>}
                 <div
                   role="menuitemcheckbox"
@@ -313,7 +322,7 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
                   data-owner-candidate={c.key}
                   {...highlight(rows.length + i)}
                   onPointerEnter={hover(rows.length + i)}
-                  onClick={() => m.add(c)}
+                  onClick={() => pick(c)}
                 >
                   {c.kind === "role" ? <OwnerFace role={roleOwnerOf(c.role)} size={20} /> : c.kind === "session" ? <ParentSessionFace sessionId={c.id} title={c.title} size={20} /> : <OwnerFace person={c.person} size={20} />}
                   <span className="flex min-w-0 flex-1 flex-col leading-tight">
@@ -328,7 +337,7 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
                       </span>
                     )}
                   </span>
-                  <button type="button" className={`${ICON_BTN} hover:text-sol-text own-plus`} title={`Add ${name}`} aria-label={`Add ${name}`} onClick={(e) => { e.stopPropagation(); m.add(c); }}>
+                  <button type="button" className={`${ICON_BTN} hover:text-sol-text own-plus`} title={m.seat ? `Report to ${name}` : `Add ${name}`} aria-label={m.seat ? `Report to ${name}` : `Add ${name}`} onClick={(e) => { e.stopPropagation(); pick(c); }}>
                     <Plus className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -338,6 +347,7 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
           {moreRolesRow}
           {candidates.length === 0 && !m.offerTeam && !m.teamStaged && <div className="px-2 py-2 text-meta text-sol-text-dim">{q ? `Nobody called “${m.query.trim()}”` : "Nobody else to add"}</div>}
         </div>
+        {!m.seat && <>
         <div className={SEP} />
         <div className="flex items-center gap-2 px-1 py-1" data-owners-foot>
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
@@ -353,6 +363,7 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
             Save{!touch && <KeyCap size="xs" tone="onAccent">{isMac ? "⌘↵" : "Ctrl ↵"}</KeyCap>}
           </Button>
         </div>
+        </>}
       </>}
     </div>
   );
