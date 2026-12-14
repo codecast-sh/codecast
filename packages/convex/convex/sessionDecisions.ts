@@ -23,6 +23,7 @@ import { canAccessConversation, canAccessTask, computeWorkspaceKey } from "./lib
 import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { withDecisionFacts } from "./lib/decisionRowFacts";
 import { decisionTeamOf } from "./lib/decisionTeam";
+import { OBSERVER_FEED_CAP } from "./lib/askObserver";
 import { formatSessionMessage, pickAnsweredDecision, formatDecisionAnswer, decisionAnswerClientId, answerOpenToChange, isHostedAgentType, isClosedSession } from "@codecast/shared/contracts";
 import type { Doc, Id } from "./_generated/dataModel";
 import { emitNotification } from "./notificationRouter";
@@ -2647,7 +2648,7 @@ export async function listForUserCore(ctx: Ctx, userId: Id<"users">, now: number
   }
   // Open observer suggestions join the same collection, below the agent's own
   // cards in the conversation. Their suggested status keeps every queue closed.
-  for (const d of await ctx.db.query("session_decisions").withIndex("by_user_observer_state", (q: any) => q.eq("user_id", userId).eq("observer.state", "open")).collect()) {
+  for (const d of await ctx.db.query("session_decisions").withIndex("by_user_observer_state", (q: any) => q.eq("user_id", userId).eq("observer.state", "open")).order("desc").take(OBSERVER_FEED_CAP)) {
     if (d.status === "suggested") out.set(String(d._id), d);
   }
   // A decision escalated to this person comes first (decisionHandoff.ts); the rest keep their order.

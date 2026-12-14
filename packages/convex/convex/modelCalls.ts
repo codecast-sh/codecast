@@ -172,8 +172,6 @@ export async function runModelCall(
   return spent.value;
 }
 
-// One opt-in observer pass after idleSummary's settle classifier. The input
-// query applies the per-user switch and new-text gate before this makes a call.
 export const askObserverBudget = internalQuery({
   args: { conversation_id: v.id("conversations") },
   handler: async (ctx, args): Promise<SessionCallBudget | null> => {
@@ -182,23 +180,35 @@ export const askObserverBudget = internalQuery({
   },
 });
 
-export const observeAsks = internalAction({
-  args: { conversation_id: v.id("conversations") },
-  handler: async (ctx, args): Promise<void> => {
-    const input: ObserverInput | null = await ctx.runQuery(internal.idleSummary.askObserverInput, { conversation_id: args.conversation_id });
-    if (!input) return;
-    const budget: SessionCallBudget | null = await ctx.runQuery(internal.modelCalls.askObserverBudget, { conversation_id: args.conversation_id });
-    if (!budget) return;
+/**
+ * One opt-in observer pass, run inside idleSummary's settle action after its
+ * classifier. The input query answers null for anyone who has not switched it
+ * on. The pass is claimed before the model call, so two settles cannot both
+ * pay, and the claim is given back when no pass lands.
+ */
+export async function observeAsks(ctx: { runQuery: any; runMutation: any; scheduler: any }, conversationId: Id<"conversations">): Promise<void> {
+  const conversation_id = conversationId;
+  const input: ObserverInput | null = await ctx.runQuery(internal.idleSummary.askObserverInput, { conversation_id });
+  if (!input) return;
+  const budget: SessionCallBudget | null = await ctx.runQuery(internal.modelCalls.askObserverBudget, { conversation_id });
+  if (!budget) return;
+  const claimed_at: number | null = await ctx.runMutation(internal.idleSummary.claimAskObserver, { conversation_id, last_text_at: input.last_text_at });
+  if (claimed_at === null) return;
+  let applied = false;
+  try {
     const req = observerRequest(input);
     const result = await runModelCall(ctx, budget.scope, "judge", { model: req.model, prompt: req.prompt, max_tokens: req.max_tokens, output: "json", output_schema: req.output_schema }, "Ask observer", 60_000, {
       budgeted: budget.budgeted,
-      content: { conversationId: String(args.conversation_id) },
+      content: { conversationId: String(conversation_id) },
     });
     if (!result.ok) return;
     const pass = parseObserverReply(result.json, input);
-    await ctx.runMutation(internal.idleSummary.applyAskObserver, { conversation_id: args.conversation_id, last_text_at: input.last_text_at, ...pass });
-  },
-});
+    await ctx.runMutation(internal.idleSummary.applyAskObserver, { conversation_id, last_text_at: input.last_text_at, ...pass });
+    applied = true;
+  } finally {
+    if (!applied) await ctx.runMutation(internal.idleSummary.releaseAskObserver, { conversation_id, claimed_at });
+  }
+}
 
 const scopeArgs = {
   workspace: v.optional(v.union(v.literal("personal"), v.literal("team"))),

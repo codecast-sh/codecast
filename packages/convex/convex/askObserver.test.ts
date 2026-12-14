@@ -10,6 +10,7 @@ import { wireModel } from "./lib/anthropic";
 import {
   askFingerprint,
   OBSERVER_MAX_SUGGESTIONS,
+  OBSERVER_MIN_INTERVAL_MS,
   OBSERVER_TAIL_CHARS,
   parseObserverReply,
   planObserverWrites,
@@ -22,12 +23,14 @@ setDefaultTimeout(60_000);
 const NOW = Date.now();
 let observerReply: unknown = { suggestions: [], handled: [] };
 let observerCalls = 0;
+let observerStatus = 200;
 let lastObserverBody: any = null;
 const realFetch = globalThis.fetch;
 const realKey = process.env.ANTHROPIC_API_KEY;
 
 beforeEach(() => {
   observerCalls = 0;
+  observerStatus = 200;
   lastObserverBody = null;
   observerReply = { suggestions: [], handled: [] };
   process.env.ANTHROPIC_API_KEY = "test-key";
@@ -37,6 +40,9 @@ beforeEach(() => {
     if (body.output_config) {
       observerCalls++;
       lastObserverBody = body;
+      // Stay in flight long enough for a second settle to arrive.
+      await new Promise((r) => setTimeout(r, 20));
+      if (observerStatus !== 200) return new Response("refused", { status: observerStatus });
       return new Response(JSON.stringify({ content: [{ type: "text", text: JSON.stringify(observerReply) }], usage: { input_tokens: 900, output_tokens: 60 }, stop_reason: "end_turn" }), { status: 200 });
     }
     // No usable summary means no unrelated session-insight model call follows.
@@ -69,6 +75,10 @@ async function setup(opts: { enabled?: boolean } = {}) {
 }
 
 type T = Awaited<ReturnType<typeof setup>>["t"];
+/** Age the last claim past the minimum interval. */
+const elapse = (t: T, conv: Id<"conversations">) => t.run(async (ctx) => ctx.db.patch(conv, { ask_observer_claimed_at: Date.now() - OBSERVER_MIN_INTERVAL_MS }));
+const listedSuggestions = async (t: T, user: Id<"users">) =>
+  (await t.withIdentity({ subject: `${String(user)}|test` }).query(api.sessionDecisions.listForUser, {})).filter((d: any) => d.status === "suggested");
 const settle = (t: T, conv: Id<"conversations">) => t.action(internal.idleSummary.generateIdleSummary, { conversation_id: conv });
 const suggestions = (t: T, conv: Id<"conversations">) =>
   t.run(async (ctx) => (await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q) => q.eq("conversation_id", conv).eq("status", "suggested")).collect()));
@@ -177,12 +187,14 @@ describe("ask observer: after the idle summary", () => {
     const s = await setup({ enabled: true });
     await settle(s.t, s.conv);
     expect(observerCalls).toBe(1);
+    await elapse(s.t, s.conv);
     await settle(s.t, s.conv);
     expect(observerCalls).toBe(1);
     await s.t.run(async (ctx) => { await ctx.db.insert("messages", { conversation_id: s.conv, role: "user", content: "thanks", timestamp: NOW - 10_000 } as any); });
     await settle(s.t, s.conv);
     expect(observerCalls).toBe(1);
     await addAssistantText(s.t, s.conv, "Also cleaned up the old cron.", NOW - 5_000);
+    await elapse(s.t, s.conv);
     await settle(s.t, s.conv);
     expect(observerCalls).toBe(2);
   });
@@ -200,6 +212,7 @@ describe("ask observer: after the idle summary", () => {
 
     await addAssistantText(s.t, s.conv, "Reminder: keep a backup of the sessions table, or delete it outright?", NOW - 5_000);
     observerReply = { suggestions: [{ question: "Confirm whether to keep a backup of the sessions table", evidence: ["m4"] }], handled: [] };
+    await elapse(s.t, s.conv);
     await settle(s.t, s.conv);
     expect(observerCalls).toBe(2);
     expect(await suggestions(s.t, s.conv)).toHaveLength(1);
@@ -213,11 +226,60 @@ describe("ask observer: after the idle summary", () => {
     await settle(s.t, s.conv);
     await addAssistantText(s.t, s.conv, "You said to keep a backup, so I exported the sessions table before dropping it.", NOW - 5_000);
     observerReply = { suggestions: [], handled: ["s1"] };
+    await elapse(s.t, s.conv);
     await settle(s.t, s.conv);
     expect(lastObserverBody.messages[0].content).toContain("s1 [open] Confirm keeping a backup of the sessions table");
     const [row] = await suggestions(s.t, s.conv);
     expect(row.observer?.state).toBe("resolved");
     expect(row.resolved_at).toBeDefined();
+  });
+
+  test("a teammate who can read the session gets no suggestions", async () => {
+    const s = await setup({ enabled: true });
+    const teammate = await s.t.run(async (ctx) => {
+      const team = await ctx.db.insert("teams", { name: "Acme", created_at: NOW } as any);
+      const mate = await ctx.db.insert("users", { name: "Grace", team_id: team, active_team_id: team } as any);
+      for (const user_id of [s.user, mate]) await ctx.db.insert("team_memberships", { team_id: team, user_id, role: "member", joined_at: NOW } as any);
+      await ctx.db.patch(s.conv, { team_id: team, is_private: false, team_visibility: "full" } as any);
+      return mate;
+    });
+    observerReply = { suggestions: [{ question: "Confirm keeping a backup of the sessions table", evidence: ["m1"] }], handled: [] };
+    await settle(s.t, s.conv);
+    expect(await listedSuggestions(s.t, s.user)).toHaveLength(1);
+    expect(await listedSuggestions(s.t, teammate)).toHaveLength(0);
+  });
+
+  test("switching it off closes the open suggestions", async () => {
+    const s = await setup({ enabled: true });
+    observerReply = { suggestions: [{ question: "Confirm keeping a backup of the sessions table", evidence: ["m1"] }], handled: [] };
+    await settle(s.t, s.conv);
+    await s.t.withIdentity({ subject: `${String(s.user)}|test` }).mutation(api.dispatch.dispatch, { action: "setAskObserverEnabled", args: [false] } as any);
+    const [row] = await suggestions(s.t, s.conv);
+    expect(row.observer?.state).toBe("resolved");
+    expect(row.resolved_at).toBeDefined();
+    expect(await listedSuggestions(s.t, s.user)).toHaveLength(0);
+  });
+
+  test("two settles at once make one model call", async () => {
+    const s = await setup({ enabled: true });
+    observerReply = { suggestions: [{ question: "Confirm keeping a backup of the sessions table", evidence: ["m1"] }], handled: [] };
+    await Promise.all([settle(s.t, s.conv), settle(s.t, s.conv)]);
+    expect(observerCalls).toBe(1);
+    expect(await suggestions(s.t, s.conv)).toHaveLength(1);
+  });
+
+  test("a failed model call gives the claim back", async () => {
+    const s = await setup({ enabled: true });
+    observerReply = { suggestions: [{ question: "Confirm keeping a backup of the sessions table", evidence: ["m1"] }], handled: [] };
+    observerStatus = 400;
+    await settle(s.t, s.conv);
+    const conv = await s.t.run(async (ctx) => ctx.db.get(s.conv));
+    expect(conv?.ask_observer_claimed_at).toBeUndefined();
+    expect(conv?.ask_observer_last_text_at).toBeUndefined();
+    observerStatus = 200;
+    await settle(s.t, s.conv);
+    expect(observerCalls).toBe(2);
+    expect(await suggestions(s.t, s.conv)).toHaveLength(1);
   });
 
   test("turning it on and off rides dispatch onto the person's row", async () => {

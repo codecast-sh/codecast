@@ -1233,6 +1233,9 @@ export default defineSchema({
     settle_verdict_at: v.optional(v.number()),
     // Newest assistant text the opt-in ask observer has read. No new text, no pass.
     ask_observer_last_text_at: v.optional(v.number()),
+    // When the last observer pass was claimed: the lease against a concurrent
+    // settle and the start of the minimum interval. A failed pass clears it.
+    ask_observer_claimed_at: v.optional(v.number()),
     // Distinct from inbox_pinned_at: this is the PUBLIC-profile pin. Setting it
     // is the consent act that makes a session world-visible (the mutation also
     // guarantees a share_token, so the card deep-links to the existing /share
