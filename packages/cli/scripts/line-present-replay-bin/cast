@@ -22,7 +22,8 @@
 # refusal.
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-std="$here/../prompt-dry-run-bin/cast"
+# The harness runs a copy of this guard with the dry run's own baked beside it (std/cast); in place it sits next door.
+std="$here/std/cast"; [ -f "$std" ] || std="$here/../prompt-dry-run-bin/cast"
 # The dry run's guard finds the real CLI as the first `cast` on PATH outside
 # its own directory, so this directory leaves PATH before it runs.
 path=""; IFS=: read -ra dirs < <(printf '%s\n' "$PATH")

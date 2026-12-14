@@ -7,6 +7,7 @@ import { UsageError } from '@platform/evals/cli';
 
 import { captureDecision, capturePin, readWrites, type CapturedDecision, type CapturedPin } from '../../../../cli/scripts/lib/linePresent';
 import { DECISION_KIT_GUIDE } from '../../../../cli/src/decisionKit';
+import { formatDecisionList } from '../../../../cli/src/decideCommand';
 import { expandPromptVars, lineRunDir, recordNodeOutput, stationBrief } from '../../../../cli/src/workflow/runner';
 import { parseWorkflowSource } from '../../../../cli/src/workflow/parser';
 import { BUILTIN_WORKFLOW_TEMPLATES } from '../../../../cli/src/workflow/templates';
@@ -301,6 +302,8 @@ const impl: SurfaceImpl = {
     const serveDir = servedDirFor({ ...snap, reads }, ctx, meta);
     writeServedRead(serveDir, ['ws', 'path', worktreeOf(task)], `${places.repo}\n`, 0);
     writeServedRead(serveDir, ['decide', 'kit'], `${DECISION_KIT_GUIDE.trimEnd()}\n`, 0);
+    // The presenter checks what a person already asked for or answered before asking again: nothing, in these worlds.
+    if (!(snap.reads ?? []).some((r) => r.argv.join(' ') === 'decide ls')) writeServedRead(serveDir, ['decide', 'ls'], `${formatDecisionList([])}\n`, 0);
     const a = await ctx.agent({
       prompt: `${cardWritePrompt(snap, { worktree: places.repo, runDir: places.run })}\n${HARNESS_NOTE}`,
       serveDir,
