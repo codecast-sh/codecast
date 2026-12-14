@@ -28,7 +28,7 @@ import { baseOf, graphOf, printVariantChanges } from "./flowBase.js";
 import { subagentName } from "./workflow/subagents.js";
 import { fetchPool, findFlow, flowAsDefaultHasIt, poolWorkspace, readPool, shortSessionId, type FoundFlow, type PoolAt } from "./flowFind.js";
 import { flowRunSubjects, personalHandoff, personalShipOf, personalTaskRefusal, workflowRunArgs } from "./flowPersonal.js";
-import { boundOpenTask, callingSubject, sessionTitleOf, spawnerArgs, taskChange } from "./flowRunSubject.js";
+import { boundOpenTask, callingSubject, changeTitleOf, spawnerArgs, taskChange } from "./flowRunSubject.js";
 import { acquireFailureLine, castResult } from "./flowAcquire.js";
 
 export interface FlowDeps {
@@ -427,8 +427,8 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       // The personal Ship never runs on a team's task: a binding the pulse read above missed stops here.
       const taskRefused = where.personal && task ? await personalTaskRefusal(deps, task) : null;
       if (taskRefused) { console.error(`✗ ${taskRefused}`); process.exit(1); }
-      // A session's change is named for what the session says it is doing: its own title, not the flow it runs through.
-      const sessionTitle = preview?.conversation ? await sessionTitleOf(preview.conversation, deps) : null;
+      // A session's change is named for what the session says it is doing (its task's title, else its own), not the flow it runs through.
+      const sessionTitle = preview ? await changeTitleOf(task, preview.conversation, deps) : null;
       const passFiles = pass?.groups.reduce((n, g) => n + g.paths.length, 0) ?? 0;
       const changeTitle = title ?? (branch ? `Run ${branch} through ${found.label}`
         : pass ? `Ship the shared checkout: ${passFiles} file${passFiles === 1 ? "" : "s"} in ${pass.groups.length} commit${pass.groups.length === 1 ? "" : "s"}`

@@ -9,7 +9,8 @@
  *   worktree equals target   nothing to write (an edit that already landed)
  *   worktree equals old HEAD write target's version (nobody touched it here)
  *   anything else            three-way merge of old HEAD, worktree and target;
- *                            written when clean, a conflict otherwise
+ *                            written when clean, kept as it is when it already
+ *                            carries target's change, a conflict otherwise
  *
  * Every other file, dirty or not, is left exactly as it is. Nothing is written
  * until every path has a clean answer, so a conflict leaves the checkout as it
@@ -75,7 +76,62 @@ async function decide(root: string, entry: DiffEntry, w: string | null, base: st
   // A copy of a version upstream committed on its way to target is upstream's own older work (an earlier level
   // that raced, a session that landed elsewhere), not an edit: target's version replaces it and history keeps it.
   if (await upstreamHadBlob(root, range, entry.path, w)) return { kind: "write", entry, seen: w };
+  // An edit beside upstream's hunk conflicts in a three-way merge even when the disk already carries upstream's change.
+  if (await carriesChange(root, base, current, entry.dst)) return { kind: "keep", entry, seen: w };
   return null;
+}
+
+/** One `-U0` hunk: the old side's lines [os, oe) became `added` (0-based; an empty range is the gap before line os). */
+type Hunk = { os: number; oe: number; added: string[] };
+
+/** `git diff -U0` from `a` to `b`, as hunks; null when git could not say. */
+async function hunks(a: string, b: string): Promise<Hunk[] | null> {
+  // diff --no-index exits 1 when the files differ, which execFile reports as an error carrying stdout.
+  const out = await execFileAsync("git", ["diff", "--no-index", "--no-color", "--no-ext-diff", "--text", "-U0", a, b], { encoding: "utf-8", maxBuffer: BLOB_MAX_BUFFER })
+    .then((r) => r.stdout, (e: { code?: number; stdout?: string }) => (e.code === 1 ? e.stdout ?? null : null));
+  if (out === null) return null;
+  const result: Hunk[] = [];
+  let h: Hunk | null = null;
+  for (const line of out.split("\n")) {
+    const m = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@/.exec(line);
+    if (m) {
+      const start = Number(m[1]), count = m[2] === undefined ? 1 : Number(m[2]);
+      // With no old lines, the start names the line the new ones follow.
+      const from = count ? start - 1 : start;
+      result.push((h = { os: from, oe: from + count, added: [] }));
+    } else if (h && line.startsWith("+")) h.added.push(line.slice(1));
+  }
+  return result;
+}
+
+/**
+ * Whether `current` already carries the change from `base` to `target`: it is target with edits of its own that leave
+ * every line target added in place, bring back none of the lines target removed beside them, and add nothing where
+ * target only deleted. The writer's edits stand as they are, and nothing of upstream's is lost.
+ */
+async function carriesChange(cwd: string, base: string, current: Buffer, target: string): Promise<boolean> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-level-"));
+  try {
+    const [bas, tgt, cur] = ["base", "target", "current"].map((f) => path.join(dir, f));
+    fs.writeFileSync(bas, await blobContent(cwd, base));
+    fs.writeFileSync(tgt, await blobContent(cwd, target));
+    fs.writeFileSync(cur, current);
+    // Upstream's hunks read back from target, so in target's lines: [os, oe) is what it wrote (an empty range the gap
+    // where it deleted), and `added` the lines it removed.
+    const [theirs, local] = await Promise.all([hunks(tgt, bas), hunks(tgt, cur)]);
+    if (!theirs?.length || !local) return false;
+    return local.every((l) => theirs.every((u) => {
+      // Changing or deleting a line upstream wrote drops upstream's change; lines added among them keep it.
+      if (l.os < l.oe && l.os < u.oe && u.os < l.oe) return false;
+      // Lines added where upstream deleted may be an edited copy of what it deleted, which would bring it back.
+      if (l.os === l.oe && u.os === u.oe && l.os === u.os) return false;
+      // Beside or inside upstream's hunk, it must not bring back a line upstream removed.
+      const touches = l.os <= u.oe && u.os <= l.oe;
+      return !touches || !l.added.some((line) => u.added.includes(line));
+    }));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /** Whether some commit in from..to left `file` with exactly blob `sha`. */
