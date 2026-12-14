@@ -52,7 +52,7 @@ import { claimPress, scheduleRunApprovalPost } from "./lib/changeApprovalRows";
 import { isPriorityCard } from "./lib/priorityCardAccess";
 import { workspaceOfArgs } from "./lib/workspaceArg";
 import { checkVerdictOf, shipTrackOf } from "./lib/shipTrack";
-import { isFlowStop } from "./flowStops";
+import { followUpFailure, type WithScheduler } from "./flowStops";
 
 export { withAgentSessions };
 
@@ -1376,8 +1376,8 @@ export const updateProgress = mutation({
       const planId = (run as any).plan_id;
 
       if (taskId) await settleRunTask(ctx, { ...run, node_statuses: nodeStatuses }, args.run_status, args.fail_reason, now);
-      // A stop exit files the stop, which may make an incident of it (flowStops.ts), in its own transaction.
-      if (args.run_status === "failed" && isFlowStop(args.fail_reason)) await ctx.scheduler.runAfter(0, internal.flowStops.recordStop, { run_id: args.run_id });
+      // A stop exit files the stop and a run its machine killed resumes itself, each in its own transaction (flowStops.ts).
+      if (args.run_status === "failed") await followUpFailure(ctx, args.run_id, args.fail_reason);
 
       if (planId) {
         const planUpdates: Record<string, any> = { updated_at: now };
@@ -1791,8 +1791,7 @@ export const liveRunsForDevice = mutation({
         .take(100);
       runs.push(...rows.filter((r) => r.user_id === auth.userId).map((r) => ({ run_id: r._id, status: r.status, current_node_id: r.current_node_id ?? null, updated_at: r.updated_at, restart_at: r.restart_runner_at ?? null })));
     }
-    const failed = await failStrandedPendingRuns(ctx, auth.userId, Date.now());
-    return { runs, failed };
+    return { runs, failed: await failStrandedPendingRuns(ctx, auth.userId, Date.now()) };
   },
 });
 
@@ -1801,10 +1800,10 @@ export const liveRunsForDevice = mutation({
 // pending ten minutes later has no runner and never will (its pane died before
 // the runner claimed it, or a second launch of the same command killed the
 // first). Left alone it sat pending for hours: off the Failed list, holding a
-// live-run slot. It fails here, named, so it can be rerun. A run whose command
-// no machine has taken yet (the machine is offline) stays pending.
+// live-run slot. It fails here, named, as its machine's death, which resumes it
+// (machineDeaths.ts). A run no machine has taken yet (offline) stays pending.
 export const STRANDED_PENDING_MS = 10 * 60_000;
-export async function failStrandedPendingRuns(ctx: Ctx, userId: Id<"users">, now: number): Promise<string[]> {
+export async function failStrandedPendingRuns(ctx: Ctx & WithScheduler, userId: Id<"users">, now: number): Promise<string[]> {
   const stale = (await ctx.db.query("workflow_runs").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending")).take(200))
     .filter((r: any) => now - r.updated_at > STRANDED_PENDING_MS);
   const failed: string[] = [];
@@ -1820,6 +1819,7 @@ export async function failStrandedPendingRuns(ctx: Ctx, userId: Id<"users">, now
     });
     if (!taken) continue;
     await cancelCore(ctx, run, now, `No runner started it: a machine took the run ${Math.round((now - run.updated_at) / 60_000)} minutes ago and nothing claimed it. Rerun it.`);
+    await ctx.scheduler.runAfter(0, internal.machineDeaths.noteMachineDeath, { run_id: run._id });
     failed.push(String(run._id));
   }
   return failed;

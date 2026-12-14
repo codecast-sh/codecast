@@ -2,6 +2,7 @@
 // run to the daemon of the machine that drove it, and a daemon's sweep reads
 // the live runs it drove. Driven against the fake db like the gate tests.
 import { describe, expect, test } from "bun:test";
+import { getFunctionName } from "convex/server";
 import { makeFakeDb } from "./testDb";
 import { resumeFailedRunCore, resumeQueuedRun } from "./failedRunResume";
 import { failStrandedPendingRuns, liveRunsForDevice, reaskRunCore, resumeRunCore, STRANDED_PENDING_MS } from "./workflow_runs";
@@ -216,13 +217,17 @@ describe("failStrandedPendingRuns", () => {
   const took = (tables: Record<string, any[]>, at: number) =>
     tables.daemon_commands.push({ _id: "cmd1", user_id: HOST, command: "run_workflow", args: JSON.stringify({ workflow_run_id: RUN }), created_at: NOW, executed_at: at });
 
-  test("a run a daemon took that no runner claimed fails after ten minutes, naming why", async () => {
+  test("a run a daemon took that no runner claimed fails after ten minutes, naming why, as its machine's death", async () => {
     const { ctx, tables } = await seed(pending);
+    const scheduled: string[] = [];
+    ctx.scheduler = { runAfter: async (_ms: number, fn: any, args: any) => { scheduled.push(`${getFunctionName(fn)} ${args.run_id}`); } };
     took(tables, NOW + 3_000);
     expect(await failStrandedPendingRuns(ctx, HOST, NOW + STRANDED_PENDING_MS - 1)).toEqual([]);
     expect(await failStrandedPendingRuns(ctx, HOST, NOW + STRANDED_PENDING_MS + 1)).toEqual([RUN]);
     expect(tables.workflow_runs[0].status).toBe("failed");
     expect(tables.workflow_runs[0].fail_reason).toContain("No runner started it");
+    // It starts again by itself, from its own transaction (machineDeaths.ts).
+    expect(scheduled.filter((s) => s.startsWith("machineDeaths:"))).toEqual([`machineDeaths:noteMachineDeath ${RUN}`]);
   });
 
   test("a run no machine has taken yet stays pending, and so does another person's", async () => {
