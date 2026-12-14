@@ -8,6 +8,7 @@ import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { askCore, finalizeAnswer, reroutePendingDecisionsForConversation, rerouteChartedDecisionsCore } from "./sessionDecisions";
 import { passCore } from "./decisionHandoff";
+import { readVerdictCore, registerReadersCore } from "./decisionReaders";
 import { shareOutCore, shareOutPreviewCore } from "./decisionShareOut";
 import { AREAS_RECHECK_MS, askForAreas } from "./decisionAreas";
 import { AREAS_CARD_QUESTION } from "@codecast/shared/contracts/decisionAreas";
@@ -251,6 +252,30 @@ describe("an ownership change", () => {
       const toKim = (rows: any[]) => rows.filter((x: any) => String(x.recipient_user_id ?? x.user_id) === KIM).map((x: any) => x.type);
       expect(toKim(tables.notifications)).toEqual([...notices]);
       expect(toKim(tables.push_outbox).filter((t: string) => t !== "decision_assigned")).toEqual([]);
+    }
+  });
+
+  test("a re-ask that reaches a new area owner is told under their area switch, read first or not", async () => {
+    const readers = [1, 2].flatMap((v) => ["cold", "record"].map((a) => ({ _id: `conversations_${a}${v}`, session_id: `sess-${a}${v}`, user_id: HOST, message_count: 1, parent_conversation_id: "conversations_ask" })));
+    const passRead = async (ctx: any, id: string, v: number) => {
+      await registerReadersCore(ctx, { userId: HOST }, { decision_id: id, session_id: "sess-ask", version: v, readers: [{ angle: "cold", session: `sess-cold${v}` }, { angle: "record", session: `sess-record${v}` }] });
+      for (const a of ["cold", "record"]) await readVerdictCore(ctx, { userId: HOST }, { decision_id: id, session_id: `sess-${a}${v}`, verdict: "pass", findings: "" });
+    };
+    for (const checked of [false, true]) {
+      for (const [prefs, notices] of [[undefined, ["decision_assigned"]], [{ decision: true, decision_areas: false }, []]] as const) {
+        const { ctx, tables } = seed({ extra: { pending_messages: [] } });
+        tables.conversations.push(...readers.map((c) => ({ ...c })));
+        const read = checked ? { check: true, report_slug: "PageSlug01" } : {};
+        const first = await ask(ctx, { task: "ct-3", question: "Same?", ...read });
+        if (checked) await passRead(ctx, first.id, 1);
+        expect(askedOf(tables, first.id)).toEqual([HOST]);
+        tables.team_memberships.find((m: any) => m.user_id === KIM).focus_project_ids = [DESK, LOOSE];
+        tables.users.find((u: any) => u._id === KIM).notification_preferences = prefs;
+        await askCore(ctx, { userId: HOST }, { session_id: "sess-ask", question: "Same?", options, context_md: "Why.", category: "approach", task: "ct-3", ...read });
+        if (checked) await passRead(ctx, first.id, 2);
+        expect(askedOf(tables, first.id)).toEqual([KIM]);
+        expect(tables.notifications.filter((x: any) => String(x.recipient_user_id) === KIM).map((x: any) => x.type)).toEqual([...notices]);
+      }
     }
   });
 
