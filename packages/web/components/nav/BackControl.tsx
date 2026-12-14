@@ -45,7 +45,7 @@ export function BackControl({ fallback, className, compact = false, divider = fa
         {!compact && <span className="min-w-0 truncate">{target.label}</span>}
       </button>
     </ShortcutTooltip>
-    {divider && <span aria-hidden className="h-4 w-px shrink-0 bg-sol-border" />}
+    {divider && <span aria-hidden data-cc-back-divider className="h-4 w-px shrink-0 bg-sol-border" />}
     </>
   );
 }

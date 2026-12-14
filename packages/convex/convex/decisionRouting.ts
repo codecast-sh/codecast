@@ -126,15 +126,40 @@ export async function routeByArea(ctx: Ctx, a: AreaRouteArgs): Promise<Id<"users
   return pickAreaOwner(pool)!.user_id as Id<"users">;
 }
 
+/**
+ * An open card moving again (a re-ask, a reroute): whether a queue held it,
+ * whether it now belongs to a teammate's area owner, and that owner when new to
+ * its queue. Such an owner is told through noticeAreaOwner, under their area
+ * switch, never by the queue's Decisions ring, as at a first ask.
+ */
+export async function areaHandoff(ctx: Ctx, decisionId: Id<"session_decisions">, areaOwner: Id<"users"> | null, askerUser: Id<"users">): Promise<{ queued: boolean; byArea: boolean; newOwner?: Id<"users"> }> {
+  const inQueue = (await ctx.db.query("decision_inbox").withIndex("by_decision", (q: any) => q.eq("decision_id", decisionId)).collect()).map((r: any) => String(r.user_id));
+  const byArea = !!areaOwner && String(areaOwner) !== String(askerUser);
+  return { queued: inQueue.length > 0, byArea, ...(byArea && !inQueue.includes(String(areaOwner)) ? { newOwner: areaOwner! } : {}) };
+}
+
+type SharedDecision = { _id: Id<"session_decisions">; question: string; short_id?: string; conversation_id: Id<"conversations">; task_id?: Id<"tasks"> };
+
+/** The title of the project a decision was shared out by, so its notice says why it reached this person. */
+async function areaTitleOf(ctx: Ctx, d: SharedDecision): Promise<string | null> {
+  const task = d.task_id ? await ctx.db.get(d.task_id) : null;
+  const conversation = await ctx.db.get(d.conversation_id);
+  const [projectId] = await areaProjectsOf(ctx, { task, conversation });
+  const project = projectId ? await ctx.db.get(projectId as Id<"projects">) : null;
+  return project?.title ?? null;
+}
+
 /** Tells the people decisions were shared out to: one notice each, never the person whose session asked. */
 export async function noticeAreaOwner(
   ctx: Ctx,
   to: Id<"users">,
-  d: { _id: Id<"session_decisions">; question: string; short_id?: string; conversation_id: Id<"conversations"> },
+  d: SharedDecision,
   actor: Id<"users"> | undefined,
   count = 1,
 ): Promise<void> {
   const question = d.question.length > 120 ? `${d.question.slice(0, 117)}...` : d.question;
+  const area = count > 1 ? null : await areaTitleOf(ctx, d);
+  const single = area ? `asked "${question}", in ${area}, one of your areas` : `asked "${question}", in your areas`;
   await emitNotification(ctx as any, {
     event_type: "decision_assigned",
     ...(actor ? { actor_user_id: actor } : {}),
@@ -142,7 +167,7 @@ export async function noticeAreaOwner(
     entity_id: String(d.conversation_id),
     conversation_id: d.conversation_id,
     decision_id: String(d._id),
-    message: count > 1 ? `shared ${count} decisions in your areas with you, first "${question}"` : `asked "${question}", in your areas`,
+    message: count > 1 ? `shared ${count} decisions in your areas with you, first "${question}"` : single,
     link: count > 1 ? "/decisions" : d.short_id ? `/decisions/${d.short_id}` : "/decisions",
     recipient_ids: [to],
   });
