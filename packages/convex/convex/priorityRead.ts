@@ -222,8 +222,9 @@ function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number
     ...(p.abandoned ? { abandoned: true } : {}),
     ...(p.snoozed_until ? { snoozed_until: p.snoozed_until } : {}),
     ...(p.archived ? { archived: true } : {}),
-    // Its session judges done (lib/prioritySessionGate sessionRun): a live view never finishes it off its path. A boolean, never the session's id.
-    ...(run ? { session_run: true } : {}),
+    // Its session judges done (lib/prioritySessionGate sessionRun): a live view never finishes it off its path. Anyone who reads
+    // the row reads that and its done condition; only its owner is sent the session's id (the list's title opens it).
+    ...(run ? { session_run: true, ...(p.done_when ? { done_when: p.done_when } : {}), ...(isOwner(viewer, p) && p.session_id ? { session_id: String(p.session_id) } : {}) } : {}),
     session_count: count,
     session_count_more: more,
     sessions: mapped.filter((c): c is PrioritySession => c !== null).slice(0, limit),

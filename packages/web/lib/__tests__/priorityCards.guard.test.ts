@@ -29,6 +29,7 @@ type Kind = { handles: string; via?: string } | { ignores: string };
 /** "file:function" (from packages/web) -> how it treats a priority card. */
 const CLASSIFIED: Record<string, Kind> = {
   // Where a card is drawn, listed or answered.
+  "components/priorities/PrioritySessionLines.tsx:openCardIdOf": { handles: "a priority's row shows its session's own open card, never a priority card sitting in it" },
   "hooks/usePriorityModels.ts:queuedDecisionsSig": { handles: "a priority card wakes no item: it is never its session's ask (store/inboxMark applies the same rule)" },
   "components/SessionDecisionCard.tsx:SessionDecisionCard": { handles: "a session's docked card never shows a priority card" },
   "components/decisions/AnsweredFeed.tsx:FeedEntry": { handles: "draws the card's record and no link to its session" },
