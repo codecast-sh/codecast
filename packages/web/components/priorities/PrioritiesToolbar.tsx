@@ -14,7 +14,7 @@ import { useInboxStore } from "../../store/inboxStore";
 import { workspaceMarkOf } from "../../store/priorityOrder";
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from "../../lib/prioritySections";
 import {
-  GROUP_SHORT, ITEM_FACETS, ITEM_LABEL, SORTS, SORT_LABEL, SORT_SHORT, STATUS_FACETS, STATUS_LABEL, filterTerms,
+  GROUP_SHORT, ITEM_FACETS, ITEM_LABEL, SORTS, SORT_LABEL, SORT_SHORT, STATUS_FACETS, STATUS_LABEL, filterTerms, ownOnly,
   type FacetCounts, type FilterPerson, type ItemFacet, type PrioritySort, type StatusFacet,
 } from "../../lib/priorityFilters";
 import { viewOffDefault } from "../../lib/priorityGlance";
@@ -62,8 +62,8 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   const { filters, hidden, set } = filtering;
   const toggleHidden = (key: string) => set({ hidden: hidden.includes(key) ? hidden.filter((k) => k !== key) : [...hidden, key] });
   const [searching, setSearching] = useState(false);
-  const terms = filterTerms({ q: filtering.text, filters, people, off, workspaces: controls.workspaces });
-  const clear = () => set(CLEAR_ALL_FILTERS);
+  const terms = filterTerms({ q: filtering.text, filters, people, off, workspaces: controls.workspaces, own: filtering.own });
+  const clear = () => set(ownOnly(filters, filtering.own) ? { ...CLEAR_ALL_FILTERS, people: filters.people } : CLEAR_ALL_FILTERS);
   return (
     <div data-priorities-toolbar className="flex min-w-0 items-center gap-1 py-2">
       {searching ? (
