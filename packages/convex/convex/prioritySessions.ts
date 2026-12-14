@@ -7,12 +7,11 @@
 
 import { v } from "convex/values";
 import { isBelowMinimum } from "@platform/flags";
-import { PRIORITY_SESSIONS_EXPERIMENT, effectivePriorityOrder, type PriorityNoteOut, type PrioritySessionInfo } from "@codecast/shared/contracts/priorities";
+import { effectivePriorityOrder, type PriorityNoteOut, type PrioritySessionInfo } from "@codecast/shared/contracts/priorities";
 import { deviceWakesOnUse, formatSessionMessage, isReservedDevice } from "@codecast/shared/contracts";
 import { internalMutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
-import { hasExperiment } from "./lib/experiments";
-import { prioritiesOn } from "./lib/priorityPassSchedule";
+import { prioritySessionsOn } from "./lib/prioritySessionGate";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { insertPriorityNote, listPriorityNotes, type PriorityNoteSource } from "./lib/priorityNotes";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
@@ -35,11 +34,6 @@ type Conv = Doc<"conversations">;
 
 /** The model every priority session runs on. */
 export const PRIORITY_SESSION_MODEL = "opus";
-
-/** The owner is in the rollout: priorities on in the priority's workspace, and the experiment on for them. */
-export async function prioritySessionsOn(ctx: Ctx, p: Pick<Priority, "user_id" | "workspace">): Promise<boolean> {
-  return (await hasExperiment(ctx, p.user_id, PRIORITY_SESSIONS_EXPERIMENT)) && (await prioritiesOn(ctx, p.workspace));
-}
 
 /** A session that will not run again: gone, killed, ended or completed. One parked on a usage limit or an offline host is none of these. */
 export function sessionDead(c: Pick<Conv, "inbox_killed_at" | "ended_at" | "status"> | null): boolean {
@@ -145,13 +139,15 @@ export async function ensurePrioritySession(ctx: any, priorityId: Id<"priorities
   const ws = parseWorkspaceKey(p.workspace);
   const device = await alwaysOnHost(ctx, p.user_id, now);
   // Its first session ever, while work is already filed under it (the flag turning on, or a restore of one that
-  // predates priority sessions): the migration message follows the brief. A respawn after a kill never gets it.
-  const migrating = !p.session_id && (await hasFiledWork(ctx, p));
+  // predates priority sessions): the migration message follows the brief. A respawn after a kill never gets it, nor
+  // one after a delete, which clears session_id: the spine plan only a session makes says it had one.
+  const respawn = !!p.session_id || !!p.plan_id;
+  const migrating = !respawn && (await hasFiledWork(ctx, p));
   const { conversationId, shortId } = await spawnSessionCore(ctx, p.user_id, {
     agentType: "claude_code",
     model: PRIORITY_SESSION_MODEL,
     title: `${p.short_id} ${p.title}`.slice(0, 80),
-    prompt: await briefFor(ctx, p, opts.origin, !!p.session_id, migrating, now),
+    prompt: await briefFor(ctx, p, opts.origin, respawn, migrating, now),
     targetDeviceId: device,
     queueable: true,
     privacy: { team_id: ws?.type === "team" ? ws.teamId : undefined, ...PRIVATE_LOCK },

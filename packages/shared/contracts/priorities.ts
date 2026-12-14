@@ -331,6 +331,8 @@ export type PriorityRow = {
   snoozed_until?: number | null;
   /** The person hid it from the Completed timeline. */
   archived?: boolean;
+  /** Its priority session judges its done (its owner has priority sessions, and it has its session): its path only counts, so a live view never marks it done (pathStatus `sessionRun`). */
+  session_run?: boolean;
   /** Mapped sessions the reader can open, counted among the newest read (50 in a list, 200 in `show`). */
   session_count: number;
   /** More sessions were mapped than were read: show the count as "50+". */

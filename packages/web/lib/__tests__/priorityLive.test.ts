@@ -37,6 +37,13 @@ describe("withLiveTasks", () => {
     expect(s.task_status).toBe("done");
   });
 
+  test("a priority its session runs stays active when its path completes: only the counts move, its session judges done", () => {
+    const r = row([task(1, "done", "high"), standIn(2, "in_progress", "urgent")], { counts: { critical_done: 1, critical_total: 2 }, session_run: true });
+    const live = withLiveTasks(r, tasks(["ct-1", "done", "high"], ["ct-2", "done", "urgent"]));
+    expect(live.counts).toEqual({ critical_done: 2, critical_total: 2 });
+    expect([live.status, live.done_at]).toEqual(["active", null]);
+  });
+
   test("a task item takes the store's status, priority and title, and its state follows", () => {
     const r = row([task(1, "open", "medium")], { counts: { critical_done: 0, critical_total: 0 } });
     const live = withLiveTasks(r, tasks(["ct-1", "in_progress", "urgent"]));
