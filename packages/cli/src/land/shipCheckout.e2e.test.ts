@@ -359,7 +359,7 @@ function notifyPost() {
     routes.push(route);
     if (route === "/cli/teams/projects") return { projects: [], mappings: [] };
     if (route === "/cli/workflows/workspace-facts") return null;
-    if (route === "/cli/org/tree") return { roles: [{ _id: "role_prompting", handle: "prompting" }], people: [] };
+    if (route === "/cli/org/roles") return { roles: [{ _id: "role_prompting", handle: "prompting" }], people: [] };
     if (route === "/cli/role/wake") { wakes.push(structuredClone(body) as { role_id: string; message: string }); return { short_id: "jx7role" }; }
     throw new Error(`unexpected route ${route}`);
   };

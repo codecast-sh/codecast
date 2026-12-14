@@ -148,7 +148,7 @@ describe("cast ship land tells the role that guards the files it lands", () => {
   const answer = (s: ReturnType<typeof setup>) => {
     s.answers["/cli/teams/projects"] = () => ({ projects: [], mappings: [] });
     s.answers["/cli/workflows/workspace-facts"] = () => null;
-    s.answers["/cli/org/tree"] = () => ({ roles: [{ _id: "role_prompting", handle: "prompting" }], people: [] });
+    s.answers["/cli/org/roles"] = () => ({ roles: [{ _id: "role_prompting", handle: "prompting" }], people: [] });
     s.answers["/cli/role/wake"] = () => ({ short_id: "jx7role" });
   };
 
@@ -178,7 +178,7 @@ describe("cast ship land tells the role that guards the files it lands", () => {
       const head = s.branch("feature.txt", "new\n");
       const r = await s.land(head);
       expect(r.code).toBe(0);
-      expect(s.posts.filter((p) => p.path === "/cli/role/wake" || p.path === "/cli/org/tree")).toEqual([]);
+      expect(s.posts.filter((p) => p.path === "/cli/role/wake" || p.path === "/cli/org/roles")).toEqual([]);
     } finally { s.done(); }
   }, T);
 });
