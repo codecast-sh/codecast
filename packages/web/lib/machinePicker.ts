@@ -333,15 +333,15 @@ export function defaultMachineId(
   if (hostWithCheckout.length > 0) return stable(hostWithCheckout);
 
   // …otherwise the work queues for a local machine to pick up when it wakes:
-  // one that has the files and is still in service, else one still in
-  // service, else one that has the files, else any. A laptop reinstalled
-  // under a new device id leaves its old row holding the same home folder;
-  // the server queues for the most recently seen holder, so this ladder must
-  // not hand the tie to the old row by device id.
+  // one that has the files (still in service first), else one still in
+  // service, else any. A laptop reinstalled under a new device id leaves its
+  // old row holding the same home folder; the server queues for the most
+  // recently seen holder, so the in-service holder must outrank that dead row
+  // here rather than lose to it on device id.
   const locals = devices.filter((d) => !d.is_remote);
   const holders = projectPath ? locals.filter((d) => deviceServesPath(d, [projectPath])) : [];
   const live = locals.filter((d) => !machineGoneQuiet(d, now));
-  for (const pool of [holders.filter((d) => !machineGoneQuiet(d, now)), live, holders, locals]) {
+  for (const pool of [holders.filter((d) => !machineGoneQuiet(d, now)), holders, live, locals]) {
     if (pool.length === 0) continue;
     return owner && pool.some((d) => d.device_id === owner.device_id) ? owner.device_id : stable(preferOpenable(pool, projectPath));
   }

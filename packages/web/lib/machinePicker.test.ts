@@ -350,6 +350,17 @@ describe("defaultMachineId — dead VMs and sleeping cloud hosts (jx7bt5n)", () 
     expect(defaultMachineId([asleep, oldInstall], { projectPath: "/Users/armen/work/new", now: NOW })).toBe("937415a4");
   });
 
+  it("with every laptop asleep, the one holding the folder outranks one in service without it", () => {
+    const HOUR = 60 * 60 * 1000;
+    const holder: MachineCandidate = { device_id: "bbbb", is_remote: false, online: false, last_seen: NOW - 48 * HOUR, platform: "darwin", local_project_roots: ["/Users/x/src/repo"] };
+    const other: MachineCandidate = { device_id: "aaaa", is_remote: false, online: false, last_seen: NOW - 3 * HOUR, platform: "darwin", local_project_roots: ["/Users/y/src/elsewhere"] };
+    expect(defaultMachineId([holder, other], { projectPath: "/Users/x/src/repo", now: NOW })).toBe("bbbb");
+    // Under the same home both hold it (deviceServesPath), and the one still
+    // in service wins, as the server's most-recent holder does.
+    const sameHome: MachineCandidate = { ...other, local_project_roots: ["/Users/x/elsewhere"] };
+    expect(defaultMachineId([holder, sameHome], { projectPath: "/Users/x/src/repo", now: NOW })).toBe("aaaa");
+  });
+
   it("listedMachines keeps every machine the session is tied to, dead or not", () => {
     expect(listedMachines([laptop, vm, host], ["vm", null, undefined], NOW).map((d) => d.device_id)).toEqual(["laptop", "vm", "host"]);
     expect(listedMachines([laptop, vm, host], [], NOW).map((d) => d.device_id)).toEqual(["laptop", "host"]);
