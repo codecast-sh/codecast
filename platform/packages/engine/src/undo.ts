@@ -12,6 +12,7 @@
 // applied cells' after values back the same way.
 import type { Patch } from "mutative";
 import { sameLock, sameShape } from "./syncProtocol";
+import { SHARD_PENDING_KEY, deleteRow, diffRows, diffShardLocks, isSharded, lockRowId, rowOf, setRow, shardPos } from "./shards";
 import type {
   CellChange,
   Invocation,
@@ -153,8 +154,8 @@ export function enumerateTouchedCells(
 
   if (prev && next) {
     for (const [store, id] of rowReplaces) {
-      const before = prev[store]?.[id];
-      const after = next[store]?.[id];
+      const before = rowOf(prev[store], id);
+      const after = rowOf(next[store], id);
       if (before === undefined && after !== undefined) put({ store, id, shape: "collection", op: "add", lockable: false });
       else if (before !== undefined && after === undefined) put({ store, id, shape: "collection", op: "remove", lockable: false });
       else diffRow(store, id, before, after, false, "collection");
@@ -189,6 +190,14 @@ export function enumerateTouchedCells(
         for (const [id, at] of index) {
           if (!after_.has(id)) put({ store, id, shape: "list", op: "remove", lockable: true, index: at });
         }
+        continue;
+      }
+      if (kind === "collection" && (isSharded(before) || isSharded(after)) && isPlainObject(before) && isPlainObject(after)) {
+        diffRows(before, after, (id, b, a) => {
+          if (b === undefined) put({ store, id, shape: "collection", op: "add", lockable: false });
+          else if (a === undefined) put({ store, id, shape: "collection", op: "remove", lockable: false });
+          else diffRow(store, id, b, a, false, "collection");
+        });
         continue;
       }
       if (kind === "collection" && isPlainObject(before) && isPlainObject(after)) {
@@ -257,7 +266,11 @@ export function readCell(
       return { has, value: has ? row[cell.field] : undefined, rowGone: row === undefined };
     }
     default: {
-      const row = isPlainObject(slice) && Object.prototype.hasOwnProperty.call(slice, cell.id) ? slice[cell.id] : undefined;
+      const row = !isPlainObject(slice)
+        ? undefined
+        : isSharded(slice)
+          ? rowOf(slice, cell.id)
+          : Object.prototype.hasOwnProperty.call(slice, cell.id) ? slice[cell.id] : undefined;
       if (cell.field === undefined) return { has: row !== undefined, value: row, rowGone: row === undefined };
       const has = isPlainObject(row) && cell.field in row;
       return { has, value: has ? row[cell.field] : undefined, rowGone: row === undefined };
@@ -337,8 +350,13 @@ export function captureCells(
 export function plantedEntries(
   prevPending: Record<string, PendingEntry> | undefined,
   nextPending: Record<string, PendingEntry> | undefined,
+  prevShardPending?: Record<string, any>,
+  nextShardPending?: Record<string, any>,
 ): Record<string, PendingEntry> {
   const out: Record<string, PendingEntry> = {};
+  diffShardLocks(prevShardPending, nextShardPending, (_store, key, _before, after) => {
+    if (after) out[key] = after;
+  });
   if (!nextPending || nextPending === prevPending) return out;
   for (const [key, entry] of Object.entries(nextPending)) {
     if (entry && prevPending?.[key] !== entry) out[key] = entry;
@@ -594,11 +612,12 @@ export function writeBeforeValues(
             if (!cell.hadBefore) break;
             draft[cell.store] = {};
           }
-          if (cell.hadBefore) draft[cell.store][cell.id] = restamp(cell.before, opts.stampFields, now);
-          else delete draft[cell.store][cell.id];
+          if (cell.hadBefore) setRow(draft[cell.store], cell.id, restamp(cell.before, opts.stampFields, now));
+          else deleteRow(draft[cell.store], cell.id);
           break;
         }
-        const row = draft[cell.store]?.[cell.id];
+        const slice = draft[cell.store];
+        const row = isSharded(slice) ? rowOf(slice, cell.id) : slice?.[cell.id];
         if (!row || typeof row !== "object") break;
         if (cell.hadBefore || stamp) row[cell.field] = value;
         else delete row[cell.field];
@@ -614,14 +633,20 @@ export function deletePlanted(
   planted: Record<string, unknown> | undefined,
   skippedRows: ReadonlyArray<{ store: string; id: string }>,
 ): void {
-  if (!planted || !draft.pending) return;
+  if (!planted || (!draft.pending && !draft[SHARD_PENDING_KEY])) return;
   const skipped = skippedRows.map((r) => `${r.store}:${r.id}`);
   for (const [key, raw] of Object.entries(planted)) {
     const entry = raw as PendingEntry;
-    const cur = draft.pending[key] as PendingEntry | undefined;
+    // A large key's lock lives in its row's bucket of shardPending.
+    const { store, id } = lockRowId(key, entry);
+    const home = draft[SHARD_PENDING_KEY]?.[store];
+    const [s, b] = shardPos(id);
+    const leaf = home ? home[s]?.[b] : draft.pending;
+    if (!leaf) continue;
+    const cur = leaf[key] as PendingEntry | undefined;
     if (!sameLock(cur, entry)) continue;
     if (skipped.some((p) => key === p || key.startsWith(`${p}:`))) continue;
-    delete draft.pending[key];
+    delete leaf[key];
   }
 }
 
@@ -1231,7 +1256,10 @@ export function createUndoController(deps: UndoControllerDeps): UndoController {
         result: commit.returnValue,
         changes,
       };
-      const planted = plantedEntries(commit.state?.pending, commit.finalState?.pending);
+      const planted = plantedEntries(
+        commit.state?.pending, commit.finalState?.pending,
+        commit.state?.[SHARD_PENDING_KEY], commit.finalState?.[SHARD_PENDING_KEY],
+      );
 
       const refresh = undoRefreshTarget();
       if (refresh && refresh.action === key) {
