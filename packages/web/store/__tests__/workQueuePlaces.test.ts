@@ -55,4 +55,16 @@ describe("workQueuePlaces", () => {
     push({ x: 1, b: 2, c: 3 });
     expect(places()).toEqual({ x: 1, b: 2, c: 3 });
   });
+
+  it("Start now ends the conversation's 'Waiting to start' at once, and a refused start puts it back", async () => {
+    const row = (key: number | null) => ({ _id: "a", session_id: "s-a", start_queue_key: key, updated_at: 1 });
+    useInboxStore.getState().syncTable("sessions", [row(5)] as any);
+    const waiting = () => (useInboxStore.getState().sessions as any).a?.start_queue_key ?? null;
+    expect(waiting()).toBe(5);
+    await useInboxStore.getState().startQueuedNow("a");
+    expect(waiting()).toBeNull();
+    // The server answered and the session is still queued: its row wins.
+    useInboxStore.getState().syncTable("sessions", [{ ...row(5), updated_at: 2 }] as any);
+    expect(waiting()).toBe(5);
+  });
 });

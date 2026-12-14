@@ -108,3 +108,21 @@ test("the same message on a session that is not queued still offers Retry past t
   expect(host.querySelector("[data-testid=pending-message-retry]")?.textContent).toContain("Retry (kill & restart)");
   unmount();
 });
+
+// cl-269: a new member's sessions sat on "Waiting to start" all evening, and
+// the only way out he found was moving each one to the machine it was already
+// on. The line itself starts it now, and stops saying it waits at once.
+test("the waiting line starts the session now, on the spot", () => {
+  seed(true);
+  const calls: Array<[string, unknown[]]> = [];
+  const owner = {};
+  useInboxStore.getState()._setDispatch(async (action: string, args: unknown[]) => { calls.push([action, args]); return { device: "937415a4" }; }, { owner });
+  const { host, unmount } = mount();
+  const press = host.querySelector<HTMLButtonElement>("[data-testid=pending-message-start-now]");
+  expect(press?.textContent).toBe("Start now");
+  act(() => press!.click());
+  expect(calls.map(([a, args]) => [a, args[0]])).toEqual([["startQueuedNow", CONV]]);
+  expect(host.querySelector("[data-testid=pending-message-waiting-to-start]")).toBeNull();
+  unmount();
+  useInboxStore.getState()._clearDispatch(owner);
+});

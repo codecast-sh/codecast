@@ -41,6 +41,20 @@ function untitledNamesSig(s: any): string {
     .join("\n");
 }
 
+/**
+ * Start a queued session now, whatever its machine's load: the queue page's
+ * row and the conversation's "Waiting to start" line press the same thing.
+ * Resolves to the device it went to; a refusal toasts and rejects.
+ */
+export async function startQueuedSessionNow(id: string): Promise<string | null> {
+  const res = await useInboxStore.getState().startQueuedNow(id);
+  if (res?.error) {
+    toast.error(res.error);
+    throw new Error(res.error);
+  }
+  return res?.device ?? null;
+}
+
 /** /resources' queue: the rows in queue order with what each draws, or undefined while the feature is off or the queue has not loaded. */
 export function useWorkQueueView(on: boolean): WorkQueueView | undefined {
   useSyncWorkQueue(on);
@@ -49,7 +63,6 @@ export function useWorkQueueView(on: boolean): WorkQueueView | undefined {
   const ranks = useInboxStore((s) => s.priorityRanks);
   const untitled = useInboxStore(untitledNamesSig);
   const move = useInboxStore((s) => s.moveQueuedStart);
-  const startNow = useInboxStore((s) => s.startQueuedNow);
   return useMemo(() => {
     if (!on || !queue) return undefined;
     const workspaceOf = new Map(Object.values((ranks ?? {}) as Record<string, { short_id: string; workspace: string }>).map((r) => [r.short_id, r.workspace]));
@@ -64,13 +77,9 @@ export function useWorkQueueView(on: boolean): WorkQueueView | undefined {
       machines: new Map(queue.machines.map((m) => [m.device_id, m])),
       onMove: move,
       onStartNow: async (id) => {
-        const res = await startNow(id);
-        if (res?.error) {
-          toast.error(res.error);
-          throw new Error(res.error);
-        }
-        return res?.device ? names.get(res.device) ?? res.device : null;
+        const device = await startQueuedSessionNow(id);
+        return device ? names.get(device) ?? device : null;
       },
     };
-  }, [on, queue, places, ranks, untitled, move, startNow]);
+  }, [on, queue, places, ranks, untitled, move]);
 }
