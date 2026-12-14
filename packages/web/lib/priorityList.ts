@@ -148,9 +148,9 @@ export type PrioritySessionLine = { id: string; mark: SessionStatus; href: strin
 
 /**
  * A priority's goal (its done condition) as the conditions it lists: one per
- * line when it is written in lines (a leading "-", "*" or "•" dropped), else
- * one per clause of a ";" list (a last clause's "and " dropped). A goal with
- * no list is one condition.
+ * line when it is written in lines (a leading "-", "*", "•", "1." or "2)"
+ * dropped), else one per clause of a ";" list (a leading "and " dropped from
+ * every clause after the first). A goal with no list is one condition.
  */
 export function goalParts(goal: string): string[] {
   const lines = goal.split(/\n+/).map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, "").trim()).filter(Boolean);
