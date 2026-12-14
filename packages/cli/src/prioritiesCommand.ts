@@ -132,10 +132,10 @@ function itemNotes(item: PriorityItem): string[] {
 /** One priority: its line of facts, its summary, and its items best first, done ones last, each with its title. */
 const usd = (n: number) => `$${n.toFixed(2)}`;
 
-/** Its session (with its workers) today and in all; all the person's priority sessions today against the cap. */
+/** Its session (with its workers) in all; all the person's priority sessions today against the cap. */
 export function formatSpend(s: PrioritySpend): string {
   const over = s.today_usd >= s.cap_usd;
-  return `Spend: ${usd(s.session_today_usd)} today, ${usd(s.session_total_usd)} in all · your priority sessions today ${usd(s.today_usd)} of ${usd(s.cap_usd)}${over ? ", wakes held until tomorrow" : ""}`;
+  return `Spend: ${usd(s.session_total_usd)} in all · your priority sessions today ${usd(s.today_usd)} of ${usd(s.cap_usd)}${over ? ", wakes held until tomorrow" : ""}`;
 }
 
 export function formatPriorityDetail(p: PriorityDetail, now = Date.now()): string[] {
