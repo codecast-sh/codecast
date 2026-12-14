@@ -28,6 +28,7 @@ import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { PRIVATE_LOCK } from "./privacy";
 import { spawnSessionCore } from "./spawn";
 import { enqueuePendingMessage } from "./pendingMessages";
+import { findConversationByAnyRef } from "./conversationSessionLookup";
 
 type Ctx = { db: any };
 type Priority = Doc<"priorities">;
@@ -163,7 +164,41 @@ export async function ensurePrioritySession(ctx: any, priorityId: Id<"priorities
   return { state: "spawned", conversation_id: conversationId, short_id: shortId };
 }
 
-export type TellOut = { note_id: Id<"priority_notes">; short_id: string; session: EnsuredSession; delivered: boolean };
+export type AdoptOut = { priority: string; conversation: string; adopted: boolean; already: boolean; dry_run: boolean } | { error: string };
+
+/**
+ * Make a session someone started by hand the priority's own session, for a
+ * rollout owner's priority with no live session: its session_id points at it,
+ * and it is filed under the priority at the person's strength, as a spawned
+ * one is (ensurePrioritySession). Nothing is sent: it is already running, so
+ * no brief and no migration message, and the migration skips a priority that
+ * has a session. Refuses a conversation the owner does not own, and one that
+ * is dead. A dry run unless `apply`; adopting the session it already has
+ * changes nothing. Run by hand after deploy.
+ */
+export const adoptPrioritySession = internalMutation({
+  args: { priority: v.string(), conversation: v.string(), apply: v.optional(v.boolean()) },
+  handler: async (ctx, args): Promise<AdoptOut> => {
+    const p: Priority | null = await ctx.db.query("priorities").withIndex("by_short_id", (q: any) => q.eq("short_id", args.priority.trim().toLowerCase())).first();
+    if (!p) return { error: `no priority ${args.priority}` };
+    if (!(await prioritySessionsOn(ctx, p))) return { error: `priority sessions are not on for ${p.short_id}'s owner` };
+    const conv = (await findConversationByAnyRef(ctx, args.conversation.trim(), p.user_id)) as Conv | null;
+    if (!conv) return { error: `${args.conversation} is not a session ${p.short_id}'s owner owns` };
+    if (sessionDead(conv)) return { error: `${args.conversation} has ended; it cannot hold ${p.short_id}` };
+    const out = { priority: p.short_id, conversation: conv.short_id ?? String(conv._id), dry_run: !args.apply };
+    const prior: Conv | null = p.session_id ? await ctx.db.get(p.session_id) : null;
+    if (prior && String(prior._id) === String(conv._id) && conv.priority_id === p._id && conv.priority_set_by === "person") return { ...out, adopted: false, already: true };
+    if (prior && !sessionDead(prior) && String(prior._id) !== String(conv._id)) return { error: `${p.short_id} already has a live session, ${prior.short_id ?? prior._id}` };
+    if (!args.apply) return { ...out, adopted: false, already: false };
+    const { move, recount } = sessionMover(ctx);
+    await move(conv, p._id, "person", (await sessionVisibility(ctx).workspaceOf(conv)) !== p.workspace);
+    await recount();
+    await ctx.db.patch(p._id, { session_id: conv._id });
+    return { ...out, adopted: true, already: false };
+  },
+});
+
+export type TellOut ={ note_id: Id<"priority_notes">; short_id: string; session: EnsuredSession; delivered: boolean };
 
 const SOURCE_NAME = { session: undefined, listener: "call listener", settle: "critical path" } as const;
 
