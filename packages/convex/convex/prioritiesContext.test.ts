@@ -10,7 +10,7 @@ import { allModules } from "./testModules.testkit";
 import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { PRIORITIES_CONTEXT } from "@codecast/shared/contracts/priorities";
-import { PRIORITIES_SESSION_CONTEXT } from "./lib/prioritiesContext";
+import { MAX_PRIORITY_LINES, PRIORITIES_SESSION_CONTEXT, priorityLines } from "./lib/prioritiesContext";
 import type { Id } from "./_generated/dataModel";
 
 setDefaultTimeout(60_000);
@@ -102,5 +102,15 @@ describe("org.where's <priorities> text", () => {
   test("a session whose owner is outside the rollout gets today's text, though the caller is in it", async () => {
     const w = await world();
     expect((await w.where(ADA, "jx7own1")).priorities_context).toBe(PRIORITIES_CONTEXT);
+  });
+
+  test("the list stops at 30 lines and counts the rest", () => {
+    const rows = (n: number) => Array.from({ length: n }, (_, i) => ({ short_id: `pri-${i + 1}`, title: `Result ${i + 1}` }));
+    expect(MAX_PRIORITY_LINES).toBe(30);
+    expect(priorityLines(rows(30)).split("\n")).toHaveLength(30);
+    const cut = priorityLines(rows(1000)).split("\n");
+    expect(cut).toHaveLength(31);
+    expect(cut[29]).toBe("- pri-30: Result 30");
+    expect(cut[30]).toBe("… and 970 more (`cast priorities ls`)");
   });
 });
