@@ -55,3 +55,10 @@
     display: none;
   }
 }
+
+/* A header whose name has a line of its own (titleLine) shares its first line
+ * between the way back and the actions; the lead is the container that rule
+ * above reads, so the place gives way once the lead itself runs short. */
+[data-cc-page-lead] {
+  container-type: inline-size;
+}
