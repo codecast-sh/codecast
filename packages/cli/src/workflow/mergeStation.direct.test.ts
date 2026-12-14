@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { T, setup } from "./mergeStation.testkit";
 import { landExit } from "./mergeStation";
@@ -141,4 +141,44 @@ describe("cast ship land", () => {
     expect(landExit({ code: 0, line: "abc" })).toEqual({ code: 0, line: "abc" });
     expect(landExit({ code: 2, line: "refused" })).toEqual({ code: 2, line: "refused" });
   });
+});
+
+describe("cast ship land tells the role that guards the files it lands", () => {
+  const notify = `[[ship.notify]]\nrole = "prompting"\npaths = ["prompts/**"]\n`;
+  const answer = (s: ReturnType<typeof setup>) => {
+    s.answers["/cli/teams/projects"] = () => ({ projects: [], mappings: [] });
+    s.answers["/cli/workflows/workspace-facts"] = () => null;
+    s.answers["/cli/org/tree"] = () => ({ roles: [{ _id: "role_prompting", handle: "prompting" }], people: [] });
+    s.answers["/cli/role/wake"] = () => ({ short_id: "jx7role" });
+  };
+
+  test("a landing that changes a guarded path sends the role one message with the landed sha and the change's session", async () => {
+    const s = setup();
+    try {
+      answer(s);
+      s.onMain({ ".codecast/workspace.toml": notify });
+      const head = s.branch("prompts/broker.njk", "v2\n");
+      writeFileSync(join(s.runDir, "change.json"), JSON.stringify({ source: "session", session: "jx7land", base: s.main(), tip: head, branch: "change", worktree: s.work, paths: ["prompts/broker.njk"], shared: [], held: [] }));
+      const r = await s.land(head);
+      expect(r.code).toBe(0);
+      const wakes = s.posts.filter((p) => p.path === "/cli/role/wake");
+      expect(wakes).toHaveLength(1);
+      expect(wakes[0].body.role_id).toBe("role_prompting");
+      expect(wakes[0].body.message).toContain(r.line);
+      expect(wakes[0].body.message).toContain("- prompts/broker.njk");
+      expect(wakes[0].body.message).toContain("Edits by: jx7land");
+    } finally { s.done(); }
+  }, T);
+
+  test("a landing that touches no guarded path sends nothing", async () => {
+    const s = setup();
+    try {
+      answer(s);
+      s.onMain({ ".codecast/workspace.toml": notify });
+      const head = s.branch("feature.txt", "new\n");
+      const r = await s.land(head);
+      expect(r.code).toBe(0);
+      expect(s.posts.filter((p) => p.path === "/cli/role/wake" || p.path === "/cli/org/tree")).toEqual([]);
+    } finally { s.done(); }
+  }, T);
 });

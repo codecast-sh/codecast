@@ -350,3 +350,70 @@ describe("cast ship checkout, upstream moves mid-ship", () => {
     expect(r.commits[0].sha).toBe(sh(path.join(shared, "..", "origin.git"), "rev-parse", "main"));
   });
 });
+
+/** The CLI's call as the guard notice uses it: the folder's workspace, its org tree with @prompting, and the wakes. */
+function notifyPost() {
+  const wakes: Array<{ role_id: string; message: string }> = [];
+  const routes: string[] = [];
+  const post = async (route: string, body: Record<string, unknown>) => {
+    routes.push(route);
+    if (route === "/cli/teams/projects") return { projects: [], mappings: [] };
+    if (route === "/cli/workflows/workspace-facts") return null;
+    if (route === "/cli/org/tree") return { roles: [{ _id: "role_prompting", handle: "prompting" }], people: [] };
+    if (route === "/cli/role/wake") { wakes.push(structuredClone(body) as { role_id: string; message: string }); return { short_id: "jx7role" }; }
+    throw new Error(`unexpected route ${route}`);
+  };
+  return { post, wakes, routes };
+}
+
+const GUARDED = `[ship]\nmode = "direct"\ncheck = "true"\ntests = false\n\n[[ship.notify]]\nrole = "@prompting"\npaths = ["prompts/"]\ncommand = "printf 'lib/budget.json\\\\n'"\n`;
+
+describe("cast ship checkout tells the role that guards the files it lands", () => {
+  test("a sweep that commits a guarded path sends the role one message naming the landed sha, the files and the session", async () => {
+    const w = world({ "prompts/broker.njk": "v1\n", "lib/budget.json": "{}\n", "app.ts": "1\n" }, GUARDED);
+    const { shared } = w;
+    write(shared, "prompts/broker.njk", "v2\n");
+    write(shared, "lib/budget.json", "{\"words\": 900}\n");
+    write(shared, "app.ts", "2\n");
+    transcript("sess-g", "jx7gggggggggggggggggggggggggggggg", [edit(shared, "prompts/broker.njk", 30_000), edit(shared, "lib/budget.json", 25_000)]);
+    transcript("sess-h", "jx7hhhhhhhhhhhhhhhhhhhhhhhhhhhhhh", [edit(shared, "app.ts", 20_000)]);
+    const plan = await makePlan(shared, { roster: async () => [{ short_id: "jx7gggg", title: "Tighten the broker prompt", work_state: "idle" }, { short_id: "jx7hhhh", title: "Bump the app", work_state: "idle" }] });
+    const n = notifyPost();
+    const r = await runPlan(plan, { post: n.post });
+    expect(r.reason).toBeUndefined();
+    expect(r.ok).toBe(true);
+    const guarded = r.commits.find((c) => c.group === "s:jx7gggg")!;
+    expect(sh(path.join(shared, "..", "origin.git"), "merge-base", "--is-ancestor", guarded.sha, "main")).toBe("");
+    expect(n.wakes).toHaveLength(1);
+    expect(n.wakes[0].role_id).toBe("role_prompting");
+    expect(n.wakes[0].message).toContain(guarded.sha);
+    expect(n.wakes[0].message).toContain("- lib/budget.json\n- prompts/broker.njk");
+    expect(n.wakes[0].message).toContain("jx7gggg (Tighten the broker prompt)");
+    expect(n.wakes[0].message).not.toContain("app.ts");
+  });
+
+  test("a sweep that touches no guarded path sends nothing", async () => {
+    const w = world({ "prompts/broker.njk": "v1\n", "app.ts": "1\n" }, GUARDED);
+    const { shared } = w;
+    write(shared, "app.ts", "2\n");
+    transcript("sess-q", "jx7qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq", [edit(shared, "app.ts", 20_000)]);
+    const n = notifyPost();
+    const r = await runPlan(await makePlan(shared, {}), { post: n.post });
+    expect(r.ok).toBe(true);
+    expect(n.wakes).toEqual([]);
+    expect(n.routes).toEqual([]);
+  });
+
+  test("a guarded commit someone else pushed while the sweep ran is not reported as the sweep's", async () => {
+    const race = `${GUARDED}\n[[ship.deploy]]\nname = "race"\nrun = "cd ../other && git pull -q origin main && echo v9 > prompts/broker.njk && git add -A && git -c user.name=t -c user.email=t@t commit -qm 'raced in' && git push -q origin main"\nstage = "before_push"\n`;
+    const w = world({ "prompts/broker.njk": "v1\n", "app.ts": "1\n" }, race);
+    const { shared } = w;
+    write(shared, "app.ts", "2\n");
+    transcript("sess-z", "jx7zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", [edit(shared, "app.ts", 20_000)]);
+    const n = notifyPost();
+    const r = await runPlan(await makePlan(shared, {}), { post: n.post });
+    expect(r.reason).toBeUndefined();
+    expect(w.originLog().split("\n").slice(0, 2)[1]).toBe("raced in");
+    expect(n.wakes).toEqual([]);
+  });
+});
