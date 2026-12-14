@@ -8,14 +8,16 @@
 // (tasks.afterStatusMove).
 //
 // A run can still act while it is live, or while a resume can pick it up at a station of its graph: a failed run, or
-// an approved one whose merge was left to a person (failedRunResume.ts). At its own run's end a problem ground left
-// ready keeps the run: the line starts a ready problem with no run at once, and a run parks a ready one that serves no
-// goal while admission takes it (orgLine.isReadyCause), so letting go there would start the same run again and again.
-// A person sends such a problem back with `cast line requeue`. Any other move back to open (a person's, a blocker's,
+// an approved one whose merge was left to a person (failedRunResume.ts). At its own run's end a problem the line would
+// start again at once (orgLine.isReadyCause: ready, with a goal it serves) keeps the run, since the next run would meet
+// what this one met: the line's Unproven station puts a problem it could not prove back to open while its run holds
+// it, for a person to send back (`cast line requeue`) once the miss can be shown. One that serves no goal lets go,
+// since admission passes it by and ground would park it again. Any other move back to open (a person's, a blocker's,
 // the line's own reopen after a ship or a quiet close) starts the problem over, whatever ground said. A trial problem
 // keeps its run: the trial reads its cards, stops and reruns through it.
 import type { Doc, Id } from "../_generated/dataModel";
 import { endedFailing, endedUnmerged, type LineRunStations } from "@codecast/shared/contracts/changeCard";
+import { readyWithGoal } from "@codecast/shared/contracts/goalsBrief";
 import { LIVE_RUN_STATUSES } from "./parkedWake";
 import { patchTask } from "./taskWrite";
 import { trialProjectOf } from "./trialDecision";
@@ -37,12 +39,12 @@ export type RunEnd = HeldRun & { _id: Id<"workflow_runs"> };
 
 /**
  * An open problem lets go of a run that can no longer act on it. A run's `end` settles only the problem bound to it,
- * and one ground left ready keeps it. Whether it let go.
+ * and one the line would start again keeps it. Whether it let go.
  */
 export async function releaseEndedRun(ctx: { db: any }, taskId: Id<"tasks">, now: number, end?: RunEnd): Promise<boolean> {
   const task: Doc<"tasks"> | null = await ctx.db.get(taskId);
   if (!task?.workflow_run_id || task.status !== "open" || task.source !== "signal") return false;
-  if (end && (String(end._id) !== String(task.workflow_run_id) || task.readiness === "ready")) return false;
+  if (end && (String(end._id) !== String(task.workflow_run_id) || readyWithGoal(task))) return false;
   const run: HeldRun | null = end ?? (await ctx.db.get(task.workflow_run_id));
   if (runHolds(run) || (await trialProjectOf(ctx, task))) return false;
   await patchTask(ctx, task, { ...RUN_RELEASED, updated_at: now });

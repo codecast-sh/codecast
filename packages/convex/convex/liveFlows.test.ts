@@ -36,7 +36,7 @@ const scored = (score: number | null, signal_count = 1) => ({
   ...(score == null ? {} : { scored: { score, harm: 3, reach: 3, fixability: 3, reason: "r", root_cause: "c", at: 1, version: "1" } }),
 });
 const problem = (id: string, project: string, score: number | null, over: Record<string, any> = {}) => ({
-  _id: `tasks_${id}`, short_id: `ct-${id}`, title: `Problem ${id}`, status: "open", priority: "medium", source: "signal", readiness: "ready", goal_ref: "none",
+  _id: `tasks_${id}`, short_id: `ct-${id}`, title: `Problem ${id}`, status: "open", priority: "medium", source: "signal", readiness: "ready", goal_ref: "in-1",
   project_id: `projects_${project}`, user_id: HOST, team_id: TEAM, workspace: `team:${TEAM}`, cause: scored(score), created_at: NOW - 1000, updated_at: NOW - 1000, ...over,
 });
 
@@ -130,6 +130,11 @@ describe("liveFlows (one live flow per team)", () => {
       extra: { signals: [{ _id: "signals_a", task_id: "tasks_a", source: "union.eval" }, { _id: "signals_b", task_id: "tasks_b", source: "judge:agent-review" }] },
     });
     expect((await sweepCore(ctx, NOW)).started.map((s) => s.task_id)).toEqual(["tasks_b"]);
+  });
+
+  test("a problem that serves no goal stays out of the queue, however it scored: ground would only park it again", async () => {
+    const { ctx } = fixtures({ tasks: [problem("none", "growth", 95, { goal_ref: "none" }), problem("unnamed", "growth", 90, { goal_ref: " " }), problem("goal", "growth", 40)] });
+    expect((await sweepCore(ctx, NOW)).started.map((s) => s.task_id)).toEqual(["tasks_goal"]);
   });
 
   test("created on when a lead's line was on, naming those lines, and the next sweep admits from it", async () => {

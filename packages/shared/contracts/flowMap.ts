@@ -5,6 +5,7 @@
 // day. Pure.
 
 import { runEnd, type AnsweredGate, type LineRunStations } from "./lineRunEnd";
+import { readyWithGoal } from "./goalsBrief";
 import type { FlowFunnel } from "./lineFunnel";
 import type { FlowBacklog, SourceCoverage } from "./lineVolume";
 
@@ -183,7 +184,7 @@ export const emptyOutcomes = (): FlowMapOutcomes => ({ queued: 0, notReady: 0, r
 
 // ── a problem's outcome ─────────────────────────────────────────────────────
 
-export type OutcomeTask = { status: string; readiness?: string | null; workflow_run_id?: string | null; waiting_since?: number | null; cause?: { merged_into?: unknown } | null };
+export type OutcomeTask = { status: string; readiness?: string | null; goal_ref?: string | null; workflow_run_id?: string | null; waiting_since?: number | null; cause?: { merged_into?: unknown } | null };
 export type OutcomeRun = ({ status: string } & LineRunStations & AnsweredGate) | null | undefined;
 
 /** The end a run reached (lineRunEnd.runEnd), as an outcome. */
@@ -206,7 +207,7 @@ export function problemOutcome(task: OutcomeTask, run: OutcomeRun): FlowMapOutco
   if (end) return end;
   if (task.status === "in_review") return "waiting";
   if (task.status === "in_progress") return "running";
-  if (!task.workflow_run_id) return task.readiness === "ready" ? "queued" : "notReady";
+  if (!task.workflow_run_id) return readyWithGoal(task) ? "queued" : "notReady";
   return "failed";
 }
 

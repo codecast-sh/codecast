@@ -21,6 +21,7 @@ import {
   type FlowMap, type FlowMapLane, type FlowMapOutcomes, type FlowMapSource, type FlowMapStep,
 } from "@codecast/shared/contracts/flowMap";
 import { JUDGE_CASE_SOURCE } from "@codecast/shared/contracts/judgeReview";
+import { readyWithGoal } from "@codecast/shared/contracts/goalsBrief";
 import { flowFamily, flowRouteFor, type FlowRouteRow } from "./lib/flowRoute";
 import { eventSourceWords, sourceWords } from "./lib/flowMapLabels";
 import { flowHands, flowHold, flowRoles } from "./liveFlows";
@@ -194,7 +195,7 @@ export const problemsPage = internalQuery({
       if (isOpen) {
         open++;
         if (t.cause?.scored) scored++;
-        if (t.status === "open" && !t.workflow_run_id && t.readiness === "ready") queued++;
+        if (t.status === "open" && !t.workflow_run_id && readyWithGoal(t)) queued++;
       }
       // An old closed problem moved nothing in the window: its run is read only when the problem is open, new, or touched since.
       if (!isOpen && !recent && (t.updated_at ?? t.created_at) < args.since) continue;

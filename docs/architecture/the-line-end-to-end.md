@@ -151,9 +151,9 @@ default project; the same brief `cast task update` checks the goal_ref
 against), and the cause with its signals, and writes four fields:
 
 - `goal_ref`: the initiative metric or project goal the cause threatens,
-  `line` for a change to the line itself, or `none`. A cause with `none` parks
-  as `suggested` and never reaches a person unless its signal count crosses
-  the workspace threshold.
+  `line` for a change to the line itself, or `none`. A cause with `none`
+  parks: admission passes it by, and a run that grounds it so ends at Park
+  (`readyWithGoal`, `packages/shared/contracts/goalsBrief.ts`).
 - `category`: `code` | `prompt` | `ux` | `infra` | `data` | `line`.
 - `risk`: `low` | `review` | `plan`. `plan` means architecture, cross cutting
   design, schema, billing or anything in the protected decision categories:
@@ -424,8 +424,9 @@ wherever that work already appears.
   live, or waiting to be resumed at a station. Any other run lets go when the
   cause opens again, so ground, the regroup, the quiet close and admission
   read it again (`packages/convex/convex/lib/runHold.ts`). At the run's own
-  end a cause ground left ready keeps it until a person requeues it, since
-  the line would start it again at once.
+  end a cause the line would start again (ready, with a goal it serves) keeps
+  it until a person requeues it, since the next run would meet what this one
+  met.
 - **The task page tells the cause's story.** Under the station strip: the
   signals behind it, the goal it serves, its risk and readiness, the card and
   its answer, every run with its outcome, and the watch.

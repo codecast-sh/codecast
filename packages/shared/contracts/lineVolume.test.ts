@@ -24,6 +24,8 @@ describe("backlogStand", () => {
     expect(stand(task(), null, { owned: true, sourceTaken: false })).toBe("offsource");
     expect(stand(task({ readiness: "needs_context" }), null, { owned: true })).toBe("notready");
     expect(stand(task({ goal_ref: " " }), null, { owned: true })).toBe("nogoal");
+    // Ground parks one that serves no goal, so the line never starts it.
+    expect(stand(task({ goal_ref: "none" }), null, { owned: true })).toBe("nogoal");
     expect(stand(task({ cause: { scored: { score: 10 } } }), null, { owned: true, bar: { score: 50, findings: 3 } })).toBe("underbar");
     expect(stand(task(), null, { owned: true })).toBe("eligible");
     expect(stand(task({ status: "in_progress" }), null)).toBe("inhand");

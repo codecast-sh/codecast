@@ -151,12 +151,23 @@ describe("a run's end (LE16)", () => {
     expect((await read()).task).toMatchObject({ status: "open", workflow_run_id: ids.runId });
   });
 
-  test("park of a cause ground left ready (its goal is none): the run keeps it, so the line does not start and park it again", async () => {
-    const { ids, end, finish, read } = await setup({ status: "in_progress", readiness: "ready", goal_ref: "none" });
+  test("park of a cause that serves no goal lets go of the run: admission passes such a cause by, so nothing starts it again", async () => {
+    const { end, finish, read } = await setup({ status: "in_progress", readiness: "ready", goal_ref: "none" });
     await end(lineNodes("park"));
     await finish();
     const { task } = await read();
-    expect(task).toMatchObject({ status: "open", workflow_run_id: ids.runId });
+    expect(task.status).toBe("open");
+    expect(task.workflow_run_id).toBeUndefined();
+  });
+
+  test("Unproven puts a ready cause with a goal back to open while its run holds it, and the run's end keeps the run: the line would start the same proof again at once", async () => {
+    const { t, ids, end, finish, read } = await setup({ status: "in_progress", readiness: "ready", goal_ref: "in-1" });
+    await end(lineNodes("prove", "unproven"));
+    // unproven.sh: `cast task update $task_id -s open`, from inside the live run.
+    await t.mutation(api.tasks.update, { api_token: TOKEN, short_id: "ct-1", status: "open" });
+    expect((await read()).task.workflow_run_id).toBe(ids.runId);
+    await finish();
+    expect((await read()).task).toMatchObject({ status: "open", workflow_run_id: ids.runId });
   });
 
   test("review reject: the open the verdict wrote stands, with no run holding it", async () => {
@@ -234,9 +245,9 @@ describe("a problem back at open lets go of a run that is over", () => {
     }
   });
 
-  test("the repair of an old run end applies the run end's rule: a ready problem keeps the run that parked it, another lets go", async () => {
-    for (const [readiness, held] of [["ready", true], ["not_actionable", false]] as const) {
-      const { t, ids, end, read } = await setup({ status: "in_review", readiness, goal_ref: "none" }, { status: "completed" });
+  test("the repair of an old run end applies the run end's rule: a ready problem with a goal keeps the run that left it, another lets go", async () => {
+    for (const [readiness, goal_ref, held] of [["ready", "in-1", true], ["ready", "none", false], ["not_actionable", "none", false]] as const) {
+      const { t, ids, end, read } = await setup({ status: "in_review", readiness, goal_ref }, { status: "completed" });
       await end(lineNodes("park"));
       expect((await t.mutation(internal.workflow_runs.repairLineCauseStatus, { dry_run: false })).moved).toEqual([{ task: "ct-1", from: "in_review", to: "open" }]);
       expect((await read()).task.workflow_run_id === ids.runId).toBe(held);

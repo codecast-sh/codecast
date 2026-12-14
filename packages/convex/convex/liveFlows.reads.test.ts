@@ -32,7 +32,7 @@ const lead = (key: string) => ({
 const leads = FOLDERS.map(lead);
 
 const problem = (id: string, project: string, over: Record<string, any> = {}) => ({
-  _id: `tasks_${id}`, short_id: `ct-${id}`, title: `Problem ${id}`, status: "open", priority: "medium", source: "signal", readiness: "ready", goal_ref: "none",
+  _id: `tasks_${id}`, short_id: `ct-${id}`, title: `Problem ${id}`, status: "open", priority: "medium", source: "signal", readiness: "ready", goal_ref: "in-1",
   project_id: `projects_${project}`, user_id: HOST, team_id: TEAM, workspace: `team:${TEAM}`,
   cause: { signal_count: 1, first_seen: 1, last_seen: 1, fingerprints: ["f"], scored: { score: 50, harm: 3, reach: 3, fixability: 3, reason: "r", root_cause: "c", at: 1, version: "1" } },
   created_at: NOW - 1000, updated_at: NOW - 1000, ...over,

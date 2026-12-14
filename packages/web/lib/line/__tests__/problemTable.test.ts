@@ -170,6 +170,8 @@ describe("problemStand: one status a problem, first match wins", () => {
     // Grounding found nothing to change: it ended, so it is not "not started"; its act is a person's close (ct-57508).
     expect(blocked({ readiness: "not_actionable" })).toEqual({ status: "newask", phrase: "Found nothing to change", act: "close" });
     expect(blocked({ goal_ref: "" }).phrase).toBe("Needs a goal");
+    // Ground found it serves no goal: the flow passes it by, so it waits on a goal as one with none named does.
+    expect(blocked({ goal_ref: "none" }, { lineOn: true })).toEqual({ status: "notstarted", phrase: "Needs a goal", ready: false });
     expect(blocked({ assignee: "u2" }, { assigneeName: "Dana" }).phrase).toBe("Assigned to Dana");
     expect(blocked({ readiness: "needs_context" }, { awaitsFindings: true }).phrase).toBe("Waiting for more findings (has 2)");
     // A run holds a problem only while it is live, and is named; one that ended holds nothing (ct-59433), so a ready

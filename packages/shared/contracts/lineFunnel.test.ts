@@ -118,8 +118,9 @@ describe("funnelItem", () => {
 
   test("no run: not started when ready and over the bar, held back when not ready or under it; merged into another problem counts nowhere", () => {
     expect(item(task({ readiness: "ready", goal_ref: "in-1" }), null)).toMatchObject({ level: 0, why: "unstarted", run: null, status: null });
-    // No goal named yet: the live queue skips it.
+    // No goal named yet, or one that serves none: the live queue skips it.
     expect(item(task({ readiness: "ready" }), null)!.why).toBe("held");
+    expect(item(task({ readiness: "ready", goal_ref: "none" }), null)!.why).toBe("held");
     expect(item(task({ readiness: "not_ready" }), null)!.why).toBe("held");
     const bar = { score: 60, findings: 3 };
     const at = (t: FunnelTask) => funnelItem({ task: { goal_ref: "in-1", ...t }, run: null, stations, labels, bar, now: NOW })!.why;

@@ -29,7 +29,7 @@ describe("orgLine admission (LE6)", () => {
   const causes = (count: number) => Array.from({ length: count }, (_, n) => cause({ _id: `tasks_c${n}`, short_id: `ct-c${n}`, created_at: NOW - 10_000 + n }));
   const busy = `${LINE_RUNS_PER_RUNNER} runs working on its machine`;
 
-  test("candidates rank by scored value, then findings, then age; an unscored problem ranks as 50; unready, ungrounded and someone else's causes stay out", async () => {
+  test("candidates rank by scored value, then findings, then age; an unscored problem ranks as 50; unready, ungrounded, goal-less and someone else's causes stay out", async () => {
     const scored = (score: number, signal_count = 1) => ({ signal_count, first_seen: 1, last_seen: 1, fingerprints: ["f"], scored: { score, harm: 3, reach: 3, fixability: 3, reason: "r", root_cause: "c", at: 1, version: "1" } });
     const { ctx, tables } = fixtures({
       role: caps(),
@@ -38,7 +38,7 @@ describe("orgLine admission (LE6)", () => {
         tasks: [
           task({ _id: "tasks_assigned", short_id: "ct-1", created_at: NOW - 9000 }),
           cause({ _id: "tasks_90", short_id: "ct-2", cause: scored(90) }),
-          cause({ _id: "tasks_70_loud", short_id: "ct-3", goal_ref: "none", cause: scored(70, 9), created_at: NOW - 100 }),
+          cause({ _id: "tasks_70_loud", short_id: "ct-3", goal_ref: "in-2", cause: scored(70, 9), created_at: NOW - 100 }),
           cause({ _id: "tasks_70_old", short_id: "ct-4", cause: scored(70, 2), created_at: NOW - 8000 }),
           cause({ _id: "tasks_70_new", short_id: "ct-5", cause: scored(70, 2), created_at: NOW - 50 }),
           cause({ _id: "tasks_20_urgent", short_id: "ct-6", priority: "urgent", cause: scored(20, 30) }),
@@ -47,11 +47,14 @@ describe("orgLine admission (LE6)", () => {
           cause({ _id: "tasks_ungrounded", short_id: "ct-9", goal_ref: undefined, cause: scored(99) }),
           cause({ _id: "tasks_persons", short_id: "ct-10", assignee: MATE, cause: scored(99) }),
           cause({ _id: "tasks_running", short_id: "ct-11", workflow_run_id: "workflow_runs_x", cause: scored(99) }),
+          // Ground parks a cause that serves no goal, so admitting it would only park it again (ct-57552: six parks).
+          cause({ _id: "tasks_no_goal", short_id: "ct-12", goal_ref: "none", cause: scored(99, 40) }),
         ],
       },
     });
     // The goal and the task's own priority do not weigh: an urgent problem on
-    // the p0 goal scored 20 starts after an unscored one (50), and the
+    // the p0 goal scored 20 starts after an unscored one (50), one on the p3
+    // goal with more findings starts before its p0 peers, and the
     // assigned task with no cause ranks as unscored, behind it on findings.
     const order = ["tasks_90", "tasks_70_loud", "tasks_70_old", "tasks_70_new", "tasks_unscored", "tasks_assigned", "tasks_20_urgent"];
     expect((await lineCandidates(ctx, tables.org_roles[0])).map((t) => t._id)).toEqual(order);

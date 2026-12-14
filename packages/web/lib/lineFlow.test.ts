@@ -422,12 +422,14 @@ describe("notReadyReasons", () => {
       cause("c", { status: "open", readiness: "needs_context", goal_ref: "line" }),
       cause("d", { status: "open", readiness: "ready" }),
       cause("e", { status: "open", readiness: "ready", goal_ref: "line" }),
+      // Serves no goal: ground parks it, so the sweep passes it by and it needs a goal like one with none named.
+      cause("f", { status: "open", readiness: "ready", goal_ref: "none" }),
     ];
     expect(notReadyReasons(tasks)).toEqual([
       { key: "review", count: 1, words: "1 is in review" },
       { key: "earlier_run", count: 1, words: "1 still belongs to an earlier run" },
       { key: "context", count: 1, words: "1 needs context from a person" },
-      { key: "goal", count: 1, words: "1 needs a goal" },
+      { key: "goal", count: 2, words: "2 need a goal" },
     ]);
     expect(tasks.filter(startableCause).map((t) => t._id)).toEqual(["e"]);
   });

@@ -27,6 +27,7 @@ import { taskWork } from "./lib/orgOwnership";
 import { ownerOf, projectLeadOf } from "@codecast/shared/contracts/orgLead";
 import { chainHeadOf } from "@codecast/shared/contracts/orgAssignee";
 import { CARD_GATE_NODE_ID } from "@codecast/shared/contracts/changeCard";
+import { readyWithGoal } from "@codecast/shared/contracts/goalsBrief";
 import { retiredFlowLine } from "@codecast/shared/contracts/flowPool";
 import { byStartOrder, startValue } from "./lib/linePriority";
 import { getAuthenticatedUserId } from "./pendingMessages";
@@ -135,10 +136,10 @@ async function lineOwns(ctx: Ctx, role: any, task: any, roles: any[]): Promise<b
   return String((await lineOwnerOf(ctx, task, roles))?._id) === String(role._id);
 }
 
-// LE5: a cause reaches the line once ground marked it ready and named the
-// goal it threatens ("none" included).
+// LE5: a cause reaches the line once ground marked it ready and named a goal it
+// threatens. One that serves none stays parked, since ground would park it again.
 export function isReadyCause(task: any): boolean {
-  return task.source === "signal" && task.readiness === "ready" && !!task.goal_ref?.trim();
+  return task.source === "signal" && readyWithGoal(task);
 }
 
 // How many open, ready causes one pass reads per scope project (or per

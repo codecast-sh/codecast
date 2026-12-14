@@ -20,7 +20,7 @@
 // (LP3, published onto the project row) join Sense, so a silent one shows.
 import { LINE_SIGNAL_WINDOW_MS, type LineFinderDecl, type PublishedLineProfile } from "@codecast/shared/contracts/lineProfile";
 import { priority as linePriority, type Severity } from "@codecast/convex/convex/lib/linePriority";
-import { LINE_GOAL, NO_GOAL } from "@codecast/shared/contracts/goalsBrief";
+import { LINE_GOAL, NO_GOAL, readyWithGoal, servesNoGoal } from "@codecast/shared/contracts/goalsBrief";
 import { lineRunOutcome, type AnsweredGate, type LineRunEnd } from "@codecast/shared/contracts/changeCard";
 import { runEnd, shippedUnanswered } from "@codecast/shared/contracts/causeHistory";
 import { quietWatchEnd } from "@codecast/shared/contracts/flowMap";
@@ -260,8 +260,6 @@ export function autoStartWord(a: LineAdmission | null | undefined): string | nul
   return null;
 }
 
-/** LE5, LE6: a cause the sweep may admit, the test orgLine isReadyCause
- *  makes: ground marked it ready and named its goal, and nobody else holds it. */
 /** A problem's written name (lineRetitle's cause.named), only while it names the title it was written for; else null. */
 export const causeName = (t: Pick<LineCauseTask, "title" | "cause"> | null | undefined): string | null =>
   (t?.cause?.named?.for === t?.title && t?.cause?.named?.name?.trim()) || null;
@@ -285,7 +283,9 @@ export function clauseHeading(title: string | null | undefined): string | null {
   return null;
 }
 
-export const readyForLine = (t: LineCauseTask) => t.readiness === "ready" && !!t.goal_ref?.trim() && !t.assignee;
+/** LE5, LE6: a cause the sweep may admit, the test orgLine isReadyCause makes: ground marked it ready and named a goal
+ *  it serves, and nobody else holds it. */
+export const readyForLine = (t: LineCauseTask) => readyWithGoal(t) && !t.assignee;
 
 /** A cause the sweep would start now: open, held by no run, and readyForLine. */
 export const startableCause = (t: LineCauseTask) => t.status === "open" && !t.workflow_run_id && readyForLine(t);
@@ -307,7 +307,7 @@ export function notReadyReasons(tasks: ReadonlyArray<LineCauseTask>): Array<{ ke
     ["ungrounded", (t) => !t.readiness, "is not grounded yet", "are not grounded yet"],
     ["nothing", (t) => t.readiness === "not_actionable", "has nothing to change", "have nothing to change"],
     ["assigned", (t) => !!t.assignee, "is assigned to someone", "are assigned to someone"],
-    ["goal", (t) => t.readiness === "ready" && !t.goal_ref?.trim(), "needs a goal", "need a goal"],
+    ["goal", (t) => t.readiness === "ready" && servesNoGoal(t.goal_ref), "needs a goal", "need a goal"],
     // A readiness the sweep does not know still counts, so the reasons add up to every cause not started.
     ["other", () => true, "is held for another reason", "are held for other reasons"],
   ];

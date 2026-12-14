@@ -22,7 +22,7 @@ import { decisionOutcome } from "./decisionOutcome";
 import { wouldLabel } from "./fixDecision";
 import { guessPhase, type LinePhaseKey } from "@codecast/shared/contracts/linePhases";
 import { ASK_LINE } from "@codecast/shared/contracts/personAsk";
-import { NO_GOAL } from "@codecast/shared/contracts/goalsBrief";
+import { servesNoGoal } from "@codecast/shared/contracts/goalsBrief";
 import { mergeOffIn } from "@codecast/shared/contracts/mergeOff";
 import type { SwitchLedger } from "../../components/consequential/ConsequentialSwitch";
 
@@ -252,16 +252,13 @@ export function notStartedWhy(f: NotStartedFacts): { phrase: string; ready: bool
   if (!t.readiness) return blocked("Not grounded yet");
   if (t.readiness === "not_actionable") return blocked("Found nothing to change");
   if (t.assignee) return blocked(`Assigned to ${f.assigneeName ?? t.assignee_info?.name ?? "someone"}`);
-  if (t.readiness === "ready" && !(typeof t.goal_ref === "string" ? t.goal_ref.trim() : t.goal_ref)) return blocked("Needs a goal");
+  if (t.readiness === "ready" && servesNoGoal(t.goal_ref)) return blocked("Needs a goal");
   if (f.underBar && !t.workflow_run_id) return { phrase: underBarWords(f.underBar), ready: false, waits: true };
   // Ready, but the task still points at a run that ended: the sweep passes it by, so it starts only by hand.
   if (t.workflow_run_id) return { ...blocked(held ? `Run ${held.n} ended: start by hand` : "Last run ended: start by hand"), byHand: true };
   if (!startableCause(t as unknown as LineCauseTask)) return blocked("Blocked");
   return idle;
 }
-
-/** A cause grounding tied to no goal ("none", or none recorded): ground parks it whenever it runs. */
-export const servesNoGoal = (goal: unknown): boolean => { const g = typeof goal === "string" ? goal.trim() : goal; return !g || g === NO_GOAL; };
 
 /** A run that handed the problem back at a step: "Handed to a person at Refine." (runReport runOutcome). */
 const handedAt = (a: Pick<HistoryAttempt, "live" | "outcome"> | null): string | null =>
