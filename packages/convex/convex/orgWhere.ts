@@ -25,6 +25,7 @@ import { teamHasFeature } from "./lib/teamFeatureGuard";
 import { teamRooms } from "./chatAccess";
 import { prioritiesOn } from "./lib/priorityPassSchedule";
 import { prioritiesContextFor } from "./lib/prioritiesContext";
+import { priorityOfOwnSession } from "./lib/prioritySessionRow";
 
 type Ref = OrgWhere["work"]["task"];
 
@@ -68,7 +69,8 @@ export async function computeOrgWhere(ctx: { db: any }, userId: Id<"users">, tea
   const filed = conv?.org_role_id && byId.get(String(conv.org_role_id));
   if (standing) { how = "standing"; seatRoles = [standing]; }
   else if (filed) { how = "filed"; seatRoles = [filed]; }
-  else if (bound) {
+  // A priority's own session answers to its owner, whatever team plan it binds (holdChangeFor keeps it the same way).
+  else if (bound && !(await priorityOfOwnSession(ctx, conv))) {
     const owner = ownerOf(work, roles);
     if (owner.kind === "owner") { how = "owner"; seatRoles = [owner.role]; }
     else if (owner.kind === "watchers") { how = "shared"; seatRoles = owner.roles; }
