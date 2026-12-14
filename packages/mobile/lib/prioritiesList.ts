@@ -10,7 +10,8 @@
 // lib/priorityTimeline completedTimeline holds the rest).
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
 import { ageLabel, itemActionable, itemAgeAt, itemTitle, raisableTask, sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
-import { pastBadge, rankProvenance, snoozePresets, wakesLabel, type PriorityWrites } from '@codecast/web/lib/priorities';
+import { pastBadge, rankProvenance, wakesLabel, type PriorityWrites } from '@codecast/web/lib/priorities';
+import { snoozeChoices } from '@codecast/shared/contracts/snooze';
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from '@codecast/web/lib/prioritySections';
 import {
   DEFAULT_FILTERS, ITEM_FACETS, ITEM_LABEL, SORTS, SORT_LABEL, STATUS_FACETS, STATUS_LABEL, isSleeping, rememberedFilters, storedFilters, storedSort,
@@ -201,9 +202,9 @@ export function moveToItems(row: PriorityRow, own: readonly PriorityRow[], write
   }));
 }
 
-/** Snooze…: web's presets, each a wake time counted from when the sheet opens. */
+/** Snooze…: the shared choices, each a wake time counted from when the sheet opens. */
 export function snoozeItems(row: Pick<PriorityRow, 'short_id'>, writes: PriorityWrites, now: number): SheetItem[] {
-  return snoozePresets(now).map((p) => ({ label: p.label, icon: 'clock', onPress: () => writes.snooze(row.short_id, p.until) }));
+  return snoozeChoices(now).map((p) => ({ label: p.label, icon: 'clock', onPress: () => writes.snooze(row.short_id, p.until) }));
 }
 
 /** What a row says under its title, where a count would be: when a sleeping one wakes, else where a past one stands (Idle since, Stashed, Done, Closed); nothing for an open one. */
@@ -275,9 +276,9 @@ export function itemActions(row: Pick<PriorityRow, 'mine'>, item: ItemLine, stor
   ];
 }
 
-/** A session's Snooze…: web's presets, each a wake time counted from when the sheet opens. */
+/** A session's Snooze…: the shared choices, each a wake time counted from when the sheet opens. */
 export function sessionSnoozeItems(id: string, store: Pick<ItemStore, 'snoozeSession'>, now: number): SheetItem[] {
-  return snoozePresets(now).map((p) => ({ label: p.label, icon: 'clock', onPress: () => store.snoozeSession(id, p.until) }));
+  return snoozeChoices(now).map((p) => ({ label: p.label, icon: 'clock', onPress: () => store.snoozeSession(id, p.until) }));
 }
 
 /** Clear finished's confirm: the sessions it closes by name, and one press that closes them all (closeSessions, one undo). */
@@ -320,9 +321,9 @@ type ViewPref = { [key: string]: unknown; filters?: Record<string, unknown>; sor
 
 const NO_HIDDEN: string[] = [];
 
-/** The view the pref holds, read with defaults: unknown values dropped, never a search text (the phone has no address; the pref is the truth). */
-export function viewOfPref(stored: ViewPref | null | undefined): FilterState {
-  return { filters: storedFilters(stored?.filters), sort: storedSort(stored?.sort), hidden: Array.isArray(stored?.hidden) ? stored.hidden : NO_HIDDEN };
+/** The view the pref holds, read with defaults: unknown values dropped, never a search text (the phone has no address; the pref is the truth). Filters never chosen show `own` (web lib/priorityFilters ownByDefault). */
+export function viewOfPref(stored: ViewPref | null | undefined, own?: string): FilterState {
+  return { filters: storedFilters(stored?.filters, own), sort: storedSort(stored?.sort), hidden: Array.isArray(stored?.hidden) ? stored.hidden : NO_HIDDEN };
 }
 
 /**

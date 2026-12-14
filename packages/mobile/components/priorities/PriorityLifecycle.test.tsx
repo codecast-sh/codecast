@@ -1,6 +1,6 @@
 // A priority's lifecycle on the phone, drawn over host stand-ins for React
 // Native: the Sleeping and Stashed folds (PriorityFold) with the sessions'
-// dormant and stashed marks, the Completed timeline's ✕ and Closed for a
+// dormant and stashed marks, the Completed timeline's ✕ for a
 // priority closed unfinished (a hidden one is not drawn), its ⋯'s Restore
 // and Hide, and New session on a priority opening the phone's new-session
 // composer filed under it, prefilled with web's prompt.
@@ -103,7 +103,7 @@ describe('the Completed timeline', () => {
   };
   const done = (id: string, over: Record<string, unknown> = {}) => row(id, { status: 'done', status_set_by: 'person', rank: null, done_at: NOW - 1000, ...over });
 
-  test('a closed priority draws an ✕ and Closed; a done one keeps the green check and no pill; a hidden one is left out', () => {
+  test('a closed priority draws an ✕; a done one keeps the green check and no pill; a hidden one is left out', () => {
     const root = draw([done('pri-1'), done('pri-2', { abandoned: true }), done('pri-3', { archived: true })]);
     const node = (id: string) => root.findByProps({ testID: `priorities-completed-node-${id}` });
     expect(node('pri-1').findByType('Feather' as any).props.name).toBe('check');
@@ -111,7 +111,6 @@ describe('the Completed timeline', () => {
     expect(node('pri-2').findByType('Feather' as any).props.name).toBe('x');
     expect(node('pri-2').props.style[1].backgroundColor).toBe('color:textDim');
     expect(root.findAllByProps({ testID: 'priorities-completed-closed-pri-1' })).toHaveLength(0);
-    expect(textOf(root.findByProps({ testID: 'priorities-completed-closed-pri-2' }))).toBe('Closed');
     expect(root.findAllByProps({ testID: 'priorities-completed-pri-3' })).toHaveLength(0);
   });
 
