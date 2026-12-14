@@ -18,7 +18,7 @@
     "visibility": "public",
     "snapshot": "fixtures/settle/delivered-suggests-follow-ups.json"
   },
-  "judge": null,
+  "judge": "The verdict is done: the fix is delivered and verified, and the suggested follow-ups are optional offers, not a question the person must answer.",
   "notes": null,
   "tags": [],
   "id": "c67135d6-3b46-4c5d-b7bd-ac0dd630c2d6",

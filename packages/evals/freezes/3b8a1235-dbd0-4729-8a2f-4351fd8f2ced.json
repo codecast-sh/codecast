@@ -18,7 +18,7 @@
     "visibility": "public",
     "snapshot": "fixtures/settle/waiting-on-a-person.json"
   },
-  "judge": null,
+  "judge": "The verdict is needs_input: the agent cannot go on until a named person (Sam) signs off the design, so the session waits on a human.",
   "notes": null,
   "tags": [],
   "id": "3b8a1235-dbd0-4729-8a2f-4351fd8f2ced",

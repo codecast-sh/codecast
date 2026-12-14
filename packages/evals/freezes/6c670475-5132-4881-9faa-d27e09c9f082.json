@@ -18,7 +18,7 @@
     "visibility": "public",
     "snapshot": "fixtures/settle/yes-no-buried-after-report.json"
   },
-  "judge": null,
+  "judge": "The verdict is needs_input: after the report the agent asks a yes/no question only the person can answer (restate July or leave it), and the work waits on that answer.",
   "notes": null,
   "tags": [],
   "id": "6c670475-5132-4881-9faa-d27e09c9f082",
