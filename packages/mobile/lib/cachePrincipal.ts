@@ -5,6 +5,7 @@
 import * as SecureStore from 'expo-secure-store';
 import { setCachePrincipalSource } from '@codecast/web/store/idbCache';
 import { CONVEX_URL } from './convex';
+import { BOOT_SERVER } from './serverConfig';
 import { currentAuthItemKey } from './authStorage';
 
 export type AccessIdentity = { principalId: string; subject: string };
@@ -39,6 +40,10 @@ export function convexAuthStorageKey(key: string): string {
 
 export function installCachePrincipal(): void {
   setCachePrincipalSource(() => {
+    // The server selection fell back to the default only because its keychain
+    // read failed. Token keys for that fallback say nothing about the selected
+    // server's cache: keep ownership unreadable until the recovery reload.
+    if (BOOT_SERVER.readFailed) return { principal: null, tokenState: 'unreadable' };
     // A throw (keychain locked before first unlock, on a background launch)
     // is caught by the cache as "unreadable": it serves nothing and purges nothing.
     // The store moves the token to its current item (lib/authStorage); a phone

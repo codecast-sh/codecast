@@ -49,7 +49,7 @@ import { setForegroundRoute, startForegroundResume } from '@/lib/foregroundResum
 import * as Font from 'expo-font';
 import { setTaskErrorReporter } from '@codecast/web/lib/taskActions';
 import { StoreSyncBridge } from '@/components/StoreSyncBridge';
-import { useServerHealth, useServerLinkWhileSignedIn } from '@/lib/serverSwitch';
+import { useServerBootRecovery, useServerHealth, useServerLinkWhileSignedIn } from '@/lib/serverSwitch';
 import { appAlert } from '@/lib/popups';
 
 // A task write the server refuses (createTaskAndAdopt drops its stub) says so,
@@ -300,6 +300,7 @@ function backOptions({ navigation, theme }: { navigation: { goBack: () => void }
 }
 
 function RootLayoutNav() {
+  useServerBootRecovery();
   const scheme = useActiveScheme();
   const look = useActiveLook();
   const lateFaces = useLateFacesLoaded();

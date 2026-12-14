@@ -7,6 +7,7 @@
 
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, TouchableOpacity, View } from 'react-native';
+import { useAuth } from '@/lib/auth';
 import { Text, TextInput } from '@/components/Themed';
 import { BorderRadius, FontSize, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { CONVEX_URL, IS_CUSTOM_SERVER } from '@/lib/convex';
@@ -19,6 +20,7 @@ type Checked = Extract<ServerProbe, { ok: true }>;
 
 export function ServerSwitch() {
   const Theme = useTheme();
+  const { isAuthenticated, isLoading } = useAuth();
   const pending = usePendingServerLink();
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState('');
@@ -26,15 +28,18 @@ export function ServerSwitch() {
   const [error, setError] = useState<string | null>(null);
   const [checked, setChecked] = useState<Checked | null>(null);
 
-  // A codecast://server link fills the form; it still waits for Check and Connect.
+  // A codecast://server link fills the form only once this screen really is
+  // signed out. While authenticated, RealAuthGate is about to replace this
+  // route and lib/serverSwitch offers sign-out; the pending link must survive
+  // both that unmount and the next login screen's mount.
   useEffect(() => {
-    if (!pending) return;
+    if (!pending || isLoading || isAuthenticated) return;
     setInput(pending);
     setChecked(null);
     setError(null);
     setOpen(true);
     setPendingServerLink(null);
-  }, [pending]);
+  }, [pending, isAuthenticated, isLoading]);
 
   const close = () => {
     setOpen(false);
@@ -54,13 +59,13 @@ export function ServerSwitch() {
   const connect = () => {
     if (!checked) return;
     if (sameServer(checked.url, CONVEX_URL)) return close();
-    switchServer(checked.url, checked.info?.webOrigin ?? null);
+    void switchServer(checked.url, checked.info?.webOrigin ?? null);
   };
 
   const backToDefault = () =>
     appAlert('Use codecast.sh?', `The app restarts on codecast.sh instead of ${hostOf(CONVEX_URL)}.`, [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Switch', onPress: () => switchServer(null, null) },
+      { text: 'Switch', onPress: () => void switchServer(null, null) },
     ]);
 
   if (!open) {

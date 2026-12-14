@@ -11,7 +11,7 @@ import { ConvexHttpClient } from 'convex/browser';
 import { makeFunctionReference } from 'convex/server';
 import { BOOT_SERVER, DEFAULT_CONVEX_URL, cacheWebOrigin, readStoredServer, storeServer } from '@/lib/serverConfig';
 import { setPendingServerLink, usePendingServerLink } from '@/lib/pendingServerLink';
-import { SERVER_INFO_FUNCTION, hostOf, normalizeServerUrl, probeServer, resolveConvexUrl, sameServer, type ServerProbe } from '@/lib/serverUrl';
+import { SERVER_INFO_FUNCTION, hostOf, normalizeServerUrl, probeServer, sameServer, type ServerProbe } from '@/lib/serverUrl';
 import { appAlert } from '@/lib/popups';
 import { showNotice } from '@/lib/undoBar';
 
@@ -52,10 +52,10 @@ export function reloadApp(): void {
 
 /** Stores the server (null: the build's own) and restarts on it. The tokens
  *  are kept per server, so the new one starts signed out. */
-export function switchServer(url: string | null, webOrigin: string | null): void {
+export async function switchServer(url: string | null, webOrigin: string | null): Promise<void> {
   const target = url && !sameServer(url, DEFAULT_CONVEX_URL) ? url : null;
   try {
-    storeServer(target, webOrigin);
+    await storeServer(target, webOrigin);
   } catch {
     appAlert("Couldn't switch server", 'The phone could not save the address. Try again.');
     return;
@@ -64,32 +64,44 @@ export function switchServer(url: string | null, webOrigin: string | null): void
 }
 
 /**
+ * A boot that could not read the keychain (locked since the reboot) re-reads
+ * it once the app is active and restarts with the resolved selection, even
+ * when that is the default, so auth and cache ownership leave their fail-closed
+ * boot state. Mounted above the auth provider: auth must not hold recovery
+ * shut while it resolves against the fallback server.
+ */
+export function useServerBootRecovery(): void {
+  useEffect(() => {
+    if (!BOOT_SERVER.readFailed) return;
+    const recover = () => {
+      const stored = readStoredServer();
+      if (!stored.ok) return;
+      sub.remove();
+      reloadApp();
+    };
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') recover();
+    });
+    // The phone can become active before this hook mounts. Do not wait for
+    // another AppState event that will never come.
+    recover();
+    return () => sub.remove();
+  }, []);
+}
+
+/**
  * Mounted once while the app runs. On a self-hosted server it asks the server
  * its API level once per launch, keeps the web origin it names for the next
  * launch, and says so (a quiet notice, nothing blocks) when the server is
  * older than this app expects. A server that is unreachable says nothing here.
- * A boot that could not read the keychain (locked since the reboot) re-reads
- * it once the app is active and restarts if a custom server was stored.
  */
 export function useServerHealth(isAuthenticated: boolean): void {
-  useEffect(() => {
-    if (!BOOT_SERVER.readFailed) return;
-    const sub = AppState.addEventListener('change', (state) => {
-      if (state !== 'active') return;
-      const stored = readStoredServer();
-      if (!stored.ok) return;
-      sub.remove();
-      if (resolveConvexUrl(stored.value, DEFAULT_CONVEX_URL).url !== BOOT_SERVER.convexUrl) reloadApp();
-    });
-    return () => sub.remove();
-  }, []);
-
   useEffect(() => {
     if (!BOOT_SERVER.custom || !isAuthenticated) return;
     let cancelled = false;
     void checkServer(BOOT_SERVER.convexUrl).then((probe) => {
       if (cancelled || !probe.ok) return;
-      if (probe.info) cacheWebOrigin(probe.info.webOrigin);
+      if (probe.info) void cacheWebOrigin(probe.info.webOrigin).catch(() => {});
       if (probe.compat !== 'ok') showNotice(`${probe.host} needs an update`);
     });
     return () => {

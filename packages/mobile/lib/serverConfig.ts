@@ -5,8 +5,8 @@
 //
 // The address is written AFTER_FIRST_UNLOCK so a background launch on a locked
 // phone still reads it. Before the first unlock after a reboot the read throws:
-// the app then boots on the default server and lib/serverSwitch reloads it
-// once the keychain opens (BOOT_SERVER.readFailed).
+// cache ownership stays unreadable (lib/cachePrincipal), and lib/serverSwitch
+// reloads once the keychain opens (BOOT_SERVER.readFailed).
 
 import * as SecureStore from 'expo-secure-store';
 import { normalizeWebOrigin, resolveConvexUrl, resolveWebOrigin } from './serverUrl';
@@ -52,22 +52,23 @@ export const BOOT_SERVER: {
 } = bootServer();
 
 /** Store `url` (already validated) as the server, with the web origin it
- *  reported, or clear both with null. Takes effect on the next launch. */
-export function storeServer(url: string | null, webOrigin: string | null = null): void {
+ *  reported, or clear both with null. Resolves only after every write or
+ *  deletion finishes; the caller reloads after that. */
+export async function storeServer(url: string | null, webOrigin: string | null = null): Promise<void> {
   if (url) {
     SecureStore.setItem(SERVER_KEY, url, WRITE);
-    cacheWebOrigin(webOrigin);
+    await cacheWebOrigin(webOrigin);
   } else {
-    void SecureStore.deleteItemAsync(SERVER_KEY).catch(() => {});
-    void SecureStore.deleteItemAsync(WEB_ORIGIN_KEY).catch(() => {});
+    await Promise.all([
+      SecureStore.deleteItemAsync(SERVER_KEY),
+      SecureStore.deleteItemAsync(WEB_ORIGIN_KEY),
+    ]);
   }
 }
 
 /** Keep the web origin a custom server reported, for the next launch's links. */
-export function cacheWebOrigin(webOrigin: string | null): void {
+export async function cacheWebOrigin(webOrigin: string | null): Promise<void> {
   const value = normalizeWebOrigin(webOrigin);
-  try {
-    if (value) SecureStore.setItem(WEB_ORIGIN_KEY, value, WRITE);
-    else void SecureStore.deleteItemAsync(WEB_ORIGIN_KEY).catch(() => {});
-  } catch {}
+  if (value) SecureStore.setItem(WEB_ORIGIN_KEY, value, WRITE);
+  else await SecureStore.deleteItemAsync(WEB_ORIGIN_KEY);
 }
