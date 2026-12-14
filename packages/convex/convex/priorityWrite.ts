@@ -14,7 +14,8 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { type Ctx, OWN_SCAN_READ, type Priority, type Result, correctionOut, echo, owned } from "./priorityRead";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { appendCallItems } from "./lib/priorityCallItems";
-import { cancelNextLooks, mergeSessions, wakeOnRestore } from "./prioritySessions";
+import { cancelNextLooks, mergeSessions, prioritySessionsOn, wakeOnRestore } from "./prioritySessions";
+import { internal } from "./_generated/api";
 
 /** Where the person moves a priority: a position (1 = first), or one up or down from where it shows. */
 type MoveTo = number | "up" | "down";
@@ -137,15 +138,23 @@ export async function doPriorityDone(ctx: Ctx, viewer: Id<"users">, shortId: str
   return echo(ctx, viewer, p._id);
 }
 
-/** Snooze an active priority until `until` (it keeps its rank and sleeps until then); null wakes it now. */
-export async function doSnooze(ctx: Ctx, viewer: Id<"users">, shortId: string, until: number | null): Promise<Result<PriorityRow>> {
+/**
+ * Snooze an active priority until `until` (it keeps its rank and sleeps until
+ * then); null wakes it now. A snooze puts its session's next looks to sleep,
+ * so for an owner in the rollout whose priority has a session, the snooze's
+ * end is scheduled as its wake (prioritySessions wakeFromSnooze), which a
+ * re-snooze or an earlier wake turns into a no-op.
+ */
+export async function doSnooze(ctx: Ctx & { scheduler: any }, viewer: Id<"users">, shortId: string, until: number | null): Promise<Result<PriorityRow>> {
   const p = await owned(ctx, viewer, shortId);
   if ("error" in p) return p;
   if (p.status !== "active") return { error: `${p.short_id} is ${p.status.replace("_", " ")}; only an active priority sleeps` };
   if (until != null && until <= Date.now()) return { error: "a snooze ends in the future" };
   await ctx.db.patch(p._id, { snoozed_until: until ?? undefined, updated_at: Date.now() });
-  if (until != null) await cancelNextLooks(ctx, p);
-  else if (p.snoozed_until != null) await wakeOnRestore(ctx, p._id, "woke from its snooze");
+  if (until != null) {
+    await cancelNextLooks(ctx, p);
+    if (p.session_id && (await prioritySessionsOn(ctx, p))) await ctx.scheduler.runAt(until, internal.prioritySessions.wakeFromSnooze, { priority_id: p._id, snoozed_until: until });
+  } else if (p.snoozed_until != null) await wakeOnRestore(ctx, p._id, "woke from its snooze");
   return echo(ctx, viewer, p._id);
 }
 
