@@ -102,6 +102,11 @@ export function weekLabel(sunday: string, today: string): string {
   return `W${weekNumber(sunday)}${year}: ${from} – ${to}`;
 }
 
+/** Whole days an open priority has run, from first seen to now (a completed one's `days` counts to when it finished). */
+export function ongoingDays(row: Pick<PriorityRow, "first_seen_at">, now: number): number {
+  return Math.max(0, Math.floor((now - row.first_seen_at) / DAY));
+}
+
 /** "<1 day", "1 day", "6 days". */
 export function durationLabel(days: number): string {
   return days < 1 ? "<1 day" : days === 1 ? "1 day" : `${days} days`;
