@@ -50,10 +50,9 @@ const lowerHalf = (e: DragEvent<HTMLElement>) => {
   return e.clientY > r.top + r.height / 2;
 };
 
-const C_RANK = "flex items-center justify-center";
-/** The rank in an orange square (PriorityRef's RankMark): the size and weight of a Completed entry's filled node (timelineParts TimelineNode). */
-const RANK_BADGE = "inline-grid shrink-0 place-items-center rounded-[4px] bg-sol-orange px-[3px] font-bold leading-none tabular-nums text-sol-bg";
-const RANK_SIZE = { wide: "h-[18px] min-w-[18px] text-[11px]", phone: "h-4 min-w-4 text-[10px]" } as const;
+/** The rank in a faint orange ring, the size and weight of a Completed entry's node (timelineParts TimelineNode), in the rank's orange (PriorityRef's RankMark). */
+const RANK_BADGE = "inline-grid shrink-0 place-items-center rounded-full border border-sol-orange/45 bg-sol-bg px-[2px] text-mark font-semibold leading-none tabular-nums text-sol-orange";
+const RANK_SIZE = { wide: "h-4 min-w-4", phone: "h-3.5 min-w-3.5" } as const;
 
 
 
@@ -109,17 +108,18 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       // A row off screen skips its style, layout and paint (content-visibility), sized by its last drawn height, else a
       // typical row's; its containment clips paint at the row's edge, so a touch area or focus ring past the edge keeps 12px.
       className={cn(
-        "relative list-none py-1 [content-visibility:auto] [overflow-clip-margin:12px]",
+        "relative list-none pb-1 [content-visibility:auto] [overflow-clip-margin:12px]",
         mountedCompact ? "[contain-intrinsic-size:auto_44px]" : wide ? "[contain-intrinsic-size:auto_136px]" : "[contain-intrinsic-size:auto_160px]",
         drag?.dragging && "opacity-40",
       )}
     >
       {/* Inside the row's box: its containment clips anything drawn past its edge, and the next row paints over it. */}
       {drag?.over && <span aria-hidden data-drop-at={drag.over} className={cn("pointer-events-none absolute inset-x-0 z-10 h-0.5 rounded-full bg-sol-blue", drag.over === "before" ? "top-0" : "bottom-0")} />}
-      {/* The rule between full rows, over a row that follows another (PrioritySections draws one flat list); a compact list has none, as the Completed timeline. */}
-      <span aria-hidden data-row-rule hidden={compact || undefined} className="pointer-events-none absolute inset-x-0 top-0 h-px bg-sol-border/50 [:not([data-priority]+[data-priority])>&]:hidden" />
-      {/* 12px over every head (4 of the row's own, 8 here): a full row's 8px bottom is the row's 4 and the wrap's 4, a compact row's the row's 4, so compact rows sit 16px apart as Completed entries do. */}
-      <div aria-hidden data-row-spacer className="h-2" />
+      {/* 12px over every head: a full row's 8px bottom is the row's 4 and the wrap's 4, a compact row's the row's 4, so
+          compact rows sit 16px apart as Completed entries do. Its top border is the rule between full rows, over a row that
+          follows another (PrioritySections draws one flat list); a compact list has none, as the Completed timeline. The
+          rule toggles on this leaf, never on the row (above). */}
+      <div aria-hidden data-row-spacer data-ruled={!compact || undefined} className="h-3 border-sol-border/50 [[data-priority]+[data-priority]>&[data-ruled]]:border-t" />
       {/* A phone-width list draws no day strip: its title takes the room, wrapping when it does not fit. */}
       <div data-priority-head data-kb-focus={headFocus} className={cn("group/head relative grid items-center gap-x-2", headFocus && KB_FOCUS, face
         ? (wide ? "grid-cols-[20px_24px_minmax(0,1fr)_auto]" : mark ? "grid-cols-[16px_24px_minmax(0,1fr)_auto]" : "grid-cols-[16px_24px_minmax(0,1fr)]")
@@ -144,8 +144,8 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
             {pending && <PendingMark />}
           </span>
           {/* Compact, how long an active one has run, at the head's end as a Completed entry's days (hover actions cover it). */}
-          {row.status === "active" && (
-            <span data-priority-days hidden={!compact || undefined} className="shrink-0 whitespace-nowrap pl-3 text-meta tabular-nums text-sol-text-dim">{durationLabel(ongoingDays(row, Date.now()))}</span>
+          {compact && row.status === "active" && (
+            <span data-priority-days className="shrink-0 whitespace-nowrap pl-3 text-meta tabular-nums text-sol-text-dim">{durationLabel(ongoingDays(row, Date.now()))}</span>
           )}
           {!renaming && (
             <span data-head-actions className={HEAD_ACTIONS}>
@@ -189,8 +189,9 @@ function Rank({ row, drag, layout }: { row: PriorityRow; drag?: RankDrag; layout
   }, [row.rank, row.short_id]);
   const why = rankProvenance(row);
   const said = row.rank == null ? undefined : `#${row.rank}${why ? ` · ${why}` : ""}`;
-  const badge = row.rank == null ? null : <span className={cn(RANK_BADGE, RANK_SIZE[layout])}>{row.rank}</span>;
-  if (!drag || row.rank == null) return <span className={C_RANK} title={said} data-rank={row.rank ?? undefined} data-rank-source={row.rank == null ? undefined : row.rank_source}>{badge}</span>;
+  // The rank element is the badge itself (no node inside it), centred in its column.
+  const badge = cn(RANK_BADGE, RANK_SIZE[layout], "justify-self-center");
+  if (!drag || row.rank == null) return <span className={row.rank == null ? undefined : badge} title={said} data-rank={row.rank ?? undefined} data-rank-source={row.rank == null ? undefined : row.rank_source}>{row.rank ?? ""}</span>;
   return (
     <button
       type="button"
@@ -210,9 +211,9 @@ function Rank({ row, drag, layout }: { row: PriorityRow; drag?: RankDrag; layout
         // At either end nothing moves: the flag must not linger for some later change of rank.
         requestAnimationFrame(() => { stepped.current = false; });
       }}
-      className={cn(C_RANK, TOUCH_AREA, "-mx-1 cursor-grab rounded px-1 hover:bg-sol-bg-alt hover:text-sol-text active:cursor-grabbing")}
+      className={cn(badge, TOUCH_AREA, "cursor-grab hover:brightness-110 active:cursor-grabbing")}
     >
-      {badge}
+      {row.rank}
     </button>
   );
 }

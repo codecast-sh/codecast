@@ -345,8 +345,9 @@ for (const [workload, what] of [["priorities-compact", "Compact hides every prio
     for (const r of await twice()) {
       expect({ ...pick(r, ["storeWrites", "domMutations", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS), mounted: mounts(r, ROWS) }).toEqual({
         // Each block's classes and its items' hidden flag; the items stay in the DOM, hidden. ct-109737: each of
-        // the 14 Completed entries' leftovers flips its hidden flag the same way (was 338).
-        storeWrites: 1, keys: ["clientState"], domMutations: 352,
+        // the 14 Completed entries' leftovers flips its hidden flag the same way (was 338). ct-110205: each active row's
+        // days label goes in with Compact and out without it (was 352).
+        storeWrites: 1, keys: ["clientState"], domMutations: 464,
         // pl-1156: the helping-on strip (5 lines and "+n more"), the headings' folds and person counts, Collapse all, nested headings' active counts (was 11,638).
         // pl-1154: the Completed timeline under the sections (was 11,936).
         // ct-108871: Done and Polish hidden by default; Compact on draws View options' dot (was 13,078 both).
@@ -357,7 +358,8 @@ for (const [workload, what] of [["priorities-compact", "Compact hides every prio
         // "Where your messages went" and the Completed header's counts are gone (was 12,209 and 12,208).
         // ct-110213: New session joins the owner's open rows' hover actions (was 11,974 and 11,973).
         // ct-110204: Completed entries start folded; Compact also drops their chevrons (was 12,166 and 12,165).
-        priorities: 112, domNodes: workload === "priorities-compact" ? 11974 : 12015,
+        // ct-110205: Compact draws each active row's days (was 11,974 compact).
+        priorities: 112, domNodes: workload === "priorities-compact" ? 12086 : 12015,
         // Every block's shape changes; its items and strip are memoized and keep (was 112 DayStrip).
         rendered: { PrioritiesView: 1, PriorityBlock: 112, ItemRow: 0, DayStrip: 0 },
         mounted: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
