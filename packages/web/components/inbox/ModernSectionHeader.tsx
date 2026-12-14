@@ -2,6 +2,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import type { WorkState } from "@codecast/shared/contracts";
 import { SECTION_HEADER_STATUS, type SessionStatus } from "../../lib/sessionStatus";
+import { useT } from "../../hooks/useI18n";
 import { SessionStatusMark } from "./SessionStatusMark";
 
 // The rail's section header in the Modern style: one quiet look for every
@@ -47,6 +48,8 @@ export function ModernSectionHeader({
   nameLabel?: boolean;
   hideCount?: boolean;
 }) {
+  const t = useT();
+  const shownLabel = nameLabel ? label : t(label);
   const status = SECTION_HEADER_STATUS[sectionKey];
   // A section that is not a state (a label, a project, Pinned) keeps its own
   // colour as a dot, so a label still reads as that label.
@@ -56,7 +59,7 @@ export function ModernSectionHeader({
     <>
       <span data-mc-sec-lead className="flex w-5 shrink-0 items-center justify-center">{lead}</span>
       <span className={nameLabel ? "min-w-0 truncate text-sm font-medium text-sol-text" : monoLabel ? "min-w-0 truncate font-mono text-meta font-medium text-sol-text-muted" : "min-w-0 truncate text-mark font-semibold uppercase tracking-[0.08em] text-sol-text-muted"}>
-        {label}
+        {shownLabel}
       </span>
       {!hideCount && <span className="shrink-0 text-mark tabular-nums text-sol-text-dim">{count}</span>}
       {facts}
@@ -89,7 +92,7 @@ export function ModernSectionHeader({
       </button>
       {action && <span data-sv-sec-action className="flex shrink-0 items-center">{action}</span>}
       {action && (
-        <button type="button" aria-label={collapsed ? `Show ${label}` : `Hide ${label}`} onClick={onToggle} className="flex h-6 w-6 shrink-0 items-center justify-center rounded-control">
+        <button type="button" aria-label={collapsed ? t("Show {label}", { label: shownLabel }) : t("Hide {label}", { label: shownLabel })} onClick={onToggle} className="flex h-6 w-6 shrink-0 items-center justify-center rounded-control">
           {chevron}
         </button>
       )}

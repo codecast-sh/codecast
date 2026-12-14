@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useT } from "../../hooks/useI18n";
 import { LivePulseDot } from "../SessionActivityLine";
 import { ModernSectionHeader } from "./ModernSectionHeader";
 import { SessionStatusMark } from "./SessionStatusMark";
@@ -19,6 +20,8 @@ export function HiddenBucketHead({ modern, label, count, variant, expanded, onTo
   liveCount: number;
   action?: ReactNode;
 }) {
+  const t = useT();
+  const runningLabel = t("{count} running", { count: liveCount });
   if (modern) {
     return (
       <ModernSectionHeader
@@ -32,7 +35,7 @@ export function HiddenBucketHead({ modern, label, count, variant, expanded, onTo
         facts={liveCount > 0 && (
           <span className="flex shrink-0 items-center gap-1 text-mark tabular-nums text-sol-green">
             <SessionStatusMark status="working" size={8} labeled />
-            {liveCount} running
+            {runningLabel}
           </span>
         )}
         action={action}
@@ -40,6 +43,7 @@ export function HiddenBucketHead({ modern, label, count, variant, expanded, onTo
       />
     );
   }
+  const shownLabel = t(label);
   return (
     <div data-sv-hidden-head className="w-full bg-sol-bg border-b border-sol-border/30 flex items-center">
       <button
@@ -47,12 +51,12 @@ export function HiddenBucketHead({ modern, label, count, variant, expanded, onTo
         className="flex-1 min-w-0 pl-3 py-1.5 flex items-center text-left"
       >
         <span data-sv-hidden-label className="text-mark font-semibold uppercase tracking-wider text-sol-text-dim">
-          {label}{count > 0 ? ` (${count})` : null}
+          {shownLabel}{count > 0 ? ` (${count})` : null}
         </span>
         {liveCount > 0 && (
           <span className="ml-1.5 shrink-0 inline-flex items-center whitespace-nowrap gap-1 px-1.5 py-0 rounded-full text-meta font-semibold bg-sol-green/10 text-sol-green border border-sol-green/30 normal-case tracking-normal modern:h-5 modern:rounded-control modern:border-transparent modern:font-medium">
             <LivePulseDot still />
-            {liveCount} running
+            {runningLabel}
           </span>
         )}
       </button>

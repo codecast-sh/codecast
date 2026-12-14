@@ -8,7 +8,7 @@
 // when the locale changes. Compiled components therefore invalidate their
 // memoized JSX automatically on language switch, with zero per-render cost.
 
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import {
   normalizeLocale,
   setActiveLocale,
@@ -43,5 +43,5 @@ export function useI18n() {
   const locale = useLocale();
   const t = useT();
   const setLocale = useSetLocale();
-  return { locale, t, setLocale };
+  return useMemo(() => ({ locale, t, setLocale }), [locale, t, setLocale]);
 }

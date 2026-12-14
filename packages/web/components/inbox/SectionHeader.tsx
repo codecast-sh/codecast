@@ -2,6 +2,7 @@ import type { CSSProperties, ReactNode } from "react";
 import type { WorkState } from "@codecast/shared/contracts";
 import { ORG_STATE_META } from "../org/orgMeta";
 import { useIsModernStyle } from "../../hooks/useVisualStyle";
+import { useT } from "../../hooks/useI18n";
 import { ModernSectionHeader } from "./ModernSectionHeader";
 
 // The states a group header tallies: the two a person acts on or watches.
@@ -60,10 +61,12 @@ export function SectionHeader({
   hideCount?: boolean;
 }) {
   // Modern draws one quiet header for every section (ModernSectionHeader).
+  const t = useT();
   const modern = useIsModernStyle();
   if (modern && !inRow) {
     return <ModernSectionHeader label={label} count={count} color={color} sectionKey={sectionKey} collapsed={collapsed} monoLabel={monoLabel} landedColor={landedColor} onToggle={onToggle} action={action} icon={icon} states={states} facts={facts} nameLabel={nameLabel} hideCount={hideCount} />;
   }
+  const shownLabel = nameLabel ? label : t(label);
   if (action) {
     return (
       <div data-sv-sec-row className={`sticky top-0 z-10 flex items-center bg-sol-bg ${color}`}>
@@ -85,19 +88,19 @@ export function SectionHeader({
       {monoLabel || nameLabel ? (
         <span className={`text-meta font-semibold flex items-center gap-1.5 min-w-0 ${nameLabel ? "text-sol-text" : color}`}>
           {icon}
-          <span className={`truncate ${nameLabel ? "text-sm font-medium" : "font-mono"}`}>{label}</span>
+          <span className={`truncate ${nameLabel ? "text-sm font-medium" : "font-mono"}`}>{shownLabel}</span>
           {!hideCount && <span className="opacity-70 shrink-0">({count})</span>}
           {facts}
         </span>
       ) : (
         <span className={`text-mark font-semibold uppercase tracking-wider ${color}`}>
-          {label} ({count})
+          {shownLabel} ({count})
         </span>
       )}
       {states && (
         <span className="ml-auto flex items-center gap-2 shrink-0 font-mono text-meta tabular-nums">
           {HEADER_STATES.map((k) => (states[k] ?? 0) > 0 && (
-            <span key={k} title={`${states[k]} ${ORG_STATE_META[k].label}`} className="flex items-center gap-1" style={{ color: ORG_STATE_META[k].color }}>
+            <span key={k} title={`${states[k]} ${t(ORG_STATE_META[k].label)}`} className="flex items-center gap-1" style={{ color: ORG_STATE_META[k].color }}>
               <span aria-hidden className="w-1.5 h-1.5 rounded-full" style={{ background: ORG_STATE_META[k].color }} />
               {states[k]}
             </span>
