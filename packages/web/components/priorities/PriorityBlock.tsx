@@ -1,5 +1,5 @@
 // One priority on /priorities: its rank, its title, and its ten days of
-// typing, with its actions (New session, Open page, Mark done, Close, ⋯) over the strip's
+// typing, with its actions (New session, Mark done, Close, ⋯) over the strip's
 // end on hover (the ⋯ alone after the title on touch); then every open item
 // and its done ones folded (Items). On a desktop list the owner's
 // rank is a drag handle (arrow keys step it); the owner double-clicks the
