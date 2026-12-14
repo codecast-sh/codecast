@@ -64,9 +64,11 @@ export type DecisionListProps = {
 };
 
 /** A priority card is acted on only through the card (isPriorityCard): it never joins a selection, so no bulk verb reaches it. */
+const DEFAULT_TABS: ReadonlyArray<DecisionTab> = ["mine", "team", "unassigned", "escalated", "snoozed", "answered"];
+
 const selectableDecision = (d: SessionDecisionItem) => !isPriorityCard(d);
 
-export function DecisionList({ title, page, state, rows, tabs = ["mine", "team", "unassigned", "escalated", "snoozed", "answered"], hideAxes = [], routeOf, renderPreview, activeItemId, savedViews, headerExtra, displayExtra, customContent, emptyMessage, compact, publishOrder }: DecisionListProps) {
+export function DecisionList({ title, page, state, rows, tabs = DEFAULT_TABS, hideAxes = [], routeOf, renderPreview, activeItemId, savedViews, headerExtra, displayExtra, customContent, emptyMessage, compact, publishOrder }: DecisionListProps) {
   const { view, set, prefs, replace } = state;
   const now = useCoarseNow(60_000);
   const { me, people, roles, parties: owners, partyOf: ownerOf } = useDecisionParties();
@@ -87,6 +89,19 @@ export function DecisionList({ title, page, state, rows, tabs = ["mine", "team",
 
   const source = view.tab === "mine" || view.tab === "snoozed" ? rows.mine : rows.workspace;
   const arranged = useMemo(() => arrangeDecisions(source, view, { me, now, label }), [source, view, me, now, label]);
+  // A search reaches every tab the list offers, the open tab's rows first, so a decision filed under another tab still turns up.
+  const searchAll = useMemo(() => {
+    const seen = new Set<string>();
+    const out: SessionDecisionItem[] = [];
+    for (const tab of [view.tab, ...tabs.filter((t) => t !== view.tab)]) {
+      const from = tab === "mine" || tab === "snoozed" ? rows.mine : rows.workspace;
+      for (const d of arrangeDecisions(from, { ...view, tab, group: "none" }, { me, now, label }).items) {
+        const id = decisionItemId(d);
+        if (!seen.has(id)) { seen.add(id); out.push(d); }
+      }
+    }
+    return out;
+  }, [rows, tabs, view, me, now, label]);
   const counts = useMemo(() => {
     const ws = tabCounts(rows.workspace, me);
     const own = tabCounts(rows.mine, me);
@@ -188,6 +203,7 @@ export function DecisionList({ title, page, state, rows, tabs = ["mine", "team",
       getItemRoute={routeOf}
       getComposeRef={decisionComposeRef}
       getSearchText={decisionSearchText}
+      searchAllItems={searchAll}
       paletteTargetType="decision"
       paletteShortcuts={[{ action: "task.assign", mode: "assign", label: "assign" }]}
       emptyIcon={<Inbox className="w-8 h-8 opacity-30" />}
