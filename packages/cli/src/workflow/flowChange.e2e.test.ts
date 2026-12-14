@@ -93,7 +93,7 @@ describe("a session's change runs through a flow", () => {
 
     // All five of A's files, though B wrote both.ts last; B's page and the credential stay out.
     expect(change.paths).toEqual(["docs/notes.md", "src/api.ts", "src/both.ts", "src/new-helper.ts", "src/util.ts"]);
-    expect(change.shared).toEqual([{ path: "src/both.ts", also: ["jx7bbbb"], why: "jx7bbbb's edits do not replay: an edit without a string to replace" }]);
+    expect(change.shared).toEqual([{ path: "src/both.ts", also: ["jx7bbbb"], why: "jx7aaaa's lines were changed again since" }]);
     expect(change.paths).not.toContain(".env.local");
     expect(change.session).toBe("jx7aaaa");
 
@@ -575,13 +575,13 @@ describe("a file two sessions changed", () => {
     transcript("sess-a", "jx7aaaaaaaaaaaaaaaaaaaaaaaaaaaaa", [tool(root, "Edit", { file_path: path.join(root, "src/shared.ts"), old_string: "one", new_string: "ONE" }, 90_000)]);
     transcript("sess-b", "jx7bbbbbbbbbbbbbbbbbbbbbbbbbbbbb", [tool(root, "Edit", { file_path: path.join(root, "src/shared.ts"), old_string: "ONE", new_string: "ONE!" }, 50_000)]);
     const a = await freezeSessionChange(root, "jx7aaaa", { branch: "codecast/a", worktree: "a", title: "Shout" });
-    expect(a.shared).toEqual([{ path: "src/shared.ts", also: ["jx7bbbb"], why: "jx7bbbb's edits do not replay: an edit no longer lands on one place in the committed file" }]);
+    expect(a.shared).toEqual([{ path: "src/shared.ts", also: ["jx7bbbb"], why: "jx7aaaa's lines were changed again since" }]);
     expect(git(root, "show", `${a.tip}:src/shared.ts`)).toBe("ONE!\ntwo\nthree\nfour");
   });
 
-  // The reviewer's case: a commit after the session's first edit changed another line of the file, so the replay
-  // from that commit leaves the first edit out, while the file on disk still holds it.
-  test("a line of the session's own that the file's last commit left out keeps the file whole", async () => {
+  // The reviewer's case: a commit after the session's first edit changed another line of the file. Replayed from
+  // that commit alone the first edit is lost; replayed from the commit before it, both of the session's lines are its.
+  test("a line of the session's own from before the file's last commit is still in its cut", async () => {
     const root = world();
     const lines = (...up: number[]) => Array.from({ length: 14 }, (_, i) => (up.includes(i + 1) ? `LINE${i + 1}` : `line${i + 1}`)).join("\n") + "\n";
     write(root, "src/shared.ts", lines());
@@ -594,8 +594,51 @@ describe("a file two sessions changed", () => {
     transcript("sess-a", "jx7aaaaaaaaaaaaaaaaaaaaaaaaaaaaa", [edit("line1\n", "LINE1\n", 2_400_000), edit("line5\n", "LINE5\n", 600_000)]);
     transcript("sess-b", "jx7bbbbbbbbbbbbbbbbbbbbbbbbbbbbb", [edit("line10\n", "LINE10\n", 1_200_000)]);
     const a = await freezeSessionChange(root, "jx7aaaa", { branch: "codecast/a", worktree: "a", title: "Shout" });
-    expect(a.shared).toEqual([{ path: "src/shared.ts", also: ["jx7bbbb"], why: "it holds lines no session's edits since its last commit account for" }]);
-    expect(git(root, "show", `${a.tip}:src/shared.ts`)).toContain("LINE1\n");
+    expect(a.shared).toEqual([]);
+    expect(git(root, "show", `${a.tip}:src/shared.ts`)).toBe(lines(1, 5, 14).trimEnd());
+  });
+
+  // jx71y4z wrote a test file through the shell while jx7azn0 edited it, and jx7azn0's ship took both, whole (Dec 13).
+  test("lines another session wrote through the shell stay out of this session's cut", async () => {
+    const root = world();
+    write(root, "src/shared.ts", "ONE\ntwo\nthree\nFOUR\n");
+    transcript("sess-a", "jx7aaaaaaaaaaaaaaaaaaaaaaaaaaaaa", [tool(root, "Edit", { file_path: path.join(root, "src/shared.ts"), old_string: "one", new_string: "ONE" }, 90_000)]);
+    transcript("sess-b", "jx7bbbbbbbbbbbbbbbbbbbbbbbbbbbbb", [tool(root, "Bash", { command: `sed -i '' 's/four/FOUR/' ${root}/src/shared.ts` }, 50_000)]);
+    const a = await freezeSessionChange(root, "jx7aaaa", { branch: "codecast/a", worktree: "a", title: "Shout" });
+    expect(a.paths).toEqual(["src/shared.ts"]);
+    expect(a.shared).toEqual([]);
+    expect(git(root, "show", `${a.tip}:src/shared.ts`)).toBe("ONE\ntwo\nthree\nfour");
+    expect(fs.readFileSync(path.join(root, "src/shared.ts"), "utf-8")).toBe("ONE\ntwo\nthree\nFOUR\n");
+  });
+
+  // Another session's change landed on the file after this session's edit (its commit is newer than the edit), and the
+  // file fell out of this session's change while its line sat uncommitted in the checkout (Dec 13, seven files).
+  test("a file another change landed on after this session's edit is still this session's, with only its lines", async () => {
+    const root = world();
+    write(root, "src/shared.ts", "one\ntwo\nthree\nFOUR\n");
+    const tenMin = new Date(Date.now() - 600_000).toISOString();
+    execFileSync("git", ["-C", root, "commit", "-qam", "b lands four"], { env: { ...process.env, ...ENV, GIT_AUTHOR_DATE: tenMin, GIT_COMMITTER_DATE: tenMin } });
+    write(root, "src/shared.ts", "ONE\ntwo\nthree\nFOUR\n");
+    transcript("sess-a", "jx7aaaaaaaaaaaaaaaaaaaaaaaaaaaaa", [tool(root, "Edit", { file_path: path.join(root, "src/shared.ts"), old_string: "one", new_string: "ONE" }, 1_200_000)]);
+    transcript("sess-b", "jx7bbbbbbbbbbbbbbbbbbbbbbbbbbbbb", [tool(root, "Edit", { file_path: path.join(root, "src/shared.ts"), old_string: "four", new_string: "FOUR" }, 900_000)]);
+    const a = await freezeSessionChange(root, "jx7aaaa", { branch: "codecast/a", worktree: "a", title: "Shout" });
+    expect(a.paths).toEqual(["src/shared.ts"]);
+    expect(git(root, "show", `${a.tip}:src/shared.ts`)).toBe("ONE\ntwo\nthree\nFOUR");
+  });
+
+  // The snooze session's lines in prioritiesList.ts predated another change's landing, so the freeze neither saw it
+  // as a writer nor kept its lines out (Dec 13).
+  test("another session's uncommitted lines from before the file's last commit stay out", async () => {
+    const root = world();
+    write(root, "src/shared.ts", "one\nTWO\nthree\nfour\n");
+    const tenMin = new Date(Date.now() - 600_000).toISOString();
+    execFileSync("git", ["-C", root, "commit", "-qam", "c lands two"], { env: { ...process.env, ...ENV, GIT_AUTHOR_DATE: tenMin, GIT_COMMITTER_DATE: tenMin } });
+    write(root, "src/shared.ts", "ONE\nTWO\nthree\nFOUR\n");
+    transcript("sess-a", "jx7aaaaaaaaaaaaaaaaaaaaaaaaaaaaa", [tool(root, "Edit", { file_path: path.join(root, "src/shared.ts"), old_string: "one", new_string: "ONE" }, 60_000)]);
+    transcript("sess-b", "jx7bbbbbbbbbbbbbbbbbbbbbbbbbbbbb", [tool(root, "Edit", { file_path: path.join(root, "src/shared.ts"), old_string: "four", new_string: "FOUR" }, 1_200_000)]);
+    const a = await freezeSessionChange(root, "jx7aaaa", { branch: "codecast/a", worktree: "a", title: "Shout" });
+    expect(a.shared).toEqual([]);
+    expect(git(root, "show", `${a.tip}:src/shared.ts`)).toBe("ONE\nTWO\nthree\nfour");
   });
 
   test("a line no session's edits explain (a formatter's) keeps the file whole", async () => {

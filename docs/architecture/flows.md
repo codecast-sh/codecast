@@ -233,14 +233,21 @@ upstream already holds at its frozen content is `landed`: `cast flow run`
 says so and starts nothing (under `--json`, `{landed, upstream}`), and a
 refreeze records it and the run ends done there.
 Attribution is per file, so a file another session also wrote holds both
-sessions' lines. The freeze takes only this session's lines from it when the
-file is fully accounted for: each writer's Edit and MultiEdit calls since the
-file's last commit replay onto the committed file (no Write or shell command
-of it), and those versions merged reproduce the frozen file exactly
-(`workflow/ownLines.ts`). A line no replay explains, such as the session's own
-from before a commit that left it out, or a formatter's, fails that. Otherwise
-the run includes the whole file and names the other session and why, rather
-than leave out part of the change. Credential files stay out. The worktree is the one the run's isolated stations would make (`cast ws acquire`,
+sessions' lines. The freeze takes only this session's lines from it
+(`workflow/ownLines.ts`): each writer's Edit and MultiEdit calls replay onto
+the committed file from the widest of its last three commits they replay from,
+so a change that landed on the file after a writer's edits does not hide them.
+The cut is used when every one of the session's lines is in the frozen file
+and the rest is accounted for: the other writers' replays merged with the
+session's reproduce the frozen file, or a writer that wrote it since its last
+commit does not replay (a Write, a shell command, a Codex session), and what
+the replays leave is taken as that writer's, staying in the checkout for its
+own change. The whole file goes in, naming the other sessions and why, when the
+session wrote the file in a way no replay follows, when two sessions changed
+the same lines, or when every writer replays and a line none explains remains
+(a formatter's, a person's), rather than leave out part of the change. A file
+whose last commit came after the session's edits is still the session's when
+they replay onto it and are still uncommitted. Credential files stay out. The worktree is the one the run's isolated stations would make (`cast ws acquire`,
 same name), and `$run_dir/change.json` records the change; the runner reads it
 before the first station (`frozenChangeContext`), so `$branch` and `$worktree`
 are set from the start, for a detached daemon run too. A rerun on the same
