@@ -211,7 +211,7 @@ function serializeSession(s: LiveActivitySessionInput): LiveActivitySession {
     id: clipLiveActivityText(s.id, 128) || "session",
     title,
     ...(detail ? { detail } : {}),
-    agent: clipLiveActivityText(s.agent, 64) || "claude",
+    agent: clipLiveActivityText(s.agent, 64) || "agent",
     ...(project ? { project } : {}),
     status: s.status,
     startedAt: new Date(s.startedAt).toISOString(),
