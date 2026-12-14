@@ -400,8 +400,8 @@ export type PriorityDetail = PriorityRow & {
   spend?: PrioritySpend;
 };
 
-/** A priority's spend line: its session with its workers today and in all, and all the person's priority sessions today against the daily cap, past which their wakes wait for the next day. Dollars at API list price. */
-export type PrioritySpend = { session_today_usd: number; session_total_usd: number; today_usd: number; cap_usd: number };
+/** A priority's spend line: its session with its workers in all, and all the person's priority sessions today against the daily cap, past which their wakes wait for the next day. Dollars at API list price. */
+export type PrioritySpend = { session_total_usd: number; today_usd: number; cap_usd: number };
 
 /** A priority's own session as `show` tells its owner: its short id, its pinned status ("starting" before its first pin), and whether its host is offline. */
 export type PrioritySessionInfo = { short_id: string; state: string; host_offline: boolean };
