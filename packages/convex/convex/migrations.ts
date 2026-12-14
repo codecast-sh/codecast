@@ -13,6 +13,7 @@ import { dropLegacyEntry, legacyLines, managersMap } from "./orgPeople";
 import { isOrphanOrSubagent } from "./inboxFilters";
 import { closeRunningStations } from "./lib/runEnd";
 import { releaseFolderHeld } from "./migrationFolderHeld";
+import { tailResets } from "./lib/spendCaps";
 
 export { releaseFolderHeld };
 
@@ -710,5 +711,39 @@ export const foldOrgManagers = internalMutation({
       if (!dryRun) for (const l of lines) await dropLegacyEntry(ctx, l.role._id, l.uid as any);
     }
     return { dryRun, teams: teams.size, people: out.length, changes: out };
+  },
+});
+
+// A limit park stamped before conversations.limit_resets existed has no list,
+// so spendCapsOf scans its last 20 messages on every run of
+// listAccountProfiles, a live query (about 200 GB of reads an hour on prod,
+// 2026-12-13). This writes the list those parks would scan: the future resets
+// their tail prints, possibly none. A park that already has a list is never
+// touched, so a second run changes nothing. Dry by default: a dry run reports
+// one page and stops; a real run walks every pending park.
+//   packages/convex/run.sh migrations:backfillLimitResets '{}'
+//   packages/convex/run.sh migrations:backfillLimitResets '{"dryRun":false}'
+export const backfillLimitResets = internalMutation({
+  args: { dryRun: v.optional(v.boolean()), cursor: v.optional(v.string()), numItems: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const dryRun = args.dryRun ?? true;
+    const now = Date.now();
+    const page = await ctx.db
+      .query("conversations")
+      .withIndex("by_pending_api_error", (q: any) => q.eq("pending_api_error", true))
+      .paginate({ cursor: args.cursor ?? null, numItems: args.numItems ?? 25 });
+    let filled = 0;
+    let withResets = 0;
+    for (const conv of page.page) {
+      if (conv.pending_api_error_kind !== "limit" || Array.isArray(conv.limit_resets)) continue;
+      const resets = await tailResets(ctx, conv._id, now);
+      filled++;
+      if (resets.length) withResets++;
+      if (!dryRun) await ctx.db.patch(conv._id, { limit_resets: resets });
+    }
+    if (!page.isDone && !dryRun) {
+      await ctx.scheduler.runAfter(0, internal.migrations.backfillLimitResets, { dryRun, cursor: page.continueCursor, numItems: args.numItems });
+    }
+    return { dryRun, scanned: page.page.length, filled, withResets, done: page.isDone };
   },
 });
