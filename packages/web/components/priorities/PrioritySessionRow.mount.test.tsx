@@ -132,6 +132,20 @@ test("with no goal written, its line reads No goal agreed yet beside the dashed 
   }
 }, 30_000);
 
+test("before a goal is agreed, a row whose only item is its own sleeping session says so on its goal line, and never says nothing is linked", async () => {
+  const rows = [row(5, "Huddle summon", 1, [sess("prises", "Huddle summon", "dormant", 1)], { session_run: true, session_id: SESSION })];
+  const page = await mount(<PrioritiesView rows={rows as any} history={HISTORY as any} layout="wide" />);
+  try {
+    const b = block(page.container, "pri-5");
+    const goal = b.querySelector("[data-goal-line]") as HTMLAnchorElement;
+    expect(goal.textContent).toBe("No goal agreed yet");
+    expect(goal.getAttribute("href")).toBe("/priorities/pri-5");
+    expect(b.querySelector("[data-items-empty]")).toBeNull();
+  } finally {
+    await page.unmount();
+  }
+}, 30_000);
+
 test("a priority no session runs draws no goal line", async () => {
   const page = await mount(view());
   try {
