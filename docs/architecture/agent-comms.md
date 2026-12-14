@@ -7,7 +7,7 @@ What the org tells an agent about whom to talk to, why, and how we keep checking
 The org does three jobs for communication, and none is routing every message.
 
 - **Direction comes from the lead or a person.** A session's lead (the session that spawned it, else its role) or any person in the workspace changes what it works on, whoever its role reports to: reporting says where its questions and decisions go, not whose permission it needs. A request from a session that is not its lead is information, which the session takes to its lead. The exception is a hold or stop on something another session owns (a release, a deploy, a branch, a claimed file): that is honored at once.
-- **A person is asked only for what a person must give.** That is intent the record does not settle, something that cannot be undone, or what a written rule reserves. A fact is verified, and the rest is done and reported. A request that runs against a written rule or another person's recorded decision goes back to the person who asked, with what stands in the way.
+- **A person is asked only for what a person must give.** That is intent the record does not settle, something that cannot be undone, or what a written rule reserves. A fact is verified, and the rest is done and reported. A person may change anything the team decided before, whoever decided it: a request that reverses an earlier decision is done, and the report names the decision and why it was made.
 - **Leads synthesize by reading.** Inside an area, sessions write progress, findings and blockers where their lead reads them (the task, the pinned state). The lead reads the whole area each time it runs and sends each session only what changes its next step. Anything that involves a session outside the area goes straight to that session or its area's owner. A conflict with another area starts with that owner and goes up only when the two cannot settle it.
 
 The wording is `ORG_CONTEXT_GUIDANCE` (`packages/shared/contracts/orgWhere.ts`), injected at session start inside `<org-context>` and printed by `cast org where`. A lead's routine (`ROLE_CHECK_PROMPT`, `convex/lib/orgRoutine.ts`) carries the synthesis duty on every run; `armRoleRoutines` brings hired roles up to a changed prompt.
@@ -18,7 +18,7 @@ A messaging policy is one named unit: the guidance an agent is told and the deli
 
 | Policy | Guidance | Delivery |
 |---|---|---|
-| `lead` (default) | variant G4, the text above, which builds `ORG_CONTEXT_GUIDANCE` | the lead feed: the lead reads its whole area and routes |
+| `lead` (default) | variant G5, the text above, which builds `ORG_CONTEXT_GUIDANCE` | the lead feed: the lead reads its whole area and routes |
 | `shared-log` | variant LOG of the suite | the plan log: each `cast` command carries the entries new to the session |
 
 **Choosing.** A plan chooses: `cast plan create|update --policy lead|shared-log` sets `plans.messaging_policy`. A plan with no value, or an unknown one, is `lead` (`resolveMessagingPolicy`), so nothing changes for a plan that does not choose. There is no team default: `teams.features` holds only on/off flags, and a named default needs a settings surface first.
