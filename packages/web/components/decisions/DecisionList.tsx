@@ -63,9 +63,9 @@ export type DecisionListProps = {
   publishOrder?: boolean;
 };
 
-/** A priority card is acted on only through the card (isPriorityCard): it never joins a selection, so no bulk verb reaches it. */
 const DEFAULT_TABS: ReadonlyArray<DecisionTab> = ["mine", "team", "unassigned", "escalated", "snoozed", "answered"];
 
+/** A priority card is acted on only through the card (isPriorityCard): it never joins a selection, so no bulk verb reaches it. */
 const selectableDecision = (d: SessionDecisionItem) => !isPriorityCard(d);
 
 export function DecisionList({ title, page, state, rows, tabs = DEFAULT_TABS, hideAxes = [], routeOf, renderPreview, activeItemId, savedViews, headerExtra, displayExtra, customContent, emptyMessage, compact, publishOrder }: DecisionListProps) {
