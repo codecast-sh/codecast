@@ -611,6 +611,8 @@ interface FeedPreviewMessage {
 
 interface FeedConversation extends SessionPresence {
   id: string;
+  /** The ref that reaches this row: a longer prefix when its short id is shared. */
+  short_id?: string;
   title: string;
   project_path: string | null;
   updated_at: string;
@@ -703,6 +705,7 @@ export function formatSummary(result: SummaryResult): string {
 
 interface ListConversation {
   id: string;
+  short_id?: string;
   title: string;
   subtitle: string | null;
   project_path: string | null;
@@ -730,7 +733,7 @@ export function formatListResults(result: ListResult, options: ListOptions = {})
   }
 
   for (const conv of result.conversations) {
-    const id = truncateId(conv.id);
+    const id = conv.short_id ?? truncateId(conv.id);
     const date = formatDate(conv.updated_at);
     const link = `https://codecast.sh/conversation/${conv.id}`;
 
@@ -800,7 +803,7 @@ export function formatFeedResults(result: FeedResult, options: FeedOptions = {})
         ? `owner: ${conv.owner.name || conv.owner.email}`
         : "";
     const meta = [
-      truncateId(conv.id),
+      conv.short_id ?? truncateId(conv.id),
       formatSessionPresence({ work_state: "idle", ...conv }),
       `${conv.message_count} msgs`,
       truncatePath(conv.project_path),
@@ -953,13 +956,14 @@ function changeLabel(change: string): string {
 // to === null means the session left the watched set (stopped matching the
 // --state filter, or was dismissed).
 export function formatSessionChangeLine(ch: {
-  id: string; title?: string | null; from?: string | null; to: string | null;
+  id: string; short_id?: string | null; title?: string | null; from?: string | null; to: string | null;
   is_pinned?: boolean; is_live?: boolean;
 }): string {
   const time = new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", second: "2-digit" });
+  const ref = ch.short_id || truncateId(ch.id);
   if (ch.to == null) {
     const was = String(ch.from ?? "").replace("_", " ");
-    return `${c.dim}${time}${c.reset}  ${c.gray}○${c.reset} ${c.gray}gone${c.reset}  ${c.magenta}${truncateId(ch.id)}${c.reset}  ${ch.title || "New Session"}  ${c.dim}(left the watched set${was ? ` — was ${was}` : ""})${c.reset}`;
+    return `${c.dim}${time}${c.reset}  ${c.gray}○${c.reset} ${c.gray}gone${c.reset}  ${c.magenta}${ref}${c.reset}  ${ch.title || "New Session"}  ${c.dim}(left the watched set${was ? ` — was ${was}` : ""})${c.reset}`;
   }
   const toLabel = WORK_STATE_LABEL[ch.to] ?? ch.to;
   const dot = ch.is_live ? `${c.green}●${c.reset}` : `${c.gray}○${c.reset}`;
@@ -967,7 +971,7 @@ export function formatSessionChangeLine(ch: {
   const delta = ch.from
     ? `${c.dim}(${String(ch.from).replace("_", " ")} → ${toLabel})${c.reset}`
     : `${c.cyan}(new)${c.reset}`;
-  return `${c.dim}${time}${c.reset}  ${dot} ${colorForState(ch.to)}${toLabel}${c.reset}${pin}  ${c.magenta}${truncateId(ch.id)}${c.reset}  ${ch.title || "New Session"}  ${delta}`;
+  return `${c.dim}${time}${c.reset}  ${dot} ${colorForState(ch.to)}${toLabel}${c.reset}${pin}  ${c.magenta}${ref}${c.reset}  ${ch.title || "New Session"}  ${delta}`;
 }
 
 // The rail's three dormant sections, in its order.

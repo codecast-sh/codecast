@@ -7635,13 +7635,13 @@ program
     // row's with_owner). Its change is a transition too: an agent passing a
     // wait up to its people moves nothing in work_state, which stays the
     // session's own for the agents watching it.
-    let prevRows: Record<string, { state: string; pin: string | null; owner: string | null; queued: boolean; title: string | null; session_id: string | null }> = {};
+    let prevRows: Record<string, { state: string; pin: string | null; owner: string | null; queued: boolean; title: string | null; session_id: string | null; short_id: string | null }> = {};
     let firstFrame = true;
     let seenAny = false;
-    const emit = (ev: { event: string; id: string; session_id: string | null; title: string | null; from: string | null; to: string | null; is_pinned?: boolean; is_live?: boolean; label?: string | null; with_owner?: string | null }) => {
+    const emit = (ev: { event: string; id: string; short_id?: string | null; session_id: string | null; title: string | null; from: string | null; to: string | null; is_pinned?: boolean; is_live?: boolean; label?: string | null; with_owner?: string | null }) => {
       if (options.json) console.log(JSON.stringify({ ts: new Date().toISOString(), ...ev, is_pinned: !!ev.is_pinned, is_live: !!ev.is_live, label: ev.label ?? null, with_owner: ev.with_owner ?? null }));
       // An owner-only change keeps its state, so the text line would read "x → x": JSON carries it.
-      else if (ev.event !== "transition" || ev.from !== ev.to) console.log(formatSessionChangeLine({ id: ev.id, title: ev.title, from: ev.from, to: ev.to, is_pinned: !!ev.is_pinned, is_live: !!ev.is_live }));
+      else if (ev.event !== "transition" || ev.from !== ev.to) console.log(formatSessionChangeLine({ id: ev.id, short_id: ev.short_id, title: ev.title, from: ev.from, to: ev.to, is_pinned: !!ev.is_pinned, is_live: !!ev.is_live }));
     };
     const onSessions = (sessions: any[]) => {
       if (process.env.CAST_DEBUG) process.stderr.write(`[push: ${sessions.length} sessions]\n`);
@@ -7657,17 +7657,17 @@ program
         // state it left from.
         if (s.is_killed) continue;
         const owner = s.with_owner ?? null;
-        cur[s.id] = { state: s.work_state, pin: s.thread_state_status ?? null, owner, queued: !!s.start_queued, title: s.title ?? null, session_id: s.session_id ?? null };
+        cur[s.id] = { state: s.work_state, pin: s.thread_state_status ?? null, owner, queued: !!s.start_queued, title: s.title ?? null, session_id: s.session_id ?? null, short_id: s.short_id ?? null };
         if (firstFrame) continue;
         const prev = prevRows[s.id];
         const isNew = prev === undefined;
         if (!isNew && prev.state === s.work_state && prev.owner === owner) continue; // unchanged — skip
-        emit({ event: isNew ? "new" : "transition", id: s.id, session_id: s.session_id ?? null, title: s.title ?? null, from: isNew ? null : prev.state, to: s.work_state, is_pinned: !!s.is_pinned, is_live: !!s.is_live, label: s.label ?? null, with_owner: owner });
+        emit({ event: isNew ? "new" : "transition", id: s.id, short_id: s.short_id ?? null, session_id: s.session_id ?? null, title: s.title ?? null, from: isNew ? null : prev.state, to: s.work_state, is_pinned: !!s.is_pinned, is_live: !!s.is_live, label: s.label ?? null, with_owner: owner });
       }
       if (!firstFrame) {
         for (const [id, p] of Object.entries(prevRows)) {
           if (cur[id]) continue;
-          emit({ event: "gone", id, session_id: p.session_id, title: p.title, from: p.state, to: null });
+          emit({ event: "gone", id, short_id: p.short_id, session_id: p.session_id, title: p.title, from: p.state, to: null });
         }
       }
       prevRows = cur;
@@ -7679,7 +7679,7 @@ program
             // The state that ended the wait, as the plain path reports it: a done pin parked dormant reads done.
             const to = untilStateOf(r.state, r.pin, untilStates);
             if (options.json) console.log(JSON.stringify({ ts: new Date().toISOString(), event: "until", id, session_id: r.session_id, title: r.title, to }));
-            else console.log(`${id.slice(0, 7)}  ${to.replace("_", " ")}  ${r.title ?? ""}`);
+            else console.log(`${r.short_id ?? id.slice(0, 7)}  ${to.replace("_", " ")}  ${r.title ?? ""}`);
           }
           try { stateClient.close(); } catch {}
           process.exit(0);
