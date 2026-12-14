@@ -1413,6 +1413,7 @@ http.route({
           card: body.card, // LE11: the change card the decision is about.
           // `cast decide --run`: a cast command for a person to run (commandRun.ts).
           run: typeof body.run === "string" ? body.run : undefined,
+          run_on: typeof body.run_on === "string" ? body.run_on : undefined, // `cast decide --on`: which of the person's machines runs it
           // LM5: the expectations proposal the decision settles.
           proposal: body.proposal, ...decisionImpactOf(body),
           ...(body.check === true ? { check: true } : {}), // the CLI started the card's readers (decideCheck.ts), so it waits for them
