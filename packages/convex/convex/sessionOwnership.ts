@@ -20,6 +20,7 @@ import {
   listSessionOwnerIds,
   syncPrimaryOwnerCache,
   humanStarterUser,
+  isSessionOwner,
   ownersModelOn,
   sessionOwnerFactsOf,
   type OwnerRowSnapshot,
@@ -314,9 +315,16 @@ async function reparentSessionCore(
   if (ownersModel) {
     const change = await ownersChangeFor(ctx, authUserId, conversation, args.target, targetRole);
     adopted = !!(change.adoptParent || change.detachParent || change.restoreParent);
+    // Everyone on a team session's team owns it, which the shared facts (person rows)
+    // cannot see. A person owner ends it: team and people never own a session together.
+    const teamOwners = await listSessionTeamOwnerIds(ctx, conversation._id);
+    const teamMember = teamOwners.length > 0 && await isSessionOwner(ctx, conversation._id, authUserId, conversation);
+    if (teamOwners.length > 0 && (change.add?.length || change.restore?.length || change.takeOver)) {
+      for (const tid of teamOwners) await removeSessionTeamOwnerRow(ctx, conversation._id, tid);
+    }
     const res = await writeOwnersChange(ctx, authUserId, conversation, change, {
       // The chart's drop on a role keeps its own access rule (mayFileUnderRole).
-      checkEdit: args.target.kind !== "role",
+      checkEdit: args.target.kind !== "role" && !teamMember,
       note: handoff ?? note,
       hold: args.target.kind === "role" ? args.target.hold ?? "filed" : "filed",
     });
@@ -945,7 +953,7 @@ async function ownersModelRead(ctx: { db: any }, authUserId: Id<"users">, conver
     implicit_starter,
     starter_id: facts.starter,
     role_started: !!facts.role_started,
-    can_edit: mayEditOwners(facts, String(authUserId)),
+    can_edit: mayEditOwners(facts, String(authUserId)) || await isSessionOwner(ctx, conversation._id, authUserId, conversation),
     owners_changed_at: conversation.owners_changed_at ?? null,
   };
 }
