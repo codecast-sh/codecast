@@ -14,6 +14,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { type Ctx, OWN_SCAN_READ, type Priority, type Result, correctionOut, echo, owned } from "./priorityRead";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { appendCallItems } from "./lib/priorityCallItems";
+import { cancelNextLooks, mergeSessions, wakeOnRestore } from "./prioritySessions";
 
 /** Where the person moves a priority: a position (1 = first), or one up or down from where it shows. */
 type MoveTo = number | "up" | "down";
@@ -81,11 +82,13 @@ export async function doSetAside(ctx: Ctx, viewer: Id<"users">, shortId: string,
   const now = Date.now();
   if (aside) {
     if (p.status !== "set_aside" || p.snoozed_until != null) await ctx.db.patch(p._id, { status: "set_aside", status_set_by: undefined, snoozed_until: undefined, ...UNRANKED, updated_at: now });
+    await cancelNextLooks(ctx, p);
     return echo(ctx, viewer, p._id);
   }
   if (p.status === "active") {
     if (p.snoozed_until == null) return { error: `${p.short_id} is already active` };
     await ctx.db.patch(p._id, { snoozed_until: undefined, updated_at: now });
+    await wakeOnRestore(ctx, p._id, "woke from its snooze");
     return echo(ctx, viewer, p._id);
   }
   if (p.status === "merged") return { error: `${p.short_id} is merged; only a stashed, quiet, sleeping or done priority is restored` };
@@ -93,6 +96,7 @@ export async function doSetAside(ctx: Ctx, viewer: Id<"users">, shortId: string,
   if (p.status === "quiet") {
     await ctx.db.patch(p._id, { status: "active", status_set_by: undefined, last_active_at: Math.max(p.last_active_at, now), updated_at: now });
     await settleStatus(ctx, p._id);
+    await wakeOnRestore(ctx, p._id, "restored");
     return echo(ctx, viewer, p._id);
   }
   // A done one back is the person's reopening: its path as it stands now is the baseline, and only work linked after
@@ -108,6 +112,7 @@ export async function doSetAside(ctx: Ctx, viewer: Id<"users">, shortId: string,
     person_pos: undefined, ai_rank: lastPriorityKey(await activeGroup(ctx, viewer, p.workspace)), updated_at: now,
   });
   if (!reopen) await settleStatus(ctx, p._id);
+  await wakeOnRestore(ctx, p._id, "restored");
   return echo(ctx, viewer, p._id);
 }
 
@@ -139,6 +144,8 @@ export async function doSnooze(ctx: Ctx, viewer: Id<"users">, shortId: string, u
   if (p.status !== "active") return { error: `${p.short_id} is ${p.status.replace("_", " ")}; only an active priority sleeps` };
   if (until != null && until <= Date.now()) return { error: "a snooze ends in the future" };
   await ctx.db.patch(p._id, { snoozed_until: until ?? undefined, updated_at: Date.now() });
+  if (until != null) await cancelNextLooks(ctx, p);
+  else if (p.snoozed_until != null) await wakeOnRestore(ctx, p._id, "woke from its snooze");
   return echo(ctx, viewer, p._id);
 }
 
@@ -195,6 +202,8 @@ export async function doMerge(ctx: Ctx & { scheduler: any }, viewer: Id<"users">
   await moveMergedSessionsNow(ctx, p._id, into._id);
   await moveCorrections(ctx, p._id, into._id);
   await appendCallItems(ctx, into._id, p.call_items ?? []);
+  // Its session: the plan body to the survivor's session, its own killed with its workers (prioritySessions).
+  await mergeSessions(ctx, p, into);
   return echo(ctx, viewer, into._id);
 }
 

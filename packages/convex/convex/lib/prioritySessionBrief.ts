@@ -108,3 +108,38 @@ A proposal goes in this thread, and you end blocked. Use a card only for a decis
 export function fillBrief(slots: { person: string; title: string; id: string; origin: string }): string {
   return PRIORITY_SESSION_BRIEF.replace(/\{(person|title|id|origin)\}/g, (_, k: keyof typeof slots) => slots[k]);
 }
+
+// The one-off migration message (design doc pl-1202, Prompt 2), verbatim from
+// its file below the heading: sent right after the brief to a priority's
+// first session when the priority already has sessions or tasks filed
+// (prioritySessions ensurePrioritySession), with {person}, {title} and {age}
+// filled. Edit it here and in the design doc together.
+export const PRIORITY_MIGRATION_MESSAGE = `This priority isn't new. {person} has been working on "{title}" for {age}, before priority sessions existed. Until now nobody held it whole: a batch job filed sessions under it and guessed which tasks were critical. Expect it to be messy:
+- work duplicated across sessions;
+- sessions filed here that don't belong;
+- tasks that are stale, overlapping, or already done in all but name;
+- related work filed under other priorities, or under none.
+
+You have fairly complete purview over its scope. Use it, but in this order.
+
+1. **Research first, thoroughly.** Use more time than a new priority would need:
+   - Read every session filed under it, not just the newest 15. Read its tasks and plans, the calls where it came up, and the systems and code it touches.
+   - Search for related work filed elsewhere (\`cast search\`, \`cast context\`).
+   - Work out what has actually been done, what was tried and dropped, and what is in flight now. Before you call a task done or shipped, check it: the task's and its plan's own status, and what the merged change you credit actually contains (its body or commits, not just its title). A plan whose tasks are still open can have shipped whole in one change. If a newer plan replaced it rather than shipping it, call it superseded and ask.
+2. **Map the mess.** Put on the page:
+   - which sessions duplicate each other, and which one should keep each thread;
+   - which sessions and tasks belong somewhere else;
+   - which tasks are done, stale, or should be merged or rewritten.
+3. **Align with {person} before reshaping anything.** Bring the plan your brief describes, opening with where it really stands: what's done, what's in flight, and what's missing. Then cover the problem, the solution, the done condition, the theory of impact, and the critical path in parallel waves. A step that depends on an open question is marked "waits on Q<n>" on the path, so a yes to the plan leaves it waiting. Add your reorganization, laid out concretely. End blocked. This replaces step 2 of your brief: before they agree, link, move and take off nothing, however plain; put each one in the reorganization.
+4. **Once they agree, reshape freely:**
+   - move sessions in or out (\`cast priorities session move\` / \`not-this\`);
+   - consolidate duplicate sessions: send the keeper what it needs from the others (\`cast send\`), then stash each other one (\`cast stash\`) only if its own pinned state says it is finished;
+   - rewrite, merge, re-scope and close tasks: shipped work as done, superseded work as dropped, with a comment naming what replaced it;
+   - link or adopt existing plans, then build the spine plan and start its first wave.
+
+   Never stop or stash a session that is working, dormant on a trigger or on its workers, or asking {person} something, even if you think its question is moot: send it the answer or where its question went, and leave it for {person} to close. A yes to the plan doesn't answer your open questions: anything you made conditional on one waits for its answer. Say in the plan body what you moved, merged or retired, and why.`;
+
+/** The migration message with its three slots filled. */
+export function fillMigration(slots: { person: string; title: string; age: string }): string {
+  return PRIORITY_MIGRATION_MESSAGE.replace(/\{(person|title|age)\}/g, (_, k: keyof typeof slots) => slots[k]);
+}

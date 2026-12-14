@@ -72,7 +72,8 @@ export function parseDoneAt(text: string): number {
   throw new Error(`"${text}" is not a date (2026-12-20, or 2026-12-20T15:00)`);
 }
 
-const NOTE_FROM: Record<PriorityNoteOut["source_kind"], string> = { session: "session", listener: "call", settle: "critical path" };
+// "settle" is the server's own note: the critical path completing, or a restore or merge.
+const NOTE_FROM: Record<PriorityNoteOut["source_kind"], string> = { session: "session", listener: "call", settle: "codecast" };
 
 /** One note: when, where it came from (the session, or the call line), its words, and the line it was stamped with. */
 export function formatNote(n: PriorityNoteOut, now = Date.now()): string[] {
