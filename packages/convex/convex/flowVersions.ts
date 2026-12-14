@@ -20,13 +20,17 @@
 //     parser.ts resolveFlowSource).
 //   - `runs_from = "repo"` pins a flow to its checkout's file; unset is the
 //     resolution from before the library, byte for byte (cli daemonGraph.ts).
+//   - A teammate's own copy of a flow their team keeps in the library (unset:
+//     neither in the library nor pinned to its checkout) stands in for the
+//     team's flow when its daemon runs it: such a run records the team's
+//     versions (teamLibraryFlowFor, workflow_runs.createFromCli, sd-6638).
 import { ConvexError, v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { internalMutation, mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { flowGraphAttr, flowSegmentSlugs, publishableFlowSource } from "@codecast/shared/contracts/flowPool";
-import { workspaceGrantsAccess } from "./lib/access";
+import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
 import { recordGraphVersion, type SegmentPins } from "./workflows";
 import { LIBRARY_LINE, graphOfVersion, holdsGraph, libraryVersionOf, newestOfLine, nextSeq, placeLine, versionToPin } from "./lib/runGraph";
 import { extendsFile, isExtendsPath } from "./lib/flowRoute";
@@ -126,6 +130,22 @@ async function publishedSegment(ctx: any, row: Doc<"workflows">, slug: string): 
   const pool: Doc<"workflows">[] = row.workspace ? await ctx.db.query("workflows").withIndex("by_workspace", (q: any) => q.eq("workspace", row.workspace)).collect() : [];
   const named = pool.filter((w) => w.slug === slug && w._id !== row._id && w.runs_from !== "repo").sort((a, b) => b.updated_at - a.updated_at);
   return named.find((w) => w.runs_from === "library") ?? named.find((w) => publishableFlowSource(w.source)) ?? null;
+}
+
+/**
+ * The team's library flow a teammate's own copy stands in for (sd-6638): the flow the run's team keeps in the library
+ * under the copy's slug, so a run from the copy reads what the team's own hosts read, never whatever file that machine
+ * pushed last. Null when the copy is in the library itself or pinned to its checkout (`cast flow pin <flow> --repo`),
+ * when it is not the caller's own, when the workspace is not a team the caller belongs to, and when the team keeps no
+ * such flow in its library.
+ */
+export async function teamLibraryFlowFor(ctx: any, userId: Id<"users">, rowId: Id<"workflows"> | undefined, workspace: string | undefined): Promise<Doc<"workflows"> | null> {
+  const row: Doc<"workflows"> | null = rowId ? await ctx.db.get(rowId) : null;
+  if (!row || row.runs_from || String(row.user_id) !== String(userId)) return null;
+  const ws = workspace ?? row.workspace;
+  if (parseWorkspaceKey(ws)?.type !== "team" || !(await workspaceGrantsAccess(ctx, userId, ws))) return null;
+  const named: Doc<"workflows">[] = await ctx.db.query("workflows").withIndex("by_workspace_slug", (q: any) => q.eq("workspace", ws).eq("slug", row.slug)).collect();
+  return named.filter((w) => w._id !== row._id && w.runs_from === "library").sort((a, b) => b.updated_at - a.updated_at)[0] ?? null;
 }
 
 /** Whether the row stands at a version pushed from a file. */

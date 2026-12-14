@@ -122,7 +122,13 @@ graph a draft or drops `kind=` takes it back to its owner. A row from before
 keys stays its owner's (`workflows.backfillWorkspace`). To run a teammate's
 flow, the CLI writes the row's source and each station's text under
 `~/.codecast/flows/<row id>/` at the paths the publisher's checkout held them,
-and runs that file.
+and runs that file. A run a member's daemon executes from that member's own
+copy of a flow the team keeps in its library runs the team's flow: it records
+the library's current versions, as the team's own hosts' runs do, so a machine
+that pushed an old file still runs what the team saved
+(`flowVersions.teamLibraryFlowFor`, sd-6638). A copy pinned to its checkout
+(`cast flow pin <flow> --repo` on that account) keeps its file, and a run in
+the calling process runs the graph that process chose.
 
 The web holds no parser and reads no checkout, so each checkout reports its
 repo's own flows: the session-start refresh (`stableContext.ts`,

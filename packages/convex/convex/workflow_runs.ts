@@ -33,7 +33,7 @@ import { resolveOwnerDevice } from "./devices";
 import { openRunPrice } from "./lib/trialRunPrices";
 import { isLineRunSlug, lineRouteFor } from "./workflows";
 import { recordRoutineRunGraph, recordScriptRunGraph } from "./flowLibrary";
-import { libraryOfRun, runFlowVersions } from "./flowVersions";
+import { libraryOfRun, runFlowVersions, teamLibraryFlowFor } from "./flowVersions";
 import { GATE_COMPOSES_CARDS, ingestSnapshotArgs } from "./lib/workflowGraphValidators";
 import { admitRoleRun, requeueForSweep } from "./orgLine";
 import { flowAgents, missingAgentOn } from "./lib/linePlacement";
@@ -911,12 +911,12 @@ export const createFromCli = mutation({
       }
     }
     let workflowName = args.workflow_name;
-    // A line run the daemon executes takes the problem's line version
-    // (workflows.lineRouteFor); a run in the calling process runs the graph
-    // that process already chose (cast workflow run asks for the version first).
+    // A line run the daemon executes takes the problem's line version (workflows.lineRouteFor), and a teammate's own
+    // copy of a flow its team keeps in the library takes the team's (flowVersions.teamLibraryFlowFor, sd-6638); a run
+    // in the calling process runs the graph that process already chose (cast workflow run asks for the version first).
     const route = args.detach && isLineRunSlug(args.workflow_name) ? await lineRouteFor(ctx, userId, taskRow) : null;
     if (route?.waiting) throw new Error(`${taskRow?.short_id ?? "this problem"} waits: ${route.waiting} in its team's live flow`);
-    const version = route?.workflow ?? null;
+    const version = route?.workflow ?? (args.detach ? await teamLibraryFlowFor(ctx, userId, workflowDocId, taskRow?.workspace ?? planRow?.workspace) : null);
     if (version) { workflowDocId = version._id; workflowName = version.name; }
     if (!workflowDocId) {
       const wf = await ctx.db.query("workflows")

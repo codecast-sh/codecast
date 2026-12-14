@@ -8867,6 +8867,8 @@ export default defineSchema({
     .index("by_user_id", ["user_id"])
     .index("by_team_id", ["team_id"])
     .index("by_workspace", ["workspace"])
+    // A workspace's flows of one slug: the team's library flow a teammate's run reads (flowVersions.teamLibraryFlowFor).
+    .index("by_workspace_slug", ["workspace", "slug"])
     .index("by_user_slug", ["user_id", "slug"]),
 
   // Every version of a pushed graph (line-workspace.md LW4: every save is a
