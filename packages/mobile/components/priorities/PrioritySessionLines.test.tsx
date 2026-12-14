@@ -82,6 +82,15 @@ describe("its owner's row", () => {
     expect(pushed).toEqual([`/session/${SESSION}`]);
   });
 
+  test('before a goal is agreed, its done line says so, dim, and opens the session to agree one', () => {
+    const r = render(<lines.PrioritySessionLines row={{ short_id: 'pri-1', session_run: true }} session={session('dormant')} />);
+    const [done] = byId(r.root, 'priorities-done-line-pri-1');
+    expect(textOf(done)).toBe('No goal agreed yet');
+    expect(JSON.stringify(done.findByType('Text' as any).props.style)).toContain('color:textDim');
+    press(done);
+    expect(pushed).toEqual([`/session/${SESSION}`]);
+  });
+
   test('while its session sleeps, the flag leads it (never the work\'s moon), muted, and it still opens the session', () => {
     const r = render(<lines.PrioritySessionLines row={own} session={session('dormant')} />);
     const [done] = byId(r.root, 'priorities-done-line-pri-1');

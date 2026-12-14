@@ -156,6 +156,21 @@ test("its owner's row the server sent no session id: the flag and the done condi
   }
 }, 30_000);
 
+test("before a goal is agreed, its done line says so and opens the session; with no other work it never says nothing is linked", async () => {
+  const rows = [row(5, "Huddle summon", 1, [sess("prises", "Huddle summon", "dormant", 1)], { session_run: true, session_id: SESSION })];
+  const page = await mount(<PrioritiesView rows={rows as any} history={HISTORY as any} layout="wide" />);
+  try {
+    const b = block(page.container, "pri-5");
+    const done = b.querySelector("[data-done-line]") as HTMLElement;
+    expect(done.textContent).toBe("No goal agreed yet");
+    expect(done.hasAttribute("data-done-missing")).toBe(true);
+    expect(done.getAttribute("href")).toBe(`/conversation/${SESSION}`);
+    expect(b.querySelector("[data-items-empty]")).toBeNull();
+  } finally {
+    await page.unmount();
+  }
+}, 30_000);
+
 test("a teammate reads the done condition led by a flag, and nothing of the session", async () => {
   const page = await mount(view(), EVERYONE_PATH);
   try {
