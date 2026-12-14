@@ -45,6 +45,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
+import { deleteShareFrames } from "./lib/shareFrameRows";
 import { CALL_RECORDING_URL_WINDOW_MS, FRAME_SHARE_REFUSED_WORDS, type CallRecordingStopReason, callSpeakerName, guestIdFromIdentity, guestIdentity, isGuestPresent, isRecordingActive, isRecordingFilming, recordingCooling, shareIncludesVideo } from "@codecast/shared/contracts";
 import { callRefId } from "@codecast/shared/entities";
 import { verifyApiToken } from "./apiTokens";
@@ -695,6 +696,8 @@ export async function deleteRecordingRun(ctx: any, userId: Id<"users">, recordin
     await deleteFrameShares(ctx, r._id);
     await ctx.db.delete(r._id);
   }
+  // The frames of its screen shares that fed agents were shown.
+  await deleteShareFrames(ctx, { runId: runIdOf(row) as Id<"call_recordings"> });
   const loop = await recordingLoop(ctx, runIdOf(row) as Id<"call_recordings">);
   if (loop) await ctx.db.delete(loop._id);
   await scheduleObjectDelete(ctx, runRows, { wholeRun: true });

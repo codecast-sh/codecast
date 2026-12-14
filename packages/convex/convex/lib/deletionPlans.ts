@@ -9,6 +9,7 @@
 import { CONVERSATION_ROW_TABLES, conversationRowEffects } from "./conversationRows";
 import { addCount, deleteStored, type PurgeNode } from "./purgeTree";
 import { purgeCallRecordings, deleteCallFrameShares } from "./callRecordingRuns";
+import { deleteShareFrames } from "./shareFrameRows";
 import { purgeThread } from "../threadReads";
 import { killConversation } from "../conversations";
 
@@ -158,6 +159,7 @@ function plans() {
       if (recordings === null) return "wait" as const;
       addCount(counts, "call_recordings", recordings);
       addCount(counts, "call_frame_shares", await deleteCallFrameShares(ctx, row._id));
+      addCount(counts, "call_share_frames", await deleteShareFrames(ctx, { transcriptId: row._id }));
       await deleteStored(ctx, counts, row.recording_storage_id);
     },
   };
@@ -356,6 +358,8 @@ export const LEFT_OUT: Record<string, string> = {
   // Reached through a plan's `before` work rather than a node of their own.
   call_recordings: "deleted by purgeCallRecordings in the call plan",
   call_frame_shares: "deleted by purgeCallRecordings and deleteCallFrameShares in the call plan",
+  call_share_frames: "deleted with their pictures by deleteShareFrames in the call plan",
+  call_share_feeds: "deleted by deleteShareFrames in the call plan",
   // Kept on purpose.
   data_deletions: "the record of each delete; it must outlive the data",
   access_log: "the audit log; it must outlive the data",
