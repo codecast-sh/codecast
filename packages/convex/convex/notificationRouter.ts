@@ -4,7 +4,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { bumpWindow, windowSpent } from "./ipRateLimit";
 import { sessionLabel } from "./lib/decisionRing";
-import { AGENT_NOTICE_PER_WINDOW, AGENT_NOTICE_USER_PER_WINDOW, AGENT_NOTICE_WINDOW_MS, checkAgentNotice } from "@codecast/shared/contracts";
+import { AGENT_NOTICE_PER_WINDOW, AGENT_NOTICE_USER_PER_WINDOW, AGENT_NOTICE_WINDOW_MS, checkAgentNotice } from "@codecast/shared/contracts/agentNotice";
 import { v, type ObjectType } from "convex/values";
 import { commentIdValidator } from "./lib/conversationCommentRows";
 import { enqueuePush } from "./pushRouter";

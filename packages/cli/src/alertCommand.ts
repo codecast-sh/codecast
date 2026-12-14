@@ -6,7 +6,7 @@
 // and this command prints the refusal as it came.
 
 import type { Command } from "commander";
-import { checkAgentNotice } from "@codecast/shared/contracts";
+import { checkAgentNotice } from "@codecast/shared/contracts/agentNotice";
 import { apiPost, type PublishDeps } from "./castApi.js";
 import { fmt } from "./colors.js";
 import { commandGroup } from "./commandGroupLookup.js";

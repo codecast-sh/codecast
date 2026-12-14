@@ -9,7 +9,7 @@ import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 import { performPushFlush } from "./pushRouter";
-import { AGENT_NOTICE_BODY_MAX, AGENT_NOTICE_LINK_MAX, AGENT_NOTICE_PER_WINDOW, AGENT_NOTICE_TITLE_MAX, AGENT_NOTICE_USER_PER_WINDOW } from "@codecast/shared/contracts";
+import { AGENT_NOTICE_BODY_MAX, AGENT_NOTICE_LINK_MAX, AGENT_NOTICE_PER_WINDOW, AGENT_NOTICE_TITLE_MAX, AGENT_NOTICE_USER_PER_WINDOW } from "@codecast/shared/contracts/agentNotice";
 import { agentNoticeExpoMessage } from "./notificationRouter";
 import { EXPO_PUSH_MESSAGE_MAX_BYTES, expoPushMessageBytes, utf8ByteLength } from "./lib/expoPushMessage";
 
