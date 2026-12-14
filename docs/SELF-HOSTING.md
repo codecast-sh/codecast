@@ -451,7 +451,7 @@ A `codecast://server?url=https://convex.yourdomain.com` link opens the same form
 
 Links the app copies or shares point at your server's web app, the `SITE_URL` it reports. If the screen says the server needs an update, deploy the current `packages/convex` to it.
 
-These need codecast.sh and don't work on a custom server: universal links, native passkey sign-in (passkey actions go through your web app instead), call rings and the media.codecast.sh video player.
+These need codecast.sh and don't work on a custom server: universal links, native passkey sign-in (passkey actions go through your web app instead), call rings and the media.codecast.sh video player. Live Activities need the push relay described below.
 
 To ship your own branded build instead, follow the rest of this step.
 
@@ -484,7 +484,7 @@ npx eas env:create preview --name EXPO_PUBLIC_CONVEX_URL --value "https://convex
 
 ### Push notifications on a self-hosted server
 
-Phone pushes go through Expo, and the iOS Live Activity strip goes through APNs. A deployment that serves the official app, not one you built from Step 6, can send both through codecast.sh instead: set `PUSH_RELAY_URL` to `https://convex.codecast.sh` and `PUSH_RELAY_TOKEN` to an API token of a codecast.sh account. Relayed pushes and Live Activities default to the event, project and status, with no session words. `PUSH_RELAY_FULL_CONTENT=1` sends full session text in both. Live Activity content-state is not encrypted because the widget renders it directly. Without both relay variables, pushes and Live Activities keep their existing direct delivery.
+Phone pushes go through Expo, and the iOS Live Activity strip goes through APNs. A deployment that serves the official app, not one you built from Step 6, can send both through codecast.sh instead: set `PUSH_RELAY_URL` to `https://convex.codecast.sh` and `PUSH_RELAY_TOKEN` to an API token of a codecast.sh account. Relayed pushes and Live Activities default to the event, project and status, with no session words. `PUSH_RELAY_FULL_CONTENT=1` sends full session text in both. Neither is encrypted on the way through the relay: Live Activity content-state reaches the phone as the Lock Screen shows it, so the stripped default matters. The relay accepts production Live Activity tokens only. Sandbox sends are skipped without clearing the token. Without both relay variables, pushes and Live Activities keep their existing direct delivery.
 
 The relay rejects incoming huddle, missed huddle and guest-waiting notifications in both stripped and full-content modes. iOS CallKit rings always use direct APNs and require separate configuration. They are not relayed.
 
