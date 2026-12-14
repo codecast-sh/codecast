@@ -877,6 +877,15 @@ export function formatFeedResults(result: FeedResult, options: FeedOptions = {})
   return lines.join("\n");
 }
 
+export type QueuedResumeRow = { machine: string; queued_at: string; picked_up: boolean };
+
+/** A move in flight, as `cast sessions <id>` says it: queued is not failed. */
+export function queuedResumeWords(q: QueuedResumeRow): string {
+  return q.picked_up
+    ? `${q.machine} picked up the move and is starting it`
+    : `move to ${q.machine} queued ${formatRelativeTime(q.queued_at)}: it starts there once ${q.machine} picks it up`;
+}
+
 interface MonitorSession {
   id: string;
   /** The ref that reaches this row: a longer prefix when its short id is shared. */
@@ -906,6 +915,8 @@ interface MonitorSession {
   thread_state_status?: string | null;
   last_user_message: string | null;
   label?: string | null;
+  /** A resume its machine has not run yet (a move in flight); on rows named by id only. */
+  resume_queued?: QueuedResumeRow;
   active_plan: { short_id: string; title: string } | null;
   active_task: { short_id: string; title: string } | null;
   /** Second-party ownership: who RUNS it (when not the caller) / who OWNS it. */
@@ -1072,6 +1083,7 @@ export function formatMonitor(result: MonitorResult, options: MonitorOptions = {
     // Label chip is redundant inside a --by-label group header.
     const labelChip = s.label && !options.groupByLabel ? `  ${c.cyan}#${s.label}${c.reset}` : "";
     lines.push(`   ${c.dim}${metaBits}${c.reset}${labelChip}`);
+    if (s.resume_queued) lines.push(`   ${c.yellow}⇢ ${queuedResumeWords(s.resume_queued)}${c.reset}`);
 
     const ctx = s.active_plan
       ? `${c.cyan}${s.active_plan.short_id}${c.reset} ${s.active_plan.title}`
