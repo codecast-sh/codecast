@@ -181,6 +181,7 @@ import { stageTextAlert } from "./lib/textRail";
 import { focusHolds } from "./lib/priorityFocus";
 import { prioritySessionHideRefusal, schedulePrioritySessionPin } from "./prioritySessions";
 import { killRetires } from "./lib/prioritySessionRow";
+import { queuedResumeFor } from "./lib/queuedResume";
 export { generateShareToken, isNonEmptyMessage };
 
 // Single relevance-ranked search-index lookup shared by every message-search
@@ -1625,12 +1626,12 @@ export const createConversation = mutation({
       }
     }
 
-    // A subagent shares as its parent does; a fork (parent_message_uuid) and a
-    // top-level session resolve from their own path.
+    // A subagent shares as its parent does; a fork (parent_message_uuid) and a top-level session resolve from their own path. One with
+    // no folder yet takes no team: args.team_id is the caller's active team, and its folder decides once stamped (setProjectPath).
     const subagentParent = parentConversationId && !args.parent_message_uuid ? await ctx.db.get(parentConversationId) : null;
     const { team_id: resolvedTeamId, is_private: isPrivate, auto_shared: autoShared, team_visibility: inheritedTeamVisibility } =
       inheritedChildPrivacy(subagentParent, args.user_id) ??
-      (await resolveCreationPrivacy(ctx, args.user_id, conversationPath, args.team_id as Id<"teams"> | undefined, startedAt, args.git_remote_url));
+      (await resolveCreationPrivacy(ctx, args.user_id, conversationPath, conversationPath || args.git_remote_url ? (args.team_id as Id<"teams"> | undefined) : undefined, startedAt, args.git_remote_url));
 
     const conversationId = await ctx.db.insert("conversations", {
       user_id: args.user_id,
@@ -11429,14 +11430,13 @@ export const inboxForCLI = query({
       // Only a view that lists dormant rows reads their wakes.
       railActivity: !stateFilter || stateFilter === "dormant" ? await dormantRailActivities(ctx, sessions, now, String(userId)) : undefined,
     });
-    // A person's newest turn (schema last_person_turn_at) on the rows named by
-    // id: a Ship run reads it off its subject's row to see a person take the
-    // subject over (cli workflow/subjectPark.ts). It stays off the inbox row,
-    // which every window syncs (INBOX_ROW_FIELDS).
+    // On rows named by id only, kept off the inbox row every window syncs (INBOX_ROW_FIELDS): a person's newest turn (a Ship
+    // run sees a person take its subject over, cli workflow/subjectPark.ts) and a move its machine has not run (lib/queuedResume.ts).
     for (const r of rows) {
       if (!requestedIds.has(String(r.id))) continue;
       const conv = await ctx.db.get(r.id as Id<"conversations">);
       r.last_person_turn_at = conv?.last_person_turn_at ?? null;
+      if (conv) r.resume_queued = await queuedResumeFor(ctx, conv, now);
     }
     // Rows under the cluster cut: listed (and tallied above) under -a, omitted
     // otherwise — either way the figure is the same fold count.

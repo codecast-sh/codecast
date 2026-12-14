@@ -119,6 +119,7 @@ import {
   WorkspaceUnresolved,
   otherWorkspacesWith,
   elsewhereHint,
+  noTeamMessage,
   type Workspace,
 } from "./resolveWorkspace.js";
 import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
@@ -15220,7 +15221,7 @@ chat
   .action(async (options: any) => {
     // A read may default: resolved here rather than server-side so the CLI and
     // the web app answer "which workspace" from the same canonical pointer.
-    const ws = await sessionWorkspace(options.team);
+    const ws = await chatReadWorkspace(options.team);
     await requireWorkspaceFeature(ws, "chat");
     const result = await chatReadPost("/cli/chat/channels", workspaceArgs(ws));
     if (options.json) {
@@ -15308,9 +15309,8 @@ chat
   .option("--team <name|id>", "Team whose #names resolve (default: this session's team, else your active team)")
   .option("--json", "Machine-readable output")
   .action(async (channel: string, agents: string[], options: any) => {
-    const ws = await sessionWorkspace(options.team);
     const result = await cliPost("/cli/chat/add-agents", {
-      channel_id: await resolveChatChannelId(channel, workspaceArgs(ws).team_id),
+      channel_id: await resolveChatChannelId(channel, await chatTeamFor(options.team, channel)),
       refs: agents.map(chatAgentRef),
     });
     if (options.json) {
@@ -15328,9 +15328,8 @@ chat
   .argument("<agent>", "@handle, or-N, a session short id, or this")
   .option("--team <name|id>", "Team whose #names resolve (default: this session's team, else your active team)")
   .action(async (channel: string, agent: string, options: any) => {
-    const ws = await sessionWorkspace(options.team);
     const result = await cliPost("/cli/chat/remove-agent", {
-      channel_id: await resolveChatChannelId(channel, workspaceArgs(ws).team_id),
+      channel_id: await resolveChatChannelId(channel, await chatTeamFor(options.team, channel)),
       ref: chatAgentRef(agent),
     });
     console.log(result.removed
@@ -15362,7 +15361,7 @@ chat
       console.error("Name what to read: cast chat read --channel <#name|@person|id>, or cast chat read --thread <root_id> for one thread");
       process.exit(1);
     }
-    const teamId = workspaceArgs(await sessionWorkspace(options.team)).team_id;
+    const teamId = await chatTeamFor(options.team, options.channel);
     if (options.channel.startsWith("@")) {
       // From inside a session, @person opens the session's own room with them,
       // unless its person let their sessions read their DMs (Settings, Agents):
@@ -15521,7 +15520,7 @@ chat
   .option("--team <name|id>", "Team whose #names and people resolve (default: this session's team, else your active team)")
   .option("--json", "Machine-readable output")
   .action(async (text: string, options: any) => {
-    const channelId = await resolveChatChannelId(options.channel, workspaceArgs(await sessionWorkspace(options.team)).team_id);
+    const channelId = await resolveChatChannelId(options.channel, await chatTeamFor(options.team, options.channel));
     await sendChatLine(channelId, text ?? "", options);
   });
 
@@ -15534,7 +15533,8 @@ chat
   .option("--team <name|id>", "Team the people are in (default: this session's team, else your active team)")
   .option("--json", "Machine-readable output")
   .action(async (people: string, text: string, options: any) => {
-    const room = await openChatDm(people, workspaceArgs(await sessionWorkspace(options.team)).team_id);
+    const handles = people.split(",").map((h) => `@${h.trim().replace(/^@/, "")}`).join(",");
+    const room = await openChatDm(people, await chatTeamFor(options.team, handles));
     if (!options.json) console.log(`${c.dim}to ${room.with.join(", ")}${c.reset}`);
     await sendChatLine(room.channel_id, text ?? "", options);
     const ref = people.split(",").map((h) => `@${h.trim().replace(/^@/, "")}`).join(",");
@@ -15616,7 +15616,7 @@ chat
   .action(async (query: string, options: any) => {
     // Scoped by the same canonical pointer as every other read, rather than by
     // whatever the server happens to think your active team is.
-    const ws = await sessionWorkspace(options.team);
+    const ws = await chatReadWorkspace(options.team);
     await requireWorkspaceFeature(ws, "chat");
     const result = await chatReadPost("/cli/chat/search", {
       q: query,
@@ -17200,10 +17200,43 @@ async function requireOrgFeatureHook(_group: Command, actionCommand: Command): P
   await requireWorkspaceFeature(await sessionWorkspace(typeof team === "string" ? team : undefined), "org");
 }
 
-/** Workspace for an org, role, anchor or chat read: --team, else the calling session's team, else the pointer (sessionTeamStamp). */
+/** Workspace for an org, role or anchor read: --team, else the calling session's own workspace (its team, or personal), else the pointer (sessionTeamStamp). */
 async function sessionWorkspace(team?: string) { return readWorkspace(team, team ? null : await sessionTeamStamp(tryCliPost, callingSession())); }
-/** The same default for a create or reset: --team, else the calling session's team, else the pointer. */
-async function sessionWriteWorkspace(team?: string, opts?: { teamRequired?: boolean }) { return writeWorkspace(team ?? workspaceArgs(await sessionWorkspace()).team_id, opts); }
+/** The same default for a create or reset. A personal session creates in personal, and a team-only create there names no team. */
+async function sessionWriteWorkspace(team?: string, opts: { teamRequired?: boolean } = {}): Promise<Workspace> {
+  if (team) return writeWorkspace(team, opts);
+  const ws = await sessionWorkspace();
+  if (ws.kind === "team") return writeWorkspace(ws.teamId, opts);
+  if (opts.teamRequired) {
+    console.error(noTeamMessage(await workspaceRoster()));
+    process.exit(1);
+  }
+  return ws;
+}
+/** Workspace for a chat read that names no room (channels, search). A personal session's workspace has no chat, so there it reads the pointer's team. */
+async function chatReadWorkspace(team?: string) {
+  const stamp = team ? null : await sessionTeamStamp(tryCliPost, callingSession());
+  return readWorkspace(team, stamp === "personal" ? null : stamp);
+}
+/** The team a chat command naming a room (`#name`, `@people`, an id) resolves it in: --team, else the session's team;
+ *  from a personal session, the one team holding what it names (chatTeam.ts); else the pointer. */
+async function chatTeamFor(team: string | undefined, ref: string): Promise<string | undefined> {
+  if (team) return workspaceArgs(await readWorkspace(team)).team_id;
+  const stamp = await sessionTeamStamp(tryCliPost, callingSession());
+  if (stamp === "personal") {
+    const { teamHoldingChatRef } = await import("./chatTeam.js");
+    const held = await teamHoldingChatRef(await workspaceRoster(), ref, {
+      channels: async (teamId) => (await cliPost("/cli/chat/channels", { team_id: teamId }, { throwOnError: true }))?.channels ?? [],
+      people: async (teamId) => (await cliPost("/cli/chat/people", { team_id: teamId }, { throwOnError: true }))?.people ?? [],
+    });
+    if (held && "error" in held) {
+      console.error(held.error);
+      process.exit(1);
+    }
+    if (held) return held.teamId;
+  }
+  return workspaceArgs(await readWorkspace(undefined, stamp === "personal" ? null : stamp)).team_id;
+}
 
 /** Workspace for a READ. Defaults through the canonical pointer. */
 async function readWorkspace(explicitTeam?: string, sessionStamp?: string | null): Promise<Workspace> {
