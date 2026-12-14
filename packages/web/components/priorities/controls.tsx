@@ -18,7 +18,8 @@ import {
 } from "../ui/dropdown-menu";
 import { SwitchReview, type SwitchLedger } from "../consequential/ConsequentialSwitch";
 import { usePriorities, usePriorityWrites } from "../../hooks/usePriorities";
-import { priorityHref, rankProvenance, snoozePresets, type PriorityWrites } from "../../lib/priorities";
+import { priorityHref, rankProvenance, type PriorityWrites } from "../../lib/priorities";
+import { snoozeChoices } from "@codecast/shared/contracts/snooze";
 import { itemsOf } from "../../lib/priorityList";
 import { isSleeping } from "../../lib/priorityFilters";
 import { openPrioritySession } from "../../lib/openPrioritySession";
@@ -155,20 +156,20 @@ export function RowAct({ label, act, icon, onClick, className }: { label: string
   );
 }
 
-/** Snooze's presets, each a wake time from the moment the menu opens. */
+/** Snooze's choices (shared contracts snooze), each a wake time from the moment the menu opens. */
 function SnoozeItems({ onPick }: { onPick: (until: number) => void }) {
-  // The menu's content mounts when it opens: the presets count from then.
+  // The menu's content mounts when it opens: the choices count from then.
   const [now] = useState(() => Date.now());
   return (
     <>
-      {snoozePresets(now).map((p) => (
+      {snoozeChoices(now).map((p) => (
         <DropdownMenuItem key={p.key} data-snooze={p.key} onSelect={() => onPick(p.until)}>{p.label}</DropdownMenuItem>
       ))}
     </>
   );
 }
 
-/** The hover Snooze: a small menu of presets, its label mounted with the menu on first hover (LazyMenu `label`). A priority's or a session's. */
+/** The hover Snooze: a small menu of presets, its label mounted with the menu on first hover (LazyMenu `label`). A priority's, a session's or a decision's. */
 export function SnoozeButton({ onPick }: { onPick: (until: number) => void }) {
   return (
     <span className="inline-flex" onClick={stop} onKeyDown={stop}>

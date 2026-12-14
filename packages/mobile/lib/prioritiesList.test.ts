@@ -247,13 +247,13 @@ describe('the menus press web\'s writes', () => {
     expect(priorityMenu(row(), [row()], recorder().writes, noUi, NOW).items.map((i) => i.label)).not.toContain('Merge into…');
   });
 
-  it("Snooze… offers web's presets, each snoozing until its time", () => {
+  it("Snooze… offers the shared choices, each snoozing until its time", () => {
     const { calls, writes } = recorder();
     const at = new Date(2026, 11, 12, 15, 0).getTime(); // a Saturday afternoon
     const items = snoozeItems(row(), writes, at);
-    expect(items.map((i) => i.label)).toEqual(['Tomorrow', 'Next Monday', 'In 2 weeks', 'Next month']);
+    expect(items.map((i) => i.label)).toEqual(['1 day', '3 days', '1 week', '1 month']);
     items[0].onPress();
-    expect(calls).toEqual([['snooze', 'pri-7', new Date(2026, 11, 13, 9, 0).getTime()]]);
+    expect(calls).toEqual([['snooze', 'pri-7', new Date(2026, 11, 13, 15, 0).getTime()]]);
   });
 
   it('a row says when a sleeping one wakes, and where a past one stands; an open one says nothing', () => {
@@ -560,9 +560,9 @@ describe("an item's own actions (web's hover cluster) and Clear finished", () =>
     expect(calls).toEqual([['stashSession', 'conv-b'], ['closeSession', 'conv-b']]);
     const at = new Date(2026, 11, 12, 15, 0).getTime();
     const presets = sessionSnoozeItems('conv-b', st, at);
-    expect(presets.map((i) => i.label)).toEqual(['Tomorrow', 'Next Monday', 'In 2 weeks', 'Next month']);
+    expect(presets.map((i) => i.label)).toEqual(['1 day', '3 days', '1 week', '1 month']);
     presets[0].onPress();
-    expect(calls.at(-1)).toEqual(['snoozeSession', 'conv-b', new Date(2026, 11, 13, 9, 0).getTime()]);
+    expect(calls.at(-1)).toEqual(['snoozeSession', 'conv-b', new Date(2026, 11, 13, 15, 0).getTime()]);
   });
 
   it("a stashed session has no Stash; a teammate's session has no actions, even on the viewer's priority", () => {

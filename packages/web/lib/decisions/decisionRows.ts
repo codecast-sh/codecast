@@ -8,7 +8,7 @@ import { byImpact } from "@codecast/shared/contracts/decisionImpact";
 import type { SessionDecisionItem } from "../../store/inboxStore";
 
 type Row = Pick<SessionDecisionItem, "_id" | "status" | "blocking" | "created_at" | "category" | "workflow_run_id" | "gate_node_id" | "task_id" | "trial" | "card"
-  | "holder" | "passed_to" | "asked_user_ids" | "user_id" | "escalated" | "area_project_id" | "source_flow" | "problem_severity" | "problem_findings" | "problem_reach" | "resolved_at" | "impact">;
+  | "holder" | "passed_to" | "asked_user_ids" | "user_id" | "escalated" | "area_project_id" | "source_flow" | "problem_severity" | "problem_findings" | "problem_reach" | "resolved_at" | "impact" | "snoozed_until">;
 
 export type DecisionOwner = DecisionOwnerRef;
 
@@ -49,9 +49,9 @@ export const SESSION_SOURCE = "session";
 export const FLOW_SOURCE = "flows";
 export const decisionSourceOf = (d: Pick<Row, "source_flow" | "workflow_run_id">): string => d.source_flow ?? (d.workflow_run_id ? "A flow" : SESSION_SOURCE);
 
-export type DecisionTab = "mine" | "team" | "unassigned" | "escalated" | "answered";
-export const DECISION_TABS: readonly DecisionTab[] = ["mine", "team", "unassigned", "escalated", "answered"];
-export const DECISION_TAB_LABEL: Record<DecisionTab, string> = { mine: "Mine", team: "Team", unassigned: "Unassigned", escalated: "Escalated", answered: "Answered" };
+export type DecisionTab = "mine" | "team" | "unassigned" | "escalated" | "snoozed" | "answered";
+export const DECISION_TABS: readonly DecisionTab[] = ["mine", "team", "unassigned", "escalated", "snoozed", "answered"];
+export const DECISION_TAB_LABEL: Record<DecisionTab, string> = { mine: "Mine", team: "Team", unassigned: "Unassigned", escalated: "Escalated", snoozed: "Snoozed", answered: "Answered" };
 
 export type DecisionAxis = "owner" | "area" | "kind" | "source" | "category";
 export const DECISION_AXES: readonly DecisionAxis[] = ["owner", "area", "kind", "source", "category"];
@@ -116,14 +116,16 @@ export function viewFields(view: DecisionView): Record<string, string> {
 export function inTab(d: Row, tab: DecisionTab, me: string | null): boolean {
   if (tab === "answered") return d.status === "answered" || d.status === "dismissed";
   if (!isOpen(d)) return false;
-  if (tab === "mine") return ownedBy(d, me);
+  // The viewer's snooze takes it out of Mine until it wakes; Snoozed holds it meanwhile.
+  if (tab === "snoozed") return !!d.snoozed_until;
+  if (tab === "mine") return ownedBy(d, me) && !d.snoozed_until;
   if (tab === "unassigned") return !decisionOwner(d);
   if (tab === "escalated") return isEscalated(d);
   return true;
 }
 
 export function tabCounts(rows: ReadonlyArray<Row>, me: string | null): Record<DecisionTab, number> {
-  const out = { mine: 0, team: 0, unassigned: 0, escalated: 0, answered: 0 } as Record<DecisionTab, number>;
+  const out = { mine: 0, team: 0, unassigned: 0, escalated: 0, snoozed: 0, answered: 0 } as Record<DecisionTab, number>;
   for (const d of rows) for (const t of DECISION_TABS) if (inTab(d, t, me)) out[t]++;
   return out;
 }

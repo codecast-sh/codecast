@@ -241,7 +241,7 @@ describe('ItemList', () => {
     ]);
     // Snooze… opens the presets as a second sheet; a preset snoozes the session's conversation.
     sheetItems[0][0].onPress();
-    expect(sheets[3].labels).toEqual(['Tomorrow', 'Next Monday', 'In 2 weeks', 'Next month']);
+    expect(sheets[3].labels).toEqual(['1 day', '3 days', '1 week', '1 month']);
     sheetItems[3][0].onPress();
     sheetItems[1][0].onPress();
     expect(stored.map((c) => c.slice(0, 2))).toEqual([['snoozeSession', 'conv-w'], ['closeTask', 'ct-1']]);

@@ -5940,6 +5940,9 @@ export default defineSchema({
     // When status last changed: the recently handled reads take a window of
     // done rows by index instead of every row a person was ever asked.
     status_at: v.optional(v.number()),
+    // This person snoozed it (sessionDecisions.snooze): out of their queue, count, bell and digest until then, when
+    // wakeSnoozed clears it. Readers also compare it with now, so a late wake never keeps it hidden.
+    snoozed_until: v.optional(v.number()),
   })
     .index("by_user_status", ["user_id", "status"])
     .index("by_user_status_at", ["user_id", "status", "status_at"])
