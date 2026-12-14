@@ -192,8 +192,7 @@ const ItemRow = memo(function ItemRow({ item, now, owner, kbFocus, focused, quie
           {!dated && <span className="flex h-5 w-4 shrink-0 items-center justify-center"><ItemMark item={item} /></span>}
           <span className="flex min-w-0 flex-1 items-baseline gap-x-2">
             <ItemTitle item={item} quiet={quiet} />
-            {/* A narrow list gives an age's width to the title; a plan keeps its progress. */}
-            <span data-item-meta className={cn("ml-auto shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim", item.kind !== "plan" && "[@container(max-width:40rem)]:hidden")}>{dated && item.kind !== "plan" ? null : itemMeta(item, now)}</span>
+            <span data-item-meta className="ml-auto shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{dated && item.kind !== "plan" ? null : itemMeta(item, now)}</span>
           </span>
           {/* A shipping change's line under the title, the rail's own under-line, its ↳ centred under the mark. */}
           {shipping && item.kind === "session" && <span data-item-shipping className="-ml-0.5 flex min-w-0 basis-full"><ShippingStatus activity={shipping} /></span>}

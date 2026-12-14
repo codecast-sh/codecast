@@ -54,6 +54,7 @@ import { EntityIdPill } from "./EntityIdPill";
 import { TranscriptTurnList } from "./calls/TranscriptTurns";
 import { groupTurns } from "./calls/transcriptTurnModel";
 import { firstName, fmtCallLength } from "./calls/speakers";
+import { isCallLive } from "@codecast/shared/contracts";
 import { CallMomentFrame } from "./calls/CallMomentFrame";
 import { ProviderIcon, SOURCE_PROVIDER_LABEL, SOURCE_STATE, sourceFacts } from "./ops/parts";
 import { ReplayMomentEmbed } from "./ops/ReplayMomentEmbed";
@@ -204,10 +205,10 @@ export function CardMetaLine({ type, entity }: { type: EntityType; entity: any }
       push(<DiffStat additions={entity.insertions} deletions={entity.deletions} files={entity.files_changed} />, "stat");
     }
   } else if (type === "call") {
-    const live = entity.status === "live";
+    const live = isCallLive(entity);
     push(
       <span className={`whitespace-nowrap font-medium ${live ? "text-sol-green" : "text-sol-text-muted"}`}>
-        {live ? "Live" : fmtCallLength(entity.started_at, entity.ended_at)}
+        {live ? "Live" : fmtCallLength(entity)}
       </span>,
       "state",
     );
@@ -883,7 +884,7 @@ export function EntityObjectCard({ refId, count, unresolved }: {
         title: title ?? <span className="font-mono text-sol-text-dim">{rawId}</span>,
         meta: entity ? <CardMetaLine type={type} entity={entity} /> : undefined,
         timeAgo: relativeTime(entity?.updated_at ?? entity?.timestamp ?? entity?.started_at),
-        live: (isSession && entity?.status === "active") || (type === "trigger" && entity?.status === "running") || (type === "call" && entity?.status === "live"),
+        live: (isSession && entity?.status === "active") || (type === "trigger" && entity?.status === "running") || (type === "call" && !!entity && isCallLive(entity)),
       }}
       snippet={entity ? <CardSnippet type={type} entity={entity} compact={count > 1} /> : undefined}
       detail={entity ? <CardDetail type={type} entity={entity} /> : null}

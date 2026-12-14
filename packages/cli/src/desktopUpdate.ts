@@ -113,6 +113,13 @@ export function shouldRelaunch(before: { running: boolean; installed: boolean })
 // daemon of the user (it cannot name the machine it runs on: the shell bridge
 // is exactly what is dead on the builds it rescues), so a second Mac that is
 // already current must not have its app quit and rewritten for nothing.
+// Whether to open the app after a swap. Only when it was running before, or
+// this run put it on a Mac that had none: an app the person quit stays quit,
+// or a machine they silenced (a home server) starts making sound again.
+export function shouldRelaunch(before: { running: boolean; installed: boolean }): boolean {
+  return before.running || !before.installed;
+}
+
 export function wantsReinstall(opts: { force?: boolean; reinstall?: boolean }): boolean {
   return opts.force === true && opts.reinstall !== false;
 }
