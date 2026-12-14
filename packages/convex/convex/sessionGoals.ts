@@ -114,6 +114,7 @@ export async function performSetGoal(ctx: MutationCtx, userId: Id<"users">, conv
   await enqueuePendingMessage(ctx, conv, userId, {
     content: formatGoalMessage({ kind: "start", round: 0, of: GOAL_MAX_ROUNDS, objective: text }),
     origin: "scheduler",
+    personAct: true,
     client_id: loopClientId(key, "start"),
   });
   const previous = await readSessionGoal(ctx, conv._id);
