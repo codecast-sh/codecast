@@ -16302,6 +16302,12 @@ async function checkForInteractivePrompt(
       log(`Session ${sessionId.slice(0, 8)} is at its agent's login screen; no card`);
       return;
     }
+    // Claude Code's bypass-permissions warning is a launch dialog, not a
+    // question: delivery answers it as the launch path does.
+    if (isClaudeBypassWarning(paneContent, true)) {
+      log(`Session ${sessionId.slice(0, 8)} is at the bypass-permissions warning; no card`);
+      return;
+    }
     // Codex's update menu is the agent's own startup banner, not a question.
     // A card for it held every message behind it, and its first option runs a
     // global package install. Escape skips it, as ensureTmuxReady does.
@@ -18233,7 +18239,10 @@ export async function ensureTmuxReady(target: string, agentType?: AgentClientId,
       if (inspectPane) throw new Error(`AGENT_STDIN_NOT_READY: terminal capture failed: ${String(err)}`);
       throw new Error(`AGENT_CAPTURE_FAILED: ${err instanceof Error ? err.message : String(err)}`);
     }
-    inspectPane?.(stdout);
+    // The bypass-permissions warning is answered below, so it is not held as a
+    // question. Only a bypass-mode launch draws it. The guard before each paste
+    // still refuses a pane showing it.
+    if (!(state === "trust" && isClaudeBypassWarning(stdout, true))) inspectPane?.(stdout);
 
     // Claude Code's armed automatic continue sits under a live composer, so the
     // pane reads idle, but a message for the session must cancel the wait first
@@ -27112,6 +27121,10 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
             continue;
           }
           if (!parsePollMessage(content) && isAgentLoginScreen(paneContent)) throw signedOutError(agentType, holdScreen(paneContent));
+          if (!parsePollMessage(content) && isClaudeBypassWarning(paneContent, true)) {
+            await acceptTrustPrompt(tmuxSession);
+            continue;
+          }
           if (!parsePollMessage(content) && parseInteractivePrompt(paneContent, true)) {
             throw new InputBlockedError("terminal is waiting for a human answer");
           }
