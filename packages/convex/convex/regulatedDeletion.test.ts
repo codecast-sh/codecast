@@ -9,6 +9,7 @@ import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { artifactPlan, callPlan, conversationRowPlan, LEFT_OUT, teamDeletionSteps } from "./lib/deletionPlans";
 import type { PurgeNode } from "./lib/purgeTree";
+import { CONVERSATION_ROW_TABLES } from "./lib/conversationRows";
 import { DELETION_PASS_BUDGET } from "./regulatedDeletion";
 
 setDefaultTimeout(240_000);
@@ -160,6 +161,8 @@ describe("coverage map", () => {
     conversationRowPlan().forEach(walkSession);
     // A note to a priority's session copies the line it came from (lib/priorityNotes).
     expect(fromSession.has("priority_notes")).toBe(true);
+    // And the ordinary session delete (sessionDelete purgeConversationRows) reaches each of them the same way: one list, so the two paths agree.
+    expect([...fromSession].filter((table) => !CONVERSATION_ROW_TABLES.some(([t, , f]) => t === table && f === "source_conversation_id"))).toEqual([]);
   });
 
   test("a table that copies a call's lines under source_transcript_id is reached from the call's plan", () => {

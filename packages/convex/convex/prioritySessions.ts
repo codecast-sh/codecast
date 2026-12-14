@@ -314,7 +314,10 @@ export async function sessionFieldsFor(ctx: Ctx, p: Priority, now: number): Prom
     };
   }
   const notes = await listPriorityNotes(ctx, p._id, { since: p.notes_seen_at, limit: NOTES_SHOWN });
-  const more = notes.length === NOTES_SHOWN ? (await listPriorityNotes(ctx, p._id, { since: notes[notes.length - 1].created_at, limit: NOTES_MORE_COUNTED })).length : 0;
+  // Notes told together (one listener reply) share a created_at, and the seen mark is a time: a cap falling inside such a group shows the whole group, or marking the shown ones read would skip the rest.
+  const last = notes.length === NOTES_SHOWN ? notes[notes.length - 1].created_at : null;
+  if (last != null) notes.push(...(await listPriorityNotes(ctx, p._id, { at: last, limit: NOTES_MORE_COUNTED })).filter((n) => !notes.some((s) => s._id === n._id)));
+  const more = last != null ? (await listPriorityNotes(ctx, p._id, { since: last, limit: NOTES_MORE_COUNTED })).length : 0;
   const shortOf = new Map<string, string>();
   for (const n of notes) {
     if (!n.source_conversation_id || shortOf.has(String(n.source_conversation_id))) continue;
