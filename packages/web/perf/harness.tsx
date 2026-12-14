@@ -265,7 +265,11 @@ const ME = "user_perf";
 // row out of the inbox a month after it was written. /priorities keeps the
 // fixed date for the sessions it does not link (prioritiesHarness), which its
 // counts were taken with.
-const now = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+// The hour before the current one: recent enough for every recency window, and
+// every seeded heartbeat at least an hour old wherever in the hour a run starts.
+// Anchored to the current hour itself, a run in its first minutes saw the active
+// sessions as live and drew 57 inbox cards instead of 51.
+const now = Math.floor(Date.now() / 3_600_000) * 3_600_000 - 3_600_000;
 const PRIORITIES_SESSIONS_AT = Date.UTC(2026, 10, 7, 12);
 export const convId = (i: number) => `jx7${String(i).padStart(29, "0")}`;
 
