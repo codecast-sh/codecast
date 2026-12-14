@@ -7,7 +7,9 @@
 // whole title, wrapping when it does not fit (no day strip: a phone's width goes to the title), and
 // its ⋯, then every open item (its sessions, plans and critical tasks, best
 // first: components/priorities/Items), and one fold line, "4 done, 6 low priority". Each item line opens its
-// native screen.
+// native screen. On its owner's row of a priority its own session runs, the
+// title opens that session's screen, and its open card and done condition sit
+// between the title and the work (components/priorities/PrioritySessionLines).
 // Each group ends in its "Sleeping n" fold (snoozed, each saying when it
 // wakes; it wakes on time, hooks/usePriorityList) and its "Stashed n" fold
 // (stashed, and quiet ones idle since a date), and under every section
@@ -39,7 +41,7 @@ import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useActiveWorkspaceKey } from '@codecast/web/hooks/useWorkspaceCollection';
 import { linkedSessionIds, usePriorityLiveStates } from '@codecast/web/hooks/usePriorityModels';
-import { LIST_DAYS, buildModels, finishedSessions, lastDays, type PriorityModel } from '@codecast/web/lib/priorityList';
+import { LIST_DAYS, buildModels, finishedSessions, lastDays, workModel, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { nextPassLabel } from '@codecast/web/lib/priorities';
 import { buildSections, pageControls, sectionItems, showsFaces, visibleCount, type SectionItem } from '@codecast/web/lib/prioritySections';
 import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, kindsOfModels, ownByDefault, pageRows, peopleOf } from '@codecast/web/lib/priorityFilters';
@@ -48,11 +50,12 @@ import { activeUnder, helpingOn, visibleItems } from '@codecast/web/lib/priority
 import { usePriorityFolds } from '@codecast/web/hooks/usePriorityFolds';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { PriorityFiltersProvider, usePriorityFiltersState, usePriorityList, usePrioritiesView } from '@/hooks/usePriorityList';
-import { CLEAR_ALL_FILTERS, hiddenByFiltersText, rowBadge } from '@/lib/prioritiesList';
+import { CLEAR_ALL_FILTERS, hiddenByFiltersText, priorityTitleRoute, rowBadge } from '@/lib/prioritiesList';
 import { SessionStatusMark } from '@/components/marks';
 import { ObjectMissing, objectStyles } from '@/components/objects/ObjectParts';
 import { More, PendingMark, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';
 import { ItemList } from '@/components/priorities/Items';
+import { PrioritySessionLines } from '@/components/priorities/PrioritySessionLines';
 import { OwnerFace, PrioritiesToolbar } from '@/components/priorities/PrioritiesToolbar';
 import { Legend } from '@/components/priorities/Legend';
 import { PriorityHeading } from '@/components/priorities/PriorityHeading';
@@ -298,6 +301,8 @@ const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, fa
   const past = badge != null;
   const pending = row.correction_pending;
   const openPriority = () => router.push(`/priority/${row.short_id}` as never);
+  // On its owner's row of a priority its session runs, the title opens that session; its ⋯'s Open page, the priority's screen.
+  const titleRoute = priorityTitleRoute(model);
   const menu = () => {
     const { title, items } = priorityMenuSheet(row, own, openPriority, finishedSessions(model));
     showActionSheet(title, items);
@@ -309,7 +314,7 @@ const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, fa
         <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.rank}>{row.status === 'active' ? row.rank ?? '' : ''}</RNText>
         {face && <RNView style={styles.face}><OwnerFace row={row} /></RNView>}
         <RNView style={styles.headTitle}>
-          <TouchableOpacity style={styles.titlePress} onPress={openPriority} accessibilityRole="link" testID={`priorities-open-${row.short_id}`}>
+          <TouchableOpacity style={styles.titlePress} onPress={() => router.push(titleRoute as never)} accessibilityRole="link" testID={`priorities-open-${row.short_id}`}>
             <RNText style={[styles.title, past && styles.pastTitle]} numberOfLines={compact ? 1 : undefined}>{row.title}</RNText>
           </TouchableOpacity>
           <More label={`More for ${row.title}`} onPress={menu} testID={`priorities-menu-${row.short_id}`} />
@@ -323,7 +328,8 @@ const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, fa
       )}
       {!compact && (
         <RNView style={styles.items}>
-          <ItemList model={model} now={now} own={own} />
+          <PrioritySessionLines row={row} session={model.session} />
+          <ItemList model={workModel(model)} now={now} own={own} />
         </RNView>
       )}
     </RNView>
