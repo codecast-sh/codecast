@@ -8,8 +8,8 @@
 // Sort are faces of their own (an icon, the choice's short name, a chevron)
 // opening picker sheets. On the right, Search opens a field across the row,
 // and View options (a sheet) holds one line per priority, Show completed,
-// Expand completed and Collapse all;
-// its dot says one line per priority is on. When the row runs short, Group's
+// Expand completed and Collapse all; its dot says the view is off its default
+// (web lib/priorityGlance viewOffDefault). When the row runs short, Group's
 // name goes first, then Sort's, and the Filter face truncates last, measured
 // (lib/prioritiesList faceWords). Every press is 44pt. Which controls show is
 // web's lib/prioritySections pageControls; the filters ride
