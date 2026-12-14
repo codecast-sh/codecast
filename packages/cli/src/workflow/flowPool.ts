@@ -7,7 +7,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { defaultFlowOf, foldFlow, flowPathWords, retiredFlowLine, type PoolFlowSummary } from "@codecast/shared/contracts/flowPool";
-import { graphExtends, parseWorkflowSource, validateWorkflow } from "./parser.js";
+import { graphExtends, parseWorkflowSource, stationFileRefs, validateWorkflow } from "./parser.js";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates.js";
 import { decideStart, safeStartFacts } from "./startFacts.js";
 import { DEFAULT_LINE_SLUG, DEFAULT_STEPS_LABEL } from "@codecast/shared/contracts/lineSlug";
@@ -68,12 +68,20 @@ export function materializePushedFlow(row: PushedPoolRow, cacheRoot = defaultFlo
     fs.writeFileSync(abs, text);
     return abs;
   };
-  const files = (r: PushedPoolRow) => {
+  const files = (r: PushedPoolRow, graphFile: string) => {
     const byId = new Map(r.nodes.map((n) => [n.id, n]));
     for (const f of r.origin?.files ?? []) {
       const n = byId.get(f.node);
       if (f.prompt && n?.prompt !== undefined) write(f.prompt, n.prompt);
       if (f.script && n?.script !== undefined) write(f.script, n.script);
+    }
+    // Each station's text also goes where the graph's own `@file` names it. A push from outside a checkout records no
+    // files, and the row keeps an earlier push's list, so a station added since then had no file here and its session
+    // read the bare reference as its brief (ct-110385).
+    for (const ref of stationFileRefsOf(r.source)) {
+      const text = byId.get(ref.node)?.[ref.field];
+      if (text === undefined || text === `@${ref.rel}`) continue;
+      write(path.relative(dir, path.resolve(path.dirname(graphFile), ref.rel)), text);
     }
   };
   const file = write(row.origin?.file ?? `${row.slug}.cast`, row.source) ?? write(`${row.slug}.cast`, row.source)!;
@@ -82,8 +90,9 @@ export function materializePushedFlow(row: PushedPoolRow, cacheRoot = defaultFlo
   // took the name of the base's own station folder (`change/fix.md`), and every pool read failed.
   const ext = graphExtendsOf(row.source);
   const baseFile = ext && /^[\w-]+$/.test(ext) ? `${ext}.cast` : ext;
-  if (base && baseFile && write(path.relative(dir, path.resolve(path.dirname(file), baseFile)), base.source)) files(base);
-  files(row);
+  const baseAt = base && baseFile ? write(path.relative(dir, path.resolve(path.dirname(file), baseFile)), base.source) : null;
+  if (base && baseAt) files(base, baseAt);
+  files(row, file);
   return file;
 }
 
@@ -180,6 +189,11 @@ export function describeFlow(slug: string, src: string, where: PoolWhere, file: 
 /** A graph's `extends` as written, or undefined when it names none or does not parse. */
 function graphExtendsOf(src: string): string | undefined {
   try { return graphExtends(src); } catch { return undefined; }
+}
+
+/** A source's station file references, none when it does not parse (the pool lists that flow with why). */
+function stationFileRefsOf(src: string): ReturnType<typeof stationFileRefs> {
+  try { return stationFileRefs(src); } catch { return []; }
 }
 
 /** The flow an `extends` path names, by slug: `agentwatch.cast` and `../line/agentwatch.cast` are `agentwatch`. */
