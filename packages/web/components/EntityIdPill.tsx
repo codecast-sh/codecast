@@ -41,7 +41,7 @@ import { deployMarkId, taskStatusMarkId } from "../lib/marks/work";
 import { GoalHoverContent } from "./initiatives/GoalHoverContent";
 import { Popover, PopoverContent, PopoverAnchor } from "./ui/popover";
 import { useHoverCard } from "../hooks/useHoverCard";
-import { HoverCardClose } from "../lib/hoverCardsOff";
+import { HoverCardClose, HoverCardsOff } from "../lib/hoverCardsOff";
 import { stripMarkdown, docContentPreview } from "../lib/notificationText";
 import {
   parseEntityUrl,
@@ -298,11 +298,15 @@ function PlanHoverContent({ plan }: { plan: any }) {
 // each option means lives on the decision page, one click away.
 /** A task's or a plan's hover card body by short id, resolved only once the card opens (the priority page's item rows). */
 export function WorkItemHoverContent({ id, kind }: { id: string; kind: "task" | "plan" }) {
-  const entity = useEntityResolution(id, kind).entity;
+  const { entity, href } = useEntityResolution(id, kind);
   return (
-    <div className="p-3">
-      {!entity ? <div className="text-meta text-sol-text-dim">{id}</div> : kind === "task" ? <TaskHoverContent task={entity} /> : <PlanHoverContent plan={entity} />}
-    </div>
+    <>
+      <div className="p-3">
+        {!entity ? <div className="text-meta text-sol-text-dim">{id}</div> : kind === "task" ? <TaskHoverContent task={entity} /> : <PlanHoverContent plan={entity} />}
+      </div>
+      {/* The same band a task reference's card ends with: who works it, Start or Resume, Open. */}
+      {kind === "task" && entity && <TaskCardBand task={entity} open={<RevealOpenLink href={href} label="Open task" variant="compact" />} />}
+    </>
   );
 }
 
@@ -1099,6 +1103,7 @@ export function EntityIdPill({
   // The app's one hover card timing (ui/HoverCard): the pill keeps its own
   // anchor markup for the reveal band, so it uses the hook rather than the wrapper.
   const { open: hoverOpen, setOpen: setHoverOpen, openSoon, closeSoon, closeNow, cancel: cancelHover } = useHoverCard();
+  const cardsOff = useContext(HoverCardsOff);
 
   // A task pill's icon is the StatusCircle at the task's status, in the
   // status's own color — the pill chrome stays one consistent task color
@@ -1319,8 +1324,10 @@ export function EntityIdPill({
   // tall inside the sentence (ct-87448). `.entity-ref--flow` in globals.css.
   const flows = !wide && !saysState && !deployV;
   const linkLabel = deployV ? `${fullLabel} · ${deployPillSuffix(entity, Date.now())}` : prFace ? `${fullLabel} · ${prFace.phrase}` : undefined;
-  // A cut or shortened label keeps its whole title on the words, never around the glyph (its mark).
-  const labelTitle = wide || saysState || fullLabel !== pillLabel ? fullLabel : undefined;
+  // A cut or shortened label shows its whole title in the hover card. The
+  // browser's own tooltip only where cards are off: elsewhere it drew a second
+  // copy of the title over the card.
+  const labelTitle = cardsOff && (wide || saysState || fullLabel !== pillLabel) ? fullLabel : undefined;
   return (
     <>
     <Popover open={hoverOpen} onOpenChange={setHoverOpen}>
