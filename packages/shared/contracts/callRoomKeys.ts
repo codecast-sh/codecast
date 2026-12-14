@@ -242,12 +242,25 @@ function peopleTitle(
   return `${word} with ${shown}${more > 0 ? ` and ${more} more` : ""}`;
 }
 
+/** What every surface reads of a call to say whether it is on and how long it ran. */
+export type CallClock = { status?: string; started_at: number; ended_at?: number | null; idle_since?: number | null };
+
+/** Is anybody in this call now? A huddle's record stays live for a short
+ *  grace after the room empties (convex lib/huddleGrace HUDDLE_GRACE_MS) so a
+ *  rejoin carries on the same call; inside it the room is empty and the call
+ *  reads as over from the moment the last person hung up. */
+export function isCallLive(c: CallClock): boolean {
+  return c.status === "live" && !c.ended_at && !c.idle_since;
+}
+
 /** How long a call ran, on every surface that lists it (the web's history
- *  and call page, `cast calls`): `31s` under a minute, `12m`, `1h 14m`, or
- *  `live` while it has no end. One rule, so a call has one length. */
-export function callLength(startedAt: number, endedAt: number | null | undefined): string {
+ *  and call page, the phone, `cast calls`): `31s` under a minute, `12m`,
+ *  `1h 14m`, or `live` while somebody is in it. A call waiting out its grace
+ *  ran until its room emptied. One rule, so a call has one length. */
+export function callLength(c: CallClock): string {
+  const endedAt = c.ended_at ?? c.idle_since;
   if (!endedAt) return "live";
-  const sec = Math.max(1, Math.round((endedAt - startedAt) / 1000));
+  const sec = Math.max(1, Math.round((endedAt - c.started_at) / 1000));
   if (sec < 60) return `${sec}s`;
   const min = Math.round(sec / 60);
   if (min < 60) return `${min}m`;

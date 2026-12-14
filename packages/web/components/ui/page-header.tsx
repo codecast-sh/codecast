@@ -81,6 +81,9 @@ export interface PageHeaderProps extends Omit<HTMLAttributes<HTMLElement>, "titl
   renameLabel?: string;
   /** The title as the page draws it (its own rename field), in place of the h1. */
   titleNode?: ReactNode;
+  /** The object is named by a sentence (a task): its name takes a line of its own, under the way back
+   *  and the actions, so it reads whole rather than squeezed beside them. */
+  titleLine?: boolean;
   /** Keeps the header's own row in a split pane rather than moving into the pane's strip: for a page
    *  whose header styles what it holds through its own class (Ops' named container, Changes' tokens). */
   ownRow?: boolean;
@@ -95,7 +98,7 @@ function AutoCrumbs({ title, backLabel }: { title: string; backLabel?: string | 
   return <PlaceCrumbs crumbs={crumbsForTitle(usePlaceCrumbs(), title, backLabel)} />;
 }
 
-function PageHeaderBar({ title, icon: Icon, count, crumbs, tabs, actions, share, children, className, back, backFallback, glyph, status, onRename, renameLabel, titleNode, ownRow, ...rest }: Omit<PageHeaderProps, "legacy">) {
+function PageHeaderBar({ title, icon: Icon, count, crumbs, tabs, actions, share, children, className, back, backFallback, glyph, status, onRename, renameLabel, titleNode, titleLine, ownRow, ...rest }: Omit<PageHeaderProps, "legacy">) {
   // The first row is the titlebar, not the whole header: it holds the side
   // padding the zen inset replaces, and it sits on the header's own surface.
   const titlebarRef = useTitlebarHead<HTMLDivElement>();
@@ -142,26 +145,42 @@ function PageHeaderBar({ title, icon: Icon, count, crumbs, tabs, actions, share,
       </>
     ) : head;
   }
+  const backNode = back === undefined ? (besideItem ? null : <BackControl fallback={backFallback} divider className={titleLine ? "shrink" : undefined} />) : back || null;
+  const crumbsNode = crumbs === undefined ? (
+    <AutoCrumbs title={title} backLabel={backShown ? backTarget?.label : null} />
+  ) : crumbs ? (
+    <>
+      <div className="flex shrink-0 items-center gap-1 text-ui text-sol-text-dim">{crumbs}</div>
+      <ChevronRight className="size-3.5 shrink-0 text-sol-text-dim" aria-hidden />
+    </>
+  ) : null;
+  const lead = backNode || crumbsNode ? <>{backNode}{crumbsNode}</> : null;
+  const name = (
+    <>
+      {glyph ? <span className="inline-flex shrink-0 items-center">{glyph}</span> : Icon ? <Icon className="size-4 shrink-0 text-sol-text-muted" aria-hidden /> : null}
+      {titleNode ?? <PageHeaderTitle title={title} onRename={onRename} renameLabel={renameLabel} />}
+      {status ? <div data-cc-page-status className="flex shrink-0 items-center gap-1.5">{status}</div> : null}
+      {count != null && count !== "" ? (
+        <span data-cc-page-count className="inline-flex shrink-0 items-center text-meta tabular-nums text-sol-text-dim">{count}</span>
+      ) : null}
+    </>
+  );
   return (
     <header data-cc-page-head className={cn("border-b border-sol-border bg-sol-bg", className)} {...rest}>
       <div ref={titlebarRef} className="cc-page-head__row">
-        <div className="flex min-w-0 items-center gap-2">
-          {back === undefined ? (besideItem ? null : <BackControl fallback={backFallback} divider />) : back || null}
-          {crumbs === undefined ? (
-            <AutoCrumbs title={title} backLabel={backShown ? backTarget?.label : null} />
-          ) : crumbs ? (
-            <>
-              <div className="flex shrink-0 items-center gap-1 text-ui text-sol-text-dim">{crumbs}</div>
-              <ChevronRight className="size-3.5 shrink-0 text-sol-text-dim" aria-hidden />
-            </>
-          ) : null}
-          {glyph ? <span className="inline-flex shrink-0 items-center">{glyph}</span> : Icon ? <Icon className="size-4 shrink-0 text-sol-text-muted" aria-hidden /> : null}
-          {titleNode ?? <PageHeaderTitle title={title} onRename={onRename} renameLabel={renameLabel} />}
-          {status ? <div data-cc-page-status className="flex shrink-0 items-center gap-1.5">{status}</div> : null}
-          {count != null && count !== "" ? (
-            <span data-cc-page-count className="shrink-0 text-meta tabular-nums text-sol-text-dim">{count}</span>
-          ) : null}
-        </div>
+        {titleLine ? (
+          <>
+            {/* The way back and the place give way (truncate) before the actions leave their line. */}
+            {lead ? <div data-cc-page-lead className="flex min-w-24 flex-1 basis-0 items-center gap-2">{lead}</div> : null}
+            {/* Items sit on the name's first line: h-6 is text-read's line height. */}
+            <div data-cc-page-name className={cn("flex min-w-0 items-start gap-2 [&>*:not(h1,input)]:h-6", lead ? "order-last basis-full" : "flex-1 basis-0")}>{name}</div>
+          </>
+        ) : (
+          <div className="flex min-w-0 items-center gap-2">
+            {lead}
+            {name}
+          </div>
+        )}
         {tabs ? <div className="flex min-w-0 items-center gap-2">{tabs}</div> : null}
         {actions || share ? (
           <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">

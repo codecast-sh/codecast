@@ -465,8 +465,8 @@ test("on the desktop list each ⋯ keeps its 24px look and a coarse pointer pres
     expect(b.className).toContain("size-6");
     expect(b.className).toContain("[@media(pointer:coarse)]:after:-inset-2.5");
     expect(itemLine("pri-1", FEED.short_id).className).toContain("[@media(pointer:coarse)]:min-h-11");
-    // A narrow list drops a line's age so its title keeps the width.
-    expect(itemLine("pri-1", FEED.short_id).querySelector("[data-item-meta]")!.className).toContain("[@container(max-width:40rem)]:hidden");
+    // A narrow list keeps a line's age: it is the line's last activity.
+    expect(itemLine("pri-1", FEED.short_id).querySelector("[data-item-meta]")!.className).not.toContain("hidden");
   } finally {
     await page.unmount();
   }

@@ -12,7 +12,7 @@ import { SettingsOptionGroup, SettingsPanel, SettingsRow, SettingsSection } from
 import { useOsPermission } from "../../../hooks/useOsPermissions";
 import { PermissionRow } from "../../../components/permissions/PermissionRow";
 import { peopleOf } from "@codecast/shared/team/memberKind";
-import { SESSION_IDLE_DEFAULT, decisionPushOn } from "@codecast/shared/contracts";
+import { SESSION_IDLE_DEFAULT, decisionAreasPushOn, decisionPrefPins, decisionPushOn } from "@codecast/shared/contracts";
 import { SessionNotifySettings } from "../../../components/settings/SessionNotifySettings";
 import { PriorityFocusRows } from "../../../components/settings/PriorityFocusRows";
 
@@ -24,7 +24,7 @@ function DevicePermissionRow() {
   return <PermissionRow kind="notifications" readiness={readiness} onChange={refresh} />;
 }
 
-type NotifType = "team_session_start" | "mention" | "permission_request" | "session_idle" | "session_idle_digest" | "session_error" | "task_activity" | "doc_activity" | "plan_activity" | "artifact_activity" | "chat_activity" | "email_notifications" | "task_status_changes" | "machine_alerts" | "decision" | "agent_notice";
+type NotifType = "team_session_start" | "mention" | "permission_request" | "session_idle" | "session_idle_digest" | "session_error" | "task_activity" | "doc_activity" | "plan_activity" | "artifact_activity" | "chat_activity" | "email_notifications" | "task_status_changes" | "machine_alerts" | "decision" | "decision_areas" | "agent_notice";
 
 const NOTIF_SECTIONS = [
   {
@@ -46,6 +46,7 @@ const NOTIF_SECTIONS = [
     items: [
       { key: "mention" as NotifType, label: "Mentions", desc: "When someone @mentions you" },
       { key: "decision" as NotifType, label: "Decisions", desc: "When an agent's card waits on you, or a decision is passed or escalated to you" },
+      { key: "decision_areas" as NotifType, label: "Decisions in your areas", desc: "When a teammate's decision is given to you because you cover its project" },
       { key: "artifact_activity" as NotifType, label: "Published pages", desc: "When someone comments on a page you published" },
       { key: "chat_activity" as NotifType, label: "Team chat", desc: "Thread replies, @here, and every post in channels you set to All new posts (a direct @you rides Mentions)" },
     ],
@@ -103,6 +104,7 @@ export default function NotificationsSettingsPage() {
     // they had their own. It stays out of DEFAULT_PREFS so saving another
     // switch never writes it down for someone who has not touched it.
     if (key === "decision") return decisionPushOn(prefs);
+    if (key === "decision_areas") return decisionAreasPushOn(prefs);
     return (prefs as any)?.[key] ?? DEFAULT_PREFS[key];
   }, [prefs]);
 
@@ -120,10 +122,9 @@ export default function NotificationsSettingsPage() {
 
   const handleToggleType = useCallback((type: NotifType) => {
     const current = { ...DEFAULT_PREFS, ...prefs };
-    // Flipping Mentions while Decisions still follows it pins Decisions where
-    // it reads now, so muting mentions no longer mutes decisions.
-    const pin = type === "mention" && (prefs as any)?.decision === undefined ? { decision: getPref("decision") } : {};
-    updatePrefs({ notification_preferences: { ...current, ...pin, [type]: !getPref(type) } });
+    // Flipping a switch another still follows pins the follower where it reads
+    // now, so muting mentions no longer mutes decisions (decisionPrefPins).
+    updatePrefs({ notification_preferences: { ...current, ...decisionPrefPins(prefs, type), [type]: !getPref(type) } });
   }, [prefs, updatePrefs, getPref]);
 
   const handleToggleMute = useCallback((memberId: Id<"users">) => {

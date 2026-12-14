@@ -1331,10 +1331,9 @@ export const updateNotificationPreferences = mutation({
       doc_activity: v.optional(v.boolean()),
       plan_activity: v.optional(v.boolean()),
       artifact_activity: v.optional(v.boolean()),
-      // This list must hold every key the schema holds. A Convex object
-      // validator REJECTS a field it does not declare, so a key the schema has
-      // and this does not can never be written — and, worse, once such a key
-      // reaches a user row by any other route, the settings page echoes the
+      // This list must hold every key the schema holds. A Convex object validator REJECTS a field
+      // it does not declare, so a key the schema has and this does not can never be written — and,
+      // worse, once such a key reaches a user row by any other route, the settings page echoes the
       // stored object back and every toggle on web and mobile fails validation.
       chat_activity: v.optional(v.boolean()),
       email_notifications: v.optional(v.boolean()),
@@ -1344,6 +1343,7 @@ export const updateNotificationPreferences = mutation({
       task_status_changes: v.optional(v.boolean()),
       machine_alerts: v.optional(v.boolean()),
       decision: v.optional(v.boolean()),
+      decision_areas: v.optional(v.boolean()),
     })),
     muted_members: v.optional(v.array(v.id("users"))),
     muted_projects: v.optional(v.array(v.id("projects"))),
