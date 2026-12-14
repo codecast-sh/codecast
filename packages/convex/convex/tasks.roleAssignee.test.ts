@@ -127,12 +127,16 @@ describe("a role is an assignee", () => {
     expect(tables.tasks[0].assignee).toBeUndefined();
   });
 
-  test("the refusal names the task's team, which may not be the caller's own", async () => {
-    const { ctx } = await makeCtx([task(1)]);
+  test("the refusal names the team the handle was looked up in, which may not be the caller's own", async () => {
+    const { ctx } = await makeCtx([task(1), task(2, { team_id: undefined, workspace: `user:${OWNER}` })]);
     // The caller's session may sit in the team where @elsewhere does answer, so
     // "this workspace" and a bare cast role ls would point at the wrong roster.
     await expect(cliUpdate(ctx, { short_id: "ct-1", assignee: "@elsewhere" })).rejects.toThrow(
-      'Nobody answers to @elsewhere in Union, the team this task belongs to: no teammate and no live role there has that handle. Run cast role ls --team "Union" to see its roles.',
+      'Nobody answers to @elsewhere in the Union team: no teammate and no live role there has that handle. Run cast role ls --team "Union" to see its roles.',
+    );
+    await expect(ls(ctx, { assignee: "@elsewhere" })).rejects.toThrow("Nobody answers to @elsewhere in the Union team");
+    await expect(cliUpdate(ctx, { short_id: "ct-2", assignee: "@elsewhere" })).rejects.toThrow(
+      "Nobody answers to @elsewhere in your personal workspace: only you and your own roles answer there.",
     );
   });
 
