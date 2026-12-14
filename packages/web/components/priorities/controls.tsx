@@ -5,10 +5,12 @@
 // menu holds Copy link alone. A merge cannot be taken back, so it opens the
 // confirm flow (components/consequential) first. New session opens the docked
 // new-session composer for new work under the priority, filed under it and
-// prefilled to read it first. Menus mount their Radix roots only when first used.
+// prefilled to read it first. On a priority its own session runs, the list
+// row's ⋯ leads with Open page. Menus mount their Radix roots only when first used.
 import { cloneElement, createContext, useContext, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactElement, type ReactNode, type Ref } from "react";
 import { toast } from "sonner";
-import { ArrowUpLeft, Check, ChevronsDown, Clock, EyeOff, Link as LinkIcon, MoreHorizontal, Share2, SquarePen, X } from "lucide-react";
+import { ArrowUpLeft, Check, ChevronsDown, Clock, ExternalLink, EyeOff, Link as LinkIcon, MoreHorizontal, Share2, SquarePen, X } from "lucide-react";
+import Link from "next/link";
 import { ShortcutTooltip } from "../ShortcutTooltip";
 import { SessionStatusMark } from "../inbox/SessionStatusMark";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
@@ -236,11 +238,14 @@ export function TimelineEntryActions({ row }: { row: PriorityRow }) {
  * The priority's ⋯: who placed it, then the owner's verbs for where it
  * stands (open: Snooze…, Defer, Stash, Mark done, Close, Merge into…;
  * sleeping, stashed or quiet: Restore, Close; done or closed: Restore, Hide
- * from timeline), New session, and Copy link for anyone. Rename is a
+ * from timeline), New session, and Copy link for anyone; on its list row Open
+ * page leads when its title opens its session. Rename is a
  * double-click on the title; only a coarse pointer keeps it here (`onRename`).
  */
-export function PriorityMenu({ row, reveal, label, className, onRename, onShare }: {
+export function PriorityMenu({ row, reveal, label, className, onRename, onShare, openPage }: {
   row: PriorityRow;
+  /** Its list row, whose title opens its session: the menu leads with Open page. */
+  openPage?: boolean;
   reveal?: string;
   label?: string;
   className?: string;
@@ -262,6 +267,12 @@ export function PriorityMenu({ row, reveal, label, className, onRename, onShare 
       >
         <DropdownMenuContent align="end" className={cn("min-w-[12rem]", TOUCH_ITEMS)} onClick={stop} onCloseAutoFocus={(e) => e.preventDefault()}>
           {why && <DropdownMenuLabel data-menu-rank-by className="text-meta font-normal text-sol-text-dim">#{row.rank} · {why}</DropdownMenuLabel>}
+          {openPage && (
+            <>
+              <DropdownMenuItem asChild data-act="open-page"><Link href={priorityHref(row.short_id)}><ExternalLink className={ITEM_ICON} />Open page</Link></DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          )}
           {row.mine && onRename && <DropdownMenuItem data-act="rename" onSelect={afterMenu(onRename)} className="[@media(pointer:fine)]:hidden">Rename</DropdownMenuItem>}
           {row.mine && <OwnerPriorityItems row={row} onMerge={setMerging} />}
           <DropdownMenuItem data-act="copy-link" onSelect={() => copyLink(row.short_id)}><LinkIcon className={ITEM_ICON} />Copy link</DropdownMenuItem>
