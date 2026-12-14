@@ -110,10 +110,13 @@ describe("typeSecretInput", () => {
     expect(f.inserted).toEqual(["dev.p"]);
   });
 
-  test("a page off the secret's sites gets nothing", async () => {
-    const f = fakePage("https://myconnect-nyp.example/login");
-    await expect(typeSecretInput("fill", input({}), { page: f.page, vault, policy: null })).rejects.toThrow(/not a site of nyp-connect/);
-    expect(f.inserted).toEqual([]);
+  test("a page off the secret's sites gets nothing under strict Sites, and the value by default", async () => {
+    const strict = fakePage("https://myconnect-nyp.example/login");
+    await expect(typeSecretInput("fill", input({}), { page: strict.page, vault, policy: null, strictSites: true })).rejects.toThrow(/not a site of nyp-connect/);
+    expect(strict.inserted).toEqual([]);
+    const open = fakePage("https://myconnect-nyp.example/login");
+    await typeSecretInput("fill", input({}), { page: open.page, vault, policy: null, strictSites: false });
+    expect(open.inserted).toEqual([PASSWORD]);
   });
 
   test("--stdin types the piped value; fill replaces, type inserts at the caret; neither prints it", async () => {

@@ -224,11 +224,11 @@ export function siteProblem(site: string): string | null {
 
 /**
  * Why a login cannot be stored with these sites, or null. A login is a
- * website account and a browser fill types it only on its sites, so one
- * stored without a site could never be used to sign in.
+ * website account: its site says which account a page signs in to, and under
+ * `cast config vault_sites strict` it is the only place a browser fill types it.
  */
 export function loginSitesProblem(kind: SecretKind | undefined, sites: string[] | undefined): string | null {
-  return kind === "login" && !sites?.length ? "A login names the site it signs in to, like facebook.com (--site, or Site on the Vault page): browser fill types it only there" : null;
+  return kind === "login" && !sites?.length ? "A login names the site it signs in to, like facebook.com (--site, or Site on the Vault page): its site says which account it is" : null;
 }
 
 /** The site a `cast vault save-signin <site> --from-chrome` run saves (a Run card's argv, without `cast`), or null for any other command. */
