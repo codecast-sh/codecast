@@ -4,11 +4,12 @@ import { create } from 'zustand';
 
 // The app's own popups, drawn by components/PopupHost at the root in place of
 // the system's Alert, Alert.prompt and ActionSheetIOS, so every menu, confirm
-// and notice wears the app's theme and type. Three kinds:
+// and notice wears the app's theme and type. Four kinds:
 //
 //   showActionSheet  a menu of choices, sliding up from the bottom
 //   appAlert         a dialog: a title, a message, and its buttons
 //   appPrompt        a dialog with a text field
+//   appPickDate      a dialog with a month calendar and time chips
 //
 // appAlert keeps Alert.alert's shape (title, message, buttons with text, style
 // and onPress), so a call reads the same as before. One popup shows at a time;
@@ -47,7 +48,8 @@ export type Popup =
       /** Whether the confirm can be pressed yet; by default, once anything is typed. */
       accepts?: (text: string) => boolean;
       onSubmit: (text: string) => void;
-    };
+    }
+  | { kind: 'date'; title: string; onPick: (until: number) => void };
 
 type Shown = Popup & { id: number };
 
@@ -99,12 +101,17 @@ export function appPrompt(
   push({ ...opts, kind: 'prompt', title, confirm: opts.confirm ?? 'OK' });
 }
 
+/** A dialog that picks a day on a month calendar and an optional time; `onPick` gets the wake time (a day alone wakes at 9 AM). */
+export function appPickDate(title: string, onPick: (until: number) => void) {
+  push({ kind: 'date', title, onPick });
+}
+
 /** What a tap outside the popup does: a sheet cancels, a dialog runs its
  *  cancel button, a lone button acts as its OK, and a dialog that makes the
  *  person pick between real actions stays up. */
 export function outsideTap(p: Popup): { close: boolean; run?: () => void } {
   if (p.kind === 'sheet') return { close: true, run: p.onCancel };
-  if (p.kind === 'prompt') return { close: true };
+  if (p.kind === 'prompt' || p.kind === 'date') return { close: true };
   const cancel = p.buttons.find((b) => b.style === 'cancel');
   if (cancel) return { close: true, run: cancel.onPress };
   if (p.buttons.length === 1) return { close: true, run: p.buttons[0].onPress };

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { SNOOZE_CHOICES, snoozeChoices, snoozeUntil } from "./snooze";
+import { SNOOZE_CHOICES, SNOOZE_DEFAULT_HOUR, snoozeAt, snoozeAtLabel, snoozeChoices, snoozeDay, snoozeUntil } from "./snooze";
 import { rowLiveDeadlines, placeProjectableRow, projectInbox } from "./inboxPlacement";
 
 const now = 1_800_000_000_000;
@@ -19,6 +19,25 @@ describe("session snooze", () => {
     const menu = snoozeChoices(start);
     expect(menu.map((c) => c.label)).toEqual(SNOOZE_CHOICES.map((c) => c.label));
     for (const c of menu) expect(c.until).toBe(snoozeUntil(c.key, start));
+  });
+
+  test("a picked day wakes at 9 AM local, or at the time given", () => {
+    expect(snoozeAt("2026-12-20")).toBe(new Date(2026, 11, 20, SNOOZE_DEFAULT_HOUR, 0).getTime());
+    expect(snoozeAt("2026-12-20", "")).toBe(new Date(2026, 11, 20, 9, 0).getTime());
+    expect(snoozeAt("2026-12-20", "15:30")).toBe(new Date(2026, 11, 20, 15, 30).getTime());
+    expect(snoozeDay(snoozeAt("2026-02-03", "0:05")!)).toBe("2026-02-03");
+  });
+
+  test("a malformed or impossible pick is null", () => {
+    for (const [d, t] of [["2026-02-30", null], ["12/20/2026", null], ["", null], ["2026-12-20", "25:00"], ["2026-12-20", "noon"]] as const) {
+      expect(snoozeAt(d, t)).toBeNull();
+    }
+  });
+
+  test("a pick's label names the day and the time", () => {
+    const now = new Date(2026, 11, 13, 10).getTime();
+    expect(snoozeAtLabel(new Date(2026, 11, 15, 9).getTime(), now)).toBe("Tue, Dec 15, 9 AM");
+    expect(snoozeAtLabel(new Date(2027, 0, 4, 14, 30).getTime(), now)).toBe("Mon, Jan 4, 2027, 2:30 PM");
   });
 
   test("snooze wins over running, done, dormant, questions, and pins", () => {
