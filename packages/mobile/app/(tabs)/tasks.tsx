@@ -665,22 +665,11 @@ export default function TasksScreen() {
 
   return (
     <SafeAreaView style={styles.container} edges={["top"]}>
-      <RNView style={styles.header}>
-        <RNView style={styles.headerLeft}>
-          <MenuButton />
-          <RNText style={styles.headerTitle}>
-            {SEGMENT_LABELS[segment]}
-          </RNText>
-          {(() => {
-            const count = segment === "tasks" ? activeTaskCount : segment === "plans" ? activePlanCount : segment === "docs" ? docCount : 0;
-            return count > 0 ? (
-              <RNView style={styles.countBadge}>
-                <RNText style={styles.countBadgeText}>{count}</RNText>
-              </RNView>
-            ) : null;
-          })()}
-        </RNView>
-        <RNView style={styles.headerRight}>
+      <ScreenHeader
+        leading="menu"
+        title={SEGMENT_LABELS[segment]}
+        count={segment === "tasks" ? activeTaskCount : segment === "plans" ? activePlanCount : segment === "docs" ? docCount : 0}
+        right={<>
           {(segment === "tasks" || segment === "docs") && !searchOpen && !searchInput && (
             <TouchableOpacity
               style={styles.headerIconBtn}
@@ -721,9 +710,8 @@ export default function TasksScreen() {
             )}
             <FontAwesome name="chevron-down" size={8} color={Theme.textMuted0} />
           </TouchableOpacity>
-        </RNView>
-      </RNView>
-
+        </>}
+      >
       <RNView style={styles.segmentBar}>
         <RNView style={styles.segmentContainer}>
           {SEGMENTS.map((s) => (
