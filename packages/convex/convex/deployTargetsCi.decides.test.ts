@@ -95,6 +95,33 @@ describe("a target's deciding CI (ci_workflow)", () => {
     }
   });
 
+  test("CI runs once per push, on its head: a commit carried under a later head takes that push's run and goes at the head", async () => {
+    const { t, ctx } = await waiting();
+    await pushMain(t, ctx, [{ n: 4, files: ["api/d.ts"] }, { n: 5, files: ["docs/pin.md"] }], NOW - 30_000);
+    github(t, 5, "success");
+    const out = await autoDeployTargetsCore(ctx);
+    expect(out).toEqual([{ target: "production", deploy: expect.any(String) }]);
+    expect(t.deploys.find((d) => d.short_id === out[0].deploy).sha).toBe(sha(5));
+  });
+
+  test("a target that sends its tree goes once the push carrying its newest waiting commit passed on its head", async () => {
+    const { t, ctx } = await seed().then(async (t) => ({ t, ctx: ctxFor(t) }));
+    await (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, targets: [{ ...AUTO(), command: "./deploy.sh" }], device_id: "ana-mac", root: "/repo" });
+    await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts"] }], NOW - 90_000);
+    await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target: "production", sha: sha(1), repository: REPO, source: "m", at: NOW - 80_000 });
+    await pushMain(t, ctx, [{ n: 2, files: ["api/b.ts"] }, { n: 3, files: ["docs/pin.md"] }], NOW - 60_000);
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: expect.stringContaining("is none") }]);
+    github(t, 3, "success");
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", deploy: expect.any(String) }]);
+  });
+
+  test("a later push's green head never speaks for a commit an earlier push carried", async () => {
+    const { t, ctx } = await waiting();
+    await pushMain(t, ctx, [{ n: 4, files: ["docs/later.md"] }], NOW - 30_000);
+    github(t, 4, "success");
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: expect.stringContaining("no waiting commit's CI passed") }]);
+  });
+
   test("a green main commit older than the newest waiting commit never stands in for it", async () => {
     const t = await seed();
     const ctx = ctxFor(t);

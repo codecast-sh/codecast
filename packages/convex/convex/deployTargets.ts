@@ -39,6 +39,7 @@ import {
   decidingCi,
   isLiveVersionBump,
   readJsonLive,
+  type CommitCiState,
   type DeployLiveReader,
 } from "@codecast/shared/contracts/deployTargets";
 import { liveDeployOf } from "@codecast/shared/contracts/deploys";
@@ -335,7 +336,7 @@ export async function autoDeployTargetsCore(ctx: any): Promise<Array<{ target: s
     if (await activePauseOf(ctx, t.workspace, t.repository)) { out.push({ target: t.name, why: "production is paused" }); continue; }
     const s = await targetState(ctx, t);
     if (s.open || !s.queue.known || !s.queue.commits) continue;
-    const waiting = s.queue.groups.flatMap((g) => g.commits).sort((a, b) => b.at - a.at);
+    const waiting = await deliveredCi(ctx, t, s.queue.groups.flatMap((g) => g.commits).sort((a, b) => b.at - a.at));
     const bySha = canRedeploySha(t);
     const pick = bySha ? waiting.find((c) => c.ci === "passed") ?? (await greenCommitHolding(ctx, t, waiting[0]?.sha)) : waiting[0]?.ci === "passed" ? waiting[0] : undefined;
     if (!pick) { out.push({ target: t.name, why: bySha ? `no waiting commit's CI passed (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` : `CI on ${waiting[0]?.sha.slice(0, 7)}, main's newest waiting commit, is ${waiting[0]?.ci}` }); continue; }
@@ -349,11 +350,29 @@ export async function autoDeployTargetsCore(ctx: any): Promise<Array<{ target: s
       : waiting.find((c) => c.sha === last.sha)?.at ?? (last.created_at >= pick.at ? pick.at : undefined);
     if (failedAt !== undefined && failedAt >= pick.at) { out.push({ target: t.name, why: `${last!.short_id} failed${last!.sha ? ` on ${last!.sha.slice(0, 7)}` : ""}` }); continue; }
     try {
-      const asked = await requestTargetDeployCore(ctx, t.publisher_user_id, { team_id: t.team_id!, target: t.name, repository: t.repository, ...(bySha ? { sha: pick.sha } : {}) });
+      const asked = await requestTargetDeployCore(ctx, t.publisher_user_id, { team_id: t.team_id!, target: t.name, repository: t.repository, ...(bySha ? { sha: (pick as { send?: string }).send ?? pick.sha } : {}) });
       out.push({ target: t.name, deploy: asked.short_id });
     } catch (err) {
       out.push({ target: t.name, why: err instanceof Error ? err.message : String(err) });
     }
+  }
+  return out;
+}
+
+/**
+ * The waiting commits with the CI that speaks for each. GitHub runs CI once per push, on its head, over the push's
+ * whole diff, so a commit the push carried under a later head has no run of its own and would hold its target forever
+ * (cli and mobile waited an hour on 2026-12-11, ct-108874). Such a commit takes its push's run, and a by-sha send goes
+ * at that head (`send`), the tree the run tested. Only the push that delivered it speaks: a later push's run tests only
+ * that push's diff (greenCommitHolding, ct-107558). A commit with a run of its own keeps it.
+ */
+async function deliveredCi<C extends { sha: string; ci: CommitCiState }>(ctx: any, t: Doc<"deploy_targets">, waiting: C[]): Promise<Array<C & { send?: string }>> {
+  const out: Array<C & { send?: string }> = [];
+  for (const c of waiting) {
+    const head = c.ci === "none" ? (await commitBySha(ctx, t.repository, c.sha))?.main_push : undefined;
+    if (!head || head === c.sha) { out.push(c); continue; }
+    const ci = (await ciOf(ctx, t.workspace, t.repository, head, t.ci_workflow)).state;
+    out.push(ci === "none" ? c : { ...c, ci, send: head });
   }
   return out;
 }

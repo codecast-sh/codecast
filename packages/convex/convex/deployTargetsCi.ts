@@ -152,15 +152,17 @@ export async function ciOf(ctx: any, workspace: string, repository: string, sha:
 
 /**
  * A push to the default branch orders its commits on main: each a millisecond
- * after the one before, from the push's time. A commit already ordered keeps
- * its place (a redelivery, the same commit pushed again).
+ * after the one before, from the push's time, each naming the push's head
+ * (main_push), the commit its CI runs on. A commit already ordered keeps its
+ * place (a redelivery, the same commit pushed again).
  */
 export async function stampMainOrder(ctx: any, commitIds: Id<"commits">[], at: number): Promise<number> {
   let stamped = 0;
+  const head = commitIds.length ? (await ctx.db.get(commitIds[commitIds.length - 1]))?.sha : undefined;
   for (const [i, id] of commitIds.entries()) {
     const c = await ctx.db.get(id);
     if (!c || c.main_at != null) continue;
-    await ctx.db.patch(id, { main_at: at + i });
+    await ctx.db.patch(id, { main_at: at + i, ...(head ? { main_push: head } : {}) });
     stamped++;
   }
   return stamped;

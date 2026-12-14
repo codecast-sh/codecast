@@ -3944,6 +3944,9 @@ export default defineSchema({
     // commits a millisecond apart): what orders main, so a target's waiting
     // queue is the commits after its live sha (deploys.md DP12).
     main_at: v.optional(v.number()),
+    // The head of the push that brought it onto the default branch. CI runs once per push, on its head, over the
+    // push's whole diff, so that run speaks for every commit the push carried (deployTargets autoDeployTargetsCore).
+    main_push: v.optional(v.string()),
     // The GitHub login that pushed it onto the default branch (the push webhook's pusher, which GitHub
     // authenticates; author_login is derived from an email anyone can set). Red main wakes only its sessions.
     pushed_by: v.optional(v.string()),
