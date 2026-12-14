@@ -18,7 +18,7 @@ import { AgentTypeIcon } from "../AgentTypeIcon";
 import { EntityIdPill } from "../EntityIdPill";
 import { RevealHostCtx } from "../../lib/revealHost";
 import { useEntityResolution } from "../../lib/entityDisplay";
-import { orderTaskSessions, sessionHoldsTask, taskSessionAction, type TaskSessionRead } from "../../lib/taskSessionAction";
+import { orderTaskSessions, sessionHoldsTask, taskSessionAction, workingSessionIds, type TaskSessionRead } from "../../lib/taskSessionAction";
 
 function agentLabelOf(agentType: string): string {
   return AGENT_LAUNCH_OPTIONS.find((a: { convexType: string }) => a.convexType === agentType)?.label ?? "Agent";
@@ -56,10 +56,10 @@ function SessionProbe({ id, onRead }: { id: string; onRead: (read: TaskSessionRe
   return null;
 }
 
-/** The task's linked sessions (live first, then most recent) and what one
- *  press does. `conversation_ids` are the sessions that worked the task; the
- *  session that filed it is not one of them. */
-function useTaskSessionAction(task: { conversation_ids?: string[] | null; status?: string | null; cause?: unknown } | null | undefined) {
+/** The sessions working the task (live first, then most recent) and what one
+ *  press does. The session that filed it counts only when it owns it
+ *  (workingSessionIds). */
+function useTaskSessionAction(task: { _id?: string; conversation_ids?: string[] | null; created_from_conversation?: string | null; linked_conversations?: Array<{ _id: string; is_owner?: boolean }> | null; status?: string | null; cause?: unknown } | null | undefined) {
   // The session this surface just started or resumed leads, live, before its row says so.
   const [pressedId, setPressedId] = useState<string | null>(null);
   const [reads, setReads] = useState<Record<string, TaskSessionRead>>({});
@@ -70,7 +70,11 @@ function useTaskSessionAction(task: { conversation_ids?: string[] | null; status
       return { ...prev, [read._id]: read };
     });
   }, []);
-  const linked = (task?.conversation_ids ?? []).map(String);
+  // The filer's binding, read narrowly so its heartbeats re-render nothing.
+  const origin = task?.created_from_conversation ? String(task.created_from_conversation) : null;
+  const originTaskId = useInboxStore((s) => (origin ? (s.sessions[origin] as any)?.active_task?._id : undefined));
+  const originHasRefs = useInboxStore((s) => (origin ? !!s.sessions[origin] && "active_task" in (s.sessions[origin] as any) : false));
+  const linked = task ? workingSessionIds(task, originHasRefs ? { active_task: originTaskId ? { _id: originTaskId } : null } : undefined) : [];
   const ids = pressedId && !linked.includes(pressedId) ? [pressedId, ...linked] : linked;
   const { sessions, settled } = orderTaskSessions(ids, reads, pressedId);
   const top = sessions[0] ?? null;

@@ -1,4 +1,5 @@
 import { WORKING_SET_RECENCY_MS } from "@codecast/shared/contracts";
+import { sessionOwnsTask } from "./liveEntities";
 
 /** What one press does for a task: nothing while a session is live (it holds
  *  the task), Resume when the last session finished and the viewer runs it,
@@ -9,6 +10,23 @@ export type TaskSessionAction = "start" | "resume" | null;
 /** `hidden`: the server will not show the viewer this session (a teammate's
  *  private one, or deleted), so it neither holds the task nor gets a chip. */
 export type TaskSessionRead = { _id: string; live: boolean; updated: number; own: boolean; messages: number; agentType?: string; hidden?: boolean };
+
+/** The sessions that work a task, out of its `conversation_ids`. The session
+ *  that filed it is linked too (an agent's follow-ups name it), but filing is
+ *  not working: it counts only when it owns the task, by the page's own rule
+ *  (sessionOwnsTask). Otherwise a running session's follow-ups would look
+ *  held by it, and Resume would wake the filer instead of starting one. */
+export function workingSessionIds(
+  task: { _id?: string; conversation_ids?: string[] | null; created_from_conversation?: string | null; linked_conversations?: Array<{ _id: string; is_owner?: boolean }> | null },
+  originRow: { active_task?: { _id: string } | null } | null | undefined,
+): string[] {
+  const origin = task.created_from_conversation ? String(task.created_from_conversation) : null;
+  return (task.conversation_ids ?? []).map(String).filter((id) => {
+    if (id !== origin) return true;
+    const snapshot = task.linked_conversations?.find((c) => String(c._id) === id) ?? {};
+    return sessionOwnsTask(snapshot, originRow, task._id ? String(task._id) : null);
+  });
+}
 
 /** Whether a session still holds its task. A sleeping session does (its
  *  status stays "active"), but one untouched past the inbox working set's
