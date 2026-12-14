@@ -35,7 +35,7 @@ import { deliver } from "./send";
 import { notificationDigest, type DigestEntry, type DigestSection } from "./templates";
 import { BRAND } from "./render";
 import { decisionOwnerOf } from "@codecast/shared/contracts/decisionAreas";
-import { snoozedNow } from "../lib/decisionRing";
+import { parkedNow } from "../lib/decisionRing";
 
 // The scheduling policy — grace, window, cooldown, presence, lookback, the
 // per-sweep and per-section caps, the sweep loop, the unsubscribe token and its
@@ -296,7 +296,7 @@ async function ownedPendingDecisions(ctx: { db: any }, userId: Id<"users">): Pro
   // One they snoozed waits until it wakes, whichever read found it.
   const snoozed = new Set<string>();
   for (const r of queued) {
-    if (snoozedNow(r)) { snoozed.add(String(r.decision_id)); continue; }
+    if (parkedNow(r)) { snoozed.add(String(r.decision_id)); continue; }
     const d: Doc<"session_decisions"> | null = await ctx.db.get(r.decision_id);
     if (d) out.set(String(d._id), d);
   }

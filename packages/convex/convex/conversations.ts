@@ -1,6 +1,6 @@
 import { refuseSeatKill } from "./lib/seatKill";
 import { hasDeliverableMessage } from "./lib/closeAside";
-import { snoozedNow } from "./lib/decisionRing";
+import { parkedNow } from "./lib/decisionRing";
 import { sanitizeConvexObjectKeys } from "./lib/convexFieldNames";
 import { noteWriteCause } from "./lifecycleEvents";
 import { isClaudeSubagentSessionId } from "@codecast/shared/contracts/claudeSubagentSession";
@@ -10567,7 +10567,7 @@ export async function loadPendingDecisionConvIds(ctx: any, userId: Id<"users">):
   const now = Date.now();
   for (const r of inbox) {
     // A decision the person snoozed lifts nothing until it wakes.
-    if (snoozedNow(r, now)) continue;
+    if (parkedNow(r, now)) continue;
     const d = await ctx.db.get(r.decision_id);
     if (!d || !liftsAskingSession(d)) continue;
     if (d.asked_user_ids !== undefined && !d.asked_user_ids.some((id: any) => String(id) === uid)) continue;

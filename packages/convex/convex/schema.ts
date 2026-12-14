@@ -6002,10 +6002,21 @@ export default defineSchema({
     // This person snoozed it (sessionDecisions.snooze): out of their queue, count, bell and digest until then, when
     // wakeSnoozed clears it. Readers also compare it with now, so a late wake never keeps it hidden.
     snoozed_until: v.optional(v.number()),
+    // This person parked it on a task, plan or decision (decisionSnooze, shared contracts decisionPark): out of their
+    // queue until that finishes (lib/decisionParkWake, from every write that closes it), or snoozed_until comes first.
+    parked_on: v.optional(v.object({
+      kind: v.union(v.literal("task"), v.literal("plan"), v.literal("decision")),
+      id: v.string(),
+      ref: v.string(),
+      title: v.optional(v.string()),
+    })),
+    // What they wrote it waits for, kept after it comes back so the returned decision still says why it was parked.
+    park_note: v.optional(v.string()),
   })
     .index("by_user_status", ["user_id", "status"])
     .index("by_user_status_at", ["user_id", "status", "status_at"])
-    .index("by_decision", ["decision_id"]),
+    .index("by_decision", ["decision_id"])
+    .index("by_parked_on", ["parked_on.id"]),
 
   // An ordered set of decisions one person clears in one sitting (D5).
   // Access is the anchor rule (lib/orgAccess): team_id / scope_user_id carry

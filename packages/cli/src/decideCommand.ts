@@ -257,7 +257,18 @@ export function parseDecideOption(raw: string): DecideOption {
 }
 
 
+/** A person's park of an open decision (convex decisionParks): set aside until a time or until a thing finishes, and why. */
+export type DecisionPark = { by: string; until?: number; on?: { kind: string; ref: string; title?: string }; note?: string };
+
+/** "parked by Ada until ct-12 finishes (Pricing experiment): waiting for the pricing experiment" */
+export function describePark(p: DecisionPark): string {
+  const until = p.on ? `until ${p.on.ref} finishes${p.on.title ? ` (${p.on.title})` : ""}` : p.until ? `until ${new Date(p.until).toLocaleString()}` : "";
+  return `parked by ${p.by}${until ? ` ${until}` : ""}${p.note ? `: ${p.note}` : ""}`;
+}
+
 export interface DecisionRow {
+  /** Who set this open decision aside and why: it is not waiting on an answer now, so do not ask it again. */
+  parks?: DecisionPark[];
   id: string;
   short_id?: string;
   question: string;
@@ -396,6 +407,7 @@ export function formatDecisionList(rows: DecisionRow[], now: number = Date.now()
           ? `, asked ${formatAge(now - r.created_at)}${r.messages_since !== undefined ? `, ${r.messages_since} message${r.messages_since === 1 ? "" : "s"} since` : ""}`
           : "";
       const lines = [head, `    ${describeResolution(r)}${age}${r.blocking ? "" : "  (advisory)"}`];
+      for (const p of r.parks ?? []) lines.push(`    ${describePark(p)}`);
       if (r.report_url) lines.push(`    page: ${r.report_url}`);
       if (r.read && r.status !== "checking") lines.push(`    ${describeRead(r)}`);
       if (r.holder?.kind === "role") lines.push(`    held by role ${r.holder.id}`);

@@ -1,4 +1,5 @@
 import { resourceOffloadStubs, cancelResourceBatch, requeueMigrationBatch } from "./resourceOffloadActions";
+import type { ParkedOn } from "@codecast/shared/contracts/decisionPark";
 import { setFocusTop, type PriorityFocus } from "@codecast/shared/contracts/priorityFocus";
 import { movedQueueOrder, queueOrder, renumberQueue } from "../lib/workQueue";
 import { planSyncChange } from "@codecast/shared/team/syncPlan";
@@ -1637,7 +1638,11 @@ export type SessionDecisionItem = {
   /** Whether it sits in the viewer's own queue (convex decisionRowsForViewer). A row the team's line decisions
    *  brought in that is not the viewer's says false; the queue surfaces read inViewerQueue. */
   in_queue?: boolean;
-  snoozed_until?: number | null; // when the viewer's snooze ends (convex decisionSnooze): out of their queue until then
+  snoozed_until?: number | null; // when the viewer's park on a time ends (convex decisionSnooze): out of their queue until then
+  /** The task, plan or decision the viewer parked it on: out of their queue until that finishes (shared decisionPark). */
+  parked_on?: ParkedOn | null;
+  /** What the viewer wrote it waits for; kept after it comes back. */
+  park_note?: string | null;
   /** The workspace the team's line decisions read it from (sessionDecisions.listOpenForLines); that feed prunes by it. */
   line_workspace?: string;
   /** A line decision's problem: the worst finding's severity, 1 to 10, when a judge scored one. */
@@ -2582,7 +2587,8 @@ function passDecisionDraft(draft: Draft, decisionId: string, to: { kind: "user" 
   const me = String(draft.currentUser?._id ?? "");
   row.passed_to = { by: me, id: to.id, kind: to.kind, ...(said ? { note: said } : {}) };
   row.escalated = null;
-  row.snoozed_until = null; // a snooze sits on the viewer's queue row, which the pass replaces
+  row.snoozed_until = null; // a park sits on the viewer's queue row, which the pass replaces
+  row.parked_on = null;
   // Given to a person, it leaves every other queue and enters theirs.
   if (to.kind === "user") row.in_queue = to.id === me;
   row.holder = { kind: to.kind, id: to.id };

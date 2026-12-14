@@ -569,12 +569,26 @@ export const WORK_UNDO_POLICY: UndoPolicy = {
       },
     },
   },
-  // A decision's snooze is the viewer's own: undo sets back the wake time it replaced, or wakes it.
+  // A decision's park is the viewer's own: undo sets back the time, thing and note it replaced, or brings it back.
+  // A field the press left as it was held the value the press wrote.
   snoozeDecision: {
     spec: {
-      label: (ctx) => (ctx.args[1] ? "Snoozed a decision" : "Woke a decision"),
-      inverse: (ctx) =>
-        cellsOf(ctx, "sessionDecisions", "snoozed_until").map((c) => call("snoozeDecision", c.id, typeof c.before === "number" ? c.before : null)),
+      label: (ctx) => (ctx.args[1] || (ctx.args[2] as any)?.on ? "Parked a decision" : "Brought back a decision"),
+      inverse: (ctx) => {
+        const cells = cellsOf(ctx, "sessionDecisions");
+        const [, until, park] = ctx.args as [string, number | null, { on?: unknown } | undefined];
+        return rowIds(cells).map((id) => {
+          const before = (field: string, after: unknown) => {
+            const c = cells.find((x) => x.id === id && x.field === field);
+            return c ? c.before : after;
+          };
+          const u = before("snoozed_until", until);
+          const on = before("parked_on", park?.on ?? null);
+          const note = before("park_note", null);
+          const back = { ...(on ? { on } : {}), ...(typeof note === "string" && note ? { note } : {}) };
+          return call("snoozeDecision", id, typeof u === "number" ? u : null, ...(on ? [back] : []));
+        });
+      },
     },
   },
   editProjectUpdate: {

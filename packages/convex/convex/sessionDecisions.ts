@@ -40,7 +40,7 @@ import { findDecision, isAskingSession, ownedDecision, resolvedSummary, userMayR
 import { gateMirror, gateResponseOf, optionMoves } from "./lib/gateChoices";
 import { ciEditStamp } from "./lib/ciApproval";
 import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
-import { pendingQueueDecisions, syncDecisionInbox, viewerSnoozedUntil } from "./lib/decisionInbox";
+import { decisionParks, pendingQueueDecisions, syncDecisionInbox, viewerPark } from "./lib/decisionInbox";
 import { settleDecisionWaiting } from "./lib/decisionRing";
 import { answerLabel, normalizeVerdict, verdictOfRow, type Verdict } from "./lib/decisionVerdict";
 import { areaHandoff, noticeAreaOwner, ownPersonAnswers, routeByArea } from "./decisionRouting";
@@ -1788,16 +1788,17 @@ export async function listForSessionCore(
     const ended = new Map<string, Promise<boolean>>();
     rows = [];
     // A priority card is codecast's to its person, answered in the app; no agent lists it (its token is the person's).
-    for (const r of await listForUserCore(ctx, auth.userId, Date.now())) if (r.status === "pending" && !isPriorityCard(r) && !(await askerEnded(ctx, auth.userId, r, ended))) rows.push(r);
+    // Parked ones too, marked with their park, so an agent sees why they wait instead of asking again.
+    for (const r of await listForUserCore(ctx, auth.userId, Date.now(), true)) if (r.status === "pending" && !isPriorityCard(r) && !(await askerEnded(ctx, auth.userId, r, ended))) rows.push(r);
     rows.sort((a, b) => a.created_at - b.created_at);
-    return { decisions: rows.map((r) => cliRowShape(r, own(r))) };
+    return { decisions: await withParks(ctx, rows, (r) => cliRowShape(r, own(r))) };
   }
   if (args.stack) {
     const bound = await resolveDecisionBindings(ctx, auth.userId, { stack: args.stack });
     if ("error" in bound) return bound;
     const stack = bound.stack!;
     rows = (await Promise.all(stack.decision_ids.map((id) => ctx.db.get(id)))).filter(Boolean) as DecisionRow[];
-    return { decisions: rows.map((r) => cliRowShape(r, own(r))) };
+    return { decisions: await withParks(ctx, rows, (r) => cliRowShape(r, own(r))) };
   }
   if (args.task) {
     const bound = await resolveDecisionBindings(ctx, auth.userId, { task: args.task });
@@ -1823,7 +1824,18 @@ export async function listForSessionCore(
   }
   rows.sort((a, b) => b.created_at - a.created_at);
   // A priority card only sits in the session: it is not the session's question.
-  return { decisions: rows.filter((r) => !isPriorityCard(r)).map((r) => cliRowShape(r, own(r))) };
+  return { decisions: await withParks(ctx, rows.filter((r) => !isPriorityCard(r)), (r) => cliRowShape(r, own(r))) };
+}
+
+/** Each row as the CLI shows it, an open one with the parks people put on it (`parks`, lib/decisionInbox decisionParks). */
+async function withParks<T extends object>(ctx: Ctx, rows: DecisionRow[], shape: (r: DecisionRow) => T): Promise<Array<T & { parks?: Awaited<ReturnType<typeof decisionParks>> }>> {
+  const now = Date.now();
+  const out = [];
+  for (const r of rows) {
+    const parks = r.status === "pending" ? await decisionParks(ctx, r._id, now) : [];
+    out.push(parks.length ? { ...shape(r), parks } : shape(r));
+  }
+  return out;
 }
 
 /** Rows one `cast decide ls --answered-since` page aims for; it reads through a tie at its last millisecond. */
@@ -2139,7 +2151,8 @@ export const showForCli = query({
     // Only the card's own person may withdraw it (ownedDecision), so the CLI offers that only to them.
     const yours = String(row.user_id) === String(auth.userId);
     // Its person also gets what its readers wrote and the presenter's answer to them (readDetail).
-    return { decision: { ...cliRowShape(row), context_md: row.context_md, asked_in, yours, ...readDetail(row, yours) }, ...(await decisionContext(ctx, row, auth.userId)) };
+    const [shaped] = await withParks(ctx, [row], (r) => cliRowShape(r));
+    return { decision: { ...shaped, context_md: row.context_md, asked_in, yours, ...readDetail(row, yours) }, ...(await decisionContext(ctx, row, auth.userId)) };
   },
 });
 
@@ -2717,10 +2730,10 @@ export async function decisionRowsForViewer(ctx: Ctx, viewerId: Id<"users">, giv
     // which sent it, still answers for it in the web's prune and lets it go once it leaves the viewer's list.
     // One the viewer snoozed is out of their queue until it wakes, whichever feed sends it; `snoozed_until` is null
     // otherwise, so a delta merge drops a woken snooze.
-    const snoozedUntil = r.status === "pending" ? await viewerSnoozedUntil(ctx, r._id, viewerId, now) : null;
-    const queued = snoozedUntil === null && (await inQueue(r));
+    const park = r.status === "pending" ? await viewerPark(ctx, r._id, viewerId, now) : { snoozed_until: null, parked_on: null, park_note: null };
+    const queued = park.snoozed_until === null && park.parked_on === null && (await inQueue(r));
     const askerGone = queued && (await askerEnded(ctx, viewerId, r, ended));
-    out.push({ ...r, ...extra, passed_to: r.passed_to ? { by: r.passed_to.by, id: r.passed_to.id, kind: r.passed_to.kind, ...(r.passed_to.note ? { note: r.passed_to.note } : {}) } : null, in_queue: queued && !askerGone, ...(askerGone ? { asker_ended: true } : {}), snoozed_until: snoozedUntil, problem_severity: worst });
+    out.push({ ...r, ...extra, passed_to: r.passed_to ? { by: r.passed_to.by, id: r.passed_to.id, kind: r.passed_to.kind, ...(r.passed_to.note ? { note: r.passed_to.note } : {}) } : null, in_queue: queued && !askerGone, ...(askerGone ? { asker_ended: true } : {}), ...park, problem_severity: worst });
   }
   return out;
 }

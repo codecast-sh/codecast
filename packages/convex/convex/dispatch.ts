@@ -11,6 +11,7 @@ import { normalizeCharacterFields } from "@codecast/shared/contracts/sessionChar
 import type { CodeAnchorText } from "@codecast/shared/comments";
 import { answerRefusal, guardClientResolution, personMayResolve, reopenCore, settleClientResolution, userMayRead } from "./sessionDecisions";
 import { snoozeCore } from "./decisionSnooze";
+import type { ParkRequest } from "@codecast/shared/contracts/decisionPark";
 import { writeWaitingOn } from "./lib/waitingOn";
 import { escalateCore, passCore, type PassTarget, unassignCore } from "./decisionHandoff";
 import { applyAreasCore } from "./decisionAreas";
@@ -719,7 +720,13 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   passDecision: async (ctx, userId, [decisionId, to, note]: [string, PassTarget, string | undefined]) => refuseLoudly(await passCore(ctx, userId, decisionId, to, note)),
   // A person sends it up to the owner's manager, else the admins, with a required note.
   escalateDecision: async (ctx, userId, [decisionId, note]: [string, string]) => refuseLoudly(await escalateCore(ctx, userId, decisionId, note)),
-  snoozeDecision: async (ctx, userId, [decisionId, until]: [string, number | null]) => refuseLoudly(await snoozeCore(ctx, userId, decisionId, until)), // until null wakes it
+  // Park until a time and/or a task, plan or decision finishing, with a note; no time and no thing brings it back.
+  // The web hands the picked thing whole (store snoozeDecision paints it); the server reads only its short id.
+  snoozeDecision: async (ctx, userId, [decisionId, until, park]: [string, number | null, { note?: string; on?: string | { ref?: string } } | undefined]) => {
+    const on = typeof park?.on === "string" ? park.on : park?.on?.ref;
+    const req: ParkRequest = { ...(park?.note ? { note: park.note } : {}), ...(on ? { on } : {}) };
+    return refuseLoudly(await snoozeCore(ctx, userId, decisionId, until, req));
+  },
   // A person takes a pass or an escalation back: the decision is routed as its session would route it now.
   unassignDecision: async (ctx, userId, [decisionId]: [string]) => refuseLoudly(await unassignCore(ctx, userId, decisionId)),
   // Who decides for which areas, from the map "Change areas" previewed; and Share out's previewed moves (decisionAreas.ts, decisionShareOut.ts).

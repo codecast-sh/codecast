@@ -7,6 +7,7 @@ import { useSyncCollection } from "./useSyncCollection";
 import { useWatchEffect } from "./useWatchEffect";
 import { useLineSpaceKeys } from "./useLineSpace";
 import { useActiveWorkspaceKey } from "./useWorkspaceCollection";
+import { isParkedDecision } from "@codecast/shared/contracts/decisionPark";
 
 const api = _api as any;
 
@@ -18,8 +19,8 @@ const api = _api as any;
 // for, and `in_queue` says which rows are the viewer's own (inViewerQueue).
 
 /** The queue feed answers for every row in the viewer's queue, for one it holds there but for its ended session, for one
- *  the viewer snoozed, and for every observer suggestion (the viewer's own, outside the queue, sent while open). */
-export const QUEUE_SYNC = { isDelta: true, pruneAbsentScope: (r: SessionDecisionItem) => r.in_queue !== false || r.asker_ended === true || !!r.snoozed_until || r.status === "suggested" };
+ *  the viewer parked, and for every observer suggestion (the viewer's own, outside the queue, sent while open). */
+export const QUEUE_SYNC = { isDelta: true, pruneAbsentScope: (r: SessionDecisionItem) => r.in_queue !== false || r.asker_ended === true || isParkedDecision(r) || r.status === "suggested" };
 
 // useQueryNoThrow because the queue only enriches the inbox — the app must
 // keep rendering if the function is missing (deploy gap) or errors.
