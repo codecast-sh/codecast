@@ -87,6 +87,16 @@ describe("cast priorities tell", () => {
     expect((await w.row()).session_id).toBeUndefined();
   });
 
+  test("a teammate driving the turn in the owner's session cannot tell, so the owner's line is never stamped on their words", async () => {
+    const w = await world();
+    await w.t.run((ctx: any) => ctx.db.patch(w.adaConv, { last_turn_origin: "person", last_turn_by: w.bea }));
+    expect((await w.tell(ADA, {})).error).toContain("someone else is driving this session's turn");
+    expect(await w.notes()).toEqual([]);
+    // The owner's own turn again: allowed.
+    await w.t.run((ctx: any) => ctx.db.patch(w.adaConv, { last_turn_by: w.ada }));
+    expect((await w.tell(ADA, {})).error).toBeUndefined();
+  });
+
   test("without --wake nothing is delivered; with --wake the note reaches the running session as a message", async () => {
     const w = await world();
     const session = await w.seatSession();
@@ -215,7 +225,7 @@ describe("cast priorities done --at, set --done-when, link and unlink", () => {
 });
 
 describe("cast priorities show", () => {
-  test("its owner reads its session, done condition and only the notes since the session last pinned its state; a teammate reads none of it", async () => {
+  test("its owner reads its session, done condition and only the notes its session has not read; a teammate reads none of it", async () => {
     const w = await world();
     const session = await w.seatSession({ thread_state_status: "dormant" });
     await w.t.run(async (ctx: any) => {
@@ -223,7 +233,7 @@ describe("cast priorities show", () => {
       for (const [text, at] of [["old", NOW - 2 * DAY], ["new", NOW - 60_000]] as const) {
         await ctx.db.insert("priority_notes", { priority_id: w.p1, owner: w.ada, text, wake: false, source_kind: "session", source_conversation_id: w.adaConv, source_line: "a line", created_at: at });
       }
-      await ctx.db.patch(session, { thread_state_at: NOW - DAY });
+      await ctx.db.patch(w.p1, { notes_seen_at: NOW - DAY });
     });
     const mine = await w.t.query(pri.cliShow, { api_token: ADA, short_id: "pri-1" });
     expect(mine.priority_session).toEqual({ short_id: "jx7pri1", state: "dormant", host_offline: false });
@@ -232,6 +242,32 @@ describe("cast priorities show", () => {
     const theirs = await w.t.query(pri.cliShow, { api_token: BEA, short_id: "pri-1" });
     expect(theirs.short_id).toBe("pri-1");
     expect([theirs.priority_session, theirs.done_when, theirs.notes_since]).toEqual([undefined, undefined, undefined]);
+  });
+
+  test("a note told mid-turn, after the session's show but before it pins its state, is listed at its next show", async () => {
+    const w = await world();
+    const session = await w.seatSession({ thread_state_status: "working" });
+    const note = (text: string, at: number) => w.t.run((ctx: any) => ctx.db.insert("priority_notes", { priority_id: w.p1, owner: w.ada, text, wake: false, source_kind: "settle", created_at: at }));
+    const show = async () => ((await w.t.query(pri.cliShow, { api_token: ADA, short_id: "pri-1" })).notes_since as any[]).map((n) => n.text);
+    await note("before", NOW - 3_000);
+    expect(await show()).toEqual(["before"]);
+    // Its own session read them.
+    expect(await w.t.mutation(pri.cliNotesSeen, { api_token: ADA, short_id: "pri-1", seen_at: NOW - 3_000, conversation_id: "uuid-jx7pri1" })).toMatchObject({ marked: true });
+    await note("mid-turn", NOW - 2_000);
+    // The turn ends with a pin, later than the note.
+    await w.t.run((ctx: any) => ctx.db.patch(session, { thread_state_status: "dormant", thread_state_at: NOW - 1_000 }));
+    expect(await show()).toEqual(["mid-turn"]);
+  });
+
+  test("only the priority's own session marks notes read; another session of the owner's changes nothing", async () => {
+    const w = await world();
+    await w.seatSession();
+    expect(await w.t.mutation(pri.cliNotesSeen, { api_token: ADA, short_id: "pri-1", seen_at: NOW, conversation_id: "uuid-jx7ada1" })).toMatchObject({ marked: false });
+    expect((await w.row()).notes_seen_at).toBeUndefined();
+    // Never moves back.
+    await w.t.mutation(pri.cliNotesSeen, { api_token: ADA, short_id: "pri-1", seen_at: NOW, conversation_id: "uuid-jx7pri1" });
+    await w.t.mutation(pri.cliNotesSeen, { api_token: ADA, short_id: "pri-1", seen_at: NOW - DAY, conversation_id: "uuid-jx7pri1" });
+    expect((await w.row()).notes_seen_at).toBe(NOW);
   });
 
   test("a session whose host has gone quiet shows host offline", async () => {

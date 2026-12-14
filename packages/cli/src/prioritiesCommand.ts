@@ -220,7 +220,14 @@ async function callId(deps: PublishDeps, ref: string): Promise<string> {
 
 const TEAM_HELP = "Which workspace (default: your active team, as the app shows)";
 
-export function registerPrioritiesCommand(program: Command, deps: PublishDeps): void {
+/** The deps `cast priorities` reads: the group's, whose `flow.callingSession` names the calling session only from exact evidence. */
+type PrioritiesDeps = PublishDeps & { flow?: { callingSession: () => string | undefined } };
+
+export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps): void {
+  // The calling session from exact evidence only (env, process tree), never
+  // detectCurrentSessionId's "most recently written session file" guess: a note
+  // or a done stamped with the wrong session puts words in the wrong mouth.
+  const exactSession = (): string | undefined => deps.flow?.callingSession() || undefined;
   const pri = program.command("priorities").description(commandGroup("priorities").description);
 
   pri
@@ -277,7 +284,12 @@ export function registerPrioritiesCommand(program: Command, deps: PublishDeps): 
     .description("One priority: its sessions, tasks and plans, best first, with its critical tasks (high and urgent) marked")
     .option("--json", "As JSON")
     .action(async (id: string, options: { json?: boolean }) => {
-      const res = await apiPost(deps, "/cli/priorities/show", { short_id: priorityId(id) }, { read: true });
+      const short_id = priorityId(id);
+      const res = await apiPost(deps, "/cli/priorities/show", { short_id }, { read: true });
+      // Read from the priority's own session, the notes it was shown are read: the next show lists only later ones (the server ignores any other session).
+      const shown: PriorityNoteOut[] = res.notes_since ?? [];
+      const session = exactSession();
+      if (shown.length && session) await apiPost(deps, "/cli/priorities/notes-seen", { short_id, seen_at: Math.max(...shown.map((n) => n.created_at)), conversation_id: session });
       if (options.json) return console.log(JSON.stringify(res, null, 2));
       for (const line of formatPriorityDetail(res)) console.log(line);
     });
@@ -318,8 +330,9 @@ export function registerPrioritiesCommand(program: Command, deps: PublishDeps): 
       } catch (err) {
         fail(err instanceof Error ? err.message : String(err));
       }
-      const sessionId = deps.detectCurrentSessionId();
-      const row: PriorityRow = await apiPost(deps, "/cli/priorities/done", { short_id: priorityId(id), ...(at != null ? { at, ...(sessionId ? { conversation_id: sessionId } : {}) } : {}) });
+      const sessionId = at != null ? exactSession() : undefined;
+      if (at != null && !sessionId) fail("done --at runs from one of your sessions; codecast could not tell which session this is");
+      const row: PriorityRow = await apiPost(deps, "/cli/priorities/done", { short_id: priorityId(id), ...(at != null ? { at, conversation_id: sessionId } : {}) });
       if (options.json) return console.log(JSON.stringify(row, null, 2));
       console.log(`ok ${row.short_id} done${at != null ? ` as of ${new Date(at).toLocaleDateString()}` : ""}`);
     });
@@ -332,8 +345,8 @@ export function registerPrioritiesCommand(program: Command, deps: PublishDeps): 
     .action(async (id: string, words: string[], options: { wake?: boolean; json?: boolean }) => {
       const text = words.join(" ").trim();
       if (!text) fail("a note needs words");
-      const sessionId = deps.detectCurrentSessionId();
-      if (!sessionId) fail("tell runs from one of your sessions; none was detected here");
+      const sessionId = exactSession();
+      if (!sessionId) fail("tell runs from one of your sessions; codecast could not tell which session this is");
       const res = await apiPost(deps, "/cli/priorities/tell", { short_id: priorityId(id), text, ...(options.wake ? { wake: true } : {}), conversation_id: sessionId });
       if (options.json) return console.log(JSON.stringify(res, null, 2));
       const s = res.session;
