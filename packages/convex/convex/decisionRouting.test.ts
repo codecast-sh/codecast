@@ -202,6 +202,17 @@ describe("ask time: the project picks its members", () => {
     const notes = tables.notifications.filter((x: any) => x.type === "decision_assigned");
     expect(notes.map((x: any) => String(x.recipient_user_id))).toEqual([KIM]);
     expect(notes[0].link).toBe(`/decisions/${r.short_id}`);
+    // It names the area it came through, so the person knows why it is theirs.
+    expect(notes[0].message).toContain(", in Desk, one of your areas");
+  });
+
+  test("the owner's area-decisions switch silences the notice, not the decision", async () => {
+    const { ctx, tables } = seed();
+    const kim = tables.users.find((u: any) => u._id === KIM);
+    kim.notification_preferences = { decision: true, decision_areas: false };
+    const r = await ask(ctx, { task: "ct-2" });
+    expect(askedOf(tables, r.id)).toEqual([KIM]);
+    expect(tables.notifications.filter((x: any) => x.type === "decision_assigned")).toEqual([]);
   });
 
   test("a re-ask keeps its owner", async () => {

@@ -1344,6 +1344,7 @@ export const updateNotificationPreferences = mutation({
       task_status_changes: v.optional(v.boolean()),
       machine_alerts: v.optional(v.boolean()),
       decision: v.optional(v.boolean()),
+      decision_areas: v.optional(v.boolean()),
     })),
     muted_members: v.optional(v.array(v.id("users"))),
     muted_projects: v.optional(v.array(v.id("projects"))),
