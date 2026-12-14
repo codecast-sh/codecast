@@ -128,10 +128,11 @@ describe("the classifier", () => {
     expect(asked).toEqual([w.design]);
 
     // An ask already pending when its session took a bug stands down without a model call.
+    // Its own row: the ask above was scheduled to run now and may have settled already.
     const row = await w.t.run(async (ctx) => {
       const bugTask = (await ctx.db.get(w.bugSession))!.active_task_id;
       await ctx.db.patch(w.design, { active_task_id: bugTask });
-      return (await ctx.db.query("priority_classifications").first())!._id;
+      return ctx.db.insert("priority_classifications", { user_id: w.ana, workspace: w.team, conversation_id: w.design, at: Date.now(), trigger: "title", status: "pending", model: "m", held_usd: 0 } as any);
     });
     expect(await w.t.query(fn.priorityClassifier.classifierInput, { classification_id: row })).toEqual({ skip: "fix work" });
   });
