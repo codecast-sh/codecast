@@ -12,7 +12,6 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import Feather from '@expo/vector-icons/Feather';
-import Ionicons from '@expo/vector-icons/Ionicons';
 import { Text, TextInput } from '@/components/Themed';
 import { themedStyles, useTheme } from '@/constants/Theme';
 import { MarkdownContent } from '@/components/MarkdownRenderer';
@@ -44,8 +43,8 @@ function settledOf(row: SessionDecisionItem): string | null {
 
 
 /**
- * The answer press for one decision: approving a Touch ID secret's read or a
- * run takes Touch ID first (lib/presence), one confirmation at a time; then the store's
+ * The answer press for one decision: approving a Touch ID secret's read
+ * takes Touch ID first (lib/presence), one confirmation at a time; then the store's
  * answer (which adopts a row read by id from outside the viewer's queue).
  * `after` runs once the answer is in.
  */
@@ -108,7 +107,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
   // question and one-line answers; the reasoning and every other kind of
   // answer are a tap away on the decision's screen.
   // A permission ask (`cast decide --run`): the question and Yes / Not now,
-  // Yes marked with the fingerprint it confirms with, as on the web
+  // each one press, as on the web
   // (components/conversation/PermissionAsk), with the terminal line at its foot.
   if (docked && row.run && !settledOf(row)) {
     const yes = options.findIndex((o) => o.label === RUN_OPTION);
@@ -121,8 +120,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
         </View>
         <View style={[styles.compactRow, { paddingLeft: 44 }]}>
           {yes >= 0 ? (
-            <Pressable accessibilityRole="button" accessibilityHint="Confirms with Touch ID" onPress={() => answer({ index: yes })} style={[styles.compact, styles.permissionYes]}>
-              <Ionicons name="finger-print" size={15} color={Theme.bg} />
+            <Pressable accessibilityRole="button" onPress={() => answer({ index: yes })} style={[styles.compact, styles.permissionYes]}>
               <Text style={[styles.compactText, { color: Theme.bg }]}>{approvalButtonLabel(RUN_OPTION)}</Text>
             </Pressable>
           ) : null}
