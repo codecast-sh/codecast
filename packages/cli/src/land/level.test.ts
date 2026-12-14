@@ -92,6 +92,48 @@ describe("levelCheckout", () => {
     expect(read(shared, "y.ts")).toBe("y\n");
   });
 
+  // A writer told to carry upstream's change into their file did, but their own edit sat on the next line, so the
+  // three-way merge still conflicted and the checkout stayed stuck (Dec 13).
+  test("a file that already carries upstream's change beside an adjacent edit is kept as it is; one that lacks it holds", async () => {
+    const base = "one\ntwo\nthree\nfour\nfive\n";
+    const level = async (upstreamText: string, local: string) => {
+      const { shared, upstream } = setup({ "m.ts": base });
+      const before = sh(shared, "rev-parse", "HEAD");
+      upstream({ "m.ts": upstreamText });
+      write(shared, "m.ts", local);
+      return { r: await levelCheckout(shared, "origin/main"), shared, before };
+    };
+    // Upstream replaced a line, and the writer copied it in with an edit right after it, or right before it.
+    for (const local of ["one\nTWO\nTHREE\nfour\nfive\n", "ONE\nTWO\nthree\nfour\nfive\n"]) {
+      const { r, shared } = await level("one\nTWO\nthree\nfour\nfive\n", local);
+      expect(r.ok).toBe(true);
+      expect(r.kept).toEqual(["m.ts"]);
+      expect(read(shared, "m.ts")).toBe(local);
+      expect(sh(shared, "rev-parse", "HEAD")).toBe(sh(shared, "rev-parse", "origin/main"));
+    }
+    // Upstream replaced two lines, and the writer added one between them.
+    const inside = await level("one\nTWO\nTHREE\nfour\nfive\n", "one\nTWO\nmine\nTHREE\nfour\nfive\n");
+    expect(inside.r.kept).toEqual(["m.ts"]);
+    // Upstream deleted a line, and the writer took the deletion with an edit beside it.
+    const { r, shared } = await level("one\nthree\nfour\nfive\n", "one\nTHREE\nfour\nfive\n");
+    expect(r.ok).toBe(true);
+    expect(read(shared, "m.ts")).toBe("one\nTHREE\nfour\nfive\n");
+    // Lacking upstream's change, the same adjacent edits hold, writing nothing: a replaced line kept, a deleted line kept
+    // on its own or inside the writer's edit, an added line missing.
+    for (const [up, local] of [
+      ["one\nTWO\nthree\nfour\nfive\n", "one\ntwo\nTHREE\nfour\nfive\n"],
+      ["one\nthree\nfour\nfive\n", "one\ntwo\nTHREE\nfour\nfive\n"],
+      ["one\nthree\nfour\nfive\n", "ONE\ntwo\nthree\nfour\nfive\n"],
+      ["one\ntwo\nNEW\nthree\nfour\nfive\n", "one\ntwo\nTHREE\nfour\nfive\n"],
+    ]) {
+      const held = await level(up, local);
+      expect(held.r.ok).toBe(false);
+      expect(held.r.conflicts).toEqual(["m.ts"]);
+      expect(read(held.shared, "m.ts")).toBe(local);
+      expect(sh(held.shared, "rev-parse", "HEAD")).toBe(held.before);
+    }
+  });
+
   // acme-app sat 354 commits behind for 3 days partly on files holding an older upstream version (Nov 26).
   test("a copy of a version upstream passed through is replaced by target's, not held as a conflict", async () => {
     const { shared, upstream } = setup({ "j.json": "[1]\n" });
