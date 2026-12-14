@@ -107,7 +107,7 @@ const GROUPS: { label: string; sections: NavDef[] }[] = [
       { id: "general", label: "General", icon: User, desc: "Your profile and how the app looks and behaves", keywords: "profile preferences appearance theme bio timezone username public simple view badges" },
       { id: "plan", label: "Plan", icon: CircleGauge, desc: "Your assistant's plan, this month's use and extra credit", keywords: "billing usage allowance meter credit top up topup subscription stripe card payment invoice receipts upgrade wallet" },
       { id: "notifications", label: "Notifications", icon: Bell, desc: "What reaches you, and on which device", keywords: "push email digest mentions mute presence away" },
-      { id: "sounds", label: "Sounds", icon: Volume2, desc: "What this machine says out loud, and how loudly", keywords: "audio volume mute chime cue walkie chat ring quiet" },
+      { id: "sounds", label: "Sounds", icon: Volume2, desc: "What Codecast says out loud, and how loudly", keywords: "audio volume mute chime cue walkie chat ring quiet" },
       { id: "keyboard", label: "Keyboard", icon: Keyboard, desc: "Every shortcut, and the keys you'd rather press", keywords: "shortcuts keys hotkeys keybindings rebind chords customize" },
       { id: "editor", label: "Editor", icon: Code2, desc: "Vim and your vimrc, how code looks and saves, language servers", keywords: "code editor vim vimrc neovim font size line height relative numbers wrap whitespace autosave format on save tab size lsp language servers overlay" },
       { id: "calls", label: "Calls", icon: Video, desc: "How a call starts for you: camera, mic, devices, walkie, meetings", keywords: "camera microphone mic mute devices walkie huddle meeting record join always on recording light hands free press" },

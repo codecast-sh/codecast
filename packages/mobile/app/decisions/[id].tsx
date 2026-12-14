@@ -21,7 +21,7 @@ import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import type { AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 import { AnswerButton, AnswerControls, appAnswerLook } from '@/components/decisions/AnswerControls';
 import { decisionAnswerLabel } from '@codecast/shared/contracts';
-import { snoozeChoices } from '@codecast/shared/contracts/snooze';
+import { snoozeSheetItems } from '@/lib/snoozePick';
 import { wakesLabel } from '@codecast/web/lib/priorities';
 import { showActionSheet } from '@/lib/popups';
 import { CHECKING_LABEL, CHECKING_NEXT, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
@@ -188,7 +188,7 @@ export default function DecisionScreen() {
                 <Text style={styles.footerText}>{wakesLabel(row.snoozed_until, now)} · Wake now</Text>
               </TouchableOpacity>
             ) : row?.in_queue ? (
-              <TouchableOpacity onPress={() => showActionSheet('Snooze for', snoozeChoices().map((c) => ({ label: c.label, icon: 'clock', onPress: () => { snoozeDecision(decisionId, c.until); goNext(); } })))} hitSlop={8}>
+              <TouchableOpacity onPress={() => showActionSheet('Snooze for', snoozeSheetItems(Date.now(), (until) => { snoozeDecision(decisionId, until); goNext(); }))} hitSlop={8}>
                 <Text style={styles.footerText}>Snooze</Text>
               </TouchableOpacity>
             ) : null}
