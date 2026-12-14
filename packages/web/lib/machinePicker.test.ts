@@ -341,6 +341,19 @@ describe("defaultMachineId — dead VMs and sleeping cloud hosts (jx7bt5n)", () 
     expect(listedMachines([laptop, vm, host], null, NOW).map((d) => d.device_id)).toEqual(["laptop", "host"]);
     expect(listedMachines([laptop, vm, host], "vm", NOW).map((d) => d.device_id)).toEqual(["laptop", "vm", "host"]);
   });
+
+  it("with the laptop asleep, its months-old install never wins the default on a device-id tie", () => {
+    const HOUR = 60 * 60 * 1000;
+    const asleep: MachineCandidate = { device_id: "937415a4", is_remote: false, online: false, last_seen: NOW - 3 * HOUR, platform: "darwin", local_project_roots: ["/Users/armen/src/union-mobile"] };
+    const oldInstall: MachineCandidate = { device_id: "0000aaaa", is_remote: false, online: false, last_seen: NOW - 4650 * HOUR, platform: "darwin", local_project_roots: ["/Users/armen/src"] };
+    expect(defaultMachineId([asleep, oldInstall], { projectPath: "/Users/armen/src/union-mobile", now: NOW })).toBe("937415a4");
+    expect(defaultMachineId([asleep, oldInstall], { projectPath: "/Users/armen/work/new", now: NOW })).toBe("937415a4");
+  });
+
+  it("listedMachines keeps every machine the session is tied to, dead or not", () => {
+    expect(listedMachines([laptop, vm, host], ["vm", null, undefined], NOW).map((d) => d.device_id)).toEqual(["laptop", "vm", "host"]);
+    expect(listedMachines([laptop, vm, host], [], NOW).map((d) => d.device_id)).toEqual(["laptop", "host"]);
+  });
 });
 
 describe("defaultMachineId with a machine reserved for one job", () => {
