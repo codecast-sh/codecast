@@ -88,3 +88,20 @@ export function unitTop(content: HTMLElement, el: HTMLElement): number {
   }
   return top;
 }
+
+// A unit's text as a reader sees it. A canvas draws its words into a shadow
+// root (components/HtmlSnippet), which innerText and textContent of the light
+// DOM leave out, so its unit would read as empty and every quote taken from it
+// would match no block. Each canvas host's shadow text is read in as well.
+export function unitText(unit: HTMLElement): string {
+  const light = unit.innerText ?? unit.textContent ?? "";
+  const hosts = unit.classList.contains(CANVAS_HOST_CLASS)
+    ? [unit]
+    : (Array.from(unit.querySelectorAll(`.${CANVAS_HOST_CLASS}`)) as HTMLElement[]);
+  const shadow = hosts.flatMap((h) =>
+    (Array.from(h.shadowRoot?.children ?? []) as HTMLElement[])
+      .filter((c) => c.tagName !== "STYLE" && c.tagName !== "SCRIPT")
+      .map((c) => c.innerText ?? c.textContent ?? ""),
+  );
+  return [light, ...shadow].filter(Boolean).join("\n");
+}
