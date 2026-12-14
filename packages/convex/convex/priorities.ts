@@ -29,7 +29,7 @@ import { positionOf } from "./lib/priorityGroup";
 import { historyFor } from "./priorityHistory";
 import { cursorState } from "./priorityPassInputs";
 import { prioritiesOn } from "./lib/priorityPassSchedule";
-import { doCreate } from "./priorityCreate";
+import { doCreate, typedOrigin } from "./priorityCreate";
 import { createWorkContext } from "./data";
 import { fromCallWorkspace } from "./callReads";
 import { passTiming } from "./priorityPassSweep";
@@ -429,7 +429,8 @@ export const cliCreate = mutation({
     // A priority pulled from one person's own huddle is theirs (fromCallWorkspace).
     const callWorkspace = await fromCallWorkspace(ctx, viewer, args.from_call);
     const { db } = await createWorkContext(ctx, { userId: viewer, workspace: callWorkspace ?? args.workspace, team_id: callWorkspace ? undefined : args.team_id, project_path: args.project_path, conversation_id: args.conversation_id });
-    return doCreate(ctx, viewer, { workspace: db.workspaceKey, title: args.title, summary: args.summary, owner: args.owner, from_call: args.from_call });
+    const origin = await typedOrigin(ctx, viewer, args.conversation_id);
+    return doCreate(ctx, viewer, { workspace: db.workspaceKey, title: args.title, summary: args.summary, owner: args.owner, from_call: args.from_call, origin });
   },
 });
 
