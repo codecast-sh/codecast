@@ -12,6 +12,7 @@ import { RailHeading } from "./navPrimitives";
 import { RegistryNavSection } from "./ModernNav";
 import { NewMark, RailButtonRow } from "./modernRailParts";
 import { RAIL_GROUPS, keptOnShortRail, navRowShown, navRowsIn, type NavGates, type NavGroup, type NavId } from "../../lib/navRegistry";
+import { useT } from "../../hooks/useI18n";
 
 export function MoreDrillList({
   activeId,
@@ -31,6 +32,7 @@ export function MoreDrillList({
   focusToggle?: () => void;
   onMobileClose?: () => void;
 }) {
+  const t = useT();
   const rowsOf = (group: NavGroup) =>
     navRowsIn(group).flatMap((row) => {
       if (group !== "more" && keptOnShortRail(row, daily)) return [];
@@ -55,7 +57,7 @@ export function MoreDrillList({
     <div data-rail-more-list="">
       {sections.map(({ group, heading, rows }) => (
         <div key={group} data-rail-group={`more-${group}`} className="mt-3 first:mt-0">
-          {heading && <RailHeading label={heading} isNarrow={false} />}
+          {heading && <RailHeading label={t(heading)} isNarrow={false} />}
           {rows}
         </div>
       ))}
@@ -66,8 +68,8 @@ export function MoreDrillList({
             icon={focused
               ? <ChevronsUpDown data-rail-icon="" aria-hidden className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} />
               : <ChevronsDownUp data-rail-icon="" aria-hidden className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} />}
-            label={focused ? "Show every page in the rail" : "Keep the rail short"}
-            title={focused ? "Show every page in the rail" : "Keep the rail to your inbox, decisions, tasks and docs"}
+            label={focused ? t("Show every page in the rail") : t("Keep the rail short")}
+            title={focused ? t("Show every page in the rail") : t("Keep the rail to your inbox, decisions, tasks and docs")}
             isNarrow={false}
             onClick={focusToggle}
           />

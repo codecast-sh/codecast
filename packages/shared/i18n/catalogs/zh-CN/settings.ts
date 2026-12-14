@@ -59,7 +59,7 @@ export const settingsZhCN: Record<string, string> = {
   "Model provider credentials per device": "按设备管理模型服务商凭证",
   "CLI": "命令行工具",
   "Install the cast CLI, sign a machine in and pair Chrome": "安装 cast CLI、登录设备并配对 Chrome",
-  "Agents": "Agent 默认设置",
+  "Agents": "Agent",
   "Permission modes and default parameters": "权限模式与默认参数",
   "Approvals": "审批规则",
   "Commands and edits your agents run without asking, per project": "按项目配置 Agent 无需询问即可执行的命令与修改",

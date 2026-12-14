@@ -16,6 +16,7 @@ import { DocsNavIcon, TasksNavIcon } from "./navIcons";
 import { TeamIcon } from "../TeamIcon";
 import { paneDragProps, railRowClass } from "../../lib/railRow";
 import { focusHidesPage } from "../../lib/railFocus";
+import { useT } from "../../hooks/useI18n";
 
 /** The Threads row: every conversation you are in, with the count of those that moved. */
 export function ThreadsNavRowView({
@@ -29,22 +30,24 @@ export function ThreadsNavRowView({
   onMobileClose?: () => void;
   unread: number;
 }) {
+  const t = useT();
+  const label = t("Threads");
   return (
     <Link
       href="/threads"
       onClick={onMobileClose}
-      {...paneDragProps("/threads", "Threads")}
+      {...paneDragProps("/threads", label)}
       className={`relative ${railRowClass(isActive, isNarrow)}`}
-      title="Threads — every conversation you're in"
+      title={t("Threads — every conversation you're in")}
     >
       <MessagesSquare className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />
       {isNarrow ? (
         unread > 0 && !isActive ? (
-          <span className="absolute top-2 right-3 w-1.5 h-1.5 rounded-full bg-sol-red" aria-label={`${unread} threads with new replies`} />
+          <span className="absolute top-2 right-3 w-1.5 h-1.5 rounded-full bg-sol-red" aria-label={t("{count, plural, one {# thread with new replies} other {# threads with new replies}}", { count: unread })} />
         ) : null
       ) : (
         <>
-          <span>Threads</span>
+          <span>{label}</span>
           {unread > 0 && <NavCount n={unread} tone="bg-sol-red text-white" />}
         </>
       )}
@@ -64,16 +67,18 @@ export function FeedNavRowView({
   isNarrow: boolean;
   onMobileClose?: () => void;
 }) {
+  const t = useT();
+  const label = t("Feed");
   return (
     <Link
       href="/team/activity"
       onClick={onMobileClose}
-      {...paneDragProps("/team/activity", "Feed")}
+      {...paneDragProps("/team/activity", label)}
       className={railRowClass(isActive, isNarrow)}
       title={team.name}
     >
       <TeamIcon icon={team.icon} color={team.icon_color} className="w-5 h-5 flex-shrink-0" />
-      {!isNarrow && <span>Feed</span>}
+      {!isNarrow && <span>{label}</span>}
     </Link>
   );
 }
@@ -90,14 +95,15 @@ export function QuestionsNavRowView({
   onMobileClose?: () => void;
   pending: number;
 }) {
-  const label = "Decisions";
+  const t = useT();
+  const label = t("Decisions");
   return (
     <Link
       href="/decisions"
       onClick={onMobileClose}
       {...paneDragProps("/decisions", label)}
       className={railRowClass(isActive, isNarrow, "border-sol-violet")}
-      title="Decisions you own, and the team's"
+      title={t("Decisions you own, and the team's")}
     >
       <svg className="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -140,9 +146,10 @@ export function ChatNavSectionView({
   expanded: boolean;
   onToggle: () => void;
 }) {
+  const t = useT();
   return (
     <NavSection
-      label="Chat"
+      label={t("Chat")}
       href="/chat"
       isActive={isActive}
       isNarrow={isNarrow}
@@ -152,7 +159,7 @@ export function ChatNavSectionView({
         mentions > 0 ? (
           <NavCount n={mentions} tone="bg-sol-red text-white" kind="mention" />
         ) : channels > 0 && !isActive ? (
-          <span className="w-1.5 h-1.5 rounded-full bg-sol-cyan" aria-label="Unread messages" />
+          <span className="w-1.5 h-1.5 rounded-full bg-sol-cyan" aria-label={t("Unread messages")} />
         ) : null
       }
       icon={<MessageSquare className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />}
@@ -268,6 +275,7 @@ export function SidebarNavView({
   workspaceHeader?: ReactNode;
 }) {
   // A solo account's focused rail leaves the team and fleet rows to More (lib/railFocus.ts).
+  const t = useT();
   const focused = !!railMore?.focused;
   const shown = (path: string) => !focused || !focusHidesPage(path);
   return (
@@ -287,33 +295,33 @@ export function SidebarNavView({
         {shown("/feed") && feed}
         {changesOn && shown("/changes") && (
           <NavSection
-            label="Changes"
+            label={t("Changes")}
             href="/changes"
             isActive={!!active.changes}
             isNarrow={isNarrow}
             onMobileClose={onMobileClose}
-            title="Changes: what the team shipped and why, day by day"
+            title={t("Changes: what the team shipped and why, day by day")}
             icon={<Newspaper className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />}
           />
         )}
         {shown("/deploys") && (
           <NavSection
-            label="Deploys"
+            label={t("Deploys")}
             href="/deploys"
             isActive={!!active.deploys}
             isNarrow={isNarrow}
             onMobileClose={onMobileClose}
-            title="Deploys: what is live, and what waits to go out"
+            title={t("Deploys: what is live, and what waits to go out")}
             icon={<Rocket className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />}
           />
         )}
         {shown("/flows") && (flowsOn || offers?.line) && <NavSection
-          label="Flows"
+          label={t("Flows")}
           href="/flows"
           isActive={active.line}
           isNarrow={isNarrow}
           onMobileClose={onMobileClose}
-          title="Flows: every change through steps your team can see"
+          title={t("Flows: every change through steps your team can see")}
           badge={offers?.line ? <NewMark /> : undefined}
           icon={<Waypoints className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />}
           // Inside Flows its sections open under it, the way Chat's rooms do; elsewhere the row is Flows alone.
@@ -322,12 +330,12 @@ export function SidebarNavView({
         />}
         {/* Ops is its own area: the running product, beside the team's own streams, above chat and calls so the live huddles' heading never sits over it. */}
         {shown("/ops") && <NavSection
-          label="Ops"
+          label={t("Ops")}
           href="/ops"
           isActive={!!active.ops}
           isNarrow={isNarrow}
           onMobileClose={onMobileClose}
-          title="Ops: what is wrong in the running product right now"
+          title={t("Ops: what is wrong in the running product right now")}
           icon={<Radar className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />}
         />}
         {chat}
@@ -340,53 +348,53 @@ export function SidebarNavView({
       {/* One hover group for the heading and its rows: pointing anywhere in
           Work reveals the heading's pop-out, since the window holds all of it. */}
       <div data-rail-group="work" className="group/rail mt-2 first:mt-0">
-      <RailHeading label="Work" isNarrow={isNarrow} action={workAction} />
+      <RailHeading label={t("Work")} isNarrow={isNarrow} action={workAction} />
       <div className="text-sm">
         {/* Goals and projects are work in their own right: they need no org.
             Org is the people and agent roles who carry them. */}
         {shown("/goals") && <NavSection
-          label="Goals"
+          label={t("Goals")}
           href="/goals"
           isActive={!!active.goals}
           popped="work"
           isNarrow={isNarrow}
           onMobileClose={onMobileClose}
-          title="Goals: what the company is trying to move"
+          title={t("Goals: what the company is trying to move")}
           icon={<Flag className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />}
         />}
         {prioritiesOn && shown("/priorities") && <NavSection
-          label="Priorities"
+          label={t("Priorities")}
           href="/priorities"
           isActive={!!active.priorities}
           popped="work"
           isNarrow={isNarrow}
           onMobileClose={onMobileClose}
-          title="Priorities: what you are driving at, and how far along"
+          title={t("Priorities: what you are driving at, and how far along")}
           icon={<Target className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />}
         />}
         {shown("/projects") && <NavSection
-          label="Projects"
+          label={t("Projects")}
           href="/projects"
           isActive={!!active.projects}
           popped="work"
           isNarrow={isNarrow}
           onMobileClose={onMobileClose}
-          title="Projects: the work that moves the goals"
+          title={t("Projects: the work that moves the goals")}
           icon={<FolderKanban className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />}
         />}
         {shown("/org") && (orgOn || offers?.org) && <NavSection
-          label="Org"
+          label={t("Org")}
           href="/org"
           isActive={active.org}
           popped="work"
           isNarrow={isNarrow}
           onMobileClose={onMobileClose}
-          title="Org: who carries the work, people and agent roles"
+          title={t("Org: who carries the work, people and agent roles")}
           badge={orgOn ? orgBadge : <NewMark />}
           icon={<Network className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />}
         />}
         <NavSection
-          label="Tasks"
+          label={t("Tasks")}
           href="/tasks"
           isActive={active.tasks}
           popped="work"
@@ -399,7 +407,7 @@ export function SidebarNavView({
           icon={<TasksNavIcon />}
         />
         <NavSection
-          label="Docs"
+          label={t("Docs")}
           href="/docs"
           isActive={active.docs}
           popped="work"
@@ -411,7 +419,7 @@ export function SidebarNavView({
           icon={<DocsNavIcon />}
         />
         {shown("/repo") && <NavSection
-          label="Code"
+          label={t("Code")}
           href="/repo"
           isActive={active.code}
           isNarrow={isNarrow}
@@ -419,7 +427,7 @@ export function SidebarNavView({
           icon={<FolderGit2 className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />}
         />}
         {shown("/vault") && <NavSection
-          label="Vault"
+          label={t("Vault")}
           href="/vault"
           isActive={!!active.vault}
           isNarrow={isNarrow}
@@ -427,7 +435,7 @@ export function SidebarNavView({
           icon={<KeyRound className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />}
         />}
         {shown("/pages") && <NavSection
-          label="Pages"
+          label={t("Pages")}
           href="/pages"
           isActive={active.pages}
           isNarrow={isNarrow}
@@ -444,10 +452,10 @@ export function SidebarNavView({
       {scope === "work" || focused ? null : (<>
       {/* The machinery that does the work: what is running right now, and the
           standing things that set it running. */}
-      <RailHeading label="Agents" isNarrow={isNarrow} />
+      <RailHeading label={t("Agents")} isNarrow={isNarrow} />
       <div data-rail-group="agents" className="text-sm">
         <NavSection
-          label="Triggers"
+          label={t("Triggers")}
           href="/triggers"
           isActive={active.triggers}
           isNarrow={isNarrow}
@@ -455,7 +463,7 @@ export function SidebarNavView({
           icon={<Zap className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />}
         />
         <NavSection
-          label="Windows"
+          label={t("Windows")}
           href="/windows"
           isActive={active.windows}
           isNarrow={isNarrow}
@@ -467,7 +475,7 @@ export function SidebarNavView({
           }
         />
         {shown("/files") && <NavSection
-          label="Files"
+          label={t("Files")}
           href="/files"
           isActive={active.files}
           isNarrow={isNarrow}
@@ -485,14 +493,14 @@ export function SidebarNavView({
         <button
           type="button"
           onClick={railMore.onToggle}
-          title={railMore.focused ? "Show every page in the rail" : "Keep the rail to your sessions and work"}
+          title={railMore.focused ? t("Show every page in the rail") : t("Keep the rail to your sessions and work")}
           className={`${railRowClass(false, isNarrow)} mt-2 text-sm text-sol-text-dim`}
           data-rail-more
         >
           {railMore.focused
             ? <ChevronsDown className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />
             : <ChevronsUp className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />}
-          {!isNarrow && <span>{railMore.focused ? "More" : "Fewer"}</span>}
+          {!isNarrow && <span>{railMore.focused ? t("More") : t("Fewer")}</span>}
         </button>
       )}
     </>
@@ -501,7 +509,8 @@ export function SidebarNavView({
 
 /** A feature row's mark while its team has not decided on it. */
 function NewMark() {
-  return <span className="text-mark font-semibold tracking-wide px-1.5 h-[18px] inline-flex items-center rounded-md" style={{ color: "var(--sol-cyan)", background: "color-mix(in srgb, var(--sol-cyan) 14%, transparent)" }} data-feature-new>NEW</span>;
+  const t = useT();
+  return <span className="text-mark font-semibold tracking-wide px-1.5 h-[18px] inline-flex items-center rounded-md" style={{ color: "var(--sol-cyan)", background: "color-mix(in srgb, var(--sol-cyan) 14%, transparent)" }} data-feature-new>{t("NEW")}</span>;
 }
 
 /** The block of rail rows that follow the active workspace, under the

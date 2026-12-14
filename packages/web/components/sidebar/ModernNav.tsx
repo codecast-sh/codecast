@@ -19,12 +19,14 @@ import { RailIcon } from "./RailIcon";
 import { RailWorkspaceStarts } from "../starts/WorkspaceStarts";
 import { NewMark, RailButtonRow } from "./modernRailParts";
 import { RAIL_GROUPS, keptOnShortRail, navRow, navRowShown, navRowsIn, type NavGates, type NavId, type NavRow } from "../../lib/navRegistry";
+import { useT } from "../../hooks/useI18n";
 
 /** A registry row as a rail row: its name, address, icon and hover text from
  *  lib/navRegistry, the rest from the caller. */
 export function RegistryNavSection({ id, ...rest }: { id: NavId } & Omit<ComponentProps<typeof NavSection>, "label" | "href" | "icon">) {
+  const t = useT();
   const row = navRow(id);
-  return <NavSection label={row.label} href={row.path} icon={<RailIcon name={row.icon} />} title={row.title} {...rest} />;
+  return <NavSection label={t(row.label)} href={row.path} icon={<RailIcon name={row.icon} />} title={row.title ? t(row.title) : undefined} {...rest} />;
 }
 
 /** The rows whose live counts the caller renders and hands in. */
@@ -79,6 +81,7 @@ export function ModernNavView({
   /** The Flows sections, nested under the Flows row while a Flows page is open (flowsRows.tsx). */
   flowsSections?: SectionRowSpec[];
 }) {
+  const t = useT();
   const activeRow = activeId ? navRow(activeId) : null;
   // More is lit while the page you are on lives behind it.
   const moreLit = !!activeRow && (activeRow.group === "more" || (focused && !keptOnShortRail(activeRow, daily)));
@@ -117,7 +120,7 @@ export function ModernNavView({
       // The Work group is one hover group with its heading, so pointing
       // anywhere in it reveals the heading's pop-out (its window holds all of it).
       <div key={name} data-rail-group={name} className={heading ? `mt-3${name === "work" ? " group/rail" : ""}` : undefined}>
-        {heading && <RailHeading label={heading} isNarrow={isNarrow} action={name === "work" ? workAction : undefined} />}
+        {heading && <RailHeading label={t(heading)} isNarrow={isNarrow} action={name === "work" ? workAction : undefined} />}
         {rows}
       </div>
     );
@@ -140,8 +143,8 @@ export function ModernNavView({
         <RailButtonRow
           data-rail-more=""
           icon={<RailIcon name="Ellipsis" />}
-          label="More"
-          title={focused ? "More: every other page" : "More pages"}
+          label={t("More")}
+          title={focused ? t("More: every other page") : t("More pages")}
           drill
           isActive={moreLit}
           isNarrow={isNarrow}
