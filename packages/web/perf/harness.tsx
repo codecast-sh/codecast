@@ -34,6 +34,9 @@ const w = dom.window as any;
 const ROW = 50;
 const VIEWPORT = 800;
 let layoutReads: string[] = [];
+// Every read since the process started, for a workload that times reads inside one step of its action.
+const allLayoutReads: string[] = [];
+const noteRead = (site: string) => { layoutReads.push(site); allLayoutReads.push(site); };
 // Named by the first app frame, or the diff viewer's own (it measures outside the app).
 const readSite = (name: string) => `${name} ${new Error().stack!.split("\n").find((l) => (l.includes("/packages/web/") && !l.includes("/perf/") && !l.includes("/node_modules/")) || l.includes("/@pierre/diffs/"))?.trim().replace(/^at /, "").replace(/\/\S*\/node_modules\//, "") ?? "?"}`;
 const offsets = new WeakMap<Element, number>();
@@ -43,7 +46,7 @@ const isViewport = (el: Element) => el.hasAttribute("data-sv-feed") || el.hasAtt
 const heightOf = (el: Element) => ((el as HTMLElement).style?.height === "0px" ? 0 : isViewport(el) ? VIEWPORT : ROW);
 // A virtualized feed is as tall as its spacer says.
 const scrollHeightOf = (el: Element) => el.hasAttribute("data-sv-feed") ? Math.max(VIEWPORT, Number.parseFloat(el.querySelector<HTMLElement>('div[style*="position: relative"][style*="height"]')?.style.height || "0")) : heightOf(el);
-const geometry = (name: string, value: (el: HTMLElement) => number) => ({ get(this: HTMLElement) { layoutReads.push(readSite(name)); return value(this); }, configurable: true });
+const geometry = (name: string, value: (el: HTMLElement) => number) => ({ get(this: HTMLElement) { noteRead(readSite(name)); return value(this); }, configurable: true });
 Object.defineProperties(w.HTMLElement.prototype, {
   offsetHeight: geometry("offsetHeight", heightOf),
   offsetWidth: geometry("offsetWidth", () => 700),
@@ -65,7 +68,7 @@ Object.defineProperties(w.HTMLElement.prototype, {
   },
 });
 w.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
-  layoutReads.push(readSite("getBoundingClientRect"));
+  noteRead(readSite("getBoundingClientRect"));
   const h = heightOf(this);
   return { x: 0, y: 0, top: 0, left: 0, right: 700, bottom: h, width: 700, height: h, toJSON() {} };
 };
@@ -73,7 +76,7 @@ w.HTMLElement.prototype.scrollTo = function (this: HTMLElement, x: any, y?: numb
 w.HTMLElement.prototype.scrollIntoView = () => {};
 w.HTMLCanvasElement.prototype.getContext = () => ({ font: "", measureText: (t: string) => ({ width: t.length * 7 }) });
 const realComputedStyle = w.getComputedStyle.bind(w);
-const getComputedStyle = (el: Element, pseudo?: string) => { layoutReads.push(readSite("getComputedStyle")); return realComputedStyle(el, pseudo); };
+const getComputedStyle = (el: Element, pseudo?: string) => { noteRead(readSite("getComputedStyle")); return realComputedStyle(el, pseudo); };
 w.getComputedStyle = getComputedStyle;
 // Shadow roots made during a measured action are watched from the moment they
 // exist, so a viewer that draws (or redraws) inside one is counted.
@@ -763,6 +766,8 @@ const lent: Lent = {
   w, act, useInboxStore, ME, convId, sessionRows: (n: number) => sessionRows(n, PRIORITIES_SESSIONS_AT), measure, settle, until, inboxPanel,
   mount: () => { mount(); return host; }, render: (node) => render(node), clear: () => act(async () => { root.render(null); }),
   skipShadowScan: () => { scanShadowRoots = false; },
+  layoutReadsSoFar: () => allLayoutReads,
+  seedMessages: (id: string, n: number) => { useInboxStore.getState().setMessages(id, messages(id, n), { hasMoreAbove: true, initialized: true }); },
 };
 
 const setups: Record<Workload, () => Promise<Bench>> = {
