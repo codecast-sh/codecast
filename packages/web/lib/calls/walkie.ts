@@ -35,11 +35,12 @@
 // the person expanded it.
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { humanizeConvexError } from "@codecast/shared/contracts";
+import { finishDictationEverywhere } from "../dictation/crossWindow";
 import { useInboxStore } from "../../store/inboxStore";
 import { roomRecordingOn } from "./roomRecordingFields";
 import { focusExistingHuddle, huddleInOtherWindow } from "./huddleWindow";
 import { CHAT_CHANNEL_STUB_PREFIX, dmOpenInFlight, newChatMessageClientId, resolveChannelStubId } from "../../store/chatSlice";
-import { bindWalkieUpgrade, getCallTiles, getRoom, joinCall, leaveCall, mediaFailureReason, setCamera, setMuted } from "./callManager";
+import { bindWalkieUpgrade, getCallTiles, getRoom, joinCall, leaveCall, mediaFailureReason, ringInto, setCamera, setMuted } from "./callManager";
 import { guestMediaOf, type GuestMedia } from "./callMedia";
 import {
   getDesktopWindowRole,
@@ -85,6 +86,8 @@ import {
   soundWalkieSquelch,
 } from "../sounds";
 import { announceJoin, clearJoinAnnouncement, youJoinedText } from "./joinAnnounce";
+import { BURST_STALE_MS, pickLiveBurst, type LiveBurstRow } from "./liveBursts";
+export { pickLiveBurst, type LiveBurstRow } from "./liveBursts";
 
 const api = _api as any;
 
@@ -101,9 +104,6 @@ type ConvexHandle = {
 // A talk is a TOGGLE now — click to start, click to stop — so the cap is the
 // backstop for a person who walked away mid-talk, not the length of a sentence.
 const MAX_BURST_MS = 5 * 60_000;
-/** The window the server sweeps a dead burst at, for ignoring a live row whose
- *  sender's tab died before anyone talked in that room again. */
-const BURST_STALE_MS = 120_000;
 /** Transcript pushes: a few times a burst, never per word. */
 const TRANSCRIPT_PUSH_MS = 2_500;
 // A hold with nothing being said still has to say "I am here". The server ages
@@ -288,6 +288,8 @@ export function publishVoiceMirror(): void {
       speaking: call?.speaking ?? [],
       cameras: cameraIdentities(),
       guests: guestMedia(),
+      onOtherDevice: call?.onOtherDevice ?? null,
+      left: call?.left ?? null,
     },
   });
 }
@@ -406,9 +408,19 @@ export function walkieCallState(): CallState & {
   cameras: string[];
   /** Null when the host is too old to say (draw guests as the server lists them). */
   guests: GuestMedia[] | null;
+  /** The room another device of mine holds, taken from this machine. */
+  onOtherDevice: { roomKey: string; at: number } | null;
+  /** The room last hung up on, here or in the host: whichever press came
+   *  last. An End in a remote notes it here before the command goes; an End
+   *  in the host's own window arrives only on the mirror. */
+  left: { roomKey: string; at: number } | null;
 } {
+  const call = useInboxStore.getState().call as any;
+  const leftHere: { roomKey: string; at: number } | null = call?.left ?? null;
   if (voiceHostElsewhere() && mirroredCall) {
+    const leftThere = mirroredCall.left ?? null;
     return {
+      left: leftThere && (!leftHere || leftThere.at > leftHere.at) ? leftThere : leftHere,
       roomKey: mirroredCall.roomKey,
       phase: mirroredCall.phase,
       muted: mirroredCall.muted,
@@ -417,10 +429,11 @@ export function walkieCallState(): CallState & {
       speaking: mirroredCall.speaking ?? EMPTY_SPEAKING,
       cameras: mirroredCall.cameras ?? EMPTY_SPEAKING,
       guests: mirroredCall.guests ?? null,
+      onOtherDevice: mirroredCall.onOtherDevice ?? null,
     };
   }
-  const call = useInboxStore.getState().call as any;
   return {
+    left: leftHere,
     roomKey: call?.roomKey ?? null,
     phase: call?.phase ?? "idle",
     muted: call?.muted !== false,
@@ -429,6 +442,7 @@ export function walkieCallState(): CallState & {
     speaking: call?.speaking ?? EMPTY_SPEAKING,
     cameras: cameraIdentities(),
     guests: guestMedia(),
+    onOtherDevice: call?.onOtherDevice ?? null,
   };
 }
 
@@ -882,6 +896,8 @@ function resolveServerChannelId(b: Burst, channelId: string): Promise<ChannelStu
  * complete burst.
  */
 export function startBurst(channelId: string, roomKey: string, clientId?: string): Promise<void> {
+  // A voice message takes the microphone: a recording in a text box keeps its words and stops.
+  void finishDictationEverywhere();
   if (voiceHostElsewhere()) {
     // The bubble is on screen HERE, in the window the person pressed in, before
     // the host has heard about it: a voice message is a message, and a message
@@ -1475,15 +1491,28 @@ export async function joinWalkieLive(
   /** Who is on the other end, when the surface that offered the button knows.
    *  Only the sentence uses it — "You joined Jordan" rather than "You joined
    *  the call" — so a caller that cannot name them still joins the same way. */
-  opts: { name?: string | null } = {},
+  opts: WalkieJoinOpts = {},
 ): Promise<void> {
   if (voiceHostElsewhere()) return viaHost("joinWalkieLive", [roomKey, opts], () => joinWalkieLiveHere(roomKey, opts));
   return joinWalkieLiveHere(roomKey, opts);
 }
 
-async function joinWalkieLiveHere(roomKey: string, opts: { name?: string | null }): Promise<void> {
+type WalkieJoinOpts = {
+  name?: string | null;
+  /** CALL from my own burst: the people to ring once the room is a call. The
+   *  person I was talking at may be away and never seated, so nobody joined
+   *  yet: the ring is the news, not "You joined Ann". */
+  ring?: string[];
+};
+
+async function joinWalkieLiveHere(roomKey: string, opts: WalkieJoinOpts): Promise<void> {
   if (huddleInOtherWindow() && await focusExistingHuddle()) return;
   markWalkieUpgraded(roomKey);
+  if (opts.ring?.length) {
+    await joinCall(roomKey, { intent: "deliberate", walkieJoin: true });
+    await ringInto(roomKey, opts.ring, undefined, { failMessage: "Could not call them" });
+    return;
+  }
   // SAID BEFORE THE JOIN. The answer to a press has to be immediate, the stamp
   // is a round trip away, and this side already knows what it did.
   announceJoin(roomKey, youJoinedText(opts.name));
@@ -1549,35 +1578,6 @@ function shutWalkieDoorHere(): void {
 
 // ── the receiving half ──────────────────────────────────────────────────────
 
-export type LiveBurstRow = {
-  messageId: string;
-  channelId: string;
-  roomKey?: string;
-  fromUserId: string;
-  fromName: string;
-  createdAt: number;
-};
-
-/**
- * Which burst, if any, this client should be hearing. The newest one wins — a
- * second teammate keying up while the first talks is the more recent thing said
- * to you, and one pair of ears cannot follow two rooms.
- *
- * A row without a room key is a burst nobody can join (an older client, or a
- * sender who never reached the media plane), and a row past the server's live
- * window belongs to a tab that died mid-word — the sweep will land or discard
- * it the next time anyone talks in that room. Neither is something to join.
- */
-export function pickLiveBurst(bursts: LiveBurstRow[], now: number): LiveBurstRow | null {
-  let best: LiveBurstRow | null = null;
-  for (const b of bursts) {
-    if (!b.roomKey) continue;
-    if (now - b.createdAt >= BURST_STALE_MS) continue;
-    if (!best || b.createdAt > best.createdAt) best = b;
-  }
-  return best;
-}
-
 /**
  * The watcher's report, called on every push of the live-burst subscription
  * (hooks/useWalkieSync). `doorOpen` is the recipient's whole policy — the
@@ -1621,6 +1621,8 @@ export async function runVoiceCommand(cmd: string, args: unknown[]): Promise<voi
   const a = args as any[];
   switch (cmd) {
     case "expandCall":
+      // Opened from a door showing the call's chat: the stage opens on it.
+      if (a[0] === "thread") (await import("./callStage")).requestCallThread();
       hostExpand?.();
       return;
     case "startBurst":

@@ -3,6 +3,7 @@ import {
   getDesktopWindowRole,
   hasVoiceHost,
   installWindowRoleTracker,
+  isRoomAnnouncer,
   isVoiceHost,
   sendVoiceCommand,
   voiceHostElsewhere,
@@ -18,7 +19,8 @@ import {
   walkieCallState,
 } from "../calls/walkie";
 import { runCallCommand } from "../calls/callManager";
-import { focusExistingHuddle } from "../calls/huddleWindow";
+import { bindPrewarmConvex, prewarmBelongsHere, prewarmRoom, prewarmedRoomKey, releasePrewarm } from "../calls/roomPrewarm";
+import { expandCall, focusExistingHuddle } from "../calls/huddleWindow";
 import { deriveFaceRow, faceRowInputFrom, faceRowInputSig } from "../faces/faceRow";
 import { walkieDoorOpen } from "../calls/walkieDoor";
 import { useInboxStore } from "../../store/inboxStore";
@@ -132,12 +134,37 @@ describe("the bridge: who is the host, and whether one exists", () => {
   });
 });
 
+describe("who sounds the room: the host, whichever window has focus", () => {
+  // The shell makes the focused window leader. Clicking into the call window
+  // to read its thread made it leader, the main window stood down, and the
+  // call window never played the agent's chime: nobody did.
+  it("the host sounds the room even when another window leads", () => {
+    const s = shell({ host: true });
+    s.role({ ...ROLE, leader: false, voiceWindow: true });
+    expect(isRoomAnnouncer()).toBe(true);
+  });
+
+  it("a window beside the host stays quiet even as leader", () => {
+    const s = shell();
+    s.role({ ...ROLE, leader: true, voiceWindow: true });
+    expect(isRoomAnnouncer()).toBe(false);
+  });
+
+  it("with no host, the leader sounds it", () => {
+    const s = shell();
+    s.role({ ...ROLE, leader: true });
+    expect(isRoomAnnouncer()).toBe(true);
+    s.role({ ...ROLE, leader: false });
+    expect(isRoomAnnouncer()).toBe(false);
+  });
+});
+
 describe("the door: the host hears for the whole app", () => {
   // The leader clause is what keeps one teammate's burst from arriving as
   // several voices, one per window. With a host, the host is the leader and
   // nobody else is — the shell's notification leader (the buddy list, the
   // focused window) keeps the ring and the knock and gives up the walkie.
-  const open = { callsOn: true, atMachine: true, snoozed: false, pref: "team", status: "online" };
+  const open = { callsOn: true, atMachine: true, snoozed: false, deviceMuted: false, pref: "team", status: "online" };
 
   it("opens for the leader and shuts for everybody else", () => {
     expect(walkieDoorOpen({ ...open, leader: true })).toBe(true);
@@ -169,6 +196,21 @@ describe("raising the call from another window", () => {
     onHostExpand(null);
     expect(expanded).toBe(1);
   });
+
+  it("an expand from a door showing the call's chat opens the host's stage on its thread", async () => {
+    const s = shell();
+    s.role({ ...ROLE, voiceWindow: true });
+    expect(await expandCall({ thread: true })).toBe(true);
+    expect(s.commands).toEqual([["expandCall", ["thread"]]]);
+    const { takeCallThreadRequest } = await import("../calls/callStage");
+    takeCallThreadRequest();
+    let expanded = 0;
+    onHostExpand(() => expanded++);
+    await runVoiceCommand("expandCall", ["thread"]);
+    onHostExpand(null);
+    expect(expanded).toBe(1);
+    expect(takeCallThreadRequest()).toBe(true);
+  });
 });
 
 describe("the engine as a remote", () => {
@@ -194,7 +236,47 @@ describe("the engine as a remote", () => {
     // This window's own call slice is idle — the host holds the room — and a
     // key reading it would call the burst "dropped".
     expect(useInboxStore.getState().call.phase).toBe("idle");
-    expect(walkieCallState()).toEqual({ roomKey: "dm:a:b", phase: "connected", muted: false, micDenied: false, camera: false, speaking: [], cameras: [], guests: null });
+    expect(walkieCallState()).toEqual({ roomKey: "dm:a:b", phase: "connected", muted: false, micDenied: false, camera: false, speaking: [], cameras: [], guests: null, onOtherDevice: null, left: null });
+    // The room another device of mine took from the host reaches this window
+    // too, so its face row stops drawing that seat as a call held here.
+    applyVoiceMirror({
+      walkie: getWalkieStatus(),
+      call: { roomKey: null, phase: "idle", muted: true, micDenied: false, camera: false, speaking: [], onOtherDevice: { roomKey: "dm:a:b", at: 5 } },
+    });
+    expect(walkieCallState().onOtherDevice).toEqual({ roomKey: "dm:a:b", at: 5 });
+  });
+
+  it("takes an End pressed in the host's own window as a hang up here, not my seat on another device", () => {
+    // End on the float or the stage is the host's leave: the host notes the
+    // room left in its own call slice. The server lists my seat for the
+    // leave's round trip after the press, and with no call in any window of
+    // this machine that seat reads as another device's, so the main window's
+    // header drew "on your other device / Move here" for a few seconds.
+    const s = shell();
+    s.role({ ...ROLE, voiceWindow: true });
+    const at = Date.now();
+    applyVoiceMirror({
+      walkie: { ...getWalkieStatus(), sending: null, incoming: null, liveRoom: null },
+      call: { roomKey: null, phase: "idle", muted: true, micDenied: false, camera: false, speaking: [], left: { roomKey: "team:t1", at } },
+    });
+    expect(useInboxStore.getState().call.left ?? null).toBe(null);
+    // MUTATION CHECK: read `left` from this window's own slice and this is null.
+    expect(walkieCallState().left).toEqual({ roomKey: "team:t1", at });
+    const input = faceRowInputFrom(useInboxStore.getState(), getWalkieStatus(), null, at);
+    const row = deriveFaceRow({
+      ...input,
+      viewer: { id: "me", name: "Me" },
+      roster: [{ _id: "me", name: "Me", presence_state: "active" }, { _id: "ann", name: "Ann", presence_state: "active" }] as any,
+      liveRooms: [{ room_key: "team:t1", members: [{ user_id: "me" }, { user_id: "ann" }] }] as any,
+      occupancy: { "team:t1": [{ user_id: "me" }, { user_id: "ann" }] } as any,
+      seatHeldHere: false,
+      now: at + 1_000,
+    });
+    expect(row.card.kind).toBe("none");
+    // A press in this window afterwards is newer, and wins over the host's.
+    useInboxStore.getState().setCallState({ left: { roomKey: "dm:a:b", at: at + 5 } });
+    expect(walkieCallState().left).toEqual({ roomKey: "dm:a:b", at: at + 5 });
+    useInboxStore.getState().setCallState({ left: null });
   });
 
   it("draws the host's cameras and speakers on its face row, and re-derives when they move", () => {
@@ -324,5 +406,59 @@ describe("the host carrying a command out", () => {
     await runCallCommand("joinCall", ["dm:c:d", { intent: "deliberate" }]);
     expect(s.shown).toBe(1);
     expect(useInboxStore.getState().call.roomKey).toBe("dm:a:b");
+  });
+});
+
+describe("a remote never warms a room under the host's identity", () => {
+  // One LiveKit identity per person across every window: a DM in the main
+  // window warming the room the host is talking in evicted the host, which is
+  // "clicking the main window hangs up the call".
+  function fakeConvex() {
+    const calls: string[] = [];
+    const never = new Promise<any>(() => {});
+    return {
+      calls,
+      client: {
+        mutation: (_fn: any, args: any) => {
+          calls.push(`mutation:${args?.room_key}`);
+          return Promise.resolve(null);
+        },
+        action: (_fn: any, args: any) => {
+          calls.push(`action:${args?.room_key}`);
+          return never;
+        },
+      },
+    };
+  }
+
+  afterEach(() => releasePrewarm());
+
+  it("does not connect from a window that is not the host", () => {
+    const s = shell({ host: false });
+    s.role({ ...ROLE, voiceWindow: true });
+    const c = fakeConvex();
+    bindPrewarmConvex(c.client);
+    prewarmRoom("dm:me:them");
+    expect(prewarmBelongsHere()).toBe(false);
+    expect(prewarmedRoomKey()).toBe(null);
+    expect(c.calls).toEqual([]);
+  });
+
+  it("does not connect while another window on an older shell holds the call", () => {
+    const s = shell({ host: false });
+    s.role({ ...ROLE, voiceWindow: false, anyInCall: true });
+    const c = fakeConvex();
+    bindPrewarmConvex(c.client);
+    prewarmRoom("dm:me:them");
+    expect(c.calls).toEqual([]);
+  });
+
+  it("still warms where this window is the one that joins", () => {
+    const s = shell({ host: false });
+    s.role({ ...ROLE, voiceWindow: false, anyInCall: false });
+    const c = fakeConvex();
+    bindPrewarmConvex(c.client);
+    prewarmRoom("dm:me:them");
+    expect(c.calls).toContain("action:dm:me:them");
   });
 });

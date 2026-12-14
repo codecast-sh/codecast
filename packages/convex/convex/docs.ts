@@ -1,16 +1,20 @@
 import { FOREIGN_TEXT_CAPS, fenceForeignText, inlineForeignText } from "@codecast/shared/contracts";
+import { refuseArtifactBodyWrite, requireArtifactEditor } from "./lib/liveArtifactAccess";
+import { ARTIFACT_SPECS, isArtifactDocType } from "@codecast/shared/artifacts";
+import { makeFunctionReference } from "convex/server";
+import { ensureLiveSearch } from "./liveSearch";
 import { FOREIGN_PLAN_CAPS, foreignProse, referenceGuidance, foreignTaskSource } from "@codecast/shared/tasks";
 import type { RegisteredQuery } from "convex/server";
 import { resolveActor } from "./lib/actor";
 import { afterRoleDocWrite } from "./orgRoles";
 import { v, type ObjectType } from "convex/values";
-import { mutation, query, internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./functions";
+import { mutation, query, internalMutation, type MutationCtx, type QueryCtx } from "./functions";
 import { Id, type Doc } from "./_generated/dataModel";
 import { paginationOptsValidator } from "convex/server";
 import { verifyApiToken } from "./apiTokens";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { createDataContext, scopedFetch, resolveEffectiveTeam, stampEffectiveTeam } from "./data";
-import { resolveTeamForPath, isTeamMember, createTeamFeedFilter, teamVisibleConvTeam } from "./privacy";
+import { isTeamMember, createTeamFeedFilter, teamVisibleConvTeam } from "./privacy";
 import {
   webDocsNeedsUserDoc,
   resolveWebDocsTeamId,
@@ -24,6 +28,8 @@ import {
   canAccessDoc,
   canAccessPlan,
   canAccessTask,
+  accessJudgeFor,
+  activeTeamMembershipFor,
   isSameWorkspace,
   parseWorkspaceKey,
   resolveWorkspaceKey,
@@ -35,10 +41,13 @@ import {
   workspaceForResource,
 } from "./lib/access";
 import { notFound } from "./lib/auth";
-import { claimShareToken } from "./publicShare";
-import { packSnapshotContent } from "./lib/docSnapshot";
-import { docTitleFromContent, draftTextNodes, renderDocMentionExcerpt, setTitleHeading, withTitleHeading } from "@codecast/shared/docs";
+import { claimShareToken } from "./lib/shareToken";
+import { cliDocWriter, docLiveState, docRevision, markdownToDoc, refuseUnsavedEdits, rewriteCollab, writeDocBody, type DocWriter } from "./lib/docBody";
+export { markdownToDoc, writeDocBody, docRevision } from "./lib/docBody";
+import { docTitleFromContent, docTypeChangeAllowed, draftTextNodes, renderDocMentionExcerpt, setTitleHeading, withTitleHeading } from "@codecast/shared/docs";
 import { identityFieldsOf } from "./lib/sessionIdentityFields";
+import { conversationProjectRoot, knownCheckoutRoots } from "./projectPaths";
+import { refuseRoleCharterWrite } from "./lib/roleCharter";
 export { canAccessDoc };
 
 function generatePlanShortId(): string {
@@ -48,17 +57,13 @@ function generatePlanShortId(): string {
   return id;
 }
 
-function normalizeToRoot(path: string): string {
-  const parts = path.split('/');
-  const srcIndex = parts.findIndex(p => p === 'src' || p === 'projects' || p === 'repos' || p === 'code');
-  if (srcIndex >= 0 && srcIndex < parts.length - 1) {
-    return parts.slice(0, srcIndex + 2).join('/');
-  }
-  return path;
-}
-
-function repoName(path: string): string {
-  return normalizeToRoot(path).split('/').filter(Boolean).pop() || path;
+/**
+ * The repository folder name a doc's path belongs to: the checkout of a known
+ * session containing it (conversationProjectRoot), else the path's own folder.
+ */
+function repoName(path: string, checkouts: Set<string>): string {
+  const root = conversationProjectRoot({ project_path: path }, checkouts) ?? path;
+  return root.split('/').filter(Boolean).pop() || path;
 }
 
 function docGitRoot(d: any, convMap: Map<string, any>): string | null {
@@ -70,7 +75,7 @@ function docGitRoot(d: any, convMap: Map<string, any>): string | null {
   return null;
 }
 
-function dedupeProjectPaths(paths: string[], docs?: any[], convMap?: Map<string, any>): string[] {
+function dedupeProjectPaths(paths: string[], checkouts: Set<string>, docs?: any[], convMap?: Map<string, any>): string[] {
   const gitRootForPath = new Map<string, string>();
   if (docs && convMap) {
     for (const d of docs) {
@@ -82,8 +87,8 @@ function dedupeProjectPaths(paths: string[], docs?: any[], convMap?: Map<string,
 
   const byName = new Map<string, string>();
   for (const path of paths) {
-    const root = gitRootForPath.get(path) || normalizeToRoot(path);
-    const name = root.split('/').filter(Boolean).pop() || path;
+    const root = gitRootForPath.get(path);
+    const name = root ? root.split('/').filter(Boolean).pop() || path : repoName(path, checkouts);
     const existing = byName.get(name);
     if (!existing || (path.includes('/src/') && !existing.includes('/src/'))) {
       byName.set(name, path);
@@ -92,10 +97,10 @@ function dedupeProjectPaths(paths: string[], docs?: any[], convMap?: Map<string,
   return Array.from(byName.values());
 }
 
-function docRepoName(d: any, convMap: Map<string, any>): string {
+function docRepoName(d: any, convMap: Map<string, any>, checkouts: Set<string>): string {
   const root = docGitRoot(d, convMap);
   if (root) return root.split('/').filter(Boolean).pop() || root;
-  return d.project_path ? repoName(d.project_path) : "";
+  return d.project_path ? repoName(d.project_path, checkouts) : "";
 }
 
 
@@ -197,6 +202,7 @@ async function buildWebDocList(
     limit: requestedCount,
     stripFields: ["content", "embedding", "entries"],
   });
+  const checkouts = knownCheckoutRoots(convMap.values());
 
   let docs: any[];
   let projectPaths: string[] = [];
@@ -205,15 +211,15 @@ async function buildWebDocList(
     if (args.scope === "projects") {
       docs = rawDocs;
       if (args.project_path) {
-        const filterName = repoName(args.project_path);
-        docs = docs.filter((d) => d.project_path && docRepoName(d, convMap) === filterName);
+        const filterName = repoName(args.project_path, checkouts);
+        docs = docs.filter((d) => d.project_path && docRepoName(d, convMap, checkouts) === filterName);
       }
     } else {
-      const filterName = repoName(args.project_path!);
-      docs = rawDocs.filter((d) => d.project_path && docRepoName(d, convMap) === filterName);
+      const filterName = repoName(args.project_path!, checkouts);
+      docs = rawDocs.filter((d) => d.project_path && docRepoName(d, convMap, checkouts) === filterName);
     }
     const unscopedDocs = rawDocs.filter((d) => !d.archived_at && !isNoiseDocForWeb(d));
-    projectPaths = dedupeProjectPaths([...new Set(unscopedDocs.map((d) => d.project_path).filter(Boolean))] as string[], unscopedDocs, convMap);
+    projectPaths = dedupeProjectPaths([...new Set(unscopedDocs.map((d) => d.project_path).filter(Boolean))] as string[], checkouts, unscopedDocs, convMap);
   } else {
     docs = rawDocs;
   }
@@ -222,7 +228,7 @@ async function buildWebDocList(
   docs = docs.filter((d) => !d.archived_at && !isNoiseDocForWeb(d) && d.source !== "plan_mode");
 
   if (!projectPaths.length) {
-    projectPaths = dedupeProjectPaths([...new Set(docs.map((d) => d.project_path).filter(Boolean))] as string[], docs, convMap);
+    projectPaths = dedupeProjectPaths([...new Set(docs.map((d) => d.project_path).filter(Boolean))] as string[], checkouts, docs, convMap);
   }
 
   const enriched = docs.map((d) => {
@@ -278,80 +284,6 @@ async function buildWebDocList(
   return { docs: withAuthors, projectPaths };
 }
 
-type DocNode = { type: string; attrs?: Record<string, any>; content?: DocNode[]; text?: string };
-
-export function markdownToDoc(text: string): DocNode {
-  const lines = text.split("\n");
-  const content: DocNode[] = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i];
-
-    if (line.startsWith("```")) {
-      const lang = line.slice(3).trim();
-      const codeLines: string[] = [];
-      i++;
-      while (i < lines.length && !lines[i].startsWith("```")) {
-        codeLines.push(lines[i]);
-        i++;
-      }
-      i++;
-      const node: DocNode = { type: "codeBlock" };
-      if (lang) node.attrs = { language: lang };
-      if (codeLines.length > 0) node.content = [{ type: "text", text: codeLines.join("\n") }];
-      content.push(node);
-      continue;
-    }
-
-    if (/^---+$/.test(line.trim())) { content.push({ type: "horizontalRule" }); i++; continue; }
-
-    const hm = line.match(/^(#{1,3})\s+(.+)/);
-    if (hm) {
-      content.push({ type: "heading", attrs: { level: hm[1].length }, content: draftTextNodes(hm[2]) });
-      i++;
-      continue;
-    }
-
-    if (line.startsWith("> ")) {
-      const ql: string[] = [];
-      while (i < lines.length && lines[i].startsWith("> ")) { ql.push(lines[i].slice(2)); i++; }
-      content.push({ type: "blockquote", content: [{ type: "paragraph", content: draftTextNodes(ql.join("\n")) }] });
-      continue;
-    }
-
-    if (/^[-*]\s/.test(line)) {
-      const items: DocNode[] = [];
-      while (i < lines.length && /^[-*]\s/.test(lines[i])) {
-        items.push({ type: "listItem", content: [{ type: "paragraph", content: draftTextNodes(lines[i].replace(/^[-*]\s/, "")) }] });
-        i++;
-      }
-      content.push({ type: "bulletList", content: items });
-      continue;
-    }
-
-    if (line.trim() === "") { i++; continue; }
-
-    const paraLines: string[] = [];
-    while (i < lines.length && lines[i].trim() !== "" &&
-           !lines[i].startsWith("#") && !lines[i].startsWith("```") &&
-           !lines[i].startsWith("> ") && !/^[-*]\s/.test(lines[i]) &&
-           !/^---+$/.test(lines[i].trim())) {
-      paraLines.push(lines[i]);
-      i++;
-    }
-    const pc: DocNode[] = [];
-    paraLines.forEach((pl, idx) => {
-      if (idx > 0) pc.push({ type: "hardBreak" });
-      // Drafting spans (@codecast/shared/docs drafting) open as live editor marks.
-      pc.push(...draftTextNodes(pl));
-    });
-    if (pc.length > 0) content.push({ type: "paragraph", content: pc });
-  }
-
-  if (content.length === 0) content.push({ type: "paragraph" });
-  return { type: "doc", content };
-}
 
 /**
  * A doc is one text and its title is its leading heading (@codecast/shared/docs).
@@ -411,6 +343,11 @@ export const create = mutation({
     project_id: v.optional(v.string()),
     conversation_id: v.optional(v.string()),
     labels: v.optional(v.array(v.string())),
+    // Pinned from birth: a project's memory is its pinned docs (`cast project remember`).
+    pinned: v.optional(v.boolean()),
+    // The CLI's --personal / --team: an explicit choice wins over the session's team and the directory mapping.
+    workspace: v.optional(v.union(v.literal("personal"), v.literal("team"))),
+    team_id: v.optional(v.id("teams")),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
@@ -418,7 +355,9 @@ export const create = mutation({
 
     let conversation_id: Id<"conversations"> | undefined;
     let conversationTeamId: Id<"teams"> | undefined;
-    if (args.conversation_id) {
+    // A linked conversation decides the doc's access (computeWorkspaceKey), so
+    // an explicit workspace leaves the creating session unlinked.
+    if (args.conversation_id && !args.workspace) {
       // Unresolvable session ref = create the doc without the link, never
       // reject the create (see resolveSessionConversation).
       const conv = await resolveSessionConversation(ctx, auth.userId, args.conversation_id);
@@ -431,6 +370,7 @@ export const create = mutation({
     const db = await createDataContext(ctx, {
       userId: auth.userId,
       project_path: args.project_path,
+      ...(args.workspace ? { workspace: args.workspace, team_id: args.team_id } : {}),
       ...(conversationTeamId ? { workspace: "team" as const, team_id: conversationTeamId } : {}),
     });
     const now = Date.now();
@@ -452,12 +392,17 @@ export const create = mutation({
       const existing = await ownDocsBySourceFile(ctx, auth.userId, args.source_file).first();
       if (existing) {
         requireSameWorkspace(existing, db.workspace, "existing doc");
-        await ctx.db.patch(existing._id, { title, content, updated_at: now });
+        // The file is the source of truth here, so no base; but never over a
+        // person's unsaved typing, and an open editor follows the new text.
+        const unchanged = existing.content === content && existing.title === title;
+        const revision = unchanged
+          ? docRevision(content, (await docLiveState(ctx, existing._id)).version)
+          : (await writeDocBody(ctx, existing, { content, title }, { writer: await cliDocWriter(ctx, auth.userId, args.conversation_id) })).revision;
         const userTeamId = db.workspace.type === "team" ? db.workspace.teamId : undefined;
         if ((args.source || existing.source) === "plan_mode") {
           await syncDocToPlanEntity(ctx, existing._id, content, auth.userId, userTeamId, existing.project_id, existing.conversation_id);
         }
-        return { id: existing._id, updated: true };
+        return { id: existing._id, updated: true, revision };
       }
     }
 
@@ -475,9 +420,11 @@ export const create = mutation({
       project_id,
       conversation_id,
       labels: args.labels,
+      ...(args.pinned ? { pinned: true } : {}),
       created_at: now,
       updated_at: now,
     });
+    if (isArtifactDocType(args.doc_type)) await ensureLiveSearch(ctx, id);
 
     // Auto-create plan entity for plan_mode docs
     let plan_short_id: string | undefined;
@@ -485,7 +432,7 @@ export const create = mutation({
       plan_short_id = await syncDocToPlanEntity(ctx, id, args.content, auth.userId, team_id, project_id, conversation_id);
     }
 
-    return { id, updated: false, plan_short_id };
+    return { id, updated: false, plan_short_id, revision: docRevision(content, 0) };
   },
 });
 
@@ -638,23 +585,13 @@ export const get = query({
     // Owner-or-team, matching web (docs.webGet) — the CLI must see exactly what
     // the same human sees in the browser.
     if (!doc || !(await canAccessDoc(ctx, auth.userId, doc))) return null;
-    return doc;
+    // The revision a whole-body write computed from this read sends back as
+    // its base (writeDocBody). live_unsaved: the editor holds steps that are
+    // not in `content` yet, so this copy trails what the person sees.
+    const live = await docLiveState(ctx, doc._id);
+    return { ...doc, revision: docRevision(doc.content, live.version), live_unsaved: !!live.unsaved };
   },
 });
-
-// A charter belongs to the humans (org-roles-standing.md T2): no session
-// carrying a standing or hand pointer may write one. Keyed on the STORED doc
-// type, so retyping the doc in the same call cannot slip past it, and on a
-// session the caller RUNS (resolveSessionConversation resolves only rows the
-// caller can see; the ownership check keeps a teammate's id from mattering).
-export async function refuseRoleCharterWrite(ctx: any, userId: Id<"users">, doc: any, sessionRef: string | undefined): Promise<void> {
-  if (doc.doc_type !== "charter" || !sessionRef) return;
-  const caller = await resolveSessionConversation(ctx, userId, sessionRef);
-  if (!caller || String(caller.user_id) !== String(userId)) return;
-  if (caller.standing_role_id || caller.org_role_id) {
-    throw new Error("A charter is written by people: a role's session or a hand may read it but not change it");
-  }
-}
 
 export const update = mutation({
   args: {
@@ -670,17 +607,41 @@ export const update = mutation({
     overflow: v.optional(v.string()),
     // The session the CLI runs inside, when any (the charter guard reads it).
     session_id: v.optional(v.string()),
+    // The revision (docs.get) the new content was computed from, and the
+    // deliberate overwrite that skips the check (writeDocBody).
+    base: v.optional(v.string()),
+    force: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) throw new Error("Unauthorized");
 
     const doc = await requireAccessibleDoc(ctx, auth.userId, args.id);
+    await requireArtifactEditor(ctx, doc, auth.userId);
     await refuseRoleCharterWrite(ctx, auth.userId, doc, args.session_id);
+    if (args.content !== undefined) refuseArtifactBodyWrite(doc);
 
     const text = docTextUpdates(doc, { title: args.title || undefined, content: args.content });
-    const updates: any = { updated_at: Date.now(), ...text };
-    if (args.doc_type) updates.doc_type = args.doc_type;
+    // A forced body equal to the stored markdown still rewrites the editor's
+    // history: that is how a caller discards steps that never saved.
+    if (args.force && args.content !== undefined && text.content === undefined) text.content = doc.content ?? "";
+    let revision: string | undefined;
+    if (text.content !== undefined) {
+      ({ revision } = await writeDocBody(ctx, doc, { content: text.content, title: text.title ?? doc.title }, {
+        writer: await cliDocWriter(ctx, auth.userId, args.session_id), base: args.base, force: args.force,
+        // A body the caller sent was computed from some read of the doc; a
+        // title alone is rewritten here from the stored text.
+        requireBase: args.content !== undefined,
+      }));
+      // A brief mirrors its first line into the standing session's state; a
+      // charter wakes its role at once (org-roles-standing.md T2, T3).
+      await afterRoleDocWrite(ctx, doc, text.content);
+    }
+    const updates: any = { updated_at: Date.now(), ...(text.content === undefined ? text : {}) };
+    if (args.doc_type) {
+      if (!docTypeChangeAllowed(doc.doc_type, args.doc_type)) throw new Error(`A ${doc.doc_type} cannot become a ${args.doc_type}`);
+      updates.doc_type = args.doc_type;
+    }
     if (args.labels) updates.labels = args.labels;
     if (args.pinned !== undefined) updates.pinned = args.pinned;
     if (args.archived !== undefined) updates.archived_at = args.archived ? Date.now() : undefined;
@@ -701,14 +662,10 @@ export const update = mutation({
     }
 
     await ctx.db.patch(args.id, updates);
-
-    // A brief mirrors its first line into the standing session's state; a
-    // charter wakes its role at once (org-roles-standing.md T2, T3).
-    if (text.content !== undefined) await afterRoleDocWrite(ctx, doc, text.content);
-
-    // The HTTP route resets the collab snapshot from the returned content, so a
-    // title edit (which rewrites the heading line) reaches open editors too.
-    return { success: true, content: text.content };
+    // The revision comes back only for a body the caller wrote itself: a
+    // title or type change computed here from text it has not seen must not
+    // become the base of its next whole-body write.
+    return { success: true, content: text.content, ...(args.content !== undefined ? { revision } : {}) };
   },
 });
 
@@ -750,6 +707,11 @@ export const addComment = mutation({
   },
 });
 
+// Rebuild a doc's collab history from its stored body: a repair, never a
+// write. Nothing in the tree calls it any more (docs.update and docs.patch
+// rewrite the history themselves, in the same transaction as the write), and
+// the `content` an older caller passes is ignored, so it cannot install text
+// computed from an old read (lib/docBody.ts).
 export const resetSync = mutation({
   args: {
     api_token: v.string(),
@@ -761,41 +723,9 @@ export const resetSync = mutation({
     if (!auth) throw new Error("Unauthorized");
     // Owner-or-team, matching the sibling `patch` mutation. Without this, any caller
     // could wipe a doc's deltas and overwrite its snapshot content by id.
-    await requireAccessibleDoc(ctx, auth.userId, args.id);
-    const docId = args.id as string;
-    const snapshots = await ctx.db
-      .query("doc_snapshots")
-      .withIndex("id_version", (q: any) => q.eq("id", docId))
-      .collect();
-    const deltas = await ctx.db
-      .query("doc_deltas")
-      .withIndex("id_version", (q: any) => q.eq("id", docId))
-      .collect();
-    for (const d of deltas) await ctx.db.delete(d._id);
-
-    const json = JSON.stringify(markdownToDoc(args.content || ""));
-    // Past every version an open editor can hold, snapshots AND deltas: the
-    // newest snapshot often trails the deltas. A version at or below one a tab
-    // already reached would let that tab keep syncing steps written against
-    // the old content on top of the new (docSync's stepsAfter refuses only
-    // clients behind the rewrite).
-    const version = Math.max(0, ...snapshots.map((s: any) => s.version), ...deltas.map((d: any) => d.version)) + 1;
-
-    if (snapshots.length > 0) {
-      const latest = snapshots.reduce((a: any, b: any) => a.version > b.version ? a : b);
-      // Write the compressed form and drop any legacy uncompressed content so the
-      // row carries exactly one representation (see doc_snapshots in schema.ts).
-      await ctx.db.patch(latest._id, {
-        content_gz: packSnapshotContent(json),
-        content: undefined,
-        version,
-      });
-      for (const s of snapshots) {
-        if (s._id !== latest._id) await ctx.db.delete(s._id);
-      }
-    } else {
-      await ctx.db.insert("doc_snapshots", { id: docId, version, content_gz: packSnapshotContent(json) });
-    }
+    const doc = await requireAccessibleDoc(ctx, auth.userId, args.id);
+    await refuseUnsavedEdits(ctx, doc);
+    await rewriteCollab(ctx, args.id, doc.content ?? "", (await docLiveState(ctx, args.id)).version + 1);
     await ctx.db.patch(args.id, { cli_edited_at: Date.now() });
     return { success: true };
   },
@@ -807,6 +737,8 @@ export const patch = mutation({
     id: v.id("docs"),
     old_string: v.string(),
     new_string: v.string(),
+    // Every occurrence rather than the first.
+    replace_all: v.optional(v.boolean()),
     // The session the CLI runs inside, when any (the charter guard reads it).
     session_id: v.optional(v.string()),
   },
@@ -815,20 +747,25 @@ export const patch = mutation({
     if (!auth) throw new Error("Unauthorized");
 
     const doc = await requireAccessibleDoc(ctx, auth.userId, args.id);
+    await requireArtifactEditor(ctx, doc, auth.userId);
     await refuseRoleCharterWrite(ctx, auth.userId, doc, args.session_id);
+    refuseArtifactBodyWrite(doc);
 
+    // Computed here from the stored text, so it needs no base, but only once
+    // that text holds everything the editor has: before searching it, so a
+    // miss is never an answer about text the person has typed over.
+    await refuseUnsavedEdits(ctx, doc);
     const content = doc.content || "";
-    const idx = content.indexOf(args.old_string);
-    if (idx === -1) throw new Error("old_string not found in document content");
-
-    const newContent = content.slice(0, idx) + args.new_string + content.slice(idx + args.old_string.length);
-    const now = Date.now();
-    await ctx.db.patch(args.id, {
-      content: newContent,
-      title: docTitleFromContent(newContent, doc.title),
-      updated_at: now,
-      cli_edited_at: now,
+    const parts = args.old_string ? content.split(args.old_string) : [content];
+    if (parts.length === 1) throw new Error("old_string not found in document content");
+    const replaced = args.replace_all ? parts.length - 1 : 1;
+    const newContent = args.replace_all
+      ? parts.join(args.new_string)
+      : parts[0] + args.new_string + parts.slice(1).join(args.old_string);
+    const { revision } = await writeDocBody(ctx, doc, { content: newContent, title: docTitleFromContent(newContent, doc.title) }, {
+      writer: await cliDocWriter(ctx, auth.userId, args.session_id),
     });
+    await afterRoleDocWrite(ctx, doc, newContent);
 
     if (doc.plan_id) {
       const plan = await ctx.db.get(doc.plan_id);
@@ -838,7 +775,7 @@ export const patch = mutation({
       }
     }
 
-    return { success: true, length: newContent.length, content: newContent };
+    return { success: true, length: newContent.length, content: newContent, replaced, revision };
   },
 });
 
@@ -953,11 +890,12 @@ async function enrichPage(
   args: { doc_type?: string; project_id?: string; project_path?: string; scope?: string },
 ): Promise<any[]> {
   let docs = records;
+  const checkouts = knownCheckoutRoots(convMap.values());
 
   if (args.scope === "projects" || args.project_path) {
     if (args.project_path) {
-      const filterName = repoName(args.project_path);
-      docs = docs.filter((d) => d.project_path && docRepoName(d, convMap) === filterName);
+      const filterName = repoName(args.project_path, checkouts);
+      docs = docs.filter((d) => d.project_path && docRepoName(d, convMap, checkouts) === filterName);
     }
   }
 
@@ -1381,14 +1319,21 @@ export const webUpdate = mutation({
 });
 
 /** Update a doc as `userId`, the way the web's update does. The hosted
- *  assistant's write_doc runs this same path. */
-export async function updateDocAs(ctx: MutationCtx, userId: Id<"users">, args: ObjectType<typeof webUpdateArgs>) {
+ *  assistant's write_doc runs this same path, naming itself as `agent`: its
+ *  body writes then go through writeDocBody, so they never land over a
+ *  person's unsaved typing and reach an open editor. */
+export async function updateDocAs(ctx: MutationCtx, userId: Id<"users">, args: ObjectType<typeof webUpdateArgs>, agent?: { writer: DocWriter; base?: string; requireBase?: boolean; reread?: string }) {
   const doc = await ctx.db.get(args.id);
   if (!doc) throw new Error("Doc not found");
   if (!(await canAccessDoc(ctx, userId, doc))) throw new Error("Unauthorized");
+  await requireArtifactEditor(ctx, doc, userId);
 
-  const updates: any = { updated_at: Date.now(), ...docTextUpdates(doc, args) };
-  if (args.doc_type !== undefined) updates.doc_type = args.doc_type;
+  const text = docTextUpdates(doc, args);
+  if (agent && text.content !== undefined) {
+    await writeDocBody(ctx, doc, { content: text.content, title: text.title ?? doc.title }, agent);
+  }
+  const updates: any = { updated_at: Date.now(), ...(agent && text.content !== undefined ? {} : text) };
+  if (args.doc_type !== undefined && docTypeChangeAllowed(doc.doc_type, args.doc_type)) updates.doc_type = args.doc_type;
   if (args.labels !== undefined) updates.labels = args.labels;
   if (args.pinned !== undefined) updates.pinned = args.pinned;
   if (args.archived !== undefined) updates.archived_at = args.archived ? Date.now() : undefined;
@@ -1396,20 +1341,6 @@ export async function updateDocAs(ctx: MutationCtx, userId: Id<"users">, args: O
   await ctx.db.patch(args.id, updates);
   return { success: true };
 }
-
-export const deleteBySource = internalMutation({
-  args: {
-    source: v.string(),
-  },
-  handler: async (ctx, args) => {
-    const docs = await ctx.db.query("docs").collect();
-    const toDelete = docs.filter((d) => d.source === args.source);
-    for (const doc of toDelete) {
-      await ctx.db.delete(doc._id);
-    }
-    return { deleted: toDelete.length };
-  },
-});
 
 
 // Once, after extraction from session transcripts was retired: archives the
@@ -1430,114 +1361,6 @@ export const archiveExtractedDocs = internalMutation({
   },
 });
 
-export const debugList = internalQuery({
-  args: {},
-  handler: async (ctx) => {
-    const docs = await ctx.db.query("docs").collect();
-    const bySource: Record<string, number> = {};
-    const byType: Record<string, number> = {};
-    const byTeam: Record<string, number> = {};
-    const samples: Array<{ title: string; source: string; doc_type: string }> = [];
-    for (const d of docs) {
-      bySource[d.source] = (bySource[d.source] || 0) + 1;
-      byType[d.doc_type] = (byType[d.doc_type] || 0) + 1;
-      byTeam[d.team_id ? String(d.team_id) : "none"] = (byTeam[d.team_id ? String(d.team_id) : "none"] || 0) + 1;
-      if (d.source === "inline_extract" && samples.length < 10) {
-        let title = d.title;
-        if (d.content) {
-          const m = d.content.match(/^#\s+(.+)/m);
-          if (m) title = m[1].trim();
-        }
-        samples.push({ title: title.slice(0, 80), source: d.source, doc_type: d.doc_type });
-      }
-    }
-    return { total: docs.length, bySource, byType, byTeam, inlineSamples: samples };
-  },
-});
-
-export const fixDocTeamsByProject = internalMutation({
-  args: {
-    teamPatterns: v.array(v.object({
-      team_id: v.string(),
-      patterns: v.array(v.string()),
-    })),
-  },
-  handler: async (ctx, args) => {
-    const docs = await ctx.db.query("docs").collect();
-    let updated = 0;
-    for (const doc of docs) {
-      if (!doc.project_path) continue;
-      let matchedTeam: string | undefined;
-      for (const { team_id, patterns } of args.teamPatterns) {
-        if (patterns.some((p) => doc.project_path!.includes(p))) {
-          matchedTeam = team_id;
-          break;
-        }
-      }
-      if (matchedTeam && doc.team_id !== matchedTeam) {
-        await ctx.db.patch(doc._id, { team_id: matchedTeam as any });
-        updated++;
-      } else if (!matchedTeam && doc.team_id) {
-        await ctx.db.patch(doc._id, { team_id: undefined });
-        updated++;
-      }
-    }
-    return { updated, total: docs.length };
-  },
-});
-
-export const backfillPlanDocs = internalMutation({
-  args: {},
-  handler: async (ctx) => {
-    const docs = await ctx.db
-      .query("docs")
-      .collect();
-    const planDocs = docs.filter(d => d.source === "plan_mode" && !d.plan_id);
-    let created = 0;
-    for (const doc of planDocs) {
-      await syncDocToPlanEntity(ctx, doc._id, doc.content, doc.user_id, doc.team_id, doc.project_id, doc.conversation_id);
-      created++;
-    }
-    return { created, total: planDocs.length };
-  },
-});
-
-export const fixDocTeams = internalMutation({
-  args: { team_id: v.optional(v.string()), limit: v.optional(v.number()) },
-  handler: async (ctx, args) => {
-    const batchSize = args.limit || 500;
-    let docs;
-    if (args.team_id) {
-      docs = await ctx.db
-        .query("docs")
-        .withIndex("by_team_id", (q) => q.eq("team_id", args.team_id as any))
-        .take(batchSize);
-    } else {
-      docs = await ctx.db.query("docs").take(batchSize);
-    }
-    let updated = 0;
-    const mappingsCache = new Map<string, any[]>();
-    for (const doc of docs) {
-      const path = doc.project_path;
-      if (!path) continue;
-
-      const uid = String(doc.user_id);
-      if (!mappingsCache.has(uid)) {
-        mappingsCache.set(uid, await ctx.db
-          .query("directory_team_mappings")
-          .withIndex("by_user_id", (q: any) => q.eq("user_id", doc.user_id))
-          .collect());
-      }
-      const { teamId: resolvedTeamId } = resolveTeamForPath(mappingsCache.get(uid)!, path, undefined);
-
-      if (String(doc.team_id || "") !== String(resolvedTeamId || "")) {
-        await ctx.db.patch(doc._id, { team_id: resolvedTeamId || undefined });
-        updated++;
-      }
-    }
-    return { updated, total: docs.length };
-  },
-});
 
 export const webPatch = mutation({
   args: {
@@ -1551,7 +1374,9 @@ export const webPatch = mutation({
 
     const doc = await ctx.db.get(args.id);
     if (!doc) throw new Error("Doc not found");
-    if (doc.user_id !== userId) throw new Error("Not authorized");
+    // The same rule as webUpdate and the CLI patch: the doc's workspace.
+    if (!(await canAccessDoc(ctx, userId, doc))) throw new Error("Not authorized");
+    await requireArtifactEditor(ctx, doc, userId);
 
     const idx = doc.content.indexOf(args.old_string);
     if (idx === -1) throw new Error("old_string not found in document");
@@ -1601,6 +1426,13 @@ export const webMentionList = query({
       const id = String(d._id);
       if (!seen.has(id)) { seen.add(id); docs.push(d); }
     };
+    // by_team_id is the ROUTING index: a doc routed to a team can still be
+    // private to its owner (workspace user:<owner>), so every team row passes
+    // the access judge before its title is returned.
+    const judge = await accessJudgeFor(ctx, userId);
+    const pushReadable = async (rows: any[]) => {
+      for (const d of rows) if (await judge("docs", d)) pushUnique(d);
+    };
 
     if (args.workspace === "all") {
       // The person's own rows first (tasks.webMentionList does the same):
@@ -1622,7 +1454,7 @@ export const webMentionList = query({
           .withIndex("by_team_id", (q: any) => q.eq("team_id", m.team_id))
           .order("desc")
           .take(MAX_PER_TEAM);
-        for (const d of teamDocs) pushUnique(d);
+        await pushReadable(teamDocs);
       }
     } else if (args.workspace === "team" && args.team_id) {
       const teamDocs = await ctx.db
@@ -1630,7 +1462,7 @@ export const webMentionList = query({
         .withIndex("by_team_id", (q: any) => q.eq("team_id", args.team_id))
         .order("desc")
         .take(MAX_TOTAL);
-      for (const d of teamDocs) pushUnique(d);
+      await pushReadable(teamDocs);
     } else {
       const userDocs = await ctx.db
         .query("docs")
@@ -1677,7 +1509,6 @@ export const mentionSearch = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
 
-    const user = await ctx.db.get(userId);
     const db = await createDataContext(ctx, {
       userId,
       project_path: args.projectPath,
@@ -1686,8 +1517,7 @@ export const mentionSearch = query({
       ? undefined
       : (args.teamId
           || (db.workspace.type === "team" ? db.workspace.teamId : undefined)
-          || user?.active_team_id
-          || (user as any)?.team_id);
+          || (await activeTeamMembershipFor(ctx, userId))?.teamId);
     // teamId can be client-supplied: every team-scoped branch below reads that
     // team's rows directly (members, task/doc/plan titles), so membership is
     // mandatory — without this check any authenticated user holding a team id
@@ -1698,6 +1528,15 @@ export const mentionSearch = query({
     // teamless items, so filter those out when no team scope applies.
     const personalOnly = <T extends { team_id?: any }>(rows: T[]): T[] =>
       rows.filter((r) => !r.team_id);
+    // Team rows come off the ROUTING index (by_team_id) or a team_id filter on
+    // a search index: a row routed to the team can still be private to its
+    // owner (workspace user:<owner>), so each one passes the access judge.
+    const judge = await accessJudgeFor(ctx, userId);
+    const readable = async <T,>(table: string, rows: T[]): Promise<T[]> => {
+      const out: T[] = [];
+      for (const r of rows) if (await judge(table, r)) out.push(r);
+      return out;
+    };
     const q = args.query.toLowerCase();
     const limit = args.limit || 10;
     const types = args.types || ["person", "doc", "task", "session", "plan"];
@@ -1782,7 +1621,7 @@ export const mentionSearch = query({
           .order("desc")
           .take(perType * 5);
       }
-      if (!teamId) tasks = personalOnly(tasks);
+      tasks = teamId ? await readable("tasks", tasks) : personalOnly(tasks);
       for (const task of tasks.sort(byUpdated).slice(0, perType)) {
         results.push({
           id: String(task._id),
@@ -1852,6 +1691,7 @@ export const mentionSearch = query({
           .order("desc")
           .take(perType * 5);
       }
+      if (teamId) docs = await readable("docs", docs);
       if (!teamId) {
         // Docs derive their workspace from a linked conversation: a raw-teamless
         // doc born from a team-visible session is EFFECTIVELY that team's and
@@ -1893,7 +1733,7 @@ export const mentionSearch = query({
       const filtered = q
         ? plans.filter((p: any) => p.title?.toLowerCase().includes(q))
         : plans;
-      for (const plan of (teamId ? filtered : personalOnly(filtered)).sort(byUpdated).slice(0, perType)) {
+      for (const plan of (teamId ? await readable("plans", filtered) : personalOnly(filtered)).sort(byUpdated).slice(0, perType)) {
         results.push({
           id: String(plan._id),
           type: "plan",
@@ -2008,7 +1848,7 @@ export const expandMentions = query({
       try {
         if (mention.type === "task" && mention.shortId) {
           const task = await ctx.db.query("tasks")
-            .filter((q: any) => q.eq(q.field("short_id"), mention.shortId))
+            .withIndex("by_short_id", (q: any) => q.eq("short_id", mention.shortId))
             .first();
           if (task && (await canAccessTask(ctx, userId, task))) {
             const comments = await ctx.db.query("task_comments")
@@ -2063,7 +1903,7 @@ export const expandMentions = query({
 
         } else if (mention.type === "plan" && mention.shortId) {
           const plan = await ctx.db.query("plans")
-            .filter((q: any) => q.eq(q.field("short_id"), mention.shortId))
+            .withIndex("by_short_id", (q: any) => q.eq("short_id", mention.shortId))
             .first();
           if (plan && (await canAccessPlan(ctx, userId, plan))) {
             let md = `### Plan: ${inlineForeignText((plan as any).title)}\n`;
@@ -2158,53 +1998,28 @@ export const expandMentions = query({
 
         } else if (mention.type === "session" && mention.shortId) {
           const sess = await ctx.db.query("conversations")
-            .filter((q: any) => q.eq(q.field("short_id"), mention.shortId))
+            .withIndex("by_short_id", (q: any) => q.eq("short_id", mention.shortId))
             .first();
           if (sess && (await canAccessConversation(ctx, userId, sess))) {
-            let md = `\n\n---\n### Session: ${sess.title || "Untitled"}\n`;
+            // A short card, not a transcript: the agent opens the session with
+            // `cast read` when it needs more than who this is and where it stands.
+            let md = `\n\n---\n### Session: ${inlineForeignText(sess.title || "Untitled")}\n`;
             md += `\`${(sess as any).short_id}\` | ${(sess as any).message_count || 0} messages | ${sess.status || "active"}`;
             if ((sess as any).project_path) md += ` | ${(sess as any).project_path}`;
             if ((sess as any).agent_type) md += ` | Agent: ${(sess as any).agent_type}`;
             md += `\n\n`;
-            if ((sess as any).idle_summary) {
-              md += `#### Summary\n\n${(sess as any).idle_summary}\n\n`;
-            }
-            // Fetch messages — get a mix of user and assistant
-            const messages = await ctx.db.query("messages")
-              .withIndex("by_conversation_id", (m: any) => m.eq("conversation_id", sess._id))
-              .order("asc")
-              .take(50);
-            const significant = messages.filter((m: any) =>
-              m.role === "user" || (m.role === "assistant" && (m.content?.length || 0) > 100)
-            );
-            if (significant.length > 0) {
-              md += `#### Conversation Highlights\n\n`;
-              // First user message in full
-              const firstUser = significant.find((m: any) => m.role === "user");
-              if (firstUser) {
-                md += `**User** (initial):\n${(firstUser as any).content?.slice(0, 800) || ""}${((firstUser as any).content?.length || 0) > 800 ? "..." : ""}\n\n`;
-              }
-              // Last few exchanges
-              const recent = significant.slice(-8);
-              for (const m of recent) {
-                if (m === firstUser) continue;
-                const role = (m as any).role === "user" ? "**User**" : "**Assistant**";
-                const content = (m as any).content || "";
-                const limit = (m as any).role === "user" ? 500 : 800;
-                md += `${role}:\n${content.slice(0, limit)}${content.length > limit ? "..." : ""}\n\n`;
-              }
-            }
+            if ((sess as any).idle_summary) md += `Summary: ${inlineForeignText((sess as any).idle_summary)}\n\n`;
             // Active task/plan context
             if ((sess as any).active_task_id) {
               const t = await ctx.db.get((sess as any).active_task_id);
               if (t && (await canAccessTask(ctx, userId, t))) {
-                md += `Active task: **${(t as any).title}** \`${(t as any).short_id}\`\n\n`;
+                md += `Active task: **${inlineForeignText((t as any).title)}** \`${(t as any).short_id}\`\n\n`;
               }
             }
             if ((sess as any).active_plan_id) {
               const p = await ctx.db.get((sess as any).active_plan_id);
               if (p && (await canAccessPlan(ctx, userId, p))) {
-                md += `Active plan: **${(p as any).title}** \`${(p as any).short_id}\`\n\n`;
+                md += `Active plan: **${inlineForeignText((p as any).title)}** \`${(p as any).short_id}\`\n\n`;
               }
             }
             md += `> \`cast read ${(sess as any).short_id}\` for full conversation transcript\n---\n`;
@@ -2309,6 +2124,9 @@ const webCreateArgs = {
   parent_id: v.optional(v.id("docs")),
   workspace: v.optional(v.union(v.literal("personal"), v.literal("team"))),
   team_id: v.optional(v.id("teams")),
+  // The placeholder id the web painted the doc under (lib/createLiveArtifact): stored so the synced row
+  // supersedes the placeholder.
+  client_key: v.optional(v.string()),
 };
 
 export const webCreate = mutation({
@@ -2355,14 +2173,17 @@ export async function createDocAs(ctx: MutationCtx, userId: Id<"users">, args: O
     doc_type: (args.doc_type || "note") as any,
     source: "human" as any,
     labels: args.labels,
+    ...(args.client_key ? { client_key: args.client_key } : {}),
     parent_id: args.parent_id,
     sort_order,
   });
+  // A board, sheet or dashboard is findable by its title from the moment it exists, written to or not.
+  if (isArtifactDocType(args.doc_type)) await ensureLiveSearch(ctx, id as Id<"docs">);
 
   // The row rides back with the receipt so the client seeds its store before
   // navigating: the doc page paints from the store, never waiting on the
   // list feed to echo the create.
-  return { id, row: await ctx.db.get(id) };
+  return { id, row: await ctx.db.get(id as Id<"docs">) };
 }
 
 /** Move a doc to a new parent (or to root if parent_id is null) and update sort_order */
@@ -2506,74 +2327,6 @@ export const webDocTree: RegisteredQuery<"public", Record<string, never>, Promis
   },
 });
 
-export const linkPlanToSessions = internalMutation({
-  args: {
-    mappings: v.array(v.object({
-      plan_name: v.string(),
-      session_ids: v.array(v.string()),
-    })),
-  },
-  handler: async (ctx, args) => {
-    let updated = 0;
-    for (const { plan_name, session_ids } of args.mappings) {
-      const sourceFile = `/Users/ashot/.claude/plans/${plan_name}.md`;
-      const doc = await ctx.db
-        .query("docs")
-        .withIndex("by_source_file", (q) => q.eq("source_file", sourceFile))
-        .first();
-      if (!doc) continue;
-
-      const convIds = [];
-      let firstConv: any = null;
-      for (const sid of session_ids) {
-        const conv = await ctx.db
-          .query("conversations")
-          .withIndex("by_session_id", (q) => q.eq("session_id", sid))
-          .first();
-        if (conv) {
-          convIds.push(conv._id);
-          if (!firstConv) firstConv = conv;
-        }
-      }
-      if (convIds.length === 0) continue;
-
-      const patch: any = {
-        related_conversation_ids: convIds,
-        updated_at: Date.now(),
-      };
-      if (!doc.conversation_id) {
-        patch.conversation_id = convIds[0];
-      }
-      if (!doc.project_path && firstConv?.project_path) {
-        patch.project_path = firstConv.project_path;
-      }
-      await ctx.db.patch(doc._id, patch);
-      updated++;
-
-      // Propagate session links to plan entity and set active_plan_id on conversations
-      if (doc.plan_id) {
-        const plan = await ctx.db.get(doc.plan_id);
-        if (plan) {
-          const existingIds = new Set((plan.session_ids || []).map((id: any) => String(id)));
-          const newIds = convIds.filter((id: any) => !existingIds.has(String(id)));
-          if (newIds.length > 0) {
-            await ctx.db.patch(plan._id, {
-              session_ids: [...(plan.session_ids || []), ...newIds],
-              updated_at: Date.now(),
-            });
-          }
-          for (const cid of convIds) {
-            const conv = await ctx.db.get(cid);
-            if (conv && !conv.active_plan_id) {
-              await ctx.db.patch(cid, { active_plan_id: plan._id });
-            }
-          }
-        }
-      }
-    }
-    return { updated };
-  },
-});
 
 export const webPromoteToPlan = mutation({
   args: { doc_id: v.id("docs") },
@@ -2644,6 +2397,7 @@ export const generateShareLink = mutation({
     // Owner-or-team, matching plans.generateShareLink and webUpdate: docs are
     // team-visible/editable, so a teammate can mint the share link too.
     const doc = await requireAccessibleDoc(ctx, userId, args.id);
+    await requireArtifactEditor(ctx, doc, userId);
     const share_token = doc.share_token ?? crypto.randomUUID();
     await claimShareToken(ctx, "docs", doc, share_token, userId);
     return { share_token };
@@ -2657,10 +2411,14 @@ export const unshare = mutation({
       ? (await verifyApiToken(ctx, args.api_token))?.userId
       : await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
-    await claimShareToken(ctx, "docs", await requireAccessibleDoc(ctx, userId, args.id), null, userId);
+    const doc = await requireAccessibleDoc(ctx, userId, args.id);
+    await requireArtifactEditor(ctx, doc, userId);
+    await claimShareToken(ctx, "docs", doc, null, userId);
     return { success: true };
   },
 });
+
+const purgeLiveDocRef = makeFunctionReference<"mutation", { doc_id: Id<"docs"> }>("liveArtifactPurge:purgeDoc");
 
 export const remove = mutation({
   args: {
@@ -2672,7 +2430,15 @@ export const remove = mutation({
     if (!auth) throw new Error("Unauthorized");
 
     const doc = await ctx.db.get(args.id);
-    if (!doc || doc.user_id !== auth.userId) throw new Error("Doc not found");
+    if (!doc || !(await canAccessDoc(ctx, auth.userId, doc))) throw new Error("Doc not found");
+    if (doc.user_id !== auth.userId) {
+      throw new Error(isArtifactDocType(doc.doc_type)
+        ? `Only this ${doc.doc_type}'s owner can delete it for good; \`cast ${ARTIFACT_SPECS[doc.doc_type].cli} archive ${doc._id}\` takes it out of everyone's list (undo with unarchive)`
+        : "Only the document's owner can delete it");
+    }
+    // A board, sheet or dashboard keeps its elements, history and search row
+    // in the live_* tables: they go too, in pages, once the doc is gone.
+    if (isArtifactDocType(doc.doc_type)) await ctx.scheduler.runAfter(0, purgeLiveDocRef, { doc_id: args.id });
 
     const docId = args.id as string;
     const snapshots = await ctx.db
