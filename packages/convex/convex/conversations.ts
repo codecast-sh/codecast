@@ -4762,6 +4762,10 @@ export const searchForCLI = query({
       const machine = await machineOf(conv);
       const base = {
         id: conv.short_id || conv._id.toString().slice(0, 7),
+        // The ref that reaches the row, as the feed's rows carry: agents copy a
+        // hit's id into `cast send`, and a shared short id sent jx7fqs8's
+        // heads-up for the Desk lead (jx74a65t) to an old subagent (jx74a653).
+        short_id: await distinctShortRef(ctx, conv),
         title,
         project_path: conv.project_path || null,
         updated_at: new Date(conv.updated_at).toISOString(),
@@ -5334,6 +5338,10 @@ export const scanConversationLines = internalQuery({
           project_path: conv.project_path || null,
           message_count: conv.message_count || 0,
           updated_at: new Date(conv.updated_at).toISOString(),
+          // The prefix that reaches it, for the header and every hint: a ref
+          // that already picks it out (jx74a65t) lists no others, and the
+          // shared short id it would otherwise print opens the other session.
+          short_id: await distinctShortRef(ctx, conv),
           ...(await sameShortIdPayload(ctx, access.user._id, args.conversation_id, conv)),
         },
       }),

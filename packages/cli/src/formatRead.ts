@@ -20,6 +20,8 @@ export interface ReadResult {
     title: string;
     project_path: string | null;
     message_count: number;
+    /** The prefix that reaches it: longer than 7 characters when another session shares its short id. */
+    short_id?: string;
     /** False when the count is the stored row count (a scan that stopped early), not the numbered lines. */
     message_count_exact?: boolean;
     updated_at: string;
@@ -46,9 +48,13 @@ export function distinctIdPrefix(id: string, others: string[] = []): string {
 }
 
 /** The ref a read's hints print for its conversation: the short id, or a
- *  longer prefix when other conversations share that short id. */
-export function readRefFor(conv: { id: string; same_short_id?: Array<{ id: string }> }): string {
-  return distinctIdPrefix(conv.id, (conv.same_short_id ?? []).map((o) => o.id));
+ *  longer prefix when other conversations share that short id. The server's
+ *  `short_id` already is that prefix; a read by a ref that picks the session
+ *  out lists no others, so the listed ones alone would print the shared id. */
+export function readRefFor(conv: { id: string; short_id?: string; same_short_id?: Array<{ id: string }> }): string {
+  const listed = distinctIdPrefix(conv.id, (conv.same_short_id ?? []).map((o) => o.id));
+  const served = conv.short_id && conv.id.startsWith(conv.short_id) ? conv.short_id : "";
+  return served.length > listed.length ? served : listed;
 }
 
 type SharedShortId = { id: string; same_short_id?: Array<{ id: string; title: string; updated_at: string }> };
