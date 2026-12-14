@@ -166,6 +166,8 @@ describe("the cut on codecast's own Mac (vars.CLI_RELEASE_RUNNER == 'codecast')"
     const own = step("Use the signing Mac's login keychain");
     expect(own.if).toBe("vars.CLI_RELEASE_RUNNER == 'codecast'");
     expect(own.run).toContain('echo "HOME=$home" >> "$GITHUB_ENV"');
+    // The Mac's own tool fixes (its aws wrapper) come with its home.
+    expect(own.run).toContain('echo "$home/bin" >> "$GITHUB_PATH"');
     expect(own.run).toContain("security find-identity -v -p codesigning");
     expect(step("Import the signing identity into a throwaway keychain").if).toBe("vars.CLI_RELEASE_RUNNER != 'codecast'");
     expect(at("Use the signing Mac's login keychain")).toBeLessThan(at("Build and sign the binaries"));
@@ -181,6 +183,13 @@ describe("the cut on codecast's own Mac (vars.CLI_RELEASE_RUNNER == 'codecast')"
     expect(skipped).toContain("Verify macOS agent browser branding");
     // A skip naming a step the workflow no longer has would silently skip nothing.
     for (const name of skipped) expect(step(name)).toBeDefined();
+  });
+
+  test("the release reads main and its tags from GitHub there, before it resolves its identity", () => {
+    const github = step("Read main and tags from GitHub");
+    expect(github.if).toBe("vars.CLI_RELEASE_RUNNER == 'codecast'");
+    expect(github.run).toContain('git remote set-url origin "https://github.com/$GITHUB_REPOSITORY.git"');
+    expect(at("Read main and tags from GitHub")).toBeLessThan(at("Resolve the release identity"));
   });
 
   test("the driver reads the upload's start time beside the manifest", () => {

@@ -178,7 +178,7 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
 
     const root = fs.realpathSync(repoRoot);
     const { portAlloc, notices } = await allocateWorkspacePorts(
-      name, manifest, reservations, root, opts.resourceIndex ?? existing?.resourceIndex ?? 0,
+      name, manifest, reservations, root, opts.resourceIndex ?? existing?.resourceIndex ?? 0, opts.noPortProbe,
     );
     const initialEnv = buildWorkspaceEnv(manifest, portAlloc.ports);
     if (inputRoot) initialEnv.CODECAST_WORKSPACE_INPUT_ROOT = inputRoot;
@@ -611,6 +611,7 @@ async function allocateWorkspacePorts(
   reservations: PortReservation[],
   root: string,
   startIndex: number,
+  noProbe?: boolean,
 ) {
   const notices: string[] = [];
   // A workspace that takes no port reclaims none, so it says nothing of the slots others left behind.
@@ -621,7 +622,7 @@ async function allocateWorkspacePorts(
   const reclaimed = noteReclaimed(stale);
   if (reclaimed) notices.push(reclaimed);
   const reservedPorts = new Set(holders.flatMap(({ workspace }) => Object.values(workspace.ports)));
-  const portAlloc = await allocatePorts(manifest, { startIndex, reservedPorts }).catch((error) => {
+  const portAlloc = await allocatePorts(manifest, { startIndex, reservedPorts, noProbe }).catch((error) => {
     if (error instanceof PortAllocationError) error.message = describePortExhaustion(name, manifest, error, holders, root);
     throw error;
   });

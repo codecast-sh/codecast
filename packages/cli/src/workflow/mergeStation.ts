@@ -424,8 +424,10 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
         if (unleased) log(`warning: landing without the repository's turn: ${unleased}`);
         const push = pushDefaultBranch(exec, at, { tip, into, repository: args.repository, tokenCommand: args.pushTokenCommand });
         if (push.status !== 0) {
+          // Matched against the whole refusal: git prints the line naming a non-fast-forward before four advice hints,
+          // so the tail the failure quotes never holds it.
           const said = tail(push.stderr || push.stdout);
-          if (/\[rejected\]|non-fast-forward|fetch first|stale info/i.test(said)) { log(`${into} moved before the push (${said}); onto it again`); continue; }
+          if (/\[rejected\]|non-fast-forward|fetch first|stale info/i.test(`${push.stderr}\n${push.stdout}`)) { log(`${into} moved before the push (${said}); onto it again`); continue; }
           return await fail(2, `git push origin ${short(tip)}:${into} failed: ${said}`);
         }
         pushedDirect = tip;
