@@ -192,6 +192,7 @@ export async function enqueueStartSession(
     // Saved Claude account profile to launch on (the daemon sources its
     // setup-token file; a name with no token file falls back to the keychain).
     ccAccount?: string;
+    ccAccountAuto?: boolean; // `ccAccount` is a pin the machine kept (cc_account_auto)
     // Stable-context launch prefs from the new-session page: override the
     // machine's stable mode for this session ("off" suppresses injection) and
     // drop specific feed cards. Same ride-along contract as model/effort.
@@ -337,6 +338,8 @@ export async function enqueueStartSession(
     }
   }
   if (ccAccount) args.cc_account = ccAccount;
+  // The machine's pin, not a person's: the daemon leaves it when spent (cli ccLaunchChoice.ts).
+  if (ccAccount && (opts.ccAccountAuto || ccAccount !== opts.ccAccount)) args.cc_account_auto = true;
   if (opts.stableMode) args.stable_mode = opts.stableMode;
   if (opts.stableExclude?.length) args.stable_exclude = opts.stableExclude;
   if (opts.definition) args.definition = opts.definition;

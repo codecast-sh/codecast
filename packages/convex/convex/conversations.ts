@@ -2308,9 +2308,9 @@ export const getProjectInfo = query({
       // switched in-session has no transcript echo to re-pin from; the
       // conversation row is the only durable record.
       effort: conv.effort ?? null,
-      // Same for the per-session Claude account: a resume must re-source that
-      // account's token file or the session hops to the keychain login.
+      // Same for the Claude account: a resume re-sources its token file, else it hops to the keychain.
       cc_account: conv.cc_account ?? null,
+      cc_account_auto: conv.cc_account_auto === true, // the machine's pin, not a person's: yields when spent (cli ccLaunchChoice.ts)
       // Lets the daemon refuse a legacy start_session that was enqueued before
       // this conversation crossed onto the fenced execution rail.
       execution_protocol_state: conv.execution_protocol_state ?? null,

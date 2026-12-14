@@ -2185,7 +2185,7 @@ export const pinForResume = mutation({
     device_id: v.string(),
     api_token: v.optional(v.string()),
   },
-  handler: async (ctx, args): Promise<{ cc_account: string | null } | null> => {
+  handler: async (ctx, args): Promise<{ cc_account: string | null; cc_account_auto: boolean } | null> => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return null;
     const conv = await ctx.db.get(args.conversation_id);
@@ -2199,13 +2199,16 @@ export const pinForResume = mutation({
     // Only the session's runner corrects the stored pin: the pin names an
     // account on the runner's machines, and a teammate who can merely read the
     // session gets the answer for their own device without rewriting it.
-    if ((conv.cc_account ?? undefined) !== pin && String(conv.user_id) === String(userId)) {
+    const rewritten = (conv.cc_account ?? undefined) !== pin;
+    if (rewritten && String(conv.user_id) === String(userId)) {
       await ctx.db.patch(conv._id, { cc_account: pin, cc_account_auto: true });
       console.log(
         `pinForResume: ${conv._id} parked (${conv.pending_api_error_kind}) on pin "${conv.cc_account}" — resuming under ${pin ? `"${pin}"` : "the keychain login"}`,
       );
     }
-    return { cc_account: pin ?? null };
+    // A pin the machine chose (or one this answer rewrote) yields to an account
+    // with room when its own is spent; a person's --account does not.
+    return { cc_account: pin ?? null, cc_account_auto: rewritten || conv.cc_account_auto === true };
   },
 });
 
