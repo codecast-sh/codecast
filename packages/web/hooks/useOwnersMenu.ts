@@ -90,6 +90,8 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
   // Making it a team session replaces every owner, so it is staged alone: the
   // team row stands in for the owners until Save or ×.
   const [teamStaged, setTeamStaged] = useState(false);
+  // A team session handed to people: they replace the team on Save.
+  const [handTo, setHandTo] = useState<string[]>([]);
   const meId = view.meId;
   const readOnly = !view.canEdit;
 
@@ -142,7 +144,9 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
   // Where it came from first: handing it back is why a person comes here
   // after taking it over. Then teammates: sharing with a person is the usual
   // move, a role the rarer one.
-  const candidates: OwnerCandidate[] = readOnly || teamStaged || teamSession ? [] : [
+  const candidates: OwnerCandidate[] = readOnly || teamStaged ? [] : teamSession
+    ? people.filter((m) => !handTo.includes(String(m._id)) && matches(memberName(m), m.email)).map((m) => ({ key: `p:${m._id}`, kind: "person" as const, person: personOf(String(m._id)), member: m }))
+    : [
     ...(originSession ? [originSession] : []),
     ...originRoles.map((r) => ({ key: `r:${r._id}`, kind: "role" as const, role: r, origin: originRoleReasons.get(r._id)! })),
     ...teammates.map((m) => ({ key: `p:${m._id}`, kind: "person" as const, person: personOf(String(m._id)), member: m })),
@@ -151,6 +155,10 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
 
   const add = (c: OwnerCandidate) => {
     setNotice(null);
+    if (teamSession) {
+      if (c.kind === "person") setHandTo((h) => [...h, c.person._id]);
+      return;
+    }
     // Putting back the role whose seat started it puts its seat back too
     // (removing that role let both go).
     const seatBack = c.kind === "role" && !!initial.parent && view.parent?.seatRoleId === c.role._id;
@@ -166,8 +174,10 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
   /** The team takes it (everyone), or you take it back from the team. */
   const setTeamOwned = (owned: boolean) => {
     if (!owned && !meId) return Promise.resolve();
-    return useInboxStore.getState().reparentOrgSession(conversationId, { kind: "user", owners: owned ? ["everyone"] : [meId!], mode: "set" });
+    return setOwners(owned ? ["everyone"] : [meId!]);
   };
+  /** Replaces every owner, the team included, with these. */
+  const setOwners = (owners: string[]) => useInboxStore.getState().reparentOrgSession(conversationId, { kind: "user", owners, mode: "set" });
 
   // Only the people who hold an owner row (people_ids); people_info is detail.
   const snapshots: OwnerRestoreRow[] = (view.read?.people_ids ?? []).map((id) => view.read!.people_info[id])
@@ -196,10 +206,17 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
   if (teamSession || teamStaged) {
     rows.unshift({
       key: "team", kind: "team", name: `Everyone on ${teamName}`,
-      sub: teamStaged ? "Team session · new" : "Team session", mine: false,
+      sub: teamStaged ? "Team session · new" : handTo.length ? "Team session · ends on save" : "Team session", mine: false,
       onRemove: teamStaged ? () => setTeamStaged(false) : null,
       removeLabel: teamStaged ? "Keep the owners it has" : "Take ownership to change it",
     });
+    for (const id of handTo) {
+      const p = personOf(id);
+      rows.push({
+        key: `p:${id}`, kind: "person", person: p, name: id === meId ? "You" : p.name, sub: "Owner · new", mine: id === meId,
+        onRemove: () => setHandTo((h) => h.filter((x) => x !== id)), removeLabel: `Remove ${p.name}`,
+      });
+    }
   }
   if (draft.role && !teamStaged && !teamSession) {
     const r = draft.role as OwnerRoleFace;
@@ -219,7 +236,11 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
   }
 
   const short = (id: string) => (id === meId ? "You" : personOf(id).name.split(/\s+/)[0]);
-  const chips: Array<{ key: string; label: string; face: { person?: OwnerPerson; role?: OwnerRoleFace; session?: boolean; team?: boolean }; gone?: boolean }> = teamStaged ? [{ key: "+team", label: `+ Everyone on ${teamName}`, face: { team: true } }] : [
+  const chips: Array<{ key: string; label: string; face: { person?: OwnerPerson; role?: OwnerRoleFace; session?: boolean; team?: boolean }; gone?: boolean }> = teamStaged ? [{ key: "+team", label: `+ Everyone on ${teamName}`, face: { team: true } }]
+    : teamSession ? (handTo.length ? [
+      ...handTo.map((id) => ({ key: `+${id}`, label: `+ ${short(id)}`, face: { person: personOf(id) } })),
+      { key: "-team", label: `Everyone on ${teamName}`, face: { team: true }, gone: true },
+    ] : []) : [
     ...diff.added.map((id) => ({ key: `+${id}`, label: `+ ${short(id)}`, face: { person: personOf(id) } })),
     ...(diff.roleAdded ? [{ key: "+role", label: `+ ${diff.roleAdded.name}`, face: { role: diff.roleAdded as OwnerRoleFace } }] : []),
     ...(draft.parent && (diff.parentRestored || diff.parentAdopted) ? [{ key: "+parent", label: `+ ${sessionTitleOf(draft.parent)}`, face: { session: true } }] : []),
@@ -230,9 +251,15 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
 
   /** Save: true when it sent something (the menu then closes). A change the
    *  shared rule refuses stays staged, with the reason. A staged team session
-   *  goes through `sendTeam`, since it replaces the owners wholesale. */
-  const save = (send: (change: SessionOwnersChange, inverse: SessionOwnersChange | null) => void, sendTeam: () => void) => {
+   *  goes through `sendTeam`, and a team session handed to people through
+   *  `sendPeople`, since each replaces the owners wholesale. */
+  const save = (send: (change: SessionOwnersChange, inverse: SessionOwnersChange | null) => void, sendTeam: () => void, sendPeople: (ids: string[]) => void) => {
     if (teamStaged) { sendTeam(); return true; }
+    if (teamSession) {
+      if (!handTo.length) return false;
+      sendPeople(handTo);
+      return true;
+    }
     if (!diff.dirty) return false;
     const refusal = ownersChangeRefusalIn(useInboxStore.getState() as never, conversationId, diff.change);
     if (refusal) { setNotice(refusal); return false; }
@@ -261,8 +288,8 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
   return {
     meId, readOnly, rows, candidates, shownRoles, restRoles, teammates, moreRoles, setMoreRoles,
     query, setQuery, q, reasonOf, add, highlighted, setHighlighted: setHi, move, activate,
-    diff, dirty: diff.dirty || teamStaged, chips, notice, save, isStandingThread,
-    teamSession, teamStaged, teamName, offerTeam, stageTeam, setTeamOwned,
+    diff, dirty: diff.dirty || teamStaged || handTo.length > 0, chips, notice, save, isStandingThread,
+    teamSession, teamStaged, teamName, offerTeam, stageTeam, setTeamOwned, setOwners,
   };
 }
 
