@@ -5,7 +5,7 @@
 // sessionDecisions calls in and hands over its delivery, so this file never
 // imports that module graph.
 
-import { RUN_OPTION, approvesCommandRun, clipRunOutput, commandLine, runResultText, type CommandRun } from "@codecast/shared/contracts/commandRun";
+import { RUN_ON_LAPTOP, RUN_OPTION, approvesCommandRun, clipRunOutput, commandLine, runResultText, type CommandRun } from "@codecast/shared/contracts/commandRun";
 import { decisionAnswerClientId, parseDecisionAnswer } from "@codecast/shared/contracts/decisionAnswers";
 import type { Doc, Id } from "../_generated/dataModel";
 import { consumePresence, presenceRefusal } from "./presence";
@@ -41,10 +41,26 @@ export async function commandRunRefusal(ctx: Ctx, row: Row, by: By, verdict?: Ve
   return await presenceRefusal(ctx, by.user_id!, "approve", String(row._id), by.presence);
 }
 
-/** What Touch ID confirms for pressing Run on `row`: the command itself, when the run still waits and `userId` may press it; else null. */
+/**
+ * Where a run asked from `conversation` goes: the session's own machine and folder, or the machine `runOn` names
+ * (`cast decide --on`), one of the session's person's by device id or name, with that machine's name and no folder:
+ * the session's folder is on its own machine. A daemon asking about its own checkout names itself, since the session it
+ * asks from may run elsewhere by now. "laptop" still means the session's own machine.
+ */
+export async function runTarget(ctx: Ctx, conversation: Doc<"conversations">, runOn: string | undefined): Promise<Pick<CommandRun, "device_id" | "on" | "cwd"> | { error: string }> {
+  const own = { device_id: conversation.owner_device_id, cwd: conversation.git_root ?? conversation.project_path };
+  if (!runOn || runOn === RUN_ON_LAPTOP) return own;
+  const mine = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", conversation.user_id)).collect();
+  const device = mine.find((d: Doc<"devices">) => d.device_id === runOn) ?? mine.find((d: Doc<"devices">) => d.label === runOn || d.display_name === runOn);
+  if (!device) return { error: `No machine of this session's person is named "${runOn}"` };
+  return device.device_id === conversation.owner_device_id ? own : { device_id: device.device_id, on: device.display_name ?? device.label };
+}
+
+/** What Touch ID confirms for pressing Run on `row`: the command itself, and the machine when it is not the session's own, when the run still waits and `userId` may press it; else null. */
 export async function runPresenceLabel(ctx: Ctx, row: Row, userId: Id<"users">): Promise<string | null> {
   if (row.run?.state !== "waiting") return null;
-  return (await mayRun(ctx, await ctx.db.get(row.conversation_id), userId)) ? commandLine(row.run.argv) : null;
+  if (!(await mayRun(ctx, await ctx.db.get(row.conversation_id), userId))) return null;
+  return row.run.on ? `${commandLine(row.run.argv)} on ${row.run.on}` : commandLine(row.run.argv);
 }
 
 /**

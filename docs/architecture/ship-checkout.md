@@ -208,9 +208,17 @@ Writers are often finished sessions, and a finding can sit unread, so a level
 held for an hour (`LEVEL_OWNER_MS`) also reaches the checkout's person: one
 card per episode (`askOwner` in `land/checkoutReport.ts`), posted through
 `/cli/decide` on the session that last wrote a held file, else the newest
-session with work in the checkout. It says only what the episode's record
-shows: the held files, and which of them their writers were asked about. Its
-Yes runs `cast spawn -C <checkout>` on that session's machine, an agent
+session with work in the checkout, else the newest session that worked in
+the checkout's folder, a folder under it or one of its worktrees
+(`newestSessionOnMachine`; never one elsewhere on the machine, since the
+answer and the run's output arrive in it as a turn). A checkout whose writers
+are long gone is the one most in need of a person, so it is never skipped for
+want of a writer, nor for transcripts not yet read through; with no such
+session the daemon logs that once and looks again on the backoff. It says only what the episode's record shows: the held files, and
+which of them their writers were asked about. Its
+Yes runs `cast spawn -C <checkout>` on the checkout's own machine (the card
+names it with `run_on`, since the session asked from may have moved to another
+host since its write), an agent
 briefed (`ownerBrief`) to take main's version of an edit already on main, ask
 a writer still working to settle its own file, and save any other edit as a
 patch under `<git common dir>/codecast/saved/` before writing main's version

@@ -59,7 +59,7 @@ import { linkProposalDecision, proposalToAsk, settleExpectationCard } from "./li
 import { settlePriorityCard } from "./lib/priorityCardApply";
 import { isPriorityCard, priorityCardRefusal, priorityCardVisibleTo } from "./lib/priorityCardAccess";
 import { pendingApproval, secretApprovalRefusal, settleSecretApproval } from "./lib/secretApprovals";
-import { applyCommandRunReport, commandRunRefusal, settleCommandRun } from "./lib/commandRuns";
+import { applyCommandRunReport, commandRunRefusal, runTarget, settleCommandRun } from "./lib/commandRuns";
 import { RUN_OPTION, RUN_OPTIONS, parseRunCommand, type CommandRun } from "@codecast/shared/contracts/commandRun";
 import { proposalAnswersError } from "@codecast/shared/contracts/expectations";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
@@ -1079,6 +1079,8 @@ export type AskArgs = {
   card?: ChangeCard;
   /** A cast command for a person to run (`cast decide --run`): the line as the agent wrote it, parsed here (commandRun.ts). */
   run?: string;
+  /** Where `run` runs (`cast decide --on`): one of the session's person's machines, by device id or label. Default: the session's machine. */
+  run_on?: string;
   blocking?: boolean;
   /** A pointer card: answering resolves it and delivers nothing into the
    *  asking session (a staffing proposal's queue card, org-staffing.md S4). */
@@ -1221,15 +1223,9 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   const stack = trialProject ? await trialStackOf(ctx, trialProject, now) : bound.stack;
   if (trialProject) await gateTrialPages(ctx, trialProject, [args.report_slug, ...args.options.map((o) => o.page_slug)], now);
 
-  const run: CommandRun | undefined = parsedRun
-    ? {
-        argv: parsedRun.argv,
-        state: "waiting",
-        device_id: conversation.owner_device_id,
-        cwd: conversation.git_root ?? conversation.project_path,
-        at: now,
-      }
-    : undefined;
+  const target = parsedRun ? await runTarget(ctx, conversation, args.run_on) : null;
+  if (target && "error" in target) return target;
+  const run: CommandRun | undefined = parsedRun && target ? { argv: parsedRun.argv, state: "waiting", ...target, at: now } : undefined;
 
   // Re-asking the same question from the same session updates the open row
   // instead of stacking duplicates (an agent may retry after a crash). A
@@ -1433,6 +1429,7 @@ export const ask = mutation({
     report_slug: v.optional(v.string()),
     card: v.optional(v.any()),
     run: v.optional(v.string()),
+    run_on: v.optional(v.string()),
     blocking: v.optional(v.boolean()),
     default_option: v.optional(v.number()),
     impact: v.optional(v.number()),
