@@ -8,7 +8,7 @@
 
 import { useCallback, useMemo } from "react";
 import { PanelRight, Wrench } from "lucide-react";
-import { useInboxStore, type InboxSession } from "../../store/inboxStore";
+import { useInboxStore, viewerCommandsSession, type InboxSession } from "../../store/inboxStore";
 import { summaryCount } from "../../lib/threadCards";
 import { threadStateView } from "../../lib/threadState";
 import { useConversationMessages, type Message } from "../../hooks/useConversationMessages";
@@ -176,10 +176,13 @@ export function SessionInlineThread({ session, seen, focusComposer = false, maxR
   const managed = useManagedSessionFields(sessionId);
   const active = (conversation?.status ?? session.status) === "active";
   const isOwner = String(session.user_id) === String(viewerId);
+  // Daemon commands (permission mode, Escape) follow the server's rule:
+  // the runner or the second-party owner.
+  const canCommand = viewerCommandsSession(session, viewerId);
   const mode = managed?.permission_mode || "default";
   const convCommand = useInboxStore((s) => s.convCommand);
-  const { handleCycleMode, modeSwitching } = usePermissionModeSwitch({ effectiveMode: mode, conversation: conversation as any, effectiveIsOwner: isOwner, convexConvId: sessionId as any, convCommand });
-  const sendEscape = useSessionEscape(sessionId, { active, isOwner });
+  const { handleCycleMode, modeSwitching } = usePermissionModeSwitch({ effectiveMode: mode, conversation: conversation as any, effectiveIsOwner: canCommand, convexConvId: sessionId as any, convCommand });
+  const sendEscape = useSessionEscape(sessionId, { active, isOwner: canCommand });
   const onEscape = useCallback(() => { sendEscape(); }, [sendEscape]);
   const stash = useMemo(() => (isOwner ? () => animatedHideSession(sessionId, "stash") : undefined), [isOwner, sessionId]);
 
@@ -205,7 +208,7 @@ export function SessionInlineThread({ session, seen, focusComposer = false, maxR
           deliveryStatus={managed?.agent_status}
           permissionMode={mode}
           permissionModePending={modeSwitching}
-          onCycleMode={isOwner ? handleCycleMode : undefined}
+          onCycleMode={canCommand ? handleCycleMode : undefined}
           onSendEscape={onEscape}
           onSendAndDismiss={stash}
           composerPlaceholder={placeholder}
