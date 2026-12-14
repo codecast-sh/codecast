@@ -135,6 +135,8 @@ describe('ItemList', () => {
   test('a row the list read none of says its items are on its screen; an empty one says nothing is linked', () => {
     expect(textOf(one(render(<ItemList model={modelOf(row([], { items_cut: true }))} now={NOW} own={own} />), 'priorities-items-more-pri-1'))).toBe('Its items are on its screen');
     expect(textOf(one(render(<ItemList model={modelOf(row([]))} now={NOW} own={own} />), 'priorities-items-empty-pri-1'))).toBe('Nothing linked yet');
+    // A priority its session runs never says so: its session lines above stand for it.
+    expect(render(<ItemList model={modelOf(row([], { session_run: true }))} now={NOW} own={own} />).findAll((n) => typeof n.type === 'string')).toEqual([]);
     // On the priority's own screen a cut row is still loading: it draws nothing, never a way to the screen it is on.
     expect(render(<ItemList model={modelOf(row([], { items_cut: true }))} now={NOW} own={own} page />).findAll((n) => typeof n.type === 'string')).toEqual([]);
   });

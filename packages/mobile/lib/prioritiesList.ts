@@ -93,14 +93,14 @@ export type ItemFold = {
   /** Open low-priority tasks: the fold's "N low priority", drawn quiet. */
   low: ItemLine[];
   done: ItemLine[];
-  /** Nothing to draw: what to say instead. */
-  empty: 'on_page' | 'nothing' | null;
+  /** Nothing to draw: what to say instead; 'quiet' (a priority a session runs, whose session lines above stand for it) says nothing. */
+  empty: 'on_page' | 'nothing' | 'quiet' | null;
 };
 
 export function itemFold(model: Pick<PriorityModel, 'row' | 'open' | 'low' | 'done'>): ItemFold {
   const { row, open, low, done } = model;
   const cut = !!(row.items_cut || row.items_partial);
-  const empty = open.length || low.length || done.length ? null : cut ? 'on_page' : 'nothing';
+  const empty = open.length || low.length || done.length ? null : cut ? 'on_page' : row.session_run ? 'quiet' : 'nothing';
   return { open, cut, low, done, empty };
 }
 
