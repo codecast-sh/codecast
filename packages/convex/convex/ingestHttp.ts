@@ -6,8 +6,8 @@
 //
 // The key is checked by its hash (an address that has presented too many
 // unknown keys is refused before the lookup, UNKNOWN_KEY_RATE), the batch is
-// rate limited per source (failing closed: a flood on one counter row is what
-// abuse looks like),
+// rate limited per source (failing closed, on a counter sharded so that a
+// backlog of honest posts does not fail on its own contention),
 // validated against the shared contract, and handed to one internal mutation.
 // Answers: 202 { accepted, dropped }; 400 or 413 for a batch that will never
 // be accepted (413 means split it); 401 for an unknown key; 403 for a refused
@@ -19,7 +19,7 @@ import { httpAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { INGEST_LIMITS, isIngestKey, validateIngestBatch } from "@codecast/shared/contracts/ingest";
 import { sha256Hex } from "./lib/hash";
-import { clientIp, ipRateLimited, keyRateLimited } from "./lib/httpRateLimit";
+import { clientIp, ipRateLimited, keyRateLimited, SHARED_KEY_SHARDS } from "./lib/httpRateLimit";
 import { CLI_ERROR_STATUS } from "./lib/cliErrorStatus";
 import { handleReplaySign, replaySignKey } from "./replaysHttp";
 import type { Id } from "./_generated/dataModel";
@@ -163,7 +163,8 @@ export async function admitIngestKey(
   if (!originAllowed(source.allowed_origins, origin)) return ingestJson(403, { error: "origin not allowed for this source" }, cors);
   if (source.allowed_origins?.length && origin) cors = ingestCorsHeaders(origin);
   if (source.status === "paused") return pausedSourceResponse(cors);
-  const limited = await keyRateLimited(ctx, `${rate.prefix}:${source._id}`, rate.max, rate.window_ms, true);
+  // Every browser running the source's SDK shares this key, so it is sharded.
+  const limited = await keyRateLimited(ctx, `${rate.prefix}:${source._id}`, rate.max, rate.window_ms, true, SHARED_KEY_SHARDS);
   if (limited) return withCors(limited, cors);
   return { source, cors };
 }

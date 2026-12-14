@@ -183,6 +183,13 @@ describe("the cut on codecast's own Mac (vars.CLI_RELEASE_RUNNER == 'codecast')"
     for (const name of skipped) expect(step(name)).toBeDefined();
   });
 
+  test("the release reads main and its tags from GitHub there, before it resolves its identity", () => {
+    const github = step("Read main and tags from GitHub");
+    expect(github.if).toBe("vars.CLI_RELEASE_RUNNER == 'codecast'");
+    expect(github.run).toContain('git remote set-url origin "https://github.com/$GITHUB_REPOSITORY.git"');
+    expect(at("Read main and tags from GitHub")).toBeLessThan(at("Resolve the release identity"));
+  });
+
   test("the driver reads the upload's start time beside the manifest", () => {
     expect(step("Upload the staging objects to R2").run).toContain('echo "$uploaded_after" > "$RUNNER_TEMP/uploaded-after"');
   });
