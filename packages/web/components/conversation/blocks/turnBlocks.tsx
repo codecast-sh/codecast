@@ -40,12 +40,14 @@ import { EntityIdPill, TextWithMentions } from "../../EntityIdPill";
 import { entityRemarkPlugins } from "../../../lib/remarkEntityIds";
 import { MESSAGE_MD_REHYPE, MESSAGE_MD_COMPONENTS, USER_MD_COMPONENTS, USER_MD_REMARK } from "../../messageMarkdown";
 import { browserTabOf, sayTextOf, type BrowserTabRef } from "../../castCommand";
-import { useInboxStore, isConvexId, retryPendingSend, type ForkChild } from "../../../store/inboxStore";
+import { useInboxStore, isConvexId, retryPendingSend, type ForkChild, type InboxSession } from "../../../store/inboxStore";
+import { StartOverReview } from "../../menus/StartOver";
+import { stripContextTags } from "@codecast/convex/convex/userMessagesFilter";
 import { useMessageBookmark } from "../../../hooks/useMessageBookmark";
 import { useCommentTools } from "../../../hooks/useCommentTools";
 import { BranchSelector } from "../../BranchSelector";
 import type { MainLine } from "../../../lib/cleanThread";
-import { Check, FileText, ListChecks, Map as MapIcon, Maximize2, ChevronDown, ChevronRight, ChevronUp, Split, Copy as CopyIcon, Link2, Bookmark as BookmarkIcon, Forward, MessageCircle, SquareDashedMousePointer, X, History } from "lucide-react";
+import { Check, FileText, ListChecks, Map as MapIcon, Maximize2, ChevronDown, ChevronRight, ChevronUp, Split, Copy as CopyIcon, Link2, Bookmark as BookmarkIcon, Forward, MessageCircle, SquareDashedMousePointer, X, History, RotateCcw } from "lucide-react";
 import { sendableText } from "../../../lib/sendableText";
 import { useTeamFeature } from "../../../lib/teamFeatures";
 import { ContextMenu, useContextMenu, CtxItem, CtxSeparator } from "../../ui/context-menu";
@@ -234,6 +236,10 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
   const imageNotes = useMemo(() => parseImageNotes(content), [content]);
   // Rewind needs the fork that continues from here, so it is offered where forking is.
   const canRewind = useCanRewindFiles(conversationId, timestamp) && !!onForkFromMessage && !!messageUuid && !isPending && !isQueued;
+  // Start this message over in a fresh session (ct-110975): offered where Fork is, on a session of your own.
+  // canStartNow already says the conversation is yours; the row itself is read on the press.
+  const canStartOver = !!conversationId && canStartNow && !!onForkFromMessage && !!messageUuid && !isPending && !isQueued && !decision && !screenRecording;
+  const [startingOver, setStartingOver] = useState<InboxSession | null>(null);
   // The plan step's request id while the review is open: asked on the press, not on mount.
   const [rewinding, setRewinding] = useState<string | null>(null);
   const openRewind = () => { if (conversationId) setRewinding(requestRewind(conversationId, "plan", { message_ts: timestamp })); };
@@ -594,6 +600,20 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
           >
             <Split className="w-4 h-4" />
           </button>
+        )}
+        {canStartOver && (
+          <button
+            onClick={() => { const s = useInboxStore.getState(); setStartingOver((s.sessions[conversationId!] ?? s.conversations[conversationId!] ?? null) as InboxSession | null); }}
+            className={TOOLBAR_BTN}
+            title="Start over in a new session with this message"
+            aria-label="Start over in a new session"
+            data-start-over
+          >
+            <RotateCcw className="w-4 h-4" />
+          </button>
+        )}
+        {startingOver && (
+          <StartOverReview session={startingOver} prompt={stripContextTags(content).trim()} onClose={() => setStartingOver(null)} />
         )}
         {canRewind && (
           <button
