@@ -235,7 +235,7 @@ describe("a teammate's create --owner", () => {
     const p: any = await w.t.run((ctx: any) => ctx.db.query("priorities").filter((q: any) => q.eq(q.field("title"), "Hire a designer")).first());
     const brief = await w.briefOf(p.session_id);
     expect(brief).toContain("Why it was started: Bea created it for them, so it is theirs to take on or set aside.");
-    expect(brief).toContain("or by someone other than Ada (the line above says so), your first turn is short.");
+    expect(brief).toContain("**If someone or something other than Ada started it** (the origin line says who)");
   });
 
   test("the teammate's typed line stays out of the owner's brief", async () => {
