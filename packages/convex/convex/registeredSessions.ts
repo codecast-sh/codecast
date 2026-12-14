@@ -3,7 +3,7 @@ import { mutation, query } from "./functions";
 import { getAuthenticatedUserId, bounceFromEndedSession, NON_TERMINAL_PENDING_STATUSES } from "./pendingMessages";
 import { checkRateLimit } from "./rateLimit";
 import { isDeletedSession } from "./lib/deletedSessions";
-import { buildShareUpdate, conversationRepository, matchDirectoryMapping, type DirectoryMapping } from "./privacy";
+import { conversationRepository, resolveTeamForPath, type DirectoryMapping } from "./privacy";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { deliveryTargetValidator, sameDeliveryTarget } from "./lib/registerOnly";
 import { deviceTokenCaller } from "./devices";
@@ -104,11 +104,10 @@ export const registerSession = mutation({
       .query("directory_team_mappings")
       .withIndex("by_user_id", (q) => q.eq("user_id", userId))
       .collect();
-    if (!matchDirectoryMapping(mappings as DirectoryMapping[], args.cwd, conversationRepository(conv))?.private) {
-      const share = await buildShareUpdate(ctx, conv, userId);
-      if (share.team_id) {
-        await patchConversationVisibility(ctx, conv, { ...share, auto_shared: true }, userId);
-      }
+    // Shared only where the folder's own rule shares, as a synced session is: an unmapped folder is personal, never the active team's.
+    const folder = resolveTeamForPath(mappings as DirectoryMapping[], args.cwd, undefined, now, conversationRepository(conv));
+    if (folder.teamId && folder.autoShared) {
+      await patchConversationVisibility(ctx, conv, { is_private: false, team_id: folder.teamId, auto_shared: true }, userId);
     }
     await endSupersededRows(ctx, (await ctx.db.get(id))!);
     return { conversation_id: id, short_id: shortId };
