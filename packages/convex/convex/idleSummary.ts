@@ -8,7 +8,7 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { isLowSignalPrompt } from "./titleGeneration";
 import { callModel, CHEAP_MODEL, type SurfaceRequest } from "./lib/anthropic";
-import { applyObserverPassCore, askObserverInputCore, claimObserverPassCore, releaseObserverPassCore, type ObserverInput } from "./lib/askObserver";
+import { applyObserverPassCore, askObserverInputCore, claimObserverPassCore, closeOwnerSuggestionsCore, releaseObserverPassCore, type ObserverInput } from "./lib/askObserver";
 import { observeAsks } from "./modelCalls";
 
 // Which rows carry human-readable conversation: real user/assistant text, not
@@ -404,6 +404,13 @@ export const claimAskObserver = internalMutation({
     if ("claimed_at" in claim) return claim.claimed_at;
     await ctx.scheduler.runAfter(claim.retry_in, internal.modelCalls.observeAsksTrailing, { conversation_id: args.conversation_id });
     return null;
+  },
+});
+
+export const closeAskObserverSuggestions = internalMutation({
+  args: { user_id: v.id("users") },
+  handler: async (ctx, args): Promise<void> => {
+    if (await closeOwnerSuggestionsCore(ctx, args.user_id, Date.now())) await ctx.scheduler.runAfter(0, internal.idleSummary.closeAskObserverSuggestions, args);
   },
 });
 

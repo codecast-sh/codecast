@@ -5977,7 +5977,9 @@ export default defineSchema({
     // A team's Decisions page and its Flows' decisions: one team's rows, never the deployment's.
     .index("by_team_status_created", ["team_id", "status", "created_at"])
     // The owner's open observer suggestions. Closed states stay off the feed.
-    .index("by_user_observer_state", ["user_id", "observer.state"]),
+    .index("by_user_observer_state", ["user_id", "observer.state"])
+    // One session's open suggestions, without its closed history.
+    .index("by_conversation_observer_state", ["conversation_id", "observer.state"]),
 
   // One row per person a decision is visible to (D2): the queue reads
   // (user, pending) here and joins the decision. `done` once the decision is

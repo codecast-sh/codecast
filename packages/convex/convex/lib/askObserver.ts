@@ -33,6 +33,8 @@ export const OBSERVER_MIN_INTERVAL_MS = 10 * 60_000;
 export const OBSERVER_DAILY_PASSES = 50;
 /** Open suggestions the owner's reactive feed reads, newest first. */
 export const OBSERVER_FEED_CAP = 100;
+/** Open suggestions one mutation closes when the switch goes off. */
+export const OBSERVER_CLOSE_BATCH = 200;
 export const OBSERVER_MAX_TOKENS = 800;
 export const SAME_ASK_OVERLAP = 0.6;
 export const SAME_ANCHOR_OVERLAP = 0.3;
@@ -295,8 +297,10 @@ export function makeObserverCloseDb(db: any, rawDb: any): any {
       const ends = !!fields && (!!fields.inbox_killed_at || fields.status === "completed");
       if (!ends || !rawDb.normalizeId("conversations", String(id))) return res;
       if ((await rawDb.get(id))?.ask_observer_last_text_at === undefined) return res;
+      // A pass keeps at most OBSERVER_MAX_SUGGESTIONS open, inside this cap.
+      const open = await db.query("session_decisions").withIndex("by_conversation_observer_state", (q: any) => q.eq("conversation_id", id).eq("observer.state", "open")).take(OBSERVER_READ_CAP);
       const now = Date.now();
-      for (const row of await suggestionsOf({ db }, id)) await resolveSuggestion(db, row, now);
+      for (const row of open) await resolveSuggestion(db, row, now);
       return res;
     },
   };
@@ -349,11 +353,18 @@ export async function dismissObserverSuggestionCore(ctx: Ctx, userId: Id<"users"
   return { ok: true };
 }
 
-/** Per-user opt-in. Off stores nothing and closes what was open. */
-export async function setAskObserverFor(ctx: Ctx, userId: Id<"users">, enabled: boolean): Promise<void> {
-  await ctx.db.patch(userId, { ask_observer_enabled: enabled || undefined });
-  if (enabled) return;
-  const open = await ctx.db.query("session_decisions").withIndex("by_user_observer_state", (q: any) => q.eq("user_id", userId).eq("observer.state", "open")).collect();
-  const now = Date.now();
+/** Close one batch of an owner's open suggestions, unless the switch is back
+ *  on. True when more may remain. */
+export async function closeOwnerSuggestionsCore(ctx: Ctx, userId: Id<"users">, now: number): Promise<boolean> {
+  if ((await ctx.db.get(userId))?.ask_observer_enabled) return false;
+  const open = await ctx.db.query("session_decisions").withIndex("by_user_observer_state", (q: any) => q.eq("user_id", userId).eq("observer.state", "open")).take(OBSERVER_CLOSE_BATCH);
   for (const row of open) await resolveSuggestion(ctx.db, row, now);
+  return open.length === OBSERVER_CLOSE_BATCH;
+}
+
+/** Per-user opt-in. Off stores nothing and closes what was open; true asks the
+ *  caller to schedule the rest (closeAskObserverSuggestions). */
+export async function setAskObserverFor(ctx: Ctx, userId: Id<"users">, enabled: boolean): Promise<boolean> {
+  await ctx.db.patch(userId, { ask_observer_enabled: enabled || undefined });
+  return !enabled && (await closeOwnerSuggestionsCore(ctx, userId, Date.now()));
 }

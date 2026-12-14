@@ -10,6 +10,7 @@ import { wireModel } from "./lib/anthropic";
 import { budgetMonth } from "@codecast/shared/contracts/modelCall";
 import {
   askFingerprint,
+  OBSERVER_CLOSE_BATCH,
   OBSERVER_DAILY_PASSES,
   OBSERVER_MAX_SUGGESTIONS,
   OBSERVER_MIN_INTERVAL_MS,
@@ -379,6 +380,21 @@ describe("ask observer: after the idle summary", () => {
     expect(aside.inbox_closed_at).toBeDefined();
     expect(aside.inbox_dismissed_at).toBeUndefined();
     expect(await states(busy)).toEqual(["open"]);
+  });
+
+  test("switching it off closes more than one batch", async () => {
+    const s = await filed();
+    await s.t.run(async (ctx) => {
+      const [first] = await ctx.db.query("session_decisions").collect();
+      const { _id, _creationTime, ...copy } = first;
+      for (let i = 0; i < OBSERVER_CLOSE_BATCH; i++) await ctx.db.insert("session_decisions", copy);
+    });
+    await as(s.t, s.user).mutation(api.dispatch.dispatch, { action: "setAskObserverEnabled", args: [false] } as any);
+    for (let i = 0; i < 100 && (await states(s)).includes("open"); i++) {
+      await new Promise((r) => setTimeout(r, 5));
+      await s.t.finishInProgressScheduledFunctions();
+    }
+    expect((await states(s)).filter((state) => state === "open")).toHaveLength(0);
   });
 
   test("past the daily limit there is no claim and no model call", async () => {
