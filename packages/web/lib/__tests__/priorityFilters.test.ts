@@ -10,7 +10,7 @@ import { isCriticalTask, type PriorityItem, type PriorityItemState } from "@code
 import type { PriorityRow } from "../priorities";
 import {
   DEFAULT_FILTERS, facetCounts, filterParams, filterTerms, filterRows, hasFilters, hiddenByFilters, namesFilters, openCritical, parseFilterParams, peopleOf, rememberedFilters, sortRows,
-  storedFilters, storedSort, type KindsOf, type PriorityFilters,
+  ownByDefault, storedFilters, storedSort, type KindsOf, type PriorityFilters,
 } from "../priorityFilters";
 
 const ME = "u-me";
@@ -221,6 +221,18 @@ describe("address", () => {
     expect(storedSort("newest")).toBe("newest");
     expect(storedSort("bogus")).toBe("rank");
   });
+
+  test("filters never chosen show the viewer's own priorities; a chosen everyone stays everyone", () => {
+    expect(storedFilters(undefined, "me").people).toEqual(["me"]);
+    expect(storedFilters({ people: [] }, "me").people).toEqual([]);
+    expect(storedFilters({ people: ["u1"] }, "me").people).toEqual(["u1"]);
+  });
+
+  test("the default is the viewer only when they have an active priority to show", () => {
+    expect(ownByDefault([{ user_id: "me", status: "active" }], "me")).toBe("me");
+    expect(ownByDefault([{ user_id: "sam", status: "active" }, { user_id: "me", status: "done" }], "me")).toBeUndefined();
+    expect(ownByDefault([{ user_id: "me", status: "active" }], undefined)).toBeUndefined();
+  });
 });
 
 describe("filterTerms (the toolbar's Filter face)", () => {
@@ -244,6 +256,13 @@ describe("filterTerms (the toolbar's Filter face)", () => {
     expect(filterTerms({ ...base, workspaces: four, off: ["team:b", "team:c"] })).toEqual(["Personal", "Codecast"]);
     expect(filterTerms({ ...base, workspaces: four, off: ["team:b"] })).toEqual(["Not Union"]);
     expect(filterTerms({ ...base, workspaces: four, off: four.map((w) => w.key) })).toEqual(["No workspace"]);
+  });
+
+  test("the viewer alone, the default, is not named; anyone beside them, or the viewer where everyone is the default, is", () => {
+    const withMe = [...people, { user_id: "u-me", name: "You", image: null, mine: true }];
+    expect(filterTerms({ ...base, people: withMe, filters: f({ people: ["u-me"] }), own: "u-me" })).toEqual([]);
+    expect(filterTerms({ ...base, people: withMe, filters: f({ people: ["u-me", "u-ashot"] }), own: "u-me" })).toEqual(["You", "Ashot"]);
+    expect(filterTerms({ ...base, people: withMe, filters: f({ people: ["u-me"] }) })).toEqual(["You"]);
   });
 
   test("a one-workspace page never names its workspace as hidden", () => {

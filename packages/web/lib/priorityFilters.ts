@@ -263,13 +263,15 @@ export function filterPills(f: PriorityFilters, people: readonly FilterPerson[])
 /**
  * What the toolbar's Filter face names, as the rail names its terms: the
  * search text in curly quotes, each filter, then the workspaces
- * (workspaceTerms). Its × clears every one of them. Web's and
- * the phone's toolbars both read it.
+ * (workspaceTerms), never the default viewer alone (ownOnly). Its × clears
+ * every one of them. Web's and the phone's toolbars both read it.
  */
-export function filterTerms({ q, filters, people, off, workspaces }: {
+export function filterTerms({ q, filters, people, off, workspaces, own }: {
   q: string;
   filters: PriorityFilters;
   people: readonly FilterPerson[];
+  /** Whom filters never chosen show (ownByDefault). */
+  own?: string;
   /** The workspaces the page hides (effectiveHidden). */
   off: readonly string[];
   /** Every workspace on the page, by name. */
@@ -277,7 +279,7 @@ export function filterTerms({ q, filters, people, off, workspaces }: {
 }): string[] {
   return [
     ...(q.trim() ? [`‘${q.trim()}’`] : []),
-    ...filterPills(filters, people).map((p) => p.label),
+    ...filterPills(ownOnly(filters, own) ? { ...filters, people: [] } : filters, people).map((p) => p.label),
     ...workspaceTerms(workspaces, off),
   ];
 }
@@ -370,12 +372,24 @@ export function filterParams(f: PriorityFilters, sort: PrioritySort, hidden: rea
   return out;
 }
 
-/** The remembered filters (ui pref priorities_view.filters) read with defaults: unknown values dropped, never a q. */
-export function storedFilters(stored: unknown): PriorityFilters {
-  const s = (stored && typeof stored === "object" ? stored : {}) as Record<string, unknown>;
+/** Whom filters never chosen show: the viewer when they have an active priority on the page, else everyone (undefined). */
+export const ownByDefault = (rows: readonly Pick<PriorityRow, "user_id" | "status">[], viewer: string | undefined): string | undefined =>
+  viewer && rows.some((r) => String(r.user_id) === viewer && r.status === "active") ? viewer : undefined;
+
+/** The person filter is that default, the viewer alone: the Filter face does not name it, and its × keeps it. */
+export const ownOnly = (f: PriorityFilters, own: string | undefined): boolean => !!own && f.people.length === 1 && f.people[0] === own;
+
+/**
+ * The remembered filters (ui pref priorities_view.filters) read with defaults:
+ * unknown values dropped, never a q. Filters never chosen show `own`
+ * (ownByDefault); once the viewer chooses, the pref says, everyone included.
+ */
+export function storedFilters(stored: unknown, own?: string): PriorityFilters {
+  const chosen = !!stored && typeof stored === "object";
+  const s = (chosen ? stored : {}) as Record<string, unknown>;
   const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
   return {
-    people: strings(s.people),
+    people: chosen || !own ? strings(s.people) : [own],
     statuses: knownStatuses(strings(s.statuses)),
     items: known(strings(s.items), ITEM_FACETS),
     critical: s.critical === true,
