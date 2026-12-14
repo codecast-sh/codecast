@@ -135,9 +135,9 @@ describe("output", () => {
 
   test("priority sessions: its owner's show has a spend line, saying when wakes wait for tomorrow", () => {
     const base = { ...row({}), other_sessions: [], corrections: [], shipped_sessions: [] };
-    const spend = { session_today_usd: 3.5, session_total_usd: 41.234, today_usd: 12.4, cap_usd: 20 };
-    expect(formatPriorityDetail({ ...base, priority_session: null, spend }, NOW)).toContain("Spend: $3.50 today, $41.23 in all · your priority sessions today $12.40 of $20.00");
-    expect(formatPriorityDetail({ ...base, priority_session: null, spend: { ...spend, today_usd: 20.5 } }, NOW)).toContain("Spend: $3.50 today, $41.23 in all · your priority sessions today $20.50 of $20.00, wakes held until tomorrow");
+    const spend = { session_total_usd: 41.234, today_usd: 12.4, cap_usd: 20 };
+    expect(formatPriorityDetail({ ...base, priority_session: null, spend }, NOW)).toContain("Spend: $41.23 in all · your priority sessions today $12.40 of $20.00");
+    expect(formatPriorityDetail({ ...base, priority_session: null, spend: { ...spend, today_usd: 20.5 } }, NOW)).toContain("Spend: $41.23 in all · your priority sessions today $20.50 of $20.00, wakes held until tomorrow");
     // Not its owner: no spend is sent, and none is shown.
     expect(formatPriorityDetail(base, NOW).some((l) => l.startsWith("Spend:"))).toBe(false);
   });

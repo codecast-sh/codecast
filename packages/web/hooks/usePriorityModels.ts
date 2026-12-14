@@ -158,7 +158,7 @@ export function usePriorityLiveStates(ids: readonly string[], now: number, inbox
 const marksSig = (marks: Map<string, DrawnMark>) => [...marks].map(([id, m]) => `${id}:${m.mark}:${m.asks ? 1 : 0}:${m.target}`).join(",");
 
 /** Every session item's conversation id across `rows`, sorted, once each. */
-export function linkedSessionIds(rows: ReadonlyArray<Pick<PriorityRow, "items">>): string[] {
+export function linkedSessionIds(rows: ReadonlyArray<Pick<PriorityRow, "items" | "session_id">>): string[] {
   return [...new Set(rows.flatMap(itemSessionIds))].sort();
 }
 
@@ -172,14 +172,16 @@ export function usePriorityModel(row: PriorityRow, history?: PriorityHistory, da
   return useMemo(() => buildModels([row], history, live, days)[0], [row, history, live, days]);
 }
 
-/** What a row's model reads from `live`: each session item's drawn mark, whether it asks, and where it opens. */
+/** What a row's model reads from `live`: each session item's drawn mark, whether it asks, and where it opens, and its own session's. */
 function rowMarksSig(row: PriorityRow, live: (conversationId: string) => DrawnMark | undefined): string {
   let out = "";
-  for (const i of itemsOf(row)) {
-    if (i.kind !== "session") continue;
-    const d = live(i.id);
+  const sign = (id: string) => {
+    const d = live(id);
     out += d ? `${d.mark}.${d.asks ? 1 : 0}.${d.target};` : "-;";
-  }
+  };
+  for (const i of itemsOf(row)) if (i.kind === "session") sign(i.id);
+  // Its own session (row.session_id), which its row's done line draws.
+  if (row.session_id) sign(row.session_id);
   return out;
 }
 
