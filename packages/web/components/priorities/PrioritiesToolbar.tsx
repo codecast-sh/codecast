@@ -230,7 +230,7 @@ function FilterMenu({ filtering, terms, onClear, counts, people, workspaces, sho
   const filtered = terms.length > 0;
   const listedPeople = people.filter((p) => (counts.people[p.user_id] ?? 0) > 0 || filters.people.includes(p.user_id));
   return (
-    <DropdownMenu modal={false}>
+    <DropdownMenu>
       {/* The rail's Filter face (components/RailFilterMenu): the terms by name while any is on, with an × that clears them. */}
       <span className="flex min-w-0 shrink items-center">
         <DropdownMenuTrigger asChild>
@@ -330,7 +330,7 @@ function Choice({ on, onSelect, children, ...data }: { on: boolean; onSelect: ()
 /** Group: the sections the list draws. Not modal: a modal menu's scroll lock and body pointer block each restyle the whole page as they come and go (~180ms apiece on a busy list). */
 function GroupMenu({ value, options, onChange }: { value: GroupBy; options: GroupBy[]; onChange: (g: GroupBy) => void }) {
   return (
-    <DropdownMenu modal={false}>
+    <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button type="button" data-group-by-picker aria-label={`Group by: ${GROUP_BY_LABEL[value]}`} title={`Group by: ${GROUP_BY_LABEL[value]}`} className={FACE}>
           <Layers className="size-3 shrink-0" aria-hidden />
@@ -349,7 +349,7 @@ function GroupMenu({ value, options, onChange }: { value: GroupBy; options: Grou
 /** Sort: the order inside each group. */
 function SortMenu({ value, onChange }: { value: PrioritySort; onChange: (s: PrioritySort) => void }) {
   return (
-    <DropdownMenu modal={false}>
+    <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button type="button" data-sort-picker aria-label={`Sort: ${SORT_LABEL[value]}`} title={`Sort: ${SORT_LABEL[value]}`} className={FACE}>
           <ArrowUpDown className="size-3 shrink-0" aria-hidden />
@@ -369,7 +369,7 @@ function SortMenu({ value, onChange }: { value: PrioritySort; onChange: (s: Prio
  * expanded, and fold every heading. Its dot says the view is off its default. */
 function ViewOptions({ view, onChange, folds }: { view: PrioritiesViewPrefs; onChange: (patch: PrioritiesViewPatch) => void; folds?: { allFolded: boolean; onToggle: () => void } }) {
   return (
-    <DropdownMenu modal={false}>
+    <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button type="button" data-priorities-view-options aria-label="View options" title="View options" className={cn("cc-panel__btn relative data-[state=open]:bg-sol-text/[0.06] data-[state=open]:text-sol-text", COARSE_SQUARE)}>
           <SlidersHorizontal className="size-3" aria-hidden />
