@@ -5,7 +5,7 @@
 // The incident case runs end to end: two runs stop the same way, their tasks
 // wait on the cause, and the fix's approval card on the cause escalates.
 // Synthetic data, under convex-test.
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { anyApi } from "convex/server";
 import schema from "./schema";
@@ -20,6 +20,12 @@ import { cardWaiters } from "./lib/cardWaiters";
 const api = anyApi as any;
 const TOKEN = "w".repeat(64);
 const T0 = Date.now();
+
+// Escalation pushes flush on a 20s debounce (pushRouter's AWAY_DEBOUNCE_MS).
+// Under real timers those flushes outlive the test and fire inside whatever
+// file runs next, calling its fetch mock. Fake timers keep them here.
+beforeEach(() => jest.useFakeTimers());
+afterEach(() => jest.useRealTimers());
 
 async function world() {
   const t = convexTest(schema, allModules);
@@ -214,7 +220,7 @@ describe("an incident's fix reaches a person fast", () => {
       await report(runId, { current_node_id: "land__ci", node_id: "land__ci", node_status: "running" });
       await report(runId, { current_node_id: "land__ci", node_id: "land__ci", node_status: "failed", outcome: "failure" });
       await report(runId, { current_node_id: "stopped", node_id: "stopped", node_status: "failed", run_status: "failed", fail_reason: "Stopped: CI failed 3 times." });
-      await new Promise((done) => setTimeout(done, 20));
+      jest.advanceTimersByTime(20);
       await t.finishInProgressScheduledFunctions();
     };
 

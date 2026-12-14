@@ -1,13 +1,19 @@
 // The newest three unique questions go out on their own, oldest first, so a
 // burst still names what several agents are waiting on without buzzing once
 // per question. Older questions and everything else fold into one push.
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { enqueuePush, performPushFlush, planPushBatches } from "./pushRouter";
 
 setDefaultTimeout(60_000);
+
+// enqueuePush schedules a flush 20s out (AWAY_DEBOUNCE_MS); these tests flush
+// by hand. Under real timers the scheduled flushes outlive the test and fire
+// inside whatever file runs next, calling its fetch mock. Fake timers keep them here.
+beforeEach(() => jest.useFakeTimers());
+afterEach(() => jest.useRealTimers());
 
 type Row = { type?: string; created_at?: number; data?: any; body?: string };
 
