@@ -1031,3 +1031,13 @@ test("a value the feed sent in the millisecond of a rotate counts for the value 
     Date.now = realNow;
   }
 });
+
+test("the redaction feed pairs every value with its secret when the ciphertexts load in parallel batches", async () => {
+  const { t, as, ana, acme } = await seed();
+  // More than CIPHER_BATCH * CIPHER_READS_IN_FLIGHT values, so several readers each take several batches.
+  const n = 70;
+  for (let i = 0; i < n; i++) await as(ana).action(api.secrets.create, { name: `k${i}`, kind: "key", payload: { value: `value-${i}-abcdef` }, team_id: acme });
+  const red = await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN });
+  expect(red.values).toHaveLength(n);
+  for (const v of red.values) expect(v.value).toBe(`value-${v.name.slice(1)}-abcdef`);
+});
