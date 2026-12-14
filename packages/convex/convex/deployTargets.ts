@@ -39,11 +39,10 @@ import {
   decidingCi,
   isLiveVersionBump,
   readJsonLive,
-  type CommitCiState,
   type DeployLiveReader,
 } from "@codecast/shared/contracts/deployTargets";
 import { liveDeployOf } from "@codecast/shared/contracts/deploys";
-import { checkSuiteCi, ciOf, recordCommitCi, recordGithubDeployStatus, teamKey, workflowRunCi } from "./deployTargetsCi";
+import { checkSuiteCi, ciOf, deliveredCi, recordCommitCi, recordGithubDeployStatus, teamKey, workflowRunCi } from "./deployTargetsCi";
 import { COMMITS_MAX, commitBySha, deployCommitsOf, mainAtOf, mainCommitsAfter, repositoryArg, targetDeploys, targetRows, targetState, upsertMainCommits } from "./deployTargetsState";
 import { requestTargetDeployCore } from "./deployTargetRequest";
 export { requestTargetDeployCore };
@@ -355,24 +354,6 @@ export async function autoDeployTargetsCore(ctx: any): Promise<Array<{ target: s
     } catch (err) {
       out.push({ target: t.name, why: err instanceof Error ? err.message : String(err) });
     }
-  }
-  return out;
-}
-
-/**
- * The waiting commits with the CI that speaks for each. GitHub runs CI once per push, on its head, over the push's
- * whole diff, so a commit the push carried under a later head has no run of its own and would hold its target forever
- * (cli and mobile waited an hour on 2026-12-11, ct-108874). Such a commit takes its push's run, and a by-sha send goes
- * at that head (`send`), the tree the run tested. Only the push that delivered it speaks: a later push's run tests only
- * that push's diff (greenCommitHolding, ct-107558). A commit with a run of its own keeps it.
- */
-async function deliveredCi<C extends { sha: string; ci: CommitCiState }>(ctx: any, t: Doc<"deploy_targets">, waiting: C[]): Promise<Array<C & { send?: string }>> {
-  const out: Array<C & { send?: string }> = [];
-  for (const c of waiting) {
-    const head = c.ci === "none" ? (await commitBySha(ctx, t.repository, c.sha))?.main_push : undefined;
-    if (!head || head === c.sha) { out.push(c); continue; }
-    const ci = (await ciOf(ctx, t.workspace, t.repository, head, t.ci_workflow)).state;
-    out.push(ci === "none" ? c : { ...c, ci, send: head });
   }
   return out;
 }
