@@ -4,7 +4,7 @@
 import { forwardRef } from "react";
 import { ArrowDownWideNarrow, ArrowUpDown, ArrowUpNarrowWide, CalendarPlus, Check, ChevronDown, Flag, FolderKanban, Globe, History, Laptop, Layers, List, Map as MapIcon, Network, Square, Tag, Target, Zap, type LucideIcon } from "lucide-react";
 import type { InboxGroup, InboxSort } from "../store/clientPrefsTypes";
-import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
+import { MenuKeyCaps, ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
 
 const GROUPS: Record<InboxGroup, { label: string; icon: LucideIcon }> = {
@@ -53,9 +53,10 @@ export function InboxGroupStill({ group }: { group: InboxGroup }) {
   return <Face icon={Layers} kind="Group by" value={group === "none" ? "No groups" : GROUPS[group].label} tabIndex={-1} aria-hidden />;
 }
 
+/** A pick applies at once and leaves the menu open, so arrangements can be compared one press apart (as InboxViewOptions' radio rows do). */
 function Row({ icon: Icon, label, on, onSelect, ...data }: { icon: LucideIcon; label: string; on: boolean; onSelect: () => void } & Record<`data-${string}`, string>) {
   return (
-    <DropdownMenuItem onSelect={onSelect} className="text-xs" {...data}>
+    <DropdownMenuItem onSelect={(e) => { e.preventDefault(); onSelect(); }} className="text-xs" {...data}>
       <Icon className="w-3 h-3 mr-1.5 shrink-0" />
       <span className="flex-1">{label}</span>
       {on && <Check className="w-3 h-3 text-sol-cyan" />}
@@ -73,7 +74,10 @@ export function InboxGroupMenu({ value, groups, onChange }: { value: InboxGroup;
         </DropdownMenuTrigger>
       </ShortcutTooltip>
       <DropdownMenuContent align="start" className="w-44">
-        <DropdownMenuLabel className={HEAD}>Group by</DropdownMenuLabel>
+        <DropdownMenuLabel className={`${HEAD} flex items-center`}>
+          Group by
+          <MenuKeyCaps action="inbox.toggleFlatView" />
+        </DropdownMenuLabel>
         <Row data-group-option="none" icon={GROUPS.none.icon} label={GROUPS.none.label} on={value === "none"} onSelect={() => onChange("none")} />
         <DropdownMenuSeparator />
         {groups.filter((g) => g !== "none").map((g) => (
