@@ -194,9 +194,9 @@ function Option({ id, checked, count, onToggle, mark, children }: { id: string; 
 /** An option's mark, centred in a 16px box so every section's names line up. */
 const MarkBox = ({ children }: { children: ReactNode }) => <span className="flex size-4 shrink-0 items-center justify-center">{children}</span>;
 
-/** Each status as the page draws it: an active priority's orange rank square, the timeline's check, the folds' session marks. */
+/** Each status as the page draws it: an active priority's blue rank disc, the timeline's check, the folds' session marks. */
 const STATUS_MARK: Record<StatusFacet, ReactNode> = {
-  active: <span aria-hidden className="size-2.5 rounded-[2px] bg-sol-orange" />,
+  active: <span aria-hidden className="size-2.5 rounded-full bg-sol-blue" />,
   completed: <Check className="size-3 text-sol-green" strokeWidth={3} aria-hidden />,
   set_aside: <SessionStatusMark status="stashed" size={12} />,
   quiet: <SessionStatusMark status="idle" size={12} />,
