@@ -147,10 +147,10 @@ function hideFromTimeline(writes: PriorityWrites, row: Pick<PriorityRow, "short_
 }
 
 /** One hover action, with its name as a tooltip. */
-export function RowAct({ label, act, icon, onClick }: { label: string; act: string; icon: ReactNode; onClick: () => void }) {
+export function RowAct({ label, act, icon, onClick, className }: { label: string; act: string; icon: ReactNode; onClick: () => void; className?: string }) {
   return (
     <ShortcutTooltip label={label} side="bottom">
-      <button type="button" data-row-act={act} aria-label={label} onClick={(e) => { e.stopPropagation(); onClick(); }} className={ROW_ACT}>{icon}</button>
+      <button type="button" data-row-act={act} aria-label={label} onClick={(e) => { e.stopPropagation(); onClick(); }} className={cn(ROW_ACT, className)}>{icon}</button>
     </ShortcutTooltip>
   );
 }

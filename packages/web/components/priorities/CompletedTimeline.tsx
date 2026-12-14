@@ -22,7 +22,7 @@ import { workspaceLabel } from "../../lib/prioritySections";
 import { cn } from "../../lib/utils";
 import { PriorityMenu, RowAct, TimelineEntryActions } from "./controls";
 import { ClearFinished } from "./ItemActions";
-import { HEAD_ACTIONS, ICON } from "./hoverActions";
+import { HEAD_ACTIONS, ICON, TOUCH_CHEVRON } from "./hoverActions";
 import { KB_FOCUS } from "./glance";
 import { ItemList } from "./Items";
 import { OwnerFace } from "./PrioritySections";
@@ -134,7 +134,7 @@ const Entry = memo(function Entry({ model, days, layout, newest, face, workspace
           >
             {row.title}
           </Link>
-          {/* On a mouse, over the days at the right edge (the list row's cluster over its strip); on a touch screen the ⋯ alone, after the title. */}
+          {/* On a mouse, over the days at the right edge (the list row's cluster over its strip); on a touch screen the chevron and ⋯ alone, after the title. */}
           <span data-head-actions className={HEAD_ACTIONS}>
             {hasLeftovers && !compact && (
               <RowAct
@@ -142,6 +142,7 @@ const Entry = memo(function Entry({ model, days, layout, newest, face, workspace
                 act="expand"
                 icon={<ChevronRight className={cn(ICON, "transition-transform", open && "rotate-90")} />}
                 onClick={() => onToggle(row.short_id)}
+                className={TOUCH_CHEVRON}
               />
             )}
             {row.mine && <ClearFinished model={leftovers} />}

@@ -14,8 +14,8 @@ export const TOUCH_ITEMS = "[@media(pointer:coarse)]:[&_[role=menuitem]]:min-h-1
  * row's day strip, a timeline entry's days), as the session card's
  * CardHoverToolbar: a ground that fades in from transparent hides what is
  * under them, so nothing readable sits beneath a button. A touch screen shows
- * the ⋯ alone, always, in its own room after the title. The head is the
- * positioned `group/head`.
+ * the ⋯ alone (a Completed entry's chevron beside it, TOUCH_CHEVRON), always,
+ * in its own room after the title. The head is the positioned `group/head`.
  */
 // Whole class names, so Tailwind finds each one in the source.
 export const HEAD_ACTIONS = [
@@ -33,6 +33,19 @@ export const HEAD_ACTIONS = [
   "[@media(hover:hover)_and_(pointer:fine)]:group-hover/head:opacity-100",
   "[@media(hover:hover)_and_(pointer:fine)]:focus-within:opacity-100",
   "[@media(hover:hover)_and_(pointer:fine)]:has-[[data-state=open]]:opacity-100",
+].join(" ");
+
+/*
+ * A Completed entry's chevron on a touch screen: a 44px press area around its
+ * 22px button, as the ⋯'s (controls menuButtonClass), and 20px of room before
+ * the ⋯ so neither area covers the other.
+ */
+export const TOUCH_CHEVRON = [
+  "[@media(pointer:coarse)]:relative",
+  "[@media(pointer:coarse)]:mr-5",
+  "[@media(pointer:coarse)]:after:absolute",
+  "[@media(pointer:coarse)]:after:-inset-2.5",
+  "[@media(pointer:coarse)]:after:content-['']",
 ].join(" ");
 
 /*
