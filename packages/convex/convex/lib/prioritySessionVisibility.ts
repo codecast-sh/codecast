@@ -36,16 +36,17 @@ export function sessionListedToTeam(conv: Session, teamId: Id<"teams"> | string,
 }
 
 /**
- * Pure: a session filed onto a priority of its owner's in another workspace,
- * on purpose: by the person, by the classifier, or by a known link (a worker
- * or fork following its parent), which mark it `priority_across` as they
- * write the link. People work across their workspaces, so such a link stands.
- * The pass never files across, and a session filed in its own workspace that
- * later leaves it (made private, moved) is no such filing: it is let go. A
- * teammate still sees it only where it is listed to them (Reader.listed).
+ * Pure: a session filed onto a priority of its owner's in another workspace
+ * by the person: their own move, or a known link (a fork following a parent
+ * they filed there), which mark it `priority_across` as they write the link.
+ * The session's folder decides its workspace, so only the person crosses it:
+ * a filing across by the classifier (written before it stopped crossing) is
+ * no such filing, nor is one made in its own workspace that later left it
+ * (made private, moved). The pass lets those go. A teammate still sees a
+ * filing across only where it is listed to them (Reader.listed).
  */
-export function placedAcrossWorkspaces(conv: Pick<Doc<"conversations">, "user_id" | "priority_across">, ownerId: Id<"users"> | string): boolean {
-  return !!conv.priority_across && String(conv.user_id) === String(ownerId);
+export function placedAcrossWorkspaces(conv: Pick<Doc<"conversations">, "user_id" | "priority_across" | "priority_set_by">, ownerId: Id<"users"> | string): boolean {
+  return !!conv.priority_across && (conv.priority_set_by === "person" || conv.priority_set_by === "link") && String(conv.user_id) === String(ownerId);
 }
 
 export type SessionVisibility = {

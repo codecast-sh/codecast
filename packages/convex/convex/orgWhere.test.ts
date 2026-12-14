@@ -3,7 +3,7 @@
 // standing session is its role, and the chain runs up to a person.
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
-import { computeOrgWhere } from "./orgWhere";
+import { computeOrgWhere, orgWhereTeam } from "./orgWhere";
 import { sessionProject } from "./projectContext";
 import { orgContextBlock } from "@codecast/shared/contracts/orgWhere";
 
@@ -188,5 +188,31 @@ describe("org.where", () => {
     const w = (await computeOrgWhere(rolelessOn, ME as any, TEAM, null))!;
     expect(w.roles).toEqual([]);
     expect(w.priorities).toBe(true);
+  });
+});
+
+describe("which org a session reads: its folder's, never the active team's", () => {
+  // Ashot's active team is Acme; ~/code/acme is mapped to it, ~/.claude to nothing.
+  const teamDb = () => makeFakeDb({
+    users: [{ _id: ME, name: "Ashot", active_team_id: TEAM }],
+    team_memberships: [{ _id: "m1", user_id: ME, team_id: TEAM, role: "admin", joined_at: 1 }],
+    directory_team_mappings: [{ _id: "dm1", user_id: ME, path_prefix: "/home/a/code/acme", team_id: TEAM, auto_share: true, created_at: 1 }],
+  });
+  const team = (args: { team_id?: any; cwd?: string }, conv: any) => orgWhereTeam({ db: teamDb() }, ME as any, args, conv);
+
+  test("a session's own folder decides: a personal session reads its personal org, never the active team's", async () => {
+    expect(await team({}, { team_id: undefined })).toBeUndefined();
+    expect(await team({ cwd: "/home/a/code/acme" }, { team_id: undefined })).toBeUndefined();
+    expect(await team({}, { team_id: TEAM })).toBe(TEAM);
+  });
+
+  test("a session not synced yet reads the org its folder maps to, and an unmapped folder's is personal", async () => {
+    expect(await team({ cwd: "/home/a/code/acme/web" }, null)).toBe(TEAM);
+    expect(await team({ cwd: "/home/a/.claude" }, null)).toBeUndefined();
+  });
+
+  test("a read from outside any session follows the active team; a named team wins over everything", async () => {
+    expect(await team({}, null)).toBe(TEAM);
+    expect(await team({ team_id: "teams_other" }, { team_id: undefined })).toBe("teams_other");
   });
 });

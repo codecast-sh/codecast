@@ -390,8 +390,9 @@
 .cc-why-lead { color: var(--cc-tone-ink); font-weight: 500; }
 .cc-verdict.is-current:active { transform: none; }
 .cc-course { margin-bottom: 0.5rem; font-size: 12.5px; line-height: 1.5; color: var(--sol-text-muted); }
-/* Closing without an answer sits at the row's far end, apart from the three answers. */
-.cc-dismiss { margin-left: auto; display: inline-flex; align-items: center; gap: 0.35rem; font-size: var(--fs-meta); color: var(--sol-text-dim); padding: 0.25rem; border-radius: 6px; transition: color 140ms; }
+/* Closing without an answer sits at the row's far end, apart from the three answers, with Snooze beside it in the same type. */
+.cc-close-set { margin-left: auto; display: inline-flex; align-items: center; gap: 0.75rem; font-size: var(--fs-meta); color: var(--sol-text-dim); }
+.cc-dismiss { display: inline-flex; align-items: center; gap: 0.35rem; font-size: var(--fs-meta); color: var(--sol-text-dim); padding: 0.25rem; border-radius: 6px; transition: color 140ms; }
 .cc-dismiss:hover { color: var(--cc-red-ink); }
 /* Above the answers, the recommendation reads as the proof line's second line. */
 .cc-verdict-bar .change-card-answer > .cc-why:first-child { margin-top: -0.25rem; }
@@ -416,8 +417,9 @@
 @container cc (max-width: 480px) {
   .cc-verdicts { flex-wrap: wrap; gap: 0.4rem; }
   .cc-verdict { flex: 1 1 0; min-width: 0; padding-inline: 0.5rem; }
-  .cc-dismiss { flex: 1 0 100%; justify-content: flex-end; margin-left: 0; padding: 0.15rem 0; }
-  .cc-dismiss kbd { display: none; }
+  .cc-close-set { flex: 1 0 100%; justify-content: flex-end; margin-left: 0; }
+  .cc-dismiss { padding: 0.15rem 0; }
+  .cc-close-set kbd { display: none; }
   /* A narrow row is a phone's: its width goes to the word and the fail badge, not keycaps. */
   .cc-verdicts { align-items: stretch; }
   .cc-verdict kbd { display: none; }

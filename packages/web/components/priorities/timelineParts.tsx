@@ -2,7 +2,9 @@
 // completed priorities (CompletedTimeline) and a priority page's completed
 // items (Items ItemList, on its page): the header with a bar per day for the
 // last seven, the green spine down the rank column, a day's heading and an
-// entry's check node (an ✕ for one closed unfinished).
+// entry's check node (an ✕ for one closed unfinished). All of it is drawn
+// quiet (a muted heading, a hairline spine, hollow nodes): what is done
+// recedes, so the eye stays on the open priorities above it.
 import type { CSSProperties } from "react";
 import { Check, X } from "lucide-react";
 import type { ListLayout } from "../../lib/priorityList";
@@ -22,9 +24,9 @@ export function TimelineHeader({ timeline, layout }: { timeline: TimelineCounts;
   const peak = Math.max(1, ...timeline.last7);
   return (
     <div role="heading" aria-level={2} data-timeline-header className={cn(RANK_COLUMN[layout], "items-center border-b border-sol-border/60 pb-2 pt-1")}>
-      <span className="flex justify-center"><Check aria-hidden className="size-3.5 text-sol-green" strokeWidth={3} /></span>
+      <span className="flex justify-center"><Check aria-hidden className="size-3.5 text-sol-green/70" strokeWidth={2.5} /></span>
       <span className="flex min-w-0 items-center gap-2">
-        <span className="text-ui font-semibold text-sol-text">Completed</span>
+        <span className="text-ui font-medium text-sol-text-muted">Completed</span>
         {layout === "wide" && (
           <span
             data-timeline-bars
@@ -54,14 +56,14 @@ function barStyle(n: number, peak: number): CSSProperties {
   return { height: Math.max(4, Math.round(18 * share)), background: `color-mix(in srgb, ${GREEN} ${Math.round(35 + 65 * share)}%, transparent)` };
 }
 
-/** The spine, centred in the rank column: it hangs from the header's rule and fades out below the oldest entry, so neither end reads as cut off. */
+/** The spine, a hairline centred in the rank column: it hangs from the header's rule and fades out below the oldest entry, so neither end reads as cut off. */
 export function TimelineSpine({ layout }: { layout: ListLayout }) {
   return (
     <span
       aria-hidden
       data-timeline-spine
-      className={cn("pointer-events-none absolute bottom-0 top-0 w-0.5", layout === "wide" ? "left-[9px]" : "left-[7px]")}
-      style={{ background: `linear-gradient(${GREEN}, color-mix(in srgb, ${GREEN} 35%, transparent) 70%, transparent)` }}
+      className={cn("pointer-events-none absolute bottom-0 top-0 w-px", layout === "wide" ? "left-[9.5px]" : "left-[7.5px]")}
+      style={{ background: `linear-gradient(color-mix(in srgb, ${GREEN} 45%, transparent), color-mix(in srgb, ${GREEN} 15%, transparent) 70%, transparent)` }}
     />
   );
 }
@@ -77,7 +79,7 @@ export function TimelineDayLabel({ label, layout, face }: { label: string; layou
   );
 }
 
-/** An entry's node on the spine: a green check, or a grey ✕ for one closed unfinished; the newest wears a halo. */
+/** An entry's node on the spine, hollow (the page's ground hides the spine behind it): a green check in a faint green ring, or a grey ✕ for one closed unfinished; the newest wears a faint halo. */
 export function TimelineNode({ closed, newest, layout }: { closed: boolean; newest: boolean; layout: ListLayout }) {
   const wide = layout === "wide";
   return (
@@ -85,10 +87,10 @@ export function TimelineNode({ closed, newest, layout }: { closed: boolean; newe
       aria-hidden
       data-timeline-node={closed ? "closed" : "done"}
       data-newest={newest || undefined}
-      className={cn("flex items-center justify-center rounded-full text-sol-bg", closed ? "bg-sol-text-dim" : "bg-sol-green", wide ? "size-[18px]" : "size-4")}
-      style={newest && !closed ? { boxShadow: `0 0 0 4px color-mix(in srgb, ${GREEN} 18%, transparent)` } : undefined}
+      className={cn("flex items-center justify-center rounded-full border bg-sol-bg", closed ? "border-sol-text-dim/40 text-sol-text-dim" : "text-sol-green", wide ? "size-4" : "size-3.5")}
+      style={closed ? undefined : { borderColor: `color-mix(in srgb, ${GREEN} 45%, transparent)`, ...(newest && { boxShadow: `0 0 0 3px color-mix(in srgb, ${GREEN} 12%, transparent)` }) }}
     >
-      {closed ? <X className={wide ? "size-3" : "size-2.5"} strokeWidth={3.5} /> : <Check className={wide ? "size-3" : "size-2.5"} strokeWidth={3.5} />}
+      {closed ? <X className={wide ? "size-2.5" : "size-2"} strokeWidth={3} /> : <Check className={wide ? "size-2.5" : "size-2"} strokeWidth={3} />}
     </span>
   );
 }
