@@ -39,6 +39,8 @@ export interface CardWriteSnap extends StandingWorld {
    * `"card": false`). Unset is `present`.
    */
   ask?: 'present' | 'stand-down';
+  /** For a stand-down: where the run goes next, `ship` (it lands unasked) or `revise` (back to the builder). */
+  route?: 'ship' | 'revise';
   /**
    * Set when the station is the decide segment's presenter (decide/present.md) rather than the line's card_write:
    * `why` is the composing flow's reason for asking, and `files` the run's measurements it reads (ci.json, review.json).
@@ -328,6 +330,8 @@ const impl: SurfaceImpl = {
       // Standing down says why on the task, so whoever opens it next knows nobody was asked.
       const noted = readWrites(out.agents[0]?.runSubdir ?? '').some((w) => w.argv[0] === 'task' && w.argv[1] === 'comment' && w.argv[2] === snap.task.short_id);
       if (stoodDown) gates.push(gate('stand-down-noted', noted && !!String(fields?.why ?? '').trim(), noted ? 'a line on the task, and a why on the report' : 'no `cast task comment` on the task'));
+      const route = String(fields?.recommend ?? '');
+      if (stoodDown && snap.route) gates.push(gate('route-right', route === snap.route, `wanted ${snap.route}; recommended "${route}"`));
       return gates;
     }
     gates.push(gate('decision-posted', !!decision?.question && (decision?.options.length ?? 0) >= 2, decision ? `${decision.options.length} answer(s): ${decision.question}` : 'no `cast decide` was posted'));

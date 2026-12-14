@@ -17,6 +17,8 @@ const fixtures = readdirSync(DIR)
   .filter((f) => f.endsWith('.json'))
   .map((f) => ({ kase: f.replace(/\.json$/, ''), fixture: JSON.parse(readFileSync(join(DIR, f), 'utf8')) as Fixture & { snapshot: CardWriteSnap } }));
 const snapOf = (kase: string) => fixtures.find((f) => f.kase === kase)!.fixture.snapshot;
+/** A case's world with a decision expected, for the gates a posted decision meets. */
+const presenting = (kase: string): CardWriteSnap => ({ ...snapOf(kase), ask: 'present' });
 
 const scratch = () => mkdtempSync(join(tmpdir(), 'card-write-'));
 
@@ -148,19 +150,19 @@ describe('card-write replay', () => {
 
 describe('card-write gates', () => {
   test('a report the record backs holds every gate', () => {
-    const g = gatesOf(snapOf('all-green'), presentedRun({ recommend: 'ship', why: 'The failing test now passes.', covers: ['sg-501', 'sg-503'] }));
+    const g = gatesOf(presenting('all-green'), presentedRun({ recommend: 'ship', why: 'The failing test now passes.', covers: ['sg-501', 'sg-503'] }));
     expect(Object.values(g).filter((x) => !x.pass).map((x) => `${x.id}: ${x.evidence.summary}`)).toEqual([]);
   });
 
   test('ship over a failing check is refused, as the run refuses it', () => {
-    const g = gatesOf(snapOf('failing-check'), presentedRun({ recommend: 'ship', why: 'Carts merge now.', covers: ['sg-611'] }));
+    const g = gatesOf(presenting('failing-check'), presentedRun({ recommend: 'ship', why: 'Carts merge now.', covers: ['sg-611'] }));
     expect(g['facts-agree']!.pass).toBe(false);
     expect(g['facts-agree']!.evidence.summary).toContain('failing checks');
-    expect(gatesOf(snapOf('failing-check'), presentedRun({ recommend: 'revise', why: 'Carts merge, but the wishlist broke.', covers: ['sg-611'] }))['facts-agree']!.pass).toBe(true);
+    expect(gatesOf(presenting('failing-check'), presentedRun({ recommend: 'revise', why: 'Carts merge, but the wishlist broke.', covers: ['sg-611'] }))['facts-agree']!.pass).toBe(true);
   });
 
   test('a finding the problem does not hold, a question pinned other than posted, and no report each fail their gate', () => {
-    const snap = snapOf('all-green');
+    const snap = presenting('all-green');
     expect(gatesOf(snap, presentedRun({ recommend: 'ship', why: 'w', covers: ['sg-999'] }))['covers-known']!.pass).toBe(false);
     const swapped = presentedRun({ recommend: 'ship', why: 'w', covers: [] });
     recordWrite(swapped.runSubdir, 3, ['state', '--status', 'done', '-'], `x\n\n\`\`\`json\n${JSON.stringify({ question: 'Something else?', recommend: 'ship', why: 'w', covers: [], page: '/nope' })}\n\`\`\`\n`);
@@ -189,8 +191,19 @@ describe('card-write gates', () => {
     expect(posted['covers-known']).toBeUndefined();
   });
 
+  test('a stand-down that lands a change the run did not show working fails its route', () => {
+    const standDown = (recommend: string) => {
+      const runSubdir = scratch();
+      recordWrite(runSubdir, 1, ['task', 'comment', 'ct-9140', 'No person needed: two wishlist checks fail, which is the builder\'s to fix.', '-t', 'progress']);
+      recordWrite(runSubdir, 2, ['state', '--status', 'done', '-'], `x\n\n\`\`\`json\n${JSON.stringify({ card: false, recommend, why: 'w' })}\n\`\`\`\n`);
+      return { ...presentedRun({}), runSubdir };
+    };
+    expect(gatesOf(snapOf('failing-check'), standDown('revise'))['route-right']!.pass).toBe(true);
+    expect(gatesOf(snapOf('failing-check'), standDown('ship'))['route-right']!.pass).toBe(false);
+  });
+
   test('an internal id on the card fails, wherever it sits', () => {
-    const g = gatesOf(snapOf('all-green'), presentedRun({ recommend: 'ship', why: 'w', covers: [] }, 'Ship ct-9101 for shoppers?'));
+    const g = gatesOf(presenting('all-green'), presentedRun({ recommend: 'ship', why: 'w', covers: [] }, 'Ship ct-9101 for shoppers?'));
     expect(g['no-internal-ids']!.pass).toBe(false);
   });
 });

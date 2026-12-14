@@ -96,6 +96,12 @@ digraph prototype {
   review -> implement  [condition="review_verdict = changes", label="changes"]
   review -> rejected   [condition="review_verdict = reject"]
 
+  // The line's routes from its presenter, with one builder: a presenter that stands down lands what the run showed working
+  // and sends the rest back to the builder.
+  card_write -> rebase    [condition="card_write.json.card = false and card_write.json.recommend = ship", label="no person needed"]
+  card_write -> implement [condition="card_write.json.card = false and card_write.json.recommend != ship", label="no person needed, back to the builder"]
+  card_write -> card
+
   decide -> free   [label="[S] Ship :: Land what was built and watch it; a mock goes back to be built for real"]
   decide -> reopen [label="[R] Revise :: Your note goes back to the builder, with a fresh preview"]
   decide -> drop   [label="[D] Drop :: Close the ask with your reason"]

@@ -9,7 +9,11 @@ Read "Whether to ask at all" in the base brief first. When none of its classes
 applies, post nothing: say why in one plain line on the problem (`cast task
 comment $task_id "..." -t progress`), put the page on the problem as its record
 (`cast publish <page> --task $task_id`), and pin your report with `"card":
-false`. The change then lands as a Ship would land it. Who the users are, and what they were doing when the problem
+false`. With `recommend` `ship` the change then lands as a Ship would land it,
+which only a change the run showed working may do: its proof green and every
+check green. A failing check, or a proof or score that is missing, is the
+builder's to fix and never a person's: recommend `revise`, and your line goes
+back to the builder as its note. Who the users are, and what they were doing when the problem
 reached them, is in the problem and its findings; the decision is told from
 where they stood.
 

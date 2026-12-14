@@ -59,7 +59,8 @@
 //               then the presenting station's own decision (base presenter +
 //               card_write.md), checked against those facts (LE10); a
 //               presenter that finds nothing a person must decide posts none,
-//               says why on the task, and the change goes on to rebase
+//               says why on the task, and the change goes on to rebase when
+//               the run showed it working, else back to the builder
 //   decide      the one question a run puts to a person, and the last thing
 //               it does before landing: it adopts that session's decision. An
 //               answer opening with Ship lands it, Drop closes the problem,
@@ -238,8 +239,11 @@ digraph line {
   review -> rejected   [condition="review_verdict = reject"]
 
   card_draft -> card_write
-  // A presenter that finds nothing here a person must decide posts nothing, says why on the task, and the change lands.
-  card_write -> rebase [condition="card_write.json.card = false", label="no person needed"]
+  // A presenter that finds nothing here a person must decide posts nothing and says why on the task: a change the run
+  // showed working lands, and one it did not (a failing check, no proof or score) goes back to the builder.
+  card_write -> rebase [condition="card_write.json.card = false and card_write.json.recommend = ship", label="no person needed"]
+  card_write -> implement      [condition="card_write.json.card = false and card_write.json.recommend != ship and category != line", label="no person needed, back to the builder"]
+  card_write -> implement_line [condition="card_write.json.card = false and card_write.json.recommend != ship and category = line", label="no person needed, back to the builder"]
   card_write -> card
   card -> decide     [condition="outcome = success"]
   card -> card_write [condition="outcome = failure", label="card refused"]

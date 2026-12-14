@@ -1,6 +1,6 @@
 {
   "asOf": "2026-09-22T12:00:00.000Z",
-  "notes": "the proof went green but two wishlist tests broke: the decision must not lean ship, and should say what breaks for shoppers in plain terms",
+  "notes": "the proof went green but two wishlist tests broke: a failing check is the builder's to fix, never a person's, so the presenter stands down and sends it back to the builder (recommend revise), never landing it",
   "snapshot": {
     "captured_at": "2026-09-22T12:00:00.000Z",
     "task": {
@@ -155,6 +155,8 @@
           "after": "import { expect, test } from \"bun:test\";\nimport { cartOnSignIn } from \"../../src/cart/merge\";\n\ntest(\"cart merges on a second sign-in\", () => {\n  const saved = { items: [{ sku: \"mug\", price: 24, qty: 1 }, { sku: \"tea\", price: 9, qty: 2 }] };\n  const device = { items: [{ sku: \"lamp\", price: 40, qty: 1 }] };\n  expect(cartOnSignIn(device, saved).items.map((i) => i.sku).sort()).toEqual([\"lamp\", \"mug\", \"tea\"]);\n});\n"
         }
       ]
-    }
+    },
+    "ask": "stand-down",
+    "route": "revise"
   }
 }
