@@ -321,7 +321,8 @@ export const forDeploy = query({
 /**
  * Targets that go out by themselves (policy auto): while commits wait and nothing is going out, the newest waiting
  * commit whose deciding CI passed (the target's `ci_workflow`: our runner, a workflow, or all of GitHub's) is asked
- * for at that exact sha, as the target's publisher. A newer commit still running or red holds nothing back: the last
+ * for at that exact sha, as the target's publisher; a commit with no run of its own takes the run of the push that
+ * delivered it and goes out at that push's head (deliveredCi). A newer commit still running or red holds nothing back: the last
  * green one goes. When none passed and the deciding CI is a runner, a newer main commit that passed goes, though it touches
  * none of the target's paths (greenCommitHolding). A target whose command sends the tree it runs in rather than a sha (`canRedeploySha`) can only send
  * main's head, so it goes only once the newest waiting commit passed. CI that ended infra (the runner broke) is not a

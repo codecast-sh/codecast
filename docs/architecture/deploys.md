@@ -326,7 +326,9 @@ person sends it and the run waits. They are declared once, in the checkout:
   codecast reads what runs there (below), `rollback` the command that puts
   the previous version back, and `policy` who starts it (`press`, a person's
   Deploy, the default; `auto`, it goes out by itself at the newest waiting
-  commit whose deciding CI passed, or, for a target whose command takes no
+  commit whose deciding CI passed (a commit a push carried under a later
+  head has no run of its own, so it takes that push's run and goes out at
+  that push's head, the tree the run tested), or, for a target whose command takes no
   `$sha` and so sends the tree it runs in, once the newest waiting commit
   passed; `release`, it goes out with every release,
   DP15). `ci_workflow` names that deciding CI: a workflow file (`ci.yml`), or
