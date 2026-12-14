@@ -201,7 +201,13 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
         (e) => toast.error(humanizeConvexError(e, "Could not make it a team session")),
       );
     };
-    if (m.save((change, inverse) => applyOwnersWithToast(conversationId, change, inverse, label), sendTeam)) onClose();
+    const sendPeople = (ids: string[]) => {
+      m.setOwners(ids).then(
+        () => toast.success(label),
+        (e) => toast.error(humanizeConvexError(e, "Could not hand it over")),
+      );
+    };
+    if (m.save((change, inverse) => applyOwnersWithToast(conversationId, change, inverse, label), sendTeam, sendPeople)) onClose();
   };
   const takeFromTeam = () => {
     m.setTeamOwned(false).then(() => toast.success("It's yours now"), (e) => toast.error(humanizeConvexError(e, "Could not take ownership")));
@@ -234,7 +240,7 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
     </div>
   );
 
-  const moreRolesRow = !q && m.restRoles.length > 0 && (
+  const moreRolesRow = !q && !m.teamSession && m.restRoles.length > 0 && (
     <button type="button" data-more-roles className={`${ROW} w-full text-sol-text-muted`} onClick={() => m.setMoreRoles(!m.moreRoles)}>
       {m.moreRoles ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
       {m.moreRoles ? "Only suggested roles" : `${m.restRoles.length} more ${m.restRoles.length === 1 ? "role" : "roles"}`}
@@ -262,8 +268,8 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
           </button>
         </>
       )}
-      {m.teamSession ? null : m.readOnly ? (
-        !view.mine && m.meId && (
+      {m.readOnly ? (
+        !m.teamSession && !view.mine && m.meId && (
           <>
             <div className={SEP} />
             <button type="button" data-owners-add-me className={`${ROW} w-full text-sol-cyan`} onClick={addMe}>
@@ -276,7 +282,7 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
         {!m.teamStaged && <div className={SEP} />}
         {!m.teamStaged && <label className="flex h-8 items-center gap-2 px-2 text-sol-text-dim">
           <Search className="w-3.5 h-3.5" />
-          <input ref={searchRef} autoFocus={autoFocusSearch} value={m.query} onChange={(e) => m.setQuery(e.target.value)} placeholder={m.isStandingThread ? "Add a teammate" : "Add a role or teammate"} aria-label="Add a role or teammate" autoComplete="off" className="min-w-0 flex-1 bg-transparent text-ui text-sol-text placeholder:text-sol-text-dim outline-none" />
+          <input ref={searchRef} autoFocus={autoFocusSearch} value={m.query} onChange={(e) => m.setQuery(e.target.value)} placeholder={m.teamSession ? "Hand it to a teammate" : m.isStandingThread ? "Add a teammate" : "Add a role or teammate"} aria-label="Add a role or teammate" autoComplete="off" className="min-w-0 flex-1 bg-transparent text-ui text-sol-text placeholder:text-sol-text-dim outline-none" />
         </label>}
         <div className="max-h-[320px] overflow-y-auto" data-owner-candidates>
           {m.offerTeam && (
