@@ -35,7 +35,7 @@ function App() {
         ))}
       </div>
       <div className="mt-4">
-        <DropdownMenu open modal={false}>
+        <DropdownMenu open>
           <DropdownMenuTrigger asChild><span className="inline-block h-px w-px" /></DropdownMenuTrigger>
           <DropdownMenuContent align="start" className={CTX_SURFACE}>
             {view === "menu" ? <BulkSessionMenuItems sessions={sessions as any} onStash={() => {}} onKill={() => {}} onClear={() => {}} /> : <MoveToDeviceItems sessions={sessions} />}

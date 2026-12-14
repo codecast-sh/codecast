@@ -24,7 +24,7 @@ export const NewMenu = memo(function NewMenu({ compact = false }: { compact?: bo
     run(inAppCreateEnv((href) => router.push(href)));
   };
   return (
-    <DropdownMenu open={open} onOpenChange={setOpen} modal={false}>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
         {compact ? (
           <TopbarButton aria-label="New">

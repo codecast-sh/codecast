@@ -3,7 +3,7 @@
 // a mark or button that uses it doesn't pull the panel's module graph.
 import { cloneElement, isValidElement, useContext, useRef, useState, type ReactNode } from "react";
 import { formatShortcutParts, formatAcceleratorParts, getShortcutsForAction, type ShortcutAction } from "../shortcuts/registry";
-import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from "./ui/tooltip";
+import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider, triggerHasMenuOpen } from "./ui/tooltip";
 import { HoverCardsOff } from "../lib/hoverCardsOff";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useWatchEffect } from "../hooks/useWatchEffect";
@@ -13,6 +13,7 @@ import { KeyCap } from "./KeyCap";
 // Fail open (true) where :hover matching is unsupported (jsdom) so tests and
 // odd embedders keep the plain Radix behavior.
 function isTooltipAnchored(el: HTMLElement): boolean {
+  if (triggerHasMenuOpen(el)) return false; // its menu is showing: the label would cover it
   try {
     if (el.matches(":hover")) return true;
   } catch {

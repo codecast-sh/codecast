@@ -19,7 +19,18 @@ import {
 // The right-click menu's own row classes lose to these there, so a "⋯" menu
 // and a right-click menu look the same. Classic and Minimal are unchanged.
 
-const DropdownMenu = DropdownMenuPrimitive.Root
+// Not modal unless a caller asks (ct-111087). A modal menu locks page scroll,
+// and the lock sets an inherited CSS variable on <body>, so every open and
+// every pick restyles the whole page: 300-500 ms on a busy inbox, enough that
+// a press seemed ignored. A non-modal menu still closes on Escape and on an
+// outside press, keeps arrow keys and type-ahead, and returns focus to its
+// trigger; a press outside it now also reaches what was pressed.
+const DropdownMenu = ({
+  modal = false,
+  ...props
+}: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) => (
+  <DropdownMenuPrimitive.Root modal={modal} {...props} />
+)
 
 const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger
 
