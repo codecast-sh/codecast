@@ -234,11 +234,12 @@ const strengthOf = (by: Conv["priority_set_by"]) => STRENGTH[by ?? "pass"];
  * that its owner can read (linkFromStart judges that). Refused (false) for a
  * session the person placed, someone else's priority (without `teammate`), a
  * merged one, one the person said the session is not part of, or another
- * workspace, unless the classifier files the owner's own session there, or a
- * link follows a parent filed there across (`follows`, inheritLink), marked
- * `priority_across` (prioritySessionVisibility placedAcrossWorkspaces). A
- * Start never crosses: it keeps the folder's privacy (decision qd7bn3m). A
- * no-op when the session is already there, linked the same way.
+ * workspace, unless a link follows a parent the person filed there across
+ * (`follows`, inheritLink), marked `priority_across`
+ * (prioritySessionVisibility placedAcrossWorkspaces). The session's folder
+ * decides its workspace, so nothing inferred crosses it: not the classifier,
+ * not the pass, not a Start (decision qd7bn3m). A no-op when the session is
+ * already there, linked the same way.
  */
 export async function linkSession(ctx: Ctx, conv: Conv, priorityId: Id<"priorities">, by: LinkedBy = "link", { teammate = false, follows = false }: { teammate?: boolean; follows?: boolean } = {}): Promise<boolean> {
   if (strengthOf(conv.priority_set_by) > STRENGTH[by] || (by === "classifier" && conv.priority_id)) return false;
@@ -247,10 +248,10 @@ export async function linkSession(ctx: Ctx, conv: Conv, priorityId: Id<"prioriti
   if (!priority || priority.status === "merged" || (!teammate && String(priority.user_id) !== String(conv.user_id)) || !(await prioritiesOn(ctx, priority.workspace))) return false;
   const set_by = by === "pass" ? undefined : by;
   if (String(conv.priority_id ?? "") === String(priority._id) && (conv.priority_set_by ?? "pass") === by) return false;
-  // Across workspaces (placedAcrossWorkspaces) only the owner's own session, filed by the classifier or following a parent
-  // filed across, onto a priority in a workspace they still work in.
+  // Across workspaces (placedAcrossWorkspaces) only the owner's own session following a parent the person filed across,
+  // onto a priority in a workspace they still work in.
   const across = (await sessionVisibility(ctx).workspaceOf(conv)) !== priority.workspace;
-  if (across && ((by !== "classifier" && !(by === "link" && follows)) || String(priority.user_id) !== String(conv.user_id) || !(await passOn(ctx, conv.user_id, priority.workspace)))) return false;
+  if (across && (!(by === "link" && follows) || String(priority.user_id) !== String(conv.user_id) || !(await passOn(ctx, conv.user_id, priority.workspace)))) return false;
   await ctx.db.patch(conv._id, { priority_id: priority._id, priority_set_by: set_by, priority_across: across || undefined, priority_step_key: undefined });
   // A session still waiting to start takes its new priority's rank in the work queue.
   if (conv.start_queue_key !== undefined) await rerankQueued(ctx, conv._id);
