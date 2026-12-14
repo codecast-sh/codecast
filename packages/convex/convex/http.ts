@@ -2500,6 +2500,16 @@ http.route({
         }
       }
 
+      // Claude provider profiles, in their own call for the same reason. The log
+      // names no error: its text can quote the report.
+      if (body.claude_profiles && typeof device_id === "string") {
+        try {
+          await ctx.runMutation(api.harnessChanges.reportClaudeProfiles, { api_token, device_id, report: body.claude_profiles });
+        } catch {
+          console.warn(`[heartbeat] claude profiles from ${device_id.slice(0, 8)} not recorded`);
+        }
+      }
+
       // Capability inventory, when the daemon attached one. Deviation from
       // ct-42826's literal wording (an arg on daemonHeartbeat): forwarding to
       // reportInventory reuses its whole pipeline — sanitizer, scope cap, hash

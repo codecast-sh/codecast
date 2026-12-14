@@ -82,6 +82,7 @@ import { SessionWatcher, type SessionEvent } from "./sessionWatcher.js";
 import { claudeProjectsDirs } from "./claudeConfigDirs.js";
 import { walkFiles, walkEntryBatches, walkDirsSync, type WalkEntry, type WalkFile, type WalkOptions } from "./fsWalk.js";
 import { ensureModelInventoryFresh, pendingModelInventoryPayload, markModelInventorySent } from "./modelInventory.js";
+import { ensureClaudeProfileInventoryFresh, pendingClaudeProfileInventoryPayload, markClaudeProfileInventorySent } from "./claudeProfileInventory.js";
 import { reconcileClaudeSettingsModel } from "./claudeDefaultModel.js";
 import { formatHarnessChange, harnessCauseEnv, markHarnessChangesSent, removeHarnessFile, unsentHarnessChanges, withHarnessCause, writeHarnessFile, type HarnessChange } from "./harness.js";
 import { ensureCapabilityInventoryFresh, pendingCapabilityPayload, markCapabilityPayloadSent, pendingCapabilityContents, markCapabilityContentsSent, startCapabilitySourceWatcher, recordConvergenceSignals } from "./capabilities/heartbeat.js";
@@ -5937,6 +5938,9 @@ async function sendHeartbeat(): Promise<void> {
   // fresh set rides a beat only until the server acks it (hash-gated).
   ensureModelInventoryFresh();
   const modelInventory = pendingModelInventoryPayload();
+  // Separate field: an older heartbeat route ignores it without rejecting the beat.
+  ensureClaudeProfileInventoryFresh();
+  const claudeProfileInventory = pendingClaudeProfileInventoryPayload();
   // Capability inventory (skills/plugins/MCP): same ride — background scan,
   // hash-gated, with an hourly liveness floor. See capabilities/heartbeat.ts.
   ensureCapabilityInventoryFresh();
@@ -6042,6 +6046,8 @@ async function sendHeartbeat(): Promise<void> {
         // Live model inventory for dynamic clients (opencode/pi), hash-gated so
         // the ~10KB list rides a beat only when it actually changed.
         model_inventory: modelInventory,
+        // Claude provider ids and models only: on change, and hourly.
+        claude_profiles: claudeProfileInventory,
         capability_state: capabilityPayload,
         capability_contents: capabilityContents,
         // This machine's place on its tailnet (peer-transport.md); null when it is on none.
@@ -6076,6 +6082,7 @@ async function sendHeartbeat(): Promise<void> {
     backendOutage.markSuccess();
     void claimDeviceAccountIfNeeded();
     if (modelInventory) markModelInventorySent(modelInventory.hash);
+    if (claudeProfileInventory) markClaudeProfileInventorySent(claudeProfileInventory.hash);
     if (capabilityPayload) markCapabilityPayloadSent(capabilityPayload.hash);
     if (capabilityContents) markCapabilityContentsSent(capabilityContents.map((c) => c.hash));
     markHarnessChangesSent(harnessChanges);

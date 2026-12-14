@@ -1245,6 +1245,8 @@ export const listDevices = query({
         update_state: d.update_state ?? undefined,
         update_error: d.update_error ?? undefined,
         model_inventory: d.model_inventory ?? undefined,
+        // Optional for rows written before provider profiles existed.
+        claude_profiles: d.claude_profiles ?? undefined,
         // Managed provider keys (pl-207): the ECDH public key the web seals a key
         // to, and which providers have a key on this device (ids only).
         provider_key_pubkey: d.provider_key_pubkey ?? undefined,

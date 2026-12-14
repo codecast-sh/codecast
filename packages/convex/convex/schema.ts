@@ -27,7 +27,7 @@ import { workflowEdgeValidator, workflowNodeValidator, workflowSnapshotValidator
 import { cardReadFields } from "./lib/cardReaders";
 import { ccAccountsValidator, ccAutoSwitchStateValidator, ccLoginFlowValidator, ccMintFlowValidator } from "./ccAccountsShared";
 import { mcpLoginFlowValidator } from "./lib/mcpLoginFlow";
-import { cloudAgentBlocksValidator, cloudSessionSyncFields, deviceSettingsValidator, modelInventoryValidator } from "./deviceSettingsShared";
+import { claudeProfileInventoryValidator, cloudAgentBlocksValidator, cloudSessionSyncFields, deviceSettingsValidator, modelInventoryValidator } from "./deviceSettingsShared";
 import { metricValidator } from "./lib/metricSeries";
 import { callSpeakerValidator } from "./lib/callSpeakers";
 import { capabilityTables, teamKitTables } from "./capabilitiesSchema";
@@ -3744,6 +3744,9 @@ export default defineSchema({
     // Launchable `provider/model` ids per dynamic client (opencode/pi) on this
     // machine — heartbeat-reported (hash-gated), drives the web model pickers.
     model_inventory: v.optional(modelInventoryValidator),
+    // Claude provider ids and their allowlisted model metadata on this machine.
+    // Optional and independently hash-gated; never credentials, URLs or paths.
+    claude_profiles: v.optional(claudeProfileInventoryValidator),
     // The cast version this device's daemon runs, and a newer release it could
     // update to (absent when none), for the device page. Heartbeat-written.
     cli_version: v.optional(v.string()),

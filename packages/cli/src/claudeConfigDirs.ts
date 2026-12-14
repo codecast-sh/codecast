@@ -91,16 +91,21 @@ export function claudeProjectsDirs(home: string = homeDir()): string[] {
   return claudeConfigDirs(home).map((d) => path.join(d, "projects"));
 }
 
-/** claudeProjectsDirs through fs.promises, sharing its cache, for callers that
- *  must not block the event loop (the daemon's project-roots refresh). */
-export async function claudeProjectsDirsAsync(home: string = homeDir()): Promise<string[]> {
+/** claudeConfigDirs through fs.promises, sharing its cache, for callers that
+ *  must not block the event loop (the daemon's background refreshes). */
+export async function claudeConfigDirsAsync(home: string = homeDir()): Promise<string[]> {
   const key = cacheKey(home);
   let dirs = cachedDirs(key);
   if (!dirs) {
     dirs = [defaultClaudeConfigDir(home), ...await discoverClaudeConfigDirsAsync(home, process.env.CLAUDE_CONFIG_DIR || undefined)];
     cache = { key, at: Date.now(), dirs };
   }
-  return dirs.map((d) => path.join(d, "projects"));
+  return dirs;
+}
+
+/** claudeProjectsDirs through claudeConfigDirsAsync. */
+export async function claudeProjectsDirsAsync(home: string = homeDir()): Promise<string[]> {
+  return (await claudeConfigDirsAsync(home)).map((d) => path.join(d, "projects"));
 }
 
 /** Tests only: forget the cached answer. */
