@@ -18,6 +18,7 @@
 import { create, current, isDraft } from "mutative";
 import { action, asyncAction, sync } from "./mutativeMiddleware";
 import { createDecisionAreasSlice, type DecisionAreasSliceActions } from "./decisionAreasSlice";
+import { createAskObserverSlice, type AskObserverSliceActions } from "./askObserverSlice";
 import {
   countStates,
   sameParent,
@@ -291,7 +292,7 @@ export type OrgUpdateRoleInput = {
   keeps_reports_inside?: boolean;
 };
 
-export type OrgSliceActions = DecisionAreasSliceActions & {
+export type OrgSliceActions = DecisionAreasSliceActions & AskObserverSliceActions & {
   /** Move a session under a person (ownership) or a role (org_role_id) — the one
    *  path for the chart drag AND the ownership menu (org-staffing.md S11). The
    *  target carries the menu's owner-set arithmetic ({ owners, mode }); the
@@ -1302,6 +1303,7 @@ export function createOrgSlice(): OrgSliceImpl {
   return {
     // Who decides for which areas, and Share out (store/decisionAreasSlice.ts).
     ...createDecisionAreasSlice(),
+    ...createAskObserverSlice(),
     orgTree: null,
 
     orgTreeServer: null,

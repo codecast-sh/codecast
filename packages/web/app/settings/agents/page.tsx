@@ -1,8 +1,9 @@
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { useInboxStore } from "../../../store/inboxStore";
 import { useState } from "react";
-import { MessageSquareLock, Pin, Shield, SlidersHorizontal, SquareTerminal } from "lucide-react";
+import { MessageSquareLock, MessageSquareQuote, Pin, Shield, SlidersHorizontal, SquareTerminal } from "lucide-react";
 import { SessionDmAccessSwitch } from "../../../components/settings/SessionDmAccess";
+import { AskObserverSwitch } from "../../../components/settings/AskObserverSwitch";
 import { AGENT_CLIENTS, CLAUDE_BACKEND_LABELS, DEFAULT_CLAUDE_BACKEND, asClaudeBackend, isHostedAgentType, type AgentClientId, type ClaudeBackend } from "@codecast/shared/contracts";
 import { usePinnedAgentIds } from "../../../hooks/usePinnedAgents";
 import { NewSessionDefaultsSection } from "../../../components/settings/NewSessionDefaults";
@@ -117,6 +118,12 @@ export default function AgentsPage() {
       <SettingsSection title="Direct messages" icon={MessageSquareLock}>
         <SettingsRow label="Sessions read your DMs" description="Codecast and Slack DMs. Your own sessions only.">
           <SessionDmAccessSwitch />
+        </SettingsRow>
+      </SettingsSection>
+
+      <SettingsSection title="Missed asks" icon={MessageSquareQuote}>
+        <SettingsRow label="Suggest missed asks" description="Silent suggestions below the agent's cards.">
+          <AskObserverSwitch />
         </SettingsRow>
       </SettingsSection>
 

@@ -74,6 +74,8 @@ export type TimelineDecision = {
 
 /** A decision's events: asked, and answered once it was. A line card's source is the line; any other's is its session. */
 export function decisionEvents(d: TimelineDecision, workspace: string, taskRef: (id: string) => string | undefined): TimelineEvent[] {
+  // An observer suggestion is a private note to one person, not a question the line asked.
+  if (d.status === "suggested") return [];
   const line = !!(d.workflow_run_id && d.task_id);
   const base = {
     workspace, source: line ? "line" : "session", title: d.question, decision: d._id, decision_ref: d.short_id,
