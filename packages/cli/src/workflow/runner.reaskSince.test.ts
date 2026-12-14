@@ -51,6 +51,36 @@ describe("a gate asked again carries what stopped the run since its answer (ct-1
     expect("reask_since" in gatePayload(g.nodes.get("decide")!, g, ctx)).toBe(false);
   });
 
+  test("a stop whose first line only introduces what follows keeps the next line with it (sd-6623)", () => {
+    const g = parseWorkflowSource(`digraph g {
+      start [shape=Mdiamond]
+      decide [shape=hexagon, prompt="Land it?"]
+      brief [shape=parallelogram, script="true"]
+      changes [shape=Msquare, stop="CI or a review found something:\\n$brief.output"]
+      start -> decide
+      decide -> brief [label="[S] Approve merge"]
+      brief -> changes
+      changes -> decide
+    }`);
+    (g.nodes.get("changes") as any).segment_exit = "stop";
+    const ctx: Record<string, string> = {};
+    noteSinceAnswer(g.nodes.get("decide")!, g, ctx, "s");
+    // The shape Union's line.ts brief writes: a heading per source, then its findings.
+    ctx["brief.output"] = "## The reviewer asked for changes\n- high line.ts:40 the push token is minted before the rebase\n- low README.md:3 names the old check";
+    noteSinceAnswer(g.nodes.get("changes")!, g, ctx, "failure");
+    expect(gatePayload(g.nodes.get("decide")!, g, ctx).reask_since).toEqual([
+      "CI or a review found something: The reviewer asked for changes - high line.ts:40 the push token is minted before the rebase",
+    ]);
+
+    // The CI-red shape (landingText.ts changeBrief): heading, the bare run URL, a blank line, then each failing test.
+    noteSinceAnswer(g.nodes.get("decide")!, g, ctx, "s");
+    ctx["brief.output"] = "## CI is red on ab12cd34ef (branch codecast/nopr, on main 1234567890)\nhttps://github.com/x/y/actions/runs/123456789\n\n- **landing > pushes as the app** (src/landing.test.ts:88) [test]\n## The reviewer asked for changes\n- high line.ts:40 x";
+    noteSinceAnswer(g.nodes.get("changes")!, g, ctx, "failure");
+    const [since] = gatePayload(g.nodes.get("decide")!, g, ctx).reask_since!;
+    expect(since).toBe("CI or a review found something: CI is red on ab12cd34ef (branch codecast/nopr, on main 1234567890) - **landing > pushes as the app** (src/landing.test.ts:88) [test]");
+    expect(since.length).toBeLessThanOrEqual(240);
+  });
+
   test("a gate sent back for a card that was never posted keeps the list, and only the last three stops are kept", () => {
     const g = graph();
     const ctx: Record<string, string> = {};

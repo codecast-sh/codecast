@@ -18,7 +18,14 @@ export function noteSinceAnswer(node: WorkflowNode, graph: WorkflowGraph, contex
   const text = node.segment_exit === "stop" && node.stop ? expandPromptVars(node.stop, graph, context)
     : node.type === "command" && outcome === "failure" ? context[`${node.id}.output`] ?? ""
     : "";
-  const line = text.split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find((l) => l && !/^\{"exit"/.test(l))?.slice(0, 300);
+  // A line that is only a link (CI's run URL under its heading) points at a finding without saying it, and would push
+  // the finding past the card's cut, so it is left out.
+  const lines = text.split("\n").map((l) => l.trim()).filter((l) => l && !/^\{"exit"/.test(l) && !/^<?https?:\/\/\S+>?$/.test(l));
+  // A line ending in a colon or a markdown heading only introduces what follows ("CI or a review found something:",
+  // then the brief's "## The reviewer asked for changes"), so the lines after it are kept with it until one stands on
+  // its own: the first finding.
+  const end = lines.findIndex((l) => !l.endsWith(":") && !/^#+\s/.test(l));
+  const line = lines.slice(0, end === -1 ? lines.length : end + 1).map((l) => l.replace(/^#+\s*/, "")).join(" ").slice(0, 300);
   if (!line) return;
   const kept = (context[SINCE_ANSWER] ? context[SINCE_ANSWER].split("\n") : []).filter((l) => l !== line);
   context[SINCE_ANSWER] = [...kept, line].slice(-3).join("\n");
