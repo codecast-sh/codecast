@@ -100,6 +100,13 @@ export function shouldApplyWhileRunning(
   return isBelowMinimum(installed, opts.minVersion);
 }
 
+// Whether to open the app after a swap. Only when it was running before, or
+// this run put it on a Mac that had none. Otherwise an app the person quit
+// would reopen, and a machine they silenced (a home server) would make sound again.
+export function shouldRelaunch(before: { running: boolean; installed: boolean }): boolean {
+  return before.running || !before.installed;
+}
+
 // Whether a forced run should reinstall an app that is ALREADY at the feed
 // version. `cast desktop-update --force` means "put a fresh copy down" and
 // reinstalls. The web's below-floor gate sends the same forced command to every
@@ -493,6 +500,7 @@ export async function checkForDesktopUpdate(
     // Bundle is downloaded + verified — only NOW stop the app and swap just in
     // time. Forced/below-floor: graceful quit → SIGTERM → SIGKILL. Routine: this
     // bails if the app launched mid-download (we'll swap on a later closed check).
+    const relaunch = shouldRelaunch({ running: isDesktopAppRunning(), installed: fs.existsSync(APP_PATH) });
     if (!(await ensureAppNotRunning(applyWhileRunning, log))) {
       bail("desktop update: could not stop the app; deferring swap");
       rmrf(WORK_DIR);
@@ -529,6 +537,10 @@ export async function checkForDesktopUpdate(
     } catch {}
 
     writeState({ appliedVersion: version });
+    if (!relaunch) {
+      log(`desktop update: installed v${version}; the app was closed, so it stays closed`);
+      return true;
+    }
     log(`desktop update: installed v${version}; relaunching`);
 
     // Relaunch. When the user explicitly asked for this (force — the in-app
