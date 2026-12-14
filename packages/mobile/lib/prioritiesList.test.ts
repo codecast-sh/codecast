@@ -406,6 +406,9 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
     expect(viewOfPref({ filters: { people: ['me', 3], statuses: ['done', 'bogus'], critical: true, q: 'stale' }, sort: 'recent', hidden: ['team:union'], compact: true }))
       .toEqual({ filters: { ...DEFAULT_FILTERS, people: ['me'], statuses: ['completed'], critical: true }, sort: 'recent', hidden: ['team:union'] });
     expect(viewOfPref({ sort: 'sideways' }).sort).toBe('rank');
+    // Filters never chosen show the viewer's own; a chosen everyone stays.
+    expect(viewOfPref({ compact: true }, 'me').filters.people).toEqual(['me']);
+    expect(viewOfPref({ filters: { people: [] } }, 'me').filters.people).toEqual([]);
   });
 
   it('a change replaces only the facets it names and keeps the rest of the bag; the search text is never written', () => {

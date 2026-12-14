@@ -4,17 +4,24 @@
 // in a shared checkout holds both of their lines, and freezing it whole puts
 // the other session's lines in this session's change. The session's own
 // version is rebuilt from the file at the freeze's base by replaying, in
-// order, its Edit and MultiEdit calls on that file made after the file's last
-// commit. Every other session that wrote the file since is replayed the same
-// way, and the cut is used only when the frozen file is fully accounted for:
-// the session's version merged with each other writer's reproduces it exactly.
-// A line nobody's replay explains (one of the session's own from before the
-// file's last commit that the commit left out, a formatter's, a script's)
-// fails that, so it is never dropped from both changes. A writer replays only
-// as a Claude session with no Write or shell command of the file, every edit
-// landing on exactly one place, and its newest replayed edit being the newest
-// write attribution saw. Anything else keeps the whole file, as before, and
-// says why.
+// order, its Edit and MultiEdit calls on that file. Each writer replays from
+// the widest window that fits (replayWriter): all its edits, else those after
+// each of the file's last few commits. Another session's change landing on the
+// file moves its last commit past edits that are still uncommitted, and a
+// window of only the last commit lost them; a window is used only when the
+// frozen file holds every change its replay makes, so an edit a commit already
+// carries is never applied twice.
+//
+// The cut is used when the frozen file is accounted for: the session's version
+// merged with each other writer's reproduces it exactly, or a writer that wrote
+// it since its last commit cannot be replayed (a Write, a shell command, a
+// Codex session) and whatever the replays leave is taken as that writer's,
+// staying in the checkout for its own change. The second holds only when every
+// write of the session's that its window leaves out looks committed, so none
+// of its own lines can be among what is left. Otherwise the whole file goes
+// in: a line nobody's replay explains while every writer replays (a
+// formatter's, a person's), lines two sessions both changed, and a session's
+// own write of the file no replay can follow.
 import { spawnSync } from "../proc.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -22,6 +29,8 @@ import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { relIn, SHELL_TOOLS, shellWrites, type SessionEdits } from "../land/attribute.js";
 import { getAllSyncRecords } from "../syncLedger.js";
+import type { Frozen } from "../land/commitGroups.js";
+import { git } from "../wipSnapshot.js";
 
 type Replace = { old_string: string; new_string: string; replace_all?: boolean };
 export type WriteOp = { at: number; edits: Replace[] } | { at: number; other: string };
@@ -47,46 +56,54 @@ function* linesOf(file: string): Generator<string> {
   }
 }
 
-/**
- * Every write the transcripts show to `rel` after `since`, oldest first, with calls whose result was an error left
- * out; and the time of the newest write call to it, failed ones included, which is what attribution counts.
- */
-export function writesTo(transcripts: string[], root: string, rel: string, since: number): { ops: WriteOp[]; lastSeen: number } {
-  const ops: Array<WriteOp & { id: string }> = [];
+/** A writer's writes to one file: its calls, oldest first, failed ones left out; and its newest write call's time, failed ones included, which is what attribution counts. */
+export type Writes = { ops: WriteOp[]; lastSeen: number };
+
+/** Every write the transcripts show to each of `rels`, read in one pass over them. */
+export function writesTo(transcripts: string[], root: string, rels: readonly string[]): Map<string, Writes> {
+  const ops = new Map<string, Array<WriteOp & { id: string }>>();
+  const lastSeen = new Map<string, number>();
+  const wanted = new Set(rels);
+  const names = [...new Set(rels.map((rel) => path.basename(rel)))];
   const failed = new Set<string>();
-  const name = path.basename(rel);
-  let lastSeen = 0;
+  const add = (rel: string, op: WriteOp, id: string) => {
+    if (!wanted.has(rel)) return;
+    if (!ops.has(rel)) ops.set(rel, []);
+    ops.get(rel)!.push({ ...op, id });
+    if (op.at > (lastSeen.get(rel) ?? 0)) lastSeen.set(rel, op.at);
+  };
   for (const file of transcripts) {
     let cwd = root;
     for (const line of linesOf(file)) {
       const isError = line.includes("\"is_error\":true");
-      if (!isError && !(line.includes("\"tool_use\"") && line.includes(name))) continue;
+      if (!isError && !(line.includes("\"tool_use\"") && names.some((name) => line.includes(name)))) continue;
       let obj: any;
       try { obj = JSON.parse(line); } catch { continue; }
       if (typeof obj?.cwd === "string") cwd = obj.cwd;
       const at = Date.parse(obj?.timestamp) || 0;
       for (const block of Array.isArray(obj?.message?.content) ? obj.message.content : []) {
         if (block?.type === "tool_result" && block.is_error) failed.add(String(block.tool_use_id));
-        if (block?.type !== "tool_use" || at <= since) continue;
+        if (block?.type !== "tool_use") continue;
         const input = block.input ?? {};
         const id = String(block.id);
-        let op: WriteOp | null = null;
         if (block.name === "Edit" || block.name === "MultiEdit" || block.name === "Write" || block.name === "NotebookEdit") {
           const p = input.file_path ?? input.notebook_path;
-          if (typeof p !== "string" || relIn(root, path.resolve(cwd, p), cwd) !== rel) continue;
-          if (block.name === "Edit") op = { at, edits: [input] };
-          else if (block.name === "MultiEdit" && Array.isArray(input.edits)) op = { at, edits: input.edits };
-          else op = { at, other: `a ${block.name} call` };
-        } else if (SHELL_TOOLS.has(block.name) && typeof input.command === "string" && shellWrites(input.command, cwd, root).includes(rel)) {
-          op = { at, other: "a shell command" };
+          if (typeof p !== "string") continue;
+          const rel = relIn(root, path.resolve(cwd, p), cwd);
+          if (!rel) continue;
+          if (block.name === "Edit") add(rel, { at, edits: [input] }, id);
+          else if (block.name === "MultiEdit" && Array.isArray(input.edits)) add(rel, { at, edits: input.edits }, id);
+          else add(rel, { at, other: `a ${block.name} call` }, id);
+        } else if (SHELL_TOOLS.has(block.name) && typeof input.command === "string") {
+          for (const rel of shellWrites(input.command, cwd, root)) add(rel, { at, other: "a shell command" }, id);
         }
-        if (!op) continue;
-        ops.push({ ...op, id });
-        if (at > lastSeen) lastSeen = at;
       }
     }
   }
-  return { ops: ops.filter((op) => !failed.has(op.id)).sort((x, y) => x.at - y.at).map(({ id: _id, ...op }) => op as WriteOp), lastSeen };
+  return new Map(rels.map((rel) => [rel, {
+    ops: (ops.get(rel) ?? []).filter((op) => !failed.has(op.id)).sort((x, y) => x.at - y.at).map(({ id: _id, ...op }) => op as WriteOp),
+    lastSeen: lastSeen.get(rel) ?? 0,
+  }]));
 }
 
 /** `base` with the session's edits applied in order, or why they cannot be. */
@@ -148,36 +165,176 @@ export function sessionTranscripts(s: Pick<SessionEdits, "sessionId" | "conversa
   return [...out];
 }
 
-/** A session that wrote the file: its transcripts, its newest write (attribution's), and its client. */
-export type Writer = { id: string; transcripts: string[]; lastWrite: number; client: string };
+/**
+ * A session that wrote the file: its writes of it (writesTo), its newest write (attribution's), its client, and
+ * whether it wrote the file since the file's last commit (`recent`).
+ */
+export type Writer = { id: string; writes: Writes; lastWrite: number; client: string; recent: boolean };
 
-/** `base` with only `w`'s edits since the file's last commit, or why they cannot be replayed. */
-function replayWriter(root: string, rel: string, base: string, since: number, w: Writer): OwnCut {
-  if (w.client !== "claude") return { ok: false, why: `${w.id} is a ${w.client} session, whose edits are not replayed` };
-  const { ops, lastSeen } = writesTo(w.transcripts, root, rel, since);
-  if (!ops.length || lastSeen < w.lastWrite) return { ok: false, why: `${w.id} wrote it in a way its transcripts do not show` };
-  const cut = replayEdits(base, ops);
-  return cut.ok ? cut : { ok: false, why: `${w.id}'s edits do not replay: ${cut.why}` };
+/** Every change `ours` makes to `base` is already in `frozen`. */
+const holds = (frozen: string, base: string, ours: string) => merge3(frozen, base, ours) === frozen;
+
+/**
+ * A write that looks committed: every edit is an insertion beside its anchor (its new text keeps the old) whose new
+ * text the committed file holds. A replacement or deletion proves nothing by text: its old text can be missing from the
+ * committed file because it held another session's uncommitted line, not because the edit was committed.
+ */
+const looksCommitted = (base: string) => (op: WriteOp) =>
+  !("other" in op) && op.edits.every((e) => typeof e?.new_string === "string" && typeof e?.old_string === "string" &&
+    !!e.old_string && e.new_string.includes(e.old_string) && base.includes(e.new_string));
+
+/**
+ * `clean`: every write the used window leaves out looks committed. `opaque`: the writer wrote the file in a way no
+ * replay follows (another client, writes its transcripts do not show, a Write or shell command since its last commit).
+ */
+type Replay = { ok: true; content: string; clean: boolean } | { ok: false; why: string; opaque: boolean };
+
+/**
+ * `base` with only `w`'s edits, or why they cannot be replayed. Every edit is replayed first, then those after each of
+ * the file's last commit times in turn (`windows`, oldest first), and the first that lands and whose every change the
+ * frozen file holds is used: a later window leaves out edits a commit already carries, which replay onto `base`
+ * twice (an inserted line doubled) or not at all. `clean`: every write the used window leaves out looks committed, so
+ * none of `w`'s uncommitted lines are missing from the result.
+ */
+function replayWriter(base: string, frozen: string, windows: number[], w: Writer): Replay {
+  if (w.client !== "claude") return { ok: false, why: `${w.id} is a ${w.client} session, whose edits are not replayed`, opaque: true };
+  const { ops, lastSeen } = w.writes;
+  if (!ops.length || lastSeen < w.lastWrite) return { ok: false, why: `${w.id} wrote it in a way its transcripts do not show`, opaque: true };
+  const opaque = ops.some((op) => "other" in op && op.at > (windows.at(-1) ?? 0));
+  let failed: Replay = { ok: false, why: `${w.id} wrote it in a way its transcripts do not show`, opaque: true };
+  for (const since of [0, ...windows]) {
+    const from = ops.filter((op) => op.at > since);
+    if (!from.length) break;
+    const cut = replayEdits(base, from);
+    if (!cut.ok) failed = { ok: false, why: `${w.id}'s edits do not replay: ${cut.why}`, opaque };
+    else if (!holds(frozen, base, cut.content)) failed = { ok: false, why: `${w.id}'s lines were changed again since`, opaque };
+    else return { ok: true, content: cut.content, clean: ops.filter((op) => op.at <= since).every(looksCommitted(base)) };
+  }
+  return failed;
 }
 
 /**
- * The session's own version of `rel` (see the header): the file at `base` with only `mine`'s edits, when it and every
- * writer in `others` replay and together they account for the frozen file exactly. `since` is the file's last commit time.
+ * The session's own version of `rel` (see the header) and the writers whose lines stay out of it (`also`), or why it
+ * cannot be cut. `windows` are the file's last commit times, oldest first. A writer in `others` counts only when its
+ * replay leaves something uncommitted, or, not replaying, when it wrote the file since its last commit (`recent`).
  */
-export function ownVersion(input: { root: string; rel: string; base: string | null; frozen: string | null; since: number; mine: Writer; others: Writer[] }): OwnCut {
-  const { root, rel, base, frozen, since } = input;
+export function ownVersion(input: { base: string | null; frozen: string | null; windows: number[]; mine: Writer; others: Writer[] }): (OwnCut & { ok: false }) | { ok: true; content: string; also: string[] } {
+  const { base, frozen, windows } = input;
   if (base === null) return { ok: false, why: "the file is new" };
   if (frozen === null) return { ok: false, why: "the file is deleted" };
-  const own = replayWriter(root, rel, base, since, input.mine);
+  const own = replayWriter(base, frozen, windows, input.mine);
   if (!own.ok) return own;
   let all = own.content;
+  const also: string[] = [];
+  let opaque = false;
   for (const w of input.others) {
-    const theirs = replayWriter(root, rel, base, since, w);
-    if (!theirs.ok) return theirs;
+    const theirs = replayWriter(base, frozen, windows, w);
+    if (!theirs.ok) {
+      if (!w.recent) continue;
+      // A writer whose edits replay but do not fit the file leaves lines nobody can place: the file goes in whole.
+      if (!theirs.opaque) return theirs;
+      opaque = true;
+      also.push(w.id);
+      continue;
+    }
+    if (theirs.content === base) continue;
     const merged = merge3(all, base, theirs.content);
     if (merged === null) return { ok: false, why: `${w.id}'s lines touch this session's` };
     all = merged;
+    also.push(w.id);
   }
-  if (all !== frozen) return { ok: false, why: "it holds lines no session's edits since its last commit account for" };
-  return own;
+  if (all !== frozen && !opaque) return { ok: false, why: "it holds lines no session's edits account for" };
+  // What the replays leave is taken as the opaque writer's only when none of it can be this session's.
+  if (all !== frozen && !own.clean) return { ok: false, why: `${input.mine.id} wrote it earlier in a way no replay follows` };
+  return { ok: true, content: own.content, also };
+}
+
+/** How many of a file's last commits a writer's edits are replayed from (replayWriter). */
+const REPLAY_WINDOWS = 3;
+
+/** Each path's last commit times on HEAD (ms), oldest first, up to REPLAY_WINDOWS; a path no commit holds is absent. */
+async function lastCommitTimes(root: string, paths: string[]): Promise<Map<string, number[]>> {
+  const out = new Map<string, number[]>();
+  for (const p of paths) {
+    const times = (await git(root, ["log", `-${REPLAY_WINDOWS}`, "--format=%ct", "HEAD", "--", p]).catch(() => ""))
+      .split("\n").map(Number).filter(Boolean).map((t) => t * 1000).sort((a, b) => a - b);
+    if (times.length) out.set(p, times);
+  }
+  return out;
+}
+
+/**
+ * A blob's text (`<rev>:<path>` or a blob id): null when there is none, undefined when it is not UTF-8, since a
+ * lossy decode would write different bytes back on the lines nobody touched.
+ */
+function gitText(root: string, spec: string): string | null | undefined {
+  const r = spawnSync("git", ["-C", root, "cat-file", "blob", spec], { maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0) return null;
+  try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(r.stdout); } catch { return undefined; }
+}
+
+export type SharedFile = { path: string; also: string[]; why: string };
+
+/**
+ * The session's files in a frozen checkout and its own lines in them. `owns`: a changed file is the session's when it
+ * wrote it since the file's last commit, or (another change landed on the file since) its earlier edits replay onto it
+ * and are still uncommitted; only `eligible` files are tried the second way. `cut`: for each kept file another session
+ * also wrote, its blob holding only the session's lines (`cuts`), its being already committed (`unchanged`), or why
+ * it goes in whole (`shared`).
+ */
+export async function ownLinesOf(input: { root: string; frozen: Frozen; sessions: SessionEdits[]; mine: SessionEdits; idOf: (s: SessionEdits) => string; eligible: (p: string) => boolean }) {
+  const { root, frozen, sessions, mine, idOf } = input;
+  const changed = frozen.changes.map((c) => c.path);
+  const commits = await lastCommitTimes(root, changed);
+  // A write is in a file's uncommitted diff when it came after the file's last commit; one after the oldest of its
+  // last few commits may still be.
+  const inDiff = (s: SessionEdits, p: string) => (s.edits.get(p) ?? 0) > (commits.get(p)?.at(-1) ?? 0);
+  const mayHold = (s: SessionEdits, p: string) => (s.edits.get(p) ?? 0) > (commits.get(p)?.[0] ?? 0);
+  // Each writer's transcripts are read once, for every changed file: a long session's run to hundreds of MB.
+  const writesOf = new Map<SessionEdits, Map<string, Writes>>();
+  const writer = (s: SessionEdits, p: string): Writer => {
+    if (!writesOf.has(s)) writesOf.set(s, writesTo(sessionTranscripts(s), root, changed));
+    return { id: idOf(s), writes: writesOf.get(s)!.get(p) ?? { ops: [], lastSeen: 0 }, lastWrite: s.edits.get(p) ?? 0, client: s.client, recent: inDiff(s, p) };
+  };
+  const othersOf = (p: string) => sessions.filter((s) => s !== mine && mayHold(s, p));
+  const texts = (p: string) => {
+    const blob = frozen.changes.find((c) => c.path === p)?.blob;
+    return { base: gitText(root, `${frozen.base}:${p}`), now: blob ? gitText(root, blob) : null };
+  };
+  const ownCuts = new Map<string, ReturnType<typeof ownVersion>>();
+  const cutOf = (p: string) => {
+    if (!ownCuts.has(p)) {
+      const { base, now } = texts(p);
+      ownCuts.set(p, base === undefined || now === undefined
+        ? { ok: false, why: "it is not UTF-8 text" }
+        : ownVersion({ base, frozen: now, windows: commits.get(p) ?? [], mine: writer(mine, p), others: othersOf(p).map((s) => writer(s, p)) }));
+    }
+    return ownCuts.get(p)!;
+  };
+  const regained = new Set(changed.filter((p) => {
+    if (inDiff(mine, p) || !mayHold(mine, p) || !input.eligible(p)) return false;
+    const own = cutOf(p);
+    return own.ok && own.content !== texts(p).base;
+  }));
+  const cut = (kept: readonly string[]) => {
+    const cuts = new Map<string, string>();
+    const unchanged = new Set<string>();
+    const shared: SharedFile[] = [];
+    for (const p of kept) {
+      const others = othersOf(p);
+      if (!others.length && !regained.has(p)) continue;
+      const own = cutOf(p);
+      // Nobody else's lines are in it: it goes in as it is. A cut that fails with no other session writing the file
+      // since its last commit goes in whole unnamed, as it did before writers from earlier commits were looked at.
+      const recent = others.filter((s) => inDiff(s, p)).map(idOf);
+      if (own.ok ? !own.also.length && !regained.has(p) : !recent.length) continue;
+      const blob = own.ok && own.content !== texts(p).base ? spawnSync("git", ["-C", root, "hash-object", "-w", "--stdin"], { input: own.content, encoding: "utf-8" }) : null;
+      if (!own.ok) shared.push({ path: p, also: recent, why: own.why });
+      else if (!blob) unchanged.add(p);
+      else if (blob.status !== 0) shared.push({ path: p, also: own.also, why: `its cut could not be stored: ${blob.stderr.trim()}` });
+      else cuts.set(p, blob.stdout.trim());
+    }
+    return { cuts, unchanged, shared };
+  };
+  return { owns: (p: string) => inDiff(mine, p) || regained.has(p), cut };
 }
