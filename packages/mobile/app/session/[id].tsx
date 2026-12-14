@@ -17,7 +17,7 @@ import * as Haptics from 'expo-haptics';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import Feather from '@expo/vector-icons/Feather';
 import { mixColor } from '@/lib/solColor';
-import { showNotice } from '@/lib/undoBar';
+import { holdKill, showNotice } from '@/lib/undoBar';
 import { useUndoBarAnchor } from '@/hooks/useUndoBarAnchor';
 import { useAndroidImeInset } from '@/hooks/useAndroidImeInset';
 import { copyToClipboard } from '@/lib/clipboard';
@@ -93,9 +93,8 @@ import { unitCommentItem, withComments } from '@/components/comments/messageComm
 import type { CommentUnit } from '@/lib/messageComments';
 import { openSelectText } from '@/components/SelectTextSheet';
 import { readableText } from '@/lib/markdown';
-import { forceStopLedger } from '@codecast/web/components/consequential/forceStopLedger';
-import { ledgerLines } from '@codecast/web/components/consequential/roleOnline';
-import { runningSubagents } from '@codecast/web/lib/runningSubagents';
+import { reviewedKill } from '@/lib/sessionVerbs';
+import type { TaskRow } from '@codecast/web/components/triggerTasks';
 import { ComposeButton } from '@/components/session/ComposeButton';
 import { ScreenRecordingCard } from '@/components/ScreenRecordingCard';
 import { ComposerOwnerStrip } from '@/components/session/OwnerComposerLines';
@@ -3751,26 +3750,22 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     router.back();
   }, [id, stashSession, router]);
 
-  // Force stop: the inbox's Kill, from inside the conversation, for an agent
-  // the composer's Stop does not reach. Reviewed first (the turn is lost).
-  const killSession = useInboxStore((s) => s.killSession);
+  // Force stop: the inbox's Kill (reviewedKill, the web's review when it
+  // would cut something off, else straight behind the undo bar), from inside
+  // the conversation, for an agent the composer's Stop does not reach.
   const canForceStop = !!conversation?.is_own && !hosted && !!conversation?.session_id && conversation?.status === 'active' && !!id && isConvexId(id);
   const handleForceStop = useCallback(() => {
     if (!id) return;
-    const l = forceStopLedger({
-      title: conversation?.title || 'This session',
-      working: agentWorking,
-      subagents: runningSubagents(useInboxStore.getState().messages[id]).length,
+    const st = useInboxStore.getState();
+    const row = st.sessions[id] ?? { ...conversation, _id: id };
+    reviewedKill(row as any, Object.values(st.agentTasks ?? {}) as TaskRow[], {
+      hold: (killId) => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy); holdKill(killId); router.back(); },
+      ask: (review, confirm) => appAlert(review.title, review.message, [
+        { text: review.keep, style: 'cancel' },
+        { text: review.confirm, style: 'destructive', onPress: confirm },
+      ]),
     });
-    appAlert(`${l.name}: ${l.subject}`, ledgerLines(l).join('\n'), [
-      { text: l.keep ?? 'Not now', style: 'cancel' },
-      { text: l.confirm, style: 'destructive', onPress: () => {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-        killSession(id);
-        router.back();
-      } },
-    ]);
-  }, [id, conversation?.title, agentWorking, killSession, router]);
+  }, [id, conversation, router]);
 
   const lastMessageAt = conversation?.messages?.length
     ? conversation.messages[conversation.messages.length - 1]?.timestamp

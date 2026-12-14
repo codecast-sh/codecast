@@ -4,7 +4,7 @@
 // composer: Stop (the composer's Escape, through the same subagent question)
 // while a turn runs, and Force stop (the kill) for an agent Stop does not reach.
 
-import { useCallback, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { composerAgentStatus, turnIsRunning } from "./useSessionComposerControls";
 import { useStopConfirm } from "./useStopConfirm";
 import { useForceStop } from "./useForceStop";
@@ -27,8 +27,7 @@ export function useSessionStopControls(o: {
   const turnRunning = turnIsRunning({ canEscape: o.canEscape && o.active, hosted: false, agentStatus: status, isThinking: o.isThinking, isConversationLive: o.isConversationLive });
   const canForceStop = o.owner && o.active;
   const { confirmStop, stopDialog } = useStopConfirm(o.conversationId);
-  const { sendEscape } = o;
-  const stopTurn = useCallback(() => confirmStop(sendEscape), [confirmStop, sendEscape]);
-  const { requestForceStop, forceStopDialog } = useForceStop(o.conversationId, { title: o.title, working: turnRunning });
+  const stopTurn = () => confirmStop(o.sendEscape);
+  const { requestForceStop, forceStopDialog } = useForceStop(o.conversationId, o.title, turnRunning);
   return { turnRunning, stopTurn, canForceStop, requestForceStop, dialogs: <>{stopDialog}{forceStopDialog}</> };
 }

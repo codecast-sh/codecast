@@ -3,7 +3,6 @@
 // on hand, and every row is a label and a value a glance takes in.
 import type { SwitchLedger } from "./ConsequentialSwitch";
 export { openAccountLedger } from "./accountLedgers";
-export { forceStopLedger } from "./forceStopLedger";
 import { MERGES_NEVER, RUNNING_ROW, STOP, costFigure, dayCostFigure, listRow, dayLimitFigure, plural, priceRow, startingRow, usd, type RunCost } from "./lineStartLedger";
 
 const compact = (n: number) => (n >= 1_000_000 ? `${+(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));

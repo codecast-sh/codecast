@@ -25,8 +25,6 @@ test("every ledger reads at a glance: no sentence, no long value", () => {
     L.featuresAllLedger({ group: "Browser", machine: "MacBook", names: ["Browser", "Computer"] }),
     L.routineActivateLedger({ title: "Ads daily", every: "1d", applies: true, cost }),
     L.killSessionsLedger({ total: 3, working: ["Busy one"] }),
-    L.forceStopLedger({ title: "Fix login", working: true, subagents: 2 }),
-    L.forceStopLedger({ title: "Idle one", working: false, subagents: 0 }),
     L.openAccountLedger({ email: "claude@almostcandid.com", percent: 7, machines: ["line-1", "line-2"], lineHosts: true, sessions: 26, resumesIn: "3d 2h" }),
     roleOnlineLedger({ handle: "growth", name: "Growth lead", host: "Ashot", startsOnItsOwn: true, sessionsPerDay: 6 }),
     L.autoScribeLedger({ workspace: "Codecast" }),
@@ -93,13 +91,4 @@ test("shipping several sessions at once counts a run for each", () => {
   assert.deepEqual(one.figures.map((f) => f.value), ["2", "1", "1"]);
   assert.deepEqual(ten.figures.map((f) => [f.value, f.label]), [["2", "stages"], ["10", "runs start"], ["10", "agent sessions start"], ["10", "questions for you"]]);
   assert.equal(ten.rows.find((r) => r.k === "Comes back")?.v, "to each session at Review");
-});
-
-test("force stop says the turn in flight is lost only when one is running", () => {
-  const busy = L.forceStopLedger({ title: "Fix login", working: true, subagents: 1 });
-  assert.equal(busy.confirm, "Force stop");
-  assert.equal(busy.rows.find((r) => r.k === "Lost")?.tone, "warn");
-  assert.equal(busy.figures[1].label, "subagent ends");
-  const idle = L.forceStopLedger({ title: "Idle", working: false, subagents: 0 });
-  assert.equal(idle.rows.find((r) => r.k === "Lost")?.tone, undefined);
 });
