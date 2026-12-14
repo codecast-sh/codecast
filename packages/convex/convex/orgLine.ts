@@ -14,6 +14,7 @@ import { recordHandStart } from "./spawn";
 import { ownersModelOn } from "./sessionOwners";
 import { retainSessionCreator } from "./sessionLaunch";
 import { insertTaskComment, moveTaskStatus } from "./tasks";
+import { RUN_RELEASED } from "./lib/runHold";
 import { createRunCore, isLiveRunStatus, queueRunOnDaemon } from "./workflow_runs";
 import { resumeQueuedRun } from "./failedRunResume";
 import { verifyApiToken } from "./apiTokens";
@@ -319,7 +320,7 @@ export async function admitRoleRun(ctx: Ctx, role: any, now: number, loads: Line
  */
 export async function requeueForSweep(ctx: Ctx, role: any, task: any, actor: Id<"users">, now: number, why?: string): Promise<string> {
   const fresh = await ctx.db.get(task._id);
-  await moveTaskStatus(ctx, fresh, "open", { actorUserId: actor, now, extra: { workflow_run_id: undefined, execution_status: undefined, execution_concerns: undefined } });
+  await moveTaskStatus(ctx, fresh, "open", { actorUserId: actor, now, extra: RUN_RELEASED });
   const flow = await liveFlowFor(ctx, role.team_id);
   const starts = flow ? flow.on : roleMayStartHands(await withHandsToday(ctx, role, now), now);
   const line = flow ? "the team's live flow" : `@${role.handle}'s line`;

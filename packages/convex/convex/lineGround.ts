@@ -191,6 +191,9 @@ function placedWords({ to, from }: Placed): string {
   return to ? `Placed in ${to.title}${moved}.` : `Belongs in no project${moved}.`;
 }
 
+/** The ground fields a problem drops to be grounded again: the next ground pass reads it as it stands then. */
+export const UNGROUNDED = { goal_ref: undefined, category: undefined, risk: undefined, readiness: undefined, readiness_note: undefined } as const;
+
 /**
  * A grounded problem whose findings doubled or halved since its note was
  * written is grounded again: the note speaks of the findings it read ("All 3
@@ -205,7 +208,7 @@ export async function regroundWhenRegrouped(ctx: { db: any }, taskId: Id<"tasks"
   const was = Math.max(1, task.cause.grounded_count ?? 1);
   const held = task.cause.signal_count;
   if (held === 0 || (held < was * 2 && held * 2 > was)) return false;
-  await patchTask(ctx, task, { goal_ref: undefined, category: undefined, risk: undefined, readiness: undefined, readiness_note: undefined, updated_at: now });
+  await patchTask(ctx, task, { ...UNGROUNDED, updated_at: now });
   return true;
 }
 

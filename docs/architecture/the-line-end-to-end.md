@@ -420,7 +420,12 @@ wherever that work already appears.
   it, dropped when a person drops it. A run never writes over a status the line
   already decided, and every status the line writes goes through the one task
   status path, so it lands in the task's history and notifies like a person's
-  change.
+  change. An open cause names a run only while that run can still act on it:
+  live, or waiting to be resumed at a station. Any other run lets go when the
+  cause opens again, so ground, the regroup, the quiet close and admission
+  read it again (`packages/convex/convex/lib/runHold.ts`). At the run's own
+  end a cause ground left ready keeps it until a person requeues it, since
+  the line would start it again at once.
 - **The task page tells the cause's story.** Under the station strip: the
   signals behind it, the goal it serves, its risk and readiness, the card and
   its answer, every run with its outcome, and the watch.

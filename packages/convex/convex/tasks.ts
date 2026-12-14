@@ -4,6 +4,7 @@ import { paginationOptsValidator } from "convex/server";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./functions";
 import { verifyApiToken } from "./apiTokens";
 import { patchTask } from "./lib/taskWrite";
+import { releaseEndedRun, type RunEnd } from "./lib/runHold";
 import { projectFromPlan } from "./lib/planFiling";
 import { resolveActor, roleOfConversation } from "./lib/actor";
 import { agentPriorityNote } from "./lib/agentPriority";
@@ -454,18 +455,18 @@ async function closesItself(ctx: any, run: any): Promise<boolean> {
   return next.length > 0 && next.every((e) => exits.has(e.to));
 }
 
-/** What a status move does after its patch, for every writer: the plan's
- *  progress, the status notice, the tasks waiting on it (afterStatusEdges),
- *  and (LE16) a person's close of a cause
- *  stopping its live line run, so the person's decision wins. A move that
- *  changes nothing does none of it. A move with a conversation is a
- *  session's, never a person's. */
+/** What a status move does after its patch, for every writer: the plan's progress, the status notice, the tasks
+ *  waiting on it (afterStatusEdges), (LE16) a person's close of a cause stopping its live line run, so the person's
+ *  decision wins, and a problem back at open letting go of a run that can no longer act on it (lib/runHold.ts;
+ *  `runEnd` is the run whose end made the move). A move that changes nothing does none of it. A move with a
+ *  conversation is a session's, never a person's. */
 export async function afterStatusMove(
   ctx: any,
   task: any,
   next: string | undefined,
   actorUserId: Id<"users">,
   conversationId?: Id<"conversations">,
+  runEnd?: RunEnd,
 ): Promise<void> {
   if (!next || next === task.status) return;
   if (task.plan_id) await recalcPlanProgress(ctx, task.plan_id, task._id, next);
@@ -479,6 +480,7 @@ export async function afterStatusMove(
     const run = await liveLineRun(ctx, task);
     if (run && !(await closesItself(ctx, run))) await cancelCore(ctx, run, Date.now(), `Stopped: the problem was ${next === "dropped" ? "dropped" : "closed"} by a person`);
   }
+  if (next === "open") await releaseEndedRun(ctx, task._id, Date.now(), runEnd);
 }
 
 /**
@@ -494,9 +496,9 @@ export async function moveTaskStatus(
   ctx: any,
   task: any,
   next: (typeof TASK_STATUS_CATEGORIES)[number],
-  // `closedAt`: when the work actually closed, for a writer that records it
-  // after the fact (the line's run end and its repair stamp the ship's time).
-  o: { actorUserId: Id<"users">; actorType?: "user" | "agent" | "system"; now?: number; closedAt?: number; conversationId?: Id<"conversations">; extra?: Record<string, any> },
+  // `closedAt`: when the work actually closed, for a writer that records it after the fact (the line's run end and its
+  // repair stamp the ship's time). `runEnd`: the run whose end makes the move, as its end reports it (lib/runHold.ts).
+  o: { actorUserId: Id<"users">; actorType?: "user" | "agent" | "system"; now?: number; closedAt?: number; conversationId?: Id<"conversations">; extra?: Record<string, any>; runEnd?: RunEnd },
 ): Promise<boolean> {
   const now = o.now ?? Date.now();
   const moved = next !== task.status;
@@ -517,7 +519,7 @@ export async function moveTaskStatus(
   // The fake test db patches the row in place: afterStatusMove reads the old status.
   const before = { ...task };
   await patchTask(ctx, task, updates);
-  await afterStatusMove(ctx, before, next, o.actorUserId, o.conversationId);
+  await afterStatusMove(ctx, before, next, o.actorUserId, o.conversationId, o.runEnd);
   return moved;
 }
 

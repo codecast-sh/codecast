@@ -20,6 +20,7 @@ import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { handedUnmerged } from "@codecast/shared/contracts/mergeOff";
 import { canAccessConversation, canAccessTask, canAccessPlan, computeWorkspaceKey, parseWorkspaceKey, requireAccessiblePlan, requireAccessibleTask, resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
 import { patchTask } from "./lib/taskWrite";
+import { releaseEndedRun } from "./lib/runHold";
 import { repairedClosedAt, repairedLineStatus, statusHistory } from "./lib/lineCauseRepair";
 import { moveTaskStatus } from "./tasks";
 import { noticeCardWaiting, noticeChangeShipped } from "./lineNotices";
@@ -122,14 +123,13 @@ export function runEndStatus(
   return taskStatus === "in_progress" ? "in_review" : null;
 }
 
-/** A run ended: its task's status through the one status path, and the ship notice. */
+/** A run ended: its task's status through the one status path, the ship notice, and an open problem let go (lib/runHold.ts). */
 export async function settleRunTask(ctx: Ctx & { runMutation?: any }, run: any, runStatus: "completed" | "failed" | "running", failReason: string | undefined, now: number) {
   const task = await ctx.db.get(run.task_id);
   if (!task) return;
   if (runStatus === "failed") {
     // A closed problem is not blocked: its run was ended by the close (a person's drop, a merge), which stands.
-    if (isTerminalTaskStatus(task.status)) return;
-    await patchTask(ctx, task, { execution_status: "blocked", ...(failReason ? { execution_concerns: failReason } : {}), updated_at: now });
+    if (!isTerminalTaskStatus(task.status)) await patchTask(ctx, task, { execution_status: "blocked", ...(failReason ? { execution_concerns: failReason } : {}), updated_at: now });
     return;
   }
   const next = runEndStatus(task.status, runStatus, run, task.review_verdict);
@@ -138,11 +138,12 @@ export async function settleRunTask(ctx: Ctx & { runMutation?: any }, run: any, 
   const unwatch = runStatus === "completed" && mergeLeft(run) && task.watch_until !== undefined ? { watch_from: undefined, watch_until: undefined } : null;
   if (!next) {
     if (unwatch && !isTerminalTaskStatus(task.status)) await patchTask(ctx, task, { ...unwatch, updated_at: now });
-    return;
+  } else {
+    const end = lineRunOutcome(run);
+    await moveTaskStatus(ctx, task, next, { actorUserId: run.user_id, now, runEnd: { ...run, status: runStatus }, ...(next === "done" && end ? { closedAt: end.at } : {}), ...(unwatch ? { extra: unwatch } : {}) });
+    if (next === "done" && end?.kind === "shipped") await noticeChangeShipped(ctx, task, run, task.watch_until);
   }
-  const end = lineRunOutcome(run);
-  await moveTaskStatus(ctx, task, next, { actorUserId: run.user_id, now, ...(next === "done" && end ? { closedAt: end.at } : {}), ...(unwatch ? { extra: unwatch } : {}) });
-  if (next === "done" && end?.kind === "shipped") await noticeChangeShipped(ctx, task, run, task.watch_until);
+  if (runStatus === "completed") await releaseEndedRun(ctx, task._id, now, { ...run, status: runStatus });
 }
 
 // ── the-line.md L4: a gate is a decision ─────────────────────────────────────
@@ -2372,7 +2373,7 @@ export const repairLineCauseStatus = internalMutation({
       const history = await statusHistory(ctx, task._id);
       if (history.some((h: any) => h.created_at > run.updated_at)) { skipped++; continue; }
       moved.push({ task: task.short_id, from: task.status, to: next });
-      if (!args.dry_run) await moveTaskStatus(ctx, task, next, { actorUserId: run.user_id, ...(next !== "open" && end ? { closedAt: end.at } : {}) });
+      if (!args.dry_run) await moveTaskStatus(ctx, task, next, { actorUserId: run.user_id, runEnd: run, ...(next !== "open" && end ? { closedAt: end.at } : {}) });
     }
     return { scanned: page.page.length, moved, restamped, skipped, cursor: page.continueCursor, done: page.isDone };
   },
@@ -2447,4 +2448,3 @@ export const unmarkRunHosts = internalMutation({
     return { scanned: page.page.length, cleared, cursor: page.continueCursor, done: page.isDone };
   },
 });
-

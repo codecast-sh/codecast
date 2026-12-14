@@ -5,7 +5,6 @@
 import { ConvexError, v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
-import { endedFailing, endedUnmerged } from "@codecast/shared/contracts/changeCard";
 import { tookPastStart } from "@codecast/shared/contracts/runStart";
 import { mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -13,10 +12,9 @@ import { verifyApiToken } from "./apiTokens";
 import { trialProjectOf } from "./lineTrial";
 import { repinRunForResume } from "./flowVersions";
 import { canReadRun, ownsRun, resumeRunAt } from "./workflow_runs";
+import { resumableRun } from "./lib/runHold";
 
 type Ctx = { db: any };
-
-const resumable = (run: Doc<"workflow_runs">): boolean => endedFailing(run) || endedUnmerged(run);
 
 /**
  * `cast workflow resume <task> --at <station>`: a failed run tried again from a station of its graph, on its own
@@ -34,7 +32,7 @@ export async function resumeFailedRunCore(ctx: Ctx, userId: Id<"users">, runId: 
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
   if (task && isTerminalTaskStatus(task.status)) throw new ConvexError(`${task.short_id} is ${task.status}: a closed problem is not resumed`);
   if (task && (await trialProjectOf(ctx, task))) throw new ConvexError(`${task.short_id} is a trial problem: cast flow trial rerun ${task.short_id} --at <station> resumes it under the trial's budget`);
-  if (!resumable(run)) throw new ConvexError(`The run is ${run.status}: only a failed run, or an approved one whose merge was left to a person, is resumed at a station (a run waiting on a decision is asked again with cast workflow reask)`);
+  if (!resumableRun(run)) throw new ConvexError(`The run is ${run.status}: only a failed run, or an approved one whose merge was left to a person, is resumed at a station (a run waiting on a decision is asked again with cast workflow reask)`);
   const node = at.trim();
   if (!node) throw new ConvexError("Name the station to resume at");
   if (!run.runner_device) throw new ConvexError("The run names no machine to pick it up");
@@ -64,7 +62,7 @@ export async function resumeQueuedRun(ctx: Ctx, runId: Id<"workflow_runs">, now 
   if (!run || !queued) return null;
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
   const drop = async () => { await ctx.db.patch(run._id, { resume_queued: undefined }); return null; };
-  if (!resumable(run) || !run.runner_device || (task && isTerminalTaskStatus(task.status))) return drop();
+  if (!resumableRun(run) || !run.runner_device || (task && isTerminalTaskStatus(task.status))) return drop();
   if (queued.current_flow) {
     try {
       await repinRunForResume(ctx, run, queued.at);

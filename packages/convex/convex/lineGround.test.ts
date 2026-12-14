@@ -12,6 +12,7 @@ import { GROUND_FIELDS, GROUND_OUTPUT_SCHEMA, GROUND_PROJECT_FIELD, GROUND_PURPO
 import { HEAD_OF_PEOPLE_HANDLE } from "@codecast/shared/contracts/orgLead";
 import { admissionWait, LINE_RUNS_PER_RUNNER, lineCandidates, lineLoadFor, runnerLoad } from "./orgLine";
 import { setBudgetCap } from "./lib/teamBudget";
+import { closesQuiet } from "./liveFlowQuiet";
 
 setDefaultTimeout(60_000);
 
@@ -54,6 +55,12 @@ async function setup() {
     "./signals.ts": () => import("./signals"),
     "./lineGround.ts": () => import("./lineGround"),
     "./modelCalls.ts": () => import("./modelCalls"),
+    "./workflow_runs.ts": () => import("./workflow_runs"),
+    "./tasks.ts": () => import("./tasks"),
+    "./notificationRouter.ts": () => import("./notificationRouter"),
+    "./sessionDecisions.ts": () => import("./sessionDecisions"),
+    "./issueSync.ts": () => import("./issueSync"),
+    "./runDeploys.ts": () => import("./runDeploys"),
   });
   const ids = await t.run(async (ctx) => {
     const person = await ctx.db.insert("users", { name: "Founder" } as any);
@@ -158,6 +165,41 @@ describe("lineGround.sweep (LE5)", () => {
     // Three of the two it read is not yet a different problem.
     await add({ fingerprint: "err-1", title: "Checkout throws on empty cart", project: "pr-1" });
     expect(await task(first.task_id)).toMatchObject({ readiness: "ready", readiness_note: "Both reports" });
+  });
+
+  // ct-110420: ct-59964's run grounded it "nothing to change" and parked; 21 findings and a ruling joined it later.
+  test("a cause a line run parked as nothing to change is grounded again once its findings double, and the quiet close leaves it", async () => {
+    const { add, task, sweep, t, person, workspace } = await setup();
+    const taskId = (await add({ fingerprint: "err-9", title: "Call cards keep coming for contacts who never pick up", project: "pr-1" })).task_id!;
+    // The run's ground station writes its verdict, and the run parks the cause and ends.
+    const runId = await t.run(async (ctx) => {
+      const id = await ctx.db.insert("workflow_runs", {
+        user_id: person, workspace, task_id: taskId, workflow_name: "line", status: "running", created_at: T0, updated_at: T0,
+        node_statuses: ["start", "ground", "park"].map((node_id, i) => ({ node_id, status: "completed", outcome: "success", started_at: T0 + i, completed_at: T0 + i + 1 })),
+      } as any);
+      const cause = (await ctx.db.get(taskId))!.cause!;
+      await ctx.db.patch(taskId, {
+        status: "in_progress", workflow_run_id: id, goal_ref: "pr-1", category: "code", risk: "review", readiness: "not_actionable",
+        readiness_note: "Duplicate of ct-1 (done)", cause: { ...cause, grounded_count: 1 },
+      } as any);
+      return id;
+    });
+    await t.mutation(api.workflow_runs.updateProgress, { api_token: TOKEN, run_id: runId, current_node_id: "exit", node_id: "exit", node_status: "completed", run_status: "completed" });
+    expect(await task(taskId)).toMatchObject({ status: "open", readiness: "not_actionable" });
+    expect((await task(taskId)).workflow_run_id).toBeUndefined();
+
+    await t.run(async (ctx) => {
+      await ctx.db.insert("task_comments", { task_id: taskId, author: "Ashot", comment_type: "note", text: "Decided on the call: one dial a day per contact, then a card", created_at: T0 + 10 } as any);
+    });
+    await add({ fingerprint: "err-9", title: "Call cards keep coming for contacts who never pick up", project: "pr-1" });
+    const grown = await task(taskId);
+    expect(grown.readiness).toBeUndefined();
+    expect(closesQuiet(grown, { score: 60, findings: 3, quiet_days: 14 }, Date.now() + 30 * 86_400_000)).toBe(false);
+
+    stub.state.replies.push(ground({ goal_ref: "pr-1", note: "The ruling is decided and not built" }));
+    expect(await sweep()).toMatchObject({ grounded: 1 });
+    expect(stub.state.calls.at(-1).messages[0].content).toContain("one dial a day per contact");
+    expect(await task(taskId)).toMatchObject({ readiness: "ready", readiness_note: "The ruling is decided and not built", cause: { signal_count: 2, grounded_count: 2 } });
   });
 
   test("a cause with no project is grounded against the whole workspace's goals, and placed in one", async () => {
