@@ -25,6 +25,7 @@ import { buildCommits, freezeWorktree, type CommitSpec, type Frozen } from "../l
 import { isAncestor, replayOnto } from "../land/replay.js";
 import { credentialContentReason, credentialReason, defaultMessage, freezeAndAttribute, makePlan, trailerFor, upstreamRef, type FrozenAttribution } from "../land/shipCheckout.js";
 import { treeDiff } from "../land/level.js";
+import { steerPlan } from "../land/shipCheckoutCli.js";
 import type { SessionEdits } from "../land/attribute.js";
 import { readBlobs, type RosterRow } from "../land/scan.js";
 import * as fs from "node:fs";
@@ -224,11 +225,18 @@ export class NoCheckoutChange extends Error {
  * with that reason. A pass needs an upstream to ship to, so a checkout without
  * one is refused.
  */
-export async function previewCheckoutChange(root: string, opts: { roster?: Roster; keep?: Keep; fetch?: boolean } = {}) {
+export async function previewCheckoutChange(root: string, opts: { roster?: Roster; keep?: Keep; fetch?: boolean; hold?: string } = {}) {
   const upstream = await upstreamRef(root);
   if (opts.fetch !== false) await fetchUpstream(root, upstream);
   const fa = await freezeAndAttribute(root, upstream);
   const plan = await makePlan(root, { roster: opts.roster, fetch: false, frozen: fa });
+  // `--hold <groups>`: these sessions' files stay uncommitted in the checkout, as `cast ship checkout --hold` keeps them.
+  const heldByName = new Set<string>();
+  if (opts.hold) {
+    const before = new Set(plan.groups.filter((g) => !g.ship).map((g) => g.id));
+    steerPlan(plan, { hold: opts.hold });
+    for (const g of plan.groups) if (!g.ship && !before.has(g.id)) for (const p of g.paths) heldByName.add(p);
+  }
   const writerOf = (p: string) => fa.attribution.owners.get(p)?.conversationId ?? null;
   const changed = plan.groups.flatMap((g) => g.paths).map((p) => ({ path: p, conversation: writerOf(p) }));
   const verdict = (p: string) => opts.keep ? opts.keep(p, writerOf(p), changed) : true;
@@ -238,7 +246,7 @@ export async function previewCheckoutChange(root: string, opts: { roster?: Roste
     .filter((g) => g.paths.length);
   const heldWhy = heldReason(fa);
   const held = [
-    ...plan.groups.filter((g) => !g.ship).flatMap((g) => g.paths).filter((p) => verdict(p) !== false).map((p) => ({ path: p, why: heldWhy(p) ?? "held" })),
+    ...plan.groups.filter((g) => !g.ship).flatMap((g) => g.paths).filter((p) => verdict(p) !== false).map((p) => ({ path: p, why: heldByName.has(p) ? HELD_BY_NAME : heldWhy(p) ?? "held" })),
     ...plan.groups.filter((g) => g.ship).flatMap((g) => g.paths).flatMap((p) => { const v = verdict(p); return typeof v === "string" ? [{ path: p, why: v }] : []; }),
   ];
   const landed = await landedOn(root, fa.frozen, upstream, groups.flatMap((g) => g.paths));
@@ -252,7 +260,10 @@ export async function previewCheckoutChange(root: string, opts: { roster?: Roste
  * the session that wrote it; a file no session's edit names has no entry.
  * Throws NoCheckoutChange when nothing can ship.
  */
-export async function freezeCheckoutChange(root: string, opts: { branch: string; worktree: string; title?: string | null; roster?: Roster; keep?: Keep; fetched?: boolean }): Promise<FrozenChange> {
+/** Why a file a `--hold` named stays out; a refreeze keeps it out by this. */
+const HELD_BY_NAME = "held by --hold";
+
+export async function freezeCheckoutChange(root: string, opts: { branch: string; worktree: string; title?: string | null; roster?: Roster; keep?: Keep; fetched?: boolean; hold?: string }): Promise<FrozenChange> {
   const { frozen, upstream, groups, held, landed } = await previewCheckoutChange(root, { ...opts, fetch: !opts.fetched });
   if (!groups.length) throw new NoCheckoutChange(root, held);
   const cut = await cutChange(root, frozen, upstream, await Promise.all(groups.map(async (g) => ({ message: g.message.trim() + (await trailerFor(g)), paths: g.paths }))), opts.branch);
@@ -423,7 +434,9 @@ async function refreezeCheckoutChange(root: string, before: FrozenChange, roster
     }
   }
   const workspaces = workspacePatterns(root);
+  const heldByName = new Set(before.held.filter((h) => h.why === HELD_BY_NAME).map((h) => h.path));
   const keep: Keep = (p, conversation, changed) => {
+    if (heldByName.has(p)) return HELD_BY_NAME;
     if (paths.has(p) || (!!conversation && writers.has(conversation))) return true;
     if (conversation) return false;
     if (movedTo.has(p)) return keep(movedTo.get(p)!, null, changed) === true;
