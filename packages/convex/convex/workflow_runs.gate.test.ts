@@ -349,6 +349,23 @@ describe("withdrawing a gate (the-line.md L4)", () => {
     expect(polled).toMatchObject({ gate_response: null, present_again: true });
   });
 
+  test("an outside Ship on a CI-edit card records no CI approval; the owner's Ship does", async () => {
+    const ciPaused = async () => {
+      const seeded = await seed();
+      const run = seeded.tables.workflow_runs[0];
+      run.ci_verdict = { ci_changed: true, attempt: run.visits_reset_at ?? run.created_at, head_sha: "c".repeat(40), ci_files: [".github/workflows/ci.yml"] };
+      await pause(seeded.ctx, { choices: [{ key: "S", label: "[S] Ship", target: "exit" }, { key: "R", label: "[R] Revise", target: "implement" }] });
+      return seeded;
+    };
+    const outside = await ciPaused();
+    await (respondToGate as any)._handler(asUser(outside.ctx, MATE), { id: RUN, response: "S" });
+    expect(outside.tables.workflow_runs[0].fail_reason).toBe(GATE_PRESENT_AGAIN);
+    expect(outside.tables.session_decisions[0].ci_edit).toBeUndefined();
+    const owner = await ciPaused();
+    await (respondToGate as any)._handler(asUser(owner.ctx, HOST), { id: RUN, response: "S" });
+    expect(owner.tables.session_decisions[0].ci_edit).toMatchObject({ head_sha: "c".repeat(40), files: [".github/workflows/ci.yml"] });
+  });
+
   test("a card withdrawn because its problem closed ends the run", async () => {
     const { ctx, tables } = await seed();
     await pause(ctx);
