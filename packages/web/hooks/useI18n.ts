@@ -10,11 +10,12 @@
 
 import { useCallback } from "react";
 import {
-  createTranslator,
   normalizeLocale,
   setActiveLocale,
+  translate,
   type AppLocale,
   type TranslateFn,
+  type TranslateVars,
 } from "@codecast/shared/i18n";
 import { useInboxStore } from "../store/inboxStore";
 
@@ -23,7 +24,10 @@ export function useLocale(): AppLocale {
 }
 
 export function useT(): TranslateFn {
-  return createTranslator(useLocale());
+  const locale = useLocale();
+  // Return an inline useCallback so react-compiler-report can read the callback
+  // body and prove it depends solely on the reactive `locale` hook value.
+  return useCallback((message: string, vars?: TranslateVars) => translate(locale, message, vars), [locale]);
 }
 
 export function useSetLocale(): (locale: AppLocale) => void {
@@ -37,7 +41,7 @@ export function useSetLocale(): (locale: AppLocale) => void {
 
 export function useI18n() {
   const locale = useLocale();
-  const t = createTranslator(locale);
+  const t = useT();
   const setLocale = useSetLocale();
   return { locale, t, setLocale };
 }

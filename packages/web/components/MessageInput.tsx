@@ -3,6 +3,7 @@ import { awaitingOkIds } from "../lib/decisionQueue";
 import { hostedComposerWords, hostedLastExchange, type HostedLast } from "../lib/hostedComposer";
 import { HostedStatusLine } from "./conversation/HostedStatusLine";
 import { useIsHostedConversation } from "../hooks/useConversationAgentType";
+import { useT } from "../hooks/useI18n";
 import { useSendHold } from "../hooks/useSendHold";
 import { useContext, useLayoutEffect, useRef, useState, useMemo, useCallback, memo, Suspense, type ReactElement } from "react";
 import { RevealInBandCtx } from "../lib/revealHost";
@@ -112,6 +113,7 @@ function isStaleSentDraft(conversationId: string, text: string | null | undefine
 const EMPTY_QUEUE: string[] = [];
 
 const ForkReplyInput = memo(function ForkReplyInput({ userName, userAvatar, onForkReply, autoFocusInput }: { userName: string; userAvatar?: string | null; onForkReply: (content: string) => void; autoFocusInput?: boolean }) {
+  const t = useT();
   const [message, setMessage] = useState("");
   const [isForking, setIsForking] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -143,8 +145,8 @@ const ForkReplyInput = memo(function ForkReplyInput({ userName, userAvatar, onFo
           <path strokeLinecap="round" strokeLinejoin="round" d="M10.172 13.828a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.102 1.101" />
         </svg>
         <span>
-          Viewing <span className="font-medium">{userName}</span>'s session
-          <span className="text-sol-text-dim ml-1">-- reply to fork as your own</span>
+          {t("Viewing {userName}'s session", { userName })}
+          <span className="text-sol-text-dim ml-1">{t("— reply to fork as your own")}</span>
         </span>
       </div>
       <form onSubmit={handleSubmit} className="mx-auto conv-col px-2 sm:px-4 pb-3 pt-1.5">
@@ -156,7 +158,7 @@ const ForkReplyInput = memo(function ForkReplyInput({ userName, userAvatar, onFo
             onChange={(e) => setMessage(e.target.value)}
             onKeyDown={handleKeyDown}
             disabled={isForking}
-            placeholder="Reply to fork this session..."
+            placeholder={t("Reply to fork this session...")}
             rows={1}
             className="flex-1 bg-transparent text-sm placeholder:text-sol-text-dim focus:outline-none disabled:opacity-50 resize-none overflow-hidden leading-relaxed py-1 text-sol-text"
           />
@@ -199,6 +201,7 @@ function commitDraftText(conversationId: string, text: string) {
 }
 
 export const MessageInput = memo(function MessageInput({ conversationId, status, embedded, onSendAndAdvance, onSendAndDismiss, autoFocusInput, initialDraft, isWaitingForResponse, isThinking, isConversationLive, isSessionDisconnected, isSessionStarting, isSessionReady, sessionId, agentType, agentStatus, deliveryStatus, pendingPermissionsCount, hasAskUserQuestion, selectedMessageContent, selectedMessageUuid, onClearSelection, onForkFromMessage, onForkTail, onSendEscape, onOpenNavigator, onPopulateInput, clearInputRef, permissionMode, permissionModePending, onCycleMode, onMessageSent, onLightboxChange, onDropFiles, onWorkflowLaunch, onSideQuestion, onEscapeClose, onGateSend, onGoalCommand, skills, filePaths, mentionItemsRef, onMentionQuery, onSubmitWithIntent, onDidSend, branchControl, branchMapNode, threadStateNode, composerNode, sessionControl, composerFoot, bareComposer, hero, inline, chatMentionMode, mentionTeamId, composerPlaceholder, workingSinceTs, workingPhrase, escapeOwnedRef, escapeCloses, sharedDraft, maxLength, acceptFiles, onDictatingChange }: { conversationId: string; status?: string; embedded?: boolean; onSendAndAdvance?: () => void; onSendAndDismiss?: () => void; autoFocusInput?: boolean; initialDraft?: string; isWaitingForResponse?: boolean; isThinking?: boolean; isConversationLive?: boolean; isSessionDisconnected?: boolean; isSessionStarting?: boolean; isSessionReady?: boolean; sessionId?: string; agentType?: string; agentStatus?: AgentStatus; deliveryStatus?: string; pendingPermissionsCount?: number; hasAskUserQuestion?: boolean; selectedMessageContent?: string | null; selectedMessageUuid?: string | null; onClearSelection?: () => void; onForkFromMessage?: (uuid: string) => void; /** Branches the session from its latest message and returns the fork's id; the composer then sends into it. */ onForkTail?: () => Promise<string | null>; onSendEscape?: () => void; onOpenNavigator?: () => void; onPopulateInput?: React.MutableRefObject<((text: string, opts?: { append?: boolean }) => void) | null>; /** Filled with a function that empties the composer and deletes its draft: text, images and the stored row. */ clearInputRef?: React.MutableRefObject<(() => void) | null>; permissionMode?: string; permissionModePending?: boolean; onCycleMode?: () => void; onMessageSent?: () => void; onLightboxChange?: (active: boolean) => void; onDropFiles?: React.MutableRefObject<((files: File[]) => void) | null>; onWorkflowLaunch?: (goal: string) => Promise<void>; /** `/btw <question>`: a side answer about this session, never sent to the agent ("" for a bare `/btw`). Unset, `/btw` goes to the agent like any text. */ onSideQuestion?: (question: string) => Promise<string | null> | null; /** A panel open beside the composer (the Ask panel): an empty composer's Escape closes it instead of stopping the turn. */ onEscapeClose?: () => void; onGateSend?: (content: string, images?: Array<{ storageId?: string; previewUrl: string; mime: string; uploading: boolean }>) => void | Promise<void>; /** Codecast's own `/goal` command: true when it took the text (the composer then sends nothing). */ onGoalCommand?: (text: string) => boolean; skills?: SkillItem[]; filePaths?: string[]; mentionItemsRef?: React.MutableRefObject<MentionItem[]>; onMentionQuery?: (q: string) => void; onSubmitWithIntent?: (navigate: boolean) => void; onDidSend?: (info: { conversationId: string; content: string; clientId: string }) => void; /** Opens the branch map; present only when the session has forks. Sits first among the status row's controls. */ branchControl?: React.ReactNode; branchMapNode?: React.ReactNode; threadStateNode?: React.ReactNode; composerNode?: React.ReactNode; /** The session's agent/model control, at the right of the status line. */ sessionControl?: React.ReactNode; /** The framed surface's toolbar (attach, voice, options). Renders as a row under the field, and send moves into it. */ composerFoot?: React.ReactNode; bareComposer?: boolean; /** The new-session page's centred card (ComposerShell hero): always expanded, foot inside the box. */ hero?: boolean; /** The full session composer laid out inside another surface (a Threads card): full width, not pinned to the bottom, tighter. */ inline?: boolean; chatMentionMode?: boolean; mentionTeamId?: string; composerPlaceholder?: string; workingSinceTs?: number; workingPhrase?: string; escapeOwnedRef?: React.MutableRefObject<boolean>; /** Escape closes the surface around the composer (the compose sheet), so the status line offers no Escape hint. */ escapeCloses?: boolean; /** A session's own composer: becomes one shared draft while anyone else has this session's composer open (hooks/useSharedDraft). */ sharedDraft?: boolean; /** A session's composer: files other than images are uploaded and reach the agent as a local path (hooks/useFileAttach). */ acceptFiles?: boolean; /** The most characters the receiver takes (team chat's limit). Past it the send is held, the text stays in the box, and the count shows beside send. */ maxLength?: number; /** Told when a recording in this box starts and ends (a comment box's foot says what Esc does meanwhile). */ onDictatingChange?: (dictating: boolean) => void }) {
+  const t = useT();
   const sacredKey = sessionId || conversationId;
   const sacredKeyRef = useRef(sacredKey);
   const convIdRef = useRef(conversationId);
@@ -2307,45 +2310,45 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // The queue holds words only, so it is offered for words only.
   const queueSend = stopAndSend && canSubmit && canQueryServer && !hostedConversation && !!message.trim() && pastedImages.length === 0 ? {
     onQueue: queueFromComposer,
-    wrap: (button: ReactElement) => <ShortcutTooltip label="Send when this turn ends" accel={QUEUE_CHORD} side="top">{button}</ShortcutTooltip>,
+    wrap: (button: ReactElement) => <ShortcutTooltip label={t("Send when this turn ends")} accel={QUEUE_CHORD} side="top">{button}</ShortcutTooltip>,
   } : undefined;
-  const sendButton = <>{overLimit && <span data-cc-over-limit role="status" title="Too long to send" className="text-meta tabular-nums text-sol-red whitespace-nowrap">{typedLength.toLocaleString()} / {maxLength!.toLocaleString()}</span>}<ComposerSendButton canSubmit={canSubmit} bare={bareComposer} quotesOnly={quotesOnlySend} title={sendHeldReason ?? undefined} label={batchWords.button ?? undefined} stop={hostedStop ?? sessionStop} stopAndSend={stopAndSend} queueSend={queueSend} tip={(button, words, accel) => <ShortcutTooltip label={words} accel={accel} side="top">{button}</ShortcutTooltip>} /></>;
+  const sendButton = <>{overLimit && <span data-cc-over-limit role="status" title={t("Too long to send")} className="text-meta tabular-nums text-sol-red whitespace-nowrap">{typedLength.toLocaleString()} / {maxLength!.toLocaleString()}</span>}<ComposerSendButton canSubmit={canSubmit} bare={bareComposer} quotesOnly={quotesOnlySend} title={sendHeldReason ?? undefined} label={batchWords.button ?? undefined} stop={hostedStop ?? sessionStop} stopAndSend={stopAndSend} queueSend={queueSend} tip={(button, words, accel) => <ShortcutTooltip label={words} accel={accel} side="top">{button}</ShortcutTooltip>} /></>;
   // Expand, stash, hand off and fork: beside the text, or in the surface's foot
   // row next to send when it brings one.
   const rowActions = (
     <>
       {composeMode ? (
-        <ShortcutTooltip label="Collapse editor" action="compose.richToggle" side="top">
+        <ShortcutTooltip label={t("Collapse editor")} action="compose.richToggle" side="top">
           <button
             type="button"
             onClick={toggleCompose}
             className="w-7 h-7 rounded-full transition-colors flex items-center justify-center text-sol-text-dim hover:text-sol-text hover:bg-sol-bg/50"
-            aria-label="Collapse editor"
+            aria-label={t("Collapse editor")}
           >
             <Minimize2 className="w-3.5 h-3.5" />
           </button>
         </ShortcutTooltip>
       ) : isMultiline && (
         // A hosted conversation's phone composer is the text and Send alone.
-        <ShortcutTooltip label="Expand editor" action="compose.richToggle" side="top">
+        <ShortcutTooltip label={t("Expand editor")} action="compose.richToggle" side="top">
           <button
             type="button"
             onClick={toggleCompose}
             data-composer-expand
             className={`w-7 h-7 rounded-full transition-colors flex items-center justify-center text-sol-text-dim/30 hover:text-sol-text-dim hover:bg-sol-bg/50 ${hostedConversation ? "max-md:hidden" : ""}`}
-            aria-label="Expand editor"
+            aria-label={t("Expand editor")}
           >
             <Maximize2 className="w-3 h-3" />
           </button>
         </ShortcutTooltip>
       )}
       {onSendAndDismiss && canSubmit && !onGateSend && !onWorkflowLaunch && (
-        <ShortcutTooltip label="Send and stash" action="msg.sendDismiss" hint="the agent keeps running out of the inbox" side="top">
+        <ShortcutTooltip label={t("Send and stash")} action="msg.sendDismiss" hint={t("the agent keeps running out of the inbox")} side="top">
           <button
             type="button"
             onClick={handleSendAndStash}
             className="w-7 h-7 rounded-full transition-colors flex items-center justify-center text-[color-mix(in_srgb,var(--sol-text-dim)_40%,transparent)] hover:text-sol-yellow hover:bg-sol-yellow/10"
-            aria-label="Send and stash"
+            aria-label={t("Send and stash")}
           >
             <Archive className="w-3.5 h-3.5" />
           </button>
@@ -2353,11 +2356,11 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       )}
       {canHandoff && (
         <HandoffPicker owners={owners} conversationId={conversationId} note={composeMode && composeRef.current ? composeRef.current.getMarkdown() : message} open={handoffOpen} onOpenChange={openHandoff} onPick={handleHandoffPick}>
-          <ShortcutTooltip label="Hand off to a teammate" action="msg.handoff" hint="your message goes along as the note" side="top">
+          <ShortcutTooltip label={t("Hand off to a teammate")} action="msg.handoff" hint={t("your message goes along as the note")} side="top">
           <button
             type="button"
             className={`w-7 h-7 rounded-full transition-colors flex items-center justify-center ${handoffOpen ? "text-sol-violet bg-sol-violet/15" : "text-[color-mix(in_srgb,var(--sol-text-dim)_40%,transparent)] hover:text-sol-violet hover:bg-sol-violet/10"}`}
-            aria-label="Hand off to a teammate"
+            aria-label={t("Hand off to a teammate")}
             onClick={() => openHandoff(!handoffOpen)}
           >
             <ArrowRightLeft className="w-3.5 h-3.5" />
@@ -2366,12 +2369,12 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
         </HandoffPicker>
       )}
       {onForkTail && !hostedConversation && canSubmit && !onGateSend && !onWorkflowLaunch && (
-        <ShortcutTooltip label="Fork and send" action="msg.forkSend" side="top">
+        <ShortcutTooltip label={t("Fork and send")} action="msg.forkSend" side="top">
           <button
             type="button"
             onClick={handleForkSend}
             className="w-7 h-7 rounded-full transition-colors flex items-center justify-center text-[color-mix(in_srgb,var(--sol-text-dim)_40%,transparent)] hover:text-sol-cyan hover:bg-sol-cyan/10"
-            aria-label="Fork and send"
+            aria-label={t("Fork and send")}
           >
             <Split className="w-3.5 h-3.5" />
           </button>
@@ -2678,9 +2681,9 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       fieldTop={<>
               {isSelectionActive && (
                 <div className="flex items-center gap-2 pb-1.5 mb-1.5 border-b border-sol-cyan/20 text-meta text-sol-cyan">
-                  <span className="font-medium">Rewriting message</span>
-                  <span className="text-sol-text-dim">Enter to fork &amp; send</span>
-                  <span className="text-sol-text-dim">Esc to cancel</span>
+                  <span className="font-medium">{t("Rewriting message")}</span>
+                  <span className="text-sol-text-dim">{t("Enter to fork & send")}</span>
+                  <span className="text-sol-text-dim">{t("Esc to cancel")}</span>
                 </div>
               )}
               {branchMapNode}
@@ -2721,10 +2724,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                   ))}
                   {selectedQueueIndex !== null && (
                     <span className="text-meta text-sol-text-dim flex items-center gap-2 pl-1">
-                      <span className="inline-flex items-center gap-1"><KeyCap size="xs">↑</KeyCap><KeyCap size="xs">↓</KeyCap> navigate</span>
-                      <span className="inline-flex items-center gap-1"><KeyCap size="xs">Del</KeyCap> remove</span>
-                      <span className="inline-flex items-center gap-1"><KeyCap size="xs">Enter</KeyCap> edit</span>
-                      <span className="inline-flex items-center gap-1"><KeyCap size="xs">Esc</KeyCap> deselect</span>
+                      <span className="inline-flex items-center gap-1"><KeyCap size="xs">↑</KeyCap><KeyCap size="xs">↓</KeyCap> {t("navigate")}</span>
+                      <span className="inline-flex items-center gap-1"><KeyCap size="xs">Del</KeyCap> {t("remove")}</span>
+                      <span className="inline-flex items-center gap-1"><KeyCap size="xs">Enter</KeyCap> {t("edit")}</span>
+                      <span className="inline-flex items-center gap-1"><KeyCap size="xs">Esc</KeyCap> {t("deselect")}</span>
                     </span>
                   )}
                 </div>
@@ -2863,13 +2866,13 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                         onSubmit={() => handleFormSubmit({ preventDefault: () => {} } as any)}
                         onExit={toggleCompose}
                         onContentChange={setComposeHasContent}
-                        placeholder="Compose your message... / for commands, @ to mention"
+                        placeholder={t("Compose your message... / for commands, @ to mention")}
                       />
                     </Suspense>
                   </div>
                   <div className="flex items-center justify-between pt-2 mt-1 border-t border-sol-border/20">
                     <span className="text-meta text-sol-text-dim/50 select-none">
-                      {navigator.platform?.includes("Mac") ? "Cmd" : "Ctrl"}+Enter send &middot; Esc collapse
+                      {t("{mod}+Enter send · Esc collapse", { mod: navigator.platform?.includes("Mac") ? "Cmd" : "Ctrl" })}
                     </span>
                     <div ref={sendRef} className="flex items-center gap-1.5">
                       {rowActions}
@@ -2897,7 +2900,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                     onPaste={handlePaste}
                     onFocus={() => setIsFocused(true)}
                     onBlur={() => { setIsFocused(false); ac.close(); }}
-                    placeholder={dictation.listening ? "Listening…" : ghostVisible ? "" : composerPlaceholder ?? (bareComposer ? "Comment…" : onGateSend ? "Send a message to continue the workflow..." : onWorkflowLaunch ? "Goal override (optional) — press send to run workflow..." : reviewCount > 0 ? (batchWords.placeholder ?? `Send ${batchWords.quotes} quote${batchWords.quotes !== 1 ? "s" : ""} as-is, or add a reply first...`) : hostedConversation ? (allowanceOut ? allowanceOut : hostedComposerWords(hostedLast, hostedAwaitsOk)) : agentStatus === "permission_blocked" ? ((pendingPermissionsCount ?? 0) > 0 ? "Approve or deny permission to continue..." : hasAskUserQuestion ? "Answer the question to continue..." : "Send a message...") : "Send a message...")}
+                    placeholder={dictation.listening ? t("Listening…") : ghostVisible ? "" : composerPlaceholder ?? (bareComposer ? t("Comment…") : onGateSend ? t("Send a message to continue the workflow...") : onWorkflowLaunch ? t("Goal override (optional) — press send to run workflow...") : reviewCount > 0 ? (batchWords.placeholder ?? t("{count, plural, one {Send # quote as-is, or add a reply first...} other {Send # quotes as-is, or add a reply first...}}", { count: batchWords.quotes })) : hostedConversation ? (allowanceOut ? allowanceOut : hostedComposerWords(hostedLast, hostedAwaitsOk)) : agentStatus === "permission_blocked" ? ((pendingPermissionsCount ?? 0) > 0 ? t("Approve or deny permission to continue...") : hasAskUserQuestion ? t("Answer the question to continue...") : t("Send a message...")) : t("Send a message..."))}
                     dim={isSelectionActive && !isSelectionEditedRef.current}
                   />
                   {shared.active && <SharedCarets inputRef={textareaRef} text={message} rows={shared.others} editors={shared.editors} />}

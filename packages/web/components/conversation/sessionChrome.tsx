@@ -38,12 +38,14 @@ import { DENSITY_OPTIONS } from "../../lib/conversationDensity";
 export { ConversationTaskProgress, ConversationTaskStatsMenuItem } from "./ConversationTaskProgress";
 import { Button } from "../ui/button";
 import { useIsModernStyle } from "../../hooks/useVisualStyle";
+import { useT } from "../../hooks/useI18n";
 import { ModernApiErrorRow } from "./ModernApiErrorRow";
 
 // The density dropdown's option list. Guests (unauthenticated share-link
 // viewers) get the local render densities only — the AI retellings need an
 // account to read or generate (storyMode auth-gates both).
 export function DensityMenuOptions({ density, setDensity, guest }: { density: ConversationDensity; setDensity: (d: ConversationDensity) => void; guest: boolean }) {
+  const t = useT();
   const options = guest ? DENSITY_OPTIONS.filter((o) => !o.ai) : DENSITY_OPTIONS;
   return (
     <>
@@ -54,10 +56,10 @@ export function DensityMenuOptions({ density, setDensity, guest }: { density: Co
             <opt.icon className={`w-4 h-4 mt-0.5 shrink-0 ${density === opt.value ? "text-sol-cyan" : "text-sol-text-dim"}`} />
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 text-[13px]">
-                <span className={density === opt.value ? "text-sol-cyan font-medium" : ""}>{opt.label}</span>
+                <span className={density === opt.value ? "text-sol-cyan font-medium" : ""}>{t(opt.label)}</span>
                 {opt.ai && <span className="text-mark uppercase tracking-wider px-1 py-px rounded bg-sol-violet/15 text-sol-violet">AI</span>}
               </div>
-              <div className="text-meta text-sol-text-dim leading-snug">{opt.description}</div>
+              <div className="text-meta text-sol-text-dim leading-snug">{t(opt.description)}</div>
             </div>
             {density === opt.value && <Check className="w-3.5 h-3.5 shrink-0 mt-0.5 text-sol-cyan" />}
           </DropdownMenuItem>
@@ -75,6 +77,7 @@ export function DensityMenuOptions({ density, setDensity, guest }: { density: Co
 // beside it: a session's images are one of its most important artifacts, and
 // the header should make them easy to spot.
 export function SessionGalleryButton({ items }: { items: GalleryItem[] }) {
+  const t = useT();
   const pages = useMemo(() => items.filter(isGalleryPage), [items]);
   const images = useMemo(() => items.filter(item => !isGalleryPage(item)), [items]);
   return (
@@ -82,7 +85,7 @@ export function SessionGalleryButton({ items }: { items: GalleryItem[] }) {
       {images.length > 0 && (
         <GalleryPill
           items={images}
-          label={images.length === 1 ? "1 image" : `${images.length} images`}
+          label={t("{count, plural, one {# image} other {# images}}", { count: images.length })}
           className="bg-sol-magenta/10 text-sol-magenta border-sol-magenta/30 hover:bg-sol-magenta/20"
           pill
           icon={
@@ -95,7 +98,7 @@ export function SessionGalleryButton({ items }: { items: GalleryItem[] }) {
       {pages.length > 0 && (
         <GalleryPill
           items={pages}
-          label={pages.length === 1 ? "1 published page" : `${pages.length} published pages`}
+          label={t("{count, plural, one {# published page} other {# published pages}}", { count: pages.length })}
           className={HEADER_CHIP}
           icon={<PageFavicon className="h-3 w-3" />}
         />
@@ -105,13 +108,15 @@ export function SessionGalleryButton({ items }: { items: GalleryItem[] }) {
 }
 
 function GalleryPill({ items, label, className, icon, pill }: { items: GalleryItem[]; label: string; className: string; icon: ReactNode; pill?: boolean }) {
+  const t = useT();
   const gallery = useImageGallery();
+  const viewLabel = t("View {label}", { label });
   return (
-    <ShortcutTooltip label={`View ${label}`} side="bottom">
+    <ShortcutTooltip label={viewLabel} side="bottom">
       <button
         onClick={() => gallery?.openList(items, items.length - 1)}
         className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-meta font-medium flex-shrink-0 border transition-colors ${className}`}
-        aria-label={`View ${label}`}
+        aria-label={viewLabel}
         data-cc-image-pill={pill || undefined}
       >
         {icon}
@@ -122,6 +127,7 @@ function GalleryPill({ items, label, className, icon, pill }: { items: GalleryIt
 }
 
 function ForkCopyingState({ copied, total }: { copied: number; total?: number }) {
+  const t = useT();
   const pct = total && total > 0 ? Math.min(100, Math.round((copied / total) * 100)) : null;
   return (
     <div className="flex flex-col items-center gap-3 max-w-md text-center px-6">
@@ -130,12 +136,12 @@ function ForkCopyingState({ copied, total }: { copied: number; total?: number })
           <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
           <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
         </svg>
-        Copying messages from parent…
+        {t("Copying messages from parent…")}
       </div>
       <div className="text-xs text-sol-text-dim tabular-nums">
         {total
-          ? `${copied.toLocaleString()} / ${total.toLocaleString()} messages${pct !== null ? ` · ${pct}%` : ""}`
-          : `${copied.toLocaleString()} messages copied so far`}
+          ? `${t("{copied} / {total} messages", { copied: copied.toLocaleString(), total: total.toLocaleString() })}${pct !== null ? ` · ${pct}%` : ""}`
+          : t("{copied} messages copied so far", { copied: copied.toLocaleString() })}
       </div>
       {total && total > 0 && (
         <div className="w-full max-w-xs h-1.5 rounded-full bg-sol-bg-alt overflow-hidden">
@@ -146,7 +152,7 @@ function ForkCopyingState({ copied, total }: { copied: number; total?: number })
         </div>
       )}
       <div className="text-meta text-sol-text-dim/60">
-        Large forks copy in batches. Messages will appear automatically as they arrive.
+        {t("Large forks copy in batches. Messages will appear automatically as they arrive.")}
       </div>
     </div>
   );
