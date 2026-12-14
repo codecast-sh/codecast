@@ -95,13 +95,15 @@ export const ownedRelayTickets = internalQuery({
 
 /** Expo has dropped these receipts, so old senders stop asking for them. */
 export const pruneRelayTickets = internalMutation({
-  args: {},
-  handler: async (ctx) => {
+  args: { limit: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const limit = Math.max(1, Math.min(Math.floor(args.limit ?? 5000), 5000));
     const rows = await ctx.db
       .query("push_relay_tickets")
       .withIndex("by_sent_at", (q) => q.lt("sent_at", Date.now() - RECEIPT_EXPIRES_MS))
-      .take(5000);
+      .take(limit);
     for (const row of rows) await ctx.db.delete(row._id);
+    if (rows.length === limit) await ctx.scheduler.runAfter(0, internal.pushReceipts.pruneRelayTickets, { limit });
     return { deleted: rows.length };
   },
 });

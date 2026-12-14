@@ -96,6 +96,7 @@ const isPlainObject = (v: unknown) => !!v && typeof v === "object" && !Array.isA
 // deliberately does not: none of its notification types may open or ring a call.
 const RELAY_ROUTING_KEYS: readonly string[] = ROUTING_KEYS.filter((key) => key !== "room_key" && key !== "invite_id");
 const ROUTING_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const CODE_ENTITY_ID = /^[A-Za-z0-9][A-Za-z0-9._:@#/-]{0,127}$/;
 const BLOCKED_PUSH_TYPES = new Set<string>([CALL_PUSH_TYPE_RING, CALL_PUSH_TYPE_MISSED, CALL_GUEST_WAITING_PUSH_TYPE]);
 
 function validRelayData(data: unknown): boolean {
@@ -106,8 +107,9 @@ function validRelayData(data: unknown): boolean {
       if (!isInt(value, 0, 99_999)) return false;
     } else if (key === "notificationSeq") {
       if (!isInt(value, 0, 1_000_000_000)) return false;
-    } else if (typeof value !== "string" || !ROUTING_ID.test(value)) {
-      return false;
+    } else {
+      const pattern = key === "entity_id" ? CODE_ENTITY_ID : ROUTING_ID;
+      if (typeof value !== "string" || !pattern.test(value) || value.includes("://")) return false;
     }
   }
   const type = (data as { type?: unknown }).type;

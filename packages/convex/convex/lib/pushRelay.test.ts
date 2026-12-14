@@ -109,11 +109,11 @@ async function addAccount(t: ReturnType<typeof convexTest>, token: string, email
 describe("relay input", () => {
   test("takes a batch of plain Expo pushes with flat routing ids and nothing else", () => {
     const routing = {
-      type: "chat_reply", count: 2, conversationId: "conv-1", taskId: "task-1", entity_type: "message", entity_id: "entity-1",
+      type: "chat_reply", count: 2, conversationId: "conv-1", taskId: "task-1", entity_type: "code", entity_id: "owner/repo#12",
       channelId: "channel-1", messageId: "message-1", threadRootId: "thread-1", recordingId: "recording-1",
       notificationSeq: 7, notificationEpoch: crypto.randomUUID(), notificationKey: `${crypto.randomUUID()}.7`,
     };
-    expect(parseRelayMessages({ messages: [push({ data: routing }), push({ ttl: 45, sound: "default", categoryId: "chat", interruptionLevel: "time-sensitive", badge: 3, mutableContent: true, subtitle: "#t", channelId: "chat" })] })).toHaveProperty("messages");
+    expect(parseRelayMessages({ messages: [push({ data: routing }), push({ data: { ...routing, entity_id: "owner/repo@abc123" }, ttl: 45, sound: "default", categoryId: "chat", interruptionLevel: "time-sensitive", badge: 3, mutableContent: true, subtitle: "#t", channelId: "chat" })] })).toHaveProperty("messages");
     const refused = (body: unknown) => (parseRelayMessages(body) as { error?: string }).error;
     expect(refused({})).toContain("non-empty");
     expect(refused({ messages: [] })).toContain("non-empty");
@@ -131,6 +131,7 @@ describe("relay input", () => {
       { codecast_relay: "codecast.sh" }, { codecast_relay_account: "forged" },
       { room_key: "room-1" }, { invite_id: "invite-1" },
       { conversationId: { nested: "x" } }, { conversationId: "not an id" }, { conversationId: "x".repeat(129) },
+      { entity_id: "https://attacker.test/owner/repo#12" },
       { count: -1 }, { count: 1.5 }, { count: 100_000 },
       { notificationSeq: -1 }, { notificationSeq: 1.5 }, { notificationSeq: 1_000_000_001 },
     ]) expect(refused({ messages: [push({ data })] }), JSON.stringify(data)).toContain("data");
@@ -273,6 +274,30 @@ describe("the relay route", () => {
     expect(await globalSpent()).toEqual(before);
     expect(sent).toHaveLength(full);
   });
+
+  test("global send refusals commit none of the four budget counters", async () => {
+    const sent = captureFetch();
+    const { t, relay } = await setup();
+    const counts = () => t.run(async (ctx) => Object.fromEntries((await ctx.db.query("ip_rate_limits").collect()).map((row) => [row.key, row.count])));
+    await t.run((ctx) => ctx.db.insert("ip_rate_limits", {
+      key: "push-relay-global-hour", count: PUSH_RELAY_LIMITS.global_messages_per_hour.max, window_start: Date.now(),
+    }));
+    const hourBefore = await counts();
+    expect((await relay(PUSH_RELAY_SEND_PATH, { messages: [push()] })).status).toBe(429);
+    expect(await counts()).toEqual(hourBefore);
+    await t.run(async (ctx) => {
+      const hour = await ctx.db.query("ip_rate_limits").withIndex("by_key", (q) => q.eq("key", "push-relay-global-hour")).first();
+      await ctx.db.patch(hour!._id, { count: 0 });
+      await ctx.db.insert("ip_rate_limits", {
+        key: "push-relay-global-min", count: PUSH_RELAY_LIMITS.global_messages_per_minute.max, window_start: Date.now(),
+      });
+    });
+    const minuteBefore = await counts();
+    expect((await relay(PUSH_RELAY_SEND_PATH, { messages: [push()] })).status).toBe(429);
+    expect(await counts()).toEqual(minuteBefore);
+    expect(sent).toHaveLength(0);
+  });
+
   test("shared send minute and hour budgets cover every account", async () => {
     const sent = captureFetch();
     const { t, relay } = await setup();
@@ -310,6 +335,8 @@ describe("the relay route", () => {
       });
     });
     expect((await relay(PUSH_RELAY_RECEIPTS_PATH, { ids: ["ticket-1"] })).status).toBe(429);
+    const account = await t.run(async (ctx) => ctx.db.query("ip_rate_limits").withIndex("by_key", (q) => q.eq("key", `push-relay-receipts:${user}`)).first());
+    expect(account?.count).toBe(0);
     expect(sent).toHaveLength(0);
   });
 
@@ -356,6 +383,21 @@ describe("the relay route", () => {
       await ctx.db.insert("push_relay_tickets", { ticket_id: "fresh", owner_id: user, sent_at: Date.now() });
     });
     expect(await t.mutation(internal.pushReceipts.pruneRelayTickets, {})).toEqual({ deleted: 1 });
+    const rows = await t.run((ctx) => ctx.db.query("push_relay_tickets").collect());
+    expect(rows.map((row) => row.ticket_id)).toEqual(["fresh"]);
+  });
+
+  test("a full prune page schedules the next until the expired backlog is drained", async () => {
+    const { t, user } = await setup();
+    await t.run(async (ctx) => {
+      for (const id of ["old-1", "old-2", "old-3"]) {
+        await ctx.db.insert("push_relay_tickets", { ticket_id: id, owner_id: user, sent_at: Date.now() - 24 * 3600_000 - 1 });
+      }
+      await ctx.db.insert("push_relay_tickets", { ticket_id: "fresh", owner_id: user, sent_at: Date.now() });
+    });
+    expect(await t.mutation(internal.pushReceipts.pruneRelayTickets, { limit: 2 })).toEqual({ deleted: 2 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await t.finishAllScheduledFunctions(() => {});
     const rows = await t.run((ctx) => ctx.db.query("push_relay_tickets").collect());
     expect(rows.map((row) => row.ticket_id)).toEqual(["fresh"]);
   });
@@ -418,14 +460,16 @@ describe("the sender", () => {
     process.env.PUSH_RELAY_TOKEN = RELAY_TOKEN;
     const sent = captureFetch();
     const { t, user } = await setup();
-    await t.action(internal.notifications.sendPushNotification, send(user));
+    await t.action(internal.notifications.sendPushNotification, send(user, {
+      data: { ...send(user).data, entity_type: "code", entity_id: "owner/repo@abc123" },
+    }));
     expect(sent).toHaveLength(1);
     expect(sent[0].url).toBe(`https://convex.codecast.sh${PUSH_RELAY_SEND_PATH}`);
     expect(sent[0].headers.Authorization).toBe(`Bearer ${RELAY_TOKEN}`);
     const [msg] = sent[0].body.messages;
     expect(msg.title).toBe("Session waiting for input");
     expect(msg.subtitle).toBeUndefined();
-    expect(msg.data).toEqual({ type: "session_idle", notificationKey: "e.1" });
+    expect(msg.data).toEqual({ type: "session_idle", notificationKey: "e.1", entity_type: "code", entity_id: "owner/repo@abc123" });
     const wire = JSON.stringify(sent[0].body);
     for (const said of ["flaky", "retry", "#web"]) expect(wire).not.toContain(said);
     // The relay's tickets feed the same receipt handling as Expo's.
@@ -453,16 +497,25 @@ describe("the sender", () => {
     expect((await t.run((ctx) => ctx.db.get(user)))?.push_token).toBe(PUSH_TOKEN);
   });
 
-  test("PUSH_RELAY_FULL_CONTENT=1 sends the push as built", async () => {
+  test("PUSH_RELAY_FULL_CONTENT=1 keeps the words but sends only relay-safe routing data", async () => {
     process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
     process.env.PUSH_RELAY_TOKEN = RELAY_TOKEN;
     process.env.PUSH_RELAY_FULL_CONTENT = "1";
     const sent = captureFetch();
     const { t, user } = await setup();
-    await t.action(internal.notifications.sendPushNotification, send(user));
+    await t.action(internal.notifications.sendPushNotification, send(user, {
+      data: {
+        type: "decision_waiting", entity_type: "code", entity_id: "owner/repo#12", conversationId: "conv-1",
+        decision_id: "d1", decision_ids: ["d1"], link: "/decisions/d1", notificationKey: "e.1",
+      },
+    }));
     const [msg] = sent[0].body.messages;
     expect(msg.title).toBe("Fix the flaky login test");
     expect(msg.body).toBe("Should I delete the retry loop?");
+    expect(msg.data).toEqual({
+      type: "decision_waiting", entity_type: "code", entity_id: "owner/repo#12", conversationId: "conv-1", notificationKey: "e.1",
+    });
+    expect(parseRelayMessages(sent[0].body)).toHaveProperty("messages");
   });
 
   test("the receipt sweep reads receipts through the relay when it is set", async () => {

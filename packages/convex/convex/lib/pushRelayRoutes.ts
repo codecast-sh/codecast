@@ -75,17 +75,13 @@ async function caller(ctx: any, request: Request): Promise<{ user_id: Id<"users"
   );
 }
 
-/** Spends `n` messages from one of the account's windows. Fails closed: a limiter error answers 503. */
-async function spend(ctx: any, key: string, n: number, limit: { max: number; window_ms: number }): Promise<Response | null> {
+/** Admits all related windows together. Fails closed: a limiter error answers 503. */
+async function spend(ctx: any, takes: Array<{ key: string; n: number; max: number; window_ms: number }>): Promise<Response | null> {
   try {
-    const res: { granted: number; retry_after_ms?: number } = await ctx.runMutation(internal.ipRateLimit.take, {
-      key,
-      n,
-      max: limit.max,
-      window_ms: limit.window_ms,
-    });
-    if (res.granted >= n) return null;
-    return json(429, { error: "Too many pushes" }, { "Retry-After": String(Math.ceil((res.retry_after_ms ?? limit.window_ms) / 1000)) });
+    const res: { ok: boolean; retry_after_ms?: number } = await ctx.runMutation(internal.ipRateLimit.takeMany, { takes });
+    if (res.ok) return null;
+    const fallback = Math.max(...takes.map((take) => take.window_ms));
+    return json(429, { error: "Too many pushes" }, { "Retry-After": String(Math.ceil((res.retry_after_ms ?? fallback) / 1000)) });
   } catch {
     return json(503, { error: "Temporarily unavailable, retry shortly" }, { "Retry-After": "5" });
   }
@@ -125,11 +121,12 @@ export const pushRelaySend = httpAction(async (ctx, request) => {
   const parsed = parseRelayMessages(read.body);
   if ("error" in parsed) return json(400, { error: parsed.error });
   const n = parsed.messages.length;
-  const limited =
-    (await spend(ctx, `push-relay-min:${who.user_id}`, n, PUSH_RELAY_LIMITS.messages_per_minute)) ??
-    (await spend(ctx, `push-relay-hour:${who.user_id}`, n, PUSH_RELAY_LIMITS.messages_per_hour)) ??
-    (await spend(ctx, "push-relay-global-min", n, PUSH_RELAY_LIMITS.global_messages_per_minute)) ??
-    (await spend(ctx, "push-relay-global-hour", n, PUSH_RELAY_LIMITS.global_messages_per_hour));
+  const limited = await spend(ctx, [
+    { key: `push-relay-min:${who.user_id}`, n, ...PUSH_RELAY_LIMITS.messages_per_minute },
+    { key: `push-relay-hour:${who.user_id}`, n, ...PUSH_RELAY_LIMITS.messages_per_hour },
+    { key: "push-relay-global-min", n, ...PUSH_RELAY_LIMITS.global_messages_per_minute },
+    { key: "push-relay-global-hour", n, ...PUSH_RELAY_LIMITS.global_messages_per_hour },
+  ]);
   if (limited) return limited;
   const messages = parsed.messages.map((message) => ({
     ...message,
@@ -151,8 +148,10 @@ export const pushRelaySend = httpAction(async (ctx, request) => {
 export const pushRelayReceipts = httpAction(async (ctx, request) => {
   const who = await caller(ctx, request);
   if (who instanceof Response) return who;
-  const limit = PUSH_RELAY_LIMITS.receipt_requests_per_minute;
-  const limited = await keyRateLimited(ctx, `push-relay-receipts:${who.user_id}`, limit.max, limit.window_ms, true);
+  const limited = await spend(ctx, [
+    { key: `push-relay-receipts:${who.user_id}`, n: 1, ...PUSH_RELAY_LIMITS.receipt_requests_per_minute },
+    { key: "push-relay-receipts-global", n: 1, ...PUSH_RELAY_LIMITS.global_receipt_requests_per_minute },
+  ]);
   if (limited) return limited;
   const read = await readBody(request);
   if (read instanceof Response) return read;
@@ -160,8 +159,6 @@ export const pushRelayReceipts = httpAction(async (ctx, request) => {
   if ("error" in parsed) return json(400, { error: parsed.error });
   const ids: string[] = await ctx.runQuery(internal.pushReceipts.ownedRelayTickets, { owner_id: who.user_id, ids: parsed.ids });
   if (!ids.length) return json(200, { data: {} });
-  const globalLimited = await spend(ctx, "push-relay-receipts-global", 1, PUSH_RELAY_LIMITS.global_receipt_requests_per_minute);
-  if (globalLimited) return globalLimited;
   return await forward(() => fetch("https://exp.host/--/api/v2/push/getReceipts", expoRequest({ ids })));
 });
 

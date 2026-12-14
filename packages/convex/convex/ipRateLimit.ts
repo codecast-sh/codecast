@@ -114,6 +114,38 @@ export async function takeFromWindow(
   return granted < n ? { granted, retry_after_ms: retry } : { granted };
 }
 
+export type WindowTake = { key: string; n: number; max: number; window_ms: number };
+
+/** All windows admit `n`, or none changes. One mutation makes the check and its writes atomic. */
+export async function takeFromWindows(db: any, takes: WindowTake[]): Promise<{ ok: boolean; retry_after_ms?: number }> {
+  const now = Date.now();
+  const states = [];
+  for (const take of takes) {
+    const existing = await db.query("ip_rate_limits").withIndex("by_key", (q: any) => q.eq("key", take.key)).first();
+    const active = existing && now - existing.window_start < take.window_ms;
+    states.push({ take, existing, active, count: active ? existing.count : 0 });
+  }
+  let denied = false;
+  let retry_after_ms = 0;
+  for (const state of states) {
+    if (state.count + state.take.n > state.take.max) {
+      denied = true;
+      retry_after_ms = Math.max(retry_after_ms, state.active ? state.take.window_ms - (now - state.existing.window_start) : state.take.window_ms);
+    }
+  }
+  if (denied) return { ok: false, retry_after_ms };
+
+  for (const state of states) {
+    const { take, existing, active, count } = state;
+    if (existing) {
+      await db.patch(existing._id, { count: count + take.n, ...(active ? {} : { window_start: now }) });
+    } else {
+      await db.insert("ip_rate_limits", { key: take.key, count: take.n, window_start: now });
+    }
+  }
+  return { ok: true };
+}
+
 /**
  * Whether the key's window is spent, without spending from it: the wait until
  * it has room, or null while it does. For a read that must refuse a caller
@@ -140,6 +172,14 @@ export const take = internalMutation({
   args: { key: v.string(), n: v.number(), max: v.number(), window_ms: v.number() },
   handler: async (ctx, args): Promise<{ granted: number; retry_after_ms?: number }> =>
     takeFromWindow(ctx.db, args.key, args.max, args.window_ms, args.n),
+});
+
+/** Several related budgets admitted together, so a refusal commits no earlier spend. */
+export const takeMany = internalMutation({
+  args: {
+    takes: v.array(v.object({ key: v.string(), n: v.number(), max: v.number(), window_ms: v.number() })),
+  },
+  handler: async (ctx, args): Promise<{ ok: boolean; retry_after_ms?: number }> => takeFromWindows(ctx.db, args.takes),
 });
 
 // Drop windows older than 1h (covers any window we use). Bounded single scan —

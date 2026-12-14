@@ -91,9 +91,8 @@ export const sendPushNotification = internalAction({
       conversation_id: typeof args.data?.conversationId === 'string' ? args.data.conversationId : undefined,
       ...(relay && !relay.fullContent ? { strip: true } : {}),
     });
-    const content: PushContent = privacy.strip
-      ? stripPushContent({ title: args.title, subtitle: args.subtitle, body: args.body, data: args.data }, privacy.project)
-      : { title: args.title, subtitle: args.subtitle, body: args.body, data: args.data };
+    const stripped = relay || privacy.strip ? stripPushContent({ title: args.title, subtitle: args.subtitle, body: args.body, data: args.data }, privacy.project) : null;
+    const content: PushContent = privacy.strip ? stripped! : { title: args.title, subtitle: args.subtitle, body: args.body, data: relay ? stripped!.data : args.data };
     const message = {
       to: args.push_token,
       // 'default' until a native build ships the bundled chat sound; then the
