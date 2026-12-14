@@ -4,12 +4,12 @@
 // Not Society Library") with one × that clears it all; its menu lists each
 // facet with its faceted count (lib/priorityFilters). Group and Sort are menus of their own;
 // on the right, Search opens a field across the row, and View options holds
-// one line per priority and Collapse all. Every control is the rail's size at
+// one line per priority, Show completed, Expand completed and Collapse all. Every control is the rail's size at
 // any width, 44px only under a coarse pointer.
 // The filters ride the address (hooks/usePriorities usePriorityFiltersState);
-// Group and Compact ride clientState.ui.priorities_view.
+// Group and View options ride clientState.ui.priorities_view.
 import { memo, useState, type ReactNode } from "react";
-import { ArrowUpDown, Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, CircleDashed, Flag, Layers, ListFilter, Map as MapIcon, Rows3, Search, SlidersHorizontal, User, X } from "lucide-react";
+import { ArrowUpDown, Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, CircleCheck, CircleDashed, Flag, Layers, ListFilter, ListTree, Map as MapIcon, Rows3, Search, SlidersHorizontal, User, X } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { workspaceMarkOf } from "../../store/priorityOrder";
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from "../../lib/prioritySections";
@@ -85,7 +85,7 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
             <button type="button" data-priorities-search-open aria-label="Search priorities" title="Search priorities" onClick={() => setSearching(true)} className={cn("cc-panel__btn", COARSE_SQUARE)}>
               <Search className="size-3" aria-hidden />
             </button>
-            <ViewOptions compact={view.compact} onCompact={(compact) => onChange({ compact })} folds={folds} />
+            <ViewOptions view={view} onChange={onChange} folds={folds} />
           </div>
         </>
       )}
@@ -364,21 +364,33 @@ function SortMenu({ value, onChange }: { value: PrioritySort; onChange: (s: Prio
   );
 }
 
-/** How the list is drawn, behind the rail's own options button (components/InboxViewOptions): one line per priority, and fold every heading. Its dot says Compact is on. */
-function ViewOptions({ compact, onCompact, folds }: { compact: boolean; onCompact: (on: boolean) => void; folds?: { allFolded: boolean; onToggle: () => void } }) {
+/** How the list is drawn, behind the rail's own options button (components/InboxViewOptions): one line per priority, the Completed timeline shown and its entries
+ * expanded, and fold every heading. Its dot says the view is off its default. */
+function ViewOptions({ view, onChange, folds }: { view: PrioritiesViewPrefs; onChange: (patch: PrioritiesViewPatch) => void; folds?: { allFolded: boolean; onToggle: () => void } }) {
+  const offDefault = view.compact || !view.showCompleted || view.completedOpen;
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
         <button type="button" data-priorities-view-options aria-label="View options" title="View options" className={cn("cc-panel__btn relative data-[state=open]:bg-sol-text/[0.06] data-[state=open]:text-sol-text", COARSE_SQUARE)}>
           <SlidersHorizontal className="size-3" aria-hidden />
-          {compact && <span data-off-default aria-hidden className="absolute right-0 top-0 size-1.5 rounded-full bg-sol-cyan ring-1 ring-sol-bg" />}
+          {offDefault && <span data-off-default aria-hidden className="absolute right-0 top-0 size-1.5 rounded-full bg-sol-cyan ring-1 ring-sol-bg" />}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-52 text-xs">
-        <DropdownMenuCheckboxItem data-compact-toggle checked={compact} onSelect={(e) => e.preventDefault()} onCheckedChange={(on) => onCompact(!!on)} className={OPTION}>
+        <DropdownMenuCheckboxItem data-compact-toggle checked={view.compact} onSelect={(e) => e.preventDefault()} onCheckedChange={(on) => onChange({ compact: !!on })} className={OPTION}>
           <Rows3 className="size-3.5 shrink-0 text-sol-text-dim" aria-hidden />
           <span className="flex-1">One line per priority</span>
         </DropdownMenuCheckboxItem>
+        <DropdownMenuCheckboxItem data-show-completed checked={view.showCompleted} onSelect={(e) => e.preventDefault()} onCheckedChange={(on) => onChange({ show_completed: !!on })} className={OPTION}>
+          <CircleCheck className="size-3.5 shrink-0 text-sol-text-dim" aria-hidden />
+          <span className="flex-1">Show completed</span>
+        </DropdownMenuCheckboxItem>
+        {view.showCompleted && (
+          <DropdownMenuCheckboxItem data-expand-completed checked={view.completedOpen} onSelect={(e) => e.preventDefault()} onCheckedChange={(on) => onChange({ completed_open: !!on })} className={OPTION}>
+            <ListTree className="size-3.5 shrink-0 text-sol-text-dim" aria-hidden />
+            <span className="flex-1">Expand completed</span>
+          </DropdownMenuCheckboxItem>
+        )}
         {folds && (
           <DropdownMenuItem data-collapse-all onSelect={() => afterMenuCloses(folds.onToggle)} className={cn(OPTION, "pl-8 modern:pl-8")}>
             {folds.allFolded ? <ChevronsUpDown className="size-3.5 shrink-0 text-sol-text-dim" aria-hidden /> : <ChevronsDownUp className="size-3.5 shrink-0 text-sol-text-dim" aria-hidden />}

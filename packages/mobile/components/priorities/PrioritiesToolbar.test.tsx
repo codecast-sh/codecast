@@ -67,7 +67,7 @@ function render({ workspaces = [A], hidden = [], off = [], text = '', filters = 
   let r!: import('react-test-renderer').ReactTestRenderer;
   TestRenderer.act(() => {
     r = TestRenderer.create(
-      <toolbar.PrioritiesToolbar controls={controls} view={{ groupBy: 'workspace_person', compact, collapsed: [] }} groupBy="workspace_person" onChange={(p) => viewPatches.push(p)} filtering={filtering} off={off} counts={COUNTS} people={[ASHOT]} folds={folds} />,
+      <toolbar.PrioritiesToolbar controls={controls} view={{ groupBy: 'workspace_person', compact, collapsed: [], showCompleted: true, completedOpen: false }} groupBy="workspace_person" onChange={(p) => viewPatches.push(p)} filtering={filtering} off={off} counts={COUNTS} people={[ASHOT]} folds={folds} />,
     );
   });
   return { root: r.root, patches, viewPatches };
@@ -132,28 +132,28 @@ test("the search field's × clears the text and closes it", () => {
   expect(byTestID(root, 'priorities-search')).toHaveLength(0);
 });
 
-test('View options: one line per priority (its dot while on), and Collapse all only with headings', () => {
+test('View options: one line per priority (its dot while on), the Completed options, and Collapse all only with headings', () => {
   let toggled = 0;
   const off = render({ folds: { allFolded: false, onToggle: () => toggled++ } });
   expect(byTestID(off.root, 'priorities-view-options-dot')).toHaveLength(0);
   press(off.root, 'priorities-view-options');
   expect(sheets.at(-1)!.title).toBe('View options');
-  expect(sheets.at(-1)!.items.map((i) => [i.label, !!i.selected])).toEqual([['One line per priority', false], ['Collapse all', false]]);
+  expect(sheets.at(-1)!.items.map((i) => [i.label, !!i.selected])).toEqual([['One line per priority', false], ['Show completed', true], ['Expand completed', false], ['Collapse all', false]]);
   sheets.at(-1)!.items[0]!.onPress();
   expect(off.viewPatches).toEqual([{ compact: true }]);
-  sheets.at(-1)!.items[1]!.onPress();
+  sheets.at(-1)!.items[3]!.onPress();
   expect(toggled).toBe(1);
 
   const on = render({ compact: true, folds: { allFolded: true, onToggle: () => {} } });
   expect(byTestID(on.root, 'priorities-view-options-dot')).toHaveLength(1);
   press(on.root, 'priorities-view-options');
-  expect(sheets.at(-1)!.items.map((i) => [i.label, !!i.selected])).toEqual([['One line per priority', true], ['Expand all', false]]);
+  expect(sheets.at(-1)!.items.map((i) => [i.label, !!i.selected])).toEqual([['One line per priority', true], ['Show completed', true], ['Expand completed', false], ['Expand all', false]]);
   sheets.at(-1)!.items[0]!.onPress();
   expect(on.viewPatches).toEqual([{ compact: false }]);
 
   const flat = render();
   press(flat.root, 'priorities-view-options');
-  expect(sheets.at(-1)!.items.map((i) => i.label)).toEqual(['One line per priority']);
+  expect(sheets.at(-1)!.items.map((i) => i.label)).toEqual(['One line per priority', 'Show completed', 'Expand completed']);
 });
 
 test('Group and Sort faces show the short name and open their picker sheets', () => {

@@ -96,9 +96,9 @@ export function usePriorities(): PriorityRow[] {
   return useMemo(() => withLiveRanks(rows.map((r) => withHomeItems(r, details, useInboxStore.getState().tasks, useInboxStore.getState().plans as Record<string, any>))), [rows, tasks, plans, now, details]);
 }
 
-/** The viewer's view of /priorities (components/priorities/PrioritiesToolbar): the grouping as stored, Compact, and folded headings (lib/priorityGlance). The workspaces turned off, the filters and the sort are the address's (usePriorityFiltersState). */
-export type PrioritiesViewPrefs = { groupBy: unknown; compact: boolean; collapsed: string[] };
-export type PrioritiesViewPatch = Partial<{ hidden: string[]; group_by: GroupBy; compact: boolean; collapsed: string[]; filters: Omit<PriorityFilters, "q">; sort: PrioritySort }>;
+/** The viewer's view of /priorities (components/priorities/PrioritiesToolbar): the grouping as stored, Compact, folded headings (lib/priorityGlance), and whether the Completed timeline shows and starts expanded. The workspaces turned off, the filters and the sort are the address's (usePriorityFiltersState). */
+export type PrioritiesViewPrefs = { groupBy: unknown; compact: boolean; collapsed: string[]; showCompleted: boolean; completedOpen: boolean };
+export type PrioritiesViewPatch = Partial<{ hidden: string[]; group_by: GroupBy; compact: boolean; collapsed: string[]; show_completed: boolean; completed_open: boolean; filters: Omit<PriorityFilters, "q">; sort: PrioritySort }>;
 
 const NO_HIDDEN: string[] = [];
 const NO_COLLAPSED: string[] = [];
@@ -110,7 +110,10 @@ export function usePrioritiesView(): [PrioritiesViewPrefs, (patch: PrioritiesVie
   const groupBy = stored?.group_by ?? DEFAULT_GROUP_BY;
   const compact = !!stored?.compact;
   const collapsed = stored?.collapsed ?? NO_COLLAPSED;
-  const view = useMemo(() => ({ groupBy, compact, collapsed }), [groupBy, compact, collapsed]);
+  // The Completed timeline shows unless turned off; its entries start folded unless Expand completed is on.
+  const showCompleted = stored?.show_completed !== false;
+  const completedOpen = !!stored?.completed_open;
+  const view = useMemo(() => ({ groupBy, compact, collapsed, showCompleted, completedOpen }), [groupBy, compact, collapsed, showCompleted, completedOpen]);
   const set = useCallback((patch: PrioritiesViewPatch) => {
     const current = useInboxStore.getState().clientState.ui?.priorities_view;
     updateClientUI({ priorities_view: { ...current, ...patch } });

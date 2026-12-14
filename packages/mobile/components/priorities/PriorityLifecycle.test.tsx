@@ -99,7 +99,7 @@ describe('the Completed timeline', () => {
   const draw = (rows: PriorityRow[]) => {
     const timeline = lib.completedTimeline(rows, lib.DEFAULT_FILTERS, [], undefined, NOW);
     const models = new Map(lib.buildModels(rows, undefined, () => undefined, []).map((m) => [m.row.short_id, m]));
-    return render(<CompletedTimeline timeline={timeline} models={models} now={NOW} own={() => []} compact faces={false} workspaces={false} workspaceNames={{}} />);
+    return render(<CompletedTimeline timeline={timeline} models={models} now={NOW} own={() => []} compact expanded={false} faces={false} workspaces={false} workspaceNames={{}} />);
   };
   const done = (id: string, over: Record<string, unknown> = {}) => row(id, { status: 'done', status_set_by: 'person', rank: null, done_at: NOW - 1000, ...over });
 

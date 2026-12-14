@@ -12,7 +12,7 @@ import { DEFAULT_FILTERS, facetCounts, kindsOfModels, pageRows, peopleOf } from 
 import { completedTimeline } from '@codecast/web/lib/priorityTimeline';
 import {
   CLEAR_ALL_FILTERS, completedBar, filterSheetSections, faceWords, hiddenByFiltersText, prefAfter, sortSheet, viewOfPref,
-  dayBar, dayLabel, foldCounts, groupBySheet, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, toggleHidden, viewOptionsSheet,
+  dayBar, dayLabel, foldCounts, groupBySheet, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, toggleHidden, viewOffDefault, viewOptionsSheet,
   moveToItems, priorityMenu, rowBadge, sessionMenu, sessionTargets, snoozeItems, standingOf,
   clearFinishedAlert, itemActions, sessionSnoozeItems, type ItemStore,
 } from './prioritiesList';
@@ -472,16 +472,20 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
     expect(faceWords({ room: 183, ...faces, group: 0, groupBare: 0 }).sort).toBe(false);
   });
 
-  it('View options holds one line per priority, checked while on, and Collapse all or Expand all only with headings', () => {
-    const compact: boolean[] = [];
+  it('View options holds one line per priority, Show completed, Expand completed only while completed shows, and Collapse all or Expand all only with headings', () => {
+    const patches: object[] = [];
     let folded = 0;
-    const items = viewOptionsSheet(false, (on) => compact.push(on), { allFolded: false, onToggle: () => folded++ });
-    expect(items.map((i) => [i.label, !!i.selected, i.icon])).toEqual([['One line per priority', false, 'align-justify'], ['Collapse all', false, 'chevrons-up']]);
-    items[0].onPress();
-    items[1].onPress();
-    expect([compact, folded]).toEqual([[true], 1]);
-    expect(viewOptionsSheet(true, () => {}, { allFolded: true, onToggle: () => {} }).map((i) => [i.label, !!i.selected])).toEqual([['One line per priority', true], ['Expand all', false]]);
-    expect(viewOptionsSheet(true, () => {}).map((i) => i.label)).toEqual(['One line per priority']);
+    const DEFAULT = { compact: false, showCompleted: true, completedOpen: false };
+    const items = viewOptionsSheet(DEFAULT, (p) => patches.push(p), { allFolded: false, onToggle: () => folded++ });
+    expect(items.map((i) => [i.label, !!i.selected, i.icon])).toEqual([
+      ['One line per priority', false, 'align-justify'], ['Show completed', true, 'check-circle'], ['Expand completed', false, 'list'], ['Collapse all', false, 'chevrons-up'],
+    ]);
+    items.forEach((i) => i.onPress());
+    expect([patches, folded]).toEqual([[{ compact: true }, { show_completed: false }, { completed_open: true }], 1]);
+    expect(viewOptionsSheet({ compact: true, showCompleted: true, completedOpen: true }, () => {}, { allFolded: true, onToggle: () => {} }).map((i) => [i.label, !!i.selected]))
+      .toEqual([['One line per priority', true], ['Show completed', true], ['Expand completed', true], ['Expand all', false]]);
+    expect(viewOptionsSheet({ ...DEFAULT, showCompleted: false }, () => {}).map((i) => i.label)).toEqual(['One line per priority', 'Show completed']);
+    expect([viewOffDefault(DEFAULT), viewOffDefault({ ...DEFAULT, showCompleted: false }), viewOffDefault({ ...DEFAULT, completedOpen: true })]).toEqual([false, true, true]);
   });
 
   it('Sort offers the five sorts, the current one checked, and a press on it changes nothing', () => {

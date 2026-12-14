@@ -414,12 +414,18 @@ export function faceWords({ room, filter, group, groupBare, sort, sortBare }: {
 }
 
 /** View options (web's InboxViewOptions-style menu) as a sheet: one line per priority, checked while on; Collapse all or Expand all while the list draws headings. */
-export function viewOptionsSheet(compact: boolean, onCompact: (on: boolean) => void, folds?: { allFolded: boolean; onToggle: () => void }): SheetItem[] {
+export function viewOptionsSheet(view: ViewOptionsState, onChange: (patch: { compact?: boolean; show_completed?: boolean; completed_open?: boolean }) => void, folds?: { allFolded: boolean; onToggle: () => void }): SheetItem[] {
   return [
-    { label: 'One line per priority', icon: 'align-justify', selected: compact, onPress: () => onCompact(!compact) },
+    { label: 'One line per priority', icon: 'align-justify', selected: view.compact, onPress: () => onChange({ compact: !view.compact }) },
+    { label: 'Show completed', icon: 'check-circle', selected: view.showCompleted, onPress: () => onChange({ show_completed: !view.showCompleted }) },
+    ...(view.showCompleted ? [{ label: 'Expand completed', icon: 'list' as const, selected: view.completedOpen, onPress: () => onChange({ completed_open: !view.completedOpen }) }] : []),
     ...(folds ? [{ label: folds.allFolded ? 'Expand all' : 'Collapse all', icon: folds.allFolded ? 'chevrons-down' as const : 'chevrons-up' as const, onPress: folds.onToggle }] : []),
   ];
 }
+
+/** What View options reads of the view (hooks/usePriorityList PrioritiesViewPrefs), and whether it is off its default (the face's dot). */
+export type ViewOptionsState = { compact: boolean; showCompleted: boolean; completedOpen: boolean };
+export const viewOffDefault = (v: ViewOptionsState): boolean => v.compact || !v.showCompleted || v.completedOpen;
 
 /** Sort as a picker sheet, like Group by: the five sorts, the current one checked. */
 export function sortSheet(value: PrioritySort, choose: (s: PrioritySort) => void): SheetItem[] {

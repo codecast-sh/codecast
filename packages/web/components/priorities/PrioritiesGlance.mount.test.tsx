@@ -314,6 +314,41 @@ test("Collapse all (in View options) folds every heading drawn; Expand all opens
   }
 }, 60_000);
 
+test("View options: Expand completed opens every Completed entry (a chevron still folds one), Show completed off drops the timeline and its stops", async () => {
+  const done = row(4, "Fix laptop load", null, [task("ct-43", "Faster boot", "open", "low")], { status: "done", done_at: Date.now() - 3_600_000 });
+  const p = await page([...ROWS, done]);
+  const c = p.container;
+  const entryItems = () => c.querySelectorAll('[data-timeline-entry="pri-4"] [data-item]').length;
+  // A checkbox pick keeps the menu open (onSelect preventDefault), so open it only when it is closed.
+  const pick = async (sel: string) => { if (!document.querySelector("[data-compact-toggle]")) await openViewOptions(c); await click(document.querySelector(sel)); await settle(); };
+  try {
+    expect(c.querySelector("[data-priorities-view-options] [data-off-default]")).toBeNull();
+    await openViewOptions(c);
+    expect(document.querySelector("[data-show-completed]")!.getAttribute("aria-checked")).toBe("true");
+    expect(document.querySelector("[data-expand-completed]")!.getAttribute("aria-checked")).toBe("false");
+    await click(document.querySelector("[data-expand-completed]"));
+    await settle();
+    expect(pref()?.completed_open).toBe(true);
+    expect(entryItems()).toBe(1);
+    expect(c.querySelector("[data-priorities-view-options] [data-off-default]")).not.toBeNull();
+    await click(c.querySelector('[data-timeline-entry="pri-4"] [data-row-act="expand"]'));
+    expect(entryItems()).toBe(0);
+    await pick("[data-expand-completed]");
+    expect([pref()?.completed_open, entryItems()]).toEqual([false, 0]);
+    await pick("[data-expand-completed]");
+    expect(entryItems()).toBe(1);
+    await pick("[data-show-completed]");
+    expect(pref()?.show_completed).toBe(false);
+    expect(c.querySelector("[data-timeline-entry]")).toBeNull();
+    expect(document.querySelector("[data-expand-completed]")).toBeNull();
+    await press("Escape");
+    for (let i = 0; i < 12; i++) await press("j");
+    expect(focusedKeys(c)[0]).not.toMatch(/pri-4/);
+  } finally {
+    await p.unmount();
+  }
+}, 60_000);
+
 test("no heading drawn: no Collapse all", async () => {
   const p = await page([MINE_1, MINE_2]);
   try {

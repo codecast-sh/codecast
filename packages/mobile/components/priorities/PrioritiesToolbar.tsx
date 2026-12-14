@@ -7,7 +7,8 @@
 // among them while the page holds more than one. Group and
 // Sort are faces of their own (an icon, the choice's short name, a chevron)
 // opening picker sheets. On the right, Search opens a field across the row,
-// and View options (a sheet) holds one line per priority and Collapse all;
+// and View options (a sheet) holds one line per priority, Show completed,
+// Expand completed and Collapse all;
 // its dot says one line per priority is on. When the row runs short, Group's
 // name goes first, then Sort's, and the Filter face truncates last, measured
 // (lib/prioritiesList faceWords). Every press is 44pt. Which controls show is
@@ -30,7 +31,7 @@ import { workspaceMarkOf } from '@codecast/web/store/priorityOrder';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import type { PrioritiesViewPatch, PrioritiesViewPrefs, PriorityFiltersState } from '@/hooks/usePriorityList';
 import { TEAM_ICON_EMOJI } from '@/lib/teamIconEmoji';
-import { CLEAR_ALL_FILTERS, faceWords, filterSheetSections, groupBySheet, sortSheet, viewOptionsSheet, type FilterSheetRow } from '@/lib/prioritiesList';
+import { CLEAR_ALL_FILTERS, faceWords, filterSheetSections, groupBySheet, sortSheet, viewOffDefault, viewOptionsSheet, type FilterSheetRow } from '@/lib/prioritiesList';
 import { showActionSheet, shownPopup, usePopups } from '@/lib/popups';
 import { BottomSheet } from '@/components/BottomSheet';
 import { SessionStatusMark, TaskStatusMark } from '@/components/marks';
@@ -121,7 +122,7 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   const words = useFaceWords(terms, groupBy, sort, controls.showGroupBy);
   const pickGroupBy = () => showActionSheet('Group by', groupBySheet(controls.groupByOptions, groupBy, (g) => onChange({ group_by: g })));
   const pickSort = () => showActionSheet('Sort', sortSheet(sort, (s) => set({ sort: s })));
-  const pickView = () => showActionSheet('View options', viewOptionsSheet(view.compact, (compact) => onChange({ compact }), folds));
+  const pickView = () => showActionSheet('View options', viewOptionsSheet(view, onChange, folds));
   return (
     <RNView testID="priorities-toolbar">
       <RNView style={styles.bar} onLayout={words.onBar}>
@@ -150,7 +151,7 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
             />
             <RNView style={styles.right}>
               <IconButton icon="search" onPress={() => setSearching(true)} label="Search priorities" testID="priorities-search-open" />
-              <IconButton icon="sliders" onPress={pickView} label="View options" open={sheet === 'View options'} dot={view.compact} testID="priorities-view-options" />
+              <IconButton icon="sliders" onPress={pickView} label="View options" open={sheet === 'View options'} dot={viewOffDefault(view)} testID="priorities-view-options" />
             </RNView>
           </>
         )}
