@@ -4,14 +4,15 @@
 // roles, teammates, Everyone on the team, the staged changes as chips, Cancel and
 // Save. Save sends the whole change in the one store action
 // (applySessionOwners), which paints it at once. A viewer who may not edit
-// reads the owners and may only add themselves.
+// reads the owners and may only add themselves. A role's own session lists
+// whom the role reports to: a tap moves the role there at once (`seat`).
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import * as Haptics from 'expo-haptics';
 import { Text, TextInput } from '@/components/Themed';
 import { themedStyles, useTheme } from '@/constants/Theme';
 import type { SessionOwnersChange } from '@codecast/web/store/sessionOwnersSlice';
-import { useOwnersMenu, type OwnerMenuRow } from '@codecast/web/hooks/useOwnersMenu';
+import { useOwnersMenu, type OwnerCandidate, type OwnerMenuRow } from '@codecast/web/hooks/useOwnersMenu';
 import { roleOwnerOf, type SessionOwnersView } from '@codecast/web/hooks/useSessionOwners';
 import { OwnerFace, ParentSessionFace, PersonFace, TeamFace } from './OwnerFace';
 import { applyOwnersWithUndo } from '@/lib/ownersGestures';
@@ -46,6 +47,13 @@ export function OwnersSheetBody({ conversationId, view, onClose }: {
     m.setTeamOwned(false).then(() => showNotice("It's yours now"), (e) => showNotice(humanizeConvexError(e, 'Could not take ownership')));
     onClose();
   };
+  /** A candidate tapped: staged, or on a role's own session the role moves now. */
+  const pick = (c: OwnerCandidate) => {
+    tap();
+    if (!m.seat) { m.add(c); return; }
+    m.moveSeat(c).then((line) => { if (line) showNotice(line); }, () => {});
+    onClose();
+  };
   const addMe = () => {
     if (!m.meId) return;
     tap();
@@ -60,7 +68,7 @@ export function OwnersSheetBody({ conversationId, view, onClose }: {
         <Text style={styles.rowLabel} numberOfLines={1}>{r.name}</Text>
         <Text style={styles.rowHint} numberOfLines={1}>{r.sub}</Text>
       </View>
-      {!m.readOnly && !(r.kind === 'team' && !r.onRemove) && (
+      {!m.readOnly && !m.seat && !(r.kind === 'team' && !r.onRemove) && (
         <TouchableOpacity
           style={[styles.iconButton, !r.onRemove && { opacity: 0.3 }]}
           disabled={!r.onRemove}
@@ -84,7 +92,7 @@ export function OwnersSheetBody({ conversationId, view, onClose }: {
 
   return (
     <View testID="owners-sheet">
-      <Text style={styles.sectionLabel}>Owners · whose inbox</Text>
+      <Text style={styles.sectionLabel}>{m.seat ? 'Reports to · whose inbox' : 'Owners · whose inbox'}</Text>
       {m.rows.map(ownerRow)}
       {m.notice ? <Text style={styles.notice} accessibilityRole="alert">{m.notice}</Text> : null}
       {/* Not created yet: the add field is there, off, until it is. */}
@@ -121,7 +129,7 @@ export function OwnersSheetBody({ conversationId, view, onClose }: {
                 <TextInput
                   value={m.query}
                   onChangeText={m.setQuery}
-                  placeholder={m.isStandingThread ? 'Add a teammate' : 'Add a role or teammate'}
+                  placeholder={m.seat ? 'Move the role to a teammate or role' : m.isStandingThread ? 'Add a teammate' : 'Add a role or teammate'}
                   placeholderTextColor={Theme.textMuted0}
                   style={styles.searchInput}
                   autoCorrect={false}
@@ -151,14 +159,14 @@ export function OwnersSheetBody({ conversationId, view, onClose }: {
             return (
               <View key={c.key}>
                 {firstOrigin && <Text style={styles.sectionLabel}>Where it came from</Text>}
-                {firstRole && <Text style={styles.sectionLabel}>{m.q || m.moreRoles ? 'Roles' : 'Suggested roles'}</Text>}
+                {firstRole && <Text style={styles.sectionLabel}>{m.q || m.moreRoles || m.seat ? 'Roles' : 'Suggested roles'}</Text>}
                 {firstTeammate && <Text style={styles.sectionLabel}>Teammates</Text>}
                 <TouchableOpacity
                   style={styles.row}
                   activeOpacity={0.6}
-                  onPress={() => { tap(); m.add(c); }}
+                  onPress={() => pick(c)}
                   accessibilityRole="button"
-                  accessibilityLabel={`Add ${name}${c.kind === 'role' ? `, @${c.role.handle}` : ''}${reason ? `, ${reason}` : ''}`}
+                  accessibilityLabel={`${m.seat ? 'Report to' : 'Add'} ${name}${c.kind === 'role' ? `, @${c.role.handle}` : ''}${reason ? `, ${reason}` : ''}`}
                   testID={`owner-candidate-${c.key}`}
                 >
                   {c.kind === 'role' ? <OwnerFace role={roleOwnerOf(c.role)} size={22} /> : c.kind === 'session' ? <ParentSessionFace sessionId={c.id} size={22} /> : <PersonFace name={c.person.name} image={c.person.image} size={22} />}
@@ -175,6 +183,7 @@ export function OwnersSheetBody({ conversationId, view, onClose }: {
           })}
           {moreRoles}
           {m.candidates.length === 0 && !m.offerTeam && !m.teamStaged && <Text style={styles.empty}>{m.q ? `Nobody called “${m.query.trim()}”` : 'Nobody else to add'}</Text>}
+          {m.seat ? null : <>
           <View style={styles.divider} />
           <View style={styles.foot}>
             <View style={styles.chips}>
@@ -199,6 +208,7 @@ export function OwnersSheetBody({ conversationId, view, onClose }: {
               <Text style={[styles.buttonText, { color: Theme.bg }]}>Save</Text>
             </TouchableOpacity>
           </View>
+          </>}
         </>
       )}
     </View>
