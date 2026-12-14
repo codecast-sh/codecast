@@ -56,7 +56,7 @@ export const isAliveIdleStatus = (s?: LiveAgentStatus): boolean =>
 
 // "waiting_to_start": the session waits in the work queue (start_queue_key) and
 // has no agent yet; the message goes in when the queue starts it.
-export type PendingBannerState = "none" | "queued" | "stuck" | "waiting_to_start";
+export type PendingBannerState = "none" | "queued" | "in_turn" | "stuck" | "waiting_to_start";
 
 export function pendingMessageCanRetry(content: string): boolean {
   return !/^(?:\[Request (?:interrupted|cancelled)|<turn_aborted>)/.test(content.trimStart());
@@ -228,14 +228,18 @@ export function pendingMessageReachedSession(messageId: string, pending?: Pendin
   return !!row && (row.status === "injected" || row.status === "delivered");
 }
 
-// - "queued": the session is booting/resuming/connecting, parked, or idle and simply
-//             hasn't taken the message yet → calm reassurance. NOT used while the agent
-//             is actively processing — that case shows nothing (see below).
-// - "stuck":  agent idle/gone past a grace and still hasn't taken the message, or a
-//             booting session still not processing past a generous boot budget, OR a
-//             kill & restart is already in flight → show the restart bar.
-// - "none":   the message already reached the session (durable delivery proof), is in a
-//             live agent's input queue, or is still within a grace window → show nothing.
+// - "queued":  the session is booting/resuming/connecting, parked, or idle and simply
+//              hasn't taken the message yet → calm reassurance.
+// - "in_turn": the agent is mid-turn, so the message waits for its next step (Claude
+//              Code takes a typed-ahead message with the next tool result, or when the
+//              turn ends). The terminal shows such a message as queued under its input
+//              box; the bubble says the same, from the moment it is sent until the agent
+//              takes it.
+// - "stuck":   agent idle/gone past a grace and still hasn't taken the message, or a
+//              booting session still not processing past a generous boot budget, OR a
+//              kill & restart is already in flight → show the restart bar.
+// - "none":    the message already reached an agent that is not mid-turn (durable
+//              delivery proof), or is still within a grace window → show nothing.
 export function pendingBannerState(
   agentStatus: LiveAgentStatus | undefined,
   opts: { retryEligible: boolean; restartInFlight: boolean; idleGraceElapsed: boolean; bootGraceElapsed: boolean; messageReachedSession: boolean; cloudPlacing?: boolean; queuedToStart?: boolean },
@@ -247,23 +251,23 @@ export function pendingBannerState(
   // non-"active" conversation, or an older CLI that doesn't report agent_status all surface
   // as undefined, which would otherwise escalate straight to the alarming kill & restart.
   // Delivery proof trumps a missing heartbeat: never alarm about a message we know arrived.
-  if (opts.messageReachedSession) return "none";
+  const midTurn = isActiveAgentStatus(agentStatus);
+  if (opts.messageReachedSession) return midTurn ? "in_turn" : "none";
   // Waiting in the work queue: no agent exists, so nothing is late and nothing
   // is delivering, and a restart would start it past the queue. However long it
   // waits, the message goes in when the queue starts the session.
   if (opts.queuedToStart) return "waiting_to_start";
   if (opts.restartInFlight) return "stuck";
+  // Agent alive and mid-turn: the daemon pastes the message into Claude Code's
+  // type-ahead box and the agent takes it at its next step. Never a kill &
+  // restart (that would discard live work), and never silence either: a bare
+  // striped bubble through a multi-minute turn read as a message that never sent.
+  if (midTurn) return "in_turn";
   if (!opts.retryEligible) return "none";
   // The session has no agent yet: a laptop is still preparing its cloud host,
   // and the placement strip above names the host, the step and the time. No
   // agent exists to kill and restart, and the message starts with it.
   if (opts.cloudPlacing) return "none";
-  // Agent alive and mid-turn: it has a live type-ahead input box, and the daemon has
-  // already pasted the message straight into Claude Code's native queue (ensureTmuxReady's
-  // busy path), so it WILL submit when the turn ends. Show nothing — the pending stripe on
-  // the bubble already signals "not yet echoed", and nagging "queued — will send when the
-  // agent finishes its turn" for a whole multi-minute turn is noise, not information.
-  if (isActiveAgentStatus(agentStatus)) return "none";
   // A live-but-still-booting session reassures rather than alarms: the daemon injects
   // the pending message and flips to "working" once the pane is ready. Only a session
   // still not processing well past a generous boot budget is genuinely stuck.

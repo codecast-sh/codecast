@@ -97,18 +97,27 @@ describe("isAliveIdleStatus", () => {
 
 describe("pendingBannerState", () => {
   test("delivery proof clears a retry banner even before the retry timer settles", () => {
-    for (const status of [undefined, "idle", "connected", "thinking"] as const) {
+    for (const status of [undefined, "idle", "connected"] as const) {
       expect(pendingBannerState(status, opts({ restartInFlight: true, messageReachedSession: true }))).toBe("none");
     }
+    expect(pendingBannerState("thinking", opts({ restartInFlight: true, messageReachedSession: true }))).toBe("in_turn");
   });
-  test("agent busy (long turn) → 'none': message is already in the agent's native queue, so no nag and no kill & restart", () => {
-    // The daemon pastes a mid-turn message straight into Claude Code's type-ahead box
-    // (ensureTmuxReady busy path); it submits when the turn ends. Nothing to show, and
-    // certainly no offer to kill the agent.
-    expect(pendingBannerState("thinking", opts())).toBe("none");
-    expect(pendingBannerState("working", opts())).toBe("none");
-    expect(pendingBannerState("compacting", opts())).toBe("none");
-    expect(pendingBannerState("permission_blocked", opts())).toBe("none");
+  test("agent mid-turn → 'in_turn' from the moment of sending: queued for its next step, never a kill & restart", () => {
+    // ct-106927: a message sent mid-turn showed only a faint stripe for the whole
+    // turn and read as stuck. The terminal shows it queued; the bubble must too,
+    // before any grace has passed (retryEligible false) and before it is typed in.
+    for (const status of ["thinking", "working", "compacting", "permission_blocked"] as const) {
+      expect(pendingBannerState(status, opts())).toBe("in_turn");
+      expect(pendingBannerState(status, opts({ retryEligible: false, idleGraceElapsed: false, bootGraceElapsed: false }))).toBe("in_turn");
+    }
+  });
+  test("typed into a mid-turn agent's input box → still 'in_turn' until the agent takes it", () => {
+    // The daemon marks the row "injected" within seconds; the agent takes it only at its
+    // next tool result or the end of the turn, which can be minutes later.
+    expect(pendingBannerState("working", opts({ messageReachedSession: true }))).toBe("in_turn");
+  });
+  test("a restart already in flight keeps its progress bar over the in-turn line", () => {
+    expect(pendingBannerState("working", opts({ restartInFlight: true }))).toBe("stuck");
   });
 
   test("within the initial send grace (not yet eligible) → nothing, even if idle", () => {

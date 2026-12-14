@@ -124,7 +124,7 @@ import { useLinkDown } from '@/hooks/useLinkDown';
 import { answerNote, conversationTitle } from '@codecast/web/components/simple/lane';
 import { useConversationApprovals, useConversationWorking } from '@codecast/web/components/simple/useLane';
 import { hideMarkerPoints } from '@codecast/web/lib/imageNotes';
-import { agentDisplayName, agentSupportsFork, contextWindowTokens, isHostedAgentType, parseDecisionAnswer, ACTIVE_AGENT_STATUSES, DECISION_ANSWER_TAG_RE, SAFETY_BLOCK_HINT, CLOUD_AGENT_ACTION_SUBTYPE, parseScheduledTask, withoutStashedRunNote, WORKER_SETTLE_WORDS, policyTeamOf, sessionEscalationCaption, stripPastedContent, stripCompactionProvenance, isPollResponsePayload, personalSettingOn, type VaultReadyMessage } from '@codecast/shared/contracts';
+import { agentDisplayName, agentSupportsFork, contextWindowTokens, isHostedAgentType, parseDecisionAnswer, ACTIVE_AGENT_STATUSES, MID_TURN_AGENT_STATUSES, DECISION_ANSWER_TAG_RE, SAFETY_BLOCK_HINT, CLOUD_AGENT_ACTION_SUBTYPE, parseScheduledTask, withoutStashedRunNote, WORKER_SETTLE_WORDS, policyTeamOf, sessionEscalationCaption, stripPastedContent, stripCompactionProvenance, isPollResponsePayload, personalSettingOn, type VaultReadyMessage } from '@codecast/shared/contracts';
 import { DELIVERY_FAILED_SUBTYPE, parseDeliveryFailedNotice } from '@codecast/shared/contracts/deliveryFailed';
 import { MarkdownContent, CodeBlockWithCopy, linkifyPlainText } from '@/components/MarkdownRenderer';
 import { waitingWords } from '@codecast/web/components/triggerCadence';
@@ -3781,7 +3781,10 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const agentStatusNow = useManagedSessionFields(conversation?._id ? String(conversation._id) : null)?.agent_status;
   // Mid-turn, or parked on a permission card that answers itself: a waiting
   // send is expected there, not stuck.
-  const agentBusy = agentStatusNow === 'working' || agentStatusNow === 'thinking' || agentStatusNow === 'compacting' || agentStatusNow === 'permission_blocked';
+  // A send waiting on a turn in progress: it goes in at the agent's next step,
+  // as the web bubble says (pendingBannerState "in_turn").
+  const agentMidTurn = !!agentStatusNow && MID_TURN_AGENT_STATUSES.has(agentStatusNow);
+  const agentBusy = agentMidTurn;
   const openTerminal = useCallback(() => {
     if (!conversation?._id) return;
     Keyboard.dismiss();
@@ -4403,7 +4406,11 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
           </RNView>
         ) : null}
         {holdReason ? <HeldSendRow reason={holdReason} /> : null}
-        {isQueued && !holdReason && (
+        {isPending && !holdReason && !hosted && agentMidTurn ? (
+          <RNView style={styles.pendingStatusRow}>
+            <RNText style={styles.pendingStatusText}>Queued · goes in at the agent's next step</RNText>
+          </RNView>
+        ) : isQueued && !holdReason && (
           <RNView style={styles.pendingStatusRow}>
             <RNText style={styles.pendingStatusText}>{hosted && linkDown ? hostedConnectionWords(linkDown, true) : 'Queued'}</RNText>
           </RNView>

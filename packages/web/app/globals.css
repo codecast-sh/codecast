@@ -1851,11 +1851,6 @@ diffs-container {
   --stripe: color-mix(in srgb, var(--sol-text) 2.75%, transparent);
 }
 
-/* Queued message: confirmed sent, waiting for sync */
-.queued-pulse {
-  border-style: dashed;
-}
-
 /* WKWebView fix: force resize cursor on panel handles */
 [data-panel-resize-handle-id] {
   cursor: col-resize !important;

@@ -187,6 +187,21 @@ function HostedStuckLine({ onRetry, sending, onCancel, cancelling }: { onRetry: 
   );
 }
 
+/** A message sent while the agent is mid-turn: it waits for the agent's next
+ *  step, as the terminal shows it queued under its input box. Cancel is
+ *  offered only before the daemon types it into the agent's input box; after
+ *  that the agent takes it whatever the server row says. The dot holds still:
+ *  a line that can stand for a whole turn must not animate. */
+function QueuedForTurnLine({ indent, onCancel, cancelling }: { indent: string; onCancel?: () => void; cancelling?: boolean }) {
+  return (
+    <div className={`flex items-center flex-wrap gap-2 mt-2 ${indent} text-xs text-sol-text-muted`} data-testid="pending-message-in-turn">
+      <span className="w-1.5 h-1.5 rounded-full bg-amber-400/70 flex-shrink-0" />
+      <span>Queued · goes in at the agent's next step</span>
+      {onCancel && <CancelPendingButton onClick={onCancel} disabled={cancelling} quiet />}
+    </div>
+  );
+}
+
 /** `quiet`: an ink hover rather than the orange one. */
 function CancelPendingButton({ onClick, disabled, quiet = false }: { onClick: () => void; disabled?: boolean; quiet?: boolean }) {
   return (
@@ -486,7 +501,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
   const gutter = bubble ? "" : "ml-8";
 
   return (
-    <div data-cc-message="user" data-cc-bubble={bubble ? "" : undefined} id={`msg-${messageId}`} className={`group relative scroll-mt-20 ${bubble ? `ml-auto w-fit max-w-[84%] mt-4 mb-2 px-3.5 py-2 rounded-[18px] rounded-br-[5px]` : `-mx-4 px-4 py-4 rounded-lg ${effectivelyCollapsed ? "mb-2" : "mb-6"}`} transition-[background-color,box-shadow,border-color] ${isHighlighted ? "ring-2 ring-sol-yellow shadow-lg message-highlight" : ""} ${shareSelectionMode ? "cursor-pointer" : ""} ${isSelectedForShare ? "bg-sol-cyan/15 border-2 border-sol-cyan ring-2 ring-sol-cyan/30" : bubble ? "bg-sol-blue/15" : "bg-sol-blue/10 border border-sol-blue/30 modern:bg-sol-bg-alt modern:border-transparent"} ${isPending ? "opacity-80 pending-stripes" : isQueued ? "opacity-90 pending-stripes queued-pulse" : ""}`} style={{ '--image-fade-bg': 'color-mix(in srgb, var(--sol-blue) 10%, var(--sol-bg))' } as React.CSSProperties} onClick={shareSelectionMode ? (() => onToggleShareSelection?.(messageId)) : undefined} onContextMenu={shareSelectionMode ? undefined : (e) => ctxMenu.open(e, undefined)}>
+    <div data-cc-message="user" data-cc-bubble={bubble ? "" : undefined} id={`msg-${messageId}`} className={`group relative scroll-mt-20 ${bubble ? `ml-auto w-fit max-w-[84%] mt-4 mb-2 px-3.5 py-2 rounded-[18px] rounded-br-[5px]` : `-mx-4 px-4 py-4 rounded-lg ${effectivelyCollapsed ? "mb-2" : "mb-6"}`} transition-[background-color,box-shadow,border-color] ${isHighlighted ? "ring-2 ring-sol-yellow shadow-lg message-highlight" : ""} ${shareSelectionMode ? "cursor-pointer" : ""} ${isSelectedForShare ? "bg-sol-cyan/15 border-2 border-sol-cyan ring-2 ring-sol-cyan/30" : bubble ? "bg-sol-blue/15" : "bg-sol-blue/10 border border-sol-blue/30 modern:bg-sol-bg-alt modern:border-transparent"} ${isPending ? "opacity-80 pending-stripes" : ""}`} style={{ '--image-fade-bg': 'color-mix(in srgb, var(--sol-blue) 10%, var(--sol-bg))' } as React.CSSProperties} onClick={shareSelectionMode ? (() => onToggleShareSelection?.(messageId)) : undefined} onContextMenu={shareSelectionMode ? undefined : (e) => ctxMenu.open(e, undefined)}>
       {rewinding && conversationId && messageUuid && (
         <RewindReview
           planId={rewinding}
@@ -724,8 +739,11 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
 
       {/* Session still coming up (cold boot / resume): the daemon injects the message
           and flips to "working" once the pane is ready, so reassure rather than alarm.
-          While the agent is actively processing we show nothing — the message is already
-          sitting in its native input queue (see pendingBannerState). */}
+          While the agent is mid-turn the bubble says it is queued for the agent's next
+          step, both before and after the daemon types it in (see pendingBannerState). */}
+      {isPending && !holdReason && messageReachedSession && bannerState === "in_turn" && !hostedConversation && (
+        <QueuedForTurnLine indent={indent} />
+      )}
       {/* The daemon said why it is holding the message: say that, not "stuck".
           Restarting cannot fix it; the message goes out once the cause clears. */}
       {isPending && holdReason && (
@@ -754,6 +772,9 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
           <span>Waiting to start · <Link href="/resources#queue" onClick={(e) => e.stopPropagation()} className="underline decoration-sol-text-dim/50 underline-offset-2 hover:decoration-current">{queuedWords(queuedPlace)}</Link></span>
           <CancelPendingButton onClick={handleCancelPending} disabled={cancelState !== "idle"} />
         </div>
+      )}
+      {bannerState === "in_turn" && !hostedConversation && (
+        <QueuedForTurnLine indent={indent} onCancel={handleCancelPending} cancelling={cancelState !== "idle"} />
       )}
       {/* A hosted conversation says its wait once, in the composer's status line. */}
       {bannerState === "queued" && !hostedConversation && (
