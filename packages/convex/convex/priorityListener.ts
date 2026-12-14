@@ -44,6 +44,8 @@ const passRun = (internal as any).priorityPassRun;
 type Priority = Doc<"priorities">;
 type Counts = { created: number; updated: number; merged: number; mapped_sessions: number };
 const NO_COUNTS: Counts = { created: 0, updated: 0, merged: 0, mapped_sessions: 0 };
+/** The most of a reply's drops its run row keeps. */
+const DROPPED_KEPT = 30;
 
 export type ListenResult = { status: "ok" | "error" | "skipped"; reason?: string; cost_usd?: number; dropped?: string[] };
 
@@ -154,7 +156,7 @@ export const applyListen = internalMutation({
     const dropped = [...args.dropped];
     const now = Date.now();
     const settle = async (status: "ok" | "skipped", counts: Counts, error?: string) =>
-      ctx.db.patch(args.run_id, { status, counts, cost_usd: args.cost_usd, finished_at: Date.now(), ...(error ? { error } : {}) });
+      ctx.db.patch(args.run_id, { status, counts, cost_usd: args.cost_usd, finished_at: Date.now(), ...(error ? { error } : {}), ...(dropped.length ? { dropped: dropped.slice(0, DROPPED_KEPT).map((d) => d.slice(0, 300)) } : {}) });
     if (!(await inRollout(ctx, user_id, workspace))) {
       await settle("skipped", NO_COUNTS, "the listener is off for this person now");
       return { counts: NO_COUNTS, dropped };

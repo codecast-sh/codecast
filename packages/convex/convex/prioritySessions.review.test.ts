@@ -3,7 +3,7 @@
 // sessions, the migration chain runs only during a migration, adopt refuses
 // another priority's session. Synthetic data only.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import { killConversation } from "./conversations";
 import { deleteSessionAsOwner } from "./sessionDelete";
 import { insertPriorityNote } from "./lib/priorityNotes";
@@ -169,6 +169,16 @@ describe("the migration chain runs only during a migration", () => {
   });
 });
 
+describe("an ordinary session delete", () => {
+  test("takes the notes the session told a priority, as a regulated delete does", async () => {
+    const w = await world();
+    const note = await w.t.run((ctx: any) => insertPriorityNote(ctx, { priority_id: w.p1, text: "done means beta out", wake: false, source: { kind: "session", conversation_id: w.adaConv } }));
+    await w.t.run((ctx: any) => deleteSessionAsOwner(ctx, w.ada, w.adaConv));
+    await w.t.mutation((internal as any).sessionDelete.purgeConversationRows, { conversation_id: String(w.adaConv) });
+    expect(await w.get(note)).toBeNull();
+  });
+});
+
 describe("adoptPrioritySession", () => {
   const adopt = (w: W, conversation: string) => w.t.mutation(ps.adoptPrioritySession, { priority: "pri-1", conversation, apply: true });
 
@@ -199,6 +209,20 @@ describe("show's unread notes", () => {
     expect(out.notes_since).toHaveLength(50);
     expect(out.notes_since[0].text).toBe("note 0");
     expect(out.notes_more).toBe(2);
+  });
+
+  test("a cap falling inside notes told at one time shows the whole group, so marking them read skips none", async () => {
+    const w = await world();
+    await w.seat(w.p1, "jx7pri1");
+    const out: any = await w.t.run(async (ctx: any) => {
+      for (let i = 0; i < 48; i++) await insertPriorityNote(ctx, { priority_id: w.p1, text: `note ${i}`, wake: false, source: { kind: "settle" }, now: NOW + i });
+      for (let i = 0; i < 4; i++) await insertPriorityNote(ctx, { priority_id: w.p1, text: `told together ${i}`, wake: false, source: { kind: "settle" }, now: NOW + 100 });
+      await insertPriorityNote(ctx, { priority_id: w.p1, text: "later", wake: false, source: { kind: "settle" }, now: NOW + 200 });
+      return sessionFieldsFor(ctx, await ctx.db.get(w.p1), Date.now());
+    });
+    expect(out.notes_since).toHaveLength(52);
+    expect(out.notes_since.filter((n: any) => n.text.startsWith("told together"))).toHaveLength(4);
+    expect(out.notes_more).toBe(1);
   });
 });
 
@@ -231,6 +255,23 @@ describe("the stash and kill guard", () => {
     expect((await w.get(asking)).inbox_dismissed_at).toBeUndefined();
     await hide("jx7wrk2", "uuid-jx7wrk1");
     expect((await w.get(await w.t.run(async (ctx: any) => (await ctx.db.query("conversations").filter((q: any) => q.eq(q.field("short_id"), "jx7wrk2")).first())._id))).inbox_dismissed_at).toBeDefined();
+  });
+
+  test("says nothing of a session in another team: the answer is the ordinary not-found", async () => {
+    const w = await world();
+    await w.seat(w.p1, "jx7pri1");
+    const parked = Date.now() - 10 * 60_000;
+    await w.t.run(async (ctx: any) => {
+      const cy = await ctx.db.insert("users", { name: "Cy" });
+      const other = await ctx.db.insert("teams", { name: "Other", created_at: NOW });
+      await ctx.db.insert("team_memberships", { user_id: cy, team_id: other, role: "member", joined_at: 1 });
+      await ctx.db.insert("conversations", {
+        user_id: cy, team_id: other, agent_type: "claude_code", session_id: "uuid-jx7far1", short_id: "jx7far1", title: "far", started_at: parked, updated_at: parked,
+        message_count: 3, status: "active", is_private: false, team_visibility: "full", last_message_role: "assistant", thread_state_status: "blocked", thread_state_at: parked,
+      });
+    });
+    await expect(w.t.mutation((api as any).conversations.cliSetSessionVisibility, { api_token: ADA, session: "jx7far1", action: "kill", from_session: "uuid-jx7pri1" }))
+      .rejects.toThrow('No session found for "jx7far1"');
   });
 });
 

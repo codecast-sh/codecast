@@ -52,15 +52,18 @@ export async function insertPriorityNote(
   });
 }
 
-/** A priority's notes written after `since` (all when omitted), oldest first, at most `limit` (the oldest of them when there are more, so a reader marking what it was shown read never skips one). */
+/** A priority's notes written after `since` (all when omitted), or at exactly `at`, oldest first, at most `limit` (the oldest of them when there are more, so a reader marking what it was shown read never skips one). */
 export async function listPriorityNotes(
   ctx: { db: any },
   priorityId: Id<"priorities">,
-  opts: { since?: number; limit?: number } = {},
+  opts: { since?: number; at?: number; limit?: number } = {},
 ): Promise<PriorityNote[]> {
   const rows: PriorityNote[] = await ctx.db
     .query("priority_notes")
-    .withIndex("by_priority_created", (q: any) => (opts.since != null ? q.eq("priority_id", priorityId).gt("created_at", opts.since) : q.eq("priority_id", priorityId)))
+    .withIndex("by_priority_created", (q: any) => {
+      const mine = q.eq("priority_id", priorityId);
+      return opts.at != null ? mine.eq("created_at", opts.at) : opts.since != null ? mine.gt("created_at", opts.since) : mine;
+    })
     .take(opts.limit ?? 100);
   return rows;
 }

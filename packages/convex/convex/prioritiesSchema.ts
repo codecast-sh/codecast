@@ -170,6 +170,8 @@ export const priorityTables = {
     catch_up: v.optional(v.boolean()),
     /** A call listener's run: the call it listened to. One per call and person, however often the call's summary lands. */
     transcript_id: v.optional(v.id("transcripts")),
+    /** A call listener's run: what of its reply was not written, and why (lib/priorityListener parseListenerOutput, applyListen). */
+    dropped: v.optional(v.array(v.string())),
   })
     .index("by_user_workspace_started", ["user_id", "workspace", "started_at"])
     // Whether the listener already ran on a call for a person (priorityListener reserveListen).

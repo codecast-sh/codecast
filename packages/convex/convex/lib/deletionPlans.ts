@@ -84,8 +84,8 @@ function plans() {
     },
   };
   const conversationRows: PurgeNode[] = [
-    ...CONVERSATION_ROW_TABLES.map(([table, index]): PurgeNode =>
-      under(table, index, "conversation_id", {
+    ...CONVERSATION_ROW_TABLES.map(([table, index, field = "conversation_id"]): PurgeNode =>
+      under(table, index, field, {
         ...(HEAVY_TABLES.has(table) ? HEAVY : {}),
         ...(table === "messages" ? message : {}),
         before: async (ctx, row, counts) => {
@@ -115,8 +115,6 @@ function plans() {
     under("change_approvals", "by_conversation", "conversation_id"),
     // The browser tabs a session has open name their titles and URLs (browserTabs.ts).
     under("session_browser_tabs", "by_conversation", "conversation_id"),
-    // Notes it told a priority's session carry its words and a line copied from it (lib/priorityNotes).
-    under("priority_notes", "by_source_conversation", "source_conversation_id"),
     // Pages published from the session carry its content.
     { ...artifactBase, table: "artifacts", index: "by_session_conversation", field: "session_conversation_id", value: idOf },
   ];

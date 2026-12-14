@@ -16,6 +16,8 @@ export const LISTENER_MAX_TOKENS = 4_000;
 export const LISTENER_LINES = 3_000;
 /** The longest new priority title kept, in words (the prompt asks for at most 6). */
 export const START_TITLE_WORDS = 6;
+/** The most new priorities one reply starts: each starts an Opus session, which the spend cap cannot see until it has spent. */
+export const STARTS_PER_REPLY = 2;
 
 /** Prompt 3, verbatim (prompts/listener.md, the design doc's Prompts section). */
 export const PRIORITY_LISTENER_SYSTEM = `You listen to one call for one person in Codecast. Each of their priorities is a result they are driving at, and each has its own long-running session that plans and runs it. Your job: make sure every priority's session hears what was said about it, and that a new result the person takes on gets a priority of its own.
@@ -71,7 +73,18 @@ export function listenerPriorities<T extends PriorityOrderRow & { short_id: stri
   }));
 }
 
-/** The user message: the priorities, then the transcript, every line `<id> <speaker>: <text>`. */
+/**
+ * One transcript line as the listener and a priority's session read it:
+ * `<id> <speaker>: <text>`, the person's own lines marked after the speaker.
+ * Newlines are flattened and the speaker's parentheses dropped, so no line can
+ * write another line's id or the person's marker.
+ */
+export function lineOf(l: ListenerLine, person: string): string {
+  const flat = (s: string) => s.replace(/\s*[\r\n]+\s*/g, " ");
+  return `${l.id} ${flat(l.speaker).replace(/[()]/g, "")}${l.mine ? ` (${person}, the person)` : ""}: ${flat(l.text)}`;
+}
+
+/** The user message: the priorities, then the transcript, every line as lineOf writes it. */
 export function listenerPrompt(input: ListenerInput): string {
   const list = input.priorities.length
     ? input.priorities.map((p) => [
@@ -80,7 +93,7 @@ export function listenerPrompt(input: ListenerInput): string {
       `   Where it stands: ${p.standing ?? "no pinned state yet"}`,
     ].join("\n")).join("\n")
     : "(none yet)";
-  const lines = input.lines.map((l) => `${l.id} ${l.speaker}${l.mine ? ` (${input.person}, the person)` : ""}: ${l.text}`).join("\n");
+  const lines = input.lines.map((l) => lineOf(l, input.person)).join("\n");
   return `The person: ${input.person}.\n\n# Their priorities, in rank order\n\n${list}\n\n# The call ${input.call.id}, "${input.call.title}"\n\n${lines || "(no lines)"}`;
 }
 
@@ -128,7 +141,9 @@ export const startTitle = (raw: string): string => raw.trim().split(/\s+/).filte
  * a rank naming neither an input priority nor a title it starts dropped, a
  * declaration placed at 1 (Prompt 3: a declaration puts that result at 1)
  * and read as a proposal unless every line it cites is the person's own, and
- * a merge of one priority with itself dropped. `dropped` says what went.
+ * a merge of one priority with itself dropped, and a start kept only when it
+ * cites one of the person's own lines, at most STARTS_PER_REPLY of them.
+ * `dropped` says what went.
  */
 export function parseListenerOutput(json: unknown, input: ListenerInput): { output: ListenerOutput; dropped: string[] } {
   const o = (json && typeof json === "object" ? json : {}) as Record<string, unknown>;
@@ -157,7 +172,11 @@ export function parseListenerOutput(json: unknown, input: ListenerInput): { outp
     const title = startTitle(str(s?.title));
     const lines = known(s?.lines, `start "${title}"`);
     if (!title) { dropped.push("start: no title"); continue; }
-    if (lines.length) start.push({ title, lines });
+    if (!lines.length) continue;
+    // A new result is the person's to take on: a start resting only on other people's lines adds nothing to their list.
+    if (!lines.some((l) => mine.has(l))) { dropped.push(`start "${title}": cites none of the person's own lines`); continue; }
+    if (start.length >= STARTS_PER_REPLY) { dropped.push(`start "${title}": past ${STARTS_PER_REPLY} new priorities in one call`); continue; }
+    start.push({ title, lines });
   }
   const startTitles = new Set(start.map((s) => s.title.toLowerCase()));
   const rank: ListenerOutput["rank"] = [];
@@ -182,10 +201,10 @@ export function parseListenerOutput(json: unknown, input: ListenerInput): { outp
   return { output: { route, start, rank, merge }, dropped };
 }
 
-/** The passages of `lines`, in transcript order, each `<id> <speaker>: <text>`: what a note or a new session reads. */
-export function passagesOf(lineIds: readonly string[], input: Pick<ListenerInput, "lines">): string {
+/** The passages of `lines`, in transcript order, each as lineOf writes it (the person's own marked): what a note or a new session reads. */
+export function passagesOf(lineIds: readonly string[], input: Pick<ListenerInput, "lines" | "person">): string {
   const want = new Set(lineIds);
-  return input.lines.filter((l) => want.has(l.id)).map((l) => `${l.id} ${l.speaker}: ${l.text}`).join("\n");
+  return input.lines.filter((l) => want.has(l.id)).map((l) => lineOf(l, input.person)).join("\n");
 }
 
 /** A row of the person's order as the rank rule reads it. */
