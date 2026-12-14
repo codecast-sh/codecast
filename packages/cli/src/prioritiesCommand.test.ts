@@ -203,6 +203,26 @@ describe("cast priorities on the wire", () => {
     expect(h.logs.slice(0, 2)).toEqual(["ok note on pri-3; started its session jx7pri1", "ok note on pri-3, woke its session; started its session jx7pri1"]);
   });
 
+  test("tell and done --at refuse without exact evidence of the calling session, rather than guess it from recent session files", async () => {
+    clearWorkspaceCache();
+    h.callingSession = undefined;
+    await expect(h.run("tell", "pri-3", "ten people")).rejects.toThrow(/exit 1/);
+    await expect(h.run("done", "pri-3", "--at", "2026-12-20")).rejects.toThrow(/exit 1/);
+    expect(h.calls).toEqual([]);
+    expect(h.out()).toContain("could not tell which session this is");
+  });
+
+  test("show from a session marks the notes it was shown as read, up to the newest", async () => {
+    clearWorkspaceCache();
+    const note = (text: string, created_at: number) => ({ source_kind: "settle", text, wake: false, created_at });
+    h.answer = (p) => (p === "/cli/priorities/show" ? { ...row({}), other_sessions: [], corrections: [], shipped_sessions: [], notes_since: [note("a", 5), note("b", 9)] } : { marked: true });
+    await h.run("show", "pri-1", "--json");
+    expect(h.calls.map((c) => [c.path, c.body])).toEqual([
+      ["/cli/priorities/show", { short_id: "pri-1" }],
+      ["/cli/priorities/notes-seen", { short_id: "pri-1", seen_at: 9, conversation_id: "s1" }],
+    ]);
+  });
+
   test("the person's controls post what they name", async () => {
     clearWorkspaceCache();
     h.answer = (p, body) => (p === "/cli/teams" ? roster : p === "/cli/priorities/run" ? { scheduled: ["team:t1"], note: "A pass is running." } : row({ short_id: body.short_id, rank: body.to ?? 1 }));
