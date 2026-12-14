@@ -83,7 +83,7 @@ function Btn({ on, title, onClick, children, wide, shortcut }: { on?: boolean; t
 
 function Menu({ trigger, title, children, on }: { trigger: ReactNode; title: string; children: ReactNode; on?: boolean }) {
   return (
-    <DropdownMenu modal={false}>
+    <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button type="button" title={title} aria-label={title} className={`sheet-fbtn is-menu ${on ? "is-on" : ""}`} onMouseDown={(e) => e.preventDefault()}>
           {trigger}

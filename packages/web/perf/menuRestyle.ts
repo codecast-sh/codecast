@@ -113,6 +113,18 @@ try {
   await sleep(500);
 
   for (const menu of MENUS) {
+    // Not modal, the pointer resting on the trigger reaches it: its tooltip
+    // must stay shut, or the first Escape closes the tooltip, not the menu.
+    // First, while the trigger has never been hovered: ShortcutTooltip opens
+    // its first label on a timer of its own.
+    await click(menu.trigger);
+    await sleep(600);
+    for (const type of ["rawKeyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await sleep(300);
+    const dismissed = !(await evaluate("!!document.querySelector('[role=menu]')")) && await evaluate(`!!document.activeElement?.closest(${JSON.stringify(menu.trigger)})`);
+    console.log(`${dismissed ? "pass" : "FAIL"}  ${menu.name}, Escape: one press closes the menu and focus returns to its trigger`);
+    if (!dismissed) { failures.push(`${menu.name}, Escape`); await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }); }
+    await sleep(300);
     const open = await restyles(() => click(menu.trigger));
     if (!(await evaluate("!!document.querySelector('[role=menu]')"))) throw new Error(`${menu.name}: the press did not open the menu`);
     const pick = await restyles(() => click("[role=menu] [role=menuitem]"));
@@ -132,6 +144,6 @@ try {
   rmSync(out, { recursive: true, force: true });
 }
 if (failures.length) {
-  console.log(`\n${failures.length} step(s) restyled the whole page: ${failures.join("; ")}`);
+  console.log(`\n${failures.length} step(s) failed: ${failures.join("; ")}`);
   process.exit(1);
 }

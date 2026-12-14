@@ -30,7 +30,7 @@ export function NewDocMenu({ children }: { children: ReactElement }) {
     </DropdownMenuItem>
   );
   return (
-    <DropdownMenu open={open} onOpenChange={setOpen} modal={false}>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"

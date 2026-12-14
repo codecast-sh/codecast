@@ -8,7 +8,25 @@ const TooltipProvider = TooltipPrimitive.Provider
 
 const Tooltip = TooltipPrimitive.Root
 
-const TooltipTrigger = TooltipPrimitive.Trigger
+/** A trigger whose menu or popover is showing (Radix marks it aria-expanded): its label would sit over what it opened. */
+export const triggerHasMenuOpen = (el: Element | null) => el?.getAttribute("aria-expanded") === "true"
+
+// Held shut while the trigger's own menu is open (ct-111087). Menus are not
+// modal, so the pointer resting on the trigger still reaches it, and Radix
+// would open the label over the menu, where the first Escape closed the label
+// instead of the menu. Default-preventing the event skips Radix's handler.
+const TooltipTrigger = React.forwardRef<
+  React.ElementRef<typeof TooltipPrimitive.Trigger>,
+  React.ComponentPropsWithoutRef<typeof TooltipPrimitive.Trigger>
+>(({ onPointerMove, onFocus, ...props }, ref) => (
+  <TooltipPrimitive.Trigger
+    ref={ref}
+    onPointerMove={(e) => { onPointerMove?.(e); if (triggerHasMenuOpen(e.currentTarget)) e.preventDefault() }}
+    onFocus={(e) => { onFocus?.(e); if (triggerHasMenuOpen(e.currentTarget)) e.preventDefault() }}
+    {...props}
+  />
+))
+TooltipTrigger.displayName = TooltipPrimitive.Trigger.displayName
 
 const TooltipContent = React.forwardRef<
   React.ElementRef<typeof TooltipPrimitive.Content>,
