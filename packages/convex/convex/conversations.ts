@@ -4865,7 +4865,7 @@ export const searchForCLI = query({
       }
       return {
         total_matches: 0,
-        conversations,
+        conversations: await withDistinctShortIds(ctx, conversations),
         search_scope: projectPath || "global",
         titles_only: true,
         ...(partial ? { partial } : {}),
@@ -5107,7 +5107,10 @@ export const searchForCLI = query({
       args.start_time !== undefined && args.start_time < Date.now() - MIRROR_WINDOW_MS;
     return {
       total_matches: totalMatches,
-      conversations: [...results, ...windowTitleRows].slice(0, limit),
+      // Each row carries the ref that reaches it, as the feed's do: agents copy
+      // a hit's id into `cast send`, and a shared short id sent jx7fqs8's
+      // heads-up for the Desk lead (jx74a65t) to an old subagent (jx74a653).
+      conversations: await withDistinctShortIds(ctx, [...results, ...windowTitleRows].slice(0, limit)),
       search_scope: projectPath || "global",
       // Tells the CLI to explain that content matches can't reach the
       // requested window, so title hits are the reliable signal there.
@@ -5252,7 +5255,11 @@ export async function sameShortIdPayload(
   conv: Doc<"conversations">,
 ): Promise<{ same_short_id?: Array<{ id: string; title: string; updated_at: string }> }> {
   const others = [];
-  for (const other of await otherShortIdMatches(ctx, ref, conv)) {
+  // Scan by the conversation's own short id, not the ref as typed: a ref that
+  // already picks it out (jx74a65t, or a full id) still needs the header to
+  // print that prefix, or the read hands back the shared short id that opens
+  // the other session.
+  for (const other of await otherShortIdMatches(ctx, conv.short_id ?? String(conv._id).slice(0, 7), conv)) {
     if (!(await canOwnerOrTeamAccess(ctx, userId, other))) continue;
     others.push({
       id: String(other._id),
