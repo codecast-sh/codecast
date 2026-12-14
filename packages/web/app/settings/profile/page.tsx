@@ -10,7 +10,7 @@ import {
 import { api } from "@codecast/convex/convex/_generated/api";
 import { personalSettingOn } from "@codecast/shared/contracts";
 import { SUPPORTED_LOCALES, type AppLocale } from "@codecast/shared/i18n";
-import { useI18n } from "../../../hooks/useI18n";
+import { useI18n, useT } from "../../../hooks/useI18n";
 import { Input } from "../../../components/ui/input";
 import { Button } from "../../../components/ui/button";
 import { Textarea } from "../../../components/ui/textarea";
@@ -46,6 +46,7 @@ export default function ProfilePage() {
  *  the old form showed placeholders, cleared itself on save, and echoed the
  *  real value only as hint text below each input. */
 function ProfileSection({ user }: { user: any }) {
+  const t = useT();
   const updateMyProfile = useInboxStore((s) => s.updateMyProfile);
   const [form, setForm] = useState({
     name: user.name ?? "", bio: user.bio ?? "", title: user.title ?? "",
@@ -71,38 +72,39 @@ function ProfileSection({ user }: { user: any }) {
       status: form.status as "available" | "busy" | "away",
       timezone: form.timezone,
     });
-    toast.success("Profile saved");
+    toast.success(t("Profile saved"));
   };
 
+  const identity = `${user.email}${user.github_username ? ` · @${user.github_username}` : ""}`;
   const inputClass = "bg-sol-bg border-sol-border text-sol-text";
   return (
-    <SettingsSection title="Profile" icon={User} description="How you appear to your team.">
+    <SettingsSection title={t("Profile")} icon={User} description={t("How you appear to your team.")}>
       <div className="grid grid-cols-1 sm:grid-cols-2 sm:divide-x divide-sol-border/40">
-        <SettingsField label="Display name" htmlFor="name">
-          <Input id="name" value={form.name} onChange={(e) => set("name")(e.target.value)} placeholder="Your name" className={inputClass} />
+        <SettingsField label={t("Display name")} htmlFor="name">
+          <Input id="name" value={form.name} onChange={(e) => set("name")(e.target.value)} placeholder={t("Your name")} className={inputClass} />
         </SettingsField>
-        <SettingsField label="Title / role" htmlFor="title">
-          <Input id="title" value={form.title} onChange={(e) => set("title")(e.target.value)} placeholder="e.g. Senior Developer" className={inputClass} />
+        <SettingsField label={t("Title / role")} htmlFor="title">
+          <Input id="title" value={form.title} onChange={(e) => set("title")(e.target.value)} placeholder={t("e.g. Senior Developer")} className={inputClass} />
         </SettingsField>
       </div>
-      <SettingsField label="Bio" htmlFor="bio">
-        <Textarea id="bio" rows={2} value={form.bio} onChange={(e) => set("bio")(e.target.value)} placeholder="A line about yourself" className={inputClass} />
+      <SettingsField label={t("Bio")} htmlFor="bio">
+        <Textarea id="bio" rows={2} value={form.bio} onChange={(e) => set("bio")(e.target.value)} placeholder={t("A line about yourself")} className={inputClass} />
       </SettingsField>
       <div className="grid grid-cols-1 sm:grid-cols-2 sm:divide-x divide-sol-border/40">
-        <SettingsField label="Status" htmlFor="status">
+        <SettingsField label={t("Status")} htmlFor="status">
           {/* Sized to sit beside the Input fields: same height, text size and surface. */}
           <SelectBox id="status" value={form.status} onChange={(e) => set("status")(e.target.value)} wrapperClassName="w-full" className="h-9 rounded-md bg-sol-bg text-sm">
-            <option value="available">Available</option>
-            <option value="busy">Busy</option>
-            <option value="away">Away</option>
+            <option value="available">{t("Available")}</option>
+            <option value="busy">{t("Busy")}</option>
+            <option value="away">{t("Away")}</option>
           </SelectBox>
         </SettingsField>
-        <SettingsField label="Timezone" htmlFor="timezone">
-          <Input id="timezone" value={form.timezone} onChange={(e) => set("timezone")(e.target.value)} placeholder="e.g. America/Los_Angeles" className={inputClass} />
+        <SettingsField label={t("Timezone")} htmlFor="timezone">
+          <Input id="timezone" value={form.timezone} onChange={(e) => set("timezone")(e.target.value)} placeholder={t("e.g. America/Los_Angeles")} className={inputClass} />
         </SettingsField>
       </div>
       <SettingsRow
-        label={<span className="text-xs text-sol-text-muted">Signed in as {user.email}{user.github_username ? ` · @${user.github_username}` : ""}</span>}
+        label={<span className="text-xs text-sol-text-muted">{t("Signed in as {identity}", { identity })}</span>}
       >
         <Button
           size="sm"
@@ -110,7 +112,7 @@ function ProfileSection({ user }: { user: any }) {
           disabled={!dirty}
           variant="cyan"
         >
-          Save changes
+          {t("Save changes")}
         </Button>
       </SettingsRow>
     </SettingsSection>
@@ -123,14 +125,14 @@ function AppearanceSection() {
   const { theme, toggleTheme, visualStyle, setVisualStyle } = useTheme();
   const { locale, setLocale, t } = useI18n();
   const options = ([
-    { value: "modern", label: "Modern", description: <StyleOptionPreview variant="modern" caption="Sans type, grouped navigation, one page header" /> },
-    { value: "classic", label: "Mono", description: <StyleOptionPreview variant="classic" caption="Monospace, compact, information-dense" /> },
-    { value: "minimal", label: "Minimal", description: <StyleOptionPreview variant="minimal" caption="Neutral, spacious, reading-first" /> },
+    { value: "modern", label: t("Modern"), description: <StyleOptionPreview variant="modern" caption={t("Sans type, grouped navigation, one page header")} /> },
+    { value: "classic", label: t("Mono"), description: <StyleOptionPreview variant="classic" caption={t("Monospace, compact, information-dense")} /> },
+    { value: "minimal", label: t("Minimal"), description: <StyleOptionPreview variant="minimal" caption={t("Neutral, spacious, reading-first")} /> },
   ] satisfies Array<{ value: VisualStyle; label: string; description: ReactNode }>);
   return (
-    <SettingsSection title="Appearance" icon={Palette} description="Choose the visual language for every Codecast surface.">
-      <SettingsRow label={<label htmlFor="dark-mode">Dark mode</label>} description="Applies to all your windows and popups, on every device.">
-        <Switch id="dark-mode" checked={theme === "dark"} onCheckedChange={toggleTheme} aria-label="Dark mode" />
+    <SettingsSection title={t("Appearance")} icon={Palette} description={t("Choose the visual language for every Codecast surface.")}>
+      <SettingsRow label={<label htmlFor="dark-mode">{t("Dark mode")}</label>} description={t("Applies to all your windows and popups, on every device.")}>
+        <Switch id="dark-mode" checked={theme === "dark"} onCheckedChange={toggleTheme} aria-label={t("Dark mode")} />
       </SettingsRow>
       <SettingsRow
         label={<label htmlFor="interface-language">{t("Language")}</label>}
@@ -148,11 +150,11 @@ function AppearanceSection() {
           ))}
         </SelectBox>
       </SettingsRow>
-      <SettingsField label="Interface style">
+      <SettingsField label={t("Interface style")}>
         <SettingsOptionGroup
           value={visualStyle}
           onChange={(value) => setVisualStyle(value as VisualStyle)}
-          label="Interface style"
+          label={t("Interface style")}
           options={options}
           className="visual-style-options w-full"
         />
@@ -168,14 +170,15 @@ function AppearanceSection() {
 /** Modern's trimmed variant (inboxStore.isModernFocused), shown only under
  *  Modern. Off, Modern keeps every rail row, chip and button it has. */
 function ModernFocusedField() {
+  const t = useT();
   const on = useInboxStore((s) => s.clientState.ui?.modern_focused === true);
   const updateUI = useInboxStore((s) => s.updateClientUI);
   return (
     <SettingsRow
-      label={<label htmlFor="modern-focused">Focused</label>}
-      description="A shorter rail, one Filter menu in place of the chips, spawned workers folded under the agent that started them, one banner at a time, and no session list beside the inbox board."
+      label={<label htmlFor="modern-focused">{t("Focused")}</label>}
+      description={t("A shorter rail, one Filter menu in place of the chips, spawned workers folded under the agent that started them, one banner at a time, and no session list beside the inbox board.")}
     >
-      <Switch id="modern-focused" checked={on} onCheckedChange={(v) => updateUI({ modern_focused: v })} aria-label="Modern focused" />
+      <Switch id="modern-focused" checked={on} onCheckedChange={(v) => updateUI({ modern_focused: v })} aria-label={t("Modern focused")} />
     </SettingsRow>
   );
 }
@@ -183,22 +186,24 @@ function ModernFocusedField() {
 /** Modern's Experimental switch (useIsModernExperimental), shown only
  *  under Modern: what is being tried before it becomes Modern's own. */
 function ModernExperimentalField() {
+  const t = useT();
   const on = useInboxStore((s) => s.clientState.ui?.modern_experimental === true);
   const updateUI = useInboxStore((s) => s.updateClientUI);
   return (
     <SettingsRow
-      label={<label htmlFor="modern-experimental">Experimental</label>}
-      description="One-press starts for each workspace in the rail, and a start row in the new-session composer that switches workspace, saves a start as that workspace's default and follows the workspace your prompt names."
+      label={<label htmlFor="modern-experimental">{t("Experimental")}</label>}
+      description={t("One-press starts for each workspace in the rail, and a start row in the new-session composer that switches workspace, saves a start as that workspace's default and follows the workspace your prompt names.")}
     >
-      <Switch id="modern-experimental" checked={on} onCheckedChange={(v) => updateUI({ modern_experimental: v })} aria-label="Modern experimental" />
+      <Switch id="modern-experimental" checked={on} onCheckedChange={(v) => updateUI({ modern_experimental: v })} aria-label={t("Modern experimental")} />
     </SettingsRow>
   );
 }
 
 /** The color theme, over either style: codecast's own, then any a mod adds. */
 function ColorThemeField() {
+  const t = useT();
   return (
-    <SettingsField label="Color theme">
+    <SettingsField label={t("Color theme")}>
       <ThemePicker />
     </SettingsField>
   );
@@ -209,14 +214,15 @@ function ColorThemeField() {
  *  painted by the same stylesheet variable the conversation uses, so what you
  *  pick here is what you read there. */
 function BubbleColorField() {
+  const t = useT();
   const stored = useInboxStore((s) => s.clientState?.ui?.user_bubble_color);
   const updateUI = useInboxStore((s) => s.updateClientUI);
   const custom = isCustomBubbleColor(stored);
   const activePreset = custom ? null : (BUBBLE_PRESETS.find((p) => p.id === stored)?.id ?? DEFAULT_BUBBLE_PRESET);
   return (
-    <SettingsField label="Your message color" hint="The bubble behind the messages you send. It follows you to every device.">
+    <SettingsField label={t("Your message color")} hint={t("The bubble behind the messages you send. It follows you to every device.")}>
       <div className="cc-bubble-scope flex flex-wrap items-center gap-x-5 gap-y-3">
-        <div role="radiogroup" aria-label="Your message color" className="flex items-center gap-2">
+        <div role="radiogroup" aria-label={t("Your message color")} className="flex items-center gap-2">
           {BUBBLE_PRESETS.map((p) => (
             <button
               key={p.id}
@@ -230,8 +236,8 @@ function BubbleColorField() {
               style={{ "--swatch": p.hue } as CSSProperties}
             />
           ))}
-          <label className="cc-bubble-swatch cc-bubble-swatch--custom" data-checked={custom ? "" : undefined} title="Custom color" style={custom ? ({ "--swatch": resolveBubbleHue(stored) } as CSSProperties) : undefined}>
-            <span className="sr-only">Custom color</span>
+          <label className="cc-bubble-swatch cc-bubble-swatch--custom" data-checked={custom ? "" : undefined} title={t("Custom color")} style={custom ? ({ "--swatch": resolveBubbleHue(stored) } as CSSProperties) : undefined}>
+            <span className="sr-only">{t("Custom color")}</span>
             {/* A color well fires `input` for every pixel of a drag and `change`
                 once when it closes. The drag previews on this field alone
                 (.cc-bubble-scope mixes its own fill), so a pick that is
@@ -256,7 +262,7 @@ function BubbleColorField() {
             />
           </label>
         </div>
-        <span aria-hidden className="cc-bubble-sample">Sounds good, ship it</span>
+        <span aria-hidden className="cc-bubble-sample">{t("Sounds good, ship it")}</span>
       </div>
     </SettingsField>
   );
@@ -310,40 +316,45 @@ function resolveComposerSuggestions(ui: ClientUI | undefined, teams: TeamsWithFe
 }
 
 function InterfaceSection() {
+  const t = useT();
   return (
-    <SettingsSection title="Interface" icon={LayoutList} description="What the inbox and conversations show.">
-      {INTERFACE_TOGGLES.map((t) => (
-        <PrefToggleRow key={t.prefKey} {...t} />
+    <SettingsSection title={t("Interface")} icon={LayoutList} description={t("What the inbox and conversations show.")}>
+      {INTERFACE_TOGGLES.map((item) => (
+        <PrefToggleRow key={item.prefKey} {...item} />
       ))}
       <SoundsLinkRow />
     </SettingsSection>
   );
 }
 
-function PrefToggleRow(t: (typeof INTERFACE_TOGGLES)[number]) {
+function PrefToggleRow(item: (typeof INTERFACE_TOGGLES)[number]) {
+  const t = useT();
   const enabled = useInboxStore((s) => {
-    if (t.resolve) return t.resolve(s.clientState?.ui, s.teams || []);
-    const v = s.clientState?.ui?.[t.prefKey];
-    return t.defaultOn ? v !== false : v === true;
+    if (item.resolve) return item.resolve(s.clientState?.ui, s.teams || []);
+    const v = s.clientState?.ui?.[item.prefKey];
+    return item.defaultOn ? v !== false : v === true;
   });
-  const locked = useInboxStore(useShallow((s) => t.locked?.(s.clientState?.ui)));
+  const locked = useInboxStore(useShallow((s) => item.locked?.(s.clientState?.ui)));
   const updateUI = useInboxStore((s) => s.updateClientUI);
+  const label = t(item.label);
+  const desc = t(item.desc);
   return (
-    <SettingsRow label={t.label} description={locked ? `${t.desc}. ${locked.why}.` : t.desc} disabled={!!locked}>
-      <Switch checked={locked ? locked.on : enabled} disabled={!!locked} onCheckedChange={(v) => updateUI({ [t.prefKey]: v } as Partial<ClientUI>)} aria-label={t.label} />
+    <SettingsRow label={label} description={locked ? `${desc} (${t(locked.why)})` : desc} disabled={!!locked}>
+      <Switch checked={locked ? locked.on : enabled} disabled={!!locked} onCheckedChange={(v) => updateUI({ [item.prefKey]: v } as Partial<ClientUI>)} aria-label={label} />
     </SettingsRow>
   );
 }
 
 function SoundsLinkRow() {
+  const t = useT();
   const soundsOn = useInboxStore((s) => s.clientState?.ui?.sounds_enabled !== false);
   const deviceMuted = useDeviceMuted();
   return (
     <SettingsLinkRow
       icon={Volume2}
-      label="Sounds"
-      description="Volume and per-event sound controls"
-      value={deviceMuted ? "Muted here" : soundsOn ? "On" : "Off"}
+      label={t("Sounds")}
+      description={t("Volume and per-event sound controls")}
+      value={deviceMuted ? t("Muted here") : soundsOn ? t("On") : t("Off")}
       onClick={() => useInboxStore.getState().openSettingsModal("sounds")}
     />
   );
@@ -351,33 +362,34 @@ function SoundsLinkRow() {
 
 // ── daemon ─────────────────────────────────────────────────────────────────
 
-function relativeTime(timestamp: number | undefined, now: number): string {
-  if (!timestamp) return "Never";
+function relativeTime(timestamp: number | undefined, now: number, t: ReturnType<typeof useT>): string {
+  if (!timestamp) return t("Never");
   const diff = now - timestamp;
   const minutes = Math.floor(diff / 60000);
   const hours = Math.floor(diff / 3600000);
   const days = Math.floor(diff / 86400000);
-  if (minutes < 1) return "Just now";
-  if (minutes < 60) return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
-  if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"} ago`;
-  return `${days} day${days === 1 ? "" : "s"} ago`;
+  if (minutes < 1) return t("Just now");
+  if (minutes < 60) return t("{count, plural, one {# minute ago} other {# minutes ago}}", { count: minutes });
+  if (hours < 24) return t("{count, plural, one {# hour ago} other {# hours ago}}", { count: hours });
+  return t("{count, plural, one {# day ago} other {# days ago}}", { count: days });
 }
 
 function DaemonSection({ user }: { user: any }) {
+  const { t, locale } = useI18n();
   // A clock the section ticks on, so "Connected" turns to "Not connected"
   // when the daemon stops, not only when something else redraws the panel.
   const now = useCoarseNow(15_000);
   const connected = user.daemon_last_seen && now - user.daemon_last_seen < 60000;
   return (
-    <SettingsSection title="Daemon" icon={Activity} description="The background process that connects your machines.">
-      <SettingsRow label="Status">
+    <SettingsSection title={t("Daemon")} icon={Activity} description={t("The background process that connects your machines.")}>
+      <SettingsRow label={t("Status")}>
         <span className={`inline-flex items-center gap-1.5 text-sm font-medium ${connected ? "text-sol-green" : "text-sol-orange"}`}>
           <MonitorDot className="h-3.5 w-3.5" />
-          {connected ? "Connected" : "Not connected"}
+          {connected ? t("Connected") : t("Not connected")}
         </span>
       </SettingsRow>
-      <SettingsRow label="Last seen">
-        {user.daemon_last_seen ? `${relativeTime(user.daemon_last_seen, now)} · ${new Date(user.daemon_last_seen).toLocaleString()}` : "Never"}
+      <SettingsRow label={t("Last seen")}>
+        {user.daemon_last_seen ? `${relativeTime(user.daemon_last_seen, now, t)} · ${new Date(user.daemon_last_seen).toLocaleString(locale === "zh-CN" ? "zh-CN" : undefined)}` : t("Never")}
       </SettingsRow>
     </SettingsSection>
   );
@@ -389,6 +401,7 @@ function DaemonSection({ user }: { user: any }) {
 // public URL, so enabling is gated on having claimed one (the mutation enforces
 // this too). Availability is checked live as you type via isUsernameAvailable.
 function PublicProfileSection({ user }: { user: any }) {
+  const t = useT();
   const claimUsername = useMutation(api.users.claimUsername);
   const setEnabled = useMutation(api.users.setPublicProfileEnabled);
 
@@ -411,7 +424,7 @@ function PublicProfileSection({ user }: { user: any }) {
     try {
       await claimUsername({ username: trimmed });
     } catch (e: any) {
-      setError(e?.message?.replace(/^.*Error:\s*/, "") || "Could not claim username");
+      setError(e?.message?.replace(/^.*Error:\s*/, "") || t("Could not claim username"));
     } finally {
       setClaiming(false);
     }
@@ -419,52 +432,50 @@ function PublicProfileSection({ user }: { user: any }) {
 
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   const canEnable = !!user.username;
+  const profileUrl = `${origin}/${user.username || t("your-handle")}`;
 
   return (
     <SettingsSection
-      title="Public profile"
+      title={t("Public profile")}
       icon={Globe}
-      description={
-        <>
-          When on, anyone can view <span className="font-mono text-sol-text-muted">{origin}/{user.username || "your-handle"}</span> —
-          your identity, an anonymized activity graph, and the sessions you&apos;ve pinned. Off by default;
-          nothing is public until you turn this on.
-        </>
-      }
+      description={t(
+        "When on, anyone can view {url} — your identity, an anonymized activity graph, and the sessions you've pinned. Off by default; nothing is public until you turn this on.",
+        { url: profileUrl },
+      )}
       actions={
         <Switch
           checked={!!user.public_profile_enabled}
           disabled={!canEnable}
           onCheckedChange={(v) => setEnabled({ enabled: v }).catch(() => {})}
-          aria-label="Public profile"
+          aria-label={t("Public profile")}
         />
       }
     >
       <SettingsField
-        label="Username"
+        label={t("Username")}
         htmlFor="handle"
         hint={
           error ? (
             <span className="text-sol-red">{error}</span>
           ) : suggestion && !user.username && !dirty ? (
             <button onClick={() => setHandle(suggestion)} className="text-sol-cyan hover:underline">
-              Use @{suggestion} from GitHub
+              {t("Use @{suggestion} from GitHub", { suggestion })}
             </button>
           ) : dirty && trimmed.length >= 3 && check ? (
             check.available ? (
-              <span className="text-sol-green">@{trimmed} is available</span>
+              <span className="text-sol-green">{t("@{username} is available", { username: trimmed })}</span>
             ) : (
               <span className="text-sol-orange">{check.reason}</span>
             )
           ) : user.username ? (
             <span>
-              Your profile lives at{" "}
+              {t("Your profile lives at")}{" "}
               <a href={`/${user.username}`} target="_blank" rel="noreferrer" className="text-sol-cyan hover:underline">
                 /{user.username}
               </a>
             </span>
           ) : (
-            "Claim a username to enable your public profile."
+            t("Claim a username to enable your public profile.")
           )
         }
       >
@@ -475,7 +486,7 @@ function PublicProfileSection({ user }: { user: any }) {
               id="handle"
               value={handle}
               onChange={(e) => setHandle(e.target.value)}
-              placeholder={suggestion || "your-handle"}
+              placeholder={suggestion || t("your-handle")}
               className="border-0 bg-transparent px-1 focus-visible:ring-0"
               autoCapitalize="none"
               spellCheck={false}
@@ -487,7 +498,7 @@ function PublicProfileSection({ user }: { user: any }) {
             disabled={!dirty || claiming || trimmed.length < 3 || (check && !check.available)}
             variant="cyan"
           >
-            {claiming ? "Saving…" : user.username ? "Update" : "Claim"}
+            {claiming ? t("Saving…") : user.username ? t("Update") : t("Claim")}
           </Button>
         </div>
       </SettingsField>

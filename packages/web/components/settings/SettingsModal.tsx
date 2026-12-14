@@ -6,6 +6,7 @@ import {
 import { useRouter } from "next/navigation";
 import type { LucideIcon } from "lucide-react";
 import { useInboxStore, useTrackedStore } from "../../store/inboxStore";
+import { useT } from "../../hooks/useI18n";
 import { useEventListener } from "../../hooks/useEventListener";
 import { useIsDesktop } from "../../lib/desktop";
 import { ErrorBoundary } from "../ErrorBoundary";
@@ -104,7 +105,7 @@ const GROUPS: { label: string; sections: NavDef[] }[] = [
   {
     label: "Account",
     sections: [
-      { id: "general", label: "General", icon: User, desc: "Your profile and how the app looks and behaves", keywords: "profile preferences appearance theme bio timezone username public simple view badges" },
+      { id: "general", label: "General", icon: User, desc: "Your profile and how the app looks and behaves", keywords: "profile preferences appearance theme language locale chinese bio timezone username public simple view badges 语言 中文" },
       { id: "plan", label: "Plan", icon: CircleGauge, desc: "Your assistant's plan, this month's use and extra credit", keywords: "billing usage allowance meter credit top up topup subscription stripe card payment invoice receipts upgrade wallet" },
       { id: "notifications", label: "Notifications", icon: Bell, desc: "What reaches you, and on which device", keywords: "push email digest mentions mute presence away" },
       { id: "sounds", label: "Sounds", icon: Volume2, desc: "What Codecast says out loud, and how loudly", keywords: "audio volume mute chime cue walkie chat ring quiet" },
@@ -153,6 +154,7 @@ const ALL_SECTIONS = GROUPS.flatMap((g) => g.sections).filter((d): d is SectionD
 
 export function SettingsModal() {
   useDesktopSettings();
+  const t = useT();
   const s = useTrackedStore([(s) => s.settingsModalSection]);
   const isDesktop = useIsDesktop();
   const isTeamAdmin = useInboxStore((s) => {
@@ -239,17 +241,21 @@ export function SettingsModal() {
   // answers for a 14-section surface.
   const q = query.trim().toLowerCase();
   const visibleGroups = useMemo(() => {
-    return GROUPS.map((group) => ({
-      label: group.label,
-      sections: group.sections.filter((d) => {
-        if (d.desktopOnly && !isDesktop) return false;
-        if (d.adminOnly && !isTeamAdmin) return false;
-        if (d.regulatedOnly && !logsAccess) return false;
-        if (!q) return true;
-        return `${d.label} ${d.desc} ${d.keywords} ${group.label}`.toLowerCase().includes(q);
-      }),
-    })).filter((g) => g.sections.length > 0);
-  }, [q, isDesktop, isTeamAdmin, logsAccess]);
+    return GROUPS.map((group) => {
+      const groupLabel = t(group.label);
+      return {
+        key: group.label,
+        label: groupLabel,
+        sections: group.sections.filter((d) => {
+          if (d.desktopOnly && !isDesktop) return false;
+          if (d.adminOnly && !isTeamAdmin) return false;
+          if (d.regulatedOnly && !logsAccess) return false;
+          if (!q) return true;
+          return `${d.label} ${t(d.label)} ${d.desc} ${t(d.desc)} ${d.keywords} ${group.label} ${groupLabel}`.toLowerCase().includes(q);
+        }),
+      };
+    }).filter((g) => g.sections.length > 0);
+  }, [q, isDesktop, isTeamAdmin, logsAccess, t]);
   const firstMatch = visibleGroups[0]?.sections[0];
   const go = (d: NavDef) => {
     setPhoneNav(false);
@@ -271,7 +277,7 @@ export function SettingsModal() {
       onMouseDown={(e) => { if (e.target === backdropRef.current) close(); }}
       role="dialog"
       aria-modal="true"
-      aria-label="Settings"
+      aria-label={t("Settings")}
     >
       <div
         ref={panelRef}
@@ -282,11 +288,11 @@ export function SettingsModal() {
         <nav className={`${phoneNav ? "flex w-full" : "hidden"} sm:flex sm:w-56 shrink-0 border-r border-sol-border bg-sol-bg-alt/40 flex-col modern:bg-sol-bg-alt`}>
           <div className="px-3 pt-3.5 pb-2">
             <div className="flex items-center justify-between gap-2 px-1.5 pb-2.5">
-              <span className="text-sm font-semibold text-sol-text">Settings</span>
+              <span className="text-sm font-semibold text-sol-text">{t("Settings")}</span>
               <button
                 onClick={close}
                 className={`sm:hidden shrink-0 p-1.5 -my-1.5 rounded-md text-sol-text-dim hover:text-sol-text hover:bg-sol-bg-highlight/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sol-cyan/40 ${modernButton({ variant: "ghost", size: "icon-sm" })}`}
-                aria-label="Close settings"
+                aria-label={t("Close settings")}
               >
                 <X className="w-[18px] h-[18px]" />
               </button>
@@ -308,27 +314,28 @@ export function SettingsModal() {
                     setQuery("");
                   }
                 }}
-                placeholder="Search settings"
-                aria-label="Search settings sections"
+                placeholder={t("Search settings")}
+                aria-label={t("Search settings sections")}
                 className={`w-full rounded-md border border-sol-border/70 bg-sol-bg py-1.5 pl-7 pr-2 text-xs text-sol-text placeholder:text-sol-text-dim focus:border-sol-cyan/50 focus:outline-none ${modernLook(modernField, "modern:h-control-sm modern:py-0 modern:text-ui")}`}
               />
             </div>
           </div>
           <div className="scrollbar-auto flex-1 overflow-y-auto px-2 pt-0.5 pb-3">
             {visibleGroups.map((group) => (
-              <div key={group.label} className="mb-1">
+              <div key={group.key} className="mb-1">
                 <div className={`px-3 pt-2.5 pb-1 text-mark font-medium uppercase tracking-wider text-sol-text-dim ${modernLook(modernMenuLabel, "modern:px-3")}`}>
                   {group.label}
                 </div>
                 {group.sections.map((d) => {
                   const Icon = d.icon;
                   const isActive = d.id === active.id;
+                  const label = t(d.label);
                   return (
                     <button
                       key={d.id ?? d.href}
                       onClick={() => go(d)}
-                      title={d.label}
-                      aria-label={d.label}
+                      title={label}
+                      aria-label={label}
                       className={`w-full flex items-center justify-start gap-2.5 px-3 py-1.5 rounded-md text-sm transition-colors text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sol-cyan/40 ${
                         isActive
                           ? "bg-sol-cyan/15 text-sol-cyan font-medium"
@@ -336,7 +343,7 @@ export function SettingsModal() {
                       } modern:min-h-control-sm modern:rounded-control modern:py-1 modern:text-ui modern:focus-visible:ring-0 modern:focus-visible:outline modern:focus-visible:outline-2 modern:focus-visible:outline-offset-1 modern:focus-visible:outline-[color:var(--focus-ring)] ${isActive ? "modern:bg-sol-cyan/10" : "modern:hover:bg-sol-text/[0.06]"}`}
                     >
                       <Icon className={`w-4 h-4 flex-shrink-0 ${isActive ? "" : "text-sol-text-dim"}`} />
-                      <span className="truncate">{d.label}</span>
+                      <span className="truncate">{label}</span>
                       {!d.id && <ArrowUpRight className="ml-auto h-3.5 w-3.5 shrink-0 text-sol-text-dim" />}
                     </button>
                   );
@@ -345,7 +352,7 @@ export function SettingsModal() {
             ))}
             {q && visibleGroups.length === 0 && (
               <p className="px-3 pt-3 text-xs text-sol-text-dim">
-                Nothing matches &ldquo;{query}&rdquo;
+                {t('Nothing matches "{query}"', { query })}
               </p>
             )}
           </div>
@@ -356,21 +363,21 @@ export function SettingsModal() {
             <button
               onClick={() => setPhoneNav(true)}
               className={`sm:hidden shrink-0 -mr-2 p-1.5 rounded-md text-sol-text-dim hover:text-sol-text hover:bg-sol-bg-highlight/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sol-cyan/40 ${modernButton({ variant: "ghost", size: "icon-sm" })}`}
-              aria-label="All settings"
-              title="All settings"
+              aria-label={t("All settings")}
+              title={t("All settings")}
             >
               <ChevronLeft className="w-[18px] h-[18px]" />
             </button>
             <div className="min-w-0 flex-1">
-              <h2 data-cc-sheet-title className="text-base font-semibold text-sol-text leading-tight modern:text-title">{active.label}</h2>
+              <h2 data-cc-sheet-title className="text-base font-semibold text-sol-text leading-tight modern:text-title">{t(active.label)}</h2>
               <p className="truncate text-xs text-sol-text-muted">
-                {active.desc}
+                {t(active.desc)}
               </p>
             </div>
             <button
               onClick={close}
               className={`shrink-0 p-1.5 rounded-md text-sol-text-dim hover:text-sol-text hover:bg-sol-bg-highlight/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sol-cyan/40 ${modernButton({ variant: "ghost", size: "icon-sm" })}`}
-              aria-label="Close settings"
+              aria-label={t("Close settings")}
             >
               <X className="w-[18px] h-[18px]" />
             </button>
