@@ -261,11 +261,11 @@ const useAuth = () => ({ isLoading: false, isAuthenticated: true, fetchAccessTok
 
 const ME = "user_perf";
 // The inbox reads the real clock (it drops sessions untouched for 30 days), so
-// this cache is dated from today, floored to the hour: a fixed date aged every
-// row out of the inbox a month after it was written. /priorities keeps the
-// fixed date for the sessions it does not link (prioritiesHarness), which its
-// counts were taken with.
-const now = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+// this cache is dated from the start of the previous hour: every heartbeat is an
+// hour old wherever in the hour a run starts (from this hour, runs in its first
+// minutes saw sessions live: 57 cards, not 51). /priorities keeps a fixed date
+// for the sessions it does not link (prioritiesHarness), as its counts were.
+const now = Math.floor(Date.now() / 3_600_000) * 3_600_000 - 3_600_000;
 const PRIORITIES_SESSIONS_AT = Date.UTC(2026, 10, 7, 12);
 export const convId = (i: number) => `jx7${String(i).padStart(29, "0")}`;
 
