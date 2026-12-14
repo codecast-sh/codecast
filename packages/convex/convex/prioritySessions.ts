@@ -7,7 +7,7 @@
 
 import { v } from "convex/values";
 import { isBelowMinimum } from "@platform/flags";
-import { effectivePriorityOrder, type PriorityNoteOut, type PrioritySessionInfo } from "@codecast/shared/contracts/priorities";
+import { effectivePriorityOrder, type PriorityNoteOut, type PrioritySessionInfo, type PrioritySpend } from "@codecast/shared/contracts/priorities";
 import { deviceWakesOnUse, formatSessionMessage, isReservedDevice } from "@codecast/shared/contracts";
 import { internalMutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -17,6 +17,7 @@ import { insertPriorityNote, listPriorityNotes, type PriorityNoteSource } from "
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
 import { fillBrief, fillMigration } from "./lib/prioritySessionBrief";
 import { priorityOfOwnSession } from "./lib/prioritySessionRow";
+import { prioritySpendFor } from "./lib/prioritySpend";
 import { cancelTasksOriginatingFrom } from "./lib/agentTaskRows";
 import { activeGroup } from "./lib/priorityGroup";
 import { killConversation } from "./conversations";
@@ -230,9 +231,9 @@ const NOTES_SHOWN = 50;
  * (its pinned status, and whether its host is offline), its done condition,
  * and the notes its session has not read: those after the newest one it read
  * in `show` (notes_seen_at, markNotesSeen). Before its first look, every note
- * is new.
+ * is new. And its spend line (lib/prioritySpend).
  */
-export async function sessionFieldsFor(ctx: Ctx, p: Priority, now: number): Promise<{ priority_session: PrioritySessionInfo | null; done_when?: string; notes_since: PriorityNoteOut[] }> {
+export async function sessionFieldsFor(ctx: Ctx, p: Priority, now: number): Promise<{ priority_session: PrioritySessionInfo | null; done_when?: string; notes_since: PriorityNoteOut[]; spend: PrioritySpend }> {
   const conv: Conv | null = p.session_id ? await ctx.db.get(p.session_id) : null;
   let priority_session: PrioritySessionInfo | null = null;
   if (conv && !sessionDead(conv)) {
@@ -255,6 +256,7 @@ export async function sessionFieldsFor(ctx: Ctx, p: Priority, now: number): Prom
   return {
     priority_session,
     ...(p.done_when ? { done_when: p.done_when } : {}),
+    spend: await prioritySpendFor(ctx, p, now),
     notes_since: notes.map((n) => ({
       source_kind: n.source_kind,
       ...(n.source_conversation_id && shortOf.has(String(n.source_conversation_id)) ? { source_session: shortOf.get(String(n.source_conversation_id)) } : {}),
