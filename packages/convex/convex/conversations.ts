@@ -181,6 +181,7 @@ import { stageTextAlert } from "./lib/textRail";
 import { focusHolds } from "./lib/priorityFocus";
 import { prioritySessionHideRefusal, schedulePrioritySessionPin } from "./prioritySessions";
 import { killRetires } from "./lib/prioritySessionRow";
+import { queuedResumesByConversation } from "./lib/queuedResume";
 export { generateShareToken, isNonEmptyMessage };
 
 // Single relevance-ranked search-index lookup shared by every message-search
@@ -7568,6 +7569,8 @@ export const feedForCLI = query({
       worktree?: string;
       git_branch?: string;
       machine?: string;
+      // A resume queued for the machine the session now belongs to that it has not run yet (a move in flight).
+      resume_queued?: { queued_at: string; picked_up: boolean };
       last_activity_at?: string;
       workspace?: string;
       team?: string;
@@ -7588,6 +7591,7 @@ export const feedForCLI = query({
         .first();
       if (device?.label) deviceLabels.set(key, device.label);
     }
+    const queuedResumes = await queuedResumesByConversation(ctx, authUserId);
 
     // Only load messages for conversations in the final result set, and only
     // for sessions whose content the caller may read: a teammate's session
@@ -7738,6 +7742,12 @@ export const feedForCLI = query({
         ...((conv as any).owner_device_id && deviceLabels.get(`${conv.user_id.toString()}:${(conv as any).owner_device_id}`)
           ? { machine: deviceLabels.get(`${conv.user_id.toString()}:${(conv as any).owner_device_id}`) }
           : {}),
+        ...(() => {
+          const q = queuedResumes.get(conv._id.toString());
+          return q && q.device_id === (conv as any).owner_device_id
+            ? { resume_queued: { queued_at: new Date(q.queued_at).toISOString(), picked_up: q.picked_up_at !== null } }
+            : {};
+        })(),
         ...(lastActivityAt ? { last_activity_at: new Date(lastActivityAt).toISOString() } : {}),
         ...scopeLabels(scope, conv),
       });
