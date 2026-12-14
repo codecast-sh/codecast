@@ -139,7 +139,22 @@ export type PriorityModel = {
   done: ItemLine[];
   /** Messages typed into it per shown day. */
   counts: number[];
+  /** Its own session, on its owner's row of a priority a session runs (row.session_id): what its title opens, and the state its done line's glyph draws. */
+  session?: PrioritySessionLine;
 };
+
+/** A priority's own session as its row draws it: its state (the inbox's mark, else the server's), and where its title goes. */
+export type PrioritySessionLine = { id: string; mark: SessionStatus; href: string };
+
+/** The row's own session (row.session_id), the inbox's verdict laid over it as over any item; undefined when the row names none. */
+function ownSessionOf(row: PriorityRow, live: (conversationId: string) => DrawnMark | undefined): PrioritySessionLine | undefined {
+  const id = row.session_id;
+  if (!id) return undefined;
+  const drawn = live(id);
+  if (drawn) return { id, mark: drawn.asks ? "needs_you" : drawn.mark, href: `/conversation/${drawn.target}` };
+  const item = itemsOf(row).find((i) => i.kind === "session" && i.id === id);
+  return { id, mark: item?.kind === "session" ? item.session_state : "idle", href: `/conversation/${id}` };
+}
 
 const NO_ITEMS: PriorityItem[] = [];
 const NO_IDS: string[] = [];
@@ -162,19 +177,40 @@ export function buildModels(
     // A priority's own page lays show's answer on (lib/priorityDetail PriorityView); a list row has none.
     const shipped = new Set((row as { shipped_sessions?: readonly string[] }).shipped_sessions ?? NO_IDS);
     const lines = orderItems(itemsOf(row).map((i) => lineOf(i, live, shipped)));
+    const session = ownSessionOf(row, live);
     return {
       row,
       open: lines.filter((l) => l.state !== "done" && !lowPriority(l)),
       low: lines.filter((l) => l.state !== "done" && lowPriority(l)),
       done: lines.filter((l) => l.state === "done"),
       counts: alignCounts(history, days, lanes.get(row.short_id)?.counts),
+      ...(session ? { session } : {}),
     };
   });
 }
 
-/** The conversation ids a row's items name: its sessions'. */
-export function itemSessionIds(row: Pick<PriorityRow, "items">): string[] {
-  return itemsOf(row).flatMap((i) => (i.kind === "session" ? [i.id] : []));
+/** The conversation ids a row's items name (its sessions'), and its own session's when the row names it. */
+export function itemSessionIds(row: Pick<PriorityRow, "items" | "session_id">): string[] {
+  const ids = itemsOf(row).flatMap((i) => (i.kind === "session" ? [i.id] : []));
+  return row.session_id && !ids.includes(row.session_id) ? [...ids, row.session_id] : ids;
+}
+
+const workMemo = new WeakMap<PriorityModel, PriorityModel>();
+/**
+ * A model's work without its own session (model.session), which web's list
+ * row draws as its title and done line, never again among the work. The same
+ * object while the model is.
+ */
+export function workModel(m: PriorityModel): PriorityModel {
+  const own = m.session?.id;
+  if (!own) return m;
+  let out = workMemo.get(m);
+  if (!out) {
+    const keep = (i: ItemLine) => !(i.kind === "session" && i.id === own);
+    out = { ...m, open: m.open.filter(keep), low: m.low.filter(keep), done: m.done.filter(keep) };
+    workMemo.set(m, out);
+  }
+  return out;
 }
 
 // ── Layout ───────────────────────────────────────────────────────────────
