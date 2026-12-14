@@ -32,6 +32,7 @@ import * as path from "node:path";
 import type { MoveRehearsal } from "@codecast/shared/contracts/moveRehearsal";
 import type { BroughtPath } from "../remote/session-move.js";
 import { bringsByDefault } from "@codecast/shared/contracts/moveRehearsal";
+import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { humanizeConvexError } from "@codecast/shared/contracts/convexErrors";
 import { createRunnerIo } from "./io.js";
 import { hostResolver } from "./hosts.js";
@@ -63,8 +64,37 @@ function deviceName(devices: any[], id: string | null | undefined): string {
 }
 
 /** The one device `needle` names; otherwise say why not, list the candidates, and exit. */
-// How long `move` waits for an online destination to answer its resume.
+// How long `move` waits for an online destination to answer its resume, unless --wait says otherwise.
 const MOVE_ANSWER_MS = 60_000;
+
+/** Where a `move --to` stands when the command stops waiting. */
+export type MoveState = "resumed" | "failed" | "starting" | "queued";
+
+export function moveState(status: { executed_at: number | null; claimed_at: number | null; error: string | null } | null): MoveState {
+  if (status?.executed_at) return status.error ? "failed" : "resumed";
+  return status?.claimed_at ? "starting" : "queued";
+}
+
+/**
+ * What `move --to` says about its outcome. A move the destination has not run
+ * yet is queued, not failed: its resume waits there for DAEMON_COMMAND_TTL_MS,
+ * and after that the next message sent to the session starts it there.
+ */
+export function moveOutcomeLines(session: string, name: string, state: MoveState, opts: { online: boolean; error?: string | null }): string[] {
+  const ttl = `${DAEMON_COMMAND_TTL_MS / 60_000} min`;
+  const check = `  check: cast sessions ${session}`;
+  switch (state) {
+    case "resumed": return [`${session} → resumed on ${name}`];
+    case "failed": return [`${session} → moved, but ${name} could not resume it: ${opts.error}`];
+    case "starting": return [`${session} → moving: ${name} picked it up and is still starting it`, check];
+    case "queued": return [
+      opts.online
+        ? `${session} → queued on ${name}: it has not picked the move up yet. The session starts there once it does, or, if ${ttl} pass first, with the next message sent to it`
+        : `${session} → queued on ${name}, which is offline: the session starts there if ${name} is back within ${ttl}, else with the next message sent to it`,
+      check,
+    ];
+  }
+}
 
 
 function printBatch(b: any, devices: any[]): void {
@@ -222,9 +252,10 @@ export function registerMigrateCommand(program: Command): void {
     .option("--to <device>", "Destination: a device id (prefix) or label substring (cast remote hosts lists the cloud hosts)")
     .option("--dir <path>", "Destination folder on this machine: the session restarts there, in the workspace the folder maps to (into a team waits on your card)")
     .option("--take", "With --to: also move a session another account runs, or onto a team machine: it then runs and bills under the destination's account")
+    .option("--wait <seconds>", `With --to: how long to wait for the destination to start the session (default ${MOVE_ANSWER_MS / 1000}, 0 when it is offline; at most ${DAEMON_COMMAND_TTL_MS / 1000}). A move it has not started by then is queued, not failed`)
     .option("--json", "Machine-readable")
     .addHelpText("after", "\nExamples:\n  cast migrate move jx7c6zk --to macbook\n  cast migrate move --dir ~/code/sit        # this session, into the folder its work belongs in")
-    .action(async (sessionArg: string | undefined, opts: { to?: string; dir?: string; take?: boolean; json?: boolean }) => {
+    .action(async (sessionArg: string | undefined, opts: { to?: string; dir?: string; take?: boolean; wait?: string; json?: boolean }) => {
       const args = moveArgs(sessionArg, opts, process.cwd());
       if ("error" in args) {
         console.error(args.error);
@@ -252,26 +283,21 @@ export function registerMigrateCommand(program: Command): void {
         console.error(`${session}: ${message}${/another account|team machine/.test(message) ? " (pass --take to move it anyway)" : ""}`);
         process.exit(1);
       }
-      // The destination answers the resume when it runs it; an offline one
-      // runs it when it comes back.
-      const outcome = to.online
-        ? await awaitCommand({
-            commandStatus: (id) => client.query(api.sessionMigrations.commandStatus, { api_token: token, command_id: id }),
-            now: () => Date.now(),
-            sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-          }, moved.command_id, MOVE_ANSWER_MS)
+      // The destination answers the resume when it runs it. An offline one is
+      // not waited on unless --wait asks.
+      const commandStatus = (id: string) => client.query(api.sessionMigrations.commandStatus, { api_token: token, command_id: id });
+      const waitMs = opts.wait !== undefined ? Math.min(Math.max(0, Number(opts.wait) || 0) * 1000, DAEMON_COMMAND_TTL_MS) : to.online ? MOVE_ANSWER_MS : 0;
+      const outcome = waitMs > 0
+        ? await awaitCommand({ commandStatus, now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) }, moved.command_id, waitMs)
         : null;
-      const state = !to.online ? "queued" : !outcome ? "sent" : outcome.error ? "failed" : "resumed";
+      const status = outcome ?? await commandStatus(moved.command_id);
+      const state = moveState(status);
       if (opts.json) {
-        console.log(JSON.stringify({ ...moved, device_id: to.device_id, state, ...(outcome?.error ? { error: outcome.error } : {}) }, null, 2));
+        console.log(JSON.stringify({ ...moved, device_id: to.device_id, device_online: !!to.online, state, ...(status?.error ? { error: status.error } : {}) }, null, 2));
       } else {
-        const tail = {
-          queued: `queued: ${name} is offline and resumes it when it comes back`,
-          sent: `${name} has not answered within ${MOVE_ANSWER_MS / 1000}s`,
-          failed: `moved, but ${name} could not resume it: ${outcome?.error}`,
-          resumed: `resumed on ${name}`,
-        }[state];
-        console.log(`${session} → ${tail}${moved.cross_user ? " (now runs under the destination's account)" : ""}`);
+        const [first, ...rest] = moveOutcomeLines(session, name, state, { online: !!to.online, error: status?.error });
+        console.log(`${first}${moved.cross_user ? " (now runs under the destination's account)" : ""}`);
+        for (const line of rest) console.log(line);
       }
       if (state === "failed") process.exit(1);
     });

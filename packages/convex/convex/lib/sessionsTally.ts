@@ -141,6 +141,8 @@ export function tallyInboxRows(
     hibernated_at?: number | null;
     // A person's newest turn (see schema), on rows named by id only (inboxForCLI).
     last_person_turn_at?: number | null;
+    // A resume its machine has not run yet (a move in flight), on rows named by id only (inboxForCLI).
+    resume_queued?: { machine: string; queued_at: string; picked_up: boolean };
     work_state: WorkState;
     // The projection placement (shared placeInboxRow) and the fold flag, next
     // to the verdict the CLI has always tallied.
