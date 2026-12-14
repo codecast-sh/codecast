@@ -18,6 +18,7 @@ import { deviceId } from "./remote/device.js";
 import { hashPath } from "./hash.js";
 import { isManagedExcludedPath, POLICY_EXCLUDED_SESSION } from "./config/managedPolicy.js";
 import { currentTranscriptDeadline } from "./workers/ingestDeadline.js";
+import { wellFormedJsonBody } from "./wireWellFormed.js";
 import type { OpenTaskReport, AgentStatus, LoopState, ReplyStreamPushResult, SessionBrowserReport, TriggerFiringSource, TriggerPrecheckResult } from "@codecast/shared/contracts";
 import { argumentValidationProblem, withoutDeliveryId } from "@codecast/shared/contracts";
 import type { DeliveryEchoLedger } from "./deliveryEchoLedger.js";
@@ -33,7 +34,8 @@ const fetchWithIngestDeadline = ((input, init) => {
   const signals = [AbortSignal.timeout(60_000)];
   if (init?.signal) signals.push(init.signal);
   if (deadline) signals.push(deadline.signal);
-  return fetch(input, { ...init, signal: AbortSignal.any(signals) });
+  const body = typeof init?.body === "string" ? wellFormedJsonBody(init.body) : init?.body;
+  return fetch(input, { ...init, body, signal: AbortSignal.any(signals) });
 }) as typeof fetch;
 
 const MAX_CONTENT_SIZE = 100_000;
