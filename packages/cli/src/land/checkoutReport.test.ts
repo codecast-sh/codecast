@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import { CHECKOUT_PATHS_MAX, levelAskClientId, LEVEL_STUCK_FILE_MS, type CheckoutLevel, type CheckoutTold } from "@codecast/shared/contracts/checkouts";
-import { conflictGroups, dirtyPaths, groupUncommitted, LEVEL_OWNER_MS, LEVEL_SEND_BACKOFF_MAX_MS, levelSendBackoffMs, loadCheckoutState, nextLevel, reportCheckouts, tellWriters } from "./checkoutReport.js";
+import { conflictGroups, dirtyPaths, groupUncommitted, LEVEL_OWNER_MS, LEVEL_SEND_BACKOFF_MAX_MS, levelSendBackoffMs, loadCheckoutState, newestSessionOnMachine, nextLevel, reportCheckouts, tellWriters } from "./checkoutReport.js";
 import { parseRunCommand, RUN_OPTIONS } from "@codecast/shared/contracts/commandRun";
 import type { SessionEdits } from "./attribute.js";
 import type { LevelResult } from "./level.js";
@@ -335,6 +335,71 @@ describe("reporting a machine's checkouts", () => {
     // Once an episode.
     await reportCheckouts([outcome], { ...deps, now: t0 + 2 * LEVEL_OWNER_MS });
     expect(cards).toHaveLength(1);
+  });
+
+  test("a checkout no reachable session wrote still asks its person, from the newest session on the machine; with none at all it says so once and looks again later", async () => {
+    const root = repo();
+    const head = sh(root, "rev-parse", "HEAD");
+    fs.writeFileSync(path.join(root, "a.ts"), "edited by a session long gone\n");
+    const cards: any[] = [];
+    const lines: string[] = [];
+    let newest: string | null = "gone-soon";
+    let refuse = true;
+    const deps = {
+      post: async (p: string, b: any) => {
+        if (p !== "/cli/decide") return {};
+        if (refuse) { refuse = false; throw new Error("the server is down"); }
+        cards.push(structuredClone(b));
+        return { short_id: "sd-2" };
+      },
+      sendBrief: async () => "sent" as const,
+      deviceId: "dev-10", repositoryOf: () => "acme/app", stateFile: path.join(configDir, "state-10.json"), host: "box", askDir: configDir,
+      newestSession: () => newest, log: (l: string) => lines.push(l),
+    };
+    const outcome = refused(root, ["a.ts"], undefined, head);
+    const t0 = Date.now() - LEVEL_OWNER_MS - 2 * MIN;
+    await reportCheckouts([outcome], { ...deps, now: t0 });
+    // A failed post first, then nobody left to ask from: that is still said, once.
+    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS });
+    newest = null;
+    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS + 2 * MIN });
+    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS + 10 * MIN });
+    expect(cards).toEqual([]);
+    expect(lines.filter((l) => l.includes("could not ask its person: the server is down"))).toHaveLength(1);
+    expect(lines.filter((l) => l.includes("no session on this machine worked in it to ask its person from"))).toHaveLength(1);
+
+    newest = "machine-newest";
+    await reportCheckouts([outcome], { ...deps, now: t0 + 3 * LEVEL_OWNER_MS });
+    expect(cards).toHaveLength(1);
+    expect(cards[0].session_id).toBe("machine-newest");
+    // It runs here, where the checkout is, wherever that session runs now.
+    expect(cards[0].run_on).toBe("dev-10");
+    expect(cards[0].context_md).toContain("**Why it needs you.** It has no session that could be asked");
+  });
+
+  test("the fallback session is the newest that worked in the checkout, its subfolders or its worktrees, never one elsewhere on the machine", () => {
+    const root = path.join(configDir, "fallback-repo");
+    const name = root.replace(/[^a-zA-Z0-9]/g, "-");
+    // A transcript's project dir is named from its folder; its lines record the folder itself.
+    const seed = (cwd: string, id: string, at: number, dir = cwd.replace(/[^a-zA-Z0-9]/g, "-")) => {
+      const file = path.join(configDir, "projects", dir, `${id}.jsonl`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, `${JSON.stringify({ type: "summary" })}\n${JSON.stringify({ type: "user", cwd })}\n`);
+      updateSyncRecord(file, { conversationId: `conv_${id}`, lastSyncedAt: at });
+    };
+    const t = Date.now();
+    seed("/home/me/notes", "elsewhere-newest", t + 9);
+    seed(`${root}2`, "sibling-folder", t + 8);
+    // A sibling repository whose name starts with the checkout's (~/code/sit-data beside ~/code/sit) shares its prefix.
+    seed(`${root}-data`, "sibling-repo", t + 7);
+    seed(root, "a-subagent", t + 6, path.join(name, "parent-of-sub", "subagents"));
+    expect(newestSessionOnMachine(root)).toBe(null);
+    seed(root, "in-the-checkout", t + 1);
+    expect(newestSessionOnMachine(root)).toBe("in-the-checkout");
+    seed(path.join(root, ".codecast", "worktrees", "fix"), "in-a-worktree", t + 2);
+    expect(newestSessionOnMachine(root)).toBe("in-a-worktree");
+    seed(path.join(root, "outreach"), "in-a-subfolder", t + 3);
+    expect(newestSessionOnMachine(root)).toBe("in-a-subfolder");
   });
 
   test("past the grace, each writer gets one machine-wake brief about its own files with their merge files, the rest one finding; a failed send is asked again with the same client id", async () => {
