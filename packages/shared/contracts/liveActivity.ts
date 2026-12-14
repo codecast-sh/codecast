@@ -183,7 +183,7 @@ function compareSessions(a: LiveActivitySessionInput, b: LiveActivitySessionInpu
 
 function resolveHeadline(ordered: LiveActivitySessionInput[], waiting: number, working: number, failed: number): string {
   if (ordered.length === 0) return "All clear";
-  if (ordered.length === 1) return ordered[0].title;
+  if (ordered.length === 1) return ordered[0].title.trim() || ordered[0].project?.trim() || "Session";
   if (waiting > 0) return waiting === 1 ? "Waiting on you" : `${waiting} waiting on you`;
   if (failed > 0) return `${failed} failed`;
   if (working > 0) return `${working} ${working === 1 ? "agent" : "agents"} working`;
@@ -193,20 +193,26 @@ function resolveHeadline(ordered: LiveActivitySessionInput[], waiting: number, w
 function resolveDetail(ordered: LiveActivitySessionInput[]): string | null {
   if (ordered.length === 0) return null;
   if (ordered.length === 1) {
-    return ordered[0].detail ? clipLiveActivityText(ordered[0].detail, LIVE_ACTIVITY_DETAIL_LIMIT) : null;
+    const detail = ordered[0].detail ? clipLiveActivityText(ordered[0].detail, LIVE_ACTIVITY_DETAIL_LIMIT) : null;
+    return detail || null;
   }
   const leader = ordered[0];
-  const text = leader.project ? `${leader.project} · ${leader.title}` : leader.title;
+  const title = leader.title.trim();
+  const project = leader.project?.trim();
+  const text = project && title && title !== project ? `${project} · ${title}` : project || title || "Session";
   return clipLiveActivityText(text, LIVE_ACTIVITY_DETAIL_LIMIT);
 }
 
 function serializeSession(s: LiveActivitySessionInput): LiveActivitySession {
+  const title = clipLiveActivityText(s.title, LIVE_ACTIVITY_TITLE_LIMIT) || clipLiveActivityText(s.project ?? "", LIVE_ACTIVITY_TITLE_LIMIT) || "Session";
+  const detail = s.detail ? clipLiveActivityText(s.detail, LIVE_ACTIVITY_DETAIL_LIMIT) : null;
+  const project = s.project ? clipLiveActivityText(s.project, 256) : null;
   return {
-    id: s.id,
-    title: clipLiveActivityText(s.title, LIVE_ACTIVITY_TITLE_LIMIT),
-    ...(s.detail ? { detail: clipLiveActivityText(s.detail, LIVE_ACTIVITY_DETAIL_LIMIT) } : {}),
-    agent: s.agent,
-    ...(s.project ? { project: s.project } : {}),
+    id: clipLiveActivityText(s.id, 128) || "session",
+    title,
+    ...(detail ? { detail } : {}),
+    agent: clipLiveActivityText(s.agent, 64) || "claude",
+    ...(project ? { project } : {}),
     status: s.status,
     startedAt: new Date(s.startedAt).toISOString(),
     updatedAt: new Date(s.updatedAt).toISOString(),
