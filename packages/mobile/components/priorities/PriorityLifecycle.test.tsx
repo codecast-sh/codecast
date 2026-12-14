@@ -107,9 +107,9 @@ describe('the Completed timeline', () => {
     const root = draw([done('pri-1'), done('pri-2', { abandoned: true }), done('pri-3', { archived: true })]);
     const node = (id: string) => root.findByProps({ testID: `priorities-completed-node-${id}` });
     expect(node('pri-1').findByType('Feather' as any).props.name).toBe('check');
-    expect(node('pri-1').props.style[1].backgroundColor).toBe('#859900');
+    expect(node('pri-1').findByType('Feather' as any).props.color).toBe('#859900');
     expect(node('pri-2').findByType('Feather' as any).props.name).toBe('x');
-    expect(node('pri-2').props.style[1].backgroundColor).toBe('color:textDim');
+    expect(node('pri-2').findByType('Feather' as any).props.color).toBe('color:textDim');
     expect(root.findAllByProps({ testID: 'priorities-completed-closed-pri-1' })).toHaveLength(0);
     expect(root.findAllByProps({ testID: 'priorities-completed-closed-pri-2' })).toHaveLength(0);
     expect(root.findAllByProps({ testID: 'priorities-completed-pri-3' })).toHaveLength(0);
