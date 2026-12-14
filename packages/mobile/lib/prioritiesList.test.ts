@@ -631,6 +631,12 @@ describe("an item's own actions (web's hover cluster) and Clear finished", () =>
     expect(finishedSessions(leftoverModel(model(row({ items: [crit, sess('idle', 'idle')] })))).map((i) => i.short_id)).toEqual(['idle']);
   });
 
+  it("Clear finished never lists the priority's own session, however finished it reads", () => {
+    const m = model(row({ items: [sess('own', 'idle', { session_state: 'done' }), sess('idle', 'idle')], session_id: 'conv-own' }));
+    expect(finishedSessions(m).map((i) => i.short_id)).toEqual(['idle']);
+    expect(finishedSessions(leftoverModel(m)).map((i) => i.short_id)).toEqual(['idle']);
+  });
+
   it("Clear finished… sits in the owner's menu with its count when there is one, and its confirm closes them all at once", () => {
     const { calls, store: st } = store();
     let asked = false;

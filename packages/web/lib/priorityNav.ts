@@ -137,13 +137,14 @@ export function resolveFocus(current: string | null, prevStops: readonly FocusSt
 export type FocusAction = { open: string } | { unfold: string };
 
 /**
- * What Enter does on the focused stop: a priority opens its page, an item
- * opens its session, task or plan, a folded heading unfolds. `model` is the
- * stop's priority's (none for a heading).
+ * What Enter does on the focused stop: a priority opens what its title does
+ * (its own session on a row a session runs, else its page), an item opens its
+ * session, task or plan, a folded heading unfolds. `model` is the stop's
+ * priority's (none for a heading).
  */
-export function focusAction(stop: FocusStop, model: Pick<PriorityModel, "open" | "low" | "done"> | undefined): FocusAction | null {
+export function focusAction(stop: FocusStop, model: Pick<PriorityModel, "open" | "low" | "done" | "session"> | undefined): FocusAction | null {
   if (stop.kind === "heading") return stop.heading ? { unfold: stop.heading } : null;
-  if (stop.kind === "row") return stop.short_id ? { open: priorityHref(stop.short_id) } : null;
+  if (stop.kind === "row") return stop.short_id ? { open: model?.session?.href ?? priorityHref(stop.short_id) } : null;
   const item = model && [...model.open, ...model.low, ...model.done].find((x) => x.short_id === stop.item);
   return item ? { open: item.href } : null;
 }

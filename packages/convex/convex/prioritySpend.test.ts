@@ -286,6 +286,20 @@ describe("held wakes on a session that ended", () => {
       expect((await w.t.run((ctx: any): Promise<any> => ctx.db.get(held._id))).status).toBe("cancelled");
     }
   });
+
+  test("are dropped when the priority was set aside or snoozed while they waited", async () => {
+    for (const asleep of [{ status: "set_aside" }, { snoozed_until: DAY_END + 7 * (DAY_END - DAY_START) }]) {
+      const w = await world();
+      await w.turn(w.s, 5, NOON - HOUR / 2);
+      const held = await w.send(w.s, { origin: "scheduler" });
+      expect(held.status).toBe("held");
+      const [job] = await w.releases();
+      await w.t.run((ctx: any) => ctx.db.patch(w.p1, asleep));
+      setSystemTime(new Date(DAY_END + 60_000));
+      expect(await w.t.mutation((internal as any).prioritySpendHold.releaseCapHeld, job.args[0])).toEqual({ released: 0, dropped: 1 });
+      expect((await w.t.run((ctx: any): Promise<any> => ctx.db.get(held._id))).status).toBe("cancelled");
+    }
+  });
 });
 
 describe("show's spend line", () => {

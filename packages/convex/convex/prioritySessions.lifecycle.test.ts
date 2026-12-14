@@ -153,9 +153,23 @@ describe("restore, snooze, set aside and merge", () => {
     await w.t.mutation(pri.cliSnooze, { api_token: ADA, short_id: "pri-1", until: NOW + 3 * DAY });
     await w.t.mutation(pri.cliSnooze, { api_token: ADA, short_id: "pri-1", until: null });
     expect(await w.t.mutation(ps.wakeFromSnooze, { priority_id: w.p1, snoozed_until: NOW + 3 * DAY })).toEqual({ woke: false });
-    // A priority with no session, or an owner outside the rollout, schedules no wake.
+  });
+
+  test("a snooze that runs out on a priority with no session starts its session", async () => {
+    const w = await world();
+    expect((await w.get(w.p2)).session_id).toBeUndefined();
     await w.t.mutation(pri.cliSnooze, { api_token: ADA, short_id: "pri-2", until: NOW + DAY });
-    expect((await w.scheduled("wakeFromSnooze")).filter((j) => String(j.args[0].priority_id) === String(w.p2))).toEqual([]);
+    const [end] = (await w.scheduled("wakeFromSnooze")).filter((j) => String(j.args[0].priority_id) === String(w.p2));
+    expect(end.args[0]).toEqual({ priority_id: w.p2, snoozed_until: NOW + DAY });
+    await w.t.run((ctx: any) => ctx.db.patch(w.p2, { snoozed_until: NOW - 1 }));
+    expect(await w.t.mutation(ps.wakeFromSnooze, { priority_id: w.p2, snoozed_until: NOW - 1 })).toEqual({ woke: true });
+    expect(await w.briefOf((await w.sessionOf(w.p2))._id)).toContain("Why it was started: Ada's snooze of it ran out.");
+  });
+
+  test("an owner outside the rollout schedules no snooze wake", async () => {
+    const w = await world({ flag: false });
+    await w.t.mutation(pri.cliSnooze, { api_token: ADA, short_id: "pri-2", until: NOW + DAY });
+    expect(await w.scheduled("wakeFromSnooze")).toEqual([]);
   });
 
   test("merge tells the survivor's session the absorbed plan body, and kills the absorbed session and its workers", async () => {
@@ -209,6 +223,17 @@ describe("focus, delete and the stash and kill guard", () => {
     expect(brief).not.toContain(MIGRATION);
     const standing = await w.conv("jx7std1", { persistent: true });
     await expect(w.t.run((ctx: any) => deleteSessionAsOwner(ctx, w.ada, standing))).rejects.toThrow("standing session cannot be deleted");
+  });
+
+  test("a respawn after a delete on a priority with filed work and no plan gets no migration message", async () => {
+    const w = await world();
+    const s = await w.seat(w.p2, "jx7pri2");
+    await w.t.run((ctx: any) => deleteSessionAsOwner(ctx, w.ada, s));
+    expect((await w.get(w.p2)).plan_id).toBeUndefined();
+    await w.t.mutation(ps.tellFromServer, { priority_id: w.p2, text: "still on", wake: false, source_kind: "settle" });
+    const brief = await w.briefOf((await w.sessionOf(w.p2))._id);
+    expect(brief).toContain("its earlier session ended");
+    expect(brief).not.toContain(MIGRATION);
   });
 
   test("it cannot stash or kill a session that is working, dormant or waiting on the person; done ones and its own workers it may", async () => {

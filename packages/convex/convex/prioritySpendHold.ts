@@ -55,21 +55,23 @@ export async function holdOnSpendCap(ctx: EnqueueArgs[0], conversation: EnqueueA
  * again. Rows a person's message already carried in are done; on a session
  * that has ended, was killed or is no longer its priority's own (a
  * replacement runs) they are dropped (cancelled), so the old session never
- * wakes beside the new one; idempotent.
+ * wakes beside the new one, and so they are while its priority sleeps (set
+ * aside, snoozed, done), which its restore wakes afresh; idempotent.
  */
 export const releaseCapHeld = internalMutation({
   args: { conversation_id: v.id("conversations"), message_ids: v.array(v.id("pending_messages")) },
   handler: async (ctx, args): Promise<{ released: number; dropped?: number; until?: number }> => {
     const conversation: any = await ctx.db.get(args.conversation_id);
     const waiting = (await Promise.all(args.message_ids.map((id) => ctx.db.get(id)))).filter((r: any) => r?.status === "held" && !r.queued);
-    // The session ended, was killed or was replaced while they waited: nothing should read them, so they are
-    // dropped. The priority's notes still hold the words, and its next session reads those.
-    if (!conversation || conversation.ended_at || conversation.inbox_killed_at || !(await priorityOfOwnSession(ctx, conversation))) {
+    // The session ended, was killed or was replaced while they waited, or its priority went to sleep: nothing should
+    // read them, so they are dropped. The priority's notes still hold the words, and its next wake reads those.
+    const p = conversation && !conversation.ended_at && !conversation.inbox_killed_at ? await priorityOfOwnSession(ctx, conversation) : null;
+    const now = Date.now();
+    if (!p || p.status !== "active" || (p.snoozed_until != null && p.snoozed_until > now)) {
       for (const row of waiting) await ctx.db.patch(row!._id, { status: "cancelled" });
       return { released: 0, dropped: waiting.length };
     }
     if (!waiting.length) return { released: 0 };
-    const now = Date.now();
     const until = await capHoldUntil(ctx, conversation, now);
     if (until !== null) {
       await ctx.scheduler.runAfter(Math.max(0, until - now), internal.prioritySpendHold.releaseCapHeld, args);

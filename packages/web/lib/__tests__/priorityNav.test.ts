@@ -163,6 +163,24 @@ describe("focusAction", () => {
   });
 });
 
+describe("a priority's own session", () => {
+  const mine = (id: string): PriorityItem => ({ ...session(id, "needs_you"), mine: true, started_by_viewer: true });
+  const rowStop: FocusStop = { key: "row:p6", kind: "row", short_id: "p6", under: [] };
+
+  test("Enter on a row its session runs opens that session, where its title goes", () => {
+    const m = model(row("p6", { items: [session("own", "dormant")], session_id: "conv-own" }));
+    expect(focusAction(rowStop, m)).toEqual({ open: m.session!.href });
+    expect(m.session!.href).toBe("/conversation/conv-own");
+  });
+
+  test("with no live mark, a stale Needs you on the viewer's own session reads idle, as its line does", () => {
+    const m = model(row("p6", { items: [mine("own")], session_id: "conv-own" }));
+    expect(m.session!.mark).toBe("idle");
+    // A teammate's stays as the server says.
+    expect(model(row("p6", { items: [session("own", "needs_you")], session_id: "conv-own" })).session!.mark).toBe("needs_you");
+  });
+});
+
 describe("a list row's item stops", () => {
   test("are the open work it draws, never its own session, which its title opens", () => {
     const r = row("p6", { session_id: "conv-own", items: [session("own", "dormant"), session("w", "dormant"), task("ct-6")] });
