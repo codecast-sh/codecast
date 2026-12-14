@@ -182,6 +182,25 @@ describe("a shared checkout's pass is one flow change", () => {
     expect(second.carried).toEqual(["src/d.ts"]);
   }, 180_000);
 
+  test("--hold keeps the named groups' files uncommitted, and every refreeze keeps them out", async () => {
+    const { root, edit } = checkoutWorld();
+    const preview = await previewCheckoutChange(root, { roster, hold: "jx7bbbb,unattributed" });
+    expect(preview.groups.map((g) => [g.id, g.paths])).toEqual([["s:jx7aaaa", ["src/a.ts"]]]);
+    const heldWhy = (held: Array<{ path: string; why: string }>) => Object.fromEntries(held.filter((h) => h.why === "held by --hold").map((h) => [h.path, h.why]));
+    expect(heldWhy(preview.held)).toEqual({ "notes.txt": "held by --hold", "src/b.ts": "held by --hold" });
+
+    const change = await freezeCheckoutChange(root, { branch: "codecast/pass", worktree: "pass", roster, hold: "jx7bbbb,unattributed" });
+    expect(change.paths).toEqual(["src/a.ts"]);
+    const runDir = path.join(root, ".git", "run-pass");
+    writeFrozenChange(runDir, change);
+    // The held writer works on, and a fix of the shipped file lands: the refreeze takes the fix and still holds the rest.
+    edit(B, "src/b.ts", "export const b = 'better';\n");
+    edit(A, "src/a.ts", "export const a = 'good';\n");
+    const { change: again } = await refreezeSessionChange(root, runDir, null, { roster });
+    expect(again.paths).toEqual(["src/a.ts"]);
+    expect(heldWhy(again.held)).toEqual({ "notes.txt": "held by --hold", "src/b.ts": "held by --hold" });
+  }, 180_000);
+
   test("a refreeze takes a writer's fix and a file it adds, and leaves a stranger's new file out", async () => {
     const { root, edit } = checkoutWorld();
     const change = await freezeCheckoutChange(root, { branch: "codecast/pass", worktree: "pass", roster });
