@@ -50,9 +50,6 @@ export function priorityTitleRoute(model: Pick<PriorityModel, 'row' | 'session'>
   return (model.session && prioritySessionRoute(model.session)) || `/priority/${model.row.short_id}`;
 }
 
-/** Where a session's open card line opens: the decision's own screen, answerable there. */
-export const sessionCardRoute = (decisionId: string): string | null => mobileEntityRoute('decision', decisionId);
-
 /**
  * What a line says after its title (web Items itemMeta): a plan its progress
  * ("3/22"), a session its age since its last activity, a task its age since
