@@ -931,9 +931,12 @@ export function ChangeCardAnswer({
   record,
   describe = false,
   caption = true,
+  snooze,
 }: {
   decision: SessionDecisionItem;
   indexes: Record<ChangeVerdict, number>;
+  /** The decision page's Snooze, at the row's far end after close. */
+  snooze?: ReactNode;
   /** False where the surface already leads with the recommendation and its why: the line is said once. */
   caption?: boolean;
   /** The answer on record, said in full (cardOutcome's pill), so the bar names who chose it and when. */
@@ -1116,11 +1119,16 @@ export function ChangeCardAnswer({
           </button>
         ))}
         {/* Closing with no verdict is not a fourth answer: it says what it
-            does and sits at the row's far end, away from Drop. */}
-        {onDismiss && !line && (
-          <button onClick={onDismiss} className="cc-dismiss" title="Close with no verdict: nothing goes back to the agent, and a flow run stops here" aria-label="Close without answering">
-            {showKeys ? <KeyCap size="xs">x</KeyCap> : null}<span>close without answering</span>
-          </button>
+            does and sits at the row's far end, away from Drop, with Snooze. */}
+        {!line && (onDismiss || snooze) && (
+          <span className="cc-close-set">
+            {onDismiss && (
+              <button onClick={onDismiss} className="cc-dismiss" title="Close with no verdict: nothing goes back to the agent, and a flow run stops here" aria-label="Close without answering">
+                {showKeys ? <KeyCap size="xs">x</KeyCap> : null}<span>close without answering</span>
+              </button>
+            )}
+            {snooze}
+          </span>
         )}
       </div>
       {reviewing && <SwitchReview ledger={cardShipLedger({ title: decision.card?.cause.title ?? decision.question, failing })} onClose={() => setReviewing(false)} onConfirm={ship} />}
