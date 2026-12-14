@@ -148,6 +148,8 @@ function plans() {
       under("call_session_links", "by_transcript", "transcript_id"),
       // A listener note copies the call's lines, other speakers' included (priorityListener).
       under("priority_notes", "by_source_transcript", "source_transcript_id"),
+      // A listener run's drop reasons can quote what the model drew from the call (priorityListener).
+      under("priority_pass_runs", "by_transcript_user", "transcript_id"),
     ],
     before: async (ctx: any, row: any, counts: any) => {
       // Rows, loops and the call's whole prefix in the recordings bucket;
@@ -369,7 +371,6 @@ export const LEFT_OUT: Record<string, string> = {
   ci_workflows: "which workflow files of a repository are CI, read from GitHub: paths, no content",
   ci_leases: "which pool host runs CI for a repository's sha: repository, sha, host and status, no content; indexed by repository first",
   ci_pools: "a repository's CI pool: its branch, lanes and last host, no content; indexed by repository first",
-  priority_pass_runs: "a run's counts and error line, no content; indexed by person first",
   priority_pass_schedules: "when a person's next pass runs, no content; indexed by person first",
   // Per-person pointers, indexed by person first: no index reaches them from the conversation.
   inbox_hides: "per-person pointer, no conversation-leading index",
