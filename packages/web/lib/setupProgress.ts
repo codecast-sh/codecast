@@ -11,6 +11,7 @@ import type { PermissionReadiness } from "./osPermissions";
 
 export type SetupStepKey =
   | "connect"
+  | "tmux"
   | "team"
   | "invite"
   | "share_repo"
@@ -48,11 +49,29 @@ export type SetupFacts = {
   notifications: PermissionReadiness;
   /** The desktop app is offered on this device and has never been used. */
   desktopOffered: boolean;
+  /** What the daemon last reported: false means agents on this computer
+   *  cannot take messages or be controlled remotely. Unknown is not missing. */
+  hasTmux?: boolean;
+  /** The daemon's platform (`cli_platform`), for the install command. */
+  platform?: string;
 };
+
+/** The command that installs tmux on the daemon's platform. */
+export function tmuxInstallCommand(platform: string | null | undefined): string {
+  return /darwin|mac/i.test(platform ?? "") ? "brew install tmux" : "sudo apt-get install -y tmux";
+}
+
+/** What a computer without tmux cannot do, said the same way everywhere. */
+export const TMUX_NEEDED_FOR = "messaging agents and remote session control";
 
 export function setupSteps(f: SetupFacts): SetupStep[] {
   const steps: SetupStep[] = [];
   steps.push({ key: "connect", label: "Connect your computer", state: f.connected ? "Connected" : "Not connected", done: f.connected });
+  // Only while it is missing: a person with tmux never sees this step, and it
+  // leaves the list on its own once the daemon reports tmux installed.
+  if (f.connected && f.hasTmux === false) {
+    steps.push({ key: "tmux", label: "Install tmux", state: tmuxInstallCommand(f.platform), done: false });
+  }
   const t = f.team;
   steps.push({ key: "team", label: "Start or join a team", state: t ? t.name : "Solo", done: !!t });
   const members = t?.member_count ?? 1;
@@ -123,8 +142,9 @@ export function nextStep(steps: SetupStep[]): SetupStep | null {
 }
 
 /** The steps that are worth a strip across the top of the app, in order:
+ *  a missing tmux first, since agents on this computer fail without it, then
  *  the ones that turn codecast from a personal log into the team's view. */
-export const NUDGE_STEPS: SetupStepKey[] = ["team", "invite", "share_repo", "agents"];
+export const NUDGE_STEPS: SetupStepKey[] = ["tmux", "team", "invite", "share_repo", "agents"];
 
 const DAY = 24 * 60 * 60 * 1000;
 /** Each dismiss of a step's strip holds longer: 3 days, a week, three weeks,

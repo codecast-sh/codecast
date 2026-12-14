@@ -60,6 +60,8 @@ export function useSetupProgress(): { steps: SetupStep[]; done: number; total: n
       agentFeatures: { on: agentsOn, total: features.length },
       notifications: readiness,
       desktopOffered: nativeAppOffer() === "mac" && !usesDesktop,
+      hasTmux: user?.has_tmux,
+      platform: user?.cli_platform,
     };
     const steps = setupSteps(facts);
     return {

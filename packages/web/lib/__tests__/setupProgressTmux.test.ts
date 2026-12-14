@@ -47,3 +47,21 @@ describe("missing tmux in first-run setup", () => {
     expect(String(pickSetupNudge(setupSteps(facts({ hasTmux: true })), {}, now)?.key)).toBe("team");
   });
 });
+
+describe("the tmux step clears itself", () => {
+  test("not done while tmux is missing, gone once the daemon reports it installed", () => {
+    expect(tmuxStep(facts({ hasTmux: false, platform: "linux" }))?.state).toBe("sudo apt-get install -y tmux");
+    expect(tmuxStep(facts({ hasTmux: true, platform: "linux" }))).toBeUndefined();
+  });
+
+  test("an unknown tmux state or an unconnected computer adds no step", () => {
+    expect(tmuxStep(facts({ platform: "darwin" }))).toBeUndefined();
+    expect(tmuxStep(facts({ connected: false, hasTmux: false }))).toBeUndefined();
+  });
+
+  test("Later on the tmux strip quiets the strip for its snooze, like every step, and the team nudge waits behind it", () => {
+    const steps = setupSteps(facts({ hasTmux: false, platform: "darwin" }));
+    expect(pickSetupNudge(steps, { setup_nudge_tmux: now - 1000, setup_nudge_tmux_n: 1 }, now)).toBeNull();
+    expect(String(pickSetupNudge(steps, { setup_nudge_tmux: now - 4 * 86400000, setup_nudge_tmux_n: 1 }, now)?.key)).toBe("tmux");
+  });
+});
