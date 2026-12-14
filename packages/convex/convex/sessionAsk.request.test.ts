@@ -101,8 +101,12 @@ describe("ask request golden", () => {
       const { t, conversation_id } = await seedAsk(fx);
       fetchStub.bodies.length = 0;
       await t.action(internal.sessionAsk.ask, { api_token: TOKEN, conversation_id, question: fx.question });
-      expect(fetchStub.bodies.length).toBe(2);
-      actual.push({ case: `${fx.name}:terms`, body: fetchStub.bodies[0] }, { case: `${fx.name}:answer`, body: fetchStub.bodies[1] });
+      // The stub is global, so a title job another test file scheduled can
+      // post through it mid-ask (main CI on 812412b51 caught a third body).
+      // Both of the ask's bodies carry its question; nothing else does.
+      const posted = fetchStub.bodies.filter((b) => b.includes(fx.question));
+      expect(posted.length).toBe(2);
+      actual.push({ case: `${fx.name}:terms`, body: posted[0] }, { case: `${fx.name}:answer`, body: posted[1] });
     }
     expect(actual).toEqual(recordGolden("ask", actual));
   });
