@@ -5,7 +5,7 @@
 // The incident case runs end to end: two runs stop the same way, their tasks
 // wait on the cause, and the fix's approval card on the cause escalates.
 // Synthetic data, under convex-test.
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { anyApi } from "convex/server";
 import schema from "./schema";
@@ -50,6 +50,12 @@ async function world() {
   }));
   return { t, ids, task, ask, blockOn, get, notices };
 }
+
+// Every card here queues a phone push whose flush is scheduled seconds out.
+// On the real clock that flush outlives the file and fires inside whichever
+// file runs next, against its fetch mock; a fake clock drops it with the test.
+beforeEach(() => { jest.useFakeTimers(); });
+afterEach(() => { jest.clearAllTimers(); jest.useRealTimers(); });
 
 describe("a card two changes wait on is escalated to its people", () => {
   test("two tasks blocked by the card's task: escalated with the count, one push naming it", async () => {
@@ -214,7 +220,7 @@ describe("an incident's fix reaches a person fast", () => {
       await report(runId, { current_node_id: "land__ci", node_id: "land__ci", node_status: "running" });
       await report(runId, { current_node_id: "land__ci", node_id: "land__ci", node_status: "failed", outcome: "failure" });
       await report(runId, { current_node_id: "stopped", node_id: "stopped", node_status: "failed", run_status: "failed", fail_reason: "Stopped: CI failed 3 times." });
-      await new Promise((done) => setTimeout(done, 20));
+      jest.advanceTimersByTime(20);
       await t.finishInProgressScheduledFunctions();
     };
 
