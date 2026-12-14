@@ -1,13 +1,13 @@
 // The independent read of a card (lib/cardReaders READER_ANGLES): a card asked with readers waits in `checking`,
 // reaches nobody until both of its current version's readers pass it, and is read again whenever its words change.
 import { describe, expect, test } from "bun:test";
-import { askCore, edit, listForSessionCore } from "./sessionDecisions";
+import { answerCore, askCore, edit, guardClientResolution, listForSessionCore, openToAnswer } from "./sessionDecisions";
 import { pagelessCardRefusal, readCheckApplies } from "./lib/cardReaders";
 import { readVerdictCore, registerReadersCore } from "./decisionReaders";
 import { pendingQueueDecisions } from "./lib/decisionInbox";
 import { standingCard } from "./lib/gateChoices";
 import { gateProblems } from "./lib/workflowGraphValidators";
-import { HOST, seed, twoOptions } from "./testDecisions";
+import { BOSS, HOST, seed, twoOptions } from "./testDecisions";
 import { hashToken } from "./apiTokens";
 import { pauseAtGateCore } from "./workflow_runs";
 import * as gateKit from "./workflow_runs.gate.testkit";
@@ -44,12 +44,14 @@ const inboxOf = (tables: any, id: string) => tables.decision_inbox.filter((i: an
 const toldAsker = (tables: any) => tables.pending_messages.filter((m: any) => m.conversation_id === "conversations_plain").map((m: any) => String(m.content));
 
 describe("a card asked with readers", () => {
-  test("waits in checking, in nobody's queue, and the CLI row carries its page and read", async () => {
+  test("waits in checking, told to nobody yet but found by its people, and the CLI row carries its page and read", async () => {
     const { ctx, tables, asked, row } = await world();
     expect(asked.checking).toBe(true);
     expect(row()).toMatchObject({ status: "checking", check_version: 1 });
     expect(inboxOf(tables, asked.id)).toHaveLength(0);
-    expect(await pendingQueueDecisions(ctx, HOST)).toHaveLength(0);
+    expect(tables.notifications ?? []).toHaveLength(0);
+    expect((await pendingQueueDecisions(ctx, HOST)).map((d: any) => [d._id, d.status])).toEqual([[asked.id, "checking"]]);
+    expect(await pendingQueueDecisions(ctx, BOSS)).toHaveLength(0);
     const listed = await listForSessionCore(ctx, { userId: HOST }, { session_id: "sess-plain" });
     const shaped = listed.decisions.find((d: any) => d.id === asked.id);
     expect(shaped.report_slug).toBe("PageSlug01");
@@ -161,7 +163,7 @@ describe("an edit is a new version, read again", () => {
     expect((await read(ctx, asked.id, "sess-cold2", "pass", "", 1)).error).toContain("changed since you read it");
   });
 
-  test("a card already with its people leaves their queue until it passes again, and is not announced twice", async () => {
+  test("a card already with its people stays in their queue as checking until it passes again, and is not announced twice", async () => {
     const { ctx, tables, asked, row } = await world();
     await seat(ctx, asked.id);
     await read(ctx, asked.id, "sess-cold", "pass");
@@ -170,7 +172,7 @@ describe("an edit is a new version, read again", () => {
     await editAs(ctx, { decision_id: asked.id, question: "Should a declined card get one retry, or go straight to asking for another?" });
     expect(row().status).toBe("checking");
     expect(row().held_delivery).toMatchObject({ announce: false });
-    expect(await pendingQueueDecisions(ctx, HOST)).toHaveLength(0);
+    expect((await pendingQueueDecisions(ctx, HOST)).map((d: any) => [d._id, d.status])).toEqual([[asked.id, "checking"]]);
     await seat(ctx, asked.id, 2, "sess-cold2", "sess-record2");
     await read(ctx, asked.id, "sess-cold2", "pass");
     await read(ctx, asked.id, "sess-record2", "pass");
@@ -258,5 +260,47 @@ describe("a run's gate on a card with its readers", () => {
     expect(card().status).toBe("pending");
     expect(run.status).toBe("paused");
     expect(tables.decision_inbox.some((i: any) => i.decision_id === asked.id)).toBe(true);
+  });
+});
+
+// ct-110968: the person a card asks need not wait on its readers to answer it.
+describe("the people a card asks answer it while its readers check it", () => {
+  const editAs = (ctx: any, args: Record<string, unknown>) => (edit as any)._handler(ctx, { api_token: TOKEN, session_id: "sess-plain", ...args });
+  const answer = (ctx: any, userId: any, id: string) => answerCore(ctx, { userId }, { decision_id: id, answer_index: 1 });
+
+  test("on its first version: answered, delivered to the asker, and refused to anyone it does not ask", async () => {
+    const { ctx, tables, asked, row } = await world();
+    expect(openToAnswer(row(), BOSS)).toBe(false);
+    expect(guardClientResolution(row(), { status: "answered", answer_index: 0 }, BOSS)).toEqual({});
+    expect(guardClientResolution(row(), { status: "answered", answer_index: 0 }, HOST)).toEqual({ status: "answered", answer_index: 0 });
+    expect((await answer(ctx, BOSS, asked.id)).error).toBeDefined();
+    expect(row().status).toBe("checking");
+    expect((await answer(ctx, HOST, asked.id)).error).toBeUndefined();
+    expect(row()).toMatchObject({ status: "answered", answer_index: 1 });
+    expect(toldAsker(tables).some((m: string) => m.includes("Decision:"))).toBe(true);
+  });
+
+  test("on a version read again (3)", async () => {
+    const { ctx, asked, row } = await world();
+    await editAs(ctx, { decision_id: asked.id, context_md: "Version two." });
+    await editAs(ctx, { decision_id: asked.id, context_md: "Version three." });
+    expect(row()).toMatchObject({ status: "checking", check_version: 3 });
+    expect((await answer(ctx, HOST, asked.id)).error).toBeUndefined();
+    expect(row().status).toBe("answered");
+  });
+
+  test("a reader who reports after the answer records nothing, calmly, and the card is not delivered again", async () => {
+    const { ctx, tables, asked, row } = await world();
+    await seat(ctx, asked.id);
+    await read(ctx, asked.id, "sess-cold", "pass");
+    await answer(ctx, HOST, asked.id);
+    const told = toldAsker(tables).length;
+    const late = await read(ctx, asked.id, "sess-record", "pass");
+    expect(late.error).toBeUndefined();
+    expect(late).toMatchObject({ recorded: null, settled: "answered", passed: false });
+    expect(row().status).toBe("answered");
+    expect(row().checks).toHaveLength(1);
+    expect(inboxOf(tables, asked.id).every((i: any) => i.status !== "pending")).toBe(true);
+    expect(toldAsker(tables)).toHaveLength(told);
   });
 });

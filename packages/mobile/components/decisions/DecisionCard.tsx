@@ -29,16 +29,17 @@ import { useSyncDecisionDetail, useDecisionDetail } from '@codecast/web/hooks/us
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import type { AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 import { decisionAnswerLabel } from '@codecast/shared/contracts';
-import { CHECKING_LABEL, CHECKING_NEXT, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
+import { CHECKING_LABEL, CHECKING_NEXT, checkingAnswerableBy, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
 import { appAlert } from '@/lib/popups';
 
 
-/** How a decision that is not open for an answer reads (settled, or still with its readers), or null while it waits. */
-function settledOf(row: SessionDecisionItem): string | null {
+/** How a decision that is not open for this viewer's answer reads (settled, or still with its readers and not asking
+ *  them), or null while it waits on them. */
+function settledOf(row: SessionDecisionItem, meId: string | undefined): string | null {
   return row.status === 'answered' ? `Answered: ${decisionAnswerLabel(row, row) ?? ''}`
     : row.status === 'withdrawn' ? 'Withdrawn by the agent'
     : row.status === 'dismissed' ? 'Dismissed'
-    : isCheckingDecision(row) ? `${CHECKING_LABEL}. ${CHECKING_NEXT}`
+    : isCheckingDecision(row) && !checkingAnswerableBy(row, meId) ? `${CHECKING_LABEL}. ${CHECKING_NEXT}`
     : null;
 }
 
@@ -87,7 +88,10 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
   const now = useCoarseNow(60_000);
   const { row, words } = useDecisionRow(decisionRef);
   const session = useInboxStore((s) => (row ? s.sessions[row.conversation_id] : undefined));
-  const item = row?.status === 'pending' ? decisionQueueItems({ [row._id]: row }, session ? { [row.conversation_id]: session } : {})[0] : undefined;
+  const meId = useInboxStore((s) => s.currentUser?._id);
+  // A card still with its readers that asks this viewer answers here, with a line saying it is still being checked.
+  const checkingNote = row && isCheckingDecision(row) && !settledOf(row, meId) ? `${CHECKING_LABEL}. ${CHECKING_NEXT}` : null;
+  const item = row && !settledOf(row, meId) ? decisionQueueItems({ [row._id]: row }, session ? { [row.conversation_id]: session } : {}, () => true)[0] : undefined;
   const decisionId = row?._id ?? decisionRef;
   const [draft, patchDraft] = useDecisionDraft<AnswerDraft>(decisionId);
   const answer = useDecisionAnswer(row, decisionId);
@@ -110,7 +114,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
   // A permission ask (`cast decide --run`): the question and Yes / Not now,
   // Yes marked with the fingerprint it confirms with, as on the web
   // (components/conversation/PermissionAsk), with the terminal line at its foot.
-  if (docked && row.run && !settledOf(row)) {
+  if (docked && row.run && !settledOf(row, meId)) {
     const yes = options.findIndex((o) => o.label === RUN_OPTION);
     const no = options.findIndex((o) => o.label === SKIP_OPTION);
     return (
@@ -136,13 +140,14 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
       </View>
     );
   }
-  if (docked && !settledOf(row)) {
+  if (docked && !settledOf(row, meId)) {
     const inline = (row.kind ?? 'single') === 'single' && options.length > 0 && options.length <= 4;
     return (
       <View style={[styles.card, styles.docked]} accessibilityLabel={`Decision: ${row.question}`}>
         <Pressable onPress={open} accessibilityRole="button" accessibilityHint="Opens the decision">
           {item ? <QueueChip item={item} now={now} /> : null}
           <Text style={styles.question} numberOfLines={3}>{row.question}</Text>
+          {checkingNote ? <Text style={styles.muted} numberOfLines={2}>{checkingNote}</Text> : null}
         </Pressable>
         <View style={styles.compactRow}>
           {inline ? options.map((o, i) => (
@@ -176,13 +181,14 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
   const kind = row.kind ?? 'single';
   const otherText = draft.otherText ?? '';
   const writing = !!draft.otherOpen || !!otherText;
-  const settled = settledOf(row);
+  const settled = settledOf(row, meId);
 
   return (
     <View style={[styles.card, docked && styles.docked]} accessibilityLabel={`Decision: ${row.question}`}>
       <Pressable onPress={open} accessibilityRole="button" accessibilityHint="Opens the decision">
         {item ? <QueueChip item={item} now={now} /> : null}
         <Text style={styles.question}>{row.question}</Text>
+        {checkingNote ? <Text style={styles.muted}>{checkingNote}</Text> : null}
         {item && askingSessionLine(item) && !docked ? <Text style={styles.session} numberOfLines={1}>{askingSessionLine(item)}</Text> : null}
       </Pressable>
       {settled ? (

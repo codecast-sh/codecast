@@ -473,13 +473,22 @@ test("a decision its line replaced waits on nobody: it says what replaced it, wi
   await unmount();
 });
 
-test("a card still with its readers says so and offers no answer the server would refuse", async () => {
-  const checking = { ...decisionRow(), status: "checking" } as never;
+test("a card still with its readers says so and offers no answer to someone it does not ask", async () => {
+  const checking = { ...decisionRow(), status: "checking", asked_user_ids: ["u2"] } as never;
   const { container, unmount } = await mount(<LineDecisionBody decision={checking} detail={detailOf(checking)} answerable />);
   expect(container.querySelector("[data-decision-banner] [data-decision-checking]")?.textContent).toContain(CHECKING_LABEL);
   expect(container.querySelector("[data-line-decision-dock]")).toBeNull();
   expect(container.querySelector("[data-line-decision-answers] button")).toBeNull();
   expect(container.textContent).not.toContain("Closed without an answer");
+  await unmount();
+});
+
+// ct-110968: the person a card asks answers it while its readers still check it.
+test("a card still with its readers answers for the person it asks, and says it is still checked", async () => {
+  const checking = { ...decisionRow(), status: "checking", asked_user_ids: ["u1"] } as never;
+  const { container, unmount } = await mount(<LineDecisionBody decision={checking} detail={detailOf(checking)} answerable />);
+  expect(container.querySelector("[data-decision-banner] [data-decision-checking]")?.textContent).toContain(CHECKING_LABEL);
+  expect(container.querySelector("[data-line-decision-answers] button")).not.toBeNull();
   await unmount();
 });
 

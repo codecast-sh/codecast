@@ -187,3 +187,21 @@ describe("DecisionCompactCardView body", () => {
     expect(html).toContain(base.question);
   });
 });
+
+// ct-110968: a card still with its readers answers in the queue for the people it asks, marked as still checked,
+// and for nobody else.
+test("a card with its readers has working answers for its asked person only, and says it is still checked", async () => {
+  const { JSDOM } = await import("jsdom");
+  const checking = { ...base, _id: "hero-checking", status: "checking", asked_user_ids: ["users_me"] } as any;
+  const answers: unknown[] = [];
+  const draw = (meId: string) => new JSDOM(wrap(
+    <DecisionCompactCardView decision={checking} meId={meId} now={NOW} onAnswer={(i) => answers.push(i)} onDismiss={() => {}} onJumpToAsk={() => {}} />,
+  )).window.document;
+  const optionButtons = (doc: Document) => Array.from(doc.querySelectorAll("button")).filter((b) => /Behind a flag|Everyone/.test(b.textContent ?? ""));
+  const mine = draw("users_me");
+  expect(optionButtons(mine).length).toBeGreaterThan(0);
+  expect(mine.body.textContent?.toLowerCase()).toContain("with its readers");
+  const theirs = draw("users_other");
+  expect(optionButtons(theirs)).toHaveLength(0);
+  expect(theirs.body.textContent?.toLowerCase()).toContain("with its readers");
+});
