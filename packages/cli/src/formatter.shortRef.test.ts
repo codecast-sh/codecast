@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatFeedResults, formatListResults, formatSessionChangeLine } from "./formatter";
+import { formatContextResults, formatFeedResults, formatListResults, formatSearchResults, formatSessionChangeLine } from "./formatter";
 
 const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
 
@@ -16,6 +16,29 @@ describe("feed, list and watch lines with a shared short id", () => {
       scope: "g",
     } as any));
     expect(out).toContain("   jx74a65t | ");
+    expect(out).toContain("cast read jx74a65t <range>");
+    expect(out).not.toMatch(/cast (read|diff) jx74a65 /);
+  });
+
+  test("a search hit's read hint prints the prefix that reaches it", () => {
+    const out = strip(formatSearchResults({
+      total_matches: 1,
+      conversations: [{
+        id: "jx74a65", short_id: "jx74a65t", title: "Desk lead", project_path: null, updated_at: new Date().toISOString(),
+        message_count: 40, work_state: "working", matches: [{ message_id: "m1", line: 3, role: "user", content: "hello" }], context: [],
+      }],
+    } as any));
+    expect(out).toContain("cast read jx74a65t#m1");
+  });
+
+  test("a context row and its footer print the prefix that reaches it", () => {
+    const out = strip(formatContextResults({
+      query: "desk",
+      sessions: [{ id: "jx74a65", short_id: "jx74a65t", title: "Desk lead", project_path: null, updated_at: new Date().toISOString(), message_count: 4, match_type: "text", work_state: "idle" } as any],
+      related_files: [],
+    }));
+    expect(out).toContain("[jx74a65t]");
+    expect(out).toContain("cast read jx74a65t <range>");
   });
 
   test("a list row prints the prefix that reaches it", () => {
