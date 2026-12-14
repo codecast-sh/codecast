@@ -365,7 +365,7 @@ test("the page: New session beside ⋯ opens the docked composer; a correction's
   }
 }, 60_000);
 
-test("the page: its done condition whole, every item in one list, none cut to the list's few, and the header's ⋯ holds the priority's controls", async () => {
+test("the page: its goal whole, every item in one list, none cut to the list's few, and the header's ⋯ holds the priority's controls", async () => {
   const many = Array.from({ length: 7 }, (_, i) => task(`ct-21${i}`, `Task ${i}`, "open", "high"));
   // The page draws the list's row when the list holds it whole (lib/priorityDetail), so both say the same.
   const doneWhen = "A change lands on main with no one watching.\nEvery target deploys itself, and a red one says why.";
@@ -377,7 +377,9 @@ test("the page: its done condition whole, every item in one list, none cut to th
     await page.waitFor(() => !!page.container.querySelector("[data-items]"));
     expect(page.container.querySelectorAll("[data-items] li[data-item]")).toHaveLength(7);
     expect(page.container.querySelector("[data-items-more]")).toBeNull();
-    expect(page.container.querySelector("[data-priority-done-when]")!.textContent).toBe(doneWhen);
+    // Its goal, condition by condition, under a small Goal heading.
+    const goal = page.container.querySelector('[data-priority-goal="defined"]')!;
+    expect([...goal.querySelectorAll("[data-goal-part]")].map((n) => n.textContent)).toEqual(doneWhen.split("\n"));
     await key(page.container.querySelector('[data-priority-menu="pri-2"]')!, "Enter");
     // Share is the menu's last item: the page has no Share icon of its own.
     expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["rename", "snooze", "stash", "mark-done", "close", "merge", "new-session", "copy-link", "share"]);
