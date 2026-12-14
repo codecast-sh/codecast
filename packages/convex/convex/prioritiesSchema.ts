@@ -108,6 +108,8 @@ export const priorityTables = {
     session_id: v.optional(v.id("conversations")),
     /** Its spine plan: the plan whose goal is its done condition and whose steps are its critical path. */
     plan_id: v.optional(v.id("plans")),
+    /** Its done condition, one line, written by its owner or its priority session (`cast priorities set --done-when`). */
+    done_when: v.optional(v.string()),
     /** How many sessions it holds (conversations.priority_id), kept by the pass as it maps them. */
     session_count: v.optional(v.number()),
     /** The count passed SESSION_COUNT_CAP: it is kept by the moves, not counted. */
