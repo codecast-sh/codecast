@@ -203,12 +203,12 @@ export function registerFlowStations(flow: Command, deps: FlowDeps): Command {
       const originHead = ls?.status === 0 ? String(ls.stdout).trim().split(/\s/)[0] || null : null;
       const runId = opts.run ?? process.env.run_id;
       const proof = needsProof(opts.dir) ? await mergeProof(runId) : null;
-      // A second CI-edit card shows how the CI files changed since the head a person approved them at.
+      // A CI-edit card asked again shows how the CI files the approval did not cover read since the head it was given on.
       const ciDiff = (from: string, to: string, files: string[]) => {
         const r = spawnSync("git", ["diff", from, to, "--", ...files], { cwd: deps.realCwd(), encoding: "utf-8" });
         return r.status === 0 ? String(r.stdout) : null;
       };
-      console.log(JSON.stringify(changeVerdicts(opts.dir, opts.review, originHead, proof, { runId, ciDiff })));
+      console.log(JSON.stringify(changeVerdicts(opts.dir, opts.review, originHead, proof, { ciDiff })));
     });
 
   flow
