@@ -200,6 +200,10 @@ declare global {
         mode?: MeetingDetectMode;
         never?: string[];
       }) => Promise<{ mode: MeetingDetectMode; never: string[] }>;
+      // Mute this device (lib/deviceMute.ts). Absent on older builds.
+      getDeviceMuted?: () => Promise<boolean>;
+      setDeviceMuted?: (muted: boolean) => Promise<boolean>;
+      onDeviceMutedChanged?: (cb: (muted: boolean) => void) => () => void;
       // The meeting-offer window (route /meeting-offer): the offer as a small
       // chromeless corner window. The renderer reports its content size — the
       // shell reshapes the window around it, and the first report is the
