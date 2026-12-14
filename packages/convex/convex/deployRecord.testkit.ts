@@ -14,7 +14,10 @@ export const SHA3 = "ccccccc3333333";
 export const SHA4 = "ddddddd4444444";
 export const HOUR = 60 * 60 * 1000;
 // Pushes minutes apart in life; a few milliseconds here so no two go live in the same one.
-export const pause = () => new Promise((r) => setTimeout(r, 5));
+export const pause = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+// The server turns changes_read_age_ms back into a read time from its own clock, so the call's latency moves
+// the read later. A read meant to land before a save needs a gap wider than a loaded host's call takes.
+export const READ_GAP_MS = 200;
 
 export async function setup() {
   const t = convexTest(schema, allModules);
