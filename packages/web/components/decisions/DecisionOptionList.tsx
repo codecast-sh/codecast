@@ -5,6 +5,7 @@ import { ExternalLink, Fingerprint, Lock } from "lucide-react";
 import type { DecisionOption } from "../../store/inboxStore";
 import { KeyCap } from "../KeyboardShortcutsHelp";
 import { MarkdownRenderer } from "../tools/MarkdownRenderer";
+import type { PresenceWait } from "../../lib/passkeyPresence";
 
 // One option, wherever a decision renders: the queue card, the transcript
 // card, the answer controls, the document page. The row carries the number
@@ -19,7 +20,9 @@ import { MarkdownRenderer } from "../tools/MarkdownRenderer";
 // since a button cannot nest buttons. A `held` row is a disabled button
 // whose reason sits at its end (an agent's tab: lib/agentTabGuard); a `gated`
 // row carries a fingerprint, since picking it asks for Touch ID first
-// (lib/passkeyPresence useApproveGate).
+// (lib/passkeyPresence useApproveGate); while the desktop app waits on that
+// Touch ID in the browser, the row says so and PresenceWaitLine under the
+// list carries its Open again and Cancel.
 /** The ladder's word on an option: "recommended", or how many leads recommend it when more than one does. */
 export function RecommendedMark({ count = 1 }: { count?: number }) {
   return <span className="text-meta px-1.5 py-0.5 rounded border border-sol-cyan/40 text-sol-cyan" data-option-recommended={count}>{count > 1 ? `${count} leads recommend` : "recommended"}</span>;
@@ -41,6 +44,7 @@ export function DecisionOptionRow({
   tags,
   held,
   gated,
+  waiting,
   compact = false,
 }: {
   option: DecisionOption;
@@ -60,6 +64,8 @@ export function DecisionOptionRow({
   held?: string;
   /** Picking this row asks for Touch ID first. */
   gated?: boolean;
+  /** Its Touch ID waits on the browser (the desktop app). */
+  waiting?: boolean;
   compact?: boolean;
 }) {
   // An asker's "(Recommended)" is a mark, not part of the option's name: it
@@ -121,7 +127,8 @@ export function DecisionOptionRow({
         {extras}
       </span>
       {held && <span data-held className="shrink-0 self-center inline-flex items-center gap-1 text-meta font-medium text-sol-text-dim"><Lock className="w-3 h-3" />{held}</span>}
-      {gated && !held && <Fingerprint data-gated aria-label="Asks for Touch ID" className="shrink-0 self-center w-3.5 h-3.5 text-sol-text-dim" />}
+      {gated && !held && !waiting && <Fingerprint data-gated aria-label="Asks for Touch ID" className="shrink-0 self-center w-3.5 h-3.5 text-sol-text-dim" />}
+      {gated && !held && waiting && <span data-presence-waiting className="shrink-0 self-center inline-flex items-center gap-1 text-meta font-medium text-sol-yellow"><Fingerprint className="w-3.5 h-3.5 animate-pulse" />{CONFIRM_IN_BROWSER}</span>}
       {suggested && <span data-cc-suggested className="shrink-0 self-center text-meta font-medium text-sol-text-dim">Suggested</span>}
       {trailing && <span className="shrink-0 flex items-center gap-0.5 self-center">{trailing}</span>}
     </>
@@ -149,6 +156,7 @@ export function DecisionOptionList({
   trailing,
   held,
   gated,
+  wait,
   compact = false,
 }: {
   options: DecisionOption[];
@@ -160,6 +168,8 @@ export function DecisionOptionList({
   trailing?: (position: number) => ReactNode;
   held?: (position: number) => string | undefined;
   gated?: (position: number) => boolean;
+  /** The browser confirmation a gated row waits on (useApproveGate's `wait`). */
+  wait?: PresenceWait | null;
   compact?: boolean;
 }) {
   return (
@@ -177,9 +187,24 @@ export function DecisionOptionList({
           trailing={trailing?.(n)}
           held={held?.(n)}
           gated={gated?.(n)}
+          waiting={!!wait}
           compact={compact}
         />
       ))}
+      {wait && <PresenceWaitLine wait={wait} />}
+    </div>
+  );
+}
+
+const CONFIRM_IN_BROWSER = "Confirm in your browser";
+
+/** The card's own controls for a Touch ID the desktop app handed to the browser: open the confirm page again, or stop waiting. */
+export function PresenceWaitLine({ wait, className = "" }: { wait: PresenceWait; className?: string }) {
+  return (
+    <div data-presence-wait className={`flex items-center gap-3 text-[12px] text-sol-text-dim ${className}`}>
+      <span>Touch ID waits in your browser</span>
+      <button type="button" onClick={wait.open} className="inline-flex items-center gap-1 text-sol-blue hover:underline"><ExternalLink className="w-3 h-3" />Open again</button>
+      <button type="button" onClick={wait.cancel} className="hover:text-sol-red">Cancel</button>
     </div>
   );
 }

@@ -91,8 +91,9 @@ function GenericAnswerControls({
   const answerText = useCallback(() => {
     const t = otherText.trim();
     if (!t) return;
+    gate.stop();
     onAnswer({ text: t });
-  }, [onAnswer, otherText]);
+  }, [onAnswer, otherText, gate]);
 
   const submit = useCallback(() => {
     const built = buildDecisionAnswer(decision, view);
@@ -141,12 +142,12 @@ function GenericAnswerControls({
         setOtherOpen(true); setTimeout(() => otherRef.current?.focus(), 0);
         return;
       }
-      if ((e.key === "x" || e.key === "X") && onDismiss) { e.preventDefault(); e.stopImmediatePropagation(); onDismiss(); }
+      if ((e.key === "x" || e.key === "X") && onDismiss) { e.preventDefault(); e.stopImmediatePropagation(); gate.stop(); onDismiss(); }
       if ((e.key === "p" || e.key === "P") && canPass) { e.preventDefault(); e.stopImmediatePropagation(); setPassOpen(true); }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [keys, keyScope, kind, takesWords, decision.options.length, answerSingle, answerText, submit, onDismiss, togglePick, setOtherOpen, passOpen, canPass]);
+  }, [keys, keyScope, kind, takesWords, decision.options.length, answerSingle, answerText, submit, onDismiss, togglePick, setOtherOpen, passOpen, canPass, gate]);
 
   const compact = size !== "full";
   const submitBtn = (
@@ -169,7 +170,7 @@ function GenericAnswerControls({
   const openOther = () => { setOtherOpen(true); setTimeout(() => otherRef.current?.focus(), 0); };
 
   const dismissBtn = onDismiss && (
-    <button onClick={onDismiss} className="flex items-center gap-1.5 text-meta text-sol-text-dim hover:text-sol-red transition-colors" title="Dismiss without answering — the agent is not told">
+    <button onClick={() => { gate.stop(); onDismiss(); }} className="flex items-center gap-1.5 text-meta text-sol-text-dim hover:text-sol-red transition-colors" title="Dismiss without answering — the agent is not told">
       {keys && <KeyCap size="xs">x</KeyCap>}<span>Dismiss</span>
     </button>
   );
@@ -190,6 +191,7 @@ function GenericAnswerControls({
             tags={tags}
             held={held}
             gated={gate.gated}
+            wait={gate.wait}
           />
           {takesWords && <TypeAnswerButton onOpen={openOther} keys={keys} />}
         </div>

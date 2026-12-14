@@ -127,7 +127,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
 }) {
   const {
     messages, needsMessages, poll, recentText, question, options, permissions, isPermissionCard, isInfraDialog,
-    answer: answerItem, gated, answerFreeText: answerItemFreeText, dismiss: dismissItem,
+    answer: answerItem, gated, wait, answerFreeText: answerItemFreeText, dismiss: dismissItem,
   } = useDecisionAnswer(item);
   const answerDecision = useInboxStore((s) => s.answerDecision);
   const openSessionRoute = useOpenSession();
@@ -615,6 +615,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
             tone={(n) => (options[n]?.index === (recommended ?? options[0]?.index) && !hosted && !held(options[n]?.index ?? -1) ? "primary" : "plain")}
             held={(n) => held(options[n]?.index ?? -1)}
             gated={(n) => gated(options[n]?.index ?? -1)}
+            wait={wait}
             tags={(n) => (
               <>
                 {recommenders.has(options[n]?.index ?? -1) && <RecommendedMark count={recommenders.get(options[n]!.index)} />}

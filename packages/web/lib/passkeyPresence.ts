@@ -14,7 +14,7 @@
 // An agent's tab may not set one up (lib/agentTabGuard).
 
 import { approveNeedsPresence } from "@codecast/shared/contracts/commandRun";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useConvex } from "convex/react";
 import type { ConvexReactClient } from "convex/react";
 import { toast } from "sonner";
@@ -73,8 +73,38 @@ function ask(title: string, label: string): Promise<boolean> {
   });
 }
 
+/**
+ * A confirmation the desktop app handed to the browser and is waiting on,
+ * one per action and target: the one home every card for that target reads
+ * (usePresenceWait), so the card says it waits, not only the toast, and
+ * keeps saying so when it folds and reopens.
+ */
+export type PresenceWait = { open: () => void; cancel: () => void };
+const waits = new Map<string, PresenceWait>();
+const waitListeners = new Set<() => void>();
+function setWait(key: string, wait: PresenceWait | null) {
+  if (wait) waits.set(key, wait);
+  else waits.delete(key);
+  for (const l of waitListeners) l();
+}
+const subscribeWaits = (l: () => void) => {
+  waitListeners.add(l);
+  return () => void waitListeners.delete(l);
+};
+
+/** The browser confirmation `action` on `target` is waiting on, or null. */
+export function usePresenceWait(action: PresenceAction, target: string | undefined): PresenceWait | null {
+  const key = `${action}:${target ?? ""}`;
+  return useSyncExternalStore(subscribeWaits, () => (target ? waits.get(key) ?? null : null), () => null);
+}
+
+/** Stop waiting on `action` for `target` (an answer in words, a dismissal): a confirmation finishing later then sends nothing. */
+export function stopPresenceWait(action: PresenceAction, target: string) {
+  waits.get(`${action}:${target}`)?.cancel();
+}
+
 /** Open /confirm in the system browser and wait until the challenge reaches `want`, the person cancels, or it expires. */
-function handOff(client: Client, challengeId: string, want: "granted" | "used", expiresAt: number): Promise<boolean> {
+function handOff(client: Client, challengeId: string, want: "granted" | "used", expiresAt: number, key: string): Promise<boolean> {
   const url = `${window.location.origin}${confirmPath(challengeId)}`;
   openExternalUrl(url);
   return new Promise((resolve) => {
@@ -87,6 +117,7 @@ function handOff(client: Client, challengeId: string, want: "granted" | "used", 
       settled = true;
       stop();
       clearTimeout(timer);
+      setWait(key, null);
       toast.dismiss(id);
       if (error) toast.error(error);
       resolve(ok);
@@ -104,6 +135,7 @@ function handOff(client: Client, challengeId: string, want: "granted" | "used", 
       else if (state.status !== "pending") settle(false, "The confirmation expired");
     };
     stop = watch.onUpdate(check);
+    setWait(key, { open: () => openExternalUrl(url), cancel: () => settle(false) });
     toast("Confirm in your browser", {
       id,
       duration: Infinity,
@@ -139,21 +171,22 @@ export async function finishPresence(client: Pick<Client, "action">, challengeId
 }
 
 /** Set up a passkey, inline or through the browser; `prompt` first asks with one button, which is the gesture the ceremony needs. A second passkey spends `grant`, an add_passkey grant. */
-async function enroll(client: Client, handoff: boolean, prompt?: [title: string, label: string], grant?: PresenceGrant): Promise<boolean> {
+async function enroll(client: Client, handoff: boolean, key: string, prompt?: [title: string, label: string], grant?: PresenceGrant): Promise<boolean> {
   if (isAgentDrivenTab()) return fail(PERSON_ONLY.enroll);
   if (prompt && !(await ask(...prompt))) return false;
   const begun: any = await client.action(api.passkeys.registrationBegin, { origin: window.location.origin, grant });
   if (begun?.error) return fail(begun.error);
-  if (handoff) return await handOff(client, begun.challenge_id, "used", begun.expires_at);
+  if (handoff) return await handOff(client, begun.challenge_id, "used", begun.expires_at, key);
   return await finishRegistration(client, begun.challenge_id, begun.options);
 }
 
 async function confirmOnce(client: Client, action: PresenceAction, target: string): Promise<PresenceGrant | null> {
   const handoff = isDesktopShell();
+  const key = `${action}:${target}`;
   const begin = () => client.action(api.passkeys.presenceBegin, { action, target, origin: window.location.origin });
   let begun: any = await begin();
   if (begun?.needs_passkey) {
-    if (!(await enroll(client, handoff, ["Set up Touch ID to confirm this", "Set up Touch ID"]))) return null;
+    if (!(await enroll(client, handoff, key, ["Set up Touch ID to confirm this", "Set up Touch ID"]))) return null;
     begun = await begin();
     // Setting up spent the press's gesture; the assertion takes a press of its own.
     if (!begun?.error && !handoff && !(await ask("Touch ID is set up", "Confirm"))) return null;
@@ -162,7 +195,7 @@ async function confirmOnce(client: Client, action: PresenceAction, target: strin
     fail(begun.error);
     return null;
   }
-  const granted = handoff ? await handOff(client, begun.challenge_id, "granted", begun.expires_at) : await finishPresence(client, begun.challenge_id, begun.options);
+  const granted = handoff ? await handOff(client, begun.challenge_id, "granted", begun.expires_at, key) : await finishPresence(client, begun.challenge_id, begun.options);
   return granted ? begun.grant : null;
 }
 
@@ -172,10 +205,10 @@ async function confirmOnce(client: Client, action: PresenceAction, target: strin
  */
 export async function addPasskey(client: Client, hasPasskeys: boolean): Promise<boolean> {
   const handoff = isDesktopShell();
-  if (!hasPasskeys) return await enroll(client, handoff);
+  if (!hasPasskeys) return await enroll(client, handoff, "enroll:self");
   const grant = await confirmPresence(client, "add_passkey", "self");
   if (!grant) return false;
-  return await enroll(client, handoff, handoff ? undefined : ["Confirmed: now create the new passkey", "Create passkey"], grant);
+  return await enroll(client, handoff, "enroll:self", handoff ? undefined : ["Confirmed: now create the new passkey", "Create passkey"], grant);
 }
 
 // One ceremony per action and target at a time: a second press while the
@@ -230,16 +263,26 @@ type Answerable = { _id: string; category?: string; run?: unknown; touch_id?: bo
 /**
  * Answering a decision where its Approve opens a Touch ID secret (or runs a
  * command): that option confirms with Touch ID before `send` dispatches it with the grant
- * string; every other option, Deny included, answers at once. `gated(i)`
- * marks the option that asks. The answer is `send`'s own, or NOT_CONFIRMED.
+ * string; every other option, Deny included, answers at once and stops a
+ * confirmation still waiting, as `stop` does before an answer in words or a
+ * dismissal, so the approval cannot land as a second answer. `gated(i)`
+ * marks the option that asks; `wait` is the desktop app's browser
+ * confirmation for it, while one is open. The answer is `send`'s own, or
+ * NOT_CONFIRMED.
  */
 export function useApproveGate(decision: Answerable | undefined) {
   const confirm = usePresence();
+  const id = decision?._id;
+  const wait = usePresenceWait("approve", id);
   const gated = useCallback((index: number) => !!decision && approveNeedsPresence(decision, index), [decision]);
+  const stop = useCallback(() => void (id && stopPresenceWait("approve", id)), [id]);
   const answer = useCallback(
-    <T,>(index: number, send: (presence?: PresenceGrant) => T): T | Promise<T | typeof NOT_CONFIRMED> =>
-      decision && gated(index) ? withPresence(() => confirm("approve", decision._id), send, true) : send(),
-    [decision, gated, confirm],
+    <T,>(index: number, send: (presence?: PresenceGrant) => T): T | Promise<T | typeof NOT_CONFIRMED> => {
+      if (decision && gated(index)) return withPresence(() => confirm("approve", decision._id), send, true);
+      stop();
+      return send();
+    },
+    [decision, gated, confirm, stop],
   );
-  return useMemo(() => ({ gated, answer }), [gated, answer]);
+  return useMemo(() => ({ gated, answer, wait, stop }), [gated, answer, wait, stop]);
 }
