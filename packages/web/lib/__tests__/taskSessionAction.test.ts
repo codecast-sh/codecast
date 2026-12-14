@@ -64,6 +64,10 @@ describe("sessionHoldsTask", () => {
   test("an 'active' session untouched for months never closed: it holds nothing (ct-44280)", () => {
     expect(sessionHoldsTask("active", now - 115 * day, now)).toBe(false);
   });
+  test("a running session whose row has no timestamp yet (the store's seed) holds the task", () => {
+    expect(sessionHoldsTask("active", 0, now)).toBe(true);
+    expect(sessionHoldsTask("active", undefined, now)).toBe(true);
+  });
   test("a finished session holds nothing", () => {
     expect(sessionHoldsTask("completed", now, now)).toBe(false);
   });

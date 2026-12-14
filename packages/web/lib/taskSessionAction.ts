@@ -13,9 +13,12 @@ export type TaskSessionRead = { _id: string; live: boolean; updated: number; own
 /** Whether a session still holds its task. A sleeping session does (its
  *  status stays "active"), but one untouched past the inbox working set's
  *  recency has left every inbox: an "active" status that old is a session
- *  that never closed, not one at work. */
-export function sessionHoldsTask(status: string | undefined, updatedAt: number, now: number): boolean {
-  return status === "active" && now - updatedAt < WORKING_SET_RECENCY_MS;
+ *  that never closed, not one at work. A row with no timestamp (the store's
+ *  seed before the server answers) is unknown, not old: it holds the task,
+ *  so the button never offers a second agent beside a running one. */
+export function sessionHoldsTask(status: string | undefined, updatedAt: number | undefined, now: number): boolean {
+  if (status !== "active") return false;
+  return !updatedAt || now - updatedAt < WORKING_SET_RECENCY_MS;
 }
 
 /** The task's sessions as a surface shows them: the one it just started or
