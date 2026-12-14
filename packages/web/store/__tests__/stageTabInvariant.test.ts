@@ -170,12 +170,13 @@ describe("a focused session pane follows navigation", () => {
   const A = "jx7aaaa0nvbf8jnk1234567890abcdef";
   const B = "jx7bbbb0nvbf8jnk1234567890abcdef";
   const C = "jx7cccc0nvbf8jnk1234567890abcdef";
+  const X = "jx7xxxx0nvbf8jnk1234567890abcdef";
   const row = (id: string) => ({ _id: id, session_id: `s-${id}`, updated_at: Date.now(), agent_type: "claude_code", message_count: 1, is_idle: true, has_pending: false });
-  const split = (sessionLeaf: { path: string; pinned?: boolean }) => {
+  const split = (sessionLeaf: { path: string; pinned?: boolean }, current = A) => {
     declareViewNav("gesture");
     useInboxStore.setState({
-      sessions: { [A]: row(A), [B]: row(B) },
-      currentSessionId: A,
+      sessions: { [A]: row(A), [B]: row(B), [X]: row(X) },
+      currentSessionId: current,
       viewingDismissedId: null,
       pendingNavigateId: null,
       tabs: [tab({
@@ -191,12 +192,12 @@ describe("a focused session pane follows navigation", () => {
   };
   const panePath = () => findLeaf(activeTab().layout!, "pane")!.path;
 
-  it("a deep link to a cached session re-points the pane", () => {
+  it("a deep link to a cached session re-points the pane, keeping its spelling", () => {
     split({ path: `/conversation/${A}` });
     state().navigateToSession(B, "deeplink");
     expect(state().currentSessionId).toBe(B);
-    expect(panePath()).toBe(`/inbox?s=${B}`);
-    expect(activeTab().path).toBe(`/inbox?s=${B}`);
+    expect(panePath()).toBe(`/conversation/${B}`);
+    expect(activeTab().path).toBe(`/conversation/${B}`);
   });
 
   it("a deep link to a session the store lacks re-points the pane so the inbox loads it", () => {
@@ -210,6 +211,16 @@ describe("a focused session pane follows navigation", () => {
     split({ path: `/conversation/${A}`, pinned: true });
     state().navigateToSession(B, "deeplink");
     expect(panePath()).toBe(`/conversation/${A}`);
+  });
+
+  // A pane usually opens without moving the selection (drag, open beside), so
+  // the selection can be another session while the pane shows its own.
+  it("closing a session or clearing the selection leaves the pane alone", () => {
+    for (const act of [() => state().closeSession(B), () => state().closeSession(A), () => state().clearSelection()]) {
+      split({ path: `/conversation/${A}` }, X);
+      act();
+      expect(panePath()).toBe(`/conversation/${A}`);
+    }
   });
 });
 

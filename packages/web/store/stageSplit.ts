@@ -73,19 +73,26 @@ export function findLeaf(root: StageNode | null | undefined, id: string): StageL
   return null;
 }
 
-/** Which kind of active tab follows a session selection of `id` (inboxStore's
- *  syncActiveInboxTabPath): an inbox tab always, and a focused, unpinned
- *  session pane (`/conversation/<id>`, a split's leaf) by taking the inbox
- *  spelling. Left alone, a notification click moved the store and the URL
- *  while that pane kept its old session. A pinned pane stays put. */
-export function selectionFollower(
-  tab: { path: string; layout?: StageNode; focusedLeafId?: string },
-  id: string | null,
-): "inbox" | "pane" | null {
-  if (tab.path.split("?")[0] === "/inbox") return "inbox";
-  if (!id || !directConversationId(tab.path)) return null;
-  const leaf = tab.layout && tab.focusedLeafId ? findLeaf(tab.layout, tab.focusedLeafId) : null;
-  return leaf?.pinned ? null : "pane";
+/** A navigation to `id` (a notification, a link) with a session pane focused
+ *  (`/conversation/<x>`, an unpinned split leaf) re-points that pane: left
+ *  alone, the store and the URL moved while the pane kept its old session.
+ *  Navigation alone calls this; a close or a cleared selection leaves a pane
+ *  on its own session. A session the store lacks takes the inbox spelling,
+ *  since only the inbox loads a row by id (pendingNavigateId). Returns `tabs`
+ *  itself when nothing moves, so the caller's write is a no-op. */
+export function followSessionPane<T extends { id: string; path: string; layout?: StageNode; focusedLeafId?: string }>(
+  tabs: T[],
+  activeTabId: string | null,
+  id: string,
+  cached: boolean,
+): T[] {
+  const tab = tabs.find((t) => t.id === activeTabId);
+  const shown = tab && directConversationId(tab.path);
+  if (!tab || !shown || shown === id || !tab.layout || !tab.focusedLeafId) return tabs;
+  if (findLeaf(tab.layout, tab.focusedLeafId)?.pinned) return tabs;
+  const path = tabSafePath(cached ? `/conversation/${id}` : `/inbox?s=${id}`);
+  const moved = { ...tab, path, layout: setLeafPath(tab.layout, tab.focusedLeafId, path) };
+  return tabs.map((t) => (t === tab ? moved : t));
 }
 
 export function findBranch(root: StageNode | null | undefined, id: string): StageBranch | null {

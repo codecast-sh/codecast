@@ -79,8 +79,8 @@ const newestFirst = (a: any, b: any) => (b.created_at ?? 0) - (a.created_at ?? 0
 // rest of the row never re-runs the candidate scan.
 const armedStampSig = makeCollectionSig<any>((s) => `${s?._id ?? ""}:${s?.armed_trigger_kind ?? ""}`);
 
-// The roster wants only armed triggers, which is all the query sends; the
-// filter also drops a row that finished since (a delta can still hold it).
+// The roster wants only armed triggers, which is all the query sends; this
+// filter is belt-and-braces against a server that still sends the rest.
 const keepArmed = (rows: any[]) => (rows ?? []).filter((t) => ARMED_STATUSES.has(t.status));
 
 /** Feeder: the anchored foreign triggers (see components/triggerTasks.ts,
