@@ -207,3 +207,31 @@ cp "$HOME/\${url##*/}" "$out"
     fs.rmSync(home, { recursive: true, force: true });
   }
 }, 60_000);
+
+test("an install that fails before its rename leaves no staged copy behind", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "host-release-fail-"));
+  try {
+    const bin = path.join(home, ".local/bin");
+    fs.mkdirSync(bin, { recursive: true });
+    const binary = "#!/bin/sh\necho 1.1.200\n";
+    const artifact = { url: "https://dl.codecast.sh/cli/releases/v1.1.200/x/codecast-linux", sha256: createHash("sha256").update(binary).digest("hex") };
+    fs.writeFileSync(path.join(home, "binary"), binary);
+    fs.writeFileSync(path.join(bin, "curl"), FAKE_CURL, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, "cast"), "#!/bin/sh\necho 1.1.199\n", { mode: 0o755 });
+    // A copy into the staged file that dies partway, as on a full disk; every other copy is real.
+    fs.writeFileSync(path.join(bin, "cp"), `#!/bin/sh
+for last; do :; done
+case "$last" in *cast.next.*) printf partial > "$last"; exit 1;; esac
+exec /bin/cp "$@"
+`, { mode: 0o755 });
+    const release = { version: "1.1.200", binaries: { "linux-arm64": artifact, "linux-x64": artifact } };
+    for (let i = 0; i < 3; i++) {
+      const result = spawnSync("/bin/bash", ["-s"], { input: hostReleaseScript("linux", false, release), encoding: "utf8", env: { ...process.env, HOME: home }, timeout: 30_000 });
+      expect(result.status).not.toBe(0);
+    }
+    expect(fs.readdirSync(bin).filter((name) => name.startsWith("cast.next"))).toEqual([]);
+    expect(fs.readFileSync(path.join(bin, "cast"), "utf8")).toBe("#!/bin/sh\necho 1.1.199\n");
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
