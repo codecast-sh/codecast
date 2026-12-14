@@ -398,6 +398,8 @@ export type PriorityDetail = PriorityRow & {
   priority_session?: PrioritySessionInfo | null;
   /** The notes its session has not looked at yet, oldest first (its owner only, with the experiment on). */
   notes_since?: PriorityNoteOut[];
+  /** How many more unread notes wait past `notes_since`, when it was cut at its cap; the next `show` lists them. */
+  notes_more?: number;
   /** What its session and the person's priority sessions spend (its owner only, with the experiment on). */
   spend?: PrioritySpend;
 };

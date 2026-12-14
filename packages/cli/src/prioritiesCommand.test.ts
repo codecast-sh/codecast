@@ -131,6 +131,9 @@ describe("output", () => {
     // A teammate, or an owner outside the rollout, is sent none of it, and sees none of it.
     expect(formatPriorityDetail(base, NOW).some((l) => l.startsWith("Session:") || l.startsWith("Notes"))).toBe(false);
     expect(formatPriorityDetail({ ...base, priority_session: null, notes_since: [] }, NOW).slice(-3)).toEqual(["Session: none yet", "", "No notes since you last looked."]);
+    // Cut at its cap: it says how many more wait.
+    const note = { source_kind: "settle", text: "x", wake: false, created_at: NOW } as const;
+    expect(formatPriorityDetail({ ...base, notes_since: [note], notes_more: 7 }, NOW).at(-1)).toBe("  7 more: show it again to read them");
   });
 
   test("priority sessions: its owner's show has a spend line, saying when wakes wait for tomorrow", () => {
@@ -210,6 +213,13 @@ describe("cast priorities on the wire", () => {
       { path: "/cli/priorities/done", body: { short_id: "pri-3", conversation_id: "s1" } },
     ]);
     expect(h.logs.slice(0, 2)).toEqual(["ok note on pri-3; started its session jx7pri1", "ok note on pri-3, woke its session; started its session jx7pri1"]);
+  });
+
+  test("tell over the spend cap says its session starts tomorrow", async () => {
+    clearWorkspaceCache();
+    h.answer = (_p, body) => ({ short_id: body.short_id, delivered: false, session: { state: "held", until: 1 } });
+    await h.run("tell", "pri-3", "ten people");
+    expect(h.logs.at(-1)).toBe("ok note on pri-3; its session starts tomorrow: today's priority-session spend is at its cap");
   });
 
   test("tell and done --at refuse without exact evidence of the calling session, rather than guess it from recent session files", async () => {

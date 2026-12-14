@@ -145,7 +145,7 @@ export function callLineOf(lines: readonly string[]): string | undefined {
 export const applyListen = internalMutation({
   args: {
     user_id: v.id("users"), workspace: v.string(), started_at: v.number(), cursor_at: v.number(), model: v.string(), cost_usd: v.optional(v.number()),
-    run_id: v.id("priority_pass_runs"), input: v.any(), output: v.any(), dropped: v.array(v.string()),
+    run_id: v.id("priority_pass_runs"), input: v.any(), output: v.any(), dropped: v.array(v.string()), transcript_id: v.id("transcripts"),
   },
   handler: async (ctx, args): Promise<{ counts: Counts; dropped: string[] }> => {
     const { user_id, workspace } = args;
@@ -165,7 +165,7 @@ export const applyListen = internalMutation({
     for (const r of output.route) {
       const p = await mine(ctx, user_id, workspace, r.priority);
       if (!p) { dropped.push(`route ${r.priority}: no longer one of theirs`); continue; }
-      const res = await tellPriority(ctx, p, { text: `${header}\n\n${passagesOf(r.lines, input)}`, wake: r.wake, source: { kind: "listener", call_line: callLineOf(r.lines) }, now });
+      const res = await tellPriority(ctx, p, { text: `${header}\n\n${passagesOf(r.lines, input)}`, wake: r.wake, source: { kind: "listener", call_line: callLineOf(r.lines), transcript_id: args.transcript_id }, now });
       if ("error" in res) dropped.push(`route ${r.priority}: ${res.error}`);
       else counts.updated++;
     }
@@ -261,7 +261,7 @@ export const listen = internalAction({
     if (!reply.ok) return fail(reply.reason === "budget" ? `budget: ${reply.error}` : reply.error);
     const { output, dropped } = parseListenerOutput(reply.json, gate.input);
     try {
-      const res: { counts: Counts; dropped: string[] } = await ctx.runMutation(self.applyListen, { ...base, run_id: held.run_id, cost_usd: reply.cost_usd, input: gate.input, output, dropped });
+      const res: { counts: Counts; dropped: string[] } = await ctx.runMutation(self.applyListen, { ...base, transcript_id: args.transcript_id, run_id: held.run_id, cost_usd: reply.cost_usd, input: gate.input, output, dropped });
       return { status: "ok", cost_usd: reply.cost_usd, dropped: res.dropped };
     } catch (e) {
       return fail(`writing the listener's reply failed: ${e instanceof Error ? e.message : String(e)}`);

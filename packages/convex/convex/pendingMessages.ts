@@ -1215,6 +1215,8 @@ export async function performSessionSend(
     // composer, a detached `cast send`). A raw send is the model/effort
     // picker's slash command, a gesture rather than a message.
     human: !fromRef && !args.raw,
+    // The picker's slash command is still the person's own act: the spend cap never holds it.
+    personAct: !fromRef && !!args.raw,
     queue: !!args.queue && !!args.direct,
     // Only a session hands work over out of sight; a person's send always shows the session.
     quiet: !!args.quiet && !!senderConversation && !args.raw && !args.direct,

@@ -162,6 +162,11 @@ describe("coverage map", () => {
     expect(fromSession.has("priority_notes")).toBe(true);
   });
 
+  test("a table that copies a call's lines under source_transcript_id is reached from the call's plan", () => {
+    // A listener note copies the call's lines, other speakers' included (priorityListener).
+    expect(callPlan().children!.some((n) => n.table === "priority_notes" && n.field === "source_transcript_id")).toBe(true);
+  });
+
   test("a retired table whose rows were never purged stays defined and deleted with its workspace", () => {
     // priority_rechecks (pl-1199): milestones went, its rows did not.
     expect(tables.priority_rechecks).toBeDefined();
