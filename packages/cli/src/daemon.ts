@@ -477,7 +477,7 @@ import {
 import { ClaudeCloudWatcher, cloudEventUuid } from "./claudeCloud.js";
 import { CloudAgentHoldError, CloudAgentRegistry, CloudAgentUnsentError, cloudAgentAdapters, logTag as cloudAgentLogTag, readMetaJson, withMirrorSynced, writeMirrorSynced, type CloudAgentDeviceCode, type CloudAgentGit, type CloudAgentLoginCommand } from "./cloudAgents/index.js";
 import { CLOUD_MIRROR_LOCAL_GIT_FIELDS, cloudMirrorRepoFacts } from "./cloudAgents/poll.js";
-import { conventionSeed, resolveLocalProjectPath, resolveLocalRepoPath, resolveResumeCwd, pickProjectPath, claudeProjectDirName, decodePiCwdSlug, chooseSessionTranscript, type TranscriptCandidate } from "./projectPathResolver.js";
+import { arrivedFolder, conventionSeed, resolveLocalProjectPath, resolveLocalRepoPath, resolveResumeCwd, pickProjectPath, claudeProjectDirName, decodePiCwdSlug, chooseSessionTranscript, type TranscriptCandidate } from "./projectPathResolver.js";
 import { blankCodexRecoveryParams, buildLaunchArgs, claudeSessionIdArgs, getConfiguredAgentArgs, getDefaultParamFlags, getPermissionFlags, claudePermissionFlagsFor, codexPermissionsFromArgs, launchBinary } from "./launchCommand.js";
 import { reconciledStatus, reconciledStatusWithTasks, type TranscriptTurnState } from "./statusReconcile.js";
 export { reconciledStatus, reconciledStatusWithTasks, type TranscriptTurnState } from "./statusReconcile.js";
@@ -1137,7 +1137,7 @@ async function sendReparentNotice(opts: {
   }
 }
 
-// A pulled session resumes in this machine's checkout, not the folder it
+// A pulled or moved session resumes in this machine's checkout, not the folder it
 // recorded on the machine it left. Record where it runs now at once: a role's
 // work, a migration and the next resume all read the session's folder, and
 // the boot sweep would only correct it at the next daemon restart.
@@ -9416,8 +9416,14 @@ async function executeRemoteCommand(
           await clearConversationDeliveryAndResumeState(conversationId, sessionId, "resume_session");
           result = JSON.stringify({ resumed: true, session_id: sessionId });
           log(`[REMOTE] Force-resume succeeded for ${sessionId.slice(0, 8)}`);
+          // A move between one person's machines resumes in this machine's mapping of
+          // the recorded folder (/home/jason → $HOME, another checkout of the repo): record it too.
+          if (conversationId) {
+            const ranIn = await arrivedFolder({ checkout: reparentCheckout?.path, recorded: priorCwd, exists: fs.existsSync,
+              resolve: (r) => resolveResumeCwdOrRefuse({ recordedCwd: r, cwdOverride: r, conversationId }) });
+            await placeArrivedSession(sessionId, ranIn ?? undefined, priorCwd);
+          }
           if (reparented && conversationId) {
-            await placeArrivedSession(sessionId, reparentCheckout?.path, priorCwd);
             await sendReparentNotice({
               conversationId, sessionId, priorCwd, checkout: reparentCheckout, command: parsed,
             });

@@ -103,12 +103,14 @@ export function resolveWorkspaceForRead(
   roster: WorkspaceRoster,
   explicitTeam?: string,
   /** The calling session's server stamp (`team:<id>`, `personal`, or null
-   *  outside a session). A session working for one of the caller's teams
-   *  reads that team before the pointer, which follows whatever the person
-   *  last picked in an app: a Codecast session of someone whose pointer says
-   *  Union otherwise woke Union's @release for Codecast work. */
+   *  outside a session). The session's folder decides its workspace, so a
+   *  session reads its own before the pointer, which follows whatever the
+   *  person last picked in an app: a Codecast session of someone whose pointer
+   *  says Union otherwise woke Union's @release for Codecast work, and a
+   *  `~/.claude` session read Union's priorities and org. */
   sessionStamp?: string | null,
 ): Workspace {
+  if (!explicitTeam && sessionStamp === "personal") return { kind: "personal" };
   if (!explicitTeam && sessionStamp?.startsWith("team:")) {
     const hit = roster.teams.find((t) => t._id === sessionStamp.slice("team:".length));
     if (hit) return { kind: "team", teamId: hit._id, name: hit.name };
