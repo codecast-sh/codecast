@@ -18,8 +18,9 @@ import {
   isClaudeProviderModelId,
   isClaudeProviderModelName,
   isClaudeProviderProfileId,
+  type ClaudeProviderModel,
+  type ClaudeProviderProfile,
   type DeviceClaudeProfileInventory,
-  type DeviceModelInventory,
 } from "@codecast/shared/contracts/modelOptions";
 
 const optionalBoolean = v.optional(v.boolean());
@@ -92,45 +93,36 @@ export const claudeProfileInventoryValidator = v.object({
   })),
 });
 
-/** v.object rejects unknown keys. These bounds and charsets cover the values.
- *  Errors deliberately name no input value, which could be machine-local data. */
-export function validateClaudeProfileInventory<T extends DeviceClaudeProfileInventory | undefined>(inventory: T): T {
-  if (!inventory) return inventory;
-  const valid = /^[a-f0-9]{16}$/.test(inventory.hash) &&
-    Number.isFinite(inventory.collected_at) && inventory.collected_at >= 0 &&
-    inventory.profiles.length <= MAX_CLAUDE_PROVIDER_PROFILES &&
-    new Set(inventory.profiles.map((profile) => profile.id)).size === inventory.profiles.length &&
-    inventory.profiles.every((profile) =>
-      isClaudeProviderProfileId(profile.id) &&
-      profile.models.length <= MAX_CLAUDE_PROVIDER_MODELS_PER_PROFILE &&
-      new Set(profile.models.map((model) => model.id)).size === profile.models.length &&
-      profile.models.every((model) =>
-        isClaudeProviderModelId(model.id) &&
-        (model.name === undefined || isClaudeProviderModelName(model.name)) &&
-        model.aliases.length <= CLAUDE_PROVIDER_MODEL_ALIASES.length &&
-        new Set(model.aliases).size === model.aliases.length &&
-        model.aliases.every((alias) => CLAUDE_PROVIDER_MODEL_ALIASES.includes(alias))
-      )
-    );
-  if (!valid) throw new Error("Invalid Claude profile inventory");
-  return inventory;
-}
-
-/** Hash-gate each independent heartbeat inventory. An absent field never
- *  clears a report written by a newer daemon. */
-export function heartbeatInventoryPatch(
-  args: { model_inventory?: DeviceModelInventory; claude_profiles?: DeviceClaudeProfileInventory },
-  existingDevice: {
-    model_inventory?: DeviceModelInventory;
-    claude_profiles?: DeviceClaudeProfileInventory;
-  } | null | undefined,
-): { model_inventory?: DeviceModelInventory; claude_profiles?: DeviceClaudeProfileInventory } {
+/** A daemon's report rebuilt from the keys known here, so nothing else is
+ *  stored: a daemon newer than this server may send more. An invalid profile,
+ *  model, name or alias is dropped alone. Null when there is no profile list to
+ *  read, which leaves the stored report as it is. */
+export function sanitizeClaudeProfileInventory(raw: unknown): Omit<DeviceClaudeProfileInventory, "hash"> | null {
+  const report = raw as { collected_at?: unknown; profiles?: unknown } | null | undefined;
+  if (!Array.isArray(report?.profiles)) return null;
+  const profiles = new Map<string, ClaudeProviderProfile>();
+  for (const profile of report.profiles) {
+    if (profiles.size >= MAX_CLAUDE_PROVIDER_PROFILES) break;
+    const id: unknown = profile?.id;
+    if (typeof id !== "string" || !isClaudeProviderProfileId(id) || profiles.has(id) || !Array.isArray(profile.models)) continue;
+    const models = new Map<string, ClaudeProviderModel>();
+    for (const model of profile.models) {
+      if (models.size >= MAX_CLAUDE_PROVIDER_MODELS_PER_PROFILE) break;
+      const modelId: unknown = model?.id;
+      if (typeof modelId !== "string" || !isClaudeProviderModelId(modelId) || models.has(modelId)) continue;
+      const name: unknown = model.name;
+      const aliases: unknown[] = Array.isArray(model.aliases) ? model.aliases : [];
+      models.set(modelId, {
+        id: modelId,
+        ...(typeof name === "string" && isClaudeProviderModelName(name) ? { name } : {}),
+        aliases: CLAUDE_PROVIDER_MODEL_ALIASES.filter((alias) => aliases.includes(alias)),
+      });
+    }
+    profiles.set(id, { id, models: [...models.values()] });
+  }
+  const at = report.collected_at;
   return {
-    ...(args.model_inventory !== undefined && args.model_inventory.hash !== existingDevice?.model_inventory?.hash
-      ? { model_inventory: args.model_inventory }
-      : {}),
-    ...(args.claude_profiles !== undefined && args.claude_profiles.hash !== existingDevice?.claude_profiles?.hash
-      ? { claude_profiles: args.claude_profiles }
-      : {}),
+    collected_at: typeof at === "number" && Number.isFinite(at) && at >= 0 ? at : Date.now(),
+    profiles: [...profiles.values()],
   };
 }

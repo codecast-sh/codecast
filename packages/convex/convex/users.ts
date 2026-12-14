@@ -44,7 +44,7 @@ import { bucketActivityDays, loadUserActivity } from "./lib/profileActivity";
 import { canSeeMemberSpend, fetchUserUsageDays } from "./lib/usageDaily";
 import { bucketPunchcardRows } from "./lib/activityPunchcard";
 import { ccAccountsArgValidator, normalizeCcAccounts } from "./ccAccountsShared";
-import { claudeProfileInventoryValidator, cloudAgentBlocksValidator, cloudSessionSyncFields, deviceSettingsValidator, heartbeatInventoryPatch, modelInventoryValidator, validateClaudeProfileInventory } from "./deviceSettingsShared";
+import { cloudAgentBlocksValidator, cloudSessionSyncFields, deviceSettingsValidator, modelInventoryValidator } from "./deviceSettingsShared";
 import {
   conversationProjectRoot, foldCheckoutsByRepository, getConversationProjectPath, getPathPrefixUpperBound,
   getRepoKeyFromRemote, getRepoNameFromPath, knownProjectRoots, matchesPathPrefix, pathWithinLocalRoots,
@@ -513,9 +513,6 @@ export const daemonHeartbeat = mutation({
     // Live model inventory for dynamic clients (opencode/pi) — the daemon sends
     // it only when its hash changes.
     model_inventory: v.optional(modelInventoryValidator),
-    // Claude provider ids and their models, never paths, endpoints or tokens.
-    // Separate from model_inventory so older servers ignore this whole field.
-    claude_profiles: v.optional(claudeProfileInventoryValidator),
     // The daemon runs on a team machine: its marker's key and the Linux user
     // it runs as (teamHosts.linkTeamHostBeat).
     team_host: v.optional(v.object({ key: v.string(), linux_user: v.string() })),
@@ -524,7 +521,7 @@ export const daemonHeartbeat = mutation({
   },
   handler: async (ctx, rawArgs) => {
     // Account inventories may carry null where Claude Code wrote null; store absent.
-    const args = { ...rawArgs, claude_profiles: validateClaudeProfileInventory(rawArgs.claude_profiles), cc_accounts: normalizeCcAccounts(rawArgs.cc_accounts), codex_accounts: normalizeCcAccounts(rawArgs.codex_accounts) };
+    const args = { ...rawArgs, cc_accounts: normalizeCcAccounts(rawArgs.cc_accounts), codex_accounts: normalizeCcAccounts(rawArgs.codex_accounts) };
     // updateLastUsed=true here is the ONLY token-doc refresh: heartbeat is a
     // single call per 30s, so its throttled last_used_at write can't create the
     // cross-session OCC contention that the per-message write path did.
@@ -708,7 +705,13 @@ export const daemonHeartbeat = mutation({
         ...(args.update_available !== undefined ? { update_available: args.update_available || undefined } : {}),
         ...selfUpdateBeatPatch(existingDevice, args),
         ...heartbeatTailnetPatch(existingDevice?.tailnet, args.tailnet),
-        ...heartbeatInventoryPatch(args, existingDevice),
+        // Hash-gated: the daemon only attaches this when it changed, but guard
+        // against a resend loop (e.g. a failed-ack daemon) rewriting the ~10KB
+        // field every beat anyway.
+        ...(args.model_inventory !== undefined &&
+        args.model_inventory.hash !== (existingDevice as any)?.model_inventory?.hash
+          ? { model_inventory: args.model_inventory }
+          : {}),
       };
       deviceRow = existingDevice ? { ...existingDevice, ...devicePatch } : null;
       enrolledTeamId = existingDevice?.enrolled_team_id;

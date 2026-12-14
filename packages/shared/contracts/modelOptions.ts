@@ -240,7 +240,8 @@ export interface ClaudeProviderProfile {
 /** Separate from DeviceModelInventory so an older heartbeat route can ignore the
  *  whole optional field without rejecting the legacy model inventory. */
 export interface DeviceClaudeProfileInventory {
-  /** Stable hash of `profiles`, resent and rewritten only when it changes. */
+  /** Change detector for `profiles`: the daemon's over what it sent, the
+   *  server's over what it stored. */
   hash: string;
   collected_at: number;
   profiles: ClaudeProviderProfile[];
