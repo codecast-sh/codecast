@@ -110,6 +110,21 @@ test("a click with no live handler goes to the boot listener with the banner's p
   assert.equal(routed.length, 2);
 });
 
+// A muted device (deviceMute.js) posts its banners without the chime.
+test("notify posts silent only when asked to", { skip: NOT_MAC }, () => {
+  const posted = [];
+  const addon = {
+    authorizationStatus: () => 2,
+    requestAuthorization: () => {},
+    post: (_title, _body, _payload, silent) => { posted.push(silent); return "id"; },
+    onActivate: () => {},
+  };
+  const p = createOsPermissions({ electron: stubElectron(), bundleId: APP, notifications: addon });
+  p.notify("t", "b");
+  p.notify("t", "b", null, '{"route":"/x"}', true);
+  assert.deepEqual(posted, [false, true]);
+});
+
 test("notify prompts first when never asked, and reports false when nothing can post", { skip: NOT_MAC }, () => {
   let asked = 0;
   const addon = {

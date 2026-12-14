@@ -202,7 +202,8 @@ function createOsPermissions({ electron, bundleId, notifications = loadNotificat
     }
   }
 
-  function notify(title, body, onClick, payload) {
+  // `silent` posts without the chime: a muted device (deviceMute.js).
+  function notify(title, body, onClick, payload, silent = false) {
     if (!mac || !notifications || typeof notifications.post !== "function") return false;
     try {
       if (!listening) listenForClicks();
@@ -211,9 +212,7 @@ function createOsPermissions({ electron, bundleId, notifications = loadNotificat
       if (readNotificationState() === "ask") {
         try { notifications.requestAuthorization(); } catch {}
       }
-      const id = typeof payload === "string" && payload
-        ? notifications.post(String(title), String(body), payload)
-        : notifications.post(String(title), String(body));
+      const id = notifications.post(String(title), String(body), typeof payload === "string" && payload ? payload : undefined, silent === true);
       if (!id) return false;
       if (onClick) clickHandlers.set(id, onClick);
       return true;

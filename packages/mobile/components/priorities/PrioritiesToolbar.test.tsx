@@ -29,6 +29,7 @@ type Item = { label: string; selected?: boolean; icon?: string; onPress: () => v
 const sheets: { title: string; items: Item[] }[] = [];
 mock.module('@/lib/popups', () => ({
   showActionSheet: (title: string, items: Item[]) => sheets.push({ title, items }),
+  appPickDate: () => {},
   usePopups: (select: (s: { queue: unknown[]; held: boolean }) => unknown) => select({ queue: [], held: false }),
   shownPopup: (s: { queue: unknown[] }) => s.queue[0],
 }));
