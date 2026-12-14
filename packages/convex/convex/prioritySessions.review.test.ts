@@ -237,6 +237,18 @@ describe("a teammate's create --owner", () => {
     expect(brief).toContain("Why it was started: Bea created it for them, so it is theirs to take on or set aside.");
     expect(brief).toContain("or by someone other than Ada (the line above says so), your first turn is short.");
   });
+
+  test("the teammate's typed line stays out of the owner's brief", async () => {
+    const w = await world();
+    await w.t.run((ctx: any) => ctx.db.patch(w.ada, { github_username: "ada" }));
+    const origin = 'Bea created it from session jx7bea1, after typing: "private words of Bea".';
+    await w.t.run((ctx: any) => doCreate(ctx, w.bea, { workspace: w.ws, title: "Hire a designer", owner: "@ada", origin }));
+    const p: any = await w.t.run((ctx: any) => ctx.db.query("priorities").filter((q: any) => q.eq(q.field("title"), "Hire a designer")).first());
+    const brief = await w.briefOf(p.session_id);
+    expect(brief).toContain("Why it was started: Bea created it for them, so it is theirs to take on or set aside.");
+    expect(brief).not.toContain("private words of Bea");
+    expect(brief).not.toContain("jx7bea1");
+  });
 });
 
 describe("the stash and kill guard", () => {

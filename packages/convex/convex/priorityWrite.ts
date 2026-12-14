@@ -142,9 +142,9 @@ export async function doPriorityDone(ctx: Ctx, viewer: Id<"users">, shortId: str
 /**
  * Snooze an active priority until `until` (it keeps its rank and sleeps until
  * then); null wakes it now. A snooze puts its session's next looks to sleep,
- * so for an owner in the rollout whose priority has a session, the snooze's
- * end is scheduled as its wake (prioritySessions wakeFromSnooze), which a
- * re-snooze or an earlier wake turns into a no-op.
+ * so for an owner in the rollout the snooze's end is scheduled as its wake
+ * (prioritySessions wakeFromSnooze), which starts a session when it has none,
+ * as an early wake does; a re-snooze or an earlier wake turns it into a no-op.
  */
 export async function doSnooze(ctx: Ctx & { scheduler: any }, viewer: Id<"users">, shortId: string, until: number | null): Promise<Result<PriorityRow>> {
   const p = await owned(ctx, viewer, shortId);
@@ -154,7 +154,7 @@ export async function doSnooze(ctx: Ctx & { scheduler: any }, viewer: Id<"users"
   await ctx.db.patch(p._id, { snoozed_until: until ?? undefined, updated_at: Date.now() });
   if (until != null) {
     await cancelNextLooks(ctx, p);
-    if (p.session_id && (await prioritySessionsOn(ctx, p))) await ctx.scheduler.runAt(until, internal.prioritySessions.wakeFromSnooze, { priority_id: p._id, snoozed_until: until });
+    if (await prioritySessionsOn(ctx, p)) await ctx.scheduler.runAt(until, internal.prioritySessions.wakeFromSnooze, { priority_id: p._id, snoozed_until: until });
   } else if (p.snoozed_until != null && p.snoozed_until > Date.now()) await wakeOnRestore(ctx, p._id, "woke from its snooze");
   return echo(ctx, viewer, p._id);
 }

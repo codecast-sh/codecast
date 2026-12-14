@@ -154,8 +154,8 @@ export async function ensurePrioritySession(ctx: any, priorityId: Id<"priorities
   const device = await alwaysOnHost(ctx, p.user_id, now);
   // Its first session ever, while work is already filed under it (the flag turning on, or a restore of one that
   // predates priority sessions): the migration message follows the brief. A respawn after a kill never gets it, nor
-  // one after a delete, which clears session_id: the spine plan only a session makes says it had one.
-  const respawn = !!p.session_id || !!p.plan_id;
+  // one after a delete, which clears session_id but stamps session_deleted_at (and a spine plan only a session makes).
+  const respawn = !!p.session_id || p.session_deleted_at != null || !!p.plan_id;
   const migrating = !respawn && (await hasFiledWork(ctx, p));
   const { conversationId, shortId } = await spawnSessionCore(ctx, p.user_id, {
     agentType: "claude_code",
