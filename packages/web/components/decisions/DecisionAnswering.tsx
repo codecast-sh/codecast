@@ -11,7 +11,7 @@ import { toast } from "sonner";
 import { AlertTriangle, ShieldCheck, Undo2 } from "lucide-react";
 import { autonomyOn } from "@codecast/shared/contracts/roleAutonomy";
 import { answerOpenToChange } from "@codecast/shared/contracts";
-import { CHECKING_LABEL, CHECKING_NEXT, isCheckingDecision } from "@codecast/shared/contracts/decisionChecking";
+import { CHECKING_LABEL, CHECKING_NEXT, checkingAnswerableBy, isCheckingDecision } from "@codecast/shared/contracts/decisionChecking";
 import { CARD_GATE_NODE_ID } from "@codecast/shared/contracts/changeCard";
 import { answersForOthers, mayAnswerFromDocument, useInboxStore, useTrackedStore, type SessionDecisionItem, type DecisionDetailItem, type DecisionAnswerInput } from "../../store/inboxStore";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
@@ -94,7 +94,9 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
   const doubt = causeRow ? causeDoubt(causeRow) : null;
 
   // A decision a newer state of its line replaced waits on nobody: it reads as replaced, with no answers to press.
-  const pending = decision.status === "pending" && !detail.superseded;
+  // A card still with its readers is open to the people it asks (convex openToAnswer); the banner says it is being checked.
+  const checkingForMe = checkingAnswerableBy(decision, meId);
+  const pending = (decision.status === "pending" || checkingForMe) && !detail.superseded;
   const rec = ladderRecommendation(decision);
   // An answer on record a person may still change (answerOpenToChange): the
   // controls stay up with the answer marked, and a new pick goes to the agent.
@@ -169,7 +171,7 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
   const reaskable = decision.status === "pending" && !trial && act && (detail.superseded?.why === "station_gone" || detail.superseded?.why === "line_changed")
     && run?.status === "paused" && !!run.task_id && !(run as { flow_versions?: unknown[] }).flow_versions?.length
     && !!meId && String((run as { user_id?: string }).user_id ?? "") === meId;
-  // With its readers: nobody may answer yet (the server refuses), so the page says what it waits on and offers no controls.
+  // With its readers: the page says so, and only the people it asks get the answer controls.
   const checking = isCheckingDecision(decision);
   const banner: ReactNode = checking ? (
     <span data-decision-checking><b className="font-semibold text-sol-text">{CHECKING_LABEL}.</b> {CHECKING_NEXT}</span>
@@ -190,7 +192,7 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
   ) : null;
 
   // The answer section shows unless the answer already sits on the options or the card's outcome line says it all.
-  const answerSection = !checking && (!pending || !answerInOptions) && (!outcome || canReopen || !!detail.grant_offer) && !(closed && !canReopen && !detail.grant_offer);
+  const answerSection = (!checking || checkingForMe) && (!pending || !answerInOptions) && (!outcome || canReopen || !!detail.grant_offer) && !(closed && !canReopen && !detail.grant_offer);
 
   return {
     meId, now, run, cardTask, doubt, pending, changeable, rec, answerInOptions, verdictBar, chosen, onAnswer, onDismiss, onReopen,

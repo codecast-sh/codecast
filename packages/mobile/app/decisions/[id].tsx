@@ -24,7 +24,7 @@ import { decisionAnswerLabel } from '@codecast/shared/contracts';
 import { snoozeSheetItems } from '@/lib/snoozePick';
 import { wakesLabel } from '@codecast/web/lib/priorities';
 import { showActionSheet } from '@/lib/popups';
-import { CHECKING_LABEL, CHECKING_NEXT, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
+import { CHECKING_LABEL, CHECKING_NEXT, checkingAnswerableBy, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
 
 import { DecisionThread } from '@/components/decisions/DecisionThread';
 import { FlowContext } from '@/components/flow/FlowContext';
@@ -58,7 +58,10 @@ export default function DecisionScreen() {
   // An advisory ask sits outside the stacked queue (isStackedAsk) but is still
   // answerable when a link opens it; read it as a queue item from its row.
   const session = useInboxStore((s) => (row ? s.sessions[row.conversation_id] : undefined));
-  const item = queued ?? (row?.status === 'pending' ? decisionQueueItems({ [row._id]: row }, session ? { [row.conversation_id]: session } : {})[0] : undefined);
+  // A card still with its readers is open to the people it asks (convex openToAnswer).
+  const viewerId = useInboxStore((s) => s.currentUser?._id);
+  const checkingForMe = checkingAnswerableBy(row, viewerId);
+  const item = queued ?? (row && (row.status === 'pending' || checkingForMe) ? decisionQueueItems({ [row._id]: row }, session ? { [row.conversation_id]: session } : {}, () => true)[0] : undefined);
   const decisionId = item?.decisionId ?? row?._id ?? id ?? '';
 
   const [draft, patchDraft] = useDecisionDraft<AnswerDraft>(decisionId);
@@ -140,6 +143,7 @@ export default function DecisionScreen() {
         <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
           <QueueChip item={item} now={now} />
           <Text style={styles.question} selectable>{item.question}</Text>
+          {checkingForMe ? <Text style={styles.muted}>{`${CHECKING_LABEL}. ${CHECKING_NEXT}`}</Text> : null}
           {row ? <HandoffNote row={row} /> : null}
           {askingSessionLine(item) ? (
             <TouchableOpacity onPress={() => router.push(`/session/${item.conversationId}`)} hitSlop={8}>

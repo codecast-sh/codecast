@@ -62,6 +62,7 @@ import { pendingApproval, secretApprovalRefusal, settleSecretApproval } from "./
 import { applyCommandRunReport, commandRunRefusal, settleCommandRun } from "./lib/commandRuns";
 import { RUN_OPTION, RUN_OPTIONS, parseRunCommand, type CommandRun } from "@codecast/shared/contracts/commandRun";
 import { proposalAnswersError } from "@codecast/shared/contracts/expectations";
+import { checkingAnswerableBy } from "@codecast/shared/contracts/decisionChecking";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
 import { invalidImpact } from "@codecast/shared/contracts/decisionImpact";
 import { reopenTaskWaits, scheduleDecisionSettle } from "./taskWaits";
@@ -779,7 +780,7 @@ export async function finalizeAnswer(
   by: AnsweredBy,
   opts: { deliver: boolean; now?: number },
 ): Promise<{ already_resolved: boolean; answer_label?: string; delivered?: boolean; resumed_run?: boolean }> {
-  if (row.status !== "pending") return { already_resolved: true };
+  if (!openToAnswer(row, by.kind === "user" ? by.user_id : undefined)) return { already_resolved: true };
   const refusal = await answerRefusal(ctx, row, by, verdict);
   if (refusal) throw new Error(refusal);
   const now = opts.now ?? Date.now();
@@ -980,7 +981,7 @@ export async function settleClientResolution(
   // the new answer into the session, and the side effects already ran when
   // the row first settled, so the row only learns who answered last, and the
   // waits it met carry the new answer (taskWaits.restateAnswer).
-  if (row.status !== "pending") {
+  if (!openToAnswer(row, userId)) {
     if (patch.status === "answered" && answerOpenToChange(row)) {
       await ctx.db.patch(row._id, { answered_by: { kind: "user", id: String(userId) }, resolved_by: userId, resolved_at: now });
       await scheduleDecisionSettle(ctx as any, row, { user_id: userId });
@@ -1000,14 +1001,14 @@ export async function settleClientResolution(
 }
 
 // The dispatch rail's pending guard (first writer wins on every rail): a
-// resolution patch on a row that is no longer pending is dropped whole, so a
+// resolution patch on a row no longer open to this person (openToAnswer) is dropped whole, so a
 // web answer cannot overwrite what a role already wrote. The one exception is
 // a person changing an answer on record (answerOpenToChange): the new answer
 // reaches the agent as one more message and changes its course.
 // Pure, so it is unit tested without the dispatch mutation.
 const RESOLUTION_FIELDS = ["status", "answer_index", "answer_text", "answer_json", "resolved_at"];
-export function guardClientResolution(doc: { status?: string; blocking?: boolean; workflow_run_id?: unknown; answered_by?: { kind: string } | null }, safe: Record<string, any>): Record<string, any> {
-  if (doc.status === "pending") return safe;
+export function guardClientResolution(doc: { status?: string; user_id?: unknown; asked_user_ids?: unknown[]; blocking?: boolean; workflow_run_id?: unknown; answered_by?: { kind: string } | null }, safe: Record<string, any>, userId?: unknown): Record<string, any> {
+  if (openToAnswer(doc, userId)) return safe;
   if (safe.status === "answered" && answerOpenToChange(doc as any)) return safe;
   return RESOLUTION_FIELDS.some((f) => f in safe) ? {} : safe;
 }
@@ -1019,6 +1020,13 @@ export function personMayResolve(row: { user_id: any; asked_user_ids?: any[] }, 
     return row.asked_user_ids.some((id) => id.toString() === userId.toString());
   }
   return row.user_id?.toString() === userId.toString();
+}
+
+// Whether a card takes an answer now, and from whom: a pending card from anyone who may answer it, and a card still
+// with its readers (lib/cardReaders.ts) only from the people it asks, who need not wait on the readers to say what they
+// already know. Their answer settles it, and a reader who reports later records nothing (decisionReaders.ts).
+export function openToAnswer(row: { status?: string; user_id?: unknown; asked_user_ids?: unknown[] }, userId?: unknown): boolean {
+  return row.status === "pending" || checkingAnswerableBy(row, userId);
 }
 
 export async function setInboxStatus(ctx: Ctx, decisionId: Id<"session_decisions">, status: "pending" | "done") {
@@ -2080,10 +2088,11 @@ export async function answerCore(
 ): Promise<any> {
   const row = await findDecision(ctx, args.decision_id);
   if (!row) return { error: "Decision not found" };
-  if (row.status !== "pending") return { error: `Decision is already ${row.status}`, ...resolvedSummary(row) };
+  if (row.status !== "pending" && row.status !== "checking") return { error: `Decision is already ${row.status}`, ...resolvedSummary(row) };
   const now = Date.now();
   const by = await answererFor(ctx, auth, row, args.session_id, now, !!args.for_human);
   if ("error" in by) return by;
+  if (!openToAnswer(row, by.kind === "user" ? by.user_id : undefined)) return { error: `Decision is still ${row.status}: only the people it asks answer it before its readers pass it`, ...resolvedSummary(row) };
   const refusal = await answerRefusal(ctx, row, by);
   if (refusal) return { error: refusal };
   const verdict = normalizeVerdict(row, { status: "answered", answer_index: args.answer_index, answer_json: args.answer_json, answer_text: args.answer_text });
@@ -2159,7 +2168,7 @@ export const resolve = mutation({
     if (!(await userMayRead(ctx, userId, row))) throw new Error("Unauthorized: not your decision");
     // Answering an already-resolved row is a no-op, not an error — two devices
     // can race and the first resolution wins.
-    if (row.status !== "pending") return { already_resolved: true };
+    if (!openToAnswer(row, userId)) return { already_resolved: true };
     const verdict = normalizeVerdict(row, args);
     if ("error" in verdict) throw new Error(verdict.error);
     return finalizeAnswer(ctx, row, verdict, { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: args.grant }, { deliver: false });
@@ -2627,7 +2636,7 @@ export async function listForUserCore(ctx: Ctx, userId: Id<"users">, now: number
 
   // Pending rows whole; resolved ones only inside the window, by index. Reading
   // every row a person was ever asked, to keep the last day's, cost 12 MB a call.
-  const keep = (d: DecisionRow) => d.status === "pending" || (d.resolved_at ?? 0) >= cutoff;
+  const keep = (d: DecisionRow) => d.status === "pending" || d.status === "checking" || (d.resolved_at ?? 0) >= cutoff;
   for (const d of await pendingQueueDecisions(ctx, userId, keepSnoozed)) if (keep(d)) out.set(String(d._id), d);
   const doneRows = await ctx.db.query("decision_inbox").withIndex("by_user_status_at", (q: any) => q.eq("user_id", userId).eq("status", "done").gte("status_at", cutoff)).collect();
   for (const r of doneRows) {

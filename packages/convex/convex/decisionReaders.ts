@@ -90,6 +90,9 @@ export async function readVerdictCore(
   if (!(READER_VERDICTS as readonly string[]).includes(args.verdict)) return { error: `A verdict is one of ${READER_VERDICTS.join(", ")}` };
   const row: DecisionRow | null = await findDecision(ctx, args.decision_id);
   if (!row) return { error: "Decision not found" };
+  // Settled while it was read (its person answered it, or its asker took it back): there is nothing left to judge, and
+  // that is no failure of the reader's, so it records nothing and says so.
+  if (row.status !== "checking" && row.status !== "pending" && row.check_version !== undefined) return { id: row._id, short_id: row.short_id, check_version: row.check_version, recorded: null, settled: row.status, passed: false, complete: false };
   if (row.status !== "checking") return { error: `${row.short_id} is ${row.status}: there is nothing to read`, ...resolvedSummary(row) };
   if (args.version !== undefined && args.version !== row.check_version) return { error: `${row.short_id} changed since you read it (now version ${row.check_version}); your verdict is not recorded` };
   const reader = await conversationOfSessionRef(ctx, args.session_id, auth.userId);

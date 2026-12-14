@@ -103,6 +103,7 @@ import { broadcastGesture, BRIDGED_FIELDS, type BridgedField, type GestureMessag
 // backend and the CLI daemon. See packages/shared/contracts/agentStatus.ts.
 import { ECHO_SKEW_MS } from "../lib/pendingBanner";
 import { adoptedByClose, cascadeTakesDownRow, closeAdoptionWindow, closeLeavesStanding } from "@codecast/shared/contracts/closeCascade";
+import { checkingAnswerableBy } from "@codecast/shared/contracts/decisionChecking";
 import { type AgentStatus, fireAndForgetBirthFields, ACTIVE_AGENT_STATUSES, isClosedSession, isDimmed, CONVERSATION_FIELD_TWINS, cloudAgentProviderOfConversation, childAskingAt, deriveLiveAt, type LiveFacts, type UserRest, modelOptionKey, formatDecisionAnswer, parseDecisionAnswer, decisionAnswerLabel, answerOpenToChange, hasThreadState, answeredThreadStateFields, isInboxRowField, settingsAfterSnippet, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, formatCapabilitySlug, DEFAULT_TEAM_FEATURES } from "@codecast/shared/contracts";
 import {
   rowLiveDeadlines,
@@ -17039,9 +17040,10 @@ function adoptDecisionDraft(draft: Draft, decisionId: string): void {
 
 function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionAnswerInput): void {
   const row = draft.sessionDecisions[decisionId];
-  // Pending, or an answer on record a person is changing (answerOpenToChange):
-  // the new pick is one more message, naming the answer it replaces.
-  if (!row || (row.status !== "pending" && ("dismiss" in answer || !answerOpenToChange(row)))) return;
+  // Pending (or still with its readers, from a person it asks), or an answer on record a person is
+  // changing (answerOpenToChange): the new pick is one more message, naming the answer it replaces.
+  const open = row && (row.status === "pending" || checkingAnswerableBy(row, (draft as any).currentUser?._id));
+  if (!row || (!open && ("dismiss" in answer || !answerOpenToChange(row)))) return;
   const replaced = row.status === "answered" ? decisionAnswerLabel(row, { answer_index: row.answer_index, answer_text: row.answer_text, answer_json: row.answer_json }) : undefined;
   // A typed answer still waiting for its pause must not write the draft back.
   cancelDraftWrite(decisionDraftKey(decisionId));

@@ -365,7 +365,7 @@ export function pickDecisionTarget(
 
 export function describeResolution(row: DecisionRow): string {
   if (row.status === "pending") return "still open";
-  if (row.status === "checking") return `with its readers, nobody asked yet (${describeRead(row)})`;
+  if (row.status === "checking") return `with its readers (${describeRead(row)}); the people it asks can already answer it`;
   if (row.status === "answered") {
     const answer =
       row.answer_label ??
@@ -650,7 +650,7 @@ function readersLine(readers: Array<{ angle: string; session: string }> | { erro
   if (!readers || "error" in readers) {
     return fmt.warning(`\nThe card waits on its readers (version ${version ?? "?"}), but they did not start: ${readers && "error" in readers ? readers.error : "unknown"}.\nStart them: cast decide check ${handle}. Nobody is asked until both pass it.`);
   }
-  return fmt.muted(`\nNobody is asked yet. Two fresh readers read version ${version ?? "?"} first: ${readers.map((r) => `${r.angle} (${r.session})`).join(", ")}.\nWhen both pass, it goes to its people; when either does not, you get their findings. Either way you hear: end your turn now.`);
+  return fmt.muted(`\nNobody is told yet, though the people it asks can already find and answer it. Two fresh readers read version ${version ?? "?"} first: ${readers.map((r) => `${r.angle} (${r.session})`).join(", ")}.\nWhen both pass, it goes to its people; when either does not, you get their findings. Either way you hear: end your turn now.`);
 }
 
 // What the human will see, printed back to the one party that can still fix a
@@ -893,6 +893,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         if (version !== undefined && (isNaN(version) || version < 1)) fail("--version is the card version you read, a whole number.");
         const result = await decideApi(deps, { decision_id: target, session_id: sessionId, verdict: options.verdict, findings, ...(version !== undefined ? { version } : {}) }, "/cli/decide/read");
         if (options.json) return void console.log(JSON.stringify(result, null, 2));
+        if (result.settled) return void console.log(`${decisionHandle(result)} is already ${result.settled}, so there is nothing left to read and no verdict is recorded. You are done; end.`);
         console.log(`${fmt.success("Recorded:")} ${options.verdict} on ${decisionHandle(result)} version ${result.check_version} as its ${result.recorded} reader.`);
         console.log(fmt.muted(result.passed ? "  Both readers passed it: it is with its people now. You are done; end." : "  The writer hears when both readers are in. You are done; end."));
         return;

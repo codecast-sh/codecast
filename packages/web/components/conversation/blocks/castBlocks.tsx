@@ -6,7 +6,7 @@ import { useState, useMemo, useContext } from "react";
 import { useChatMessageRow, useEnsureChatMessage } from "../../../hooks/useChatSync";
 import { BrowserTabPill } from "../../browser/BrowserTabPill";
 import { parseThreadStateStatus } from "@codecast/shared/contracts";
-import { CHECKING_LABEL, CHECKING_NEXT } from "@codecast/shared/contracts/decisionChecking";
+import { CHECKING_LABEL, CHECKING_NEXT, checkingAnswerableBy } from "@codecast/shared/contracts/decisionChecking";
 import { truncateStr } from "@codecast/shared/render";
 import { entityRoute } from "../../../lib/entityLinks";
 import { parseTriggerCadence } from "../../triggerCadence";
@@ -496,7 +496,8 @@ function CastDecideBlock({ decide, rawCmd, output, isError, conversationId }: { 
     : undefined;
   const muted = statusKey === "dismissed" || statusKey === "withdrawn";
   const verbLabel = decide.verb === "edit" ? "decision edited" : decide.verb === "cancel" ? "decision withdrawn" : "decision";
-  const answerable = !isEdit && !withdrawnHere && row?.status === "pending";
+  // A card still with its readers answers here too, for the people it asks (the card says it is still being checked).
+  const answerable = !isEdit && !withdrawnHere && (row?.status === "pending" || checkingAnswerableBy(row, meId));
 
   return (
     <div data-cc-decide className="my-1" data-cc-row="decision" data-cc-row-tone={isError ? "error" : undefined}>

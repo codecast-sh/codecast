@@ -65,7 +65,8 @@ export async function viewerSnoozedUntil(ctx: Ctx, decisionId: Id<"session_decis
 /**
  * The decisions a person's pending queue rows point at: each pending
  * decision_inbox row's decision while it still asks them (asked_user_ids is
- * the people set), then their own cards from before the inbox existed. The
+ * the people set), then their own cards from before the inbox existed, then
+ * the cards still with their readers that ask them (status "checking"). The
  * rows come back in any status; a caller that wants only open asks keeps
  * status "pending". The Decisions queue (listForUserCore) and the page
  * reader `waiting` both read through here, so they agree on what waits.
@@ -79,8 +80,7 @@ export async function pendingQueueDecisions(ctx: Ctx, userId: Id<"users">, keepS
   for (const r of inboxRows) {
     if (!keepSnoozed && snoozedNow(r, now)) continue;
     const d: Doc<"session_decisions"> | null = await ctx.db.get(r.decision_id);
-    // A card back with its readers (a read card edited) waits on them, not on this person, until it passes again.
-    if (!d || d.status === "checking") continue;
+    if (!d) continue;
     // A stale inbox row from before assignment must not keep the card on the previous person's stack.
     if (d.asked_user_ids !== undefined && !d.asked_user_ids.some((id) => String(id) === String(userId))) continue;
     out.push(d);
@@ -88,5 +88,16 @@ export async function pendingQueueDecisions(ctx: Ctx, userId: Id<"users">, keepS
   const legacy = await ctx.db.query("session_decisions").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending")).collect();
   const seen = new Set(out.map((d) => String(d._id)));
   for (const d of legacy as Doc<"session_decisions">[]) if (d.asked_user_ids === undefined && !seen.has(String(d._id))) out.push(d);
+  // A card still with its readers is in no queue row until they pass it (its delivery is held), yet the people it asks
+  // see it, marked by its status, and may answer it (openToAnswer): nothing tells them, but whoever looks finds it.
+  // Few cards are with their readers at once, so they are read whole.
+  const checking = await ctx.db.query("session_decisions").withIndex("by_status_created", (q: any) => q.eq("status", "checking")).order("desc").take(CHECKING_READ_CAP);
+  const listed = new Set(out.map((d) => String(d._id)));
+  for (const d of checking as Doc<"session_decisions">[]) {
+    if (!listed.has(String(d._id)) && (d.asked_user_ids ?? [d.user_id]).some((id) => String(id) === String(userId))) out.push(d);
+  }
   return out;
 }
+
+/** The most cards with their readers one queue read looks through. */
+const CHECKING_READ_CAP = 200;
