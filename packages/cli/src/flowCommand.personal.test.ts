@@ -419,10 +419,18 @@ describe("a team's pool keeps what it had before the personal Ship", () => {
 
   // Every copy of the personal Ship, however it got here, is the personal Ship: refused in a team checkout, run in a personal one.
   const template = path.join(import.meta.dir, "workflow", "templates", "personal.cast");
+  // A copy sits beside its station files and the ones they include, as a synced flow does: without them its stations would read `@personal/...` as their text.
+  const copyAt = (src: string) => {
+    const dir = mkdtemp();
+    for (const sub of ["personal", "line"]) fs.cpSync(path.join(path.dirname(template), sub), path.join(dir, sub), { recursive: true });
+    const f = path.join(dir, "personal.cast");
+    fs.writeFileSync(f, src);
+    return f;
+  };
   const copies: Array<[string, () => string]> = [
     ["the raw template file", () => template],
-    ["a CRLF copy", () => { const f = path.join(mkdtemp(), "personal.cast"); fs.writeFileSync(f, fs.readFileSync(template, "utf-8").replace(/\n/g, "\r\n")); return f; }],
-    ["a stale team-synced copy", () => path.join(import.meta.dir, "workflow", "__fixtures__", "stale-personal.cast")],
+    ["a CRLF copy", () => copyAt(fs.readFileSync(template, "utf-8").replace(/\n/g, "\r\n"))],
+    ["a stale team-synced copy", () => copyAt(fs.readFileSync(path.join(import.meta.dir, "workflow", "__fixtures__", "stale-personal.cast"), "utf-8"))],
   ];
   for (const [what, fileOf] of copies) {
     test(`${what} is refused in a team checkout and runs in a personal one`, async () => {

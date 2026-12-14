@@ -21,12 +21,24 @@ export function deadEndReason(graph: WorkflowGraph, nodeId: string, outcome: str
  * Union 2026-10-15).
  */
 export function profileFailure(startNodeId: string, message: string) {
+  return startFailure(startNodeId, `the line profile could not be read on this machine: ${message}`);
+}
+
+/**
+ * A run whose graph does not validate fails at its start with the errors, before any station runs. Left unreported, the
+ * runner exited and the run stayed taken (a station brief still written as `@file`, ct-110385).
+ */
+export function invalidGraphFailure(startNodeId: string, errors: string[]) {
+  return startFailure(startNodeId, `the flow is not valid: ${errors.join("; ")}`);
+}
+
+function startFailure(startNodeId: string, fail_reason: string) {
   return {
     current_node_id: startNodeId,
     node_id: startNodeId,
     node_status: "failed" as const,
     run_status: "failed" as const,
-    fail_reason: `the line profile could not be read on this machine: ${message}`,
+    fail_reason,
   };
 }
 

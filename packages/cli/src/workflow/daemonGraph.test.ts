@@ -117,6 +117,31 @@ describe("graphForDaemonRun", () => {
     fs.rmSync(cache, { recursive: true, force: true });
   });
 
+  test("a version saved from outside a checkout writes every station's text where its @file points, not only the files an older push recorded (ct-110385)", () => {
+    const fs = require("node:fs");
+    const os = require("node:os");
+    const path = require("node:path");
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), "daemongraph-origin-"));
+    // The row kept an earlier push's file list (no recheck): an origin-less push never replaces it.
+    const source = `digraph g { start [shape=Mdiamond]; build [prompt="@g/build.md"]; recheck [prompt="@g/recheck.md"]; exit [shape=Msquare]; start -> recheck -> build -> exit }`;
+    const version = { workflow_id: "w1", version_id: "v53", snapshot: { name: "g", source, nodes: [{ id: "build", prompt: "Build it." }, { id: "recheck", prompt: "Check it still happens." }], file: "flows/g.cast", files: [{ node: "build", prompt: "flows/g/build.md" }] } };
+    const { materializeLibraryRun, parseLibraryRun } = require("./daemonGraph");
+    const entry = materializeLibraryRun([version], cache);
+    expect(fs.readFileSync(path.join(path.dirname(entry), "g/recheck.md"), "utf-8")).toBe("Check it still happens.");
+    const graph = parseLibraryRun([version], cache);
+    expect(graph.nodes.get("recheck")!.prompt).toBe("Check it still happens.");
+    expect(graph.nodes.get("build")!.prompt).toBe("Build it.");
+    fs.rmSync(cache, { recursive: true, force: true });
+  });
+
+  test("a station whose brief is an @file nothing holds fails validation naming the file, so no agent starts on the reference (ct-110385)", () => {
+    const { validateWorkflow } = require("./parser");
+    const os = require("node:os");
+    const graph = parseWorkflowSource(`digraph g { start [shape=Mdiamond]; recheck [prompt="@g/recheck.md"]; exit [shape=Msquare]; start -> recheck -> exit }`, os.tmpdir());
+    expect(graph.nodes.get("recheck")!.prompt).toBe("@g/recheck.md");
+    expect(validateWorkflow(graph).join("\n")).toContain("g/recheck.md");
+  });
+
   test("a segment the run recorded a version of reads that version, whatever this machine's index and checkouts hold; a run that recorded none resolves it here, as before", () => {
     const fs = require("node:fs");
     const os = require("node:os");

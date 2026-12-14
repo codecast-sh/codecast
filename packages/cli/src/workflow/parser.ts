@@ -80,6 +80,25 @@ export function parseWorkflowSource(src: string, dir?: string, opts: ParseOption
   return graph;
 }
 
+/** A brief or script still written as a relative file reference: the parser found no file at it, so it is not the text. */
+const unresolvedRef = (v: unknown): v is string => typeof v === "string" && /^@\S+$/.test(v) && !path.isAbsolute(v.slice(1));
+
+/**
+ * The station files a graph's own source names with `@file`: each station by the id it runs under (a fill's steps under
+ * their slot), the field, and the path as written, relative to the graph's file. Neither a base it extends nor a segment
+ * it names is read.
+ */
+export function stationFileRefs(src: string): Array<{ node: string; field: "prompt" | "script"; rel: string }> {
+  const raw = new Parser(tokenize(src)).parseRaw();
+  const out: Array<{ node: string; field: "prompt" | "script"; rel: string }> = [];
+  const add = (nodes: RawGraph["nodes"], prefix: string) => {
+    for (const [id, a] of nodes) for (const field of ["prompt", "script"] as const) if (unresolvedRef(a[field])) out.push({ node: `${prefix}${id}`, field, rel: String(a[field]).slice(1) });
+  };
+  add(raw.nodes, "");
+  for (const [slot, fill] of raw.fills ?? []) add(fill.nodes, `${slot}${SEGMENT_SEP}`);
+  return out;
+}
+
 /** The base a graph's source names with `extends`, as written. */
 export function graphExtends(src: string): string | undefined {
   const ext = new Parser(tokenize(src)).parseRaw().attrs.extends;
@@ -475,6 +494,10 @@ export function validateWorkflow(graph: WorkflowGraph): string[] {
       } else if (gated[top] && top !== segmentTopOf(node.id) && f !== "subagent_of") {
         errors.push(`${node.id} [${f}="${v}"] names ${v}, and ${top} ${runsWhen(top)}: point ${f} at a station that always runs, or drop ${top}'s when=`);
       }
+    }
+    // A brief left as the reference itself would reach the station's agent as its whole brief.
+    for (const f of ["prompt", "script"] as const) {
+      if (unresolvedRef(node[f])) errors.push(`${node.id}'s ${f} is ${node[f]}, and no file is there beside the flow: add ${String(node[f]).slice(1)}, or write the ${f} out`);
     }
     for (const f of ["prompt", "script", "doc", "card", "stop"] as const) {
       const text = node[f];
