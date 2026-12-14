@@ -192,6 +192,15 @@ export const distinctShortRef = async (ctx: LookupCtx, conversation: LookupRecor
   return id.slice(0, n);
 };
 
+// A listing's rows each carry the ref that reaches them: a row whose short id
+// another session shares gets the longer prefix, since `cast read <short id>`
+// opens whichever match ranks first, often not the row that was listed.
+export const withDistinctShortIds = async <T extends { id: unknown }>(
+  ctx: LookupCtx,
+  rows: T[]
+): Promise<Array<T & { short_id: string }>> =>
+  Promise.all(rows.map(async (row) => ({ ...row, short_id: await distinctShortRef(ctx, { _id: String(row.id) }) })));
+
 // The rank for a lookup that also accepts teammates' sessions: the caller's
 // own come first. A short id collides across people, and newest-first alone
 // lets a teammate's newer session take a command meant for the caller's own.
