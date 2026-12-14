@@ -668,6 +668,10 @@ const ConversationViewInner = (
   // by the runner's daemon: their controls are live only for the people the
   // server lets command it (commandsSession), never for a team viewer.
   const canAnswerSession = viewerCommandsSession(conversation as any, currentUser?._id);
+  // The permission-mode switch and Escape are daemon commands too: the
+  // composer's talk rights (isOwner) are wider than who the server lets
+  // command the session, so they gate on both.
+  const canCommandSession = effectiveIsOwner && canAnswerSession;
   // A teammate's press on a question or a permission becomes a proposal the
   // owner submits; the owner sees those proposals on the same cards
   // (components/conversation/teamProposals, convex teamSuggestions.ts).
@@ -771,12 +775,12 @@ const ConversationViewInner = (
   // mode, so it ends in the render the observed mode arrives, with a bounded
   // fallback for a press the daemon could not honour.
   const effectiveMode = managedSession?.permission_mode || "default";
-  const { handleCycleMode, modeSwitching, handleEnableBypass } = usePermissionModeSwitch({ effectiveMode, conversation, effectiveIsOwner, convexConvId, convCommand });
+  const { handleCycleMode, modeSwitching, handleEnableBypass } = usePermissionModeSwitch({ effectiveMode, conversation, effectiveIsOwner: canCommandSession, convexConvId, convCommand });
 
   const forkSelectedIndex = useForkNavigationStore((s) => s.selectedIndex);
 
   useWatchEffect(() => {
-    if (!conversation || !effectiveIsOwner || conversation.status !== "active") return;
+    if (!conversation || !canCommandSession || conversation.status !== "active") return;
     // Shift+Tab is also how a keyboard moves focus back. From any focused
     // field or control it does that; the composer takes the chord in its own
     // key handler. Here it is taken only while nothing holds focus and the
@@ -792,7 +796,7 @@ const ConversationViewInner = (
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [conversation, effectiveIsOwner, handleCycleMode]);
+  }, [conversation, canCommandSession, handleCycleMode]);
 
   const messagesFromConv = conversation?.messages;
   const messages = useMemo<Message[]>(() => {
@@ -1336,7 +1340,7 @@ const ConversationViewInner = (
   // daemon holds the facts and decides (cli/src/escapeInterrupt.ts); the press
   // time rides along so an Escape aimed at the previous turn cannot cancel the
   // one a queued message started after the press (the 2026-08-28 race).
-  const sendEscape = useSessionEscape(convexConvId, { active: conversation?.status === "active", isOwner: effectiveIsOwner });
+  const sendEscape = useSessionEscape(convexConvId, { active: conversation?.status === "active", isOwner: canCommandSession });
   const handleSendEscape = useCallback(() => {
     if (!sendEscape()) return;
     setUserScrolled(false);
@@ -3759,7 +3763,7 @@ const ConversationViewInner = (
   // A session with an agent process of its own (not a cloud agent's): the one a restart or a resume command reaches.
   // A share guest has no machine for a resume command to run on, and the hosted assistant has no process at all.
   const hasLocalAgent = !guest && !!conversation?.session_id && !cloudAgentActions.cloud && !isHostedAgentType(conversation?.agent_type);
-  const { turnRunning: headerTurnRunning, stopTurn: stopTurnFromHeader, canForceStop, requestForceStop, dialogs: stopDialogs } = useSessionStopControls({ conversationId: conversation?._id, title: truncatedTitle || "This session", owner: !!isOwner && hasLocalAgent, canEscape: !!effectiveIsOwner && hasLocalAgent, active: conversation?.status === "active", agentStatus: managedSession?.agent_status, disconnected: isSessionDisconnected, isThinking, isConversationLive, sendEscape: handleSendEscape });
+  const { turnRunning: headerTurnRunning, stopTurn: stopTurnFromHeader, canForceStop, requestForceStop, dialogs: stopDialogs } = useSessionStopControls({ conversationId: conversation?._id, title: truncatedTitle || "This session", owner: !!isOwner && hasLocalAgent, canEscape: canCommandSession && hasLocalAgent, active: conversation?.status === "active", agentStatus: managedSession?.agent_status, disconnected: isSessionDisconnected, isThinking, isConversationLive, sendEscape: handleSendEscape });
   usePaletteSessionCommands(conversation?._id, [
     { key: "view_stop", label: "Stop turn", icon: PaletteStop, available: headerTurnRunning, run: stopTurnFromHeader },
     { key: "view_force_stop", label: "Force stop…", icon: PaletteStop, available: canForceStop, run: requestForceStop },
@@ -5670,7 +5674,7 @@ const ConversationViewInner = (
               ) : null}
               <MessageInput key={conversation.session_id || conversation._id} conversationId={conversation._id} sharedDraft={composerPresenceEnabled(conversation) && !onSendOverride && !newSessionPage} status={conversation.status} embedded={embedded} hero={newSessionPage} sessionControl={composerHostsControl && (
                 <HeaderModelControl variant="composer" conversationId={conversation._id} agentType={conversation.agent_type} model={conversation.model} effort={(conversation as any).effort} messageCount={conversation.message_count} canEdit open={sessionControlOpen} onOpenChange={setSessionControlOpen} />
-              )} composerFoot={newSessionPage ? <NewSessionFoot slotRef={setNewSessionFootSlot} dropRef={dropFilesRef} /> : undefined} onSendAndAdvance={onSendAndAdvance} onSendAndDismiss={onSendAndDismiss ?? sendAndStashFallback} autoFocusInput={autoFocusInput} initialDraft={conversation.draft_message} isWaitingForResponse={isWaitingForResponse} isThinking={isThinking} isConversationLive={isConversationLive} workingSinceTs={workingSinceForClock(latestMessageTimestamp, now)} workingPhrase={workingPhrase} isSessionDisconnected={conversation.is_workflow_primary ? false : isSessionDisconnected} isSessionStarting={isSessionStarting} isSessionReady={isSessionReady} sessionId={conversation.session_id} agentType={conversation.agent_type} agentStatus={composerAgentStatus(managedSession?.agent_status, { active: conversation.status === "active", disconnected: isSessionDisconnected })} deliveryStatus={managedSession?.agent_status as any} pendingPermissionsCount={permissionRole === "proposer" ? 0 : pendingPermissions?.length ?? 0} hasAskUserQuestion={hasAskUserQuestion} selectedMessageContent={selectedMessageContent} selectedMessageUuid={selectedMessageUuid} onClearSelection={handleClearSelection} onForkFromMessage={forkHandler} onForkTail={forkTailHandler} onSendEscape={handleSendEscape} onOpenNavigator={handleOpenNavigator} onPopulateInput={populateInputRef} permissionMode={effectiveMode} permissionModePending={modeSwitching} onCycleMode={handleCycleMode} onMessageSent={handleMessageSent} onLightboxChange={setIsImageLightboxActive} onDropFiles={dropFilesRef} acceptFiles onWorkflowLaunch={showWorkflow && selectedWorkflowId ? handleWorkflowLaunch : undefined} onSideQuestion={!guest && !newSessionPage && !onSendOverride ? handleSideQuestion : undefined} onEscapeClose={askOpen ? closeAskPanel : undefined} onGoalCommand={newSessionPage || onSendOverride ? undefined : handleGoalCommand} clearInputRef={clearComposerRef} onGateSend={onSendOverride ?? newSessionGate ?? (workflowRun?.status === "paused" ? handleGateRespond : undefined)} composerNode={<>
+              )} composerFoot={newSessionPage ? <NewSessionFoot slotRef={setNewSessionFootSlot} dropRef={dropFilesRef} /> : undefined} onSendAndAdvance={onSendAndAdvance} onSendAndDismiss={onSendAndDismiss ?? sendAndStashFallback} autoFocusInput={autoFocusInput} initialDraft={conversation.draft_message} isWaitingForResponse={isWaitingForResponse} isThinking={isThinking} isConversationLive={isConversationLive} workingSinceTs={workingSinceForClock(latestMessageTimestamp, now)} workingPhrase={workingPhrase} isSessionDisconnected={conversation.is_workflow_primary ? false : isSessionDisconnected} isSessionStarting={isSessionStarting} isSessionReady={isSessionReady} sessionId={conversation.session_id} agentType={conversation.agent_type} agentStatus={composerAgentStatus(managedSession?.agent_status, { active: conversation.status === "active", disconnected: isSessionDisconnected })} deliveryStatus={managedSession?.agent_status as any} pendingPermissionsCount={permissionRole === "proposer" ? 0 : pendingPermissions?.length ?? 0} hasAskUserQuestion={hasAskUserQuestion} selectedMessageContent={selectedMessageContent} selectedMessageUuid={selectedMessageUuid} onClearSelection={handleClearSelection} onForkFromMessage={forkHandler} onForkTail={forkTailHandler} onSendEscape={handleSendEscape} onOpenNavigator={handleOpenNavigator} onPopulateInput={populateInputRef} permissionMode={effectiveMode} permissionModePending={modeSwitching} onCycleMode={canCommandSession ? handleCycleMode : undefined} onMessageSent={handleMessageSent} onLightboxChange={setIsImageLightboxActive} onDropFiles={dropFilesRef} acceptFiles onWorkflowLaunch={showWorkflow && selectedWorkflowId ? handleWorkflowLaunch : undefined} onSideQuestion={!guest && !newSessionPage && !onSendOverride ? handleSideQuestion : undefined} onEscapeClose={askOpen ? closeAskPanel : undefined} onGoalCommand={newSessionPage || onSendOverride ? undefined : handleGoalCommand} clearInputRef={clearComposerRef} onGateSend={onSendOverride ?? newSessionGate ?? (workflowRun?.status === "paused" ? handleGateRespond : undefined)} composerNode={<>
                 {/* Who else is in this box (a teammate's live draft, or "is
                     here" for a share link guest with no face on the roster)
                     and who asks to send into it. Inside the composer, so they
@@ -5832,7 +5836,7 @@ const ConversationViewInner = (
               permissions={pendingPermissions as any}
               onAllowAll={
                 (conversation?.agent_type ?? "claude_code") === "claude_code" &&
-                effectiveIsOwner &&
+                canCommandSession &&
                 conversation?.status === "active" &&
                 effectiveMode !== "bypassPermissions"
                   ? handleEnableBypass
