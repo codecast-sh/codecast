@@ -8,7 +8,7 @@
 // from the store; values never do. An agent's tab sees the sample Vault
 // (sampleVault.ts) instead of the person's.
 
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Check, ChevronDown, ChevronLeft, FileUp, Globe, Plus, Search, ShieldCheck, UserRound, X } from "lucide-react";
 import { type SecretKind, type SecretMeta } from "@codecast/shared/contracts/secrets";
@@ -48,7 +48,7 @@ const keyOf = (r: SecretMeta) => r.short_id || r._id;
 // Who can use it is left out while every row shown lives in one workspace. The last column is always there,
 // so a secret's first use fills a cell instead of moving the grid. At medium the name gives up width to the env chips.
 const rowCols = ({ fit, scoped }: { fit: Fit; scoped: boolean }) =>
-  ["24px", fit === "medium" ? "minmax(9rem,1.4fr)" : "minmax(12rem,1.7fr)", "minmax(0,1fr)", scoped && "minmax(4.5rem,7rem)", "minmax(7rem,9rem)"].filter(Boolean).join(" ");
+  fit === "narrow" ? "24px minmax(0,1fr) auto" : ["24px", fit === "medium" ? "minmax(9rem,1.4fr)" : "minmax(12rem,1.7fr)", "minmax(0,1fr)", scoped && "minmax(4.5rem,7rem)", "minmax(7rem,9rem)"].filter(Boolean).join(" ");
 
 function AddMenu({ onPick, compact }: { onPick: (m: AddMode) => void; compact?: boolean }) {
   const kinds: SecretKind[] = ["key", "login", "file", "signin"];
@@ -196,7 +196,7 @@ function RequestCard({ row, active, compact, filled, arrives, onOpen, onStart, o
 }
 
 /** The right column: when it was last used, or when the state its health names began or ends, behind the state's dot. */
-function UsedCell({ row, fit, now, detailOpen }: { row: SecretMeta; fit: Fit; now: number; detailOpen: boolean }) {
+function UsedCell({ row, now }: { row: SecretMeta; now: number }) {
   if (isStub(row)) return <>saving</>;
   const health = secretHealth(row, now);
   const exp = row.signin_expires_at;
@@ -210,16 +210,19 @@ function UsedCell({ row, fit, now, detailOpen }: { row: SecretMeta; fit: Fit; no
         </span>
       ) : at ? (
         <>
-          {/* The session pill only where the column has room for it: wide, with no detail beside the list. */}
-          {fit === "wide" && !detailOpen && row.last_used_by_conversation ? (
-            <span className="min-w-0 truncate" onClick={(e) => e.stopPropagation()}>
+          {/* The session pill only where the column has room for it: wide, with no detail beside the list (the list's data-pill). */}
+          {row.last_used_by_conversation ? (
+            <span className="hidden min-w-0 truncate group-data-[pill]/vault:inline" onClick={(e) => e.stopPropagation()}>
               <EntityIdPill id={row.last_used_by_conversation} type="session" compact />
             </span>
           ) : null}
           <span className={`shrink-0 tabular-nums ${health === "stale" ? "text-sol-yellow" : ""}`} title={formatFullTimestamp(at)}>{formatRelativeTime(at, now)}</span>
         </>
       ) : (
-        <span className="shrink-0">{fit === "narrow" ? "never" : "Never used"}</span>
+        <span className="shrink-0">
+          <span className="group-data-[narrow]/vault:hidden">Never used</span>
+          <span className="hidden group-data-[narrow]/vault:inline">never</span>
+        </span>
       )}
     </>
   );
@@ -234,9 +237,12 @@ const moreWidth = (n: number) => 8 + Math.ceil(6.7 * (1 + String(n).length));
 /**
  * What a row fills and opens, as whole chips in order: as many as the column
  * holds, the rest behind +N. Each chip is measured with every chip laid out,
- * before paint: per chip set, and again once the webfont is in; a resize only recounts.
+ * before paint: per chip set, and again once the webfont is in; a resize only
+ * recounts. The list's layout (the detail opening beside it, the narrow grid
+ * hiding this column) reaches it only as a resize, after layout: never as a
+ * prop, so a click that changes the layout measures no row in its handler.
  */
-function RowChips({ chips, cols }: { chips: Chip[]; cols: string }) {
+function RowChips({ chips }: { chips: Chip[] }) {
   const ref = useRef<HTMLSpanElement>(null);
   const widths = useRef<number[]>([]);
   const sig = chips.map((c) => c.x).join("\n");
@@ -244,6 +250,8 @@ function RowChips({ chips, cols }: { chips: Chip[]; cols: string }) {
   const count = fit?.sig === sig ? fit.count : chips.length;
   const recount = () => {
     const room = ref.current?.clientWidth ?? 0;
+    // Hidden (the narrow grid has no chips column): keep the count it had until it shows again.
+    if (!room) return;
     const w = widths.current;
     let k = w.length;
     const need = (k: number) => w.slice(0, k).reduce((sum, x, i) => sum + x + (i ? CHIP_GAP : 0), 0) + (k < w.length ? (k ? CHIP_GAP : 0) + moreWidth(w.length - k) : 0);
@@ -275,8 +283,6 @@ function RowChips({ chips, cols }: { chips: Chip[]; cols: string }) {
       live = false;
     };
   }, []);
-  // A new grid template (the fit changing after the first layout) resizes the column in this same pass, where a hidden tab would deliver no ResizeObserver callback.
-  useLayoutEffect(() => recountRef.current(), [cols]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -309,7 +315,13 @@ function RowChips({ chips, cols }: { chips: Chip[]; cols: string }) {
   );
 }
 
-function SecretRow({ row, teamName, showScope, onlyMe, cols, detailOpen, active, cursor, flash, fit, now, onOpen }: { row: SecretMeta; teamName: string; showScope: boolean; onlyMe: boolean; cols: string; detailOpen: boolean; active: boolean; cursor: boolean; flash: boolean; fit: Fit; now: number; onOpen: () => void }) {
+/**
+ * One stored secret. How the list is laid out (the grid, which columns show,
+ * the narrow form) is the list's data attributes and CSS, not props, so
+ * opening or closing the detail beside the list re-renders no row: only the
+ * one that turns active (ct-110811).
+ */
+const SecretRow = memo(function SecretRow({ row, teamName, showScope, onlyMe, active, cursor, flash, now, onOpen }: { row: SecretMeta; teamName: string; showScope: boolean; onlyMe: boolean; active: boolean; cursor: boolean; flash: boolean; now: number; onOpen: (row: SecretMeta) => void }) {
   const { named, implied, sites } = whereUsed(row);
   const env: Chip[] = [...named.map((x) => ({ x, look: "env" as const })), ...implied.map((x) => ({ x, look: "implied" as const }))];
   // A login's username and password vars share their prefix, so it is said once.
@@ -323,9 +335,9 @@ function SecretRow({ row, teamName, showScope, onlyMe, cols, detailOpen, active,
     <li>
       <button
         type="button"
-        onClick={onOpen}
-        className={`relative grid h-11 w-full items-center gap-3 border-b border-sol-border/30 px-5 text-left outline-none transition-colors focus-visible:shadow-[inset_2px_0_0_var(--sol-yellow)] ${fit === "narrow" ? "grid-cols-[24px_minmax(0,1fr)_auto]" : ""} ${active ? "bg-sol-bg-highlight" : cursor ? "bg-sol-bg-alt/70" : "hover:bg-sol-bg-alt/50 focus-visible:bg-sol-bg-alt/70"} ${isStub(row) ? "opacity-60" : ""}`}
-        style={fit === "narrow" ? undefined : { gridTemplateColumns: cols }}
+        onClick={() => onOpen(row)}
+        className={`relative grid h-11 w-full items-center gap-3 border-b border-sol-border/30 px-5 text-left outline-none transition-colors focus-visible:shadow-[inset_2px_0_0_var(--sol-yellow)] ${active ? "bg-sol-bg-highlight" : cursor ? "bg-sol-bg-alt/70" : "hover:bg-sol-bg-alt/50 focus-visible:bg-sol-bg-alt/70"} ${isStub(row) ? "opacity-60" : ""}`}
+        style={{ gridTemplateColumns: "var(--vault-cols)" }}
         data-vault-row={row.name}
         data-cursor={cursor || undefined}
       >
@@ -333,9 +345,9 @@ function SecretRow({ row, teamName, showScope, onlyMe, cols, detailOpen, active,
         <KindGlyph kind={row.kind} />
         {/* The note takes only what is left; narrow, the name gives way next, so its marks never run into the last column. */}
         <span className="flex min-w-0 items-center gap-1.5 overflow-hidden">
-          <span className={`max-w-[60%] truncate font-mono text-[13px] text-sol-text ${fit === "narrow" ? "min-w-[4ch]" : "shrink-0"}`}>{row.name}</span>
+          <span className={`max-w-[60%] truncate font-mono text-[13px] text-sol-text min-w-[4ch] shrink-0 group-data-[narrow]/vault:shrink`}>{row.name}</span>
           {onlyMe ? (
-            <span className="shrink-0 text-sol-text-dim" title="Only me" data-vault-scope-mark="personal">
+            <span className="shrink-0 text-sol-text-dim group-data-[scope-col]/vault:hidden" title="Only me" data-vault-scope-mark="personal">
               <UserRound size={12} />
             </span>
           ) : null}
@@ -351,20 +363,26 @@ function SecretRow({ row, teamName, showScope, onlyMe, cols, detailOpen, active,
           ) : null}
           {row.note ? (
             <span className="ml-0.5 min-w-0 flex-[1_1_0%] truncate text-meta text-sol-text-dim">{row.note}</span>
-          ) : fit === "narrow" && chips.length ? (
+          ) : chips.length ? (
             // No column for them when narrow: what it fills or opens takes the note's place.
-            <span className="ml-0.5 min-w-0 flex-[1_1_0%] truncate font-mono text-meta text-sol-text-dim" data-vault-row-where>{groups.map((g) => g.map((c) => c.x).join(" ")).filter(Boolean).join(" · ")}</span>
+            <span className="ml-0.5 hidden min-w-0 flex-[1_1_0%] truncate font-mono group-data-[narrow]/vault:block text-meta text-sol-text-dim" data-vault-row-where>{groups.map((g) => g.map((c) => c.x).join(" ")).filter(Boolean).join(" · ")}</span>
           ) : null}
         </span>
-        {fit !== "narrow" && <RowChips chips={chips} cols={cols} />}
-        {showScope && <ScopeMark row={row} teamName={teamName} quietTeam />}
+        <span className="grid min-w-0 group-data-[narrow]/vault:hidden">
+          <RowChips chips={chips} />
+        </span>
+        {showScope && (
+          <span className="hidden min-w-0 group-data-[scope-col]/vault:grid">
+            <ScopeMark row={row} teamName={teamName} quietTeam />
+          </span>
+        )}
         <span className="flex min-w-0 items-center justify-end gap-1.5 text-meta text-sol-text-dim">
-          <UsedCell row={row} fit={fit} now={now} detailOpen={detailOpen} />
+          <UsedCell row={row} now={now} />
         </span>
       </button>
     </li>
   );
-}
+});
 
 function EmptyVault({ onPick }: { onPick: (m: AddMode) => void }) {
   const more = "inline-flex h-8 min-w-0 items-center gap-1.5 rounded-md border border-sol-border bg-sol-bg px-2.5 text-[12.5px] text-sol-text-muted hover:border-sol-yellow/60 hover:text-sol-text";
@@ -525,13 +543,17 @@ function VaultBody({ fit }: { fit: Fit }) {
   // The scope column shows while the rows span both workspaces and there is room for it.
   const scopeColumn = mixedScopes && listFit !== "narrow";
   const cols = rowCols({ fit: listFit, scoped: scopeColumn });
-  // In a team workspace a personal row is always told apart: by the column when it shows, else by a mark beside its name.
-  const markOnlyMe = (r: SecretMeta) => !!vaultScope.team && !scopeColumn && r.workspace === keys.personal;
+  // In a team workspace a personal row is always told apart: by the column when it shows, else by a mark beside its name (hidden while the column shows).
+  const markOnlyMe = (r: SecretMeta) => !!vaultScope.team && r.workspace === keys.personal;
   const go = (key: string | null) => router.replace(key ? `/vault?s=${encodeURIComponent(key)}` : "/vault");
   const openRow = (r: SecretMeta) => {
     setCursor(Math.max(0, order.indexOf(r)));
     go(keyOf(r));
   };
+  // One callback for every row, so a row's props change only when its own state does.
+  const openRowRef = useRef(openRow);
+  openRowRef.current = openRow;
+  const onRowOpen = useCallback((r: SecretMeta) => openRowRef.current(r), []);
 
   useWatchEffect(() => {
     if (!filled?.sent) return;
@@ -735,9 +757,16 @@ function VaultBody({ fit }: { fit: Fit }) {
                       <span className="text-right">Last used</span>
                     </div>
                   )}
-                  <ul>
+                  {/* The layout every row takes, read by the rows' CSS: changing it re-renders none of them. */}
+                  <ul
+                    className="group/vault"
+                    style={{ "--vault-cols": cols } as CSSProperties}
+                    data-narrow={listFit === "narrow" || undefined}
+                    data-scope-col={scopeColumn || undefined}
+                    data-pill={(fit === "wide" && !panelOpen) || undefined}
+                  >
                     {ready.map((r, i) => (
-                      <SecretRow key={r._id} row={r} teamName={vaultScope.team?.name ?? "Team"} showScope={scopeColumn} onlyMe={markOnlyMe(r)} cols={cols} detailOpen={panelOpen} fit={listFit} now={now} active={open?._id === r._id} cursor={keyed && cursor === requests.length + i} flash={flashId === r._id} onOpen={() => openRow(r)} />
+                      <SecretRow key={r._id} row={r} teamName={vaultScope.team?.name ?? "Team"} showScope={mixedScopes} onlyMe={markOnlyMe(r)} now={now} active={open?._id === r._id} cursor={keyed && cursor === requests.length + i} flash={flashId === r._id} onOpen={onRowOpen} />
                     ))}
                   </ul>
                 </section>
