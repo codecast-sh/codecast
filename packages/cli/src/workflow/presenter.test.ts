@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { parseWorkflowSource } from "./parser";
 import { PRESENTER_BASE, presentsDecision, stationBrief } from "./runner";
-import { repoPresenterAddendum, stationSubagents } from "./nodePrompt";
+import { stationSubagents } from "./nodePrompt";
+import { repoAddendum } from "../decideCheck";
 import { validateWorkflow } from "./parser";
 import { foldFlow } from "@codecast/shared/contracts/flowPool";
 import { flowNodeOf, edgesOf } from "./flowGraphIn";
@@ -63,28 +64,28 @@ describe("the base presenter", () => {
 
   test("a repository's addendum is read after the base and before the line's own words", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "cast-presenter-"));
-    fs.mkdirSync(path.join(root, ".git"));
+    Bun.spawnSync(["git", "init", "-q", root]);
     fs.mkdirSync(path.join(root, ".codecast"));
     fs.writeFileSync(path.join(root, ".codecast", "presenter.md"), "Policy wording goes to its owner.\n");
     const nested = path.join(root, "a", "b");
     fs.mkdirSync(nested, { recursive: true });
     const cwd = process.cwd();
     try {
-      expect(repoPresenterAddendum(nested)).toBe("Policy wording goes to its owner.");
+      expect(repoAddendum(nested)).toBe("Policy wording goes to its owner.");
       process.chdir(nested);
       const asked = graphWith(", asker=present");
       const brief = stationBrief(asked.nodes.get("present")!, asked, { task_id: "ct-7" });
-      expect(brief.indexOf("# This repository\n\nPolicy wording goes to its owner.")).toBeGreaterThan(brief.indexOf(PRESENTER_BASE));
+      expect(brief.indexOf("# This team's addendum (.codecast/presenter.md)\n\nPolicy wording goes to its owner.")).toBeGreaterThan(brief.indexOf(PRESENTER_BASE));
       const graph = withPresenter();
       const [p] = stationSubagents(graph.nodes.get("build")!, graph, { task_id: "ct-7" });
-      const addendum = p.prompt.indexOf("# This repository");
+      const addendum = p.prompt.indexOf("# This team's addendum");
       expect(addendum).toBeGreaterThan(p.prompt.indexOf(PRESENTER_BASE));
       expect(p.prompt.indexOf("# This line")).toBeGreaterThan(addendum);
     } finally {
       process.chdir(cwd);
       fs.rmSync(root, { recursive: true, force: true });
     }
-    expect(repoPresenterAddendum(os.tmpdir())).toBe("");
+    expect(repoAddendum(os.tmpdir())).toBe(null);
   });
 
   test("the shipped templates get it from the runner: no template inlines a copy of it", () => {

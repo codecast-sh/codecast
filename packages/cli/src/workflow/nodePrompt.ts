@@ -1,12 +1,11 @@
 // What a node reads: its prompt with $vars expanded, the presenter brief for a
 // station that presents a decision (or its presenter subagent), the subagents it
 // may start, and the model its stylesheet picks.
-import fs from "node:fs";
-import path from "node:path";
 import type { WorkflowGraph, WorkflowNode } from "./types";
 import { contextVar } from "./commandStation";
 import { applyUnattended } from "../unattended.js";
 import presenterBase from "./presenter.md" with { type: "text" };
+import { repoAddendum, withAddendum } from "../decideCheck.js";
 import { fenceForeignText, type AgentSubagentSpec } from "@codecast/shared/contracts";
 import { PRESENTER_SUBAGENT, subagentName, subagentNodesOf } from "./subagents";
 
@@ -59,24 +58,9 @@ export function expandAgentPrompt(template: string, graph: WorkflowGraph, contex
 /** The base presenting brief codecast ships (presenter.md): what a decision put to a person is, on any line. */
 export const PRESENTER_BASE = presenterBase.trim();
 
-/**
- * The repository's presenter addendum, `.codecast/presenter.md` at the root of
- * the checkout `cwd` sits in: who owns which call there and what its pages draw
- * from. Empty when the repository has none.
- */
-export function repoPresenterAddendum(cwd: string = process.cwd()): string {
-  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
-    if (fs.existsSync(path.join(dir, ".git"))) {
-      try { return fs.readFileSync(path.join(dir, ".codecast", "presenter.md"), "utf-8").trim(); } catch { return ""; }
-    }
-    if (path.dirname(dir) === dir) return "";
-  }
-}
-
-/** What a presenter reads before its line's own words: the base, then this repository's addendum. */
+/** What a presenter reads before its line's own words: the base, then the addendum of the repository `cwd` sits in. */
 export function presenterBrief(cwd?: string): string {
-  const addendum = repoPresenterAddendum(cwd);
-  return addendum ? `${PRESENTER_BASE}\n\n# This repository\n\n${addendum}` : PRESENTER_BASE;
+  return withAddendum(PRESENTER_BASE, repoAddendum(cwd));
 }
 
 /**
