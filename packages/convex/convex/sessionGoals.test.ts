@@ -96,7 +96,7 @@ async function endTurn(t: T, conversation: Id<"conversations">, status = "idle",
 describe("setting a goal", () => {
   test("sends the start as a machine message and arms the idle watch", async () => {
     const { t, user, conversation } = await setup();
-    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "  Make bun test pass  ", "ck-1"));
+    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "  Make bun test pass  ", true, "ck-1"));
     const goal = await goalOf(t, conversation);
     expect(goal).toMatchObject({ status: "active", objective: "Make bun test pass", rounds: 0, max_rounds: 50, max_stalls: 3, idle_limit_ms: GOAL_IDLE_LIMIT_MS, client_key: "ck-1" });
     expect(await goalMessages(t, conversation)).toEqual([expect.objectContaining({ kind: "start", objective: "Make bun test pass", origin: "scheduler" })]);
@@ -106,17 +106,17 @@ describe("setting a goal", () => {
 
   test("the same client key sets once; a new goal clears the old one", async () => {
     const { t, user, conversation } = await setup();
-    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "first", "ck-1"));
-    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "first", "ck-1"));
+    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "first", true, "ck-1"));
+    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "first", true, "ck-1"));
     expect((await goalMessages(t, conversation)).length).toBe(1);
-    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "second", "ck-2"));
+    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "second", true, "ck-2"));
     const rows = await t.run((ctx) => ctx.db.query("session_goals").collect());
     expect(rows.map((r) => [r.objective, r.status])).toEqual([["first", "cleared"], ["second", "active"]]);
   });
 
   test("someone who cannot send to the session cannot set its goal", async () => {
     const { t, stranger, conversation } = await setup();
-    await expect(t.run((ctx) => performSetGoal(ctx as any, stranger, conversation, "take over", "ck-x"))).rejects.toThrow(/cannot send/);
+    await expect(t.run((ctx) => performSetGoal(ctx as any, stranger, conversation, "take over", true, "ck-x"))).rejects.toThrow(/cannot send/);
   });
 
   test("the web dispatch refuses by throwing, so the write rolls back whole", async () => {
@@ -129,7 +129,7 @@ describe("setting a goal", () => {
 describe("a turn end", () => {
   test("schedules one judge per turn end, from the status write every backend makes", async () => {
     const { t, user, conversation } = await setup();
-    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "Make bun test pass", "ck-1"));
+    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "Make bun test pass", true, "ck-1"));
     await endTurn(t, conversation, "idle", 1_000);
     // The same turn end reported again (a heartbeat re-assert, a duplicate hook) is not judged twice.
     await t.mutation(api.managedSessions.updateAgentStatus, { conversation_id: conversation, api_token: TOKEN, agent_status: "idle", client_ts: Date.now(), turn_completed_at: 1_000 });
@@ -140,10 +140,10 @@ describe("a turn end", () => {
     const { t, user, conversation } = await setup();
     await endTurn(t, conversation);
     expect(await judges(t)).toEqual([]);
-    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "x", "ck-1"));
+    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "x", true, "ck-1"));
     await endTurn(t, conversation, "waiting");
     expect(await judges(t)).toEqual([]);
-    await t.run((ctx) => performGoalControl(ctx as any, user, conversation, "pause"));
+    await t.run((ctx) => performGoalControl(ctx as any, user, conversation, "pause", true));
     await endTurn(t, conversation);
     expect(await judges(t)).toEqual([]);
   });
@@ -152,7 +152,7 @@ describe("a turn end", () => {
 describe("permission prompts", () => {
   test("a turn stopped at a permission prompt is judged when it really ends", async () => {
     const { t, user, conversation } = await setup();
-    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "x", "ck-1"));
+    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "x", true, "ck-1"));
     await endTurn(t, conversation, "permission_blocked");
     expect(await judges(t)).toEqual([]);
     await t.mutation(api.managedSessions.updateAgentStatus, { conversation_id: conversation, api_token: TOKEN, agent_status: "idle", client_ts: Date.now() + 100 });
@@ -160,7 +160,7 @@ describe("permission prompts", () => {
   });
   test("a settle and its late stamp seconds apart are one turn", async () => {
     const { t, user, conversation } = await setup();
-    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "x", "ck-1"));
+    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "x", true, "ck-1"));
     const settled = await endTurn(t, conversation, "idle");
     await t.mutation(api.managedSessions.updateAgentStatus, { conversation_id: conversation, api_token: TOKEN, agent_status: "idle", client_ts: Date.now() + 200, turn_completed_at: Date.now() + 1_000 });
     expect((await judges(t)).length).toBe(1);
@@ -170,7 +170,7 @@ describe("permission prompts", () => {
 describe("the verdict", () => {
   async function judged(verdict: object, opts: { result?: string } = {}) {
     const s = await setup();
-    await s.t.run((ctx) => performSetGoal(ctx as any, s.user, s.conversation, "Make bun test pass", "ck-1"));
+    await s.t.run((ctx) => performSetGoal(ctx as any, s.user, s.conversation, "Make bun test pass", true, "ck-1"));
     await turn(s.t, s.conversation, opts.result);
     await endTurn(s.t, s.conversation, "idle", 2_000);
     const [args] = await judges(s.t);
@@ -189,7 +189,7 @@ describe("the verdict", () => {
   test("the judge reads the turn's tool results, and the prompt holds the objective", async () => {
     let body: any = null;
     const s = await setup();
-    await s.t.run((ctx) => performSetGoal(ctx as any, s.user, s.conversation, "Make bun test pass", "ck-1"));
+    await s.t.run((ctx) => performSetGoal(ctx as any, s.user, s.conversation, "Make bun test pass", true, "ck-1"));
     await turn(s.t, s.conversation, "7 pass, 0 fail");
     await endTurn(s.t, s.conversation, "idle", 2_000);
     const [args] = await judges(s.t);
@@ -226,7 +226,7 @@ describe("the verdict", () => {
 
   test("a judge waits for the turn's reply to sync", async () => {
     const s = await setup();
-    await s.t.run((ctx) => performSetGoal(ctx as any, s.user, s.conversation, "x", "ck-1"));
+    await s.t.run((ctx) => performSetGoal(ctx as any, s.user, s.conversation, "x", true, "ck-1"));
     await s.t.run(async (ctx) => {
       await delivered(ctx, s.conversation);
       await ctx.db.insert("messages", { conversation_id: s.conversation, role: "user", content: formatGoalMessage({ kind: "start", round: 0, of: 50, objective: "x" }), timestamp: Date.now() + 1 } as any);
@@ -240,7 +240,7 @@ describe("the verdict", () => {
 
   test("a turn that ended before the agent received the goal is not judged", async () => {
     const s = await setup();
-    await s.t.run((ctx) => performSetGoal(ctx as any, s.user, s.conversation, "x", "ck-1"));
+    await s.t.run((ctx) => performSetGoal(ctx as any, s.user, s.conversation, "x", true, "ck-1"));
     await s.t.run(async (ctx) => {
       await ctx.db.insert("messages", { conversation_id: s.conversation, role: "assistant", content: "Unrelated work finished.", timestamp: Date.now() + 1 } as any);
     });
@@ -252,11 +252,11 @@ describe("the verdict", () => {
 
   test("a person's pause while the judge runs wins", async () => {
     const s = await setup();
-    await s.t.run((ctx) => performSetGoal(ctx as any, s.user, s.conversation, "x", "ck-1"));
+    await s.t.run((ctx) => performSetGoal(ctx as any, s.user, s.conversation, "x", true, "ck-1"));
     await turn(s.t, s.conversation);
     await endTurn(s.t, s.conversation, "idle", 4_000);
     const [args] = await judges(s.t);
-    await s.t.run((ctx) => performGoalControl(ctx as any, s.user, s.conversation, "pause"));
+    await s.t.run((ctx) => performGoalControl(ctx as any, s.user, s.conversation, "pause", true));
     reply = '{"verdict":"continue","reason":"more","next_step":"go"}';
     expect(await s.t.action(internal.sessionGoals.judgeTurn, args)).toEqual({ skipped: "not_active" });
     expect((await goalOf(s.t, s.conversation)).status).toBe("paused");
@@ -264,12 +264,12 @@ describe("the verdict", () => {
 
   test("a verdict for a turn before a pause and resume changes nothing", async () => {
     const s = await setup();
-    await s.t.run((ctx) => performSetGoal(ctx as any, s.user, s.conversation, "x", "ck-1"));
+    await s.t.run((ctx) => performSetGoal(ctx as any, s.user, s.conversation, "x", true, "ck-1"));
     await turn(s.t, s.conversation);
     await endTurn(s.t, s.conversation, "idle", 6_000);
     const [args] = await judges(s.t);
-    await s.t.run((ctx) => performGoalControl(ctx as any, s.user, s.conversation, "pause"));
-    await s.t.run((ctx) => performGoalControl(ctx as any, s.user, s.conversation, "resume"));
+    await s.t.run((ctx) => performGoalControl(ctx as any, s.user, s.conversation, "pause", true));
+    await s.t.run((ctx) => performGoalControl(ctx as any, s.user, s.conversation, "resume", true));
     reply = '{"verdict":"continue","reason":"more","next_step":"go"}';
     expect(await s.t.action(internal.sessionGoals.judgeTurn, args)).toEqual({ skipped: "superseded" });
     expect((await goalMessages(s.t, s.conversation)).map((m) => m.kind)).toEqual(["start", "resume"]);
@@ -277,7 +277,7 @@ describe("the verdict", () => {
 
   test("a verdict that lands after a new turn began is dropped", async () => {
     const s = await setup();
-    await s.t.run((ctx) => performSetGoal(ctx as any, s.user, s.conversation, "x", "ck-1"));
+    await s.t.run((ctx) => performSetGoal(ctx as any, s.user, s.conversation, "x", true, "ck-1"));
     await turn(s.t, s.conversation);
     await endTurn(s.t, s.conversation, "idle", 7_000);
     const [args] = await judges(s.t);
@@ -288,7 +288,7 @@ describe("the verdict", () => {
 
   test("pause takes back a round the agent has not received", async () => {
     const { t, user, conversation } = await judged({ verdict: "continue", reason: "more", next_step: "go" });
-    await t.run((ctx) => performGoalControl(ctx as any, user, conversation, "pause"));
+    await t.run((ctx) => performGoalControl(ctx as any, user, conversation, "pause", true));
     const rows = await t.run(async (ctx) => (await ctx.db.query("pending_messages").collect()).filter((m) => m.client_id?.includes(":r1:")));
     expect(rows.map((r) => r.status)).toEqual(["cancelled"]);
   });
@@ -300,7 +300,7 @@ describe("the verdict", () => {
       const g = (await ctx.db.query("session_goals").first())!;
       await ctx.db.patch(g._id, { status: "paused" });
     });
-    await s.t.run((ctx) => performGoalControl(ctx as any, s.user, s.conversation, "resume"));
+    await s.t.run((ctx) => performGoalControl(ctx as any, s.user, s.conversation, "resume", true));
     await s.t.run((ctx) => delivered(ctx, s.conversation));
     await s.t.run(async (ctx) => { await ctx.db.insert("messages", { conversation_id: s.conversation, role: "assistant", content: "more work", tool_calls: [{ id: "z", name: "Bash", input: "{}" }], timestamp: Date.now() + 50 } as any); });
     await endTurn(s.t, s.conversation, "idle", 9_000);
@@ -313,19 +313,19 @@ describe("the verdict", () => {
 
   test("resuming a goal that is already running is refused, so a stale optimistic resume rolls back", async () => {
     const { t, user, conversation } = await setup();
-    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "x", "ck-1"));
-    await expect(t.run((ctx) => performGoalControl(ctx as any, user, conversation, "resume"))).rejects.toThrow(/already running/);
+    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "x", true, "ck-1"));
+    await expect(t.run((ctx) => performGoalControl(ctx as any, user, conversation, "resume", true))).rejects.toThrow(/already running/);
   });
 
   test("an encrypted session cannot take a goal", async () => {
     const { t, user, conversation } = await setup();
     await t.run((ctx) => ctx.db.patch(user, { encryption_enabled: true } as any));
-    await expect(t.run((ctx) => performSetGoal(ctx as any, user, conversation, "x", "ck-1"))).rejects.toThrow(/encrypted/);
+    await expect(t.run((ctx) => performSetGoal(ctx as any, user, conversation, "x", true, "ck-1"))).rejects.toThrow(/encrypted/);
   });
 
   test("resuming a blocked goal takes down the blocked pin", async () => {
     const { t, user, conversation } = await judged({ verdict: "blocked", reason: "Needs a token" });
-    await t.run((ctx) => performGoalControl(ctx as any, user, conversation, "resume"));
+    await t.run((ctx) => performGoalControl(ctx as any, user, conversation, "resume", true));
     const conv = await t.run((ctx) => ctx.db.get(conversation));
     expect(conv?.thread_state ?? null).toBeNull();
     expect((await goalOf(t, conversation)).status).toBe("active");
@@ -333,12 +333,12 @@ describe("the verdict", () => {
 
   test("resume restarts a paused goal with a fresh budget and tells the agent", async () => {
     const s = await setup();
-    await s.t.run((ctx) => performSetGoal(ctx as any, s.user, s.conversation, "x", "ck-1"));
+    await s.t.run((ctx) => performSetGoal(ctx as any, s.user, s.conversation, "x", true, "ck-1"));
     await s.t.run(async (ctx) => {
       const g = (await ctx.db.query("session_goals").first())!;
       await ctx.db.patch(g._id, { status: "paused", rounds: 50, stalls: 3, reason: "Reached the limit of 50 rounds" });
     });
-    await s.t.run((ctx) => performGoalControl(ctx as any, s.user, s.conversation, "resume"));
+    await s.t.run((ctx) => performGoalControl(ctx as any, s.user, s.conversation, "resume", true));
     expect(await goalOf(s.t, s.conversation)).toMatchObject({ status: "active", rounds: 0, stalls: 0 });
     expect((await goalMessages(s.t, s.conversation)).map((m) => m.kind)).toEqual(["start", "resume"]);
   });
@@ -347,7 +347,7 @@ describe("the verdict", () => {
 describe("the idle limit", () => {
   test("pauses a goal nothing moved, and waits out a session that is moving", async () => {
     const { t, user, conversation } = await setup();
-    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "x", "ck-1"));
+    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "x", true, "ck-1"));
     const goal = await goalOf(t, conversation);
     // The session moved a minute ago: the check reschedules.
     expect(await t.mutation(internal.sessionGoals.idleCheck, { goal_id: goal._id, armed_at: goal.idle_armed_at })).toEqual({ rescheduled: true });
@@ -363,7 +363,7 @@ describe("the idle limit", () => {
 
   test("a session waiting at a permission prompt is not idle", async () => {
     const { t, user, conversation } = await setup();
-    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "x", "ck-1"));
+    await t.run((ctx) => performSetGoal(ctx as any, user, conversation, "x", true, "ck-1"));
     await endTurn(t, conversation, "permission_blocked");
     const goal = await goalOf(t, conversation);
     await t.run(async (ctx) => {
@@ -410,7 +410,7 @@ describe("a workspace with a model budget pays for its judges", () => {
       await ctx.db.insert("team_budgets", { workspace: ws, ...(c.team_id ? { team_id: c.team_id } : {}), cap_usd: cap, month: new Date().toISOString().slice(0, 7), spent_usd: 0, held_usd: 0, by_purpose: { judge: 0, grouping: 0, call: 0 }, refused: 0, history: [], updated_at: 1 } as any);
       return ws;
     });
-    await s.t.run((ctx) => performSetGoal(ctx as any, s.user, s.conversation, "Make bun test pass", "ck-1"));
+    await s.t.run((ctx) => performSetGoal(ctx as any, s.user, s.conversation, "Make bun test pass", true, "ck-1"));
     await turn(s.t, s.conversation);
     await endTurn(s.t, s.conversation, "idle", 2_000);
     const [args] = await judges(s.t);
