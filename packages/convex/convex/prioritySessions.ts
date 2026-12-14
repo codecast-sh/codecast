@@ -7,12 +7,11 @@
 
 import { v } from "convex/values";
 import { isBelowMinimum } from "@platform/flags";
-import { PRIORITY_SESSIONS_EXPERIMENT, effectivePriorityOrder, type PriorityNoteOut, type PrioritySessionInfo } from "@codecast/shared/contracts/priorities";
+import { effectivePriorityOrder, type PriorityNoteOut, type PrioritySessionInfo } from "@codecast/shared/contracts/priorities";
 import { deviceWakesOnUse, formatSessionMessage, isReservedDevice } from "@codecast/shared/contracts";
 import { internalMutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
-import { hasExperiment } from "./lib/experiments";
-import { prioritiesOn } from "./lib/priorityPassSchedule";
+import { prioritySessionsOn } from "./lib/prioritySessionGate";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { insertPriorityNote, listPriorityNotes, type PriorityNoteSource } from "./lib/priorityNotes";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
@@ -36,10 +35,7 @@ type Conv = Doc<"conversations">;
 /** The model every priority session runs on. */
 export const PRIORITY_SESSION_MODEL = "opus";
 
-/** The owner is in the rollout: priorities on in the priority's workspace, and the experiment on for them. */
-export async function prioritySessionsOn(ctx: Ctx, p: Pick<Priority, "user_id" | "workspace">): Promise<boolean> {
-  return (await hasExperiment(ctx, p.user_id, PRIORITY_SESSIONS_EXPERIMENT)) && (await prioritiesOn(ctx, p.workspace));
-}
+export { prioritySessionsOn };
 
 /** A session that will not run again: gone, killed, ended or completed. One parked on a usage limit or an offline host is none of these. */
 export function sessionDead(c: Pick<Conv, "inbox_killed_at" | "ended_at" | "status"> | null): boolean {
@@ -288,18 +284,35 @@ const LIFECYCLE_NAME = "priorities";
  * message after its brief (ensurePrioritySession). Nothing for an owner
  * outside the rollout.
  */
-export async function wakeOnRestore(ctx: any, priorityId: Id<"priorities">, how: "restored" | "woke from its snooze"): Promise<void> {
+export async function wakeOnRestore(ctx: any, priorityId: Id<"priorities">, how: "restored" | "woke from its snooze" | "snooze ended"): Promise<void> {
   const p: Priority | null = await ctx.db.get(priorityId);
   if (!p || !(await prioritySessionsOn(ctx, p))) return;
   const person = await personOf(ctx, p);
+  const said = (name: string) => how === "snooze ended" ? `${name}'s snooze of it ran out` : `${name} ${how === "restored" ? "restored it" : "woke it from its snooze"}`;
   await tellPriority(ctx, p, {
-    text: `${person} ${how === "restored" ? "restored it" : "woke it from its snooze"}: it is active again.`,
+    text: `${said(person)}: it is active again.`,
     wake: true,
     source: { kind: "settle" },
     from_name: LIFECYCLE_NAME,
-    origin: (name) => `${name} ${how === "restored" ? "restored it" : "woke it from its snooze"}.`,
+    origin: (name) => `${said(name)}.`,
   });
 }
+
+/**
+ * A snooze ran out (scheduled by doSnooze): its session is told and woken, as
+ * an unsnooze does. Only while the priority is still active and snoozed until
+ * this same time: a re-snooze, an earlier wake or a set-aside since makes this
+ * one a no-op.
+ */
+export const wakeFromSnooze = internalMutation({
+  args: { priority_id: v.id("priorities"), snoozed_until: v.number() },
+  handler: async (ctx, args) => {
+    const p: Priority | null = await ctx.db.get(args.priority_id);
+    if (!p || p.status !== "active" || p.snoozed_until !== args.snoozed_until) return { woke: false };
+    await wakeOnRestore(ctx, p._id, "snooze ended");
+    return { woke: true };
+  },
+});
 
 /**
  * The priority went to sleep (set aside, snoozed, merged away): its session's

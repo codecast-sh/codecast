@@ -190,6 +190,30 @@ describe("restore, snooze, set aside and merge", () => {
     expect(await w.briefOf(spawned._id)).toContain("Why it was started: Ada woke it from its snooze.");
   });
 
+  test("a snooze that runs out wakes its session; a re-snooze or an earlier wake makes the old wake a no-op", async () => {
+    const w = await world();
+    const s = await w.seat(w.p1, "jx7pri1");
+    const told = async () => ((await w.t.run((ctx: any) => ctx.db.query("pending_messages").filter((q: any) => q.eq(q.field("conversation_id"), s)).collect())) as any[]).map((m) => m.content).join("\n");
+    await w.t.mutation(pri.cliSnooze, { api_token: ADA, short_id: "pri-1", until: NOW + DAY });
+    const [first] = await w.scheduled("wakeFromSnooze");
+    expect(first.args[0]).toEqual({ priority_id: w.p1, snoozed_until: NOW + DAY });
+    expect(first.scheduledTime).toBe(NOW + DAY);
+    // Re-snoozed for longer: the first end is no wake.
+    await w.t.mutation(pri.cliSnooze, { api_token: ADA, short_id: "pri-1", until: NOW + 2 * DAY });
+    expect(await w.t.mutation(ps.wakeFromSnooze, first.args[0])).toEqual({ woke: false });
+    expect(await told()).not.toContain("ran out");
+    // The second end is.
+    expect(await w.t.mutation(ps.wakeFromSnooze, { priority_id: w.p1, snoozed_until: NOW + 2 * DAY })).toEqual({ woke: true });
+    expect(await told()).toContain("A note on pri-1: Ada's snooze of it ran out: it is active again.");
+    // Woken early by the person: the scheduled end changes nothing.
+    await w.t.mutation(pri.cliSnooze, { api_token: ADA, short_id: "pri-1", until: NOW + 3 * DAY });
+    await w.t.mutation(pri.cliSnooze, { api_token: ADA, short_id: "pri-1", until: null });
+    expect(await w.t.mutation(ps.wakeFromSnooze, { priority_id: w.p1, snoozed_until: NOW + 3 * DAY })).toEqual({ woke: false });
+    // A priority with no session, or an owner outside the rollout, schedules no wake.
+    await w.t.mutation(pri.cliSnooze, { api_token: ADA, short_id: "pri-2", until: NOW + DAY });
+    expect((await w.scheduled("wakeFromSnooze")).filter((j) => String(j.args[0].priority_id) === String(w.p2))).toEqual([]);
+  });
+
   test("merge tells the survivor's session the absorbed plan body, and kills the absorbed session and its workers", async () => {
     const w = await world();
     const survivor = await w.seat(w.p2, "jx7pri2");
@@ -222,8 +246,13 @@ describe("focus, delete and the stash and kill guard", () => {
   test("its person may delete it, though it is persistent; a persistent session that is no priority's is still refused", async () => {
     const w = await world();
     const s = await w.seat(w.p1, "jx7pri1");
+    const look = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", {
+      user_id: w.ada, title: "next look", prompt: "review pri-1", status: "scheduled", originating_conversation_id: s, created_at: NOW, updated_at: NOW,
+    } as any));
     await w.t.run((ctx: any) => deleteSessionAsOwner(ctx, w.ada, s));
     expect(await w.get(s)).toBeNull();
+    // Its armed next looks die with it: a kill spares a persistent session's, a delete does not.
+    expect((await w.get(look)).status).toBe("cancelled");
     const standing = await w.conv("jx7std1", { persistent: true });
     await expect(w.t.run((ctx: any) => deleteSessionAsOwner(ctx, w.ada, standing))).rejects.toThrow("standing session cannot be deleted");
   });
