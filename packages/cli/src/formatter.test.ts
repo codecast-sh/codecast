@@ -754,3 +754,17 @@ describe("formatMonitor splits DORMANT as the rail does", () => {
     expect(out).not.toContain("↳");
   });
 });
+
+// A short id is a conversation id's first 7 chars, so two sessions can share
+// one, and `cast read <short id>` opens whichever ranks first. The server
+// sends each listed row the prefix that reaches it; the listing prints that.
+describe("formatMonitor prints the ref that reaches each row", () => {
+  test("a row whose short id is shared shows its longer prefix", () => {
+    const out = strip(formatMonitor(result([session({ id: "jx71mcb0qea36qgd", short_id: "jx71mcb0" })]), { all: true }));
+    expect(out).toContain("jx71mcb0  Ship the thing");
+  });
+  test("a row without one falls back to the short id", () => {
+    const out = strip(formatMonitor(result([session({ id: "jx7solo0aaaaaaaa" })]), { all: true }));
+    expect(out).toContain("jx7solo  Ship the thing");
+  });
+});
