@@ -47,7 +47,9 @@ afterEach(() => {
 });
 
 describe("workspace port reservations", () => {
-  const opts = { skipSetup: true, skipHooks: true, skipPool: true };
+  // These tests assert exact ports, so allocation reads the reservations alone: a CI host
+  // running other shards in parallel can hold 41000 at any moment.
+  const opts = { skipSetup: true, skipHooks: true, skipPool: true, noPortProbe: true };
 
   test("operation ownership survives process boundaries and fails closed after a crashed holder", async () => {
     const marker = path.join(repoRoot, "lease-held");
@@ -234,7 +236,7 @@ range = 100
   test("three concurrent acquires reserve distinct ports before any listener, then release and reuse", async () => {
     manifest();
     const results = await Promise.all(["one", "two", "three"].map((name) => acquireWorkspace(repoRoot, name, opts)));
-    expect(results.flatMap(({ workspace }) => workspace.contract?.checks.filter((check) => !check.ok) ?? [])).toEqual([]);
+    expect(results.flatMap(({ workspace }) => workspace.contract?.checks.filter((check) => !check.ok && !check.name.startsWith("port-free:")) ?? [])).toEqual([]);
     const ports = results.flatMap(({ workspace }) => Object.values(workspace.ports));
     expect(new Set(ports).size).toBe(6);
     expect(results.map(({ workspace }) => workspace.resourceIndex).sort()).toEqual([0, 1, 2]);

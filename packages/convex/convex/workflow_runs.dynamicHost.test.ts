@@ -7,6 +7,7 @@ import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { ingestSnapshot, unmarkRunHosts } from "./workflow_runs";
 import { hashToken } from "./apiTokens";
+import { ingestSnapshotArgs } from "./lib/workflowGraphValidators";
 
 const HOST = "users_host" as any;
 const TOKEN = "dynamic-host-token";
@@ -152,5 +153,32 @@ describe("unmarkRunHosts repairs the sessions already stamped", () => {
     const out = await (unmarkRunHosts as any)._handler(ctx, { dry_run: false });
     expect(out.cleared).toEqual([]);
     expect(tables.conversations.find((c) => c._id === "conversations_log")!.is_workflow_primary).toBe(true);
+  });
+});
+
+// The Workflow runtime's meta.phases gained a per-phase `model`; daemons that
+// forward phases whole had every snapshot refused by the args validator
+// ("extra field `model`"), so the run never reached the dashboard.
+describe("a phase carrying fields the runtime added", () => {
+  test("the args accept the phase's model", () => {
+    const phase = (ingestSnapshotArgs.phases as any).element;
+    expect(Object.keys(phase.fields)).toContain("model");
+    expect(phase.fields.model.isOptional).toBe("optional");
+  });
+
+  test("the run stores only the phase's title and detail", async () => {
+    const { ctx, tables } = await seed();
+    const r = await (ingestSnapshot as any)._handler(ctx, {
+      api_token: TOKEN,
+      external_run_id: "wf_phase_model",
+      session_id: "sess-host",
+      workflow_name: "release-plan",
+      status: "running",
+      phases: [{ title: "Plan", detail: "what is deployed", model: "opus" }, { title: "Check", model: "sonnet" }],
+      agents: [],
+    });
+    expect(r.ok).toBe(true);
+    const run = tables.workflow_runs.find((w) => w._id === r.run_id)!;
+    expect(run.phases).toEqual([{ title: "Plan", detail: "what is deployed" }, { title: "Check" }]);
   });
 });
