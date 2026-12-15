@@ -16,10 +16,10 @@ export function liveSessionMetaOf(s: ReturnType<typeof useInboxStore.getState>, 
   if (!conversationId) return undefined;
   const id = s.resolveLiveSessionId(conversationId);
   const sess = s.sessions[id] as
-    | { model?: string | null; effort?: string | null; agent_type?: string; session_id?: string; owner_device_id?: string | null; agent_definition?: string | null; target_device_id?: string | null; claude_profile?: string; claude_profile_model?: string }
+    | { model?: string | null; effort?: string | null; agent_type?: string; session_id?: string; owner_device_id?: string | null; agent_definition?: string | null; target_device_id?: string | null; claude_profile?: string | null; claude_profile_model?: string | null }
     | undefined;
   const conv = s.conversations[id] as
-    | { model?: string | null; effort?: string | null; agent_type?: string; session_id?: string; owner_device_id?: string | null; agent_definition?: string | null; target_device_id?: string | null; claude_profile?: string; claude_profile_model?: string; cloud_agent_archived?: boolean }
+    | { model?: string | null; effort?: string | null; agent_type?: string; session_id?: string; owner_device_id?: string | null; agent_definition?: string | null; target_device_id?: string | null; claude_profile?: string | null; claude_profile_model?: string | null; cloud_agent_archived?: boolean }
     | undefined;
   if (!sess && !conv) return undefined;
   return {
@@ -32,8 +32,9 @@ export function liveSessionMetaOf(s: ReturnType<typeof useInboxStore.getState>, 
     /** The machine the session is pinned to before it runs there (the new-session pick). */
     targetDeviceId: conv?.target_device_id ?? sess?.target_device_id ?? undefined,
     /** The Claude provider profile and its model id (store/claudeProfileSlice). */
-    claudeProfile: conv?.claude_profile ?? sess?.claude_profile,
-    claudeProfileModel: conv?.claude_profile_model ?? sess?.claude_profile_model,
+    // A null on the conversation row is the server's "cleared", not "unset": it must not fall through to a stale session row.
+    claudeProfile: conv?.claude_profile === null ? undefined : conv?.claude_profile ?? sess?.claude_profile ?? undefined,
+    claudeProfileModel: conv?.claude_profile_model === null ? undefined : conv?.claude_profile_model ?? sess?.claude_profile_model ?? undefined,
     /** A cloud agent session's agent archived on the provider's site. */
     cloudAgentArchived: conv?.cloud_agent_archived === true,
   };

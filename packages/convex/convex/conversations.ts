@@ -2712,6 +2712,9 @@ export const getConversationWithMeta = query({
       git_behind: (conversationLight as any).git_behind ?? null,
       git_dirty: (conversationLight as any).git_dirty ?? null,
       peer_transfer: isOwner ? (conversationLight as any).peer_transfer ?? null : null,
+      // Explicit null for the owner too: a profile cleared on the server (a blank
+      // session set back to Default) must clear it in an open tab's merged row.
+      ...(isOwner ? { claude_profile: conversation.claude_profile ?? null, claude_profile_model: conversation.claude_profile_model ?? null } : {}),
       is_own: !!isOwner,
       // A share-link viewer reads but may not fork or steer: forkFromMessage
       // admits owners and team members only, so the web hides those actions.

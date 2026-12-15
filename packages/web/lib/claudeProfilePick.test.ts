@@ -1,6 +1,7 @@
 import { describe, expect, it, beforeEach } from "bun:test";
 import { useInboxStore } from "../store/inboxStore";
 import { commitClaudeProfilePick } from "./claudeProfilePick";
+import { liveSessionMetaOf } from "../hooks/useLiveSessionMeta";
 
 // The picker's profile choice: always painted on the row at once; a session
 // that exists on the server is reconfigured with the profile and the profile's
@@ -57,5 +58,17 @@ describe("commitClaudeProfilePick", () => {
     await commitClaudeProfilePick({ conversationId: REAL, prev: { profile: null, model: null }, next: { profile: "claude-go", model: "glm-5.4" }, notify: () => {} });
     expect(useInboxStore.getState().sessions[REAL]).toMatchObject({ model: "opus" });
     expect(useInboxStore.getState().sessions[REAL]?.claude_profile).toBeUndefined();
+  });
+});
+
+describe("liveSessionMetaOf", () => {
+  it("reads a null profile on the conversation row as cleared, not as the stale session row's", () => {
+    useInboxStore.setState({
+      sessions: { [REAL]: { _id: REAL, session_id: REAL, agent_type: "claude_code", claude_profile: "claude-go", claude_profile_model: "glm-5.4" } as any },
+      conversations: { [REAL]: { _id: REAL, session_id: REAL, agent_type: "claude_code", claude_profile: null, claude_profile_model: null } as any },
+    } as any);
+    const meta = liveSessionMetaOf(useInboxStore.getState(), REAL);
+    expect(meta?.claudeProfile).toBeUndefined();
+    expect(meta?.claudeProfileModel).toBeUndefined();
   });
 });

@@ -39,7 +39,8 @@ async function setup() {
     const last = starts[starts.length - 1];
     return last && { device: last.target_device_id, args: JSON.parse(last.args!) };
   });
-  return { reconfigure, row, lastStart };
+  const meta = () => authed.query(api.conversations.getConversationWithMeta, { conversation_id: (convId?.conversation_id ?? convId) as any }) as Promise<any>;
+  return { reconfigure, row, lastStart, meta };
 }
 
 describe("reconfigureSession with a Claude provider profile", () => {
@@ -77,6 +78,17 @@ describe("reconfigureSession with a Claude provider profile", () => {
     await expect(reconfigure({ claude_profile: "claude-go", model: "glm-5.4", target_device_id: "desktop" })).rejects.toThrow("no Claude provider profile");
     await expect(reconfigure({ claude_profile: "nope", target_device_id: "laptop" })).rejects.toThrow("no Claude provider profile");
     expect(await row()).toEqual(before);
+  });
+
+  test("the owner's conversation read carries the profile, and an explicit null once it is cleared", async () => {
+    const { reconfigure, meta } = await setup();
+    expect((await meta()).claude_profile).toBeNull();
+    await reconfigure({ claude_profile: "claude-go", model: "glm-5.4", target_device_id: "laptop" });
+    expect(await meta()).toMatchObject({ claude_profile: "claude-go", claude_profile_model: "glm-5.4" });
+    await reconfigure({ claude_profile: null, model: "sonnet", target_device_id: "laptop" });
+    const cleared = await meta();
+    expect(cleared.claude_profile).toBeNull();
+    expect(cleared.claude_profile_model).toBeNull();
   });
 
   test("a profile on another agent is refused", async () => {
