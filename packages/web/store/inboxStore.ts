@@ -202,6 +202,7 @@ import { cardVerdictIndexes } from "@codecast/shared/contracts/changeCard";
 import { escalationTargetIds } from "@codecast/shared/contracts/decisionEscalation";
 import { peopleAboveRole } from "@codecast/shared/contracts/orgLead";
 import type { OrgTree } from "../components/org/orgTypes";
+import { forgetStrippedText } from "../lib/strippedTextCache";
 import { answersToParent, isAgentSpawnedConversation, isAgentTeamWorker, nestParentIdOf } from "@codecast/convex/convex/ccAccountsShared";
 
 export type { PendingEntry } from "./syncProtocol";
@@ -8226,6 +8227,7 @@ export function evictInactiveMessages(draft: any, activeConvId: string) {
 
   const toEvict = candidates.slice(0, loaded.length - MAX_IN_MEMORY_CONVERSATIONS);
   for (const id of toEvict) {
+    forgetStrippedText(draft.messages[id] ?? []);
     delete draft.messages[id];
     // NEVER evict pendingMessages — these are the user's outbound messages
     // and must survive until confirmed by the server
