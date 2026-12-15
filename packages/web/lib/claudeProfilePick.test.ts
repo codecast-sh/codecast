@@ -1,6 +1,6 @@
 import { describe, expect, it, beforeEach } from "bun:test";
 import { useInboxStore } from "../store/inboxStore";
-import { commitClaudeProfilePick } from "./claudeProfilePick";
+import { claudeProfileRowSig, commitClaudeProfilePick } from "./claudeProfilePick";
 import { liveSessionMetaOf } from "../hooks/useLiveSessionMeta";
 
 // The picker's profile choice: always painted on the row at once; a session
@@ -70,5 +70,26 @@ describe("liveSessionMetaOf", () => {
     const meta = liveSessionMetaOf(useInboxStore.getState(), REAL);
     expect(meta?.claudeProfile).toBeUndefined();
     expect(meta?.claudeProfileModel).toBeUndefined();
+  });
+});
+
+describe("claudeProfileRowSig", () => {
+  const row = (over: Record<string, unknown> = {}) => ({
+    device_id: "laptop", last_seen: 1, claude_profiles: { hash: "h1", can_launch: true, profiles: [{ id: "claude-go", models: [] }] },
+    claude_profile_looks: { "claude-go": { name: "Go" } }, ...over,
+  }) as any;
+
+  it("holds still while the roster row churns with heartbeats and telemetry", () => {
+    const before = claudeProfileRowSig(row());
+    expect(claudeProfileRowSig(row({ last_seen: 99, sync_state: { lag: 4 }, settings: { x: 1 } }))).toBe(before);
+  });
+
+  it("changes when the profile report, launchability or a look does", () => {
+    const before = claudeProfileRowSig(row());
+    expect(claudeProfileRowSig(row({ claude_profiles: { hash: "h2", can_launch: true, profiles: [] } }))).not.toBe(before);
+    expect(claudeProfileRowSig(row({ claude_profiles: { hash: "h1", can_launch: false, profiles: [] } }))).not.toBe(before);
+    expect(claudeProfileRowSig(row({ claude_profile_looks: { "claude-go": { name: "Go", color: "blue" } } }))).not.toBe(before);
+    expect(claudeProfileRowSig(row({ claude_profile_looks: undefined }))).not.toBe(before);
+    expect(claudeProfileRowSig(undefined)).toBe("");
   });
 });

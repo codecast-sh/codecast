@@ -41,3 +41,14 @@ export async function commitClaudeProfilePick(opts: {
     notify(err instanceof Error ? err.message : "Failed to switch profile");
   }
 }
+
+/**
+ * What a machine's profile rows branch on, as one short string: the report's
+ * content hash (the daemon rewrites it only when the profile list changes),
+ * whether it can launch, and the person's looks. The roster row itself changes
+ * with every heartbeat, so a subscriber compares this instead of the row.
+ */
+export function claudeProfileRowSig(row: { claude_profiles?: { hash?: string; can_launch?: boolean }; claude_profile_looks?: unknown } | undefined): string {
+  if (!row) return "";
+  return `${row.claude_profiles?.hash ?? ""}|${row.claude_profiles?.can_launch ? 1 : 0}|${row.claude_profile_looks ? JSON.stringify(row.claude_profile_looks) : ""}`;
+}

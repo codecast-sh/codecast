@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -31,7 +31,7 @@ import { MenuKeyCaps } from "./KeyboardShortcutsHelp";
 import { ClaudeProfileModelRows, ClaudeProfileRows, type ClaudeProfileScope } from "./ClaudeProfileRows";
 import { ClaudeProfileGlyph } from "./ClaudeProfileGlyph";
 import { claudeProfilesWithLooks, launchClaudeProfilePick, launchableClaudeProfiles } from "@codecast/shared/contracts/claudeProfileLook";
-import { commitClaudeProfilePick } from "../lib/claudeProfilePick";
+import { claudeProfileRowSig, commitClaudeProfilePick } from "../lib/claudeProfilePick";
 
 // First-class model/effort control for the web. The commit rails live in
 // lib/modelSwitch.ts (shared with the mobile switcher); this module owns the
@@ -405,7 +405,11 @@ export function useLaunchModel(conversationId: string) {
  */
 function useLaunchClaudeProfile(conversationId: string, agentType: string, live: ReturnType<typeof useLiveSessionMeta>): ClaudeProfileScope | undefined {
   const deviceId = live?.ownerDeviceId ?? live?.targetDeviceId;
-  const device = useInboxStore((s) => (deviceId ? s.machineRoster.find((d) => d.device_id === deviceId) : undefined)) as Parameters<typeof claudeProfilesWithLooks>[0];
+  // The roster row churns with every heartbeat (last_seen, telemetry), and this runs under
+  // every agent pill: subscribe to what the profile rows branch on, and read the row once that changes.
+  const sig = useInboxStore((s) => claudeProfileRowSig(deviceId ? s.machineRoster.find((d) => d.device_id === deviceId) : undefined));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const device = useMemo(() => (deviceId ? useInboxStore.getState().machineRoster.find((d) => d.device_id === deviceId) : undefined) as Parameters<typeof claudeProfilesWithLooks>[0], [deviceId, sig]);
   const current = launchClaudeProfilePick(device, live?.claudeProfile, live?.claudeProfileModel);
   if (agentType !== "claude_code" || launchableClaudeProfiles(device).length === 0) return undefined;
   return {
