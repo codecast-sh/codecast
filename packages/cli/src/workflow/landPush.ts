@@ -22,7 +22,9 @@ export function pushDefaultBranch(exec: Exec, at: string, o: { tip: string; into
   const minted = exec("bash", ["-c", o.tokenCommand], at);
   const token = minted.stdout.trim().split("\n").pop()?.trim() ?? "";
   if (minted.status !== 0 || !token || /\s/.test(token)) {
-    return { status: 2, stdout: "", stderr: `the push token command ${minted.status !== 0 ? `exited ${minted.status}` : "printed no token"}, so nothing was pushed` };
+    // Its last stderr line says why (the token itself only ever goes to stdout, which is never repeated).
+    const said = minted.stderr.trim().split("\n").filter((l) => l.trim()).pop()?.trim().slice(0, 300);
+    return { status: 2, stdout: "", stderr: `the push token command ${minted.status !== 0 ? `exited ${minted.status}` : "printed no token"}${said ? ` (${said})` : ""}, so nothing was pushed` };
   }
   return exec("git", ["push", `https://github.com/${o.repository}.git`, ref], at, { CODECAST_SHIP_PUSH: "1", ...tokenPushEnv(token) });
 }
