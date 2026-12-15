@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useT } from "../../hooks/useI18n";
 import { LivePulseDot } from "../SessionActivityLine";
 import { ModernSectionHeader } from "./ModernSectionHeader";
 import { SessionStatusMark } from "./SessionStatusMark";
@@ -8,7 +9,9 @@ import { SessionStatusMark } from "./SessionStatusMark";
 // head every other section wears, so the rail's marks and labels share one
 // column; the bucket's live agents ride after the count.
 // `count` is what the bucket draws, as the live sections count
-// (sectionHeaderCount): subagents folded under a card add none.
+// (sectionHeaderCount): subagents folded under a card add none. `label` is the
+// bucket's heading, already translated by the caller (GlobalSessionPanel's
+// renderHiddenBucket) and shown as given.
 export function HiddenBucketHead({ modern, label, count, variant, expanded, onToggle, liveCount, action }: {
   modern: boolean;
   label: string;
@@ -19,6 +22,8 @@ export function HiddenBucketHead({ modern, label, count, variant, expanded, onTo
   liveCount: number;
   action?: ReactNode;
 }) {
+  const t = useT();
+  const runningLabel = t("{count} running", { count: liveCount });
   if (modern) {
     return (
       <ModernSectionHeader
@@ -32,7 +37,7 @@ export function HiddenBucketHead({ modern, label, count, variant, expanded, onTo
         facts={liveCount > 0 && (
           <span className="flex shrink-0 items-center gap-1 text-mark tabular-nums text-sol-green">
             <SessionStatusMark status="working" size={8} labeled />
-            {liveCount} running
+            {runningLabel}
           </span>
         )}
         action={action}
@@ -52,7 +57,7 @@ export function HiddenBucketHead({ modern, label, count, variant, expanded, onTo
         {liveCount > 0 && (
           <span className="ml-1.5 shrink-0 inline-flex items-center whitespace-nowrap gap-1 px-1.5 py-0 rounded-full text-meta font-semibold bg-sol-green/10 text-sol-green border border-sol-green/30 normal-case tracking-normal modern:h-5 modern:rounded-control modern:border-transparent modern:font-medium">
             <LivePulseDot still />
-            {liveCount} running
+            {runningLabel}
           </span>
         )}
       </button>

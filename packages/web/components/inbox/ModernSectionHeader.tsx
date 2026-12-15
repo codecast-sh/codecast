@@ -2,6 +2,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import type { WorkState } from "@codecast/shared/contracts";
 import { SECTION_HEADER_STATUS, type SessionStatus } from "../../lib/sessionStatus";
+import { useT } from "../../hooks/useI18n";
 import { SessionStatusMark } from "./SessionStatusMark";
 
 // The rail's section header in the Modern style: one quiet look for every
@@ -11,6 +12,8 @@ import { SessionStatusMark } from "./SessionStatusMark";
 // column and the label on their title edge (modernSessionCard.css sets the
 // inset each list density needs). Sticky and opaque, 32px tall (the rows'
 // scroll margin assumes it), with the data attributes SectionHeader carries.
+// `label` is shown as it is given, for the reason SectionHeader gives: it may
+// be a name a person typed, which never goes through t().
 
 // What a role group's tallies count (SectionHeader's HEADER_STATES), in the
 // status vocabulary's marks.
@@ -47,6 +50,7 @@ export function ModernSectionHeader({
   nameLabel?: boolean;
   hideCount?: boolean;
 }) {
+  const t = useT();
   const status = SECTION_HEADER_STATUS[sectionKey];
   // A section that is not a state (a label, a project, Pinned) keeps its own
   // colour as a dot, so a label still reads as that label.
@@ -89,7 +93,7 @@ export function ModernSectionHeader({
       </button>
       {action && <span data-sv-sec-action className="flex shrink-0 items-center">{action}</span>}
       {action && (
-        <button type="button" aria-label={collapsed ? `Show ${label}` : `Hide ${label}`} onClick={onToggle} className="flex h-6 w-6 shrink-0 items-center justify-center rounded-control">
+        <button type="button" aria-label={collapsed ? t("Show {label}", { label }) : t("Hide {label}", { label })} onClick={onToggle} className="flex h-6 w-6 shrink-0 items-center justify-center rounded-control">
           {chevron}
         </button>
       )}

@@ -59,7 +59,7 @@ test("cmdk ranks rows inside a group by score and keeps groups in mount order", 
 test("the palette mounts groups with an exact name above Sessions", () => {
   const palette = readFileSync(join(import.meta.dir, "../CommandPalette.tsx"), "utf8");
   const lead = palette.indexOf("{objectGroups(true)}");
-  const sessions = palette.indexOf('heading={query.trim() ? "Sessions" : "Recent Sessions"}');
+  const sessions = palette.indexOf('heading={query.trim() ? t("Sessions") : t("Recent Sessions")}');
   const rest = palette.indexOf("{objectGroups(false)}");
   expect(lead).toBeGreaterThan(0);
   expect(sessions).toBeGreaterThan(lead);

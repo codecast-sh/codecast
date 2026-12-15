@@ -423,6 +423,7 @@ const REVIEWED_PURE: Record<string, string> = {
   "STRIP_SYSTEM_TAGS_CACHE (packages/web/components/conversation/classify.ts)": "memo of a pure string transform, keyed by the input string",
   "MD_RENDER_CACHE (packages/web/components/conversation/markdown.tsx)": "memo of rendered markdown, keyed by the source text and its options",
   "formatters (packages/shared/time/index.ts)": "Intl formatters by locale and options, each built once",
+  "compiled (packages/shared/i18n/message.ts)": "memo of parsed ICU message templates, keyed by the source string",
   "cardPatterns (packages/shared/contracts/cloudAgents.ts)": "regular expressions built once per card kind",
   "tokensByConversation (packages/web/lib/shareTokenScope.ts)": "a conversation's share token is recorded before the conversation page's children mount (ConversationPageClient) and never changes for that id",
 };
