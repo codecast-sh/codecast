@@ -41,30 +41,30 @@ function Probe() {
 const stateOf = (r: any, shortId: string) => r.items.find((i: any) => i.short_id === shortId || i.task === shortId)?.state;
 const fromStore = () => priorityInStore(useInboxStore.getState() as any, "pri-90")!;
 
-test("a task closed in the store moves its item and the critical count; the last critical one completes the priority, a reopen makes it active", async () => {
+test("a task closed in the store moves its item and the counts on the same paint; a working session still holds the priority open", async () => {
   useInboxStore.getState().syncTable("priorities", [ROW] as any);
   const page = await mountSurface(React.createElement(Probe));
   try {
-    expect(seen.counts).toEqual({ critical_done: 0, critical_total: 2 });
+    expect(seen.counts).toEqual({ critical_done: 0, critical_total: 2, finished: 0, in_flight: 1 });
     expect(seen.status).toBe("active");
 
     // The store holds the server's own read of a task: nothing new.
     await putTasks(taskRow(901, "open", "high"));
-    expect(seen.counts).toEqual({ critical_done: 0, critical_total: 2 });
+    expect(seen.counts).toEqual({ critical_done: 0, critical_total: 2, finished: 0, in_flight: 1 });
 
     // ct-901 closed here: its item is done and the count moves, before any server push.
     await putTasks(taskRow(901, "done", "high"));
     expect(stateOf(seen, "ct-901")).toBe("done");
-    expect(seen.counts).toEqual({ critical_done: 1, critical_total: 2 });
+    expect(seen.counts).toEqual({ critical_done: 1, critical_total: 2, finished: 1, in_flight: 1 });
     expect(seen.status).toBe("active");
-    expect(fromStore().counts).toEqual({ critical_done: 1, critical_total: 2 });
+    expect(fromStore().counts).toEqual({ critical_done: 1, critical_total: 2, finished: 1, in_flight: 1 });
 
-    // The task the session stands for closes: the critical path is done, and so is the priority.
+    // The task the session stands for closes: its critical count moves, but the session itself is still working, so the priority stays open.
     await putTasks(taskRow(903, "done", "urgent"));
     expect(seen.items.find((i: any) => i.task === "ct-903").task_status).toBe("done");
-    expect(seen.counts).toEqual({ critical_done: 2, critical_total: 2 });
-    expect(seen.status).toBe("done");
-    expect(fromStore().status).toBe("done");
+    expect(seen.counts).toEqual({ critical_done: 2, critical_total: 2, finished: 1, in_flight: 1 });
+    expect(seen.status).toBe("active");
+    expect(fromStore().status).toBe("active");
 
     // A field the overlay does not read (a task row's updated_at) wakes nothing: the subscription is a digest of
     // status, priority, title and closed_at over every task row (liveTasksSig).
@@ -78,16 +78,16 @@ test("a task closed in the store moves its item and the critical count; the last
     await putTasks(taskRow(999, "done", "urgent"));
     expect(seen).toBe(was);
 
-    // Reopening a critical task makes the priority active again.
-    await putTasks(taskRow(901, "open", "high"));
-    expect(stateOf(seen, "ct-901")).toBe("unstarted");
-    expect(seen.counts).toEqual({ critical_done: 1, critical_total: 2 });
+    // A task back in progress: the counts follow.
+    await putTasks(taskRow(901, "in_progress", "high"));
+    expect(stateOf(seen, "ct-901")).toBe("idle");
+    expect(seen.counts).toEqual({ critical_done: 1, critical_total: 2, finished: 0, in_flight: 2 });
     expect(seen.status).toBe("active");
     expect(fromStore().status).toBe("active");
 
-    // Raising a non-critical task to high puts it on the critical path.
+    // Raising a non-critical task to high marks it critical.
     await putTasks(taskRow(902, "open", "high"));
-    expect(seen.counts).toEqual({ critical_done: 1, critical_total: 3 });
+    expect(seen.counts).toEqual({ critical_done: 1, critical_total: 3, finished: 0, in_flight: 2 });
   } finally {
     await page.unmount();
   }

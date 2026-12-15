@@ -72,7 +72,7 @@ export function parseDoneAt(text: string): number {
   throw new Error(`"${text}" is not a date (2026-12-20, or 2026-12-20T15:00)`);
 }
 
-// "settle" is the server's own note: the critical path completing, or a restore or merge.
+// "settle" is the server's own note: its work stopping, or a restore or merge.
 const NOTE_FROM: Record<PriorityNoteOut["source_kind"], string> = { session: "session", listener: "call", settle: "codecast" };
 
 /** One note: when, where it came from (the session, or the call line), its words, and the line it was stamped with. */
@@ -152,6 +152,7 @@ export function formatPriorityDetail(p: PriorityDetail, now = Date.now()): strin
     // A teammate's rank carries no source (rank_source null): the number alone.
     p.rank != null && p.status === "active" ? `#${p.rank}${p.rank_source === "person" ? " (you placed it)" : p.rank_source ? " (ranked by AI)" : ""}` : null,
     `critical ${p.counts.critical_done}/${p.counts.critical_total}`,
+    p.counts.in_flight != null ? `${p.counts.in_flight} in flight` : null,
     p.serves ? `serves ${p.serves}` : null,
     p.session_count ? `${p.session_count}${p.session_count_more ? "+" : ""} session${p.session_count === 1 && !p.session_count_more ? "" : "s"}` : null,
     `last active ${ago(p.last_active_at, now)}`,

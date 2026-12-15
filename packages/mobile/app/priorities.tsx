@@ -17,7 +17,7 @@
 // Evaluating section holds the priorities whose work is done and whose
 // sessions are checking their goals, unranked (web lib/priorityFilters
 // evaluatingRows, components/priorities/EvaluatingSection); under it
-// the Completed timeline holds the priorities whose critical path is done
+// the Completed timeline holds the priorities whose work stopped
 // (web lib/priorityTimeline, components/priorities/CompletedTimeline): with
 // no status filter, or Completed picked. A heading is its mark, name, count
 // and a rule to the chevron; a tap anywhere on it folds it to that one line,
