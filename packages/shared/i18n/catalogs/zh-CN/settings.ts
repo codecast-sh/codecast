@@ -120,6 +120,9 @@ export const settingsZhCN: Record<string, string> = {
 
   // Interface section
   "Interface": "界面显示",
+  "Clear sessions when their pull request merges": "拉取请求合并后清除相关会话",
+  "Finished sessions you pushed to it. Pinned ones stay.": "仅限你推送过的已完成会话，已固定的会话保留。",
+  "Also when it closes without merging": "未合并直接关闭时也清除",
   "What the inbox and conversations show.": "控制收件箱与会话界面的展示内容。",
   "Simple view": "简洁视图",
   "Calmer conversations and inbox cards — secondary badges, counts and meta rows drop away": "更清爽的会话与收件箱卡片——隐藏次要徽章、计数与元数据行",
