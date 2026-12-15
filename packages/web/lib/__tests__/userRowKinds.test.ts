@@ -51,3 +51,21 @@ describe("user row kinds", () => {
     expect(msgs.slice(1).map((m) => kinds.get(m._id)?.kind)).toEqual(["vault_ready", "decision_answer", "normal"]);
   });
 });
+
+// ct-112091: a push classifies the rows it touched, not every user row again,
+// and a row whose neighbour changed is classified afresh.
+describe("classifyUserRows across pushes", () => {
+  test("unchanged rows keep their kind object; a row after a changed neighbour is redone", () => {
+    const msgs = [row("user", "first prompt"), row("assistant", "Working."), row("user", "second prompt"), row("assistant", "Done.")];
+    const { kinds } = kindsOf(msgs);
+    const grown = [...msgs, row("assistant", "More.")];
+    const again = kindsOf(grown).kinds;
+    expect(again.get(msgs[0]._id)).toBe(kinds.get(msgs[0]._id)!);
+    expect(again.get(msgs[2]._id)).toBe(kinds.get(msgs[2]._id)!);
+    const replaced = [msgs[0], { ...msgs[1], content: "Working, edited." }, msgs[2], msgs[3]];
+    const redone = kindsOf(replaced).kinds;
+    expect(redone.get(msgs[0]._id)).toBe(kinds.get(msgs[0]._id)!);
+    expect(redone.get(msgs[2]._id)).not.toBe(kinds.get(msgs[2]._id)!);
+    expect(redone.get(msgs[2]._id)).toEqual(kinds.get(msgs[2]._id)!);
+  });
+});

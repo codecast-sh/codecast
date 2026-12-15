@@ -38,6 +38,19 @@ export function foldMachineMove(
   if (extras.length) extraOf.set(head._id, extras.join("\n\n"));
 }
 
+// A row's kind is a function of the row, its two neighbours and the agent,
+// all store objects that keep their identity until they change. Kept per row,
+// so a push that adds or grows one row classifies that row, not every user row
+// of a long loaded history again.
+const KIND_OF_ROW = new WeakMap<Message, { agentType?: string; immediatePrev: Message | null; contextPrev: Message | null; kind: UserMessageKind }>();
+function classifyUserRow(msg: Message, agentType: string | undefined, immediatePrev: Message | null, contextPrev: Message | null): UserMessageKind {
+  const hit = KIND_OF_ROW.get(msg);
+  if (hit && hit.agentType === agentType && hit.immediatePrev === immediatePrev && hit.contextPrev === contextPrev) return hit.kind;
+  const kind = classifyUserMessage(msg, agentType, immediatePrev, contextPrev);
+  KIND_OF_ROW.set(msg, { agentType, immediatePrev, contextPrev, kind });
+  return kind;
+}
+
 export function classifyUserRows(
   timeline: TimelineItem[],
   messages: Message[],
@@ -64,7 +77,7 @@ export function classifyUserRows(
       contextPrev = pm;
       break;
     }
-    const kind = classifyUserMessage(msg, opts.agentType, immediatePrev, contextPrev);
+    const kind = classifyUserRow(msg, opts.agentType, immediatePrev, contextPrev);
     map.set(msg._id, msg._id === initialPromptId && kind.kind === "normal"
       ? { kind: "session_message", from: opts.parentConversationId!.slice(0, 7), body: stripInjectionNoise(msg.content || "") }
       : kind);

@@ -13,6 +13,7 @@ import {
   pickStickyFallback,
   resolveStickyPrompt,
   mergeNavigatorSources,
+  navigatorSourcesOf,
   topVisibleIndexFromRects,
   resolveNavigatorCurrentId,
   navigatorReferenceIndex,
@@ -757,5 +758,33 @@ describe("shownCurrentId", () => {
   test("nothing shown at or before the current row highlights nothing", () => {
     expect(shownCurrentId(rows, [{ _id: "p3" }], "p2")).toBeNull();
     expect(shownCurrentId(rows, humans, null)).toBeNull();
+  });
+});
+
+// ct-112091: the navigator rail and the sticky index read only the window's
+// user rows. An agent's reply streaming in replaces the loaded array on every
+// push; the list they build from must stay the same object, so their memos
+// (buildNavigatorRows, the sticky ids) do no per-message work on that push.
+describe("navigatorSourcesOf", () => {
+  const loaded = (n: number) => Array.from({ length: n }, (_, i) => ({ _id: `nav${i}`, role: i % 4 === 0 ? "user" : "assistant", content: `line ${i}`, timestamp: i }));
+  test("a push that adds or grows an agent row keeps the list; a new prompt changes it", () => {
+    const window = loaded(4000);
+    const before = navigatorSourcesOf(undefined, window);
+    expect(before).toEqual(mergeNavigatorSources(undefined, window));
+    const reply = { _id: "nav4000", role: "assistant", content: "Streamed", timestamp: 4000 };
+    expect(navigatorSourcesOf(undefined, [...window, reply])).toBe(before);
+    expect(navigatorSourcesOf(undefined, [...window, { ...reply, content: "Streamed, grown" }])).toBe(before);
+    const prompt = { _id: "nav4001", role: "user", content: "next prompt", timestamp: 4001 };
+    const after = navigatorSourcesOf(undefined, [...window, reply, prompt]);
+    expect(after).not.toBe(before);
+    expect(after.at(-1)?._id).toBe("nav4001");
+    expect(after).toEqual(mergeNavigatorSources(undefined, [...window, reply, prompt]));
+  });
+  test("a new cache list rebuilds it", () => {
+    const window = loaded(10);
+    const before = navigatorSourcesOf(undefined, window);
+    const cached = [{ _id: "early", content: "opening prompt", timestamp: -1 }];
+    expect(navigatorSourcesOf(cached, window)[0]._id).toBe("early");
+    expect(navigatorSourcesOf(undefined, window)).toEqual(before);
   });
 });
