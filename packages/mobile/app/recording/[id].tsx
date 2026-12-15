@@ -57,6 +57,7 @@ import { showActionSheet } from '@/lib/popups';
 import { showNotice } from '@/lib/undoBar';
 import { copyToClipboard } from '@/lib/clipboard';
 import { Text as RNText } from '@/components/Themed';
+import { FOLLOW_START, followStep, metricsOf, shouldSnap, type FollowEvent, type TranscriptFollow } from '@/lib/calls/transcriptFollow';
 import { Theme, Spacing, FontSize, BorderRadius, CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
 import { recordingState } from '@/lib/recordingStatus';
 import { optionalNative } from '@/lib/optionalNative';
@@ -99,6 +100,9 @@ const WAITING_COPY: Record<string, { title: string; detail: string }> = {
 
 const api = _api as any;
 
+// Past the list header (index 0), so a header that grows holds the lines too.
+const HOLD_FIRST_ROW = { minIndexForVisible: 1 };
+
 export default function RecordingDetailScreen() {
   const Theme = useTheme();
   const router = useRouter();
@@ -111,7 +115,7 @@ export default function RecordingDetailScreen() {
   const id: string | undefined = byShortId ? (resolved?._id ? String(resolved._id) : undefined) : ref;
   // Off the store's persisted call detail; the list row the person tapped
   // names the page while a never-opened recording's detail is on its way.
-  const detail = useCallDetail(id);
+  const detail = useCallDetail(id) ?? useInboxStore((s: any) => s.callDetails?.[id!]); // TEMP-VERIFY
   const call = byShortId && resolved === null ? null : detail;
   const listRow = useInboxStore((s: any) => (id ? s.callList?.[id] : undefined));
   // The place the link named: a moment of the call, or a run of lines.
@@ -246,15 +250,21 @@ export default function RecordingDetailScreen() {
   const focusSeq = focusIndex !== null ? segments[focusIndex]?.seq : null;
   const [marked, setMarked] = useState(true);
   const list = useRef<FlatList<any>>(null);
-  // Following the newest line while the reader sits at the bottom; scrolling
-  // up to reread stops it, scrolling back down resumes it.
-  const atEnd = useRef(true);
+  // Following the newest line while the reader sits at the bottom
+  // (lib/calls/transcriptFollow): their own scrolling stops it, scrolling
+  // back down resumes it, and nothing moves while their finger is on it.
+  const followState = useRef<TranscriptFollow>(FOLLOW_START);
+  const [behind, setBehind] = useState(false);
   const listHeight = useRef(0);
+  const contentHeight = useRef(0);
   const follow = live && focusIndex === null;
-  const readerScrolled = (e: any) => {
-    const { contentOffset, layoutMeasurement, contentSize } = e.nativeEvent;
-    atEnd.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 80;
+  const onFollow = (e: FollowEvent) => {
+    followState.current = followStep(followState.current, e);
+    setBehind(!followState.current.atEnd);
   };
+  // To the measured bottom: scrollToEnd goes by the list's estimate, which
+  // falls short of a long line that just arrived.
+  const toNewest = () => list.current?.scrollToOffset({ offset: Math.max(0, contentHeight.current - listHeight.current), animated: false });
   const landed = useRef(false);
   useEffect(() => {
     if (landed.current || focusIndex === null) return;
@@ -341,14 +351,18 @@ export default function RecordingDetailScreen() {
           keyExtractor={(s: any) => String(s.seq)}
           // Only the reader's own scrolling decides: the follow's scrolls land
           // short of a line not measured yet, and must not stop the follow.
-          onScrollEndDrag={readerScrolled}
-          onMomentumScrollEnd={readerScrolled}
+          onScrollBeginDrag={() => onFollow({ kind: 'begin' })}
+          onScrollEndDrag={(e) => onFollow({ kind: 'release', metrics: metricsOf(e), velocityY: e.nativeEvent.velocity?.y ?? 0 })}
+          onMomentumScrollBegin={() => onFollow({ kind: 'momentumBegin' })}
+          onMomentumScrollEnd={(e) => onFollow({ kind: 'settle', metrics: metricsOf(e) })}
           onLayout={(e) => (listHeight.current = e.nativeEvent.layout.height)}
-          // To the measured bottom: scrollToEnd goes by the list's estimate,
-          // which falls short of a long line that just arrived.
           onContentSizeChange={(_w, h) => {
-            if (follow && atEnd.current) list.current?.scrollToOffset({ offset: Math.max(0, h - listHeight.current), animated: false });
+            contentHeight.current = h;
+            if (shouldSnap(follow, followState.current)) toNewest();
           }}
+          // A row measured above the reader (or the header growing) must not
+          // move the line they are reading: hold the first visible row.
+          maintainVisibleContentPosition={HOLD_FIRST_ROW}
           contentContainerStyle={styles.listContent}
           ListHeaderComponent={
             <>
@@ -483,6 +497,22 @@ export default function RecordingDetailScreen() {
           }}
         />
       )}
+      {follow && behind ? (
+        <TouchableOpacity
+          style={styles.newest}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel="Jump to the newest line"
+          onPress={() => {
+            followState.current = FOLLOW_START;
+            setBehind(false);
+            toNewest();
+          }}
+        >
+          <FontAwesome name="arrow-down" size={11} color={Theme.text} />
+          <RNText style={styles.newestText} maxFontSizeMultiplier={CHROME_FONT_CAP}>Newest</RNText>
+        </TouchableOpacity>
+      ) : null}
       <SpeakerSheet
         target={sheet}
         chips={chips}
@@ -517,6 +547,21 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: Theme.borderLight,
   },
+  newest: {
+    position: 'absolute',
+    alignSelf: 'center',
+    bottom: Spacing.xl,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 8,
+    borderRadius: BorderRadius.pill,
+    backgroundColor: Theme.bgHighlight,
+    borderWidth: 1,
+    borderColor: Theme.borderLight,
+  },
+  newestText: { fontSize: FontSize.sm, fontWeight: '600', color: Theme.text },
   liveText: { fontSize: FontSize.sm, fontWeight: '600', color: Theme.green, fontVariant: ['tabular-nums'] },
   speaker: {
     fontSize: FontSize.sm,

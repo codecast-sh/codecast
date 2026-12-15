@@ -94,7 +94,7 @@ export function useGuestRemover(roomKey: string | null): ((guestId: string, name
  *  invite reads. The link stays open for the default time; picking another
  *  length is the web panel's. Guests at the door show on their own cards
  *  (GuestDoor), so the button only wears a dot while a link of mine is open. */
-export function GuestInviteButton({ roomKey }: { roomKey: string | null }) {
+export function useGuestInvite(roomKey: string | null): { open: () => void; mine: boolean; busy: boolean; state: string } | null {
   const { links, canInvite } = useGuestLinks(roomKey);
   const create = useMutation(api.callGuests.createGuestLink);
   const revoke = useMutation(api.callGuests.revokeGuestLink);
@@ -144,6 +144,13 @@ export function GuestInviteButton({ roomKey }: { roomKey: string | null }) {
     ]);
   };
 
+  return { open, mine: !!mine, busy, state };
+}
+
+export function GuestInviteButton({ roomKey }: { roomKey: string | null }) {
+  const invite = useGuestInvite(roomKey);
+  if (!invite) return null;
+  const { open, mine, busy, state } = invite;
   return (
     <Pressable
       disabled={busy}
