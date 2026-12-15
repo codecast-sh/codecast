@@ -595,7 +595,7 @@ export function CardSubagentRows({ rows, activeSessionId, onOpen }: {
   const foldable = capped.rest.length > 0;
   const { shown, rest } = unfolded && foldable ? { shown: rows, rest: [] } : capped;
   const foldButton = (sign: string, label: string, next: boolean) => (
-    <button type="button" data-sv-subagent-fold={next ? "unfold" : "fold"} aria-label={label} title={label}
+    <button type="button" data-sv-subagent-fold={next ? "unfold" : "fold"} aria-expanded={!next} aria-label={label} title={label}
       {...KEEP_DRAG_OFF_CARD}
       onClick={(e) => { e.stopPropagation(); setUnfolded(next); }}
       className="flex w-5 shrink-0 justify-center rounded hover:bg-sol-text/[0.04] hover:text-sol-text [@media(pointer:coarse)]:min-h-11">
@@ -620,7 +620,7 @@ export function CardSubagentRows({ rows, activeSessionId, onOpen }: {
       })}
       {rest.length > 0 && (
         <div data-sv-subagent-overflow={rest.length} className="flex w-full min-h-[24px] items-center gap-2 pl-2 pr-3 text-meta leading-tight tabular-nums text-sol-text-muted">
-          {foldButton("+", `Show all ${rows.length} subagents`, true)}
+          {foldButton("+", `Show ${rest.length} more ${rest.length === 1 ? "subagent" : "subagents"}`, true)}
           <span className="flex items-center gap-1">
             {subagentStateGroups(rest).map((g) => {
               const words = `${g.count} more ${g.count === 1 ? "subagent" : "subagents"} ${SESSION_STATUS[g.status].word.toLowerCase()}`;

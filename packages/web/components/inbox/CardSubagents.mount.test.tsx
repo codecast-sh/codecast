@@ -146,6 +146,8 @@ test("pressing the overflow line's plus lists the folded subagents, each opening
   const plus = plusText!.parentElement!.closest<HTMLElement>("button, [role=button]");
   expect(plus).not.toBeNull();
   expect(plus!.closest("[aria-hidden=true]")).toBeNull();
+  expect(plus!.getAttribute("aria-label")).toBe("Show 4 more subagents");
+  expect(plus!.getAttribute("aria-expanded")).toBe("false");
   click(plus!);
   const titles = [...document.querySelectorAll<HTMLElement>("[data-sv-subagent-row]")].map((r) => r.textContent);
   for (const s of fanOut) expect(titles).toContain(s.title as string);
@@ -159,7 +161,10 @@ test("the minus folds the listed subagents back under the plus", () => {
   click(document.querySelector("[data-sv-subagent-fold=unfold]")!);
   expect(document.querySelectorAll("[data-sv-subagent-row]")).toHaveLength(9);
   expect(document.querySelector("[data-sv-subagent-overflow]")).toBeNull();
-  click(document.querySelector("[data-sv-subagent-fold=fold]")!);
+  const minus = document.querySelector<HTMLElement>("[data-sv-subagent-fold=fold]")!;
+  expect(minus.getAttribute("aria-expanded")).toBe("true");
+  expect(minus.getAttribute("aria-label")).toBe("Show fewer subagents");
+  click(minus);
   expect(document.querySelectorAll("[data-sv-subagent-row]")).toHaveLength(5);
   expect(document.querySelector<HTMLElement>("[data-sv-subagent-overflow]")!.textContent).toBe("+4");
 });
