@@ -78,4 +78,47 @@ describe("a subject that pins dormant while its task waits: the run holds for it
     expect(briefs(p.s)).toHaveLength(1);
     expect(git(root, "show", "codecast/change-ct-9:a.txt")).toBe("good");
   }, 60_000);
+
+  // th7e85ec0 (ct-101299, blocked by ct-111296): the subject pinned dormant at the brief, a trigger's turn later ended
+  // with no new pin while the blocker stayed open, and the run held on the old pin until it was cancelled 72 minutes on.
+  test("a turn that ends without a new pin answers the station, though the blocker is still open", async () => {
+    const { root, edit } = world("bad\n");
+    let phase: "brief" | "waiting" | "turn" | "ended" = "brief";
+    let quietReads = 0;
+    let pinnedAt = 0;
+    const s = server(() => {}, {
+      row: (briefed) => {
+        if (!briefed) return {};
+        if (phase === "brief") phase = "waiting";
+        if (phase === "waiting" && pinnedAt && ++quietReads >= 3) {
+          phase = "turn";
+          return { work_state: "working", agent_status: "working", message_count: 20 };
+        }
+        if (phase === "turn") {
+          edit("good\n");
+          phase = "ended";
+        }
+        return phase === "ended" ? { work_state: "dormant", agent_status: "idle", message_count: 22 } : { work_state: "dormant" };
+      },
+    });
+    const serve = globalThis.fetch;
+    globalThis.fetch = (async (url: any, init: any) => {
+      const route = String(url).replace(/^https?:\/\/[^/]+/, "");
+      const body = JSON.parse(init?.body || "{}");
+      if (route === "/cli/work/get") {
+        s.calls.push({ route, body });
+        if (body.short_id === "ct-8") return json({ short_id: "ct-8", status: "in_progress" });
+        return json({ short_id: "ct-9", title: "Make a.txt good", status: "in_progress", blocked_by: ["ct-8"] });
+      }
+      if (route !== "/cli/sessions/state/get" || phase === "brief") return serve(url, init);
+      s.calls.push({ route, body });
+      pinnedAt ||= Date.now();
+      return json({ state: "Going back through CI after a flaky red", status: "dormant", at: pinnedAt });
+    }) as typeof fetch;
+    const { outcome } = await start(root);
+    expect(outcome).toBe("completed");
+    expect(briefs(s)).toHaveLength(1);
+    expect(s.calls.filter((c) => c.route === "/cli/workflow-runs/progress" && /^Waiting on ct-8;/.test(c.body.waiting_on_session?.note ?? ""))).not.toHaveLength(0);
+    expect(git(root, "show", "codecast/change-ct-9:a.txt")).toBe("good");
+  }, 60_000);
 });

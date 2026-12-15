@@ -488,7 +488,7 @@ async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, cont
   // It answers only with a turn after the brief reached it: a detached run's caller can still be mid-turn when a fast
   // check fails, and that turn's end is no answer. Where the delivery cannot be read, the send is when it arrived.
   const outcome = await waitOnStation(node, graph, context, cwd, options, undefined, {
-    ...subject, sentAtCount: row.message_count ?? 0, sentAt, awaitDelivery: true, unreadDeliveryAt: sentAt - CLOCK_SKEW_MS, turn: await new SubjectTurn({ cwd, branch: readFrozenChange(context["run_dir"])?.branch ?? context["branch"] ?? null, shortId: subject.shortId, say: (note) => waiting({ ...on, note }) }).begin(),
+    ...subject, sentAtCount: row.message_count ?? 0, sentAt, awaitDelivery: true, unreadDeliveryAt: sentAt - CLOCK_SKEW_MS, turn: await new SubjectTurn({ cwd, branch: readFrozenChange(context["run_dir"])?.branch ?? context["branch"] ?? null, shortId: subject.shortId, conversationId: subject.conversationId, call: (route, body) => cliCall(options, route, body), say: (note) => waiting({ ...on, note }) }).begin(),
     onPerson: (pin) => waiting(pin === null ? on : { ...on, since: Date.now(), note: pin.slice(0, 600), blocked: true }),
     onTaskWait: (what) => waiting({ ...on, since: Date.now(), note: `Waiting on ${what}; goes on when ${subject.shortId} next ends a turn` }),
   });
@@ -1023,7 +1023,7 @@ async function waitOnStation(
         }
         briefAt = at ?? subject.unreadDeliveryAt ?? null;
       }
-      if (await subject.turn.atWork(row, grew, subject.sentAtCount)) {
+      if (await subject.turn.atWork(row, grew, subject.sentAtCount, briefAt)) {
         subjectQuiet = 0;
         continue;
       }
@@ -1076,9 +1076,9 @@ async function waitOnStation(
     // The run's subject is the exception: it pins dormant naming this run as its wake ("the run re-checks when this
     // turn ends", ct-85419 waited 15 minutes at Fix check), so its dormant pin after the brief is its answer, unless
     // its task waits (another change to land first, a PR, a time): its change is not ready, so the run holds as for a
-    // person until the turn the blocker's wake starts, never on the pin read between the two (ct-110065).
+    // person until its next turn ends, never on the pin read between the two (ct-110065); the same pin holds once (holdsOn).
     // Only that subject (`onTaskWait`): a writer does not hold the run's task, so the blocker's wake never reaches it.
-    const taskWait = subject?.onTaskWait && pinned?.status === "dormant" && !row.is_killed ? await taskWaiting((route, body) => cliCall(options, route, body), options.taskId) : null;
+    const taskWait = subject?.onTaskWait && pinned?.status === "dormant" && !row.is_killed && subject.turn.holdsOn(pinned?.at, row.message_count ?? 0) ? await taskWaiting((route, body) => cliCall(options, route, body), options.taskId) : null;
     if (taskWait) {
       console.log(`  ${c.yellow}waiting on its task${c.reset}: ${taskWait}; the run goes on when ${shortId} next ends a turn`);
       await subject!.onTaskWait!(taskWait);
