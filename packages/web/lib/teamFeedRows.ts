@@ -57,6 +57,27 @@ export function visibleTeamFeedRows<T extends { user_id?: string | null; acting_
   );
 }
 
+// A teammate's is_active is the server's verdict at the moment it sent the
+// row: active and updated within the last five minutes (listConversations).
+// The feed cache keeps every row a page ever brought, so a row that left the
+// live page while running would keep that verdict forever. Hold it to the same
+// window against the clock instead. Only a teammate's row: the server's verdict
+// on the viewer's own rows also counts heartbeat-live sessions, and the inbox
+// cache is live for those.
+export const TEAMMATE_LIVE_MS = 5 * 60 * 1000;
+
+/** The feed rows with each teammate's stale "live" turned off. A row that
+ *  needs no change keeps its reference. */
+export function expireTeammateLiveness(rows: Conversation[], now: number): Conversation[] {
+  let out: Conversation[] | null = null;
+  rows.forEach((row, i) => {
+    if (row.is_own || !row.is_active || now - (row.updated_at ?? 0) <= TEAMMATE_LIVE_MS) return;
+    out ??= rows.slice();
+    out[i] = { ...row, is_active: false };
+  });
+  return out ?? rows;
+}
+
 /** One list for the team feed: the server's rows, with the viewer's own rows
  *  read at the inbox cache's privacy (that cache is live for the viewer's
  *  sessions; the feed cache keeps a row the server stopped serving once it was

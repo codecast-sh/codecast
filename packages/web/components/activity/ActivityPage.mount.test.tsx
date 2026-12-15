@@ -59,6 +59,7 @@ hydrationSpy.mockRestore();
 const { ThemeContext } = await import("../ThemeProvider");
 const { default: TeamActivityPage } = await import("../../app/team/activity/page");
 const { ActivityPage } = await import("./ActivityPage");
+const { tickCoarseClocks } = await import("../../hooks/useCoarseNow");
 
 const TEAM = "k97b3xkt3wvhmc3p03dgwxtfr583m6bg";
 const ME = "kd75bs3q5x39xnc7bsjv6wz8wd7z9zy7";
@@ -175,19 +176,48 @@ describe("Activity in Modern", () => {
   // The feed keeps every row a page ever fetched, and a teammate's is_active is
   // the server's verdict at the moment it sent the row (active and updated in
   // the last five minutes). A row that fell off the live page while running
-  // keeps that verdict forever, so the Now strip must judge it against the
-  // clock: Ana's session last moved 90 minutes ago and is not live now.
+  // keeps that verdict in the cache (persisted rows included), so the feed
+  // judges it against the clock: rows that last moved 90 minutes ago are not
+  // live now, in the Now strip, a person's "N live" or the people filter.
+  const card = (el: Element, person: string) => el.querySelector(`[data-activity-now] [data-now-person='${person}']`);
+  const face = (el: Element, person: string) => el.querySelector(`[data-activity-face='${person}']`)!;
   test("Now: a teammate's row flagged active long ago is not live now", async () => {
     const { el, unmount } = await mount("modern");
     try {
-      const stale = teamRow(id("anastale"), ANA, "Ana Ruiz", today(90), { title: "Profile the export job", subtitle: "Sampling the export worker", is_active: true });
+      const anaStale = teamRow(id("anastale"), ANA, "Ana Ruiz", today(90), { title: "Profile the export job", subtitle: "Sampling the export worker", is_active: true });
+      const samStale = teamRow(id("samstale"), SAM, "Sam Park", today(95), { title: "Reindex search", subtitle: "Rebuilding the title index", is_active: true });
       await act(async () => {
-        useInboxStore.setState({ feedConversations: { [`${TEAM}|`]: [...FEED, stale] } } as any);
+        useInboxStore.setState({ feedConversations: { [`${TEAM}|`]: [...FEED, anaStale, samStale] } } as any);
       });
       const people = q(el, "[data-activity-now] [data-now-person]").map((n) => n.getAttribute("data-now-person"));
       expect(people.sort()).toEqual([ME, SAM].sort());
-      expect(el.querySelector("[data-activity-now]")!.textContent).not.toContain("Sampling the export worker");
+      const now = el.querySelector("[data-activity-now]")!;
+      expect(now.textContent).not.toContain("Sampling the export worker");
+      expect(now.textContent).not.toContain("Rebuilding the title index");
+      expect(card(el, SAM)!.textContent).toContain("1 live");
+      expect(face(el, ANA).getAttribute("title")).not.toContain("live");
+      expect(face(el, ANA).querySelector(".bg-sol-green")).toBeNull();
+      expect(face(el, SAM).getAttribute("title")).toContain("1 live");
     } finally { await unmount(); }
+  }, 30_000);
+
+  // With no new data from the server, a live teammate row drops out by itself
+  // once five minutes pass since it last moved.
+  test("Now: a teammate's live row drops out by itself five minutes after it last moved", async () => {
+    const { el, unmount } = await mount("modern");
+    try {
+      const fading = teamRow(id("anafade"), ANA, "Ana Ruiz", NOW - 4 * 60_000, { title: "Profile the export job", subtitle: "Sampling the export worker", is_active: true });
+      await act(async () => {
+        useInboxStore.setState({ feedConversations: { [`${TEAM}|`]: [...FEED, fading] } } as any);
+      });
+      expect(card(el, ANA)!.textContent).toContain("1 live");
+      expect(face(el, ANA).querySelector(".bg-sol-green")).toBeTruthy();
+      setSystemTime(NOW + 2 * 60_000);
+      await act(async () => { tickCoarseClocks(); });
+      expect(card(el, ANA)).toBeNull();
+      expect(el.querySelector("[data-activity-now]")!.textContent).not.toContain("Sampling the export worker");
+      expect(face(el, ANA).querySelector(".bg-sol-green")).toBeNull();
+    } finally { setSystemTime(midday); await unmount(); }
   }, 30_000);
 
   test("days, then people; one line a session; outcome chips lead each group", async () => {
