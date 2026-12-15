@@ -98,6 +98,9 @@ export type Device = {
   cloud_agent_blocks?: import("@codecast/shared/contracts").CloudAgentSetupBlock[];
   tailnet?: import("@codecast/shared/contracts/peerTransport").PeerTailnet;
   direct_links_off?: boolean;
+  /** Claude provider profiles this machine reports (ids and models only), and the name, icon and color a person gave each. */
+  claude_profiles?: import("@codecast/shared/contracts/modelOptions").DeviceClaudeProfileInventory;
+  claude_profile_looks?: import("@codecast/shared/contracts/claudeProfileLook").ClaudeProfileLooks;
   /** The one job this machine is kept for; automatic placement skips it (devices.reserved_for). */
   reserved_for?: string;
   /** Outcomes with this machine as the source. */
