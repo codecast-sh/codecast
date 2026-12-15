@@ -4,10 +4,13 @@
 // with "No goal agreed yet" while none is written; opening the priority's screen,
 // which holds the goal whole. It never draws the session's state: the session
 // shows among the work while it needs you (web lib/priorityList workModel).
-// And the priority screen's Goal section and Open session. Every press opens
-// a native screen.
+// And the priority screen's Goal section, Open session and Discuss with
+// orchestrator. Every press opens a native screen.
 import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { useRouter } from 'expo-router';
+import Feather from '@expo/vector-icons/Feather';
+import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { seedComposer } from '@codecast/web/lib/composerPrefill';
 import { Text as RNText } from '@/components/Themed';
 import { themedStyles, useTheme } from '@/constants/Theme';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
@@ -77,6 +80,35 @@ export function OpenSessionButton({ session }: { session?: PrioritySessionLine }
     <TouchableOpacity style={styles.button} onPress={() => router.push(route as never)} accessibilityRole="button" testID="priority-open-session">
       <SessionStatusMark status={session.mark} size={12} />
       <RNText style={[styles.buttonText, { color: Theme.text }]}>Open session</RNText>
+    </TouchableOpacity>
+  );
+}
+
+/**
+ * The priority screen's Discuss with orchestrator (web PriorityGoalLine's
+ * hover action): its own session's screen with the composer started on the
+ * goal, or on agreeing one, under whatever draft it already held, and only
+ * once however often it is pressed. Nothing is sent. Nothing when no session
+ * runs it for the reader.
+ */
+export function DiscussButton({ session, goal }: { session?: PrioritySessionLine; goal: boolean }) {
+  const Theme = useTheme();
+  const router = useRouter();
+  const route = session ? prioritySessionRoute(session) : null;
+  if (!session || !route) return null;
+  const discuss = () => {
+    // The session that opens (the href's target, which a live verdict can move on from the row's own).
+    const opens = session.href.startsWith('/conversation/') ? session.href.slice('/conversation/'.length) : session.id;
+    const store = useInboxStore.getState();
+    // Web's seed (lib/composerPrefill): under the draft already there, never twice. Display state, as web's composer seeds: synced once edited.
+    const text = seedComposer(store.getDraft(opens)?.draft_message ?? '', false, { fill: '', add: goal ? 'About the goal: ' : "Let's agree on a goal: " });
+    if (text != null) store.setDraft(opens, { ...store.getDraft(opens), draft_message: text }, { seed: true });
+    router.push(route as never);
+  };
+  return (
+    <TouchableOpacity style={styles.button} onPress={discuss} accessibilityRole="button" testID="priority-discuss">
+      <Feather name="message-square" size={13} color={Theme.textMuted} />
+      <RNText style={[styles.buttonText, { color: Theme.text }]}>Discuss with orchestrator</RNText>
     </TouchableOpacity>
   );
 }
