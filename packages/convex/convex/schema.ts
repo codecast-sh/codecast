@@ -6905,6 +6905,10 @@ export default defineSchema({
     last_used_at: v.optional(v.number()),
     last_used_by_conversation: v.optional(v.id("conversations")),
     use_count: v.optional(v.number()),
+    // A row a registry owns (the key of a shared MCP server, mcpServers.ts):
+    // the Vault never resolves, lists, redacts or lets anyone change it
+    // (lib/managedSecret.ts). Only the owner writes it, and removing the owner removes it.
+    managed_by: v.optional(v.literal("mcp_server")),
     // A request (`cast vault request`): who asked first, from which session,
     // and why. Every later session that asks for the same name is added to
     // also_requested_from, and the fill wakes them all.
