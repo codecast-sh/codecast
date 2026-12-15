@@ -36,7 +36,6 @@ import { readerFor } from "./priorityAccess";
 import { sessionRun } from "./prioritySessionGate";
 import { rerankQueued } from "./startQueueRank";
 import { refsOf } from "./priorityRefs";
-import { machineSession } from "./priorityPassSchedule";
 import { pathSessionState } from "./prioritySessionState";
 
 type Ctx = { db: any };
