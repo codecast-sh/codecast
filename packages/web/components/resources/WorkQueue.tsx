@@ -142,7 +142,7 @@ function JobRow({ job, place, now }: { job: QueueJob; place: number; now: number
           </Link>
         )}
         {s?.priority && s.priority.rank !== null
-          ? <PriorityRankChip rank={{ rank: s.priority.rank, workspace: s.priority.workspace, shortId: s.priority.id, title: s.priority.title ?? "" }} />
+          ? <PriorityRankChip rank={{ rank: s.priority.rank, workspace: s.priority.workspace, shortId: s.priority.id, title: s.priority.title ?? "", own: false }} />
           : <span className="whitespace-nowrap text-meta text-sol-text-dim">no priority</span>}
       </span>
       <span className="whitespace-nowrap text-meta tabular-nums text-sol-text-muted">waiting {waited(job.at, now)}</span>
@@ -255,7 +255,7 @@ function RowBody({ row }: { row: WorkQueueRow }) {
       <span className="res-q-title min-w-0 truncate text-[12px] text-sol-text">{row.title || "Untitled"}</span>
       <span className="res-q-rest flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
       {row.priority && row.priority.rank !== null
-        ? <PriorityRankChip rank={{ rank: row.priority.rank, workspace: row.workspace, shortId: row.priority.id, title: row.priority.title ?? "" }} />
+        ? <PriorityRankChip rank={{ rank: row.priority.rank, workspace: row.workspace, shortId: row.priority.id, title: row.priority.title ?? "", own: false }} />
         : <span className="whitespace-nowrap text-meta text-sol-text-dim">no priority</span>}
       {meta.length > 0 && (
         <span className="min-w-0 text-meta text-sol-text-dim">
