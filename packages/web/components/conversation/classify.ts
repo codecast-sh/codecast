@@ -15,10 +15,14 @@ import type { Message, ParsedApiError, ParsedContextBlock, TeammateMessagePart, 
 
 // Cached: this runs seven regex passes over the full message body and is called
 // from renderItem/first-in-sequence logic for every visible row on every feed
-// render. Message content strings are identity-stable in the store, so a small
-// insertion-order LRU keyed by the string dedupes the work; a streaming row's
-// growing content just misses once per tick.
+// render. Message content strings are identity-stable in the store, so an
+// insertion-order cache keyed by the string dedupes the work; a streaming row's
+// growing content just misses once per tick. The timeline's passes run it over
+// every loaded row, so the cache holds more rows than a long loaded history:
+// at 2,000 a pass over 4,000 rows evicted each entry before it was read again
+// and every push stripped every row afresh (ct-112091).
 const STRIP_SYSTEM_TAGS_CACHE = new Map<string, string>();
+const STRIP_SYSTEM_TAGS_CACHE_SIZE = 20_000;
 export function stripSystemTags(content: string): string {
   const hit = STRIP_SYSTEM_TAGS_CACHE.get(content);
   if (hit !== undefined) return hit;
@@ -31,7 +35,7 @@ export function stripSystemTags(content: string): string {
     .replace(/<\/?(?:command-(?:name|message|args)|antml:[a-z_]+)[^>]*>/g, '')
     .replace(/^\s*Caveat:.*$/gm, '')
     .replace(/\n{3,}/g, '\n\n');
-  if (STRIP_SYSTEM_TAGS_CACHE.size > 2000) {
+  if (STRIP_SYSTEM_TAGS_CACHE.size > STRIP_SYSTEM_TAGS_CACHE_SIZE) {
     STRIP_SYSTEM_TAGS_CACHE.delete(STRIP_SYSTEM_TAGS_CACHE.keys().next().value!);
   }
   STRIP_SYSTEM_TAGS_CACHE.set(content, out);

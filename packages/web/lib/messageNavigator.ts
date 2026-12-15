@@ -501,20 +501,22 @@ export function resolveStickyPrompt(
 // transcript window. The cache is newest-first capped, so the opening prompts
 // of a long thread can be missing from it while still sitting on screen —
 // those loaded rows have to join the navigator or #1 is a later prompt.
+export type LoadedNavigatorMessage = {
+  _id: string;
+  role?: string;
+  content?: string;
+  timestamp: number;
+  images?: PromptImage[];
+  tool_results?: FilterableMessage["tool_results"];
+  subtype?: string;
+  from_user_id?: string;
+  _isOptimistic?: boolean;
+  _isQueued?: boolean;
+};
+
 export function mergeNavigatorSources(
   cached: NavigatorSourceMessage[] | null | undefined,
-  loaded: Array<{
-    _id: string;
-    role?: string;
-    content?: string;
-    timestamp: number;
-    images?: PromptImage[];
-    tool_results?: FilterableMessage["tool_results"];
-    subtype?: string;
-    from_user_id?: string;
-    _isOptimistic?: boolean;
-    _isQueued?: boolean;
-  }> | null | undefined,
+  loaded: readonly LoadedNavigatorMessage[] | null | undefined,
 ): NavigatorSourceMessage[] {
   const byId = new Map<string, NavigatorSourceMessage>();
   for (const m of cached ?? []) byId.set(m._id, m);
@@ -550,6 +552,45 @@ export function mergeNavigatorSources(
     });
   }
   return [...byId.values()].sort((a, b) => a.timestamp - b.timestamp || a._id.localeCompare(b._id));
+}
+
+// The navigator reads only the loaded window's user rows, so an agent's
+// streamed reply, which replaces the loaded array on every push, must not
+// rebuild what it lists. The user rows of the newest loaded arrays are kept,
+// and a later array whose user rows are the same objects gets that same
+// array back; memos over it (the rows, the sticky ids) then hold across the
+// push instead of walking every loaded row again.
+const RECENT_LOADED_USER_ROWS: (readonly LoadedNavigatorMessage[])[] = [];
+const USER_ROWS_OF = new WeakMap<readonly LoadedNavigatorMessage[], readonly LoadedNavigatorMessage[]>();
+const NO_ROWS: readonly LoadedNavigatorMessage[] = [];
+export function loadedUserRows(loaded: readonly LoadedNavigatorMessage[] | null | undefined): readonly LoadedNavigatorMessage[] {
+  if (!loaded) return NO_ROWS;
+  const known = USER_ROWS_OF.get(loaded);
+  if (known) return known;
+  const rows = loaded.filter((m) => m.role === "user");
+  const same = RECENT_LOADED_USER_ROWS.find((prev) => prev.length === rows.length && prev.every((m, i) => m === rows[i]));
+  const result = same ?? rows;
+  if (!same) {
+    RECENT_LOADED_USER_ROWS.unshift(rows);
+    if (RECENT_LOADED_USER_ROWS.length > 8) RECENT_LOADED_USER_ROWS.pop();
+  }
+  USER_ROWS_OF.set(loaded, result);
+  return result;
+}
+
+// mergeNavigatorSources over the loaded window's user rows, the same list for
+// the same cache and user rows: the rail and the sticky index share it.
+const NAVIGATOR_SOURCES = new WeakMap<readonly LoadedNavigatorMessage[], { cached: NavigatorSourceMessage[] | null | undefined; sources: NavigatorSourceMessage[] }>();
+export function navigatorSourcesOf(
+  cached: NavigatorSourceMessage[] | null | undefined,
+  loaded: readonly LoadedNavigatorMessage[] | null | undefined,
+): NavigatorSourceMessage[] {
+  const userRows = loadedUserRows(loaded);
+  const hit = NAVIGATOR_SOURCES.get(userRows);
+  if (hit && hit.cached === cached) return hit.sources;
+  const sources = mergeNavigatorSources(cached, userRows);
+  NAVIGATOR_SOURCES.set(userRows, { cached, sources });
+  return sources;
 }
 
 export type ViewportRect = { index: number; top: number; bottom: number };
