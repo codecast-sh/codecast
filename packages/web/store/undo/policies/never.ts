@@ -299,6 +299,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   markPriorityDone: PRIORITY_DONE,
   undoPriorityDone: PRIORITY_DONE,
   movePrioritySession: PRIORITY,
+  movePriorityTask: PRIORITY,
   prioritySessionNotThis: PRIORITY,
   mergePriority: never("priority control: a merge moves items, sessions and corrections and the server has no unmerge; the merge is confirmed first"),
   correctPriority: never("correction: the page lists it with its own delete"),

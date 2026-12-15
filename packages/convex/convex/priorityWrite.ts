@@ -8,7 +8,7 @@ import { moveCorrections } from "./priorityPassRun";
 import { moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
 import { activeGroup, positionsOf } from "./lib/priorityGroup";
 import { passActivity, passOn } from "./lib/priorityPassSchedule";
-import { addRefs, criticalPathOf, refsOf, settleStatus } from "./lib/priorityLinks";
+import { addRefs, criticalPathOf, linkWork, refsOf, settleStatus, unlinkWork, workRef } from "./lib/priorityLinks";
 import type { PriorDone, PriorityCorrection, PriorityRow } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
 import { type Ctx, OWN_SCAN_READ, type Priority, type Result, correctionOut, echo, owned } from "./priorityRead";
@@ -237,6 +237,36 @@ export async function doSessionMove(ctx: Ctx, viewer: Id<"users">, sessionRef: s
   const not = (conv.priority_not ?? []).filter((id) => String(id) !== String(p._id));
   if (not.length !== (conv.priority_not ?? []).length) await ctx.db.patch(conv._id, { priority_not: not.length ? not : undefined });
   await recount();
+  return echo(ctx, viewer, p._id);
+}
+
+/**
+ * The person puts a task of the priority's workspace on that priority of
+ * theirs: linked as theirs, and taken off every other priority of theirs that
+ * links it by itself, so the pass never links it elsewhere again
+ * (heldElsewhere). A task those reach through its plan stays there.
+ */
+export async function doTaskMove(ctx: Ctx, viewer: Id<"users">, taskRef: string, shortId: string): Promise<Result<PriorityRow>> {
+  const ref = workRef(taskRef);
+  if (ref?.kind !== "task") return { error: `"${taskRef}" is not a task (ct-N)` };
+  const p = await owned(ctx, viewer, shortId);
+  if ("error" in p) return p;
+  const linked = await linkWork(ctx, p, ref.id);
+  if ("error" in linked) return linked;
+  // Already linked by the pass: the person's now, so the pass never takes it off.
+  if (!linked.linked) {
+    const row = (await ctx.db.get(p._id)) as Priority;
+    if ((row.refs ?? []).some((r) => r.kind === "task" && r.id === ref.id && r.by !== "person")) {
+      await ctx.db.patch(p._id, { refs: (row.refs ?? []).map((r) => (r.kind === "task" && r.id === ref.id ? { ...r, by: "person" as const } : r)), updated_at: Date.now() });
+    }
+  }
+  const others: Priority[] = await ctx.db
+    .query("priorities")
+    .withIndex("by_user_workspace_active", (q: any) => q.eq("user_id", viewer).eq("workspace", p.workspace))
+    .take(OWN_SCAN_READ);
+  for (const o of others) {
+    if (String(o._id) !== String(p._id) && (o.refs ?? []).some((r) => r.kind === "task" && r.id === ref.id)) await unlinkWork(ctx, o, ref.id);
+  }
   return echo(ctx, viewer, p._id);
 }
 
