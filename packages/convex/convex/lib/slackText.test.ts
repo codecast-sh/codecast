@@ -123,6 +123,12 @@ describe("attachments", () => {
     const url = "https://codecast.sh/conversation/jx7abc1";
     expect(inboundTextParts({ text: `yea <${url}>`, attachments: [unfurl(url)] }, resolve)).toEqual([`yea ${url}`]);
   });
+  test("a published page's preview is dropped, a blog post's is kept: the line draws it as a plain link", () => {
+    const page = "https://codecast.sh/a/abcdefgh12";
+    expect(inboundTextParts({ text: `<${page}>`, attachments: [unfurl(page)] }, resolve)).toEqual([page]);
+    const post = "https://codecast.sh/blog/why-sessions";
+    expect(inboundTextParts({ text: `<${post}>`, attachments: [unfurl(post)] }, resolve)[1]).toContain(blurb);
+  });
   test("a preview of a web link on its own line is dropped, an inline one kept", () => {
     const url = "https://example.com/post";
     expect(inboundTextParts({ text: `<${url}>`, attachments: [unfurl(url)] }, resolve)).toEqual([url]);

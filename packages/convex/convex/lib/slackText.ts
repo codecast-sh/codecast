@@ -6,7 +6,7 @@
 // typed may turn into a codecast mention of somebody they did not name.
 
 import { emojiToShortcode, replaceShortcodes, shortcodeToEmoji } from "@codecast/shared/chat";
-import { isAppHost, parseEntityUrl, parseLinkPreviewUrl } from "@codecast/shared/entities";
+import { parseEntityUrl, parseLinkPreviewUrl, parseMessageRefUrl, parsePublishedPageUrl } from "@codecast/shared/entities";
 
 export { emojiToShortcode, replaceShortcodes, shortcodeToEmoji };
 
@@ -221,15 +221,15 @@ function attachmentCardLines(a: SlackAttachment, resolve: SlackInboundResolver):
 }
 
 // Slack's own preview of a link the line already carries. Codecast draws that
-// link itself: a pill for one of our pages or any object it names (a GitHub
-// pull request or commit included, drawn with its live state), and a preview
-// card for a web link on its own line. Slack's card only repeats it, and for
-// our pages with the site's generic description instead of the object's.
+// link itself: a pill for an object it names (a session, task, message, or a
+// GitHub pull request or commit, drawn with its live state) or a published
+// page, and a preview card for a web link on its own line. Slack's card only
+// repeats it, and for our pages with the site's generic description. Other
+// codecast pages (blog, docs) stay plain links, so their Slack card is kept.
 function isRedundantUnfurl(a: SlackAttachment, body: string): boolean {
   const url = a.original_url || a.from_url;
   if (!url || isSharedMessage(a)) return false;
-  const host = /^https?:\/\/([^/?#]+)/i.exec(url)?.[1];
-  if (parseEntityUrl(url) || (host && isAppHost(host))) return true;
+  if (parseEntityUrl(url) || parsePublishedPageUrl(url) || parseMessageRefUrl(url)) return true;
   const preview = parseLinkPreviewUrl(url);
   return !!preview && standalonePreviewLinks(body).includes(preview);
 }
