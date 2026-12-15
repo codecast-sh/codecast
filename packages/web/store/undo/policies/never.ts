@@ -315,6 +315,8 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   setSessionNotify: SETTINGS,
   setPriorityFocus: SETTINGS,
   updateIssueSyncSource: SETTINGS,
+  setMcpTool: SETTINGS,
+  removeMcpServer: SETTINGS,
   setOpsSourceStatus: SETTINGS,
   setAnchorCleanChat: SEND,
   setOpsSourceProject: SETTINGS,
