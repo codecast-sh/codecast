@@ -8894,7 +8894,7 @@ function launchSnapshotFromRow(row: any): SessionLaunchSnapshot {
     git_root: row?.git_root,
     model: row?.model,
     effort: row?.effort,
-    claude_profile: row?.claude_profile,
+    claude_profile: row?.agent_type === "claude_code" ? row.claude_profile : undefined,
     stable_mode: row?.stable_mode,
     stable_exclude: Array.isArray(row?.stable_exclude) ? [...row.stable_exclude] : undefined,
   };
@@ -17144,7 +17144,7 @@ export function createOptionsFromStub(s: InboxStoreState, stubId: string, fallba
     && (!projectPath || cloudPlacementFor({ target: stamped, locals, paths: [gitRoot || projectPath] }) !== "native")
     ? stamped
     : undefined;
-  const claudePick = launchClaudeProfilePick(stamped, cur?.claude_profile, cur?.claude_profile_model);
+  const claudePick = launchClaudeProfilePick(agentType === "claude_code" ? stamped : null, cur?.claude_profile, cur?.claude_profile_model);
   return {
     agent_type: agentType,
     project_path: projectPath,

@@ -10,6 +10,7 @@ import { allModules } from "./testModules.testkit";
 import {
   applyClaudeProfileLookChange,
   claudeProfileModelLabel,
+  launchClaudeProfilePick,
   launchableClaudeProfileFor,
   resolveClaudeProfileLook,
 } from "@codecast/shared/contracts/claudeProfileLook";
@@ -108,5 +109,14 @@ describe("the look contract", () => {
     expect(launchableClaudeProfileFor(device, "gone")).toBeUndefined();
     expect(launchableClaudeProfileFor({ claude_profiles: { ...device.claude_profiles, can_launch: undefined } }, "work")).toBeUndefined();
     expect(launchableClaudeProfileFor(device, null)).toBeUndefined();
+  });
+
+  test("the pick a machine can start: the profile it has, a model its profile lists, else the defaults", () => {
+    const device = { claude_profiles: { hash: "a", collected_at: 1, can_launch: true, profiles: PROFILES } };
+    expect(launchClaudeProfilePick(device, "claude-go", "kimi-k3.1-pro")).toEqual({ profile: "claude-go", model: "kimi-k3.1-pro" });
+    expect(launchClaudeProfilePick(device, "claude-go", "gpt-9")).toEqual({ profile: "claude-go", model: null });
+    expect(launchClaudeProfilePick(device, "claude-go", null)).toEqual({ profile: "claude-go", model: null });
+    expect(launchClaudeProfilePick(device, "gone", "kimi-k3.1-pro")).toEqual({ profile: null, model: null });
+    expect(launchClaudeProfilePick(null, "claude-go", "kimi-k3.1-pro")).toEqual({ profile: null, model: null });
   });
 });

@@ -104,6 +104,19 @@ describe("a blank session's Claude provider profile", () => {
     expect(createOpts(calls).claude_profile).toBeUndefined();
   });
 
+  it("is not sent once the stub is switched to another agent", async () => {
+    const { calls } = installFakeDispatch();
+    seedStub("laptop");
+    useInboxStore.setState({ machineRoster: [machine("laptop", PROFILES)] } as any);
+    useInboxStore.getState().setConversationClaudeProfile(STUB, "claude-go", "kimi-k3.1-pro");
+    useInboxStore.getState().setConversationAgent(STUB, "codex");
+
+    await useInboxStore.getState().createSessionFromStub(STUB);
+
+    expect(createOpts(calls).agent_type).toBe("codex");
+    expect(createOpts(calls).claude_profile).toBeUndefined();
+  });
+
   it("a session with no profile starts exactly as before", async () => {
     const { calls } = installFakeDispatch();
     seedStub("laptop");
