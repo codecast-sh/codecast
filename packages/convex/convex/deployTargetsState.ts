@@ -453,11 +453,8 @@ export async function upsertMainCommits(ctx: any, args: { repository: string; te
 /** Commits kept on one deploy's record. */
 export const COMMITS_MAX = 200;
 
-export function repositoryArg(raw: string): string {
-  const repository = parseOwnerRepo(raw);
-  if (!repository) throw new Error(`"${raw}" is not an owner/name repository.`);
-  return normalizeRepository(repository);
-}
+import { repositoryArg } from "./lib/repoTeam";
+export { repositoryArg };
 
 export async function targetRows(ctx: any, workspace: string, repository?: string): Promise<Doc<"deploy_targets">[]> {
   const rows: Doc<"deploy_targets">[] = await ctx.db
