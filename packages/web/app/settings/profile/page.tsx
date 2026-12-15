@@ -438,10 +438,13 @@ function PublicProfileSection({ user }: { user: any }) {
     <SettingsSection
       title={t("Public profile")}
       icon={Globe}
-      description={t(
-        "When on, anyone can view {url} — your identity, an anonymized activity graph, and the sessions you've pinned. Off by default; nothing is public until you turn this on.",
-        { url: profileUrl },
-      )}
+      description={
+        <>
+          {t("When on, anyone can view")}{" "}
+          <span className="font-mono text-sol-text-muted">{profileUrl}</span>{" "}
+          {t("— your identity, an anonymized activity graph, and the sessions you've pinned. Off by default; nothing is public until you turn this on.")}
+        </>
+      }
       actions={
         <Switch
           checked={!!user.public_profile_enabled}

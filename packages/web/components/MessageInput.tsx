@@ -145,8 +145,8 @@ const ForkReplyInput = memo(function ForkReplyInput({ userName, userAvatar, onFo
           <path strokeLinecap="round" strokeLinejoin="round" d="M10.172 13.828a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.102 1.101" />
         </svg>
         <span>
-          {t("Viewing {userName}'s session", { userName })}
-          <span className="text-sol-text-dim ml-1">{t("— reply to fork as your own")}</span>
+          {t("Viewing")} <span className="font-medium">{userName}</span>{t("'s session")}
+          <span className="text-sol-text-dim ml-1">{t("-- reply to fork as your own")}</span>
         </span>
       </div>
       <form onSubmit={handleSubmit} className="mx-auto conv-col px-2 sm:px-4 pb-3 pt-1.5">

@@ -16,7 +16,7 @@ export const navigationZhCN: Record<string, string> = {
   "Threads": "会话串",
   "Threads: every conversation you're in": "会话串：你参与的全部对话",
   "Threads — every conversation you're in": "会话串——你参与的全部对话",
-  "{count, plural, one {# thread with new replies} other {# threads with new replies}}": "{count, plural, other {# 个会话串有新回复}}",
+  "{count} threads with new replies": "{count} 个会话串有新回复",
   "Chat": "聊天",
   "Unread messages": "未读消息",
   "Calls: live huddles and transcripts": "通话：实时语音与转写记录",

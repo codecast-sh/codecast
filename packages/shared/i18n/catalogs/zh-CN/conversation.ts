@@ -11,8 +11,10 @@ export const conversationZhCN: Record<string, string> = {
   "Answer the question to continue...": "回答上方问题以继续...",
   "{count, plural, one {Send # quote as-is, or add a reply first...} other {Send # quotes as-is, or add a reply first...}}": "{count, plural, other {直接发送 # 条引用，或先补充回复...}}",
   "Reply to fork this session...": "回复以分叉此会话...",
-  "Viewing {userName}'s session": "正在查看 {userName} 的会话",
-  "— reply to fork as your own": "——回复即可分叉为你的会话",
+  // The name sits between the two halves of the sentence, in its own emphasized span.
+  "Viewing": "正在查看",
+  "'s session": "的会话",
+  "-- reply to fork as your own": "-- 回复即可分叉为你的会话",
   "Send when this turn ends": "当前轮次结束后发送",
   "Too long to send": "内容过长，无法发送",
   "Collapse editor": "收起编辑器",

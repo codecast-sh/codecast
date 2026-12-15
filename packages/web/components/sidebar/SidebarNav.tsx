@@ -43,7 +43,7 @@ export function ThreadsNavRowView({
       <MessagesSquare className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />
       {isNarrow ? (
         unread > 0 && !isActive ? (
-          <span className="absolute top-2 right-3 w-1.5 h-1.5 rounded-full bg-sol-red" aria-label={t("{count, plural, one {# thread with new replies} other {# threads with new replies}}", { count: unread })} />
+          <span className="absolute top-2 right-3 w-1.5 h-1.5 rounded-full bg-sol-red" aria-label={t("{count} threads with new replies", { count: unread })} />
         ) : null
       ) : (
         <>

@@ -5,7 +5,7 @@ export const settingsZhCN: Record<string, string> = {
   "Search settings": "搜索设置",
   "Search settings sections": "搜索设置分类",
   "All settings": "全部设置",
-  "Nothing matches \"{query}\"": "没有找到与“{query}”匹配的设置",
+  "Nothing matches “{query}”": "没有找到与“{query}”匹配的设置",
 
   // Settings navigation groups
   "Account": "账号",
@@ -163,7 +163,9 @@ export const settingsZhCN: Record<string, string> = {
 
   // Public profile section
   "Public profile": "公开主页",
-  "When on, anyone can view {url} — your identity, an anonymized activity graph, and the sessions you've pinned. Off by default; nothing is public until you turn this on.": "开启后，任何人都可访问 {url}，查看你的身份信息、匿名活跃图以及你置顶的会话。默认关闭，在你主动开启前不会公开任何内容。",
+  // The profile address sits between the two halves of the sentence, in its own monospace span.
+  "When on, anyone can view": "开启后，任何人都可访问",
+  "— your identity, an anonymized activity graph, and the sessions you've pinned. Off by default; nothing is public until you turn this on.": "——查看你的身份信息、匿名活跃图以及你置顶的会话。默认关闭，在你主动开启前不会公开任何内容。",
   "Username": "用户名",
   "Use @{suggestion} from GitHub": "使用 GitHub 用户名 @{suggestion}",
   "@{username} is available": "@{username} 可以使用",

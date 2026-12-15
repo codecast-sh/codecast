@@ -352,7 +352,7 @@ export function SettingsModal() {
             ))}
             {q && visibleGroups.length === 0 && (
               <p className="px-3 pt-3 text-xs text-sol-text-dim">
-                {t('Nothing matches "{query}"', { query })}
+                {t("Nothing matches “{query}”", { query })}
               </p>
             )}
           </div>
