@@ -243,6 +243,27 @@ test("Merge into… picks one of the person's other active priorities, asks firs
   }
 }, 60_000);
 
+test("Pass to… on the hover strip lists the priority's teammates, asks first, then hands it over and rides passPriority", async () => {
+  const page = await mount(<Live />);
+  try {
+    await key(rowAct("pri-1", "pass"), "Enter");
+    // The people of its team who are not its owner: Sam, who has a priority there.
+    expect([...document.querySelectorAll("[data-pass-to]")].map((n) => n.textContent)).toEqual(["Sam Teammate"]);
+    await press(item(`[data-pass-to="${MATE}"]`));
+    await page.waitFor(() => !!document.querySelector('[data-switch-review="Pass priority"]'));
+    // Nothing happened yet: the review stands between the press and the pass.
+    expect(stored("pri-1").mine).toBe(true);
+    expect(calls.some(([a]) => a === "passPriority")).toBe(false);
+    const confirm = [...document.querySelectorAll("[data-switch-review] button")].find((b) => b.textContent?.trim().startsWith("Pass")) as HTMLElement;
+    await press(confirm);
+    await tick();
+    expect(stored("pri-1")).toMatchObject({ mine: false, user_id: MATE, owner: "Sam Teammate", person_pos: null });
+    expect(await dispatched("passPriority")).toEqual([["pri-1", { id: MATE, name: "Sam Teammate", image: null }]]);
+  } finally {
+    await page.unmount();
+  }
+}, 60_000);
+
 test("a merge paints at once on a page whose items live on its detail, and the list reads that same home", async () => {
   const st = useInboxStore.getState() as any;
   const two = stored("pri-2");

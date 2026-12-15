@@ -8,6 +8,8 @@ import { DrawerHeading, DrawerRow } from '@/components/nav/DrawerRow';
 import { LivePulse, useCallsOn, useLiveRooms } from '@/components/calls/LiveRooms';
 import { useAnyWorkspaceFeatureState, useWorkspaceFeatureState } from '@/lib/teamFeatures';
 import { useDecisionQueue } from '@codecast/web/hooks/useDecisionQueue';
+import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { PRIORITIES_PIN } from '@/lib/tabPin';
 
 /** What waits in the app menu: the decisions on you and whether a huddle is
  *  live, shown on the menu's rows. */
@@ -31,6 +33,7 @@ export function Places({ onLeave }: { onLeave: () => void }) {
   const orgOn = useWorkspaceFeatureState('org');
   // Priorities lists every workspace the viewer holds: its row shows while any has it on.
   const prioritiesOn = useAnyWorkspaceFeatureState('priorities');
+  const prioritiesPinned = useInboxStore((s) => s.clientState?.ui?.mobile_tab_session === PRIORITIES_PIN);
   const { waiting, live } = useMenuSignals();
 
   const go = (route: string) => {
@@ -39,8 +42,8 @@ export function Places({ onLeave }: { onLeave: () => void }) {
     if (isTabAddress(route)) goToTab(router, route);
     else router.navigate(route as never);
   };
-  // The Tasks tab holds Docs and Triggers as segments: each lights its own row.
-  const here = pathname === '/tasks' ? (segment === 'docs' ? '/docs' : segment === 'routines' ? '/triggers' : '/tasks') : pathname === '/' ? '/inbox' : pathname;
+  // The Tasks tab holds Docs and Triggers as segments: each lights its own row. The pinned tab is Priorities while it holds the list.
+  const here = pathname === '/tasks' ? (segment === 'docs' ? '/docs' : segment === 'routines' ? '/triggers' : '/tasks') : pathname === '/' ? '/inbox' : pathname === '/pinned' ? '/priorities' : pathname;
   const groups: Array<[string | null, Place[]]> = [
     [null, [
       { page: '/inbox', name: 'Inbox', icon: 'inbox', route: '/(tabs)/inbox' },
@@ -53,7 +56,8 @@ export function Places({ onLeave }: { onLeave: () => void }) {
     ['Work', [
       { page: '/tasks', name: 'Tasks', icon: 'check-square', route: '/(tabs)/tasks?segment=tasks' },
       { page: '/docs', name: 'Docs', icon: 'file-text', route: '/(tabs)/tasks?segment=docs' },
-      ...(prioritiesOn === true ? [{ page: '/priorities', name: 'Priorities', icon: 'target' as const, route: '/priorities' }] : []),
+      // Pinned to the bottom bar, the list is that tab, so the row goes there rather than stacking a second copy.
+      ...(prioritiesOn === true ? [{ page: '/priorities', name: 'Priorities', icon: 'target' as const, route: prioritiesPinned ? '/(tabs)/pinned' : '/priorities' }] : []),
       ...(orgOn === true ? [{ page: '/org', name: 'Org', icon: 'users' as const, route: '/org' }] : []),
       { page: '/week', name: 'Week', icon: 'calendar', route: '/week' },
     ]],
