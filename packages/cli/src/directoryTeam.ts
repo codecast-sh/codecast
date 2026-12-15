@@ -2,9 +2,10 @@
 // established: the calling session (if any) is stamped personal, the server's rule on the git_root the daemon syncs a
 // session with stamps personal (convex privacy.ts resolveTeamForPath, through the shared matchDirectoryMapping;
 // gitLocation.ts), no team rule touches the checkout at all, and no team the person is in already knows its
-// repository (convex workflows.ts workspaceFactsForCli). Anything else resolves as it always has: the team the
-// listing maps the directory to, else the active workspace. A session's team stamp only rules personal out; it never
-// picks a team.
+// repository (convex workflows.ts workspaceFactsForCli). Anything else resolves to the team the listing maps the
+// directory to, else the team of the person's folder rule that governs the checkout the way the server files its
+// sessions (ruledTeam), else the active workspace. A session's team stamp only rules personal out; it never picks a
+// team.
 import * as path from "node:path";
 import { matchDirectoryMapping, type DirectoryRuleFacts } from "@codecast/shared/team/directoryRules";
 import type { Workspace } from "./resolveWorkspace.js";
@@ -60,7 +61,7 @@ export async function directoryWorkspace(io: DirectoryIO): Promise<DirectoryWork
   const established = !io.sessionUnknown && !!facts && facts.workspace === (io.session ? "personal" : null) && !facts.team_repository;
   // The personal Ship lands on origin, so a checkout with no origin repository is never personal.
   if (established && at?.repository && personalCheckout(read?.mappings, io.cwd, at, facts.in_team) && (await subjectsPersonal(io))) return { ws: { kind: "personal" }, ownsDefault: true, personal: true };
-  const listed = listedTeam(read?.projects ?? [], io.cwd);
+  const listed = listedTeam(read?.projects ?? [], io.cwd) ?? ruledTeam(read?.mappings, io.cwd, at);
   return listed ? { ws: { kind: "team", teamId: listed }, ownsDefault: true, personal: false } : { ws: await io.active(), ownsDefault: false, personal: false };
 }
 
@@ -104,6 +105,20 @@ export function listedTeam(projects: ReadonlyArray<ProjectRow>, cwd: string): st
     .filter((p) => p.path && (dir === path.resolve(p.path) || dir.startsWith(path.resolve(p.path) + path.sep)))
     .sort((a, b) => b.path.length - a.path.length)[0];
   return covering && !covering.private ? covering.team_id ?? null : null;
+}
+
+/**
+ * The team of the person's folder rule that governs the checkout as the server files its sessions (convex privacy.ts
+ * resolveTeamForPath on `git_root || project_path` and the repository, through matchDirectoryMapping): the longest
+ * rule covering its git_root, else a rule on another checkout of the same repository. So a worktree whose main
+ * checkout is mapped, and a clone of a mapped repository on another machine (and its worktrees), read the
+ * repository's team whatever team is active, where the listing has a row of their own with no team. A lock names no
+ * team.
+ */
+export function ruledTeam(rules: ReadonlyArray<DirectoryRule> | undefined, cwd: string, at: CheckoutAt | null): string | null {
+  if (!Array.isArray(rules) || rules.length === 0) return null;
+  const rule = matchDirectoryMapping([...rules], at?.root ?? path.resolve(cwd), at?.repository);
+  return rule && !rule.private ? rule.team_id ?? null : null;
 }
 
 /** Where the daemon says a session in `cwd` sits (gitLocation.ts): its git_root and its origin's `owner/name`. */
