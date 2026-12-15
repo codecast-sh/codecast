@@ -72,6 +72,8 @@ export const socialTypes = new Set([
 
 export const taskTypes = new Set([
   "task_assigned",
+  // A teammate passed you one of their priorities.
+  "priority_passed",
   "task_status_changed",
   "task_commented",
   "task_completed",
@@ -106,6 +108,7 @@ export const typeLabels: Record<string, string> = {
   task_failed: "run stopped",
   task_unblocked: "unblocked",
   task_assigned: "assigned to you",
+  priority_passed: "passed you a priority",
   task_status_changed: "status changed",
   task_commented: "commented",
   doc_updated: "doc updated",
@@ -159,6 +162,7 @@ export const typeColors: Record<string, string> = {
   task_failed: "text-red-400",
   task_unblocked: "text-sol-green",
   task_assigned: "text-sol-yellow",
+  priority_passed: "text-sol-yellow",
   task_status_changed: "text-sol-yellow",
   task_commented: "text-sol-cyan",
   doc_updated: "text-sol-violet",

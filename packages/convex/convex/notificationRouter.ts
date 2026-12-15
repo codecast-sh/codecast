@@ -37,6 +37,8 @@ export const PREFERENCE_MAP: Record<string, string> = {
   session_idle: "session_idle",
   session_error: "session_error",
   session_assigned: "session_assigned",
+  // A priority passed to you comes with the sessions you now own: the same switch.
+  priority_passed: "session_assigned",
   // A direct @you in chat is a mention like any other, so it rides the existing
   // key rather than inventing a second switch for the same idea. Thread replies
   // and @here are chat activity, which people mute separately.

@@ -99,6 +99,8 @@ export const NOTIFICATION_TYPE = v.union(
   v.literal("task_unblocked"),
   // Someone outside a decision's people answered it for them.
   v.literal("decision_answered_for_you"),
+  // A teammate passed the recipient one of their priorities (priorityHandoff.ts).
+  v.literal("priority_passed"),
   // A decision passed or escalated to the recipient, with the sender's note.
   v.literal("decision_passed"),
   v.literal("decision_escalated"),

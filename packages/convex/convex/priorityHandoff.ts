@@ -189,7 +189,7 @@ export const passSessions = internalMutation({
     }
     const what = [moved && `${moved} session${moved === 1 ? "" : "s"}`, args.tasks && `${args.tasks} open task${args.tasks === 1 ? "" : "s"}`].filter(Boolean).join(" and ");
     await emitNotification(ctx, {
-      event_type: "session_assigned", actor_user_id: args.from, entity_type: "priority", entity_id: p.short_id, recipient_ids: [args.to],
+      event_type: "priority_passed", actor_user_id: args.from, entity_type: "priority", entity_id: p.short_id, recipient_ids: [args.to],
       message: `passed you ${p.short_id} "${p.title}"${what ? `, with ${what}` : ""}`,
     });
   },

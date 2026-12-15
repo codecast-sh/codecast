@@ -5428,6 +5428,8 @@ export default defineSchema({
       // Someone outside a decision's people answered or dismissed it for
       // them (sessionDecisions.noticeAnsweredForPeople).
       v.literal("decision_answered_for_you"),
+      // A teammate passed the recipient one of their priorities (priorityHandoff.ts).
+      v.literal("priority_passed"),
       // A decision handed to the recipient with a note: passed by a teammate,
       // or escalated to them as the owner's manager or an admin (decisionHandoff.ts).
       v.literal("decision_passed"),

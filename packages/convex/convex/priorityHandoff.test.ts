@@ -94,7 +94,7 @@ describe("passing a priority to a teammate", () => {
     expect(after.told).toEqual([[String(bea), "ship the sync fix"], [String(bea), null]]);
     // Told once (no session per session or task).
     expect(after.notified.filter((type: string) => type === "task_assigned")).toEqual([]);
-    expect(after.notified.filter((type: string) => type === "session_assigned").length).toBe(1);
+    expect(after.notified.filter((type: string) => type === "priority_passed").length).toBe(1);
     // The notice opens the priority itself.
     expect(after.notice).toEqual([["priority", "pri-1", 'passed you pri-1 "Priority pri-1", with 2 sessions and 1 open task']]);
 
@@ -119,7 +119,7 @@ describe("passing a priority to a teammate", () => {
     }));
     expect([String(after.p.user_id), after.p.session_id ?? null]).toEqual([String(bea), null]);
     expect(after.notes.map((n: any) => [n.type, n.entity_type, n.entity_id, n.message])).toEqual([
-      ["session_assigned", "priority", "pri-1", 'passed you pri-1 "Priority pri-1", with 1 open task'],
+      ["priority_passed", "priority", "pri-1", 'passed you pri-1 "Priority pri-1", with 1 open task'],
     ]);
   });
 
