@@ -100,7 +100,7 @@ interface Binding {
   sentAt?: Record<string, number>;
   spec: SdkLaunchSpec;
   account?: string;
-  /** Who chose `account` (ccLaunchChoice.ts): absent is a person. */
+  /** Who chose `account` (chooseLaunchAccount): absent is a person. */
   accountPinBy?: AccountPinBy;
 }
 

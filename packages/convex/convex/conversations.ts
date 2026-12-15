@@ -2310,7 +2310,7 @@ export const getProjectInfo = query({
       effort: conv.effort ?? null,
       // Same for the Claude account: a resume re-sources its token file, else it hops to the keychain.
       cc_account: conv.cc_account ?? null,
-      cc_account_auto: conv.cc_account_auto === true, // the machine's pin, not a person's: yields when spent (cli ccLaunchChoice.ts)
+      cc_account_auto: conv.cc_account_auto === true, // the machine's pin, not a person's: yields when spent (chooseLaunchAccount)
       // Lets the daemon refuse a legacy start_session that was enqueued before
       // this conversation crossed onto the fenced execution rail.
       execution_protocol_state: conv.execution_protocol_state ?? null,

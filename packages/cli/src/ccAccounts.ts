@@ -47,8 +47,7 @@ import {
 import { isRemoteDevice } from "./remote/device.js";
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { submitAdoptJob } from "./ccAdoptLogin.js";
-import { fallbackProfiles } from "@codecast/shared/contracts";
-import { chooseLaunchAccount, type LaunchOption } from "./ccLaunchChoice.js";
+import { chooseLaunchAccount, fallbackProfiles, type LaunchOption } from "@codecast/shared/contracts";
 import type { UsageRetryState } from "./usageRetry.js";
 
 const PROFILE_KEYCHAIN_PREFIX = "codecast-cc-account-";
@@ -1768,7 +1767,7 @@ function launchRouteOnto(name: string): LaunchRoute | null {
  *  An empty prefix is the keychain login, attributed as such. When the
  *  account that would run is spent, a launch the machine placed (no pin, or
  *  `pinBy: "machine"`, a pin the server kept) moves to an account with room
- *  (ccLaunchChoice.ts); a pin a person chose stays, and says it is spent. */
+ *  (chooseLaunchAccount); a pin a person chose stays, and says it is spent. */
 export function launchAccountPrefix(
   pin: string | undefined,
   warn?: (msg: string) => void,

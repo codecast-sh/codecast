@@ -2517,7 +2517,7 @@ export class SyncService {
         api_token: this.apiToken,
       });
       // `cc_account_auto`: the machine chose this pin, so a launch may move off
-      // it when its account is spent (ccLaunchChoice.ts). An old server omits it.
+      // it when its account is spent (chooseLaunchAccount). An old server omits it.
       return res && typeof res === "object"
         ? { cc_account: (res as any).cc_account ?? null, ...((res as any).cc_account_auto === true ? { cc_account_auto: true } : {}) }
         : null;
