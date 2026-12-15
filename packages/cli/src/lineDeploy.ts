@@ -115,11 +115,15 @@ export function formatDeploy(d: any): string {
   out.push(
     `${d.live_at ? `went live ${when(d.live_at)} · ` : ""}${d.trigger === "schedule" ? `sent auto, as ${d.started_by?.name ?? d.source}` : `started by ${d.started_by?.name ?? d.source} (${d.trigger})`} · reported by ${d.source}${d.url ? ` · ${d.url}` : ""}`,
   );
-  if (d.pushed_via || d.machine || d.dirty) {
+  // A line deploy's machine is the one whose daemon claimed it (ct-112105); a push's is the one it was pushed from.
+  if (d.source === "line" && d.machine && !d.pushed_via && !d.dirty) out.push(`run on ${d.machine}`);
+  else if (d.pushed_via || d.machine || d.dirty) {
     const from = [d.pushed_via ? `pushed by ${d.pushed_via}` : "pushed", d.machine ? `on ${d.machine}` : null].filter(Boolean).join(" ");
     out.push(`${from}${d.dirty ? ` · ${d.dirty} uncommitted file${d.dirty === 1 ? "" : "s"} went out with ${String(d.sha ?? "").slice(0, 7)}` : ""}`);
   }
   if (d.steps?.length) out.push(formatSteps(d.steps));
+  // What its runner printed last, kept when it exited non-zero (deploys.report's exit report).
+  if (d.output_tail) out.push("", "runner output, last lines", ...String(d.output_tail).replace(/\n$/, "").split("\n").slice(-40).map((l: string) => `  | ${l}`));
   // What the push put on the surface and took off it, by name (prod-diff).
   for (const [label, names] of [["added", d.adds], ["dropped", d.drops]] as const) {
     if (!names?.length) continue;

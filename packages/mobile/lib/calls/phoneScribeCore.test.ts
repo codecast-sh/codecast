@@ -150,17 +150,37 @@ describe("phone scribe", () => {
     expect(h.log).toEqual(["finish", "append last words", "flush", "tap closed"]);
   });
 
-  test("a reconnect (LiveKit connecting, same room) keeps the run and its mic", async () => {
+  test("a reconnect (connected, LiveKit getting the media back) keeps the run and its mic", async () => {
     const h = await scribing();
     h.log.length = 0;
-    h.call.phase = "connecting";
+    h.call.reconnecting = true;
     h.scribe.reconcile();
     await settle();
-    h.call.phase = "connected";
+    // The roster empties while the media is down: a settled call would end
+    // the run, a blip must not.
+    const seated = h.call.participants;
+    h.call.participants = [];
+    h.scribe.reconcile();
+    await settle();
+    h.call.participants = seated;
+    h.call.reconnecting = false;
     h.scribe.reconcile();
     await settle();
     expect(h.log).toEqual([]);
     expect(h.engine.getStatus()).toMatchObject({ active: true, trackCount: 1 });
+  });
+
+  test("a reconnect starts no run: the phone waits until the media is back", async () => {
+    const h = harness();
+    h.call.reconnecting = true;
+    h.scribe.reconcile();
+    h.live(null);
+    await settle();
+    expect(h.log).not.toContain("start");
+    h.call.reconnecting = false;
+    h.scribe.reconcile();
+    await settle();
+    expect(h.log).toContain("start");
   });
 
   test("a mic that opens after the call ended is closed, never attached", async () => {

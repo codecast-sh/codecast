@@ -25,6 +25,7 @@ import { resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
 import { nextShortId } from "./counters";
 import { enqueueConfigCommand } from "./users";
 import { stopRunOfClosed } from "./deploySendHold";
+import { exitReportArgs, reportExit } from "./lib/deployExitReport";
 import { normalizeRepository } from "./lib/gitRefs";
 import { personName, readableProjectFor } from "./lib/deployProjects";
 import { deployIsLive } from "@codecast/shared/contracts/causeHistory";
@@ -621,12 +622,14 @@ export const request = mutation({
   },
 });
 
-/** The deploy path's report: started (running, with its run's url), done (live, with the sha it put out) or failed. */
+/** The deploy path's report: started (running, with its run's url), done (live, with the sha it put out) or failed.
+ *  With no status, the runner's exit (lib/deployExitReport.ts); every older CLI sends a status. */
 export const report = mutation({
   args: {
     api_token: v.optional(v.string()),
     deploy: v.string(),
-    status: v.union(v.literal("running"), v.literal("live"), v.literal("failed"), v.literal("cancelled")),
+    status: v.optional(v.union(v.literal("running"), v.literal("live"), v.literal("failed"), v.literal("cancelled"))),
+    ...exitReportArgs,
     sha: v.optional(v.string()),
     previous_sha: v.optional(v.string()),
     url: v.optional(v.string()),
@@ -643,6 +646,7 @@ export const report = mutation({
     const userId = await requireUserOrToken(ctx, args.api_token);
     const d = await deployByRef(ctx, args.deploy);
     if (!d || !(await workspaceGrantsAccess(ctx, userId, d.workspace))) throw new Error(`No deploy ${args.deploy} you can read`);
+    if (args.status === undefined) return await reportExit(ctx, d, args, { onStatus: onDeployStatus, stopRun: stopRunOfClosed, noteMax: NOTE_MAX });
     const now = Date.now();
     const patch: Partial<Doc<"deploys">> = { updated_at: now };
     // A run another deploy already carries (its own marker recorded it at the sha it shipped) stays that deploy's.
@@ -746,6 +750,7 @@ export const get = query({
       : undefined;
     return {
       ...(await shapeView(ctx, d)),
+      ...(d.output_tail ? { output_tail: d.output_tail } : {}),
       after: after.get(String(d._id)) ?? null,
       replaced_by: replacer ? { short_id: replacer.short_id, sha: replacer.sha ?? null, at: replacer.live_at ?? replacer.created_at, rollback: replacer.action === "rollback" } : null,
       events,

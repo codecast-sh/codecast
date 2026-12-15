@@ -5,6 +5,7 @@
 // lib/priorityFilters narrows the rows and gives the other sorts. Completed
 // priorities never list here: lib/priorityTimeline draws them below.
 import { ownerGroups, type OwnerGroup, type PriorityRow } from "./priorities";
+import { weightedRank } from "../store/priorityOrder";
 import { DEFAULT_FILTERS, DEFAULT_SORT, effectiveHidden, filterRows, isCompleted, isOpen, isSleeping, noKinds, pageRows, sortRows, type KindsOf, type PriorityFilters, type PrioritySort } from "./priorityFilters";
 
 export type GroupBy = "workspace_person" | "person_workspace" | "workspace" | "none";
@@ -26,6 +27,8 @@ export type SectionOptions = {
   hidden: readonly string[];
   /** Team workspaces' names by key; a missing key reads as the key, and `user:` is always "Personal". */
   workspaceNames: Readonly<Record<string, string>>;
+  /** Ranks each workspace's priorities move down this hour, which a mod publishes (store/priorityOrder publishedHandicaps); absent or null: none. */
+  handicaps?: Readonly<Record<string, number>> | null;
 };
 
 /** A row in Workspace grouping, with its place in its owner's list (null for a done or set-aside one a status filter lists); its owner is `row.owner`. */
@@ -88,12 +91,17 @@ export function effectiveGroupBy(pref: unknown, shown: { workspaces: number; tea
 /**
  * Every #1, then every #2, …, by each row's rank (the server's number for a
  * teammate's, so a lone #5 left after a cap still sits with the #5s; its
- * place in its owner's list where it has none); within a rank the order
- * ownerGroups gives (the viewer first, then by owner name).
+ * place in its owner's list where it has none) plus its workspace's handicap
+ * (weightedRank), so across workspaces a weighted #1 can fall below another's
+ * #2; within one workspace the handicap moves every row alike. Ties by rank,
+ * then the order ownerGroups gives (the viewer first, then by owner name).
  */
-function interleave(people: readonly OwnerGroup[]): RankedRow[] {
-  const ranked = people.flatMap((p, person) => p.active.map((row, i) => ({ row, rank: row.rank ?? i + 1, person })));
-  ranked.sort((a, b) => a.rank - b.rank || a.person - b.person);
+function interleave(people: readonly OwnerGroup[], handicaps: SectionOptions["handicaps"]): RankedRow[] {
+  const ranked = people.flatMap((p, person) => p.active.map((row, i) => {
+    const rank = row.rank ?? i + 1;
+    return { row, rank, weighted: weightedRank({ rank, handicap: handicaps?.[row.workspace] }), person };
+  }));
+  ranked.sort((a, b) => a.weighted - b.weighted || a.rank - b.rank || a.person - b.person);
   return ranked.map(({ row, rank }) => ({ row, rank }));
 }
 
@@ -129,7 +137,7 @@ export function buildSections(rows: readonly PriorityRow[], opts: SectionOptions
         const sleeping = people.flatMap((p) => p.sleeping);
         const past = people.flatMap((p) => p.past);
         const active: RankedRow[] = sort === "rank"
-          ? [...interleave(people), ...(flat ? [...sleeping, ...past].map((row) => ({ row, rank: row.rank })) : [])]
+          ? [...interleave(people, opts.handicaps), ...(flat ? [...sleeping, ...past].map((row) => ({ row, rank: row.rank })) : [])]
           : sortRows(people.flatMap((p) => (flat ? [...p.active, ...p.sleeping, ...p.past] : p.active)), sort, kindsOf).map((row) => ({ row, rank: row.rank }));
         return { key, name, active, sleeping: flat ? [] : sleeping, past: flat ? [] : past };
       }),

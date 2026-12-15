@@ -29,7 +29,7 @@ import { subagentName } from "./workflow/subagents.js";
 import { fetchPool, findFlow, flowAsDefaultHasIt, poolWorkspace, readPool, shortSessionId, type FoundFlow, type PoolAt } from "./flowFind.js";
 import { flowRunSubjects, personalHandoff, personalShipOf, personalTaskRefusal, workflowRunArgs } from "./flowPersonal.js";
 import { boundOpenTask, callingSubject, changeTitleOf, pendingStart, spawnerArgs, taskChange } from "./flowRunSubject.js";
-import { acquireFailureLine, castResult } from "./flowAcquire.js";
+import { acquireFailureLine, acquireStoppedLine, acquireWithin, castResult } from "./flowAcquire.js";
 
 export interface FlowDeps {
   cliPost: (urlPath: string, body: Record<string, any>, opts?: { timeoutMs?: number; throwOnError?: boolean }) => Promise<any>;
@@ -547,7 +547,9 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         const { putChangeInWorktree } = await import("./workflow/flowChange.js");
         await putChangeInWorktree(top, worktree, earlier, change, task!, async () => {
           // No port: no station of a change runs a dev server of its own, and `cast dev` takes a free one if asked (ct-101923).
-          const ws = await cast(["ws", "acquire", worktree, "--branch", change!.branch, "--skip-pool", "--no-ports", "--json"], top);
+          // Bounded: an acquire that never returns would hold the run's start with nothing said (ct-112040).
+          const ws = await acquireWithin(["ws", "acquire", worktree, "--branch", change!.branch, "--skip-pool", "--no-ports", "--json"], top);
+          if (ws.stopped) { console.error(acquireStoppedLine(worktree, ws.stopped)); process.exit(1); }
           if (ws.code !== 0) { console.error(acquireFailureLine(worktree, ws.out, ws.err)); process.exit(1); }
         }, runHandsVia((route, body) => deps.cliPost(route, body))).catch((err: Error) => { console.error(err.message); process.exit(1); });
         writeFrozenChange(runDir, change);

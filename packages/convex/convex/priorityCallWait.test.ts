@@ -90,11 +90,16 @@ describe("callWait: a person the listener is on for", () => {
     expect(await w.waitOf(w.ana, again)).toBeNull();
   });
 
-  test("never for a call the listener does not read for them (a private DM)", async () => {
+  test("a private DM they were on waits like any call; one they were not on never does", async () => {
     const w = await world();
     const dm = await w.call({ dm: true });
-    expect(await w.waitOf(w.ana, dm)).toBeNull();
-    expect(await w.waitOf(w.ana, await w.call({ dm: true, summary_status: "pending" }))).toBeNull();
+    expect(await w.waiting(w.ana, dm)).toBe(true);
+    expect(await w.waitOf(w.ana, await w.call({ dm: true, summary_status: "pending" }))).toBe(WAIT_OPEN);
+    // Ben's pass, unlike the listener, reads only calls the whole team may read.
+    expect(await w.waitOf(w.ben, dm)).toBeNull();
+    const notOn = await w.call({ dm: true });
+    await w.t.run((ctx: any) => ctx.db.patch(notOn, { participants: [{ id: String(w.ben), name: "Ben" }] }));
+    expect(await w.waitOf(w.ana, notOn)).toBeNull();
   });
 });
 
@@ -139,8 +144,9 @@ describe("callLine", () => {
     expect(await line()).toBeNull();
 
     const c = await w.call({ title: "Weekly sync" });
-    // A DM after it does not feed her priorities, so the line still names the team call.
-    await w.call({ dm: true, ago: 60_000 });
+    // A DM after it that she was not on does not feed her priorities, so the line still names the team call.
+    const notOn = await w.call({ dm: true, ago: 60_000 });
+    await w.t.run((ctx: any) => ctx.db.patch(notOn, { participants: [{ id: String(w.ben), name: "Ben" }] }));
     const listening = await line();
     expect(listening.call).toMatchObject({ _id: String(c), title: "Weekly sync" });
     expect(listening.until).toBeGreaterThan(Date.now());

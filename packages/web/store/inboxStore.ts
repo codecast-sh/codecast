@@ -2033,6 +2033,7 @@ export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionS
   // otherwise, so it outlives the route — and the reload. Unstamped: the
   // sidebar's shape is a per-device layout preference like the rest.
   nav_sections?: Record<string, boolean>;
+  layout_order?: string[]; // the rail's saved layouts as dragged, by client key or id; unlisted ones go last (lib/workbenchSwitch.ts)
   /** Teammates' shared mods this person runs (lib/mods/host): mod ids. Their own mods run by their own switch. */
   mods_installed?: string[];
   zen_mode?: boolean;
@@ -2343,10 +2344,6 @@ export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionS
   // The time sorts (Recent, Created) list oldest first instead of newest
   // first. Read through resolveInboxArrange.
   inbox_sort_oldest_first?: boolean;
-  // Weighted (the filter menu's Priorities section): each priority's rank
-  // carries its workspace's handicap for the hour, which a mod publishes
-  // (store/priorityOrder priorityHandicapsOf), in the sort, Top N and chips.
-  inbox_priority_weighted?: boolean;
   // Per-user manual order for the "time" view: a SPARSE map of conversation id →
   // sort key, where the key lives in the SAME epoch-ms space as started_at. Rows
   // absent from the map fall back to their creation time, so un-dragged rows and

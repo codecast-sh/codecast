@@ -201,6 +201,14 @@ export type DeployPushSummary = {
   drops_count: number;
 };
 
+/**
+ * The runner's output kept on a deploy (ct-112105): the last 4,000 characters, about fifty lines. A deploy script that
+ * stops prints its cause in its last few lines, and `cast line deploy run` adds at most a dozen of its own after it, so
+ * this holds the cause with room to spare. It rides on the deploy row, and list reads load whole rows, so it stays
+ * small; only deploys.get hands it out.
+ */
+export const DEPLOY_OUTPUT_TAIL_MAX = 4000;
+
 /** A deploy as every reader gets it (deploys.list, deploys.get). */
 export type DeployView = {
   _id: string;
@@ -228,8 +236,10 @@ export type DeployView = {
   rollback_of?: string | null;
   /** Files under its sources that went out uncommitted with the sha. */
   dirty?: number | null;
-  /** The hostname of the machine that pushed it. */
+  /** The machine that pushed it (its hostname), or for a line deploy the one whose daemon claimed it (its name). */
   machine?: string | null;
+  /** The tail of the runner's output when it exited non-zero; deploys.get only, never a list row. */
+  output_tail?: string;
   /** Which push path sent it. */
   pushed_via?: DeployPushedVia | null;
   /** Names it put on the target and took off it (`fn:`, `http:`, `index:`, `table:`); a list row has only their counts (DeployPushSummary). */

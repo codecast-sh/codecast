@@ -397,6 +397,11 @@ export interface AcquireOptions {
    * else the host happens to be running.
    */
   noPortProbe?: boolean;
+  /**
+   * Told what acquire starts next, at each part that can take long (a hook, the git worktree add, each setup command
+   * with its log). `cast ws acquire` prints these on stderr, so a caller bounding its wait can say what it waited on.
+   */
+  onStep?: (step: string) => void;
 }
 
 /**

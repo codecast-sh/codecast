@@ -98,7 +98,7 @@ packages/convex/convex/docs.ts 2550
 packages/convex/convex/executionBindings.test.ts 1550
 packages/convex/convex/executionBindings.ts 3300
 packages/convex/convex/githubApi.ts 1800
-packages/convex/convex/githubApp.ts 1500
+packages/convex/convex/githubApp.ts 1250
 packages/convex/convex/githubWebhooks.checks.test.ts 850
 packages/convex/convex/githubWebhooks.ts 2350
 packages/convex/convex/googleOAuth.test.ts 1100
@@ -152,7 +152,6 @@ packages/convex/convex/users.ts 4150
 packages/convex/convex/workflow_runs.ts 2450
 packages/mobile/app/(tabs)/inbox.tsx 1000
 packages/mobile/app/(tabs)/tasks.tsx 1250
-packages/mobile/app/call.tsx 950
 packages/mobile/app/session/[id].tsx 6500
 packages/mobile/components/MarkdownRenderer.tsx 950
 packages/mobile/components/session/NewSessionSheet.tsx 850

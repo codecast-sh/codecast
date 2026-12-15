@@ -135,7 +135,7 @@ export function FaceMessages({
   /** The card closes before a route change. */
   onLeave: () => void;
 }) {
-  const openChat = useOpenChatPath();
+  const openChat = useOpenChatPath({ interrupts: true });
   const viewerId = useInboxStore((s: any) => String(s.currentUser?._id ?? ""));
   const dmId = useDmChannelId(memberId);
   useChannelMessagesSync(dmId && isConvexId(dmId) ? dmId : undefined);

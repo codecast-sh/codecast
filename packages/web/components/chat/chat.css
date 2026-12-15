@@ -4141,6 +4141,30 @@ a.ch-slack-mark:hover { color: var(--sol-text); }
 .ch-community-cta:hover { opacity: 0.9; }
 @media (max-width: 640px) { .ch-community-links { display: none; } }
 
+/* The way back to the page a chat pop-up interrupted (ChatReturnButton). */
+.ch-return {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 220px;
+  padding: 2px 8px 2px 4px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--sol-border) 45%, transparent);
+  font-size: 12px;
+  color: var(--sol-text-muted);
+  white-space: nowrap;
+}
+.ch-return:hover {
+  color: var(--sol-text);
+  background: color-mix(in srgb, var(--sol-text) 6%, transparent);
+}
+.ch-return-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Modern (.modern-style): words in the interface sans. */
 .ch-listen-handle:is(.modern-style *), .ch-community-bar:is(.modern-style *) { font-family: var(--font-ui, system-ui, sans-serif); }
 
