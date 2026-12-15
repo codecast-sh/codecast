@@ -194,6 +194,7 @@ import { judgeMintedOwner } from "./ccMintIdentity.js";
 import { STATUSLINE_HOOK_PATH, STATUSLINE_STAMP_DIR } from "./statuslineHook.js";
 import { REPLY_STREAM_HOOK_PATH, ReplyStreamTracker, ensureReplyStreamSettings, parseMessageDisplay, replyStreamLaunchFragment, startedConversationOf } from "./replyStream.js";
 import { bindConvexConnectionState } from "./convexConnectionState.js";
+import { shouldPollCommands } from "./commandPoll.js";
 import { CursorWatcher, type CursorSessionEvent, cursorWatcherDecision, probeCursorAccess, defaultCursorPath } from "./cursorWatcher.js";
 import { buildDisclaimShellPrefix } from "./disclaim.js";
 import { resolveCastInvocation } from "./castInvocation.js";
@@ -4057,6 +4058,11 @@ async function executeCommandBatch(
 
 
 let daemonCommandPollInFlight = false;
+// What the command poll asks before calling the server (commandPoll.ts): the
+// socket as the connection listener last saw it, and whether the command
+// subscription is attached. Both start false, so a booting daemon polls.
+let convexSocketConnected = false;
+let commandSubscriptionLive = false;
 
 // The outage clock feeds self-heal, which restarts the daemon. A failure it
 // counts must be visible in the log: on 2026-09-15 the poll failed silently for
@@ -31837,7 +31843,10 @@ async function main(): Promise<void> {
   try {
     bindConvexConnectionState(syncService.getSubscriptionClient(), {
       saveConnected: (connected) => saveDaemonState({ connected }),
-      onChange: (connected) => log(`Convex WebSocket ${connected ? "connected" : "disconnected"}`),
+      onChange: (connected) => {
+        convexSocketConnected = connected;
+        log(`Convex WebSocket ${connected ? "connected" : "disconnected"}`);
+      },
       onRestored: () => {
         retryQueueRef?.notifyConnectionRestored();
         sendHeartbeat().catch(() => {});
@@ -31922,6 +31931,7 @@ async function main(): Promise<void> {
   checkSourceChanged().catch(() => {});
 
   setInterval(() => {
+    if (!shouldPollCommands({ socketConnected: convexSocketConnected, commandSubscriptionLive })) return;
     pollDaemonCommands().catch(() => {});
   }, 10_000);
 
@@ -35127,12 +35137,14 @@ async function main(): Promise<void> {
         },
         makeSubscriptionErrorHandler(
           "Command",
-          () => { if (commandUnsubscribe) { commandUnsubscribe(); commandUnsubscribe = null; } },
+          () => { commandSubscriptionLive = false; if (commandUnsubscribe) { commandUnsubscribe(); commandUnsubscribe = null; } },
           () => setupCommandSubscription(),
         ),
       );
+      commandSubscriptionLive = true;
       log("Command subscription established successfully");
     } catch (err) {
+      commandSubscriptionLive = false;
       const error = err instanceof Error ? err : new Error(String(err));
       logError("Command subscription error", error);
       if (commandUnsubscribe) {

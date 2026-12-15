@@ -400,11 +400,29 @@ export function sameHeartbeatValue(a: unknown, b: unknown): boolean {
 // seconds at least, because beats are 30s apart.
 const INPUT_AT_TOLERANCE_MS = 5 * 1000;
 
+// The sync queue and loop load as the daemon measures them on each beat. Two of
+// them are ages (oldest_pending_ms, sync_no_progress_ms) and the counts move
+// with every message a busy machine syncs, so compared exactly they made every
+// beat and every 10s command poll a device write: 4 writes a second across the
+// fleet on 2026-12-15, each re-running every subscription that reads devices.
+// They follow the user doc's rule instead: a flip between zero and non-zero
+// (a queue that just backed up or drained, a loop that just started or stopped
+// freezing) writes at once, and the rest refreshes on the 45s throttle.
+const DEVICE_VOLATILE_HEALTH_FIELDS = new Set([
+  "pending_sync_count",
+  "oldest_pending_ms",
+  "pending_sync_messages",
+  "pending_sync_conversations",
+  "sync_no_progress_ms",
+  "loop_freeze_ms",
+]);
+
 /**
  * Does this beat say anything the stored device row does not already say?
  * Ignores the two timestamps the server derives from `now`: last_seen is the
  * value being throttled, and last_input_at is compared with a tolerance that
- * absorbs measurement drift but not real input.
+ * absorbs measurement drift but not real input. The volatile health fields
+ * count only when they cross zero.
  */
 export function deviceBeatChanged(
   existing: Record<string, any>,
@@ -415,6 +433,11 @@ export function deviceBeatChanged(
     if (k === "last_input_at") {
       const prev = existing.last_input_at;
       return typeof prev !== "number" || Math.abs((val as number) - prev) >= INPUT_AT_TOLERANCE_MS;
+    }
+    if (DEVICE_VOLATILE_HEALTH_FIELDS.has(k)) {
+      const prev = existing[k];
+      if (typeof prev !== "number") return true;
+      return (prev === 0) !== (val === 0);
     }
     return !sameHeartbeatValue(existing[k], val);
   });
