@@ -57,11 +57,12 @@ export class ClaudeProfileUnavailableError extends UndeliverableMessageError {
 }
 
 /** The server could not say whether the conversation has a profile, and this
- *  machine has no record of it. Not terminal: the message stays queued and the
- *  delivery is tried again, so the session never runs on the default account. */
+ *  machine has no record of it. Not terminal for a message (it stays queued and
+ *  the delivery is tried again), and a command that cannot wait reports it. The
+ *  session never runs on the default account meanwhile. */
 export class ClaudeProfileLookupError extends Error {
   constructor() {
-    super("Could not read the session's Claude provider profile from the server. Retrying.");
+    super("Could not read this session's Claude provider profile from the server. Check the connection and try again.");
     this.name = "ClaudeProfileLookupError";
   }
 }
@@ -74,7 +75,9 @@ const INHERITED_ACCOUNT_ENV = [...STORE_OUTRANKING_ENV, "CLAUDE_SECURESTORAGE_CO
 const MEMO_FILE = "claude-profile-sessions.json";
 const MEMO_LIMIT = 500;
 
-function readMemo(): Record<string, ClaudeProfileChoice> {
+/** What this machine last heard the server say per conversation: its profile,
+ *  or null for none. Absent means never asked. */
+function readMemo(): Record<string, ClaudeProfileChoice | null> {
   try {
     const parsed = JSON.parse(fs.readFileSync(path.join(defaultConfigDir(), MEMO_FILE), "utf8"));
     return parsed && typeof parsed === "object" ? parsed : {};
@@ -83,9 +86,14 @@ function readMemo(): Record<string, ClaudeProfileChoice> {
   }
 }
 
-function remember(conversationId: string, choice: ClaudeProfileChoice): void {
-  const { [conversationId]: _old, ...rest } = readMemo();
-  const entries = [...Object.entries(rest), [conversationId, choice] as const].slice(-MEMO_LIMIT);
+/** Written only when the entry changes, so a steady state writes nothing. */
+function remember(conversationId: string, choice: ClaudeProfileChoice | null): void {
+  const memo = readMemo();
+  const { [conversationId]: old, ...rest } = memo;
+  const next = choice && { id: choice.id, ...(choice.model ? { model: choice.model } : {}) };
+  if (old !== undefined && JSON.stringify(old) === JSON.stringify(next)) return;
+  const entries = [...Object.entries(rest), [conversationId, next] as const].slice(-MEMO_LIMIT);
+  fs.mkdirSync(defaultConfigDir(), { recursive: true });
   atomicWriteFile(path.join(defaultConfigDir(), MEMO_FILE), JSON.stringify(Object.fromEntries(entries)), { mode: 0o600 });
 }
 
@@ -94,29 +102,39 @@ function remember(conversationId: string, choice: ClaudeProfileChoice): void {
 const unprofiled = new WeakMap<object, Set<string>>();
 
 /** The profile a conversation runs under, or null. The server row is the
- *  record. This machine's memo covers only a row it could not read, and with
- *  no memo a failed read throws ClaudeProfileLookupError: it never turns a
- *  profile session into a default account one. */
-export async function conversationClaudeProfile(server: ClaudeProfileServer, conversationId: string | undefined): Promise<ClaudeProfileChoice | null> {
+ *  record, and each answer it gives is kept in the memo (profile or none). A
+ *  row that cannot be read falls back to a cached or remembered answer, and
+ *  with none throws ClaudeProfileLookupError: a failed read (an expired login
+ *  included) never turns a profile session into a default account one, and
+ *  never stops a session known to have no profile. */
+export async function conversationClaudeProfile(
+  server: ClaudeProfileServer,
+  conversationId: string | undefined,
+  /** The row a caller already read: null when the server has none, undefined
+   *  (or left out) when it could not be read, which asks again. */
+  known?: ClaudeProfileRow | null,
+): Promise<ClaudeProfileChoice | null> {
   if (!conversationId || (server && unprofiled.get(server)?.has(conversationId))) return null;
-  let row: ClaudeProfileRow | null = null;
+  const memo = readMemo()[conversationId];
+  // Remembered as having none: no read to confirm it. Any row a resume reads overwrites it.
+  if (known === undefined && memo === null) return null;
+  let row: ClaudeProfileRow | null = known ?? null;
   let failed = false;
-  if (server?.getProjectInfo) {
+  if (known === undefined && server?.getProjectInfo) {
     try {
       row = await server.getProjectInfo(conversationId, { strict: true });
-    } catch (err) {
-      if (err instanceof Error && err.name === "AuthExpiredError") throw err;
+    } catch {
       failed = true;
     }
   }
   if (!row) {
-    const memo = readMemo()[conversationId];
     if (memo || !failed) return memo ?? null;
     throw new ClaudeProfileLookupError();
   }
-  if (row.claude_profile) return { id: row.claude_profile, model: row.claude_profile_model ?? undefined };
-  const known = unprofiled.get(server!) ?? new Set<string>();
-  unprofiled.set(server!, known.add(conversationId));
+  const answer = row.claude_profile ? { id: row.claude_profile, model: row.claude_profile_model ?? undefined } : null;
+  remember(conversationId, answer);
+  if (answer) return answer;
+  if (server) unprofiled.set(server, (unprofiled.get(server) ?? new Set<string>()).add(conversationId));
   return null;
 }
 
@@ -173,14 +191,15 @@ async function installProfileHooks(): Promise<void> {
  *  when it has none. Reads only: no env file, hooks, watcher or memo, so a
  *  check that starts nothing leaves nothing behind. `requested` is what a
  *  start command carried (null when it named none), and is left out to ask
- *  the conversation. A profile that is not here is reported on the session
+ *  the conversation (with the row the caller already read, as `known`). A profile that is not here is reported on the session
  *  and thrown. */
 export async function resolveClaudeProfile(
   server: ClaudeProfileServer,
   conversationId: string | undefined,
   requested?: ClaudeProfileChoice | null,
+  known?: ClaudeProfileRow | null,
 ): Promise<ResolvedClaudeProfile | null> {
-  const choice = requested !== undefined ? requested : await conversationClaudeProfile(server, conversationId);
+  const choice = requested !== undefined ? requested : await conversationClaudeProfile(server, conversationId, known);
   if (!choice) return null;
   try {
     return await findClaudeProfile(choice);
@@ -196,8 +215,9 @@ export async function claudeProfileLaunchFor(
   server: ClaudeProfileServer,
   conversationId: string | undefined,
   requested?: ClaudeProfileChoice | null,
+  known?: ClaudeProfileRow | null,
 ): Promise<ClaudeProfileLaunch | null> {
-  const profile = await resolveClaudeProfile(server, conversationId, requested);
+  const profile = await resolveClaudeProfile(server, conversationId, requested, known);
   if (!profile) return null;
   const launch = await prepareClaudeProfileLaunch(profile);
   if (conversationId) remember(conversationId, { id: profile.id, model: profile.model });

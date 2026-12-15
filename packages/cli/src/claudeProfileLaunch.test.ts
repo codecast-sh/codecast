@@ -189,12 +189,37 @@ describe("a profile's transcripts", () => {
 });
 
 describe("which profile a conversation has", () => {
-  test("none: nothing is read from disk, written or reported", async () => {
+  const memoFile = () => path.join(home, ".codecast", "claude-profile-sessions.json");
+
+  test("none: nothing is launched or reported, and the answer is remembered", async () => {
     const svc = server({});
     expect(await claudeProfileLaunchFor(svc, "conv1")).toBeNull();
     expect(await claudeProfileProblem(svc, "conv1")).toBeUndefined();
-    expect(fs.existsSync(path.join(home, ".codecast"))).toBe(false);
+    expect(fs.existsSync(path.join(home, ".codecast", "claude-profile-claude-go.sh"))).toBe(false);
+    expect(JSON.parse(fs.readFileSync(memoFile(), "utf8"))).toEqual({ conv1: null });
     expect(svc.sent).toEqual([]);
+  });
+
+  test("a session known to have none resumes when the row cannot be read, even after a restart", async () => {
+    await conversationClaudeProfile(server({}), "conv1");
+    const down: ClaudeProfileServer = { getProjectInfo: async () => { throw new Error("offline"); } };
+    // A new daemon: nothing cached in memory, only the memo.
+    expect(await conversationClaudeProfile(down, "conv1")).toBeNull();
+    const expired = new Error("expired");
+    expired.name = "AuthExpiredError";
+    expect(await conversationClaudeProfile({ getProjectInfo: async () => { throw expired; } }, "conv1")).toBeNull();
+    // The in-memory answer holds too, with no memo at all.
+    const asked = server({});
+    await conversationClaudeProfile(asked, "conv2");
+    fs.rmSync(memoFile());
+    expect(await conversationClaudeProfile(asked, "conv2")).toBeNull();
+    expect(asked.reads()).toBe(1);
+  });
+
+  test("a later answer from the server replaces the remembered one", async () => {
+    await conversationClaudeProfile(server({}), "conv1");
+    expect(await conversationClaudeProfile(server({ claude_profile: "claude-go" }), "conv1", { claude_profile: "claude-go" })).toEqual({ id: "claude-go", model: undefined });
+    expect(JSON.parse(fs.readFileSync(memoFile(), "utf8"))).toEqual({ conv1: { id: "claude-go" } });
   });
 
   test("a start command that names none does not ask the server", async () => {
@@ -221,12 +246,18 @@ describe("which profile a conversation has", () => {
     await expect(claudeProfileLaunchFor(down, "other")).rejects.toBeInstanceOf(ClaudeProfileLookupError);
   });
 
-  test("an expired login is not taken for a failed read", async () => {
+  test("an expired login is a failed read: the memo answers, else it is retryable", async () => {
     const expired = new Error("expired");
     expired.name = "AuthExpiredError";
     const down: ClaudeProfileServer = { getProjectInfo: async () => { throw expired; } };
     await claudeProfileLaunchFor(server(null), "conv1", { id: "claude-go" });
-    expect(await conversationClaudeProfile(down, "conv1").catch((e) => e)).toBe(expired);
+    expect(await conversationClaudeProfile(down, "conv1")).toEqual({ id: "claude-go" });
+    await expect(conversationClaudeProfile(down, "other")).rejects.toBeInstanceOf(ClaudeProfileLookupError);
+  });
+
+  test("the lookup error tells the person to try again, and never says it retries", () => {
+    expect(new ClaudeProfileLookupError().message).toContain("try again");
+    expect(new ClaudeProfileLookupError().message).not.toContain("Retrying");
   });
 
   test("the server's read is strict, so a failure reaches the lookup", async () => {
@@ -310,14 +341,25 @@ describe("the harness changes a profile launch uploads", () => {
 describe("a check that starts nothing", () => {
   const settingsBefore = () => fs.readFileSync(path.join(profileDir, "settings.json"), "utf8");
 
-  test("writes no env file, memo or hooks", async () => {
+  test("writes no env file or hooks, and the memo only when the answer changed", async () => {
     const before = settingsBefore();
+    const memo = path.join(home, ".codecast", "claude-profile-sessions.json");
     const svc = server({ claude_profile: "claude-go" });
     expect(await claudeProfileProblem(svc, "conv1")).toBeUndefined();
+    // What a restart whose build then cannot read the row relies on.
+    expect(JSON.parse(fs.readFileSync(memo, "utf8"))).toEqual({ conv1: { id: "claude-go" } });
+    const written = fs.statSync(memo).ino;
     expect(await claudeProfileProjectsDir(svc, "conv1")).toBe(path.join(profileDir, "projects"));
     expect((await resolveClaudeProfile(svc, "conv1"))?.dir).toBe(profileDir);
-    expect(fs.existsSync(path.join(home, ".codecast"))).toBe(false);
+    expect(fs.statSync(memo).ino).toBe(written);
+    expect(fs.readdirSync(path.join(home, ".codecast")).filter((f) => f.endsWith(".sh"))).toEqual([]);
     expect(settingsBefore()).toBe(before);
+  });
+
+  test("a restart's check lets the build run on the memo when the row cannot be read", async () => {
+    await claudeProfileProblem(server({ claude_profile: "claude-go", claude_profile_model: "glm-5.4" }), "conv1");
+    const down: ClaudeProfileServer = { getProjectInfo: async () => { throw new Error("offline"); } };
+    expect((await claudeProfileLaunchFor(down, "conv1"))?.model).toBe("glm-5.4");
   });
 
   test("a launch still writes them", async () => {
@@ -372,6 +414,22 @@ describe("cast resume and cast fork --resume", () => {
     fs.writeFileSync(path.join(home, ".codecast", "conversations.json"), JSON.stringify({ [SESSION]: "conv1" }));
     expect(await foregroundClaudeProfile(null, SESSION, undefined, server({ claude_profile: "claude-go" }))).not.toBeNull();
     expect(await foregroundClaudeProfile(null, "unmapped", undefined, server({ claude_profile: "claude-go" }))).toBeNull();
+  });
+
+  test("stop with a one-line error when the server cannot be read and nothing is remembered", async () => {
+    const exit = process.exit;
+    const error = console.error;
+    const said: string[] = [];
+    process.exit = ((code: number) => { throw new Error(`exit ${code}`); }) as never;
+    console.error = (line: string) => { said.push(line); };
+    try {
+      const down: ClaudeProfileServer = { getProjectInfo: async () => { throw new Error("offline"); } };
+      await expect(foregroundClaudeProfile(null, SESSION, "conv9", down)).rejects.toThrow("exit 1");
+    } finally {
+      process.exit = exit;
+      console.error = error;
+    }
+    expect(said).toEqual([new ClaudeProfileLookupError().message]);
   });
 
   test("stop, rather than use the default account, when the profile is gone", async () => {
@@ -487,13 +545,46 @@ describe("resuming", () => {
     expect(svc.sent).toHaveLength(1);
   });
 
+  test("reads the conversation row once, for the profile, the effort and the account", async () => {
+    const file = write(path.join(home, ".claude", "projects"));
+    const svc = server({});
+    setSyncServiceForTests(svc as never);
+    await resume(file);
+    expect(svc.reads()).toBe(1);
+    // The row a profile session reads is that same one.
+    const profiled = server({ claude_profile: "claude-go" });
+    setSyncServiceForTests(profiled as never);
+    await resume(write(path.join(profileDir, "projects")));
+    expect(profiled.reads()).toBe(1);
+  });
+
+  test("a failed read of the row is asked again for the profile, not taken for none", async () => {
+    const file = write(path.join(home, ".claude", "projects"));
+    let reads = 0;
+    const svc = { ...server({}), getProjectInfo: async () => { reads++; throw new Error("offline"); } };
+    setSyncServiceForTests(svc as never);
+    await expect(resume(file)).rejects.toThrow(ClaudeProfileLookupError);
+    expect(reads).toBe(2);
+  });
+
   test("a session without a profile gets no config dir", async () => {
     const file = write(path.join(home, ".claude", "projects"));
     setSyncServiceForTests(server({}) as never);
     const built = await resume(file);
     expect(built.resumeAccountPrefix).not.toContain("claude-profile");
     expect(run(built.resumeAccountPrefix, 'echo "dir=$CLAUDE_CONFIG_DIR"').stdout.trim()).toBe("dir=");
-    expect(fs.existsSync(path.join(home, ".codecast", "claude-profile-sessions.json"))).toBe(false);
+    expect(fs.existsSync(path.join(home, ".codecast", "claude-profile-launch.sh"))).toBe(false);
+  });
+
+  test("a profile-less session resumes when the row cannot be read and it is known to have none", async () => {
+    const file = write(path.join(home, ".claude", "projects"));
+    setSyncServiceForTests(server({}) as never);
+    await resume(file);
+    // A new daemon: the memo only.
+    let reads = 0;
+    setSyncServiceForTests({ ...server({}), getProjectInfo: async () => { reads++; throw new Error("offline"); } } as never);
+    expect((await resume(file)).resumeAccountPrefix).not.toContain("claude-profile");
+    expect(reads).toBe(1);
   });
 });
 
@@ -519,7 +610,12 @@ describe("every daemon launch site goes through the profile", () => {
   });
 
   test("blank launches and every transcript the daemon writes use it", () => {
-    expect(functionBlock(source, "blankLaunchAccount").text).toContain("claudeProfileLaunchFor(syncServiceRef, conversationId)");
+    const blank = functionBlock(source, "blankLaunchAccount").text;
+    // The profile answer comes from the cache or memo first, then the pin as before: one row read, only when the pin is missing.
+    expect(blank).toContain("claudeProfileLaunchFor(syncServiceRef, conversationId)");
+    expect(blank.match(/getProjectInfo\(/g)).toHaveLength(1);
+    expect(blank.indexOf("pinForResume(")).toBeLessThan(blank.indexOf("getProjectInfo("));
+    expect(blank).toContain("resumePin ?? (await syncServiceRef.getProjectInfo(conversationId)");
     const writes = source.split("\n").filter((line) => line.includes("writeClaudeCodeSession("));
     expect(writes.length).toBeGreaterThan(0);
     for (const line of writes) expect(line).toContain("claudeProfileProjectsDir(syncServiceRef, ");

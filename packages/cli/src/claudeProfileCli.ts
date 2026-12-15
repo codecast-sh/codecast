@@ -2,7 +2,7 @@
 // --resume` run claude under the session's provider profile, as the daemon
 // does, or not at all. Loaded on demand by index.ts.
 
-import { claudeProfileLaunchFor, claudeProfileModelFlag, ClaudeProfileUnavailableError, type ClaudeProfileServer } from "./claudeProfileLaunch.js";
+import { claudeProfileLaunchFor, claudeProfileModelFlag, ClaudeProfileLookupError, ClaudeProfileUnavailableError, type ClaudeProfileServer } from "./claudeProfileLaunch.js";
 import type { Config } from "./config/types.js";
 import { readLocalConversationMap } from "./localConversationMap.js";
 import { SyncService } from "./syncService.js";
@@ -35,7 +35,7 @@ export async function foregroundClaudeProfile(
       modelFlag: (jsonlPath, extraFlags) => claudeProfileModelFlag(jsonlPath, launch.model, extraFlags),
     };
   } catch (err) {
-    if (!(err instanceof ClaudeProfileUnavailableError)) throw err;
+    if (!(err instanceof ClaudeProfileUnavailableError || err instanceof ClaudeProfileLookupError)) throw err;
     console.error(err.message);
     process.exit(1);
   }

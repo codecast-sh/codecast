@@ -26570,7 +26570,13 @@ export async function buildClaudeResumeCommand(a: {
   );
   let resumeId = sessionId;
   let resumeJsonlPath = jsonlPath;
-  const profile = await claudeProfileLaunchFor(syncServiceRef, conversationId); // before the relocation: the transcript belongs in the profile dir
+  // One row read serves the profile, the effort fallback and the per-session
+  // account. The account has no transcript echo at all — CLAUDE_CODE_OAUTH_TOKEN
+  // is read at process start — so without this a restart lands the session on
+  // the keychain login (verified 2026-09-01: `/status` flips from
+  // "Auth token: CLAUDE_CODE_OAUTH_TOKEN" to "Login method: Claude Max account").
+  const convInfo = conversationId && syncServiceRef ? await syncServiceRef.getProjectInfo(conversationId, { strict: true }).catch(() => undefined) : null;
+  const profile = await claudeProfileLaunchFor(syncServiceRef, conversationId, undefined, convInfo); // before the relocation: the transcript belongs in the profile dir
   try {
     const rewrite = rewriteSubagentJsonlToUuid(sessionId, jsonlPath);
     if (rewrite.rewrote) {
@@ -26624,14 +26630,6 @@ export async function buildClaudeResumeCommand(a: {
   // (a session launched with --effort that never switched in-session leaves
   // no transcript trace, so without this a restart silently drops it).
   let effortFlag = resumeEffortFlagFromFile(resumeJsonlPath, extraFlags);
-  // One row read serves both fallbacks: effort (above) and the per-session
-  // account. The account has no transcript echo at all — CLAUDE_CODE_OAUTH_TOKEN
-  // is read at process start — so without this a restart lands the session on
-  // the keychain login (verified 2026-09-01: `/status` flips from
-  // "Auth token: CLAUDE_CODE_OAUTH_TOKEN" to "Login method: Claude Max account").
-  const convInfo = conversationId && syncServiceRef
-    ? await syncServiceRef.getProjectInfo(conversationId).catch(() => null)
-    : null;
   if (!effortFlag && !/(^|\s)--effort(\s|=)/.test(extraFlags)) {
     const convEffort = convInfo?.effort;
     if (convEffort && /^[a-z]+$/.test(convEffort)) effortFlag = ` --effort ${convEffort}`;
