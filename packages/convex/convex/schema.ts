@@ -251,6 +251,12 @@ export default defineSchema({
     // CallKit even when the app is killed; sent DIRECTLY to APNs (the Expo push
     // service has no VoIP channel). Cleared when APNs reports it unregistered.
     voip_push_token: v.optional(v.string()),
+    // Handoff to Device (phoneHandoff.ts): the session this account's phone
+    // opens the next time it comes to the front, cleared once it does.
+    phone_handoff: v.optional(v.object({
+      conversation_id: v.id("conversations"),
+      at: v.number(),
+    })),
     notifications_enabled: v.optional(v.boolean()),
     // Opt-in: widen push presence from "active in Codecast" to "active anywhere
     // on this Mac". Off, only the web/Electron client reports presence, so
