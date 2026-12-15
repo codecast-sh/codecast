@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { parseWorkflowSource } from "./parser";
 import { PRESENTER_BASE, presentsDecision, stationBrief } from "./runner";
 import { stationSubagents } from "./nodePrompt";
+import { repoAddendum } from "../decideCheck";
 import { validateWorkflow } from "./parser";
 import { foldFlow } from "@codecast/shared/contracts/flowPool";
 import { flowNodeOf, edgesOf } from "./flowGraphIn";
@@ -47,9 +49,43 @@ describe("the base presenter", () => {
     expect(PRESENTER_BASE).toContain("cast decide");
     expect(PRESENTER_BASE).not.toMatch(/Acme|AgentWatch|codecast's line/);
     expect(PRESENTER_BASE).not.toContain("\u2014");
-    expect(PRESENTER_BASE.split(/\s+/).length).toBeLessThan(1100);
+    expect(PRESENTER_BASE.split(/\s+/).length).toBeLessThan(1400);
     // The base reads no run variables: a line's addendum names its own record.
     expect(PRESENTER_BASE).not.toMatch(/\$[a-z_]+/);
+  });
+
+  test("it asks whether a person is needed before anything else, and every decision carries a page", () => {
+    const first = PRESENTER_BASE.indexOf("## ", PRESENTER_BASE.indexOf("\n"));
+    expect(PRESENTER_BASE.slice(first)).toStartWith("## Whether to ask at all");
+    expect(PRESENTER_BASE).toContain("post nothing");
+    expect(PRESENTER_BASE).toContain("Every decision has a page.");
+    expect(PRESENTER_BASE).not.toContain("decision with no page");
+  });
+
+  test("a repository's addendum is read after the base and before the line's own words", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cast-presenter-"));
+    Bun.spawnSync(["git", "init", "-q", root]);
+    fs.mkdirSync(path.join(root, ".codecast"));
+    fs.writeFileSync(path.join(root, ".codecast", "presenter.md"), "Policy wording goes to its owner.\n");
+    const nested = path.join(root, "a", "b");
+    fs.mkdirSync(nested, { recursive: true });
+    const cwd = process.cwd();
+    try {
+      expect(repoAddendum(nested)).toBe("Policy wording goes to its owner.");
+      process.chdir(nested);
+      const asked = graphWith(", asker=present");
+      const brief = stationBrief(asked.nodes.get("present")!, asked, { task_id: "ct-7" });
+      expect(brief.indexOf("# This team's addendum (.codecast/presenter.md)\n\nPolicy wording goes to its owner.")).toBeGreaterThan(brief.indexOf(PRESENTER_BASE));
+      const graph = withPresenter();
+      const [p] = stationSubagents(graph.nodes.get("build")!, graph, { task_id: "ct-7" });
+      const addendum = p.prompt.indexOf("# This team's addendum");
+      expect(addendum).toBeGreaterThan(p.prompt.indexOf(PRESENTER_BASE));
+      expect(p.prompt.indexOf("# This line")).toBeGreaterThan(addendum);
+    } finally {
+      process.chdir(cwd);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+    expect(repoAddendum(os.tmpdir())).toBe(null);
   });
 
   test("the shipped templates get it from the runner: no template inlines a copy of it", () => {

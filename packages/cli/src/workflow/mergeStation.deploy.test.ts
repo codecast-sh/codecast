@@ -89,6 +89,30 @@ describe("cast flow merge: before-merge steps", () => {
     } finally { s.done(); }
   }, T);
 
+  test("a step that leaves tracked files changed in the scratch tree does not stop the next round's rebase when main moves under it", async () => {
+    const s = setup();
+    try {
+      s.profile("deploy");
+      const head = s.branch("api/route.ts", "export {}\n");
+      s.ci(head);
+      const from: string[] = [];
+      const r = await s.run({
+        runStep: async (_cmd, cwd) => {
+          from.push(s.git(cwd, "rev-parse", "HEAD"));
+          // A deploy that rewrites generated files it does not commit (convex codegen, say).
+          writeFileSync(join(cwd, "api/route.ts"), "export const generated = true\n");
+          if (from.length === 1) s.advanceMain("api/other.ts", "export const other = 1\n");
+          return { code: 0, output: "" };
+        },
+      });
+      expect(r.code).toBe(0);
+      expect(from).toHaveLength(2);
+      expect(r.line).toBe(s.originMain());
+      // What landed is the change as committed, never what the step left in the tree.
+      expect(s.git(s.work, "show", `${r.line}:api/route.ts`)).toBe("export {}");
+    } finally { s.done(); }
+  }, T);
+
   test("main moving under the step's paths between the last check and the squash: the step runs again from main as it is after the merge", async () => {
     const s = setup({ advance: { file: "api/racing.ts", text: "export const racing = 1\n" }, after: { file: "later.txt", text: "later\n" } });
     try {

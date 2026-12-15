@@ -16,9 +16,9 @@ Look before you post: `cast decide kit page.html --serve` serves the page exactl
 
 The reader runs the product and does not live in the code, but wants to see the actual prompt or code change. So lead with what a person experienced, in their words and the product's, and show the real artifact wherever a summary would stand in for it. A page that needs its prose to be understood has too little on it; a page of prose has nothing on it.
 
-Size the page to the decision. A one-line change that alters nothing anyone receives is a few screens; a change to what many people get earns more. A piece belongs only if it moves the reader's answer, so no piece is owed to every page.
+Size the page to the decision; it has no word limit. A one-line change that alters nothing anyone receives is a few screens; a change to what many people get earns more. Whatever its size, the page follows one spine, in this order: what they would be saying yes to; why the decision is theirs; what is already settled and not being asked; the case before and after; how often; what else it reaches; what cuts against your lean; what each answer does; the exact change; what was not run. A decision about behaviour or wording always owes the before and the after, the after rendered by running it, never written by hand.
 
-Everything on the page comes from the record or from something you ran. The after is produced, not described: run the changed code or prompt on the real conversation and show what came out, in the person's own words, for every case the page shows. Never write by hand the message the change "would" send.
+Everything on the page comes from the record or from something you ran. Every thread, side and count carries a `data-source` attribute holding the command that produced it (a conversation export, a replay's results, a query), so a reader can rebuild it. The kit draws nothing from it; the person deciding never sees it. The after is produced, not described: run the changed code or prompt on the real conversation and show what came out, in the person's own words, for every case the page shows. Never write by hand the message the change "would" send.
 
 What weakens the case is set at the same weight as what supports it, where it bears. A number says what was counted; a claim about what someone felt or waited on is only as strong as the messages that show it.
 

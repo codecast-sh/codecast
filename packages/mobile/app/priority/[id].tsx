@@ -10,7 +10,8 @@
 // screen. The header's line, beside "‹ Priorities",
 // carries the owner's New session and the priority's ⋯ (Rename, the verbs for
 // where it stands, New session, Copy pri-N, Copy link, Share…); a sleeping one
-// says when it wakes under its title. Store-fed: priorities.show feeds priorityDetails (web
+// says when it wakes under its title, an evaluating one when its session next
+// checks its goal ("Evaluating · check in 2d"). Store-fed: priorities.show feeds priorityDetails (web
 // hooks/usePriorityDetail), which holds the full items where the list row's
 // are partial; the workspace list's row paints until the detail lands, and
 // the store's task rows are laid over it (web lib/priorityDetail). The model
@@ -29,7 +30,7 @@ import { useWorkspaceCollection } from '@codecast/web/hooks/useWorkspaceCollecti
 import { usePriorityModel } from '@codecast/web/hooks/usePriorityModels';
 import { LIST_DAYS, finishedSessions, leftoverModel, lastDays, localDayKey } from '@codecast/web/lib/priorityList';
 import { prioritySig } from '@codecast/web/lib/priorities';
-import { rowBadge } from '@/lib/prioritiesList';
+import { evaluatingBadge, rowBadge } from '@/lib/prioritiesList';
 import { usePriorityDetail, useSyncPriorityDetail } from '@codecast/web/hooks/usePriorityDetail';
 import type { PriorityView } from '@codecast/web/lib/priorityDetail';
 import { ObjectHeader, ObjectMissing, SectionLabel, objectStyles } from '@/components/objects/ObjectParts';
@@ -88,7 +89,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
   const own = useCallback<OwnOf>((r) => effectivePriorityOrder(listed.filter((x) => x.mine && x.workspace === r.workspace && x.status === 'active')), [listed]);
   const menu = priorityMenuSheet(row, own, undefined, finishedSessions(row.status === 'done' ? leftoverModel(model) : model)).items.filter((i) => i.label !== 'Copy link');
   const pending = row.correction_pending;
-  const badge = rowBadge(row, now);
+  const badge = rowBadge(row, now) ?? evaluatingBadge(row, now);
 
   return (
     <>

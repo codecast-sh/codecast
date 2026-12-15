@@ -53,7 +53,7 @@ test("only Run on a run card, or Approve on an Ask first card, is a person's act
   expect(approvesPersonsAct(run, 0)).toBe(true);
   expect(approvesPersonsAct({ options: RUN_OPTIONS }, 0)).toBe(false);
   expect(approvesPersonsAct({ category: "access", options: [{ label: APPROVE_FOR_SESSION }] }, 0)).toBe(true);
-  expect(approveNeedsPresence(run, 0)).toBe(true);
+  expect(approveNeedsPresence(run, 0)).toBe(false);
   expect(approveNeedsPresence({ category: "access", options: [{ label: APPROVE_FOR_SESSION }] }, 0)).toBe(false);
   expect(approveNeedsPresence({ category: "access", touch_id: true, options: [{ label: APPROVE_FOR_SESSION }] }, 0)).toBe(true);
 });

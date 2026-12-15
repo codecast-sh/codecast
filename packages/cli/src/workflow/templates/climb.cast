@@ -39,8 +39,9 @@
 //             change line, carrying its predicted effect and the evidence
 //   filed     the computed record on that task; the line takes it from there
 //   promote   experiment mode: the survivor as a task with a predicted effect,
-//             and the question proposing a holdout sized by the metric's MDE
-//   evidence  the computed summary: the decision's document and a comment on the task
+//             and the decision it presents, proposing a holdout sized by the
+//             metric's MDE, its page carrying the computed summary
+//   evidence  the computed summary as a comment on the task
 //   decide    nothing goes to production without the answer; Approve and Drop
 //             act only on the task `cast climb promote` recorded
 //   record    the summary on the goal: tried, separated, overfit, cost
@@ -91,14 +92,14 @@ $sum\" -t progress >/dev/null; cast climb outcome --dir \"$d\" \"Filed for the p
 
   promote [label="Promote", backend=session, agent=claude, max_visits=3, prompt="@climb/promote.md"]
 
-  // What the climb measured, computed from the filed runs: the decision's document, so the person answers from it, not from Promote's words alone.
+  // What the climb measured, computed from the filed runs, on the task: the record beside the decision Promote posted.
   evidence [label="Evidence", shape=parallelogram, timeout=600,
-    script="why=$promote.json.why; sum=$(cast climb status --dir \"$run_dir/climb\" --summary); printf '%s\\n\\nPromote recommends: %s\\n' \"$sum\" \"$why\"; cast task comment $task_id \"What the climb measured (computed from its filed runs):
+    script="sum=$(cast climb status --dir \"$run_dir/climb\" --summary); cast task comment $task_id \"What the climb measured (computed from its filed runs):
 $sum\" -t progress >/dev/null; exit 0"]
 
-  decide [label="Decide", shape=hexagon, category=review,
-    prompt="$promote.json.question",
-    doc="$evidence.output"]
+  // Promote presents the decision from its own session (asker=): the gate adopts the card it posted.
+  decide [label="Decide", shape=hexagon, category=review, asker=promote,
+    prompt="$promote.json.question"]
 
   approve [label="Approve", shape=parallelogram, timeout=120,
     script="t=$(cast climb status --dir \"$run_dir/climb\" --field task); note=$human_message; cast climb outcome --dir \"$run_dir/climb\" \"Production experiment approved: $t.${note:+ $note}\"; [ -n \"$t\" ] && cast task update \"$t\" -s open && cast task comment \"$t\" \"Approved for a production experiment at the climb's decision.${note:+ $note}\" -t progress; exit 0"]

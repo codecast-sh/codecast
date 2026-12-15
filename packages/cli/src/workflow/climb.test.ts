@@ -103,15 +103,16 @@ describe("climb.cast", () => {
     expect(graph.nodes.get("frame")!.max_visits).toBe(2);
   });
 
-  test("one gate, asked by the run with the computed record: Start, Drop, or a note back to Promote", () => {
+  test("one gate, asked through Promote's own card: Start, Drop, or a note back to Promote", () => {
     const gates = [...graph.nodes.values()].filter((n) => n.type === "human");
-    // The run asks itself, with the computed record as the document: the person answers from the filed runs, not Promote's words alone.
-    expect(gates.map((g) => [g.id, g.asker])).toEqual([["decide", undefined]]);
-    expect(graph.nodes.get("decide")!.doc).toBe("$evidence.output");
+    // Promote presents the decision (asker=): its page carries the computed record, and the gate adopts its card.
+    expect(gates.map((g) => [g.id, g.asker])).toEqual([["decide", "promote"]]);
+    expect(graph.nodes.get("decide")!.doc).toBeUndefined();
     const opts = graph.edges.filter((e) => e.from === "decide").map((e) => ({ ...parseGateEdgeLabel(e.label ?? ""), to: e.to, condition: e.condition }));
     expect(opts.map((o) => `${o.key ?? ""}:${o.to}`)).toEqual(["S:approve", "D:drop", ":promote"]);
-    const payload = gatePayload(graph.nodes.get("decide")!, graph, { "promote.json": JSON.stringify({ question: "Run a 6-week holdout on lead-with-need?", task: "ct-9", why: "Held +0.06." }), "evidence.output": "Climb on in-9: cand-1 promoted.", run_dir: "/nonexistent" });
-    expect([payload.prompt, payload.doc_md]).toEqual(["Run a 6-week holdout on lead-with-need?", "Climb on in-9: cand-1 promoted."]);
+    const payload = gatePayload(graph.nodes.get("decide")!, graph, { "promote.json": JSON.stringify({ question: "Run a 6-week holdout on lead-with-need?", task: "ct-9", why: "Held +0.06." }), run_dir: "/nonexistent" });
+    expect(payload.prompt).toBe("Run a 6-week holdout on lead-with-need?");
+    expect(payload.asker).toBe("promote");
   });
 });
 
@@ -195,9 +196,8 @@ exit 0
     expect(calls().some((c) => c[0] === "task")).toBe(false);
   });
 
-  test("evidence prints the computed summary for the gate's document, then Promote's case, and posts the summary on the climb's task", () => {
-    const out = run("evidence", { "promote.json.why": "Held +0.06 on 30 sealed cases." }, { FAKE_SUMMARY: "Climb on in-9: cand-1 promoted." });
-    expect(out.out).toBe("Climb on in-9: cand-1 promoted.\n\nPromote recommends: Held +0.06 on 30 sealed cases.\n");
+  test("evidence posts the computed summary on the climb's task", () => {
+    run("evidence", {}, { FAKE_SUMMARY: "Climb on in-9: cand-1 promoted." });
     expect(calls().at(-1)).toEqual(["task", "comment", "ct-1", "What the climb measured (computed from its filed runs):", "Climb on in-9: cand-1 promoted.", "-t", "progress"]);
   });
 });

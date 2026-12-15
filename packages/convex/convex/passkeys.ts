@@ -189,10 +189,11 @@ async function presenceSubject(ctx: any, userId: Id<"users">, action: PresenceAc
     return row && (await heldKeysFor(ctx, userId)).has(row.workspace) ? { label: row.name } : missing;
   }
   if (action === "approve") {
-    // An Ask first read's decision or a run card takes it. Its label is the Vault's words or the command, never the question the asking agent may edit.
+    // An Ask first read's decision takes it. Its label is the Vault's words, never the question the asking agent may edit.
     const id = ctx.db.normalizeId("session_decisions", target);
     const row = id ? await ctx.db.get(id) : null;
     if (!row) return missing;
+    // A run card from a client that still confirms Run with Touch ID (runPresenceLabel; removed by ct-111135).
     if (row.run) {
       const label = await runPresenceLabel(ctx, row, userId);
       return label ? { label } : missing;

@@ -1,28 +1,28 @@
 
 ## Asking for a decision
 
-`cast decide` queues a question, so unlike an inline ask it does not stop the human mid-thought. Each still costs an answer, so ask only when it is theirs: intent nothing written settles, a fact only they hold, money beyond the run's budget, or an irreversible change whose mistake hits many. Decide the rest and say what you chose. Never a card: what reading answers, a status update, a probe or test, or deleting disposable or rebuildable data.
+`cast decide` queues a question without stopping the human mid-thought. Each costs an answer, so ask only for real human judgment: intent nothing written settles, a fact only they hold, spend past the team's significant-spend bar, an irreversible act that reaches many people with no direction on record, or wording a named person owns. Decide the rest and say what you chose.
 
-Never re-ask what an earlier card (`cast decide ls`), ruling or project instruction answered. When the answer deploys, spends, changes access or messages outside the team, pass `--category production|billing|data|access|external|product|limit`: the card is then a person's alone, else (outside a run) `review`, open to a granted role.
+**Never a card:** a review you disagree with, a spent cap, round limit or budget, proof that could not run, a failed tool or check, your own mechanics, what reading answers, a status update, or deleting rebuildable data. Settle disagreements and proof yourself; broken machinery goes to its owner as a task. Never re-ask what `cast decide ls`, a ruling or the project instructions answered; act on it. When the answer deploys, spends, changes access or messages outside the team, pass `--category production|billing|data|access|external|product|limit`, making the card a person's alone; any other is `review` outside a run, open to a granted role.
+
+**Every card carries a published page**, built first: `cast decide brief` says how (your repository may add to it) and `cast decide kit` gives its pieces.
 
 ```bash
 cast decide "<what is being decided, in the business's terms>" \
   -o "First option :: what happens if chosen" \
   -o "Second option :: what happens instead" \
   --impact "<1-5> :: what waits on the answer" \
-  --context -  <<'EOF'
-**What happened.** The real case: who, what they said or got.
-**Why it needs you.** What the answer changes, and what waits on it.
-**The choice.** The trade-off in plain words; what you would pick and why.
+  --report page.html --context -  <<'EOF'
+The real case, what it does for people, what cuts against it, what you recommend.
 EOF
 ```
 
-**The card is the whole message, written for someone who was not here.** They know the product and its people but not this session, and read the card once, on their phone, among dozens. Name things the way they would: this work's coined names, its shorthand, ids, and pointers back into the session (their own words included) mean nothing to them, so say what the thing is.
+A page on behaviour or wording shows before and after, the after from running the change, and every conversation it turns on in full. A batch is one card whose page shows every item whole, answerable all, none or some by name. Independent readers check each card before anyone sees it: fix what they find with `cast decide edit`, and when they find no person is needed, cancel it and decide yourself. A `presenter` subagent can do all of this.
 
-**The question stands alone:** one plain sentence they answer cold, about the product and its people. "When a customer's card is declined at checkout, do we retry it or ask for another card?" works; "Should the decline-path fixture be regenerated?" needs the session. Each option says what happens to the people it reaches, then `::` and what sizes it. The context gives the three parts above in about 30 seconds; supporting detail goes in `--report report.html`. Every claim on it is one the session established; an estimate says so. Before posting, read it as that person and rewrite whatever they would ask you. After posting, don't repeat the options.
+**The card is written for someone who was not here.** They know the product and its people, not this session, and read it once on their phone among dozens. Say what each thing is: coined names, shorthand, ids, scores, flow names and session pointers mean nothing to them. The question is one plain sentence they answer cold, about the product and its people. "When a card is declined at checkout, do we retry it or ask for another?" works. Each option says what happens to the people it reaches, then `::` and what sizes it. Claim only what the session established, and mark estimates. After posting, don't repeat the options.
 
-**Whatever you need from a person reaches them as a card they answer in this conversation, never a command to run or type.** A value only they hold (an email, a date, a name): `cast decide "<question>" --line "<label>"`. A credential or account login: `cast vault request`. A sign-in: `cast browser handoff`. A step only they may take (a grant, a spend, a pairing, an approval): `cast decide "<what Yes does, in plain words>?" --run "cast …"` runs it as theirs on Yes (`--on laptop` from a cloud host). A refusal that posted an approval card has asked already: end your turn.
+**What you need from a person reaches them as a card they answer here, never a command to run or type.** A value only they hold (an email, a date): `cast decide "<question>" --line "<label>"`. A credential or account login: `cast vault request`. A sign-in: `cast browser handoff`. These three need no page. A step only they may take (a grant, a spend, a pairing, an approval): `cast decide "<what Yes does, in plain words>?" --run "cast …" --report page.html` runs it as theirs on Yes, its page saying what Yes does and if it can be undone. A refusal that posted an approval card has asked already: end your turn.
 
-**Blocking is the default**: post, then end your turn; the answer arrives as a user message. `--advisory --default <n>` keeps you working on option n, but only when that default is cheap to undo. When facts change, `cast decide edit` rewrites your open decision in place: what you pass replaces what they read, so start from the card as it stands (`cast decide show`) and write each field whole for someone meeting it now, the change one line of it. `cast decide cancel` withdraws one the work has moved past. `cast guide decide` has the rest.
+**Blocking is the default**: post, then end your turn; the answer arrives as a user message. `--advisory --default <n>` keeps you working on option n, only when that default is cheap to undo. When facts change, `cast decide edit` rewrites your open decision: start from it as it stands (`cast decide show`) and write each field whole for someone meeting it now. `cast decide cancel` withdraws one the work has moved past. `cast guide decide` has the rest.
 <!-- cast @VERSION@ -->
 <!-- /codecast-decide -->

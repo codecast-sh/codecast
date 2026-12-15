@@ -145,6 +145,7 @@ export function signAndVerify(target: string, identifier: string, entitlements?:
 
 export const COMPUTER_HELPER_BUNDLE_ID = "sh.codecast.computer";
 export const COMPUTER_HELPER_BUNDLE_NAME = "codecast computer";
+export const COMPUTER_HELPER_ICON = path.join(import.meta.dir, "../../electron/assets/icon.icns");
 
 /**
  * Where the helper payload waits to be bundled. `helperPayload.ts` imports this
@@ -190,6 +191,7 @@ export function computerHelperInfoPlist(version: string): string {
   <key>CFBundleDisplayName</key><string>${COMPUTER_HELPER_BUNDLE_NAME}</string>
   <key>CFBundleExecutable</key><string>codecast-computer</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleShortVersionString</key><string>${version}</string>
   <key>CFBundleVersion</key><string>${version}</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
@@ -246,6 +248,10 @@ export function buildComputerHelper(options: { stage: string; output: string; un
   fs.copyFileSync(binary, path.join(bundle, "Contents/MacOS/codecast-computer"));
   fs.chmodSync(path.join(bundle, "Contents/MacOS/codecast-computer"), 0o755);
   fs.writeFileSync(path.join(bundle, "Contents/Info.plist"), computerHelperInfoPlist(options.version ?? packageVersion()));
+  // The codecast icon, so Finder, the setup window and the System Settings
+  // lists show codecast rather than a blank app.
+  fs.mkdirSync(path.join(bundle, "Contents/Resources"), { recursive: true });
+  fs.copyFileSync(COMPUTER_HELPER_ICON, path.join(bundle, "Contents/Resources/AppIcon.icns"));
 
   const entitlements = path.join(options.stage, "computer-helper.entitlements");
   fs.writeFileSync(entitlements, computerHelperEntitlements());

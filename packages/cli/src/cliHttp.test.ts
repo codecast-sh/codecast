@@ -245,3 +245,24 @@ describe("nonJsonError", () => {
     expect(nonJsonError("/cli/x", 404, "<html>")).toContain("no /cli/x route");
   });
 });
+
+describe("a gateway's empty answer", () => {
+  test("cast search and cast read say the backend is not answering, never 'Unexpected end of JSON input'", async () => {
+    globalThis.fetch = (async () => new Response("", { status: 502 })) as unknown as typeof fetch;
+    const search = await cliSearchRequest("https://x", { query: "q" }).catch((e: Error) => e.message);
+    expect(search).toContain("not answering (HTTP 502");
+    expect(search).toContain("nothing was read");
+
+    const read = await (await cliFetchRead("https://x/cli/read", { method: "POST" }, { retries: 0 })).json().catch((e: Error) => e.message);
+    expect(read).toContain("not answering (HTTP 502");
+  }, 30_000);
+
+  test("a failed answer that is JSON still parses, and a write says nothing was saved", async () => {
+    globalThis.fetch = (async () => new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 })) as unknown as typeof fetch;
+    expect(await (await cliFetch("https://x/cli/spawn", { method: "POST" })).json()).toEqual({ error: "Unauthorized" });
+
+    globalThis.fetch = (async () => new Response("<html>bad gateway</html>", { status: 503 })) as unknown as typeof fetch;
+    const write = await (await cliFetch("https://x/cli/spawn", { method: "POST" })).json().catch((e: Error) => e.message);
+    expect(write).toContain("nothing was saved");
+  });
+});

@@ -420,7 +420,7 @@ describe("the subject between its turns: restarted, parked, retired", () => {
       graph [label="Change", on_failure=stop]
       start [shape=Mdiamond]
       check [flow="tcheck"]
-      decide [label="Decide", shape=hexagon, prompt="Ship it?"]
+      decide [label="Decide", shape=hexagon, asker=check, prompt="Ship it?"]
       revise [label="Revise", backend=subject, max_visits=3, prompt="Revise on $task_id: $human.message"]
       look [label="Look", shape=parallelogram, script="true"]
       exit [shape=Msquare, label="Done"]
@@ -505,10 +505,11 @@ describe("the subject between its turns: restarted, parked, retired", () => {
     const graph = parseWorkflowSource(`digraph change {
       graph [label="Change", on_failure=stop]
       start [shape=Mdiamond]
-      decide [label="Decide", shape=hexagon, prompt="Ship it?"]
+      present [label="Present", shape=parallelogram, script="true"]
+      decide [label="Decide", shape=hexagon, asker=present, prompt="Ship it?"]
       land [label="Land", shape=parallelogram, script="git -C $project_path push -q origin $branch:main"]
       exit [shape=Msquare, label="Done"]
-      start -> decide
+      start -> present -> decide
       decide -> land [label="[S] Ship :: Land it"]
       land -> exit
     }`, root);

@@ -1,13 +1,13 @@
 // A permission ask (`cast decide --run`, shared/contracts/commandRun.ts) in
 // the conversation, from the ask to its record. While it waits it is a card
-// at the end of the transcript: the agent's question and Yes / Not now, Yes
-// marked with the fingerprint it confirms with. Once answered it shrinks to
+// at the end of the transcript: the agent's question and Yes / Not now, each
+// one press. Once answered it shrinks to
 // one line in the same place, which follows the step (running, done, didn't
 // go through, not allowed) and stays in the transcript as the answer's
 // record. The terminal line sits small at the card's foot while it waits
 // (RunFallbackLine); a step that failed keeps its output a click away.
 import { useState, type ReactNode } from "react";
-import { Fingerprint, Loader2, ShieldAlert, ShieldCheck, ShieldQuestion, ShieldX } from "lucide-react";
+import { Loader2, ShieldAlert, ShieldCheck, ShieldQuestion, ShieldX } from "lucide-react";
 import { permissionRecord, type PermissionOutcome } from "@codecast/shared/contracts/commandRun";
 import type { DecisionAnswerMessage } from "@codecast/shared/contracts";
 import { HostedApprovalBody } from "./HostedApprovalCard";
@@ -37,7 +37,7 @@ function Tile({ className, children, size = "lg" }: { className: string; childre
 
 /** The open ask, at the end of the transcript. */
 export function PermissionAskCard({ item }: { item: QueueItem }) {
-  const { question, options, answer } = useDecisionAnswer(item);
+  const { question, options, answer, held } = useDecisionAnswer(item);
   const { answered, refused, pick } = useOneAnswer(answer);
   const run = useInboxStore((s) => (item.decisionId ? s.sessionDecisions[item.decisionId]?.run : undefined));
   return (
@@ -48,7 +48,7 @@ export function PermissionAskCard({ item }: { item: QueueItem }) {
       >
         <Tile className="mt-px bg-sol-amber/15 text-sol-amber"><ShieldQuestion /></Tile>
         <div className="min-w-0 flex-1 pt-[5px]">
-          <HostedApprovalBody question={question} options={options} onPick={pick} answered={answered} refused={refused} keys yesIcon={<Fingerprint />} />
+          <HostedApprovalBody question={question} options={options} onPick={pick} answered={answered} refused={refused} keys held={held} />
           <RunFallbackLine run={run} className="mt-3" />
         </div>
       </div>

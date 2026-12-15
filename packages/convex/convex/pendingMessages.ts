@@ -47,7 +47,6 @@ import { hostedInputWaits } from "./assistant/input";
 import { isConversationSafetyBlocked, type ConversationSafetyState } from "./conversationSafety";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { countersFor } from "./lib/orgCaps";
-import { holdOnSpendCap } from "./prioritySpendHold";
 import { liveRolesByHandle } from "./lib/orgAccess";
 import { byQueueOrder, headOfEachQueue, isControlMessage, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
 export { headOfEachQueue, isControlMessage };
@@ -458,8 +457,6 @@ export async function enqueuePendingMessage(
     // (account-switch "continue", undeliverable receipts, model/effort slash
     // commands) that leave `origin` unset.
     human?: boolean;
-    // A program's words for a person's own act: never held by a priority session's spend cap (prioritySpendHold).
-    personAct?: boolean;
     // Sent from a signed-in person's web or phone composer, never through an
     // API token (schema pending_messages.channel). Set only through
     // composerChannel, when the composer's own submit hands over its words;
@@ -557,9 +554,6 @@ export async function enqueuePendingMessage(
       if (existing) return existing._id;
     }
   }
-
-  const capHeld = await holdOnSpendCap(ctx, conversation, fromUserId, fields);
-  if (capHeld) return capHeld;
 
   // Any message that will reach a session inside its parent's process takes
   // it over: delivering it resumes the child as its own process once the
@@ -1215,8 +1209,6 @@ export async function performSessionSend(
     // composer, a detached `cast send`). A raw send is the model/effort
     // picker's slash command, a gesture rather than a message.
     human: !fromRef && !args.raw,
-    // The picker's slash command is still the person's own act: the spend cap never holds it.
-    personAct: !fromRef && !!args.raw,
     queue: !!args.queue && !!args.direct,
     // Only a session hands work over out of sight; a person's send always shows the session.
     quiet: !!args.quiet && !!senderConversation && !args.raw && !args.direct,

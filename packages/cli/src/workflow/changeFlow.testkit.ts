@@ -246,6 +246,11 @@ export function server(w: ReturnType<typeof world>) {
     if (route === "/cli/sessions/state/get") return reply(pins.get(body.session) ?? null);
     if (route === "/cli/messages/send") {
       if (body.to === CONV && isBrief(body.body) && w.fixes.shift() !== false) w.commit();
+      // A run sent back to a presenter it spawned: that session answers by pinning the next queued report again.
+      else if (body.to !== CONV && pins.has(body.to)) {
+        const next = w.reviews.shift();
+        if (next && typeof next === "object") pins.set(body.to, { state: "Reviewed", status: "done", result: JSON.stringify(next), at: Date.now() + 1 });
+      }
       messages += 3;
       return reply({ ok: true });
     }
@@ -257,7 +262,7 @@ export function server(w: ReturnType<typeof world>) {
     sent,
     /** What the run posted on its task (blocker, note), in order. */
     comments: () => calls.filter((c) => c.route === "/cli/work/comment").map((c) => c.body),
-    briefs: () => sent().filter((m) => isBrief(m.body)).map((m) => m.body as string),
+    briefs: () => sent().filter((m) => m.to === CONV && isBrief(m.body)).map((m) => m.body as string),
     failReason: () => calls.find((c) => c.route === "/cli/workflow-runs/progress" && c.body.run_status === "failed")?.body.fail_reason as string | undefined,
     /** The round counter the run card reads: Fix findings' visits as each entry into it reported them. */
     briefRounds: () => calls.filter((c) => c.route === "/cli/workflow-runs/progress" && c.body.node_id === "brief" && c.body.node_status === "running" && c.body.visits !== undefined).map((c) => c.body.visits as number),

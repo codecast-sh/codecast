@@ -36,7 +36,7 @@ import { conversationOfSessionRef } from "./conversationSessionLookup";
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, projectLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
-import { findDecision, isAskingSession, ownedDecision, resolvedSummary, userMayRead } from "./lib/decisionAccess";
+import { approvalOutsideOwners, findDecision, isAskingSession, ownedDecision, resolvedSummary, userMayRead } from "./lib/decisionAccess";
 import { gateMirror, gateResponseOf, optionMoves } from "./lib/gateChoices";
 import { ciEditStamp } from "./lib/ciApproval";
 import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
@@ -837,7 +837,7 @@ async function deliverAnswer(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: P
 // Returns true when the run consumed the answer (it was paused on this
 // decision); a decision on a run that is past it, or failed, is not consumed
 // and is delivered to its asker like any other.
-async function settleGateRun(ctx: Ctx, row: DecisionRow, verdict: Verdict, now: number): Promise<boolean> {
+async function settleGateRun(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: AnsweredBy, now: number): Promise<boolean> {
   if (!row.workflow_run_id) return false;
   const run = await ctx.db.get(row.workflow_run_id);
   if (!run || run.status !== "paused") return false;
@@ -846,7 +846,14 @@ async function settleGateRun(ctx: Ctx, row: DecisionRow, verdict: Verdict, now: 
     await ctx.db.patch(run._id, { ...endRunFields(run, "failed", now), fail_reason: "gate dismissed", updated_at: now });
     return true;
   }
-  // A run paused here on CI's word that the change edits CI: the answer records the CI files a Ship approves (lib/ciApproval.ts).
+  // A merge yes from outside the card's owner set answers nothing: the run goes back to its presenter, who asks the
+  // right people again, as for a card taken back (runner.ts pollGate).
+  if (approvalOutsideOwners(row, verdict, by)) {
+    await ctx.db.patch(run._id, { ...endRunFields(run, "failed", now), fail_reason: GATE_PRESENT_AGAIN, updated_at: now });
+    return true;
+  }
+  // A run paused here on CI's word that the change edits CI: an answer from the owner set records the CI files a Ship
+  // approves (lib/ciApproval.ts); an outside yes, bounced above, records none.
   const ciEdit = ciEditStamp(run);
   if (ciEdit) await ctx.db.patch(row._id, { ci_edit: ciEdit });
   const key: string | undefined = verdict.answer_index !== undefined ? run.gate_choices?.[verdict.answer_index]?.key : undefined;
@@ -898,7 +905,7 @@ async function settleResolution(ctx: Ctx, row: DecisionRow, verdict: Verdict, by
   }
   // A Run (`cast decide --run`) goes to the session's machine; its answer is delivered with the result (lib/commandRuns.ts).
   const ran = await settleCommandRun(ctx, row as any, verdict, by, now, (detail) => deliverAnswer(ctx, row, verdict, by, detail));
-  return (await settleGateRun(ctx, row, verdict, now)) || ran;
+  return (await settleGateRun(ctx, row, verdict, by, now)) || ran;
 }
 
 // What the asking session reads when its Run ends: the Run answer, with the

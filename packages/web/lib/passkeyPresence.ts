@@ -228,9 +228,8 @@ export function usePresence(): (action: PresenceAction, target: string) => Promi
 type Answerable = { _id: string; category?: string; run?: unknown; touch_id?: boolean; options: readonly { label: string }[] };
 
 /**
- * Answering a decision where its Approve opens a Touch ID secret (or runs a
- * command): that option confirms with Touch ID before `send` dispatches it with the grant
- * string; every other option, Deny included, answers at once. `gated(i)`
+ * Answering a decision where its Approve opens a Touch ID secret: that option
+ * confirms with Touch ID before `send` dispatches it with the grant string; every other option, Deny included, answers at once. `gated(i)`
  * marks the option that asks. The answer is `send`'s own, or NOT_CONFIRMED.
  */
 export function useApproveGate(decision: Answerable | undefined) {

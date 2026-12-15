@@ -113,6 +113,13 @@ describe("prompt-dry-run.ts: the harness's argv contract and turns", () => {
     expect(h.recorded("argv")).toBeNull();
   }, 60_000);
 
+  test.if(process.platform === "darwin")("a launcher's guard that hands calls to the dry run's own still answers from its baked copy", () => {
+    const h = harnessWorld([{ type: "result", result: "Done.", is_error: false, num_turns: 1, total_cost_usd: 0.01 }]);
+    const r = h.run("--run", h.runDir, "--prompt", h.prompt, "--model", "m", "--account", "fake", "--guard", path.join(import.meta.dir, "line-present-replay-bin"));
+    expect({ code: r.code, err: r.err.includes("not usable") ? r.err : "" }).toEqual({ code: 0, err: "" });
+    expect(fs.existsSync(path.join(`${h.runDir}.harness`, "guard", "std", "cast"))).toBe(true);
+  }, 60_000);
+
   test("a run dir that belongs to a live run is refused, and nothing in it is touched", () => {
     const h = harnessWorld([{ type: "result", result: "Done.", is_error: false }]);
     write(path.join(h.runDir, "harness.pid"), `${process.pid}\n`);

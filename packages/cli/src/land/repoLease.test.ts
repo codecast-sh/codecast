@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { LeaseLineWait, holdRepoLease, leaseAccessRefused, leaseRouteMissing } from "./repoLease";
+import { LeaseLineWait, holdRepoLease, leaseAccessRefused, leaseAnswered, leaseRouteMissing } from "./repoLease";
+import { apiError } from "../castApi";
 
 // The client side of the repository's lease: a holder that lost it (the server
 // says another holds it, or it has not renewed for half the lease) knows, and
@@ -212,5 +213,66 @@ describe("holdRepoLease", () => {
     expect(leaseAccessRefused(new Error("Run r1 cannot lease o/r2: neither its workspace nor any of your teams works on it."), "o/r")).toBe(false);
     expect(leaseAccessRefused(new Error("No run r1 you can lease a repository for."), "o/r")).toBe(false);
     expect(leaseAccessRefused(new Error("this codecast server has no /cli/repo-lease route — it needs a newer deployment."), "o/r")).toBe(false);
+  });
+
+  // A fault the lease's code never saw, in words no list holds: Convex's rejected-before-execution for an unclean
+  // isolate, as its backend says it since b352fab05 (Oct 2026; older backends said "Selected isolate was not clean").
+  const UNLISTED = "Couldn't start running this function";
+
+  test("only the lease's answer is final: its refusals, a missing route and a 4xx; any other fault, in any words, is asked again", () => {
+    const refusals = [
+      "Run r1 cannot lease o/r: neither its workspace nor any of your teams works on it.",
+      "Team t1 cannot lease o/r: it does not work on it.",
+      "No run workflow_runs_1 you can lease a repository for.",
+      "None of your teams has o/r connected (GitHub App or a published checkout); pass --team <name|id>.",
+      "More than one of your teams works on o/r; pass --team <name|id>.",
+      "this codecast server has no /cli/repo-lease route — it needs a newer deployment.",
+    ];
+    // Relayed as convex lib/cliErrorStatus.ts relays a plain throw: a 500 carrying only the message.
+    for (const text of refusals) expect([text, leaseAnswered(apiError(text, 500), "o/r")]).toEqual([text, true]);
+    for (const status of [400, 401, 403, 404, 409]) expect([status, leaseAnswered(apiError("Unauthorized", status), "o/r")]).toEqual([status, true]);
+    const faults: Array<[string, number | undefined]> = [
+      [UNLISTED, 500], ["Selected isolate was not clean", 500], ["Internal error", 500], ["anything at all", 502],
+      ["Too many requests", 429], ["Request timeout", 408], ["fetch failed", undefined], [UNLISTED, undefined],
+      // Another repository's refusal is not this lease's answer.
+      ["Run r1 cannot lease o/r2: neither its workspace nor any of your teams works on it.", 500],
+      ["None of your teams has o/r2 connected (GitHub App or a published checkout); pass --team <name|id>.", 500],
+    ];
+    for (const [text, status] of faults) {
+      const err = status === undefined ? new Error(text) : apiError(text, status);
+      expect([text, status, leaseAnswered(err, "o/r")]).toEqual([text, status, false]);
+    }
+  });
+
+  test("a holder's check and a retake ask again through a fault in unlisted words, and stop at once on a refusal", async () => {
+    const slept: number[] = [];
+    const sleep = async (ms: number) => { slept.push(ms); };
+    const s = server([{ held: true }, apiError(UNLISTED, 500), apiError(UNLISTED, 500), { held: true }]);
+    const lease = await holdRepoLease(s.post, { repository: "o/r", holder: "merge A", log: () => {}, renewMs: 1e9, sleep });
+    expect(await lease.assertHeld()).toBe(true);
+    expect(s.ops).toEqual(["take", "renew", "renew", "renew"]);
+    await lease.release();
+
+    // A retake through two faults takes the lease back within its wait.
+    let clock = 0;
+    const back = server([{ held: true }, { held: false, holder: "merge B" }, apiError(UNLISTED, 500), apiError(UNLISTED, 500), { held: true }]);
+    const again = await holdRepoLease(back.post, { repository: "o/r", holder: "merge A", log: () => {}, renewMs: 1e9, now: () => clock, sleep: async (ms) => { clock += ms; } });
+    expect(await again.assertHeld()).toBe(false);
+    expect(await again.retake(60 * 60_000)).toBe(true);
+    expect(back.ops).toEqual(["take", "renew", "take", "take", "take"]);
+    await again.release();
+
+    // A refusal or a 4xx ends a check and a retake at once, however long the retake may wait.
+    for (const final of [apiError("No run run_1 you can lease a repository for.", 500), apiError("Unauthorized", 401)]) {
+      const lost = server([{ held: true }, final, { held: false, holder: "merge B" }, final]);
+      const held = await holdRepoLease(lost.post, { repository: "o/r", holder: "merge A", log: () => {}, renewMs: 1e9, now: () => clock, sleep: async (ms) => { clock += ms; } });
+      expect(await held.assertHeld()).toBe(false);
+      expect(await held.assertHeld()).toBe(false);
+      const from = clock;
+      expect(await held.retake(60 * 60_000)).toBe(false);
+      expect(clock).toBe(from);
+      expect(lost.ops).toEqual(["take", "renew", "renew", "take"]);
+      await held.release();
+    }
   });
 });

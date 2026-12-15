@@ -81,7 +81,7 @@ describe("a resumed run's worktree", () => {
     const graph = parseWorkflowSource(`digraph line {
       start [shape=Mdiamond]
       build [label="Build", backend=session, agent=claude, prompt="build it", isolated=true]
-      decide [label="Decide", shape=hexagon]
+      decide [label="Decide", shape=hexagon, asker=build]
       ship [shape=parallelogram, script="mkdir -p $run_dir && git -C \\"$(git rev-parse --show-toplevel)/.codecast/worktrees/$worktree\\" log -1 --format=%s > $run_dir/shipped.txt"]
       exit [shape=Msquare]
       start -> build -> decide
@@ -450,7 +450,7 @@ describe("a run that ends without landing", () => {
 
   test("parked at its gate when its runner went away, its tree is released and the resume with the answer restores the same content", async () => {
     const graph = graphOf(`
-      decide [label="Decide", shape=hexagon]
+      decide [label="Decide", shape=hexagon, asker=leave]
       ship [shape=parallelogram, script="mkdir -p $run_dir && cd \\"$(git rev-parse --show-toplevel)/.codecast/worktrees/$worktree\\" && cat server/app.ts NOTES.md > $run_dir/shipped.txt && git status --porcelain -uall > $run_dir/status.txt"]
       start -> build -> leave -> decide
       decide -> ship [label="[S] Ship"]

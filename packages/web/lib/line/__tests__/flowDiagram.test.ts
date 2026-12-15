@@ -101,9 +101,9 @@ describe("a route in words", () => {
 describe("what a flow asks a person", () => {
   test("a gate is said by its own options", () => {
     const { flowAsks } = require("../flowDiagram");
-    expect(flowAsks(flowBySlug(pool, "decide")!)).toEqual(["Approve merge, revise or drop it"]);
+    expect(flowAsks(flowBySlug(pool, "decide")!)).toEqual(["Ship, revise or drop it"]);
     // The change line asks a person only about a change to CI.
-    expect(flowAsks(change)).toEqual(["Approve merge, revise or drop it"]);
+    expect(flowAsks(change)).toEqual(["Ship, revise or drop it"]);
   });
 });
 

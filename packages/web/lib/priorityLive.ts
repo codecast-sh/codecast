@@ -5,8 +5,9 @@
 // reader lays the store's task rows over the row at read time, in
 // lib/liveEntities style: each task item's status, priority and title, a
 // session's stand-in task, and the critical path and the status it gives
-// (shared/contracts/priorities isCriticalTask, pathStatus). Nothing is
-// stored. Both apps read it, so it imports by relative path only.
+// (shared/contracts/priorities isCriticalTask, pathStatus): for a session-run
+// priority, into evaluating as its path completes and back out as it reopens.
+// Nothing is stored. Both apps read it, so it imports by relative path only.
 import { isCriticalTask, pathStatus, type PriorityItem, type PriorityItemState, type PriorityRow } from "@codecast/shared/contracts/priorities";
 import { makeCollectionSig } from "@platform/engine";
 import { lookup } from "./liveEntities";
@@ -115,6 +116,8 @@ export function withLiveTasks(row: PriorityRow, tasks: Tasks, plans?: Plans): Pr
   } else if (status === "active") {
     out.status = "active";
     out.done_at = null;
+  } else if (status === "evaluating") {
+    out.status = "evaluating";
   }
   laid.set(row, { sig, row: out });
   return out;

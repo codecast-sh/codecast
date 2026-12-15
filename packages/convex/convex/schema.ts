@@ -9167,6 +9167,9 @@ export default defineSchema({
       cost_usd: v.optional(v.number()),
       // How many times the run has entered this station; the graph's max_visits is its limit.
       visits: v.optional(v.number()),
+      // How many times this stay asked the station, when the run asked it again without leaving (a free re-ask after
+      // a wait ran out); its started_at is the first ask's (updateProgress).
+      asks: v.optional(v.number()),
     })),
     goal_override: v.optional(v.string()),
     project_path: v.optional(v.string()),

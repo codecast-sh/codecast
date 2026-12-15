@@ -182,13 +182,30 @@ describe("a priority's own session holds its status, as the person does", () => 
     expect(pathStatus({ status: "active", status_set_by: "session" }, complete)).toBeNull();
   });
 
-  test("pathStatus: a session-run priority (owner flagged, session started) is only counted, never moved", () => {
+  test("pathStatus: a session-run priority (owner flagged, session started) is never done by its path; it moves between active and evaluating", () => {
     const active = { status: "active", critical_done: 1, critical_total: 2 };
     expect(pathStatus(active, complete)).toBe("done");
-    expect(pathStatus(active, complete, { sessionRun: true })).toBeNull();
+    // Path complete: evaluating, whoever set its status.
+    expect(pathStatus(active, complete, { sessionRun: true })).toBe("evaluating");
+    expect(pathStatus({ ...active, status_set_by: "person", reopened_total: 2 }, complete, { sessionRun: true })).toBe("evaluating");
+    // Path reopened: active again; still complete: stays.
+    const evaluating = { status: "evaluating", critical_done: 2, critical_total: 2 };
+    expect(pathStatus(evaluating, worse, { sessionRun: true })).toBe("active");
+    expect(pathStatus(evaluating, complete, { sessionRun: true })).toBeNull();
+    // No critical task (0/0): never moves either way.
+    const empty = { done: 0, total: 0 };
+    expect(pathStatus(active, empty, { sessionRun: true })).toBeNull();
+    expect(pathStatus({ status: "active", critical_done: 0, critical_total: 0 }, empty, { sessionRun: true })).toBeNull();
+    // Its done, set aside or merged stand.
     const pathDone = { status: "done", critical_done: 2, critical_total: 2 };
     expect(pathStatus(pathDone, worse)).toBe("active");
     expect(pathStatus(pathDone, worse, { sessionRun: true })).toBeNull();
+    for (const status of ["set_aside", "merged", "quiet"]) expect(pathStatus({ status }, complete, { sessionRun: true })).toBeNull();
+    // Not session-run: never evaluating.
+    expect(pathStatus(active, complete)).not.toBe("evaluating");
+    // Its owner left priority sessions while it was evaluating: the plain rule, as an active one.
+    expect(pathStatus(evaluating, worse)).toBe("active");
+    expect(pathStatus(evaluating, complete)).toBe("done");
   });
 
   test("personHeld: a done its session set is held; an active one is not", () => {

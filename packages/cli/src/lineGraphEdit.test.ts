@@ -11,9 +11,11 @@ const CAST = `digraph watch {
   start [shape=Mdiamond, label="Start"]
   exit  [shape=Msquare, label="Exit"]
   investigate [label="Investigate", backend=session, agent=claude, prompt="@watch/investigate.md"]
-  gate [label="Proposal", shape=hexagon, prompt="Approve the fix?"]
+  present [label="Present", backend=session, agent=claude, prompt="Write the proposal's page and post its card."]
+  gate [label="Proposal", shape=hexagon, asker=present, prompt="Approve the fix?"]
   start -> investigate
-  investigate -> gate
+  investigate -> present
+  present -> gate
   gate -> exit [label="[A] Approve"]
 }
 `;

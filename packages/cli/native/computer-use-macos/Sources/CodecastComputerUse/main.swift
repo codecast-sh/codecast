@@ -1458,7 +1458,7 @@ private func permissionStatusSnapshotSettled() -> PermissionStatusSnapshot {
     )
 }
 
-private func openSystemSettings(_ value: String) {
+func openSystemSettings(_ value: String) {
     guard let url = URL(string: value) else { return }
     NSWorkspace.shared.open(url)
 }
@@ -4005,77 +4005,10 @@ private func writeAll(_ data: Data, to fd: Int32) -> Bool {
     }
 }
 
-private enum PermissionKind {
-    case accessibility
-    case screenshots
-    /// Messages: the archive. No prompt exists; the person turns it on.
-    case fullDiskAccess
-    /// Messages: sending. Prompted once, only from its row's button.
-    case automation
-
-    static func parse(_ value: String?) -> PermissionKind? {
-        switch value {
-        case "accessibility": return .accessibility
-        case "screenshots", "screen", "screen-recording": return .screenshots
-        default: return nil
-        }
-    }
-
-    static let messages: [PermissionKind] = [.fullDiskAccess, .automation]
-
-    var title: String {
-        switch self {
-        case .accessibility: return "Accessibility"
-        case .screenshots: return "Screen Recording"
-        case .fullDiskAccess: return "Full Disk Access"
-        case .automation: return "Automation for Messages"
-        }
-    }
-
-    var instruction: String {
-        switch self {
-        case .accessibility:
-            return "Add codecast computer to the Accessibility list in System Settings, then turn it on. Reveal the helper below and drag it into the list if it is not already there."
-        case .screenshots:
-            return "Add codecast computer to the Screen Recording list in System Settings, then turn it on. Reveal the helper below and drag it into the list if it is not already there."
-        case .fullDiskAccess:
-            return "Messages: add codecast computer to the Full Disk Access list and turn it on, so your sessions can read your messages. Reveal the helper below and drag it into the list if it is not already there."
-        case .automation:
-            return "Messages: let codecast computer control Messages, so a session can send a message after you confirm it."
-        }
-    }
-
-    var settingsURL: String {
-        switch self {
-        case .accessibility:
-            return "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-        case .screenshots:
-            return "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
-        case .fullDiskAccess:
-            return "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
-        case .automation:
-            return "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
-        }
-    }
-
-    /// The Messages rows act only on their button; opening the window does
-    /// nothing for them.
-    var actsOnOpen: Bool {
-        self == .accessibility || self == .screenshots
-    }
-
-    func requestAndOpenSettings() {
-        if self == .screenshots {
-            _ = CGRequestScreenCaptureAccess()
-        }
-        openSystemSettings(settingsURL)
-    }
-}
-
 /// The downloaded imsg, once its signature passes on disk, and nothing a
 /// caller names (ImsgBinary). `--messages-service` and the Automation button
 /// both run only what this returns, and check the running process again.
-private func verifiedImsgURL() -> Result<URL, ImsgBinaryError> {
+func verifiedImsgURL() -> Result<URL, ImsgBinaryError> {
     let root = ImsgBinary.root(environment: ProcessInfo.processInfo.environment, home: homeDirectory())
     switch ImsgBinary.current(root: root) {
     case .failure(let why): return .failure(why)
@@ -4086,35 +4019,21 @@ private func verifiedImsgURL() -> Result<URL, ImsgBinaryError> {
 }
 
 /// Right after a spawn: the process the kernel mapped is codecast's imsg, or it dies now.
-private func killUnlessVerified(_ process: Process) -> ImsgBinaryError? {
+func killUnlessVerified(_ process: Process) -> ImsgBinaryError? {
     guard let why = ImsgBinary.verifyRunning(pid: process.processIdentifier) else { return nil }
     kill(process.processIdentifier, SIGKILL)
     return why
 }
 
-private func homeDirectory() -> String {
+func homeDirectory() -> String {
     ProcessInfo.processInfo.environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
 }
 
 /// Full Disk Access, read the only way that never prompts: list a directory
 /// only that grant opens.
-private func messagesArchiveReadable() -> Bool {
+func messagesArchiveReadable() -> Bool {
     let dir = MessagesServicePolicy.messagesDirectory(environment: ProcessInfo.processInfo.environment, home: homeDirectory())
     return (try? FileManager.default.contentsOfDirectory(atPath: dir)) != nil
-}
-
-/// Automation for Messages, asked of the OS with no prompt. Nil when it
-/// cannot tell (Messages is not running).
-private func messagesAutomationState() -> String {
-    let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.MobileSMS")
-    let status = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false)
-    switch status {
-    case noErr: return "granted"
-    case OSStatus(errAEEventNotPermitted): return "off"
-    case OSStatus(errAEEventWouldRequireUserConsent): return "not asked yet"
-    case OSStatus(procNotFound): return "unknown until Messages is open"
-    default: return "unknown (\(status))"
-    }
 }
 
 /// Supervises `imsg serve` for as long as this process lives (ct-105992).
@@ -4286,154 +4205,6 @@ private final class MessagesServiceRuntime: @unchecked Sendable {
     }
 }
 
-/// The setup window: the System Settings pane, plus the one instruction the
-/// human needs and a way to reach the helper the list wants dragged into it.
-@MainActor
-private final class PermissionRuntime: NSObject, NSApplicationDelegate {
-    private let kinds: [PermissionKind]
-    private var window: NSWindow?
-
-    init(kinds: [PermissionKind]) {
-        self.kinds = kinds
-    }
-
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 12
-        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
-
-        let heading = NSTextField(labelWithString: "codecast computer needs \(kinds.map(\.title).joined(separator: " and "))")
-        heading.font = .boldSystemFont(ofSize: 15)
-        stack.addArrangedSubview(heading)
-
-        for kind in kinds {
-            let detail = NSTextField(wrappingLabelWithString: kind.instruction)
-            detail.preferredMaxLayoutWidth = 420
-            stack.addArrangedSubview(detail)
-            if kind.actsOnOpen {
-                kind.requestAndOpenSettings()
-            } else {
-                stack.addArrangedSubview(messagesRow(kind))
-            }
-        }
-        if kinds.contains(where: { !$0.actsOnOpen }) {
-            refreshMessagesStates()
-            nonisolated(unsafe) weak var window = self
-            let timer = Timer(timeInterval: 2, repeats: true) { _ in
-                MainActor.assumeIsolated { window?.refreshMessagesStates() }
-            }
-            RunLoop.main.add(timer, forMode: .common)
-        }
-
-        let reveal = NSButton(title: "Reveal codecast computer in Finder", target: self, action: #selector(revealHelper))
-        stack.addArrangedSubview(reveal)
-
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 220),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "codecast computer"
-        window.contentView = stack
-        // The Messages rows make the window taller than the fixed frame.
-        window.setContentSize(NSSize(width: max(460, stack.fittingSize.width), height: max(220, stack.fittingSize.height)))
-        window.center()
-        window.makeKeyAndOrderFront(nil)
-        self.window = window
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
-    // The setup window is all this process is: closing it ends the process,
-    // which otherwise stayed in the Dock with no window and no menu.
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        return true
-    }
-
-    @objc private func revealHelper() {
-        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
-    }
-
-    private var fullDiskAccessState: NSTextField?
-    private var automationState: NSTextField?
-    private var automationButton: NSButton?
-
-    private func messagesRow(_ kind: PermissionKind) -> NSView {
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.spacing = 10
-        let state = NSTextField(labelWithString: "")
-        state.textColor = .secondaryLabelColor
-        switch kind {
-        case .fullDiskAccess:
-            row.addArrangedSubview(NSButton(title: "Open Full Disk Access settings", target: self, action: #selector(openFullDiskAccess)))
-            fullDiskAccessState = state
-        default:
-            let button = NSButton(title: "Allow codecast to control Messages", target: self, action: #selector(requestAutomation))
-            row.addArrangedSubview(button)
-            automationButton = button
-            automationState = state
-        }
-        row.addArrangedSubview(state)
-        return row
-    }
-
-    private func refreshMessagesStates() {
-        fullDiskAccessState?.stringValue = messagesArchiveReadable() ? "Granted" : "Not granted"
-        if automationButton?.isEnabled != false {
-            automationState?.stringValue = messagesAutomationState().capitalizedFirst
-        }
-    }
-
-    @objc private func openFullDiskAccess() {
-        openSystemSettings(PermissionKind.fullDiskAccess.settingsURL)
-    }
-
-    /// The one Apple event that raises the Automation prompt, sent by the
-    /// downloaded imsg as this helper's child, so the prompt and the grant name
-    /// codecast computer. Only this button runs it.
-    @objc private func requestAutomation() {
-        let imsg: URL
-        switch verifiedImsgURL() {
-        case .success(let url): imsg = url
-        case .failure(let why):
-            automationState?.stringValue = "Could not ask: \(why)"
-            return
-        }
-        let process = Process()
-        process.executableURL = imsg
-        process.arguments = ["permissions", "--request", "automation", "--client", MessagesServicePolicy.client]
-        process.environment = MessagesServicePolicy.childEnvironment(parent: ProcessInfo.processInfo.environment)
-        process.standardOutput = FileHandle.nullDevice
-        nonisolated(unsafe) weak var window = self
-        process.terminationHandler = { _ in
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    window?.automationButton?.isEnabled = true
-                    window?.refreshMessagesStates()
-                }
-            }
-        }
-        do {
-            automationButton?.isEnabled = false
-            automationState?.stringValue = "Answer the prompt from macOS"
-            try process.run()
-            if let why = killUnlessVerified(process) {
-                automationState?.stringValue = "Could not ask: \(why)"
-            }
-        } catch {
-            automationButton?.isEnabled = true
-            automationState?.stringValue = "Could not ask: imsg would not start"
-        }
-    }
-}
-
-private extension String {
-    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
-}
-
 @MainActor
 private func runAgent(socketPath: String, token: String) {
     let app = NSApplication.shared
@@ -4445,7 +4216,7 @@ private func runAgent(socketPath: String, token: String) {
 @MainActor
 private func runPermissionSetup(kinds: [PermissionKind]) {
     let app = NSApplication.shared
-    let delegate = PermissionRuntime(kinds: kinds)
+    let delegate = PermissionSetupDelegate(kinds: kinds)
     app.delegate = delegate
     // Setup must foreground reliably; the long lived agent stays accessory only.
     app.setActivationPolicy(.regular)

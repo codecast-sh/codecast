@@ -29,6 +29,8 @@ export type FlowStation = {
   outcome?: string;
   /** How many times the run passed through it, when more than once (a loop back after a fix). */
   visits?: number;
+  /** How many times this stay asked it, when the run asked it again in place (a wait that ran out); its time counts from the first. */
+  asks?: number;
   /** A fan-out's shared name and this station's part of it, when its label reads `group:member` (`extract:chunk-1`). */
   group?: string;
   member?: string;
@@ -193,6 +195,7 @@ export function flowContext(
       output: r.result_preview || r.activity || (r.status === "failed" && r.id === run.current_node_id ? run.fail_reason : undefined) || undefined,
       ...(r.outcome && r.outcome !== "success" && r.outcome !== "failure" ? { outcome: r.outcome } : {}),
       ...((visitsOf.get(r.id) ?? 1) > 1 ? { visits: visitsOf.get(r.id) } : {}),
+      ...((r.asks ?? 0) > 1 ? { asks: r.asks } : {}),
     });
   }
   // What happened leads, in the order it ran; what has not happened folds: a station not reached that the graph lists

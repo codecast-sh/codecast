@@ -230,6 +230,7 @@ function StationChip({ s, here, onPress }: { s: FlowStation; here: boolean; onPr
         {s.label}
       </RNText>
       {s.visits ? <RNText style={[styles.chipText, { color: Theme.textDim, fontVariant: ['tabular-nums'] }]} maxFontSizeMultiplier={CHROME_FONT_CAP} accessibilityLabel={`ran ${s.visits} times`}>×{s.visits}</RNText> : null}
+      {s.asks ? <RNText style={[styles.chipText, { color: Theme.textDim, fontVariant: ['tabular-nums'] }]} maxFontSizeMultiplier={CHROME_FONT_CAP} accessibilityLabel={`asked ${s.asks} times`}>asked {s.asks}</RNText> : null}
     </Pressable>
   );
 }

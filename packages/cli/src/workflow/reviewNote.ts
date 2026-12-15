@@ -2,9 +2,10 @@
 // its first line is the question the person answers, the lines up to a line
 // holding only `---` are the card's document, and what follows that line is the
 // review's record (findings, the ids it checked), which stays on the task's
-// verdict for the implementer. decide.cast reads the first two through the run
-// context ($review_question, $review_body), and the review-note eval renders
-// its card from the same split. A note with no `---` line is all card.
+// verdict for the implementer. The run context carries the first two
+// ($review_question, $review_body) to decide.cast's presenter, which writes the
+// card from them, and the review-note eval renders its card from the same
+// split. A note with no `---` line is all card.
 export function splitReviewNote(note: string): { question: string; body: string; record: string } {
   const text = note.trim();
   const cut = text.indexOf("\n");

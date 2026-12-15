@@ -1388,7 +1388,7 @@ export const drainCiEvents = internalMutation({
       // claim scheduled nothing, and one stored now conflicts with this read.
       if (await pendingCiEvents(ctx, args.repository).first()) {
         await ctx.scheduler.runAfter(0, internal.githubWebhooks.drainCiEvents, { repository: args.repository });
-        await renewDrain(ctx, ciDrainKey(args.repository));
+        await renewDrain(ctx, ciDrainKey(args.repository), { staleMs: CI_DRAIN_STALE_MS });
       } else {
         await releaseDrain(ctx, ciDrainKey(args.repository));
       }
@@ -1437,7 +1437,7 @@ export const drainCiEvents = internalMutation({
     // A pass that drained anything keeps the claim and looks again; only an empty pass releases.
     const next = events.length === CI_DRAIN_BATCH ? 0 : CI_DRAIN_DELAY_MS;
     await ctx.scheduler.runAfter(next, internal.githubWebhooks.drainCiEvents, { repository: args.repository });
-    await renewDrain(ctx, ciDrainKey(args.repository));
+    await renewDrain(ctx, ciDrainKey(args.repository), { staleMs: CI_DRAIN_STALE_MS });
     return { events: events.length, prs: byPr.size, settled: settled.size, failed };
   },
 });
@@ -2322,7 +2322,7 @@ export const pruneWebhookEvents = internalMutation({
       await ctx.scheduler.runAfter(WEBHOOK_EVENT_PRUNE_PACE_MS, internal.githubWebhooks.pruneWebhookEvents, {
         after: old[old.length - 1]._creationTime,
       });
-      await renewDrain(ctx, WEBHOOK_EVENT_PRUNE_KEY);
+      await renewDrain(ctx, WEBHOOK_EVENT_PRUNE_KEY, { staleMs: WEBHOOK_EVENT_PRUNE_STALE_MS });
     } else {
       await releaseDrain(ctx, WEBHOOK_EVENT_PRUNE_KEY);
     }

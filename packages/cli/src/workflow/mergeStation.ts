@@ -304,6 +304,16 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       if (round > ROUNDS) return await fail(2, `${into} kept moving under the before-merge steps for ${ROUNDS} rounds`);
       const onto = latest();
       if (!onto) return await fail(2, `git fetch origin ${into} failed`);
+      // A before-merge step of an earlier round may have rewritten tracked files it never commits (a deploy's
+      // codegen): the change is its committed tip, and this tree is the station's own, so they are put back before
+      // the rebase, which refuses a tree with unstaged changes.
+      if (round > 1) {
+        const left = lines(git(at, "diff", "--name-only", "HEAD").stdout);
+        if (left.length) {
+          log(`put back what the last round's steps left changed (${left.slice(0, 5).join(", ")}${left.length > 5 ? ", …" : ""}) before going onto ${into} again`);
+          git(at, "reset", "-q", "--hard", "HEAD");
+        }
+      }
       const generated = readGenerators(exec, at, onto);
       if (generated.error) log(`${generated.error}: a conflict in generated files goes to the change's session`);
       const rebased = rebaseOnto(exec, at, repo, onto, generated.generators);

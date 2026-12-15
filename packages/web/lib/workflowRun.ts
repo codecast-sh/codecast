@@ -50,6 +50,9 @@ export type RunNodeRow = {
   phase?: string;
   /** How many times the run entered the station; its times are the last visit's. */
   visits?: number;
+  /** How many times this stay asked the station, when the run asked it again in place (a wait that ran out); its
+   *  times count from the first ask. */
+  asks?: number;
   /** A segment's way out the run took and went on from (a card answered Revise): the route, not a failure. Its
    *  status reads completed; the runner writes such an exit failed so the composing flow can route on it. */
   route?: true;
@@ -128,6 +131,7 @@ export function runNodeRows(run: any, workflow?: any | null): RunNodeRow[] {
       result_preview: ns?.result_preview,
       phase: ns?.phase,
       ...(ns?.visits ? { visits: ns.visits } : {}),
+      ...(ns?.asks ? { asks: ns.asks } : {}),
     });
   };
   for (const n of graph) push(n.id, n.label, n.type);
