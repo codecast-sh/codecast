@@ -120,6 +120,18 @@ export function openInFocusedSessionPane<T extends { id: string; path: string; l
   return tabs.map((t) => (t === tab ? { ...tab, path, layout: setLeafPath(tab.layout!, tab.focusedLeafId!, path) } : t));
 }
 
+/** A stub's server id lands (inboxStore rekeyId): a pane drawing the stub
+ *  (a fork opened in the pane it was made in) follows it, or it is left on
+ *  an id no row answers. */
+export function rekeySessionLeaves(root: StageNode, oldId: string, newId: string): StageNode {
+  let next = root;
+  for (const leaf of leavesOf(root)) {
+    if (leaf.path === `/inbox?s=${oldId}`) next = setLeafPath(next, leaf.id, `/inbox?s=${newId}`);
+    else if (leaf.path === `/conversation/${oldId}`) next = setLeafPath(next, leaf.id, `/conversation/${newId}`);
+  }
+  return next;
+}
+
 /** How a leaf spells a session: the pane form for a server id the store
  *  holds, else the inbox form. Only the inbox loads a row by id, and only it
  *  draws a local stub (a fork or new session before its server id lands). */
