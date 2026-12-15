@@ -416,7 +416,8 @@ function expandFlows(raw: RawGraph, dir: string | undefined, read: ReadFile, res
     }
     // The node itself is the segment's entry: a step that passes straight on, named for the segment.
     nodes.set(id, { shape: "diamond", label: segLabel, segment: id, segment_label: segLabel, ...marks, segment_entry: true, ...(slot ? { slot } : {}) });
-    for (const e of seg.edges) edges.push({ ...e, from: rename(e.from), to: rename(e.to), ...(e.condition ? { condition: rewriteCondition(e.condition) } : {}) });
+    // A free_visit names the station its edge spends no visit of, by the name the run gives it.
+    for (const e of seg.edges) edges.push({ ...e, from: rename(e.from), to: rename(e.to), ...(e.condition ? { condition: rewriteCondition(e.condition) } : {}), ...(e.free_visit && inner.includes(e.free_visit) ? { free_visit: rename(e.free_visit) } : {}) });
   }
   return applyOverrides({ ...raw, nodes, edges, files, shipped: [...shipped], fills: undefined });
 }

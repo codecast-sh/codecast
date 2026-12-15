@@ -61,4 +61,24 @@ describe("workflow/runner (a round that spends no visit)", () => {
     fs.rmSync(n);
     expect(await runWorkflow(graph(false), { cwd: tmpDir })).toBe("failed");
   });
+
+  // A segment's stations run as <node>__<id> (Union's Merge is land__merge): its free edge marks the station by that
+  // name, so a Merge that goes round again while still in line for the lease spends none of its visits (ct-111622).
+  test("a segment's free edge spends no visit of its station, which the run knows by the segment's name", async () => {
+    const n = path.join(tmpDir, "asks");
+    fs.mkdirSync(path.join(tmpDir, ".codecast", "flows"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, ".codecast", "flows", "land.cast"), `digraph land {
+      graph [kind="segment", label="Land"]
+      start [shape=Mdiamond]
+      merge [shape=parallelogram, max_visits=1, max_free_visits=2, script="k=$(cat ${n} 2>/dev/null || echo 0); k=$((k+1)); echo $k > ${n}; [ $k -gt 2 ] || exit 10"]
+      landed [shape=Msquare]
+      start -> merge
+      merge -> merge [condition="merge.exit_code = 10", label="still in line", free_visit="merge"]
+      merge -> landed [condition="outcome = success"]
+    }`);
+    const graph = parseWorkflowSource(`digraph change { start [shape=Mdiamond] land [flow="land"] exit [shape=Msquare] start -> land -> exit }`, tmpDir);
+    expect(graph.edges.find((e) => e.from === "land__merge" && e.to === "land__merge")?.free_visit).toBe("land__merge");
+    expect(await runWorkflow(graph, { cwd: tmpDir })).toBe("completed");
+    expect(fs.readFileSync(n, "utf-8").trim()).toBe("3");
+  });
 });
