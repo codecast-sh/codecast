@@ -244,6 +244,7 @@
     "./contracts/decisionPark": "./contracts/decisionPark.ts",
     "./contracts/internalHost": "./contracts/internalHost.ts",
     "./contracts/secrets": "./contracts/secrets.ts",
+    "./contracts/mcpServers": "./contracts/mcpServers.ts",
     "./contracts/deliveryHold": "./contracts/deliveryHold.ts",
     "./contracts/teamHosts": "./contracts/teamHosts.ts",
     "./contracts/secretRules": "./contracts/secretRules.ts",
