@@ -6,8 +6,9 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import { blankStartRefusal, isolatedStartOf } from "../isolatedStart.js";
-import { run, server, useChangeFlowSandbox, world } from "./changeFlow.testkit";
+import { git, run, server, useChangeFlowSandbox, world } from "./changeFlow.testkit";
 import { parseWorkflowSource } from "./parser";
+import { runSlug } from "./runner";
 
 useChangeFlowSandbox();
 
@@ -35,5 +36,31 @@ describe("a run's isolated hand", () => {
     expect(review.isolated).toBeUndefined();
     expect(isolatedStartOf("conv_review_2")).toBeNull();
     expect(blankStartRefusal("conv_review_2")).toBeNull();
+  }, 120_000);
+});
+
+// ct-111649: a run started with `--branch claude-md-rulings` went through the isolated Fix, which renamed the run's
+// branch to codecast/<worktree>, a branch that never existed, and Land reported "nothing was merged" for a change
+// that had landed.
+describe("a --branch run through an isolated station", () => {
+  test("keeps the branch it named for every station after it", async () => {
+    const named = parseWorkflowSource(`digraph change {
+      graph [label="Change"]
+      start [shape=Mdiamond]
+      fix [label="Fix", backend=session, agent=claude, prompt="fix it", isolated=true]
+      review [label="Review", backend=session, agent=claude, prompt="read $branch"]
+      exit [shape=Msquare]
+      start -> fix -> review -> exit
+    }`);
+    const w = world({ ci: [], review: [] });
+    // `cast flow run --branch feat` made the run's worktree on that branch before the run started (flowCommand.ts).
+    const name = runSlug(named, { task_id: "ct-9" }, "run");
+    git(w.root, "worktree", "add", "-q", `${w.root}/.codecast/worktrees/${name}`, "feat");
+    const s = server(w);
+    expect(await run(w, false, undefined, named)).toBe("completed");
+    const [fix, review] = s.spawned;
+    expect(fix.worktree_name).toBe(name);
+    expect(review.prompt).toContain("read feat");
+    expect(review.prompt).not.toContain(`codecast/${name}`);
   }, 120_000);
 });
