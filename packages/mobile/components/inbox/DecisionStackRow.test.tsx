@@ -15,17 +15,22 @@ mock.module('@/components/Themed', () => ({ Text: host('Text') }));
 const THEME = { text: '#111', textMuted: '#555', textMuted0: '#777', orange: '#cb4b16', borderLight: '#ccc' };
 mock.module('@/constants/Theme', () => ({ Spacing: { lg: 16 }, CHROME_FONT_CAP: 1.2, useTheme: () => THEME, themedStyles: (build: (t: typeof THEME) => unknown) => build(THEME) }));
 mock.module('@/components/marks', () => ({ SessionStatusMark: host('SessionStatusMark') }));
-mock.module('@/components/decisions/QueueMeta', () => ({ askingSessionLine: () => '' }));
+mock.module('@/components/decisions/QueueMeta', () => ({ askingSessionLine: () => 'Rebuild Changes' }));
+mock.module('@/components/PriorityRankTag', () => ({ PriorityRankTag: host('PriorityRankTag') }));
+// The store's current session rows, where a decision's asking session's priority link is read.
+const sessions: Record<string, { priority_id?: string }> = {};
+mock.module('@codecast/web/store/inboxStore', () => ({ useInboxStore: { getState: () => ({ sessions }) } }));
 
 let TestRenderer: typeof import('react-test-renderer');
 let DecisionStackRow: typeof import('./DecisionRow').DecisionStackRow;
+let DecisionRow: typeof import('./DecisionRow').DecisionRow;
 
 beforeAll(async () => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   const error = console.error;
   console.error = (...args: unknown[]) => { if (!String(args[0]).includes('react-test-renderer is deprecated')) error(...args); };
   TestRenderer = await import('react-test-renderer');
-  ({ DecisionStackRow } = await import('./DecisionRow'));
+  ({ DecisionStackRow, DecisionRow } = await import('./DecisionRow'));
 });
 
 const next = { key: 'd1', conversationId: 'a', question: 'Should we send 351 first cold emails?', source: 'decide', options: [], blocking: true, createdAt: 1 } as unknown as QueueItem;
@@ -51,5 +56,24 @@ describe('DecisionStackRow', () => {
   test('a run a lead holds says so', () => {
     const r = render(<DecisionStackRow count={3} next={next} withLead onOpen={() => {}} />);
     expect(textOf(r.root.findByType('TouchableOpacity' as never))).toContain('3 with a lead');
+  });
+});
+
+describe('DecisionRow', () => {
+  const rank = { shortId: 'pri-9', rank: 2, title: 'Priorities for Union' } as any;
+  const rankOf = (s: { priority_id?: string | null }) => (s.priority_id === 'p9' ? rank : null);
+
+  test("the asking session leads with the rank of the viewer's priority it serves, read off its current row (web InboxDecisionQueue)", () => {
+    sessions.a = { priority_id: 'p9' };
+    const r = render(<DecisionRow item={next} now={2} onOpen={() => {}} rankOf={rankOf} />);
+    expect(r.root.findByType('PriorityRankTag' as never).props.rank).toBe(rank);
+    expect(textOf(r.root.findByType('TouchableOpacity' as never))).toContain('Rebuild Changes');
+  });
+
+  test('a session on no priority, or priorities off everywhere, shows no rank', () => {
+    sessions.a = {};
+    expect(render(<DecisionRow item={next} now={2} onOpen={() => {}} rankOf={rankOf} />).root.findAllByType('PriorityRankTag' as never)).toHaveLength(0);
+    sessions.a = { priority_id: 'p9' };
+    expect(render(<DecisionRow item={next} now={2} onOpen={() => {}} />).root.findAllByType('PriorityRankTag' as never)).toHaveLength(0);
   });
 });

@@ -81,7 +81,7 @@ test("the hover actions follow where a priority stands: open, stashed, sleeping,
   useInboxStore.getState().syncTable("priorities", [...rows(), row(6, "Snoozed for a while", 0, [task("ct-601", "Later", "open", "high")], { snoozed_until: NOW + DAY })] as any);
   const page = await mount(<Live />);
   try {
-    expect(acts(block("pri-2"))).toEqual(["new-session", "mark-done", "close"]);
+    expect(acts(block("pri-2"))).toEqual(["new-session", "pass", "mark-done", "close"]);
     expect(acts(block("pri-4"))).toEqual([]);
     // Mouse only: a touch screen keeps the ⋯ alone.
     expect(block("pri-2").querySelector("[data-row-actions]")!.className).toContain("[@media(hover:none)]:hidden");
@@ -94,9 +94,9 @@ test("the hover actions follow where a priority stands: open, stashed, sleeping,
     expect(await dispatched("closePriority")).toEqual([["pri-5"]]);
     const entry = document.querySelector('[data-timeline-entry="pri-5"]')!;
     expect(acts(entry)).toEqual(["restore", "hide"]);
-    // A sleeping one's ⋯: Wake now and Close, then New session and Copy link.
+    // A sleeping one's ⋯: Wake now and Close, then New session, Pass to… and Copy link.
     await key(priorityMenu("pri-6"), "Enter");
-    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["rename", "restore", "close", "new-session", "copy-link"]);
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["rename", "restore", "close", "new-session", "pass", "copy-link"]);
     expect(item('[data-act="restore"]').textContent).toBe("Wake now");
   } finally {
     await page.unmount();
