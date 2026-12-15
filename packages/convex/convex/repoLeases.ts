@@ -28,10 +28,11 @@ export const LEASE_MS = 10 * 60_000;
 /** How long a waiter keeps its place without asking again. A waiter asks every 5s, so one that stopped (killed, asleep)
  *  drops out within this and never holds up the line behind it, as a dead holder would for a whole lease. */
 export const WAITER_STALE_MS = 60_000;
-/** How long a holder may go without proving progress before the lease is taken from it. A holder that renews says how
+/** How long a holder may go without proving progress before it must give the lease up. A holder that renews says how
  *  long its work has shown none (no output and no CPU from the step it runs, cast's land/repoLease.ts): a step stuck
  *  with no process doing anything kept the lease renewed for 48 and 70 minutes on 2026-12-14, and the fixes for red
- *  main behind it waited. A slow deploy under load still burns CPU, so it keeps the lease. */
+ *  main behind it waited. A slow deploy under load still burns CPU, so it keeps the lease. A stalled holder's renewals
+ *  stop extending it, so it lapses within LEASE_MS even if the holder never stops its step and releases. */
 export const STALL_MS = 10 * 60_000;
 
 /** How long a run's place in line outlives its asking. A run's Merge waits in line for a budget, then leaves to read CI
@@ -86,13 +87,14 @@ export async function leaseCore(
   // The holder's word on its progress: measured on its machine as a span, so the two clocks never have to agree.
   const said = typeof args.idle_ms === "number" && Number.isFinite(args.idle_ms) ? { progress_at: now - Math.max(0, args.idle_ms), doing: (args.doing ?? "").slice(0, 200) } : null;
   const progressed = mine && said ? { ...row, ...said } : row;
-  // A holder stalled past STALL_MS has lost the lease: it is freed for the line, and the holder is told why.
+  // A holder stalled past STALL_MS is told so on its own renewal, and that renewal does not extend the lease. The lease
+  // stays with it until it has stopped its step and released (or until the last healthy renewal lapses): handing it to
+  // the next in line while the stalled step may still be alive could run two deploys to prod at once.
   if (mine && stalledAt(progressed, now)) {
     const why = `${progressed.doing || "the holder"} showed no progress for ${Math.round((now - progressed.progress_at) / 60_000)}m`;
-    await (line.length || kept.length ? ctx.db.patch(row._id, { token: "", expires_at: now, waiters: stored([...line, ...kept]), progress_at: undefined, doing: undefined }) : ctx.db.delete(row._id));
-    return { held: false, holder: "nobody", since: now, expires_at: now, stalled: why };
+    return { held: false, holder: row.holder, since: row.acquired_at, expires_at: row.expires_at, stalled: why };
   }
-  const live = !!row && row.expires_at > now && !stalledAt(row, now);
+  const live = !!row && row.expires_at > now;
   // A renewal extends only this holder's own row, lapsed or not. With no row (another holder took it, merged and
   // released it while this one slept) or another's token, the lease is gone: renewing must never take it back.
   if (args.op === "renew" && !mine) return { held: false, holder: row?.holder ?? "nobody", since: row?.acquired_at ?? now, expires_at: row?.expires_at ?? now };

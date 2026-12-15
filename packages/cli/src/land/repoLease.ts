@@ -98,10 +98,11 @@ const placeOf = (r: any) => `${r?.position ? `${ordinal(r.position)} in line ` :
  *  the place for a retake with its `token` (the Merge station runs again; `cast repo lease --wait` exits).
  *  `onLost`: told once each time the lease, once held, is found lost (another holds it, or no renewal for half the lease).
  *  `progress`: the holder's proof that it is doing something (land/stepProgress.ts), sent with each renewal. A holder
- *  whose step shows none for `stallMs` (or that the server says has stalled) gives the lease up to the line and is told
- *  why through `onStalled`, after `onLost`: the line must never wait on a step that has stopped.
+ *  whose step shows none for `stallMs` (or that the server says has stalled) is told why through `onStalled`, which stops
+ *  the step and says whether it is gone; only then is the lease released to the line, and `onLost` follows. The line
+ *  must never wait on a step that has stopped, nor deploy beside one that is still running.
  *  `now` and `sleep` stand in for the clock and the waits between asks. */
-export async function holdRepoLease(post: LeasePost, o: { repository: string; holder: string; runId?: string; teamId?: string; token?: string; keepPlace?: boolean; log: (line: string) => void; onLost?: () => void; onStalled?: (why: string) => void; progress?: Pick<StepProgress, "sample" | "idle">; stallMs?: number; signal?: AbortSignal; waitMs?: number; pollMs?: number; renewMs?: number; staleMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<RepoLease> {
+export async function holdRepoLease(post: LeasePost, o: { repository: string; holder: string; runId?: string; teamId?: string; token?: string; keepPlace?: boolean; log: (line: string) => void; onLost?: () => void; onStalled?: (why: string) => Promise<boolean> | void; progress?: Pick<StepProgress, "sample" | "idle">; stallMs?: number; signal?: AbortSignal; waitMs?: number; pollMs?: number; renewMs?: number; staleMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<RepoLease> {
   const now = o.now ?? Date.now;
   const pollMs = o.pollMs ?? POLL_MS;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((res) => setTimeout(res, ms)));
@@ -151,17 +152,22 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
   const markLost = () => { if (!lost) { lost = true; o.onLost?.(); } };
   const stallMs = o.stallMs ?? STALL_MS;
   let stalled = false;
-  // Given up for want of progress: the lease goes to the line now, not when it lapses, and the holder hears why.
-  const stall = (why: string) => {
+  // Given up for want of progress: the step is stopped first and the lease released only once it is gone, so the next
+  // in line never deploys beside a step that was only starved and wakes. A step that cannot be stopped keeps the lease
+  // until it lapses (renewals stop here), and the holder hears why.
+  const stall = async (why: string) => {
     if (stalled) return;
     stalled = true;
-    o.log(`giving up the lease on ${o.repository}: ${why}`);
-    void ask("release").catch(() => {});
+    o.log(`stopping the step that holds the lease on ${o.repository}: ${why}`);
+    const stopped = o.onStalled ? await Promise.resolve(o.onStalled(why)).catch(() => false) !== false : true;
+    if (stopped) {
+      o.log(`giving up the lease on ${o.repository}: ${why}`);
+      await ask("release").catch(() => {});
+    } else o.log(`the stalled step on ${o.repository} would not stop; its lease lapses on its own within ten minutes`);
     markLost();
-    o.onStalled?.(why);
   };
   const answer = (r: any) => {
-    if (r?.stalled) stall(String(r.stalled));
+    if (r?.stalled) void stall(String(r.stalled));
     if (r?.held) lastHeld = now(); else markLost();
     return !!r?.held;
   };

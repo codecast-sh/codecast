@@ -345,8 +345,12 @@ describe("cast flow merge: before-merge steps", () => {
       s.profile("deploy");
       const head = s.branch("api/route.ts", "export {}\n");
       s.ci(head);
-      s.answers["/cli/repo-lease"] = (body) => body.op === "release" ? { released: true } : { held: true, expires_at: Date.now() + 600_000 };
       let group = 0;
+      // Whether the stalled step's group still lived when the lease went back: it must not, or the next in line deploys
+      // beside a step that was only starved and wakes.
+      let aliveAtRelease: boolean | null = null;
+      const alive = () => { try { process.kill(-group, 0); return true; } catch { return false; } };
+      s.answers["/cli/repo-lease"] = (body) => body.op === "release" ? (aliveAtRelease ??= group ? alive() : null, { released: true }) : { held: true, expires_at: Date.now() + 600_000 };
       // A real step that prints once and then sits: no output, no CPU, no process starting or ending.
       const step = async (cmd: string, cwd: string, log: (l: string) => void, env: Record<string, string> = {}, onChild?: (c: any) => void) =>
         runShell("echo starting; exec sleep 60", cwd, log, env, (child) => { group = child.pid!; onChild?.(child); });
@@ -354,7 +358,7 @@ describe("cast flow merge: before-merge steps", () => {
       const r = await s.run({ runStep: step, stallMs: 1500, renewMs: 100 });
       expect(r.code).toBe(2);
       expect(r.line).toContain("stopped at convex: convex showed no progress");
-      expect(r.line).toContain("the lease on o/r's deploys went to the next in line; nothing merged");
+      expect(r.line).toContain("the lease on o/r's deploys went to the next in line once it had stopped; nothing merged");
       // Stopped well before the step would have ended by itself, with its whole group gone.
       expect(Date.now() - started).toBeLessThan(30_000);
       expect(() => process.kill(-group, 0)).toThrow();
@@ -362,8 +366,31 @@ describe("cast flow merge: before-merge steps", () => {
       expect(s.logged.some((l) => l.includes("giving up the lease on o/r: convex showed no progress"))).toBe(true);
       const leases = s.posts.filter((p) => p.path === "/cli/repo-lease");
       expect(leases.some((p) => p.body.op === "release")).toBe(true);
+      expect(aliveAtRelease).toBe(false);
       // Every renewal told the server how long the step had been idle and what it was.
       expect(leases.filter((p) => p.body.op === "renew" && p.body.idle_ms !== undefined).every((p) => p.body.doing === "convex" || p.body.doing === "")).toBe(true);
+    } finally { s.done(); }
+  }, T);
+
+  test("a lease lost while a step runs stops that step: it never deploys on under a lease the next in line may hold", async () => {
+    const s = setup();
+    try {
+      s.profile("deploy");
+      const head = s.branch("api/route.ts", "export {}\n");
+      s.ci(head);
+      let group = 0;
+      s.answers["/cli/repo-lease"] = (body) => body.op === "release" ? { released: true }
+        : body.op === "take" || !group ? { held: true, expires_at: Date.now() + 600_000 }
+        : { held: false, holder: "landing B", since: Date.now(), expires_at: Date.now() + 600_000 };
+      const step = async (cmd: string, cwd: string, log: (l: string) => void, env: Record<string, string> = {}, onChild?: (c: any) => void) =>
+        runShell("while true; do echo working; sleep 0.2; done", cwd, log, env, (child) => { group = child.pid!; onChild?.(child); });
+      const started = Date.now();
+      const r = await s.run({ runStep: step, renewMs: 100 });
+      expect(r.code).toBe(2);
+      expect(r.line).toContain("the lease on o/r's deploys was lost while convex ran, so it was stopped");
+      expect(Date.now() - started).toBeLessThan(30_000);
+      expect(() => process.kill(-group, 0)).toThrow();
+      expect(s.merged()).toBe(false);
     } finally { s.done(); }
   }, T);
 

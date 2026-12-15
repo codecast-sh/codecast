@@ -238,30 +238,36 @@ describe("repo leases", () => {
       return { tables, ctx, call };
     };
 
-    test("a holder whose step shows no progress for STALL_MS loses the lease to the next in line, and is told why", async () => {
+    test("a holder whose step shows no progress for STALL_MS is told why on its renewal, and the next in line gets it once it releases", async () => {
       const w = stallWorld();
       expect(await w.call(ME, "take", "a", NOW, "landing A")).toMatchObject({ held: true });
       expect(await w.call(YOU, "take", "b", NOW + 1000, "landing B")).toMatchObject({ held: false, holder: "landing A" });
       // Renewals keep coming from a live station, but the step has done nothing for ten minutes.
       expect(await renew(w as any, ME, "a", NOW + 60_000, 30_000)).toMatchObject({ held: true });
-      const answer: any = await renew(w as any, ME, "a", NOW + STALL_MS + 60_000, STALL_MS);
+      const answer: any = await renew(w as any, ME, "a", NOW + 120_000, STALL_MS);
       expect(answer.held).toBe(false);
       expect(answer.stalled).toBe("convex showed no progress for 10m");
-      expect(await w.call(YOU, "take", "b", NOW + STALL_MS + 61_000, "landing B")).toMatchObject({ held: true });
+      // Its step may still be alive until it has stopped it: nobody else deploys meanwhile.
+      expect(await w.call(YOU, "take", "b", NOW + 121_000, "landing B")).toMatchObject({ held: false, holder: "landing A" });
+      await w.call(ME, "release", "a", NOW + 130_000);
+      expect(await w.call(YOU, "take", "b", NOW + 131_000, "landing B")).toMatchObject({ held: true });
       expect(w.tables.repo_leases[0]).toMatchObject({ token: "b", holder: "landing B" });
       expect(w.tables.repo_leases[0].progress_at).toBeUndefined();
     });
 
-    test("a waiter takes a lease whose holder last reported progress more than STALL_MS ago, before the holder renews again", async () => {
+    test("a waiter never takes a lease from a holder that went quiet: only the holder's release or the lease's lapse frees it", async () => {
       const w = stallWorld();
       await w.call(ME, "take", "a", NOW, "landing A");
       await w.call(YOU, "take", "b", NOW + 1000, "landing B");
-      // Nine idle minutes at this renewal: the stall bound is passed 61s later, well inside the lease's ten minutes.
+      // Nine idle minutes at this renewal; then the holder is heard from no more (its machine starved).
       expect(await renew(w as any, ME, "a", NOW + 60_000, 9 * 60_000)).toMatchObject({ held: true });
-      expect(await w.call(YOU, "take", "b", NOW + 60_000 + 59_000, "landing B")).toMatchObject({ held: false, holder: "landing A" });
-      expect(await w.call(YOU, "take", "b", NOW + 60_000 + 61_000, "landing B")).toMatchObject({ held: true });
+      expect(await w.call(YOU, "take", "b", NOW + 60_000 + 61_000, "landing B")).toMatchObject({ held: false, holder: "landing A" });
+      // A stalled renewal does not extend it: the lease lapses at the last healthy renewal plus LEASE_MS.
+      expect(await renew(w as any, ME, "a", NOW + 5 * 60_000, STALL_MS)).toMatchObject({ held: false, stalled: expect.any(String) });
+      expect(await w.call(YOU, "take", "b", NOW + 60_000 + LEASE_MS - 1000, "landing B")).toMatchObject({ held: false, holder: "landing A" });
+      expect(await w.call(YOU, "take", "b", NOW + 60_000 + LEASE_MS + 1000, "landing B")).toMatchObject({ held: true });
       // The old holder's next renewal is refused: the lease is gone.
-      expect(await renew(w as any, ME, "a", NOW + 120_000, 0)).toMatchObject({ held: false, holder: "landing B" });
+      expect(await renew(w as any, ME, "a", NOW + 60_000 + LEASE_MS + 2000, 0)).toMatchObject({ held: false, holder: "landing B" });
     });
 
     test("a healthy long Land keeps the lease: an hour of renewals each showing recent progress", async () => {

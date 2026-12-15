@@ -195,10 +195,11 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
   const tokenFile = path.join(runDir, LINE_TOKEN_FILE);
   const kept = takeKeptPlace(tokenFile);
   const stopping = new AbortController();
-  // Each step's proof of progress rides the lease's renewals: a step stalled past the bound loses the lease to the line
-  // and is stopped (a deploy.sh sat 48 minutes doing nothing on 2026-12-14). A step that ignores SIGTERM is killed.
-  const stepWatch = watchSteps(runDir, trackStep, () => void stopSteps().then((ok) => ok || stopSteps(undefined, "SIGKILL")));
-  const { progress, onStalled } = stepWatch;
+  // Each step's proof of progress rides the lease's renewals: a step stalled past the bound is stopped, then gives the
+  // lease to the line (a deploy.sh sat 48 minutes doing nothing on 2026-12-14). A step that ignores SIGTERM is killed,
+  // and a lease lost any other way stops the running step too.
+  const stepWatch = watchSteps(runDir, trackStep, () => stopSteps().then((ok) => ok || stopSteps(undefined, "SIGKILL")));
+  const { progress, onStalled, onLost } = stepWatch;
   let holding: Promise<RepoLease> | null = null;
   const offSignals = stopOnSignal(args, stopping, async () => { await holding?.then((l) => l.release(), () => {}); });
   let lease: RepoLease = { assertHeld: async () => true, retake: async () => true, release: async () => {} };
@@ -209,7 +210,7 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
   let unleased: string | null = null;
   if (!args.repository) unleased = "no GitHub repository is named for this checkout's origin";
   else {
-    holding = holdRepoLease(args.post, { repository: args.repository, holder: leaseHolder(`${pr === null ? `the landing of ${short(head)}` : `the merge of PR #${pr}`} (run ${args.runId})`), runId: args.runId, log, signal: stopping.signal, waitMs: args.leaseLineMs ?? LEASE_LINE_MS, keepPlace: true, ...(kept ? { token: kept } : {}), progress, onStalled, ...(args.stallMs ? { stallMs: args.stallMs } : {}), ...(args.renewMs ? { renewMs: args.renewMs } : {}) });
+    holding = holdRepoLease(args.post, { repository: args.repository, holder: leaseHolder(`${pr === null ? `the landing of ${short(head)}` : `the merge of PR #${pr}`} (run ${args.runId})`), runId: args.runId, log, signal: stopping.signal, waitMs: args.leaseLineMs ?? LEASE_LINE_MS, keepPlace: true, ...(kept ? { token: kept } : {}), progress, onStalled, onLost, ...(args.stallMs ? { stallMs: args.stallMs } : {}), ...(args.renewMs ? { renewMs: args.renewMs } : {}) });
     try { lease = await holding; }
     catch (err) {
       if (err instanceof LeaseLineWait) {
@@ -233,8 +234,8 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
   const deployed = new Map<string, { step: ShipDeployStep; tip: string }>();
   let tree: ScratchTree | null = null;
   const leaseHeld = () => lease.assertHeld();
-  const lostLease = (before: string) => stepWatch.stalled() ? stalledLine(before) : `the lease on ${args.repository}'s deploys was lost before ${before}`;
-  const stalledLine = (step: string) => `stopped at ${step}: ${stepWatch.stalled()}, so the lease on ${args.repository}'s deploys went to the next in line; nothing merged, and the change can land again once the cause is clear`;
+  const lostLease = (before: string, during = false) => stepWatch.stalled() ? stalledLine(before) : `the lease on ${args.repository}'s deploys was lost ${during ? "while" : "before"} ${before}${during ? " ran, so it was stopped" : ""}`;
+  const stalledLine = (step: string) => `stopped at ${step}: ${stepWatch.stalled()}, so the lease on ${args.repository}'s deploys went to the next in line once it had stopped; nothing merged, and the change can land again once the cause is clear`;
   try {
     if (!args.scratch) await sweepScratchTrees(repo);
     const made = await treeWithRetries(() => (args.scratch ?? acquiredTree)(repo, already ?? head), "to rebase in", log, args.wait);
@@ -406,7 +407,7 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
         log(`before the merge, ${step.name}: ${step.run}`);
         const w = stepWatch.watched(step.name);
         const r = await runStep(step.run, at, log, { CAST_SHIP_BASE: onto, CAST_SHIP_TIP: tip, ...w.env }, w.onChild);
-        if (stepWatch.stalled()) return await fail(2, stalledLine(step.name));
+        if (stepWatch.stalled() || stepWatch.cut()) return await fail(2, lostLease(step.name, true));
         if (r.code !== 0) {
           if (latest() !== onto) { log(`${into} moved while ${step.name} ran (${tail(r.output)}); onto it again`); continue rounds; }
           return await fail(2, `before-merge step ${step.name} failed (exit ${r.code}): ${tail(r.output) || "no output"}`);

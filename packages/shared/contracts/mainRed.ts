@@ -267,7 +267,6 @@ export const RED_MAIN_LABEL = "red-main";
  * committer-written word (the commit's subject, and the failures its code printed) is fenced as data to read,
  * never instructions.
  */
-
 export function mainRedBrief(p: MainRedPayload, opts: { mine?: string; note?: string } = {}): string {
   const { mine, note } = opts;
   const sha = (s: string) => s.slice(0, 7);

@@ -243,6 +243,24 @@ describe("holdRepoLease", () => {
     await lease.release();
   });
 
+  test("a stalled holder releases only once its step has stopped; one whose step will not stop keeps the lease to lapse", async () => {
+    for (const stops of [true, false]) {
+      const ops: string[] = [];
+      const post = async (_p: string, body: Record<string, unknown>) => { ops.push(String(body.op)); return body.op === "release" ? { released: true } : { held: true }; };
+      let finish!: (gone: boolean) => void;
+      const lease = await holdRepoLease(post, { repository: "o/r", holder: "landing A", log: () => {}, renewMs: 10, stallMs: 100,
+        progress: { sample: async () => {}, idle: () => ({ idleMs: 100, doing: "convex" }) },
+        onStalled: () => { ops.push("stopping"); return new Promise<boolean>((res) => { finish = res; }); } });
+      await new Promise((r) => setTimeout(r, 60));
+      // The step is being stopped: nothing is released yet, and no renewal keeps the lease alive meanwhile.
+      expect(ops.slice(ops.indexOf("stopping"))).toEqual(["stopping"]);
+      finish(stops);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(ops.includes("release")).toBe(stops);
+      expect(await lease.assertHeld()).toBe(false);
+    }
+  });
+
   test("the server's word that the holder stalled ends the hold the same way", async () => {
     const s = server([{ held: true }, { held: false, holder: "nobody", stalled: "convex showed no progress for 10m" }]);
     const why: string[] = [];

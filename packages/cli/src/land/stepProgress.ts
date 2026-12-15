@@ -106,19 +106,26 @@ export function stepProgress(o: { now?: () => number; signature?: (pgids: number
 /**
  * A station's watch over the steps it runs under the lease: `progress` and `onStalled` go to holdRepoLease, and
  * `watched(name)` gives each step its progress file (in `dir`, the run's directory) and the hook that tracks its process.
- * `stalled()` is why the lease was given up, once it was; `stop` ends the running steps then.
+ * `stalled()` is why the lease was given up, once it was. `stop` ends the running steps and says whether they are gone:
+ * the lease is released only once they are, and a lease lost any other way stops them too, so a step never runs on
+ * under a lease the next in line may already hold.
  */
-export function watchSteps(dir: string, track: (child: ChildProcess) => void, stop: () => void) {
+export function watchSteps(dir: string, track: (child: ChildProcess) => void, stop: () => Promise<boolean>) {
   const progress = stepProgress();
   let why = "";
+  let running = 0;
+  let cut = false;
   return {
     progress,
-    onStalled: (said: string) => { why = said; stop(); },
+    onStalled: (said: string) => { why = said; return stop(); },
+    onLost: () => { if (running > 0) { cut = true; void stop(); } },
     stalled: () => why,
+    /** Whether a lost lease stopped a step while it ran; cleared by asking. */
+    cut: () => { const was = cut; cut = false; return was; },
     watched(name: string) {
       const file = path.join(dir, `step-progress-${name.replace(/[^\w.-]/g, "_")}`);
       fs.rmSync(file, { force: true });
-      return { env: { CAST_STEP_PROGRESS_FILE: file }, onChild: (child: ChildProcess) => { track(child); progress.watch(child, name, file); } };
+      return { env: { CAST_STEP_PROGRESS_FILE: file }, onChild: (child: ChildProcess) => { running++; child.once("exit", () => { running--; }); track(child); progress.watch(child, name, file); } };
     },
   };
 }
