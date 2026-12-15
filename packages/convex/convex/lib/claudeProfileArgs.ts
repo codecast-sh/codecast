@@ -1,5 +1,5 @@
 import { localAgentTypeOf } from "@codecast/shared/contracts";
-import type { Doc } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 
 /**
  * What a resume_session carries of the conversation's Claude provider profile:
@@ -10,8 +10,14 @@ import type { Doc } from "../_generated/dataModel";
  * another machine. Nothing for a non-Claude session. A leaf, for every writer
  * of a resume to spread. It takes the whole row, never a Pick of it: an absent
  * field reads as "none", so a partial row would tell the daemon the profile is gone.
+ * Only the owner's own daemon is told: the profile is the owner's machine-local
+ * setup (getProjectInfo and the team projection give it to the owner alone), so
+ * a resume that runs on another user's daemon carries nothing, and that daemon
+ * reads no profile, as it would without a carry. `runnerId` is the user whose
+ * daemon the command is queued for.
  */
-export function claudeProfileResumeArgs(conv: Doc<"conversations">): { claude_profile?: string | null; claude_profile_model?: string } {
+export function claudeProfileResumeArgs(conv: Doc<"conversations">, runnerId: Id<"users">): { claude_profile?: string | null; claude_profile_model?: string } {
+  if (conv.user_id !== runnerId) return {};
   let agent: string | undefined;
   try {
     agent = localAgentTypeOf(conv.agent_type as any);

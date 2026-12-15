@@ -161,7 +161,7 @@ export async function enqueueResumeSession(
       agent_type: agentType,
       conversation_id: conv._id,
       project_path: conv.project_path || conv.git_root,
-      ...claudeProfileResumeArgs(conv),
+      ...claudeProfileResumeArgs(conv, conv.user_id),
     }),
     created_at: Date.now(),
   });

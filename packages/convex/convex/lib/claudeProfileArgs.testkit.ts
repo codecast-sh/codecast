@@ -6,4 +6,4 @@ import { claudeProfileResumeArgs } from "./claudeProfileArgs";
 
 const partial = { agent_type: "claude_code" as const };
 // @ts-expect-error a Pick of a conversation is not a conversation
-export const refused = () => claudeProfileResumeArgs(partial);
+export const refused = () => claudeProfileResumeArgs(partial, "u" as any);

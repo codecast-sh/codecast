@@ -366,7 +366,7 @@ export async function enqueueTargetedResume(ctx: { db: any }, userId: Id<"users"
       agent_type: localAgentTypeOf(conv.agent_type),
       conversation_id: conv._id,
       project_path: projectPath,
-      ...claudeProfileResumeArgs(conv),
+      ...claudeProfileResumeArgs(conv, userId),
     }),
     created_at: Date.now(),
     target_device_id: deviceId,
