@@ -16026,6 +16026,11 @@ export function resolveInteractiveQuestions(prompt: InteractivePrompt, sidecar: 
     ...(prompt.detail ? { detail: prompt.detail } : {}),
     options: prompt.options,
     ...(prompt.isConfirmation ? { isConfirmation: true } : {}),
+    // The terminal's own dialog (a confirmation, folder trust, an unnumbered
+    // /model list), not the agent's question menu: it takes no typed words, so
+    // no card offers a box for them (ct-112152). One test with the daemon's
+    // own refusal of typed words on a live dialog.
+    ...(!isAskUserQuestionMenu(prompt) ? { terminalDialog: true } : {}),
     ...(prompt.multiSelect ? { multiSelect: true } : {}),
   }];
 }
