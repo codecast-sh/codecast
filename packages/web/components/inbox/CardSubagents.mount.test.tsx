@@ -153,3 +153,13 @@ test("pressing the overflow line's plus lists the folded subagents, each opening
   click(folded);
   expect(opened).toEqual(["Work 4"]);
 });
+
+test("the minus folds the listed subagents back under the plus", () => {
+  render(React.createElement(parts.CardSubagentRows, { rows: rowsOf(fanOut, NOW, "all"), activeSessionId: null, onOpen }));
+  click(document.querySelector("[data-sv-subagent-fold=unfold]")!);
+  expect(document.querySelectorAll("[data-sv-subagent-row]")).toHaveLength(9);
+  expect(document.querySelector("[data-sv-subagent-overflow]")).toBeNull();
+  click(document.querySelector("[data-sv-subagent-fold=fold]")!);
+  expect(document.querySelectorAll("[data-sv-subagent-row]")).toHaveLength(5);
+  expect(document.querySelector<HTMLElement>("[data-sv-subagent-overflow]")!.textContent).toBe("+4");
+});
