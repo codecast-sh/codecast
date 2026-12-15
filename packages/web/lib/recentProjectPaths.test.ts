@@ -9,7 +9,9 @@ import {
   recentProjectPathsFromSessions,
   recentProjectSessionKey,
   recentProjectSessionKeys,
+  rootHolder,
 } from "./recentProjectPaths";
+import { deepestRootHolding } from "@codecast/shared/contracts";
 
 describe("recentProjectPathsFromSessions", () => {
   test("recovers and ranks the current user's recent folders", () => {
@@ -156,5 +158,31 @@ describe("recentProjectSessionKeys", () => {
     expect(next).not.toBe(keys);
     expect(next[0]).toBe(keys[0]);
     expect(next[1]).toBe(recentProjectSessionKey(moved));
+  });
+});
+
+describe("rootHolder", () => {
+  test("finds the same root deepestRootHolding does", () => {
+    const roots = ["/Users/me/src/video", "/Users/me/src/video-runs/", "/Users/me/src", "~/work", "rel/dir", ""];
+    const holder = rootHolder(roots);
+    for (const path of [
+      "/Users/me/src/video/a/b", "/Users/me/src/video-runs/gen-04", "/Users/me/src/video", "/Users/me/src/videox",
+      "/Users/me/src/", "/Users/me", "/", "", "~/work/x", "~/workx", "rel/dir/y", "rel", "/tmp/x",
+    ]) expect(holder(path)).toBe(deepestRootHolding(path, roots));
+    expect(rootHolder([])("/Users/me/src")).toBeNull();
+  });
+
+  // The phone's new-session sheet refolds every loaded session whenever one
+  // crosses a minute; against every root it froze the sheet for seconds.
+  test("folding thousands of sessions against a thousand roots stays fast", () => {
+    const roots = Array.from({ length: 1500 }, (_, i) => `/Users/me/src/repo-${i}`);
+    const sessions = Array.from({ length: 5000 }, (_, i) => ({
+      user_id: "me", project_path: `/Users/me/src/repo-${(i * 7919) % 1500}/pkg/${i % 3}`, updated_at: i,
+    }));
+    const t = performance.now();
+    const out = recentProjectPathsFromSessions(sessions, "me", roots);
+    expect(performance.now() - t).toBeLessThan(150);
+    expect(out).toHaveLength(1500);
+    expect(out[0]).toEqual({ path: `/Users/me/src/repo-${(4999 * 7919) % 1500}`, count: expect.any(Number), lastActive: 4999 });
   });
 });

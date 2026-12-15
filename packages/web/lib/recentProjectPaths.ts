@@ -77,8 +77,35 @@ export function projectRootOf(raw: string, machineRoots: Iterable<string> = []):
   return deepestRootHolding(path, machineRoots) ?? path;
 }
 
-function usableRecentPath(raw: string, machineRoots: Iterable<string>): string | null {
-  const path = projectRootOf(raw, machineRoots);
+/**
+ * deepestRootHolding for many paths against one set of roots: each lookup
+ * walks the path's ancestors, so it costs the path's depth, not the number of
+ * roots (a person's machines report well over a thousand).
+ */
+export function rootHolder(roots: Iterable<string>): (path: string) => string | null {
+  const set = new Set<string>();
+  for (const raw of roots) {
+    const root = raw.replace(/\/+$/, "");
+    if (root) set.add(root);
+  }
+  return (path) => {
+    if (set.size === 0) return null;
+    let p = path.replace(/\/+$/, "");
+    while (p) {
+      if (set.has(p)) return p;
+      const cut = p.lastIndexOf("/");
+      if (cut <= 0) return null;
+      p = p.slice(0, cut);
+    }
+    return null;
+  };
+}
+
+const noRoots = () => null;
+
+function usableRecentPath(raw: string, holder: (path: string) => string | null): string | null {
+  const checkout = checkoutRootOfPath(raw);
+  const path = holder(checkout) ?? checkout;
   if (!path || /^\/(tmp|var|private\/tmp|private\/var)(\/|$)/.test(path)) return null;
   const parts = path.split("/").filter(Boolean);
   if (parts.length === 0 || (parts[0] === "root" && parts.length === 1)) return null;
@@ -98,11 +125,15 @@ export function recentProjectPathsFromSessions(
   machineRoots: Iterable<string> = [],
 ): RecentProjectPath[] {
   if (!currentUserId) return [];
+  const holder = rootHolder(machineRoots);
+  const usable = new Map<string, string | null>();
   const byPath = new Map<string, RecentProjectPath>();
   for (const session of sessions) {
     if (session.user_id !== currentUserId) continue;
     const rawPath = session.project_path || session.git_root;
-    const path = rawPath ? usableRecentPath(rawPath, machineRoots) : null;
+    if (!rawPath) continue;
+    let path = usable.get(rawPath);
+    if (path === undefined) usable.set(rawPath, (path = usableRecentPath(rawPath, holder)));
     if (!path) continue;
     const updated = session.updated_at ?? 0;
     const existing = byPath.get(path);
@@ -170,7 +201,7 @@ export function padWithMachineRoots<T extends RecentProjectPath>(
   for (const m of machines) {
     for (const root of m.local_project_roots ?? []) {
       const key = name(root);
-      if (!named.has(key) && !extra.has(key) && usableRecentPath(root, [])) extra.set(key, root);
+      if (!named.has(key) && !extra.has(key) && usableRecentPath(root, noRoots)) extra.set(key, root);
     }
   }
   if (extra.size === 0) return projects;
