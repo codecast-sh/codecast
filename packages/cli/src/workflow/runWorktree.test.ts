@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { parseWorkflowSource } from "./parser.js";
 import { lineRunDir, runWorkflow } from "./runner.js";
-import { releaseEndedRunTree, restoreRunWorktree, stopRunBrowser, usesRunTree } from "./runWorktree.js";
+import { releaseEndedRunTree, restoreRunTree, restoreRunWorktree, stopRunBrowser, usesRunTree } from "./runWorktree.js";
 
 // Real git: what matters is git's own refusal to check out a branch whose
 // removed worktree it still lists, and that the branch's commits come back.
@@ -75,6 +75,22 @@ describe("a resumed run's worktree", () => {
     git(repoRoot, "worktree", "remove", "--force", tree());
     git(repoRoot, "branch", "-D", BRANCH);
     expect(await restoreRunWorktree(repoRoot, NAME, BRANCH)).toBe("no_branch");
+  });
+
+  // Union ct-111141: its tree was released when a newer run of the change took its branch; resumed three minutes later,
+  // its Push station failed "Workspace not found". The branch is the newer run's now, and the old run says so.
+  test("with its branch checked out by a newer run's worktree, it is not put back and the run is told why", async () => {
+    git(repoRoot, "worktree", "remove", "--force", tree());
+    const newer = path.join(repoRoot, ".codecast", "worktrees", "change-ct-2");
+    git(repoRoot, "worktree", "add", "-q", newer, BRANCH);
+    expect(await restoreRunWorktree(repoRoot, NAME, BRANCH)).toBe("taken");
+    expect(fs.existsSync(tree())).toBe(false);
+    const why = await restoreRunTree(repoRoot, { worktree: NAME, branch: BRANCH });
+    expect(why).toContain(`its branch ${BRANCH} is checked out in change-ct-2`);
+    expect(why).toContain("that run carries the change");
+    git(repoRoot, "worktree", "remove", "--force", newer);
+    expect(await restoreRunTree(repoRoot, { worktree: NAME, branch: BRANCH })).toBeNull();
+    expect(fs.existsSync(tree())).toBe(true);
   });
 
   test("a run resumed past its card finds the checkout at its next station", async () => {
