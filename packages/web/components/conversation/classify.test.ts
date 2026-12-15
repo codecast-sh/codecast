@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { classifyUserMessage, cleanStickyContent, decideOutputId, isStickyWorthy } from "./classify";
+import { classifyUserMessage, cleanStickyContent, decideOutputId, isStickyWorthy, stripSystemTags, _stripSystemTagsCached } from "./classify";
 import { formatTaskCommentMessage } from "@codecast/shared/contracts";
 
 describe("cleanStickyContent", () => {
@@ -79,5 +79,25 @@ describe("session message intent", () => {
   });
   test("a plain message has none", () => {
     expect((kindOf('<session-message from="jx7c6zk">\nq?\n</session-message>') as any).intent).toBeUndefined();
+  });
+});
+
+// ct-112091: the cache holds every loaded row, so a streamed row must not leave
+// one superseded copy of itself per tick behind.
+describe("stripSystemTags cache", () => {
+  test("keeps a streamed row's latest text only, beside rows that stay", () => {
+    const other = "an earlier reply that stays loaded <system-reminder>x</system-reminder>";
+    expect(stripSystemTags(other)).toBe("an earlier reply that stays loaded ");
+    const ticks = Array.from({ length: 50 }, (_, i) => `Streamed answer ${"word ".repeat(i + 1)}`);
+    let second = "a second streamed row";
+    for (const text of ticks) {
+      expect(stripSystemTags(text)).toBe(text);
+      second += " more";
+      stripSystemTags(second);
+      stripSystemTags(other);
+    }
+    expect(ticks.slice(0, -1).filter(_stripSystemTagsCached)).toEqual([]);
+    expect(ticks.slice(-1).filter(_stripSystemTagsCached)).toEqual(ticks.slice(-1));
+    expect([second, other].every(_stripSystemTagsCached)).toBe(true);
   });
 });

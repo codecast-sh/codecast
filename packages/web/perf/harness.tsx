@@ -7,8 +7,9 @@
 //     its siblings) against that ref's code, so these files import only app
 //     code and each other.
 //   - perf/budgets.ts, which asserts each count's exact value.
-// Never under `bun test`: the test preload stands in for the diff viewer, and
-// mock.module is a no-op outside it, so everything here is a real module.
+// Never under `bun test`: the test preload stands in for the diff viewer, so
+// everything here is a real module. The tail workloads alone wrap three of the
+// navigator's builds in counters that call the real ones (mock.module).
 import { JSDOM } from "jsdom";
 import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 import { freezeCoarseClocks } from "./clocks";
@@ -496,49 +497,85 @@ async function setupAppend(): Promise<Bench> {
 }
 
 // The open conversation while its agent works (ct-112091): `rows` messages
-// loaded (older pages paged in), then the live tail delivers what an agent
-// writes, the way the subscription delivers it (applyTailMessages): a new row,
-// then that row again with more text, as a streamed answer grows. A run is one
-// such pair, until the grown text is drawn. The view draws a window of the
-// transcript, so nothing a run costs should grow with the history behind it.
-// `cpuMs` is the CPU the two applies took (merge, render, commit): what a
-// person waits on before the page answers again.
+// loaded, the newest page first and older pages prepended (as scrolling up
+// pages them in), then an agent writing into it. A run is one live-tail push
+// (applyTailMessages: a new row, then that row grown, as a streamed answer
+// arrives) and then one streamed row (mergeMessages, the path a fetched or
+// hosted row takes), each until its text is drawn. The view draws a window of
+// the transcript, so nothing a run does should grow with the history behind
+// it. `cpuMs` / `streamCpuMs` are the CPU the applies took (merge, render,
+// commit): what a person waits on before the page answers again. The
+// message navigator's per-message builds are counted (`nav*`): its rail reads
+// only user rows, so an agent's push should build none of them.
+const NAV_BUILDS = ["buildNavigatorRows", "resolveNavigatorAuthors", "loadedImagesOf"] as const;
+const navCalls: Record<string, number> = {};
+async function countNavigatorBuilds() {
+  const { mock } = await import("bun:test");
+  const real = { ...(await import("../lib/messageNavigator")) } as Record<string, any>;
+  const counted = Object.fromEntries(NAV_BUILDS.map((name) => [name, (...args: unknown[]) => { navCalls[name] = (navCalls[name] ?? 0) + 1; return real[name](...args); }]));
+  mock.module("../lib/messageNavigator", () => ({ ...real, ...counted }));
+}
+const PAGE = 200;
 async function setupTail(rows: number): Promise<Bench> {
+  freezeCoarseClocks(w, 1_000);
+  await countNavigatorBuilds();
   const { InboxConversation } = await import("../app/inbox/QueuePageClient");
   await seedStore(2000);
   const a = convId(1);
   const history = messages(a, rows);
-  useInboxStore.getState().setMessages(a, history, { hasMoreAbove: true, initialized: true });
+  const store = () => useInboxStore.getState();
+  store().setMessages(a, history.slice(-PAGE), { hasMoreAbove: rows > PAGE, initialized: true });
+  for (let end = rows - PAGE; end > 0; end -= PAGE) store().mergeMessages(a, history.slice(Math.max(0, end - PAGE), end), "prepend", { hasMoreAbove: end > PAGE });
+  if (store().messages[a].length !== rows) throw new Error(`perf harness: ${store().messages[a].length} rows loaded, wanted ${rows}`);
   mount();
   await render(<InboxConversation sessionId={a} isIdle autoFocusInput={false} />);
   await until(() => host.textContent!.includes(`Last line of answer ${rows - 1} in ${a.slice(-6)}`), `conversation ${a} to paint`);
   await settle();
   let n = rows;
   let last = history[history.length - 1].timestamp;
-  return {
-    run: async () => {
-      const i = n++;
-      const row = { _id: `${a.slice(0, 20)}m${String(i).padStart(11, "0")}`, conversation_id: a, role: "assistant", timestamp: now + i * 1000, content: `Streamed answer ${i} is` };
-      const anchor = last;
-      last = row.timestamp;
-      // CPU inside the two applies: the store's merge and the render and
-      // commit it causes, without the polling that waits for the paint.
-      let cpuUs = 0;
-      const apply = async (content: string) => {
+  const nextRow = (content: string) => {
+    const i = n++;
+    const row = { _id: `${a.slice(0, 20)}m${String(i).padStart(11, "0")}`, conversation_id: a, role: "assistant", timestamp: now + i * 1000, content: `${content} ${i}` };
+    return row;
+  };
+  // What one push costs: everything measure counts, the CPU inside the
+  // applies alone (not the polling that waits for the paint), and the
+  // navigator's builds.
+  const push = async (applies: Array<[() => void, string]>) => {
+    let cpuUs = 0;
+    for (const name of NAV_BUILDS) navCalls[name] = 0;
+    const report = await measure(async () => {
+      for (const [apply, drawn] of applies) {
         const cpu0 = process.cpuUsage();
-        await act(async () => { useInboxStore.getState().applyTailMessages(a, anchor, [{ ...row, content }] as any, row.timestamp); });
+        await act(async () => { apply(); });
         const cpu = process.cpuUsage(cpu0);
         cpuUs += cpu.user + cpu.system;
-      };
-      const report = await measure(async () => {
-        await apply(row.content);
-        await until(() => host.textContent!.includes(`Streamed answer ${i} is`), "the new row to paint");
-        await apply(`${row.content} complete now.`);
-        await until(() => host.textContent!.includes(`Streamed answer ${i} is complete now.`), "the grown row to paint");
-      });
-      report.counts.cpuMs = Math.round(cpuUs / 1000);
-      await settle();
-      return report;
+        await until(() => host.textContent!.includes(drawn), `"${drawn}" to paint`);
+        await settle();
+      }
+    });
+    report.counts.cpuMs = Math.round(cpuUs / 1000);
+    for (const name of NAV_BUILDS) report.counts[`nav:${name}`] = navCalls[name];
+    await settle();
+    return report;
+  };
+  return {
+    run: async () => {
+      const row = nextRow("Streamed answer");
+      const anchor = last;
+      last = row.timestamp;
+      const tail = await push([
+        [() => store().applyTailMessages(a, anchor, [row] as any, row.timestamp), row.content],
+        [() => store().applyTailMessages(a, anchor, [{ ...row, content: `${row.content} is complete now.` }] as any, row.timestamp), `${row.content} is complete now.`],
+      ]);
+      const streamed = nextRow("Fetched answer");
+      last = streamed.timestamp;
+      const stream = await push([[() => store().mergeMessages(a, [streamed] as any, "append"), streamed.content]]);
+      // One report: the tail push's counts and detail as they are, the
+      // streamed row's under "stream:".
+      for (const [k, v] of Object.entries(stream.counts)) tail.counts[`stream:${k}`] = v;
+      for (const [k, v] of Object.entries(stream.detail)) tail.detail[`stream:${k}`] = v;
+      return tail;
     },
     reset: async () => { await settle(); },
   };

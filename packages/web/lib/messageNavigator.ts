@@ -578,6 +578,12 @@ export function loadedUserRows(loaded: readonly LoadedNavigatorMessage[] | null 
   return result;
 }
 
+// The images each loaded user row carries, by row id: what the rail shows
+// beside a prompt the cache lists without its images.
+export function loadedImagesOf(userRows: readonly LoadedNavigatorMessage[]): Record<string, PromptImage[] | undefined> {
+  return Object.fromEntries(userRows.filter((m) => m.images !== undefined).map((m) => [m._id, m.images]));
+}
+
 // mergeNavigatorSources over the loaded window's user rows, the same list for
 // the same cache and user rows: the rail and the sticky index share it.
 const NAVIGATOR_SOURCES = new WeakMap<readonly LoadedNavigatorMessage[], { cached: NavigatorSourceMessage[] | null | undefined; sources: NavigatorSourceMessage[] }>();
