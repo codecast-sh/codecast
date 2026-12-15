@@ -1,6 +1,7 @@
 import { describe, expect, it, beforeEach, afterEach } from "bun:test";
+import { readFileSync } from "node:fs";
 import { useInboxStore } from "../store/inboxStore";
-import { claudeProfileRowSig, commitClaudeProfilePick, restoreClaudeProfile, snapshotClaudeProfile, viewerRunsSession } from "./claudeProfilePick";
+import { claudeProfileRowSig, commitClaudeProfilePick, profileRowsOffered, restoreClaudeProfile, snapshotClaudeProfile, viewerRunsSession } from "./claudeProfilePick";
 import { liveSessionMetaOf } from "../hooks/useLiveSessionMeta";
 
 // The picker's profile choice: always painted on the row at once; a session
@@ -75,6 +76,34 @@ describe("a machine switch that drops the profile and is refused", () => {
     expect(useInboxStore.getState().sessions[REAL]?.claude_profile).toBeUndefined();
     restoreClaudeProfile(REAL, before);
     expect(useInboxStore.getState().sessions[REAL]).toMatchObject({ claude_profile: "claude-go", claude_profile_model: "glm-5.4", model: "glm-5.4" });
+  });
+});
+
+describe("profileRowsOffered", () => {
+  const profiles = [{ id: "claude-go", models: [] }];
+  const device = (over: Record<string, unknown> = {}) => ({ claude_profiles: { hash: "h", can_launch: true, profiles, ...over } }) as any;
+
+  it("a session already on the server is offered rows only on a daemon that follows a profile change", () => {
+    expect(profileRowsOffered(REAL, device({ live_profile: true }))).toBe(true);
+    expect(profileRowsOffered(REAL, device())).toBe(false);
+    expect(profileRowsOffered(REAL, device({ live_profile: false }))).toBe(false);
+  });
+
+  it("a new session keeps the rows on any machine that can launch a profile", () => {
+    expect(profileRowsOffered(STUB, device())).toBe(true);
+    expect(profileRowsOffered(STUB, device({ can_launch: false }))).toBe(false);
+    expect(profileRowsOffered(STUB, undefined)).toBe(false);
+  });
+
+  it("the launch picker asks it, with the roster row it already reads", () => {
+    const src = readFileSync(new URL("../components/ModelEffortPicker.tsx", import.meta.url), "utf8");
+    const hook = src.slice(src.indexOf("function useLaunchClaudeProfile("), src.indexOf("/** The launch model as a trigger shows it"));
+    expect(hook).toContain("!profileRowsOffered(conversationId, device)");
+    expect(hook).not.toContain("launchableClaudeProfiles(");
+  });
+
+  it("the roster signature moves when the capability does, so the picker re-reads the row", () => {
+    expect(claudeProfileRowSig(device({ live_profile: true }))).not.toBe(claudeProfileRowSig(device()));
   });
 });
 

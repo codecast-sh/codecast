@@ -61,9 +61,26 @@ export async function commitClaudeProfilePick(opts: {
  * whether it can launch, and the person's looks. The roster row itself changes
  * with every heartbeat, so a subscriber compares this instead of the row.
  */
-export function claudeProfileRowSig(row: { claude_profiles?: { hash?: string; can_launch?: boolean }; claude_profile_looks?: unknown } | undefined): string {
+export function claudeProfileRowSig(row: { claude_profiles?: { hash?: string; can_launch?: boolean; live_profile?: boolean }; claude_profile_looks?: unknown } | undefined): string {
   if (!row) return "";
-  return `${row.claude_profiles?.hash ?? ""}|${row.claude_profiles?.can_launch ? 1 : 0}|${row.claude_profile_looks ? JSON.stringify(row.claude_profile_looks) : ""}`;
+  return `${row.claude_profiles?.hash ?? ""}|${row.claude_profiles?.can_launch ? 1 : 0}${row.claude_profiles?.live_profile ? "L" : ""}|${row.claude_profile_looks ? JSON.stringify(row.claude_profile_looks) : ""}`;
+}
+
+/**
+ * Whether the picker offers profile rows for a session on this machine. A new
+ * session (a stub, not on the server yet) rides its create, which any daemon
+ * that can launch a profile follows. A session already on the server is changed
+ * by a relaunch, and only a daemon that reads the session's profile at every
+ * launch (`live_profile`) follows that: an older one would ignore the pick, so
+ * the rows are not shown. The server refuses the same change as a backstop.
+ */
+export function profileRowsOffered(
+  conversationId: string,
+  device: { claude_profiles?: { profiles: unknown[]; can_launch?: boolean; live_profile?: boolean } | null } | null | undefined,
+): boolean {
+  const report = device?.claude_profiles;
+  if (!report?.can_launch || report.profiles.length === 0) return false;
+  return !isConvexId(conversationId) || report.live_profile === true;
 }
 
 /**
