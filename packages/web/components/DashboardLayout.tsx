@@ -1039,9 +1039,10 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
   useMountEffect(() => subscribeComposeOptimistic(({ conversationId, content, clientId }) => {
     useInboxStore.getState().addOptimisticMessage(conversationId, content, undefined, clientId);
   }));
-  // A session started from the popup joins this window's recents, opened or not.
-  useMountEffect(() => subscribeComposeStarted(({ conversationId }) => {
-    useInboxStore.getState().recordRecentVisit({ kind: "session", key: conversationId }, { belowCurrent: true });
+  // A session started from the popup joins this window's recents, opened or
+  // not. Its title is the label until the session's own row syncs here.
+  useMountEffect(() => subscribeComposeStarted(({ conversationId, label }) => {
+    useInboxStore.getState().recordRecentVisit({ kind: "session", key: conversationId, label }, { belowCurrent: true });
   }));
 
   // Browser back/forward within the dashboard tab shell. Tab navigations push real
