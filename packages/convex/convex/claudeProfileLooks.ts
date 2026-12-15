@@ -1,0 +1,41 @@
+import type { Id } from "./_generated/dataModel";
+import { MAX_CLAUDE_PROVIDER_PROFILES, isClaudeProviderProfileId } from "@codecast/shared/contracts/modelOptions";
+import { applyClaudeProfileLookChange, type ClaudeProfileLookChange } from "@codecast/shared/contracts/claudeProfileLook";
+import { ownDevice } from "./devices";
+
+// The name, icon and color a person gave a Claude provider profile on one of
+// their machines (Settings > Devices, and the new-session picker that draws
+// them). It lives on the device row beside the profile report but is written
+// only here: the daemon's report never carries it, so a heartbeat can't undo it.
+// The web paints the roster row through its setClaudeProfileLook store action
+// and this runs as that action's dispatch side effect.
+
+/** Applies one change to the look of profile `profileId` on the caller's own
+ *  device. The id is validated against the contract's charset, and an entry
+ *  is kept only for an id the machine reported or already holds a look for,
+ *  so the record can't grow past the profiles a machine can have. Throws on an
+ *  unknown device, a bad id, an unknown icon or color. A look that ends up
+ *  empty removes its entry. */
+export async function performSetClaudeProfileLook(
+  ctx: { db: any },
+  userId: Id<"users">,
+  deviceId: string,
+  profileId: string,
+  change: ClaudeProfileLookChange,
+): Promise<void> {
+  const device = await ownDevice(ctx, userId, deviceId);
+  if (!device) throw new Error("Unknown device");
+  if (typeof profileId !== "string" || !isClaudeProviderProfileId(profileId)) throw new Error("Unknown Claude provider profile");
+  const reported = device.claude_profiles?.profiles.some((p: { id: string }) => p.id === profileId);
+  const looks: Record<string, unknown> = { ...(device.claude_profile_looks ?? {}) };
+  if (!reported && !(profileId in looks)) throw new Error(`This machine has no Claude provider profile "${profileId}"`);
+  const next = applyClaudeProfileLookChange(looks[profileId] as any, {
+    name: change?.name,
+    icon: change?.icon,
+    color: change?.color,
+  });
+  if (next) looks[profileId] = next;
+  else delete looks[profileId];
+  if (Object.keys(looks).length > MAX_CLAUDE_PROVIDER_PROFILES) throw new Error("Too many Claude provider profiles");
+  await ctx.db.patch(device._id, { claude_profile_looks: Object.keys(looks).length > 0 ? looks : undefined });
+}

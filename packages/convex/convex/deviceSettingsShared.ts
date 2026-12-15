@@ -11,6 +11,7 @@
 
 import { v } from "convex/values";
 import { CLOUD_AGENT_SETUP_KINDS, CLOUD_SESSION_SOURCES, type CloudSessionSyncField } from "@codecast/shared/contracts";
+import { CLAUDE_PROFILE_COLORS, CLAUDE_PROFILE_ICONS } from "@codecast/shared/contracts/claudeProfileLook";
 import {
   CLAUDE_PROVIDER_MODEL_ALIASES,
   MAX_CLAUDE_PROVIDER_MODELS_PER_PROFILE,
@@ -93,6 +94,15 @@ export const claudeProfileInventoryValidator = v.object({
     })),
   })),
 });
+
+/** The name, icon and color a person gave each Claude provider profile on this
+ *  machine, by profile id. Web-set; the daemon's reports never touch it. The
+ *  keys are the shared contract's, so the stored value is always drawable. */
+export const claudeProfileLooksValidator = v.record(v.string(), v.object({
+  name: v.optional(v.string()),
+  icon: v.optional(v.union(...CLAUDE_PROFILE_ICONS.map((icon) => v.literal(icon)))),
+  color: v.optional(v.union(...CLAUDE_PROFILE_COLORS.map((color) => v.literal(color)))),
+}));
 
 /** A daemon's report rebuilt from the keys known here, so nothing else is
  *  stored: a daemon newer than this server may send more. An invalid profile,
