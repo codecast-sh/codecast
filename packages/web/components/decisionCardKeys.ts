@@ -23,8 +23,8 @@ export type DecisionCardKeys = {
   isPermissionCard: boolean;
   isInfraDialog: boolean;
   richControls: boolean;
-  /** A gate on a run takes only its options: no box for words. */
-  gateOnly: boolean;
+  /** The card offers a box for typed words (not a gate on a run, a terminal dialog or a permission). */
+  wordsOffered: boolean;
   shrink: () => void;
   grow: () => void;
   hosted: boolean;
@@ -38,7 +38,7 @@ export type DecisionCardKeys = {
 };
 
 export function useDecisionCardKeys(k: DecisionCardKeys): void {
-  const { options, answer, answerFreeText, otherText, openSession, onSkip, onPrev, dismiss, onExit, full, stepper, blocking, isPermissionCard, isInfraDialog, richControls, gateOnly, shrink, grow, hosted, passOpen, canPass, threadAsks, setOtherOpen, setPassOpen, otherRef, rootRef } = k;
+  const { options, answer, answerFreeText, otherText, openSession, onSkip, onPrev, dismiss, onExit, full, stepper, blocking, isPermissionCard, isInfraDialog, richControls, wordsOffered, shrink, grow, hosted, passOpen, canPass, threadAsks, setOtherOpen, setPassOpen, otherRef, rootRef } = k;
   useWatchEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // The pass menu owns the keys while it is open: its search and Escape.
@@ -83,7 +83,7 @@ export function useDecisionCardKeys(k: DecisionCardKeys): void {
         case "prev": onPrev?.(); break;
         case "dismiss": if (!hosted) dismiss(); break;
         case "pass": if (canPass) setPassOpen(true); break;
-        case "open-free-text": if (!isPermissionCard && !isInfraDialog && !richControls && !gateOnly) { setOtherOpen(true); setTimeout(() => otherRef.current?.focus(), 0); } break;
+        case "open-free-text": if (wordsOffered) { setOtherOpen(true); setTimeout(() => otherRef.current?.focus(), 0); } break;
         case "peek": shrink(); break;
         case "full": grow(); break;
         case "restore-question": grow(); break;
@@ -96,5 +96,5 @@ export function useDecisionCardKeys(k: DecisionCardKeys): void {
     // list navigation and would eat them first.
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [options, answer, answerFreeText, otherText, openSession, onSkip, onPrev, dismiss, onExit, full, stepper, isPermissionCard, isInfraDialog, richControls, gateOnly, shrink, grow, hosted, passOpen, canPass, threadAsks, blocking]);
+  }, [options, answer, answerFreeText, otherText, openSession, onSkip, onPrev, dismiss, onExit, full, stepper, isPermissionCard, isInfraDialog, richControls, wordsOffered, shrink, grow, hosted, passOpen, canPass, threadAsks, blocking]);
 }
