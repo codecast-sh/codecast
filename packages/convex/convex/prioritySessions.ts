@@ -17,6 +17,7 @@ import { insertPriorityNote, listPriorityNotes, type PriorityNoteSource } from "
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
 import { fillBrief, fillMigration } from "./lib/prioritySessionBrief";
 import { priorityOfOwnSession } from "./lib/prioritySessionRow";
+import { prioritySessionTitle } from "./lib/prioritySessionTitle";
 import { ownerCapHoldUntil, prioritySpendFor } from "./lib/prioritySpend";
 import { cancelTasksOriginatingFrom } from "./lib/agentTaskRows";
 import { activeGroup } from "./lib/priorityGroup";
@@ -163,7 +164,7 @@ export async function ensurePrioritySession(ctx: any, priorityId: Id<"priorities
   const { conversationId, shortId } = await spawnSessionCore(ctx, p.user_id, {
     agentType: "claude_code",
     model: PRIORITY_SESSION_MODEL,
-    title: `${p.short_id} ${p.title}`.slice(0, 80),
+    title: prioritySessionTitle(p.title),
     prompt: await briefFor(ctx, p, opts.origin, respawn, migrating, now),
     targetDeviceId: device,
     queueable: true,
@@ -419,6 +420,34 @@ export const wakeFromSnooze = internalMutation({
  */
 export async function cancelNextLooks(ctx: any, p: Pick<Priority, "session_id">): Promise<number> {
   return p.session_id ? cancelTasksOriginatingFrom(ctx, p.session_id) : 0;
+}
+
+/**
+ * A pass to a teammate (priorityHandoff doPass), before the priority changes
+ * hands: its session runs as its owner, on their host and spend, so it ends
+ * with its workers and its next looks, and the priority lets go of it. The
+ * new owner's starts from passedSession.
+ */
+export async function endSessionForPass(ctx: any, p: Priority): Promise<void> {
+  const conv: Conv | null = p.session_id ? await ctx.db.get(p.session_id) : null;
+  await cancelNextLooks(ctx, p);
+  if (conv && !sessionDead(conv)) await killConversation(ctx, conv.user_id, { conversation_id: conv._id, mark_completed: true }, { cause: "priority-passed" });
+  if (conv) await cancelQueuedMessagesOnKill(ctx, conv._id);
+}
+
+/**
+ * After a pass: the new owner's session starts (a new owner outside the
+ * rollout gets none), told who passed it. Its spine plan stays linked, so
+ * the session reads its predecessor's memory there. The session it runs in,
+ * or null.
+ */
+export async function passedSession(ctx: any, priorityId: Id<"priorities">, from: string): Promise<Id<"conversations"> | null> {
+  const p: Priority | null = await ctx.db.get(priorityId);
+  if (!p || !(await prioritySessionsOn(ctx, p))) return null;
+  const said = (name: string) => `${from} passed this priority to ${name}: it is theirs now, with the sessions and open tasks ${from} held on it.`;
+  const out = await tellPriority(ctx, p, { text: said(await personOf(ctx, p)), wake: true, source: { kind: "settle" }, from_name: LIFECYCLE_NAME, origin: said });
+  if ("error" in out) return null;
+  return out.session.state === "running" || out.session.state === "spawned" ? out.session.conversation_id : null;
 }
 
 /**
