@@ -306,6 +306,26 @@ describe("ask observer: after the idle summary", () => {
     expect(await suggestions(s.t, s.conv)).toHaveLength(1);
   });
 
+  test("a refused pass leaves the daily passes unspent, and a paid one counts", async () => {
+    const s = await setup({ enabled: true });
+    const budget = await s.t.run(async (ctx) =>
+      ctx.db.insert("team_budgets", { workspace: `user:${s.user}`, cap_usd: 0.000001, month: budgetMonth(Date.now()), spent_usd: 0, held_usd: 0, by_purpose: { judge: 0, grouping: 0, call: 0 }, refused: 0, history: [], updated_at: NOW }),
+    );
+    const used = () => s.t.run(async (ctx) => (await ctx.db.query("rate_limits").collect()).find((r) => r.endpoint === "askObserverPass")?.request_count);
+    const refused = OBSERVER_DAILY_PASSES + 1;
+    for (let i = 0; i < refused; i++) await settle(s.t, s.conv);
+    // Every settle got as far as the budget, so none was stopped by the daily limit.
+    expect((await s.t.run(async (ctx) => ctx.db.get(budget)))?.refused).toBe(refused);
+    expect(observerCalls).toBe(0);
+    expect(await used()).toBe(0);
+
+    await s.t.run(async (ctx) => ctx.db.delete(budget));
+    observerStop = "max_tokens";
+    await settle(s.t, s.conv);
+    expect(observerCalls).toBe(1);
+    expect(await used()).toBe(1);
+  });
+
   test("a paid call that comes to nothing keeps the claim, so the interval holds", async () => {
     const s = await setup({ enabled: true });
     observerReply = { suggestions: [ASK], handled: [] };
@@ -329,7 +349,7 @@ describe("ask observer: after the idle summary", () => {
     await addAssistantText(s.t, s.conv, "Also: may I rotate the staging key?", NOW - 4_000);
     await settle(s.t, s.conv);
     await settle(s.t, s.conv);
-    // A settle that read its input before the run was booked still claims.
+    // A settle that read its input before the run was booked gets no claim.
     expect(await s.t.mutation(internal.idleSummary.claimAskObserver, { conversation_id: s.conv, last_text_at: NOW - 4_000 })).toBeNull();
     expect(observerCalls).toBe(1);
     const jobs = await scheduled(s.t, "observeAsksTrailing");

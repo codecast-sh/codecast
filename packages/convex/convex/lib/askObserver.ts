@@ -15,7 +15,7 @@ import { CHEAP_MODEL } from "@codecast/shared/contracts/modelOptions";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 import type { Doc, Id } from "../_generated/dataModel";
 import { humanStarterUser } from "../sessionOwners";
-import { checkRateLimit, RateLimitError } from "../rateLimit";
+import { checkRateLimit, RateLimitError, refundRateLimit } from "../rateLimit";
 
 type Ctx = { db: any };
 
@@ -28,7 +28,7 @@ export const OBSERVER_END_CHARS = 1_100;
 export const OBSERVER_CARDS_PER_STATUS = 6;
 export const OBSERVER_SUGGESTIONS_SHOWN = 20;
 export const OBSERVER_CARD_CHARS = 200;
-/** One pass per conversation in this window, and this many per owner a day. */
+/** One pass per conversation in this window, and this many paid ones per owner a day. */
 export const OBSERVER_MIN_INTERVAL_MS = 10 * 60_000;
 export const OBSERVER_DAILY_PASSES = 50;
 /** Open suggestions the owner's reactive feed reads, newest first. */
@@ -256,7 +256,7 @@ export async function claimObserverPassCore(ctx: Ctx, args: { conversation_id: I
     return { retry_in: at - now };
   }
   try {
-    await checkRateLimit(ctx as any, owner._id, "askObserverPass", OBSERVER_DAILY_PASSES, 1, 24 * 60 * 60_000);
+    await checkRateLimit(ctx as any, owner._id, "askObserverPass", OBSERVER_DAILY_PASSES, 1, 24 * 60 * 60_000, now);
   } catch (error) {
     if (error instanceof RateLimitError) return null;
     throw error;
@@ -265,10 +265,14 @@ export async function claimObserverPassCore(ctx: Ctx, args: { conversation_id: I
   return { claimed_at: now };
 }
 
-/** Give back a claim that paid for nothing, so the next settle may retry. */
+/** Give back a claim that paid for nothing, and its daily pass, so the next
+ *  settle may retry. */
 export async function releaseObserverPassCore(ctx: Ctx, args: { conversation_id: Id<"conversations">; claimed_at: number }): Promise<void> {
   const conv: Doc<"conversations"> | null = await ctx.db.get(args.conversation_id);
-  if (conv?.ask_observer_claimed_at === args.claimed_at) await ctx.db.patch(conv._id, { ask_observer_claimed_at: undefined });
+  if (conv?.ask_observer_claimed_at !== args.claimed_at) return;
+  await ctx.db.patch(conv._id, { ask_observer_claimed_at: undefined });
+  const owner = await observerOwner(ctx, conv);
+  if (owner) await refundRateLimit(ctx as any, owner._id, "askObserverPass", args.claimed_at);
 }
 
 // observer.at is the suggestion's creation time, so an optimistic state change

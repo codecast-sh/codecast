@@ -184,7 +184,8 @@ export const askObserverBudget = internalQuery({
  * One opt-in observer pass, run inside idleSummary's settle action after its
  * classifier. The input query answers null for anyone who has not switched it
  * on. The pass is claimed before the model call, so two settles cannot both
- * pay. The claim is given back only when nothing was paid for.
+ * pay. The claim and its daily pass are given back only when nothing was paid
+ * for.
  */
 export async function observeAsks(ctx: { runQuery: any; runMutation: any; scheduler: any }, conversationId: Id<"conversations">): Promise<void> {
   const conversation_id = conversationId;
