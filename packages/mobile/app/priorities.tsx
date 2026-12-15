@@ -69,6 +69,11 @@ import { showActionSheet } from '@/lib/popups';
 const api = _api as any;
 
 export default function PrioritiesScreen() {
+  return <PrioritiesList leading="back" />;
+}
+
+/** The list, pushed over the tabs (‹ in its header) or as the bottom bar's pinned tab (☰; app/(tabs)/pinned.tsx). */
+export function PrioritiesList({ leading }: { leading: Leading }) {
   const Theme = useTheme();
   const { feed, rows, meta } = usePriorityList();
   // Typing per day, every workspace's in one answer, is computed on read from typed messages: an enrichment beside the rows, which paint without it.
@@ -79,7 +84,7 @@ export default function PrioritiesScreen() {
   ).data as PriorityHistory | undefined;
   const now = useCoarseNow(30_000);
   // The list draws its own header, with its count.
-  const header = <PrioritiesHeader count={null} />;
+  const header = <PrioritiesHeader leading={leading} count={null} />;
   if (rows.length === 0 && feed.error) {
     return (
       <>
@@ -109,19 +114,21 @@ export default function PrioritiesScreen() {
       </>
     );
   }
-  return <PrioritiesView rows={rows} history={history} now={now} />;
+  return <PrioritiesView leading={leading} rows={rows} history={history} now={now} />;
 }
 
+type Leading = 'menu' | 'back';
+
 /** The screen's header, drawn as Tasks and Docs draw theirs (components/nav/ScreenHeader): the title with the list's count in its pill (everyone's active priorities shown, or "n of m" while the filters hide some), the legend's ⓘ, and the toolbar beneath. */
-function PrioritiesHeader({ count, children }: { count: string | number | null; children?: ReactNode }) {
+function PrioritiesHeader({ leading, count, children }: { leading: Leading; count: string | number | null; children?: ReactNode }) {
   return (
-    <ScreenHeader leading="back" title="Priorities" count={count} right={<Legend />} testID="priorities-header">
+    <ScreenHeader leading={leading} title="Priorities" count={count} right={<Legend />} testID="priorities-header">
       {children ? <RNView style={styles.toolbar}>{children}</RNView> : null}
     </ScreenHeader>
   );
 }
 
-function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: PriorityHistory | undefined; now: number }) {
+function PrioritiesView({ leading, rows, history, now }: { leading: Leading; rows: PriorityRow[]; history: PriorityHistory | undefined; now: number }) {
   const [view, setView] = usePrioritiesView();
   // Every priority on the page, hidden or filtered out or not: their models share one scale and give every facet's counts.
   const all = useMemo(() => pageRows(rows), [rows]);
@@ -204,7 +211,7 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
   return (
     <PriorityFiltersProvider value={filtering}>
       {/* "n of m" only while the filters hide some: the default You filter over a list of only yours reads as the plain count. */}
-      <PrioritiesHeader count={!narrowed ? listed : counts.listed < counts.total ? `${counts.listed} of ${counts.total}` : counts.listed}>
+      <PrioritiesHeader leading={leading} count={!narrowed ? listed : counts.listed < counts.total ? `${counts.listed} of ${counts.total}` : counts.listed}>
         <PrioritiesToolbar
           controls={controls}
           view={view}
