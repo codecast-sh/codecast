@@ -2,7 +2,7 @@
 // rows, whose privacy wins when both hold a row, and what the share chip says.
 // Run: cd packages/web && bun test lib/__tests__/teamFeedRows.test.ts
 import { describe, expect, it } from "bun:test";
-import { mergeOwnSessionsIntoTeamFeed, teamShareState, visibleTeamFeedRows } from "../teamFeedRows";
+import { expireTeammateLiveness, mergeOwnSessionsIntoTeamFeed, teamShareState, TEAMMATE_LIVE_MS, visibleTeamFeedRows } from "../teamFeedRows";
 import type { Conversation } from "../../components/ConversationList";
 
 const TEAM = "team1";
@@ -108,5 +108,26 @@ describe("teamShareState", () => {
     expect(teamShareState({ is_private: false }, { visibility: "activity" })).toEqual({ mode: "private", gated: true });
     // No membership row at all reads at the default level, which is shareable.
     expect(teamShareState({ is_private: false }, null)).toEqual({ mode: "full", gated: false });
+  });
+});
+
+describe("expireTeammateLiveness", () => {
+  const NOW = 10_000_000;
+  it("turns off a teammate's live once it has not moved for five minutes", () => {
+    const fresh = row({ _id: "fresh", is_active: true, updated_at: NOW - TEAMMATE_LIVE_MS });
+    const stale = row({ _id: "stale", is_active: true, updated_at: NOW - TEAMMATE_LIVE_MS - 1 });
+    const out = expireTeammateLiveness([fresh, stale], NOW);
+    expect(out.map((r) => r.is_active)).toEqual([true, false]);
+    expect(out[0]).toBe(fresh);
+  });
+  it("leaves the viewer's own rows to their own liveness", () => {
+    // The server's verdict on an own row also counts a heartbeat-live session
+    // that has not written for a while.
+    const mine = row({ _id: "mine", is_own: true, is_active: true, updated_at: NOW - 60 * 60_000 });
+    expect(expireTeammateLiveness([mine], NOW)[0].is_active).toBe(true);
+  });
+  it("hands back the same list when nothing is stale", () => {
+    const rows = [row({ _id: "a", is_active: true, updated_at: NOW - 1000 }), row({ _id: "b", updated_at: 1 })];
+    expect(expireTeammateLiveness(rows, NOW)).toBe(rows);
   });
 });
