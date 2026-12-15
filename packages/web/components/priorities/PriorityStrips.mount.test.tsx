@@ -63,7 +63,7 @@ test("the Completed header's bars show where the rows' strips do: none on a phon
     expect(bars.querySelectorAll("[data-count]")).toHaveLength(7);
     expect(bars.className.split(/\s+/)).toContain("[@container(max-width:16rem)]:hidden");
     // No counts beside "Completed": the header is its word and the bars.
-    expect(page.container.querySelector("[data-timeline-header]")!.textContent).toBe("Completed");
+    expect(page.container.querySelector("[data-timeline-header]")!.textContent).toBe("History");
   } finally {
     await page.unmount();
   }

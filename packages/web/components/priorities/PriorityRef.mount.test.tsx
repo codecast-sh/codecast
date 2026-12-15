@@ -333,7 +333,7 @@ test("the page folds nothing: its open items best first, then its low-priority t
     expect(el.querySelector("[data-items] [data-critical]")).toBeNull();
     // The done ones draw as the Completed timeline, newest first, each on a node of the spine.
     const timeline = el.querySelector("[data-items-done-list][data-items-timeline]")!;
-    expect(timeline.querySelector("[data-timeline-header]")!.textContent).toContain("Completed");
+    expect(timeline.querySelector("[data-timeline-header]")!.textContent).toContain("History");
     expect(timeline.querySelector("[data-timeline-spine]")).not.toBeNull();
     expect(ids("[data-items-timeline]")).toEqual(["ct-64", "ct-65"]);
     expect([...timeline.querySelectorAll("[data-timeline-node]")].map((n) => n.getAttribute("data-timeline-node"))).toEqual(["done", "done"]);
