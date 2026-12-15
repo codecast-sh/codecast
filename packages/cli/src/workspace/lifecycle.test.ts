@@ -227,9 +227,16 @@ range = 100
   async function acquireInProcess(root: string, name: string) {
     const child = Bun.spawn([process.execPath, "-e", `
       import { acquireWorkspace } from ${JSON.stringify(path.join(import.meta.dir, "lifecycle.ts"))};
+      import { machineMemoryProbe } from ${JSON.stringify(path.join(import.meta.dir, "..", "watcherMemory.ts"))};
+      machineMemoryProbe.read = () => null;
       const result = await acquireWorkspace(${JSON.stringify(root)}, ${JSON.stringify(name)}, ${JSON.stringify(opts)});
       console.log(JSON.stringify(result));
-    `], { stdout: "pipe", stderr: "pipe", env: process.env });
+    `], {
+      stdout: "pipe", stderr: "pipe",
+      // Three acquires run at once to test port reservation, not the materialize slot (machineSlot.ts): a cap of 3 and
+      // a calm memory read keep any of them from waiting, which it would announce on stderr.
+      env: { ...process.env, CAST_MATERIALIZE_MAX: "3" },
+    });
     const [stdout, stderr, code] = await Promise.all([
       new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
     ]);
