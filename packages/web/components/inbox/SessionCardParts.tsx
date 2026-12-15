@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { memo, useState } from "react";
 import { KEEP_DRAG_OFF_CARD } from "../../lib/keepOffCard";
 import { useLabelColor } from "../../lib/labelColors";
 import { Tag, UserCheck, CheckSquare, Square } from "lucide-react";
@@ -577,13 +577,18 @@ export function CardWorkersLine({
   );
 }
 
+// A switch hands every card a new activeSessionId; a card's rows change only
+// when the open session is one of them.
+const activeAmong = (p: { rows: readonly SubagentRow[]; activeSessionId: string | null | undefined }) =>
+  p.rows.some((r) => String(r.session._id) === p.activeSessionId) ? p.activeSessionId : null;
+
 /** Under a card, one short row per subagent (its state's mark, its title),
  *  marks under the card's own status mark and titles on its title's edge.
  *  The mark says the state; the word is in the tooltip. A row opens that
  *  subagent; the open one is highlighted. Past the cap, the rest fold into
  *  one line of a mark and a count per state, each opening the newest of
  *  those in that state. */
-export function CardSubagentRows({ rows, activeSessionId, onOpen }: {
+export const CardSubagentRows = memo(function CardSubagentRows({ rows, activeSessionId, onOpen }: {
   rows: readonly SubagentRow[];
   activeSessionId: string | null | undefined;
   onOpen: (session: InboxSession, e?: React.MouseEvent) => void;
@@ -626,4 +631,4 @@ export function CardSubagentRows({ rows, activeSessionId, onOpen }: {
       )}
     </div>
   );
-}
+}, (a, b) => a.rows === b.rows && a.onOpen === b.onOpen && activeAmong(a) === activeAmong(b));
