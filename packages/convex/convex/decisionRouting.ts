@@ -1,9 +1,11 @@
 // Sharing decisions out by area (contracts/decisionAreas): the fallback for a
-// decision the org chart does not route. A decision that climbs a reporting
-// line (its session is or works under a role) goes to the person that line
-// ends at, never to an area. At ask time any other unaddressed decision's
-// project picks the members covering it: its task's project, else its
-// session's. The member with the
+// decision the org chart does not route and no person of its own answers. A
+// decision that climbs a reporting line (its session is or works under a
+// role) goes to the person that line ends at, never to an area. A session a
+// person owns asks that person: they started the work and hold its context,
+// so nobody else can answer it cold (ownPersonAnswers). At ask time any other
+// unaddressed decision's project picks the members covering it: its task's
+// project, else its session's. The member with the
 // fewest decisions waiting in their queue owns it; a tie goes to whoever was
 // given one longest ago (both read from decision_inbox, memberLoad); members who are away, who take no decisions, and bots are skipped.
 // No match leaves the ask on the chain it always had (sessionDecisions
@@ -17,6 +19,7 @@ import { isHostedAgentType } from "@codecast/shared/contracts";
 import { areaPool, pickAreaOwner, takesDecisions, type AreaMember } from "@codecast/shared/contracts/decisionAreas";
 import { isProtectedCategory } from "./lib/decisionCategory";
 import { sessionWork, taskWork } from "./lib/orgOwnership";
+import { humanStarterUser, listSessionOwnerIds } from "./sessionOwners";
 import { emitNotification } from "./notificationRouter";
 import { teamVisibleConvTeam } from "./privacy";
 import { scheduleAreasCard } from "./decisionAreas";
@@ -88,6 +91,24 @@ export function teamReadsDecision(conversation: any, task: any, workflowRunId: u
   return !!workflowRunId && task?.workspace === `team:${teamId}`;
 }
 
+/**
+ * Whether the session's own person answers its questions: someone owns it as
+ * a person (its owner rows, else its human starter, unless a team owns it),
+ * and they are a member of the team who takes decisions and is not away. A
+ * team's session, an agent's, or one whose person is away is shared out.
+ */
+export async function ownPersonAnswers(ctx: Ctx, conversation: any, teamId: Id<"teams">): Promise<boolean> {
+  const owners = await listSessionOwnerIds(ctx, conversation._id);
+  const implicit = conversation.team_owner_team_id ? null : conversation.owner_user_id ?? (await humanStarterUser(ctx, conversation))?._id;
+  for (const id of owners.length ? owners : implicit ? [implicit] : []) {
+    const user: Doc<"users"> | null = await ctx.db.get(id);
+    if (!user || user.is_bot || user.status === "away") continue;
+    const m = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", id).eq("team_id", teamId)).first();
+    if (m && takesDecisions(m)) return true;
+  }
+  return false;
+}
+
 export type AreaRouteArgs = {
   conversation: any;
   task: any;
@@ -113,6 +134,7 @@ export type AreaRouteArgs = {
 export async function routeByArea(ctx: Ctx, a: AreaRouteArgs): Promise<Id<"users"> | null> {
   if (!a.team_id || a.charted || a.addressed || a.trial || isHostedAgentType(a.conversation.agent_type) || isProtectedCategory(a.category)) return null;
   if (!teamReadsDecision(a.conversation, a.task, a.workflow_run_id, a.team_id)) return null;
+  if (await ownPersonAnswers(ctx, a.conversation, a.team_id)) return null;
   const members = await teamAreaMembers(ctx, a.team_id);
   if (members.length === 0) {
     await scheduleAreasCard(ctx, a.team_id, a.conversation._id, a.now);
