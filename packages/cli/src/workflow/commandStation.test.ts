@@ -300,9 +300,9 @@ describe("a station that says where it stands on stderr while it waits", () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), "station-stderr-"));
     const moved = path.join(tmp, "moved"), done = path.join(tmp, "done");
     const node = { id: "land__merge", label: "Merge", type: "command", timeout: 60, script: [
-      `echo "waiting for the lease on union-mobile: 55th in line (0m)" >&2`,
+      `echo "waiting for the lease on example-repo: 55th in line (0m)" >&2`,
       `while [ ! -f ${moved} ]; do sleep 0.05; done`,
-      `printf "waiting for the lease on union-mobile: 15th in line (60m)\\n" >&2`,
+      `printf "waiting for the lease on example-repo: 15th in line (60m)\\n" >&2`,
       `while [ ! -f ${done} ]; do sleep 0.05; done`,
       `exit 10`,
     ].join("\n") } as WorkflowNode;
@@ -311,7 +311,7 @@ describe("a station that says where it stands on stderr while it waits", () => {
     try {
       const ctx: Record<string, string> = {};
       const ran = executeCommand(node, ctx, tmp);
-      const line = (place: string, mins: number) => `waiting for the lease on union-mobile: ${place} in line (${mins}m)`;
+      const line = (place: string, mins: number) => `waiting for the lease on example-repo: ${place} in line (${mins}m)`;
       const lines = (place: string, mins: number) => logged.filter((l) => l.replace(/\x1b\[[0-9;]*m/g, "") === line(place, mins)).length;
       const said = (place: string) => lines(place, place === "55th" ? 0 : 60) > 0;
       await pollUntil(() => said("55th"), "the first place in the log while the station waits", { ms: 10_000 });
