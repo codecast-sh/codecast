@@ -167,7 +167,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       </div>
       {drawn && (
         <div data-items-wrap hidden={compact || undefined} className={cn(wide ? "ml-[28px] mt-1 pb-1" : "ml-[24px] mt-1 pb-1", "empty:hidden")}>
-          <PriorityGoalLine row={row} />
+          <PriorityGoalLine row={row} session={model.session?.href} />
           <ItemList model={workModel(model)} kbFocus={headFocus ? undefined : focus} />
         </div>
       )}

@@ -16,6 +16,7 @@ import { isElectron, bridge } from "../lib/desktop";
 import { resolveSessionSkills } from "../lib/sessionSkills";
 import { broadcastComposeOptimistic, broadcastComposeStarted } from "../lib/composeBridge";
 import { agentDisplayName, isHostedAgentType } from "@codecast/shared/contracts";
+import { promptTitle } from "@codecast/shared/contracts/assistant";
 import { newConversationAgentType } from "../lib/defaultAgent";
 import { bindComposeLaunch, bindComposeStart, bindComposeTask, composeDraftContent, findKeptComposeDraft, type ComposeContext, type ComposeInstance } from "../store/composeSlice";
 import { flushDraftWrite } from "../lib/pendingDraftWrites";
@@ -279,7 +280,9 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
   const shipOn = useFireAndForgetOn(sessionId) && !hosted;
   const shipOnRef = useRef(shipOn);
   shipOnRef.current = shipOn;
-  const shipSend = useFireAndForgetSend(sessionId);
+  // The standalone popup tells the main window about a session it ships, as
+  // it does for any send (handleSubmit).
+  const shipSend = useFireAndForgetSend(sessionId, isElectron() && !onClose ? broadcastComposeStarted : undefined);
 
   // The hosted path of a send. MessageInput's gate hands over the text once it
   // has emptied the composer; the optimistic bubble goes on the stub and its
@@ -478,10 +481,6 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
     if (first && ready) settleHostedStart(ready, sessionId, first.clientId, (m) => toast.error(m));
     navIntentRef.current = navigate;
     const store = useInboxStore.getState();
-    // A session you start belongs in recents even when Enter leaves you where
-    // you were: under the place on screen (the first Ctrl+Tab stop), keyed by
-    // the stub, which the rekey carries to the real id.
-    store.recordRecentVisit({ kind: "session", key: store.getConvexId(sessionId) ?? sessionId }, { belowCurrent: true });
     const resolveConvexId = async () => {
       if (isConvexId(sessionId)) return sessionId;
       return store.getConvexId(sessionId) ?? (await store.awaitConvexId(sessionId).catch(() => undefined));
@@ -520,8 +519,13 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
     if (isElectron()) {
       const submit = bridge("composeSubmit");
       // The popup's store is its own: the main window's recents learn of the
-      // session from this broadcast.
-      void resolveConvexId().then((convexId) => { if (convexId) broadcastComposeStarted(convexId); });
+      // session from this broadcast, titled by what was asked.
+      void resolveConvexId().then((convexId) => {
+        if (!convexId) return;
+        const st = useInboxStore.getState();
+        const asked = (st.pendingMessages[convexId] ?? st.pendingMessages[sessionId] ?? []).find((m) => m.role === "user")?.content;
+        broadcastComposeStarted({ conversationId: convexId, label: promptTitle(asked) || st.sessions[convexId]?.title || undefined });
+      });
       // Enter → fire-and-forget: hide the popup + step out of the app now.
       if (!navigate) {
         // composeSubmit (hide popup + app.hide) only exists in builds that
