@@ -1,6 +1,7 @@
 import '@/lib/polyfills';
 import { ComposeHost } from '@/components/session/NewSessionSheet';
 import { useShareInbox } from '@/lib/shareInbox';
+import { usePhoneHandoff } from '@/lib/phoneHandoff';
 import { UndoBarHost } from '@/components/UndoBar';
 import { PopupHost } from '@/components/PopupHost';
 import { SelectTextHost } from '@/components/SelectTextSheet';
@@ -435,6 +436,7 @@ function RealAuthGate({ children }: { children: React.ReactNode }) {
   usePushNotifications();
   useLiveActivity();
   useShareInbox(isAuthenticated);
+  usePhoneHandoff(isAuthenticated);
   useServerHealth(isAuthenticated);
   useServerLinkWhileSignedIn(isAuthenticated, isLoading, signOut);
 
