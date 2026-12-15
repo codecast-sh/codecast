@@ -121,8 +121,8 @@ export function asksNow(asks: Array<Pick<Doc<"priority_classifications">, "statu
  */
 export async function askClassifier(ctx: { db: any; scheduler?: any }, conv: Doc<"conversations">, trigger: "message" | "title" | "pin"): Promise<boolean> {
   if (!ctx.scheduler || conv.priority_id || !classifierReads(conv) || !(await prioritiesPossibleFor(ctx, conv))) return false;
-  // Only where the session's own workspace has the classifier on: a team that never turned it on has its sessions read
-  // by no model on its behalf. It files only onto that workspace's priorities (priorityClassifier candidatesFor).
+  // Only where the session's own workspace has the classifier on for its owner (classifierOn: the team's flag, or the owner
+  // in the priority-sessions rollout there). It files only onto that workspace's priorities (priorityClassifier candidatesFor).
   const workspace = await sessionVisibility(ctx).workspaceOf(conv);
   if (!(await classifierOn(ctx, conv.user_id, workspace)) || (await notMaterial(ctx)(conv))) return false;
   const asks = await ctx.db.query("priority_classifications").withIndex("by_conversation_at", (q: any) => q.eq("conversation_id", conv._id)).take(ASKS_PER_SESSION);
