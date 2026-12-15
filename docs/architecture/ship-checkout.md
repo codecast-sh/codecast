@@ -107,21 +107,25 @@ command = "git ls-files -- '*.prompt'"   # optional: prints more paths, one per 
 ```
 
 After the sweep pushes (or opens its pull request), and after a flow's Land
-lands, `land/guardNotify.ts` reads the rules from the manifest as the landed
-commit holds it, so a change cannot drop its own notice, and sends each role
-one `/cli/role/wake` per landed commit that touches its paths. The message
-names the sha, the guarded files, the subject and the sessions whose edits
-they were: a swept commit's group session, a Land run's change session (or
-each file's writer for a checkout's change), else the commit's
-`Codecast-Session` trailer. Only commits this push added count: one a
-teammate pushed while the sweep retried is theirs. The role is looked up in
-the workspace the checkout's folder rule names, by path or by repository, so
-a clone on another machine finds the same team; the active team is never
-read. Nothing here holds a ship back: an unreadable rule, a failing command or
-a role that is not there is a warning in the log, and the commit stays
-landed. A cast that predates `notify` refuses to ship a manifest that has it
-(`shipKeyRefusal`), so add the table once the machines that ship the
-repository run a cast that reads it.
+lands, `land/guardNotify.ts` sends each role one `/cli/role/wake` per landed
+commit that touches its paths. It runs once the ship has released the
+repository's lease, so no other ship waits on it. The rules are the union of
+the manifest before the change and after it, so a commit that removes or
+narrows a rule still notifies for what it changes. A rule's `command` runs in
+the landed tree, so a commit that edits the list it prints is read by its new
+version; name the file the command reads in `paths` too, and a change to the
+list always notifies. The message names the sha, the guarded files, the
+subject and the sessions whose edits they were: a swept commit's group
+session, a Land run's change session (or each file's writer for a checkout's
+change), else the commit's `Codecast-Session` trailer. Only commits this push
+added count: one a teammate pushed while the sweep retried is theirs. The role
+is looked up in the workspace the checkout reads as at session start
+(`directoryWorkspace`): its folder rule, by path or by repository, so a clone
+on another machine finds the same team; the active team is never read. An
+unreadable rule, a failing command or a role that is not there is a warning in
+the log, and the commit stays landed. A cast that predates `notify` refuses to
+ship a manifest that has it (`shipKeyRefusal`), so add the table once the
+machines that ship the repository run a cast that reads it.
 
 ### A pass through a flow
 

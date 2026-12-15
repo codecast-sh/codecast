@@ -4,15 +4,16 @@
 // the change landed. The ship never waits on it: a rule that cannot be read or a role that cannot be reached is a
 // warning in the log, and the commit stays landed.
 //
-// The rules are read from the manifest as the landed commit holds it, so a change cannot silence its own notice by
-// editing the manifest in the same commit, and a repository's guarded list can live in its own code: a rule's
-// `command` prints paths, one per line, from the repository root.
+// The rules are the union of the manifest before the change and after it, so a commit that removes or narrows a rule
+// still notifies for what it changes. A repository's guarded list can live in its own code: a rule's `command` prints
+// paths, one per line, and runs in the landed tree, so a commit that edits the list is read by its new version; name
+// the file the command reads in the rule's `paths` too, and a change to the list always notifies.
 
 import { execFileAsync } from "../proc.js";
 import { git, gitTry } from "../wipSnapshot.js";
 import { MANIFEST_REL_PATH, parseManifestText } from "../workspace/manifest.js";
 import type { ShipNotifyRule } from "../workspace/types.js";
-import type { CheckoutAt, DirectoryRule } from "../directoryTeam.js";
+import type { CheckoutAt } from "../directoryTeam.js";
 import type { Exec } from "../lineMerge.js";
 import type { FrozenChange } from "../workflow/flowChangeFile.js";
 import { SESSION_TRAILER_KEY } from "@codecast/shared/blame";
@@ -96,20 +97,12 @@ export async function landedCommits(cwd: string, from: string, to: string, sessi
 }
 
 /**
- * The workspace the checkout belongs to, as the server stamps a session there: the folder rule that covers its path
- * or names its repository (so a clone on another machine reads the same team), else what the directory reads as at
- * session start. Never the active team.
+ * The workspace the checkout belongs to, as session start reads it (directoryWorkspace): the folder rule that covers
+ * its path or names its repository, so a clone on another machine reads the same team. Never the active team.
  */
 export async function checkoutWorkspaceArgs(post: Post, cwd: string, location?: (cwd: string) => Promise<CheckoutAt>): Promise<{ team_id?: string }> {
-  const [{ directoryWorkspace, checkoutLocation }, { matchDirectoryMapping }, { workspaceArgs }] = await Promise.all([
-    import("../directoryTeam.js"), import("@codecast/shared/team/directoryRules"), import("../resolveWorkspace.js"),
-  ]);
-  const locate = location ?? checkoutLocation;
-  const [at, listing] = await Promise.all([locate(cwd).catch(() => null), post("/cli/teams/projects", { limit: 30 }).catch(() => null)]);
-  const rules: DirectoryRule[] = Array.isArray(listing?.mappings) ? listing.mappings : [];
-  const rule = at ? matchDirectoryMapping(rules, at.root ?? cwd, at.repository) : null;
-  if (rule) return !rule.private && rule.team_id ? { team_id: rule.team_id } : {};
-  const read = await directoryWorkspace({ post, session: undefined, cwd, active: async () => ({ kind: "personal" }), location: () => locate(cwd) });
+  const [{ directoryWorkspace, checkoutLocation }, { workspaceArgs }] = await Promise.all([import("../directoryTeam.js"), import("../resolveWorkspace.js")]);
+  const read = await directoryWorkspace({ post, session: undefined, cwd, active: async () => ({ kind: "personal" }), location: () => (location ?? checkoutLocation)(cwd) });
   return workspaceArgs(read.ws);
 }
 
@@ -118,8 +111,8 @@ export type NotifyOptions = {
   root: string;
   /** The checkout whose folder decides the workspace the roles are found in (default root). */
   checkout?: string;
-  /** The commit whose manifest names the rules: the landed tip. */
-  rulesAt: string;
+  /** The commits whose manifests name the rules: the base the change landed onto and the landed tip. */
+  rulesAt: string[];
   commits: LandedCommit[];
   post: Post;
   log: Log;
@@ -134,10 +127,13 @@ export type NotifyOptions = {
 export async function notifyGuarded(o: NotifyOptions): Promise<GuardNotice[]> {
   const sent: GuardNotice[] = [];
   try {
-    const read = await notifyRulesAt(o.root, o.rulesAt);
-    if (read.error) o.log(`warning: guarded paths not checked: ${read.error}`);
-    if (!read.rules.length || !o.commits.length) return sent;
-    const rules = await Promise.all(read.rules.map(async (rule) => {
+    // The rules before the change and after it: one a commit removes or narrows still covers that commit, and one it
+    // adds covers it too. The same rule in both reads once.
+    const reads = await Promise.all(o.rulesAt.map((at) => notifyRulesAt(o.root, at)));
+    for (const r of reads) if (r.error) o.log(`warning: guarded paths not checked: ${r.error}`);
+    const read = [...new Map(reads.flatMap((r) => r.rules).map((rule) => [JSON.stringify(rule), rule] as const)).values()];
+    if (!read.length || !o.commits.length) return sent;
+    const rules = await Promise.all(read.map(async (rule) => {
       const r = await rulePaths(rule, o.root);
       if (r.error) o.log(`warning: ${r.error}; checking its listed paths only`);
       return { role: rule.role, paths: r.paths };
@@ -189,15 +185,16 @@ export async function notifySwept(o: { root: string; plan: ShipPlan; out: ShipOu
   let repository: string | null = null;
   try { repository = (await import("../prCommand.js")).readLocalGitContext(root).repository; } catch {}
   const commits = await landedCommits(root, from, tip, sessionsOf).catch((err) => { log(`warning: guarded paths not checked: ${(err as Error).message}`); return []; });
-  await notifyGuarded({ root, rulesAt: tip, commits, post, log, repository, via: "the checkout sweep (cast ship checkout)", into: o.upstream.split("/").slice(1).join("/"), ...(out.pr ? { pr: out.pr } : {}) });
+  await notifyGuarded({ root, rulesAt: [from, tip], commits, post, log, repository, via: "the checkout sweep (cast ship checkout)", into: o.upstream.split("/").slice(1).join("/"), ...(out.pr ? { pr: out.pr } : {}) });
   return out;
 }
 
 /**
- * The change flow's Land's call, once `from..sha` is on the default branch in the tree at `at`: the edits are the
+ * The change flow's Land's call, once `from..sha` is on the default branch and the lease is released. `at` is the
+ * checkout the change came from: its folder names the workspace, and it shares the landed commits. The edits are the
  * run's change's, each file's writer when a checkout's change names one. Never fails the landing.
  */
-export async function notifyLanded(o: { at: string; from: string; sha: string; change: FrozenChange | null; exec: Exec; post: Post; log: Log; repository: string | null; runId: string; into: string; checkout: string }): Promise<void> {
+export async function notifyLanded(o: { at: string; from: string; sha: string; change: FrozenChange | null; exec: Exec; post: Post; log: Log; repository: string | null; runId: string; into: string }): Promise<void> {
   const sessionsOf = (_sha: string, files: string[]): string[] => {
     const named = new Set<string>();
     for (const f of files) { const w = o.change?.writers?.[f]?.session; if (w) named.add(w); }
@@ -207,5 +204,5 @@ export async function notifyLanded(o: { at: string; from: string; sha: string; c
   // A pull request's squash commit was made on GitHub: the tree has it only once it fetches the default branch.
   if (o.exec("git", ["cat-file", "-e", `${o.sha}^{commit}`], o.at).status !== 0) o.exec("git", ["fetch", "-q", "origin", o.into], o.at);
   const commits = await landedCommits(o.at, o.from, o.sha, sessionsOf).catch((err) => { o.log(`warning: guarded paths not checked: ${(err as Error).message}`); return []; });
-  await notifyGuarded({ root: o.at, checkout: o.checkout, rulesAt: o.sha, commits, post: o.post, log: o.log, repository: o.repository, via: `the change flow's Land (run ${o.runId})`, into: o.into });
+  await notifyGuarded({ root: o.at, rulesAt: [o.from, o.sha], commits, post: o.post, log: o.log, repository: o.repository, via: `the change flow's Land (run ${o.runId})`, into: o.into });
 }
