@@ -4,7 +4,7 @@ A lot of tasks in Codecast are written by agents. A session finishes its work, n
 
 Open a task and the button sits at the right end of the header, beside the menu and Share. It carries the glyph of the agent it will start. Here it is on a task filed for us on December 14, when main went red and no CI run had tested the last six commits on their own, so someone had to find which one broke it:
 
-![The header of a Codecast task page: "Find which of 6 commits broke main: fe84c7a..42acc45", ct-111566, open, high priority, with a blue Start button and a caret at the top right](/blog/start-an-agent-on-a-task/task-header.png "The task page on codecast.sh. Start carries the Claude glyph because Claude is the agent we start most.")
+![The header of a Codecast task page: "Find which of 6 commits broke main: fe84c7a..42acc45", ct-111566, open, high priority, with a blue Start button and a caret at the top right](/blog/start-an-agent-on-a-task/task-header.png "The task page on codecast.sh. Start carries the Claude glyph because Claude is the default agent on the account we captured it from.")
 
 The same button is on the hover card a task reference shows wherever it appears, such as an agent's reply. So when a session ends by listing what it filed, you can hover each one and start it without leaving the conversation.
 
