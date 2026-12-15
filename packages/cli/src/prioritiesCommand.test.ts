@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { useCliHarness } from "./externalDataCli.testHarness.js";
 import { clearWorkspaceCache } from "./resolveWorkspace.js";
-import { formatHistory, formatPriorityDetail, formatPriorityLines, itemCritical, parseDoneAt, priorityId } from "./prioritiesCommand.js";
+import { formatHistory, formatPriorityDetail, formatPriorityLines, itemCritical, parseDoneAt, parseSnoozeUntil, priorityId } from "./prioritiesCommand.js";
 import type { PriorityItem, PriorityRow, PrioritySessionItem, PriorityTaskItem } from "@codecast/shared/contracts/priorities";
 
 const NOW = Date.UTC(2026, 10, 24, 18);
@@ -136,13 +136,26 @@ describe("output", () => {
     expect(formatPriorityDetail({ ...base, notes_since: [note], notes_more: 7 }, NOW).at(-1)).toBe("  7 more: show it again to read them");
   });
 
-  test("priority sessions: its owner's show has a spend line, saying when wakes wait for tomorrow", () => {
+  test("priority sessions: its owner's show has a spend line, its session in all and their priority sessions today, with no cap", () => {
     const base = { ...row({}), other_sessions: [], corrections: [], shipped_sessions: [] };
-    const spend = { session_total_usd: 41.234, today_usd: 12.4, cap_usd: 20 };
-    expect(formatPriorityDetail({ ...base, priority_session: null, spend }, NOW)).toContain("Spend: $41.23 in all · your priority sessions today $12.40 of $20.00");
-    expect(formatPriorityDetail({ ...base, priority_session: null, spend: { ...spend, today_usd: 20.5 } }, NOW)).toContain("Spend: $41.23 in all · your priority sessions today $20.50 of $20.00, wakes held until tomorrow");
+    const spend = { session_total_usd: 41.234, today_usd: 512.4 };
+    expect(formatPriorityDetail({ ...base, priority_session: null, spend }, NOW)).toContain("Spend: $41.23 in all · your priority sessions today $512.40");
+    // The server's placeholder cap (a deploy alias for older CLIs) is never shown.
+    expect(formatPriorityDetail({ ...base, priority_session: null, spend: { ...spend, cap_usd: 1_000_000 } }, NOW)).toContain("Spend: $41.23 in all · your priority sessions today $512.40");
     // Not its owner: no spend is sent, and none is shown.
     expect(formatPriorityDetail(base, NOW).some((l) => l.startsWith("Spend:"))).toBe(false);
+  });
+
+  test("ls: evaluating ones in their own group after the active ones, each saying when its next check is", () => {
+    const rows = [
+      row({}),
+      row({ short_id: "pri-5", title: "Beta live", rank: null, status: "evaluating", check_at: NOW + 2 * 24 * HOUR }),
+      row({ short_id: "pri-6", title: "Docs", rank: null, status: "evaluating", check_at: NOW + 40 * 60_000 }),
+      row({ short_id: "pri-8", title: "Search", rank: null, status: "evaluating" }),
+    ];
+    const lines = formatPriorityLines(rows.slice(1), NOW);
+    for (const [i, word] of ["evaluating, check in 2d", "evaluating, check in 40m", "evaluating, no check set"].entries()) expect(lines[i]).toContain(word);
+    expect(parseSnoozeUntil("40m", NOW)).toBe(NOW + 40 * 60_000);
   });
 
   test("done --at takes a date or a date and time", () => {
@@ -167,7 +180,7 @@ describe("cast priorities on the wire", () => {
     clearWorkspaceCache();
     h.answer = (p) => (p === "/cli/teams" ? roster : p === facts ? { workspace: null } : { priorities: FIXTURE.slice(0, 2) });
     await h.run();
-    expect(h.calls.filter((c) => c.path !== "/cli/teams" && c.path !== facts)).toEqual([{ path: "/cli/priorities/list", body: { status: "active", team_id: "t1" } }]);
+    expect(h.calls.filter((c) => c.path !== "/cli/teams" && c.path !== facts)).toEqual([{ path: "/cli/priorities/list", body: { open: true, team_id: "t1" } }]);
     expect(h.out()).toContain("pri-4  Priorities in Codecast");
     h.calls.length = 0;
     h.logs.length = 0;
@@ -182,11 +195,23 @@ describe("cast priorities on the wire", () => {
     await h.run("ls");
     expect(h.calls.filter((c) => c.path !== "/cli/teams")).toEqual([
       { path: facts, body: { session: "s1" } },
-      { path: "/cli/priorities/list", body: { status: "active", personal: true } },
+      { path: "/cli/priorities/list", body: { open: true, personal: true } },
     ]);
     h.calls.length = 0;
     await h.run("ls", "--team", "Acme");
-    expect(h.calls.filter((c) => c.path !== "/cli/teams")).toEqual([{ path: "/cli/priorities/list", body: { status: "active", team_id: "t1" } }]);
+    expect(h.calls.filter((c) => c.path !== "/cli/teams")).toEqual([{ path: "/cli/priorities/list", body: { open: true, team_id: "t1" } }]);
+  });
+
+  test("bare `cast priorities` prints the active ones, then the evaluating ones under their own heading", async () => {
+    clearWorkspaceCache();
+    const evaluating = row({ short_id: "pri-5", title: "Beta live", rank: null, status: "evaluating", check_at: Date.now() + 2 * 24 * HOUR });
+    h.answer = (p) => (p === "/cli/teams" ? roster : p === facts ? { workspace: null } : { priorities: [evaluating, ...FIXTURE.slice(0, 2)] });
+    await h.run();
+    const at = h.logs.indexOf("Evaluating");
+    expect(at).toBeGreaterThan(0);
+    expect(h.logs.slice(0, at).filter((l) => l.includes("pri-")).map((l) => l.trim().split(/\s+/)[1])).toEqual(["pri-1", "pri-4"]);
+    expect(h.logs[at + 1]).toContain("pri-5");
+    expect(h.logs[at + 1]).toContain("evaluating, check in 2d");
   });
 
   test("before any pass it says when the first runs; a pass far behind says so above the list", async () => {
@@ -230,11 +255,25 @@ describe("cast priorities on the wire", () => {
     expect(h.logs.slice(0, 2)).toEqual(["ok note on pri-3; started its session jx7pri1", "ok note on pri-3, woke its session; started its session jx7pri1"]);
   });
 
-  test("tell over the spend cap says its session starts tomorrow", async () => {
+  test("set --goal posts the brief, refusing one over 100 characters; check posts its time", async () => {
     clearWorkspaceCache();
-    h.answer = (_p, body) => ({ short_id: body.short_id, delivered: false, session: { state: "held", until: 1 } });
-    await h.run("tell", "pri-3", "ten people");
-    expect(h.logs.at(-1)).toBe("ok note on pri-3; its session starts tomorrow: today's priority-session spend is at its cap");
+    h.answer = (p, body) => (p === "/cli/priorities/set" ? { short_id: body.short_id, ...("done_when" in body ? { done_when: body.done_when } : {}), ...("goal_brief" in body ? { goal_brief: body.goal_brief } : {}) }
+      : row({ short_id: body.short_id, status: "evaluating", check_at: body.at }));
+    await h.run("set", "pri-3", "--goal", "Ten teams use the beta weekly");
+    await h.run("set", "pri-3", "--done-when", "ten teams use it weekly for a month", "--goal", "Ten teams on the beta");
+    const before = Date.now();
+    await h.run("check", "pri-3", "--at", "2d");
+    expect(h.calls.slice(0, 2)).toEqual([
+      { path: "/cli/priorities/set", body: { short_id: "pri-3", goal_brief: "Ten teams use the beta weekly", conversation_id: "s1" } },
+      { path: "/cli/priorities/set", body: { short_id: "pri-3", done_when: "ten teams use it weekly for a month", goal_brief: "Ten teams on the beta", conversation_id: "s1" } },
+    ]);
+    expect(h.calls[2].path).toBe("/cli/priorities/check");
+    expect(h.calls[2].body.at).toBeGreaterThanOrEqual(before + 2 * 24 * HOUR);
+    expect(h.logs.slice(0, 3)).toEqual(["ok pri-3 goal: Ten teams use the beta weekly", "ok pri-3 done when: ten teams use it weekly for a month", "ok pri-3 goal: Ten teams on the beta"]);
+    h.calls.length = 0;
+    await expect(h.run("set", "pri-3", "--goal", "x".repeat(101))).rejects.toThrow(/exit 1/);
+    await expect(h.run("set", "pri-3")).rejects.toThrow(/exit 1/);
+    expect(h.calls).toEqual([]);
   });
 
   test("tell and done --at refuse without exact evidence of the calling session, rather than guess it from recent session files", async () => {
