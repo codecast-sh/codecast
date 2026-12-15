@@ -17,8 +17,7 @@ import { startHandoff, HANDOFF_EXPLAINER } from "../lib/handoffWeb";
 import { agentAccent } from "../lib/agentColors";
 import { AgentTypeIcon, formatAgentType } from "./AgentTypeIcon";
 import { SessionAgentIcon } from "./SessionAgentIcon";
-import { profileRowOfLive, useSessionClaudeProfile } from "../hooks/useSessionClaudeProfile";
-import { profileModelTitle } from "./SessionModelText";
+import { profileModelTitle, profileRowOfLive, useSessionClaudeProfile } from "../hooks/useSessionClaudeProfile";
 import { EffortMeter, ModelEffortRows, useDefaultModelPin } from "./ModelEffortPicker";
 import { effortLevelsFor, stepEffort } from "../lib/effortStep";
 import {

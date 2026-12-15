@@ -23,8 +23,3 @@ function ModelWords({ agentType, model, name, compact }: { agentType?: string | 
   if (compact) return <span title={`${model} · ${name}`}>{name}</span>;
   return <>{formatModel(model, agentType ?? undefined)} <span className="text-sol-text-dim">{name}</span></>;
 }
-
-/** The same words as a plain string, for a tooltip. */
-export function profileModelTitle(model: string, modelName: string | null | undefined): string {
-  return modelName ? `${model} · ${modelName}` : model;
-}

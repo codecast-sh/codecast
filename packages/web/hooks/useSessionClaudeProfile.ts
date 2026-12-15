@@ -54,3 +54,8 @@ export function profileRowOfLive(
     target_device_id: live?.targetDeviceId,
   };
 }
+
+/** A profile session's model as a tooltip: the id, then the display name its profile lists. */
+export function profileModelTitle(model: string, modelName: string | null | undefined): string {
+  return modelName ? `${model} · ${modelName}` : model;
+}
