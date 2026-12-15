@@ -67,7 +67,8 @@ describe("mobile result-dependent create callers", () => {
   // raised with a retry that reuses the stub's session_id. A parked create is
   // durable and needs no prompt.
   test("a refused create raises a retry under the same session_id", () => {
-    const watch = sourceBetween("function watchSessionCreate", "\n}\n");
+    const watchSource = readFileSync(`${import.meta.dir}/../components/session/watchSessionCreate.ts`, "utf8");
+    const watch = sourceBetween("export function watchSessionCreate", "\n}\n", watchSource);
     expect(watch).toContain("mobileCreateFailureDisposition(error)");
     expect(watch).toContain("create(stubId)");
     expect(watch).toContain("trackSessionCreate(stubId, retry)");
