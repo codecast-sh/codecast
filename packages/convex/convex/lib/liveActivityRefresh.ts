@@ -13,6 +13,7 @@
 
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
+import { sha256Hex } from "./hash";
 import { LIVE_ACTIVITY_PUSH_INTERVAL_MS } from "@codecast/shared/contracts";
 
 // Users already given a refresh in this transaction (a heartbeat batch can
@@ -63,9 +64,98 @@ function liveActivityRow(ctx: { db: any }, userId: Id<"users">) {
 function refreshDueAt(row: any, opts: { urgent?: boolean; delayMs?: number }, now: number): number | null {
   // No phone has ever registered: nothing to address, and nothing to schedule.
   if (!row) return null;
-  if (!row.push_to_start_token && !row.activity_id) return null;
+  if (!row.push_to_start_token && !row.activity_id && !row.pending_end) return null;
   const due = now + (opts.urgent ? 0 : Math.max(0, opts.delayMs ?? LIVE_ACTIVITY_PUSH_INTERVAL_MS));
   const pending = row.refresh_due_at;
   if (pending !== undefined && pending <= due) return null;
   return due;
+}
+
+// ── Refused relay sends ─────────────────────────────────────────────────────
+//
+// The refresh records what it sends before the send runs. A push relay refuses
+// routinely (a budget's 429, a limiter's 503, 401/403, 400), so a refusal is
+// undone here and the refresh retries it, a bounded number of times.
+
+export const LIVE_ACTIVITY_MAX_SEND_ATTEMPTS = 5;
+/** How long an end handed to the push action holds its marker before it counts as lost. */
+export const LIVE_ACTIVITY_END_LEASE_MS = 60_000;
+
+/** Ms left on an end's lease, or 0 when it is due (never sent, or the action died). */
+export const endLeaseLeftMs = (marker: { in_flight_at?: number } | undefined, now: number) =>
+  marker?.in_flight_at === undefined ? 0 : Math.max(0, marker.in_flight_at + LIVE_ACTIVITY_END_LEASE_MS - now);
+const MAX_RETRY_DELAY_MS = 3_600_000;
+// One exhausted shared budget hands every account the same Retry-After.
+const RETRY_JITTER = 0.2;
+
+export type LiveActivitySend = {
+  user_id: Id<"users">;
+  event: "start" | "update" | "end";
+  token: string;
+  activity_id?: string;
+  state_key?: string;
+  /** The status key the phone had before an update, restored if it is refused. */
+  prev_status_key?: string;
+  retry_count?: number;
+};
+
+// A digest: the row keeps no second copy of the token or of the state.
+const retryKey = (event: string, token: string, stateKey: string) => sha256Hex(`${event}:${token}:${stateKey}`);
+
+/** The attempts already spent on exactly this send. */
+export async function liveActivityAttempts(row: any, event: string, token: string, stateKey: string) {
+  const key = await retryKey(event, token, stateKey);
+  return { retry_key: key, retry_count: row.retry_key === key ? ((row.retry_count as number | undefined) ?? 0) : 0 };
+}
+
+const NO_RETRY = { retry_key: undefined, retry_count: undefined, retry_after_at: undefined };
+
+const isPendingEnd = (row: any, send: LiveActivitySend) =>
+  row.pending_end?.token === send.token && row.pending_end.activity_id === send.activity_id;
+
+/** A send that landed after a refusal, or an end: forget what was kept for it. */
+export async function settleLiveActivitySend(ctx: { db: any }, send: LiveActivitySend): Promise<void> {
+  const row = await liveActivityRow(ctx, send.user_id);
+  if (!row) return;
+  if (send.event === "end") {
+    if (isPendingEnd(row, send)) await ctx.db.patch(row._id, { pending_end: undefined, updated_at: Date.now() });
+  } else if (row.last_state_key === send.state_key) {
+    await ctx.db.patch(row._id, { ...NO_RETRY, updated_at: Date.now() });
+  }
+}
+
+/** A refused send: make the refresh able to send it again, and arm one. An end
+ *  counts its attempts on its own marker, so a start or update sent beside it
+ *  keeps its own count. */
+export async function recordRefusedLiveActivitySend(
+  ctx: { db: any; scheduler: any },
+  send: LiveActivitySend & { retry_after_ms?: number; final?: boolean },
+): Promise<void> {
+  const row = await liveActivityRow(ctx, send.user_id);
+  if (!row) return;
+  const end = send.event === "end" ? row.pending_end : undefined;
+  // Superseded: a newer picture or a newer end owns the row now.
+  if (send.event === "end" ? !isPendingEnd(row, send) : row.last_state_key !== send.state_key) return;
+  // A refusal that would only repeat spends the whole bound at once.
+  const count = send.final ? LIVE_ACTIVITY_MAX_SEND_ATTEMPTS : (end ? end.attempts : (send.retry_count ?? 0)) + 1;
+  const spent = count >= LIVE_ACTIVITY_MAX_SEND_ATTEMPTS;
+  const wait = Math.min(Math.max(send.retry_after_ms ?? 0, LIVE_ACTIVITY_PUSH_INTERVAL_MS), MAX_RETRY_DELAY_MS);
+  const delayMs = Math.round(wait * (1 + Math.random() * RETRY_JITTER));
+  await ctx.db.patch(row._id, {
+    retry_after_at: Date.now() + delayMs,
+    // The wake-up armed for an end's lease is moot now; the retry time replaces it.
+    ...(spent ? {} : { refresh_due_at: undefined }),
+    ...(send.event === "end"
+      ? { pending_end: spent ? undefined : { ...end, attempts: count, in_flight_at: undefined } }
+      : {
+          retry_key: await retryKey(send.event, send.token, send.state_key ?? ""),
+          retry_count: count,
+          last_state_key: undefined,
+          // The phone never got this picture, so the next one is compared with
+          // what it does have and an urgent change stays urgent.
+          ...(send.event === "update" ? { last_status_key: send.prev_status_key } : {}),
+        }),
+    updated_at: Date.now(),
+  });
+  if (!spent) await coalesceLiveActivityRefresh(ctx, send.user_id, { delayMs });
 }

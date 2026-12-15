@@ -79,6 +79,20 @@ export const recordRelayTickets = internalMutation({
   },
 });
 
+/** A relayed Live Activity attempt, keyed by owner and a one-way token hash. */
+export const recordLiveActivityRelaySend = internalMutation({
+  args: {
+    owner_id: v.id("users"),
+    token_hash: v.string(),
+    event: v.union(v.literal("start"), v.literal("update"), v.literal("end")),
+    apns_status: v.number(),
+    apns_id: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    await ctx.db.insert("live_activity_relay_sends", { ...args, sent_at: Date.now() });
+  },
+});
+
 /** The caller's own unexpired ticket ids, in request order and without duplicates. */
 export const ownedRelayTickets = internalQuery({
   args: { owner_id: v.id("users"), ids: v.array(v.string()) },
@@ -93,18 +107,21 @@ export const ownedRelayTickets = internalQuery({
   },
 });
 
-/** Expo has dropped these receipts, so old senders stop asking for them. */
+/** Relay audit rows share Expo's 24-hour receipt retention. */
 export const pruneRelayTickets = internalMutation({
   args: { limit: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const limit = Math.max(1, Math.min(Math.floor(args.limit ?? 5000), 5000));
-    const rows = await ctx.db
-      .query("push_relay_tickets")
-      .withIndex("by_sent_at", (q) => q.lt("sent_at", Date.now() - RECEIPT_EXPIRES_MS))
-      .take(limit);
-    for (const row of rows) await ctx.db.delete(row._id);
-    if (rows.length === limit) await ctx.scheduler.runAfter(0, internal.pushReceipts.pruneRelayTickets, { limit });
-    return { deleted: rows.length };
+    const cutoff = Date.now() - RECEIPT_EXPIRES_MS;
+    let deleted = 0;
+    for (const table of ["push_relay_tickets", "live_activity_relay_sends"] as const) {
+      if (deleted === limit) break;
+      const rows = await ctx.db.query(table).withIndex("by_sent_at", (q) => q.lt("sent_at", cutoff)).take(limit - deleted);
+      for (const row of rows) await ctx.db.delete(row._id);
+      deleted += rows.length;
+    }
+    if (deleted === limit) await ctx.scheduler.runAfter(0, internal.pushReceipts.pruneRelayTickets, { limit });
+    return { deleted };
   },
 });
 

@@ -12,7 +12,8 @@ import { isTeamMember } from "./privacy";
 import { ENTITY_TYPE, NOTIFICATION_TYPE } from "./lib/notificationTypes";
 import { isEphemeralTask } from "./lib/taskExecution";
 import { projectNameOf, pushesStrippedFor, stripPushContent } from "./lib/pushPrivacy";
-import { buildExpoPushMessage, EXPO_PUSH_MESSAGE_MAX_BYTES, expoPushMessageBytes } from "./lib/expoPushMessage";
+import { buildExpoPushMessage, expoPushMessageBytes } from "./lib/expoPushMessage";
+import { expoWireLimit, pushRelayConfig } from "./lib/pushRelay";
 import { sessionNotifyLevel } from "./lib/sessionWatch";
 import { decisionAreasPushOn, decisionPushOn, sessionIdleOn } from "@codecast/shared/contracts";
 import { findConversationBySessionReference } from "./conversationSessionLookup";
@@ -507,8 +508,9 @@ export async function agentNoticeCore(
     project: projectNameOf(conv.project_path),
     strip: await pushesStrippedFor(ctx, owner._id),
   }));
-  if (bytes > EXPO_PUSH_MESSAGE_MAX_BYTES) {
-    return { ok: false, error: `The alert, link and session name are too large for a phone push (${bytes} UTF-8 bytes; maximum ${EXPO_PUSH_MESSAGE_MAX_BYTES}); shorten them or leave it in the session` };
+  const wireLimit = expoWireLimit(!!pushRelayConfig());
+  if (bytes > wireLimit) {
+    return { ok: false, error: `The alert, link and session name are too large for a phone push (${bytes} UTF-8 bytes; maximum ${wireLimit}); shorten them or leave it in the session` };
   }
 
   const userBudgetKey = `agent-notice:user:${userId}`;

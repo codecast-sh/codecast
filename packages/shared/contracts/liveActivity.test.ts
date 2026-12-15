@@ -64,6 +64,10 @@ describe("deriveLiveActivityState", () => {
     expect(state.sessions[0].startedAt).toBe(new Date(NOW - 60_000).toISOString());
   });
 
+  test("a session with no agent named is not called Claude", () => {
+    expect(deriveLiveActivityState([session({ id: "a", agent: "  " })], NOW).sessions[0].agent).toBe("agent");
+  });
+
   test("waiting floats to the top and leads the headline", () => {
     const state = deriveLiveActivityState(
       [

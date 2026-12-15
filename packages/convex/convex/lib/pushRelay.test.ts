@@ -3,8 +3,7 @@
 // Expo pushes, spends from a per-account budget and forwards to Expo with its
 // own access token. The sender (a self-hosted deployment) posts there only
 // when PUSH_RELAY_URL and PUSH_RELAY_TOKEN are set, strips the push unless it
-// opted into full content, and never sends a Live Activity or CallKit ring
-// through it.
+// opted into full content, and never sends a CallKit ring through it.
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { httpRouter } from "convex/server";
@@ -21,6 +20,7 @@ import { internal } from "../_generated/api";
 import { allModules } from "../testModules.testkit";
 import {
   PUSH_RELAY_LIMITS,
+  PUSH_RELAY_LIVE_ACTIVITY_PATH,
   PUSH_RELAY_MAX_BODY_BYTES,
   PUSH_RELAY_MAX_MESSAGES,
   PUSH_RELAY_RECEIPTS_PATH,
@@ -44,7 +44,7 @@ const RELAY_TOKEN = "s".repeat(64);
 // Built at runtime: push protection reads credential-shaped literals.
 const EXPO_TOKEN = ["expo", "access", "x".repeat(24)].join("-");
 const PUSH_TOKEN = "ExponentPushToken[abcDEF123]";
-const ENV_KEYS = ["EXPO_ACCESS_TOKEN", "PUSH_RELAY_URL", "PUSH_RELAY_TOKEN", "PUSH_RELAY_FULL_CONTENT", "APNS_KEY_ID", "APNS_TEAM_ID", "APNS_AUTH_KEY"];
+const ENV_KEYS = ["EXPO_ACCESS_TOKEN", "PUSH_RELAY_URL", "PUSH_RELAY_TOKEN", "PUSH_RELAY_FULL_CONTENT", "PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT", "APNS_KEY_ID", "APNS_TEAM_ID", "APNS_AUTH_KEY"];
 
 const realFetch = globalThis.fetch;
 let savedEnv: Record<string, string | undefined> = {};
@@ -152,10 +152,13 @@ describe("relay input", () => {
     expect(pushRelayConfig({ PUSH_RELAY_URL: "https://convex.codecast.sh/", PUSH_RELAY_TOKEN: RELAY_TOKEN })).toEqual({
       sendUrl: `https://convex.codecast.sh${PUSH_RELAY_SEND_PATH}`,
       receiptsUrl: `https://convex.codecast.sh${PUSH_RELAY_RECEIPTS_PATH}`,
+      liveActivityUrl: `https://convex.codecast.sh${PUSH_RELAY_LIVE_ACTIVITY_PATH}`,
       token: RELAY_TOKEN,
       fullContent: false,
+      liveActivityFullContent: false,
     });
-    expect(pushRelayConfig({ PUSH_RELAY_URL: "https://r.test", PUSH_RELAY_TOKEN: RELAY_TOKEN, PUSH_RELAY_FULL_CONTENT: "1" })?.fullContent).toBe(true);
+    expect(pushRelayConfig({ PUSH_RELAY_URL: "https://r.test", PUSH_RELAY_TOKEN: RELAY_TOKEN, PUSH_RELAY_FULL_CONTENT: "1" })).toMatchObject({ fullContent: true, liveActivityFullContent: false });
+    expect(pushRelayConfig({ PUSH_RELAY_URL: "https://r.test", PUSH_RELAY_TOKEN: RELAY_TOKEN, PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT: "1" })).toMatchObject({ fullContent: false, liveActivityFullContent: true });
     expect(expoPushHeaders({}).Authorization).toBeUndefined();
     expect(expoPushHeaders({ EXPO_ACCESS_TOKEN: EXPO_TOKEN }).Authorization).toBe(`Bearer ${EXPO_TOKEN}`);
   });
@@ -216,6 +219,29 @@ describe("the relay route", () => {
       }
     }
     expect(sent).toHaveLength(0);
+  });
+
+  test("checks the 4096-byte limit on the stamped message and spends nothing when it is over", async () => {
+    const sent = captureFetch();
+    const { t, user, relay } = await setup();
+    const bytes = (m: unknown) => new TextEncoder().encode(JSON.stringify(m)).length;
+    const stampedBytes = (m: any) => bytes({ ...m, data: { ...m.data, codecast_relay: "codecast.sh", codecast_relay_account: String(user) } });
+    // Fits as sent (4096 bytes), over the limit once the relay adds its stamp.
+    let body = "€".repeat(1200);
+    while (bytes(push({ body })) < 4096) body += "x";
+    const fits = push({ body: body.slice(0, body.length - 1) });
+    const over = push({ body });
+    expect(bytes(over)).toBe(4096);
+    expect(stampedBytes(over)).toBeGreaterThan(4096);
+    expect(parseRelayMessages({ messages: [over] })).toHaveProperty("messages");
+    const res = await relay(PUSH_RELAY_SEND_PATH, { messages: [over] });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as any).error).toContain("4096");
+    expect(sent).toHaveLength(0);
+    expect(await t.run((ctx) => ctx.db.query("ip_rate_limits").collect())).toHaveLength(0);
+    // A message whose stamped form fits still goes through.
+    while (stampedBytes(fits) > 4096) fits.body = fits.body.slice(0, -1);
+    expect((await relay(PUSH_RELAY_SEND_PATH, { messages: [fits] })).status).toBe(200);
   });
 
   test("forwards the batch to Expo with codecast.sh's access token and returns Expo's tickets", async () => {
@@ -530,7 +556,7 @@ describe("the sender", () => {
     expect(sent[0].body).toEqual({ ids: ["ticket-1"] });
   });
 
-  test("a CallKit ring and a Live Activity go to APNs with the deployment's own key, never through the relay", async () => {
+  test("a CallKit ring keeps using direct APNs when the relay is configured", async () => {
     process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
     process.env.PUSH_RELAY_TOKEN = RELAY_TOKEN;
     const keys = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
@@ -548,15 +574,6 @@ describe("the sender", () => {
       caller_id: "caller-1",
       caller_name: "Ada",
     });
-    await t.action(internal.liveActivity.push, {
-      user_id: user,
-      event: "start",
-      token: "b".repeat(64),
-      environment: "production",
-      content_state: {},
-      urgent: true,
-      now: Date.now(),
-    });
-    expect(sent.map((s) => new URL(s.url).host)).toEqual(["api.push.apple.com", "api.push.apple.com"]);
+    expect(sent.map((s) => new URL(s.url).host)).toEqual(["api.push.apple.com"]);
   });
 });
