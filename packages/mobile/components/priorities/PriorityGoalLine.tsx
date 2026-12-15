@@ -2,16 +2,21 @@
 // pl-1202): under the title of a priority its session runs, its goal on one
 // line, led by its own glyph (web GoalGlyph, drawn natively), a flag, dashed
 // with "No goal agreed yet" while none is written; opening the priority's screen,
-// which holds the goal whole. It never draws the session's state: the session
+// which holds the goal whole. The line says the goal's brief (`goal_brief`,
+// display only) when its session wrote one, else the done condition itself.
+// An evaluating priority's line wears an hourglass in the flag's place and, at
+// its end, when its session next checks the goal ("in 40m", "check due"; web
+// lib/priorityList checkLabel). It never draws the session's state: the session
 // shows among the work while it needs you (web lib/priorityList workModel).
 // And the priority screen's Goal section and Open session. Every press opens
 // a native screen.
 import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Text as RNText } from '@/components/Themed';
-import { themedStyles, useTheme } from '@/constants/Theme';
+import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
-import { goalParts, type PrioritySessionLine } from '@codecast/web/lib/priorityList';
+import { checkLabel, goalParts, type PrioritySessionLine } from '@codecast/web/lib/priorityList';
+import { useNowWhen } from '@codecast/web/hooks/useCoarseNow';
 import { GoalGlyph } from '@codecast/web/components/priorities/GoalGlyph';
 import { SessionStatusMark } from '@/components/marks';
 import { SvgGlyph } from '@/components/marks/WebGlyph';
@@ -25,12 +30,27 @@ function GoalMark({ defined, size, testID }: { defined: boolean; size: number; t
   return <SvgGlyph viewBox={String(svg.attrs.viewBox ?? '0 0 24 24')} nodes={svg.children} root={svg.attrs} color={Theme.textDim} size={size} testID={testID} />;
 }
 
+/**
+ * Lucide's Hourglass, web's evaluating mark (PriorityGoalLine, PrioritySections), as nodes: lucide-react sits
+ * in web's node_modules alone, where a phone file cannot resolve it, so its four strokes are copied here.
+ */
+const HOURGLASS = ['M5 22h14', 'M5 2h14', 'M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22', 'M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2']
+  .map((d) => ({ tag: 'path', attrs: { d }, children: [] }));
+const STROKE = { fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' };
+
+/** The evaluating mark: its work is done, and its session checks the goal against real use. */
+export function HourglassMark({ size, testID }: { size: number; testID?: string }) {
+  const Theme = useTheme();
+  return <SvgGlyph viewBox="0 0 24 24" nodes={HOURGLASS} root={STROKE} color={Theme.textDim} size={size} testID={testID} />;
+}
+
 /** Its goal line, opening the priority's screen; nothing for a priority no session runs. */
-export function PriorityGoalLine({ row }: { row: Pick<PriorityRow, 'short_id' | 'session_run' | 'done_when'> }) {
+export function PriorityGoalLine({ row }: { row: Pick<PriorityRow, 'short_id' | 'session_run' | 'done_when' | 'goal_brief' | 'status' | 'check_at'> }) {
   const Theme = useTheme();
   const router = useRouter();
   if (!row.session_run) return null;
-  const goal = row.done_when?.trim();
+  const goal = row.goal_brief?.trim() || row.done_when?.trim();
+  const evaluating = row.status === 'evaluating';
   return (
     <TouchableOpacity
       style={styles.line}
@@ -40,9 +60,26 @@ export function PriorityGoalLine({ row }: { row: Pick<PriorityRow, 'short_id' | 
       accessibilityLabel={goal ? `Goal: ${goal}. Opens the priority` : 'No goal agreed yet. Opens the priority'}
       testID={`priorities-goal-line-${row.short_id}`}
     >
-      <RNView style={styles.mark}><GoalMark defined={!!goal} size={13} testID={goal ? 'priorities-goal' : 'priorities-no-goal'} /></RNView>
-      <RNText style={[styles.text, { color: goal ? Theme.textMuted : Theme.textDim }]} numberOfLines={1}>{goal || 'No goal agreed yet'}</RNText>
+      <RNView style={styles.mark}>
+        {evaluating
+          ? <HourglassMark size={13} testID="priorities-evaluating" />
+          : <GoalMark defined={!!goal} size={13} testID={goal ? 'priorities-goal' : 'priorities-no-goal'} />}
+      </RNView>
+      <RNText style={[styles.text, { color: goal ? Theme.textMuted : Theme.textDim }]} numberOfLines={1} testID="priorities-goal-text">{goal || 'No goal agreed yet'}</RNText>
+      {evaluating && row.check_at != null ? <CheckAt at={row.check_at} /> : null}
     </TouchableOpacity>
+  );
+}
+
+/** When its session next checks the goal, at the line's right end; its own clock, so only it re-renders as the label moves. */
+function CheckAt({ at }: { at: number }) {
+  const Theme = useTheme();
+  const now = useNowWhen((t) => checkLabel(at, t), 30_000);
+  const label = checkLabel(at, now);
+  return (
+    <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.check, { color: label === 'check due' ? Theme.textMuted : Theme.textDim }]} numberOfLines={1} testID="priorities-check-at">
+      {label}
+    </RNText>
   );
 }
 
@@ -86,6 +123,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   line: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, minHeight: 44, paddingVertical: 13 },
   mark: { width: 16, height: 18, alignItems: 'center', justifyContent: 'center' },
   text: { flex: 1, minWidth: 0, fontSize: 13.5, lineHeight: 18 },
+  check: { flexShrink: 0, fontSize: 12, lineHeight: 18, fontVariant: ['tabular-nums'] },
   section: { gap: 6, marginBottom: 16 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   headText: { fontSize: 11, fontWeight: '600', letterSpacing: 0.6, color: Theme.textDim },
