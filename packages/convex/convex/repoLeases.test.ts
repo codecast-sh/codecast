@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import schema from "./schema";
-import { LEASE_MS, WAITER_STALE_MS, leaseCore } from "./repoLeases";
+import { LEASE_MS, WAITER_REFRESH_MS, WAITER_STALE_MS, leaseCore } from "./repoLeases";
 
 // The lease on a repository's before-merge deploys through the landing push:
 // one holder at a time across machines, named to whoever waits, freed by
@@ -59,9 +59,11 @@ describe("repo leases", () => {
     expect(await w.call(YOU, "take", "b", NOW + 7000, "merge B")).toEqual({ held: true, expires_at: NOW + 7000 + LEASE_MS });
     expect(w.tables.repo_leases[0]).toMatchObject({ token: "b", holder: "merge B", holder_user_id: YOU, acquired_at: NOW + 7000 });
     expect(w.tables.repo_leases[0].waiters.map((x: any) => x.token)).toEqual(["c", "d"]);
-    // C dies (stops asking); D keeps asking. When B releases, C has dropped out and D is first.
-    const later = NOW + 7000 + WAITER_STALE_MS;
-    expect(await w.call("users_4", "take", "d", later - 1000)).toMatchObject({ held: false, holder: "merge B", position: 3 });
+    // C dies (stops asking); D keeps asking. When B releases, C has dropped out and D is first. C's ask at +6.5s only
+    // read the row, so its stored place is its first ask's (+2s), kept for a refresh window past the minute.
+    const later = NOW + 7000 + WAITER_STALE_MS + WAITER_REFRESH_MS;
+    expect(await w.call("users_4", "take", "d", NOW + 30_000)).toMatchObject({ held: false, holder: "merge B", position: 3 });
+    expect(await w.call("users_4", "take", "d", later - 1000)).toMatchObject({ held: false, holder: "merge B", position: 2 });
     expect(await w.call(YOU, "release", "b", later + 1000)).toEqual({ released: true });
     expect(await w.call("users_4", "take", "d", later + 2000, "merge D")).toEqual({ held: true, expires_at: later + 2000 + LEASE_MS });
     expect(w.tables.repo_leases).toHaveLength(1);
@@ -215,5 +217,41 @@ describe("repo leases", () => {
     const ctx: any = { db: makeFakeDb(tables, { indexes: schemaIndexes(schema as any) }) };
     await expect(leaseCore(ctx, ME as any, { repository: "codecast-sh/codecast", op: "take", token: "t", holder: "merge", run_id: "workflow_runs_routed" }, NOW)).rejects.toThrow("cannot lease codecast-sh/codecast");
     expect(tables.repo_leases).toEqual([]);
+  });
+  test("a waiter keeps its place for a full minute from its last ask, even one that only read the row", async () => {
+    const w = world();
+    await w.call(ME, "take", "a", NOW, "merge A");
+    await w.call(YOU, "take", "b", NOW + 1000, "merge B");
+    // B's ask at +21s refreshes its stored place (20s after it joined); its last ask, at +40s, only reads.
+    expect(await w.call(YOU, "take", "b", NOW + 21_000)).toMatchObject({ held: false, position: 2 });
+    expect(await w.call(YOU, "take", "b", NOW + 40_000)).toMatchObject({ held: false, position: 2 });
+    expect(await w.call(ME, "release", "a", NOW + 41_000)).toEqual({ released: true });
+    // A minute after that last ask, B (a Merge station run again with its kept token) is still first in line.
+    expect(await w.call(ME, "take", "z", NOW + 40_000 + WAITER_STALE_MS, "merge Z")).toMatchObject({ held: false, holder: "merge B (next in line)", position: 2 });
+    expect(await w.call(YOU, "take", "b", NOW + 40_000 + WAITER_STALE_MS)).toMatchObject({ held: true });
+  });
+
+  test("a line of waiters polling every 5s writes the row only to refresh each place, and every place holds", async () => {
+    const w = world();
+    const users = Array.from({ length: 24 }, (_, i) => `users_w${i}`);
+    users.forEach((u, i) => w.tables.team_memberships.push({ _id: `mw${i}`, user_id: u, team_id: TEAM, role: "member", joined_at: 1 }));
+    await w.call(ME, "take", "holder", NOW, "merge A");
+    const db = w.tables;
+    let writes = 0;
+    const row = () => db.repo_leases[0];
+    const before = () => JSON.stringify(row());
+    // Five minutes of every waiter asking every 5s while A renews each minute.
+    for (let t = 0; t < 5 * 60_000; t += 5000) {
+      for (const [i, u] of users.entries()) {
+        const was = before();
+        expect(await w.call(u, "take", `w${i}`, NOW + 1 + t + i)).toMatchObject({ held: false, holder: "merge A", position: i + 2 });
+        if (before() !== was) writes++;
+      }
+      if (t % 60_000 === 0) await w.call(ME, "renew", "holder", NOW + t);
+    }
+    // 24 joins, then one refresh per waiter per WAITER_REFRESH_MS: 12 asks per minute became 3 writes.
+    expect(writes).toBeLessThanOrEqual(24 * Math.ceil(5 * 60_000 / WAITER_REFRESH_MS + 1));
+    expect(writes).toBeLessThan(24 * 60 / 3);
+    expect(row().waiters).toHaveLength(24);
   });
 });

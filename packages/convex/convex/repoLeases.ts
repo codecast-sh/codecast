@@ -24,9 +24,17 @@ import { teamKey } from "./deployTargetsCi";
 
 /** How long a lease holds without a renewal: a holder renews every minute, so a dead one frees it within this. */
 export const LEASE_MS = 10 * 60_000;
-/** How long a waiter keeps its place without asking again. A waiter asks every 5s, so one that stopped (killed, asleep)
- *  drops out within this and never holds up the line behind it, as a dead holder would for a whole lease. */
+/** How long a waiter keeps its place without asking again, counted from its last ask. A waiter asks every 5s, so one
+ *  that stopped (killed, asleep) drops out within this (plus at most WAITER_REFRESH_MS, by which its stored place can
+ *  trail that ask) and never holds up the line behind it, as a dead holder would for a whole lease. */
 export const WAITER_STALE_MS = 60_000;
+/** How often a waiter's ask refreshes its place on the row. Every waiter polls the one row, so a write per poll had two
+ *  dozen waiters colliding on it (22k refused asks in 6h on 2026-12-15); between refreshes an ask only reads. A third of
+ *  WAITER_STALE_MS, so a waiter backing off after refusals still lands a refresh in time. */
+export const WAITER_REFRESH_MS = 20_000;
+/** The age of a stored place at which it is dropped: a refresh can trail the waiter's last ask by WAITER_REFRESH_MS, so
+ *  every waiter keeps its place for at least WAITER_STALE_MS from that ask. */
+const WAITER_DROP_MS = WAITER_STALE_MS + WAITER_REFRESH_MS;
 
 type Waiter = { token: string; holder: string; since: number; seen_at: number };
 
@@ -52,7 +60,7 @@ export async function leaseCore(
   // One lease per repository, whoever takes it: every workspace connected to it deploys the same production.
   const row = await ctx.db.query("repo_leases").withIndex("by_repository", (q: any) => q.eq("repository", repository)).first();
   const mine = !!row && !!row.token && row.token === args.token;
-  const line: Waiter[] = (row?.waiters ?? []).filter((w: Waiter) => now - w.seen_at <= WAITER_STALE_MS);
+  const line: Waiter[] = (row?.waiters ?? []).filter((w: Waiter) => now - w.seen_at <= WAITER_DROP_MS);
   if (args.op === "release") {
     if (mine) await (line.length ? ctx.db.patch(row._id, { token: "", expires_at: now, waiters: line }) : ctx.db.delete(row._id));
     // A waiter that gives up leaves the line.
@@ -72,12 +80,13 @@ export async function leaseCore(
     return { held: true, expires_at };
   }
   const holder = (args.holder ?? "someone").slice(0, 200);
-  const queued = line.some((w) => w.token === args.token)
+  const placed = line.find((w) => w.token === args.token);
+  const queued = placed
     ? line.map((w) => (w.token === args.token ? { ...w, seen_at: now } : w))
     : [...line, { token: args.token, holder, since: now, seen_at: now }];
   const ahead = queued.findIndex((w) => w.token === args.token);
   if (live || ahead > 0) {
-    await ctx.db.patch(row._id, { waiters: queued });
+    if (!placed || now - placed.seen_at >= WAITER_REFRESH_MS) await ctx.db.patch(row._id, { waiters: queued });
     const front = live ? { holder: row.holder, since: row.acquired_at } : { holder: `${queued[0].holder} (next in line)`, since: queued[0].since };
     return { held: false, ...front, expires_at: row.expires_at, position: ahead + (live ? 2 : 1) };
   }
