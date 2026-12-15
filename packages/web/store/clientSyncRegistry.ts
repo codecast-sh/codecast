@@ -515,10 +515,7 @@ export const CLIENT_SYNC_REGISTRY = {
   },
   // Whom a priority can be passed to (priorities.takers), per short id: its team's people, not
   // necessarily the open workspace's roster. Fed while its Pass to… is open (hooks/usePriorityTakers).
-  priorityTakers: {
-    sync: { isDelta: true, deepFields: ["people"] },
-    feeds: ["priorities.takers"],
-  },
+  priorityTakers: { sync: { isDelta: true, deepFields: ["people"] }, feeds: ["priorities.takers"] },
   // A decision's team thread (decisionThread.thread, store/decisionThreadTypes.ts).
   // decisionThreads: who the thread talks to, one row per decision viewed.
   // decisionComments: every entry, keyed by its review_comments id. Delta:

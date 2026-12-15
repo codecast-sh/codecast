@@ -1850,8 +1850,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   renamePriorityTitle: async (ctx, _userId, [shortId, title]: [string, string]) => ctx.runMutation!((api as any).priorities.renameTitle, { short_id: shortId, title }),
   markPriorityDone: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.markDone, { short_id: shortId }),
   // The undo of the person's own done (web lib/priorityWrites records it, on web and the phone): the state the press replaced comes back.
-  undoPriorityDone: async (ctx, _userId, [shortId, prior]: [string, Record<string, unknown>]) =>
-    ctx.runMutation!((api as any).priorities.undoDone, { short_id: shortId, prior }),
+  undoPriorityDone: async (ctx, _userId, [shortId, prior]: [string, Record<string, unknown>]) => ctx.runMutation!((api as any).priorities.undoDone, { short_id: shortId, prior }),
   mergePriority: async (ctx, _userId, [shortId, into]: [string, string]) => ctx.runMutation!((api as any).priorities.merge, { short_id: shortId, into }),
   passPriority: async (ctx, _userId, [shortId, to]: [string, { id: string }]) => ctx.runMutation!((api as any).priorities.pass, { short_id: shortId, to: to.id }),
   // The second argument is the priority the web painted the session off; the mutation reads the session's own. The
