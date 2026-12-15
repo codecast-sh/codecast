@@ -4,7 +4,7 @@
 import type { SwitchLedger } from "./ConsequentialSwitch";
 
 /**
- * `startsAgent`: the person's priorities in that workspace already run sessions (a row's session_run), so this one
+ * `startsAgent`: the person is in the priority-sessions rollout (their `priority_sessions` experiment), so this one
  * starts its own. `from` is what it is made from: a task's short id, or a call's ask.
  */
 export function priorityCreateLedger(title: string, from: { task: string } | { ask: true }, startsAgent: boolean): SwitchLedger {
