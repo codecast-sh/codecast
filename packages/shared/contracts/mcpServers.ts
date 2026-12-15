@@ -11,7 +11,7 @@ export const MCP_DEFAULT_AUTH_SCHEME = "Bearer";
 export const MCP_MAX_TOOLS = 200;
 export const MCP_MAX_DESCRIPTION_CHARS = 2000;
 /** A tool's input schema as JSON text. A larger one is replaced by a bare object schema (see normalizeTools). */
-export const MCP_MAX_SCHEMA_CHARS = 32_000;
+export const MCP_MAX_SCHEMA_CHARS = 16_000;
 export const MCP_MAX_KEY_CHARS = 4096;
 const MAX_TOOL_NAME_CHARS = 128;
 
@@ -107,6 +107,7 @@ export function normalizeTools(raw: unknown): DiscoveredTool[] {
 /** What `cast mcp ls` and a settings page draw for a server. Built field by field in mcpServers.ts, so a new column never leaks by default. */
 export type McpServerRow = {
   _id: string;
+  short_id: string;
   name: string;
   /** The host alone, for every member. */
   host: string;

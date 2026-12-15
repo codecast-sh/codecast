@@ -40,6 +40,7 @@ import { predictedValidator, realisedValidator } from "./lib/predictionValidator
 import { callTables } from "./callsSchema";
 import { googleOAuthTables } from "./googleOAuthSchema";
 import { mcpTables } from "./mcpSchema";
+import { mcpServerTables } from "./mcpServersSchema";
 import { pageAppValidator } from "./lib/pageAppValidator";
 import { roleIconValidator } from "./lib/roleIconValidator";
 import { deliveryTargetValidator } from "./lib/registerOnly";
@@ -161,6 +162,7 @@ export default defineSchema({
   ...managedDeviceTables,
   ...googleOAuthTables,
   ...mcpTables,
+  ...mcpServerTables,
   ...oauthConnectorTables,
   // External data: sources, groups, samples, replays, metric watches, app calls (external-data.md).
   ...ingestTables,

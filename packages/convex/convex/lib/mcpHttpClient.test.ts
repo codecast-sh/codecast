@@ -5,7 +5,7 @@ import { McpError, McpSession, discoverTools, sseData, type McpEndpoint } from "
 import { parseAllowedPrivateHosts } from "./privateHostAllowlist";
 
 // Built at runtime: a literal key-shaped string in the source would trip secret scanners.
-const KEY = ["k", "ey", "-", "9f8e7d6c5b4a39281706"].join("");
+const KEY = `key-${crypto.randomUUID().replaceAll("-", "")}`;
 const URL_ = "https://mcp.example.com/azure/mcp";
 const endpoint: McpEndpoint = { url: URL_, header: { name: "Authorization", value: `Bearer ${KEY}` }, key: KEY };
 const publicResolve = async () => ["93.184.216.34"];
