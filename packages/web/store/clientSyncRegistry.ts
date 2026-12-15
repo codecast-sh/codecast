@@ -366,12 +366,13 @@ export const CLIENT_SYNC_REGISTRY = {
     // The Team feed's stamp survives the queue feed's push of the same row, so the row stays in the Team view.
     // `reask_at` is this window's mark that it asked the decision's run again (store reaskDecision): the server never
     // sends it, so a push keeps it and it holds no lock waiting for an echo; a refused re-ask clears it.
-    sync: { preserveFields: ["team_workspace", "reask_at"] },
+    // `reexplain_req` is the same kind of window-only mark, for this window's last Re-explain request (store reexplainDecision).
+    sync: { preserveFields: ["team_workspace", "reask_at", "reexplain_req"] },
     persistence: { kind: "collection", key: "sessionDecisions" },
     hydration: { phase: "deferred" },
     localFirst: true,
     // `parked_on` is painted from the picked row before the server checks it; the echo's object replaces it whole.
-    unprotectedFields: ["reask_at", "parked_on"],
+    unprotectedFields: ["reask_at", "parked_on", "reexplain_req"],
     dispatchTable: {
       table: "session_decisions",
       kind: "collection",
