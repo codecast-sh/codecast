@@ -88,6 +88,10 @@ export { StoryTimelineView, ThreadSummaryView } from "./narrativeViews";
 
 
 const USER_CONTENT_MAX_HEIGHT = 1800;
+// Past the clip a user message shows nothing more, so a huge one (a 418k-character
+// paste, ct-111479) lays out only this much until Expand: far more than 1800px of
+// text, a fraction of the full markdown's layout.
+const USER_TEXT_PREVIEW_CHARS = 20_000;
 
 // A message clipped to a max height fades its own text out at the bottom: a
 // mask rather than a painted overlay, so it reads the same on any background.
@@ -250,6 +254,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
   const jointNames = jointParts ? jointAuthors(jointParts) : undefined;
 
   const effectivelyCollapsed = collapsed && !isExpanded;
+  const bodyText = !contentExpanded && displayContent.length > USER_TEXT_PREVIEW_CHARS ? displayContent.slice(0, USER_TEXT_PREVIEW_CHARS) : displayContent;
 
   const isTruncated = useLayoutFlag(contentRef, (el) => el.scrollHeight > el.clientHeight, [content], effectivelyCollapsed) && effectivelyCollapsed;
 
@@ -649,10 +654,10 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
       >
         {(() => {
           if (jointParts) return <JointParts parts={jointParts} collapsed={!!effectivelyCollapsed} />;
-          const hasTeammate = displayContent.includes('<teammate-message');
-          if (effectivelyCollapsed && !hasTeammate) return <TextWithMentions text={displayContent} />;
+          const hasTeammate = bodyText.includes('<teammate-message');
+          if (effectivelyCollapsed && !hasTeammate) return <TextWithMentions text={bodyText} />;
           if (effectivelyCollapsed && hasTeammate) {
-            const tmParts = parseTeammateMessages(displayContent);
+            const tmParts = parseTeammateMessages(bodyText);
             return (
               <div className="space-y-1">
                 {tmParts.map((part, i) => part.type === 'teammate' ? (
@@ -662,7 +667,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
             );
           }
           if (hasTeammate) {
-            const tmParts = parseTeammateMessages(displayContent);
+            const tmParts = parseTeammateMessages(bodyText);
             return (
               <div className="space-y-1">
                 {tmParts.map((part, i) => part.type === 'teammate' ? (
@@ -671,9 +676,9 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
               </div>
             );
           }
-          const hasSkill = displayContent.includes('<skill>');
+          const hasSkill = bodyText.includes('<skill>');
           if (hasSkill) {
-            const { parts } = parseSkillBlocks(displayContent);
+            const { parts } = parseSkillBlocks(bodyText);
             return (
               <div className="space-y-2">
                 {parts.map((part, i) => part.type === 'skill' ? (
@@ -682,7 +687,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
               </div>
             );
           }
-          return <MessageMarkdown content={displayContent} userText />;
+          return <MessageMarkdown content={bodyText} userText />;
         })()}
       </div> : null}
       {!effectivelyCollapsed && screenRecording && (

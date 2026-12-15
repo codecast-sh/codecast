@@ -3,6 +3,7 @@ import { useEditor, EditorContent } from "@tiptap/react";
 import { Extension } from "@tiptap/core";
 import { BubbleToolbar } from "./BubbleToolbar";
 import { createBaseExtensions, createMentionExtension, type MentionQueryFn } from "./editorExtensions";
+import { largePastedText } from "../../lib/largePaste";
 import "./editor.css";
 
 export interface ComposeEditorHandle {
@@ -17,6 +18,8 @@ interface ComposeEditorProps {
   initialContent: string;
   onMentionQuery: MentionQueryFn;
   onImagePaste?: (file: File) => void;
+  /** A file-sized text paste (lib/largePaste): true when the host took it, so the editor inserts nothing. */
+  onLargeTextPaste?: (text: string) => boolean;
   onSubmit: () => void;
   onExit: () => void;
   onContentChange?: (hasContent: boolean) => void;
@@ -30,13 +33,15 @@ interface ComposeEditorProps {
 }
 
 export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>(
-  ({ initialContent, onMentionQuery, onImagePaste, onSubmit, onExit, onContentChange, onTextChange, submitOnEnter, placeholder }, ref) => {
+  ({ initialContent, onMentionQuery, onImagePaste, onLargeTextPaste, onSubmit, onExit, onContentChange, onTextChange, submitOnEnter, placeholder }, ref) => {
     const onSubmitRef = useRef(onSubmit);
     onSubmitRef.current = onSubmit;
     const onExitRef = useRef(onExit);
     onExitRef.current = onExit;
     const onImagePasteRef = useRef(onImagePaste);
     onImagePasteRef.current = onImagePaste;
+    const onLargeTextPasteRef = useRef(onLargeTextPaste);
+    onLargeTextPasteRef.current = onLargeTextPaste;
     const onContentChangeRef = useRef(onContentChange);
     onContentChangeRef.current = onContentChange;
     const onTextChangeRef = useRef(onTextChange);
@@ -93,15 +98,21 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
         },
         handlePaste: (_view, event) => {
           const items = event.clipboardData?.items;
-          if (!items || !onImagePasteRef.current) return false;
-          for (const item of Array.from(items)) {
-            if (item.type.startsWith("image/")) {
-              const file = item.getAsFile();
-              if (!file) continue;
-              event.preventDefault();
-              onImagePasteRef.current(file);
-              return true;
+          if (items && onImagePasteRef.current) {
+            for (const item of Array.from(items)) {
+              if (item.type.startsWith("image/")) {
+                const file = item.getAsFile();
+                if (!file) continue;
+                event.preventDefault();
+                onImagePasteRef.current(file);
+                return true;
+              }
             }
+          }
+          const big = largePastedText(event.clipboardData);
+          if (big && onLargeTextPasteRef.current?.(big)) {
+            event.preventDefault();
+            return true;
           }
           return false;
         },

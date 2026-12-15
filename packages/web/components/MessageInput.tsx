@@ -35,6 +35,7 @@ import { toast } from "sonner";
 import { toastWriteError } from "../lib/dispatchBinding";
 import { appendToDraft } from "../lib/quoteFormat";
 import { imagePlaceholderToken, insertImagePlaceholder, dropImagePlaceholder } from "../lib/imagePlaceholder";
+import { LARGE_PASTE_CHARS, charCount, fileSize, largePastedText, pastedTextFile } from "../lib/largePaste";
 import { attachReviewForSend, attachReviewToMessage, batchSendWords, composerMarkers, dropComposerPins, quotedImages } from "../lib/reviewActions";
 import { useShallow } from "zustand/react/shallow";
 import { uploadMarkedImage } from "../lib/markedImage";
@@ -1381,6 +1382,20 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   }, [acceptFiles, hostedConversation, fileAttach.attach]);
 
 
+  // A file-sized paste (lib/largePaste): attached as a .txt where files reach
+  // the agent, so the box keeps what was typed and the agent gets a path. True
+  // when it took the text. Elsewhere the text goes in, and the send asks once.
+  const takeLargePaste = useCallback((text: string): boolean => {
+    if (acceptFiles && !hostedConversation) {
+      fileAttach.attach(pastedTextFile(text));
+      return true;
+    }
+    toast.warning(`Pasted ${charCount(text.length)} as text`, { id: "large-paste" });
+    return false;
+  }, [acceptFiles, hostedConversation, fileAttach.attach]);
+  // The length a person already saw the large-text warning for on send.
+  const largeSendSeenRef = useRef(0);
+
   useWatchEffect(() => {
     if (onDropFiles) {
       onDropFiles.current = (files: File[]) => {
@@ -1411,7 +1426,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
         else takeFile(file);
       }
     }
-  }, [takeImage, takeFile, screenRec.attach]);
+    if (e.defaultPrevented) return;
+    const big = largePastedText(e.clipboardData);
+    if (big && takeLargePaste(big)) e.preventDefault();
+  }, [takeImage, takeFile, screenRec.attach, takeLargePaste]);
 
   // Set when a submit could not commit its send (the optimistic row + outbox
   // enqueue refused). Read synchronously right after handleSubmit() is called:
@@ -1507,6 +1525,15 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     }
     if (fileAttach.uploading) {
       toast("A file is still uploading", { id: "file-uploading" });
+      submitRefusedRef.current = true;
+      return false;
+    }
+    // A file's worth of text going out as message text: the first send shows
+    // its size and holds; sending again sends it. (A receiver with its own
+    // limit holds it there instead.)
+    if (maxLength == null && message.length >= LARGE_PASTE_CHARS && largeSendSeenRef.current !== message.length) {
+      largeSendSeenRef.current = message.length;
+      toast.warning(`This message is ${charCount(message.length)}, about ${charCount(Math.round(message.length / 4), "tokens")}. Send again to send it as text.`, { id: "large-send" });
       submitRefusedRef.current = true;
       return false;
     }
@@ -2754,6 +2781,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                     <div key={f.key} className="group relative flex h-9 max-w-[240px] items-center gap-2 rounded-lg bg-sol-bg px-2.5 ring-1 ring-sol-border/40" title={f.file.name}>
                       <Paperclip className={`h-3.5 w-3.5 shrink-0 ${f.storageId ? "text-sol-cyan" : "text-sol-yellow"}`} />
                       <span className="truncate text-sm text-sol-text">{f.file.name}</span>
+                      <span className="shrink-0 text-meta tabular-nums text-sol-text-dim">{fileSize(f.file.size)}</span>
                       <button type="button" onClick={() => fileAttach.remove(f.key)} aria-label={`Remove ${f.file.name}`} className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-sol-bg-alt border border-sol-border flex items-center justify-center text-sol-text-secondary hover:text-sol-text transition-colors opacity-0 group-hover:opacity-100">
                         <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                           <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -2860,6 +2888,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                         initialContent={message}
                         onMentionQuery={ac.mentionQuery}
                         onImagePaste={takeImage}
+                        onLargeTextPaste={takeLargePaste}
                         onSubmit={() => handleFormSubmit({ preventDefault: () => {} } as any)}
                         onExit={toggleCompose}
                         onContentChange={setComposeHasContent}
