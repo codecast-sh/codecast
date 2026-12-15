@@ -33,7 +33,7 @@ export async function performSetClaudeProfileLook(
   // settings list can't show, so it goes before this change and the cap count.
   const looks: Record<string, unknown> = {};
   for (const [id, look] of Object.entries(device.claude_profile_looks ?? {})) if (reportedIds.has(id)) looks[id] = look;
-  const next = applyClaudeProfileLookChange(Object.hasOwn(looks, profileId) ? (looks[profileId] as any) : undefined, {
+  const next = applyClaudeProfileLookChange(Object.prototype.hasOwnProperty.call(looks, profileId) ? (looks[profileId] as any) : undefined, {
     name: change?.name,
     icon: change?.icon,
     color: change?.color,
