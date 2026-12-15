@@ -20,6 +20,7 @@ import {
   countCommentsByMessage,
   navigatorSourcesOf,
   loadedUserRows,
+  loadedImagesOf,
   MACHINE_KIND_LABEL,
   resolveNavigatorAuthors,
   authorToneColor,
@@ -537,9 +538,7 @@ export function MessageNavButton({
   // agent's reply streaming in rebuilds none of the rows below.
   const messages = navigatorSourcesOf(rawUserMessages, loadedMessages);
   const userRows = loadedUserRows(loadedMessages);
-  const loadedImages = useMemo(() => Object.fromEntries(
-    userRows.filter((message) => message.images !== undefined).map((message) => [message._id, message.images]),
-  ), [userRows]);
+  const loadedImages = useMemo(() => loadedImagesOf(userRows), [userRows]);
 
   // Used only to decide whether to render a loading skeleton while the cache
   // is still empty. `message_count` includes assistant + system messages, so

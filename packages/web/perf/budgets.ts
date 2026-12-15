@@ -99,12 +99,14 @@ await test("append", "a message arriving in an open conversation writes the stor
 
 // ct-112091: an open conversation froze the page for seconds at a time while
 // its agent worked, longer the more history was paged in. The view draws a
-// window of the transcript, so what one live-tail update costs (a new row, then
-// that row grown, as a streamed answer arrives) must not grow with the rows
-// loaded behind it: at 4,000 rows it does the same store writes and asks the
-// same nothing, and its time stays within twice its time at 200. Times are
-// medians of 7 runs, each world in its own process.
-await test("tail", "a live-tail update in an open conversation of 4,000 loaded rows costs no more than twice what it costs at 200", async () => {
+// window of the transcript, so what one live-tail push (a new row, then that
+// row grown) and one streamed row cost must not grow with the rows loaded
+// behind them: at 4,000 rows (paged in through prepend) they do exactly what
+// they do at 200 (store writes, server asks, React commits, the components
+// drawn, DOM mutations), the closed navigator builds none of its rows, and
+// their time stays within twice the time at 200. Times are medians of 7 runs,
+// each world in its own process.
+await test("tail", "a live-tail push and a streamed row in an open conversation of 4,000 loaded rows do what they do at 200 and cost no more than twice", async () => {
   const reports = (workload: string): Report[] => {
     const child = Bun.spawnSync(["bun", import.meta.path, `measure:${workload}`, "7"], { stdout: "pipe", stderr: "inherit" });
     const line = child.stdout.toString().split("\n").find((l) => l.startsWith("REPORTS "));
@@ -113,13 +115,25 @@ await test("tail", "a live-tail update in an open conversation of 4,000 loaded r
   };
   const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
   const [small, large] = [reports("tail-200"), reports("tail-4000")];
-  const counts = (rs: Report[]) => rs.map((r) => pick(r, ["storeWrites", "convexQueries", "convexActions", "convexMutations", "convexSubscribes"]));
-  expect(counts(large)).toEqual(counts(small));
-  const cost = (rs: Report[]) => ({ renderMs: median(rs.map((r) => Number(r.detail.renderMs[0]))), cpuMs: median(rs.map((r) => r.counts.cpuMs)) });
-  const [at200, at4000] = [cost(small), cost(large)];
-  const ratio = { renderMs: +(at4000.renderMs / at200.renderMs).toFixed(2), cpuMs: +(at4000.cpuMs / at200.cpuMs).toFixed(2) };
-  console.log(`      at 200 rows ${JSON.stringify(at200)}, at 4,000 ${JSON.stringify(at4000)}, ratio ${JSON.stringify(ratio)}; React drew ${large.at(-1)!.detail.rendered.slice(0, 6).join(", ")}`);
-  expect({ renderWithin2x: ratio.renderMs <= 2, cpuWithin2x: ratio.cpuMs <= 2, ratio }).toEqual({ renderWithin2x: true, cpuWithin2x: true, ratio });
+  const COUNTS = ["storeWrites", "commits", "domMutations", "convexQueries", "convexActions", "convexMutations", "convexSubscribes"];
+  // Each push, as one summary: what it did and what React drew for it.
+  const did = (r: Report) => Object.fromEntries(["", "stream:"].map((p) => [p || "tail:", {
+    ...Object.fromEntries(COUNTS.map((k) => [k, r.counts[p + k]])),
+    rendered: r.detail[`${p}rendered`],
+  }]));
+  expect(large.map(did)).toEqual(small.map(did));
+  // The navigator is closed: a push builds no rows, authors or images.
+  const nav = (r: Report) => Object.fromEntries(Object.entries(r.counts).filter(([k, v]) => k.includes("nav:") && v !== 0));
+  expect(large.concat(small).map(nav)).toEqual(large.concat(small).map(() => ({})));
+  const cost = (rs: Report[], p: string) => ({ renderMs: median(rs.map((r) => Number(r.detail[`${p}renderMs`][0]))), cpuMs: median(rs.map((r) => r.counts[`${p}cpuMs`])) });
+  const ratios = Object.fromEntries([["tail", ""], ["stream", "stream:"]].map(([name, p]) => {
+    const [at200, at4000] = [cost(small, p), cost(large, p)];
+    const ratio = { renderMs: +(at4000.renderMs / at200.renderMs).toFixed(2), cpuMs: +(at4000.cpuMs / at200.cpuMs).toFixed(2) };
+    console.log(`      ${name}: at 200 rows ${JSON.stringify(at200)}, at 4,000 ${JSON.stringify(at4000)}, ratio ${JSON.stringify(ratio)}`);
+    return [name, ratio];
+  }));
+  const within = Object.fromEntries(Object.entries(ratios).map(([name, r]) => [name, r.renderMs <= 2 && r.cpuMs <= 2]));
+  expect({ within, ratios }).toEqual({ within: { tail: true, stream: true }, ratios });
 });
 
 await test("inbox-load", "the inbox over 5,000 sessions draws a bounded list and asks the server for nothing but its one query", async () => {
