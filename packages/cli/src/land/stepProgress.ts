@@ -6,8 +6,7 @@
 // process group (one started or ended, or one spent CPU). A slow typecheck under load prints nothing for minutes but
 // spends CPU, so it shows progress; a process blocked with nothing running shows none.
 
-import type { ChildProcess } from "node:child_process";
-import { execFile } from "node:child_process";
+import { execFile, type ChildProcess } from "../proc.js";
 import * as fs from "node:fs";
 
 export type Idle = { idleMs: number; doing: string };
