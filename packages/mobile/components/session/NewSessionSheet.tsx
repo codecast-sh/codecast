@@ -25,6 +25,8 @@ import { SettingsSwitch } from '@/components/settings/SettingsUI';
 import { useAgentsByUse, useDefaultAgentType, useOnlyHostedAgent, usePinnedPickerOptions } from '@codecast/web/hooks/usePinnedAgents';
 import { startHostedConversation } from '@codecast/web/lib/startHostedConversation';
 import { sayIfStartUnlinked } from '@codecast/web/lib/priorityStartLink';
+import { StartLinkNotice } from './StartLinkNotice';
+import { watchSessionCreate } from './watchSessionCreate';
 import { useStartFolderPath } from '@/hooks/useStartFolderPath';
 import { AssistantStart } from '@/components/hosted/AssistantStart';
 import { RecentScreenshots } from '@/components/session/RecentScreenshots';
@@ -119,33 +121,6 @@ type StableModePick = (typeof STABLE_MODES)[number]["key"];
 // shape (DevicesSection) predates the field.
 type MachineDevice = Device & { model_inventory?: DeviceModelInventory };
 
-// The sheet has already closed and the stub is on screen by the time a create
-// can fail, so a failure is raised over whatever is showing. A parked create is
-// durable and delivers on its own; anything else offers a retry under the same
-// session_id (idempotent server side). Left alone, the stub still self-heals on
-// its first send (awaitConvexId → ensureSessionCreated).
-function watchSessionCreate(stubId: string, ready: Promise<string>, create: (stubId: string) => Promise<string>) {
-  ready.catch((error) => {
-    const store = useInboxStore.getState();
-    if (store.getConvexId(stubId) || mobileCreateFailureDisposition(error) === "accepted-pending") return;
-    console.warn("[session] create refused", error);
-    appAlert("Session didn't start", "The server didn't confirm the new session. Retrying is safe.", [
-      { text: "Not now", style: "cancel" },
-      {
-        text: "Retry",
-        onPress: () => {
-          const retry = create(stubId).then((convexId) => {
-            if (convexId) store.resolveSessionId(stubId, convexId);
-            return convexId;
-          });
-          store.trackSessionCreate(stubId, retry);
-          watchSessionCreate(stubId, retry, create);
-        },
-      },
-    ]);
-  });
-}
-
 // One launch choice in the sheet's settings card: label left, the current
 // value right, tapping opens its picker.
 function SettingRow({ label, value, dot, onPress, code }: {
@@ -192,6 +167,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // top recent folder from the store on the very first frame.
   const [pathPick, setProjectPath] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  // Share summary, pressed on the start-link notice so a session started from a priority lands on it.
+  const [shareSummary, setShareSummary] = useState(false);
   // Launch options. Each holds an EXPLICIT pick only — "default"/"auto"/false
   // mean "say nothing and let the agent's or machine's own default win".
   const [model, setModel] = useState("default");
@@ -364,6 +341,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
         ...launchStampsForCreate(),
         // Linked at creation (lib/compose) to its priority, plan and task, as on web.
         ...linkedCreateArgs(start ?? null, task ?? null),
+        ...(shareSummary ? { team_visibility: 'summary' as const } : {}),
       }), start, (message) => appAlert("Not on the priority", message));
     let stubId: string;
     try {
@@ -696,6 +674,10 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
               </TouchableOpacity>
             </RNView>
           )}
+
+          {start?.priority && !hosted ? (
+            <StartLinkNotice priority={start.priority} path={projectPath.trim()} shared={shareSummary} onShare={() => setShareSummary(true)} />
+          ) : null}
 
           {submitError ? (
             <RNText style={modalStyles.errorText}>{submitError}</RNText>
