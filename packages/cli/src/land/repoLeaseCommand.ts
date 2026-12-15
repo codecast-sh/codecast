@@ -57,10 +57,8 @@ export async function runUnderLease(o: { post: LeasePost; repository: string; ho
   for (const [sig, h] of handlers) signals.on(sig, h);
   const stopped = () => 128 + SIGNALS[run.stoppedBy!];
   try {
-    // A run's wait that runs out keeps its place: with a token file this client keeps its token, and without one the
-    // server gives a returning run its place back by run id (convex repoLeases.ts PLACE_KEEP_MS).
     const kept = o.tokenFile ? takeKeptPlace(o.tokenFile) : undefined;
-    const lease = await holdRepoLease(o.post, { repository: o.repository, holder: o.holder, log: o.log, onLost, signal: waiting.signal, ...(o.teamId ? { teamId: o.teamId } : {}), ...(o.runId ? { runId: o.runId } : {}), ...(o.waitMs !== undefined ? { waitMs: o.waitMs } : {}), ...(o.tokenFile || o.runId ? { keepPlace: true } : {}), ...(kept ? { token: kept } : {}), ...(o.pollMs ? { pollMs: o.pollMs } : {}), ...(o.renewMs ? { renewMs: o.renewMs } : {}) })
+    const lease = await holdRepoLease(o.post, { repository: o.repository, holder: o.holder, log: o.log, onLost, signal: waiting.signal, ...(o.teamId ? { teamId: o.teamId } : {}), ...(o.runId ? { runId: o.runId } : {}), ...(o.waitMs !== undefined ? { waitMs: o.waitMs } : {}), ...(o.tokenFile ? { keepPlace: true } : {}), ...(kept ? { token: kept } : {}), ...(o.pollMs ? { pollMs: o.pollMs } : {}), ...(o.renewMs ? { renewMs: o.renewMs } : {}) })
       .catch((err) => {
         if (run.stoppedBy) return null;
         if (o.tokenFile && err instanceof LeaseLineWait) {

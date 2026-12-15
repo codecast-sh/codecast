@@ -73,15 +73,6 @@ describe("cast repo lease", () => {
     expect(s.ops.filter((o) => o !== "take")).toEqual(["release"]);
   });
 
-  // ct-111315: a private repository's Merge takes its turn with `cast repo lease --wait 120m --run`, reads CI when the wait
-  // runs out, and asks again. Leaving the line each time sent a change 20th in line to the back on every return.
-  test("--wait with --run: a line that outlasts it keeps the run's place (no release), so the run's next ask has it back", async () => {
-    const s = server(Infinity);
-    const err = await runUnderLease({ post: s.post, repository: "o/r", holder: "x", log: () => {}, runId: "workflow_runs_1", waitMs: 30, pollMs: 5, cmd: ["sh", "-c", "exit 0"] }).then(() => null, (e: Error) => e);
-    expect(err?.message).toStartWith("still waiting for the lease after 0m");
-    expect(s.ops.filter((o) => o !== "take")).toEqual([]);
-  });
-
   // As the Merge station merges unleased: a workspace refused the repository, or a server with no lease, runs the
   // command without the lease, saying so once; --require keeps the refusal, and so does any other refusal.
   const unleasable = {
