@@ -29,11 +29,11 @@ import { positionOf } from "./lib/priorityGroup";
 import { historyFor } from "./priorityHistory";
 import { cursorState } from "./priorityPassInputs";
 import { prioritiesOn } from "./lib/priorityPassSchedule";
-import { doCreate, typedOrigin } from "./priorityCreate";
+import { doCreate, doWebCreate, typedOrigin } from "./priorityCreate";
 import { createWorkContext } from "./data";
 import { fromCallWorkspace } from "./callReads";
 import { passTiming } from "./priorityPassSweep";
-import { doArchive, doCorrect, doCorrectionDelete, doMerge, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doSnooze, doUndoPriorityDone } from "./priorityWrite";
+import { doArchive, doCorrect, doCorrectionDelete, doMerge, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doSnooze, doTaskMove, doUndoPriorityDone } from "./priorityWrite";
 import { refsOf } from "./lib/priorityRefs";
 import { linkWork, unlinkWork } from "./lib/priorityLinks";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -210,6 +210,18 @@ export const merge = mutation({
 export const moveSession = mutation({
   args: { session: v.string(), short_id: v.string(), step_key: v.optional(v.string()) },
   handler: async (ctx, args) => orThrow(await doSessionMove(ctx, await authed(ctx), args.session, args.short_id)),
+});
+
+/** A task onto one of the viewer's priorities, and off their others (doTaskMove). */
+export const moveTask = mutation({
+  args: { task: v.string(), short_id: v.string() },
+  handler: async (ctx, args) => orThrow(await doTaskMove(ctx, await authed(ctx), args.task, args.short_id)),
+});
+
+/** The web's New priority (dispatch createPriority): one of the viewer's own, from a task or a call's action item (doWebCreate). */
+export const create = mutation({
+  args: { workspace: v.string(), title: v.string(), client_key: v.string(), task: v.optional(v.string()), from_call: v.optional(v.string()), call_item: v.optional(v.string()) },
+  handler: async (ctx, args) => orThrow(await doWebCreate(ctx, await authed(ctx), args)),
 });
 
 export const sessionNotThis = mutation({
