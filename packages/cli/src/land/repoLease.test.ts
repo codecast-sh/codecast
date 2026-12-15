@@ -117,6 +117,67 @@ describe("holdRepoLease", () => {
     expect(refused.ops).toEqual(["take"]);
   });
 
+  // Convex's two load refusals as a CLI route relays them: lib/cliErrorStatus.ts answers a throw as a 500 carrying
+  // only its message. The first ended ct-111127's wait 28th in line (Dec 15), and its run stopped with CI green.
+  const QUEUE_EXPIRED = "Too many concurrent requests in a short period of time. Spread out your requests out over time or throttle them to avoid errors.";
+  const AT_CAP = "Too many concurrent requests. Your backend is limited to 64 concurrent mutations.";
+
+  test("a take Convex refuses for its load keeps its place: the same token asks again, backing off to a third of the server's waiter grace", async () => {
+    const tokens: string[] = [];
+    const ops: string[] = [];
+    const slept: number[] = [];
+    const lines: string[] = [];
+    const answers: Array<Record<string, unknown> | Error> = [
+      { held: false, holder: "the landing of ct-110930", since: 0, position: 28 },
+      new Error(QUEUE_EXPIRED), new Error(AT_CAP), new Error(QUEUE_EXPIRED), new Error(QUEUE_EXPIRED),
+      { held: false, holder: "the landing of ct-110930", since: 0, position: 27 },
+      new Error(QUEUE_EXPIRED),
+      { held: true },
+    ];
+    const post = async (_p: string, body: Record<string, unknown>) => {
+      ops.push(String(body.op));
+      tokens.push(String(body.token));
+      if (body.op === "release") return { released: true };
+      const next = answers.shift()!;
+      if (next instanceof Error) throw next;
+      return next;
+    };
+    const lease = await holdRepoLease(post, { repository: "o/r", holder: "the landing of ct-111127", log: (l) => lines.push(l), pollMs: 5000, renewMs: 1e9, now: () => 0, sleep: async (ms) => { slept.push(ms); } });
+    // Never left the line: every ask is a take with the one token, and nothing was released before the lease came.
+    expect(ops).toEqual(Array(8).fill("take"));
+    expect(new Set(tokens).size).toBe(1);
+    // In line it asks every 5s; refused, it waits 5, 10, then 20s and no longer, so three asks fall inside the minute
+    // the server keeps a quiet waiter's place (convex repoLeases.ts WAITER_STALE_MS). An answer starts it over.
+    expect(slept).toEqual([5000, 5000, 10000, 20000, 20000, 5000, 5000]);
+    expect(lines.filter((l) => l.startsWith("could not ask for the lease on o/r (Too many concurrent requests"))).toHaveLength(4);
+    await lease.release();
+    expect(ops.at(-1)).toBe("release");
+  });
+
+  test("a holder's check through refused renewals asks again and holds; only another holder or half the lease without an answer loses it", async () => {
+    let clock = 0;
+    let lostTold = 0;
+    const slept: number[] = [];
+    const s = server([{ held: true }, new Error(QUEUE_EXPIRED), new Error("fetch failed"), { held: true }, ...Array.from({ length: 10 }, () => new Error(AT_CAP))]);
+    const lease = await holdRepoLease(s.post, { repository: "o/r", holder: "merge A", log: () => {}, renewMs: 1e9, staleMs: 60_000, now: () => clock, onLost: () => lostTold++, sleep: async (ms) => { slept.push(ms); clock += ms; } });
+    // A refusal is the server's load, not another holder: the check waits it out and reads the answer.
+    expect(await lease.assertHeld()).toBe(true);
+    expect(slept).toEqual([5000, 10000]);
+    expect(lostTold).toBe(0);
+    // Refused until half the lease has passed since the last answer: lost, told once.
+    slept.length = 0;
+    expect(await lease.assertHeld()).toBe(false);
+    expect(slept).toEqual([5000, 10000, 20000, 20000, 20000]);
+    expect(lostTold).toBe(1);
+    await lease.release();
+    // Another holder's answer is final at once.
+    const taken = server([{ held: true }, new Error(AT_CAP), { held: false, holder: "merge B" }]);
+    const other = await holdRepoLease(taken.post, { repository: "o/r", holder: "merge A", log: () => {}, renewMs: 1e9, sleep: async () => {} });
+    expect(await other.assertHeld()).toBe(false);
+    expect(taken.ops).toEqual(["take", "renew", "renew"]);
+    await other.release();
+  });
+
   test("an access refusal is told apart by the server's own words, for this repository only", () => {
     // Both refusals convex repoLeases.ts leaseWorkspace throws, word for word (pinned in repoLeases.test.ts).
     expect(leaseAccessRefused(new Error("Run r1 cannot lease o/r: neither its workspace nor any of your teams works on it."), "o/r")).toBe(true);
