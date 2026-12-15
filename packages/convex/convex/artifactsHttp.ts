@@ -1254,9 +1254,12 @@ export const serve = httpAction(async (ctx, request) => {
 
   // --- ?meta=1 — version/state JSON for the in-page bar (never cached) ---
   if (q.get("meta") === "1") {
-    const art = await ctx.runQuery(internal.artifacts.historyBySlug, { slug });
+    // Independent reads: one round trip, not two in a row.
+    const [art, agent] = await Promise.all([
+      ctx.runQuery(internal.artifacts.historyBySlug, { slug }),
+      ctx.runQuery(internal.artifacts.agentStateBySlug, { slug }),
+    ]);
     if (!art) return notFound("Page not found");
-    const agent = await ctx.runQuery(internal.artifacts.agentStateBySlug, { slug });
     return new Response(
       JSON.stringify({
         version: art.version,
