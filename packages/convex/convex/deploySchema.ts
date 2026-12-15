@@ -428,6 +428,27 @@ export const deployTables = {
     .index("by_repository", ["repository"])
     .index("by_workspace_repository", ["workspace", "repository"]),
 
+  // One row per grant of a repository's lease (repoLeases.ts): who held it, for which run, how long it waited in line
+  // and how long it held. repo_leases keeps only the holder now and its line, so throughput was rebuilt from station
+  // timings while 35 runs waited at Merge (ct-111299). `token` finds the open grant at its release and is never shown.
+  repo_lease_grants: defineTable({
+    workspace: v.string(),
+    team_id: v.optional(v.id("teams")),
+    repository: v.string(),
+    token: v.string(),
+    holder: v.string(),
+    holder_user_id: v.id("users"),
+    run_id: v.optional(v.string()),
+    asked_at: v.number(),
+    granted_at: v.number(),
+    ended_at: v.optional(v.number()),
+    // released: its holder gave it back; lapsed: it went unrenewed past its expiry and the next taker got it.
+    end: v.optional(v.union(v.literal("released"), v.literal("lapsed"))),
+  })
+    .index("by_repository_granted", ["repository", "granted_at"])
+    .index("by_repository_token", ["repository", "token"])
+    .index("by_workspace_granted", ["workspace", "granted_at"]),
+
   // A repository's drawn face in one workspace (repoIcons.ts): the role icon
   // language, drawn from the repository's name the first time a face asks.
   // `requested_at` holds off the next ask while a drawing runs or after one
