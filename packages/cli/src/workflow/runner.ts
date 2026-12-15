@@ -2445,7 +2445,6 @@ async function driveRun(
     }
     // A run waiting days at its card can lose its checkout; its branch puts it back, if what it runs first uses it.
     const first = [graph.nodes.get(resumeAt.node_id), ...refreshedOnResume(graph, state.completed)];
-    // A branch another run took stops the run at the first station that needs the tree (runNodeLoop), saying so.
     if (!options.dryRun && first.some((n) => n && usesRunTree(n, graph))) await restoreRunTree(cwd, state.context);
     options.resumed = { node_id: resumeAt.node_id, gate: resumeAt.gate, hands: resumeAt.hands, finished: resumeAt.finished, refused: (options.automaticResume && automaticResumeRefusal(options.flowSlug, resumeAt.node_id)) || undefined };
     console.log(`${c.dim}Resuming at ${graph.nodes.get(resumeAt.node_id)?.label ?? resumeAt.node_id} (state from the ${resumeAt.from})${c.reset}`);
@@ -2670,14 +2669,9 @@ async function runNodeLoop(
     // waits outside it for a place, and the station's clock starts once the place is the run's.
     const stationCap = Number(state.context[`line.caps.stations.${current.id}`] || 0);
     if (stationCap > 0 && options.runId && !options.dryRun) await waitForStationPlace(current, stationCap, options);
-    // A runner alive through days at a hold loses its checkout as a parked one does (ct-68695 at the Eval wallet).
-    // Only a station that uses the tree puts it back, once it holds its place: a run waiting at Queue holds none.
+    // A runner alive through days at a hold loses its checkout as a parked one does (ct-68695); only a station that uses the tree puts it back, once it holds its place (a run at Queue holds none), and a branch a newer run took stops the run.
     const taken = !options.dryRun && usesRunTree(current, graph) ? await restoreRunTree(cwd, state.context) : null;
-    if (taken) {
-      state.failed = true;
-      state.failReason = `Stopped: ${taken}`;
-      break;
-    }
+    if (taken) { state.failed = true; state.failReason = `Stopped: ${taken}`; break; }
 
     // ── Stage 3: Execute node ─────────────────────────────────────────────────
     if (options.runId) {
