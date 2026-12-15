@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "fs";
 import { claudeProfileResumeArgs } from "./claudeProfileArgs";
 
 // The provider profile is the owner's machine-local setup: getProjectInfo and
@@ -21,5 +22,12 @@ describe("claudeProfileResumeArgs", () => {
 
   test("a session that is not Claude carries nothing", () => {
     expect(claudeProfileResumeArgs(conv({ agent_type: "codex" }), "owner" as any)).toEqual({});
+  });
+
+  test("a cross-user move carries the profile to the runner it makes the owner", () => {
+    const moved = { ...conv(), ...{ user_id: "teammate" } };
+    expect(claudeProfileResumeArgs(moved, "teammate" as any)).toEqual({ claude_profile: "claude-go", claude_profile_model: "glm-5.4" });
+    const src = readFileSync(new URL("../devices.ts", import.meta.url), "utf8");
+    expect(src).toContain("...claudeProfileResumeArgs({ ...conv, ...patch }, runnerId),");
   });
 });

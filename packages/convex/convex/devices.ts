@@ -983,7 +983,8 @@ export async function performReparentSessionToDevice(
       agent_type: agentType,
       conversation_id: conv._id,
       ...(conv.project_path ? { project_path: conv.project_path } : {}),
-      ...claudeProfileResumeArgs(conv, runnerId),
+      // The row after the patch: a cross-user move makes the runner its owner.
+      ...claudeProfileResumeArgs({ ...conv, ...patch }, runnerId),
       ...(remoteUrl ? { git_remote_url: remoteUrl } : {}),
       reparented: true,
       device_changed: deviceChanged,
