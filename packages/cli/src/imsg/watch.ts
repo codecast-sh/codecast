@@ -16,7 +16,8 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { tryConnect, defaultSocketPath, type ServiceClient } from "@platform/imsg/service";
+import { ServiceUnavailable, type ServiceClient } from "@platform/imsg/service";
+import { connectOurMessages, messagesSocketPath, PeerRefused, type OurMessagesOptions } from "./socket.js";
 import { canonicalAddress, type Chat, type Message } from "@platform/imsg/messages";
 import { codecastPath } from "../codecastDir.js";
 import { messagesEnabled } from "./settings.js";
@@ -35,6 +36,9 @@ export interface ImsgWatchOptions {
   /** Posts one envelope; throws when the server did not take it (the watermark then stays). */
   post: (envelope: ImsgEnvelope) => Promise<void>;
   socketPath?: string;
+  /** The peer check (socket.ts); tests stand in for codesign. */
+  verifyPeer?: OurMessagesOptions["verifyPeer"];
+  peerPid?: OurMessagesOptions["peerPid"];
   stateFile?: string;
   /** Read each tick, so turning Messages on or off takes effect without a restart. */
   enabled?: () => boolean;
@@ -83,7 +87,7 @@ export interface ImsgWatch {
 }
 
 export function createImsgWatch(o: ImsgWatchOptions): ImsgWatch {
-  const socketPath = o.socketPath ?? defaultSocketPath();
+  const socketPath = o.socketPath ?? messagesSocketPath();
   const stateFile = o.stateFile ?? imsgWatchStatePath();
   const enabled = o.enabled ?? (() => messagesEnabled());
   const log = o.log ?? (() => {});
@@ -105,9 +109,14 @@ export function createImsgWatch(o: ImsgWatchOptions): ImsgWatch {
       return;
     }
     if (!client) {
-      client = await tryConnect(socketPath).catch(() => null);
+      let refused = "";
+      client = await connectOurMessages({ socketPath, verifyPeer: o.verifyPeer, peerPid: o.peerPid }).catch((err) => {
+        if (err instanceof PeerRefused) refused = err.message;
+        else if (!(err instanceof ServiceUnavailable)) refused = (err as Error).message;
+        return null;
+      });
       if (!client) {
-        if (!quietLogged) log(`[IMSG] no Messages service on ${socketPath}; will keep trying`);
+        if (!quietLogged) log(`[IMSG] ${refused || `no Messages service on ${socketPath}`}; will keep trying`);
         quietLogged = true;
         return;
       }
