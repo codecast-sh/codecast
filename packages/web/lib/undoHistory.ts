@@ -16,7 +16,7 @@
 //   than the engine's keyboard window. A generic entry stays reachable from the
 //   timeline (the guard makes that safe); a manual one is closed for good.
 import { DEFAULT_UNDO_KEYBOARD_WINDOW_MS, undoKeyboardSince, undoRowCount, type UndoHistoryItem, type UndoHistorySnapshot } from "@platform/engine";
-import type { RecentVisit } from "../store/inboxStore";
+import type { RecentVisit } from "../store/recentVisitsList";
 import type { ClientSyncStoreKey } from "../store/clientSyncRegistry";
 import { resolveVisit, type ResolvedVisit, type VisitResolveMemo } from "./recentVisits";
 import { visitDetailParts } from "./recentVisitDetails";

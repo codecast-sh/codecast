@@ -232,7 +232,9 @@ async function unhide(ctx: { db: any }, conversation: any): Promise<void> {
 
 // `via` names the door for the audit row and the line (`cli:own`, `app:reparent`,
 // `binding`; absent, the org log's door), `token_id` the API token the person used.
-export type ReparentSessionArgs = { session_id: string; target: ReparentSessionTarget; note?: string; handoff?: string; from_session?: string } & Door;
+// `keep_triage`: the row keeps its dismiss, stash and snooze (a priority's pass
+// hands over its finished sessions too, which must not all come back as new).
+export type ReparentSessionArgs = { session_id: string; target: ReparentSessionTarget; note?: string; handoff?: string; from_session?: string; keep_triage?: boolean } & Door;
 type Door = { via?: string; token_id?: Id<"api_tokens"> };
 
 export async function performReparentSession(
@@ -332,7 +334,7 @@ async function reparentSessionCore(
     removed.push(...res.removed);
     roleId = res.roleId;
     await tellParentIfReleased(ctx, authUserId, conversation, change);
-    if (added.length > 0) await unhide(ctx, conversation);
+    if (added.length > 0 && !args.keep_triage) await unhide(ctx, conversation);
     owners = await listOwnerInfos(ctx, conversation._id);
   } else if (args.target.kind === "user") {
     // A bare `user_id` is the chart's drop on a person: it ADDS that person
@@ -435,7 +437,7 @@ async function reparentSessionCore(
     // see. Only a real addition clears them, and only a stamp that is set — an
     // untouched row takes no write. A kill is left alone: that row is retired,
     // and `cast restore` is the gesture that brings it back.
-    if (added.length > 0 || sharedWith.length > 0) await unhide(ctx, conversation);
+    if ((added.length > 0 || sharedWith.length > 0) && !args.keep_triage) await unhide(ctx, conversation);
     // The session reports to the person this act named: `add` hands it to the
     // added person (a handoff, the chart follows), `set` to the LAST listed —
     // callers put the person the act names at the end of `owners`. A remove
