@@ -233,11 +233,59 @@ describe("its mapped sessions are on its work path; its own priority session is 
     await t.run((ctx: any) => ctx.db.patch(parked, { thread_state_status: "blocked" }));
     await t.run((ctx: any) => settleStatus(ctx, p1));
     expect((await rowOf(t, p1)).status).toBe("active");
-    await t.run((ctx: any) => ctx.db.patch(parked, { inbox_killed_at: NOW }));
+    await t.run((ctx: any) => ctx.db.patch(parked, { inbox_killed_at: NOW - 2 * H }));
     await session(t, ada, p1, 3, {});
     await t.run((ctx: any) => settleStatus(ctx, p1));
-    // Done at the latest finish among the done and the killed session; the idle one neither finished nor holds it.
-    expect(await rowOf(t, p1)).toMatchObject({ status: "done", finished: 2, in_flight: 0, done_at: NOW - H });
+    // Done when the last of them finished (the done pin's time, not the kill's); the idle one neither finished nor holds it.
+    expect(await rowOf(t, p1)).toMatchObject({ status: "done", finished: 2, in_flight: 0, done_at: NOW });
+  });
+
+  test("a turn longer than the status trust window stays working while its conversation moves", async () => {
+    const { t, ada, p1, ct2 } = await world();
+    await t.run((ctx: any) => ctx.db.patch(ct2, { status: "done", closed_at: NOW - H }));
+    const s = await session(t, ada, p1, 1, {}, "working");
+    // Working since 90 minutes ago, its last message a minute ago.
+    await t.run(async (ctx: any) => {
+      const m = await ctx.db.query("managed_sessions").first();
+      await ctx.db.patch(m._id, { agent_status_updated_at: Date.now() - 90 * 60_000 });
+      await ctx.db.patch(s, { updated_at: Date.now() - 60_000 });
+    });
+    await t.run((ctx: any) => settleStatus(ctx, p1));
+    expect(await rowOf(t, p1)).toMatchObject({ status: "active", in_flight: 1 });
+  });
+
+  test("a session quiet for two weeks holds nothing, whatever stale flag it carries", async () => {
+    const { t, ada, p1, ct2 } = await world();
+    await t.run((ctx: any) => ctx.db.patch(ct2, { status: "done", closed_at: NOW - H }));
+    await session(t, ada, p1, 1, { session_error: "old", armed_trigger_kind: "every", updated_at: NOW - 15 * 24 * H });
+    // Pinned done with a monitor still armed: done.
+    await session(t, ada, p1, 2, { ...pin("done"), armed_trigger_kind: "every" });
+    await t.run((ctx: any) => settleStatus(ctx, p1));
+    expect(await rowOf(t, p1)).toMatchObject({ status: "done", in_flight: 0, finished: 2 });
+  });
+
+  test("a worker a session spawned holds it; a Task-tool subagent and a trigger run do not", async () => {
+    const { t, ada, p1, ct2 } = await world();
+    await t.run((ctx: any) => ctx.db.patch(ct2, { status: "done", closed_at: NOW - H }));
+    const parent = await session(t, ada, p1, 1, pin("done"));
+    await session(t, ada, p1, 2, { is_subagent: true, ...pin("dormant") });
+    await session(t, ada, p1, 3, { agent_task_id: "tr-1", ...pin("dormant") });
+    await t.run((ctx: any) => settleStatus(ctx, p1));
+    expect((await rowOf(t, p1)).status).toBe("done");
+    await t.run((ctx: any) => ctx.db.patch(p1, { status: "active", in_flight: 0 }));
+    await session(t, ada, p1, 4, { parent_conversation_id: parent, ...pin("dormant") });
+    await t.run((ctx: any) => settleStatus(ctx, p1));
+    expect(await rowOf(t, p1)).toMatchObject({ status: "active", in_flight: 1 });
+  });
+
+  test("one the person put to sleep keeps its status until it wakes", async () => {
+    const { t, p1, ct2 } = await world();
+    await t.run((ctx: any) => ctx.db.patch(p1, { snoozed_until: Date.now() + 24 * H }));
+    await close(t, ct2, NOW - H);
+    expect(await rowOf(t, p1)).toMatchObject({ status: "active", finished: 1 });
+    await t.run((ctx: any) => ctx.db.patch(p1, { snoozed_until: Date.now() - 1 }));
+    await t.run((ctx: any) => settleStatus(ctx, p1));
+    expect((await rowOf(t, p1)).status).toBe("done");
   });
 
   test("an unpinned session whose process is mid-turn is working; a permission prompt needs the person", async () => {
@@ -281,6 +329,21 @@ describe("its mapped sessions are on its work path; its own priority session is 
     await t.mutation((internal as any).priorityWorkSweep.sweep, {});
     await t.finishAllScheduledFunctions(() => {});
     expect((await rowOf(t, p1)).status).toBe("done");
+    // Working on it again through a session reopens it, on the next sweep.
+    await t.run((ctx: any) => ctx.db.patch(s, { thread_state_status: "dormant", thread_state_at: Date.now() }));
+    console.log("DBG", JSON.stringify(await t.run((ctx: any) => ctx.db.query("priorities").withIndex("by_status", (q: any) => q.eq("status", "done").gt("done_at", Date.now() - 14 * 24 * H)).collect())).slice(0, 200));
+    await t.mutation((internal as any).priorityWorkSweep.sweep, {});
+    await t.finishAllScheduledFunctions(() => {});
+    expect(await rowOf(t, p1)).toMatchObject({ status: "active", in_flight: 1 });
+  });
+
+  test("the sweep leaves a done priority older than its reopen window alone", async () => {
+    const { t, ada, p1 } = await world();
+    await t.run((ctx: any) => ctx.db.patch(p1, { status: "done", done_at: NOW - 30 * 24 * H, finished: 1, in_flight: 0 }));
+    await session(t, ada, p1, 1, pin("dormant"));
+    await t.mutation((internal as any).priorityWorkSweep.sweep, {});
+    await t.finishAllScheduledFunctions(() => {});
+    expect(await rowOf(t, p1)).toMatchObject({ status: "done", in_flight: 0 });
   });
 });
 
@@ -326,7 +389,10 @@ describe("a priority's own session holds its status, as the person does", () => 
 
   test("movedDoneAt: a done its session set keeps its own time", () => {
     expect(movedDoneAt({ status: "done", status_set_by: "session", done_at: NOW - 5 * H } as any, { finished_at: NOW - H })).toBeNull();
-    expect(movedDoneAt({ status: "done", done_at: NOW - 5 * H } as any, { finished_at: NOW - H })).toBe(NOW - H);
+    expect(movedDoneAt({ status: "done", done_at: NOW - 5 * H, finished: 1 } as any, { finished_at: NOW - H })).toBe(NOW - H);
+    // Never earlier, and never on a row the old rule finished.
+    expect(movedDoneAt({ status: "done", done_at: NOW - H, finished: 1 } as any, { finished_at: NOW - 5 * H })).toBeNull();
+    expect(movedDoneAt({ status: "done", done_at: NOW - 5 * H } as any, { finished_at: NOW - H })).toBeNull();
   });
 
   test("its own follow-up work never reopens a done its session marked, nor moves its date", async () => {

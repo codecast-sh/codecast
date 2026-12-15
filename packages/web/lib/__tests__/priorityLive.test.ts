@@ -87,9 +87,15 @@ describe("withLiveTasks", () => {
     expect([grown.status, grown.status_set_by]).toEqual(["done", "pass"]);
   });
 
-  test("a row from before the server kept its work path keeps its status", () => {
-    const legacy = row([task(1, "in_progress", "high")], { counts: { critical_done: 0, critical_total: 1 } as any });
-    expect(withLiveTasks(legacy, tasks(["ct-1", "done", "high"])).status).toBe("active");
+  test("a row the server has not settled under the work path keeps its status, and gains no work counts", () => {
+    // As priorityRead sends an unsettled row: critical counts only.
+    const active = row([task(1, "in_progress", "high"), task(2, "in_progress", "low")], { counts: { critical_done: 0, critical_total: 1 } });
+    const closed = withLiveTasks(active, tasks(["ct-1", "done", "high"]));
+    expect([closed.status, closed.counts]).toEqual(["active", { critical_done: 1, critical_total: 1 }]);
+    const done = row([task(1, "done", "high")], { status: "done", done_at: 10, counts: { critical_done: 1, critical_total: 1 } });
+    expect(withLiveTasks(done, tasks(["ct-1", "in_progress", "high"])).status).toBe("done");
+    const restored = row([task(1, "in_progress", "high")], { status_set_by: "person", counts: { critical_done: 0, critical_total: 1, reopened_total: 0 } });
+    expect(withLiveTasks(restored, tasks(["ct-1", "done", "high"])).status).toBe("active");
   });
 
   test("a sleeping priority whose work stops is done, no longer asleep; one hidden from the timeline stays done when a task goes back in flight", () => {

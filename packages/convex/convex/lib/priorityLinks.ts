@@ -36,7 +36,7 @@ import { readerFor } from "./priorityAccess";
 import { sessionRun } from "./prioritySessionGate";
 import { rerankQueued } from "./startQueueRank";
 import { refsOf } from "./priorityRefs";
-import { personDriven } from "./priorityPassSchedule";
+import { machineSession } from "./priorityPassSchedule";
 import { pathSessionState } from "./prioritySessionState";
 
 type Ctx = { db: any };
@@ -131,11 +131,16 @@ export async function criticalPathOf(ctx: Ctx, p: Pick<Priority, "refs" | "steps
 /** The most of a priority's newest mapped sessions the work path reads. */
 export const PATH_SESSIONS_READ = 50;
 
-/** A priority's mapped sessions as its work path reads them: the newest PATH_SESSIONS_READ a person drives, its own priority session aside. */
+/**
+ * A priority's mapped sessions as its work path reads them: the newest
+ * PATH_SESSIONS_READ, its own priority session aside, and no role's seat,
+ * trigger run or workflow (machineSession) nor Task-tool subagent (its parent
+ * stands for it). A worker a session spawned counts: it is the work.
+ */
 export async function pathSessions(ctx: Ctx, p: Pick<Priority, "_id" | "session_id">, now: number): Promise<PathSession[]> {
   const convs: Conv[] = await ctx.db.query("conversations").withIndex("by_priority", (q: any) => q.eq("priority_id", p._id)).order("desc").take(PATH_SESSIONS_READ);
-  const counted = convs.filter((c) => String(c._id) !== String(p.session_id ?? "") && personDriven(c));
-  return Promise.all(counted.map(async (c) => ({ state: await pathSessionState(ctx, c, now), at: c.updated_at ?? c._creationTime })));
+  const counted = convs.filter((c) => String(c._id) !== String(p.session_id ?? "") && !c.is_subagent && !machineSession(c));
+  return Promise.all(counted.map((c) => pathSessionState(ctx, c, now)));
 }
 
 /** A priority's critical tasks and its work path, from one read of its linked tasks. */
@@ -160,8 +165,9 @@ export async function pathsOf(ctx: Ctx, p: Priority, now: number): Promise<{ cri
  * judges a done one's reopening against. Returns the status change it made.
  */
 /** The finish time settleStatus moves a path-done row to, when an item that finished later joined it (and its status stands); else null. A done the person or its session set, or one its session runs, keeps its own time. */
-export function movedDoneAt(p: Pick<Priority, "status" | "status_set_by" | "archived" | "done_at">, path: Pick<WorkPath, "finished_at">, opts: { sessionRun?: boolean } = {}): number | null {
-  return !opts.sessionRun && p.status === "done" && !heldSetBy(p.status_set_by) && !p.archived && path.finished_at != null && path.finished_at !== p.done_at ? path.finished_at : null;
+export function movedDoneAt(p: Pick<Priority, "status" | "status_set_by" | "archived" | "done_at" | "finished">, path: Pick<WorkPath, "finished_at">, opts: { sessionRun?: boolean } = {}): number | null {
+  // Only later, and only on a row already settled under the work path: one done by the old rule keeps the time it finished.
+  return !opts.sessionRun && p.status === "done" && p.finished != null && !heldSetBy(p.status_set_by) && !p.archived && path.finished_at != null && path.finished_at > (p.done_at ?? 0) ? path.finished_at : null;
 }
 
 /** What a priority's session is told when its work stops and it enters evaluating. */
@@ -180,7 +186,7 @@ export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">): Prom
     ...(reopened_total !== p.reopened_total ? { reopened_total } : {}),
   };
   const run = await sessionRun(ctx, p);
-  const next = pathStatus({ ...p, reopened_total }, work, { sessionRun: run });
+  const next = pathStatus({ ...p, reopened_total }, work, { sessionRun: run, asleep: (p.snoozed_until ?? 0) > now });
   // Done by its path, a person's reopening included: the pass's again.
   if (next === "done") await ctx.db.patch(p._id, { ...counts, status: "done", status_set_by: undefined, reopened_total: undefined, done_at: work.finished_at ?? now, snoozed_until: undefined, updated_at: now });
   else if (next === "active") {
@@ -200,14 +206,23 @@ export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">): Prom
 }
 
 /** Add task and plan refs to a priority, each once (one already there keeps who linked it), then settle it. Returns whether any was new. */
-export async function addRefs(ctx: Ctx, priorityId: Id<"priorities">, refs: ReadonlyArray<PriorityLinkRef>): Promise<boolean> {
+export async function addRefs(ctx: Ctx, priorityId: Id<"priorities">, refs: ReadonlyArray<PriorityLinkRef>, opts: { later?: boolean } = {}): Promise<boolean> {
   const p: Priority | null = await ctx.db.get(priorityId);
   if (!p) return false;
   const fresh = refs.filter((r, i) => !names(p, r.kind, r.id) && refs.findIndex((x) => x.kind === r.kind && x.id === r.id) === i);
   if (!fresh.length) return false;
   await ctx.db.patch(p._id, { refs: [...refsOf(p), ...fresh], updated_at: Date.now() });
-  await settleStatus(ctx, p._id);
+  await (opts.later ? settleLater(ctx, p._id) : settleStatus(ctx, p._id));
   return true;
+}
+
+/**
+ * Settle a priority in a mutation of its own, just after this one: for a write
+ * that touches many priorities at once (the pass), since each settle reads its
+ * newest mapped sessions and many of them would crowd one transaction's reads.
+ */
+export async function settleLater(ctx: Ctx, priorityId: Id<"priorities">): Promise<void> {
+  await (ctx as Ctx & { scheduler: any }).scheduler.runAfter(0, (internal as any).priorityWorkSweep.settleOne, { id: priorityId });
 }
 
 /** "ct-12" or "pl-3" as a link ref's kind and id, or null for anything else. */

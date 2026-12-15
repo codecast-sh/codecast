@@ -201,7 +201,7 @@ describe("reads", () => {
     expect(item("pl-1")).toMatchObject({ status: "active", done: 2, total: 37, by: "person" });
     // Last activity to the 10 minutes, so a heartbeat leaves the answer as it was.
     for (const i of row.items) expect(i.last_active_at % 600_000).toBe(0);
-    expect(row.counts).toEqual({ critical_done: 1, critical_total: 2, finished: 0, in_flight: 0 });
+    expect(row.counts).toEqual({ critical_done: 1, critical_total: 2 });
     expect(row.items_partial).toBeUndefined();
     expect(row.correction_pending).toBe(true);
     // `show` (the page and the reference card) carries the same items.

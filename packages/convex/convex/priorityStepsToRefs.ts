@@ -165,7 +165,9 @@ export const run = internalMutation({
         if (p.status === "merged") continue;
         const { work } = await pathsOf(ctx, { ...p, refs }, Date.now());
         const run = await sessionRun(ctx, p);
-        const next = pathStatus(p, work, { sessionRun: run });
+        const now = Date.now();
+        const reopened_total = p.finished == null && p.reopened_total != null ? work.finished : p.reopened_total;
+        const next = pathStatus({ ...p, reopened_total }, work, { sessionRun: run, asleep: (p.snoozed_until ?? 0) > now });
         tally(next);
         if (next === null && movedDoneAt(p, work, { sessionRun: run }) != null) counts.done_at_moved++;
         continue;
