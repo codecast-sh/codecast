@@ -8,7 +8,7 @@ import { SyncService } from "./syncService.js";
 import { hasTmux, isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
 import { deviceId, isRemoteDevice } from "./remote/device.js";
 import { spawnAgentTmux } from "./delivery/spawnAgentTmux.js";
-import { revivedRunPane, runPaneFinished } from "./triggerPane.js";
+import { liveRunAgentPid, revivedRunPane, runPaneFinished } from "./triggerPane.js";
 import { launchTokenLedger } from "./launchToken.js";
 import { launchAccountPrefix } from "./ccAccounts.js";
 import { type Config, getAgentArgs } from "./config/types.js";
@@ -733,6 +733,7 @@ export class TaskScheduler {
     // failed to start says nothing (tr-1474 ended a live run that way at a
     // high load); the checks below still run, and the runtime cap bounds it.
     const session = await tmuxRunAsync(["has-session", "-t", entry.tmuxSession]);
+    let strandedAgentPid: number | null = null;
     if (session.status !== 0 && isTmuxSessionMissingError(session)) {
       const revived = entry.runSessionUuid ? await revivedRunPane(entry.runSessionUuid, entry.tmuxSession) : null;
       if (revived) {
@@ -741,10 +742,16 @@ export class TaskScheduler {
         this.saveRuns();
         return;
       }
-      this.log(`tmux session ${entry.tmuxSession} ended for task ${taskId}`);
-      await this.syncService.completeTaskRun(taskId, this.daemonId, "Agent session ended", undefined, entry.runSessionUuid);
-      this.cleanupTask(taskId);
-      return;
+      strandedAgentPid = entry.runSessionUuid ? await liveRunAgentPid(entry.runSessionUuid, entry.startedAt) : null;
+      if (strandedAgentPid) {
+        // The agent's own report, or its exit on a later beat, ends the run; the runtime cap still bounds it.
+        this.log(`tmux says ${entry.tmuxSession} is gone for task ${taskId}, but its agent (pid ${strandedAgentPid}) still runs; watching on`, "warn");
+      } else {
+        this.log(`tmux session ${entry.tmuxSession} ended for task ${taskId}`);
+        await this.syncService.completeTaskRun(taskId, this.daemonId, "Agent session ended", undefined, entry.runSessionUuid);
+        this.cleanupTask(taskId);
+        return;
+      }
     }
 
     // Check max runtime
@@ -752,10 +759,14 @@ export class TaskScheduler {
     if (elapsed > entry.maxRuntimeMs) {
       this.log(`Task ${taskId} exceeded max runtime (${entry.maxRuntimeMs}ms), killing`);
       await tmuxRunAsync(["kill-session", "-t", entry.tmuxSession]);
+      // tmux cannot reach an agent it lost, so the kill goes to the process.
+      if (strandedAgentPid) try { process.kill(strandedAgentPid, "SIGTERM"); } catch {}
       await this.syncService.failTaskRun(taskId, this.daemonId, `Exceeded max runtime (${Math.round(entry.maxRuntimeMs / 60000)}min)`, entry.runSessionUuid);
       this.cleanupTask(taskId);
       return;
     }
+
+    if (strandedAgentPid) return;
 
     // Detect if the agent has exited: the pane's shell has nothing under it.
     // Killing the pane cannot be undone, so the reading must hold on two beats

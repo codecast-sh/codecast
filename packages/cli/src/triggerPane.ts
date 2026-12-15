@@ -1,5 +1,9 @@
+import * as fs from "fs";
+import * as path from "path";
 import { promisify } from "util";
+import { defaultConfigDir } from "./config/configDir.js";
 import { exec } from "./proc.js";
+import { isRecognizedAgentComm } from "./sessionProcessMatcher.js";
 import { isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
 import { findTmuxSessionsById } from "./tmuxSessionLookup.js";
 
@@ -65,4 +69,34 @@ export async function paneChildren(pid: string, exec: (cmd: string) => Promise<{
 export async function revivedRunPane(sessionUuid: string, gone: string): Promise<string | null> {
   const names = await findTmuxSessionsById(sessionUuid, (args) => tmuxRunAsync(args, { timeout: 5000 }));
   return names.find((n) => n !== gone) ?? null;
+}
+
+/**
+ * The pid of a run's agent while it still runs, from the claim its SessionStart hook wrote
+ * (session-registry/<uuid>.json). tmux can lose a live run: under load a per-session server's socket goes
+ * missing while the server and the agent in it go on, and has-session answers "no server running" or "No such
+ * file". Reading that as the run's end woke tr-4305's owner with "ended without reporting" at 22:07:17Z while
+ * pid 50814 worked on and reported at 22:07:46Z (2026-12-14, ct-106429). Only a claim written since the run
+ * started counts, so a reused pid from an older run is not believed. Null when no claim names a live agent.
+ */
+export async function liveRunAgentPid(
+  sessionUuid: string,
+  startedAt: number,
+  registryDir = path.join(defaultConfigDir(), "session-registry"),
+  exec: (cmd: string) => Promise<{ stdout: string }> = probe,
+): Promise<number | null> {
+  let claim: { pid?: unknown; ts?: unknown };
+  try {
+    claim = JSON.parse(fs.readFileSync(path.join(registryDir, `${sessionUuid}.json`), "utf-8"));
+  } catch {
+    return null;
+  }
+  const pid = claim.pid;
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return null;
+  if (typeof claim.ts !== "number" || claim.ts * 1000 < startedAt - 60_000) return null;
+  try {
+    return isRecognizedAgentComm((await exec(`ps -o comm= -p ${pid}`)).stdout) ? pid : null;
+  } catch {
+    return null;
+  }
 }

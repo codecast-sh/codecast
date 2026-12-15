@@ -151,3 +151,44 @@ describe("a run whose pane is gone", () => {
     }
   });
 });
+
+// tr-4305 (2026-12-14): has-session said ct-claude-8hmb8e was gone at 22:07:17Z while its agent, pid 50814,
+// worked on and reported at 22:07:46Z. The owner was told the run "ended without reporting" (ct-106429).
+describe("a run tmux lost while its agent runs", () => {
+  it("keeps watching while the agent's registered process lives, and ends the run once it is gone", async () => {
+    const tmux = await import("./tmux.js");
+    const configDir = await import("./config/configDir.js");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ts-lost-"));
+    fs.mkdirSync(path.join(dir, "session-registry"));
+    const completed: string[] = [];
+    const syncService = { completeTaskRun: async (id: string) => { completed.push(id); }, renewTaskLease: async () => true } as any;
+    const scheduler: any = new TaskScheduler({ syncService, config: {} as any, log: () => {}, runsFile: path.join(dir, "runs.json") });
+    const uuid = "2c562fd3-d805-4e7f-9869-5d8ebad9b964";
+    // A process `ps -o comm=` reports under an agent's name: a copy of sleep called claude.
+    const agentBin = path.join(dir, "claude");
+    fs.copyFileSync("/bin/sleep", agentBin);
+    const { spawn } = await import("node:child_process");
+    const agent = spawn(agentBin, ["60"], { stdio: "ignore" });
+    fs.writeFileSync(path.join(dir, "session-registry", `${uuid}.json`), JSON.stringify({ pid: agent.pid, tty: "ttys109", ts: Math.floor(Date.now() / 1000), term: "tmux" }));
+    const home = spyOn(configDir, "defaultConfigDir").mockReturnValue(dir);
+    const probe = spyOn(tmux, "tmuxRunAsync").mockResolvedValue({ status: 1, stdout: "", stderr: "error connecting to /private/tmp/tmux-501/cast-ct-claude-8hmb8e (No such file or directory)", code: 1 } as any);
+    try {
+      scheduler.track({ taskId: "t1", tmuxSession: "ct-claude-8hmb8e", startedAt: Date.now(), maxRuntimeMs: 600_000, runSessionUuid: uuid });
+      await scheduler.checkTaskCompletion("t1");
+      await scheduler.checkTaskCompletion("t1");
+      expect(completed).toEqual([]);
+      expect(scheduler.running.has("t1")).toBe(true);
+
+      agent.kill("SIGKILL");
+      await new Promise((r) => agent.once("exit", r));
+      await scheduler.checkTaskCompletion("t1");
+      expect(completed).toEqual(["t1"]);
+    } finally {
+      probe.mockRestore();
+      home.mockRestore();
+      agent.kill("SIGKILL");
+      scheduler.stop?.();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
