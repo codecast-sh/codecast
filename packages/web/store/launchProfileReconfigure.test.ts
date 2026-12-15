@@ -11,10 +11,16 @@ import { launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
 const REAL_ID = "jx70000000000000000000000000prof"; // 32-char => isConvexId
 const BASE = { agent_type: "claude_code", project_path: "/Users/me/proj", git_root: "/Users/me/proj" };
 
+let refuse: string | null = null;
 function fakeDispatch() {
   const calls: Array<{ action: string; args: any[] }> = [];
   (useInboxStore.getState() as any)._setDispatch((action: string, args: any[]) => {
     calls.push({ action, args });
+    if (refuse && action === "convCommand" && args[1] === "reconfigureSession") {
+      // The row keeps the pick the refused reconcile carried (the pill still shows it), as it does until the refusal is handled.
+      useInboxStore.getState().setConversationClaudeProfile(args[0], "claude-go", "glm-5.4");
+      return Promise.reject(new Error(refuse));
+    }
     return Promise.resolve(undefined);
   });
   return calls;
@@ -69,6 +75,15 @@ describe("the parked create's launch reconfigure with a claude profile", () => {
   it("a profile the stamped machine lacks is left, so the reconcile is not refused whole, and the row says Default", async () => {
     const args = await land("parkedprofilelacksaaaa", {}, { claude_profile: "claude-go", model: "glm-5.4", claude_profile_model: "glm-5.4", target_device_id: "desktop", effort: "high" });
     expect(args).toMatchObject({ claude_profile: null, model: "default", effort: "high" });
+    expect(useInboxStore.getState().sessions[REAL_ID]?.claude_profile).toBeUndefined();
+  });
+
+  it("a refused reconcile puts the row back to the profile the create carried, not the refused pick", async () => {
+    refuse = "[Request ID: x] Server Error Uncaught Error: Update codecast on this machine to change a session's Claude provider profile";
+    try {
+      await land("parkedprofilerefusedaaa", {}, { claude_profile: "claude-go", model: "glm-5.4", claude_profile_model: "glm-5.4", target_device_id: "laptop" });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    } finally { refuse = null; }
     expect(useInboxStore.getState().sessions[REAL_ID]?.claude_profile).toBeUndefined();
   });
 

@@ -401,6 +401,7 @@ import { createLiveArtifactsSlice, type LiveArtifactsSliceActions } from "./live
 import { createMeetingBotsSlice, type MeetingBotsSliceActions } from "./meetingBotsSlice";
 import { createHuddleSlice, type HuddleClientUI, type HuddleSliceActions } from "./huddleSlice";
 import { createSessionOwnersSlice, type SessionOwnersSliceActions } from "./sessionOwnersSlice";
+import { putBackCreatedProfile } from "../lib/launchProfileRefusal";
 import { launchClaudeProfilePick, launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
 import { createClaudeProfileSlice, type ClaudeProfileSliceActions } from "./claudeProfileSlice";
 import { createAgentConnectionsSlice, type AgentConnectionsSliceActions } from "./agentConnectionsSlice";
@@ -9143,6 +9144,7 @@ function resumePostCreateBucketIntentFor(
 function scheduleResolvedSessionContinuations(
   convexId: string,
   launchReconfigure: Record<string, any> | null,
+  created?: { _launchSnapshot?: SessionLaunchSnapshot } | null,
 ): void {
   const prepare = new Promise<void>((resolve) => {
     setTimeout(() => {
@@ -9154,14 +9156,12 @@ function scheduleResolvedSessionContinuations(
           // A profile left behind because the machine lacks it is cleared on the row too.
           if (launchReconfigure.claude_profile === null) useInboxStore.getState().setConversationClaudeProfile(convexId, null);
           try {
-            await useInboxStore.getState().convCommand(
-              convexId,
-              "reconfigureSession",
-              launchReconfigure,
-            );
+            await useInboxStore.getState().convCommand(convexId, "reconfigureSession", launchReconfigure);
           } catch (error) {
             if (!isParkedDispatchError(error)) {
               console.error("[sync] failed to reconcile parked session launch preferences", error);
+              // A refusal (not a retry in flight): the server holds what the create carried.
+              if (isRefusedDispatchError(error)) putBackCreatedProfile(convexId, created?._launchSnapshot, launchReconfigure);
             }
           }
         }
@@ -13638,7 +13638,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
             // sync() commits after this recipe returns. A timer makes the
             // continuation observe the rekeyed store and keeps dispatch out of
             // the incoming-data transaction itself.
-            scheduleResolvedSessionContinuations(match._id, launchReconfigure);
+            scheduleResolvedSessionContinuations(match._id, launchReconfigure, old);
           }
           if (field === "chatChannels" && isConvexId(match._id)) {
             scheduleResolvedChatChannelSends(match._id);
@@ -14577,11 +14577,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   resolveSessionId: (sessionId: string, convexId: string) => {
-    const launchReconfigure = pendingLaunchReconfigure(
-      get().sessions[sessionId] || get().conversations[sessionId],
-    );
+    const stub = get().sessions[sessionId] || get().conversations[sessionId];
+    const launchReconfigure = pendingLaunchReconfigure(stub);
     (get() as any)._rekeySession(sessionId, convexId);
-    scheduleResolvedSessionContinuations(convexId, launchReconfigure);
+    scheduleResolvedSessionContinuations(convexId, launchReconfigure, stub);
   },
 
   getConvexId: (id: string) => {
