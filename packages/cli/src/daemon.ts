@@ -81,7 +81,7 @@ import { RecursiveWatcher } from "./recursiveWatcher.js";
 import { SessionWatcher, type SessionEvent } from "./sessionWatcher.js";
 import { claudeProjectsDirs, redactClaudeProfileDirs } from "./claudeConfigDirs.js";
 import { postCommandResult } from "./commandResult.js";
-import { claudeProfileLaunchFor, claudeProfileModelArgs, claudeProfileModelFlag, claudeProfileProblem, claudeProfileProjectsDir, claudeProfileRefused, claudeTranscriptAt, conversationClaudeProfile, keepsProfileCopy, requestedClaudeProfile, resolveClaudeProfile, type ClaudeProfileChoice } from "./claudeProfileLaunch.js";
+import { carriedClaudeProfile, claudeProfileLaunchFor, claudeProfileModelArgs, claudeProfileModelFlag, claudeProfileProblem, claudeProfileProjectsDir, claudeProfileRefused, claudeTranscriptAt, conversationClaudeProfile, keepsProfileCopy, requestedClaudeProfile, resolveClaudeProfile, type ClaudeProfileChoice } from "./claudeProfileLaunch.js";
 import { refuseUnlaunchableProfile } from "./herdTakeProfile.js";
 import { walkFiles, walkEntryBatches, walkDirsSync, type WalkEntry, type WalkFile, type WalkOptions } from "./fsWalk.js";
 import { ensureModelInventoryFresh, pendingModelInventoryPayload, markModelInventorySent } from "./modelInventory.js";
@@ -8926,7 +8926,7 @@ async function executeRemoteCommand(
           break;
         }
         // Before the first write or teardown below, so a refused resume leaves the session as it was.
-        if (fromConvexAgentType(parsed.agent_type) === "claude" && (error = await claudeProfileProblem(syncServiceRef, conversationId))) break;
+        if (fromConvexAgentType(parsed.agent_type) === "claude" && (error = await claudeProfileProblem(syncServiceRef, conversationId, carriedClaudeProfile(parsed)))) break;
         if (conversationId) {
           folderFetchFailures.forgetConversation(conversationId);
           (await import("./sessionTransfer.js")).forgetSessionFetchFailures(conversationId);
@@ -27715,13 +27715,12 @@ async function recoverBlankCodexForDelivery(
  *  a token switch, else the keychain. Without this a token switched fleet
  *  quietly regrew sessions on the keychain login every time one lost its pane. */
 async function blankLaunchAccount(conversationId: string | undefined): Promise<{ prefix: string; account?: string; model?: string }> {
-  const profile = await claudeProfileLaunchFor(syncServiceRef, conversationId); // its own credentials and model, never a Claude account
+  const info = conversationId && syncServiceRef ? await syncServiceRef.getProjectInfo(conversationId, { strict: true }).catch(() => undefined) : null; // one strict read: the profile's answer and the pin's
+  const profile = await claudeProfileLaunchFor(syncServiceRef, conversationId, undefined, info); // its own credentials and model, never a Claude account
   if (profile) return profile;
-  let pin: string | undefined;
-  let pinBy: "person" | "machine" = "person";
+  let pin: string | undefined, pinBy: "person" | "machine" = "person";
   if (conversationId && syncServiceRef) {
-    const resumePin = await syncServiceRef.pinForResume(conversationId).catch(() => null);
-    const read = resumePin ?? (await syncServiceRef.getProjectInfo(conversationId).catch(() => null));
+    const read = (await syncServiceRef.pinForResume(conversationId).catch(() => null)) ?? info ?? null;
     pin = read?.cc_account ?? undefined;
     if (read?.cc_account_auto) pinBy = "machine";
   }

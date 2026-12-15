@@ -1,4 +1,5 @@
 import { AGENT_MODEL_CONFIG, findModelOption, fromConvexAgentType, isHostedAgentType, localAgentTypeOf, modelAgentKey, type ConvexAgentType } from "@codecast/shared/contracts";
+import { claudeProfileResumeArgs } from "./lib/claudeProfileArgs";
 import { isClaudeProviderModelId, isClaudeProviderProfileId } from "@codecast/shared/contracts/modelOptions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { pickOwnerDevice, type RoutableDevice } from "./deviceRouting";
@@ -222,6 +223,9 @@ export async function claudeProfileStart(
   return { refused: refusal !== null, model: conv.claude_profile_model, args: { claude_profile: conv.claude_profile } };
 }
 
+const CLAUDE_PROFILE_UPDATE_TO_CHANGE = "Update codecast on this machine to change a session's Claude provider profile";
+const CLAUDE_PROFILE_UPDATE_TO_MOVE = "Update codecast on that machine to move a session under a Claude provider profile";
+
 /** A hosted conversation runs in this backend, where no profile exists. */
 export function refuseHostedClaudeProfile(opts: { agent_type?: string; claude_profile?: string }): void {
   if (opts.claude_profile !== undefined && isHostedAgentType(opts.agent_type)) throw new Error(CLAUDE_PROFILE_NOT_CLAUDE);
@@ -235,26 +239,42 @@ export function runsOnClaudeProfile(conv: Pick<Doc<"conversations">, "agent_type
 }
 
 /** Why `device` can't take over this session: it runs under a Claude provider
- *  profile that machine could not start. Null when it can, or has no profile. */
-export function claudeProfileMoveRefusal(conv: ProfiledRow, device: ProfileDevice): string | null {
+ *  profile that machine could not start, or (a move, `live`) one whose daemon
+ *  predates reading a session's profile from the server and would resume it on
+ *  the default account. Null when it can, or has no profile. */
+export function claudeProfileMoveRefusal(conv: ProfiledRow, device: ProfileDevice, live = true): string | null {
   if (!conv.claude_profile || !runsOnClaudeProfile(conv)) return null;
-  return claudeProfileRefusal(device, "claude", conv.claude_profile, conv.claude_profile_model);
+  const refusal = claudeProfileRefusal(device, "claude", conv.claude_profile, conv.claude_profile_model);
+  if (refusal) return refusal;
+  return live && !device?.claude_profiles?.live_profile ? CLAUDE_PROFILE_UPDATE_TO_MOVE : null;
 }
 
 /** Throws that refusal. Called before a move writes or releases anything, or the
  *  session would be left on a machine that will not run it. */
-export function requireClaudeProfileOn(conv: ProfiledRow, device: ProfileDevice): void {
-  const refusal = claudeProfileMoveRefusal(conv, device);
+export function requireClaudeProfileOn(conv: ProfiledRow, device: ProfileDevice, live = true): void {
+  const refusal = claudeProfileMoveRefusal(conv, device, live);
   if (refusal) throw new Error(refusal);
 }
 
 /** requireClaudeProfileOn for a relaunch aimed at `deviceId`, before its settings are written. */
 export async function requireClaudeProfileRestart(
   ctx: { db: any },
-  conv: ProfiledRow & Pick<Doc<"conversations">, "user_id">,
+  conv: ProfiledRow & Pick<Doc<"conversations">, "user_id" | "owner_device_id">,
   deviceId: string | null | undefined,
+  /** This relaunch picks, changes or clears the session's profile. */
+  changesProfile = false,
 ): Promise<void> {
-  if (conv.claude_profile) requireClaudeProfileOn(conv, await deviceRow(ctx, conv.user_id, deviceId));
+  const device = conv.claude_profile || changesProfile ? await deviceRow(ctx, conv.user_id, deviceId) : null;
+  // A profile kept on another machine than the one that launched the session asks that machine to launch with it: a move.
+  // A row no machine owns (never launched, or unparked) moves from nowhere, and its first start carries the profile anyway.
+  const moving = !!conv.owner_device_id && deviceId !== conv.owner_device_id;
+  if (conv.claude_profile) requireClaudeProfileOn(conv, device, false);
+  // An older daemon keeps what it heard at its first launch, so it cannot take a profile change to a session that already ran.
+  // That holds for a profile being set, and for a change on the machine that launched the session. Leaving the profile for
+  // another machine (a machine switch) is not held up: that machine never launched the session and has no answer to keep.
+  const staleAnswer = !!conv.claude_profile || (!!conv.owner_device_id && !moving);
+  if (changesProfile && staleAnswer && device && !device.claude_profiles?.live_profile) throw new Error(CLAUDE_PROFILE_UPDATE_TO_CHANGE);
+  if (conv.claude_profile && moving) requireClaudeProfileOn(conv, device, true);
 }
 
 /** Why a relaunch of this session on its own machine would be refused for its
@@ -264,7 +284,7 @@ export async function claudeProfileRestartRefusal(
   ctx: { db: any },
   conv: ProfiledRow & Pick<Doc<"conversations">, "user_id" | "owner_device_id">,
 ): Promise<string | null> {
-  return runsOnClaudeProfile(conv) ? claudeProfileMoveRefusal(conv, await deviceRow(ctx, conv.user_id, conv.owner_device_id)) : null;
+  return runsOnClaudeProfile(conv) ? claudeProfileMoveRefusal(conv, await deviceRow(ctx, conv.user_id, conv.owner_device_id), false) : null;
 }
 
 /** What a model pick changes on a profile session: "default" drops the profile
@@ -278,6 +298,24 @@ export function claudeProfileModelPatch(
   if (model === "default") return { claude_profile_model: undefined };
   if (modelAgentKey(agentType) === "claude") throw new Error("Can't change the model of a Claude provider profile session yet");
   return {};
+}
+
+/**
+ * reconfigureSession's `claude_profile`: the row fields a profile pick (or
+ * `null`, back to the default account) changes, and whether the call's `model`
+ * is then the provider's id rather than a catalog key. Null when the call
+ * names no profile. Whether the machine has the profile and the model is
+ * checked by requireClaudeProfileRestart once the row is patched.
+ */
+export function claudeProfileReconfigure(
+  agentType: string,
+  args: { claude_profile?: string | null; model?: string },
+): { patch: { claude_profile: string | undefined; claude_profile_model: string | undefined; model: string | undefined }; providerModel: boolean } | null {
+  if (args.claude_profile === undefined) return null;
+  if (args.claude_profile === null) return { patch: { claude_profile: undefined, claude_profile_model: undefined, model: undefined }, providerModel: false };
+  if (modelAgentKey(agentType) !== "claude") throw new Error(CLAUDE_PROFILE_NOT_CLAUDE);
+  const model = args.model && args.model !== "default" ? args.model : undefined;
+  return { patch: { claude_profile: args.claude_profile, claude_profile_model: model, model }, providerModel: true };
 }
 
 /** Where a fork that keeps its source's profile runs: the source's own machine,
@@ -326,7 +364,7 @@ export async function stampLaunchModel(
  * untargeted, every daemon of the user's fetched it and had to decline via
  * the owner guard.
  */
-export async function enqueueTargetedResume(ctx: { db: any }, userId: Id<"users">, conv: any, deviceId: string, projectPath: string | undefined): Promise<string> {
+export async function enqueueTargetedResume(ctx: { db: any }, userId: Id<"users">, conv: Doc<"conversations">, deviceId: string, projectPath: string | undefined): Promise<string> {
   return await ctx.db.insert("daemon_commands", {
     user_id: userId,
     command: "resume_session" as const,
@@ -335,6 +373,7 @@ export async function enqueueTargetedResume(ctx: { db: any }, userId: Id<"users"
       agent_type: localAgentTypeOf(conv.agent_type),
       conversation_id: conv._id,
       project_path: projectPath,
+      ...claudeProfileResumeArgs(conv, userId),
     }),
     created_at: Date.now(),
     target_device_id: deviceId,

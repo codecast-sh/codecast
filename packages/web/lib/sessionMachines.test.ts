@@ -15,6 +15,7 @@ import {
   routeProjectPick,
   sessionMachineChoices,
   switchReconfigureArgs,
+  machineSwitchDropsClaudeProfile,
 } from "./sessionMachines";
 
 const laptop = { device_id: "laptop", label: "My Mac", platform: "darwin", online: true, is_remote: false, last_seen: 1, local_project_roots: ["/Users/me/src/app"] };
@@ -336,5 +337,25 @@ describe("defaults and hand picks keep the project on a machine that has it", ()
     expect(firstServableProject([laptop, m1], list, "laptop")).toBe(app);
     expect(firstServableProject([laptop, m1], list, "m1")?.path).toBe("/Users/m1/work/site");
     expect(firstServableProject([laptop, m1], [], "laptop")).toBeUndefined();
+  });
+});
+
+describe("a machine switch of a session under a claude profile", () => {
+  const withProfile = { claude_profiles: { hash: "a", collected_at: 1, can_launch: true, profiles: [{ id: "claude-go", models: [{ id: "glm-5.4", aliases: [] }] }] } } as any;
+  const without = {} as any;
+  const row = { agent_type: "claude_code", claude_profile: "claude-go", claude_profile_model: "glm-5.4" };
+
+  test("leaves the profile only when the target machine cannot start it", () => {
+    expect(machineSwitchDropsClaudeProfile(row, without)).toBe(true);
+    expect(machineSwitchDropsClaudeProfile(row, undefined)).toBe(true);
+    expect(machineSwitchDropsClaudeProfile(row, withProfile)).toBe(false);
+    expect(machineSwitchDropsClaudeProfile({ ...row, claude_profile: undefined }, without)).toBe(false);
+    expect(machineSwitchDropsClaudeProfile({ ...row, agent_type: "codex" }, without)).toBe(false);
+  });
+
+  test("the payload goes to the default account, with no provider model left behind", () => {
+    const base = { machineOnly: true, path: "", cloudPark: false, targetDeviceId: "desktop", isolated: false, cloudShared: false, cloudStartFrom: "checkout" as const };
+    expect(switchReconfigureArgs({ ...base, dropClaudeProfile: true })).toMatchObject({ target_device_id: "desktop", claude_profile: null, model: "default" });
+    expect(switchReconfigureArgs(base)).not.toHaveProperty("claude_profile");
   });
 });

@@ -249,6 +249,11 @@ export interface DeviceClaudeProfileInventory {
    *  Absent from a daemon that only reports them, which would ignore the
    *  profile on a launch and run the default account. */
   can_launch?: boolean;
+  /** The daemon reads a session's profile from the server at every launch and
+   *  honors the one a resume carries, so a session can gain, change or lose a
+   *  profile after it started (and move between machines under one). Absent
+   *  from an older daemon, which keeps trusting what it heard at its first launch. */
+  live_profile?: boolean;
 }
 
 export const MAX_CLAUDE_PROVIDER_PROFILES = 16;

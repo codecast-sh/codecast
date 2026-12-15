@@ -23,7 +23,7 @@ import { cloudPlacementFor,
 } from "@codecast/shared/contracts";
 import { enqueueCloudSpawn } from "./cloudPlacement";
 import { SHARE_HIDDEN_CONVERSATION_FIELDS } from "./lib/shareHiddenFields";
-import { claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, requireClaudeProfileRestart } from "./sessionLaunch";
+import { claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, claudeProfileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";
 import { isConversationSafetyBlocked, safetyBlockPatch } from "./conversationSafety";
 import { onFreshApiErrorPark } from "./accountSwitch";
 import { callerFirst, findConversationBySessionReference, resolveConversationRefRanked, findConversationByAnyRefWhere, findConversationByAnyRef, otherShortIdMatches, distinctShortRef, withDistinctShortIds } from "./conversationSessionLookup";
@@ -2712,6 +2712,9 @@ export const getConversationWithMeta = query({
       git_behind: (conversationLight as any).git_behind ?? null,
       git_dirty: (conversationLight as any).git_dirty ?? null,
       peer_transfer: isOwner ? (conversationLight as any).peer_transfer ?? null : null,
+      // Explicit null for the owner too: a profile cleared on the server (a blank
+      // session set back to Default) must clear it in an open tab's merged row.
+      ...(isOwner ? { claude_profile: conversation.claude_profile ?? null, claude_profile_model: conversation.claude_profile_model ?? null } : {}),
       is_own: !!isOwner,
       // A share-link viewer reads but may not fork or steer: forkFromMessage
       // admits owners and team members only, so the web hides those actions.
@@ -12987,6 +12990,9 @@ export const reconfigureSession = mutation({
     // through this mutation with the latest values before its first message.
     stable_mode: v.optional(v.string()),
     stable_exclude: v.optional(v.array(v.string())),
+    // The new-session picker's Claude provider profile (null = the default
+    // account). With one, `model` is the profile's own model id.
+    claude_profile: v.optional(v.union(v.string(), v.null())),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -13001,6 +13007,10 @@ export const reconfigureSession = mutation({
     // What the row said BEFORE this call's patch — the placed-row rule below
     // compares the requested folder against it.
     const priorProjectPath = conv.project_path;
+    // The provider profile is the runner's credential choice, like the cloud move below.
+    if (args.claude_profile !== undefined && userId !== conv.user_id) {
+      throw new Error("Only the session's runner can pick its Claude profile");
+    }
     if (args.cloud_device_id) {
       if (userId !== conv.user_id) throw new Error("Only the session's runner can move it to the cloud");
       await resolveCloudDevice(ctx, conv.user_id, args.cloud_device_id);
@@ -13043,10 +13053,13 @@ export const reconfigureSession = mutation({
     }
     const reconfAgent = args.agent_type || conv.agent_type || "claude_code";
     const launchCfg = AGENT_MODEL_CONFIG[modelAgentKey(reconfAgent)];
-    const launchModelOpt = args.model ? findModelOption(reconfAgent, args.model) : undefined;
-    if (args.model !== undefined) {
+    // A profile pick (or leaving one) carries its own model: the provider's id, checked against the machine below.
+    const profilePick = claudeProfileReconfigure(reconfAgent, args);
+    Object.assign(patch, profilePick?.patch);
+    const launchModelOpt = args.model && !profilePick?.providerModel ? findModelOption(reconfAgent, args.model) : undefined;
+    if (args.model !== undefined && !profilePick?.providerModel) {
       if (!launchModelOpt) throw new Error(`Unknown model: ${args.model}`);
-      Object.assign(patch, claudeProfileModelPatch(conv, reconfAgent, args.model));
+      Object.assign(patch, claudeProfileModelPatch(profilePick ? {} : conv, reconfAgent, args.model));
       patch.model = launchModelOpt.cliAlias
         ? (modelAgentKey(reconfAgent) === "claude" ? `claude-${launchModelOpt.key}` : launchModelOpt.key)
         : undefined;
@@ -13088,7 +13101,7 @@ export const reconfigureSession = mutation({
     }
 
     // A machine that can't start the session's provider profile refuses before the row changes.
-    await requireClaudeProfileRestart(ctx, { ...conv, ...patch }, args.cloud_device_id ?? args.target_device_id ?? conv.owner_device_id);
+    await requireClaudeProfileRestart(ctx, { ...conv, ...patch, owner_device_id: conv.owner_device_id }, args.cloud_device_id ?? args.target_device_id ?? conv.owner_device_id, !!profilePick && (args.claude_profile ?? undefined) !== conv.claude_profile);
     await ctx.db.patch(args.conversation_id, patch);
     // A project-path change re-resolves team/privacy; if the access inputs
     // actually moved, advance the comment view head (matrix SRV-02). Guarded

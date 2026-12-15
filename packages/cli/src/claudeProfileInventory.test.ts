@@ -211,6 +211,11 @@ describe("Claude provider profile report safety and hash", () => {
     expect(serialized).toContain("reportable-model");
   });
 
+  test("the report says this daemon launches under a profile and reads the session's profile from the server", async () => {
+    configDir(".claude-go", providerSettings({ ANTHROPIC_DEFAULT_OPUS_MODEL: "model-one" }));
+    expect(await collectClaudeProfileInventory(home)).toMatchObject({ can_launch: true, live_profile: true });
+  });
+
   test("the hash changes with profiles and stays stable across collection times", async () => {
     const dir = configDir(".claude-go", providerSettings({ ANTHROPIC_DEFAULT_OPUS_MODEL: "model-one" }));
     const first = await collectClaudeProfileInventory(home);
