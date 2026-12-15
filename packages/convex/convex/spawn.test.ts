@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
-import { resolveDeviceSelector, resolveSpawnParent } from "./spawn";
+import { resolveSpawnParent } from "./spawn";
+import { resolveDeviceSelector } from "./lib/deviceSelector";
 
 const devices = [
   { device_id: "dev-laptop-1", label: "Nose" },
