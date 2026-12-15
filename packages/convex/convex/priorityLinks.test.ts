@@ -203,6 +203,9 @@ describe("a priority's own session holds its status, as the person does", () => 
     for (const status of ["set_aside", "merged", "quiet"]) expect(pathStatus({ status }, complete, { sessionRun: true })).toBeNull();
     // Not session-run: never evaluating.
     expect(pathStatus(active, complete)).not.toBe("evaluating");
+    // Its owner left priority sessions while it was evaluating: the plain rule, as an active one.
+    expect(pathStatus(evaluating, worse)).toBe("active");
+    expect(pathStatus(evaluating, complete)).toBe("done");
   });
 
   test("personHeld: a done its session set is held; an active one is not", () => {
