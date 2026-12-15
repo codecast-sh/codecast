@@ -16965,6 +16965,7 @@ trigger
         precheck_mode: t.precheck ? triggerPrecheckMode(t.precheck_mode) : null,
         last_precheck_skip_at: t.last_precheck_skip_at ?? null,
         last_precheck_skip_reason: t.last_precheck_skip_reason ?? null,
+        last_precheck_skip_errored: t.last_precheck_skip_errored ?? false,
       });
       return;
     }
@@ -16978,7 +16979,7 @@ trigger
       if (t.last_run_source === "manual") console.log(fmt.muted("The last run was manual, so the precheck did not run."));
       if (t.last_precheck_skip_at) {
         console.log(
-          `${c.yellow}skipped${c.reset} ${formatMs(Date.now() - t.last_precheck_skip_at)} ago: ` +
+          `${t.last_precheck_skip_errored ? `${c.red}failed` : `${c.yellow}skipped`}${c.reset} ${formatMs(Date.now() - t.last_precheck_skip_at)} ago: ` +
             `${t.last_precheck_skip_reason || "the precheck refused the run"}`,
         );
       }
@@ -16991,7 +16992,7 @@ trigger
         console.log(fmt.muted(`Last run ${formatMs(Date.now() - t.last_run_at)} ago; its session has not synced yet.`));
         if (t.last_run_summary) console.log(t.last_run_summary);
       } else if (t.last_precheck_skip_at) {
-        console.log(fmt.muted("No agent has run yet: the precheck skipped every firing so far."));
+        console.log(fmt.muted("No agent has run yet: the precheck has not let a firing through."));
       } else {
         console.log(fmt.muted("No run history yet."));
       }
