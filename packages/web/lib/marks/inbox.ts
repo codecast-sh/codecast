@@ -54,6 +54,7 @@ export const inboxMarks: MarkDef[] = inbox([
   { id: "inbox.comments", name: "Comment threads", meaning: "Open comment threads on it" },
 
   { id: "inbox.priority_rank", name: "Priority rank", meaning: "Which of your priorities it serves, by rank" },
+  { id: "inbox.priority_own", name: "Runs the priority", meaning: "The session that plans and runs this priority" },
   { id: "inbox.priority_workspace", name: "Other workspace", meaning: "That priority lives in another workspace", oneGlyph: true },
 
   // The triage view's lanes and, in Needs you, what the person is asked to do.
