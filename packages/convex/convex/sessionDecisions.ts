@@ -42,13 +42,13 @@ import { ciEditStamp } from "./lib/ciApproval";
 import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
 import { pendingQueueDecisions, syncDecisionInbox, viewerPark } from "./lib/decisionInbox";
 import { withParks } from "./lib/decisionParkView";
+import { cliRowShape } from "./lib/decisionCliRow";
 import { settleDecisionWaiting } from "./lib/decisionRing";
 import { answerLabel, normalizeVerdict, verdictOfRow, type Verdict } from "./lib/decisionVerdict";
 import { areaHandoff, noticeAreaOwner, ownPersonAnswers, routeByArea } from "./decisionRouting";
 import { settleAreasCard } from "./decisionAreas";
 import { settleFolderMoveCard } from "./lib/folderMove";
 export { syncDecisionInbox };
-import { artifactUrl } from "./lib/artifactRules";
 import { humanStarterUser, listSessionOwnerIds, listSessionPartyIds, sessionOwnerRow } from "./sessionOwners";
 import { overlayViewerTriage } from "./lib/viewerTriage";
 import { buildLadder, workspaceAdmins, type Hop } from "./lib/roleLadder";
@@ -71,7 +71,7 @@ import { settlePersonWaitCard } from "./lib/personWait";
 import { currentDecisions, decisionSuperseded, newLineMemo, type LineMemo } from "./lib/superseded";
 import { endRunFields } from "./lib/runEnd";
 import { escalateIfWaitedOn } from "./lib/cardWaiters";
-import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, readState, rereadOnEdit } from "./lib/cardReaders";
+import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, rereadOnEdit } from "./lib/cardReaders";
 import { deliverCard } from "./decisionReaders";
 import { CARD_GATE_NODE_ID, validateChangeCard, type ChangeCard } from "@codecast/shared/contracts/changeCard";
 import { approvalCardRefusal, approvalStampFor, settleCardApproval } from "./lib/changeApprovalRows";
@@ -1716,48 +1716,6 @@ export const withdrawNamed = internalMutation({
     return out;
   },
 });
-
-// The CLI's row shape for `cast decide ls` and the ladder listings.
-function cliRowShape(r: DecisionRow, conversation?: any) {
-  return {
-    id: r._id,
-    short_id: r.short_id,
-    question: r.question,
-    kind: r.kind ?? "single",
-    category: r.category,
-    // An option page (the-line.md L6) prints as a url; the slug stays for edits.
-    options: r.options.map((o) => (o.page_slug ? { ...o, page_url: artifactUrl(o.page_slug) } : o)),
-    form: r.form,
-    blocking: r.blocking,
-    default_option: r.default_option,
-    impact: r.impact,
-    impact_reason: r.impact_reason,
-    task_id: r.task_id,
-    station: r.station,
-    // The run whose gate posted the card, which a resume does not clear (the run's own gate_decision_id it does):
-    // a flow reads a task's own gate cards by it, as Land's personAuthorized does.
-    workflow_run_id: r.workflow_run_id,
-    stack_id: r.stack_id,
-    // The card's page, which `cast decide show` prints (sd-5588's was invisible there).
-    report_slug: r.report_slug,
-    report_url: r.report_slug ? artifactUrl(r.report_slug) : undefined,
-    read: readState(r),
-    holder: r.holder,
-    hops: r.hops,
-    answered_by: r.answered_by,
-    answer_json: r.answer_json,
-    created_at: r.created_at,
-    updated_at: r.updated_at,
-    resolved_at: r.resolved_at,
-    // How far the session has run past an open ask — the staleness signal
-    // the CLI prints so the poster can cancel questions the work outgrew.
-    messages_since:
-      conversation && r.status === "pending" && r.asked_message_count !== undefined
-        ? Math.max(0, conversation.message_count - r.asked_message_count)
-        : undefined,
-    ...resolvedSummary(r),
-  };
-}
 
 // `cast decide ls`: what this session has asked, newest first, so an agent can
 // find the id to edit or cancel and read how an earlier ask was answered.
