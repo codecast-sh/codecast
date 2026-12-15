@@ -23,8 +23,9 @@ import { useInboxStore, useMyUserId } from "../../store/inboxStore";
 import { callTitle } from "../../lib/calls/roomLabels";
 import { fmtClock } from "../triggerCadence";
 import type { WorkspaceKey } from "../../lib/workspaceScope";
-import { buildFollowThrough, placeLine, placeOf, standingOf, type FollowCall, type FollowItem, type FollowStage } from "../../lib/calls/followThrough";
-import { usePassReadTo, usePriorities } from "../../hooks/usePriorities";
+import { buildFollowThrough, placeLine, placeOf, standingOf, type CallsWaiting, type FollowCall, type FollowItem, type FollowStage } from "../../lib/calls/followThrough";
+import { useCallsWaiting, usePriorities } from "../../hooks/usePriorities";
+import { useNowWhen } from "../../hooks/useCoarseNow";
 import { firstName } from "./speakers";
 import { makeCallTask, useOpenTask } from "./CallTasks";
 
@@ -203,6 +204,10 @@ function CallBlock({ fc, filter }: { fc: FollowCall; filter: Group | null }) {
   );
 }
 
+/** Which waits are still running at `t`. */
+const waitsAt = (waiting: CallsWaiting, t: number) =>
+  Object.entries(waiting).flatMap(([call, people]) => Object.entries(people).filter(([, until]) => until > t).map(([who]) => `${call}:${who}`)).join(",");
+
 export function CallFollowThrough({ calls, fallback }: { calls: any[]; fallback: ReactNode }) {
   const workspace = useActiveWorkspaceKey();
   const me = useMyUserId();
@@ -221,11 +226,13 @@ export function CallFollowThrough({ calls, fallback }: { calls: any[]; fallback:
       (c) => c.status !== "live" && !isRecRoomKey(c.room_key) && (c.started_at ?? 0) >= since && `team:${c.team_id}` === workspace,
     );
   }, [calls, workspace]);
-  const people = useMemo(() => recent.flatMap((c) => (c.participants ?? []).map((p: any) => String(p.id))), [recent]);
-  const readTo = usePassReadTo(workspace, people);
+  const callIds = useMemo(() => recent.map((c) => String(c._id)), [recent]);
+  const waiting = useCallsWaiting(workspace, callIds);
+  // A wait with a clock (a listener run that never showed up) ends on its own: re-read when one runs out.
+  const now = useNowWhen((t) => waitsAt(waiting, t), 30_000);
   const board = useMemo(
-    () => buildFollowThrough(recent, tasks, decisions, [...teamDocs, ...myDocs], priorities, readTo),
-    [recent, tasks, decisions, teamDocs, myDocs, priorities, readTo],
+    () => buildFollowThrough(recent, tasks, decisions, [...teamDocs, ...myDocs], priorities, waiting, now),
+    [recent, tasks, decisions, teamDocs, myDocs, priorities, waiting, now],
   );
 
   const totals = useMemo(() => {
