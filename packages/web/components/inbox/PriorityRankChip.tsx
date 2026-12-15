@@ -17,7 +17,7 @@ import { handicapText, rankTitle, workspaceMarkOf, type PriorityRankLabel } from
  * On a session card filed under one of the viewer's priorities: the
  * priority's target glyph when the card is the session that runs it, its rank
  * ("#2"; the title is in its card and its label), the handicap its workspace
- * carries this hour while Weighted is on ("#2 +1"), then that
+ * carries this hour, which a mod publishes ("#2 +1"), then that
  * workspace's icon when the priority is in another workspace than the active
  * one. It behaves as the `pri-N` pill does (priorities/PriorityRef): a mouse
  * hovers it for the priority's card and clicks through to its page; a finger

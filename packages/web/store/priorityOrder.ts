@@ -3,10 +3,9 @@
 // rankLabelOf); the Priorities view also sorts: each status section by the viewer's
 // priority a session serves, by its rank in whichever workspace holds it (the
 // active workspace's first on a tie), every other session after, in the
-// order it already had. With Weighted on (ui.inbox_priority_weighted), each
-// rank carries its workspace's handicap, which a mod publishes
-// (priorityHandicapsOf), and everything that orders or cuts by rank reads
-// rank + handicap. A leaf (no store imports)
+// order it already had. While the viewer's own enabled mod publishes
+// handicaps, each rank carries its workspace's handicap (publishedHandicaps),
+// and everything that orders or cuts by rank reads rank + handicap. A leaf (no store imports)
 // so the store and the panel share it without a cycle.
 import { priorityPositions, type PriorityRow } from "@codecast/shared/contracts/priorities";
 import { workspaceFeatureEnabled } from "@codecast/shared/contracts";
@@ -32,10 +31,10 @@ export type PriorityPlace = { rank: number; workspace: string | null; shortId: s
 /** A session's place, or null: no link, or no rank of the viewer's (a teammate's priority, one not active). */
 export type PriorityStanding = PriorityPlace | null;
 
-/** What a card's priority chip shows: the rank and title, the `pri-N` it opens, the other workspace it is in, and the ranks Weighted adds (0: none). null: no chip. */
+/** What a card's priority chip shows: the rank and title, the `pri-N` it opens, the other workspace it is in, and the ranks its workspace's handicap adds (0: none). null: no chip. */
 export type PriorityRankLabel = { rank: number; workspace: string | null; shortId: string; title: string; own: boolean; handicap?: number } | null;
 
-/** A place's rank as everything that orders or cuts by rank reads it: its rank plus its workspace's handicap while Weighted is on. */
+/** A place's rank as everything that orders or cuts by rank reads it: its rank plus its workspace's handicap, while a mod publishes one. */
 export function weightedRank(p: { rank: number; handicap?: number }): number {
   return p.rank + (p.handicap ?? 0);
 }
@@ -55,7 +54,7 @@ export type PriorityOrderState = {
   priorityRanks?: Record<string, PriorityRankEntry>;
   sessions?: Record<string, PriorityLinked | undefined>;
   currentUser?: { _id?: unknown } | null;
-  clientState?: { ui?: { active_team_id?: string | null; inbox_priority_weighted?: boolean } };
+  clientState?: { ui?: { active_team_id?: string | null } };
   /** What mods' local halves published, and the mods (whether each is on): the handicaps' source. */
   modState?: Record<string, ModStateRow | undefined>;
   mods?: Record<string, { enabled?: boolean } | undefined>;
@@ -64,7 +63,9 @@ export type PriorityOrderState = {
 /**
  * The handicaps the viewer's own enabled mod publishes, each rounded to whole
  * ranks (a chip shows "+2", and Top N cuts on the same number), by workspace
- * key; null when none does. The newest wins when two mods publish.
+ * key; null when none does. The newest wins when two mods publish. Every
+ * priority surface applies them: enabling the mod is the opt-in, and
+ * disabling it unweights them all.
  */
 export function publishedHandicaps(state: PriorityOrderState): Record<string, number> | null {
   const viewer = state.currentUser?._id ? String(state.currentUser._id) : null;
@@ -82,11 +83,6 @@ export function publishedHandicaps(state: PriorityOrderState): Record<string, nu
     if (typeof n === "number" && Number.isFinite(n)) out[ws] = Math.round(n);
   }
   return out;
-}
-
-/** The handicaps the order applies: the published ones while Weighted is on, else null. */
-export function priorityHandicapsOf(state: PriorityOrderState): Record<string, number> | null {
-  return state.clientState?.ui?.inbox_priority_weighted ? publishedHandicaps(state) : null;
 }
 
 /** Whether any workspace the viewer works in has priorities on: then every card's chip is fed and read. */
@@ -119,7 +115,7 @@ export function priorityPlaceReader(state: PriorityOrderState, { activeRowsLive 
   const viewer = state.currentUser?._id ? String(state.currentUser._id) : null;
   const active = activeWorkspaceKey(state.clientState?.ui?.active_team_id, viewer);
   const ranks = priorityRanks(state.priorities);
-  const handicaps = priorityHandicapsOf(state);
+  const handicaps = publishedHandicaps(state);
   // Only a non-zero handicap rides on the place, so an unweighted place reads as it always has.
   const handicapOf = (workspace: string) => (handicaps?.[workspace] ? { handicap: handicaps[workspace] } : null);
   return (s) => {
@@ -234,6 +230,6 @@ export function priorityOrderSig(s: PriorityOrderState): string {
     priorityRankEntriesSig(s.priorityRanks ?? EMPTY),
     String(s.currentUser?._id ?? ""),
     s.clientState?.ui?.active_team_id ?? "",
-    JSON.stringify(priorityHandicapsOf(s) ?? null),
+    JSON.stringify(publishedHandicaps(s) ?? null),
   ].join("|");
 }

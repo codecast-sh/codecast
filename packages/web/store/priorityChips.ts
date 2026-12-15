@@ -4,10 +4,10 @@
 // A leaf beside inboxStore: types only from there, so no import cycle.
 import type { InboxSession, ProjectFilterTerm } from "./inboxStore";
 import { isOpen } from "../lib/priorityFilters";
-import { priorityHandicapsOf, priorityRanks, sessionPriorityOf, type PriorityOrderState } from "./priorityOrder";
+import { publishedHandicaps, priorityRanks, sessionPriorityOf, type PriorityOrderState } from "./priorityOrder";
 import { PRIORITY_TOP_NS, priorityChipKey, priorityChipKeysOf, priorityTopNOfChipKey, projectAxisNoun } from "./workProjects";
 
-/** A session's rank among the viewer's own priorities in that priority's workspace (plus its handicap while Weighted is on), or null. */
+/** A session's rank among the viewer's own priorities in that priority's workspace (plus its workspace's handicap, while a mod publishes one), or null. */
 export type PriorityRankOf = (s: { _id: string }) => number | null;
 
 /** The rank resolver off a store snapshot. A session ranks when it is linked
@@ -23,7 +23,7 @@ export type PriorityRankOf = (s: { _id: string }) => number | null;
 export function priorityRankOfFromState(state: PriorityOrderState): PriorityRankOf {
   const viewer = state.currentUser?._id ? String(state.currentUser._id) : null;
   const ranks = priorityRanks(state.priorities);
-  const handicaps = priorityHandicapsOf(state);
+  const handicaps = publishedHandicaps(state);
   return (s) => {
     const link = sessionPriorityOf(state.sessions?.[s._id] ?? (s as Parameters<typeof sessionPriorityOf>[0]));
     const row = link ? state.priorities?.[link.priorityId] : undefined;
