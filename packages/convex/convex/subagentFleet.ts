@@ -49,6 +49,8 @@ export interface QueuedStart {
   ccAccount?: string;
   targetDeviceId?: string | null;
   definition?: AgentDefinitionSpec;
+  // Needs no checkout: started without a folder, it runs in the machine's home, a remote one included (a priority session).
+  homeOk?: boolean;
   callerUserId?: string;
   prompt?: string;
   // Who the brief is from, when that is not the caller: the person whose send
@@ -75,6 +77,7 @@ export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, c
     model: start.model,
     effort: start.effort,
     ccAccount: start.ccAccount,
+    homeOk: start.homeOk,
     createdAt: start.createdAt,
     targetDeviceId: start.targetDeviceId ?? null,
     definition: start.definition,

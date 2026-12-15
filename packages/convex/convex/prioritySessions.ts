@@ -162,6 +162,8 @@ export async function ensurePrioritySession(ctx: any, priorityId: Id<"priorities
     prompt: await briefFor(ctx, p, opts.origin, respawn, migrating, now),
     targetDeviceId: device,
     queueable: true,
+    // It needs no checkout, and its owner's always-on host is often a remote one.
+    homeOk: true,
     privacy: { team_id: ws?.type === "team" ? ws.teamId : undefined, ...PRIVATE_LOCK },
   });
   await ctx.db.patch(conversationId, { persistent: true });

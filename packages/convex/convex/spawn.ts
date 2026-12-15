@@ -157,6 +157,8 @@ export async function spawnSessionCore(
     // Who may read it, decided by the caller rather than the folder (a priority
     // session: its owner's alone, routed to its priority's team).
     privacy?: { team_id: Id<"teams"> | undefined; is_private: boolean; team_visibility?: "private"; auto_shared: undefined };
+    // Needs no checkout (a priority session): a remote machine starts it in its home folder (QueuedStart homeOk).
+    homeOk?: boolean;
     // A role starts it: under the session_owners feature, read on the NEW row
     // (it may land in another team than its spawner's), the account that
     // asked is the role's seat, not a person who wants it, so it gets no owner row.
@@ -260,6 +262,7 @@ export async function spawnSessionCore(
     createdAt: now,
     targetDeviceId: opts.targetDeviceId ?? null,
     definition: opts.definition,
+    ...(opts.homeOk ? { homeOk: true } : {}),
     // The cloud upgrade fires only when the spawner runs its own session
     // (runnerUserId === userId); a team agent box target keeps a plain start.
     callerUserId: String(userId),
