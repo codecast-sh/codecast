@@ -261,6 +261,9 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
 
   // lib/
   "lib/inputQuiet.ts:lastInputAt": { shared: "the person's last keystroke, one keyboard for every window; the sim types nothing, so it never moves" },
+  "lib/calls/liveCall.ts:probes": { shared: "how to tell a call is live, registered once at load by boot and the recorder; each probe reads state the sim keeps per window, and the sim reloads nothing" },
+  "lib/calls/liveCall.ts:watchers": NO_REACT,
+  "lib/chunkReloadGuard.ts:reloadAfterCall": { shared: "a reload waiting out a call after a stale-chunk crash; the sim loads no chunks, so it stays null" },
   "lib/externalEventOutcomes.ts:SESSION_COMMIT_KINDS": CONSTANT,
   "lib/hostedNotice.ts:ANSWER_WORDS": CONSTANT,
   "lib/settingsData.ts:TEAM_SCOPED_SETTINGS": CONSTANT,
