@@ -28,7 +28,8 @@ import { RANK_FILL } from "../../lib/priorities";
 import { PriorityMenu, PriorityRowActions, TitleInput } from "./controls";
 import { ClearFinished } from "./ItemActions";
 import { HEAD_ACTIONS } from "./hoverActions";
-import { KB_FOCUS } from "./glance";
+import { KB_FOCUS, ON_STAGE } from "./glance";
+import { useSidebarFocusIn } from "../../hooks/useSidebarFocusId";
 import { OwnerFace } from "./PrioritySections";
 import { rowFocusKey } from "../../lib/priorityNav";
 
@@ -88,6 +89,8 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
 }) {
   const { row } = model;
   const headFocus = focus === rowFocusKey(row.short_id) ? focus : undefined;
+  // The priority's own session open on the stage: its head is lit as the sidebar lights that session's row.
+  const lit = !!useSidebarFocusIn((id) => id === model.session?.id);
   const wide = layout === "wide";
   // Past: off the open list (an evaluating one is still open work, drawn as an active one with no rank).
   const past = !isOpenPriority(row);
@@ -129,7 +132,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
           rule toggles on this leaf, never on the row (above). */}
       <div aria-hidden data-row-spacer data-ruled={!compact || undefined} className="h-3 border-sol-border/50 [[data-priority]+[data-priority]>&[data-ruled]]:border-t" />
       {/* A phone-width list draws no day strip: its title takes the room, wrapping when it does not fit. */}
-      <div data-priority-head data-kb-focus={headFocus} className={cn("group/head relative grid items-center gap-x-2", headFocus && KB_FOCUS, face
+      <div data-priority-head data-kb-focus={headFocus} data-active={lit || undefined} className={cn("group/head relative grid items-center gap-x-2", headFocus && KB_FOCUS, lit && cn("-mx-1.5 -my-1 rounded-control px-1.5 py-1", ON_STAGE), face
         ? (wide ? "grid-cols-[20px_24px_minmax(0,1fr)_auto]" : mark ? "grid-cols-[16px_24px_minmax(0,1fr)_auto]" : "grid-cols-[16px_24px_minmax(0,1fr)]")
         : (wide ? "grid-cols-[20px_minmax(0,1fr)_auto]" : mark ? "grid-cols-[16px_minmax(0,1fr)_auto]" : "grid-cols-[16px_minmax(0,1fr)]"))}>
         <Rank row={row} drag={drag} layout={layout} />

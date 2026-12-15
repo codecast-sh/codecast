@@ -39,7 +39,7 @@ import { activeUnder, helpingOn, visibleItems } from "../../lib/priorityGlance";
 import { itemFocusKey, rowFocusKey } from "../../lib/priorityNav";
 import { usePriorityFolds } from "../../hooks/usePriorityFolds";
 import { useTabActive } from "../../hooks/usePagePresence";
-import { useRouter } from "next/navigation";
+import { useRouter, useShellPathname } from "next/navigation";
 import { usePriorityFocus } from "./usePriorityFocus";
 import { HelpingOnStrip } from "./HelpingOn";
 import { HiddenByFiltersText, PrioritiesToolbar } from "./PrioritiesToolbar";
@@ -51,7 +51,7 @@ import { PriorityBlock, type RankDrag } from "./PriorityBlock";
 import { usePriorityHandicaps } from "../../hooks/usePriorityHandicaps";
 import { DayCardHost } from "./parts";
 import { linkedSessionIds, usePriorityLiveStates, useRowModels } from "../../hooks/usePriorityModels";
-import { useSidebarFocusId } from "../../hooks/useSidebarFocusId";
+import { ShellPathCtx, useSidebarFocusId } from "../../hooks/useSidebarFocusId";
 
 const api = _api as any;
 
@@ -247,6 +247,8 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const todayIndex = days.indexOf(today);
   const ids = useMemo(() => linkedSessionIds(all), [all]);
   const live = usePriorityLiveStates(ids, now, "sidebar", useSidebarFocusId());
+  // The rows light the session the sidebar lights (useSidebarFocusIn) from the shell's path, read here once.
+  const shellPath = useShellPathname();
   const models = useRowModels(all, history, live, days);
   const peak = useMemo(() => Math.max(1, ...models.flatMap((m) => m.counts)), [models]);
   // Each row's open items by live state (the inbox's verdict laid over the server's): the item facet and Needs you first.
@@ -367,6 +369,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   };
   return (
     <PriorityFiltersProvider value={filtering}>
+      <ShellPathCtx.Provider value={shellPath}>
       <div ref={root} data-priorities data-layout={layout} data-group-by={sections.groupBy} data-compact={view.compact || undefined} className="[container-type:inline-size]">
         <PrioritiesToolbar
           controls={controls}
@@ -430,6 +433,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
           </>
         )}
       </div>
+      </ShellPathCtx.Provider>
     </PriorityFiltersProvider>
   );
 });
