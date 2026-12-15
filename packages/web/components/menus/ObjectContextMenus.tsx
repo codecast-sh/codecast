@@ -21,7 +21,6 @@ import {
   Moon,
   Pencil,
   Smile,
-  Smartphone,
   Pin,
   PinOff,
   X,
@@ -43,7 +42,7 @@ import { toast } from "sonner";
 import { isDimmed } from "@codecast/shared/contracts";
 import { CtxItem, CtxHeader, CtxLabel, CtxMenuClose, CtxSeparator, CtxSub, CtxSubTrigger, CtxSubContent } from "../ui/context-menu";
 import { useMenuTarget } from "../../lib/hoverTarget";
-import { serverErrorText } from "../../lib/errorCause";
+import { HandoffToDeviceItem } from "./HandoffToDeviceItem";
 import { SessionAccountLine } from "../conversation/SessionAccountLabel";
 import {
   PRIORITY_OPTIONS,
@@ -704,15 +703,7 @@ export function SessionMenuItems({
         </CtxSubContent>
       </CtxSub>
       {extra}
-      <CtxItem
-        icon={Smartphone}
-        onSelect={() => {
-          toast.success("Opens on your phone next time you open Codecast there");
-          useInboxStore.getState().handOffToPhone(id).catch((e: unknown) => toast.error(serverErrorText(e)));
-        }}
-      >
-        Handoff to Device
-      </CtxItem>
+      <HandoffToDeviceItem id={id} />
       <MoveToWorkspaceSubmenu session={session} />
       <SessionMoveToPriority session={session} />
       {canControlModel(session.agent_type, session.session_id, session.model) && (
