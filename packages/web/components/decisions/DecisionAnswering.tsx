@@ -204,10 +204,10 @@ export function DecisionAnswerRecord({ decision, a }: { decision: SessionDecisio
     <>
       <DecisionRecordedAnswer decision={decision} />
       {a.scope && <div className="mt-2 text-[12.5px] text-sol-text-muted" data-decision-approval-scope>{a.scope}{decision.gate_node_id !== CARD_GATE_NODE_ID ? ", not shipping it. Shipping asks again on its own card." : "."}</div>}
-      {a.answeredByLine && (
+      {(a.answeredByLine || decision.resolved_at) && (
         <div className="mt-2 flex items-center gap-1.5 flex-wrap text-[12px] text-sol-text-dim">
           {a.answeredByLine}
-          {decision.resolved_at && <span>· {settledAgo(decision.resolved_at, a.now)}</span>}
+          {decision.resolved_at && <span>{a.answeredByLine ? "· " : "Answered "}{settledAgo(decision.resolved_at, a.now)}</span>}
         </div>
       )}
     </>
