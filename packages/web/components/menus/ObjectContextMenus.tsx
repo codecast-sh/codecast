@@ -164,7 +164,8 @@ function MoveToPrioritySubmenu({
   /** The _id of the priority it is on. */
   current?: string | null;
   onPick: (shortId: string, title: string) => void;
-  onRemove?: () => void;
+  /** Takes it off the priority it is on, named by `title` (which may be done or asleep, so not in the list). */
+  onRemove?: { title: string; run: () => void };
 }) {
   if (groups.length === 0) return null;
   return (
@@ -189,7 +190,7 @@ function MoveToPrioritySubmenu({
         {onRemove && (
           <>
             <CtxSeparator />
-            <CtxItem icon={X} onSelect={onRemove}>Not this priority</CtxItem>
+            <CtxItem icon={X} onSelect={onRemove.run}><span className="truncate">Take off {onRemove.title}</span></CtxItem>
           </>
         )}
       </CtxSubContent>
@@ -224,7 +225,7 @@ function TaskMoveToPriority({ tasks, label }: { tasks: TaskItem[]; label: string
   );
 }
 
-/** A session's "Move to priority": any of the viewer's open priorities; "Not this priority" when it is on one of theirs. */
+/** A session's "Move to priority": any of the viewer's open priorities; "Take off <title>" when it is on one of theirs, open or not. */
 function SessionMoveToPriority({ session }: { session: InboxSession }) {
   const { groups, rows } = React.useMemo(() => priorityTargetsNow(), []);
   const on = session.priority_id ? rows.find((r) => String(r._id) === String(session.priority_id) && r.mine) ?? null : null;
@@ -236,9 +237,12 @@ function SessionMoveToPriority({ session }: { session: InboxSession }) {
         PRIORITY_WRITES.moveSession(session._id, on?.short_id ?? "", to);
         toast.success(`Moved to ${title}`);
       }}
-      onRemove={on ? () => {
-        PRIORITY_WRITES.sessionNotThis(session._id, on.short_id);
-        toast.success(`Took it off ${on.title}`);
+      onRemove={on ? {
+        title: on.title,
+        run: () => {
+          PRIORITY_WRITES.sessionNotThis(session._id, on.short_id);
+          toast.success(`Took it off ${on.title}`);
+        },
       } : undefined}
     />
   );
