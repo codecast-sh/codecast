@@ -19,7 +19,7 @@ import {
 import { defaultMachineId, intendedMachineId, listedMachines, projectOfPath, savedDefaultProject } from '@codecast/web/lib/machinePicker';
 import { firstServableProject, machineLacksProject, projectPathOnPick, routeProjectPick } from '@codecast/web/lib/sessionMachines';
 import { ModelEffortSheet } from '@/components/ModelEffortSheet';
-import { claudeProfilesWithLooks, launchClaudeProfilePick, launchableClaudeProfiles, type ClaudeProfileLooks } from '@codecast/shared/contracts/claudeProfileLook';
+import { claudeProfilesWithLooks, claudeProfileRowsOffered, launchClaudeProfilePick, type ClaudeProfileLooks } from '@codecast/shared/contracts/claudeProfileLook';
 import { OptionSheet } from '@/components/OptionSheet';
 import { appAlert, showActionSheet } from '@/lib/popups';
 import { SettingsSwitch } from '@/components/settings/SettingsUI';
@@ -404,7 +404,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     };
   }, [modelCfg, inventoryIds]);
   // What the machine can start decides what shows: a profile it lacks reads as the default account.
-  const profileMachine = agentId === "claude" && launchableClaudeProfiles(selectedDevice).length > 0 ? selectedDevice : null;
+  const profileMachine = agentId === "claude" && claudeProfileRowsOffered(selectedDevice, false) ? selectedDevice : null;
   const profilePick = launchClaudeProfilePick(profileMachine, claudePick.profile, claudePick.model);
   // A profile runs on the machine whose profiles were offered, so that one is the pick; its model is the profile's own id.
   const profileStamps = profilePick.profile ? { claude_profile: profilePick.profile, model: profilePick.model ?? undefined, target_device_id: selectedDeviceId ?? undefined } : {};

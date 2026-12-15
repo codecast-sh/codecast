@@ -118,6 +118,23 @@ export function launchableClaudeProfiles(device: { claude_profiles?: Pick<Device
   return report?.can_launch ? report.profiles.slice(0, MAX_CLAUDE_PROVIDER_PROFILES) : [];
 }
 
+/**
+ * Whether a picker offers profile rows for a session on this machine, the one
+ * answer web and phone both ask. A new session (`existing` false) rides its
+ * create, which any daemon that can launch a profile follows. A session already
+ * on the server is changed by a relaunch, and only a daemon that reads the
+ * session's profile at every launch (`live_profile`) follows that: an older one
+ * would ignore the pick, so the rows are not shown. The server refuses the same
+ * change as a backstop.
+ */
+export function claudeProfileRowsOffered(
+  device: { claude_profiles?: Pick<DeviceClaudeProfileInventory, "profiles" | "can_launch" | "live_profile"> | null } | null | undefined,
+  existing: boolean,
+): boolean {
+  if (launchableClaudeProfiles(device).length === 0) return false;
+  return !existing || device?.claude_profiles?.live_profile === true;
+}
+
 /** A profile row on a machine, with the look resolved, in the machine's order. */
 export function claudeProfilesWithLooks(
   device: { claude_profiles?: Pick<DeviceClaudeProfileInventory, "profiles" | "can_launch"> | null; claude_profile_looks?: ClaudeProfileLooks | null } | null | undefined,
