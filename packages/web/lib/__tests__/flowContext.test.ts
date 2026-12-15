@@ -63,6 +63,17 @@ describe("flowContext", () => {
     expect(ctx.stations.find((s) => s.id === "land__read")?.asks).toBeUndefined();
   });
 
+  test("the station a run waits at in the lease line carries the run's place", () => {
+    const graph = { nodes: [{ id: "land__read", label: "Read", type: "command" }, { id: "land__merge", label: "Merge", type: "command" }] };
+    const waiting = { _id: "r3", status: "running", current_node_id: "land__merge", lease_place: { holds: true, since: 3000 }, node_statuses: [
+      { node_id: "land__read", status: "completed", ...t(0, 1) },
+      { node_id: "land__merge", status: "running", started_at: 2000 },
+    ] };
+    const ctx = flowContext(waiting, graph);
+    expect(ctx.stations.find((s) => s.id === "land__merge")?.lease).toEqual({ holds: true, since: 3000 });
+    expect(ctx.stations.find((s) => s.id === "land__read")?.lease).toBeUndefined();
+  });
+
   test("a run whose line dropped its station reads its own history, with the gate where it stands", () => {
     const newGraph = { nodes: [{ id: "land", label: "Land", type: "agent" }, { id: "deploy", label: "Deploy", type: "command" }] };
     const ctx = flowContext(run, newGraph, { decisionId: "sd-4198" });

@@ -4,6 +4,7 @@
 // conversation card. Pure, so the ordering and the counts have one home.
 
 import { failedBeforeOutsideMerge, outsideMergeLine } from "@codecast/shared/contracts/stationOutcome";
+import { stationLeasePlace, type LeasePlace } from "@codecast/shared/contracts/leasePlace";
 import { stripMarkdown } from "./notificationText";
 
 export type RunNodeStatus = "pending" | "running" | "completed" | "failed";
@@ -53,6 +54,8 @@ export type RunNodeRow = {
   /** How many times this stay asked the station, when the run asked it again in place (a wait that ran out); its
    *  times count from the first ask. */
   asks?: number;
+  /** Where the run stands in its repository's lease line, on the station running now (the run row's lease_place). */
+  lease?: LeasePlace;
   /** A segment's way out the run took and went on from (a card answered Revise): the route, not a failure. Its
    *  status reads completed; the runner writes such an exit failed so the composing flow can route on it. */
   route?: true;
@@ -132,6 +135,7 @@ export function runNodeRows(run: any, workflow?: any | null): RunNodeRow[] {
       phase: ns?.phase,
       ...(ns?.visits ? { visits: ns.visits } : {}),
       ...(ns?.asks ? { asks: ns.asks } : {}),
+      ...(stationLeasePlace(run, id, status) ? { lease: run.lease_place } : {}),
     });
   };
   for (const n of graph) push(n.id, n.label, n.type);

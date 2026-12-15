@@ -9255,6 +9255,10 @@ export default defineSchema({
     // wrote it and its words, the runner's account, and the attempt (runAttempt). Valid only in that attempt; every
     // resume, reask and land-again drops it.
     merge_cleared: v.optional(v.object({ at: v.number(), node_id: v.string(), why: v.string(), by: v.id("users"), attempt: v.number() })),
+    // Where the run stands in its repository's lease line (repoLeases.ts): holding it since `since`, or `position` in
+    // line (the holder 1st) since it joined. Written from the run's own takes only when it changes; cleared when the
+    // run leaves the line. The run page and the phone read it from the synced row, never from repoLeases.runPlace.
+    lease_place: v.optional(v.object({ holds: v.boolean(), since: v.number(), position: v.optional(v.number()) })),
     // The CI station's verdict as it reported it from its own running node (orgLineMerge.recordCiVerdict): green or
     // not on which pull-request head, in which attempt. A clearance to land needs a green one on the head it merges.
     // `ci_changed`: the pull request edits CI's own config, so a clearance also needs a person's approval that holds for

@@ -20,6 +20,7 @@ import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/accessKeys";
 // the transaction of an ask every waiter repeats every 5s.
 import { findDeployTeam, repositoryArg, resolveTeamForRepository, teamFor, teamKey } from "./lib/repoTeam";
 import { RED_MAIN_LABEL } from "@codecast/shared/contracts/mainRed";
+import { sameLeasePlace } from "@codecast/shared/contracts/leasePlace";
 
 /** How long a lease holds without a renewal: a holder renews every minute, so a dead one frees it within this. */
 export const LEASE_MS = 10 * 60_000;
@@ -91,15 +92,29 @@ export async function leaseCore(
   const mine = !!row && !!row.token && row.token === args.token;
   const line = keptLine(row, now);
   const note = args.note ? args.note.slice(0, NOTE_MAX) : undefined;
+  // Waiters that left the kept line (away past WAITER_KEEP_MS) are dropped whenever a write stores it, and their runs
+  // stop saying they wait: all but a run still in the line or asking again now, whose own place this call writes.
+  const stays = line;
+  const dropStale = async () => {
+    for (const w of (row?.waiters ?? []) as Waiter[]) {
+      if (w.run_id !== args.run_id && !stays.some((l) => l.run_id === w.run_id)) await setRunPlace(ctx, w.run_id, undefined, false);
+    }
+  };
   if (args.op === "release") {
     // A holder giving back a lease that already ran out (its machine slept past it) held it until it lapsed, as the
     // history read says (leaseHistoryCore), not until it woke.
-    if (mine) await (row.expires_at <= now ? endGrant(ctx, repository, args.token, row.expires_at, "lapsed") : endGrant(ctx, repository, args.token, now, "released"));
-    if (mine) await (line.length ? ctx.db.patch(row._id, { token: "", expires_at: now, waiters: line }) : ctx.db.delete(row._id));
+    if (mine) {
+      await (row.expires_at <= now ? endGrant(ctx, repository, args.token, row.expires_at, "lapsed") : endGrant(ctx, repository, args.token, now, "released"));
+      await (line.length ? ctx.db.patch(row._id, { token: "", expires_at: now, waiters: line }) : ctx.db.delete(row._id));
+      await setRunPlace(ctx, row.holder_run_id ?? args.run_id, undefined, true);
+      await dropStale();
+    }
     // A waiter that gives up leaves the line.
     else if (line.some((w) => w.token === args.token)) {
       const left = line.filter((w) => w.token !== args.token);
       await ctx.db.patch(row._id, { waiters: left.length ? left : undefined });
+      await setRunPlace(ctx, line.find((w) => w.token === args.token)?.run_id ?? args.run_id, undefined, false);
+      await dropStale();
     }
     return { released: mine };
   }
@@ -122,6 +137,8 @@ export async function leaseCore(
   if (mine) {
     // A take starts the holder's progress afresh (a patch's undefined clears the stale word); a renewal updates it.
     await ctx.db.patch(row._id, { expires_at, ...(args.op === "take" ? { progress_at: said?.progress_at, doing: said?.doing } : said ?? {}) });
+    // A holder from before runs kept their place gets it on its next renewal; one that has it writes nothing.
+    await setRunPlace(ctx, args.run_id, { holds: true, since: row.acquired_at });
     return { held: true, expires_at };
   }
   const placed = line.find((w) => w.token === args.token);
@@ -139,10 +156,16 @@ export async function leaseCore(
   // Only present waiters stand in front: an absent one keeps its place, and is next once it asks again.
   const ahead = presentAhead(queued, at, now);
   if (live || ahead > 0) {
-    if (!placed || now - placed.seen_at >= WAITER_REFRESH_MS || (note !== undefined && note !== placed.note)) await ctx.db.patch(row._id, { waiters: queued });
+    const position = ahead + (live ? 2 : 1);
+    // The waiter's own refresh carries its place to its run, written only when it moved (sameLeasePlace in setRunPlace).
+    if (!placed || now - placed.seen_at >= WAITER_REFRESH_MS || (note !== undefined && note !== placed.note)) {
+      await ctx.db.patch(row._id, { waiters: queued });
+      await setRunPlace(ctx, queued[at].run_id, { holds: false, since: queued[at].since, position });
+      await dropStale();
+    }
     const first = queued.find((w) => isPresent(w, now))!;
     const front = live ? { holder: row.holder, since: row.acquired_at } : { holder: `${first.holder} (next in line)`, since: first.since };
-    return { held: false, ...front, expires_at: row.expires_at, position: ahead + (live ? 2 : 1) };
+    return { held: false, ...front, expires_at: row.expires_at, position };
   }
   // Absent waiters ahead of the taker keep their places.
   const rest = queued.filter((_, i) => i !== at);
@@ -157,7 +180,30 @@ export async function leaseCore(
   // A patch's undefined clears the field: the last holder's team, run, progress and note, and a line that is now empty.
   if (row) await ctx.db.patch(row._id, { note: undefined, ...lease, team_id: teamId, holder_run_id: args.run_id, waiters: stored(rest), progress_at: undefined, doing: undefined });
   else await ctx.db.insert("repo_leases", { ...lease, ...(teamId ? { team_id: teamId } : {}), ...(args.run_id ? { holder_run_id: args.run_id } : {}) });
+  // The taker's run holds it from now. A lapsed holder's run that never released stops saying it holds the lease.
+  const lapsed = row?.holder_run_id && row.holder_run_id !== args.run_id ? row.holder_run_id : undefined;
+  await setRunPlace(ctx, args.run_id, { holds: true, since: now });
+  await setRunPlace(ctx, lapsed, undefined, true);
+  await dropStale();
   return { held: true, expires_at };
+}
+
+/** What a run row keeps of its place (workflow_runs.lease_place): the line's length is left out, since it changes for
+ *  every waiter whenever anyone joins and would multiply the writes; position and since change only when the run moves. */
+type RowPlace = { holds: boolean; since: number; position?: number };
+
+/**
+ * Writes a run's place onto its row, only when it differs from what the row holds: every waiter refreshes every
+ * WAITER_REFRESH_MS, and a run that did not move writes nothing. `place` undefined clears it; `holding` then clears
+ * only a place of that kind, so a run that left as a holder never loses the waiter's place it took since, nor the reverse.
+ */
+async function setRunPlace(ctx: any, runId: string | undefined, place: RowPlace | undefined, holding?: boolean): Promise<void> {
+  if (!runId) return;
+  const id = ctx.db.normalizeId("workflow_runs", runId);
+  const run = id ? await ctx.db.get(id) : null;
+  if (!run || sameLeasePlace(run.lease_place, place)) return;
+  if (!place && holding !== undefined && run.lease_place?.holds !== holding) return;
+  await ctx.db.patch(id, { lease_place: place });
 }
 
 /** Where a run stands in a repository's lease line: holding it since `since`, or `position` of `of` (the holder 1st)
@@ -336,6 +382,12 @@ export async function placeRunCore(ctx: any, args: { repository: string; run_id:
   const to = later < 0 ? without.length : later;
   const moved = [...without.slice(0, to), { ...entry, since: args.since }, ...without.slice(to)];
   const dry = args.dry !== false;
-  if (!dry) await ctx.db.patch(row._id, { waiters: moved });
+  if (!dry) {
+    await ctx.db.patch(row._id, { waiters: moved });
+    // The restored run's page shows its new place now, not at its next refresh (which an absent run may not make for
+    // minutes). Runs it moved ahead of are one place further back until their own next refresh, within WAITER_REFRESH_MS.
+    const live = !!row.token && row.expires_at > now;
+    await setRunPlace(ctx, args.run_id, { holds: false, since: args.since, position: presentAhead(moved, to, now) + (live ? 2 : 1) });
+  }
   return { dry, repository, run_id: args.run_id, from: from + 1, to: to + 1, of: moved.length, since: args.since };
 }

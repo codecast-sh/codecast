@@ -18,6 +18,7 @@ import { formatRunDuration, outputFacts, scriptLine } from "../lib/workflowRun";
 import { useCoarseNow } from "../hooks/useCoarseNow";
 import { useInboxStore } from "../store/inboxStore";
 import { runHref } from "../lib/decisionLinks";
+import { LeasePlaceText } from "./LeasePlaceText";
 import { useTaskRuns } from "../hooks/useSyncRuns";
 
 const MARK: Record<StationState, { icon: React.ComponentType<{ className?: string }>; color: string; ring: string }> = {
@@ -209,6 +210,7 @@ function StationChip({ s, name, here, onPeek }: { s: FlowStation; name?: string;
       {name ?? s.label}
       {s.visits && <span className="tabular-nums text-sol-text-dim" title={`Ran ${s.visits} times`}>×{s.visits}</span>}
       {s.asks && <span className="tabular-nums text-sol-text-dim" title={`Asked ${s.asks} times in place; its time counts from the first ask`}>asked {s.asks}</span>}
+      {s.lease && <LeasePlaceText place={s.lease} className="tabular-nums text-sol-cyan/80" />}
     </>
   );
   const cls = `inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border whitespace-nowrap hover:bg-sol-bg-alt hover:text-sol-text ${tone}`;

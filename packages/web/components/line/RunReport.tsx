@@ -12,6 +12,7 @@ import { causeRunEntries, runOutcome, shortDay, type OutcomeTone, type ReportPha
 import { cn } from "../../lib/utils";
 import { runHref } from "../../lib/decisionLinks";
 import { optionIsShip } from "@codecast/shared/contracts/shipAnswer";
+import { LeasePlaceText } from "../LeasePlaceText";
 
 const TONE: Record<OutcomeTone, string> = {
   shipped: "text-sol-green",
@@ -135,6 +136,7 @@ function StepRow({ step: s }: { step: ReportStep }) {
       {s.note && <span className="min-w-0 truncate text-meta text-sol-text-dim" data-step-note>{s.note}</span>}
       {s.visits && <span className="shrink-0 tabular-nums text-meta text-sol-text-dim" title="Times the run entered this step; the result is the last one's" data-step-visits={s.visits}>{s.visits} visits</span>}
       {s.asks && <span className="shrink-0 tabular-nums text-meta text-sol-text-dim" title="Times this step asked again in place after its wait ran out; its time counts from the first ask" data-step-asks={s.asks}>asked {s.asks} times</span>}
+      {s.lease && <LeasePlaceText place={s.lease} className="shrink-0 tabular-nums text-meta text-sol-cyan/80" />}
     </li>
   );
 }

@@ -14,7 +14,7 @@ import { awaySendsOf, failedDeploysOf, stuckTargetsOf } from "@codecast/shared/c
 import { sessionEndWords } from "@codecast/shared/contracts/sessionEnd";
 import { failedBeforeOutsideMerge, isCarriedOutcome, outsideMergeLine, type OutsideMergeRun } from "@codecast/shared/contracts/stationOutcome";
 import { runFlow } from "../taskShow.js";
-import { ordinal } from "@codecast/shared/contracts";
+import { leasePlaceWords, type LeasePlace } from "@codecast/shared/contracts/leasePlace";
 
 export interface RunNode {
   node_id: string;
@@ -119,26 +119,9 @@ export function gateAnswers(edges: ReadonlyArray<{ from: string; label?: string 
   return out;
 }
 
-/** Where a run stands in its repository's lease line (repoLeases.runPlace): holding it, or `position` of `of` with the holder 1st. */
-export interface RunLeasePlace {
-  holds: boolean;
-  since: number;
-  position?: number;
-  of?: number;
-}
-
-/** "6th of 34 in line since 13:24" or "holds the lease since 15:40", in local time, with the day when it is not today. */
-export function leasePlaceWords(place: RunLeasePlace, now: number = Date.now()): string {
-  const d = new Date(place.since);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  const at = d.toDateString() === new Date(now).toDateString() ? time : `${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`;
-  return place.holds ? `holds the lease since ${at}` : `${ordinal(place.position ?? 1)} of ${place.of ?? place.position ?? 1} in line since ${at}`;
-}
-
 /** `cast workflow show`: the run, then each station it reached in order, with its session, time and outcome. `place`
  *  is the run's place in its repository's lease line, shown on the station running now. */
-export function formatRunDetail(run: RunListRow, labels: Map<string, string> = new Map(), now: number = Date.now(), answers: Map<string, Map<string, string>> = new Map(), place: RunLeasePlace | null = null): string {
+export function formatRunDetail(run: RunListRow, labels: Map<string, string> = new Map(), now: number = Date.now(), answers: Map<string, Map<string, string>> = new Map(), place: LeasePlace | null = null): string {
   const flow = runFlow(run);
   const bound = run.task_short_id ?? run.plan_short_id;
   const lines = [`${c.bold}${flow}${c.reset}${bound ? ` ${bound}` : ""}  ${run.status}  ${fmt.muted(run._id)}`];

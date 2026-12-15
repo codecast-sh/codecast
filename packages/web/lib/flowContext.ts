@@ -31,6 +31,8 @@ export type FlowStation = {
   visits?: number;
   /** How many times this stay asked it, when the run asked it again in place (a wait that ran out); its time counts from the first. */
   asks?: number;
+  /** Where the run stands in its repository's lease line, on the station running now. */
+  lease?: RunNodeRow["lease"];
   /** A fan-out's shared name and this station's part of it, when its label reads `group:member` (`extract:chunk-1`). */
   group?: string;
   member?: string;
@@ -196,6 +198,7 @@ export function flowContext(
       ...(r.outcome && r.outcome !== "success" && r.outcome !== "failure" ? { outcome: r.outcome } : {}),
       ...((visitsOf.get(r.id) ?? 1) > 1 ? { visits: visitsOf.get(r.id) } : {}),
       ...((r.asks ?? 0) > 1 ? { asks: r.asks } : {}),
+      ...(r.lease ? { lease: r.lease } : {}),
     });
   }
   // What happened leads, in the order it ran; what has not happened folds: a station not reached that the graph lists

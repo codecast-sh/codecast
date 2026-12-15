@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { fetchRuns, formatRunDetail, gateAnswers, leasePlaceWords, restartHint, runByRef, slimRun, stopWords, type RunListRow } from "./runsCli.js";
+import { fetchRuns, formatRunDetail, gateAnswers, restartHint, runByRef, slimRun, stopWords, type RunListRow } from "./runsCli.js";
+import { leasePlaceWords } from "@codecast/shared/contracts/leasePlace";
 
 const SITE = "https://x.test";
 const deps = { getCliEndpoint: () => ({ siteUrl: SITE, apiToken: "t" }), detectCurrentSessionId: () => null } as any;
