@@ -18,7 +18,7 @@ const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "prioritie
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "team-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -107,6 +107,23 @@ await test("inbox-heartbeat", "a heartbeat on a drawn session re-renders nothing
   await setup("inbox-heartbeat");
   for (const r of await twice()) {
     expect({ ...pick(r, ["storeWrites", "commits", "domMutations", "layoutReads"]), rendered: r.detail.rendered, storeKeys: r.detail.storeKeys }).toEqual({ storeKeys: ["sessions", "sessionsProjection"], storeWrites: 1, commits: 0, domMutations: 0, layoutReads: 0, rendered: [] });
+  }
+});
+
+// ct-111992: with the inbox on the team, every teammate's heartbeat pushes the
+// team liveness overlay. The push carries the row that moved, not the board
+// (1,200 rows, 990 KB a beat before, which the open page decoded 200-750 ms
+// each time), and the open conversation renders nothing.
+await test("team-heartbeat", "a teammate's heartbeat pushes one row and re-renders nothing in an open conversation", async () => {
+  await setup("team-heartbeat");
+  for (const r of await twice()) {
+    // Layout reads follow the open transcript's interval timers (the 1 s size
+    // reconciler), as in the append case, so they are compared, not asserted.
+    expect({ ...pick(r, ["pushRows", "storeWrites", "commits", "domMutations", "convexQueries", "convexSubscribes"]), rendered: r.detail.rendered, storeKeys: r.detail.storeKeys }).toEqual({
+      pushRows: 1, storeKeys: ["sessions", "sessionsProjection"], storeWrites: 1, convexQueries: 0, convexSubscribes: 0,
+      // The feeder alone: its subscription's push, then the rebuilt board.
+      commits: 2, rendered: ["TeamFeeder x2"], domMutations: 0,
+    });
   }
 });
 

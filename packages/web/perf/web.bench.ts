@@ -34,6 +34,9 @@ const WORKLOAD: Record<string, string> = {
   "load an inbox of 5000 sessions": "inbox-load",
   // One drawn session's heartbeat through the liveness overlay.
   "heartbeat in an inbox of 5000 sessions": "inbox-heartbeat",
+  // One teammate's heartbeat on a 1,200-row team board, beside an open
+  // conversation (ct-111992).
+  "teammate heartbeat beside an open conversation": "team-heartbeat",
   // A 1,560-line diff shown whole, highlighted, in a warm app.
   "open a long diff": "diff",
   // The command palette opening over a busy account's cache (32k sessions,
@@ -72,6 +75,7 @@ export default bench({
     "a message arrives in an open conversation": harnessCase(),
     "load an inbox of 5000 sessions": harnessCase(["cards"]),
     "heartbeat in an inbox of 5000 sessions": harnessCase(),
+    "teammate heartbeat beside an open conversation": harnessCase(["pushRows", "pushBytes"]),
     "open a long diff": harnessCase(["diffLines"]),
     "open the command palette": harnessCase(),
     "type into the command palette": harnessCase(),

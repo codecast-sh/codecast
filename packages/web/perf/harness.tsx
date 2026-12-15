@@ -19,7 +19,7 @@ import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "append" | "team-heartbeat" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -219,6 +219,13 @@ while (!useInboxStore.getState().draftsHydrated) await new Promise((r) => setTim
 // already open asks the server for nothing.
 let convexAsked: { subscribe: string[]; query: string[]; mutation: string[]; action: string[] } = { subscribe: [], query: [], mutation: [], action: [] };
 const openQueries = new Map<string, number>();
+// An answer is a value, or a function of the query's arguments (the split
+// wire form answers by whether `split` was asked); a function must return the
+// same object until the answer changes, as a client's cached result does.
+const answerOf = (name: string, args: unknown) => {
+  const a = server.answers.get(name);
+  return typeof a === "function" ? a(args ?? {}) : a;
+};
 const nameOf = (q: any) => { try { return getFunctionName(q); } catch { return String(q); } };
 const convex = {
   clearAuth() {},
@@ -241,10 +248,16 @@ const convex = {
           if (left > 0) openQueries.set(key, left); else openQueries.delete(key);
         };
       },
-      localQueryResult: () => server.answers.get(name), localQueryLogs: () => undefined, journal: () => undefined,
+      localQueryResult: () => answerOf(name, args), localQueryLogs: () => undefined, journal: () => undefined,
     };
   },
-  query: (q: any) => { convexAsked.query.push(nameOf(q)); return new Promise(() => {}); },
+  // A query only an answer function serves (one that answers by arguments)
+  // resolves; every other one-shot read stays unanswered.
+  query: (q: any, args?: unknown) => {
+    const name = nameOf(q);
+    convexAsked.query.push(name);
+    return typeof server.answers.get(name) === "function" ? Promise.resolve(answerOf(name, args)) : new Promise(() => {});
+  },
   mutation: (q: any) => { convexAsked.mutation.push(nameOf(q)); return Promise.resolve(null); },
   action: (q: any) => { convexAsked.action.push(nameOf(q)); return Promise.resolve(null); },
   connectionState: () => ({ isWebSocketConnected: true, hasInflightRequests: false, hasEverConnected: true, connectionCount: 1 }),
@@ -599,6 +612,90 @@ async function setupInboxHeartbeat(modern = false, owners = false): Promise<Benc
   };
 }
 
+// ct-111992: a conversation open while the inbox shows the team (rp-39291:
+// DOMWebSocket.onmessage held the main thread 200-750 ms every 2-3 s while the
+// viewer's own session sat idle). The team's liveness overlay
+// (conversations:teamSessionsLiveness) re-runs on every heartbeat of any
+// teammate's agent; this replays one such push into the real team feeder
+// (useSyncTeamInboxSessions) beside an open conversation over 5,000 cached
+// sessions. The answer is the real server's (splitInboxLiveness when the
+// feeder asks for the split form, packLivenessResult otherwise) over a board
+// of TEAM_BOARD rows, the size the reporter's team passed. Only one teammate's
+// heartbeat moved, so the push carries that row and the open page re-renders
+// nothing. `pushRows` counts the rows the push carried whole, the work the
+// client decodes per beat.
+const TEAM_BOARD = 1200;
+const TEAM_ID = `k97${"0".repeat(29)}`;
+async function setupTeamHeartbeat(): Promise<Bench> {
+  const { InboxConversation } = await import("../app/inbox/QueuePageClient");
+  const { useSyncTeamInboxSessions } = await import("../hooks/useSyncTeamInboxSessions");
+  const { splitInboxLiveness } = await import("@codecast/convex/convex/conversations");
+  const { packLivenessResult, unpackWireMap } = await import("@codecast/shared/contracts/inboxSplit");
+  const { INBOX_FACT_FIELDS, INBOX_PROJECTION_VERSION } = await import("@codecast/shared/contracts");
+  await seedStore(INBOX_SESSIONS);
+  const st = useInboxStore.getState() as any;
+  useInboxStore.setState({ clientState: { ...st.clientState, ui: { ...st.clientState?.ui, inbox_scope: "team", active_team_id: TEAM_ID } } } as any);
+  const a = convId(1);
+  st.setMessages(a, messages(a, 200), { hasMoreAbove: true, initialized: true });
+
+  // The board as computeSessionsLiveness gives it: each row its facts and
+  // its placement stamps, under the team's projection envelope.
+  const sessions = useInboxStore.getState().sessions as Record<string, any>;
+  const board: Record<string, Record<string, unknown>> = {};
+  for (const id of Object.keys(sessions).slice(0, TEAM_BOARD)) {
+    const row: Record<string, unknown> = { bucket: "done", work_state: "idle", asking: false, below_fold: false, bucket_stale_at: null, stale_bucket: null };
+    for (const key of INBOX_FACT_FIELDS) row[key] = sessions[id][key] ?? null;
+    board[id] = row;
+  }
+  const target = convId(7);
+  const projection = { v: INBOX_PROJECTION_VERSION, user_id: ME, scope: "team", team_id: TEAM_ID, epoch: now, tally: {}, set_digest: null, truncated: [] };
+  // One answer per wire form until the board moves, fresh objects as a
+  // decoded push is.
+  let answers: { split: any; whole: any } = { split: null, whole: null };
+  const answer = () => {
+    const result = structuredClone({ liveness: board, projection });
+    answers = { split: splitInboxLiveness(result), whole: packLivenessResult(result) };
+  };
+  let delivered: any = null;
+  server.answers.set("conversations:teamSessionsLiveness", (args: any) => (delivered = args.split ? answers.split : answers.whole));
+  const beat = (at: number) => {
+    board[target] = { ...board[target], last_heartbeat: at };
+    answer();
+    for (const l of server.listeners.get("conversations:teamSessionsLiveness") ?? []) l();
+  };
+  const landed = (at: number) => useInboxStore.getState().sessions[target]?.last_heartbeat === at;
+
+  function TeamFeeder() {
+    useSyncTeamInboxSessions();
+    return null;
+  }
+  answer();
+  mount();
+  await render(<><TeamFeeder /><InboxConversation sessionId={a} isIdle autoFocusInput={false} /></>);
+  await until(() => host.textContent!.includes(`Last line of answer 199 in ${a.slice(-6)}`), `conversation ${a} to paint`);
+  // The feeder's first push (on the split form, the one whole fetch that
+  // fills its cache), then a beat, so a measured run is the steady state.
+  let at = Date.now();
+  beat(at);
+  await until(() => landed(at), "the first heartbeat to reach the store");
+  await settle();
+  return {
+    run: async () => {
+      at += 1000;
+      const r = await measure(async () => {
+        beat(at);
+        await until(() => landed(at), "the heartbeat to reach the store");
+        await settle();
+      });
+      const carried = delivered?.split ? unpackWireMap(delivered.hot, delivered.hot_more) : unpackWireMap(delivered?.liveness, delivered?.liveness_more);
+      r.counts.pushRows = Object.keys(carried ?? {}).length;
+      r.counts.pushBytes = JSON.stringify(delivered).length;
+      return r;
+    },
+    reset: () => settle(),
+  };
+}
+
 // A push of the visible cards' owners reads (listOwnersFor), as fresh objects
 // a decoded push is, saying what the store already holds: it may write
 // nothing and re-render nothing. Its follow-up changes one card's owners.
@@ -774,6 +871,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   append: setupAppend,
   "inbox-load": () => setupInboxLoad(),
   "inbox-heartbeat": () => setupInboxHeartbeat(),
+  "team-heartbeat": setupTeamHeartbeat,
   "inbox-load-modern": () => setupInboxLoad(true),
   "inbox-heartbeat-modern": () => setupInboxHeartbeat(true),
   "inbox-load-owners": () => setupInboxLoad(false, true),
