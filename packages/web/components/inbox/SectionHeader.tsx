@@ -13,6 +13,12 @@ const HEADER_STATES: WorkState[] = ["needs_input", "working"];
 // tint the divider rule with currentColor; children set their own. It sticks
 // to the top of the list while its section scrolls under it, so the reader
 // always knows which section they are in; every style must keep it opaque.
+//
+// `label` is shown as it is given. It is often a name a person typed (a
+// project, a device, a role), so it never goes through t(): a name that read
+// like a sentence would be translated, and a `{word}` in it would render
+// empty. A fixed heading (Needs You, Stashed) is translated where it is
+// written, before it is passed in.
 export function SectionHeader({
   label,
   count,
@@ -66,7 +72,6 @@ export function SectionHeader({
   if (modern && !inRow) {
     return <ModernSectionHeader label={label} count={count} color={color} sectionKey={sectionKey} collapsed={collapsed} monoLabel={monoLabel} landedColor={landedColor} onToggle={onToggle} action={action} icon={icon} states={states} facts={facts} nameLabel={nameLabel} hideCount={hideCount} />;
   }
-  const shownLabel = nameLabel ? label : t(label);
   if (action) {
     return (
       <div data-sv-sec-row className={`sticky top-0 z-10 flex items-center bg-sol-bg ${color}`}>
@@ -88,13 +93,13 @@ export function SectionHeader({
       {monoLabel || nameLabel ? (
         <span className={`text-meta font-semibold flex items-center gap-1.5 min-w-0 ${nameLabel ? "text-sol-text" : color}`}>
           {icon}
-          <span className={`truncate ${nameLabel ? "text-sm font-medium" : "font-mono"}`}>{shownLabel}</span>
+          <span className={`truncate ${nameLabel ? "text-sm font-medium" : "font-mono"}`}>{label}</span>
           {!hideCount && <span className="opacity-70 shrink-0">({count})</span>}
           {facts}
         </span>
       ) : (
         <span className={`text-mark font-semibold uppercase tracking-wider ${color}`}>
-          {shownLabel} ({count})
+          {label} ({count})
         </span>
       )}
       {states && (

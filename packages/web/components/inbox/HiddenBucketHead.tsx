@@ -9,7 +9,9 @@ import { SessionStatusMark } from "./SessionStatusMark";
 // head every other section wears, so the rail's marks and labels share one
 // column; the bucket's live agents ride after the count.
 // `count` is what the bucket draws, as the live sections count
-// (sectionHeaderCount): subagents folded under a card add none.
+// (sectionHeaderCount): subagents folded under a card add none. `label` is the
+// bucket's heading, already translated by the caller (GlobalSessionPanel's
+// renderHiddenBucket) and shown as given.
 export function HiddenBucketHead({ modern, label, count, variant, expanded, onToggle, liveCount, action }: {
   modern: boolean;
   label: string;
@@ -43,7 +45,6 @@ export function HiddenBucketHead({ modern, label, count, variant, expanded, onTo
       />
     );
   }
-  const shownLabel = t(label);
   return (
     <div data-sv-hidden-head className="w-full bg-sol-bg border-b border-sol-border/30 flex items-center">
       <button
@@ -51,7 +52,7 @@ export function HiddenBucketHead({ modern, label, count, variant, expanded, onTo
         className="flex-1 min-w-0 pl-3 py-1.5 flex items-center text-left"
       >
         <span data-sv-hidden-label className="text-mark font-semibold uppercase tracking-wider text-sol-text-dim">
-          {shownLabel}{count > 0 ? ` (${count})` : null}
+          {label}{count > 0 ? ` (${count})` : null}
         </span>
         {liveCount > 0 && (
           <span className="ml-1.5 shrink-0 inline-flex items-center whitespace-nowrap gap-1 px-1.5 py-0 rounded-full text-meta font-semibold bg-sol-green/10 text-sol-green border border-sol-green/30 normal-case tracking-normal modern:h-5 modern:rounded-control modern:border-transparent modern:font-medium">

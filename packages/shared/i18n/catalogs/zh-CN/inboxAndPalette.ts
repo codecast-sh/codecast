@@ -8,18 +8,21 @@ export const inboxAndPaletteZhCN: Record<string, string> = {
   "No notifications yet": "暂无通知",
   "View all": "查看全部",
 
-  // Inbox section headers & statuses
+  // Inbox section headings (GlobalSessionPanel's renderSection, renderHiddenBucket)
   "Needs you": "待你处理",
   "Needs You": "待你处理",
+  "New": "新建",
   "Working": "运行中",
-  "Dormant": "休眠",
+  "Shipping": "收尾中",
+  "Sleeping": "休眠中",
   "Pinned": "已置顶",
   "Stashed": "已暂存",
   "Snoozed": "已推迟",
   "Closed": "已关闭",
-  "Questions": "提问",
-  "Waiting": "等待中",
-  "Idle": "空闲",
+  "Browser": "浏览器",
+  "Would be dismissed": "即将关闭",
+  // The heading of the project tier for sessions with no project.
+  "other": "其他",
   "Couldn't finish": "未能完成",
   "Show {label}": "展开{label}",
   "Hide {label}": "收起{label}",

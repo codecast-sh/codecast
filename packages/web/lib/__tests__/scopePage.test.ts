@@ -127,7 +127,8 @@ describe("the panel answers who acts next (F4.3)", () => {
     const file = readFileSync(join(import.meta.dir, "../../components/GlobalSessionPanel.tsx"), "utf8");
     const src = file.slice(file.indexOf("<InboxDecisionQueue"), file.indexOf("sortedSessions.length === 0"));
     const STATE: Record<string, string> = { NeedsYou: "needs_input", Done: "done", Working: "working", Sleeping: "dormant" };
-    const rendered = [...src.matchAll(/renderSection\("(Needs You|Done|Working|Sleeping)"/g)]
+    // Each heading is translated where it is written, so it is read through t("…").
+    const rendered = [...src.matchAll(/renderSection\(t\("(Needs You|Done|Working|Sleeping)"\)/g)]
       .map((m) => STATE[m[1].replace(" ", "")]);
     expect(rendered).toEqual(HAND_GROUPS.filter((g) => g.state !== "idle").map((g) => g.state));
     expect(HAND_GROUPS[HAND_GROUPS.length - 1].state).toBe("idle");

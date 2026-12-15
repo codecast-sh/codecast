@@ -8,6 +8,7 @@ import { getProjectName, type InboxSession, type SessionDecisionItem } from "../
 import { useInboxStore } from "../../store/inboxStore";
 import { useCollectionRows } from "../../hooks/useCollectionRows";
 import { useDecisionQueue } from "../../hooks/useDecisionQueue";
+import { useT } from "../../hooks/useI18n";
 import { SectionHeader } from "../inbox/SectionHeader";
 import { askedOfViewer, askingOutsideQueue, decisionGroupKey, isStackedAsk, numberedQueue, type QueueItem } from "../../lib/decisionQueue";
 import { WorkspaceTile } from "../identity/WorkspaceTile";
@@ -95,6 +96,7 @@ export function InboxDecisionQueue({
   /** Grouped by Status: the asking sessions outside the queue follow the chosen sort, as the queue does. */
   arrange?: (rows: InboxSession[]) => InboxSession[];
 }) {
+  const t = useT();
   const fullQueue = useDecisionQueue();
   // A queue item carries the session row it was built from; a priority link
   // is read off the store's current row, which the panel's reader is keyed on.
@@ -163,7 +165,7 @@ export function InboxDecisionQueue({
   if (queue.length === 0 && extras.length === 0 && advisory === 0) return null;
   return (
     <div>
-    <SectionHeader label="Decisions" count={queue.length} color="text-sol-violet" sectionKey="questions" collapsed={collapsed} onToggle={onToggle} />
+    <SectionHeader label={t("Decisions")} count={queue.length} color="text-sol-violet" sectionKey="questions" collapsed={collapsed} onToggle={onToggle} />
     {(!collapsed || peeking) && <div className={peeking ? "relative inbox-peek" : "pb-2 pt-1"} data-inbox-decision-queue>
       {peekGroups.map((g) => {
         const lit = isLit(g);

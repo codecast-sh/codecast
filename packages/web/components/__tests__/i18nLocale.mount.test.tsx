@@ -34,9 +34,12 @@ const { MemoryRouter } = await import("react-router");
 const { ConvexProvider } = await import("convex/react");
 const { formatRelative } = await import("@codecast/shared/time");
 const { useInboxStore } = await import("../../store/inboxStore");
+const { useT } = await import("../../hooks/useI18n");
 const { LocaleSync } = await import("../LocaleSync");
 const { ModernNavView, RegistryNavSection } = await import("../sidebar/ModernNav");
 const { NotificationList } = await import("../notifications/NotificationList");
+const { SectionHeader } = await import("../inbox/SectionHeader");
+const { ModernSectionHeader } = await import("../inbox/ModernSectionHeader");
 
 afterAll(() => {
   useInboxStore.setState({ clientState: { ui: {} } } as any);
@@ -90,4 +93,53 @@ test("choosing 简体中文 changes the language of what is on screen, and Engli
   expect(formatRelative(Date.now() - 5 * 60_000)).toBe("5m ago");
 
   await act(async () => root.unmount());
+});
+
+// A section's label is often a name a person typed. It is shown as it is, in
+// every language: a `{word}` in it stays, and a name that happens to equal a
+// translated sentence is not translated. Only the rail's own headings are
+// translated, by the caller that passes them in (GlobalSessionPanel).
+test("a section heading shows a name as it was typed, and translates only the rail's own headings", async () => {
+  pick("zh-CN");
+  const name = "Fix {id} bug";
+  function RailHeading() {
+    const t = useT();
+    return <SectionHeader label={t("Needs You")} count={1} color="text-sol-yellow" sectionKey="fixed_heading" collapsed={false} />;
+  }
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => root.render(
+    <>
+      {/* Modern draws ModernSectionHeader; inRow keeps the Classic markup. */}
+      <SectionHeader label={name} count={2} color="text-sol-cyan" sectionKey="goal:1" collapsed={false} />
+      <SectionHeader label={name} count={2} color="text-sol-cyan" sectionKey="device:1" collapsed={false} monoLabel inRow />
+      <SectionHeader label="Settings" count={1} color="text-sol-cyan" sectionKey="project:1" collapsed={false} inRow />
+      <RailHeading />
+      <ModernSectionHeader label={name} count={2} color="text-sol-cyan" sectionKey="role:1" collapsed={false} onToggle={noop} action={<button type="button">act</button>} />
+    </>,
+  ));
+
+  const text = host.textContent ?? "";
+  // In all three headings, and `{id}` is not read as an empty argument.
+  expect(text.split("Fix {id} bug").length).toBe(4);
+  expect(text).not.toContain("Fix  bug");
+  // A project named after a translated sentence keeps its name.
+  expect(text).toContain("Settings");
+  expect(text).not.toContain("设置");
+  expect(text).not.toContain("收件箱");
+  // The rail's own heading is translated, by the caller.
+  expect(text).toContain("待你处理");
+  expect(text).not.toContain("Needs You");
+  // A name reaches a translated sentence as an argument, and is printed as it is.
+  const labels = [...host.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
+  expect(labels).toContain("收起Fix {id} bug");
+
+  await act(async () => pick("en"));
+  expect(host.textContent).toContain("Needs You");
+  expect((host.textContent ?? "").split("Fix {id} bug").length).toBe(4);
+  expect([...host.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toContain("Hide Fix {id} bug");
+
+  await act(async () => root.unmount());
+  host.remove();
 });

@@ -12,6 +12,8 @@ import { SessionStatusMark } from "./SessionStatusMark";
 // column and the label on their title edge (modernSessionCard.css sets the
 // inset each list density needs). Sticky and opaque, 32px tall (the rows'
 // scroll margin assumes it), with the data attributes SectionHeader carries.
+// `label` is shown as it is given, for the reason SectionHeader gives: it may
+// be a name a person typed, which never goes through t().
 
 // What a role group's tallies count (SectionHeader's HEADER_STATES), in the
 // status vocabulary's marks.
@@ -49,7 +51,6 @@ export function ModernSectionHeader({
   hideCount?: boolean;
 }) {
   const t = useT();
-  const shownLabel = nameLabel ? label : t(label);
   const status = SECTION_HEADER_STATUS[sectionKey];
   // A section that is not a state (a label, a project, Pinned) keeps its own
   // colour as a dot, so a label still reads as that label.
@@ -59,7 +60,7 @@ export function ModernSectionHeader({
     <>
       <span data-mc-sec-lead className="flex w-5 shrink-0 items-center justify-center">{lead}</span>
       <span className={nameLabel ? "min-w-0 truncate text-sm font-medium text-sol-text" : monoLabel ? "min-w-0 truncate font-mono text-meta font-medium text-sol-text-muted" : "min-w-0 truncate text-mark font-semibold uppercase tracking-[0.08em] text-sol-text-muted"}>
-        {shownLabel}
+        {label}
       </span>
       {!hideCount && <span className="shrink-0 text-mark tabular-nums text-sol-text-dim">{count}</span>}
       {facts}
@@ -92,7 +93,7 @@ export function ModernSectionHeader({
       </button>
       {action && <span data-sv-sec-action className="flex shrink-0 items-center">{action}</span>}
       {action && (
-        <button type="button" aria-label={collapsed ? t("Show {label}", { label: shownLabel }) : t("Hide {label}", { label: shownLabel })} onClick={onToggle} className="flex h-6 w-6 shrink-0 items-center justify-center rounded-control">
+        <button type="button" aria-label={collapsed ? t("Show {label}", { label }) : t("Hide {label}", { label })} onClick={onToggle} className="flex h-6 w-6 shrink-0 items-center justify-center rounded-control">
           {chevron}
         </button>
       )}
