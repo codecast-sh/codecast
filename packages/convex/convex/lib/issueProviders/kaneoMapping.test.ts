@@ -7,6 +7,7 @@ import {
   kaneoStatusFor,
   normalizeKaneoComment,
   normalizeKaneoTask,
+  seenHash,
 } from "./kaneoMapping";
 import { COLUMNS, task } from "./kaneo.testkit";
 
@@ -24,6 +25,20 @@ describe("columns are statuses", () => {
     expect(category("Cancelled", true)).toBe("dropped");
     expect(category("Won't do", true)).toBe("dropped");
     expect(category("Ready")).toBe("open");
+  });
+
+  test("a negated or future state is not the state: Not started is not progress and To be released is not released", () => {
+    const category = (name: string, isFinal = false) => kaneoCategoryFor({ slug: name.toLowerCase().replace(/\s+/g, "-"), name, isFinal });
+    expect(category("Not started")).toBe("open");
+    expect(category("To be released")).toBe("open");
+    expect(category("Ready for release")).toBe("open");
+    expect(category("Not done")).toBe("open");
+    expect(category("Unreleased")).toBe("open");
+    // The words themselves still mean what they say.
+    expect(category("Started")).toBe("in_progress");
+    expect(category("Released")).toBe("done");
+    expect(category("Shipped")).toBe("done");
+    expect(category("Done")).toBe("done");
   });
 
   test("planned work is backlog and archived work is closed without being done", () => {
@@ -92,6 +107,22 @@ describe("normalizeKaneoTask", () => {
       remote_updated_at: 1_800_000_000_000,
     });
     expect(issue.remote_created_at).toBe(Date.parse("2026-09-01T10:00:00.000Z"));
+  });
+
+  test("an assigned task whose members cannot be read keeps its assignee as the id, so it never reads as unassigned", () => {
+    const issue = normalizeKaneoTask(task({ userId: "u_x" }), { ...ctx, memberEmails: undefined });
+    expect(issue).toMatchObject({ assignee_id: "u_x", assignee_label: "u_x" });
+    expect(issue.assignee_email).toBeUndefined();
+    expect(normalizeKaneoTask(task({ userId: null }), ctx).assignee_label).toBeUndefined();
+  });
+
+  test("what Kaneo held is kept per field as digests, and a deferred description is not claimed", () => {
+    const seen = normalizeKaneoTask(task({ title: "Hello", description: "Body", status: "done", priority: "low", userId: "u_x" }), ctx).seen!;
+    expect(seen).toEqual({ title: seenHash("Hello"), description: seenHash("Body"), status: "done", priority: "low", assignee: "u_x" });
+    expect(Object.values(seen).join(" ")).not.toContain("Hello");
+    expect(normalizeKaneoTask(task({ description: null, descriptionDeferred: true }), ctx).seen).not.toHaveProperty("description");
+    expect(seenHash("a")).toBe(seenHash("a"));
+    expect(seenHash("a")).not.toBe(seenHash("b"));
   });
 
   test("an unassigned task has no assignee, and a deferred description is left alone rather than cleared", () => {

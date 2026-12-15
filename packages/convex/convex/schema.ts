@@ -7662,6 +7662,7 @@ export default defineSchema({
     // The provider twin lookup: every inbound issue event resolves its task
     // through this one index. issue-sync.md S1.1.
     .index("by_external", ["external.provider", "external.id"])
+    .index("by_external_source", ["external.source_id", "external.gone"])
     // `cast task ls -q` searches one workspace's titles here (tasks.listTasksCore):
     // filtering a whole open set in memory ran out of memory on a large team.
     .searchIndex("search_tasks_v2", {

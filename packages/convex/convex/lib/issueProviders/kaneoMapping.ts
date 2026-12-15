@@ -9,6 +9,30 @@
 import type { NormalizedComment, NormalizedIssue } from "../issueMapping";
 import type { KaneoColumn } from "./kaneoApi";
 
+/**
+ * A task we hold, as the issue that says it is gone (what a deleted or moved
+ * task is applied as: Kaneo can no longer say). The description is left out
+ * so a list of them stays small.
+ */
+export function goneIssue(task: any): NormalizedIssue {
+  const ext = task.external;
+  return {
+    provider: "kaneo",
+    id: ext.id,
+    identifier: ext.identifier,
+    url: ext.url,
+    number: ext.number,
+    team_key: ext.team_key,
+    team_id: ext.team_id,
+    project_id: ext.project_id,
+    title: task.title,
+    status: task.status,
+    labels: task.labels ?? [],
+    remote_updated_at: Date.now(),
+    deleted: true,
+  };
+}
+
 /** A Kaneo column as the forward map needs it. */
 export type ColumnInfo = Pick<KaneoColumn, "name" | "slug" | "isFinal">;
 
@@ -18,7 +42,13 @@ export type ColumnInfo = Pick<KaneoColumn, "name" | "slug" | "isFinal">;
  * column nothing matches is `open`, which is where a new task lands.
  */
 export function kaneoCategoryFor(column: ColumnInfo): string {
-  const words = `${column.slug} ${column.name}`.toLowerCase();
+  // A negated or future state is not the state: "Not started" is not progress,
+  // "To be released" is not released.
+  const words = `${column.slug} ${column.name}`
+    .toLowerCase()
+    .replace(/[-_]+/g, " ")
+    .replace(/\b(not|un|non)[ -]?(started|done|complete|completed|finished|released)\b/g, " ")
+    .replace(/\b(to be|ready (for|to be)|waiting (for|to be)|to) ?(released?|shipped?|deployed?)\b/g, " ");
   if (/cancel|drop|won'?t|duplicate|abandon|reject/.test(words)) return "dropped";
   if (column.isFinal || /\b(done|complete|completed|closed|shipped|released|finished)\b/.test(words)) return "done";
   if (/review|\bqa\b|testing|verify/.test(words)) return "in_review";
@@ -85,6 +115,38 @@ function ts(value: unknown, fallback: number): number {
   return fallback;
 }
 
+/**
+ * A short stable digest of a field's text (53 bits, cyrb53), for the "what
+ * Kaneo held when we last looked" record: the engine keeps it on the task, so
+ * it must not carry the text (a description is up to 64 KiB) and is compared
+ * only for equality.
+ */
+export function seenHash(text: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16);
+}
+
+/** The synced fields' values as Kaneo holds them, in the form `external.seen` keeps them. */
+export function kaneoSeen(raw: { title?: unknown; description?: unknown; descriptionDeferred?: unknown; status?: unknown; priority?: unknown; userId?: unknown; assigneeId?: unknown }): Record<string, string> {
+  const seen: Record<string, string> = {
+    title: seenHash(String(raw?.title ?? "")),
+    status: String(raw?.status ?? ""),
+    priority: String(raw?.priority ?? ""),
+    assignee: String(raw?.userId ?? raw?.assigneeId ?? ""),
+  };
+  // A description left out of a list is unknown, not cleared.
+  if (!raw?.descriptionDeferred && typeof raw?.description === "string") seen.description = seenHash(raw.description);
+  return seen;
+}
+
 /** What a task is read against: its project, the board's columns and who the members are. */
 export type KaneoContext = {
   projectId: string;
@@ -133,12 +195,16 @@ export function normalizeKaneoTask(raw: any, ctx: KaneoContext): NormalizedIssue
     priority: kaneoPriorityWord(raw?.priority),
     assignee_id: assigneeId,
     assignee_email: email,
-    assignee_label: raw?.assigneeName || email || undefined,
+    // With the members unreadable there is no name or email, but the task is
+    // still assigned: the id keeps it from reading as "nobody", which would
+    // unassign the person locally.
+    assignee_label: raw?.assigneeName || email || assigneeId || undefined,
     // Labels are not synced: Kaneo's are workspace records attached by id, and
     // a list of names here would clear ours on every pull. The adapter's diff
     // leaves the field out.
     labels: [],
     remote_updated_at: now,
+    seen: kaneoSeen(raw),
     remote_created_at: raw?.createdAt ? ts(raw.createdAt, now) : undefined,
     actor: ctx.actor,
     deleted: ctx.deleted || undefined,
