@@ -137,7 +137,8 @@ export type WorkbenchSnapshot = {
   priorities?: Record<string, unknown>;
   /** The stage's panes (captureStage): a split, each pane's page, place,
    *  width and pin; null = one pane. Absent = a save from before panes rode,
-   *  which leaves the stage as it is. */
+   *  which leaves the stage as it is and takes a split it finds there as its
+   *  own (lib/workbenchSwitch). */
   stage?: StageNode | null;
   slots: Partial<Record<SlotId, WorkbenchSlot>>;
 };
