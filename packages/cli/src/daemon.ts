@@ -15926,7 +15926,7 @@ async function findTmuxPaneForTty(tty: string, candidates: string[] = []): Promi
   return null;
 }
 
-import { autoDenyDeadline, COMPOSER_CARET_ROW, extractAssistantProseAbovePrompt, isComposerRow, isMenuFooterRow, isTitledRule, limitDialogOnPane, parseInteractivePrompt, parseSelectDialog, spendLimitDialogBanner, usageLimitMenuBanner, type InteractivePrompt } from "./interactivePrompt.js";
+import { autoDenyDeadline, COMPOSER_CARET_ROW, extractAssistantProseAbovePrompt, isAskUserQuestionMenu, isComposerRow, isMenuFooterRow, isTitledRule, limitDialogOnPane, parseInteractivePrompt, parseSelectDialog, spendLimitDialogBanner, usageLimitMenuBanner, type InteractivePrompt } from "./interactivePrompt.js";
 export { autoDenyDeadline, extractAssistantProseAbovePrompt, limitDialogOnPane, menuFooterBelowOptions, parseInteractivePrompt, parseSelectDialog, spendLimitDialogBanner, usageLimitMenuBanner } from "./interactivePrompt.js";
 
 // A real AskUserQuestion's full tool_input (every question, header, option label AND
@@ -19194,6 +19194,19 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
     // A free-text answer can't be entered into Claude Code's AUQ menu — decline the whole
     // menu once (Escape) and type the answer at the prompt. See pollDeclineText for why.
     const declineText = pollDeclineText(poll);
+    // Only the agent's question menu is declined by Escape. On the terminal's
+    // own dialogs Escape is Cancel: a card's typed words, Escaped into a
+    // "This session belongs to another account" confirmation, cancelled the
+    // session the person meant to continue (ct-112152). There the words go
+    // as the composer's would: naming an option presses it, anything else is
+    // held on the dialog (typedMenuReply and the paste guard).
+    if (declineText !== null && !isAskUserQuestionMenu(liveMenu)) {
+      const words = declineText.trim();
+      if (!words) return;
+      const named = typedPollAnswer(liveMenu, words);
+      log(`Typed answer to the "${liveMenu.question}" dialog in ${target} goes as a message${named ? " that picks an option" : ""}, not a decline`);
+      return injectViaTmuxInner(target, named ?? words, agentType, opts);
+    }
     if (declineText !== null) {
       await tmuxExec(["send-keys", "-t", target, "Escape"]);
       await new Promise(resolve => setTimeout(resolve, 500));

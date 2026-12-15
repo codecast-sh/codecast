@@ -17,11 +17,14 @@ mock.module("../../../hooks/useQueryNoThrow", () => ({ useQueryNoThrow: () => ({
 mock.module("../../../hooks/useSyncPendingPermissions", () => ({ usePendingPermissions: () => undefined }));
 mock.module("../../../hooks/useJumpToDecisionAsk", () => ({ useJumpToDecisionAsk: () => async () => true, locateDecisionAsk: async () => null }));
 mock.module("../../PublishedPageEmbed", () => ({ PublishedPageEmbed: () => null }));
+const sent: Array<{ conversationId: string; content: string }> = [];
+mock.module("../../../lib/sendToSession", () => ({ sendToSession: (conversationId: string, content: string) => { sent.push({ conversationId, content }); } }));
 let modern = false;
 const realStyle = { ...(await import("../../../hooks/useVisualStyle")) };
 mock.module("../../../hooks/useVisualStyle", () => ({ ...realStyle, useIsModernStyle: () => modern }));
 
 import { SessionDecisionCard } from "../../SessionDecisionCard";
+import { useDecisionAnswer } from "../../../hooks/useDecisionAnswer";
 import { useInboxStore } from "../../../store/inboxStore";
 import { closeDomWindow } from "../../../test-helpers/domGlobals";
 
@@ -113,3 +116,35 @@ for (const [style, size] of [["sheet", "full"], ["Modern dock", "line"]] as cons
     unmount();
   });
 }
+
+// Every surface that sends typed words (this card, the agent dock) reads them
+// through useDecisionAnswer: on a terminal dialog it offers none, sends nothing
+// and says so, so no surface can report words as sent there.
+function Probe({ item: queued, words, out }: { item: any; words: string; out: { takesWords?: boolean; sent?: boolean } }) {
+  const d = useDecisionAnswer(queued);
+  out.takesWords = d.takesWords;
+  if (out.sent === undefined && d.poll) out.sent = d.answerFreeText(words);
+  return null;
+}
+
+test("typed words on a confirmation are neither offered nor sent", async () => {
+  seed(confirmation);
+  sent.length = 0;
+  const out: { takesWords?: boolean; sent?: boolean } = {};
+  const { unmount } = await mount(<Probe item={item(true)} words="please keep going" out={out} />);
+  expect(out.takesWords).toBe(false);
+  expect(out.sent).toBe(false);
+  expect(sent).toEqual([]);
+  unmount();
+});
+
+test("typed words on an agent's question menu go out as its answer", async () => {
+  seed(menu);
+  sent.length = 0;
+  const out: { takesWords?: boolean; sent?: boolean } = {};
+  const { unmount } = await mount(<Probe item={item(false)} words="use DuckDB" out={out} />);
+  expect(out.takesWords).toBe(true);
+  expect(out.sent).toBe(true);
+  expect(sent).toEqual([{ conversationId: CONV, content: JSON.stringify({ __cc_poll: true, text: "use DuckDB", display: "use DuckDB" }) }]);
+  unmount();
+});
