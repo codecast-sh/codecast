@@ -13,13 +13,14 @@ import { JSDOM } from "jsdom";
 import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 import { freezeCoarseClocks } from "./clocks";
 import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities, type Lent, type PrioritiesWorkload } from "./prioritiesHarness";
+import { DECISION_WORKLOADS, setupDecisions, type DecisionWorkload } from "./decisionsHarness";
 
 // The -modern workloads are the same inbox with the Modern style on (its
 // session card, ModernSessionCardView, and section header): the same budgets.
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | DecisionWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -767,6 +768,7 @@ const lent: Lent = {
 
 const setups: Record<Workload, () => Promise<Bench>> = {
   ...(Object.fromEntries(PRIORITIES_WORKLOADS.map((m) => [m, () => setupPriorities(m, lent)])) as Record<PrioritiesWorkload, () => Promise<Bench>>),
+  ...(Object.fromEntries(DECISION_WORKLOADS.map((m) => [m, () => setupDecisions(m, lent)])) as Record<DecisionWorkload, () => Promise<Bench>>),
   "palette-open": () => setupPalette("open"),
   "palette-type": () => setupPalette("type"),
   "palette-idle": () => setupPalette("idle"),
