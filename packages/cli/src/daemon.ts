@@ -3218,8 +3218,7 @@ export function herdTakeDeps(transcriptPath: (sessionId: string) => string | und
       const others = stdout.split("\n").filter((name) => name && name !== tmuxSession && isCodecastCreatedTmuxName(name));
       return others.length ? `tmux server ${server} also hosts ${others.join(", ")}; stopping it would take them down` : null;
     },
-    // Before waiting for an idle agent, so a person is not made to wait only to be refused.
-    preflight: (sessionId) => refuseUnlaunchableProfile(syncServiceRef, readConversationCache()[sessionId]),
+    preflight: (sessionId) => refuseUnlaunchableProfile(syncServiceRef, readConversationCache()[sessionId]), // before the idle wait: refuse without making a person wait
     prepareLaunch: async (sessionId) => {
       // Before the kill too, as a resume does: a profile that cannot launch leaves the tmux copy running.
       await refuseUnlaunchableProfile(syncServiceRef, readConversationCache()[sessionId]);
