@@ -118,6 +118,24 @@ describe("priority controls ride dispatch", () => {
     await t.run(async (ctx: any) => { for (const j of await ctx.db.system.query("_scheduled_functions").collect()) await ctx.scheduler.cancel(j._id); });
   });
 
+  test("a task's move links it to the chosen priority as the person's and takes it off their other one", async () => {
+    const { t, ada, bea, acme, p1, p2 } = await world();
+    await t.run(async (ctx: any) => {
+      for (const id of ["ct-1", "ct-2"]) await ctx.db.insert("tasks", { short_id: id, title: id, status: "open", task_type: "task", priority: "medium", source: "human", user_id: ada, team_id: acme, workspace: `team:${acme}`, created_at: 1, updated_at: 1 } as any);
+    });
+    const refs = async () => t.run(async (ctx: any) => [(await ctx.db.get(p1)).refs ?? [], (await ctx.db.get(p2)).refs ?? []]);
+    await dispatch(t, ada, "movePriorityTask", ["ct-1", "pri-1", "pri-2"]);
+    expect(await refs()).toEqual([[], [{ kind: "task", id: "ct-1", by: "person" }]]);
+    // Onto a priority the pass already linked it to: the link becomes the person's.
+    await t.run(async (ctx: any) => ctx.db.patch(p1, { refs: [{ kind: "task", id: "ct-2", by: "pass" }] }));
+    await dispatch(t, ada, "movePriorityTask", ["ct-2", "", "pri-1"]);
+    expect((await refs())[0]).toEqual([{ kind: "task", id: "ct-2", by: "person" }]);
+    // Someone else's priority, and a plan, are refused.
+    await expect(dispatch(t, bea, "movePriorityTask", ["ct-1", "pri-2", "pri-1"])).rejects.toThrow();
+    await expect(dispatch(t, ada, "movePriorityTask", ["pl-1", "", "pri-1"])).rejects.toThrow("is not a task");
+    await t.run(async (ctx: any) => { for (const j of await ctx.db.system.query("_scheduled_functions").collect()) await ctx.scheduler.cancel(j._id); });
+  });
+
   test("a milestone verb an older tab still queues is refused with the reason and changes nothing", async () => {
     const { t, ada, p1 } = await world();
     const before = await t.run(async (ctx: any) => ctx.db.get(p1));
