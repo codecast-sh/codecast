@@ -43,7 +43,7 @@ import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/dec
 import { pendingQueueDecisions, syncDecisionInbox, viewerSnoozedUntil } from "./lib/decisionInbox";
 import { settleDecisionWaiting } from "./lib/decisionRing";
 import { answerLabel, normalizeVerdict, verdictOfRow, type Verdict } from "./lib/decisionVerdict";
-import { areaHandoff, noticeAreaOwner, routeByArea } from "./decisionRouting";
+import { areaHandoff, noticeAreaOwner, ownPersonAnswers, routeByArea } from "./decisionRouting";
 import { settleAreasCard } from "./decisionAreas";
 import { settleFolderMoveCard } from "./lib/folderMove";
 export { syncDecisionInbox };
@@ -477,23 +477,27 @@ export const rerouteDecisionsHeldByAgents = internalMutation({
   },
 });
 
-// Repair for decisions routed before the org chart came first (ct-99776):
-// every open decision whose session sits on the org chart, and whose people
-// differ from the ones its line names now, is routed again. Decisions a person
-// passed or addressed, a trial's, and a role's under a grant stay put.
-export async function rerouteChartedDecisionsCore(ctx: Ctx, dryRun: boolean, now: number): Promise<{ moved: string[]; dry_run: boolean }> {
+// Repair for decisions areas gave away (decisionRouting.routeByArea): every
+// open decision whose session sits on the org chart (ct-99776) or is owned by
+// a person who answers it, and whose people differ from the ones its session
+// names now, is routed again. Decisions a person passed or addressed, a
+// trial's, and a role's under a grant stay put.
+export async function rerouteAreaGivenDecisionsCore(ctx: Ctx, dryRun: boolean, now: number): Promise<{ moved: string[]; dry_run: boolean }> {
   const open: DecisionRow[] = await ctx.db
     .query("session_decisions")
     .withIndex("by_status_created", (q: any) => q.eq("status", "pending"))
     .collect();
   const moved: string[] = [];
   for (const row of open) {
-    if (row.passed_to || row.addressed || row.trial || row.holder?.kind === "role") continue;
+    // rerouteRow leaves approval and priority cards where they are, so they are not counted as moved.
+    if (row.passed_to || row.addressed || row.trial || row.holder?.kind === "role" || (row as any).approval_card || isPriorityCard(row)) continue;
     const conversation = await ctx.db.get(row.conversation_id);
     if (!conversation) continue;
     const task = row.task_id ? await ctx.db.get(row.task_id) : null;
     const { role, people, ladder, trial } = await routeFor(ctx, conversation, now, task);
-    if (trial || (!role && !ladder.hops.length && !row.hops?.length)) continue;
+    if (trial) continue;
+    const charted = !!role || ladder.hops.length > 0 || !!row.hops?.length;
+    if (!charted && !(row.team_id && (await ownPersonAnswers(ctx, conversation, row.team_id)))) continue;
     const key = (ids: unknown[]) => ids.map(String).sort().join(",");
     if (key(row.asked_user_ids ?? []) === key(people)) continue;
     moved.push(row.short_id ?? String(row._id));
@@ -502,9 +506,9 @@ export async function rerouteChartedDecisionsCore(ctx: Ctx, dryRun: boolean, now
   return { moved, dry_run: dryRun };
 }
 
-export const rerouteChartedDecisions = internalMutation({
+export const rerouteAreaGivenDecisions = internalMutation({
   args: { dry_run: v.optional(v.boolean()) },
-  handler: (ctx, args) => rerouteChartedDecisionsCore(ctx, !!args.dry_run, Date.now()),
+  handler: (ctx, args) => rerouteAreaGivenDecisionsCore(ctx, !!args.dry_run, Date.now()),
 });
 
 // The scope keys a grant may match for this decision: the asker's role and
