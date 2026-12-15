@@ -49,4 +49,13 @@ describe("commitClaudeProfilePick", () => {
     expect(useInboxStore.getState().sessions[REAL]?.claude_profile).toBeUndefined();
     expect(said).toEqual(['This machine has no Claude provider profile "claude-go"']);
   });
+
+  it("a refusal puts the row's catalog model back, locally and on the wire", async () => {
+    seed(REAL);
+    useInboxStore.setState({ sessions: { [REAL]: { ...useInboxStore.getState().sessions[REAL], model: "opus" } as any } } as any);
+    refuse = new Error("refused");
+    await commitClaudeProfilePick({ conversationId: REAL, prev: { profile: null, model: null }, next: { profile: "claude-go", model: "glm-5.4" }, notify: () => {} });
+    expect(useInboxStore.getState().sessions[REAL]).toMatchObject({ model: "opus" });
+    expect(useInboxStore.getState().sessions[REAL]?.claude_profile).toBeUndefined();
+  });
 });

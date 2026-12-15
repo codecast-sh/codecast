@@ -18,8 +18,9 @@ import { action } from "./mutativeMiddleware";
 export interface ClaudeProfileSliceActions {
   setClaudeProfileLook: (deviceId: string, profileId: string, change: ClaudeProfileLookChange) => void;
   /** Blank session: the profile it starts under (null = the default account) and
-   *  the profile's model id (null = the profile's own default). */
-  setConversationClaudeProfile: (id: string, profile: string | null, model?: string | null) => void;
+   *  the profile's model id (null = the profile's own default). `prior` puts a
+   *  refused pick back: the row's own `model` as it was before the pick. */
+  setConversationClaudeProfile: (id: string, profile: string | null, model?: string | null, prior?: { model?: string }) => void;
 }
 
 export function createClaudeProfileSlice() {
@@ -33,13 +34,13 @@ export function createClaudeProfileSlice() {
       else delete looks[profileId];
       row.claude_profile_looks = Object.keys(looks).length > 0 ? looks : undefined;
     }),
-    setConversationClaudeProfile: action(function (this: any, id: string, profile: string | null, model?: string | null) {
+    setConversationClaudeProfile: action(function (this: any, id: string, profile: string | null, model?: string | null, prior?: { model?: string }) {
       for (const row of [this.sessions[id], this.conversations[id]] as any[]) {
         if (!row) continue;
         row.claude_profile = profile ?? undefined;
         row.claude_profile_model = profile && model ? model : undefined;
         // The server stamps the provider's id as the row's model too; with no profile the launch model starts over.
-        row.model = profile && model ? model : undefined;
+        row.model = prior ? prior.model : profile && model ? model : undefined;
       }
     }),
   };

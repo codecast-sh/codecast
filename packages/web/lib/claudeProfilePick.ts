@@ -10,7 +10,10 @@ export type ClaudeProfilePick = { profile: string | null; model: string | null }
  * session row at once; a session that exists on the server is then
  * reconfigured (the same relaunch a model pick uses) and a stub carries it into
  * its create (createSessionFromStub). `profile: null` is the default account.
- * A refusal puts the previous choice back.
+ * A refusal puts back exactly what the row held before the pick, its catalog
+ * model included: the optimistic write overwrites `model` on the server too
+ * (the patch rides the generic conversations rail), so restoring only the
+ * profile would leave "Default + Opus" with no model.
  */
 export async function commitClaudeProfilePick(opts: {
   conversationId: string;
@@ -20,6 +23,10 @@ export async function commitClaudeProfilePick(opts: {
 }): Promise<void> {
   const { conversationId, prev, next, notify } = opts;
   const store = useInboxStore.getState();
+  const row: any = store.sessions[conversationId] ?? store.conversations[conversationId];
+  const before = row
+    ? { profile: (row.claude_profile ?? null) as string | null, model: (row.claude_profile_model ?? null) as string | null, rowModel: row.model as string | undefined }
+    : { ...prev, rowModel: undefined };
   store.setConversationClaudeProfile(conversationId, next.profile, next.model);
   if (!isConvexId(conversationId)) return;
   try {
@@ -30,7 +37,7 @@ export async function commitClaudeProfilePick(opts: {
   } catch (err) {
     // A write parked for the outbox will apply on its own: keep the choice.
     if (err instanceof DispatchNotWiredError && err.parked) return;
-    withoutUndo(() => store.setConversationClaudeProfile(conversationId, prev.profile, prev.model));
+    withoutUndo(() => store.setConversationClaudeProfile(conversationId, before.profile, before.model, { model: before.rowModel }));
     notify(err instanceof Error ? err.message : "Failed to switch profile");
   }
 }
