@@ -37,6 +37,7 @@ import { internalHostRefusal, jsonOf, tokenHttp, type FetchLike } from "./lib/to
 import { parseEndpointInput, parseStoredEndpoint, serializeEndpoint, type ConnectionEndpoint, type EndpointInput } from "./lib/issueEndpoint";
 import { outboundUrlRefusal, type OutboundGuardOptions } from "./lib/outboundUrlGuard";
 import { ISSUE_ADAPTERS } from "./lib/issueProviders";
+import { validateKaneoKey } from "./lib/issueProviders/kaneoApi";
 
 export type { FetchLike };
 
@@ -88,7 +89,7 @@ export function signedAppAccount(baseUrl: string): { label: string; account_id: 
  * The provider table
  * ========================================================================== */
 
-export type TokenConnectorId = "sentry" | "posthog" | "app";
+export type TokenConnectorId = "sentry" | "posthog" | "app" | "kaneo";
 
 export type TokenConfig = Record<string, string>;
 
@@ -149,7 +150,19 @@ const app: TokenProvider = {
       : null,
 };
 
-export const TOKEN_PROVIDERS: Record<TokenConnectorId, TokenProvider> = { sentry, posthog, app };
+// Kaneo has no fixed host and no settings of its own: the address is the
+// connection's endpoint (S11) and the one live call is made through it, so the
+// fields below are never read (connectWithToken validates it through the endpoint).
+const kaneo: TokenProvider = {
+  id: "kaneo",
+  urlKeys: [],
+  check: () => null,
+  validateUrl: () => "",
+  what: "workspace",
+  account: () => null,
+};
+
+export const TOKEN_PROVIDERS: Record<TokenConnectorId, TokenProvider> = { sentry, posthog, app, kaneo };
 
 export function isTokenConnectorId(value: unknown): value is TokenConnectorId {
   return typeof value === "string" && Object.prototype.hasOwnProperty.call(TOKEN_PROVIDERS, value);
@@ -250,7 +263,7 @@ export async function prepareEndpoint(
   input: EndpointInput | undefined,
   key: string,
   guard: OutboundGuardOptions = {},
-): Promise<{ ok: true; enc?: string } | { ok: false; error: string }> {
+): Promise<{ ok: true; enc?: string; endpoint?: ConnectionEndpoint; has?: { base_url: boolean; headers: boolean } } | { ok: false; error: string }> {
   const parsed = parseEndpointInput(input ?? {});
   if (!parsed.ok) return parsed;
   if (!parsed.endpoint) return { ok: true };
@@ -258,7 +271,13 @@ export async function prepareEndpoint(
     const refused = await outboundUrlRefusal(parsed.endpoint.base_url, guard);
     if (refused) return { ok: false, error: `That base URL cannot be used: ${refused}` };
   }
-  return { ok: true, enc: await encryptConnectionSecret(serializeEndpoint(parsed.endpoint), key) };
+  return {
+    ok: true,
+    enc: await encryptConnectionSecret(serializeEndpoint(parsed.endpoint), key),
+    endpoint: parsed.endpoint,
+    // Which parts are set, kept in the clear so a card can say "set" without decrypting: two booleans, nothing of either.
+    has: { base_url: !!parsed.endpoint.base_url, headers: Object.keys(parsed.endpoint.headers ?? {}).length > 0 },
+  };
 }
 
 /* ==========================================================================
@@ -367,9 +386,15 @@ export const connectWithToken = action({
     if (!token.ok) return token;
     const parsed = parseTokenConfig(args.provider, args.config ?? {});
     if (!parsed.ok) return parsed;
+    // A self-hosted tracker has no default address to fall back on.
+    if (descriptor.endpoint?.required && !args.endpoint?.base_url?.trim()) {
+      return { ok: false, error: `${descriptor.name} needs the address it is opened at (${descriptor.endpoint.placeholder})` };
+    }
     const endpoint = await prepareEndpoint(args.endpoint, key);
     if (!endpoint.ok) return endpoint;
-    const account = await validateToken(args.provider, token.token, parsed.config);
+    const account = args.provider === "kaneo"
+      ? await validateKaneoKey({ token: token.token, endpoint: endpoint.endpoint })
+      : await validateToken(args.provider, token.token, parsed.config);
     if (!account.ok) return account;
 
     const stored = await ctx.runMutation(internal.tokenConnectors.storeTokenConnection, {
@@ -378,6 +403,7 @@ export const connectWithToken = action({
       team_id: scope === "team" ? String(me.team_id) : undefined,
       access_token_enc: await encryptConnectionSecret(token.token, key),
       endpoint_enc: endpoint.enc,
+      endpoint_has: endpoint.has,
       config: parsed.config,
       account_label: account.label,
       account_id: account.account_id,
@@ -442,6 +468,7 @@ export const storeTokenConnection = internalMutation({
     access_token_enc: v.string(),
     /** The encrypted custom endpoint (prepareEndpoint), when the connection has one. */
     endpoint_enc: v.optional(v.string()),
+    endpoint_has: v.optional(v.object({ base_url: v.boolean(), headers: v.boolean() })),
     config: v.record(v.string(), v.string()),
     account_label: v.optional(v.string()),
     account_id: v.optional(v.string()),
@@ -455,6 +482,7 @@ export interface StoreConnectionArgs {
   team_id?: string;
   access_token_enc: string;
   endpoint_enc?: string;
+  endpoint_has?: { base_url: boolean; headers: boolean };
   config: Record<string, string>;
   account_label?: string;
   account_id?: string;
@@ -476,6 +504,7 @@ export async function storeConnection(ctx: { db: any; scheduler: any }, args: St
       access_token_enc: args.access_token_enc,
       // A reconnect replaces the endpoint with the credential: none given is none kept.
       endpoint_enc: args.endpoint_enc,
+      endpoint_has: args.endpoint_has,
       config: args.config,
       account_label: args.account_label,
       account_id: args.account_id,
@@ -607,7 +636,11 @@ export async function tokenFor(
   provider: TokenConnectorId,
 ): Promise<{ ok: true; token: string; config: TokenConfig } | { ok: false; error: string }> {
   const name = APP_DESCRIPTORS[provider].name;
-  if (!connectionId) return { ok: false, error: `No ${name} connection in this source's workspace: connect it with \`cast integrations connect ${provider} --team <name>\` (or \`--personal\` for a personal source)` };
+  if (!connectionId) {
+    // Kaneo needs a base URL (and maybe headers) the CLI has no flags for, so it connects in Settings only.
+    if (provider === "kaneo") return { ok: false, error: `No ${name} connection in this source's workspace: connect it in Settings, Integrations` };
+    return { ok: false, error: `No ${name} connection in this source's workspace: connect it with \`cast integrations connect ${provider} --team <name>\` (or \`--personal\` for a personal source)` };
+  }
   const cred = await readTokenCredential(ctx, connectionId);
   if (!cred.ok) return cred;
   if (cred.provider !== provider) return { ok: false, error: `The source's connection is ${cred.provider}, not ${name}` };

@@ -38,8 +38,9 @@ const dbCtx = (t: Record<string, any[]>) => ({ db: makeFakeDb(t) }) as any;
 beforeEach(() => { delete process.env.ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS; });
 
 describe("endpointSupported", () => {
-  test("no provider takes a custom endpoint yet: Linear and GitHub are fixed, and the token providers have no adapter", () => {
-    for (const provider of ["linear", "github", "sentry", "posthog", "app", "toString", "kaneo"]) {
+  test("only Kaneo takes a custom endpoint: Linear and GitHub are fixed, and the other token providers have no adapter", () => {
+    expect(endpointSupported("kaneo")).toBe(true);
+    for (const provider of ["linear", "github", "sentry", "posthog", "app", "toString"]) {
       expect(endpointSupported(provider), provider).toBe(false);
     }
   });
