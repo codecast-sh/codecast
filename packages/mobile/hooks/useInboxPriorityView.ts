@@ -17,7 +17,7 @@ import { usePollPriorities, type FocusSource } from '@codecast/web/hooks/usePrio
 import { priorityInboxSig, priorityInboxView, type PriorityInboxView } from '@/lib/inboxPriorities';
 
 /** The app coming back to the foreground reads the list again. */
-const appForeground: FocusSource = (poll) => {
+export const appForeground: FocusSource = (poll) => {
   const sub = AppState.addEventListener('change', (state) => { if (state === 'active') poll(); });
   return () => sub.remove();
 };

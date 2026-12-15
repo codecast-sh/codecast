@@ -135,6 +135,10 @@ export const priorityTables = {
     // CALL_ITEMS_MAX (priorityPassRun writePlan). The calls page reads them to
     // show what each call became on whose list.
     call_items: v.optional(v.array(v.object({ call: v.id("transcripts"), item: v.string(), at: v.number() }))),
+    // The web's key for a priority a person made there (priorities.create): its
+    // optimistic row carries it until the real row supersedes it, and a retried
+    // create finds the row it already made.
+    client_key: v.optional(v.string()),
     created_at: v.number(),
     updated_at: v.number(),
   })
