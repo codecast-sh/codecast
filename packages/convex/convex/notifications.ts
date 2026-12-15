@@ -23,6 +23,7 @@ import { internal } from "./_generated/api";
 import { enqueuePush, readMissedSince } from "./pushRouter";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { Id } from "./_generated/dataModel";
+import type { MutationCtx } from "./_generated/server";
 import { verifyApiToken } from "./apiTokens";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { doorOf, sharedOwnersReads, withOwnersAudit } from "./lib/ownersAudit";
@@ -452,6 +453,33 @@ export const markAsRead = mutation({
   },
 });
 
+// Each patch of a notification reads its row and runs the write triggers
+// (change log, view revisions, parked-wake), so one execution can mark
+// only so many before Convex's 4096-read limit refuses the whole mutation and
+// nothing is marked (ct-112026). A click marks the newest page at once and
+// hands the rest to follow-up executions of the same size.
+const MARK_ALL_READ_BATCH = 200;
+
+// `before` is the newest notification that was unread at the click, so one
+// that arrives while the follow-ups run stays unread.
+async function markUnreadPage(ctx: MutationCtx, userId: Id<"users">, before?: number) {
+  const page = await ctx.db
+    .query("notifications")
+    .withIndex("by_recipient_read", (q) => {
+      const unread = q.eq("recipient_user_id", userId).eq("read", false);
+      return before === undefined ? unread : unread.lte("_creationTime", before);
+    })
+    .order("desc")
+    .take(MARK_ALL_READ_BATCH);
+  for (const notification of page) await ctx.db.patch(notification._id, { read: true });
+  if (page.length === MARK_ALL_READ_BATCH) {
+    await ctx.scheduler.runAfter(0, internal.notifications.markAllAsReadContinue, {
+      user_id: userId,
+      before: before ?? page[0]._creationTime,
+    });
+  }
+}
+
 export const markAllAsRead = mutation({
   args: {},
   handler: async (ctx) => {
@@ -459,19 +487,14 @@ export const markAllAsRead = mutation({
     if (!userId) {
       throw new Error("Not authenticated");
     }
+    await markUnreadPage(ctx, userId);
+  },
+});
 
-    const unreadNotifications = await ctx.db
-      .query("notifications")
-      .withIndex("by_recipient_read", (q) =>
-        q.eq("recipient_user_id", userId).eq("read", false)
-      )
-      .collect();
-
-    await Promise.all(
-      unreadNotifications.map((notification) =>
-        ctx.db.patch(notification._id, { read: true })
-      )
-    );
+export const markAllAsReadContinue = internalMutation({
+  args: { user_id: v.id("users"), before: v.number() },
+  handler: async (ctx, args) => {
+    await markUnreadPage(ctx, args.user_id, args.before);
   },
 });
 
