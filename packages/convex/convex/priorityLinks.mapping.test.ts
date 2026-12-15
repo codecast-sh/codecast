@@ -74,6 +74,9 @@ async function world() {
 }
 
 const convOf = (t: any, id: Id<"conversations">) => t.run((ctx: any) => ctx.db.get(id));
+/** A plain `cast spawn` from the session `spawner` names. */
+const spawnPeer = async (t: any, spawner: string): Promise<Id<"conversations">> =>
+  (await t.mutation(api.spawn.createSessionFromCli, { api_token: TOKEN, project_path: "/tmp/x", prompt: "go", spawner_session: spawner })).conversation_id;
 
 describe("a known link maps a session at creation, with no pass", () => {
   const startIn = (t: any, ada: Id<"users">, session_id: string, start: Record<string, string>, agent_type = "claude_code") =>
@@ -250,6 +253,28 @@ describe("a known link maps a session at creation, with no pass", () => {
     expect(conv.parent_released_at).toBeGreaterThan(0);
     expect(String(conv.priority_id)).toBe(String(p1));
     expect(isWorker(conv)).toBe(false);
+  });
+
+  test("a peer (plain `cast spawn`) starts under its spawner's priority as a first guess, even when the person placed the spawner", async () => {
+    const { t, ada, p1, cDec } = await world();
+    await t.run((ctx: any) => ctx.db.patch(cDec, { priority_set_by: "person" }));
+    const conversationId = await spawnPeer(t, "jx7dec1");
+    const conv = await convOf(t, conversationId);
+    expect(String(conv.priority_id)).toBe(String(p1));
+    expect(conv.priority_set_by).toBe("classifier");
+    expect((await t.run((ctx: any) => ctx.db.get(p1))).session_count).toBe(3);
+    // Another path that names a spawner without nesting (a ship session whose requester was put away) takes nothing.
+    const ship = await t.run((ctx: any) => spawnSessionCore(ctx, ada, { spawnerConversationId: cDec, projectPath: "/tmp/x" }));
+    expect((await convOf(t, ship.conversationId)).priority_id).toBeUndefined();
+  });
+
+  test("a peer's guessed priority gives way to a task link elsewhere; a peer of an unfiled spawner gets none", async () => {
+    const { t, p2 } = await world();
+    const conversationId = await spawnPeer(t, "jx7oth1");
+    expect(String((await convOf(t, conversationId)).priority_id)).toBe(String(p2));
+    expect(await t.run(async (ctx: any) => linkFromTask(ctx, await ctx.db.get(conversationId), { short_id: "ct-1" }))).toBe(true);
+    expect((await convOf(t, conversationId)).priority_set_by).toBe("link");
+    expect((await convOf(t, await spawnPeer(t, "jx7free"))).priority_id).toBeUndefined();
   });
 
   test("a fork inherits its source's priority", async () => {
