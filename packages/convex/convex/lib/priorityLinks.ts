@@ -384,8 +384,15 @@ export async function linkFromPlan(ctx: Ctx, conv: Conv, plan: Pick<Doc<"plans">
  * they type there. A worker a person takes over (parent_released_at) is
  * their own thread from then, so it takes its parent's priority at the
  * takeover (lib/ownersChange writeOwnersChange).
+ *
+ * A peer (`peer`: a plain `cast spawn`, its own thread in the person's inbox)
+ * usually carries on its spawner's work, but is sometimes a side quest the
+ * spawner found on the way, so it takes the spawner's priority only as a
+ * first guess, the classifier's strength at most: the pass moves it once the
+ * person types there, and any explicit placement or task or plan link
+ * overrides it.
  */
-export async function inheritLink(ctx: Ctx, childId: Id<"conversations">, parentId: Id<"conversations"> | undefined, ownerId: Id<"users">): Promise<boolean> {
+export async function inheritLink(ctx: Ctx, childId: Id<"conversations">, parentId: Id<"conversations"> | undefined, ownerId: Id<"users">, { peer = false }: { peer?: boolean } = {}): Promise<boolean> {
   // The flag first: with priorities on in none of the owner's workspaces, the parent is never read.
   if (!parentId || !(await prioritiesOn(ctx, `user:${ownerId}`))) return false;
   const parent: Conv | null = await ctx.db.get(parentId);
@@ -393,6 +400,8 @@ export async function inheritLink(ctx: Ctx, childId: Id<"conversations">, parent
   const child: Conv | null = await ctx.db.get(childId);
   if (!child) return false;
   if ((child.is_subagent && child.parent_released_at == null) || child.workflow_run_id || child.is_workflow_sub || child.is_workflow_primary || isRunLog(parent) || parent.is_workflow_sub) return false;
-  const by: LinkedBy = parent.priority_set_by === "person" || parent.priority_set_by === "link" ? "link" : parent.priority_set_by === "classifier" ? "classifier" : "pass";
+  if (peer && machineSession(child)) return false;
+  const held = parent.priority_set_by === "person" || parent.priority_set_by === "link";
+  const by: LinkedBy = held && !peer ? "link" : held || parent.priority_set_by === "classifier" ? "classifier" : "pass";
   return linkSession(ctx, child, parent.priority_id, by, { follows: !!parent.priority_across });
 }
