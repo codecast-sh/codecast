@@ -4169,3 +4169,27 @@ a.ch-slack-mark:hover { color: var(--sol-text); }
 .modern-style .ch-menu-item:focus-visible,
 .modern-style .ch-search-chip:focus-visible,
 .modern-style .ch-slack-seg-item:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+
+/* The way back to the page a chat pop-up interrupted (ChatReturnButton). */
+.ch-return {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 220px;
+  padding: 2px 8px 2px 4px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--sol-border) 45%, transparent);
+  font-size: 12px;
+  color: var(--sol-text-muted);
+  white-space: nowrap;
+}
+.ch-return:hover {
+  color: var(--sol-text);
+  background: color-mix(in srgb, var(--sol-text) 6%, transparent);
+}
+.ch-return-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

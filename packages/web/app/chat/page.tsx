@@ -48,6 +48,7 @@ import { toast } from "sonner";
 import { ChannelMembersButton, DmHeadline } from "../../components/chat/ChannelPeople";
 import { linkSendsOutbound } from "@codecast/convex/convex/lib/slackMirror";
 import { SlackMirrorPill } from "../../components/chat/SlackMirrorPill";
+import { ChatReturnButton } from "../../components/chat/ChatReturnButton";
 import { useChannelSlackLink } from "../../hooks/useChannelSlackLink";
 import { WalkiePttButton } from "../../components/calls/WalkiePtt";
 import { HuddleWithGuest, OccupancyChip } from "../../components/calls/OccupancyChip";
@@ -601,6 +602,7 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
         ) : activeChannelId ? (
           <>
             <header ref={headTitlebarRef} className="ch-head">
+              <ChatReturnButton channelId={activeChannelId} />
               {activeChannel?.kind === "dm" ? (
                 <DmHeadline channel={activeChannel} />
               ) : (
