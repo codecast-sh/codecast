@@ -87,7 +87,8 @@ function firstArgOf(args: string): string {
 export function CastCommandBlock({ cast, output, isError, image }: {
   cast: ParsedCastCommand;
   output: string;
-  isError?: boolean;
+  /** null: the outcome is not known (a send step inside a Codex exec), so a send claims neither sent nor failed. */
+  isError?: boolean | null;
   /** A screenshot the command produced (`cast browser shot`), drawn under the row. */
   image?: React.ReactNode;
 }) {
@@ -146,7 +147,7 @@ export function CastCommandBlock({ cast, output, isError, image }: {
           <RNText style={[styles.kicker, { color: accent + 'b3' }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>Message to</RNText>
           <EntityPill shortId={subcommand} />
           <RNView style={{ flex: 1 }} />
-          {status ?? <RNText style={[styles.small, { color: Theme.green }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>sent</RNText>}
+          {isError === null ? null : status ?? <RNText style={[styles.small, { color: Theme.green }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>sent</RNText>}
         </TouchableOpacity>
         {sent.kind === 'dynamic' ? (
           // The shell filled in the real message ($(…), $VAR, a pipe); the

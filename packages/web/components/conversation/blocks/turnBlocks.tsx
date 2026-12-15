@@ -1505,9 +1505,11 @@ function AssistantBlockImpl({
             tools of absorbed messages alike). Always-visible blocks stay. */}
         {hasToolCalls && toolCalls?.map((tc) => {
           // A Codex `exec` step that ran `cast send` draws as its Message to
-          // card here; the exec's other steps stay in the receipt.
+          // card here; the exec's other steps stay in the receipt. The exec's
+          // result is the whole program's, not the send's, so the card claims
+          // no outcome.
           const execSends = condensed ? castSendsOf(tc).filter(send => send !== tc) : [];
-          if (execSends.length) return execSends.map(send => renderToolBlock(send, resultFor(tc), { messageId, messageUuid, timestamp }));
+          if (execSends.length) return execSends.map(send => <CastCommandBlock key={send.id} tool={send} conversationId={conversationId} outcomeUnknown />);
           if (condensed && !isAlwaysVisibleToolCall(tc, resultFor(tc))) return null;
           // A delivered file reads as the end of what the agent just said, so
           // its cards go under the content rather than above it.

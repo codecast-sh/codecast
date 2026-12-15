@@ -2284,12 +2284,14 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
             );
             // A Codex `exec` that ran `cast send` shows each send as the
             // Message to card a shell send draws, above the exec's own row.
+            // The exec's result is the whole program's, not the send's, so
+            // the card shows none of its output and claims no outcome.
             const execSends = castSendsOf(tc as any);
             if (execSends.length === 0) return item;
             return (
               <Fragment key={tc.id}>
                 {execSends.map((send) => (
-                  <CastCommandBlock key={send.id} cast={parseCastCommand(send)!} output={result?.content || ''} isError={result?.is_error} />
+                  <CastCommandBlock key={send.id} cast={parseCastCommand(send)!} output="" isError={null} />
                 ))}
                 {item}
               </Fragment>
