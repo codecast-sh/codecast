@@ -129,11 +129,15 @@ describe("attachments", () => {
     const post = "https://codecast.sh/blog/why-sessions";
     expect(inboundTextParts({ text: `<${post}>`, attachments: [unfurl(post)] }, resolve)[1]).toContain(blurb);
   });
-  test("a preview of a web link on its own line is dropped, an inline one kept", () => {
+  test("a web link's preview stays, alone on its line or inline: the phone draws none of its own", () => {
     const url = "https://example.com/post";
-    expect(inboundTextParts({ text: `<${url}>`, attachments: [unfurl(url)] }, resolve)).toEqual([url]);
-    const inline = inboundTextParts({ text: `read <${url}> later`, attachments: [unfurl(url)] }, resolve);
-    expect(inline[1]).toContain(blurb);
+    expect(inboundTextParts({ text: `<${url}>`, attachments: [unfurl(url)] }, resolve)[1]).toContain(blurb);
+    expect(inboundTextParts({ text: `read <${url}> later`, attachments: [unfurl(url)] }, resolve)[1]).toContain(blurb);
+  });
+  test("an app's unfurl stays even for a link codecast draws: it shows what only the app can read", () => {
+    const url = "https://github.com/a/b/pull/12";
+    const card = { ...unfurl(url), is_app_unfurl: true, app_unfurl_url: url, text: "Open · 3 checks passing" };
+    expect(inboundTextParts({ text: `<${url}>`, attachments: [card] }, resolve)[1]).toContain("3 checks passing");
   });
   test("a GitHub pull request's card is dropped even inline: the line draws it as a pill with its state", () => {
     const url = "https://github.com/a/b/pull/12";

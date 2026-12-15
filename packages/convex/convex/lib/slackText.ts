@@ -155,6 +155,8 @@ export type SlackAttachment = {
   from_url?: string;
   original_url?: string;
   service_name?: string;
+  is_app_unfurl?: boolean;
+  app_unfurl_url?: string;
   // A shared (forwarded) Slack message or a pasted message link's unfurl.
   is_share?: boolean;
   is_msg_unfurl?: boolean;
@@ -220,29 +222,26 @@ function attachmentCardLines(a: SlackAttachment, resolve: SlackInboundResolver):
   return lines;
 }
 
-// Slack's own preview of a link the line already carries. Codecast draws that
-// link itself: a pill for an object it names (a session, task, message, or a
-// GitHub pull request or commit, drawn with its live state) or a published
-// page, and a preview card for a web link on its own line. Slack's card only
-// repeats it, and for our pages with the site's generic description. Other
-// codecast pages (blog, docs) stay plain links, so their Slack card is kept.
-function isRedundantUnfurl(a: SlackAttachment, body: string): boolean {
+// Slack's own preview of a codecast link the line draws as a pill or embed:
+// an object (a session, task, message, or a GitHub pull request or commit,
+// with its live state) or a published page. Slack's card only repeats it, with
+// the site's generic description. Every other card stays: a web link's preview
+// (the phone draws none of its own), our blog and docs pages (plain links),
+// and an app's unfurl, which shows what only that app's sign-in can read.
+function isRedundantUnfurl(a: SlackAttachment): boolean {
   const url = a.original_url || a.from_url;
-  if (!url || isSharedMessage(a)) return false;
-  if (parseEntityUrl(url) || parsePublishedPageUrl(url) || parseMessageRefUrl(url)) return true;
-  const preview = parseLinkPreviewUrl(url);
-  return !!preview && standalonePreviewLinks(body).includes(preview);
+  if (!url || isSharedMessage(a) || a.is_app_unfurl || a.app_unfurl_url) return false;
+  return !!(parseEntityUrl(url) || parsePublishedPageUrl(url) || parseMessageRefUrl(url));
 }
 
 export function slackAttachmentsToMarkdown(
   attachments: SlackAttachment[] | undefined,
   resolve: SlackInboundResolver,
-  body = "",
 ): string {
   if (!attachments || attachments.length === 0) return "";
   const cards: string[] = [];
   for (const a of attachments) {
-    if (!a || typeof a !== "object" || isRedundantUnfurl(a, body)) continue;
+    if (!a || typeof a !== "object" || isRedundantUnfurl(a)) continue;
     const lines = isSharedMessage(a) ? sharedMessageMarkdown(a, resolve) : attachmentCardLines(a, resolve);
     if (lines.length === 0) continue;
     cards.push(lines.map((l) => l.split("\n").map((x) => `> ${x}`).join("\n")).join("\n>\n"));
@@ -268,15 +267,10 @@ const ENTITY_ID_RE = /(^|[^\w-])((?:ct|pl|tr)-\d+)\b/g;
  *  then, so the mirror shows the same preview and a line of object pills
  *  (which travel as codecast.sh links) does not unfurl into a stack of cards. */
 export function hasStandalonePreviewLink(md: string): boolean {
-  return standalonePreviewLinks(md).length > 0;
-}
-
-function standalonePreviewLinks(md: string): string[] {
-  return md.split("\n").flatMap((line) => {
+  return md.split("\n").some((line) => {
     const t = line.trim();
     const href = /^<?(https?:\/\/\S+?)>?$/.exec(t)?.[1] ?? /^\[[^\]]*\]\((https?:\/\/[^)\s]+)\)$/.exec(t)?.[1];
-    const url = parseLinkPreviewUrl(href);
-    return url ? [url] : [];
+    return !!parseLinkPreviewUrl(href);
   });
 }
 
@@ -353,8 +347,7 @@ export function redrawableJobs<T extends { _id: unknown; link_id: unknown; paylo
 
 // A Slack message's words as markdown: its text, then its cards and quoted messages.
 export function inboundTextParts(msg: any, resolver: SlackInboundResolver): string[] {
-  const body = slackToMarkdown(String(msg.text ?? ""), resolver);
-  return [body, slackAttachmentsToMarkdown(msg.attachments, resolver, body)].filter(Boolean);
+  return [slackToMarkdown(String(msg.text ?? ""), resolver), slackAttachmentsToMarkdown(msg.attachments, resolver)].filter(Boolean);
 }
 
 // The message subtypes that carry a line a person or app wrote; every other
