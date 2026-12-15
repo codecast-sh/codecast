@@ -332,12 +332,32 @@ export async function linkFromStart(ctx: Ctx, starter: Id<"users">, convId: Id<"
  */
 export async function linkFromTask(ctx: Ctx, conv: Conv, task: Pick<Task, "short_id" | "plan_id">): Promise<boolean> {
   if (!linksFromWork(conv) || !(await prioritiesPossibleFor(ctx, conv))) return false;
-  const workspace = await sessionVisibility(ctx).workspaceOf(conv);
-  const own = await ownPriorities(ctx, conv.user_id, workspace);
-  let planShortId: string | undefined;
-  if (task.plan_id && own.some((p) => refsOf(p, "plan").length)) planShortId = ((await ctx.db.get(task.plan_id)) as Doc<"plans"> | null)?.short_id;
-  const p = own.find((x) => names(x, "task", task.short_id)) ?? own.find((x) => names(x, "plan", planShortId));
+  const p = await priorityLinking(ctx, conv.user_id, await sessionVisibility(ctx).workspaceOf(conv), task.short_id, task.plan_id);
   return p ? linkSession(ctx, conv, p._id) : false;
+}
+
+/** The first of the person's priorities in `workspace` that links the task or the plan, active ones first. */
+async function priorityLinking(ctx: Ctx, userId: Id<"users">, workspace: string, taskShortId: string | undefined, planId: Id<"plans"> | undefined): Promise<Priority | null> {
+  const own = await ownPriorities(ctx, userId, workspace);
+  let planShortId: string | undefined;
+  if (planId && own.some((p) => refsOf(p, "plan").length)) planShortId = ((await ctx.db.get(planId)) as Doc<"plans"> | null)?.short_id;
+  return own.find((x) => names(x, "task", taskShortId)) ?? own.find((x) => names(x, "plan", planShortId)) ?? null;
+}
+
+/**
+ * Whether a session the person starts on this task or plan (a task's Start, a
+ * session composed from one) is theirs to file under a priority, rather than a
+ * worker of the plan's creator session (lib/taskLaunch
+ * resolveWorkerParentConversation): one of their priorities in the work's
+ * workspace links the task or its plan. A worker's work is its parent's and no
+ * priority lists it (priorityPassSchedule isWorker), so such a session starts
+ * unnested and the task or plan it binds files it (linkFromTask, linkFromPlan).
+ */
+export async function startsOnPriority(ctx: Ctx, userId: Id<"users">, work: { task?: Pick<Task, "short_id" | "plan_id" | "workspace"> | null; planId?: Id<"plans"> }): Promise<boolean> {
+  const planId = work.task?.plan_id ?? work.planId;
+  const workspace = work.task?.workspace ?? (planId ? ((await ctx.db.get(planId)) as Doc<"plans"> | null)?.workspace : undefined);
+  if (!workspace || !(await prioritiesOn(ctx, workspace))) return false;
+  return !!(await priorityLinking(ctx, userId, workspace, work.task?.short_id, planId));
 }
 
 /**
