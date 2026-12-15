@@ -65,6 +65,8 @@ const CURRENT_USER_METADATA_FIELDS = [
   "dictation_enabled",
   // The ask observer opt-in, read by Settings > Agents. Absent is off.
   "ask_observer_enabled",
+  // Clear-on-pr switches (Settings > Profile): absent is off, and a dropped field would read as off.
+  "clear_sessions_on_pr",
   "timezone",
   "hide_activity",
   "username",
