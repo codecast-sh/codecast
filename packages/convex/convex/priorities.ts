@@ -578,7 +578,7 @@ async function sessionDoneRefusal(ctx: any, viewer: Id<"users">, shortId: string
   if (!caller || caller.last_turn_origin === "person" || String(actingPersonOf(caller, viewer)) !== String(viewer)) return null;
   const p = await priorityOfNest(ctx, caller);
   if (!p || p.short_id !== shortId.trim().toLowerCase() || p.status === "evaluating" || p.status === "done") return null;
-  return `${p.short_id} isn't evaluating yet: its critical path has open items. A priority's session marks it done only from evaluating.`;
+  return `${p.short_id} isn't evaluating yet: its work is still in flight, or none of it has finished. A priority's session marks it done only from evaluating.`;
 }
 
 // `at` (priority sessions): the date it was met. A done from the priority's own session is the session's, and only

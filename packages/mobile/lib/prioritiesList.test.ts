@@ -139,7 +139,7 @@ describe("a priority's items", () => {
 
   it('a closed critical task in the store repaints the line and the count at once', () => {
     const live = withLiveTasks(row(), { t1: { _id: 't1', short_id: 'ct-1', title: 'Task ct-1', status: 'done', priority: 'high', updated_at: NOW } });
-    expect(live.counts).toEqual({ critical_done: 2, critical_total: 2 });
+    expect(live.counts).toMatchObject({ critical_done: 2, critical_total: 2 });
     expect(model(live).done.map((i) => i.short_id)).toContain('ct-1');
   });
 

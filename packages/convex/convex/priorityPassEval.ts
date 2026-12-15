@@ -20,7 +20,7 @@ import { runModelCall } from "./modelCalls";
 import { PRIORITY_PASS_CAPS, mergePriorities, priorityPassRequest, sameTitle, type MergePlan, type PassPlan, type PassPlanRef, type PassPriority, type PassTask, type PassUnfiled, type PriorityPassInput } from "./lib/priorityPass";
 import { parsePriorityPassOutput } from "./lib/priorityPassParse";
 import { tierPriority } from "./lib/priorityTaskTier";
-import { criticalPath, isCriticalTask, pathStatus, type PriorityLinkBy } from "@codecast/shared/contracts/priorities";
+import { isCriticalTask, pathStatus, workPath, type PriorityLinkBy } from "@codecast/shared/contracts/priorities";
 import { LATE_MARGIN_MS, MINUTE, planTasksAsOf, type PassInputs } from "./priorityPassInputs";
 import { PASS_TIMEOUT_MS, callScope, fittingPrefix, runShare } from "./priorityPassRun";
 
@@ -43,8 +43,8 @@ export type EvalState = {
   tasks: PassTask[];
   /** Every plan a read session showed, for the plans a priority links. */
   plans?: EvalPlan[];
-  /** The critical counts each priority settled at last, as settleStatus stores them on the row. */
-  settled?: Record<string, { done: number; total: number }>;
+  /** The work path counts each priority settled at last, as settleStatus stores them on the row (its linked tasks only: a replay reads no session states). */
+  settled?: Record<string, { finished: number; in_flight?: number }>;
   /** The last pri-N given out in memory. */
   next_id: number;
   /** The last task the replay made (a new task "pt-N"). */
@@ -180,8 +180,8 @@ export function applyPlanInMemory(state: EvalState, plan: MergePlan, input: Prio
       p.tasks.push({ ...made, by: "pass" });
     }
   }
-  // Each linked task as it stands now, then the status its critical path gives the priority, against the counts it settled at last chunk.
-  const pathOf = (ts: PassTask[]) => criticalPath(ts.map((t) => ({ priority: t.priority ?? "medium", status: t.status, updated_at: 0 })));
+  // Each linked task as it stands now, then the status its work path gives the priority, against the counts it settled at last chunk.
+  const pathOf = (ts: PassTask[]) => workPath(ts.map((t) => ({ priority: t.priority ?? "medium", status: t.status, updated_at: 0 })), []);
   const was = state.settled ?? Object.fromEntries(state.priorities.map((p) => [p.short_id, pathOf(p.tasks)]));
   const settled: NonNullable<EvalState["settled"]> = {};
   for (const p of byId.values()) {
@@ -190,9 +190,9 @@ export function applyPlanInMemory(state: EvalState, plan: MergePlan, input: Prio
     const linked = new Map<string, PassTask>(p.tasks.map((t) => [t.short_id, t]));
     for (const pl of p.plans) for (const id of plans.get(pl.short_id)?.tasks ?? []) { const t = tasks.get(id); if (t) linked.set(id, t); }
     const path = pathOf([...linked.values()]);
-    const next = pathStatus({ ...p, critical_done: was[p.short_id]?.done, critical_total: was[p.short_id]?.total }, path);
+    const next = pathStatus({ ...p, in_flight: was[p.short_id]?.in_flight }, path);
     if (next) p.status = next;
-    settled[p.short_id] = { done: path.done, total: path.total };
+    settled[p.short_id] = { finished: path.finished, in_flight: path.in_flight };
   }
   return { priorities: [...byId.values()], next_id, tasks: [...tasks.values()], next_task, settled };
 }

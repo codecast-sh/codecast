@@ -112,7 +112,7 @@ describe("priority overrides survive the next pass", () => {
     expect(await byShort(w, "pri-2")).toMatchObject({ status: "merged", status_set_by: "person", merged_into: into._id });
     const shown = await me.query(pri.show, { short_id: "pri-1" });
     expect(shown.items.filter((i: any) => i.kind === "task").map((i: any) => i.short_id)).toEqual(["ct-9"]);
-    expect(shown.counts).toEqual({ critical_done: 0, critical_total: 1 });
+    expect(shown.counts).toEqual({ critical_done: 0, critical_total: 1, finished: 0, in_flight: 0 });
     expect(shown.corrections).toMatchObject([{ text: "This is part of the grader work", status: "pending" }]);
     expect(await me.query(pri.show, { short_id: "pri-2" })).toBeNull();
 

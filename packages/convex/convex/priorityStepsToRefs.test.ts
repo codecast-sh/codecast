@@ -167,7 +167,7 @@ describe("priorityStepsToRefs", () => {
       const task = (short_id: string) => ctx.db.insert("tasks", { user_id: ada, workspace: ws, short_id, title: short_id, status: "open", task_type: "task", priority: "high", source: "agent", created_at: NOW, updated_at: NOW } as any);
       const ct7 = await task("ct-7");
       await task("ct-8");
-      await task("ct-9");
+      await ctx.db.patch(await task("ct-9"), { status: "in_progress" } as any);
       const done = (short_id: string, refs: Array<{ kind: "task"; id: string }>) => ctx.db.insert("priorities", {
         user_id: ada, workspace: ws, short_id, title: short_id, summary: "", status: "done", done_at: NOW - H,
         steps: [step("s1", refs)], step_key_max: 1,
@@ -189,7 +189,7 @@ describe("priorityStepsToRefs", () => {
     await t.mutation((internal as any).priorityTaskSettle.settleLinkedTask, { taskId: ct7, planIds: [] });
     expect(await get(t, p)).toMatchObject({ status: "done", critical_done: 1, critical_total: 2 });
 
-    // A new critical task linked open: its path got worse than it settled at, so it reopens.
+    // A task in flight linked: more is in flight than it settled at, so it reopens.
     await t.run((ctx) => addRefs(ctx, p, [{ kind: "task", id: "ct-9", by: "link" }]));
     const reopened = await get(t, p);
     expect([reopened.status, reopened.critical_done, reopened.critical_total, reopened.done_at]).toEqual(["active", 1, 3, undefined]);

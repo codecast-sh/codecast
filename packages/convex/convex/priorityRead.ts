@@ -10,8 +10,7 @@ import { FEATURE, REF_JUDGE_BUDGET, TEAMMATE_SESSIONS, featureCheck, readerFor, 
 import { activeGroup, positionOf, positionsOf } from "./lib/priorityGroup";
 import { sessionRun } from "./lib/prioritySessionGate";
 import { passTiming } from "./priorityPassSweep";
-import { rowPinPredatesTurn } from "@codecast/shared/contracts/inboxPlacement";
-import { isSettleVerdictCurrent } from "@codecast/shared/contracts";
+import { linkedSessionState } from "./lib/prioritySessionState";
 import { itemStateOfSession, orderItems } from "@codecast/shared/contracts/priorityDerive";
 import { isCriticalTask, type PriorityCorrection, type PriorityDetail, type PriorityItem, type PriorityItemState, type PriorityLinkRef, type PriorityList, type PriorityRow, type PrioritySession, type PrioritySessionItem, type PrioritySessionState, type PriorityStatus } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -112,7 +111,7 @@ export const OPEN_STATUSES: PriorityStatus[] = ["active", "evaluating"];
 /** The statuses the page folds under Stashed. */
 const STASHED: PriorityStatus[] = ["quiet", "set_aside"];
 
-/** Its critical path as settleStatus last wrote it (lib/priorityLinks). */
+/** Its critical tasks as settleStatus last wrote them (lib/priorityLinks). */
 export function criticalCounts(p: Priority): { critical_done: number; critical_total: number } {
   return { critical_done: p.critical_done ?? 0, critical_total: p.critical_total ?? 0 };
 }
@@ -212,7 +211,7 @@ function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number
     status_set_by: p.status_set_by ?? "pass",
     serves: p.serves ?? null,
     items,
-    counts: { ...criticalCounts(p), ...(p.reopened_total != null ? { reopened_total: p.reopened_total } : {}) },
+    counts: { ...criticalCounts(p), finished: p.finished ?? 0, in_flight: p.in_flight ?? 0, ...(p.reopened_total != null ? { reopened_total: p.reopened_total } : {}) },
     workspace: p.workspace,
     user_id: p.user_id,
     owner: owner.name,
@@ -239,22 +238,6 @@ function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number
     // pl-1199 deploy window: binaries built while priorities had milestones read `steps` unguarded.
     steps: [],
   };
-}
-
-/**
- * A session's state read off its conversation alone, conservatively: a client
- * holding its inbox row lays the inbox's live verdict over this. Without
- * liveness nothing can say "working", and a settled row with no verdict is
- * idle here, never "needs you" (only an explicit ask or failure is).
- */
-export function linkedSessionState(c: Doc<"conversations">, now: number): PrioritySessionState {
-  if (c.inbox_killed_at || c.inbox_dismissed_at) return "killed";
-  const pin = rowPinPredatesTurn(c as any) ? undefined : c.thread_state_status;
-  if (pin === "blocked" || c.pending_api_error || c.session_error) return "needs_you";
-  if (pin === "dormant" || (c.inbox_snoozed_until ?? 0) > now || c.parked_wake_kind || c.armed_trigger_kind) return "dormant";
-  // A settle verdict holds only while no activity followed it (a session settled done that started working again is live).
-  if (pin === "done" || (c.settle_verdict === "done" && isSettleVerdictCurrent(c))) return "done";
-  return "idle";
 }
 
 /** A plan as items read it, and the session it is bound to now. */

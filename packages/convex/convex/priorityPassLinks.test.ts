@@ -75,8 +75,8 @@ describe("what the pass links", () => {
     // The pass's tier is recorded as the system's, so it never reads as a person's choice.
     const history = await w.t.run((ctx) => ctx.db.query("task_history").filter((q) => q.eq(q.field("field"), "priority")).collect());
     expect(history.filter((h) => h.actor_type === "system").map((h) => [h.new_value])).toEqual([["high"], ["medium"]]);
-    // Its critical tasks (ct-101, ct-103 and the new one) settle it.
-    expect(p).toMatchObject({ status: "active", critical_done: 0, critical_total: 3 });
+    // Its critical tasks are ct-101, ct-103 and the new one; ct-105 done with nothing in flight means its work has stopped.
+    expect(p).toMatchObject({ status: "done", critical_done: 0, critical_total: 3, finished: 1, in_flight: 0 });
     expect((await w.runs()).at(-1)).toMatchObject({ status: "ok", counts: { created: 1, new_tasks: 1 } });
 
     // A re-run proposing the same work makes nothing twice.
