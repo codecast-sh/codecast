@@ -270,6 +270,10 @@ export default defineSchema({
     // session reads only the DMs it was brought into (chatAccess). Never
     // extends to an anchor or role session, which answer other people.
     sessions_read_dms: v.optional(v.boolean()),
+    // Opt-in, personal: clear this person's own sessions from the inbox when
+    // their pull request merges ("merged"), or also when it closes unmerged
+    // ("merged_or_closed"). Absent is off (prSessionClear.ts).
+    clear_sessions_on_pr: v.optional(v.union(v.literal("merged"), v.literal("merged_or_closed"))),
     // Opt-in: after a settle with new assistant text, a cheap model may file
     // silent suggestions for asks buried under later turns. Absent is off.
     ask_observer_enabled: v.optional(v.boolean()),
@@ -4317,6 +4321,10 @@ export default defineSchema({
     // so a reader that lists a session's pull requests skips the heavy row.
     pr_number: v.optional(v.number()),
     team_id: v.optional(v.id("teams")),
+    // The end (merged_at, else closed_at) of the pull request this link was
+    // last judged for by the clear-on-merge setting. A redelivered close, or a
+    // link examined once already, is never judged again for the same end.
+    cleared_for: v.optional(v.number()),
   })
     .index("by_pull_request", ["pull_request_id"])
     .index("by_conversation", ["conversation_id"]),

@@ -688,8 +688,8 @@ export const processPRClosedEvent = internalMutation({
     });
 
     await recordPRMergedActivity(ctx, pr, existing.state, pr.state);
-    // A change run that ended before its own merge (a stop, or handed to its role) records this one and goes live with it.
-    // In its own transaction: it reads deploy reach, and a failure there must not undo this event.
+    // Own transactions: a change run that ended early goes live with this merge, and opted-in people's sessions leave the inbox (prSessionClear.ts).
+    await ctx.scheduler.runAfter(0, (internal as any).prSessionClear.clearForClosedPr, { pr: pr._id });
     if (merged) await ctx.scheduler.runAfter(0, internal.deployCarries.recordOutsideMergeOnPr, { pr: pr._id, ...(prPayload.merged_by?.login ? { by: String(prPayload.merged_by.login) } : {}) });
     // A Release Captain's revert that touched what judges changes: an engineer hears it merged (changeApprovals.ts).
     if (merged) await noticeCaptainRevertMerged(ctx, pr);
