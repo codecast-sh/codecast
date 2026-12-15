@@ -148,6 +148,10 @@ describe("one friendly message per refused write", () => {
     expect(dispatchRefusalReason(RAW_REFUSAL)).toBe("you don't have access to that session");
     expect(dispatchRefusalReason("[CONVEX M(dispatch:dispatch)] [Request ID: x] Server Error Uncaught Error: No session ID on this conversation at resumeConversationSession (../../convex/daemonCommandUtils.ts:1:1)")).toBe("No session ID on this conversation");
     expect(dispatchRefusalReason("", "Failed to resume session")).toBe("Failed to resume session");
+    // ct-112026: a Convex limit is the server's failure, not pagination advice for the person.
+    const limit = dispatchRefusalReason("[CONVEX M(dispatch:dispatch)] [Request ID: 11020e75e634f245] Server Error Uncaught Error: Uncaught Error: Too many reads in a single function execution (limit: 4096). Consider using smaller limits in your queries, paginating your queries, or using indexed queries with a selective index range expressions.");
+    expect(limit).toBe("the server couldn't finish it");
+    expect(limit).not.toMatch(/Too many reads|limit: 4096|paginat|Server Error|Request ID/);
   });
 
   it("a caller's catch stays quiet after the failure toast reported the same error", () => {
