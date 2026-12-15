@@ -51,6 +51,7 @@ export function spawnSessionWithMessage(
     agentType: "claude_code",
     projectPath,
     gitRoot,
+    background: !openPanel,
     create: (sid: string) =>
       store.createSession({
         agent_type: "claude_code",
