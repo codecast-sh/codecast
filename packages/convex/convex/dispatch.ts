@@ -1858,7 +1858,16 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // fourth, a milestone key, is ignored: a running tab still sends it (pl-1199 follow-up: drop it once none does).
   movePrioritySession: async (ctx, _userId, [session, _from, shortId]: [string, string, string, string | null]) =>
     ctx.runMutation!((api as any).priorities.moveSession, { session, short_id: shortId }),
+  // The second argument is the priority the web painted the task off; the mutation finds every one of the person's that links it.
+  movePriorityTask: async (ctx, _userId, [task, _from, shortId]: [string, string, string]) =>
+    ctx.runMutation!((api as any).priorities.moveTask, { task, short_id: shortId }),
   prioritySessionNotThis: async (ctx, _userId, [session]: [string, string]) => ctx.runMutation!((api as any).priorities.sessionNotThis, { session }),
+  // The web's New priority: [clientKey, { workspace, title, task?, from_call?, call_item? }]; the client key makes a re-driven send find the row it made.
+  createPriority: async (ctx, _userId, [client_key, init]: [string, { workspace: string; title: string; task?: string; from_call?: string; call_item?: string }]) =>
+    ctx.runMutation!((api as any).priorities.create, {
+      client_key, workspace: init.workspace, title: init.title,
+      ...(init.task ? { task: init.task } : {}), ...(init.from_call ? { from_call: init.from_call } : {}), ...(init.call_item ? { call_item: init.call_item } : {}),
+    }),
   // Must-deliver on the web (its outbox re-drives it until acknowledged): the client key stores it once.
   // Web sends [shortId, text, clientKey]; a tab from before pl-1199 sends a milestone key third and the client key fourth
   // (pl-1199 follow-up: drop the four-argument form once none does).

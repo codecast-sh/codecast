@@ -478,7 +478,11 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   const renderListItem = useCallback<ListRenderItem<InboxListItem>>(({ item }) => {
     if (item.kind === 'row') return renderSessionItem(item.session, item.underParent);
     if (item.kind === 'node') return <>{item.node}</>;
-    if (item.kind === 'decision') return <DecisionRow item={item.item} now={coarseNow} onOpen={openDecision} />;
+    if (item.kind === 'decision') {
+      // The asking session's priority, read off the store's current row (a queue item carries the row it was built from).
+      const asking = (useInboxStore.getState().sessions as Record<string, any>)[item.item.conversationId] ?? item.item.session;
+      return <DecisionRow item={item.item} now={coarseNow} onOpen={openDecision} priorityRank={priorityView && asking ? priorityView.rankOf(asking) : undefined} />;
+    }
     if (item.kind === 'decisions') return <DecisionStackRow count={item.count} next={item.next} withLead={item.withLead} onOpen={openDecisions} />;
     const { section, label, color, count, collapsed, peek, fixed } = item;
     const yours = section === 'needs_you';
@@ -511,7 +515,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
       </TouchableOpacity>
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps -- appearance re-reads the palette baked into the heading
-  }, [renderSessionItem, toggleCollapsedSection, appearance, coarseNow, openDecision, openDecisions, yoursColor]);
+  }, [renderSessionItem, toggleCollapsedSection, appearance, coarseNow, openDecision, openDecisions, yoursColor, priorityView]);
 
   const { pinned: filteredPinned, newSessions: filteredNew, needsInput: filteredNeedsInput, done: filteredDone, dormant: filteredDormant, working: filteredWorking } = chipped;
   const { working: filteredDormantWorking, shipping: filteredShipping, sleeping: filteredSleeping } = dormantSplit;

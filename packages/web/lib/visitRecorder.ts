@@ -4,7 +4,8 @@
 // in each navigation primitive, so no way of getting somewhere (a link, a tab
 // switch, back/forward, a pane opened beside, a canonicalizing replace) can
 // skip it.
-import { useInboxStore, type RecentVisit } from "../store/inboxStore";
+import { useInboxStore } from "../store/inboxStore";
+import type { RecentVisit } from "../store/recentVisitsList";
 import { leavesOf } from "../store/stageSplit";
 import { inboxTabSessionId, pathLabel } from "./pathLabel";
 import { paneSessionId } from "./stage";
