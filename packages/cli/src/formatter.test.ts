@@ -503,6 +503,27 @@ describe("cast read --ask output", () => {
     expect(out).toContain("read 3000 lines (too long to read whole: msg 1500 to -1500 not read)");
   });
 
+  test("a tail citation older than a read from the end reaches opens by its message", async () => {
+    const { formatAskResult } = await import("./formatRead");
+    const out = strip(formatAskResult({
+      conversation: { id: "x", short_id: "jx7b8x6", title: "Infra", lines: 18894 },
+      question: "what did patch 41 fix?",
+      answer: "Prechecks (msg -512), shipped at msg -187.",
+      cited_lines: [-512, -187],
+      citations: [{ line: -512, message_id: "k17efjbg" }, { line: -187, message_id: "k176f5sr" }],
+      scanned_lines: 18894,
+      scan_complete: false,
+      unread: { after: 7408, before: -11486 },
+      shown_lines: 320,
+      matched_lines: 900,
+      model: "claude-haiku-5-5",
+      usage: { input_tokens: 79_500, output_tokens: 1400, cost_usd: 0.009 },
+      took_ms: 15_800,
+    }));
+    expect(out).toContain("read: cast read jx7b8x6#msg-k17efjbg -c 0  cast read jx7b8x6 -187");
+    expect(out).not.toContain("cast read jx7b8x6 -512");
+  });
+
   test("a shared short id says which session answered and cites lines by the prefix that reads it", async () => {
     const { formatAskResult } = await import("./formatRead");
     const out = strip(formatAskResult({
@@ -538,6 +559,15 @@ describe("formatReadResult names what any client's tool did", () => {
       messages: [{ line: 1, role: "assistant", content: "", tool_calls: [{ name: "commandExecution", input: JSON.stringify({ command: "cat README", cwd: "/workspace" }) }] }],
     } as any));
     expect(out).toContain("commandExecution cat README");
+  });
+
+  test("a linked message past line 999 keeps every digit of its number", () => {
+    const out = strip(formatReadResult({
+      conversation: { id: "jx7b8x6aaaa", title: "t" },
+      messages: [{ line: 23416, role: "assistant", content: "hi" }, { line: 12, role: "user", content: "yo" }],
+    } as any, { targetLine: 23416 }));
+    expect(out).toContain("►23416: ");
+    expect(out).toContain("  12: ");
   });
 });
 
