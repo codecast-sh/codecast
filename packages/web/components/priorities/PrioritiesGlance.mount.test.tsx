@@ -153,9 +153,9 @@ test("ungrouped across workspaces, each line ends flush right in its numbers, wi
     const meta = c.querySelector('li[data-item="jx7nap1"] [data-item-meta]')!;
     expect(meta.parentElement!.lastElementChild).toBe(meta);
     expect(meta.className).toContain("ml-auto");
-    // A completed entry: its mark, then its days last.
+    // A completed entry: its days, then its mark last.
     const tail = c.querySelector('[data-timeline-entry="pri-4"] [data-timeline-end]')!;
-    expect([...tail.children].map((e) => e.hasAttribute("data-timeline-workspace") ? "mark" : e.hasAttribute("data-timeline-days") ? "days" : "?")).toEqual(["mark", "days"]);
+    expect([...tail.children].map((e) => e.hasAttribute("data-timeline-workspace") ? "mark" : e.hasAttribute("data-timeline-days") ? "days" : "?")).toEqual(["days", "mark"]);
     expect(tail.querySelector("[data-timeline-workspace]")!.getAttribute("title")).toBe("Aardvark");
   } finally {
     await p.unmount();
