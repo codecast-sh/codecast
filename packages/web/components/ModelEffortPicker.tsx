@@ -31,7 +31,7 @@ import { MenuKeyCaps } from "./KeyboardShortcutsHelp";
 import { ClaudeProfileModelRows, ClaudeProfileRows, type ClaudeProfileScope } from "./ClaudeProfileRows";
 import { ClaudeProfileGlyph } from "./ClaudeProfileGlyph";
 import { claudeProfilesWithLooks, launchClaudeProfilePick, launchableClaudeProfiles } from "@codecast/shared/contracts/claudeProfileLook";
-import { claudeProfileRowSig, commitClaudeProfilePick } from "../lib/claudeProfilePick";
+import { claudeProfileRowSig, commitClaudeProfilePick, viewerRunsSession } from "../lib/claudeProfilePick";
 
 // First-class model/effort control for the web. The commit rails live in
 // lib/modelSwitch.ts (shared with the mobile switcher); this module owns the
@@ -411,7 +411,9 @@ function useLaunchClaudeProfile(conversationId: string, agentType: string, live:
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const device = useMemo(() => (deviceId ? useInboxStore.getState().machineRoster.find((d) => d.device_id === deviceId) : undefined) as Parameters<typeof claudeProfilesWithLooks>[0], [deviceId, sig]);
   const current = launchClaudeProfilePick(device, live?.claudeProfile, live?.claudeProfileModel);
-  if (agentType !== "claude_code" || launchableClaudeProfiles(device).length === 0) return undefined;
+  // A co-owner sees no profile rows: only the runner can pick, the server refuses the rest.
+  const runner = useInboxStore((s) => viewerRunsSession((s.conversations[conversationId] ?? s.sessions[conversationId]) as any, (s as any).currentUser?._id));
+  if (agentType !== "claude_code" || !runner || launchableClaudeProfiles(device).length === 0) return undefined;
   return {
     profiles: claudeProfilesWithLooks(device),
     ...current,

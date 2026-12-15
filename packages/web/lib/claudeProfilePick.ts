@@ -52,3 +52,13 @@ export function claudeProfileRowSig(row: { claude_profiles?: { hash?: string; ca
   if (!row) return "";
   return `${row.claude_profiles?.hash ?? ""}|${row.claude_profiles?.can_launch ? 1 : 0}|${row.claude_profile_looks ? JSON.stringify(row.claude_profile_looks) : ""}`;
 }
+
+/**
+ * Only the session's runner (its author) may pick its provider profile: the
+ * server refuses a co-owner's pick. A row with no author yet is a stub the
+ * viewer is making; one with an author and no known viewer is not shown.
+ */
+export function viewerRunsSession(row: { user_id?: string | null } | undefined, viewerId: string | undefined): boolean {
+  if (!row?.user_id) return true;
+  return !!viewerId && row.user_id === viewerId;
+}

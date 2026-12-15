@@ -1,6 +1,6 @@
 import { describe, expect, it, beforeEach } from "bun:test";
 import { useInboxStore } from "../store/inboxStore";
-import { claudeProfileRowSig, commitClaudeProfilePick } from "./claudeProfilePick";
+import { claudeProfileRowSig, commitClaudeProfilePick, viewerRunsSession } from "./claudeProfilePick";
 import { liveSessionMetaOf } from "../hooks/useLiveSessionMeta";
 
 // The picker's profile choice: always painted on the row at once; a session
@@ -91,5 +91,15 @@ describe("claudeProfileRowSig", () => {
     expect(claudeProfileRowSig(row({ claude_profile_looks: { "claude-go": { name: "Go", color: "blue" } } }))).not.toBe(before);
     expect(claudeProfileRowSig(row({ claude_profile_looks: undefined }))).not.toBe(before);
     expect(claudeProfileRowSig(undefined)).toBe("");
+  });
+});
+
+describe("viewerRunsSession", () => {
+  it("shows the profile rows to the runner and to the author of a stub, not to a co-owner", () => {
+    expect(viewerRunsSession({ user_id: "u1" }, "u1")).toBe(true);
+    expect(viewerRunsSession({}, "u1")).toBe(true);
+    expect(viewerRunsSession(undefined, undefined)).toBe(true);
+    expect(viewerRunsSession({ user_id: "u1" }, "u2")).toBe(false);
+    expect(viewerRunsSession({ user_id: "u1" }, undefined)).toBe(false);
   });
 });
