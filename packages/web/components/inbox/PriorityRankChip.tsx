@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
-import { User } from "lucide-react";
+import { Target, User } from "lucide-react";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 import { badgeVariants } from "../ui/badge";
 import { HoverCard } from "../ui/HoverCard";
@@ -14,7 +14,8 @@ import { useInboxStore } from "../../store/inboxStore";
 import { rankTitle, workspaceMarkOf, type PriorityRankLabel } from "../../store/priorityOrder";
 
 /**
- * On a session card filed under one of the viewer's priorities: its rank
+ * On a session card filed under one of the viewer's priorities: the
+ * priority's target glyph when the card is the session that runs it, its rank
  * ("#2"; the title is in its card and its label), then that
  * workspace's icon when the priority is in another workspace than the active
  * one. It behaves as the `pri-N` pill does (priorities/PriorityRef): a mouse
@@ -43,6 +44,7 @@ export function PriorityRankChip({ rank, sessionId, neutral = false, workspaceMa
       onClick={(e) => e.stopPropagation()}
     >
       <PriorityChipLink shortId={rank.shortId} sessionId={sessionId} neutral={neutral} label={rankTitle(rank, mark)}>
+        {rank.own && <Mark id="inbox.priority_own" quiet><Target className="size-3 shrink-0" aria-hidden /></Mark>}
         <Mark id="inbox.priority_rank" quiet><span className="tabular-nums">#{rank.rank}</span></Mark>
         {mark && workspaceMark && (
           <Mark id="inbox.priority_workspace" tinted quiet>
