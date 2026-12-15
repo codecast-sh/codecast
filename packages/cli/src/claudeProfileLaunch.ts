@@ -97,9 +97,24 @@ function remember(conversationId: string, choice: ClaudeProfileChoice | null): v
   atomicWriteFile(path.join(defaultConfigDir(), MEMO_FILE), JSON.stringify(Object.fromEntries(entries)), { mode: 0o600 });
 }
 
-// A row never gains a profile (it is set as the row is made), so one that
-// answered without stays without, and costs no second read.
+// A conversation the server last answered "no profile" for costs no second
+// read. That answer is only as old as the last one heard: a blank session can
+// gain a profile (the new-session picker) and a profile session can drop it, so
+// every answer, from a row read or from the profile a start_session carries,
+// goes through recordAnswer, which moves the conversation in or out of this set.
 const unprofiled = new WeakMap<object, Set<string>>();
+
+/** What the server last said a conversation's profile is (null for none): kept
+ *  in the memo and, for none, in `unprofiled`. A row read and a start_session's
+ *  own args are the same kind of answer. */
+function recordAnswer(server: ClaudeProfileServer, conversationId: string, answer: ClaudeProfileChoice | null): void {
+  remember(conversationId, answer);
+  if (!server) return;
+  const none = unprofiled.get(server) ?? new Set<string>();
+  if (answer) none.delete(conversationId);
+  else none.add(conversationId);
+  unprofiled.set(server, none);
+}
 
 /** The profile a conversation runs under, or null. The server row is the
  *  record, and each answer it gives is kept in the memo (profile or none). A
@@ -132,10 +147,8 @@ export async function conversationClaudeProfile(
     throw new ClaudeProfileLookupError();
   }
   const answer = row.claude_profile ? { id: row.claude_profile, model: row.claude_profile_model ?? undefined } : null;
-  remember(conversationId, answer);
-  if (answer) return answer;
-  if (server) unprofiled.set(server, (unprofiled.get(server) ?? new Set<string>()).add(conversationId));
-  return null;
+  recordAnswer(server, conversationId, answer);
+  return answer;
 }
 
 /** A profile found on this machine's disk, nothing written. */
@@ -210,7 +223,10 @@ export async function resolveClaudeProfile(
 }
 
 /** resolveClaudeProfile, then the launch for it, for the places a process
- *  starts. The conversation is remembered here, once the launch is possible. */
+ *  starts. The conversation is remembered here, once the launch is possible.
+ *  A `requested` profile (or null: a start_session that named none) is the
+ *  server's answer for the conversation as of this start, so it replaces what
+ *  was remembered, and a launch under a profile always leaves `unprofiled`. */
 export async function claudeProfileLaunchFor(
   server: ClaudeProfileServer,
   conversationId: string | undefined,
@@ -218,9 +234,12 @@ export async function claudeProfileLaunchFor(
   known?: ClaudeProfileRow | null,
 ): Promise<ClaudeProfileLaunch | null> {
   const profile = await resolveClaudeProfile(server, conversationId, requested, known);
-  if (!profile) return null;
+  if (!profile) {
+    if (requested === null && conversationId) recordAnswer(server, conversationId, null);
+    return null;
+  }
   const launch = await prepareClaudeProfileLaunch(profile);
-  if (conversationId) remember(conversationId, { id: profile.id, model: profile.model });
+  if (conversationId) recordAnswer(server, conversationId, { id: profile.id, model: profile.model });
   return launch;
 }
 

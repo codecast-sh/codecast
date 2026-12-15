@@ -281,6 +281,37 @@ describe("which profile a conversation has", () => {
     expect(await conversationClaudeProfile(server({}), "conv1")).toBeNull();
   });
 
+  const down: ClaudeProfileServer = { getProjectInfo: async () => { throw new Error("offline"); } };
+
+  test("a blank session that picks a profile after its first launch resumes under it", async () => {
+    const svc = server({});
+    // The blank session launches: the server says it has none.
+    expect(await claudeProfileLaunchFor(svc, "conv1", requestedClaudeProfile({ model: "opus" }))).toBeNull();
+    expect(await conversationClaudeProfile(svc, "conv1")).toBeNull();
+    // The person picks a profile: the next start_session carries it.
+    const launch = await claudeProfileLaunchFor(svc, "conv1", requestedClaudeProfile({ claude_profile: "claude-go", model: "glm-5.4" }));
+    expect(launch?.id).toBe("claude-go");
+    // The server's row now says so too. A resume on this machine, with the same server object (in process)...
+    Object.assign(svc, { getProjectInfo: async () => ({ claude_profile: "claude-go", claude_profile_model: "glm-5.4" }) });
+    expect(await conversationClaudeProfile(svc, "conv1")).toEqual({ id: "claude-go", model: "glm-5.4" });
+    expect((await claudeProfileLaunchFor(svc, "conv1"))?.id).toBe("claude-go");
+    // ...and with the row read failing.
+    const sameServerDown = Object.assign(svc, { getProjectInfo: down.getProjectInfo });
+    expect(await conversationClaudeProfile(sameServerDown, "conv1")).toEqual({ id: "claude-go", model: "glm-5.4" });
+  });
+
+  test("a profile session set back to none resumes on none, even when the row cannot be read", async () => {
+    const svc = server({ claude_profile: "claude-go" });
+    expect((await claudeProfileLaunchFor(svc, "conv1"))?.id).toBe("claude-go");
+    // The person picks Default: start_session carries no profile.
+    expect(await claudeProfileLaunchFor(svc, "conv1", requestedClaudeProfile({ model: "opus" }))).toBeNull();
+    expect(JSON.parse(fs.readFileSync(memoFile(), "utf8"))).toEqual({ conv1: null });
+    const sameServerDown = Object.assign(svc, { getProjectInfo: down.getProjectInfo });
+    expect(await conversationClaudeProfile(sameServerDown, "conv1")).toBeNull();
+    // A new daemon holds only the memo, which says none too.
+    expect(await conversationClaudeProfile(down, "conv1")).toBeNull();
+  });
+
   test("a session without a profile is asked about once", async () => {
     const svc = server({});
     for (let i = 0; i < 4; i++) expect(await claudeProfileLaunchFor(svc, "conv1")).toBeNull();
