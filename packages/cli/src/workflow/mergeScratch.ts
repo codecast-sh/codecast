@@ -133,11 +133,11 @@ export function trackStep(child: ChildProcess): void {
   child.once("close", () => running.delete(child));
 }
 
-/** Stop every running step's whole process group with SIGTERM (deploy.sh's launchd job boots itself out on it) and
- *  wait until each group is gone. False when one is still running after the grace: its tree must stay. */
-export async function stopSteps(graceMs = STOP_GRACE_MS): Promise<boolean> {
+/** Stop every running step's whole process group with SIGTERM (deploy.sh's launchd job boots itself out on it), or
+ *  `signal`, and wait until each group is gone. False when one is still running after the grace: its tree must stay. */
+export async function stopSteps(graceMs = STOP_GRACE_MS, signal: NodeJS.Signals = "SIGTERM"): Promise<boolean> {
   const live = [...running].filter((c) => c.exitCode === null && c.signalCode === null && c.pid);
-  for (const c of live) { try { process.kill(-c.pid!, "SIGTERM"); } catch {} }
+  for (const c of live) { try { process.kill(-c.pid!, signal); } catch {} }
   const until = Date.now() + graceMs;
   const ended = await Promise.all(live.map((c) => new Promise<boolean>((resolve) => {
     if (c.exitCode !== null || c.signalCode !== null) return resolve(true);
