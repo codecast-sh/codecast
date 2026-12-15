@@ -17,6 +17,7 @@ import { insertPriorityNote, listPriorityNotes, type PriorityNoteSource } from "
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
 import { fillBrief, fillMigration } from "./lib/prioritySessionBrief";
 import { priorityOfOwnSession } from "./lib/prioritySessionRow";
+import { prioritySessionTitle } from "./lib/prioritySessionTitle";
 import { ownerCapHoldUntil, prioritySpendFor } from "./lib/prioritySpend";
 import { cancelTasksOriginatingFrom } from "./lib/agentTaskRows";
 import { activeGroup } from "./lib/priorityGroup";
@@ -163,7 +164,7 @@ export async function ensurePrioritySession(ctx: any, priorityId: Id<"priorities
   const { conversationId, shortId } = await spawnSessionCore(ctx, p.user_id, {
     agentType: "claude_code",
     model: PRIORITY_SESSION_MODEL,
-    title: `${p.short_id} ${p.title}`.slice(0, 80),
+    title: prioritySessionTitle(p.title),
     prompt: await briefFor(ctx, p, opts.origin, respawn, migrating, now),
     targetDeviceId: device,
     queueable: true,
