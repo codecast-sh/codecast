@@ -99,27 +99,61 @@ await test("append", "a message arriving in an open conversation writes the stor
 
 // ct-112091: an open conversation froze the page for seconds at a time while
 // its agent worked, longer the more history was paged in. The view draws a
-// window of the transcript, so what one live-tail update costs (a new row, then
-// that row grown, as a streamed answer arrives) must not grow with the rows
-// loaded behind it: at 4,000 rows it does the same store writes and asks the
-// same nothing, and its time stays within twice its time at 200. Times are
-// medians of 7 runs, each world in its own process.
-await test("tail", "a live-tail update in an open conversation of 4,000 loaded rows costs no more than twice what it costs at 200", async () => {
+// window of the transcript, so what one live-tail push (a new row, then that
+// row grown) and one streamed row do must not grow with the rows loaded
+// behind them (4,000, paged in through prepend, against 200), each world in
+// its own process, 8 runs each:
+//   - the same store writes and server asks, run for run;
+//   - the closed navigator builds none of its rows, authors or images;
+//   - React draws the same components, and the same transcript rows (20) each
+//     time it draws the view. How many times it draws the view (and so the
+//     commits and DOM mutations) is set by the virtualizer's scroll-settle
+//     timers and varies run to run at one size, by up to two either way; the
+//     4,000-row median stays within the 200-row runs' range;
+//   - the time (React render, CPU inside the applies) stays within twice the
+//     200-row time, medians of the 8 runs.
+await test("tail", "a live-tail push and a streamed row in an open conversation of 4,000 loaded rows do what they do at 200 and cost no more than twice", async () => {
   const reports = (workload: string): Report[] => {
-    const child = Bun.spawnSync(["bun", import.meta.path, `measure:${workload}`, "7"], { stdout: "pipe", stderr: "inherit" });
+    const child = Bun.spawnSync(["bun", import.meta.path, `measure:${workload}`, "4"], { stdout: "pipe", stderr: "inherit" });
     const line = child.stdout.toString().split("\n").find((l) => l.startsWith("REPORTS "));
     if (child.exitCode !== 0 || !line) throw new Error(`${workload} exited ${child.exitCode} without reports`);
     return JSON.parse(line.slice("REPORTS ".length));
   };
   const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
-  const [small, large] = [reports("tail-200"), reports("tail-4000")];
-  const counts = (rs: Report[]) => rs.map((r) => pick(r, ["storeWrites", "convexQueries", "convexActions", "convexMutations", "convexSubscribes"]));
-  expect(counts(large)).toEqual(counts(small));
-  const cost = (rs: Report[]) => ({ renderMs: median(rs.map((r) => Number(r.detail.renderMs[0]))), cpuMs: median(rs.map((r) => r.counts.cpuMs)) });
-  const [at200, at4000] = [cost(small), cost(large)];
-  const ratio = { renderMs: +(at4000.renderMs / at200.renderMs).toFixed(2), cpuMs: +(at4000.cpuMs / at200.cpuMs).toFixed(2) };
-  console.log(`      at 200 rows ${JSON.stringify(at200)}, at 4,000 ${JSON.stringify(at4000)}, ratio ${JSON.stringify(ratio)}; React drew ${large.at(-1)!.detail.rendered.slice(0, 6).join(", ")}`);
-  expect({ renderWithin2x: ratio.renderMs <= 2, cpuWithin2x: ratio.cpuMs <= 2, ratio }).toEqual({ renderWithin2x: true, cpuWithin2x: true, ratio });
+  // Two processes per size, alternating, so a swing in the machine's load
+  // lands on both sizes rather than on whichever ran second.
+  const [small, large]: Report[][] = [[], []];
+  for (let i = 0; i < 2; i++) { small.push(...reports("tail-200")); large.push(...reports("tail-4000")); }
+  const PUSHES = [["tail", ""], ["stream", "stream:"]];
+  const drawn = (r: Report, p: string) => Object.fromEntries(r.detail[`${p}rendered`].map((x) => { const at = x.lastIndexOf(" x"); return [x.slice(0, at), Number(x.slice(at + 2))]; }));
+  const did = (r: Report) => Object.fromEntries(PUSHES.map(([name, p]) => {
+    const d = drawn(r, p);
+    return [name, {
+      ...Object.fromEntries(["storeWrites", "convexQueries", "convexActions", "convexMutations", "convexSubscribes"].map((k) => [k, r.counts[p + k]])),
+      navigatorBuilds: Object.entries(r.counts).filter(([k]) => k.startsWith(`${p}nav:`)).reduce((n, [, v]) => n + v, 0),
+      components: Object.keys(d).sort(),
+      // GalleryMessageScope renders once for each transcript row drawn and
+      // once more for the pane; WorktreesProvider once per draw of the view.
+      rowsPerDraw: (d.GalleryMessageScope - 1) / d.WorktreesProvider,
+    }];
+  }));
+  expect(large.map(did)).toEqual(small.map(did));
+  expect(small.map(did).flatMap((r) => Object.values(r).map((p) => [p.navigatorBuilds, p.rowsPerDraw]))).toEqual(small.flatMap(() => [[0, 20], [0, 20]]));
+  const range = Object.fromEntries(PUSHES.flatMap(([name, p]) => ["commits", "domMutations"].map((k) => {
+    const [at200, at4000] = [small.map((r) => r.counts[p + k]), large.map((r) => r.counts[p + k])];
+    return [`${name} ${k}`, { at200: `${Math.min(...at200)}-${Math.max(...at200)}`, at4000Median: median(at4000), within: median(at4000) <= Math.max(...at200) }];
+  })));
+  console.log(`      ${JSON.stringify(range)}`);
+  expect(Object.values(range).every((v) => v.within)).toEqual(true);
+  const cost = (rs: Report[], p: string) => ({ renderMs: median(rs.map((r) => Number(r.detail[`${p}renderMs`][0]))), cpuMs: median(rs.map((r) => r.counts[`${p}cpuMs`])) });
+  const ratios = Object.fromEntries(PUSHES.map(([name, p]) => {
+    const [at200, at4000] = [cost(small, p), cost(large, p)];
+    const ratio = { renderMs: +(at4000.renderMs / at200.renderMs).toFixed(2), cpuMs: +(at4000.cpuMs / at200.cpuMs).toFixed(2) };
+    console.log(`      ${name}: at 200 rows ${JSON.stringify(at200)}, at 4,000 ${JSON.stringify(at4000)}, ratio ${JSON.stringify(ratio)}`);
+    return [name, ratio];
+  }));
+  const within = Object.fromEntries(Object.entries(ratios).map(([name, r]) => [name, r.renderMs <= 2 && r.cpuMs <= 2]));
+  expect({ within, ratios }).toEqual({ within: { tail: true, stream: true }, ratios });
 });
 
 await test("inbox-load", "the inbox over 5,000 sessions draws a bounded list and asks the server for nothing but its one query", async () => {
