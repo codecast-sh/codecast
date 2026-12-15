@@ -364,8 +364,9 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   // The title is whole, wrapping when it does not fit (Compact keeps it to one line); the rank, face and ⋯ sit on its first line.
   head: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, minHeight: 44 },
   // The rank in a filled cyan disc centred on the title's first line, as web's (PriorityBlock RANK_BADGE, its fill lib/priorities RANK_FILL).
+  // The column stays 18 so titles align; the negative margin lets a two-digit disc grow into the gap on either side instead of clipping.
   rankColumn: { width: 18, alignItems: 'center' },
-  rankDisc: { marginTop: 13, minWidth: 18, height: 18, paddingHorizontal: 3, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: mixColor(Theme.cyan, 70, Theme.text) },
+  rankDisc: { marginTop: 13, marginHorizontal: -4, minWidth: 18, height: 18, paddingHorizontal: 3, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: mixColor(Theme.cyan, 70, Theme.text) },
   rankDigits: { fontSize: 11, lineHeight: 13, fontWeight: '600', color: Theme.bg, fontVariant: ['tabular-nums'] },
   face: { width: 28, height: 44, alignItems: 'center', justifyContent: 'center' },
   // The ⋯ sits right after the title, however long it runs.
