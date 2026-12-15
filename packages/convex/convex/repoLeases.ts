@@ -54,7 +54,11 @@ const isPresent = (w: Waiter, now: number) => now - w.seen_at <= WAITER_DROP_MS;
 const presentAhead = (line: Waiter[], at: number, now: number) => line.slice(0, at).filter((w) => isPresent(w, now)).length;
 
 /** `run_id`: the flow run that asked, when a station took (absent on a waiter from before runs were kept). */
-type Waiter = { token: string; holder: string; since: number; seen_at: number; urgent?: boolean; run_id?: string };
+type Waiter = { token: string; holder: string; since: number; seen_at: number; urgent?: boolean; run_id?: string; note?: string };
+
+/** The longest note a taker may leave on its place: what a holder reading the line (leaseHistoryCore) learns of it,
+ *  a landing's branch and commit, so the landing holding the turn can stack the ones behind it (Union's line.ts). */
+export const NOTE_MAX = 1000;
 
 export type LeaseAnswer =
   | { held: true; expires_at: number }
@@ -77,7 +81,7 @@ const stored = (waiters: Waiter[]) => (waiters.length ? order(waiters) : undefin
 export async function leaseCore(
   ctx: any,
   userId: Id<"users">,
-  args: { repository: string; op: "take" | "renew" | "release"; token: string; holder?: string; team_id?: Id<"teams">; run_id?: string; idle_ms?: number; doing?: string },
+  args: { repository: string; op: "take" | "renew" | "release"; token: string; holder?: string; note?: string; team_id?: Id<"teams">; run_id?: string; idle_ms?: number; doing?: string },
   now = Date.now(),
 ): Promise<LeaseAnswer> {
   const repository = repositoryArg(args.repository);
@@ -86,6 +90,7 @@ export async function leaseCore(
   const row = await ctx.db.query("repo_leases").withIndex("by_repository", (q: any) => q.eq("repository", repository)).first();
   const mine = !!row && !!row.token && row.token === args.token;
   const line = keptLine(row, now);
+  const note = args.note ? args.note.slice(0, NOTE_MAX) : undefined;
   if (args.op === "release") {
     // A holder giving back a lease that already ran out (its machine slept past it) held it until it lapsed, as the
     // history read says (leaseHistoryCore), not until it woke.
@@ -124,15 +129,17 @@ export async function leaseCore(
   const holder = (args.holder ?? placed?.holder ?? "someone").slice(0, 200);
   // A kept token's retake keeps its first `since`; one asked from a run names the run, so its page can show its place.
   const run = args.run_id ? { run_id: args.run_id } : {};
+  // A note asked with a kept place replaces the one stored (a landing carried onto a newer main names its new commit).
+  const withNote = (w: Waiter): Waiter => (note === undefined ? w : { ...w, note });
   // A fix for red main goes ahead of the rest (order), from its first ask.
   const queued = order(placed
-    ? line.map((w) => (w.token === args.token ? { ...w, ...run, seen_at: now } : w))
-    : [...line, { token: args.token, holder, since: now, seen_at: now, ...run, ...(urgent ? { urgent: true } : {}) }]);
+    ? line.map((w) => (w.token === args.token ? withNote({ ...w, ...run, seen_at: now }) : w))
+    : [...line, withNote({ token: args.token, holder, since: now, seen_at: now, ...run, ...(urgent ? { urgent: true } : {}) })]);
   const at = queued.findIndex((w) => w.token === args.token);
   // Only present waiters stand in front: an absent one keeps its place, and is next once it asks again.
   const ahead = presentAhead(queued, at, now);
   if (live || ahead > 0) {
-    if (!placed || now - placed.seen_at >= WAITER_REFRESH_MS) await ctx.db.patch(row._id, { waiters: queued });
+    if (!placed || now - placed.seen_at >= WAITER_REFRESH_MS || (note !== undefined && note !== placed.note)) await ctx.db.patch(row._id, { waiters: queued });
     const first = queued.find((w) => isPresent(w, now))!;
     const front = live ? { holder: row.holder, since: row.acquired_at } : { holder: `${first.holder} (next in line)`, since: first.since };
     return { held: false, ...front, expires_at: row.expires_at, position: ahead + (live ? 2 : 1) };
@@ -145,9 +152,10 @@ export async function leaseCore(
     workspace, ...(teamId ? { team_id: teamId } : {}), repository, token: args.token, holder, holder_user_id: userId,
     ...(args.run_id ? { run_id: args.run_id } : {}), asked_at: placed?.since ?? now, granted_at: now,
   });
-  const lease = { workspace, repository, token: args.token, holder, holder_user_id: userId, acquired_at: now, expires_at };
-  // A patch's undefined clears the field: the last holder's team, run and progress, and a line that is now empty.
-  if (row) await ctx.db.patch(row._id, { ...lease, team_id: teamId, holder_run_id: args.run_id, waiters: stored(rest), progress_at: undefined, doing: undefined });
+  const granted = note ?? placed?.note;
+  const lease = { workspace, repository, token: args.token, holder, holder_user_id: userId, acquired_at: now, expires_at, ...(granted ? { note: granted } : {}) };
+  // A patch's undefined clears the field: the last holder's team, run, progress and note, and a line that is now empty.
+  if (row) await ctx.db.patch(row._id, { note: undefined, ...lease, team_id: teamId, holder_run_id: args.run_id, waiters: stored(rest), progress_at: undefined, doing: undefined });
   else await ctx.db.insert("repo_leases", { ...lease, ...(teamId ? { team_id: teamId } : {}), ...(args.run_id ? { holder_run_id: args.run_id } : {}) });
   return { held: true, expires_at };
 }
@@ -260,8 +268,9 @@ export async function leaseHistoryCore(ctx: any, userId: Id<"users">, args: { re
   const waiting = (lease?.waiters ?? []).filter((w: Waiter) => isPresent(w, now));
   return {
     repository,
-    holder: lease?.token && lease.expires_at > now ? { holder: lease.holder, since: lease.acquired_at } : null,
-    waiting: waiting.map((w: Waiter) => ({ holder: w.holder, since: w.since })),
+    holder: lease?.token && lease.expires_at > now ? { holder: lease.holder, since: lease.acquired_at, ...(lease.note ? { note: lease.note } : {}) } : null,
+    // In the order they will get it, each with the note it left (`cast repo lease --note`).
+    waiting: waiting.map((w: Waiter) => ({ holder: w.holder, since: w.since, ...(w.note ? { note: w.note } : {}) })),
     grants: rows.map((g: any) => {
       // An open grant whose lease ran out with nobody taking it after: it lapsed when the lease did, as the header says.
       const lapsed = g.ended_at === undefined && lease?.token === g.token && lease.expires_at <= now;
@@ -287,6 +296,7 @@ export const lease = mutation({
     op: v.union(v.literal("take"), v.literal("renew"), v.literal("release")),
     token: v.string(),
     holder: v.optional(v.string()),
+    note: v.optional(v.string()),
     run_id: v.optional(v.string()),
     // On a renewal: how long the holder's work has shown no progress, and what that work is (STALL_MS).
     idle_ms: v.optional(v.number()),
