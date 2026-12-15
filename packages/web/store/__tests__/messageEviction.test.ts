@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { evictInactiveMessages, MAX_IN_MEMORY_CONVERSATIONS } from "../inboxStore";
+import { stripSystemTags, _stripSystemTagsCached } from "../../components/conversation/classify";
 
 // A minimal stand-in for the mutative draft evictInactiveMessages operates on.
 // Every loaded conversation ALSO gets a session row — that's the never-prune
@@ -95,5 +96,16 @@ describe("evictInactiveMessages", () => {
     const boot = makeDraft(MAX_IN_MEMORY_CONVERSATIONS + 10, { liveInboxIds: new Set(["conv-1"]) });
     evictInactiveMessages(boot, "zzz-not-loaded");
     expect(boot.messages["conv-1"]).toBeDefined();
+  });
+
+  it("drops an evicted conversation's rows from the stripped-text cache and keeps the rest (ct-112091)", () => {
+    const d = makeDraft(MAX_IN_MEMORY_CONVERSATIONS + 1);
+    d.messages["conv-0"] = [{ _id: "old", role: "user", content: "an evicted body", timestamp: 0 }];
+    d.messages["conv-5"] = [{ _id: "kept", role: "user", content: "a kept body", timestamp: 5 }];
+    for (const rows of [d.messages["conv-0"], d.messages["conv-5"]]) stripSystemTags(rows[0].content);
+    evictInactiveMessages(d, "zzz-not-loaded");
+    expect(d.messages["conv-0"]).toBeUndefined();
+    expect(_stripSystemTagsCached("an evicted body")).toBe(false);
+    expect(_stripSystemTagsCached("a kept body")).toBe(true);
   });
 });
