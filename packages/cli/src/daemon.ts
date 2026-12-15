@@ -7538,9 +7538,9 @@ async function executeRemoteCommand(
 
         // A blank-project start (quick-create) defaults to $HOME — fine on the
         // user's own Mac, wrong on a remote box (the session would mislabel as
-        // /Users/<remote-user> and run outside any checkout). The local fleet
-        // serves these; a remote only runs starts that name a real project.
-        if (!parsed.project_path && isRemoteDevice()) {
+        // /Users/<remote-user> and run outside any checkout). A remote only runs
+        // starts that name a project, or a home_ok one (a priority session).
+        if (!parsed.project_path && isRemoteDevice() && parsed.home_ok !== true) {
           log(`[REMOTE] start_session: blank project on a remote device — staying silent`);
           break;
         }

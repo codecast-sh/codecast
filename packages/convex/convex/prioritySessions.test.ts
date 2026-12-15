@@ -135,6 +135,8 @@ describe("cast priorities tell", () => {
     expect(conv).toMatchObject({ user_id: w.ada, persistent: true, is_private: true, team_visibility: "private", team_id: w.acme, priority_id: w.p1, priority_set_by: "person", owner_device_id: "dev-host" });
     const start: any[] = await w.t.run((ctx: any) => ctx.db.query("daemon_commands").filter((q: any) => q.eq(q.field("command"), "start_session")).collect());
     expect(start.map((c: any) => JSON.parse(c.args ?? "{}").model)).toContain("opus");
+    // It names no folder, so it carries home_ok: a remote host (an intern box) starts it in its home instead of dropping it.
+    expect(start.map((c: any) => JSON.parse(c.args ?? "{}").home_ok)).toContain(true);
     const [brief] = await w.pendingTo(p.session_id);
     expect(brief.content.startsWith("# You are the session for Ada's priority \"Ship the beta\"")).toBe(true);
     expect(brief.content).toContain("Why it was started: Ada created it.");

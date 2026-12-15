@@ -202,6 +202,9 @@ export async function enqueueStartSession(
     // worktree, applied by the daemon after the argv allowlist (the prompt
     // rides a file). Same ride-along contract: old daemons ignore it.
     definition?: AgentDefinitionSpec;
+    // Needs no checkout: a remote machine runs it in its home folder instead of
+    // staying silent on a start that names no folder (daemon start_session).
+    homeOk?: boolean;
     // The HUMAN behind this launch, when known (createQuickSession,
     // dispatch.createSession, spawnSessionCore, reconfigureSession). The cloud
     // upgrade below runs only when it equals the runner: a team agent box's
@@ -327,6 +330,7 @@ export async function enqueueStartSession(
   if (opts.sessionId) args.session_id = opts.sessionId;
   if (opts.isolated) args.isolated = true;
   if (opts.worktreeName) args.worktree_name = opts.worktreeName;
+  if (opts.homeOk) args.home_ok = true;
   if (opts.prompt) args.prompt = opts.prompt;
   if (model) args.model = model;
   if (opts.effort) args.effort = opts.effort;
