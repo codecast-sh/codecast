@@ -42,6 +42,7 @@ import { useRouter } from "next/navigation";
 import { usePriorityFocus } from "./usePriorityFocus";
 import { HelpingOnStrip } from "./HelpingOn";
 import { HiddenByFiltersText, PrioritiesToolbar } from "./PrioritiesToolbar";
+import { CallLiveLine } from "./CallLiveLine";
 import { PrioritySections, type BlockOf } from "./PrioritySections";
 import { COARSE_TALL, LIST_DAYS, lastDays, layoutForWidth, TABLET_QUERY, localDayKey, type ListLayout, type PriorityModel } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
@@ -265,7 +266,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const timeline = useMemo(() => completedTimeline(rows, filters, hidden, sectionKinds, now), [rows, filters, hidden, sectionKinds, now]);
   const timelineEntries = useMemo(() => timeline.weeks.flatMap((w) => w.entries), [timeline]);
   const timelineRows = useMemo(() => timelineEntries.map((e) => e.row), [timelineEntries]);
-  // The Completed entries expanded, by short id. View options' Expand recently completed and Expand completed say where they
+  // The History entries expanded, by short id. View options' Expand recent history and Expand history say where they
   // start (the last week's open by default, closed ones aside, lib/priorityTimeline startsOpen); a chevron flips one from there, and changing
   // either option starts them all over.
   const { showCompleted, completedOpen, recentOpen } = view;
@@ -367,6 +368,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
           people={people}
           folds={items.some((i) => i.kind === "heading") ? { allFolded: folds.allFolded, onToggle: folds.toggleAll } : undefined}
         />
+        <CallLiveLine />
         {/* Above the sections, whatever the filters leave of them: it reads only the hidden workspaces. */}
         <HelpingOnStrip items={helping} layout={layout} />
         {controls.showChips && controls.workspaces.every((w) => hidden.includes(w.key)) ? (
@@ -375,7 +377,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
           </EmptyState>
         ) : !drawsAny(sections) && !showCompleted && timeline.count > 0 ? (
           // Only completed priorities match, and View options hides them: the way back is that option, not the filters.
-          <EmptyState icon={EyeOff} title="Completed priorities are hidden" action={{ label: "Show completed", onClick: () => setView({ show_completed: true }) }} />
+          <EmptyState icon={EyeOff} title="History is hidden" action={{ label: "Show history", onClick: () => setView({ show_completed: true }) }} />
         ) : !drawsAny(sections) && timeline.count === 0 ? (
           <EmptyState icon={SearchX} title="No priorities match" action={{ label: "Clear filters", onClick: clearAll }}>
             {hiddenNow && hiddenNow.count > 0 && <p className="text-meta text-sol-text-muted"><HiddenByFiltersText count={hiddenNow.count} needsYou={hiddenNow.needsYou} /></p>}
