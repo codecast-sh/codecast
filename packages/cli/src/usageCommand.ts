@@ -24,6 +24,7 @@ import {
   type CcUsage,
   type RecoveryMode,
 } from "@codecast/shared/contracts";
+import { Command } from "commander";
 import { accountTokenInfo, activeAccountSummary, launchProfileName, listProfiles, readActiveCredential, readUsageCache } from "./ccAccounts.js";
 import type { UsageRetryState } from "./usageRetry.js";
 
@@ -483,4 +484,33 @@ export async function withOtherProviders(
 ): Promise<UsageReport> {
   const providers = await buildOtherProviderUsage(report.now, opts);
   return providers.length ? { ...report, providers } : report;
+}
+
+/**
+ * `cast usage key set|rm|ls`: the key each provider profile's usage reader
+ * uses, which is its own and never the profile's token. Mounted on `cast usage`
+ * from index.ts. The action code is loaded when a key command runs.
+ */
+export function usageKeyCommand(deps?: import("./usageKeyCli.js").KeyCliDeps): Command {
+  const run = (fn: (m: typeof import("./usageKeyCli.js"), d: import("./usageKeyCli.js").KeyCliDeps) => Promise<void>) => async () => {
+    const m = await import("./usageKeyCli.js");
+    try {
+      await fn(m, deps ?? m.defaultKeyCliDeps);
+    } catch (err) {
+      if (!(err instanceof m.UsageKeyError)) throw err;
+      console.error(err.message);
+      process.exitCode = 1;
+    }
+  };
+  const key = new Command("key").description("The key each provider profile's usage reader uses (never the profile's own token): set, rm, ls");
+  key.command("set <profile>")
+    .description("Store the usage key for a provider profile. It is read from a hidden prompt or stdin, never from an argument")
+    .option("--provider <provider>", "opencode-go or kimi (default: the gateway the profile's endpoint is)")
+    .allowExcessArguments(false)
+    .action((profile: string, o: { provider?: string }) => run((m, d) => m.runKeySet(profile, o, d))());
+  key.command("rm <profile>").description("Remove a profile's usage key").allowExcessArguments(false)
+    .action((profile: string) => run((m, d) => m.runKeyRm(profile, d))());
+  key.command("ls").description("Each provider profile, its provider and whether a usage key is set (never the key)").option("--json", "machine-readable").allowExcessArguments(false)
+    .action((o: { json?: boolean }) => run((m, d) => m.runKeyLs(d, o.json === true))());
+  return key;
 }
