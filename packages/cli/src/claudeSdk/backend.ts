@@ -41,7 +41,7 @@ export interface ClaudeSdkBackendDeps {
   /** argv that runs cast itself (resolveCastInvocation). */
   castArgv: () => string[];
   /** The account and provider-key prefix a tmux launch line would start with. */
-  shellPrefix: (account: string | undefined, agent: "claude" | "grok", pinBy?: AccountPinBy) => string;
+  shellPrefix: (account: string | undefined, agent: "claude" | "grok", pinBy?: AccountPinBy, spec?: SdkLaunchSpec) => string | Promise<string>;
   /** What the status hook would have posted. */
   activity: (conversationId: string, sessionId: string, activity: SdkActivity, launchToken: string | undefined) => void;
   /**
@@ -67,7 +67,7 @@ export interface ClaudeSdkBackendDeps {
    * them (a `/model` or effort change made mid-session lives there, not in the start's argv).
    * Each as `["--model", "x"]`, empty when the transcript names none.
    */
-  resumeModelEffort: (sessionId: string, cwd: string) => { model: string[]; effort: string[] };
+  resumeModelEffort: (sessionId: string, cwd: string, claudeProfile?: SdkLaunchSpec["claudeProfile"]) => { model: string[]; effort: string[] };
   /**
    * Where a new host runs when the folder the session ran in is gone: the folder the tmux resume
    * would place it in (resolveResumeCwdOrRefuse: a torn-down worktree maps to its checkout), else a
@@ -285,12 +285,12 @@ export class ClaudeSdkBackend {
   private withResumeModelEffort(spec: SdkLaunchSpec): SdkLaunchSpec {
     // Grok keeps its model and effort in the session it loads; only Claude's resume reads them back.
     if (spec.agent === "grok") return spec;
-    const { model, effort } = this.deps.resumeModelEffort(spec.sessionId, spec.cwd);
+    const { model, effort } = this.deps.resumeModelEffort(spec.sessionId, spec.cwd, spec.claudeProfile);
     return { ...spec, args: withFlags(withFlags(spec.args, "--model", model), "--effort", effort) };
   }
 
   private async launch(conversationId: string, spec: SdkLaunchSpec, account?: string, accountPinBy?: AccountPinBy): Promise<SdkHostClient> {
-    const client = await launchSdkHost(spec, { castArgv: this.deps.castArgv(), shellPrefix: this.deps.shellPrefix(account, spec.agent ?? "claude", accountPinBy), dir: this.dir, log: this.deps.log, noLaunchd: this.launchOpts.noLaunchd, startTimeoutMs: this.launchOpts.startTimeoutMs });
+    const client = await launchSdkHost(spec, { castArgv: this.deps.castArgv(), shellPrefix: await this.deps.shellPrefix(account, spec.agent ?? "claude", accountPinBy, spec), dir: this.dir, log: this.deps.log, noLaunchd: this.launchOpts.noLaunchd, startTimeoutMs: this.launchOpts.startTimeoutMs });
     this.adopt(conversationId, client);
     // Up means Claude answered initialize. A Claude that never does (a stuck MCP server, a login
     // wait) is a failed start, so the caller falls back to tmux or retries, instead of every

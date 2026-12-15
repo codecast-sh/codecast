@@ -28,6 +28,7 @@ import { enqueueKillAndResume, launchModelKeyOf, performSetThreadState } from ".
 import { briefingFor } from "./anchors";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { enqueueStartSession } from "./devices";
+import { claudeProfileRestartRefusal } from "./sessionLaunch";
 import { isBannerTurn } from "./inboxFilters";
 import { callModel, CHEAP_MODEL, type SurfaceRequest } from "./lib/anthropic";
 import type { VendorGate } from "./lib/vendorGuard";
@@ -580,6 +581,13 @@ export const applyContextRecovery = internalMutation({
       : contextRecoveryMode(conv, now) !== mode ? "the rung changed since the prompt was written" : null);
     if (stale) {
       console.log(`[context recovery] ${args.conversation_id}: not applied, ${stale}`);
+      return { recovered: false };
+    }
+    // A profile this machine cannot start would leave the park lifted and a prompt queued for nothing.
+    const profileRefusal = await claudeProfileRestartRefusal(ctx, conv);
+    if (profileRefusal) {
+      await ctx.db.patch(conv._id, { session_error: profileRefusal, updated_at: now });
+      console.log(`[context recovery] ${args.conversation_id}: not applied, ${profileRefusal}`);
       return { recovered: false };
     }
     await ctx.db.patch(conv._id, {

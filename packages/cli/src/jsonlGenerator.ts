@@ -651,9 +651,10 @@ export function generateClaudeCodeJsonl(
   return { jsonl: lines.join("\n") + "\n", sessionId };
 }
 
-export function writeClaudeCodeSession(jsonl: string, sessionId: string, projectPath?: string): { sessionId: string; filePath: string } {
+/** `projectsDir` is another config dir's projects tree (a provider profile's). */
+export function writeClaudeCodeSession(jsonl: string, sessionId: string, projectPath?: string, projectsDir?: string): { sessionId: string; filePath: string } {
   const projectSlug = claudeProjectDirName(projectPath || process.cwd());
-  const projectDir = path.join(process.env.HOME!, ".claude", "projects", projectSlug);
+  const projectDir = path.join(projectsDir ?? path.join(process.env.HOME!, ".claude", "projects"), projectSlug);
   fs.mkdirSync(projectDir, { recursive: true });
   const filePath = path.join(projectDir, `${sessionId}.jsonl`);
   fs.writeFileSync(filePath, jsonl);

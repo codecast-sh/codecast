@@ -49,7 +49,7 @@ import { resolveWorkerParentConversation, resolveTaskGitContext } from "./lib/ta
 import { api, internal } from "./_generated/api";
 import { SETTINGS_SIDE_EFFECTS } from "./dispatchSettings";
 import { sentryStatusFor } from "./sources/sentry";
-import { AGENT_MODEL_CONFIG, findModelOption, modelAgentKey, fromConvexAgentType, type ConvexAgentType,
+import { fromConvexAgentType, type ConvexAgentType,
   isHostedAgentType,
   checkoutInUseMessage,
   normalizeCloudWorkspace,
@@ -81,7 +81,7 @@ import type { CloudHostAction, LocalMirrorMode, MirrorResolve } from "@codecast/
 import { effectiveStartFrom, parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
 import { findSharedCheckoutOccupant } from "./cloudPlacement";
 import { findConversationBySessionReference } from "./conversationSessionLookup";
-import { findAgentBoxSessionCreatedBy, retainSessionCreator, sessionLaunchRunner } from "./sessionLaunch";
+import { claudeProfileCreate, findAgentBoxSessionCreatedBy, refuseHostedClaudeProfile, retainSessionCreator, sessionLaunchRunner, stampLaunchModel } from "./sessionLaunch";
 import {
   BUCKETS_VIEW_CONTRACT_ID,
   BUCKETS_VIEW_KEY,
@@ -1195,7 +1195,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     });
   },
 
-  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: string; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string }; priority?: string; /** Ignored: a tab from before milestones went still sends them (pl-1199). */ priority_step?: string; plan?: string; fire_and_forget?: boolean; first_message_images?: string[] }]) => {
+  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; claude_profile?: string; private?: boolean; team?: boolean; team_visibility?: string; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string }; priority?: string; /** Ignored: a tab from before milestones went still sends them (pl-1199). */ priority_step?: string; plan?: string; fire_and_forget?: boolean; first_message_images?: string[] }]) => {
     // Fire and forget: this same create, out of sight, with the request as its first turn (spawn.ts).
     if (opts.fire_and_forget && !isHostedAgentType(opts.agent_type)) return await createFireAndForget(ctx, userId, opts, (rest) => SIDE_EFFECTS.createSession(ctx, userId, [rest]));
     // A hosted conversation (the simple lane's assistant) runs in this
@@ -1207,6 +1207,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     const onCastMachine = isHostedAgentType(opts.agent_type) && castMachinesEnabledFor(userId);
     if (onCastMachine) opts = { ...opts, agent_type: "pi", target_device_id: undefined, cloud_device_id: undefined };
     if (handThread && isHostedAgentType(opts.agent_type)) throw new Error("A thread can only be handed to an agent on a machine");
+    refuseHostedClaudeProfile(opts);
     if (isHostedAgentType(opts.agent_type)) {
       const started = await startHostedConversationFor(ctx as any, userId, {
         session_id: opts.session_id,
@@ -1287,6 +1288,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     // agent box (runner ≠ caller) or a foreign/laptop device id is refused
     // before any row exists.
     if (opts.cloud_device_id) await resolveCloudDevice(ctx, runnerUserId, opts.cloud_device_id);
+    // A Claude provider profile is refused here, before any row exists, or pins the create to its machine.
+    const profiled = await claudeProfileCreate(ctx, runnerUserId, fromConvexAgentType(agentType), opts);
+    opts = profiled.opts;
 
     const mappings = await ctx.db
       .query("directory_team_mappings")
@@ -1399,6 +1403,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       ...(runnerUserId !== userId ? { author_user_id: userId } : {}),
       team_id: resolvedTeamId,
       ...(projectId ? { project_id: projectId } : {}),
+      ...profiled.fields,
       agent_type: agentType,
       session_id: sessionId,
       project_path: resolvedProjectPath,
@@ -1460,18 +1465,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     await linkStartedSession(ctx, userId, conversationId, opts);
 
     const daemonType = fromConvexAgentType(agentType);
-    // Per-session model/effort (validated against the shared contract; "default"
-    // = omit). Stamped on the conversation so the badge is right from t=0 — the
-    // rollup confirms/corrects from the first turn's switch echo or model field.
-    const modelOpt = opts.model ? findModelOption(agentType, opts.model) : undefined;
-    const effortOk = opts.effort && AGENT_MODEL_CONFIG[modelAgentKey(agentType)]?.efforts.includes(opts.effort);
-    const requestedModel = modelOpt?.cliAlias ? modelOpt.key : undefined;
-    if (requestedModel || effortOk) {
-      await ctx.db.patch(conversationId, {
-        ...(requestedModel ? { model: daemonType === "claude" ? `claude-${requestedModel}` : requestedModel } : {}),
-        ...(effortOk ? { effort: opts.effort } : {}),
-      });
-    }
+    // Per-session model/effort, stamped on the row and passed to the start.
+    const launch = await stampLaunchModel(ctx, conversationId, agentType, opts);
     // A cloud session starts nowhere yet: the browser cannot SSH, so an online
     // local daemon prepares the host (wake, refresh the checkout, acquire a
     // worktree) and then places the row, and placement is what enqueues the
@@ -1535,8 +1530,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       // surfaces, e.g. mobile). target_picked false is the picker's untouched default, which the work queue does not
       // pin to; an older tab sends none, a pin as before.
       ...(opts.target_device_id ? { targetDeviceId: opts.target_device_id, ...(opts.target_picked === false ? { targetIsDefault: true } : {}) } : {}),
-      ...(requestedModel ? { model: requestedModel } : {}),
-      ...(effortOk ? { effort: opts.effort } : {}),
+      ...launch,
       ...(opts.stable_mode ? { stableMode: opts.stable_mode } : {}),
       ...(opts.stable_exclude?.length ? { stableExclude: opts.stable_exclude } : {}),
       ...(asDef.definition ? { definition: asDef.definition } : {}),

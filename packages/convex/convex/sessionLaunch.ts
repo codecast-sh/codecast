@@ -1,4 +1,7 @@
+import { AGENT_MODEL_CONFIG, findModelOption, fromConvexAgentType, isHostedAgentType, localAgentTypeOf, modelAgentKey, type ConvexAgentType } from "@codecast/shared/contracts";
+import { isClaudeProviderModelId, isClaudeProviderProfileId } from "@codecast/shared/contracts/modelOptions";
 import type { Doc, Id } from "./_generated/dataModel";
+import { pickOwnerDevice, type RoutableDevice } from "./deviceRouting";
 import { isTeamMember } from "./privacy";
 import { addSessionOwnerRow, isSessionOwner, syncPrimaryOwnerCache } from "./sessionOwners";
 
@@ -123,4 +126,225 @@ export async function findAgentBoxSessionCreatedBy(
     if (row.author_user_id === creatorUserId && await isSessionOwner(ctx, row._id, creatorUserId)) return row;
   }
   return null;
+}
+
+const CLAUDE_PROFILE_NOT_CLAUDE = "claude_profile only applies to Claude Code sessions";
+type ProfiledRow = Pick<Doc<"conversations">, "agent_type" | "claude_profile" | "claude_profile_model">;
+type ProfileDevice = Pick<Doc<"devices">, "claude_profiles"> | null | undefined;
+
+async function deviceRow(ctx: { db: any }, userId: Id<"users">, deviceId: string | null | undefined) {
+  if (!deviceId) return null;
+  return await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", deviceId)).first();
+}
+
+/**
+ * Why `device` can't start `agentType` under the Claude provider profile
+ * `profileId` (on `model`, when one is named), or null when it can. A profile
+ * is local to a machine: only the ids that machine reported count, and only a
+ * value in the contract's charset is echoed back.
+ */
+export function claudeProfileRefusal(
+  device: ProfileDevice,
+  agentType: string,
+  profileId: string,
+  model?: string | null,
+): string | null {
+  if (agentType !== "claude") return CLAUDE_PROFILE_NOT_CLAUDE;
+  if (!isClaudeProviderProfileId(profileId)) return "Unknown Claude provider profile";
+  const profile = device?.claude_profiles?.profiles.find((p) => p.id === profileId);
+  if (!profile) return `This machine has no Claude provider profile "${profileId}"`;
+  if (!device?.claude_profiles?.can_launch) return "Update codecast on this machine to start sessions under a Claude provider profile";
+  if (model && model !== "default" && !profile.models.some((m) => m.id === model)) {
+    return `Claude provider profile "${profileId}" has no ${isClaudeProviderModelId(model) ? `model "${model}"` : "such model"}`;
+  }
+  return null;
+}
+
+/**
+ * dispatch.createSession's profile step. A request without a profile comes back
+ * untouched. One with a profile is refused before any row exists, or pinned to
+ * the machine that reported the profile, with `fields` to store on the row.
+ */
+export async function claudeProfileCreate<
+  O extends {
+    claude_profile?: string;
+    model?: string;
+    target_device_id?: string;
+    target_picked?: boolean;
+    cloud_device_id?: string;
+    project_path?: string;
+    git_root?: string;
+  },
+>(ctx: { db: any }, runnerUserId: Id<"users">, agentType: string, opts: O) {
+  const profileId = opts.claude_profile;
+  if (profileId === undefined) return { opts, fields: {} };
+  const devices: (Doc<"devices"> & RoutableDevice)[] = await ctx.db.query("devices")
+    .withIndex("by_user_id", (q: any) => q.eq("user_id", runnerUserId)).collect();
+  const deviceId = opts.cloud_device_id ?? opts.target_device_id
+    ?? pickOwnerDevice(devices, { projectPath: opts.project_path, gitRoot: opts.git_root }, Date.now()) ?? undefined;
+  const refusal = claudeProfileRefusal(devices.find((d) => d.device_id === deviceId), agentType, profileId, opts.model);
+  if (refusal) throw new Error(refusal);
+  const model = opts.model && opts.model !== "default" ? opts.model : undefined;
+  return {
+    // The model is the profile's own id, not a catalog key, so it leaves the
+    // request; the machine is a pick, so no queue or default moves the start.
+    opts: { ...opts, model: undefined, target_device_id: deviceId, target_picked: true },
+    fields: { claude_profile: profileId, ...(model ? { claude_profile_model: model, model } : {}) },
+  };
+}
+
+/** What a fork keeps of its source's profile: only the forker's own, since the
+ *  id names a setup on their machines, and only into a Claude fork, so a fork
+ *  into another agent never holds an id a later switch back to Claude would
+ *  launch under unasked. */
+export function claudeProfileCarry(source: Doc<"conversations">, forkerId: Id<"users">, forkAgentType: string | undefined) {
+  return source.claude_profile && fromConvexAgentType(forkAgentType) === "claude" && source.user_id === forkerId
+    ? { claude_profile: source.claude_profile, claude_profile_model: source.claude_profile_model }
+    : {};
+}
+
+/**
+ * enqueueStartSession's profile step: a conversation created under a profile
+ * starts under it or not at all. Null when there is no profile to apply. A
+ * refusal lands on the row as its error.
+ */
+export async function claudeProfileStart(
+  ctx: { db: any },
+  userId: Id<"users">,
+  conv: Pick<Doc<"conversations">, "_id" | "claude_profile" | "claude_profile_model"> | null | undefined,
+  agentType: string,
+  deviceId: string | null,
+): Promise<{ refused: boolean; model: string | undefined; args: { claude_profile: string } } | null> {
+  if (!conv?.claude_profile || agentType !== "claude") return null;
+  const device = await deviceRow(ctx, userId, deviceId);
+  const refusal = claudeProfileRefusal(device, agentType, conv.claude_profile, conv.claude_profile_model);
+  if (refusal) await ctx.db.patch(conv._id, { session_error: refusal, updated_at: Date.now() });
+  return { refused: refusal !== null, model: conv.claude_profile_model, args: { claude_profile: conv.claude_profile } };
+}
+
+/** A hosted conversation runs in this backend, where no profile exists. */
+export function refuseHostedClaudeProfile(opts: { agent_type?: string; claude_profile?: string }): void {
+  if (opts.claude_profile !== undefined && isHostedAgentType(opts.agent_type)) throw new Error(CLAUDE_PROFILE_NOT_CLAUDE);
+}
+
+/** Whether this session's agent is a Claude Code on a provider profile. A fork
+ *  into another agent does not carry the id (claudeProfileCarry) and runs on
+ *  that agent's own account. */
+export function runsOnClaudeProfile(conv: Pick<Doc<"conversations">, "agent_type" | "claude_profile">): boolean {
+  return !!conv.claude_profile && fromConvexAgentType(conv.agent_type) === "claude";
+}
+
+/** Why `device` can't take over this session: it runs under a Claude provider
+ *  profile that machine could not start. Null when it can, or has no profile. */
+export function claudeProfileMoveRefusal(conv: ProfiledRow, device: ProfileDevice): string | null {
+  if (!conv.claude_profile || !runsOnClaudeProfile(conv)) return null;
+  return claudeProfileRefusal(device, "claude", conv.claude_profile, conv.claude_profile_model);
+}
+
+/** Throws that refusal. Called before a move writes or releases anything, or the
+ *  session would be left on a machine that will not run it. */
+export function requireClaudeProfileOn(conv: ProfiledRow, device: ProfileDevice): void {
+  const refusal = claudeProfileMoveRefusal(conv, device);
+  if (refusal) throw new Error(refusal);
+}
+
+/** requireClaudeProfileOn for a relaunch aimed at `deviceId`, before its settings are written. */
+export async function requireClaudeProfileRestart(
+  ctx: { db: any },
+  conv: ProfiledRow & Pick<Doc<"conversations">, "user_id">,
+  deviceId: string | null | undefined,
+): Promise<void> {
+  if (conv.claude_profile) requireClaudeProfileOn(conv, await deviceRow(ctx, conv.user_id, deviceId));
+}
+
+/** Why a relaunch of this session on its own machine would be refused for its
+ *  profile, or null. For a caller that must not throw or write before it knows
+ *  (context recovery queues a prompt first). */
+export async function claudeProfileRestartRefusal(
+  ctx: { db: any },
+  conv: ProfiledRow & Pick<Doc<"conversations">, "user_id" | "owner_device_id">,
+): Promise<string | null> {
+  return runsOnClaudeProfile(conv) ? claudeProfileMoveRefusal(conv, await deviceRow(ctx, conv.user_id, conv.owner_device_id)) : null;
+}
+
+/** What a model pick changes on a profile session: "default" drops the profile
+ *  model, and another pick is refused, since its ids are the provider's. */
+export function claudeProfileModelPatch(
+  conv: Pick<Doc<"conversations">, "claude_profile">,
+  agentType: string,
+  model: string,
+): { claude_profile_model?: undefined } {
+  if (!conv.claude_profile) return {};
+  if (model === "default") return { claude_profile_model: undefined };
+  if (modelAgentKey(agentType) === "claude") throw new Error("Can't change the model of a Claude provider profile session yet");
+  return {};
+}
+
+/** Where a fork that keeps its source's profile runs: the source's own machine,
+ *  refused before any row exists when it can't start it. Undefined for every
+ *  other fork, which is routed as usual. */
+export async function claudeProfileForkTarget(
+  ctx: { db: any },
+  forkerId: Id<"users">,
+  source: Doc<"conversations">,
+  agentType: string,
+  cloudDeviceId: string | undefined,
+): Promise<string | undefined> {
+  if (agentType !== "claude" || !claudeProfileCarry(source, forkerId, agentType).claude_profile) return undefined;
+  const deviceId = cloudDeviceId ?? source.owner_device_id;
+  // Not requireClaudeProfileRestart: a source switched to another agent still holds the id, and the fork is the Claude one.
+  const refusal = claudeProfileRefusal(await deviceRow(ctx, source.user_id, deviceId), "claude", source.claude_profile!, source.claude_profile_model);
+  if (refusal) throw new Error(refusal);
+  return deviceId;
+}
+
+/**
+ * dispatch.createSession's model and effort: what the shared contract accepts
+ * ("default" means none), stamped on the row so the badge is right from the
+ * start. Returns what the start command takes.
+ */
+export async function stampLaunchModel(
+  ctx: { db: any },
+  conversationId: Id<"conversations">,
+  agentType: ConvexAgentType,
+  opts: { model?: string; effort?: string },
+): Promise<{ model?: string; effort?: string }> {
+  const modelOpt = opts.model ? findModelOption(agentType, opts.model) : undefined;
+  const effort = opts.effort && AGENT_MODEL_CONFIG[modelAgentKey(agentType)]?.efforts.includes(opts.effort) ? opts.effort : undefined;
+  const model = modelOpt?.cliAlias ? modelOpt.key : undefined;
+  if (model || effort) {
+    await ctx.db.patch(conversationId, {
+      ...(model ? { model: fromConvexAgentType(agentType) === "claude" ? `claude-${model}` : model } : {}),
+      ...(effort ? { effort } : {}),
+    });
+  }
+  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+}
+
+/**
+ * Resume a session on one device. Targeted, so only that daemon acts:
+ * untargeted, every daemon of the user's fetched it and had to decline via
+ * the owner guard.
+ */
+export async function enqueueTargetedResume(ctx: { db: any }, userId: Id<"users">, conv: any, deviceId: string, projectPath: string | undefined): Promise<string> {
+  return await ctx.db.insert("daemon_commands", {
+    user_id: userId,
+    command: "resume_session" as const,
+    args: JSON.stringify({
+      session_id: conv.session_id,
+      agent_type: localAgentTypeOf(conv.agent_type),
+      conversation_id: conv._id,
+      project_path: projectPath,
+    }),
+    created_at: Date.now(),
+    target_device_id: deviceId,
+  });
+}
+
+/** A handoff does not carry a provider profile, so a Claude successor of a
+ *  profile session would run on the default account. */
+export function refuseClaudeProfileHandoff(source: { claude_profile?: string } | undefined, agentType: string | undefined): void {
+  if (source?.claude_profile && fromConvexAgentType(agentType) === "claude") {
+    throw new Error("This session runs under a Claude provider profile, which a handoff can't carry yet. Start a new session under the profile.");
+  }
 }

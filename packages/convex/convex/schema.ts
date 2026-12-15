@@ -922,6 +922,12 @@ export default defineSchema({
     // create; the daemon re-reads it on every resume so a restart never
     // silently falls back to the machine's keychain login.
     cc_account: v.optional(v.string()),
+    // The Claude provider profile this session launches under: an id from
+    // devices.claude_profiles, never a path, endpoint or token. The daemon
+    // resolves it on its own disk at every launch. `claude_profile_model` is
+    // the profile model picked at create, when one was.
+    claude_profile: v.optional(v.string()),
+    claude_profile_model: v.optional(v.string()),
     // True when the machine chose `cc_account` (the account its sessions ran
     // on at launch or at a switch), absent when a person named it
     // (`--account`). An automatic pin follows the machine's account on the
