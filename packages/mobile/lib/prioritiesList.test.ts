@@ -4,7 +4,7 @@
 // lib/priorityList buildModels).
 import { describe, expect, it } from 'bun:test';
 import type { PriorityItem } from '@codecast/shared/contracts/priorities';
-import { buildModels, doneLineMark, finishedSessions, lastDays, leftoverModel, workModel, type ItemLine } from '@codecast/web/lib/priorityList';
+import { buildModels, finishedSessions, lastDays, leftoverModel, workModel, type ItemLine } from '@codecast/web/lib/priorityList';
 import { withLiveTasks } from '@codecast/web/lib/priorityLive';
 import type { PriorityWrites } from '@codecast/web/lib/priorities';
 import { buildSections, itemRows, pageControls, sectionItems } from '@codecast/web/lib/prioritySections';
@@ -15,7 +15,7 @@ import {
   dayBar, dayLabel, foldCounts, groupBySheet, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, toggleHidden, viewOptionsSheet,
   moveToItems, priorityMenu, rowBadge, sessionMenu, sessionTargets, snoozeItems, standingOf,
   clearFinishedAlert, itemActions, sessionSnoozeItems, type ItemStore,
-  priorityTitleRoute, prioritySessionRoute, sessionCardRoute,
+  priorityTitleRoute, prioritySessionRoute,
 } from './prioritiesList';
 
 const NOW = Date.now();
@@ -180,10 +180,10 @@ describe('the menus press web\'s writes', () => {
     let movedTo = false;
     const { title, items } = priorityMenu(row(), own, writes, { ...noUi, moveTo: () => { movedTo = true; }, snooze: () => { snoozed = true; }, newSession: () => { started = true; } }, NOW);
     expect(title).toBe('#2 · you placed it');
-    expect(items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Move up', 'Move down', 'Move to #…', 'Snooze…', 'Defer', 'Stash', 'Mark done', 'Close', 'Merge into…', 'New session', 'Copy link']);
-    for (const label of ['Move up', 'Move down', 'Move to #…', 'Snooze…', 'Defer', 'Stash', 'Mark done', 'Close', 'New session']) items.find((i) => i.label === label)!.onPress();
+    expect(items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Move up', 'Move down', 'Move to #…', 'Snooze…', 'Stash', 'Mark done', 'Close', 'Merge into…', 'New session', 'Copy link']);
+    for (const label of ['Move up', 'Move down', 'Move to #…', 'Snooze…', 'Stash', 'Mark done', 'Close', 'New session']) items.find((i) => i.label === label)!.onPress();
     expect(snoozed && started && movedTo).toBe(true);
-    expect(calls).toEqual([['move', 'pri-7', 'up'], ['move', 'pri-7', 'down'], ['defer', 'pri-7'], ['setAside', 'pri-7'], ['markDone', 'pri-7'], ['close', 'pri-7']]);
+    expect(calls).toEqual([['move', 'pri-7', 'up'], ['move', 'pri-7', 'down'], ['setAside', 'pri-7'], ['markDone', 'pri-7'], ['close', 'pri-7']]);
     // The first has no Move up, the last no Move down; Move to #… lists every open place, its own marked.
     expect(labels(own[0])).not.toContain('Move up');
     expect(labels(own[2])).not.toContain('Move down');
@@ -476,19 +476,28 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
     expect(faceWords({ room: 183, ...faces, group: 0, groupBare: 0 }).sort).toBe(false);
   });
 
-  it('View options holds one line per priority, Show completed, Expand completed only while completed shows, and Collapse all or Expand all only with headings', () => {
+  it('View options holds one line per priority, Show history, Expand recent history and Expand history only while history shows, and Collapse all or Expand all only with headings', () => {
     const patches: object[] = [];
     let folded = 0;
-    const DEFAULT = { compact: false, showCompleted: true, completedOpen: false };
+    const DEFAULT = { compact: false, showCompleted: true, completedOpen: false, recentOpen: true };
     const items = viewOptionsSheet(DEFAULT, (p) => patches.push(p), { allFolded: false, onToggle: () => folded++ });
     expect(items.map((i) => [i.label, !!i.selected, i.icon])).toEqual([
-      ['One line per priority', false, 'align-justify'], ['Show completed', true, 'check-circle'], ['Expand completed', false, 'list'], ['Collapse all', false, 'chevrons-up'],
+      ['One line per priority', false, 'align-justify'], ['Show history', true, 'check-circle'], ['Expand recent history', true, 'clock'], ['Expand history', false, 'list'], ['Collapse all', false, 'chevrons-up'],
     ]);
     items.forEach((i) => i.onPress());
-    expect([patches, folded]).toEqual([[{ compact: true }, { show_completed: false }, { completed_open: true }], 1]);
-    expect(viewOptionsSheet({ compact: true, showCompleted: true, completedOpen: true }, () => {}, { allFolded: true, onToggle: () => {} }).map((i) => [i.label, !!i.selected]))
-      .toEqual([['One line per priority', true], ['Show completed', true], ['Expand completed', true], ['Expand all', false]]);
-    expect(viewOptionsSheet({ ...DEFAULT, showCompleted: false }, () => {}).map((i) => i.label)).toEqual(['One line per priority', 'Show completed']);
+    expect([patches, folded]).toEqual([[{ compact: true }, { show_completed: false }, { recent_open: false }, { completed_open: true }], 1]);
+    expect(viewOptionsSheet({ compact: true, showCompleted: true, completedOpen: true, recentOpen: false }, () => {}, { allFolded: true, onToggle: () => {} }).map((i) => [i.label, !!i.selected]))
+      .toEqual([['One line per priority', true], ['Show history', true], ['Expand recent history', false], ['Expand history', true], ['Expand all', false]]);
+    expect(viewOptionsSheet({ ...DEFAULT, showCompleted: false }, () => {}).map((i) => i.label)).toEqual(['One line per priority', 'Show history']);
+  });
+
+  it('View options ends in Pin to bottom bar, checked while the list holds the slot', () => {
+    const DEFAULT = { compact: false, showCompleted: false, completedOpen: false, recentOpen: true };
+    let toggled = 0;
+    const last = (on: boolean) => viewOptionsSheet(DEFAULT, () => {}, undefined, { on, onToggle: () => toggled++ }).at(-1)!;
+    expect([last(false).label, !!last(false).selected, !!last(true).selected]).toEqual(['Pin to bottom bar', false, true]);
+    last(true).onPress();
+    expect(toggled).toBe(1);
   });
 
   it('Sort offers the five sorts, the current one checked, and a press on it changes nothing', () => {
@@ -682,20 +691,14 @@ describe('a priority its own session runs (design doc pl-1202, ct-110189)', () =
     expect(priorityTitleRoute(m)).toBe('/session/conv-lead');
   });
 
-  it("its open card opens the decision's own screen", () => {
-    expect(sessionCardRoute('dec1')).toBe('/decisions/dec1');
-  });
-
-  it("its done line is led by the session's state while it has one to show, else by the flag", () => {
-    expect(doneLineMark(model(own).session)).toBe('flag'); // dormant
-    expect(doneLineMark(model(own, ['conv-b']).session)).toBe('needs_you');
-    expect(doneLineMark(undefined)).toBe('flag');
-  });
-
-  it('its own session is not listed again among the work, which is otherwise unchanged', () => {
+  it('its own session is listed among the work only while it needs you; the rest of the work is unchanged', () => {
     const m = model(own);
     expect(m.open.map((i) => i.short_id)).toContain('b');
     expect(workModel(m).open.map((i) => i.short_id)).not.toContain('b');
+    // Needs you: the same line and mark any session under a priority draws.
+    const asks = model(own, ['conv-b']);
+    expect(asks.session!.mark).toBe('needs_you');
+    expect(workModel(asks).open.find((i) => i.short_id === 'b')).toMatchObject({ kind: 'session', state: 'needs_you' });
     const plain = model(row());
     expect(workModel(plain)).toBe(plain);
   });

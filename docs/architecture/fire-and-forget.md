@@ -29,3 +29,5 @@ While the birth hide holds (closedSession `isFireAndForgetHidden`), the inbox pr
 The session runs `cast flow run`. In codecast the default change flow lands on main, deploys Convex at Land and waits at Deploy until every touched target is live; the run then retires its subject (`workflow/runner.ts` `retireSubject`), and the server's retire-on-live pass (`retireOnLive.ts`) covers a change that shipped another way. A failed run's end message wakes the session; if it cannot fix the cause it pins blocked and comes back to its person.
 
 Where a repository's flow stops before production, the brief tells the session to take the change the rest of the way the repository's instructions describe, or, where they reserve production for a person, to end once merged and say so.
+
+union-mobile works the same way today. Its main deploys production by itself once Union's CI passes (`policy = "auto"` in its `.codecast/deploy.toml`, since 2026-12-14, ct-110401), so a Union fire-and-forget session waits until production is live, as a codecast one does.

@@ -4,6 +4,8 @@
 // component makes the whole file a failed Fast Refresh boundary that reloads
 // the page on every edit.
 
+import { liveCallHere, whenNoLiveCall } from "./calls/liveCall";
+
 // Hard cap on auto-reloads per tab session. Even if a chunk-load error
 // recurs (e.g. the deploy is mid-rollout), we never silently reload more
 // than once — instead we surface the error UI so the user can see what's
@@ -72,7 +74,20 @@ export function isChunkLoadError(msg: string): boolean {
 // through to the error UI instead of looping.
 //
 // Returns whether the reload was started, so a caller can decide what to show.
+//
+// During a live call (lib/calls/liveCall) it reloads nothing: the call's audio
+// runs outside React and outlives a crashed tree, and a reload would drop it.
+// The caller shows its error UI, and one reload waits for the call to end.
+let reloadAfterCall: (() => void) | null = null;
+
 export function tryReloadForStaleChunk(): boolean {
+  if (liveCallHere()) {
+    reloadAfterCall ??= whenNoLiveCall(() => {
+      reloadAfterCall = null;
+      tryReloadForStaleChunk();
+    });
+    return false;
+  }
   try {
     const count = Number(sessionStorage.getItem(RELOAD_COUNT_KEY) ?? "0");
     if (count >= MAX_AUTO_RELOADS) return false;

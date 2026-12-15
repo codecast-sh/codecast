@@ -12,7 +12,7 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { isExpectationId } from "@codecast/shared/contracts/expectations";
 import { findingConversation } from "@codecast/shared/contracts/judges";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
-import { useSyncSignals, useWorkspaceSignals } from "../../hooks/useSyncSignals";
+import { useSyncSignals, useSyncTaskSignals, useWorkspaceSignals } from "../../hooks/useSyncSignals";
 import { useSyncTrial, useTrialCards } from "../../hooks/useSyncTrial";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { findingGist } from "../../lib/line/loopSteps";
@@ -32,8 +32,11 @@ import { holdReasons } from "../decisions/ChangeCardView";
 import { evalsOwed } from "@codecast/shared/contracts/changeCard";
 import type { TrialWithdrawn } from "../../hooks/useSyncTrial";
 import { modernChip } from "../ui/modernLook";
+import { FlowContext } from "../FlowContext";
+import { RequestHead } from "./RequestHead";
+import { isChangeRequest } from "../../lib/line/changeRequest";
 
-type ProblemTask = LineCauseTask & ReportTask & { _id: string; short_id: string; workspace?: string | null; project_id?: string | null };
+type ProblemTask = LineCauseTask & ReportTask & { _id: string; short_id: string; workspace?: string | null; project_id?: string | null; description?: string; created_at?: number; workflow_run_id?: string | null };
 
 
 const DAY = 86_400_000;
@@ -107,6 +110,8 @@ function collapseAlike(signals: LineSignal[]): LineSignal[][] {
 export function ProblemSummary({ task }: { task: ProblemTask }) {
   const workspace = task.workspace ?? null;
   useSyncSignals(workspace);
+  // Its own findings whatever their age: a busy workspace's two-week feed can hold none of them.
+  useSyncTaskSignals(task._id);
   useSyncTrial();
   const now = useCoarseNow(60_000);
   const all = useWorkspaceSignals(workspace);
@@ -195,14 +200,16 @@ export function ProblemSummary({ task }: { task: ProblemTask }) {
   const spent = cost as { billed_usd?: number; judge_usd: number; run_billed_usd: number; run_list_usd: number; runs: number; sessions: number; unpriced_tokens: number } | null | undefined;
   const priced = spent?.billed_usd !== undefined && spent.billed_usd + spent.run_list_usd > 0 ? spent : null;
 
+  const request = isChangeRequest(task, signals);
+
   const cited = useMemo(() => [...new Set(signals.map((s) => s.subject).filter(isExpectationId))], [signals]);
   const { data: lines } = useQueryNoThrow((api as any).expectations.lines, cited.length > 0 && workspace ? { workspace, ids: cited } : "skip");
   const rule = (lines as Array<{ id: string; text: string }> | null | undefined)?.find((l) => l.id === cited[0])?.text ?? null;
 
   return (
-    <section className="mb-6" data-problem-summary>
-      {/* The numbers: how often, how bad, which way it is going. */}
-      <div className={cn("grid items-stretch gap-px overflow-hidden rounded-lg border border-sol-border/30 bg-sol-border/30", priced ? "grid-cols-[auto_auto_auto_auto_minmax(10rem,1fr)]" : "grid-cols-[auto_auto_auto_minmax(10rem,1fr)]")} data-problem-numbers>
+    <section className="mb-6" data-problem-summary={request ? "request" : "problem"}>
+      {/* A change request leads with who asked and what for; a problem with its numbers: how often, how bad, which way it is going. */}
+      {request ? <RequestHead task={task} signals={signals} /> : <div className={cn("grid items-stretch gap-px overflow-hidden rounded-lg border border-sol-border/30 bg-sol-border/30", priced ? "grid-cols-[auto_auto_auto_auto_minmax(10rem,1fr)]" : "grid-cols-[auto_auto_auto_minmax(10rem,1fr)]")} data-problem-numbers>
         <Stat label="Conversations" value={String(conversations || count)} sub={firstSeen ? `since ${day(firstSeen)}` : undefined} title={`${count} ${count === 1 ? "report" : "reports"} across ${conversations} conversations`} />
         <Stat label="Severity" value={worst ? `${worst}/10` : "–"} valueClass={worst >= 9 ? "text-sol-red" : worst >= 7 ? "text-sol-orange" : undefined} sub={worst ? (noticed ? `${noticed} noticed by the contact` : severityWord(worst)) : undefined} title="The worst a judge rated one of these conversations. 9-10 broke the contact's trust, 7-8 the contact noticed, 5-6 a lapse they likely missed." />
         {isClosed && closedAt
@@ -218,7 +225,7 @@ export function ProblemSummary({ task }: { task: ProblemTask }) {
           </div>
           <Trend signals={signals} now={now} closedAt={isClosed ? closedAt : null} />
         </div>
-      </div>
+      </div>}
 
       {/* Where it stands, and the one thing to do about it. */}
       <div className="mt-3 flex items-center gap-3 rounded-lg border border-sol-border/30 px-4 py-2.5" data-problem-state>
@@ -233,7 +240,10 @@ export function ProblemSummary({ task }: { task: ProblemTask }) {
         })()}
       </div>
 
-      {signals.length > 0 && <ElsewhereContext.Provider value={elsewhere}><Findings signals={signals} ruleText={rule} /></ElsewhereContext.Provider>}
+      {/* The run on it, station by station, each a click from its page. */}
+      {task.workflow_run_id && <FlowContext runId={task.workflow_run_id} className="mt-2" />}
+
+      {signals.length > 0 && !request && <ElsewhereContext.Provider value={elsewhere}><Findings signals={signals} ruleText={rule} /></ElsewhereContext.Provider>}
       {signals.length === 0 && evidence?.gone?.length ? <Withdrawn gone={evidence.gone} /> : null}
     </section>
   );

@@ -1,6 +1,7 @@
 import '@/lib/polyfills';
 import { ComposeHost } from '@/components/session/NewSessionSheet';
 import { useShareInbox } from '@/lib/shareInbox';
+import { usePhoneHandoff } from '@/lib/phoneHandoff';
 import { UndoBarHost } from '@/components/UndoBar';
 import { PopupHost } from '@/components/PopupHost';
 import { SelectTextHost } from '@/components/SelectTextSheet';
@@ -52,6 +53,8 @@ import { setTaskErrorReporter } from '@codecast/web/lib/taskActions';
 import { StoreSyncBridge } from '@/components/StoreSyncBridge';
 import { useServerBootRecovery, useServerHealth, useServerLinkWhileSignedIn } from '@/lib/serverSwitch';
 import { appAlert } from '@/lib/popups';
+import { getCallSnapshot, subscribeCall } from '@/lib/calls/callManager';
+import { callIsLive, createOtaApplier } from '@/lib/otaApply';
 
 // A task write the server refuses (createTaskAndAdopt drops its stub) says so,
 // as web's toast does.
@@ -181,9 +184,18 @@ function RootLayout() {
     // that yanks the user out of whatever they're typing/scrolling, and an eager
     // unconditional reload maximizes blast radius if an update is bad (see the
     // OTA dep-skew brick-on-launch history). Instead apply the fetched update the
-    // next time the app goes to the background, the standard expo-updates pattern.
-    let updatePending = false;
+    // next time the app goes to the background, and never during a live call
+    // (lib/otaApply).
     let cancelled = false;
+    const ota = createOtaApplier({
+      reload: () => {
+        Promise.resolve()
+          .then(() => (require('expo-updates') as typeof import('expo-updates')).reloadAsync())
+          .catch(() => {});
+      },
+      appState: () => AppState.currentState,
+      inCall: () => callIsLive(getCallSnapshot().phase),
+    });
 
     async function checkForUpdates() {
       if (__DEV__) return;
@@ -195,25 +207,20 @@ function RootLayout() {
         const update = await Updates.checkForUpdateAsync();
         if (cancelled || !update.isAvailable) return;
         await Updates.fetchUpdateAsync();
-        if (!cancelled) updatePending = true;
+        if (!cancelled) ota.updateReady();
       } catch (e) {
         console.log('OTA update check failed:', e);
       }
     }
 
-    const sub = AppState.addEventListener('change', (state) => {
-      if (updatePending && (state === 'background' || state === 'inactive')) {
-        updatePending = false;
-        Promise.resolve()
-          .then(() => (require('expo-updates') as typeof import('expo-updates')).reloadAsync())
-          .catch(() => {});
-      }
-    });
+    const sub = AppState.addEventListener('change', (state) => ota.appStateChanged(state));
+    const unsubCall = subscribeCall(() => ota.callChanged());
 
     checkForUpdates();
     return () => {
       cancelled = true;
       sub.remove();
+      unsubCall();
     };
   }, [loaded]);
 
@@ -358,7 +365,8 @@ function RootLayoutNav() {
                     <Stack.Screen name="project/[id]" options={{ title: 'Project' }} />
                     <Stack.Screen name="goal/[id]" options={{ title: 'Goal' }} />
                     <Stack.Screen name="priority/[id]" options={{ title: 'Priority' }} />
-                    <Stack.Screen name="priorities" options={{ title: 'Priorities' }} />
+                    {/* Draws its own header, as the Tasks tab does (components/nav/ScreenHeader). */}
+                    <Stack.Screen name="priorities" options={{ title: 'Priorities', headerShown: false }} />
                     <Stack.Screen name="doc/[id]" options={{ title: 'Doc' }} />
                     <Stack.Screen name="org/index" options={{ title: 'Org' }} />
                     {/* A role's page is the session screen on its standing
@@ -434,6 +442,7 @@ function RealAuthGate({ children }: { children: React.ReactNode }) {
   usePushNotifications();
   useLiveActivity();
   useShareInbox(isAuthenticated);
+  usePhoneHandoff(isAuthenticated);
   useServerHealth(isAuthenticated);
   useServerLinkWhileSignedIn(isAuthenticated, isLoading, signOut);
 

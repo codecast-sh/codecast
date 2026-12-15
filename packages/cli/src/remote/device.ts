@@ -161,6 +161,12 @@ export const REMOTE_DEVICE_MARKER_REL = ".codecast/remote-device";
 const REMOTE_DEVICE_MARKER = path.join(defaultConfigDir(), "remote-device");
 let cachedRemoteMarker: boolean | null = null;
 
+/** Tests fix the marker's verdict (null reads the disk again), so a host
+ *  that carries one, like a cloud box, runs them as any laptop would. */
+export function setRemoteMarkerForTests(marker: boolean | null): void {
+  cachedRemoteMarker = marker;
+}
+
 /** The remote verdict from its two sources: the launch environment, and the marker on disk. */
 export function resolveRemoteDevice(input: { env: string | undefined; marker: boolean }): boolean {
   return input.env === "1" || input.marker;

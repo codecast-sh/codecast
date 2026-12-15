@@ -141,7 +141,16 @@ them, and that state used to block every Convex deploy from the tree.
 A level is all or nothing: one file changed here and upstream without a
 clean three-way merge holds the whole checkout where it is, because moving
 HEAD past a file still at its old base's content is the stale copy above.
-The writer of that file is the one who can unblock it.
+A file that already carries upstream's change is kept as it is even when its
+own edit sits beside upstream's hunk, where the merge reads a conflict, but
+only beside hunks where upstream added lines and removed none, or when the
+edit only deletes lines. Beside a hunk where upstream removed lines, an added
+line could be an edited copy of what it removed, which no reading of the lines
+tells from an edit to its neighbour; keeping it would revert upstream's change
+on the next ship with nobody told, so the file holds and reaches a person.
+The writer of a held file is the one who can unblock it: they are told to
+copy upstream's change in and keep their own edit at least one line away
+from it.
 
 A change the change flow froze from this checkout's edits lands from its own
 worktree and leaves those edits here. So Land levels the checkout right after
@@ -209,8 +218,15 @@ held for an hour (`LEVEL_OWNER_MS`) starts an agent to clear it, once per
 episode and with no card to a person, since nothing it does loses work
 (`startClearer` in `land/checkoutReport.ts`). It is spawned through
 `/cli/spawn` on this machine, in the checkout, nested under the session that
-last wrote a held file, else the newest session with work in the checkout, so
-its result reaches that session and not an inbox. Its brief (`ownerBrief`):
+last wrote a held file, else the newest session with work in the checkout,
+else the newest session that worked in the checkout at all
+(`newestSessionOnMachine`: its folder, a folder under it or a worktree,
+confirmed by the folder each transcript records, since a project dir's name
+cannot tell `~/code/sit` from its sibling `~/code/sit-data`), so its result
+reaches that session and not an inbox. A checkout whose writers are long gone
+is the one most in need of clearing, so it is never skipped for want of a
+writer, nor for transcripts not yet read through; with no such session the
+daemon logs that once and looks again on the backoff. Its brief (`ownerBrief`):
 take main's version of an edit already on main, ask a writer still working to
 settle its own file, and save any other edit as a patch under
 `<git common dir>/codecast/saved/` before writing main's version over it,

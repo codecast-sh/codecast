@@ -10,32 +10,42 @@
 //   applies a move only when the rule still gives it to them; the echo
 //   settles any it skipped.
 //
-// - snoozeDecision: the viewer sets an open decision aside until a time (or
-//   wakes it, null): out of their queue, with its wake time on the row
-//   (convex decisionSnooze).
+// - snoozeDecision: the viewer parks an open decision until a time and/or a
+//   task, plan or decision finishing, with a note on what it waits for, or
+//   brings it back (no time, no thing): out of their queue, with the park on
+//   the row (convex decisionSnooze, shared contracts decisionPark).
 //
 // Spread into the org slice (orgSlice createOrgSlice), so the store gains
 // them without a line of its own.
 import { action } from "./mutativeMiddleware";
 import type { AreaAssignment } from "@codecast/shared/contracts/decisionAreas";
 import { teamMembersOf } from "../lib/activeTeam";
+import { cleanParkNote, UNPARKED, type ParkedOn } from "@codecast/shared/contracts/decisionPark";
+
+/** A park as the picker hands it over: the note, and the picked thing whole, so the row paints it at once. */
+export type DecisionPark = { note?: string; on?: ParkedOn };
 
 export type ShareOutMoveInput = { decision_id: string; to: string };
 
 export type DecisionAreasSliceActions = {
   applyDecisionAreas: (teamId: string, assignments: AreaAssignment[]) => void;
   shareOutDecisions: (teamId: string, moves: ShareOutMoveInput[]) => void;
-  snoozeDecision: (decisionId: string, until: number | null) => void;
+  snoozeDecision: (decisionId: string, until: number | null, park?: DecisionPark) => void;
 };
 
 export function createDecisionAreasSlice(): DecisionAreasSliceActions {
   return {
-    snoozeDecision: action(function (this: any, decisionId: string, until: number | null) {
+    // The server takes the thing by its short id (the dispatch arg); the row paints it whole.
+    snoozeDecision: action(function (this: any, decisionId: string, until: number | null, park?: DecisionPark) {
       const row = this.sessionDecisions[decisionId];
       if (!row || row.status !== "pending") return;
-      const asleep = until !== null && until > Date.now();
-      row.snoozed_until = asleep ? until : null;
-      row.in_queue = !asleep;
+      const timed = until !== null && until > Date.now();
+      const on = park?.on ?? null;
+      row.snoozed_until = timed ? until : null;
+      row.parked_on = on;
+      // A park writes its note; bringing it back keeps the note unless it names one ("" clears it: an undo).
+      if (timed || on || (park && "note" in park)) row.park_note = cleanParkNote(park?.note) ?? null;
+      row.in_queue = !timed && !on;
       const detail = this.decisionDetails[decisionId];
       if (detail) detail.decision = { ...row };
     }) as DecisionAreasSliceActions["snoozeDecision"],
@@ -60,7 +70,7 @@ export function createDecisionAreasSlice(): DecisionAreasSliceActions {
         row.holder_key = `user:${mv.to}`;
         row.asked_user_ids = [mv.to];
         row.in_queue = mv.to === me;
-        row.snoozed_until = null; // a snooze sits on the queue row the move replaces
+        Object.assign(row, UNPARKED); // a park sits on the queue row the move replaces
         row.updated_at = now;
       }
     }) as DecisionAreasSliceActions["shareOutDecisions"],

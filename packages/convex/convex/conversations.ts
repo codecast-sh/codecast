@@ -1,6 +1,6 @@
 import { refuseSeatKill } from "./lib/seatKill";
 import { hasDeliverableMessage } from "./lib/closeAside";
-import { snoozedNow } from "./lib/decisionRing";
+import { parkedNow } from "./lib/decisionRing";
 import { sanitizeConvexObjectKeys } from "./lib/convexFieldNames";
 import { noteWriteCause } from "./lifecycleEvents";
 import { isClaudeSubagentSessionId } from "@codecast/shared/contracts/claudeSubagentSession";
@@ -105,7 +105,7 @@ import {
   isConversationTeamVisible,
   createTeamFeedFilter,
   resolveTeamForPath,
-  resolveCreationPrivacy,
+  resolveCreationPrivacy, fallbackTeamForNoRules,
   inheritedChildPrivacy,
   isConversationOwner,
   resolveVisibilityMode,
@@ -1626,12 +1626,12 @@ export const createConversation = mutation({
       }
     }
 
-    // A subagent shares as its parent does; a fork (parent_message_uuid) and a
-    // top-level session resolve from their own path.
+    // A subagent shares as its parent does; a fork (parent_message_uuid) and a top-level session resolve from their own path. args.team_id,
+    // the caller's active team, fills in only for a person with no folder rules (fallbackTeamForNoRules), with or without a path yet.
     const subagentParent = parentConversationId && !args.parent_message_uuid ? await ctx.db.get(parentConversationId) : null;
     const { team_id: resolvedTeamId, is_private: isPrivate, auto_shared: autoShared, team_visibility: inheritedTeamVisibility } =
       inheritedChildPrivacy(subagentParent, args.user_id) ??
-      (await resolveCreationPrivacy(ctx, args.user_id, conversationPath, args.team_id as Id<"teams"> | undefined, startedAt, args.git_remote_url));
+      (await resolveCreationPrivacy(ctx, args.user_id, conversationPath, await fallbackTeamForNoRules(ctx, args.user_id, args.team_id as Id<"teams"> | undefined), startedAt, args.git_remote_url));
 
     const conversationId = await ctx.db.insert("conversations", {
       user_id: args.user_id,
@@ -2308,9 +2308,9 @@ export const getProjectInfo = query({
       // switched in-session has no transcript echo to re-pin from; the
       // conversation row is the only durable record.
       effort: conv.effort ?? null,
-      // Same for the per-session Claude account: a resume must re-source that
-      // account's token file or the session hops to the keychain login.
+      // Same for the Claude account: a resume re-sources its token file, else it hops to the keychain.
       cc_account: conv.cc_account ?? null,
+      cc_account_auto: conv.cc_account_auto === true, // the machine's pin, not a person's: yields when spent (chooseLaunchAccount)
       // Lets the daemon refuse a legacy start_session that was enqueued before
       // this conversation crossed onto the fenced execution rail.
       execution_protocol_state: conv.execution_protocol_state ?? null,
@@ -10567,7 +10567,7 @@ export async function loadPendingDecisionConvIds(ctx: any, userId: Id<"users">):
   const now = Date.now();
   for (const r of inbox) {
     // A decision the person snoozed lifts nothing until it wakes.
-    if (snoozedNow(r, now)) continue;
+    if (parkedNow(r, now)) continue;
     const d = await ctx.db.get(r.decision_id);
     if (!d || !liftsAskingSession(d)) continue;
     if (d.asked_user_ids !== undefined && !d.asked_user_ids.some((id: any) => String(id) === uid)) continue;

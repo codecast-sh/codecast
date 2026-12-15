@@ -6,11 +6,12 @@
  * the session's tab. It is never printed, logged, written to a file or put in
  * an argument; what the command reports is `{typed, name, origin, field}`.
  *
- * Where it may go is the secret's own Sites (set by a person when the secret
- * was stored, `cast vault add --site`, or on the Vault page), matched the way
- * the session's site allowlist matches (policy.ts patterns), and the session
- * allowlist too when one is set. A secret with no site is refused: a value
- * with nowhere it belongs could be typed anywhere a page steers the agent.
+ * Where it may go: any https page (or loopback) inside the session's site
+ * allowlist when one is set. A secret's Sites (`cast vault add --site`, or the
+ * Vault page) bind it only with `cast config vault_sites strict`; then a page
+ * outside them, or a secret with none, is refused. Sign-in forms routinely
+ * live on a host the saved login does not name (authenticate2.example.gov for
+ * a login saved on myaccount.example.gov), so binding is opt-in.
  *
  * The origin is the browser's, never the page's word for it: a frame's URL
  * and security origin come from `Page.getFrameTree`, and the focused field is
@@ -19,8 +20,8 @@
  * inside a cross-origin iframe (a payment or sign-in frame) it is the frame's
  * own: the frame holding focus is found by probing each cross-origin frame in
  * a world of its own (an out-of-process one through its child session,
- * oopif.ts), and the value goes in only when the secret's Sites name that
- * frame's origin; the top page must still be inside the session allowlist.
+ * oopif.ts), and under strict Sites the value goes in only when they name
+ * that frame's origin; the top page must still be inside the session allowlist.
  * Any change of the top page's origin or the field's between the first check
  * and the insert (a redirect, or a page that navigated when the field took
  * focus) is refused. The checks run again right before the value is inserted.
@@ -44,6 +45,9 @@ import { checkUrl, isInternalUrl, loadSitePolicy, parsePattern, type SitePolicy 
 import type { CdpClient } from "./cdp.js";
 import { childFrames } from "./oopif.js";
 import type { Command } from "commander";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { defaultConfigDir } from "../config/configDir.js";
 import type { PublishDeps } from "../castApi.js";
 import { fmt, icons } from "../colors.js";
 import { fail } from "../externalDataCli.js";
@@ -100,8 +104,17 @@ export function fieldFor(kind: SecretKind, field: SecretTypeField | undefined, n
   return chosen;
 }
 
+/** `cast config vault_sites strict` binds every secret to its Sites. */
+export function strictSitesConfigured(configDir = defaultConfigDir()): boolean {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(configDir, "config.json"), "utf-8")).vault_sites === "strict";
+  } catch {
+    return false;
+  }
+}
+
 /**
- * May `name`'s value go to `url`? Its Sites as policy patterns, a named host
+ * May `name`'s value go to `url`? With `strictSites`, its Sites as policy patterns, a named host
  * covering its subdomains too (`example.com` takes `www.example.com` and
  * `sso.example.com`, never `example.com.evil.test`), an IP or `host:port`
  * site exact; https only except on loopback, then the session allowlist when
@@ -111,13 +124,14 @@ export function originVerdict(
   secret: Pick<SecretMeta, "name" | "sites">,
   url: string,
   session: SitePolicy | null,
+  strictSites = false,
 ): { origin: string } {
   const name = secret.name;
   const sites = (secret.sites ?? []).filter((s) => {
     const p = parsePattern(s);
     return p && !p.matchAll;
   });
-  if (!sites.length) {
+  if (strictSites && !sites.length) {
     throw new SecretTypeRefusal(
       `${name} names no site it belongs to, so it is typed nowhere`,
       `A person adds the site on the Vault page (Sites), or stores it with \`cast vault add ${name} --site <host>\``,
@@ -129,7 +143,7 @@ export function originVerdict(
   if (u.protocol !== "https:" && !LOOPBACK.test(u.hostname)) {
     throw new SecretTypeRefusal(`${origin} is not https, so ${name} is not typed there`);
   }
-  if (!checkUrl({ sources: [{ file: "the Vault", key: name, patterns: sites.flatMap(withSubdomains) }], errors: [] }, url).allowed) {
+  if (strictSites && !checkUrl({ sources: [{ file: "the Vault", key: name, patterns: sites.flatMap(withSubdomains) }], errors: [] }, url).allowed) {
     throw new SecretTypeRefusal(`${origin} is not a site of ${name} (${sites.join(", ")})`, "Open the secret's own site, or ask a person to add this one to its Sites");
   }
   const allow = checkUrl(session, url);
@@ -230,6 +244,8 @@ export interface SecretTypeDeps {
   /** The value: a recorded Vault read. Only called once every check has passed. */
   read(name: string, field: SecretTypeField): Promise<ReadSecret>;
   policy: SitePolicy | null;
+  /** Bind the secret to its Sites. Unset reads `cast config vault_sites strict`; off by default. */
+  strictSites?: boolean;
   page: SecretTypePage;
   otp?: typeof freshTotp;
 }
@@ -268,6 +284,7 @@ export async function typeSecret(name: string, opts: { field?: SecretTypeField; 
   if (!meta) throw new SecretTypeRefusal(`no secret named ${name}`, "cast vault ls lists the ones you can use");
   if (meta.status !== "ready") throw new SecretTypeRefusal(`${name} is requested and has no value yet`);
   const field = fieldFor(meta.kind, opts.field, name);
+  const strict = d.strictSites ?? strictSitesConfigured();
   const first = await d.page.topUrl();
   const top = webOrigin(first) ?? first;
 
@@ -277,9 +294,9 @@ export async function typeSecret(name: string, opts: { field?: SecretTypeField; 
   if ((webOrigin(afterFocus) ?? afterFocus) !== top) throw new SecretTypeRefusal(`the page moved from ${top} to ${webOrigin(afterFocus) ?? afterFocus} when the field took focus, so nothing is typed`);
   // The document holding the field: the top page, or the cross-origin frame that has focus.
   const frame = (await d.page.probe()).frame === "cross" ? await focusedFrame(d.page) : null;
-  // Sites guard every field, the username included: they say which account, on which site.
+  // With strict Sites they guard every field, the username included: they say which account, on which site.
   const fieldUrl = frame ? await frame.url() : afterFocus;
-  const { origin } = originVerdict(meta, fieldUrl, d.policy);
+  const { origin } = originVerdict(meta, fieldUrl, d.policy, strict);
   if (frame) inAllowlist(first, d.policy);
   const target: SecretTypeDoc = frame ?? { ...d.page, url: d.page.topUrl };
   checkFocus(await target.probe(), origin);
@@ -292,7 +309,7 @@ export async function typeSecret(name: string, opts: { field?: SecretTypeField; 
   if ((webOrigin(last) ?? last) !== top) throw new SecretTypeRefusal(`the page moved from ${top} to ${webOrigin(last) ?? last} before the value went in, so nothing is typed`);
   const lastField = frame ? await frame.url() : last;
   if (webOrigin(lastField) !== origin) throw new SecretTypeRefusal(`the field's frame moved from ${origin} to ${webOrigin(lastField) ?? (lastField || "nowhere")} before the value went in, so nothing is typed`);
-  originVerdict(secret, lastField, d.policy);
+  originVerdict(secret, lastField, d.policy, strict);
   // Focus must still sit inside that frame, seen from the top as well as from the frame.
   if (frame && (await d.page.probe()).frame !== "cross") throw new SecretTypeRefusal("focus left the frame before the value went in, so nothing is typed");
   checkFocus(await target.probe(), origin);
@@ -436,7 +453,7 @@ export function cdpSecretPage(conn: CdpClient, sessionId: string, target: string
 /** `cast browser type-secret <target> <secret>`. */
 export function registerTypeSecretCommand(br: Command, deps: PublishDeps): void {
   targetFlags(br.command("type-secret <target> <secret>"))
-    .description("Type a Vault secret into a field without seeing it, only on a site the secret names (target: #e12 ref or CSS selector)")
+    .description("Type a Vault secret into a field without seeing it, on any https page (target: #e12 ref or CSS selector)")
     .option("--field <field>", `Which value: ${SECRET_TYPE_FIELDS.join(", ")} (default: a key's value, a login's password)`)
     .option("--append", "Insert at the caret instead of replacing what the field holds")
     .option("--why <text>", "The task, as a verb phrase; an Ask first secret shows it to the person who approves")
@@ -445,12 +462,13 @@ export function registerTypeSecretCommand(br: Command, deps: PublishDeps): void 
       "after",
       `
 The value goes from the Vault into the page and nowhere else: not to stdout,
-logs or files. It is typed only when the page's origin, read from the
-browser's frame tree, is one of the secret's Sites (set when it was stored:
-cast vault add <name> --site <host>, or on the Vault page) and within this
-session's site allowlist. A field inside a cross-origin iframe is typed only
-when the secret's Sites name the frame's own origin; a page or frame that
-moved to another origin before the insert is refused.
+logs or files. It is typed on any https page (or loopback) inside this
+session's site allowlist, the origin read from the browser's frame tree; for
+a field inside a cross-origin iframe that is the frame's own origin. With
+cast config vault_sites strict, it is typed only on the secret's Sites (set
+when it was stored: cast vault add <name> --site <host>, or on the Vault
+page). A page or frame that moved to another origin before the insert is
+refused.
 
   cast browser type-secret #e14 acme-login                 # the password
   cast browser type-secret '#email' acme-login --field username

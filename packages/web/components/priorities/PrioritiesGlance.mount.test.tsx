@@ -116,9 +116,7 @@ test("after the sections, j walks the Completed timeline: each entry, then what 
   try {
     expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
     expect(c.querySelector('[data-timeline-entry="pri-4"]')).not.toBeNull();
-    // Folded by default: nothing it left open drawn until its chevron expands it.
-    expect(c.querySelector('[data-timeline-entry="pri-4"] [data-item]')).toBeNull();
-    await click(c.querySelector('[data-timeline-entry="pri-4"] [data-row-act="expand"]'));
+    // Completed within the week, so open by default (Expand recent history).
     // Only the open low task is drawn under it, quiet: no toggle, and nothing done or critical.
     expect([...c.querySelectorAll('[data-timeline-entry="pri-4"] [data-item]')].map((e) => [e.getAttribute("data-item"), e.hasAttribute("data-quiet")])).toEqual([["ct-43", true]]);
     expect(c.querySelector("[data-timeline-critical]")).toBeNull();
@@ -148,9 +146,9 @@ test("ungrouped across workspaces, each line ends flush right in its numbers, wi
   const p = await page([...ROWS, done]);
   const c = p.container;
   try {
-    // A row's head: its mark, then its day strip last.
+    // A row's head: its day strip, then its mark last.
     const end = c.querySelector('[data-priority="pri-3"] [data-head-end]')!;
-    expect([...end.children].map((e) => e.hasAttribute("data-head-mark") ? "mark" : e.matches("[data-day-strip], :has([data-day-strip])") ? "strip" : "?")).toEqual(["mark", "strip"]);
+    expect([...end.children].map((e) => e.hasAttribute("data-head-mark") ? "mark" : e.matches("[data-day-strip], :has([data-day-strip])") ? "strip" : "?")).toEqual(["strip", "mark"]);
     // An item line: its age ends the title's line, pushed flush right.
     const meta = c.querySelector('li[data-item="jx7nap1"] [data-item-meta]')!;
     expect(meta.parentElement!.lastElementChild).toBe(meta);
@@ -315,29 +313,34 @@ test("Collapse all (in View options) folds every heading drawn; Expand all opens
   }
 }, 60_000);
 
-test("View options: Expand completed opens every Completed entry (a chevron still folds one), Show completed off drops the timeline and its stops", async () => {
+test("View options: the last week's History entries start open, Expand history opens every one (a chevron still folds one), Show history off drops the timeline and its stops", async () => {
   const done = row(4, "Fix laptop load", null, [task("ct-43", "Faster boot", "open", "low")], { status: "done", done_at: Date.now() - 3_600_000 });
-  const p = await page([...ROWS, done]);
+  const old = row(7, "Old cleanup", null, [task("ct-71", "Sweep logs", "open", "low")], { status: "done", done_at: Date.now() - 20 * 86_400_000 });
+  const p = await page([...ROWS, done, old]);
   const c = p.container;
-  const entryItems = () => c.querySelectorAll('[data-timeline-entry="pri-4"] [data-item]').length;
+  const itemsOf = (id: string) => c.querySelectorAll(`[data-timeline-entry="${id}"] [data-item]`).length;
+  const entryItems = () => itemsOf("pri-4");
   // A checkbox pick keeps the menu open (onSelect preventDefault), so open it only when it is closed.
   const pick = async (sel: string) => { if (!document.querySelector("[data-compact-toggle]")) await openViewOptions(c); await click(document.querySelector(sel)); await settle(); };
   try {
     expect(c.querySelector("[data-priorities-view-options] [data-off-default]")).toBeNull();
+    expect([entryItems(), itemsOf("pri-7")]).toEqual([1, 0]);
     await openViewOptions(c);
     expect(document.querySelector("[data-show-completed]")!.getAttribute("aria-checked")).toBe("true");
+    expect(document.querySelector("[data-expand-recent]")!.getAttribute("aria-checked")).toBe("true");
     expect(document.querySelector("[data-expand-completed]")!.getAttribute("aria-checked")).toBe("false");
-    await click(document.querySelector("[data-expand-completed]"));
-    await settle();
-    expect(pref()?.completed_open).toBe(true);
-    expect(entryItems()).toBe(1);
+    await pick("[data-expand-recent]");
+    expect([pref()?.recent_open, entryItems(), itemsOf("pri-7")]).toEqual([false, 0, 0]);
     expect(c.querySelector("[data-priorities-view-options] [data-off-default]")).not.toBeNull();
+    await pick("[data-expand-completed]");
+    expect([pref()?.completed_open, entryItems(), itemsOf("pri-7")]).toEqual([true, 1, 1]);
+    await press("Escape");
     await click(c.querySelector('[data-timeline-entry="pri-4"] [data-row-act="expand"]'));
     expect(entryItems()).toBe(0);
     await pick("[data-expand-completed]");
     expect([pref()?.completed_open, entryItems()]).toEqual([false, 0]);
-    await pick("[data-expand-completed]");
-    expect(entryItems()).toBe(1);
+    await pick("[data-expand-recent]");
+    expect([pref()?.recent_open, entryItems(), itemsOf("pri-7")]).toEqual([true, 1, 0]);
     await pick("[data-show-completed]");
     expect(pref()?.show_completed).toBe(false);
     expect(c.querySelector("[data-timeline-entry]")).toBeNull();
@@ -346,9 +349,9 @@ test("View options: Expand completed opens every Completed entry (a chevron stil
     // Nothing else matching, the page says completed ones are hidden and offers the option back, not Clear filters.
     setPref({ ...pref(), filters: { people: [], statuses: ["completed"], items: [], critical: false, plan: false } });
     await settle();
-    expect(c.textContent).toContain("Completed priorities are hidden");
+    expect(c.textContent).toContain("History is hidden");
     expect(c.textContent).not.toContain("Clear filters");
-    await click([...c.querySelectorAll("button")].find((b) => b.textContent === "Show completed") ?? null);
+    await click([...c.querySelectorAll("button")].find((b) => b.textContent === "Show history") ?? null);
     expect(pref()?.show_completed).toBe(true);
     expect(c.querySelector('[data-timeline-entry="pri-4"]')).not.toBeNull();
     await click(c.querySelector("[data-clear-filters]"));

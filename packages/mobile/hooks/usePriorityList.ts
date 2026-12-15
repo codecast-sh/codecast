@@ -1,10 +1,7 @@
 // The phone Priorities list's data (app/priorities.tsx): priorities.list over
 // every workspace the viewer holds, live while the screen is open (web's
-// hooks/usePriorityFeeds, which the inbox's polled feeder shares), read across
-// every workspace, each rank read live from its place (read again when a
-// sleeping one's snooze passes, so it is back in its place within half a
-// minute with no relaunch) and each task item from the store's task rows (web
-// lib/priorityLive withLiveTasks, as web's hooks/usePriorities lays them); the
+// hooks/usePriorityFeeds, which the inbox's polled feeder shares), read
+// through web's hooks/usePriorityRows, the reader every surface shares; the
 // active workspace's pass timing from its own small query (priorities.timing);
 // and the viewer's view of the list (Group by, Compact, folded headings, and
 // the filters, sort and hidden workspaces) from clientState.ui.priorities_view, so it follows them to every
@@ -18,46 +15,28 @@ import type { PriorityRow } from '@codecast/shared/contracts/priorities';
 import type { useSyncCollection } from '@codecast/web/hooks/useSyncCollection';
 import { useSyncPriorities } from '@codecast/web/hooks/usePriorityFeeds';
 import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
-import { useNowWhen } from '@codecast/web/hooks/useCoarseNow';
-import { useActiveWorkspaceKey, useWorkspacesCollection } from '@codecast/web/hooks/useWorkspaceCollection';
-import { listMeta, prioritySig, withLiveRanks, type PriorityListMeta } from '@codecast/web/lib/priorities';
-import { livePlansSig, liveTasksSig } from '@codecast/web/lib/priorityLive';
-import { withHomeItems, type PriorityDetailRow } from '@codecast/web/lib/priorityDetail';
+import { usePriorities } from '@codecast/web/hooks/usePriorityRows';
+import { useActiveWorkspaceKey } from '@codecast/web/hooks/useWorkspaceCollection';
+import { listMeta, type PriorityListMeta } from '@codecast/web/lib/priorities';
 import { DEFAULT_GROUP_BY, type GroupBy } from '@codecast/web/lib/prioritySections';
-import { DEFAULT_FILTERS, DEFAULT_SORT, isSleeping, type PriorityFilters, type PrioritySort } from '@codecast/web/lib/priorityFilters';
+import { DEFAULT_FILTERS, DEFAULT_SORT, type PriorityFilters, type PrioritySort } from '@codecast/web/lib/priorityFilters';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { prefAfter, viewOfPref, type PriorityFiltersPatch } from '@/lib/prioritiesList';
 
 const api = _api as any;
 
-/** Every workspace the viewer holds: each of their teams, and their own. */
-function useHeldWorkspaceKeys(): string[] {
-  const teams = useInboxStore((s) => (s.teams ?? []).map((t: any) => `team:${t._id}`).join('\n'));
-  const personal = useInboxStore((s) => (s.currentUser?._id ? `user:${s.currentUser._id}` : ''));
-  return useMemo(() => [...(teams ? teams.split('\n') : []), ...(personal ? [personal] : [])], [teams, personal]);
-}
-
 export function usePriorityList(): { feed: ReturnType<typeof useSyncCollection>; rows: PriorityRow[]; meta: PriorityListMeta } {
   const workspace = useActiveWorkspaceKey();
   const feed = useSyncPriorities();
-  const stored = useWorkspacesCollection<PriorityRow>('priorities', prioritySig, useHeldWorkspaceKeys());
-  // Which rows sleep at a time: the clock re-renders only when one wakes, and every reader of the rows reclassifies then (web hooks/usePriorities).
-  const now = useNowWhen((t) => stored.filter((r) => isSleeping(r, t)).map((r) => r.short_id).join(','), 30_000);
-  // The store's task rows laid over each row's items: a task closed here paints its critical count and done state at once.
-  const tasks = useInboxStore((s) => liveTasksSig(s.tasks as Record<string, any>));
-  const plans = useInboxStore((s) => livePlansSig(s.plans as Record<string, any>));
-  // A priority's items live on its detail while its screen holds them (web lib/priorities itemsHome).
-  const details = useInboxStore((s) => (s as any).priorityDetails as Record<string, PriorityDetailRow> | undefined);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- `now` moves only when a row wakes; `tasks` and `plans` are the digests of what withLiveTasks reads
-  const rows = useMemo(() => withLiveRanks(stored.map((r) => withHomeItems(r, details, useInboxStore.getState().tasks, useInboxStore.getState().plans as Record<string, any>))), [stored, now, tasks, plans, details]);
+  const rows = usePriorities();
   // When the active workspace's pass runs: its own query, so a workspace switch never re-runs the list.
   const meta = listMeta(useQueryNoThrow(api.priorities.timing, workspace ? { workspace } : 'skip', { remember: true }).data as PriorityListMeta | null | undefined);
   return { feed, rows, meta };
 }
 
 /** The viewer's view of the list: the grouping as stored, Compact and folded headings (web lib/priorityGlance). The workspaces turned off, the filters and the sort are usePriorityFilters'. */
-export type PrioritiesViewPrefs = { groupBy: unknown; compact: boolean; collapsed: string[]; showCompleted: boolean; completedOpen: boolean };
-export type PrioritiesViewPatch = Partial<{ group_by: GroupBy; compact: boolean; collapsed: string[]; show_completed: boolean; completed_open: boolean }>;
+export type PrioritiesViewPrefs = { groupBy: unknown; compact: boolean; collapsed: string[]; showCompleted: boolean; completedOpen: boolean; recentOpen: boolean };
+export type PrioritiesViewPatch = Partial<{ group_by: GroupBy; compact: boolean; collapsed: string[]; show_completed: boolean; completed_open: boolean; recent_open: boolean }>;
 
 const NO_COLLAPSED: string[] = [];
 
@@ -68,10 +47,11 @@ export function usePrioritiesView(): [PrioritiesViewPrefs, (patch: PrioritiesVie
   const groupBy = stored?.group_by ?? DEFAULT_GROUP_BY;
   const compact = !!stored?.compact;
   const collapsed = stored?.collapsed ?? NO_COLLAPSED;
-  // The Completed timeline shows unless turned off; its entries start folded unless Expand completed is on.
+  // The Completed timeline shows unless turned off; its last week's entries start open unless Expand recently completed is off, every one when Expand completed is on.
   const showCompleted = stored?.show_completed !== false;
   const completedOpen = !!stored?.completed_open;
-  const view = useMemo(() => ({ groupBy, compact, collapsed, showCompleted, completedOpen }), [groupBy, compact, collapsed, showCompleted, completedOpen]);
+  const recentOpen = stored?.recent_open !== false; // on unless turned off
+  const view = useMemo(() => ({ groupBy, compact, collapsed, showCompleted, completedOpen, recentOpen }), [groupBy, compact, collapsed, showCompleted, completedOpen, recentOpen]);
   const set = useCallback((patch: PrioritiesViewPatch) => {
     const current = useInboxStore.getState().clientState.ui?.priorities_view;
     updateClientUI({ priorities_view: { ...current, ...patch } });

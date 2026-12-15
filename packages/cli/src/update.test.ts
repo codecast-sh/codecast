@@ -459,6 +459,22 @@ describe("release manifest signature", () => {
   });
 });
 
+describe("release check interval", () => {
+  // A machine on the newest release checked at 02:16; nothing tells it of the next release but its own next read.
+  it("reads the release manifest again after an hour, so a release reaches a machine that already checked today", async () => {
+    let now = Date.parse("2026-12-15T02:16:43Z");
+    let manifest = { version: "1.1.432", released: "2026-12-15T02:07:22Z", binaries: { "darwin-arm64": { url: `${RELEASE_BASE_URL}/codecast-darwin-arm64`, sha256: "00".repeat(32) } } };
+    const fetch = (async (input: string | URL) => releaseFetch(manifest)(input)) as unknown as typeof globalThis.fetch;
+    const updater = createCodecastUpdater({ currentVersion: "1.1.432", stateDir: "/s", fs: memFs({}).fs, fetch, manifestSigning: TEST_SIGNING, now: () => now, log: () => {} });
+    expect(await updater.checkForUpdates()).toBeNull();
+    manifest = { ...manifest, version: "1.1.433", released: "2026-12-15T02:41:50Z" };
+    now += 59 * 60_000;
+    expect(await updater.checkForUpdates()).toBeNull();
+    now += 2 * 60_000;
+    expect(await updater.checkForUpdates()).toBe("1.1.433");
+  });
+});
+
 describe("darwin code signature gate", () => {
   type Spawned = { file: string; args: string[] };
   function fakeSpawn(teams: Record<string, string | null>, verifyOk = true, seen: Spawned[] = []) {

@@ -17,6 +17,7 @@ import {
   validateWorkspace,
 } from "./lifecycle.js";
 import { readState, setState, writeState } from "./contract.js";
+import { SWEEPING_PREFIX } from "./trash.js";
 
 let repoRoot: string;
 let codecastDir: string | undefined;
@@ -141,7 +142,7 @@ describe("workspace port reservations", () => {
     expect(fs.existsSync(path.join(replacement.workspace.path, "keepme.txt"))).toBe(false);
   });
 
-  test("acquire sweeps trash past its grace period and keeps fresh trash", async () => {
+  test("acquire hands trash past its grace period to a background rm and keeps fresh trash", async () => {
     const { workspace } = await acquireWorkspace(repoRoot, "sweepable", opts);
     await releaseWorkspace(repoRoot, workspace.name);
     const worktreesDir = path.join(repoRoot, ".codecast/worktrees");
@@ -154,8 +155,11 @@ describe("workspace port reservations", () => {
     const longAgo = new Date(Date.now() - 60 * 60_000);
     fs.utimesSync(path.join(worktreesDir, fresh!), longAgo, longAgo);
     await acquireWorkspace(repoRoot, "later-one", opts);
-    expect(fs.readdirSync(worktreesDir).filter((n) => n.startsWith("_trash-"))).toEqual([]);
-  });
+    // Acquire claims it at once and never waits on the bytes: what is left is a
+    // claim a detached low-priority rm deletes in its own time (trash.test covers the delete).
+    expect(fs.existsSync(path.join(worktreesDir, fresh!))).toBe(false);
+    expect(fs.readdirSync(worktreesDir).filter((n) => n.startsWith("_trash-") && !n.startsWith(SWEEPING_PREFIX))).toEqual([]);
+  }, 20000);
 
   test("a failed trash rename preserves the tree and reservation for retry", async () => {
     manifest();
@@ -220,15 +224,15 @@ range = 100
 `);
   }
 
+  // These test port reservation, not the materialize slot (machineSlot.ts): a cap of 3 and a calm memory read keep all three from waiting.
   async function acquireInProcess(root: string, name: string) {
     const child = Bun.spawn([process.execPath, "-e", `
       import { acquireWorkspace } from ${JSON.stringify(path.join(import.meta.dir, "lifecycle.ts"))};
+      (await import(${JSON.stringify(path.join(import.meta.dir, "..", "watcherMemory.ts"))})).machineMemoryProbe.read = () => null;
       const result = await acquireWorkspace(${JSON.stringify(root)}, ${JSON.stringify(name)}, ${JSON.stringify(opts)});
       console.log(JSON.stringify(result));
-    `], { stdout: "pipe", stderr: "pipe", env: process.env });
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
-    ]);
+    `], { stdout: "pipe", stderr: "pipe", env: { ...process.env, CAST_MATERIALIZE_MAX: "3" } });
+    const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     expect(stderr).toBe("");
     expect(code).toBe(0);
     expect(stdout.length).toBeGreaterThan(0);

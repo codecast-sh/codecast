@@ -125,7 +125,8 @@ export function formatReadResult(result: ReadResult, options: FormatOptions = {}
     const isTarget = targetLine !== undefined && msg.line === targetLine;
     const lineNum = String(msg.line).padStart(4);
     const role = formatRole(msg.role);
-    block.push(isTarget ? `${fmt.accent("►")}${lineNum.slice(1)}: ${role} ${fmt.accent("← linked")}` : `${lineNum}: ${role}`);
+    // The marker takes the pad's space, never a digit of a long line's number.
+    block.push(isTarget ? `${fmt.accent("►")}${lineNum.startsWith(" ") ? lineNum.slice(1) : lineNum}: ${role} ${fmt.accent("← linked")}` : `${lineNum}: ${role}`);
 
     if (hasContent) {
       const indentedContent = msg.content.split("\n").map((l) => "       " + l).join("\n");
@@ -301,7 +302,7 @@ export function fitReadPage(blocks: Array<{ line: number; text: string }>, maxCh
 }
 
 /** The part of `cast read <id> --ask`'s answer the formatter reads (the shared AskResult contract). */
-export type ReadAskResult = Omit<AskResult, "citations" | "terms" | "prompt">;
+export type ReadAskResult = Omit<AskResult, "citations" | "terms" | "prompt"> & Partial<Pick<AskResult, "citations">>;
 
 /** 3,4,5,9 → "3:5 9", in the range syntax `cast read` takes. */
 export function lineRanges(lines: number[]): string[] {
@@ -326,8 +327,14 @@ export function formatAskResult(result: ReadAskResult): string {
   const ref = conv.same_short_id?.length ? readRefFor(conv) : conv.short_id;
   out.push(`   ${fmt.id(ref)} | ${conv.lines}${result.scan_complete ? "" : "+"} lines | ${fmt.muted(result.question)}`, ...sameShortIdLines(conv), "");
   out.push(result.answer.trim(), "");
-  // Lines counted from the end read back the same way: `cast read <id> -12:-10`.
-  const reads = lineRanges(result.cited_lines).map((r) => `cast read ${ref} ${r}`);
+  // Lines counted from the end read back the same way (`cast read <id> -12:-10`)
+  // as far as a read from the end reaches; an older tail line opens by its message.
+  const idByLine = new Map((result.citations ?? []).map((c) => [c.line, c.message_id]));
+  const anchored = (l: number) => l < -READ_BACK_MAX && idByLine.has(l);
+  const reads = [
+    ...[...new Set(result.cited_lines.filter(anchored))].sort((a, b) => a - b).map((l) => `cast read ${ref}#msg-${idByLine.get(l)} -c 0`),
+    ...lineRanges(result.cited_lines.filter((l) => !anchored(l))).map((r) => `cast read ${ref} ${r}`),
+  ];
   if (reads.length) out.push(`${fmt.label("read:")} ${reads.map((r) => fmt.cmd(r)).join("  ")}`);
   const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
   out.push(fmt.muted([

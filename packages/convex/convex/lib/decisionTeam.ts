@@ -29,7 +29,8 @@ export async function restampDecisionTeams(ctx: Ctx, conversationId: Id<"convers
   let moved = 0;
   for (const r of rows) {
     // A priority card is routed by its workspace, not by the session it sits in (lib/priorityCardAccess).
-    if (isPriorityCard(r)) continue;
+    // An observer suggestion is its owner's alone and is routed to no team.
+    if (isPriorityCard(r) || r.status === "suggested") continue;
     const team = await decisionTeamFor(ctx, r);
     if (String(team ?? "") === String(r.team_id ?? "")) continue;
     await ctx.db.patch(r._id, { team_id: team });

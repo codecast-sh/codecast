@@ -82,7 +82,7 @@ export function focusStops(
   return stops;
 }
 
-/** A list row's item stops: the open work it draws (workModel), never its own session, which its title opens. */
+/** A list row's item stops: the open work it draws (workModel), its own session among them only while it needs you. */
 export function rowItems(model: PriorityModel): string[] {
   return workModel(model).open.map((i) => i.short_id);
 }

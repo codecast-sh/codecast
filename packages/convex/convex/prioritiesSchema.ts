@@ -135,6 +135,10 @@ export const priorityTables = {
     // CALL_ITEMS_MAX (priorityPassRun writePlan). The calls page reads them to
     // show what each call became on whose list.
     call_items: v.optional(v.array(v.object({ call: v.id("transcripts"), item: v.string(), at: v.number() }))),
+    // The web's key for a priority a person made there (priorities.create): its
+    // optimistic row carries it until the real row supersedes it, and a retried
+    // create finds the row it already made.
+    client_key: v.optional(v.string()),
     created_at: v.number(),
     updated_at: v.number(),
   })
@@ -172,6 +176,8 @@ export const priorityTables = {
     transcript_id: v.optional(v.id("transcripts")),
     /** A call listener's run: what of its reply was not written, and why (lib/priorityListener parseListenerOutput, applyListen). */
     dropped: v.optional(v.array(v.string())),
+    /** A call listener's ok run: the priorities it noted the call on and the ones it started, by short id (the /priorities live line). */
+    listened: v.optional(v.object({ noted: v.array(v.string()), started: v.array(v.string()) })),
   })
     .index("by_user_workspace_started", ["user_id", "workspace", "started_at"])
     // Whether the listener already ran on a call for a person (priorityListener reserveListen).

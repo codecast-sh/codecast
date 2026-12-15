@@ -106,6 +106,8 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "hooks/useDecisionQueue.ts:blockedSince": "window",
   "store/sessionOwnersSlice.ts:factsMemo": { shared: "an entry is used only while its owners read and runner are the very objects it was built from; another window's state holds its own objects, so it misses and rebuilds" },
   "store/priorityOrder.ts:labels": { shared: "interns a frozen-by-convention { rank, workspace } label per value pair, read from nothing but its key; every window would build the identical object" },
+  "lib/recentProjectPaths.ts:keysFor": { shared: "the sessions collection ref keysOut was built from; another window's state has its own ref, so it misses and rebuilds" },
+  "lib/recentProjectPaths.ts:keysOut": { shared: "read only when keysFor is the caller's own sessions ref, so another window never reads it" },
   "store/workProjects.ts:memo": { shared: "keyed on the sessions, tasks and plans refs it was built from; another window's state has its own refs, so it misses and rebuilds" },
   "store/viewNav.ts:pendingSource": "window",
   "store/viewNav.ts:appliedNavCount": "window",
@@ -261,6 +263,9 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
 
   // lib/
   "lib/inputQuiet.ts:lastInputAt": { shared: "the person's last keystroke, one keyboard for every window; the sim types nothing, so it never moves" },
+  "lib/calls/liveCall.ts:probes": { shared: "how to tell a call is live, registered once at load by boot and the recorder; each probe reads state the sim keeps per window, and the sim reloads nothing" },
+  "lib/calls/liveCall.ts:watchers": NO_REACT,
+  "lib/chunkReloadGuard.ts:reloadAfterCall": { shared: "a reload waiting out a call after a stale-chunk crash; the sim loads no chunks, so it stays null" },
   "lib/externalEventOutcomes.ts:SESSION_COMMIT_KINDS": CONSTANT,
   "lib/hostedNotice.ts:ANSWER_WORDS": CONSTANT,
   "lib/settingsData.ts:TEAM_SCOPED_SETTINGS": CONSTANT,

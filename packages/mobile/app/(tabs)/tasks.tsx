@@ -1,4 +1,4 @@
-import { MenuButton } from "@/components/nav/MenuButton";
+import { ScreenHeader } from "@/components/nav/ScreenHeader";
 import {
   useState,
   useEffect,
@@ -18,7 +18,6 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { Text as RNText, TextInput } from '@/components/Themed';
-import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useNavigation, useRouter } from "expo-router";
 import { linkArrival } from "@/lib/linkArrival";
 import FontAwesome from "@expo/vector-icons/FontAwesome";
@@ -664,23 +663,13 @@ export default function TasksScreen() {
   );
 
   return (
-    <SafeAreaView style={styles.container} edges={["top"]}>
-      <RNView style={styles.header}>
-        <RNView style={styles.headerLeft}>
-          <MenuButton />
-          <RNText style={styles.headerTitle}>
-            {SEGMENT_LABELS[segment]}
-          </RNText>
-          {(() => {
-            const count = segment === "tasks" ? activeTaskCount : segment === "plans" ? activePlanCount : segment === "docs" ? docCount : 0;
-            return count > 0 ? (
-              <RNView style={styles.countBadge}>
-                <RNText style={styles.countBadgeText}>{count}</RNText>
-              </RNView>
-            ) : null;
-          })()}
-        </RNView>
-        <RNView style={styles.headerRight}>
+    <RNView style={styles.container}>
+      {/* The shared list header (Priorities draws the same), the segments on its surface. */}
+      <ScreenHeader
+        leading="menu"
+        title={SEGMENT_LABELS[segment]}
+        count={segment === "tasks" ? activeTaskCount : segment === "plans" ? activePlanCount : segment === "docs" ? docCount : 0}
+        right={<>
           {(segment === "tasks" || segment === "docs") && !searchOpen && !searchInput && (
             <TouchableOpacity
               style={styles.headerIconBtn}
@@ -721,9 +710,8 @@ export default function TasksScreen() {
             )}
             <FontAwesome name="chevron-down" size={8} color={Theme.textMuted0} />
           </TouchableOpacity>
-        </RNView>
-      </RNView>
-
+        </>}
+      >
       <RNView style={styles.segmentBar}>
         <RNView style={styles.segmentContainer}>
           {SEGMENTS.map((s) => (
@@ -740,6 +728,7 @@ export default function TasksScreen() {
           ))}
         </RNView>
       </RNView>
+      </ScreenHeader>
 
       {(activeFilters.length > 0 || ((segment === "tasks" || segment === "docs") && (searchOpen || searchInput))) && (
         <RNView style={styles.filterBar}>
@@ -901,53 +890,12 @@ export default function TasksScreen() {
           </RNView>
         </>
       )}
-    </SafeAreaView>
+    </RNView>
   );
 }
 
 const styles = themedStyles((Theme) => StyleSheet.create({
   container: { flex: 1, backgroundColor: Theme.bg },
-  header: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: Spacing.lg,
-    paddingVertical: Spacing.md,
-    backgroundColor: Theme.bgAlt,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: Theme.borderLight,
-  },
-  headerLeft: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  headerTitle: {
-    fontSize: 20,
-    fontWeight: "700",
-    color: Theme.text,
-  },
-  countBadge: {
-    backgroundColor: Theme.accent,
-    borderRadius: 10,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    minWidth: 22,
-    alignItems: "center",
-  },
-  countBadgeText: {
-    fontSize: 12,
-    color: Theme.bg,
-    fontWeight: "700",
-  },
-  // The controls' height, held when a segment has none (Routines), so the
-  // title and segments sit at the same place on every segment.
-  headerRight: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    minHeight: 30,
-  },
   headerIconBtn: {
     width: 32,
     height: 30,

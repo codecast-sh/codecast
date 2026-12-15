@@ -17,10 +17,10 @@ export type Verdict = {
   answer_json?: any;
 };
 
-/** The verdict a resolved row stands at, or null while it is open (pending, or still with its readers). */
+/** The verdict a resolved row stands at, or null while it is open (pending, with its readers, or only suggested). */
 export function verdictOfRow(row: DecisionRow): Verdict | null {
   if (row.status === "answered") return { status: "answered", answer_index: row.answer_index, answer_text: row.answer_text, answer_json: row.answer_json };
-  return row.status === "pending" || row.status === "checking" ? null : { status: row.status };
+  return row.status === "pending" || row.status === "checking" || row.status === "suggested" ? null : { status: row.status };
 }
 
 // The one line the asking agent acts on, per kind.

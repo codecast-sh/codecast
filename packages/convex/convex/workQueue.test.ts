@@ -139,7 +139,7 @@ describe("the drain", () => {
     expect(list.on).toBe(true);
     expect(list.rows.map((r: any) => r.title)).toEqual(["firstlate", "firstearlier", "second", "none"]);
     expect(list.rows.map((r: any) => r.rank)).toEqual([1, 1, 2, null]);
-    expect(list.rows[0].priority).toEqual({ id: "pri-1", title: "pri-1", rank: 1 });
+    expect(list.rows[0].priority).toEqual({ id: "pri-1", title: "pri-1", rank: 1, own: false });
     expect(await w.asUser.query(api.workQueue.places, {})).toEqual({ [firstLate]: 1, [firstEarlier]: 2, [second]: 3, [none]: 4 });
     expect(list.machines.map((m: any) => [m.device_id, m.room.state])).toEqual([["small", "full"], ["big", "full"]]);
 
@@ -161,7 +161,19 @@ describe("the drain", () => {
     expect((await w.row(worker)).start_queue.rank).toBe(2);
     // Its row's chip names the parent's priority too.
     const row = (await w.asUser.query(api.workQueue.list, {})).rows.find((r: any) => r.id === String(worker));
-    expect(row.priority).toEqual({ id: "pri-2", title: "pri-2", rank: 2 });
+    expect(row.priority).toEqual({ id: "pri-2", title: "pri-2", rank: 2, own: false });
+  });
+
+  test("the session that runs a priority is marked its own on its row; a worker under it is not", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const p = await w.priority("pri-1", 1);
+    const runs = await w.conv("runs", { priority_id: p });
+    await w.t.run((ctx) => ctx.db.patch(p, { session_id: runs } as any));
+    const worker = await w.conv("worker", { priority_id: p });
+    for (const id of [runs, worker]) await w.start(id);
+    const rows = (await w.asUser.query(api.workQueue.list, {})).rows;
+    expect(rows.find((r: any) => r.id === String(runs)).priority.own).toBe(true);
+    expect(rows.find((r: any) => r.id === String(worker)).priority.own).toBe(false);
   });
 
   test("a worker under a teammate's session ranks by their priority but shows no chip the viewer may not read", async () => {

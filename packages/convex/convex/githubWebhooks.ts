@@ -1359,10 +1359,13 @@ const CI_DRAIN_BATCH = 50;
 // schedules another.
 const CI_DRAIN_STALE_MS = 2 * 60 * 1000;
 
-function pendingCiEvents(ctx: { db: any }, repository: string) {
-  return ctx.db
-    .query("github_webhook_events")
-    .withIndex("by_ci_pending", (q: any) => q.eq("ci_repository", repository).eq("processed", false));
+// A repository's undrained CI deliveries, or only those created before `before`.
+// A range open to the queue's end conflicts with every delivery stored while the
+// drain runs (~10k OCC retries in 6h on 2026-12-11), so a pass bounds it.
+function pendingCiEvents(ctx: { db: any }, repository: string, before?: number) {
+  const range = (q: any) => q.eq("ci_repository", repository).eq("processed", false);
+  return ctx.db.query("github_webhook_events")
+    .withIndex("by_ci_pending", (q: any) => (before === undefined ? range(q) : range(q).lt("_creationTime", before)));
 }
 
 const ciDrainKey = (repository: string) => `ci:${repository}`;
@@ -1378,7 +1381,19 @@ function parsePayload(event: Doc<"github_webhook_events">): any {
 export const drainCiEvents = internalMutation({
   args: { repository: v.string() },
   handler: async (ctx, args) => {
-    const events: Doc<"github_webhook_events">[] = await pendingCiEvents(ctx, args.repository).take(CI_DRAIN_BATCH);
+    // The 1 ms covers deliveries stamped in the same millisecond as this pass.
+    const events: Doc<"github_webhook_events">[] = await pendingCiEvents(ctx, args.repository, Date.now() + 1).take(CI_DRAIN_BATCH);
+    if (events.length === 0) {
+      // Release only after reading the whole queue: a delivery stored under the
+      // claim scheduled nothing, and one stored now conflicts with this read.
+      if (await pendingCiEvents(ctx, args.repository).first()) {
+        await ctx.scheduler.runAfter(0, internal.githubWebhooks.drainCiEvents, { repository: args.repository });
+        await renewDrain(ctx, ciDrainKey(args.repository));
+      } else {
+        await releaseDrain(ctx, ciDrainKey(args.repository));
+      }
+      return { events: 0, prs: 0, settled: 0, failed: [] as string[] };
+    }
     // A patch rewrites the whole row, and the row is mostly its payload (~16 KB
     // a delivery). Nothing reads a drained payload again (the row stays for
     // delivery_id dedupe until the prune), so it goes in the same write. Keeping
@@ -1419,12 +1434,10 @@ export const drainCiEvents = internalMutation({
     for (const payload of of("check_suite")) await attempt("check_suite", () => applyCheckSuite(ctx, payload, settled));
 
     await scheduleMergeStateRefreshes(ctx, [...settled], CHECK_MERGE_STATE_DELAY_MS);
-    if (events.length === CI_DRAIN_BATCH) {
-      await ctx.scheduler.runAfter(0, internal.githubWebhooks.drainCiEvents, { repository: args.repository });
-      await renewDrain(ctx, ciDrainKey(args.repository));
-    } else {
-      await releaseDrain(ctx, ciDrainKey(args.repository));
-    }
+    // A pass that drained anything keeps the claim and looks again; only an empty pass releases.
+    const next = events.length === CI_DRAIN_BATCH ? 0 : CI_DRAIN_DELAY_MS;
+    await ctx.scheduler.runAfter(next, internal.githubWebhooks.drainCiEvents, { repository: args.repository });
+    await renewDrain(ctx, ciDrainKey(args.repository));
     return { events: events.length, prs: byPr.size, settled: settled.size, failed };
   },
 });

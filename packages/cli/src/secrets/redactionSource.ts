@@ -59,6 +59,12 @@ export type VaultRedactionSource = {
 
 class Refused extends Error {}
 
+const VERSION_TIMEOUT_MS = 20_000;
+// The values decrypt every secret the user can read, which on a busy server
+// has taken 30 s. Aborting sooner never records the version, so every tick
+// asks again and the server does the whole decrypt each minute for nothing.
+const VALUES_TIMEOUT_MS = 120_000;
+
 export function vaultRedactionSource(deps: VaultRedactionDeps): VaultRedactionSource {
   const doFetch = deps.fetch ?? fetch;
   let held: KnownValue[] = [];
@@ -67,12 +73,12 @@ export function vaultRedactionSource(deps: VaultRedactionDeps): VaultRedactionSo
   let inflight: Promise<boolean> | null = null;
   let queued: Promise<boolean> | null = null;
 
-  const post = async (siteUrl: string, apiToken: string, urlPath: string): Promise<any> => {
+  const post = async (siteUrl: string, apiToken: string, urlPath: string, timeoutMs = VERSION_TIMEOUT_MS): Promise<any> => {
     const res = await doFetch(`${siteUrl}${urlPath}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ api_token: apiToken }),
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (res.status === 401 || res.status === 403) throw new Refused();
     const json = (await res.json().catch(() => null)) as any;
@@ -97,7 +103,7 @@ export function vaultRedactionSource(deps: VaultRedactionDeps): VaultRedactionSo
     try {
       const { version: current } = await post(ep.siteUrl, ep.apiToken, "/cli/vault/redaction-version");
       if (version !== null && current === version) return false;
-      const got = await post(ep.siteUrl, ep.apiToken, "/cli/vault/redaction-values");
+      const got = await post(ep.siteUrl, ep.apiToken, "/cli/vault/redaction-values", VALUES_TIMEOUT_MS);
       const next: KnownValue[] = [];
       for (const v of got.values ?? []) {
         if (typeof v?.value === "string" && typeof v?.name === "string") next.push({ value: v.value, name: v.name });

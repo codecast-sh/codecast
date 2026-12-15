@@ -1,5 +1,5 @@
 // What a priority's pill (`pri-N`) draws before its title, as on the web's
-// PriorityPill: the owner's face, then the rank in a small solid orange
+// PriorityPill: the owner's face, then the rank in a small solid cyan
 // square. A priority with no rank (not active) wears the target instead.
 // Drawn inside the pill's Text, so it sits inline in prose: one row, so the
 // face and the badge centre on each other, sized to the pill's line at the
@@ -12,6 +12,7 @@ import { useTheme } from '@/constants/Theme';
 import { PersonFace } from '@/components/owners/OwnerFace';
 import { TextSizeContext } from '@/lib/textSizeContext';
 import { sizedText } from '@/lib/textSize';
+import { mixColor } from '@/lib/solColor';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
 
 export function PriorityPillMarks({ row }: { row: Pick<PriorityRow, 'owner' | 'owner_image' | 'rank'> }) {
@@ -29,11 +30,12 @@ export function PriorityPillMarks({ row }: { row: Pick<PriorityRow, 'owner' | 'o
     <View style={[styles.lead, { transform: [{ translateY: drop }] }]}>
       {(row.owner || row.owner_image) && <PersonFace name={row.owner} image={row.owner_image} size={side} />}
       {row.rank != null ? (
-        <View style={[styles.badge, { height: side, minWidth: side, backgroundColor: Theme.orange }]} testID="priority-rank-badge">
-          <Text allowFontScaling={false} style={[styles.digits, { color: Theme.activeBadgeText, transform: [{ translateY: lift }] }]}>{row.rank}</Text>
+        // Web's RANK_FILL: cyan taken 30% toward the theme's text, digits in the background colour, legible in every theme.
+        <View style={[styles.badge, { height: side, minWidth: side, backgroundColor: mixColor(Theme.cyan, 70, Theme.text) }]} testID="priority-rank-badge">
+          <Text allowFontScaling={false} style={[styles.digits, { color: Theme.bg, transform: [{ translateY: lift }] }]}>{row.rank}</Text>
         </View>
       ) : (
-        <Feather name="target" size={side - 2} color={Theme.orange} testID="priority-target" />
+        <Feather name="target" size={side - 2} color={Theme.cyan} testID="priority-target" />
       )}
     </View>
   );

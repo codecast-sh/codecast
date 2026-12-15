@@ -50,9 +50,6 @@ export function priorityTitleRoute(model: Pick<PriorityModel, 'row' | 'session'>
   return (model.session && prioritySessionRoute(model.session)) || `/priority/${model.row.short_id}`;
 }
 
-/** Where a session's open card line opens: the decision's own screen, answerable there. */
-export const sessionCardRoute = (decisionId: string): string | null => mobileEntityRoute('decision', decisionId);
-
 /**
  * What a line says after its title (web Items itemMeta): a plan its progress
  * ("3/22"), a session its age since its last activity, a task its age since
@@ -93,14 +90,14 @@ export type ItemFold = {
   /** Open low-priority tasks: the fold's "N low priority", drawn quiet. */
   low: ItemLine[];
   done: ItemLine[];
-  /** Nothing to draw: what to say instead. */
-  empty: 'on_page' | 'nothing' | null;
+  /** Nothing to draw: what to say instead; 'quiet' (a priority a session runs, whose session lines above stand for it) says nothing. */
+  empty: 'on_page' | 'nothing' | 'quiet' | null;
 };
 
 export function itemFold(model: Pick<PriorityModel, 'row' | 'open' | 'low' | 'done'>): ItemFold {
   const { row, open, low, done } = model;
   const cut = !!(row.items_cut || row.items_partial);
-  const empty = open.length || low.length || done.length ? null : cut ? 'on_page' : 'nothing';
+  const empty = open.length || low.length || done.length ? null : cut ? 'on_page' : row.session_run ? 'quiet' : 'nothing';
   return { open, cut, low, done, empty };
 }
 
@@ -160,7 +157,7 @@ export function standingOf(row: Pick<PriorityRow, 'status' | 'snoozed_until'>, n
 /**
  * The priority's ⋯ (web's PriorityMenu): who placed it, then for the owner
  * Rename and the verbs for where it stands (open: the moves, which stand in
- * for web's drag, Snooze…, Defer, Stash, Mark done, Close, Merge into…; sleeping: Wake now, Close; stashed or
+ * for web's drag, Snooze…, Stash, Mark done, Close, Merge into…; sleeping: Wake now, Close; stashed or
  * quiet: Restore, Close; done or closed: Restore, Hide from timeline), Clear
  * finished… when `ui` offers it (never on a stashed one, as on web) and
  * New session; Open and Copy link for anyone. `own` is the owner's active
@@ -183,7 +180,6 @@ export function priorityMenu(row: PriorityRow, own: readonly PriorityRow[], writ
       if (rank != null && count > 1) items.push({ label: 'Move to #…', icon: 'hash', onPress: ui.moveTo });
       items.push(
         { label: 'Snooze…', icon: 'clock', onPress: ui.snooze },
-        { label: 'Defer', icon: 'chevrons-down', onPress: () => writes.defer(id) },
         { label: 'Stash', icon: 'archive', onPress: () => writes.setAside(id) },
         { label: 'Mark done', icon: 'check', onPress: () => writes.markDone(id) },
         close,
@@ -431,13 +427,17 @@ export function faceWords({ room, filter, group, groupBare, sort, sortBare }: {
   return { group: false, sort: false };
 }
 
-/** View options (web's InboxViewOptions-style menu) as a sheet: one line per priority, checked while on; Collapse all or Expand all while the list draws headings. */
-export function viewOptionsSheet(view: ViewOptionsState, onChange: (patch: { compact?: boolean; show_completed?: boolean; completed_open?: boolean }) => void, folds?: { allFolded: boolean; onToggle: () => void }): SheetItem[] {
+/** View options (web's InboxViewOptions-style menu) as a sheet: one line per priority, checked while on; Collapse all or Expand all while the list draws headings; last, Pin to bottom bar (lib/tabPin), checked while the list holds the bar's slot. */
+export function viewOptionsSheet(view: ViewOptionsState, onChange: (patch: { compact?: boolean; show_completed?: boolean; completed_open?: boolean; recent_open?: boolean }) => void, folds?: { allFolded: boolean; onToggle: () => void }, pin?: { on: boolean; onToggle: () => void }): SheetItem[] {
   return [
     { label: 'One line per priority', icon: 'align-justify', selected: view.compact, onPress: () => onChange({ compact: !view.compact }) },
-    { label: 'Show completed', icon: 'check-circle', selected: view.showCompleted, onPress: () => onChange({ show_completed: !view.showCompleted }) },
-    ...(view.showCompleted ? [{ label: 'Expand completed', icon: 'list' as const, selected: view.completedOpen, onPress: () => onChange({ completed_open: !view.completedOpen }) }] : []),
+    { label: 'Show history', icon: 'check-circle', selected: view.showCompleted, onPress: () => onChange({ show_completed: !view.showCompleted }) },
+    ...(view.showCompleted ? [
+      { label: 'Expand recent history', icon: 'clock' as const, selected: view.recentOpen, onPress: () => onChange({ recent_open: !view.recentOpen }) },
+      { label: 'Expand history', icon: 'list' as const, selected: view.completedOpen, onPress: () => onChange({ completed_open: !view.completedOpen }) },
+    ] : []),
     ...(folds ? [{ label: folds.allFolded ? 'Expand all' : 'Collapse all', icon: folds.allFolded ? 'chevrons-down' as const : 'chevrons-up' as const, onPress: folds.onToggle }] : []),
+    ...(pin ? [{ label: 'Pin to bottom bar', icon: 'map-pin' as const, selected: pin.on, onPress: pin.onToggle }] : []),
   ];
 }
 

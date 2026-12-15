@@ -15,7 +15,7 @@ import { projectNameOf, pushesStrippedFor, stripPushContent } from "./lib/pushPr
 import { buildExpoPushMessage, expoPushMessageBytes } from "./lib/expoPushMessage";
 import { expoWireLimit, pushRelayConfig } from "./lib/pushRelay";
 import { sessionNotifyLevel } from "./lib/sessionWatch";
-import { decisionPushOn, sessionIdleOn } from "@codecast/shared/contracts";
+import { decisionAreasPushOn, decisionPushOn, sessionIdleOn } from "@codecast/shared/contracts";
 import { findConversationBySessionReference } from "./conversationSessionLookup";
 
 export const PREFERENCE_MAP: Record<string, string> = {
@@ -38,6 +38,8 @@ export const PREFERENCE_MAP: Record<string, string> = {
   session_idle: "session_idle",
   session_error: "session_error",
   session_assigned: "session_assigned",
+  // A priority passed to you comes with the sessions you now own: the same switch.
+  priority_passed: "session_assigned",
   // A direct @you in chat is a mention like any other, so it rides the existing
   // key rather than inventing a second switch for the same idea. Thread replies
   // and @here are chat activity, which people mute separately.
@@ -79,7 +81,9 @@ export const PREFERENCE_MAP: Record<string, string> = {
   // a decision handed to you by name, with a note:
   decision_passed: "decision",
   decision_escalated: "decision",
-  decision_assigned: "decision",
+  // a teammate's decision shared to you because you cover its project, under
+  // a switch of its own that follows "decision" until set (decisionAreasPushOn):
+  decision_assigned: "decision_areas",
   // a card waiting on you (lib/decisionPush.ts, which applies this switch itself):
   decision_waiting: "decision",
   // and a comment on a decision you own or discuss.
@@ -98,7 +102,7 @@ export const PREFERENCE_MAP: Record<string, string> = {
 };
 
 // The switches for news addressed to the person by name, which a muted session does not silence.
-const ADDRESSED_PREFS = new Set(["mention", "decision"]);
+const ADDRESSED_PREFS = new Set(["mention", "decision", "decision_areas"]);
 
 function isNotificationEnabled(
   prefs: Record<string, any> | undefined,
@@ -107,6 +111,7 @@ function isNotificationEnabled(
   const prefKey = PREFERENCE_MAP[notificationType];
   if (prefKey === "session_idle") return sessionIdleOn(prefs);
   if (prefKey === "decision") return decisionPushOn(prefs);
+  if (prefKey === "decision_areas") return decisionAreasPushOn(prefs);
   if (!prefs) return true;
   if (!prefKey) return true;
   const val = prefs[prefKey];

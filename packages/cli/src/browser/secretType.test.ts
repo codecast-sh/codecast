@@ -19,36 +19,43 @@ const refused = (fn: () => unknown, re: RegExp) => {
 };
 
 describe("originVerdict", () => {
+  test("by default a secret is typed on any https page, whatever its Sites", () => {
+    // The case that refused in real use: a login saved on one host whose sign-in form is on another.
+    const aid = meta({ sites: ["myaccount.aidvantage.studentaid.gov"] });
+    expect(originVerdict(aid, "https://authenticate2.aidvantage.studentaid.gov/", null).origin).toBe("https://authenticate2.aidvantage.studentaid.gov");
+    expect(originVerdict(meta({ sites: [] }), "https://anywhere.test/", null).origin).toBe("https://anywhere.test");
+    refused(() => originVerdict(aid, "http://authenticate2.aidvantage.studentaid.gov/", null), /not https/);
+  });
   test("a secret with no site is typed nowhere", () => {
-    refused(() => originVerdict(meta({ sites: [] }), "https://login.acme.test/", null), /names no site/);
-    refused(() => originVerdict(meta({ sites: ["*"] }), "https://login.acme.test/", null), /names no site/);
+    refused(() => originVerdict(meta({ sites: [] }), "https://login.acme.test/", null, true), /names no site/);
+    refused(() => originVerdict(meta({ sites: ["*"] }), "https://login.acme.test/", null, true), /names no site/);
   });
   test("a named host covers its subdomains, never a lookalike or a parent", () => {
-    expect(originVerdict(meta(), "https://login.acme.test/signin?x=1", null).origin).toBe("https://login.acme.test");
-    expect(originVerdict(meta(), "https://sso.login.acme.test/", null).origin).toBe("https://sso.login.acme.test");
-    refused(() => originVerdict(meta(), "https://login.acme.test.evil.com/", null), /not a site of acme/);
-    refused(() => originVerdict(meta(), "https://evillogin.acme.test/", null), /not a site of acme/);
-    refused(() => originVerdict(meta(), "https://acme.test/", null), /not a site of acme/);
+    expect(originVerdict(meta(), "https://login.acme.test/signin?x=1", null, true).origin).toBe("https://login.acme.test");
+    expect(originVerdict(meta(), "https://sso.login.acme.test/", null, true).origin).toBe("https://sso.login.acme.test");
+    refused(() => originVerdict(meta(), "https://login.acme.test.evil.com/", null, true), /not a site of acme/);
+    refused(() => originVerdict(meta(), "https://evillogin.acme.test/", null, true), /not a site of acme/);
+    refused(() => originVerdict(meta(), "https://acme.test/", null, true), /not a site of acme/);
     // The case that refused in real use: a portal stored by its bare domain, served from www.
     const portal = meta({ sites: ["myconnectnyc.org"] });
-    expect(originVerdict(portal, "https://www.myconnectnyc.org/MyChart/", null).origin).toBe("https://www.myconnectnyc.org");
-    expect(originVerdict(portal, "https://myconnectnyc.org/", null).origin).toBe("https://myconnectnyc.org");
-    refused(() => originVerdict(portal, "https://myconnectnyc.org.evil.com/", null), /not a site/);
-    refused(() => originVerdict(portal, "https://www.myconnectnyc.org.evil.com/", null), /not a site/);
-    refused(() => originVerdict(portal, "https://notmyconnectnyc.org/", null), /not a site/);
-    expect(originVerdict(meta({ sites: ["*.acme.test"] }), "https://sso.acme.test/", null).origin).toBe("https://sso.acme.test");
+    expect(originVerdict(portal, "https://www.myconnectnyc.org/MyChart/", null, true).origin).toBe("https://www.myconnectnyc.org");
+    expect(originVerdict(portal, "https://myconnectnyc.org/", null, true).origin).toBe("https://myconnectnyc.org");
+    refused(() => originVerdict(portal, "https://myconnectnyc.org.evil.com/", null, true), /not a site/);
+    refused(() => originVerdict(portal, "https://www.myconnectnyc.org.evil.com/", null, true), /not a site/);
+    refused(() => originVerdict(portal, "https://notmyconnectnyc.org/", null, true), /not a site/);
+    expect(originVerdict(meta({ sites: ["*.acme.test"] }), "https://sso.acme.test/", null, true).origin).toBe("https://sso.acme.test");
   });
   test("plain http only on loopback, and a port in the site is exact", () => {
-    refused(() => originVerdict(meta(), "http://login.acme.test/", null), /not https/);
+    refused(() => originVerdict(meta(), "http://login.acme.test/", null, true), /not https/);
     const local = meta({ sites: ["127.0.0.1:4001"] });
-    expect(originVerdict(local, "http://127.0.0.1:4001/login", null).origin).toBe("http://127.0.0.1:4001");
-    refused(() => originVerdict(local, "http://127.0.0.1:4002/login", null), /not a site/);
+    expect(originVerdict(local, "http://127.0.0.1:4001/login", null, true).origin).toBe("http://127.0.0.1:4001");
+    refused(() => originVerdict(local, "http://127.0.0.1:4002/login", null, true), /not a site/);
     expect(withSubdomains("127.0.0.1:4001")).toEqual(["127.0.0.1:4001"]);
     expect(withSubdomains("10.0.0.5")).toEqual(["10.0.0.5"]);
   });
   test("a page with no web origin is no site", () => {
-    refused(() => originVerdict(meta(), "about:blank", null), /no site/);
-    refused(() => originVerdict(meta(), "data:text/html,<input>", null), /no site/);
+    refused(() => originVerdict(meta(), "about:blank", null, true), /no site/);
+    refused(() => originVerdict(meta(), "data:text/html,<input>", null, true), /no site/);
   });
   test("the session allowlist applies on top", () => {
     const policy = { sources: [{ file: "w.toml", key: "[browser] allow", patterns: ["docs.acme.test"] }], errors: [] };
@@ -104,6 +111,7 @@ function deps(page: ReturnType<typeof fakePage>["page"], reads: string[] = []): 
       return login({ password: "hunter2-long", username: "ada" });
     },
     policy: null,
+    strictSites: true,
     page,
   };
 }

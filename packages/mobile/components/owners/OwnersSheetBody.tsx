@@ -39,7 +39,10 @@ export function OwnersSheetBody({ conversationId, view, onClose }: {
         (e) => showNotice(humanizeConvexError(e, 'Could not make it a team session')),
       );
     };
-    if (m.save((change, inverse) => apply(change, inverse, words), sendTeam)) onClose();
+    const sendPeople = (ids: string[]) => {
+      m.setOwners(ids).then(() => showNotice(words), (e) => showNotice(humanizeConvexError(e, 'Could not hand it over')));
+    };
+    if (m.save((change, inverse) => apply(change, inverse, words), sendTeam, sendPeople)) onClose();
   };
   const takeFromTeam = () => {
     tap();
@@ -75,7 +78,7 @@ export function OwnersSheetBody({ conversationId, view, onClose }: {
     </View>
   );
 
-  const moreRoles = !m.q && m.restRoles.length > 0 ? (
+  const moreRoles = !m.q && !m.teamSession && m.restRoles.length > 0 ? (
     <TouchableOpacity style={styles.row} activeOpacity={0.6} onPress={() => { tap(); m.setMoreRoles(!m.moreRoles); }} accessibilityRole="button">
       <FontAwesome name={m.moreRoles ? 'chevron-down' : 'chevron-right'} size={11} color={Theme.textMuted} style={styles.lead} />
       <Text style={[styles.rowLabel, { color: Theme.textMuted }]}>{m.moreRoles ? 'Only suggested roles' : `${m.restRoles.length} more ${m.restRoles.length === 1 ? 'role' : 'roles'}`}</Text>
@@ -103,8 +106,8 @@ export function OwnersSheetBody({ conversationId, view, onClose }: {
           </TouchableOpacity>
         </>
       ) : null}
-      {m.teamSession ? null : m.readOnly ? (
-        !view.mine && m.meId ? (
+      {m.readOnly ? (
+        !m.teamSession && !view.mine && m.meId ? (
           <TouchableOpacity style={styles.row} activeOpacity={0.6} onPress={addMe} accessibilityRole="button" testID="owners-add-me">
             <FontAwesome name="plus" size={13} color={Theme.cyan} style={styles.lead} />
             <Text style={[styles.rowLabel, { color: Theme.cyan }]}>Add me</Text>
@@ -121,7 +124,7 @@ export function OwnersSheetBody({ conversationId, view, onClose }: {
                 <TextInput
                   value={m.query}
                   onChangeText={m.setQuery}
-                  placeholder={m.isStandingThread ? 'Add a teammate' : 'Add a role or teammate'}
+                  placeholder={m.teamSession ? 'Hand it to a teammate' : m.isStandingThread ? 'Add a teammate' : 'Add a role or teammate'}
                   placeholderTextColor={Theme.textMuted0}
                   style={styles.searchInput}
                   autoCorrect={false}

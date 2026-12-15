@@ -3,7 +3,7 @@
 // after, the paints the store's priority actions make and the restore when
 // the server refuses one, and the pass's timing. What the list page derives
 // from them lives in lib/priorityList.
-import type { PriorDone, PriorityCorrection, PriorityDetail, PriorityHistory, PriorityHistoryLane, PriorityItem, PriorityList, PriorityRow, PrioritySessionItem, PriorityStatus } from "@codecast/shared/contracts/priorities";
+import type { PriorDone, PriorityCorrection, PriorityDetail, PriorityHistory, PriorityHistoryLane, PriorityItem, PriorityList, PriorityRow, PrioritySessionItem, PriorityStatus, PriorityTaskItem } from "@codecast/shared/contracts/priorities";
 import type { PriorityDetailRow } from "./priorityDetail";
 import { effectivePriorityOrder, isCriticalTask, lastPriorityKey, placePriority, priorityPositions, rankSourceOf } from "@codecast/shared/contracts/priorities";
 import { lookup } from "./liveEntities";
@@ -12,6 +12,12 @@ import { serverErrorText } from "./errorCause";
 import { isOpen, isSleeping } from "./priorityFilters";
 
 export type { PriorityRow };
+
+/**
+ * A rank badge's fill and digits: cyan, every priority surface's colour, taken 30% toward the theme's text so the
+ * background-coloured digits stay legible in every theme (cream on the classic light cyan alone is about 2.9:1).
+ */
+export const RANK_FILL = "bg-[color-mix(in_srgb,var(--sol-cyan)_70%,var(--sol-text))] text-sol-bg";
 
 /** When the viewer's pass here runs, beside the list's rows (shared/contracts PriorityList). */
 export type PriorityListMeta = Pick<PriorityList, "next_pass_at" | "behind_by_ms">;
@@ -188,7 +194,7 @@ export function paintArchive(row: PriorityRow, archived: boolean): void {
   row.archived = archived || undefined;
 }
 /** The inbox's conversation rows, by _id: each carries its own priority link (store/priorityOrder sessionPriorityOf). */
-type ConversationLinks = Record<string, { priority_id?: string | null } | undefined>;
+type ConversationLinks = Record<string, { priority_id?: string | null; title?: string } | undefined>;
 
 /** The rows a write paints: the list's, and the detail rows (lib/priorityDetail) a page or a reference opened. */
 
@@ -265,6 +271,19 @@ export function itemsHome(s: PaintState, row: PriorityRow): { items?: PriorityIt
   return detail?.items ? detail : row;
 }
 
+/** Who a priority is passed to, as its row draws its owner. */
+export type PriorityTaker = { id: string; name: string; image: string | null };
+
+/** One of the person's priorities passed to a teammate: theirs now, out of the person's order (convex priorityHandoff doPass). */
+export function paintPass(row: PriorityRow, to: PriorityTaker): void {
+  row.user_id = to.id;
+  row.owner = to.name;
+  row.owner_image = to.image;
+  row.mine = false;
+  row.person_pos = null;
+  row.rank_source = null;
+}
+
 /** One priority merged into another of the owner's: its items join (each once), its sessions follow, its critical path adds, and it is merged. */
 export function paintMerge(s: PaintState, from: PriorityRow, into: PriorityRow): void {
   const home = itemsHome(s, into);
@@ -295,42 +314,102 @@ function leftBehind(s: PaintState & { tasks?: Record<string, any> }, item: Prior
   }];
 }
 
-/** Takes a session (by short id) off a priority's items, its stand-in task left behind; unless it stays on the priority, off its sessions too. Returns its item. */
+/** Whether a session's short id names `session`, given as its short id or its _id (whose first 7 characters are the short id). */
+const isSession = (shortId: string, session: string) => shortId === session || (session.length > shortId.length && session.startsWith(shortId));
+
+/** Takes a session (by short id or _id) off a priority's items, its stand-in task left behind; unless it stays on the priority, off its sessions too. Returns its item. */
 function takeSession(s: PaintState, row: PriorityRow, session: string, stays: boolean): PrioritySessionItem | undefined {
   let taken: PrioritySessionItem | undefined;
   const home = itemsHome(s, row);
-  const at = (home.items ?? []).findIndex((i) => i.kind === "session" && i.short_id === session);
+  const at = (home.items ?? []).findIndex((i) => i.kind === "session" && isSession(i.short_id, session));
   if (at !== -1) {
     taken = home.items![at] as PrioritySessionItem;
     home.items = [...home.items!.slice(0, at), ...leftBehind(s, taken), ...home.items!.slice(at + 1)];
   }
-  if (!stays && row.sessions.some((x) => x.short_id === session)) {
-    row.sessions = row.sessions.filter((x) => x.short_id !== session);
+  if (!stays && row.sessions.some((x) => isSession(x.short_id, session))) {
+    row.sessions = row.sessions.filter((x) => !isSession(x.short_id, session));
     row.session_count = Math.max(0, row.session_count - 1);
   }
   return taken;
 }
 
-/** The person puts one of their sessions on another priority: the pass never moves it. */
-export function paintSessionMove(s: PaintState, session: string, from: PriorityRow, to: PriorityRow): void {
+/**
+ * The person puts one of their sessions on a priority, from the one it shows
+ * on or from none: the pass never moves it. `session` is its short id or its
+ * _id (a short id is the _id's first 7 characters).
+ */
+export function paintSessionMove(s: PaintState, session: string, from: PriorityRow | undefined, to: PriorityRow): void {
   if (from === to) return;
-  const item = takeSession(s, from, session, false);
-  const held = from.sessions.find((x) => x.short_id === session);
-  const entry = { short_id: session, title: item?.title ?? held?.title ?? "", set_by_person: true };
-  to.sessions = [entry, ...to.sessions.filter((x) => x.short_id !== session)];
-  to.session_count += 1;
+  const held = from?.sessions.find((x) => isSession(x.short_id, session));
+  const item = from ? takeSession(s, from, session, false) : undefined;
+  const short = item?.short_id ?? held?.short_id ?? session.slice(0, 7);
+  const conv = item?.id ?? (s.sessions?.[session] ? session : undefined);
+  const entry = { short_id: short, title: item?.title ?? held?.title ?? (conv ? s.sessions?.[conv]?.title : undefined) ?? "", set_by_person: true };
+  if (!to.sessions.some((x) => x.short_id === short)) to.session_count += 1;
+  to.sessions = [entry, ...to.sessions.filter((x) => x.short_id !== short)];
   if (item) {
     const { task: _t, task_status: _s, task_priority: _p, plan: _pl, ...own } = item;
     const home = itemsHome(s, to);
     home.items = [{ ...own, set_by_person: true }, ...(home.items ?? []).filter((i) => i.id !== item.id)];
   }
-  relink(s, item?.id, to._id);
+  relink(s, conv, to._id);
 }
 
-/** "Not this priority": the session leaves it, and the pass never maps it there again. */
+/** The person puts a task on one of their priorities (convex priorityWrite doTaskMove): its row joins that priority's items as theirs and leaves `from`'s. */
+export function paintTaskMove(s: PaintState & { tasks?: Record<string, any> }, task: string, from: PriorityRow | undefined, to: PriorityRow): void {
+  if (from === to) return;
+  const isIt = (i: PriorityItem) => i.kind === "task" && i.short_id === task;
+  let was: PriorityTaskItem | undefined;
+  if (from) {
+    const home = itemsHome(s, from);
+    was = (home.items ?? []).find(isIt) as PriorityTaskItem | undefined;
+    if (was) home.items = home.items!.filter((i) => !isIt(i));
+  }
+  const t = lookup(s.tasks, task) as { _id?: string; title?: string; status?: string; priority?: string; created_at?: number; updated_at?: number } | undefined;
+  if (!was && !t) return;
+  const status = t?.status ?? was?.status ?? "open";
+  const priority = t?.priority ?? was?.priority ?? "medium";
+  const now = Date.now();
+  const item: PriorityTaskItem = {
+    kind: "task", id: String(t?._id ?? was?.id), short_id: task, title: t?.title ?? was?.title ?? task, status, priority,
+    critical: isCriticalTask({ priority, status }), state: taskItemState(status), last_active_at: t?.updated_at ?? was?.last_active_at ?? now,
+    created_at: t?.created_at ?? was?.created_at ?? now, by: "person",
+  };
+  const home = itemsHome(s, to);
+  home.items = [item, ...(home.items ?? []).filter((i) => !isIt(i))];
+}
+
+/** "Not this priority": the session (its short id or _id) leaves it, and the pass never maps it there again. */
 export function paintSessionNotThis(s: PaintState, session: string, from: PriorityRow): void {
   const item = takeSession(s, from, session, false);
-  relink(s, item?.id, null);
+  relink(s, item?.id ?? (s.sessions?.[session] ? session : undefined), null);
+}
+
+/** What the person's New priority sends (convex priorities.create): its workspace and title, and the task or call action item it is made from. */
+export type PriorityCreate = { workspace: string; title: string; task?: string; from_call?: string; call_item?: string };
+
+/** The row a New priority paints until the real one, carrying the same client key, supersedes it (store/clientSyncRegistry altKey). */
+export const localPriorityId = (clientKey: string) => `local-priority-${clientKey}`;
+
+/**
+ * The person makes a priority of their own (convex priorityCreate
+ * doWebCreate): active, last in their order in its workspace, as the server
+ * places it among `theirs` (the person's rows in that workspace), holding the
+ * call action item it was made from. A task it is made from is the caller's
+ * to paint on (paintTaskMove). Returns the row.
+ */
+export function paintCreate(s: PaintState, clientKey: string, init: PriorityCreate, me: { _id: string; name?: string; image?: string | null }, theirs: readonly PriorityRow[]): PriorityRow {
+  const id = localPriorityId(clientKey);
+  const now = Date.now();
+  s.priorities[id] = {
+    _id: id, short_id: id, title: init.title.trim(), summary: "", status: "active", rank: null, person_pos: null, ai_rank: lastPriorityKey(theirs),
+    rank_source: "ai", status_set_by: "pass", serves: null, items: [], counts: { critical_done: 0, critical_total: 0 }, workspace: init.workspace,
+    user_id: me._id, owner: me.name ?? "", owner_image: me.image ?? null, mine: true, first_seen_at: now, last_active_at: now, done_at: null,
+    session_count: 0, session_count_more: false, sessions: [], correction_pending: false, client_key: clientKey, steps: [],
+    ...(init.from_call ? { from_call: init.from_call } : {}),
+    ...(init.from_call && init.call_item ? { call_items: [{ call: init.from_call, item: init.call_item }] } : {}),
+  };
+  return s.priorities[id];
 }
 
 /** A correction the person wrote: the row reads "correction pending" until a pass reads it, and the page lists it. */
@@ -428,16 +507,20 @@ export type PriorityWrites = {
   snooze: (shortId: string, until: number | null) => void;
   /** Hide a done or closed priority from the Completed timeline, or show it again. */
   archive: (shortId: string, archived: boolean) => void;
-  /** To the bottom of its owner's open priorities. */
-  defer: (shortId: string) => void;
   /** The person's title for one of their priorities: the pass keeps it. */
   renamePriority: (shortId: string, title: string) => void;
   markDone: (shortId: string) => void;
   /** The undo of the person's own done: the priority back at its prior status and place. */
   undoDone: (shortId: string, prior: PriorDone) => void;
   merge: (shortId: string, into: string) => void;
-  /** A session (its short id) from the priority it shows on to another. */
+  /** To a teammate, with the sessions and open tasks the person holds on it. */
+  pass: (shortId: string, to: PriorityTaker) => void;
+  /** A session (its short id or _id) from the priority it shows on (empty: none) to another. */
   moveSession: (session: string, from: string, to: string) => void;
+  /** A task (its short id) onto one of the person's priorities, off the one it shows on (empty: none). */
+  moveTask: (task: string, from: string, to: string) => void;
+  /** A new priority of the person's own, made from a task (off `from`, the one of theirs it shows on) or a call's action item. */
+  create: (init: PriorityCreate & { from?: string }) => void;
   sessionNotThis: (session: string, from: string) => void;
   correct: (shortId: string, text: string) => void;
   deleteCorrection: (correctionId: string) => void;

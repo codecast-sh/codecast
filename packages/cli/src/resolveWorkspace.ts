@@ -41,6 +41,7 @@ let cache: Cache | null = null;
 /** Test seam and switch-away reset. */
 export function clearWorkspaceCache(): void {
   cache = null;
+  stampRead = null;
 }
 
 /**
@@ -103,12 +104,14 @@ export function resolveWorkspaceForRead(
   roster: WorkspaceRoster,
   explicitTeam?: string,
   /** The calling session's server stamp (`team:<id>`, `personal`, or null
-   *  outside a session). A session working for one of the caller's teams
-   *  reads that team before the pointer, which follows whatever the person
-   *  last picked in an app: a Codecast session of someone whose pointer says
-   *  Union otherwise woke Union's @release for Codecast work. */
+   *  outside a session). The session's folder decides its workspace, so a
+   *  session reads its own before the pointer, which follows whatever the
+   *  person last picked in an app: a Codecast session of someone whose pointer
+   *  says Union otherwise woke Union's @release for Codecast work, and a
+   *  `~/.claude` session read Union's priorities and org. */
   sessionStamp?: string | null,
 ): Workspace {
+  if (!explicitTeam && sessionStamp === "personal") return { kind: "personal" };
   if (!explicitTeam && sessionStamp?.startsWith("team:")) {
     const hit = roster.teams.find((t) => t._id === sessionStamp.slice("team:".length));
     if (hit) return { kind: "team", teamId: hit._id, name: hit.name };
@@ -197,7 +200,7 @@ export function unknownTeamMessage(roster: WorkspaceRoster, wanted: string): str
 }
 
 export function noTeamMessage(roster: WorkspaceRoster): string {
-  return `This command writes to a team, and no team is active. Pass --team <name|id>:\n${teamList(roster)}`;
+  return `This command writes to a team, and none is named. Pass --team <name|id>:\n${teamList(roster)}`;
 }
 
 export function stalePointerMessage(roster: WorkspaceRoster): string {

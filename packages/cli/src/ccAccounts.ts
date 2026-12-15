@@ -47,7 +47,7 @@ import {
 import { isRemoteDevice } from "./remote/device.js";
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { submitAdoptJob } from "./ccAdoptLogin.js";
-import { fallbackProfiles } from "@codecast/shared/contracts";
+import { chooseLaunchAccount, fallbackProfiles, type LaunchOption } from "@codecast/shared/contracts";
 import type { UsageRetryState } from "./usageRetry.js";
 
 const PROFILE_KEYCHAIN_PREFIX = "codecast-cc-account-";
@@ -1693,6 +1693,15 @@ async function failFleetOver(dead: string, login: string | null, now: number): P
   return state && `${why}; moved the ${describeFleetWrite(state)}`;
 }
 
+/** A profile with what deciding where to launch reads beside it: its cached
+ *  usage and its minted setup-token. */
+function withLaunchFacts<P extends { name: string; uuid?: string; email?: string }>(
+  p: P,
+  usage: UsageCache["accounts"],
+): P & { usage: UsageCache["accounts"][string] | undefined; setup_token: ReturnType<typeof accountTokenInfo> } {
+  return { ...p, usage: usage[p.uuid || p.email || ""], setup_token: accountTokenInfo(p.name) };
+}
+
 /** Fleet onto auto-switch's pick besides `leaving`, else null. */
 export async function moveFleetToFallback(leaving: string | undefined, now: number): Promise<FleetState | null> {
   const { accounts: usage } = readUsageCache();
@@ -1700,7 +1709,7 @@ export async function moveFleetToFallback(leaving: string | undefined, now: numb
     listProfiles()
       // A host's fleet carries only its pool copies (fleetStoreEnabled).
       .filter((p) => p.name !== leaving && (!isRemoteDevice() || !!p.pool_share_id))
-      .map((p) => ({ ...p, usage: usage[p.uuid || p.email || ""], setup_token: accountTokenInfo(p.name) })),
+      .map((p) => withLaunchFacts(p, usage)),
     leaving ? readProfileIndex().profiles[leaving]?.email : undefined,
     now,
   );
@@ -1737,20 +1746,65 @@ export function storeLaunchPrefix(file: string): string {
   return `${ACCOUNT_LAUNCH_UNSET}${sourceFilePrefix(file)}`;
 }
 
-/** The launch prefix for a Claude session, and the account the live gate
- *  should attribute it to. A pin (a person's `--account`, or a pin the server
- *  kept) sources that profile; no pin runs on the fleet store when it is
- *  ready, else on the launch profile or the keychain. An empty prefix is the
- *  keychain login, attributed as such. */
-export function launchAccountPrefix(pin: string | undefined, warn?: (msg: string) => void): { prefix: string; account?: string } {
-  adoptPushedCredential();
+type LaunchRoute = { prefix: string; account?: string; profile?: string };
+
+/** Where a launch lands as asked, and the saved profile that actually runs
+ *  (`profile`), which the spent check reads. */
+function askedLaunchRoute(pin: string | undefined, warn?: (msg: string) => void): LaunchRoute {
   if (!pin && fleetStoreLaunches() && fs.existsSync(fleetLaunchFile())) {
-    return { prefix: storeLaunchPrefix(fleetLaunchFile()), account: FLEET_GATE_ACCOUNT };
+    return { prefix: storeLaunchPrefix(fleetLaunchFile()), account: FLEET_GATE_ACCOUNT, profile: readFleetState()?.profile };
   }
   const account = pin ?? launchProfileName();
   const prefix = accountSourcePrefix(account, warn);
-  if (prefix) return { prefix, account };
-  return { prefix: Object.keys(readProfileIndex().profiles).length ? SUBSCRIPTION_KEY_UNSET : "", account: undefined };
+  if (prefix) return { prefix, account, profile: account };
+  return { prefix: Object.keys(readProfileIndex().profiles).length ? SUBSCRIPTION_KEY_UNSET : "", account: undefined, profile: activeProfileName() };
+}
+
+/** How a launch can run on profile `name` right now, or null: the fleet store
+ *  when it carries that profile, else the profile's own launch credential. */
+function launchRouteOnto(name: string): LaunchRoute | null {
+  if (fleetStoreLaunches() && fs.existsSync(fleetLaunchFile()) && readFleetState()?.profile === name) {
+    return { prefix: storeLaunchPrefix(fleetLaunchFile()), account: FLEET_GATE_ACCOUNT, profile: name };
+  }
+  const prefix = accountSourcePrefix(name);
+  return prefix ? { prefix, account: name, profile: name } : null;
+}
+
+/** The launch prefix for a Claude session, and the account the live gate
+ *  should attribute it to. A pin sources that profile; no pin runs on the
+ *  fleet store when it is ready, else on the launch profile or the keychain.
+ *  An empty prefix is the keychain login, attributed as such. When the
+ *  account that would run is spent, a launch the machine placed (no pin, or
+ *  `pinBy: "machine"`, a pin the server kept) moves to an account with room
+ *  (chooseLaunchAccount); a pin a person chose stays, and says it is spent. */
+export function launchAccountPrefix(
+  pin: string | undefined,
+  warn?: (msg: string) => void,
+  opts: { pinBy?: "person" | "machine"; now?: number } = {},
+): { prefix: string; account?: string } {
+  adoptPushedCredential();
+  const asked = askedLaunchRoute(pin, warn);
+  const now = opts.now ?? Date.now();
+  const profiles = readProfileIndex().profiles;
+  const { accounts: usage } = readUsageCache();
+  const option = (name: string): LaunchOption => withLaunchFacts({ ...profiles[name], name }, usage);
+  const routes = new Map<string, LaunchRoute>();
+  const choice = chooseLaunchAccount({
+    natural: asked.profile && profiles[asked.profile] ? option(asked.profile) : undefined,
+    personPin: !!pin && opts.pinBy !== "machine",
+    others: () => Object.keys(profiles).flatMap((name) => {
+      if (name === asked.profile) return [];
+      const route = launchRouteOnto(name);
+      if (!route) return [];
+      routes.set(name, route);
+      return [option(name)];
+    }),
+    now,
+  });
+  if (choice.note) warn?.(choice.note);
+  const moved = choice.kind === "keep" ? undefined : routes.get(choice.to);
+  const { prefix, account } = moved ?? asked;
+  return { prefix, account };
 }
 
 /** `argv` run under the unpinned launch account (launchAccountPrefix), for a

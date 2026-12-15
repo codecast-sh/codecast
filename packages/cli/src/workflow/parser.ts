@@ -264,7 +264,9 @@ export function resolveFlowSource(slug: string, dir: string | undefined, read: R
       const f = path.join(d, ".codecast", "flows", `${name}.cast`);
       const text = read(f);
       if (text !== null) return { src: text, dir: path.dirname(f), file: f };
-      if (path.dirname(d) === d) break;
+      // A checkout's flows are its own: a worktree nested in another checkout (.codecast/worktrees/<name>) never reads
+      // the outer one's, whose `change.cast` would otherwise be the base of this one's.
+      if (fs.existsSync(path.join(d, ".git")) || path.dirname(d) === d) break;
     }
   }
   const shipped = Object.prototype.hasOwnProperty.call(BUILTIN_WORKFLOW_TEMPLATES, name) ? BUILTIN_WORKFLOW_TEMPLATES[name] : undefined;
@@ -414,7 +416,8 @@ function expandFlows(raw: RawGraph, dir: string | undefined, read: ReadFile, res
     }
     // The node itself is the segment's entry: a step that passes straight on, named for the segment.
     nodes.set(id, { shape: "diamond", label: segLabel, segment: id, segment_label: segLabel, ...marks, segment_entry: true, ...(slot ? { slot } : {}) });
-    for (const e of seg.edges) edges.push({ ...e, from: rename(e.from), to: rename(e.to), ...(e.condition ? { condition: rewriteCondition(e.condition) } : {}) });
+    // A free_visit names the station its edge spends no visit of, by the name the run gives it.
+    for (const e of seg.edges) edges.push({ ...e, from: rename(e.from), to: rename(e.to), ...(e.condition ? { condition: rewriteCondition(e.condition) } : {}), ...(e.free_visit && inner.includes(e.free_visit) ? { free_visit: rename(e.free_visit) } : {}) });
   }
   return applyOverrides({ ...raw, nodes, edges, files, shipped: [...shipped], fills: undefined });
 }

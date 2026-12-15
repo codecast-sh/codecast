@@ -22,6 +22,7 @@ import { verifyApiToken } from "./apiTokens";
 import { enqueueStartSession } from "./devices";
 import { enqueuePendingMessage, formatSessionMessage } from "./pendingMessages";
 import { NEEDS_INPUT_IDLE_CHECK_DELAY_MS } from "./inboxFilters";
+import { titleWaitingSession } from "./lib/provisionalTitle";
 import {
   ACTIVE_AGENT_STATUSES,
   drainQueue,
@@ -199,7 +200,9 @@ export async function admitSubagent(
     subagent_queued_start: opts.start,
   });
   const started = await drainFleet(ctx, runnerUserId);
-  return { queued: !started.includes(String(conversationId)) };
+  const queued = !started.includes(String(conversationId));
+  if (queued) await titleWaitingSession(ctx, await ctx.db.get(conversationId));
+  return { queued };
 }
 
 /**

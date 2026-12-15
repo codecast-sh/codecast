@@ -455,7 +455,7 @@ function CastDecideBlock({ decide, rawCmd, output, isError, conversationId }: { 
     if (targetRef && s.sessionDecisions[targetRef]) return s.sessionDecisions[targetRef];
     if (!convKey) return null;
     const mine = Object.values(s.sessionDecisions)
-      .filter((d) => d.conversation_id === convKey)
+      .filter((d) => d.conversation_id === convKey && d.status !== "suggested") // a suggestion is no `cast decide` row
       .sort((a, b) => b.created_at - a.created_at);
     if (targetRef) return mine.find((d) => d.short_id === targetRef) ?? null;
     if (decide.verb === "ask") return mine.find((d) => d.question === decide.question) ?? null;

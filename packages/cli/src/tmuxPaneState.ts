@@ -67,7 +67,11 @@ export function isCodexTrustDialog(text: string): boolean {
 // Escape we sent quit every session a fresh machine launched (ct-55193). The
 // launch already chose bypass mode, so accepting is what it asked for, and it is
 // answered the trust dialog's way: select "Yes, I accept", then confirm.
-export function isClaudeBypassWarning(text: string): boolean {
+// `stillPainted` asks whether it is the dialog the pane is showing now, its
+// footer the last thing under the options: its words higher up are history.
+export function isClaudeBypassWarning(text: string, stillPainted = false): boolean {
+  const rows = text.split("\n").filter((line) => line.trim());
+  if (stillPainted && !(/Yes,\s*I accept/i.test(rows.at(-2) ?? "") && /Enter to confirm/i.test(rows.at(-1) ?? ""))) return false;
   return /running in Bypass Permissions mode/i.test(text) && /^[^\S\n]*[❯›>]?[^\S\n]*(?:\d+[.)][^\S\n]*)?Yes,\s*I accept\b/im.test(text);
 }
 

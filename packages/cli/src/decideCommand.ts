@@ -56,6 +56,7 @@ import { boundedCountOption, unknownVerbError, wrongKindIdError } from "./argChe
 import { readTaskPulseFor } from "./taskPulse.js";
 import { readCardFile } from "./cardFile.js";
 import { CARD_DECISION_OPTIONS, cardVerdictIndexes, verdictOfOption, type ChangeCard, type ChangeVerdict } from "@codecast/shared/contracts/changeCard";
+import { describePark, type DecisionPark } from "./decidePark.js";
 
 export interface DecideOption {
   label: string;
@@ -256,8 +257,9 @@ export function parseDecideOption(raw: string): DecideOption {
   return description ? { label, description } : { label };
 }
 
-
 export interface DecisionRow {
+  /** Who set this open decision aside and why: it is not waiting on an answer now, so do not ask it again. */
+  parks?: DecisionPark[];
   id: string;
   short_id?: string;
   question: string;
@@ -396,6 +398,7 @@ export function formatDecisionList(rows: DecisionRow[], now: number = Date.now()
           ? `, asked ${formatAge(now - r.created_at)}${r.messages_since !== undefined ? `, ${r.messages_since} message${r.messages_since === 1 ? "" : "s"} since` : ""}`
           : "";
       const lines = [head, `    ${describeResolution(r)}${age}${r.blocking ? "" : "  (advisory)"}`];
+      for (const p of r.parks ?? []) lines.push(`    ${describePark(p)}`);
       if (r.report_url) lines.push(`    page: ${r.report_url}`);
       if (r.read && r.status !== "checking") lines.push(`    ${describeRead(r)}`);
       if (r.holder?.kind === "role") lines.push(`    held by role ${r.holder.id}`);

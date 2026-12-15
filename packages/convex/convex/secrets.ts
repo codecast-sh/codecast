@@ -277,16 +277,27 @@ export const ciphertexts = internalQuery({
 // A value runs to SECRET_PAYLOAD_MAX before encryption, so a handful per query
 // keeps each read far under Convex's 16 MiB cap.
 const CIPHER_BATCH = 8;
+// Batches read this many at a time. A workspace with a few hundred secrets
+// holds thousands of value refs; one query after another took redactionValues
+// to 30 s under load, past the daemon's timeout, so every daemon refetched it
+// each minute and held two action slots for the whole wait (2026-12-14).
+const CIPHER_READS_IN_FLIGHT = 8;
 
 /** The ciphertexts refs point at, in order (null for one that is gone), read a batch per query. */
 async function loadCiphertexts(ctx: any, refs: ValueRef[]): Promise<(string | null)[]> {
   const out = refs.map((r) => (r.value_id ? null : r.value_enc ?? null));
   const ids = refs.flatMap((r, i) => (r.value_id ? [[i, r.value_id] as const] : []));
-  for (let i = 0; i < ids.length; i += CIPHER_BATCH) {
-    const chunk = ids.slice(i, i + CIPHER_BATCH);
-    const got: (string | null)[] = await ctx.runQuery(internal.secrets.ciphertexts, { ids: chunk.map(([, id]) => id) });
-    chunk.forEach(([at], k) => { out[at] = got[k]; });
-  }
+  const chunks: (typeof ids)[] = [];
+  for (let i = 0; i < ids.length; i += CIPHER_BATCH) chunks.push(ids.slice(i, i + CIPHER_BATCH));
+  let next = 0;
+  const reader = async () => {
+    while (next < chunks.length) {
+      const chunk = chunks[next++];
+      const got: (string | null)[] = await ctx.runQuery(internal.secrets.ciphertexts, { ids: chunk.map(([, id]) => id) });
+      chunk.forEach(([at], k) => { out[at] = got[k]; });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(CIPHER_READS_IN_FLIGHT, chunks.length) }, reader));
   return out;
 }
 

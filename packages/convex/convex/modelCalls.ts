@@ -22,6 +22,7 @@ import { recordModelSpend } from "./lib/modelSpend";
 import { resolveWorkspaceProject } from "./lib/projectRef";
 import { modelCallProblem, parseJsonBlock, type BudgetPurpose, type BudgetSummary, type ModelCallResult, type ModelCallSpec } from "@codecast/shared/contracts/modelCall";
 import { vendorRefusalFor } from "./lib/vendorGuard";
+import { observerRequest, parseObserverReply, type ObserverInput } from "./lib/askObserver";
 
 const purposeValidator = v.union(v.literal("judge"), v.literal("grouping"), v.literal("call"));
 
@@ -170,6 +171,54 @@ export async function runModelCall(
   if (!spent.room) return { ok: false, reason: "budget", error: "the team's model budget for this month has no room", cost_usd: 0, model: spec.model, worst_case_usd: held };
   return spent.value;
 }
+
+export const askObserverBudget = internalQuery({
+  args: { conversation_id: v.id("conversations") },
+  handler: async (ctx, args): Promise<SessionCallBudget | null> => {
+    const conv = await ctx.db.get(args.conversation_id);
+    return conv ? await sessionCallBudget(ctx, conv) : null;
+  },
+});
+
+/**
+ * One opt-in observer pass, run inside idleSummary's settle action after its
+ * classifier. The input query answers null for anyone who has not switched it
+ * on. The pass is claimed before the model call, so two settles cannot both
+ * pay. The claim is given back only when nothing was paid for.
+ */
+export async function observeAsks(ctx: { runQuery: any; runMutation: any; scheduler: any }, conversationId: Id<"conversations">): Promise<void> {
+  const conversation_id = conversationId;
+  const input: ObserverInput | null = await ctx.runQuery(internal.idleSummary.askObserverInput, { conversation_id });
+  if (!input) return;
+  const budget: SessionCallBudget | null = await ctx.runQuery(internal.modelCalls.askObserverBudget, { conversation_id });
+  if (!budget) return;
+  const claimed_at: number | null = await ctx.runMutation(internal.idleSummary.claimAskObserver, { conversation_id, last_text_at: input.last_text_at });
+  if (claimed_at === null) return;
+  const release = () => ctx.runMutation(internal.idleSummary.releaseAskObserver, { conversation_id, claimed_at });
+  const req = observerRequest(input);
+  // It throws only before it has paid (a reserve that could not be taken).
+  const result = await runModelCall(ctx, budget.scope, "judge", { model: req.model, prompt: req.prompt, max_tokens: req.max_tokens, output: "json", output_schema: req.output_schema }, "Ask observer", 60_000, {
+    budgeted: budget.budgeted,
+    content: { conversationId: String(conversation_id) },
+  }).catch(async (error) => {
+    await release();
+    throw error;
+  });
+  if (!result.ok) {
+    // A refusal cost nothing, so the next settle may try. A paid call that came
+    // to nothing keeps the claim: the interval holds back its repeat.
+    if (result.cost_usd === 0) await release();
+    return;
+  }
+  const pass = parseObserverReply(result.json, input);
+  await ctx.runMutation(internal.idleSummary.applyAskObserver, { conversation_id, last_text_at: input.last_text_at, ...pass });
+}
+
+/** The one run a settle inside the interval leaves behind (claimAskObserver). */
+export const observeAsksTrailing = internalAction({
+  args: { conversation_id: v.id("conversations") },
+  handler: async (ctx, args): Promise<void> => observeAsks(ctx, args.conversation_id),
+});
 
 const scopeArgs = {
   workspace: v.optional(v.union(v.literal("personal"), v.literal("team"))),

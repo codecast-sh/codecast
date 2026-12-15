@@ -25,10 +25,13 @@ import { SettingsSwitch } from '@/components/settings/SettingsUI';
 import { useAgentsByUse, useDefaultAgentType, useOnlyHostedAgent, usePinnedPickerOptions } from '@codecast/web/hooks/usePinnedAgents';
 import { startHostedConversation } from '@codecast/web/lib/startHostedConversation';
 import { sayIfStartUnlinked } from '@codecast/web/lib/priorityStartLink';
+import { StartLinkNotice } from './StartLinkNotice';
+import { watchSessionCreate } from './watchSessionCreate';
+import { shareKeyOf, sharesSummary } from '@/lib/startLinkShare';
 import { useStartFolderPath } from '@/hooks/useStartFolderPath';
 import { AssistantStart } from '@/components/hosted/AssistantStart';
 import { RecentScreenshots } from '@/components/session/RecentScreenshots';
-import { checkoutMatches, displayPath, expandHome, newFolderPath } from '@/lib/folderSearch';
+import { folderChipList } from '@/lib/folderSearch';
 import { MessageComposer, dispatchComposerSend, useComposerImages, IMAGE_ONLY_CONTENT } from '@/components/session/MessageComposer';
 import { useComposerField, nativeComposerText } from '@/lib/composerField';
 import { GestureHandlerRootView } from '@/lib/gestureHandler';
@@ -36,7 +39,7 @@ import { useNewSessionProjects } from '@codecast/web/hooks/useNewSessionProjects
 import { labelHexColor } from '@/lib/labelColors';
 import { type Device, deviceDisplayName } from '@/components/DevicesSection';
 import { AgentGlyph } from '@/components/AgentLogo';
-import { mobileCreateErrorMessage, mobileCreateFailureDisposition } from '@/lib/durableCreatePolicy';
+import { mobileCreateErrorMessage } from '@/lib/durableCreatePolicy';
 import { awaitSessionLanding, closeCompose, linkedCreateArgs, useCompose, type ComposeImage, type ComposeTask } from '@/lib/compose';
 import { bindComposeStart, bindComposeTask, type SessionStart } from '@codecast/web/store/composeSlice';
 
@@ -119,33 +122,6 @@ type StableModePick = (typeof STABLE_MODES)[number]["key"];
 // shape (DevicesSection) predates the field.
 type MachineDevice = Device & { model_inventory?: DeviceModelInventory };
 
-// The sheet has already closed and the stub is on screen by the time a create
-// can fail, so a failure is raised over whatever is showing. A parked create is
-// durable and delivers on its own; anything else offers a retry under the same
-// session_id (idempotent server side). Left alone, the stub still self-heals on
-// its first send (awaitConvexId → ensureSessionCreated).
-function watchSessionCreate(stubId: string, ready: Promise<string>, create: (stubId: string) => Promise<string>) {
-  ready.catch((error) => {
-    const store = useInboxStore.getState();
-    if (store.getConvexId(stubId) || mobileCreateFailureDisposition(error) === "accepted-pending") return;
-    console.warn("[session] create refused", error);
-    appAlert("Session didn't start", "The server didn't confirm the new session. Retrying is safe.", [
-      { text: "Not now", style: "cancel" },
-      {
-        text: "Retry",
-        onPress: () => {
-          const retry = create(stubId).then((convexId) => {
-            if (convexId) store.resolveSessionId(stubId, convexId);
-            return convexId;
-          });
-          store.trackSessionCreate(stubId, retry);
-          watchSessionCreate(stubId, retry, create);
-        },
-      },
-    ]);
-  });
-}
-
 // One launch choice in the sheet's settings card: label left, the current
 // value right, tapping opens its picker.
 function SettingRow({ label, value, dot, onPress, code }: {
@@ -192,6 +168,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // top recent folder from the store on the very first frame.
   const [pathPick, setProjectPath] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  // Share summary, pressed on the start-link notice so a session started from a priority lands on it: held with the folder and machine it was pressed for (lib/startLinkShare).
+  const [sharePressedFor, setSharePressedFor] = useState<string | null>(null);
   // Launch options. Each holds an EXPLICIT pick only — "default"/"auto"/false
   // mean "say nothing and let the agent's or machine's own default win".
   const [model, setModel] = useState("default");
@@ -256,6 +234,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const startPath = useStartFolderPath(start);
   const fittingProject = useMemo(() => firstServableProject(rawDevices, recentProjects, scopedDeviceId), [recentProjects, rawDevices, scopedDeviceId]);
   const projectPath = pathPick ?? startPath ?? savedProject ?? fittingProject?.path ?? "";
+  const shareSummary = sharesSummary(sharePressedFor, projectPath, deviceId);
   const currentProject = useMemo(() => projectOfPath(projectPath, recentProjects), [projectPath, recentProjects]);
   const defaultDeviceId = intendedDeviceId ?? defaultMachineId(rawDevices, {
     ownerDeviceId: null,
@@ -364,6 +343,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
         ...launchStampsForCreate(),
         // Linked at creation (lib/compose) to its priority, plan and task, as on web.
         ...linkedCreateArgs(start ?? null, task ?? null),
+        ...(shareSummary ? { team_visibility: 'summary' as const } : {}),
       }), start, (message) => appAlert("Not on the priority", message));
     let stubId: string;
     try {
@@ -435,43 +415,17 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     ]);
   };
 
-  // The folder chips, web's ProjectSwitcher on a phone: the picked folder
-  // first so it is always in view, then the recents. A query narrows them
-  // (rows match on the ~-collapsed spelling too, and a name that starts with
-  // the query ranks first), then adds the machine's checkouts no session ran
-  // in yet; a typed path no chip names becomes an "open" chip, and a name
-  // nothing matches exactly becomes a "create" chip (the daemon makes it).
+  // The folder chips (lib/folderSearch folderChipList).
   const folderName = (p: string) => p.replace(/\/+$/, "").split("/").pop() || p;
   const query = folderQuery.trim().toLowerCase();
   const machineRoots = useMemo(
     () => devices.find((d) => d.device_id === selectedDeviceId)?.local_project_roots ?? [],
     [devices, selectedDeviceId],
   );
-  const folderChips = useMemo(() => {
-    type Chip = { path: string; label: string; custom?: boolean; dim?: boolean };
-    const typedPath = folderQuery.trim();
-    if (query) {
-      const recentPaths = recentProjects.map((p) => p.path);
-      const chips: Chip[] = recentProjects
-        .filter((p) => p.path.toLowerCase().includes(query) || displayPath(p.path).toLowerCase().includes(query))
-        .sort((x, y) => Number(!folderName(x.path).toLowerCase().startsWith(query)) - Number(!folderName(y.path).toLowerCase().startsWith(query)))
-        .map((p) => ({ path: p.path, label: folderName(p.path), dim: p.suggested }));
-      for (const root of checkoutMatches(machineRoots, query, new Set(recentPaths))) chips.push({ path: root, label: folderName(root) });
-      if (/^[~/]/.test(typedPath)) {
-        const full = expandHome(typedPath, [...machineRoots, ...recentPaths]);
-        if (!chips.some((c) => c.path === full)) chips.unshift({ path: full, label: `open ${displayPath(full)}`, custom: true });
-      } else if (!chips.some((c) => folderName(c.path).toLowerCase() === query)) {
-        const created = newFolderPath(typedPath, machineRoots, recentPaths);
-        if (created) chips.push({ path: created, label: `create ${displayPath(created)}`, custom: true });
-      }
-      return chips;
-    }
-    const current = projectPath.trim();
-    const rest: Chip[] = recentProjects
-      .filter((p) => p.path !== current)
-      .map((p) => ({ path: p.path, label: folderName(p.path), dim: p.suggested }));
-    return current ? [{ path: current, label: folderName(current) }, ...rest] : rest;
-  }, [recentProjects, machineRoots, query, folderQuery, projectPath]);
+  const folderChips = useMemo(
+    () => folderChipList(recentProjects, machineRoots, folderQuery, projectPath),
+    [recentProjects, machineRoots, folderQuery, projectPath],
+  );
   // A listed project moves the machine row to one holding it (routeProjectPick); a typed path stays.
   const pickFolder = (path: string) => {
     const listed = recentProjects.find((p) => p.path === path);
@@ -696,6 +650,10 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
               </TouchableOpacity>
             </RNView>
           )}
+
+          {start?.priority && !hosted ? (
+            <StartLinkNotice priority={start.priority} path={projectPath.trim()} shared={shareSummary} onShare={(on) => setSharePressedFor(on ? shareKeyOf(projectPath, deviceId) : null)} />
+          ) : null}
 
           {submitError ? (
             <RNText style={modalStyles.errorText}>{submitError}</RNText>

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runUnderLease } from "./repoLeaseCommand";
@@ -177,5 +177,58 @@ describe("cast repo lease", () => {
     expect(await running).toBe(130);
     expect(s.ops.at(-1)).toBe("release");
     expect(s.ops.filter((o) => o !== "take")).toEqual(["release"]);
+  });
+
+  // Union's Merge station runs `cast repo lease --wait 120m` once a visit: without the file, each visit after a wait
+  // ran out rejoined the line at its back.
+  test("--token-file: a wait that runs out keeps its place in the file, and the next run asks again in it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "repo-lease-"));
+    const file = join(dir, "lease-token");
+    try {
+      const asked: Array<[string, string]> = [];
+      let grant = false;
+      const post = async (_p: string, body: Record<string, unknown>) => {
+        asked.push([String(body.op), String(body.token)]);
+        if (body.op === "release") return { released: true };
+        return grant ? { held: true, expires_at: 0 } : { held: false, holder: "the merge of PR #9 on host-2", since: 0, position: 2 };
+      };
+      const said: string[] = [];
+      const err = await runUnderLease({ post, repository: "o/r", holder: "x", log: (l) => said.push(l), waitMs: 30, pollMs: 5, tokenFile: file, cmd: ["sh", "-c", "exit 0"] }).then(() => null, (e: Error) => e);
+      expect(err?.message).toStartWith("still waiting for the lease after 0m: 2nd in line behind the merge of PR #9 on host-2");
+      // Still in line: nothing released, and every ask carried the token now in the file.
+      const token = readFileSync(file, "utf-8");
+      expect(asked.length).toBeGreaterThan(0);
+      expect(asked.filter(([op, t]) => op !== "take" || t !== token)).toEqual([]);
+      expect(said.at(-1)).toBe(`still in line for the lease on o/r: the place is kept in ${file} for the next run`);
+
+      asked.length = 0;
+      grant = true;
+      expect(await runUnderLease({ post, repository: "o/r", holder: "x", log: () => {}, waitMs: 30, pollMs: 5, tokenFile: file, cmd: ["sh", "-c", "exit 6"] })).toBe(6);
+      expect(asked).toEqual([["take", token], ["release", token]]);
+      expect(existsSync(file)).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("--token-file: a refusal or a stop while waiting keeps no place", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "repo-lease-"));
+    const file = join(dir, "lease-token");
+    try {
+      writeFileSync(file, "kept-by-the-last-run");
+      const tokens: string[] = [];
+      const refuse = async (_p: string, body: Record<string, unknown>) => { tokens.push(String(body.token)); throw new Error("No run run_1 you can lease a repository for."); };
+      const err = await runUnderLease({ post: refuse, repository: "o/r", holder: "x", log: () => {}, waitMs: 30, pollMs: 5, tokenFile: file, cmd: ["sh", "-c", "exit 0"] }).then(() => null, (e: Error) => e);
+      expect(err?.message).toBe("No run run_1 you can lease a repository for.");
+      expect(tokens).toEqual(["kept-by-the-last-run"]);
+      expect(existsSync(file)).toBe(false);
+
+      const s = server(Infinity);
+      const signals = new EventEmitter();
+      const running = runUnderLease({ post: s.post, repository: "o/r", holder: "x", log: () => {}, signals, pollMs: 5, tokenFile: file, cmd: ["sh", "-c", "exit 0"] });
+      await pollUntil(() => s.ops.length >= 2, "a wait in line");
+      signals.emit("SIGINT");
+      expect(await running).toBe(130);
+      expect(s.ops.at(-1)).toBe("release");
+      expect(existsSync(file)).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

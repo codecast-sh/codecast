@@ -93,3 +93,42 @@ describe("inheritedChildPrivacy", () => {
     expect(inheritedChildPrivacy({ user_id: owner, team_id: team, is_private: true }, owner)).toMatchObject({ is_private: true, team_id: team, auto_shared: undefined });
   });
 });
+
+describe("the active team a new session is sent with", () => {
+  // The daemon sends its configured (active) team with every session it creates.
+  async function create(t: any, ids: any, session_id: string, project_path?: string) {
+    const id = await t.mutation(api.conversations.createConversation, {
+      user_id: ids.jason, team_id: ids.team, agent_type: "claude_code", session_id, ...(project_path ? { project_path } : {}), api_token: TOKEN,
+    } as any);
+    return id;
+  }
+  const row = (t: any, id: any) => t.run((ctx: any) => ctx.db.get(id));
+  async function withAWorkRule(t: any, ids: any) {
+    await t.run((ctx: any) => ctx.db.insert("directory_team_mappings", { user_id: ids.jason, team_id: ids.team, path_prefix: "/Users/jasonbenn/code/work", auto_share: true, created_at: 1 }));
+  }
+
+  test("a person with folder rules: a session no rule covers takes no team, with a folder or before one is known", async () => {
+    const { t, ids } = await sharedParentInUnmappedFolder();
+    await withAWorkRule(t, ids);
+    const pathless: any = await row(t, await create(t, ids, "pathless-session"));
+    expect(pathless.team_id).toBeUndefined();
+    expect(pathless.is_private).toBe(true);
+    expect((await row(t, await create(t, ids, "claude-session", "/Users/jasonbenn/.claude"))).team_id).toBeUndefined();
+    // Its folder decides once it is stamped.
+    await t.mutation(api.conversations.updateProjectPath, { session_id: "pathless-session", project_path: "/Users/jasonbenn/code/work/app", api_token: TOKEN } as any);
+    const stamped: any = await row(t, pathless._id);
+    expect(String(stamped.team_id)).toBe(String(ids.team));
+    expect(stamped.is_private).toBe(false);
+  });
+
+  test("a person with no folder rules keeps the team, privately, whether the folder came at creation or later", async () => {
+    const { t, ids } = await sharedParentInUnmappedFolder();
+    const pathed: any = await row(t, await create(t, ids, "pathed-session", "/Users/jasonbenn/code/x"));
+    expect(String(pathed.team_id)).toBe(String(ids.team));
+    expect(pathed.is_private).toBe(true);
+    const pathless: any = await row(t, await create(t, ids, "pathless-session"));
+    expect(String(pathless.team_id)).toBe(String(ids.team));
+    await t.mutation(api.conversations.updateProjectPath, { session_id: "pathless-session", project_path: "/Users/jasonbenn/code/x", api_token: TOKEN } as any);
+    expect(String((await row(t, pathless._id)).team_id)).toBe(String(ids.team));
+  });
+});

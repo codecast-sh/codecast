@@ -3,7 +3,8 @@
 // without closing a cycle through sessionDecisions.ts.
 import type { Doc, Id } from "../_generated/dataModel";
 import { announceDecisionWaiting } from "./decisionPush";
-import { settleDecisionWaiting, snoozedNow } from "./decisionRing";
+import { settleDecisionWaiting, parkedNow } from "./decisionRing";
+import type { ParkedOn } from "@codecast/shared/contracts/decisionPark";
 
 type Ctx = { db: any; scheduler?: any };
 
@@ -55,11 +56,37 @@ export async function syncDecisionInbox(
   if (opts.announce !== false) await announceDecisionWaiting(ctx, decisionId, added, now);
 }
 
-/** When this person's snooze of an open decision ends, or null when it is not snoozed for them. */
-export async function viewerSnoozedUntil(ctx: Ctx, decisionId: Id<"session_decisions">, userId: Id<"users">, now: number): Promise<number | null> {
+export type ViewerPark = { snoozed_until: number | null; parked_on: ParkedOn | null; park_note: string | null };
+
+/** This person's park of an open decision (decisionSnooze): its time and thing while parked, and its note while
+ *  parked or after it came back; all null when they never parked it. */
+export async function viewerPark(ctx: Ctx, decisionId: Id<"session_decisions">, userId: Id<"users">, now: number): Promise<ViewerPark> {
   const rows = await ctx.db.query("decision_inbox").withIndex("by_decision", (q: any) => q.eq("decision_id", decisionId)).collect();
-  const mine = rows.find((r: Doc<"decision_inbox">) => String(r.user_id) === String(userId) && r.status === "pending");
-  return mine && snoozedNow(mine, now) ? mine.snoozed_until! : null;
+  const mine: Doc<"decision_inbox"> | undefined = rows.find((r: Doc<"decision_inbox">) => String(r.user_id) === String(userId) && r.status === "pending");
+  const parked = !!mine && parkedNow(mine, now);
+  return {
+    snoozed_until: parked && (mine!.snoozed_until ?? 0) > now ? mine!.snoozed_until! : null,
+    parked_on: parked ? (mine!.parked_on as ParkedOn | undefined) ?? null : null,
+    park_note: mine?.park_note ?? null,
+  };
+}
+
+/** Every person's park of an open decision, for an agent reading the card (`cast decide ls`/`show`): who parked it,
+ *  on what or until when, and why, so the agent does not ask the question again. */
+export async function decisionParks(ctx: Ctx, decisionId: Id<"session_decisions">, now: number): Promise<Array<{ by: string; until?: number; on?: ParkedOn; note?: string }>> {
+  const rows = await ctx.db.query("decision_inbox").withIndex("by_decision", (q: any) => q.eq("decision_id", decisionId)).collect();
+  const out = [];
+  for (const r of rows as Doc<"decision_inbox">[]) {
+    if (r.status !== "pending" || !parkedNow(r, now)) continue;
+    const user = await ctx.db.get(r.user_id);
+    out.push({
+      by: user?.name || user?.github_username || "someone",
+      ...((r.snoozed_until ?? 0) > now ? { until: r.snoozed_until } : {}),
+      ...(r.parked_on ? { on: r.parked_on as ParkedOn } : {}),
+      ...(r.park_note ? { note: r.park_note } : {}),
+    });
+  }
+  return out;
 }
 
 /**
@@ -77,7 +104,7 @@ export async function pendingQueueDecisions(ctx: Ctx, userId: Id<"users">, keepS
   const now = Date.now();
   const inboxRows = await ctx.db.query("decision_inbox").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending")).collect();
   for (const r of inboxRows) {
-    if (!keepSnoozed && snoozedNow(r, now)) continue;
+    if (!keepSnoozed && parkedNow(r, now)) continue;
     const d: Doc<"session_decisions"> | null = await ctx.db.get(r.decision_id);
     // A card back with its readers (a read card edited) waits on them, not on this person, until it passes again.
     if (!d || d.status === "checking") continue;

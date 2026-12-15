@@ -65,4 +65,10 @@ describe("lineTimeline", () => {
     const withdrawn = decisionEvents({ _id: "d3", question: "Keep it?", status: "withdrawn", created_at: 1, resolved_at: 2, task_id: "t1", workflow_run_id: "r1" }, ws, () => "ct-1");
     expect(withdrawn.map((e) => [e.kind, kindWords(e)])).toEqual([["decision_asked", "Asked you"], ["decision_closed", "Withdrawn"]]);
   });
+
+  test("decisions: an observer suggestion is no event, open or closed", () => {
+    const suggested = { _id: "d4", question: "Confirm the backup", status: "suggested", created_at: 1, conversation_id: "c1" };
+    expect(decisionEvents(suggested, ws, () => undefined)).toEqual([]);
+    expect(decisionEvents({ ...suggested, resolved_at: 2 }, ws, () => undefined)).toEqual([]);
+  });
 });
