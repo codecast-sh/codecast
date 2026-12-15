@@ -54,7 +54,7 @@ describe("runClaimedDeploy", () => {
     const filler = "progress line\n".repeat(600);
     const r = await runClaimedDeploy({
       deploy: "dp-5862",
-      run: async (onOutput) => { onOutput(filler); onOutput("Running ./outreach/deploy.sh\n"); onOutput("Error: wrangler: command not found\n"); return 1; },
+      run: async (onOutput) => { onOutput(filler); onOutput("Running ./app/deploy.sh\n"); onOutput("Error: wrangler: command not found\n"); return 1; },
       report: async (body) => { sent.push(structuredClone(body)); return { ok: true }; },
       log: (l) => log.push(l),
       sleep: async () => {},
@@ -63,7 +63,7 @@ describe("runClaimedDeploy", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0].exited).toBe(1);
     expect(sent[0].output).toHaveLength(DEPLOY_OUTPUT_TAIL_MAX);
-    expect(sent[0].output.endsWith("Running ./outreach/deploy.sh\nError: wrangler: command not found\n")).toBe(true);
+    expect(sent[0].output.endsWith("Running ./app/deploy.sh\nError: wrangler: command not found\n")).toBe(true);
     expect(sent[0].note).toContain("wrangler: command not found");
     expect(log[0]).toBe("[LINE] Deploy dp-5862: exit 1");
     expect(log[1]).toContain("  | Error: wrangler: command not found");
@@ -123,7 +123,7 @@ describe("the runner against a server that sheds load", () => {
       const r = await runClaimedDeploy({
         deploy: "dp-5862",
         run: (onOutput) => new Promise((resolve) => {
-          const child = spawn("bash", ["-c", "echo 'Running ./outreach/deploy.sh'; echo 'step one ok'; echo 'Error: outreach/deploy.sh: line 12: wrangler: command not found' >&2; exit 1"], { stdio: ["ignore", "pipe", "pipe"] });
+          const child = spawn("bash", ["-c", "echo 'Running ./app/deploy.sh'; echo 'step one ok'; echo 'Error: app/deploy.sh: line 12: wrangler: command not found' >&2; exit 1"], { stdio: ["ignore", "pipe", "pipe"] });
           child.stdout.on("data", (b) => onOutput(String(b)));
           child.stderr.on("data", (b) => onOutput(String(b)));
           child.on("close", (code) => resolve(code));
@@ -136,7 +136,7 @@ describe("the runner against a server that sheds load", () => {
       expect(bodies).toHaveLength(4);
       for (const b of bodies) {
         expect(b).toMatchObject({ api_token: "token-x", deploy: "dp-5862", exited: 1 });
-        expect(b.output).toContain("Running ./outreach/deploy.sh\n");
+        expect(b.output).toContain("Running ./app/deploy.sh\n");
         expect(b.output).toContain("wrangler: command not found");
       }
       expect(bodies[3].note).toContain("wrangler: command not found");
@@ -154,11 +154,11 @@ describe("cast line deploy show", () => {
     const text = formatDeploy({
       short_id: "dp-5862", target: "production", status: "failed", source: "line", trigger: "schedule", started_by: { name: "Ashot" },
       machine: "intern-box-m4pro", note: "The deploy's runner on intern-box-m4pro exited 1 before its first step: wrangler: command not found",
-      output_tail: "Running ./outreach/deploy.sh\nError: wrangler: command not found\n", carries: [], commits: [],
+      output_tail: "Running ./app/deploy.sh\nError: wrangler: command not found\n", carries: [], commits: [],
     });
     expect(text).toContain("run on intern-box-m4pro");
     expect(text).not.toContain("pushed on");
-    expect(text).toContain("runner output, last lines\n  | Running ./outreach/deploy.sh\n  | Error: wrangler: command not found");
+    expect(text).toContain("runner output, last lines\n  | Running ./app/deploy.sh\n  | Error: wrangler: command not found");
   });
 });
 

@@ -21,12 +21,12 @@ describe("the runner's exit report", () => {
   test("fails a deploy still at requested, keeps the tail, and a second copy changes nothing", async () => {
     const s = await setup();
     const id = await lineDeploy(s, "dp-901", { machine: "intern-box" });
-    const body = { api_token: s.tokens.ana, deploy: "dp-901", exited: 1, output: "building\nError: outreach/deploy.sh: line 12: wrangler: not found\n", note: "outreach/deploy.sh: line 12: wrangler: not found" };
+    const body = { api_token: s.tokens.ana, deploy: "dp-901", exited: 1, output: "building\nError: app/deploy.sh: line 12: wrangler: not found\n", note: "app/deploy.sh: line 12: wrangler: not found" };
     const first = await s.t.mutation(api.deploys.report, body);
     expect(first.status).toBe("failed");
     const after = (await row(s, id))!;
     expect(after.status).toBe("failed");
-    expect(after.note).toBe("The deploy's runner on intern-box exited 1 before its first step: outreach/deploy.sh: line 12: wrangler: not found");
+    expect(after.note).toBe("The deploy's runner on intern-box exited 1 before its first step: app/deploy.sh: line 12: wrangler: not found");
     expect(after.output_tail).toBe(body.output);
     expect(after.finished_at).toBeNumber();
 
