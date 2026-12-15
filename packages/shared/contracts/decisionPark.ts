@@ -43,8 +43,12 @@ export function parkTargetFinished(kind: ParkOnKind, status: string | null | und
   return s !== "" && s !== "pending" && s !== "checking";
 }
 
-/** A person's queue row as parking reads it. */
-export type ParkFields = { snoozed_until?: number | null; parked_on?: ParkedOn | null };
+/** A person's park on their queue row: out of their queue until the time, or until the thing finishes, and the note on
+ *  what it waits for, kept after it comes back. */
+export type ParkFields = { snoozed_until?: number | null; parked_on?: ParkedOn | null; park_note?: string | null };
+
+/** A client row with its viewer's park lifted (a pass or a move hands it to a queue row that holds none); the note stays. */
+export const UNPARKED = { snoozed_until: null, parked_on: null } as const satisfies ParkFields;
 
 /** Whether the row is parked now: until a time not yet come, or on a thing not yet finished. */
 export function parkedNow(row: ParkFields, now: number = Date.now()): boolean {

@@ -16,6 +16,10 @@ import { cleanParkNote, parkTargetFinished, parseParkRef, type ParkedOn, type Pa
 
 type Ctx = { db: any; scheduler?: any };
 
+/** A park as a client sends it: the web hands the picked thing whole (store snoozeDecision paints it), the CLI its short
+ *  id; the server reads only the id. A `note` key, even an empty one, sets or clears the note when it comes back. */
+export type ParkWire = Omit<ParkRequest, "note" | "on"> & { note?: string | null; on?: string | { ref?: string } };
+
 export type ParkResult = { snoozed_until: number | null; parked_on: ParkedOn | null; park_note: string | null };
 
 /** The thing a park waits on, checked: one the person can read that has not finished, and not the decision itself. */
@@ -44,7 +48,9 @@ async function resolveParkOn(ctx: Ctx, userId: Id<"users">, decision: Doc<"sessi
 
 /** Park (or, with no time and no thing, bring back) this person's open decision. A new park replaces the last one,
  *  note included; bringing it back keeps the note unless the request names one. */
-export async function snoozeCore(ctx: Ctx, userId: Id<"users">, decisionId: string, until: number | null, park: ParkRequest = {}): Promise<ParkResult | { error: string }> {
+export async function snoozeCore(ctx: Ctx, userId: Id<"users">, decisionId: string, until: number | null, wire: ParkWire = {}): Promise<ParkResult | { error: string }> {
+  const onRef = typeof wire.on === "string" ? wire.on : wire.on?.ref;
+  const park: ParkRequest = { ...("note" in wire ? { note: wire.note ?? "" } : {}), ...(onRef ? { on: onRef } : {}) };
   const row = await findDecision(ctx, decisionId);
   if (!row) return { error: "Decision not found" };
   const queued = (await ctx.db.query("decision_inbox").withIndex("by_decision", (q: any) => q.eq("decision_id", row._id)).collect())

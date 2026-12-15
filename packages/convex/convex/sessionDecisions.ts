@@ -19,8 +19,7 @@ import { mutation, query, internalMutation } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
-import { canAccessConversation, canAccessPlan, canAccessTask, computeWorkspaceKey } from "./lib/access";
-import type { ParkedOn } from "@codecast/shared/contracts/decisionPark";
+import { canAccessConversation, canAccessTask, computeWorkspaceKey } from "./lib/access";
 import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { withDecisionFacts } from "./lib/decisionRowFacts";
 import { decisionTeamOf } from "./lib/decisionTeam";
@@ -41,7 +40,8 @@ import { findDecision, isAskingSession, ownedDecision, resolvedSummary, userMayR
 import { gateMirror, gateResponseOf, optionMoves } from "./lib/gateChoices";
 import { ciEditStamp } from "./lib/ciApproval";
 import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
-import { decisionParks, pendingQueueDecisions, syncDecisionInbox, viewerPark } from "./lib/decisionInbox";
+import { pendingQueueDecisions, syncDecisionInbox, viewerPark } from "./lib/decisionInbox";
+import { withParks } from "./lib/decisionParkView";
 import { settleDecisionWaiting } from "./lib/decisionRing";
 import { answerLabel, normalizeVerdict, verdictOfRow, type Verdict } from "./lib/decisionVerdict";
 import { areaHandoff, noticeAreaOwner, ownPersonAnswers, routeByArea } from "./decisionRouting";
@@ -1826,31 +1826,6 @@ export async function listForSessionCore(
   rows.sort((a, b) => b.created_at - a.created_at);
   // A priority card only sits in the session: it is not the session's question.
   return { decisions: await withParks(ctx, auth.userId, rows.filter((r) => !isPriorityCard(r)), (r) => cliRowShape(r, own(r))) };
-}
-
-/** Whether `readerId` may read the thing a park waits on. A park is checked against its parker only, so another reader
- *  of the decision sees what it waits on only when that task, plan or decision is theirs to read too. */
-async function parkTargetReadable(ctx: Ctx, readerId: Id<"users">, on: ParkedOn): Promise<boolean> {
-  const table = on.kind === "task" ? "tasks" : on.kind === "plan" ? "plans" : "session_decisions";
-  const id = ctx.db.normalizeId(table, on.id);
-  const row: any = id ? await ctx.db.get(id) : null;
-  if (!row) return false;
-  if (on.kind === "task") return canAccessTask(ctx as any, readerId, row);
-  if (on.kind === "plan") return canAccessPlan(ctx as any, readerId, row);
-  return userMayRead(ctx, readerId, row);
-}
-
-/** Each row as the CLI shows it, an open one with the parks people put on it (`parks`, lib/decisionInbox decisionParks):
- *  who parked it and why, and what it waits on only when the reader may read that thing. */
-async function withParks<T extends object>(ctx: Ctx, readerId: Id<"users">, rows: DecisionRow[], shape: (r: DecisionRow) => T): Promise<Array<T & { parks?: Awaited<ReturnType<typeof decisionParks>> }>> {
-  const now = Date.now();
-  const out = [];
-  for (const r of rows) {
-    const parks = r.status === "pending" ? await decisionParks(ctx, r._id, now) : [];
-    for (const p of parks) if (p.on && !(await parkTargetReadable(ctx, readerId, p.on))) delete p.on;
-    out.push(parks.length ? { ...shape(r), parks } : shape(r));
-  }
-  return out;
 }
 
 /** Rows one `cast decide ls --answered-since` page aims for; it reads through a tie at its last millisecond. */

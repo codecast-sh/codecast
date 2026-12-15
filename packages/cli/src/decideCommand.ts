@@ -56,6 +56,7 @@ import { boundedCountOption, unknownVerbError, wrongKindIdError } from "./argChe
 import { readTaskPulseFor } from "./taskPulse.js";
 import { readCardFile } from "./cardFile.js";
 import { CARD_DECISION_OPTIONS, cardVerdictIndexes, verdictOfOption, type ChangeCard, type ChangeVerdict } from "@codecast/shared/contracts/changeCard";
+import { describePark, type DecisionPark } from "./decidePark.js";
 
 export interface DecideOption {
   label: string;
@@ -254,16 +255,6 @@ export function parseDecideOption(raw: string): DecideOption {
   const label = raw.slice(0, idx).trim();
   const description = raw.slice(idx + 2).trim();
   return description ? { label, description } : { label };
-}
-
-
-/** A person's park of an open decision (convex decisionParks): set aside until a time or until a thing finishes, and why. */
-export type DecisionPark = { by: string; until?: number; on?: { kind: string; ref: string; title?: string }; note?: string };
-
-/** "parked by Ada until ct-12 finishes (Pricing experiment): waiting for the pricing experiment" */
-export function describePark(p: DecisionPark): string {
-  const until = p.on ? `until ${p.on.ref} finishes${p.on.title ? ` (${p.on.title})` : ""}` : p.until ? `until ${new Date(p.until).toLocaleString()}` : "";
-  return `parked by ${p.by}${until ? ` ${until}` : ""}${p.note ? `: ${p.note}` : ""}`;
 }
 
 export interface DecisionRow {

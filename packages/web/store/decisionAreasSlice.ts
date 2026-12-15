@@ -20,7 +20,7 @@
 import { action } from "./mutativeMiddleware";
 import type { AreaAssignment } from "@codecast/shared/contracts/decisionAreas";
 import { teamMembersOf } from "../lib/activeTeam";
-import { cleanParkNote, type ParkedOn } from "@codecast/shared/contracts/decisionPark";
+import { cleanParkNote, UNPARKED, type ParkedOn } from "@codecast/shared/contracts/decisionPark";
 
 /** A park as the picker hands it over: the note, and the picked thing whole, so the row paints it at once. */
 export type DecisionPark = { note?: string; on?: ParkedOn };
@@ -70,8 +70,7 @@ export function createDecisionAreasSlice(): DecisionAreasSliceActions {
         row.holder_key = `user:${mv.to}`;
         row.asked_user_ids = [mv.to];
         row.in_queue = mv.to === me;
-        row.snoozed_until = null; // a park sits on the queue row the move replaces
-        row.parked_on = null;
+        Object.assign(row, UNPARKED); // a park sits on the queue row the move replaces
         row.updated_at = now;
       }
     }) as DecisionAreasSliceActions["shareOutDecisions"],
