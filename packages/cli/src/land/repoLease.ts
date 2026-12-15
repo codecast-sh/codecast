@@ -30,6 +30,7 @@ export type RepoLease = {
 };
 
 const POLL_MS = 5000;
+const MAX_BACKOFF_MS = 30_000;
 const RENEW_MS = 60_000;
 /** Half the server's ten-minute lease: a holder that has not renewed for this long may have lost it. */
 const STALE_MS = 5 * 60_000;
@@ -82,10 +83,13 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
   const started = now();
   const waitedOut = (place: string) => o.waitMs !== undefined && now() - started >= o.waitMs ? new LeaseLineWait(token, place, now() - started) : null;
   const ask = (op: "take" | "renew" | "release", idle?: Idle) => post("/cli/repo-lease", { repository: o.repository, op, token, holder: o.holder, ...(o.runId ? { run_id: o.runId } : {}), ...(o.teamId ? { team_id: o.teamId } : {}), ...(idle ? { idle_ms: idle.idleMs, doing: idle.doing } : {}) });
+  // Asks that failed in a row: a busy server is asked again ever more slowly, up to half a waiter's grace on the server
+  // (its WAITER_STALE_MS), so the place in line is never lost to the backing off itself.
+  let failed = 0;
   const pause = () => new Promise<void>((res) => {
     // A signal that came during the take before this pause: an aborted signal fires no more abort events.
     if (o.signal?.aborted) return res();
-    const t = setTimeout(res, o.pollMs ?? POLL_MS);
+    const t = setTimeout(res, Math.min((o.pollMs ?? POLL_MS) * 2 ** failed, MAX_BACKOFF_MS));
     o.signal?.addEventListener("abort", () => { clearTimeout(t); res(); }, { once: true });
   });
   let told = "";
@@ -107,7 +111,8 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
       if (!o.keepPlace) await ask("release").catch(() => {});
       throw out;
     }
-    if (r === null) { await pause(); continue; }
+    if (r === null) { await pause(); failed++; continue; }
+    failed = 0;
     if (r?.held) break;
     const place = placeOf(r);
     if (place !== told) {

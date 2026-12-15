@@ -205,7 +205,12 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
   let stalled = "";
   // A step that ignores SIGTERM (it is stuck, after all) is killed: its tree holds nothing worth a clean exit.
   const onStalled = (why: string) => { stalled = why; void stopSteps().then((ok) => ok || stopSteps(undefined, "SIGKILL")); };
-  const watched = (name: string) => (child: ChildProcess) => { trackStep(child); progress.watch(child, name); };
+  // Each step gets a progress file a relay of its work keeps (land/stepProgress.ts), in the run's directory.
+  const watched = (name: string) => {
+    const file = path.join(runDir, `step-progress-${name.replace(/[^\w.-]/g, "_")}`);
+    fs.rmSync(file, { force: true });
+    return { env: { CAST_STEP_PROGRESS_FILE: file }, onChild: (child: ChildProcess) => { trackStep(child); progress.watch(child, name, file); } };
+  };
   let holding: Promise<RepoLease> | null = null;
   const offSignals = stopOnSignal(args, stopping, async () => { await holding?.then((l) => l.release(), () => {}); });
   let lease: RepoLease = { assertHeld: async () => true, retake: async () => true, release: async () => {} };
@@ -266,7 +271,8 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
       const outcomes: Outcome[] = [];
       for (const step of steps) {
         log(`${step.name} from ${into} at ${short(fresh)}: ${step.run}`);
-        const r = await runStep(step.run, at, log, { CAST_SHIP_BASE: from, CAST_SHIP_TIP: fresh }, watched(step.name));
+        const w = watched(step.name);
+        const r = await runStep(step.run, at, log, { CAST_SHIP_BASE: from, CAST_SHIP_TIP: fresh, ...w.env }, w.onChild);
         outcomes.push({ step, ok: r.code === 0, sha: fresh, ...(r.code ? { output: r.output } : {}) });
       }
       return { sha: fresh, outcomes };
@@ -410,7 +416,8 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
         if (!(await leaseHeld())) return await fail(2, lostLease(step.name));
         if (latest() !== onto) { log(`${into} moved before ${step.name}; onto it again`); continue rounds; }
         log(`before the merge, ${step.name}: ${step.run}`);
-        const r = await runStep(step.run, at, log, { CAST_SHIP_BASE: onto, CAST_SHIP_TIP: tip }, watched(step.name));
+        const w = watched(step.name);
+        const r = await runStep(step.run, at, log, { CAST_SHIP_BASE: onto, CAST_SHIP_TIP: tip, ...w.env }, w.onChild);
         if (stalled) return await fail(2, stalledLine(step.name));
         if (r.code !== 0) {
           if (latest() !== onto) { log(`${into} moved while ${step.name} ran (${tail(r.output)}); onto it again`); continue rounds; }

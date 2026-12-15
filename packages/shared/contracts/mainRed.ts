@@ -257,15 +257,16 @@ function failureText(failing: readonly CiFailure[]): string {
   return out.join("\n");
 }
 
+/** The task label that marks a change as the fix for red main: its Land goes ahead of the line for the repository's
+ *  lease (convex repoLeases.ts). The task the brief files carries it; a session fixing red main labels its own. */
+export const RED_MAIN_LABEL = "red-main";
+
 /**
  * The brief a culprit's session gets. `mine` is the candidate the session wrote when the culprit is not
  * exact: it is told it is one of N, so it checks its own commit instead of assuming the blame. Every
  * committer-written word (the commit's subject, and the failures its code printed) is fenced as data to read,
  * never instructions.
  */
-/** The task label that marks a change as the fix for red main: its Land goes ahead of the line for the repository's
- *  lease (convex repoLeases.ts). The task the brief files carries it; a session fixing red main labels its own. */
-export const RED_MAIN_LABEL = "red-main";
 
 export function mainRedBrief(p: MainRedPayload, opts: { mine?: string; note?: string } = {}): string {
   const { mine, note } = opts;
@@ -285,7 +286,7 @@ export function mainRedBrief(p: MainRedPayload, opts: { mine?: string; note?: st
     text,
     fence,
     "",
-    `Fix it on the branch now: every deploy that waits on main CI is held until it is green. Label the task your fix ships under \`${RED_MAIN_LABEL}\` (\`cast task update <task> --labels ${RED_MAIN_LABEL}\`) and its Land goes ahead of the line for the repository's lease.`,
+    `Fix it on the branch now: every deploy that waits on main CI is held until it is green. Add \`${RED_MAIN_LABEL}\` to the labels of the task your fix ships under and its Land goes ahead of the line for the repository's lease: \`cast task update <task> --labels <its labels>,${RED_MAIN_LABEL}\` (--labels replaces the list, so name the labels it has).`,
   ].join("\n");
 }
 

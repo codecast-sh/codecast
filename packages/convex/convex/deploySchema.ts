@@ -416,8 +416,9 @@ export const deployTables = {
     holder_user_id: v.id("users"),
     acquired_at: v.number(),
     expires_at: v.number(),
-    // Who asked while it was held, in the order they asked, a fix for red main (`urgent`) ahead of the rest.
-    waiters: v.optional(v.array(v.object({ token: v.string(), holder: v.string(), since: v.number(), seen_at: v.number(), urgent: v.optional(v.boolean()) }))),
+    // Who asked while it was held, in the order they asked, a fix for red main (`urgent`) ahead of the rest; a run's
+    // place outlives its asking for PLACE_KEEP_MS (`run_id`).
+    waiters: v.optional(v.array(v.object({ token: v.string(), holder: v.string(), since: v.number(), seen_at: v.number(), urgent: v.optional(v.boolean()), run_id: v.optional(v.string()) }))),
     // When the holder last proved progress, by its own renewals, and what it was doing (repoLeases.ts STALL_MS).
     progress_at: v.optional(v.number()),
     doing: v.optional(v.string()),

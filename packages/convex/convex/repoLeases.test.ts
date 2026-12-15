@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import schema from "./schema";
-import { LEASE_MS, STALL_MS, WAITER_STALE_MS, leaseCore } from "./repoLeases";
+import { LEASE_MS, PLACE_KEEP_MS, STALL_MS, WAITER_STALE_MS, leaseCore } from "./repoLeases";
 
 // The lease on a repository's before-merge deploys through the landing push:
 // one holder at a time across machines, named to whoever waits, freed by
@@ -306,5 +306,50 @@ describe("repo leases", () => {
       expect(await take(YOU, "plain", "workflow_runs_plain", NOW + 6500)).toMatchObject({ held: false });
       expect(await take(USER3, "fix", "workflow_runs_fix", NOW + 7000)).toMatchObject({ held: true });
     });
+  });
+
+  // ct-111315 (union-mobile): a Land 20th in line left after its wait budget to read CI, came back at the back, and
+  // went round retesting until its visits ran out.
+  test("a run that leaves the line for its budget and asks again keeps its place; a stale run is never waited on, and lapses", async () => {
+    const tables: Record<string, any[]> = {
+      team_memberships: [{ _id: "m1", user_id: ME, team_id: TEAM, role: "admin", joined_at: 1 }],
+      repo_sources: [{ _id: "rs1", repository: "codecast-sh/codecast", team_id: TEAM }],
+      workflow_runs: ["a", "b", "c", "d"].map((r) => ({ _id: `workflow_runs_${r}`, workspace: `team:${TEAM}`, team_id: TEAM, user_id: ME })),
+      repo_leases: [],
+    };
+    const ctx: any = { db: makeFakeDb(tables, { indexes: schemaIndexes(schema as any), strictPatch: true }) };
+    const take = (token: string, run: string | null, at: number) =>
+      leaseCore(ctx, ME as any, { repository: "codecast-sh/codecast", op: "take", token, holder: `landing ${token}`, ...(run ? { run_id: `workflow_runs_${run}` } : {}) }, at);
+    const release = (token: string, at: number) => leaseCore(ctx, ME as any, { repository: "codecast-sh/codecast", op: "release", token, team_id: TEAM }, at);
+    expect(await take("A", "a", NOW)).toMatchObject({ held: true });
+    expect(await take("B1", "b", NOW + 1000)).toMatchObject({ held: false, position: 2 });
+    expect(await take("C", "c", NOW + 2000)).toMatchObject({ held: false, position: 3 });
+    expect(await take("X", null, NOW + 3000)).toMatchObject({ held: false, position: 4 });
+    // B's wait budget runs out and it goes to read CI; C and X keep asking. B is away, not in front of anyone meanwhile.
+    const later = NOW + 10 * 60_000;
+    // A keeps its lease the whole time (a holder's take extends it, as its renewals do).
+    expect(await take("A", "a", later - 1000)).toMatchObject({ held: true });
+    expect(await take("C", "c", later)).toMatchObject({ held: false, position: 2 });
+    expect(await take("X", null, later)).toMatchObject({ held: false, position: 3 });
+    // B's Merge asks again with a new token (a new `cast repo lease`): its place, ahead of C, is its own again.
+    expect(await take("B2", "b", later + 1000)).toMatchObject({ held: false, holder: "landing A", position: 2 });
+    expect(await take("C", "c", later + 2000)).toMatchObject({ held: false, position: 3 });
+    // A run-less waiter that stopped asking has no place to come back to: it joins the back.
+    expect(await take("A", "a", later + 2 * 60_000 - 1000)).toMatchObject({ held: true });
+    expect(await take("C", "c", later + 2 * 60_000)).toMatchObject({ held: false });
+    expect(await take("B2", "b", later + 2 * 60_000)).toMatchObject({ held: false });
+    expect(await take("X2", null, later + 2 * 60_000 + 1000)).toMatchObject({ held: false, position: 4 });
+    // A releases while B is away again: C, the first still asking, gets it rather than wait on B.
+    const away = later + 5 * 60_000;
+    // B has gone quiet again, so C stands first among those asking.
+    expect(await take("A", "a", away - 1000)).toMatchObject({ held: true });
+    expect(await take("C", "c", away)).toMatchObject({ held: false, position: 2 });
+    expect(await release("A", away + 1000)).toEqual({ released: true });
+    expect(await take("C", "c", away + 2000)).toMatchObject({ held: true });
+    // B, gone past PLACE_KEEP_MS, has lost its place.
+    const gone = later + 2 * 60_000 + PLACE_KEEP_MS + 1000;
+    expect(await take("C", "c", gone - 2000)).toMatchObject({ held: true });
+    expect(await take("X2", null, gone - 1000)).toMatchObject({ held: false });
+    expect(await take("B3", "b", gone)).toMatchObject({ held: false, position: 3 });
   });
 });

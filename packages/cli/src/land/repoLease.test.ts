@@ -178,4 +178,15 @@ describe("holdRepoLease", () => {
     expect(lines.some((l) => l.includes("asking again"))).toBe(true);
     await lease.release();
   });
+
+  test("asks that fail for load back off, each wait longer than the last", async () => {
+    const busy = () => new Error("API error (429): Too many concurrent requests");
+    const s = server([busy(), busy(), busy(), { held: true }]);
+    const started = Date.now();
+    const lease = await holdRepoLease(s.post, { repository: "o/r", holder: "landing B", log: () => {}, pollMs: 20, renewMs: 1e9 });
+    // 20 + 40 + 80 ms, not three 20 ms pauses.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(135);
+    expect(s.ops).toEqual(["take", "take", "take", "take"]);
+    await lease.release();
+  });
 });

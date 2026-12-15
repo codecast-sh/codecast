@@ -384,6 +384,40 @@ describe("cast flow merge: before-merge steps", () => {
     } finally { s.done(); }
   }, T);
 
+  // On a Mac deploy.sh re-runs itself as a launchd job, and the step's group holds only the relay polling it
+  // (interactiveJob.ts): busy forever, whatever the job does. Once the relay creates the step's progress file, that file
+  // alone is the step's proof.
+  const relayed = (script: string) => async (_cmd: string, cwd: string, log: (l: string) => void, env: Record<string, string> = {}, onChild?: (c: any) => void) =>
+    runShell(script, cwd, log, env, onChild);
+  test("a relayed step whose job stops moving loses the lease, however busy its relay's polling keeps the group", async () => {
+    const s = setup();
+    try {
+      s.profile("deploy");
+      const head = s.branch("api/route.ts", "export {}\n");
+      s.ci(head);
+      s.answers["/cli/repo-lease"] = (body) => body.op === "release" ? { released: true } : { held: true, expires_at: Date.now() + 600_000 };
+      // The relay: creates the file, then polls (a child every 50 ms, CPU each time) and never touches it again.
+      const r = await s.run({ runStep: relayed(`touch "$CAST_STEP_PROGRESS_FILE"; while :; do sleep 0.05; done`), stallMs: 1500, renewMs: 100 });
+      expect(r.code).toBe(2);
+      expect(r.line).toContain("stopped at convex: convex showed no progress");
+      expect(s.merged()).toBe(false);
+    } finally { s.done(); }
+  }, T);
+
+  test("a relayed step whose job keeps moving keeps the lease and merges", async () => {
+    const s = setup();
+    try {
+      s.profile("deploy");
+      const head = s.branch("api/route.ts", "export {}\n");
+      s.ci(head);
+      s.answers["/cli/repo-lease"] = (body) => body.op === "release" ? { released: true } : { held: true, expires_at: Date.now() + 600_000 };
+      // The relay touches the file as the job's processes move, for three times the stall bound, then the job ends.
+      const r = await s.run({ runStep: relayed(`for i in $(seq 1 15); do touch "$CAST_STEP_PROGRESS_FILE"; sleep 0.3; done`), stallMs: 1500, renewMs: 100 });
+      expect(r.code).toBe(0);
+      expect(s.merged()).toBe(true);
+    } finally { s.done(); }
+  }, T);
+
   test("a station signalled after its change merged says merged (exit 0, the sha), never Not merged", async () => {
     const signals = new EventEmitter();
     const codes: number[] = [];
