@@ -21,6 +21,7 @@
 // answer it was not meant to get.
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useConvex } from "convex/react";
+import { toast } from "sonner";
 import { ArrowUp, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, EyeOff, Fingerprint, Inbox, Plus, Settings2, X } from "lucide-react";
 import { NOT_CONFIRMED } from "@codecast/shared/contracts/secrets";
 import { getProjectName, useInboxStore, type InboxSession } from "../../store/inboxStore";
@@ -407,7 +408,7 @@ function DockCard({ entry, entries, onGo, onClose }: { entry: DockEntry; entries
             decision.takesWords && (
               <DockInput
                 placeholder="Type your answer…"
-                onSend={(text) => hold({ label: "Answer sent", tone: "ok", commit: () => decision.answerFreeText(text) })}
+                onSend={(text) => hold({ label: "Answer sent", tone: "ok", commit: () => { if (!decision.answerFreeText(text)) toast("Not sent: this dialog takes only its options"); } })}
               />
             )
           ) : (
