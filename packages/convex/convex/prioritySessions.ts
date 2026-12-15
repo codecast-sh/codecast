@@ -7,7 +7,7 @@
 
 import { v } from "convex/values";
 import { isBelowMinimum } from "@platform/flags";
-import { effectivePriorityOrder, type PriorityNoteOut, type PrioritySessionInfo, type PrioritySpend } from "@codecast/shared/contracts/priorities";
+import { effectivePriorityOrder, isOpenPriority, type PriorityNoteOut, type PrioritySessionInfo, type PrioritySpend } from "@codecast/shared/contracts/priorities";
 import { deviceWakesOnUse, formatSessionMessage, isReservedDevice } from "@codecast/shared/contracts";
 import { internalMutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -18,7 +18,8 @@ import { sessionVisibility } from "./lib/prioritySessionVisibility";
 import { fillBrief, fillMigration } from "./lib/prioritySessionBrief";
 import { priorityOfOwnSession } from "./lib/prioritySessionRow";
 import { prioritySessionTitle } from "./lib/prioritySessionTitle";
-import { ownerCapHoldUntil, prioritySpendFor } from "./lib/prioritySpend";
+import { prioritySpendFor } from "./lib/prioritySpend";
+import { isTeamOwnedConversation, recordViewerTriage } from "./lib/viewerTriage";
 import { cancelTasksOriginatingFrom } from "./lib/agentTaskRows";
 import { activeGroup } from "./lib/priorityGroup";
 import { classifyNamedWorkState, killConversation } from "./conversations";
@@ -47,9 +48,9 @@ export function sessionDead(c: Pick<Conv, "inbox_killed_at" | "ended_at" | "stat
   return !c || c.inbox_killed_at != null || c.ended_at != null || c.status === "completed";
 }
 
-/** Only an active priority that is not asleep gets a session; a note to any other waits until it is restored. */
+/** Only an open priority (active or evaluating) that is not asleep gets a session; a note to any other waits until it is restored. */
 export function prioritySpawnable(p: Pick<Priority, "status" | "snoozed_until">, now: number): boolean {
-  return p.status === "active" && !(p.snoozed_until != null && p.snoozed_until > now);
+  return isOpenPriority(p) && !(p.snoozed_until != null && p.snoozed_until > now);
 }
 
 /**
@@ -126,20 +127,18 @@ async function hasFiledWork(ctx: Ctx, p: Priority): Promise<boolean> {
 export type EnsuredSession =
   | { state: "off" }
   | { state: "waits" }
-  | { state: "held"; until: number }
   | { state: "running"; conversation_id: Id<"conversations"> }
   | { state: "spawned"; conversation_id: Id<"conversations">; short_id: string };
 
 /**
  * Make sure a priority whose owner is in the rollout has a live session. One
  * that runs (parked or offline included) stays; one that is unset, gone,
- * killed or ended is replaced by a new one for an active priority that is not
+ * killed or ended is replaced by a new one for an open priority that is not
  * asleep: persistent, private to its owner, Claude on Opus on their
  * always-on host, filed under the priority at the person's strength, its
- * brief its first message. A set-aside, sleeping, done or merged priority
- * gets none ("waits"). Over its owner's daily spend cap, none starts today
- * ("held"): the start is scheduled for their next day (spawnCapHeld), even
- * one they asked for, since the cap is their own limit.
+ * brief its first message, and stashed out of the inbox (stashHidden) until
+ * it asks for its person. A set-aside, sleeping, done or merged priority gets
+ * none ("waits").
  */
 export async function ensurePrioritySession(ctx: any, priorityId: Id<"priorities">, opts: { origin?: Origin; now?: number } = {}): Promise<EnsuredSession> {
   const now = opts.now ?? Date.now();
@@ -148,12 +147,6 @@ export async function ensurePrioritySession(ctx: any, priorityId: Id<"priorities
   const prior: Conv | null = p.session_id ? await ctx.db.get(p.session_id) : null;
   if (prior && !sessionDead(prior)) return { state: "running", conversation_id: prior._id };
   if (!prioritySpawnable(p, now)) return { state: "waits" };
-  const until = ctx.scheduler ? await ownerCapHoldUntil(ctx, p.user_id, now) : null;
-  if (until !== null) {
-    const origin = typeof opts.origin === "function" ? opts.origin(await personOf(ctx, p)) : opts.origin;
-    await ctx.scheduler.runAt(until, internal.prioritySessions.spawnCapHeld, { priority_id: p._id, ...(origin ? { origin } : {}) });
-    return { state: "held", until };
-  }
 
   const ws = parseWorkspaceKey(p.workspace);
   const device = await alwaysOnHost(ctx, p.user_id, now);
@@ -172,6 +165,7 @@ export async function ensurePrioritySession(ctx: any, priorityId: Id<"priorities
     privacy: { team_id: ws?.type === "team" ? ws.teamId : undefined, ...PRIVATE_LOCK },
   });
   await ctx.db.patch(conversationId, { persistent: true });
+  await stashHidden(ctx, p.user_id, conversationId, now);
   const conv: Conv = await ctx.db.get(conversationId);
   // The person's strength: the classifier and the pass never move it.
   const { move, recount } = sessionMover(ctx);
@@ -182,11 +176,22 @@ export async function ensurePrioritySession(ctx: any, priorityId: Id<"priorities
 }
 
 /**
- * The owner's next day came for a session start the spend cap held
- * (ensurePrioritySession): it starts now, unless it no longer needs one (a
- * session runs, or the priority sleeps) or the cap holds it again. Every
- * start held in one day schedules one of these: the first starts the session,
- * and the rest find it running and change nothing.
+ * A priority session lives out of its person's inbox: stashed the way `cast
+ * stash` does, hidden so machine wakes leave it stashed (a team-owned session
+ * on its owner's own triage row). It comes back only when it asks: a blocked
+ * pin, a needs-attention run, a stall (performSetThreadState pinHideFields,
+ * restoreToInbox).
+ */
+async function stashHidden(ctx: any, owner: Id<"users">, conversationId: Id<"conversations">, now: number): Promise<void> {
+  const stash = { inbox_stashed_at: now, inbox_stash_hidden: true };
+  if (await isTeamOwnedConversation(ctx, conversationId)) await recordViewerTriage(ctx, owner, conversationId, stash);
+  else await ctx.db.patch(conversationId, stash);
+}
+
+/**
+ * Deploy alias (ct-111523): the spend cap that scheduled these is gone, but
+ * prod holds jobs scheduled before it went. Each now just makes sure the
+ * priority has its session. Delete after the next CLI release.
  */
 export const spawnCapHeld = internalMutation({
   args: { priority_id: v.id("priorities"), origin: v.optional(v.string()) },
@@ -321,7 +326,7 @@ const NOTES_MORE_COUNTED = 1000;
  * is new, oldest first, at most NOTES_SHOWN, with how many more wait
  * (notes_more) when there are. And its spend line (lib/prioritySpend).
  */
-export async function sessionFieldsFor(ctx: Ctx, p: Priority, now: number): Promise<{ priority_session: PrioritySessionInfo | null; done_when?: string; notes_since: PriorityNoteOut[]; notes_more?: number; spend: PrioritySpend }> {
+export async function sessionFieldsFor(ctx: Ctx, p: Priority, now: number): Promise<{ priority_session: PrioritySessionInfo | null; done_when?: string; goal_brief?: string; notes_since: PriorityNoteOut[]; notes_more?: number; spend: PrioritySpend }> {
   const conv: Conv | null = p.session_id ? await ctx.db.get(p.session_id) : null;
   let priority_session: PrioritySessionInfo | null = null;
   if (conv && !sessionDead(conv)) {
@@ -348,6 +353,7 @@ export async function sessionFieldsFor(ctx: Ctx, p: Priority, now: number): Prom
   return {
     priority_session,
     ...(p.done_when ? { done_when: p.done_when } : {}),
+    ...(p.goal_brief ? { goal_brief: p.goal_brief } : {}),
     ...(more ? { notes_more: more } : {}),
     spend: await prioritySpendFor(ctx, p, now),
     notes_since: notes.map((n) => ({
@@ -407,9 +413,28 @@ export const wakeFromSnooze = internalMutation({
   args: { priority_id: v.id("priorities"), snoozed_until: v.number() },
   handler: async (ctx, args) => {
     const p: Priority | null = await ctx.db.get(args.priority_id);
-    if (!p || p.status !== "active" || p.snoozed_until !== args.snoozed_until) return { woke: false };
+    if (!p || !isOpenPriority(p) || p.snoozed_until !== args.snoozed_until) return { woke: false };
     await ctx.db.patch(p._id, { snoozed_until: undefined });
     await wakeOnRestore(ctx, p._id, "snooze ended");
+    return { woke: true };
+  },
+});
+
+/** What an evaluating priority's session is told when its check comes (wakeForCheck). */
+export const CHECK_DUE_NOTE = "It is time to check whether its done condition is met. Met: mark it done. Not met and waiting will not get it there: file the missing critical work, which makes it active again. Otherwise set the next check with `cast priorities check`.";
+
+/**
+ * An evaluating priority's check came (scheduled by priorityWrite doCheck):
+ * its session is told and woken, as a snooze's end does. Only while it is
+ * still evaluating with this same check time: a new check time, a done, or a
+ * return to active since makes this one a no-op.
+ */
+export const wakeForCheck = internalMutation({
+  args: { priority_id: v.id("priorities"), check_at: v.number() },
+  handler: async (ctx, args) => {
+    const p: Priority | null = await ctx.db.get(args.priority_id);
+    if (!p || p.status !== "evaluating" || p.check_at !== args.check_at) return { woke: false };
+    await tellPriority(ctx, p, { text: CHECK_DUE_NOTE, wake: true, source: { kind: "settle" }, from_name: LIFECYCLE_NAME });
     return { woke: true };
   },
 });
@@ -553,7 +578,7 @@ const PRIORITY_SESSION_KEEPS: ReadonlySet<string> = new Set(["working", "dormant
 const MAX_NEST_DEPTH = 8;
 
 /** The priority whose own session `conv` is, or is nested under (nestParentIdOf, up to MAX_NEST_DEPTH); null when none. */
-async function priorityOfNest(ctx: any, conv: Conv | null): Promise<Priority | null> {
+export async function priorityOfNest(ctx: any, conv: Conv | null): Promise<Priority | null> {
   let c = conv;
   for (let depth = 0; c && depth <= MAX_NEST_DEPTH; depth++) {
     const p = await priorityOfOwnSession(ctx, c);

@@ -7,6 +7,7 @@
 // decides its workspace, so a guess never files it into another one: only
 // the person does (priorityWrite doSessionMove).
 
+import { isOpenPriority } from "@codecast/shared/contracts/priorities";
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
@@ -65,14 +66,14 @@ export async function classifierTasks(ctx: { db: any }, shortIds: Iterable<strin
   return out;
 }
 
-/** The person's active priorities in the session's workspace as candidates, most recently active first, up to the cap. */
+/** The person's open priorities (active or evaluating) in the session's workspace as candidates, most recently active first, up to the cap. */
 async function candidatesFor(ctx: { db: any }, userId: Id<"users">, workspace: string) {
   const rows: Doc<"priorities">[] = await ctx.db
     .query("priorities")
     .withIndex("by_user_workspace_active", (q: any) => q.eq("user_id", userId).eq("workspace", workspace))
     .order("desc")
     .take(4 * CLASSIFIER_CAPS.priorities);
-  const active = rows.filter((p) => p.status === "active").sort((a, b) => b.last_active_at - a.last_active_at).slice(0, CLASSIFIER_CAPS.priorities);
+  const active = rows.filter(isOpenPriority).sort((a, b) => b.last_active_at - a.last_active_at).slice(0, CLASSIFIER_CAPS.priorities);
   const withSessions = [];
   const tasks = new Map<string, ClassifierTask>();
   const vis = sessionVisibility(ctx);
@@ -189,7 +190,7 @@ export const settle = internalMutation({
     const conv = await ctx.db.get(row.conversation_id);
     const { priority: shortId } = args.choice;
     const p = await ctx.db.query("priorities").withIndex("by_short_id", (q) => q.eq("short_id", shortId)).first();
-    if (!p || !conv || p.status !== "active" || String(p.user_id) !== String(row.user_id)) return done("skipped", { error: `${shortId} is not an active priority of theirs` });
+    if (!p || !conv || !isOpenPriority(p) || String(p.user_id) !== String(row.user_id)) return done("skipped", { error: `${shortId} is not an open priority of theirs` });
     if (!(await linkSession(ctx, conv, p._id, "classifier"))) return done("skipped", { error: "the link was refused" });
     return done("placed", { priority_id: p._id });
   },

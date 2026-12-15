@@ -68,7 +68,8 @@ export const priorityTables = {
     /** "person" when the person renamed it: the pass never changes its title. */
     title_set_by: v.optional(setBy),
     summary: v.string(),
-    status: v.union(v.literal("active"), v.literal("done"), v.literal("quiet"), v.literal("set_aside"), v.literal("merged")),
+    /** "evaluating": a session-run priority whose critical path is complete, waiting on its session's check of its done condition (shared pathStatus). Open like active, but out of ranking and the active list. */
+    status: v.union(v.literal("active"), v.literal("evaluating"), v.literal("done"), v.literal("quiet"), v.literal("set_aside"), v.literal("merged")),
     merged_into: v.optional(v.id("priorities")),
     /** "person" when the person marked it done or merged it, "session" when its priority session marked it done: the pass and its path never change its status. */
     status_set_by: v.optional(setBy),
@@ -112,6 +113,10 @@ export const priorityTables = {
     plan_id: v.optional(v.id("plans")),
     /** Its done condition, one line, written by its owner or its priority session (`cast priorities set --done-when`). */
     done_when: v.optional(v.string()),
+    /** A one-line brief of its goal (`cast priorities set --goal`), at most GOAL_BRIEF_MAX characters: display only; `done_when` is the goal its session judges. */
+    goal_brief: v.optional(v.string()),
+    /** While evaluating: when its session next checks its done condition (`cast priorities check`); a scheduled wake fires then (prioritySessions.wakeForCheck). Cleared on leaving evaluating. */
+    check_at: v.optional(v.number()),
     /** The newest note its priority session has read in `cast priorities show`: `show` lists the notes after it. */
     notes_seen_at: v.optional(v.number()),
     /** How many sessions it holds (conversations.priority_id), kept by the pass as it maps them. */

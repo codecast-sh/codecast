@@ -25,8 +25,23 @@ export function parseServesHint(raw: string): string | null {
 /** What a milestone verb answers now that milestones are gone (convex's deploy aliases for older CLIs and open tabs). */
 export const MILESTONES_GONE = "priorities no longer have milestones: a priority is its sessions, tasks and plans, and its high and urgent tasks are its critical path";
 
-export type PriorityStatus = "active" | "done" | "quiet" | "set_aside" | "merged";
-export const PRIORITY_STATUSES: PriorityStatus[] = ["active", "done", "quiet", "set_aside", "merged"];
+/**
+ * "evaluating": a session-run priority whose critical path is complete, waiting
+ * on its session's check of its done condition (pathStatus). It is open like an
+ * active one (isOpenPriority) but out of ranking and the active list
+ * (isRankedPriority).
+ */
+export type PriorityStatus = "active" | "evaluating" | "done" | "quiet" | "set_aside" | "merged";
+export const PRIORITY_STATUSES: PriorityStatus[] = ["active", "evaluating", "done", "quiet", "set_aside", "merged"];
+
+/** Open: still being worked or judged, so it takes notes, tells, routing, filing and its session's wakes. Active or evaluating. */
+export const isOpenPriority = (p: { status: string }): boolean => p.status === "active" || p.status === "evaluating";
+
+/** Ranked: in the person's ordered active list. Active only; an evaluating one has left the ranking. */
+export const isRankedPriority = (p: { status: string }): boolean => p.status === "active";
+
+/** The longest goal brief (`cast priorities set --goal`), in characters. */
+export const GOAL_BRIEF_MAX = 100;
 
 /** A milestone's tier, from before milestones went (pl-1199): read only by the priorityStepsToRefs backfill. */
 export type PriorityStepTier = "critical" | "polish";
@@ -49,7 +64,7 @@ export const PRIORITY_SESSIONS_EXPERIMENT = "priority_sessions";
  * priority's status, who held it, its place, and its snooze when it was
  * sleeping (convex priorities.undoDone).
  */
-export type PriorDone = { status: "active" | "quiet" | "set_aside"; status_set_by?: PrioritySetBy; person_pos?: number; ai_rank?: number; snoozed_until?: number };
+export type PriorDone = { status: "active" | "evaluating" | "quiet" | "set_aside"; status_set_by?: PrioritySetBy; person_pos?: number; ai_rank?: number; snoozed_until?: number };
 
 export type PriorityRankSource = "person" | "ai";
 
@@ -205,15 +220,28 @@ export const personHeld = (p: { status: string; status_set_by?: string | null; a
  * sessions and it has its session) leaves every status as stored: its session
  * judges done, and the path only counts. The server writes it (convex
  * lib/priorityLinks settleStatus).
+ *
+ * A session-run priority (`sessionRun`: its owner has priority sessions and it
+ * has its session) is never done by its path: its session judges done. Its path
+ * moves it between active and evaluating instead: an active one whose path is
+ * complete (at least one critical task, every one done by status, closed or
+ * not) is evaluating, and an evaluating one whose path reopened (a new or
+ * reopened critical task) is active again. One with no critical task never
+ * moves; every other status stands.
  */
 export function pathStatus(
   p: { status: string; status_set_by?: string | null; archived?: boolean | null; critical_done?: number | null; critical_total?: number | null; reopened_total?: number | null },
   path: Pick<CriticalPath, "done" | "total">,
   opts: { sessionRun?: boolean } = {},
-): "done" | "active" | null {
+): "done" | "active" | "evaluating" | null {
   if (p.status === "set_aside" || p.status === "merged" || p.archived) return null;
-  if (opts.sessionRun || p.status_set_by === "session") return null;
   const complete = path.total > 0 && path.done === path.total;
+  if (opts.sessionRun) {
+    if (p.status === "active" && complete) return "evaluating";
+    if (p.status === "evaluating" && !complete) return "active";
+    return null;
+  }
+  if (p.status_set_by === "session") return null;
   // Critical tasks open when it last settled; null when it never stored its counts.
   const wasOpen = p.critical_total == null ? null : p.critical_total - (p.critical_done ?? 0);
   const legacyRestore = p.status === "active" && p.reopened_total == null;
@@ -353,6 +381,10 @@ export type PriorityRow = {
   session_id?: string;
   /** Its done condition: with session_run, to anyone who reads the row (done conditions are teammate-visible); in `show`, to its owner with the experiment on. */
   done_when?: string;
+  /** A one-line brief of its goal (`cast priorities set --goal`), sent wherever `done_when` is: display only, `done_when` is the goal its session judges. */
+  goal_brief?: string;
+  /** While evaluating: when its session next checks its done condition (`cast priorities check`); null when none is set. */
+  check_at?: number | null;
   /** Mapped sessions the reader can open, counted among the newest read (50 in a list, 200 in `show`). */
   session_count: number;
   /** More sessions were mapped than were read: show the count as "50+". */
@@ -422,8 +454,14 @@ export type PriorityDetail = PriorityRow & {
   spend?: PrioritySpend;
 };
 
-/** A priority's spend line: its session with its workers in all, and all the person's priority sessions today against the daily cap, past which their wakes wait for the next day. Dollars at API list price. */
-export type PrioritySpend = { session_total_usd: number; today_usd: number; cap_usd: number };
+/**
+ * A priority's spend line: its session with its workers in all, and all the
+ * person's priority sessions today. Dollars at API list price. `cap_usd` is a
+ * deploy alias (ct-111523): there is no cap any more, but CLIs released while
+ * there was call toFixed on it, so the server still sends a placeholder until
+ * they have updated.
+ */
+export type PrioritySpend = { session_total_usd: number; today_usd: number; cap_usd?: number };
 
 /** A priority's own session as `show` tells its owner: its short id, its pinned status ("starting" before its first pin), and whether its host is offline. */
 export type PrioritySessionInfo = { short_id: string; state: string; host_offline: boolean };
