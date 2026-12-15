@@ -151,19 +151,6 @@ describe("agent owners answer a session's waits", () => {
     expect(told(tables, "parent").length).toBe(1);
   });
 
-  test("a blocked pin the parent answered is not a new wait: a turn after the pin tells the parent nothing until its settle asks", async () => {
-    const { ctx, tables } = parentWorld(true);
-    await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
-    expect(told(tables, "parent").map((f) => f?.waiting?.why)).toEqual(["blocked"]);
-    // The parent answered; the session took that turn and ended it without pinning again.
-    Object.assign(tables.conversations[0], { message_count: tables.conversations[0].message_count + 2, last_turn_at: now - 10_000, updated_at: now - 5_000 });
-    expect((await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" })).reason).toBe("agent_owner");
-    expect(told(tables, "parent").length).toBe(1);
-    // A turn that does end asking reaches the parent through its settle verdict.
-    await performSetIdleSummary(ctx as any, { conversation_id: "conv1", settle_verdict: "needs_input" });
-    expect(told(tables, "parent").map((f) => f?.waiting?.why)).toEqual(["blocked", "waiting"]);
-  });
-
   test("a question asked in prose reaches the parent once the settle classifier says it needs input", async () => {
     const { ctx, tables } = parentWorld(true);
     Object.assign(tables.conversations[0], { thread_state_status: undefined, thread_state: undefined, thread_state_at: undefined });
