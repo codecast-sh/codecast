@@ -273,7 +273,7 @@ export type GrantState = "granted" | "off" | "ask" | "unknown";
 export interface MessagesStatus {
   enabled: boolean;
   service: EnsureResult;
-  /** Read from the service's health(); unknown while it does not answer. */
+  /** Read from the service's health(); unknown while it does not answer, or while another app's imsg answers instead. */
   fullDiskAccess: GrantState;
   automation: GrantState;
   /** Who answered on the socket, when it was not this helper (Averil's imsg, say). */
@@ -290,7 +290,9 @@ export async function readGrants(socketPath: string, waitMs = 5_000): Promise<Pi
       try {
         const health = await client.health();
         const servedBy = health.client && health.client !== MESSAGES_SERVICE_CLIENT ? health.client : undefined;
-        return { fullDiskAccess: health.archive.ok ? "granted" : "off", automation: health.automation, ...(servedBy ? { servedBy } : {}) };
+        // Another app's imsg on the socket answers with that app's grants, never codecast computer's: report ours as unknown.
+        if (servedBy) return { fullDiskAccess: "unknown", automation: "unknown", servedBy };
+        return { fullDiskAccess: health.archive.ok ? "granted" : "off", automation: health.automation };
       } finally {
         client.close();
       }
@@ -317,8 +319,9 @@ export function formatMessagesStatus(status: MessagesStatus): string[] {
   }
   lines.push(`Service: ${status.service.socketPath}${status.service.pid ? ` (pid ${status.service.pid})` : ""}`);
   if (status.servedBy) lines.push(`That socket is answered by ${status.servedBy}, not codecast computer; codecast's service waits until it stops.`);
-  lines.push(`Full Disk Access (read your messages): ${GRANT_WORDS[status.fullDiskAccess]}`);
-  lines.push(`Automation for Messages (send): ${GRANT_WORDS[status.automation]}`);
+  const word = (g: GrantState) => (status.servedBy && g === "unknown" ? `unknown while ${status.servedBy} answers` : GRANT_WORDS[g]);
+  lines.push(`Full Disk Access (read your messages): ${word(status.fullDiskAccess)}`);
+  lines.push(`Automation for Messages (send): ${word(status.automation)}`);
   if (status.fullDiskAccess !== "granted") lines.push("Turn on codecast computer under System Settings > Privacy & Security > Full Disk Access.");
   if (status.automation !== "granted") lines.push("Press Allow in the codecast computer setup window to let it send through Messages.");
   if (status.setupOpened) lines.push("The codecast computer setup window is open with both rows.");
