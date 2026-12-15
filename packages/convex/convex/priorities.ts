@@ -499,8 +499,8 @@ export const cliRename = cliWrite({ short_id: v.string(), title: v.string() }, (
 /** Why a priority's own session, or a worker nested under it, may not mark it done yet; null when it may (or the caller is a person). */
 async function sessionDoneRefusal(ctx: any, viewer: Id<"users">, shortId: string, conversationRef: string | undefined): Promise<string | null> {
   const caller: Doc<"conversations"> | null = conversationRef ? await findConversationByAnyRef(ctx, conversationRef, viewer) : null;
-  // A teammate driving the turn in it is a person, whose done stands at any time.
-  if (!caller || String(actingPersonOf(caller, viewer)) !== String(viewer)) return null;
+  // A person driving the turn in it (its owner typing "it's done", or a teammate) is a person, whose done stands at any time.
+  if (!caller || caller.last_turn_origin === "person" || String(actingPersonOf(caller, viewer)) !== String(viewer)) return null;
   const p = await priorityOfNest(ctx, caller);
   if (!p || p.short_id !== shortId.trim().toLowerCase() || p.status === "evaluating" || p.status === "done") return null;
   return `${p.short_id} isn't evaluating yet: its critical path has open items. A priority's session marks it done only from evaluating.`;
