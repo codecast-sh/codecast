@@ -14,7 +14,7 @@
 // An agent's tab may not set one up (lib/agentTabGuard).
 
 import { approveNeedsPresence } from "@codecast/shared/contracts/commandRun";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useConvex } from "convex/react";
 import type { ConvexReactClient } from "convex/react";
 import { toast } from "sonner";
@@ -231,14 +231,41 @@ type Answerable = { _id: string; category?: string; run?: unknown; touch_id?: bo
  * Answering a decision where its Approve opens a Touch ID secret: that option
  * confirms with Touch ID before `send` dispatches it with the grant string; every other option, Deny included, answers at once. `gated(i)`
  * marks the option that asks. The answer is `send`'s own, or NOT_CONFIRMED.
+ *
+ * While Touch ID runs, `confirming` is the pressed option, so the surface
+ * shows at once that the press took, and another press joins the running
+ * check rather than sending a second answer. When the check ends without an
+ * answer (cancelled, expired, refused), `unanswered` is that option until the
+ * next press, so the surface can say the decision was not answered.
  */
 export function useApproveGate(decision: Answerable | undefined) {
   const confirm = usePresence();
+  const [confirming, setConfirming] = useState<number | null>(null);
+  const [unanswered, setUnanswered] = useState<number | null>(null);
+  const running = useRef<Promise<unknown> | null>(null);
   const gated = useCallback((index: number) => !!decision && approveNeedsPresence(decision, index), [decision]);
   const answer = useCallback(
-    <T,>(index: number, send: (presence?: PresenceGrant) => T): T | Promise<T | typeof NOT_CONFIRMED> =>
-      decision && gated(index) ? withPresence(() => confirm("approve", decision._id), send, true) : send(),
+    <T,>(index: number, send: (presence?: PresenceGrant) => T): T | Promise<T | typeof NOT_CONFIRMED> => {
+      if (!decision || !gated(index)) return send();
+      if (running.current) return running.current as Promise<T | typeof NOT_CONFIRMED>;
+      setConfirming(index);
+      setUnanswered(null);
+      const run = withPresence(() => confirm("approve", decision._id), send, true)
+        .then((result) => {
+          if (result === NOT_CONFIRMED) setUnanswered(index);
+          return result;
+        }, (e) => {
+          setUnanswered(index);
+          throw e;
+        })
+        .finally(() => {
+          running.current = null;
+          setConfirming(null);
+        });
+      running.current = run;
+      return run;
+    },
     [decision, gated, confirm],
   );
-  return useMemo(() => ({ gated, answer }), [gated, answer]);
+  return useMemo(() => ({ gated, answer, confirming, unanswered }), [gated, answer, confirming, unanswered]);
 }

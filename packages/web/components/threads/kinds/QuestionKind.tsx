@@ -65,17 +65,19 @@ export function QuestionExpanded({ card, focusComposer }: { card: ThreadCardMode
       {d.report_slug && <PublishedPageEmbed slug={d.report_slug} decision={d._id} />}
       <div className="th-question-options" role="group" aria-label="Answer options">
         {d.options.map((o, i) => (
-          <button key={i} type="button" className="th-question-option" onClick={() => answer(i)} disabled={!!held(i)} title={held(i) ?? (gate.gated(i) ? "Confirm with Touch ID" : undefined)}>
+          <button key={i} type="button" className="th-question-option" onClick={() => answer(i)} disabled={!!held(i)} title={held(i) ?? (gate.gated(i) ? "Confirm with Touch ID" : undefined)} aria-busy={gate.confirming === i || undefined} data-confirming={gate.confirming === i ? "" : undefined}>
             <span className="th-question-option-label">
               {o.label}
               {d.default_option === i && <span className="th-question-default"> · default</span>}
               {held(i) && <span className="th-question-default"> · {held(i)}</span>}
-              {gate.gated(i) && !held(i) && <Fingerprint aria-label="Asks for Touch ID" className="th-question-default inline w-3 h-3 ml-1 align-[-2px]" />}
+              {gate.gated(i) && !held(i) && <Fingerprint aria-label="Asks for Touch ID" className={`th-question-default inline w-3 h-3 ml-1 align-[-2px]${gate.confirming === i ? " animate-pulse" : ""}`} />}
+              {gate.confirming === i && <span className="th-question-default"> · confirming with Touch ID</span>}
             </span>
             {o.description && <span className="th-question-option-desc">{o.description}</span>}
           </button>
         ))}
       </div>
+      {gate.unanswered !== null && d.status === "pending" && <div className="th-question-default" role="status" data-not-answered>Not answered: Touch ID did not confirm. Press it again to answer.</div>}
       <div className="th-question-free">
         <input
           type="text"
