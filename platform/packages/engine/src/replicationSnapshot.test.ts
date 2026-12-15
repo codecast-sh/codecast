@@ -23,7 +23,7 @@ const rows = (count: number) => Object.fromEntries(Array.from({ length: count },
 function follower() {
   const p = port();
   const applied: ReplicationUpdate[][] = [];
-  const f = createReplicationFollower({ selfId: "f", channel: p.channel, replicatedKeys: keys, isCollectionKey: isCollection, applyUpdates: (updates) => applied.push(updates) });
+  const f = createReplicationFollower({ selfId: "f", channel: p.channel, replicatedKeys: keys, isCollectionKey: isCollection, applyUpdates: (updates) => applied.push(updates), getState: () => ({}) });
   const request = () => (p.posted.at(-1) as Extract<ReplicationMessage, { type: "hello" }>).snapshotRequest!;
   const chunk = (index: number, done: boolean, updates: ReplicationUpdate[] = [], requestId = request()) => p.deliver({ type: "snapshotChunk", hostId: "h", seq: 4, to: "f", request: requestId, index, done, updates });
   return { ...p, f, applied, request, chunk };
