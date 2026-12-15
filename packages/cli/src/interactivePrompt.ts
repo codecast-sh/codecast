@@ -8,7 +8,7 @@ import { isUsageLimitDialog } from "@codecast/shared/contracts";
 // `unnumbered`: the menu's rows carry no digits, so an answer must move the
 // highlight (selectHighlightedOption) rather than press a digit. `detail`: the
 // dialog's own explanatory text between its title and its options.
-export type InteractivePrompt = { question: string; options: Array<{ label: string; description?: string }>; isConfirmation?: boolean; header?: string; firstOptionIdx?: number; multiSelect?: boolean; unnumbered?: boolean; detail?: string };
+export type InteractivePrompt = { question: string; options: Array<{ label: string; description?: string }>; isConfirmation?: boolean; header?: string; firstOptionIdx?: number; multiSelect?: boolean; unnumbered?: boolean; detail?: string; askUserQuestion?: boolean };
 
 // Unicode "Box Drawing" block (┌┐└┘─│ …). An AskUserQuestion option's `preview`
 // renders as a box to the RIGHT of the options; tmux capture-pane flattens those
@@ -56,8 +56,24 @@ const SYNTHETIC_OPTION = /^(?:type something\.?|chat about this)$/i;
 // The agent's own question (AskUserQuestion), told from the terminal's dialogs
 // (a permission confirmation, the safeguards interstitial, a select list) by
 // the free-text rows only Claude Code's question menu draws.
-export function isAskUserQuestionMenu(prompt: { options: Array<{ label: string }>; isConfirmation?: boolean; unnumbered?: boolean }): boolean {
-  return !prompt.isConfirmation && !prompt.unnumbered && prompt.options.some((o) => SYNTHETIC_OPTION.test(o.label.replace(CHECKBOX_PREFIX, "").trim()));
+// A menu with side previews draws "Chat about this" below a rule, outside the
+// numbered rows, so the parse marks that menu `askUserQuestion` from its
+// dialog footer (askUserQuestionFooter).
+export function isAskUserQuestionMenu(prompt: { options: Array<{ label: string }>; isConfirmation?: boolean; unnumbered?: boolean; askUserQuestion?: boolean }): boolean {
+  if (prompt.isConfirmation || prompt.unnumbered) return false;
+  return !!prompt.askUserQuestion || prompt.options.some((o) => SYNTHETIC_OPTION.test(o.label.replace(CHECKBOX_PREFIX, "").trim()));
+}
+
+// The question menu's own rows between its options and its footer: an
+// unnumbered "Type something." / "Chat about this", or the preview's
+// "n to add notes" hint. No terminal dialog draws them.
+function askUserQuestionFooter(lines: string[], lastOptionIdx: number): boolean {
+  for (let i = lastOptionIdx + 1, cap = Math.min(lines.length, lastOptionIdx + 41); i < cap; i++) {
+    const trimmed = lines[i].trim();
+    if (SYNTHETIC_OPTION.test(trimmed.replace(/^[❯›>]\s*/, "")) || /\bn to add notes\b/i.test(lines[i])) return true;
+    if (isMenuFooterRow(lines[i])) return false;
+  }
+  return false;
 }
 
 // Key-hint rows of a real interactive dialog footer ("Enter to select · ↑/↓ to
@@ -260,7 +276,8 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
     const hasFooter = menuFooterBelowOptions(lines, lastOptionIdx, structural);
     if (hasCursorIndicator || hasFooter) {
       const { header, question } = extractPromptHeading(lines, firstOptionIdx);
-      return { question, options, firstOptionIdx, ...(header ? { header } : {}), ...(hasCheckbox ? { multiSelect: true } : {}) };
+      const auq = askUserQuestionFooter(lines, lastOptionIdx);
+      return { question, options, firstOptionIdx, ...(header ? { header } : {}), ...(hasCheckbox ? { multiSelect: true } : {}), ...(auq ? { askUserQuestion: true } : {}) };
     }
   }
 
