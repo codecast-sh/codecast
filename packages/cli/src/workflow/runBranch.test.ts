@@ -112,12 +112,14 @@ describe("another run's worktree holding the branch (ct-98893)", () => {
     fs.writeFileSync(path.join(treeOf(OTHER), "scratch-debug.log"), "junk\n");
     const tip = git(repo, "rev-parse", BRANCH);
     for (const rewrites of [true, false]) {
-      await expect(claimRunBranch(repo, OURS, BRANCH, { task: "ct-1", rewrites, live: live(), now: later() }))
+      // Nothing works in the tree. A real process scan under a loaded machine could not be read and refused on that
+      // instead, and the test outran its default 5 s (Local CI, ct-111682).
+      await expect(claimRunBranch(repo, OURS, BRANCH, { task: "ct-1", rewrites, live: live(), now: later(), processes: async () => [] }))
         .rejects.toThrow(`${BRANCH} is checked out by worktree ${OTHER}, which an ended run left with uncommitted files (scratch-debug.log)`);
     }
     expect(git(repo, "rev-parse", BRANCH)).toBe(tip);
     expect(fs.readFileSync(path.join(treeOf(OTHER), "scratch-debug.log"), "utf8")).toBe("junk\n");
-  });
+  }, 60_000);
 
   // ct-102477: the refusal said only "a process still works in it". It names each process and stops none: a detached
   // dev server or daemon there looks the same as one the run left behind.

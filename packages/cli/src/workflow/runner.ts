@@ -40,6 +40,7 @@ import { extractKey, promptUser, waitForEnter } from "./localGate";
 import { noteSinceAnswer, reaskSince, withoutReask } from "./reaskSince";
 import { c } from "../colors.js";
 import { cliFetch } from "../cliHttp.js";
+import { couldNotStart, spawnPastShed, takeUnstarted, unstartedGraph, unstartedReason } from "./stationStart.js";
 import { serverErrorLine } from "../serverError.js";
 import { claudeProjectDirName } from "../projectPathResolver.js";
 import { RUN_CONVERSATION_ENV } from "../sessionIdentity.js";
@@ -743,11 +744,7 @@ async function waitOnStation(
   // session is back at work. `turn` reads the subject's turn from its agent and its pushes (subjectTurn.ts).
   subject?: Subject & { sentAtCount: number; sentAt: number; awaitDelivery?: boolean; unreadDeliveryAt?: number; abort?: { stopped: boolean }; onPerson?: (pin: string | null) => Promise<unknown>; onTaskWait?: (what: string) => Promise<unknown>; turn: SubjectTurn },
 ): Promise<NodeOutcome> {
-  if (!options.convexSiteUrl || !options.apiToken) {
-    console.log(`  ${c.red}✗ session nodes need an authenticated CLI (cast auth)${c.reset}`);
-    context["last_error"] = "not authenticated";
-    return "failure";
-  }
+  if (!options.convexSiteUrl || !options.apiToken) return couldNotStart(node, context, "session nodes need an authenticated CLI (cast auth)");
   const agent = toConvexAgentType(fromConvexAgentType(String(node.agent || "claude").toLowerCase()));
   const model = resolveModel(node, graph);
   let worktreeName: string | undefined;
@@ -1315,8 +1312,7 @@ async function spawnHand(
     if (r.status === 0 && r.stdout.trim()) gitRoot = r.stdout.trim();
   } catch {}
 
-  let refused = "";
-  const spawned = await cliCall(options, "/cli/spawn", {
+  const { spawned, refused } = await spawnPastShed((refuse) => cliCall(options, "/cli/spawn", {
     prompt,
     project_path: cwd,
     git_root: gitRoot,
@@ -1343,10 +1339,9 @@ async function spawnHand(
     ...(node.reviewer && context["task_id"]
       ? { review_for_task: context["task_id"] }
       : options.spawnerSession ? { spawner_session: options.spawnerSession } : {}),
-  }, (why) => { refused = why; });
+  }, refuse), node.id);
   if (!spawned?.conversation_id) {
-    context["last_error"] = refused ? `spawn failed: ${refused}` : "spawn failed";
-    console.log(`  ${c.red}✗ ${context["last_error"]}${c.reset}`);
+    couldNotStart(node, context, refused ? `spawn failed: ${refused}` : "spawn failed");
     return null;
   }
   if (worktreeName) (await import("../isolatedStart.js")).recordIsolatedStart(spawned.conversation_id, worktreeName);
@@ -2851,6 +2846,7 @@ async function runNodeLoop(
     // failure, and would carry a red branch on as if it passed (a loop's "again != true" went on, a "verdict = pass"
     // shipped with CI red). With no such edge it takes its retry_target, or its fanout's, or the run stops (below).
     const faninFailed = current.type === "parallel_fanin" && outcome === "failure";
+    const unstarted = takeUnstarted(state.context, current.id) && outcome === "failure";
     delete state.context["station_dead"];
     const landedExit = outcome === "success" ? landedExitOf(graph, current, state.context) : null;
     if (landedExit) console.log(`  ${c.green}✓${c.reset} the change is already on upstream at ${state.context["change_landed"].slice(0, 10)}: the run ends done`);
@@ -2860,6 +2856,8 @@ async function runNodeLoop(
       ? resolveNextNode({ ...graph, edges: graph.edges.filter((e) => e.from !== current.id || /\bhandoff\b/.test(e.condition ?? "")) }, current, state.context)
       : stationDead || faninFailed
         ? resolveNextNode({ ...graph, edges: graph.edges.filter((e) => e.from !== current.id || /\boutcome\b/.test(e.condition ?? "")) }, current, state.context)
+      : unstarted
+        ? resolveNextNode(unstartedGraph(graph, current.id), current, state.context)
       : unanswered
         ? resolveNextNode({ ...graph, edges: graph.edges.filter((e) => e.from !== current.id || (!e.label && !!e.condition)) }, current, state.context)
       : current.type === "parallel_fanout"
@@ -2912,11 +2910,12 @@ async function runNodeLoop(
       state.failed = true;
       // A dead station says why it left no answer; a routable outcome no edge
       // takes names the fields its edges route on.
-      const saysWhy = stationDead || faninFailed || (current.type === "parallel_fanout" && outcome === "failure");
+      const saysWhy = stationDead || unstarted || faninFailed || (current.type === "parallel_fanout" && outcome === "failure");
       // A segment's stop exit the flow does not route on (Land's Not merged on the direct path) ends the run in its
       // own words: they carry why its station failed, which a dead end's words dropped (ct-111061).
       const stopWords = current.segment_exit === "stop" ? state.context["stop_reason"] : undefined;
-      state.failReason = noSlot ? state.context[`${current.id}.output`] : saysWhy && state.context["last_error"] ? state.context["last_error"] : stopWords || deadEndReason(graph, current.id, outcome, state.context);
+      const said = unstarted && state.context["last_error"] ? unstartedReason(current, state.context["last_error"]) : state.context["last_error"];
+      state.failReason = noSlot ? state.context[`${current.id}.output`] : saysWhy && said ? said : stopWords || deadEndReason(graph, current.id, outcome, state.context);
       // The station's own error stopped the run, whatever handoff the task reads (runFailure handedBack).
       if (saysWhy && state.context["last_error"]) state.context["stopped_on_error"] = current.id;
       else delete state.context["stopped_on_error"];
