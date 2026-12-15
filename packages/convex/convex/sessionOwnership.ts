@@ -232,9 +232,7 @@ async function unhide(ctx: { db: any }, conversation: any): Promise<void> {
 
 // `via` names the door for the audit row and the line (`cli:own`, `app:reparent`,
 // `binding`; absent, the org log's door), `token_id` the API token the person used.
-// `keep_triage`: the row keeps its dismiss, stash and snooze, and one out of
-// sight is not woken for the line (a priority's pass hands over its finished
-// sessions too, which must not all come back as new).
+// `keep_triage` (a priority's pass): the row keeps its dismiss, stash and snooze, and one out of sight is not woken for the line.
 export type ReparentSessionArgs = { session_id: string; target: ReparentSessionTarget; note?: string; handoff?: string; from_session?: string; keep_triage?: boolean } & Door;
 type Door = { via?: string; token_id?: Id<"api_tokens"> };
 
@@ -471,7 +469,6 @@ async function reparentSessionCore(
   const actor = { user_id: authUserId, ...(sender ? { conversation_id: sender._id } : {}), ...(args.token_id ? { token_id: args.token_id } : {}) };
   const { after: ownersAfter } = await audit.end(actor, via, roleOnly ? { row: { ...conversation, org_role_id: roleId }, ...(ownersModel ? {} : { ownerRefs: parentBefore.owner_user_ids }) } : {});
   const after = await reportsToOf(ctx, conversation._id, roleId, { read: known?.batch.read, ownersModel });
-  // A row kept out of sight (keep_triage) is not woken to read the line: it rides its next turn.
   const outOfSight = !!args.keep_triage && !!(conversation.inbox_dismissed_at || conversation.inbox_stashed_at || conversation.inbox_killed_at);
   const told = await tellOwnersMove(ctx, authUserId, conversation, { before, after, ownersBefore: audit.before, ownersAfter, via, actor: actorDoc, sender, read, note, handoff, fromSession: args.from_session, keepsWait: adopted, hold: outOfSight });
   // Open questions follow the new owners. Without this, asked_user_ids and

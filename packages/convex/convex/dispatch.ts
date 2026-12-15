@@ -1853,7 +1853,6 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   undoPriorityDone: async (ctx, _userId, [shortId, prior]: [string, Record<string, unknown>]) =>
     ctx.runMutation!((api as any).priorities.undoDone, { short_id: shortId, prior }),
   mergePriority: async (ctx, _userId, [shortId, into]: [string, string]) => ctx.runMutation!((api as any).priorities.merge, { short_id: shortId, into }),
-  // [shortId, the teammate's user id]: the priority and what the viewer holds on it become theirs.
   passPriority: async (ctx, _userId, [shortId, to]: [string, string]) => ctx.runMutation!((api as any).priorities.pass, { short_id: shortId, to }),
   // The second argument is the priority the web painted the session off; the mutation reads the session's own. The
   // fourth, a milestone key, is ignored: a running tab still sends it (pl-1199 follow-up: drop it once none does).

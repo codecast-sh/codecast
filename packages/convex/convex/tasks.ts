@@ -586,7 +586,6 @@ async function handoffTaskThread(
 // hands work to a role wants to hear how it went.
 async function announceAssignment(
   ctx: any,
-  // `quiet`: a person is subscribed and handed the thread but not notified (a priority's pass tells them once for all of it).
   o: { task: { _id: Id<"tasks">; short_id: string; title: string; team_id?: Id<"teams"> }; assignee: string | undefined; actorUserId: Id<"users">; actorName?: string; via: SubscriptionVia; fromConversationId?: Id<"conversations">; note?: string; quiet?: boolean },
 ): Promise<void> {
   if (!o.assignee) return;

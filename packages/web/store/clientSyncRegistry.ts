@@ -513,9 +513,8 @@ export const CLIENT_SYNC_REGISTRY = {
     sync: { isDelta: true, deepFields: ["people", "escalate_to"] },
     feeds: ["decisionHandoff.handoffParty"],
   },
-  // Whom a priority can be passed to (priorities.takers), one row per
-  // priority short id: its team's people, which need not be the open
-  // workspace's roster. Fed while its Pass to… is open (components/priorities/controls).
+  // Whom a priority can be passed to (priorities.takers), per short id: its team's people, not
+  // necessarily the open workspace's roster. Fed while its Pass to… is open (hooks/usePriorityTakers).
   priorityTakers: {
     sync: { isDelta: true, deepFields: ["people"] },
     feeds: ["priorities.takers"],
