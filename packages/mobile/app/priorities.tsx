@@ -68,6 +68,7 @@ import { PriorityFold } from '@/components/priorities/PriorityFold';
 import { HelpingOn } from '@/components/priorities/HelpingOn';
 import { CompletedTimeline } from '@/components/priorities/CompletedTimeline';
 import { showActionSheet } from '@/lib/popups';
+import { mixColor } from '@/lib/solColor';
 
 const api = _api as any;
 
@@ -344,7 +345,13 @@ const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, fa
   return (
     <RNView style={styles.block} testID={`priorities-row-${row.short_id}`}>
       <RNView style={styles.head}>
-        <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.rank}>{row.status === 'active' ? row.rank ?? '' : ''}</RNText>
+        <RNView style={styles.rankColumn}>
+          {row.status === 'active' && row.rank != null && (
+            <RNView style={styles.rankDisc} testID={`priorities-rank-${row.short_id}`}>
+              <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.rankDigits}>{row.rank}</RNText>
+            </RNView>
+          )}
+        </RNView>
         {face && <RNView style={styles.face}><OwnerFace row={row} /></RNView>}
         <RNView style={styles.headTitle}>
           <TouchableOpacity style={styles.titlePress} onPress={() => router.push(titleRoute as never)} accessibilityRole="link" testID={`priorities-open-${row.short_id}`}>
@@ -383,7 +390,10 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   block: { paddingTop: 6, paddingBottom: 6, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Theme.borderLight },
   // The title is whole, wrapping when it does not fit (Compact keeps it to one line); the rank, face and ⋯ sit on its first line.
   head: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, minHeight: 44 },
-  rank: { width: 18, marginTop: 12, lineHeight: 20, textAlign: 'center', fontSize: 13.5, fontWeight: '600', color: Theme.textDim, fontVariant: ['tabular-nums'] },
+  // The rank in a filled cyan disc centred on the title's first line, as web's (PriorityBlock RANK_BADGE, its fill lib/priorities RANK_FILL).
+  rankColumn: { width: 18, alignItems: 'center' },
+  rankDisc: { marginTop: 13, minWidth: 18, height: 18, paddingHorizontal: 3, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: mixColor(Theme.cyan, 70, Theme.text) },
+  rankDigits: { fontSize: 11, lineHeight: 13, fontWeight: '600', color: Theme.bg, fontVariant: ['tabular-nums'] },
   face: { width: 28, height: 44, alignItems: 'center', justifyContent: 'center' },
   // The ⋯ sits right after the title, however long it runs.
   headTitle: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start' },
