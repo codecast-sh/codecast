@@ -1,0 +1,96 @@
+import { useState } from 'react';
+import { ScrollView, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
+import { TextInput } from '@/components/Themed';
+import { themedStyles, useTheme } from '@/constants/Theme';
+import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { ClaudeProfileMark } from '@/components/ClaudeProfileMark';
+import {
+  CLAUDE_PROFILE_COLORS,
+  CLAUDE_PROFILE_ICONS,
+  CLAUDE_PROFILE_ICON_LABELS,
+  CLAUDE_PROFILE_NAME_MAX,
+  claudeProfilesWithLooks,
+  type ClaudeProfileLooks,
+} from '@codecast/shared/contracts/claudeProfileLook';
+import type { DeviceClaudeProfileInventory } from '@codecast/shared/contracts/modelOptions';
+
+type ProfileDevice = { device_id: string; claude_profiles?: DeviceClaudeProfileInventory; claude_profile_looks?: ClaudeProfileLooks };
+type ProfileRow = ReturnType<typeof claudeProfilesWithLooks>[number];
+
+/** One profile: its mark, a name field (the id until named), the icon strip and
+ *  the palette. A pick or leaving the field saves it. */
+function ProfileLookRow({ deviceId, p, stored }: { deviceId: string; p: ProfileRow; stored: { name?: string; icon?: string; color?: string } }) {
+  const Theme = useTheme();
+  const setLook = useInboxStore((s) => s.setClaudeProfileLook);
+  const [value, setValue] = useState(stored.name ?? '');
+  const save = (change: { name?: string; icon?: string; color?: string }) => setLook(deviceId, p.id, change);
+  return (
+    <RNView style={styles.row}>
+      <RNView style={styles.head}>
+        <ClaudeProfileMark icon={p.icon} color={p.color} size={18} />
+        <TextInput
+          accessibilityLabel={`Name of ${p.id}`}
+          value={value}
+          onChangeText={setValue}
+          onEndEditing={() => { const next = value.replace(/\s+/g, ' ').trim(); setValue(next); if (next !== (stored.name ?? '')) save({ name: next }); }}
+          placeholder={p.id}
+          placeholderTextColor={Theme.textMuted0}
+          maxLength={CLAUDE_PROFILE_NAME_MAX}
+          autoCapitalize="none"
+          autoCorrect={false}
+          style={styles.input}
+        />
+      </RNView>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip}>
+        {CLAUDE_PROFILE_ICONS.map((icon) => {
+          const selected = stored.icon === icon;
+          return (
+            <TouchableOpacity
+              key={icon}
+              accessibilityRole="radio"
+              accessibilityState={{ selected }}
+              accessibilityLabel={CLAUDE_PROFILE_ICON_LABELS[icon]}
+              onPress={() => save({ icon: selected ? '' : icon })}
+              style={[styles.iconBtn, selected && styles.iconBtnOn]}
+            >
+              <ClaudeProfileMark icon={icon} color={selected ? p.color : null} size={16} />
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
+      <RNView style={styles.strip}>
+        {CLAUDE_PROFILE_COLORS.map((color) => (
+          <TouchableOpacity
+            key={color}
+            accessibilityRole="radio"
+            accessibilityState={{ selected: p.color === color }}
+            accessibilityLabel={color}
+            onPress={() => save({ color: p.color === color ? '' : color })}
+            style={[styles.dot, { backgroundColor: Theme[color] }, p.color === color && { borderColor: Theme.text }]}
+          />
+        ))}
+      </RNView>
+    </RNView>
+  );
+}
+
+/** A machine's Claude provider profiles, one editable row each (Settings > Devices). */
+export function ClaudeProfileLookRows({ d }: { d: ProfileDevice }) {
+  const rows = claudeProfilesWithLooks(d);
+  if (rows.length === 0) return null;
+  return (
+    <RNView>
+      {rows.map((p) => <ProfileLookRow key={p.id} deviceId={d.device_id} p={p} stored={d.claude_profile_looks?.[p.id] ?? {}} />)}
+    </RNView>
+  );
+}
+
+const styles = themedStyles((Theme) => StyleSheet.create({
+  row: { paddingLeft: 52, paddingRight: 16, paddingBottom: 12, gap: 8 },
+  head: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  input: { flex: 1, fontSize: 15, color: Theme.text, paddingVertical: 4, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Theme.borderLight },
+  strip: { flexDirection: 'row', gap: 6, alignItems: 'center' },
+  iconBtn: { padding: 7, borderRadius: 8, borderWidth: 1, borderColor: 'transparent' },
+  iconBtnOn: { borderColor: Theme.border, backgroundColor: Theme.bg },
+  dot: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: 'transparent' },
+}));
