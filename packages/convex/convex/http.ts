@@ -377,44 +377,21 @@ http.route({
   method: "POST",
   handler: httpAction(async (ctx, request) => {
     const rawBody = await request.text();
-    const secret = process.env.LINEAR_WEBHOOK_SECRET;
-
-    // Missing secret is OUR misconfiguration, not a bad caller: 500 asks Linear
-    // to retry once it is set, where a 401 would tell it to give up for good.
-    if (!secret) {
-      console.error("[linear webhook] LINEAR_WEBHOOK_SECRET not configured; refusing webhook");
-      return new Response(JSON.stringify({ error: "Webhook not configured" }), {
-        status: 500,
+    // Each provider verifies its own deliveries (lib/issueProviders, S12).
+    const { linearAdapter } = await import("./lib/issueProviders/linear");
+    const verdict = await linearAdapter.verifyWebhook({
+      rawBody,
+      header: (name) => request.headers.get(name),
+      secret: process.env.LINEAR_WEBHOOK_SECRET,
+    });
+    if (!verdict.ok) {
+      if (verdict.status === 500) console.error("[linear webhook] LINEAR_WEBHOOK_SECRET not configured; refusing webhook");
+      return new Response(JSON.stringify({ error: verdict.error }), {
+        status: verdict.status,
         headers: { "Content-Type": "application/json" },
       });
     }
-    if (!(await (await import("./linearWebhooks")).verifyLinearSignature(rawBody, request.headers.get("linear-signature"), secret))) {
-      return new Response(JSON.stringify({ error: "Invalid signature" }), {
-        status: 401,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    let payload: any;
-    try {
-      payload = JSON.parse(rawBody);
-    } catch {
-      return new Response(JSON.stringify({ error: "Invalid JSON" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    // Replay window. The signature alone would let a captured delivery be
-    // replayed forever; Linear signs the timestamp INTO the body, so a stale
-    // one cannot be rewritten without breaking the HMAC.
-    const ts = Number(payload?.webhookTimestamp);
-    if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > 60_000) {
-      return new Response(JSON.stringify({ error: "Stale timestamp" }), {
-        status: 401,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
+    const payload = verdict.payload;
 
     const deliveryId = (await import("./linearWebhooks")).linearDeliveryId(payload);
     const result = await ctx.runMutation(internal.linearWebhooks.storeWebhookEvent, {

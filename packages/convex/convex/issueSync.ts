@@ -3,6 +3,7 @@
 //
 // Layout
 //   lib/issueMapping.ts   pure field mapping + conflict policy (S2, S3), unit tested
+//   lib/issueProviders/   one adapter per tracker: its API, payloads, webhook signature (S12)
 //   linearApi.ts          Linear GraphQL client (S5, S6)
 //   githubIssuesApi.ts    GitHub issues REST client (S5, S6)
 //   issueSync.ts          this file: inbound handlers, applyRemote, outbound, sources
@@ -27,11 +28,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { issueProviderValidator, issueSyncSourceKindValidator } from "./issueSyncSchema";
 import {
-  diffAgainstTask,
-  githubStateFor,
   kindFromDiff,
-  linearPriorityFor,
-  linearStateFor,
   normalizeGithubComment,
   normalizeGithubIssue,
   normalizeLinearComment,
@@ -40,7 +37,9 @@ import {
   type NormalizedIssue,
   type TaskDiff,
 } from "./lib/issueMapping";
-import * as linearApi from "./linearApi";
+import { adapterFor } from "./lib/issueProviders";
+import type { PullResume, ProviderConn } from "./lib/issueProviders/types";
+import { scrubEndpoint } from "./lib/issueEndpoint";
 import * as githubIssuesApi from "./githubIssuesApi";
 import { createDataContext } from "./data";
 import { nextShortId } from "./counters";
@@ -58,7 +57,7 @@ import { recordTaskChange, type TaskChangeBy, type TaskFieldChange } from "./lib
 import { linkedTaskMoved, movesCriticalPath } from "./lib/priorityLinks";
 import { verifyApiToken } from "./apiTokens";
 import { resolveTaskSpawnDevice } from "./spawn";
-import { connectionReaches, githubDeliveryServesSource, hasPersonalConnection, linearDeliveryServesSource, resolveLinearLabelIds } from "./lib/issueSyncAccess";
+import { connectionReaches, githubDeliveryServesSource, hasPersonalConnection, linearDeliveryServesSource } from "./lib/issueSyncAccess";
 import { teamTaskStatuses } from "@codecast/shared/tasks";
 import { mintProjectShortId } from "./lib/projectShortId";
 import { fireTriggers, maybeDelegate, recordFeedEvent } from "./lib/issueSyncDelegation";
@@ -261,16 +260,7 @@ const HEALTH_STAMP_MS = 60_000;
 export async function stampInboundHealth(ctx: any, source: SourceDoc, now: number) {
   await ctx.db.patch(source._id, { last_webhook_at: now, updated_at: now });
   if (!source.team_id) return;
-  const rows = source.provider === "linear"
-    ? [await ctx.db
-      .query("app_installations")
-      .withIndex("by_provider_team", (q: any) => q.eq("provider", "linear").eq("team_id", source.team_id))
-      .first()]
-    : await ctx.db
-      .query("github_app_installations")
-      .withIndex("by_team_id", (q: any) => q.eq("team_id", source.team_id))
-      .collect();
-  for (const row of rows) {
+  for (const row of await adapterFor(source.provider).healthRows(ctx, source)) {
     if (row && !(now - (row.last_webhook_at ?? 0) < HEALTH_STAMP_MS)) await ctx.db.patch(row._id, { last_webhook_at: now });
   }
 }
@@ -684,7 +674,7 @@ async function updateTaskFromIssue(
   // the work, it only takes the twin away.
   const diff: TaskDiff = issue.deleted
     ? (task.status === "dropped" || task.status === "done" ? {} : { status: "dropped" })
-    : diffAgainstTask(task, issue, { assignee: assigneeId ? String(assigneeId) : undefined });
+    : adapterFor(issue.provider).diff(task, issue, { assignee: assigneeId ? String(assigneeId) : undefined });
 
   const external = externalFor(issue, source, now, task.external);
   if (Object.keys(diff).length === 0 && externalFacts(external) === externalFacts(task.external)) {
@@ -833,43 +823,33 @@ async function providerAssignee(
 }
 
 /**
- * The token for a provider call, or null when no connection serves it.
+ * The connection for a provider call, or null when none serves it.
  *
  * The work's team is tried first, then the acting user's personal connection
  * (appDescriptors.ts SCOPE) — so a person who connected Linear or GitHub for
  * themself can import into, and push from, any workspace they work in, while
- * a team that connected its own never borrows a member's grant.
+ * a team that connected its own never borrows a member's grant. How a
+ * provider finds its credential is its adapter's (S12).
  */
-async function tokenFor(
+async function connectionFor(
   ctx: any,
   provider: string,
   teamId: Id<"teams"> | undefined,
   userId: Id<"users">,
   repo?: string,
-): Promise<string | null> {
-  if (provider === "linear") {
-    // Refreshes an expiring or unknown-age token first (Linear rotates 24h
-    // tokens). A missing connection is null like GitHub's; a refresh refusal
-    // is thrown so the source's last_error says "reconnect", not "401".
-    const res = await ctx.runAction(internal.oauthConnectors.getFreshAccessToken, {
-      provider: "linear",
-      team_id: teamId,
-      user_id: userId,
-    });
-    if (res.ok && res.token) return res.token;
-    if (res.error?.startsWith("no_connection")) return null;
-    throw new Error(res.error ?? "Linear token refresh failed");
-  }
-  if (!repo) return null;
-  const installation = teamId
-    ? (await ctx.runQuery(internal.githubApp.getInstallationForRepoInTeam, { repository: repo, team_id: teamId })) ??
-      (await ctx.runQuery(internal.githubApp.getPersonalInstallationForRepo, { repository: repo, user_id: userId }))
-    : await ctx.runQuery(internal.githubApp.getInstallationForRepo, { repository: repo, user_id: userId });
-  if (!installation) return null;
-  const token = await ctx.runAction(internal.githubApp.getInstallationToken, {
-    installation_id: installation.installation_id,
-  });
-  return token?.token ?? null;
+): Promise<ProviderConn | null> {
+  return await adapterFor(provider).connect(ctx, { teamId, userId, repo });
+}
+
+/**
+ * An error's message with the connection's credential taken out, and its
+ * address and header values too when it has a custom endpoint (S11): it is
+ * logged and stored as `last_error`. A connection holds no other secret than
+ * its token (a refresh runs before it exists, a webhook secret is the
+ * deployment's), so the token is the one to name.
+ */
+function messageFor(error: unknown, conn: ProviderConn | null): string {
+  return scrubEndpoint(error instanceof Error ? error.message : String(error), conn?.endpoint, conn?.token ? [conn.token] : []);
 }
 
 export const pushTask = internalAction({
@@ -878,66 +858,26 @@ export const pushTask = internalAction({
     const info: any = await ctx.runQuery(internal.issueSync.taskPushContext, { task_id: args.task_id });
     if (!info) return { skipped: "no_external" };
     const ext = info.external;
-    const want = new Set(args.fields);
+    let conn: ProviderConn | null = null;
 
     try {
-      const token = await tokenFor(ctx, ext.provider, info.team_id, info.user_id, ext.repo);
-      if (!token) return { skipped: "no_connection" };
+      conn = await connectionFor(ctx, ext.provider, info.team_id, info.user_id, ext.repo);
+      if (!conn) return { skipped: "no_connection" };
 
-      if (ext.provider === "linear") {
-        const input: linearApi.LinearIssueInput = {};
-        if (want.has("title")) input.title = info.title;
-        if (want.has("description")) input.description = info.description;
-        if (want.has("priority")) input.priority = linearPriorityFor(info.priority);
-        if (want.has("status") && ext.team_id) {
-          const states = await linearApi.fetchWorkflowStates(token, ext.team_id);
-          const state = linearStateFor(info.status, states, info.status_name);
-          if (state) input.stateId = state.id;
-        }
-        let refused: string[] = [];
-        if (want.has("labels") && ext.team_id) {
-          const labels = await resolveLinearLabelIds(token, ext.team_id, info.labels);
-          input.labelIds = labels.ids;
-          refused = labels.refused;
-        }
-        if (want.has("assignee")) {
-          if (info.assignee_cleared) input.assigneeId = null;
-          else if (info.assignee_emails.length > 0) {
-            const user = await linearApi.findUserByEmail(token, info.assignee_emails);
-            if (user) input.assigneeId = user.id;
-          }
-        }
-        // A parent with no Linear twin is undefined: the issue keeps whatever
-        // parent it has, because we cannot name the new one to Linear.
-        if (want.has("parent_id") && info.parent_issue_id !== undefined) input.parentId = info.parent_issue_id;
-        if (Object.keys(input).length === 0) return { skipped: "nothing_to_push" };
-        await linearApi.updateIssue(token, ext.id, input);
-        if (refused.length > 0) {
-          // The rest of the push landed; the task says which labels did not
-          // and why, instead of the whole write dying on one label. The
-          // provider's set wins on the next inbound (S3), so the history row
-          // is what remains of the label a person put on and Linear refused.
-          await ctx.runMutation(internal.issueSync.stampPushed, {
-            task_id: args.task_id,
-            fields: args.fields,
-            error: `Linear kept these labels off ${ext.identifier}: ${refused.join(", ")}`.slice(0, 500),
-            refused_labels: refused,
-          });
-          return { pushed: args.fields, error: refused.join(", ") };
-        }
-      } else {
-        const patch: githubIssuesApi.GithubIssuePatch = {};
-        if (want.has("title")) patch.title = info.title;
-        if (want.has("description")) patch.body = info.description;
-        if (want.has("status")) Object.assign(patch, githubStateFor(info.status));
-        if (want.has("labels")) patch.labels = info.labels;
-        if (want.has("assignee")) {
-          if (info.assignee_cleared) patch.assignees = [];
-          else if (info.assignee_login) patch.assignees = [info.assignee_login];
-        }
-        if (Object.keys(patch).length === 0) return { skipped: "nothing_to_push" };
-        if (!ext.repo || ext.number == null) return { skipped: "no_repo" };
-        await githubIssuesApi.updateIssue(token, ext.repo, ext.number, patch);
+      const outcome = await adapterFor(ext.provider).pushTask(ctx, conn, info, new Set(args.fields));
+      if ("skipped" in outcome) return { skipped: outcome.skipped };
+      if (outcome.refused) {
+        // The rest of the push landed; the task says which labels did not
+        // and why, instead of the whole write dying on one label. The
+        // provider's set wins on the next inbound (S3), so the history row
+        // is what remains of the label a person put on and Linear refused.
+        await ctx.runMutation(internal.issueSync.stampPushed, {
+          task_id: args.task_id,
+          fields: args.fields,
+          error: outcome.refused.note.slice(0, 500),
+          refused_labels: outcome.refused.labels,
+        });
+        return { pushed: args.fields, error: outcome.refused.labels.join(", ") };
       }
 
       await ctx.runMutation(internal.issueSync.stampPushed, { task_id: args.task_id, fields: args.fields });
@@ -946,7 +886,7 @@ export const pushTask = internalAction({
       // Never throw out of an outbound push: the write already landed on our
       // side. Nothing retries it: the 15 minute reconcile only pulls, so the
       // error stamped below stays on the task until its next edit pushes again (S5).
-      const message = error instanceof Error ? error.message : String(error);
+      const message = messageFor(error, conn);
       console.error(`issueSync.pushTask ${args.task_id}: ${message}`);
       await ctx.runMutation(internal.issueSync.stampPushed, {
         task_id: args.task_id,
@@ -1024,14 +964,11 @@ export const pushComment = internalAction({
     const info: any = await ctx.runQuery(internal.issueSync.commentPushContext, { comment_id: args.comment_id });
     if (!info) return { skipped: "no_external" };
     const ext = info.external;
+    let conn: ProviderConn | null = null;
     try {
-      const token = await tokenFor(ctx, ext.provider, info.team_id, info.user_id, ext.repo);
-      if (!token) return { skipped: "no_connection" };
-      const posted = ext.provider === "linear"
-        ? await linearApi.createComment(token, ext.id, info.text)
-        : ext.repo && ext.number != null
-          ? await githubIssuesApi.createIssueComment(token, ext.repo, ext.number, info.text)
-          : null;
+      conn = await connectionFor(ctx, ext.provider, info.team_id, info.user_id, ext.repo);
+      if (!conn) return { skipped: "no_connection" };
+      const posted = await adapterFor(ext.provider).pushComment(conn, ext, info.text);
       if (!posted) return { skipped: "no_repo" };
       // The id write is what stops the echo: the webhook this post triggers
       // arrives with an id we now recognise and is skipped (S4.4).
@@ -1044,7 +981,7 @@ export const pushComment = internalAction({
       });
       return { pushed: true };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = messageFor(error, conn);
       console.error(`issueSync.pushComment ${args.comment_id}: ${message}`);
       return { error: message };
     }
@@ -1103,41 +1040,14 @@ export const pushNewTask = internalAction({
     const info: any = await ctx.runQuery(internal.issueSync.newTaskPushContext, { task_id: args.task_id });
     if (!info) return { skipped: "not_pushable" };
     const source = info.source;
+    let conn: ProviderConn | null = null;
     try {
-      const repo = source.provider === "github" ? source.external_id : undefined;
-      const token = await tokenFor(ctx, source.provider, info.team_id, info.user_id, repo);
-      if (!token) return { skipped: "no_connection" };
+      conn = await connectionFor(ctx, source.provider, info.team_id, info.user_id, source.external_id);
+      if (!conn) return { skipped: "no_connection" };
 
-      let issue: NormalizedIssue;
-      if (source.provider === "linear") {
-        const teamId = source.kind === "linear_team" ? source.external_id : source.external_key;
-        if (!teamId) return { skipped: "no_linear_team" };
-        const input: linearApi.LinearIssueInput = {
-          teamId,
-          title: info.title,
-          description: info.description || undefined,
-          priority: linearPriorityFor(info.priority),
-        };
-        if (source.kind === "linear_project") input.projectId = source.external_id;
-        if (info.parent_issue_id) input.parentId = info.parent_issue_id;
-        const states = await linearApi.fetchWorkflowStates(token, teamId);
-        const state = linearStateFor(info.status, states);
-        if (state) input.stateId = state.id;
-        if (info.labels.length > 0) input.labelIds = (await resolveLinearLabelIds(token, teamId, info.labels)).ids;
-        if (info.assignee_emails.length > 0) {
-          const user = await linearApi.findUserByEmail(token, info.assignee_emails);
-          if (user) input.assigneeId = user.id;
-        }
-        issue = normalizeLinearIssue(await linearApi.createIssue(token, input));
-      } else {
-        const created = await githubIssuesApi.createIssue(token, source.external_id, {
-          title: info.title,
-          body: info.description || undefined,
-          labels: info.labels.length > 0 ? info.labels : undefined,
-          assignees: info.assignee_login ? [info.assignee_login] : undefined,
-        });
-        issue = normalizeGithubIssue(created, source.external_id);
-      }
+      const created = await adapterFor(source.provider).createIssue(ctx, conn, source, info);
+      if ("skipped" in created) return { skipped: created.skipped };
+      const { issue } = created;
 
       await ctx.runMutation(internal.issueSync.setTaskExternal, {
         task_id: args.task_id,
@@ -1146,7 +1056,7 @@ export const pushNewTask = internalAction({
       });
       return { created: issue.identifier };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = messageFor(error, conn);
       console.error(`issueSync.pushNewTask ${args.task_id}: ${message}`);
       return { error: message };
     }
@@ -1223,62 +1133,27 @@ async function pullSource(ctx: any, source: any, since?: number, resume: PullRes
       await ctx.runMutation(internal.issueSync.applyRemote, { source_id: source._id, issue });
     }
   };
-  if (source.provider === "linear") {
-    const token = await tokenFor(ctx, "linear", source.team_id, source.user_id);
-    if (!token) throw new Error("no_connection");
-    let after: string | undefined = resume.after;
-    let more = false;
-    for (let page = 0; page < IMPORT_MAX_PAGES; page++) {
-      more = false;
-      const result = await linearApi.fetchIssuesPage(token, {
-        projectId: source.kind === "linear_project" ? source.external_id : undefined,
-        teamId: source.kind === "linear_team" ? source.external_id : undefined,
-        updatedAfter: since,
-        after,
-        withComments: true,
-      });
-      for (const node of result.nodes) {
-        const issue = normalizeLinearIssue(node);
-        const comments = (node?.comments?.nodes ?? []).map((c: any) =>
-          normalizeLinearComment(c, { issue_id: issue.id }));
-        await applyIssue(issue, comments);
-      }
-      if (!result.hasNextPage || !result.endCursor) break;
-      after = result.endCursor;
-      more = true;
-    }
+  const conn = await connectionFor(ctx, source.provider, source.team_id, source.user_id, source.external_id);
+  if (!conn) throw new Error("no_connection");
+  try {
+    const { next } = await adapterFor(source.provider).pull(
+      conn,
+      source,
+      { since, resume, maxPages: IMPORT_MAX_PAGES },
+      applyIssue,
+    );
     await linkPending();
-    return { applied, ...(more && after ? { next: { after } } : {}) };
+    return { applied, ...(next ? { next } : {}) };
+  } catch (error) {
+    // The token, and a custom endpoint's address and headers, never reach last_error (S11).
+    // An error with nothing to take out is rethrown as it was.
+    const raw = error instanceof Error ? error.message : String(error);
+    const message = messageFor(error, conn);
+    if (message !== raw) throw new Error(message);
+    throw error;
   }
-
-  const repo: string = source.external_id;
-  const token = await tokenFor(ctx, "github", source.team_id, source.user_id, repo);
-  if (!token) throw new Error("no_connection");
-  const firstPage = Math.max(1, resume.page ?? 1);
-  let nextPage: number | undefined;
-  for (let page = firstPage; page < firstPage + IMPORT_MAX_PAGES; page++) {
-    const { issues: rows, raw } = await githubIssuesApi.listIssuesPage(token, repo, { since, page });
-    nextPage = undefined;
-    for (const row of rows) {
-      const issue = normalizeGithubIssue(row, repo);
-      // The comment count is free in the list payload, so an issue nobody has
-      // commented on costs no extra request.
-      const comments = (row?.comments ?? 0) > 0
-        ? (await githubIssuesApi.listIssueComments(token, repo, row.number))
-          .map((c: any) => normalizeGithubComment(c, issue.id))
-        : [];
-      await applyIssue(issue, comments);
-    }
-    // The page GitHub sent, not what is left after pull requests are dropped.
-    if (raw < 100) break;
-    nextPage = page + 1;
-  }
-  await linkPending();
-  return { applied, ...(nextPage ? { next: { page: nextPage } } : {}) };
 }
 
-/** Where a pull that hit IMPORT_MAX_PAGES picks up: GitHub's page number, Linear's cursor. */
-type PullResume = { page?: number; after?: string };
 /** Continuations one import may chain, so a runaway listing ends (50 x 10 pages). */
 const IMPORT_MAX_HOPS = 50;
 
@@ -1570,56 +1445,14 @@ export const pruneOrphanImportedProjects = internalMutation({
   },
 });
 
-/** Linear teams and projects, or the GitHub repos the team's and the caller's own installations cover. */
+/** The teams and projects, or repos, this workspace's connection can import (S9). */
 async function remoteCandidatesFor(
   ctx: any,
   provider: string,
   teamId: Id<"teams"> | undefined,
   userId: Id<"users">,
 ): Promise<Array<{ kind: string; external_id: string; external_key?: string; name: string; url?: string }>> {
-  if (provider === "linear") {
-    const token = await tokenFor(ctx, "linear", teamId, userId);
-    if (!token) return [];
-    const [teams, projects] = await Promise.all([linearApi.fetchTeams(token), linearApi.fetchProjects(token)]);
-    return [
-      ...teams.map((t) => ({ kind: "linear_team", external_id: t.id, external_key: t.key, name: `${t.key} · ${t.name}` })),
-      ...projects.map((p) => ({
-        kind: "linear_project",
-        external_id: p.id,
-        // The project's team key is what a push needs to create an issue.
-        external_key: p.teams?.nodes?.[0]?.id,
-        name: p.name,
-        url: p.url,
-      })),
-    ];
-  }
-
-  const installations: any[] = await ctx.runQuery(internal.githubApp.installationsForWork, {
-    team_id: teamId,
-    user_id: userId,
-  });
-  const out: Array<{ kind: string; external_id: string; name: string; url?: string }> = [];
-  const seen = new Set<string>();
-  for (const installation of installations) {
-    let repos: Array<{ full_name: string; html_url?: string }> = installation.repositories ?? [];
-    if (installation.repository_selection === "all") {
-      const token = await ctx.runAction(internal.githubApp.getInstallationToken, {
-        installation_id: installation.installation_id,
-      });
-      repos = await githubIssuesApi.listInstallationRepos(token.token);
-    }
-    for (const repo of repos) {
-      if (seen.has(repo.full_name)) continue;
-      seen.add(repo.full_name);
-      out.push({
-        kind: "github_repo",
-        external_id: repo.full_name,
-        name: repo.full_name,
-        url: repo.html_url ?? `https://github.com/${repo.full_name}`,
-      });
-    }
-  }
-  return out;
+  return await adapterFor(provider).listCandidates(ctx, { teamId, userId });
 }
 
 /** The workspace an action should read a connection from, when none was named. */
