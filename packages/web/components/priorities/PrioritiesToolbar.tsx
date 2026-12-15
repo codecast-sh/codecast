@@ -4,7 +4,7 @@
 // Not Society Library") with one × that clears it all; its menu lists each
 // facet with its faceted count (lib/priorityFilters). Group and Sort are menus of their own;
 // on the right, Search opens a field across the row, and View options holds
-// one line per priority, Show completed, Expand recently completed, Expand completed and Collapse all. Every control is the rail's size at
+// one line per priority, Show history, Expand recent history, Expand history and Collapse all. Every control is the rail's size at
 // any width, 44px only under a coarse pointer.
 // The filters ride the address (hooks/usePriorities usePriorityFiltersState);
 // Group and View options ride clientState.ui.priorities_view.
@@ -383,18 +383,18 @@ function ViewOptions({ view, onChange, folds }: { view: PrioritiesViewPrefs; onC
         </DropdownMenuCheckboxItem>
         <DropdownMenuCheckboxItem data-show-completed checked={view.showCompleted} onSelect={(e) => e.preventDefault()} onCheckedChange={(on) => onChange({ show_completed: !!on })} className={OPTION}>
           <CircleCheck className="size-3.5 shrink-0 text-sol-text-dim" aria-hidden />
-          <span className="flex-1">Show completed</span>
+          <span className="flex-1">Show history</span>
         </DropdownMenuCheckboxItem>
         {view.showCompleted && (
           <DropdownMenuCheckboxItem data-expand-recent checked={view.recentOpen} onSelect={(e) => e.preventDefault()} onCheckedChange={(on) => onChange({ recent_open: !!on })} className={OPTION}>
             <History className="size-3.5 shrink-0 text-sol-text-dim" aria-hidden />
-            <span className="flex-1">Expand recently completed</span>
+            <span className="flex-1">Expand recent history</span>
           </DropdownMenuCheckboxItem>
         )}
         {view.showCompleted && (
           <DropdownMenuCheckboxItem data-expand-completed checked={view.completedOpen} onSelect={(e) => e.preventDefault()} onCheckedChange={(on) => onChange({ completed_open: !!on })} className={OPTION}>
             <ListTree className="size-3.5 shrink-0 text-sol-text-dim" aria-hidden />
-            <span className="flex-1">Expand completed</span>
+            <span className="flex-1">Expand history</span>
           </DropdownMenuCheckboxItem>
         )}
         {folds && (

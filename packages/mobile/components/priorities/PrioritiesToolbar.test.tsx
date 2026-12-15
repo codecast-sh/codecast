@@ -139,7 +139,7 @@ test('View options: one line per priority (its dot while on), the Completed opti
   expect(byTestID(off.root, 'priorities-view-options-dot')).toHaveLength(0);
   press(off.root, 'priorities-view-options');
   expect(sheets.at(-1)!.title).toBe('View options');
-  expect(sheets.at(-1)!.items.map((i) => [i.label, !!i.selected])).toEqual([['One line per priority', false], ['Show completed', true], ['Expand recently completed', true], ['Expand completed', false], ['Collapse all', false]]);
+  expect(sheets.at(-1)!.items.map((i) => [i.label, !!i.selected])).toEqual([['One line per priority', false], ['Show history', true], ['Expand recent history', true], ['Expand history', false], ['Collapse all', false]]);
   sheets.at(-1)!.items[0]!.onPress();
   expect(off.viewPatches).toEqual([{ compact: true }]);
   sheets.at(-1)!.items[4]!.onPress();
@@ -148,13 +148,13 @@ test('View options: one line per priority (its dot while on), the Completed opti
   const on = render({ compact: true, folds: { allFolded: true, onToggle: () => {} } });
   expect(byTestID(on.root, 'priorities-view-options-dot')).toHaveLength(1);
   press(on.root, 'priorities-view-options');
-  expect(sheets.at(-1)!.items.map((i) => [i.label, !!i.selected])).toEqual([['One line per priority', true], ['Show completed', true], ['Expand recently completed', true], ['Expand completed', false], ['Expand all', false]]);
+  expect(sheets.at(-1)!.items.map((i) => [i.label, !!i.selected])).toEqual([['One line per priority', true], ['Show history', true], ['Expand recent history', true], ['Expand history', false], ['Expand all', false]]);
   sheets.at(-1)!.items[0]!.onPress();
   expect(on.viewPatches).toEqual([{ compact: false }]);
 
   const flat = render();
   press(flat.root, 'priorities-view-options');
-  expect(sheets.at(-1)!.items.map((i) => i.label)).toEqual(['One line per priority', 'Show completed', 'Expand recently completed', 'Expand completed']);
+  expect(sheets.at(-1)!.items.map((i) => i.label)).toEqual(['One line per priority', 'Show history', 'Expand recent history', 'Expand history']);
 });
 
 test('Group and Sort faces show the short name and open their picker sheets', () => {
