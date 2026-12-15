@@ -154,6 +154,33 @@ describe("holdRepoLease", () => {
     expect(ops.at(-1)).toBe("release");
   });
 
+  test("a take whose isolate Convex could not clean keeps its place: the same token asks again until the lease comes", async () => {
+    const tokens: string[] = [];
+    const ops: string[] = [];
+    const lines: string[] = [];
+    // ct-111214's Merge round ended on this 15th in line (Dec 15): Convex's runtime failed before the function ran.
+    const answers: Array<Record<string, unknown> | Error> = [
+      { held: false, holder: "the landing of ct-111200", since: 0, position: 15 },
+      new Error("Selected isolate was not clean"),
+      { held: false, holder: "the landing of ct-111200", since: 0, position: 14 },
+      { held: true },
+    ];
+    const post = async (_p: string, body: Record<string, unknown>) => {
+      ops.push(String(body.op));
+      tokens.push(String(body.token));
+      if (body.op === "release") return { released: true };
+      const next = answers.shift()!;
+      if (next instanceof Error) throw next;
+      return next;
+    };
+    const lease = await holdRepoLease(post, { repository: "o/r", holder: "the landing of ct-111214", log: (l) => lines.push(l), renewMs: 1e9, now: () => 0, sleep: async () => {} });
+    expect(ops).toEqual(["take", "take", "take", "take"]);
+    expect(new Set(tokens).size).toBe(1);
+    expect(lines).toContain("could not ask for the lease on o/r (Selected isolate was not clean); asking again");
+    expect(lines).toContain("waiting for the lease on o/r: 14th in line behind the landing of ct-111200 (0m)");
+    await lease.release();
+  });
+
   test("a holder's check through refused renewals asks again and holds; only another holder or half the lease without an answer loses it", async () => {
     let clock = 0;
     let lostTold = 0;
