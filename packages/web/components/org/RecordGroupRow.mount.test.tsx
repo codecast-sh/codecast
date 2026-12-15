@@ -23,7 +23,7 @@ afterAll(() => closeDomWindow(dom));
 const React = await import("react");
 const h = React.createElement;
 mock.module("next/link", () => ({ default: ({ href, children, ...rest }: any) => h("a", { href, ...rest }, children) }));
-mock.module("next/navigation", () => ({ useRouter: () => ({ push() {}, replace() {} }), useSearchParams: () => new URLSearchParams(), usePathname: () => "/" }));
+mock.module("next/navigation", () => ({ useRouter: () => ({ push() {}, replace() {} }), useSearchParams: () => new URLSearchParams(), usePathname: () => "/", useShellPathname: () => "/" }));
 mock.module("../RoutePane", () => ({ RoutePane: () => h("div", null, "page") }));
 mock.module("../stage/SessionPane", () => ({ SessionPane: () => h("div", null, "session") }));
 const realShortcuts = { ...(await import("../../shortcuts")) };

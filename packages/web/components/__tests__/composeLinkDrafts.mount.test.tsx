@@ -22,7 +22,7 @@ mock.module("next/navigation", () => ({
     return React.useMemo(() => ({ replace: (url: string) => navigate(url, { replace: true }), push: (url: string) => navigate(url), prefetch: () => {}, back: () => {} }), [navigate]);
   },
   useSearchParams: () => new URLSearchParams(useLocation().search),
-  usePathname: () => useLocation().pathname,
+  usePathname: () => useLocation().pathname, useShellPathname: () => useLocation().pathname,
 }));
 const realConvex = { ...(await import("convex/react")) };
 mock.module("convex/react", () => ({ ...realConvex, useConvexAuth: () => ({ isLoading: false, isAuthenticated: true }) }));

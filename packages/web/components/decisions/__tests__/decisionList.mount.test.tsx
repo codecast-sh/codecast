@@ -34,7 +34,7 @@ const pushed: string[] = [];
 mock.module("next/link", () => ({ default: ({ href, children, ...rest }: any) => React.createElement("a", { href, ...rest }, children) }));
 mock.module("next/navigation", () => ({
   useRouter: () => ({ push: (u: string) => pushed.push(u), replace: (u: string) => { pushed.push(u); search = new URLSearchParams(u.split("?")[1] ?? ""); } }),
-  useSearchParams: () => search, usePathname: () => "/decisions", useParams: () => ({}),
+  useSearchParams: () => search, usePathname: () => "/decisions", useShellPathname: () => "/decisions", useParams: () => ({}),
 }));
 const convexReact = await import("convex/react");
 mock.module("convex/react", () => ({ ...convexReact, useQuery: () => undefined, useQueries: () => ({}), useMutation: () => async () => undefined, useConvex: () => ({ query: async () => null, mutation: async () => null }) }));
