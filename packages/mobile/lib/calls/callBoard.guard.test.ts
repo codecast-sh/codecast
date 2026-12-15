@@ -6,7 +6,8 @@ import { boardButtonRoom, callBoardRoute } from "./callBoardRoute";
 // board and Scribe all stay on native screens.
 const FILES = [
   "app/call-board.tsx",
-  "components/calls/CallBoardButton.tsx",
+  "app/call.tsx",
+  "components/calls/callMoreSheet.ts",
   "components/calls/BoardColumn.tsx",
   "components/calls/PhoneAutoScribe.tsx",
   "lib/calls/boardColumn.ts",
@@ -14,15 +15,11 @@ const FILES = [
 const WEB_OPENERS = /openWebPage|openInAppBrowser|openInBrowser|openLink\(|expo-web-browser|Linking\.openURL|codecast\.sh|https?:\/\//;
 
 describe("the call board stays native", () => {
-  test("the Board button opens the native board screen", () => {
+  test("the call screen's more sheet opens the native board screen", () => {
     expect(callBoardRoute("room-1")).toEqual({ pathname: "/call-board", params: { room: "room-1" } });
-    const button = readFileSync(`${import.meta.dir}/../../components/calls/CallBoardButton.tsx`, "utf8");
-    expect(button).toContain("router.push(callBoardRoute(room)");
-  });
-
-  test("the call screen mounts the Board button", () => {
-    const call = readFileSync(`${import.meta.dir}/../../app/call.tsx`, "utf8");
-    expect(call).toContain("<CallBoardButton phase={call.phase} roomKey={call.roomKey} />");
+    const call = readFileSync(`${import.meta.dir}/../../components/calls/callMoreSheet.ts`, "utf8");
+    expect(call).toContain("const boardRoom = boardButtonRoom(call.phase, roomKey, live);");
+    expect(call).toContain("router.push(callBoardRoute(boardRoom)");
   });
 
   test("the Board button shows only in a connected call with a live transcript", () => {
