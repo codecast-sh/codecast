@@ -107,7 +107,10 @@ export function followSessionPane<T extends { id: string; path: string; layout?:
  *  that pane, pinned or not: the gesture was made there. Moving only the
  *  window's current session left the pane on the parent, whose transcript is
  *  the fork's up to the fork point, so the next message went to the parent
- *  (Dec 15). Returns `tabs` itself when the focused pane is no session pane. */
+ *  (Dec 15). The pane keeps its own spelling, stub id and all (stubPaneSession),
+ *  so it stays a session pane with its pin: an inbox leaf would draw the
+ *  window's pointer instead. Returns `tabs` itself when the focused pane is no
+ *  session pane. */
 export function openInFocusedSessionPane<T extends { id: string; path: string; layout?: StageNode; focusedLeafId?: string }>(
   tabs: T[],
   activeTabId: string | null,
@@ -116,7 +119,7 @@ export function openInFocusedSessionPane<T extends { id: string; path: string; l
   const tab = tabs.find((t) => t.id === activeTabId);
   const shown = tab && paneSession(tab.path);
   if (!tab || !shown || shown === id || !tab.layout || !tab.focusedLeafId) return tabs;
-  const path = sessionLeafPath(id, true);
+  const path = `/conversation/${id}`;
   return tabs.map((t) => (t === tab ? { ...tab, path, layout: setLeafPath(tab.layout!, tab.focusedLeafId!, path) } : t));
 }
 
@@ -143,7 +146,15 @@ function sessionLeafPath(id: string, cached: boolean): string {
 /** A pane path's session, its `#msg-<id>` anchor allowed (lib/stage
  *  stageLeafSession, which this module cannot import: it imports the store). */
 function paneSession(path: string): string | null {
-  return directConversationId(path.split("#")[0]);
+  return directConversationId(path.split("#")[0]) ?? stubPaneSession(path);
+}
+
+/** The local stub a pane names (`/conversation/<uuid>`, a fork opened in the
+ *  pane it was made in) until rekeySessionLeaves gives it the server id. The
+ *  stage draws it only while the store holds the row; anywhere else such a
+ *  path is a page entry (lib/stage paneSessionId). */
+export function stubPaneSession(path: string): string | null {
+  return path.match(/^\/conversation\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/)?.[1] ?? null;
 }
 
 export function findBranch(root: StageNode | null | undefined, id: string): StageBranch | null {

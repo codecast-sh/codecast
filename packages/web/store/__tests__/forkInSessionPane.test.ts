@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore, type AppTab } from "../inboxStore";
-import { findLeaf } from "../stageSplit";
+import { findLeaf, holdsPin, stubPaneSession } from "../stageSplit";
 import { declareViewNav } from "../viewNav";
 import { beginLocalFork } from "../beginLocalFork";
 import { forkSessionAsAgent } from "../../lib/sessionAgentActions";
-import { directConversationId } from "../../lib/desktopHandoff";
+import { stageLeafSession } from "../../lib/stage";
 
 // A fork opens where it was made. Dec 15: Jason forked a session he was
 // reading in a split-stage pane while the window's current session was
@@ -20,14 +20,22 @@ const state = () => useInboxStore.getState();
 const activeTab = () => state().tabs.find((t) => t.id === state().activeTabId)!;
 const row = (id: string) => ({ _id: id, session_id: `s-${id}`, title: "Popover", updated_at: Date.now(), agent_type: "claude_code", message_count: 2, is_idle: true, has_pending: false });
 
-/** The session a stage leaf draws: a session pane its own, an inbox leaf its `?s=`. */
-function leafSession(path: string): string | null {
-  const direct = directConversationId(path);
-  if (direct) return direct;
+/** What a stage leaf draws, as StageSplitView and QueuePageClient decide it:
+ *  a session pane its own session (a local stub while the store holds it); an
+ *  inbox pane the window's current session while focused, else its own `?s=`. */
+function drawn(leafId: string): string | null {
+  const tab = activeTab();
+  const path = findLeaf(tab.layout!, leafId)!.path;
+  const own = stageLeafSession(path)?.sessionId;
+  if (own) return own;
+  const stub = stubPaneSession(path);
+  if (stub) return state().sessions[stub] ? stub : null;
   const [page, query] = path.split("?");
-  return page === "/inbox" ? new URLSearchParams(query ?? "").get("s") : null;
+  if (page !== "/inbox") return null;
+  return tab.focusedLeafId === leafId ? state().currentSessionId : new URLSearchParams(query ?? "").get("s");
 }
-const shownInPane = () => leafSession(findLeaf(activeTab().layout!, "pane")!.path);
+const paneLeaf = () => findLeaf(activeTab().layout!, "pane")!;
+const shownInPane = () => drawn("pane");
 
 let resolveCreate: (id: string) => void = () => {};
 function split(other: { path: string; pinned?: boolean }) {
@@ -87,16 +95,20 @@ describe("a fork made in a focused session pane opens in that pane", () => {
       expect(shownInPane()).toBe(fork.forkSessionId);
       expect(state().currentSessionId).toBe(fork.forkSessionId);
       expect(activeTab().path).toBe(findLeaf(activeTab().layout!, "pane")!.path);
-      // The other pane is untouched.
+      // It stays a session pane, and the other pane still draws what it did.
+      expect(paneLeaf().path.startsWith("/conversation/")).toBe(true);
       expect(findLeaf(activeTab().layout!, "other")!.path).toBe(other.path);
+      expect(drawn("other")).toBe(other.path.startsWith("/inbox") ? X : null);
 
       // The server create lands: the pane follows the stub to its real id.
       resolveCreate(REAL);
       await fork.ready;
       await settle();
       expect(shownInPane()).toBe(REAL);
+      expect(paneLeaf().path).toBe(`/conversation/${REAL}`);
       expect(state().currentSessionId).toBe(REAL);
-      expect(activeTab().path).toBe(findLeaf(activeTab().layout!, "pane")!.path);
+      expect(activeTab().path).toBe(paneLeaf().path);
+      expect(drawn("other")).toBe(other.path.startsWith("/inbox") ? X : null);
     });
   }
 
@@ -112,10 +124,16 @@ describe("a fork made in a focused session pane opens in that pane", () => {
 
   // A pin says what is opened from elsewhere goes beside the pane; a fork is
   // made inside it, so it still takes the pane.
-  it("a pinned session pane takes its own fork", () => {
+  it("a pinned session pane takes its own fork, and its pin holds", async () => {
     split({ path: "/priorities" });
     state().stageSetLeafPinned("pane", true);
     const fork = beginLocalFork(parent, "u2", { currentUser: state().currentUser, hasMoreAbove: false })!;
     expect(shownInPane()).toBe(fork.forkSessionId);
+    expect(holdsPin(paneLeaf())).toBe(true);
+    resolveCreate(REAL);
+    await fork.ready;
+    await settle();
+    expect(shownInPane()).toBe(REAL);
+    expect(holdsPin(paneLeaf())).toBe(true);
   });
 });
