@@ -24,6 +24,7 @@ import { requireUserOrToken } from "./lib/auth";
 import { resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
 import { nextShortId } from "./counters";
 import { enqueueConfigCommand } from "./users";
+import { stopRunOfClosed } from "./deploySendHold";
 import { normalizeRepository } from "./lib/gitRefs";
 import { personName, readableProjectFor } from "./lib/deployProjects";
 import { deployIsLive } from "@codecast/shared/contracts/causeHistory";
@@ -667,6 +668,7 @@ export const report = mutation({
     }
     await ctx.db.patch(d._id, patch);
     if (patch.status && patch.status !== d.status) await onDeployStatus(ctx, d._id);
+    if ((patch.status === "failed" || patch.status === "cancelled") && patch.status !== d.status) await stopRunOfClosed(ctx, { ...d, ...patch }, now);
     if (args.status === "live" && args.watch_days && (patch.status ?? d.status) === "live") {
       const live = patch.live_at ?? d.live_at ?? now;
       await watchFromLive(ctx, d, live, live + args.watch_days * DAY);

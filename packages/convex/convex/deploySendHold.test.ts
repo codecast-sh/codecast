@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { autoDeployTargetsCore, publish } from "./deployTargets";
-import { recordDeployMarker } from "./deploys";
+import { recordDeployMarker, report } from "./deploys";
 import { SEND_HOLD_MAX_MS } from "./deploySendHold";
 import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha } from "./deployTargets.testkit";
 
@@ -72,5 +72,20 @@ describe("one send at a time on a deploy machine", () => {
     const out = await autoDeployTargetsCore(ctx);
     expect(out.filter((o) => o.deploy)).toHaveLength(1);
     expect(out.find((o) => !o.deploy)?.why).toMatch(/is still sending on \w+'s machine$/);
+  });
+
+  // dp-5774: its run sat in Send on a machine that could not make a worktree, and closing the deploy by hand did not
+  // free production, because the run went on "sending" (Dec 15).
+  test("a deploy closed as failed by hand while its Send runs ends the run, and the next pass sends", async () => {
+    const { t, ctx } = await world();
+    const first = (await autoDeployTargetsCore(ctx)).find((o) => o.target === "production")!.deploy!;
+    // The deploy records the machine it was asked of, so a send holds only that machine until its run names its own.
+    expect(t.deploys.find((d) => d.short_id === first).device_id).toBe("ana-mac");
+    const run = inSend(t, first);
+    await pushMain(t, ctx, [{ n: 7, files: ["api/e.ts"] }], NOW - 10_000);
+    passed(t, 7);
+    await (report as any)._handler(ctx, { api_token: TOKEN, deploy: first, status: "failed", note: "ended so the next auto-send can go" });
+    expect(run).toMatchObject({ status: "failed", fail_reason: `${first} was closed as failed: ended so the next auto-send can go` });
+    expect((await autoDeployTargetsCore(ctx)).find((o) => o.target === "production")).toEqual({ target: "production", deploy: expect.any(String) });
   });
 });

@@ -4717,6 +4717,9 @@ export default defineSchema({
     // The line-deploy run that carries it through its steps (DP8): each
     // step's state is that run's station, read from the run, never copied here.
     run_id: v.optional(v.id("workflow_runs")),
+    // The machine a target's deploy was asked of (its line_deploy command's device), until its run names its own
+    // runner: a send holds only the machine it is on (deploySendHold.ts).
+    device_id: v.optional(v.string()),
     // The personal flow run whose end recorded it (lib/runDeploy.ts): one deploy per run.
     ship_run: v.optional(v.id("workflow_runs")),
     // A deploy codecast sends through its GitHub app (deploys.md DP17): queued until nothing runs or waits for the

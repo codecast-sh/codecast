@@ -123,6 +123,7 @@ export async function requestTargetDeployCore(
     action,
     ...(rollbackOf ? { rollback_of: rollbackOf } : {}),
     ...(dispatch ? { dispatch } : {}),
+    ...(!viaGithub && !args.here && t.device_id ? { device_id: t.device_id } : {}),
     created_at: now,
     updated_at: now,
   });
