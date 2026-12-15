@@ -82,6 +82,7 @@ import { SessionWatcher, type SessionEvent } from "./sessionWatcher.js";
 import { claudeProjectsDirs, redactClaudeProfileDirs } from "./claudeConfigDirs.js";
 import { postCommandResult } from "./commandResult.js";
 import { claudeProfileLaunchFor, claudeProfileModelArgs, claudeProfileModelFlag, claudeProfileProblem, claudeProfileProjectsDir, claudeProfileRefused, claudeTranscriptAt, conversationClaudeProfile, keepsProfileCopy, requestedClaudeProfile, resolveClaudeProfile, type ClaudeProfileChoice } from "./claudeProfileLaunch.js";
+import { refuseUnlaunchableProfile } from "./herdTakeProfile.js";
 import { walkFiles, walkEntryBatches, walkDirsSync, type WalkEntry, type WalkFile, type WalkOptions } from "./fsWalk.js";
 import { ensureModelInventoryFresh, pendingModelInventoryPayload, markModelInventorySent } from "./modelInventory.js";
 import { collectClaudeProviderProfileDirs, ensureClaudeProfileInventoryFresh, pendingClaudeProfileInventoryPayload, markClaudeProfileInventorySent } from "./claudeProfileInventory.js";
@@ -3216,7 +3217,11 @@ export function herdTakeDeps(transcriptPath: (sessionId: string) => string | und
       const others = stdout.split("\n").filter((name) => name && name !== tmuxSession && isCodecastCreatedTmuxName(name));
       return others.length ? `tmux server ${server} also hosts ${others.join(", ")}; stopping it would take them down` : null;
     },
+    // Before waiting for an idle agent, so a person is not made to wait only to be refused.
+    preflight: (sessionId) => refuseUnlaunchableProfile(syncServiceRef, readConversationCache()[sessionId]),
     prepareLaunch: async (sessionId) => {
+      // Before the kill too, as a resume does: a profile that cannot launch leaves the tmux copy running.
+      await refuseUnlaunchableProfile(syncServiceRef, readConversationCache()[sessionId]);
       const sessionFile = findSessionFile(sessionId);
       if (!sessionFile) throw new Error("no transcript for the session on this machine");
       const jsonlContent = readFileHeadLines(sessionFile.path);
