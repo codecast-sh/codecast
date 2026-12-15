@@ -42,7 +42,10 @@ test("handleSwitch decides placement and builds its payload with the pure helper
   expect(handleSwitch).toContain("dropClaudeProfile,");
   // ...and a refused switch gives back what it dropped, as the picker's refusal does.
   expect(handleSwitch).toContain("snapshotClaudeProfile(id)");
-  expect(between(".catch((err) => {", "toast.error(")).toContain("restoreClaudeProfile(id, priorClaudeProfile)");
+  // ...and says the refusal once: the failure toast when the bridge has, the plain reason otherwise, never the raw server text.
+  expect(handleSwitch).toContain('toastWriteError(err, "Failed to switch project")');
+  expect(handleSwitch).not.toContain('toast.error(err instanceof Error ? err.message : "Failed to switch project")');
+  expect(between(".catch((err) => {", "toastWriteError(")).toContain("priorClaudeProfile && isRefusedDispatchError(err)) restoreClaudeProfile(id, priorClaudeProfile, { profile: null, model: null })");
   expect(switcher).not.toContain("cloudPlacementFor(");
   // The workspace and seed picks are read at call time, not from the closure:
   // the shared toggle sets the flag and re-parks in the same tick.

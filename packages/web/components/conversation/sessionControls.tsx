@@ -43,7 +43,7 @@ import { createProjectFolder, useDirListing, useDirSearch } from "../../lib/fsBr
 import { CollabComposer } from "../CollabComposer";
 import { ComposerAttachButton } from "../chat/ComposerAttachButton";
 import { useInboxStore, isConvexId, convBucketMap, type BucketItem, resolveCloudStartFrom } from "../../store/inboxStore";
-import { isParkedDispatchError } from "../../store/mutativeMiddleware";
+import { isParkedDispatchError, isRefusedDispatchError } from "../../store/mutativeMiddleware";
 import { withoutUndo } from "../../store/undoStack";
 import { getLabelColor } from "../../lib/labelColors";
 import { browseProjectOrder, frequentProjectChips } from "../../lib/recentProjectPaths";
@@ -495,8 +495,8 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
       // The switch failed: putting the path back is not an undoable change.
       if (prevPath) withoutUndo(() => useInboxStore.getState().updateSessionProject(convexId!, prevPath));
       // A refused switch leaves the profile it dropped on the row too.
-      if (priorClaudeProfile) restoreClaudeProfile(id, priorClaudeProfile);
-      toast.error(err instanceof Error ? err.message : "Failed to switch project");
+      if (priorClaudeProfile && isRefusedDispatchError(err)) restoreClaudeProfile(id, priorClaudeProfile, { profile: null, model: null });
+      toastWriteError(err, "Failed to switch project");
     });
   }, [storeSession, conversation._id, convCommand, currentPath, isolatedToggle, cloudMode, cloudHost, routedMachine, machineChips, scopedDeviceId]);
 

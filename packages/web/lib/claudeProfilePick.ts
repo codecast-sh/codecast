@@ -1,21 +1,13 @@
 import { claudeProfileRowsOffered } from "@codecast/shared/contracts/claudeProfileLook";
-import { DispatchNotWiredError } from "../store/mutativeMiddleware";
+import { humanizeConvexError } from "@codecast/shared/contracts";
+import { DispatchNotWiredError, isRefusedDispatchError } from "../store/mutativeMiddleware";
+import { wasDispatchFailureReported } from "./dispatchBinding";
 import { useInboxStore, isConvexId } from "../store/inboxStore";
 import { withoutUndo } from "@platform/engine";
 
 /** What a blank session is set to start under, as the picker names it. */
 export type ClaudeProfilePick = { profile: string | null; model: string | null };
 
-/**
- * The new-session picker's Claude provider profile choice. It paints the
- * session row at once; a session that exists on the server is then
- * reconfigured (the same relaunch a model pick uses) and a stub carries it into
- * its create (createSessionFromStub). `profile: null` is the default account.
- * A refusal puts back exactly what the row held before the pick, its catalog
- * model included: the optimistic write overwrites `model` on the server too
- * (the patch rides the generic conversations rail), so restoring only the
- * profile would leave "Default + Opus" with no model.
- */
 export type ClaudeProfileBefore = ClaudeProfilePick & { rowModel: string | undefined };
 
 /** What a row holds for its profile right now: the state to put back when a write that changes it is refused. */
@@ -27,11 +19,28 @@ export function snapshotClaudeProfile(conversationId: string, fallback: ClaudePr
     : { ...fallback, rowModel: undefined };
 }
 
-/** Put a snapshot back, as no undoable change. */
-export function restoreClaudeProfile(conversationId: string, before: ClaudeProfileBefore): void {
+/**
+ * Put a snapshot back, as no undoable change, when the row still shows what the
+ * refused write painted (`shown`). A later pick that has painted since is what
+ * the server holds, and rolling back over it would leave the row saying
+ * otherwise.
+ */
+export function restoreClaudeProfile(conversationId: string, before: ClaudeProfileBefore, shown: ClaudeProfilePick): void {
+  const now = snapshotClaudeProfile(conversationId, shown);
+  if (now.profile !== shown.profile || now.model !== shown.model) return;
   withoutUndo(() => useInboxStore.getState().setConversationClaudeProfile(conversationId, before.profile, before.model, { model: before.rowModel }));
 }
 
+/**
+ * The new-session picker's Claude provider profile choice. It paints the
+ * session row at once; a session that exists on the server is then
+ * reconfigured (the same relaunch a model pick uses) and a stub carries it into
+ * its create (createSessionFromStub). `profile: null` is the default account.
+ * A refusal puts back exactly what the row held before the pick, its catalog
+ * model included: the optimistic write overwrites `model` on the server too
+ * (the patch rides the generic conversations rail), so restoring only the
+ * profile would leave "Default + Opus" with no model.
+ */
 export async function commitClaudeProfilePick(opts: {
   conversationId: string;
   prev: ClaudeProfilePick;
@@ -40,21 +49,34 @@ export async function commitClaudeProfilePick(opts: {
 }): Promise<void> {
   const { conversationId, prev, next, notify } = opts;
   const store = useInboxStore.getState();
-  const before = snapshotClaudeProfile(conversationId, prev);
+  // Overlapping picks share one baseline, the last state the server accepted: a refused pick goes back to it,
+  // not to the paint of a pick that was itself refused (or is still in flight).
+  const flight = inflight.get(conversationId) ?? { baseline: snapshotClaudeProfile(conversationId, prev), count: 0, latest: 0 };
+  inflight.set(conversationId, flight);
+  flight.count++;
+  const mine = ++flight.latest; // by order, not by value: the same pick twice is two picks
   store.setConversationClaudeProfile(conversationId, next.profile, next.model);
-  if (!isConvexId(conversationId)) return;
+  const painted = snapshotClaudeProfile(conversationId, next);
   try {
+    if (!isConvexId(conversationId)) return;
     await store.convCommand(conversationId, "reconfigureSession", {
       claude_profile: next.profile,
       model: next.profile ? next.model ?? "default" : "default",
     });
+    flight.baseline = painted;
   } catch (err) {
-    // A write parked for the outbox will apply on its own: keep the choice.
-    if (err instanceof DispatchNotWiredError && err.parked) return;
-    restoreClaudeProfile(conversationId, before);
-    notify(err instanceof Error ? err.message : "Failed to switch profile");
+    // A write parked or still being retried will apply on its own: keep the choice.
+    if (!isRefusedDispatchError(err)) return;
+    // Only the newest pick puts the row back: an older refusal is already painted over by a pick the server holds or is still weighing.
+    if (flight.latest === mine) restoreClaudeProfile(conversationId, flight.baseline, next);
+    // The failure toast says it once, in plain words, when the dispatch bridge has already; the engine's own text never reaches a person.
+    if (!wasDispatchFailureReported(err)) notify(err instanceof DispatchNotWiredError ? "Failed to switch profile" : humanizeConvexError(err, "Failed to switch profile"));
+  } finally {
+    if (--flight.count === 0) inflight.delete(conversationId);
   }
 }
+
+const inflight = new Map<string, { baseline: ClaudeProfileBefore; count: number; latest: number }>();
 
 /**
  * What a machine's profile rows branch on, as one short string: the report's
