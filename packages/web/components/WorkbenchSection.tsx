@@ -1,12 +1,13 @@
-import { useCallback, useMemo, useState } from "react";
+import { Fragment, useCallback, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { LayoutDashboard, Users, UserMinus, RefreshCw } from "lucide-react";
+import { LayoutDashboard, Users, UserMinus, RefreshCw, Copy } from "lucide-react";
 import { toast } from "sonner";
 import { useInboxStore, type SavedViewRow } from "../store/inboxStore";
 import { chipFilterOf, matchesWorkbench, type WorkbenchSnapshot } from "../store/workbench";
 import { switchToWorkbench, sortedWorkbenches, reorderedWorkbenchKeys } from "../lib/workbenchSwitch";
 import { KeyCap } from "./KeyboardShortcutsHelp";
 import { getShortcutsForAction, formatShortcutParts, useKeyBindingsVersion, type ShortcutAction } from "../shortcuts";
+import { useT } from "../hooks/useI18n";
 
 // Saved layouts (store/workbench.ts): the whole chrome arrangement as a named,
 // one-click switch. Nothing ships by default — every row here is one the user
@@ -20,6 +21,38 @@ function keyHint(action: ShortcutAction): string[] | null {
   return defs.length ? formatShortcutParts(defs[0]) : null;
 }
 
+/** The one naming box the rail uses: saving a new layout, renaming one, and
+ *  naming a copy. It opens with its text selected and reports once: the
+ *  trimmed name on Enter or blur, null on Escape. */
+function LayoutNameInput({ initial = "", placeholder, onDone }: {
+  initial?: string;
+  placeholder?: string;
+  onDone: (name: string | null) => void;
+}) {
+  const [value, setValue] = useState(initial);
+  const done = useRef(false);
+  const finish = (name: string | null) => {
+    if (done.current) return;
+    done.current = true;
+    onDone(name);
+  };
+  return (
+    <input
+      autoFocus
+      value={value}
+      onFocus={(e) => e.currentTarget.select()}
+      onChange={(e) => setValue(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") finish(value.trim());
+        if (e.key === "Escape") finish(null);
+      }}
+      onBlur={() => finish(value.trim())}
+      placeholder={placeholder}
+      className="w-full min-w-0 bg-sol-bg-alt border border-sol-border rounded px-2 py-0.5 text-[13px] text-sol-text placeholder:text-sol-text-dim focus:outline-none focus:border-sol-cyan"
+    />
+  );
+}
+
 export function WorkbenchSection({
   isNarrow,
   onMobileClose,
@@ -28,6 +61,7 @@ export function WorkbenchSection({
   onMobileClose?: () => void;
 }) {
   useKeyBindingsVersion();
+  const t = useT();
   const router = useRouter();
   const pathname = usePathname();
   const workspace = useInboxStore((s) => s.workspace);
@@ -78,6 +112,11 @@ export function WorkbenchSection({
   }, [saved, activeId, workspace, zen, liveFilter, buckets]);
 
   const [naming, setNaming] = useState(false);
+  // The row whose name is being edited, and the row a copy is being named
+  // under. A copy is made when its name is settled, so the create carries
+  // the name and there is no rename racing the server's first echo.
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [copyingId, setCopyingId] = useState<string | null>(null);
   // Drag a layout onto another to move it there: before the row when the
   // pointer is above its middle, after it otherwise.
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -91,7 +130,6 @@ export function WorkbenchSection({
     const next = reorderedWorkbenchKeys(st.savedViews ?? {}, st.clientState.ui?.layout_order, draggedId, targetId, after);
     if (next) st.updateClientUI({ layout_order: next });
   }, []);
-  const [name, setName] = useState("");
 
   const apply = useCallback(
     (v: SavedViewRow) => {
@@ -101,14 +139,29 @@ export function WorkbenchSection({
     [router, pathname, onMobileClose],
   );
 
-  const commitSave = useCallback(() => {
-    const trimmed = name.trim();
+  const commitSave = useCallback((trimmed: string | null) => {
     setNaming(false);
-    setName("");
     if (!trimmed) return;
     saveWorkbench(trimmed, pathname ?? undefined);
     toast.success(`Saved the current layout as "${trimmed}"`);
-  }, [name, pathname, saveWorkbench]);
+  }, [pathname, saveWorkbench]);
+
+  const commitRename = useCallback((v: SavedViewRow, trimmed: string | null) => {
+    setRenamingId(null);
+    if (trimmed && trimmed !== v.name) updateSavedView(v._id, { name: trimmed });
+  }, [updateSavedView]);
+
+  // The copy lands just below its original and is yours alone, even when the
+  // original is a teammate's shared layout. Escape keeps the suggested name,
+  // the way a duplicate in Finder does: the duplicate was the ask.
+  const commitCopy = useCallback((v: SavedViewRow, typed: string | null, suggested: string) => {
+    setCopyingId(null);
+    const st = useInboxStore.getState();
+    const { client_key } = st.createSavedView({ name: typed || suggested, page: "workspace", prefs: structuredClone(v.prefs ?? {}) });
+    const now = useInboxStore.getState();
+    const next = reorderedWorkbenchKeys(now.savedViews ?? {}, now.clientState.ui?.layout_order, `temp_view_${client_key}`, v._id, true);
+    if (next) now.updateClientUI({ layout_order: next });
+  }, []);
 
   const update = useCallback(
     (v: SavedViewRow) => {
@@ -153,11 +206,13 @@ export function WorkbenchSection({
           const hint = i < 9 ? keyHint(`workbench.${i + 1}` as ShortcutAction) : null;
           const mine = v.is_mine !== false;
           const showUpdateAlways = active && activeIsDirty && mine;
+          const renaming = renamingId === v._id;
+          const copyName = `${v.name} copy`;
           return (
+            <Fragment key={v._id}>
             <div
-              key={v._id}
               data-layout-row={v._id}
-              draggable
+              draggable={!renaming}
               onDragStart={(e) => {
                 e.dataTransfer.setData("codecast/layout-id", v._id);
                 e.dataTransfer.effectAllowed = "move";
@@ -188,10 +243,17 @@ export function WorkbenchSection({
                   : "text-sol-text-muted border-transparent hover:text-sol-text hover:bg-sol-bg-highlight/60"
               }`}
             >
+              {renaming ? (
+                <div className="flex-1 flex items-center gap-2.5 px-4 py-1 min-w-0">
+                  <LayoutDashboard className="w-3.5 h-3.5 flex-shrink-0" />
+                  <LayoutNameInput initial={v.name} onDone={(n) => commitRename(v, n)} />
+                </div>
+              ) : (
               <button
                 onClick={() => apply(v)}
+                onDoubleClick={mine ? () => setRenamingId(v._id) : undefined}
                 className="flex-1 flex items-center gap-2.5 px-4 py-1.5 min-w-0 text-left"
-                title={`Switch to "${v.name}" (drag to reorder)`}
+                title={mine ? t("Switch to \"{name}\" (double-click to rename, drag to reorder)", { name: v.name }) : t("Switch to \"{name}\" (drag to reorder)", { name: v.name })}
                 aria-current={active ? "true" : undefined}
               >
                 <LayoutDashboard className="w-3.5 h-3.5 flex-shrink-0" />
@@ -202,9 +264,10 @@ export function WorkbenchSection({
                   </span>
                 )}
               </button>
+              )}
               {/* Update is THE adjust gesture — pinned visible the moment the
                   active layout drifts from what this row has saved. */}
-              {showUpdateAlways && (
+              {showUpdateAlways && !renaming && (
                 <button
                   onClick={() => update(v)}
                   className="p-1 mr-1 rounded text-sol-cyan hover:text-sol-text flex-shrink-0"
@@ -213,64 +276,74 @@ export function WorkbenchSection({
                   <RefreshCw className="w-3 h-3" />
                 </button>
               )}
-              {mine && !showUpdateAlways && (
+              {!renaming && (
                 <span className="hidden group-hover/wb:flex items-center flex-shrink-0 mr-1">
+                  {mine && !showUpdateAlways && (
+                    <button
+                      onClick={() => update(v)}
+                      className="p-1 rounded text-sol-text-dim hover:text-sol-text flex-shrink-0"
+                      title="Update to the current layout"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                    </button>
+                  )}
                   <button
-                    onClick={() => update(v)}
+                    onClick={() => setCopyingId(v._id)}
                     className="p-1 rounded text-sol-text-dim hover:text-sol-text flex-shrink-0"
-                    title="Update to the current layout"
+                    title={t("Duplicate")}
+                    aria-label={t("Duplicate")}
                   >
-                    <RefreshCw className="w-3 h-3" />
+                    <Copy className="w-3 h-3" />
                   </button>
-                  <button
-                    onClick={() => {
-                      if (!activeTeamId && !v.shared) {
-                        toast.error("Pick a team first", { description: "A shared layout needs a team to share with." });
-                        return;
-                      }
-                      updateSavedView(v._id, { shared: !v.shared, team_id: v.team_id ?? activeTeamId });
-                      toast.success(v.shared ? `"${v.name}" is private again` : `"${v.name}" shared with your team`);
-                    }}
-                    className="p-1 rounded text-sol-text-dim hover:text-sol-text flex-shrink-0"
-                    title={v.shared ? "Stop sharing with your team" : "Share with your team"}
-                  >
-                    {v.shared ? <UserMinus className="w-3 h-3" /> : <Users className="w-3 h-3" />}
-                  </button>
-                  <button
-                    onClick={() => deleteSavedView(v._id)}
-                    className="p-1 rounded text-sol-text-dim hover:text-sol-text flex-shrink-0"
-                    title="Remove saved layout"
-                  >
-                    <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                    </svg>
-                  </button>
+                  {mine && (
+                    <>
+                      <button
+                        onClick={() => {
+                          if (!activeTeamId && !v.shared) {
+                            toast.error("Pick a team first", { description: "A shared layout needs a team to share with." });
+                            return;
+                          }
+                          updateSavedView(v._id, { shared: !v.shared, team_id: v.team_id ?? activeTeamId });
+                          toast.success(v.shared ? `"${v.name}" is private again` : `"${v.name}" shared with your team`);
+                        }}
+                        className="p-1 rounded text-sol-text-dim hover:text-sol-text flex-shrink-0"
+                        title={v.shared ? "Stop sharing with your team" : "Share with your team"}
+                      >
+                        {v.shared ? <UserMinus className="w-3 h-3" /> : <Users className="w-3 h-3" />}
+                      </button>
+                      <button
+                        onClick={() => deleteSavedView(v._id)}
+                        className="p-1 rounded text-sol-text-dim hover:text-sol-text flex-shrink-0"
+                        title="Remove saved layout"
+                      >
+                        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                      </button>
+                    </>
+                  )}
                 </span>
               )}
-              {hint && (
-                <span className={`flex items-center gap-0.5 mr-2 flex-shrink-0 ${mine && !showUpdateAlways ? "group-hover/wb:hidden" : ""}`}>
+              {hint && !renaming && (
+                <span className="flex items-center gap-0.5 mr-2 flex-shrink-0 group-hover/wb:hidden">
                   {hint.map((part, j) => (
                     <KeyCap key={j} size="xs">{part}</KeyCap>
                   ))}
                 </span>
               )}
             </div>
+            {copyingId === v._id && (
+              <div className="flex items-center gap-2.5 px-4 py-1 border-l-2 border-transparent text-sol-text-muted">
+                <LayoutDashboard className="w-3.5 h-3.5 flex-shrink-0" />
+                <LayoutNameInput initial={copyName} onDone={(n) => commitCopy(v, n, copyName)} />
+              </div>
+            )}
+            </Fragment>
           );
         })}
         {naming && (
           <div className="px-4 py-1">
-            <input
-              autoFocus
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") commitSave();
-                if (e.key === "Escape") { setNaming(false); setName(""); }
-              }}
-              onBlur={commitSave}
-              placeholder="Name this layout…"
-              className="w-full bg-sol-bg-alt border border-sol-border rounded px-2 py-1 text-[13px] text-sol-text placeholder:text-sol-text-dim focus:outline-none focus:border-sol-cyan"
-            />
+            <LayoutNameInput placeholder="Name this layout…" onDone={commitSave} />
           </div>
         )}
       </div>
