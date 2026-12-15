@@ -24,6 +24,15 @@ export type BlogPost = {
 
 export const ALL_POSTS: BlogPost[] = [
   {
+    slug: "start-an-agent-on-a-task",
+    title: "Start an agent on a task in one click",
+    dek: "Agents file follow-up tasks at the end of a session, and each one now has a Start button on its page and on its hover card. One press starts a session on the task with your usual agent, or resumes the session that already worked it, and the page stays where it is.",
+    author: "the codecast team",
+    date: "2026-12-14",
+    readingMinutes: 4,
+    cover: { src: "/blog/start-an-agent-on-a-task/hover-card.png", alt: "The hover card of a Codecast task, Find which of 6 commits broke main, with a Start button beside Open task" },
+  },
+  {
     slug: "start-a-session-from-your-screen",
     title: "Start a session from a screenshot or a screen recording",
     dek: "On the Mac desktop app, one shortcut frames part of your screen and opens a new session with the picture attached. And a screen recording can now go into a new session's composer before the session exists, so the agent gets your words with a frame of your screen at each line.",
