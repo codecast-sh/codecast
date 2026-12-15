@@ -132,7 +132,7 @@ function DoneTimeline({ done, line }: { done: readonly ItemLine[]; line: (item: 
   const t = useMemo(() => itemsTimeline(done, now), [done, now]);
   const newest = t.days[0]?.entries[0]?.item;
   return (
-    <section data-items-done-list data-items-timeline aria-label="Completed" className="mt-5">
+    <section data-items-done-list data-items-timeline aria-label="History" className="mt-5">
       <TimelineHeader timeline={t} layout="wide" />
       <div className="relative pt-3">
         <TimelineSpine layout="wide" />
