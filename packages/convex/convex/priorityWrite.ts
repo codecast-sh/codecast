@@ -2,7 +2,7 @@
 // mutations: each marks its field set by the person, so the pass never
 // overrides it. No Convex functions here.
 
-import { heldSetBy, lastPriorityKey, placePriority } from "@codecast/shared/contracts/priorities";
+import { heldSetBy, isOpenPriority, lastPriorityKey, placePriority } from "@codecast/shared/contracts/priorities";
 import { readerFor } from "./lib/priorityAccess";
 import { moveCorrections } from "./priorityPassRun";
 import { moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
@@ -70,8 +70,8 @@ export async function doRetitle(ctx: Ctx, viewer: Id<"users">, shortId: string, 
   return echo(ctx, viewer, p._id);
 }
 
-/** Leaving the ranking ends both places, the person's and the pass's. */
-const UNRANKED = { person_pos: undefined, ai_rank: undefined };
+/** Leaving the ranking ends both places, the person's and the pass's; it ends evaluating too, and with it the next check. */
+const UNRANKED = { person_pos: undefined, ai_rank: undefined, check_at: undefined };
 
 /**
  * Stash (set aside) leaves the ranking. Restore brings a stashed, quiet,
@@ -89,8 +89,8 @@ export async function doSetAside(ctx: Ctx, viewer: Id<"users">, shortId: string,
     await cancelNextLooks(ctx, p);
     return echo(ctx, viewer, p._id);
   }
-  if (p.status === "active") {
-    if (p.snoozed_until == null) return { error: `${p.short_id} is already active` };
+  if (isOpenPriority(p)) {
+    if (p.snoozed_until == null) return { error: `${p.short_id} is already ${p.status}` };
     await ctx.db.patch(p._id, { snoozed_until: undefined, updated_at: now });
     // A snooze that already ran out woke it then.
     if (p.snoozed_until > now) await wakeOnRestore(ctx, p._id, "woke from its snooze");
@@ -138,6 +138,23 @@ export async function doPriorityDone(ctx: Ctx, viewer: Id<"users">, shortId: str
       abandoned: abandon || undefined, snoozed_until: undefined, ...UNRANKED, updated_at: now,
     });
   }
+  return echo(ctx, viewer, p._id);
+}
+
+/**
+ * Its session sets when it next checks an evaluating priority's done condition
+ * (`cast priorities check <id> --at <when>`): `check_at` holds the time, and
+ * the check's wake is scheduled then (prioritySessions wakeForCheck). Setting
+ * it again replaces the time, which turns an earlier scheduled wake into a
+ * no-op, as leaving evaluating (done, back to active) does.
+ */
+export async function doCheck(ctx: Ctx & { scheduler: any }, viewer: Id<"users">, shortId: string, at: number): Promise<Result<PriorityRow>> {
+  const p = await owned(ctx, viewer, shortId);
+  if ("error" in p) return p;
+  if (p.status !== "evaluating") return { error: `${p.short_id} is ${p.status.replace("_", " ")}; only an evaluating priority has a check to set` };
+  if (!Number.isFinite(at) || at <= Date.now()) return { error: "a check is set for a time in the future" };
+  await ctx.db.patch(p._id, { check_at: at, updated_at: Date.now() });
+  await ctx.scheduler.runAt(at, internal.prioritySessions.wakeForCheck, { priority_id: p._id, check_at: at });
   return echo(ctx, viewer, p._id);
 }
 

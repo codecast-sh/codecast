@@ -18,7 +18,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { PriorityCardGroup, PriorityChange } from "@codecast/shared/contracts/priorityCard";
 import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
 import { runModelCall } from "./modelCalls";
-import { activeGroup } from "./lib/priorityGroup";
+import { activeGroup, openGroup } from "./lib/priorityGroup";
 import { inRollout } from "./lib/prioritySessionGate";
 import { passOn } from "./lib/priorityPassSchedule";
 import { sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
@@ -132,7 +132,8 @@ export const listenInputs = internalQuery({
       .slice(0, LISTENER_LINES)
       .map((s) => ({ id: `${callId}:${s.seq}`, speaker: nameOf(s) || "Someone", mine: isMine(s), text: s.text.trim() }));
     if (!lines.length) return { on: false, reason: "the call has no lines" };
-    const group = await activeGroup(ctx, args.user_id, workspace);
+    // Routing reads every open priority: an evaluating one still takes what a call says about it, unranked.
+    const group = await openGroup(ctx, args.user_id, workspace);
     const standing = new Map<string, string | undefined>();
     for (const p of group) {
       const conv: Doc<"conversations"> | null = p.session_id ? await ctx.db.get(p.session_id) : null;
