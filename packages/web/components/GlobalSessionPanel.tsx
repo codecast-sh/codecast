@@ -3442,7 +3442,7 @@ function SessionListPanelImpl({
           </div>
         )}
         {flatView ? (
-          renderSection(t("All"), flatShown, "text-sol-cyan", undefined, true, { reorderable: viewMode === "time" })
+          renderSection(t("All"), flatShown, "text-sol-cyan", undefined, true, { key: "all", reorderable: viewMode === "time" })
         ) : viewMode === "bucket" && bucketView ? (
         <>
         {bucketView.labelGroups.map(({ bucket, items }) => (
@@ -3649,7 +3649,7 @@ function SessionListPanelImpl({
           priorityPlaceOf={priorityPlaceOf ?? undefined}
           arrange={arranged}
         />
-        {renderSection(t("Pinned"), statusPinned, "text-sol-magenta", undefined, undefined, { floor: true, count: countOf(statusPinned, pinned, "pinned") })}
+        {renderSection(t("Pinned"), statusPinned, "text-sol-magenta", undefined, undefined, { key: "pinned", floor: true, count: countOf(statusPinned, pinned, "pinned") })}
         {renderSection(t("New"), statusNew, "text-sol-blue", undefined, undefined, { key: "new", floor: true, count: countOf(statusNew, newSessions, "newSessions") })}
         {/* Needs You, Done and Dormant take a dragged card: the drop is the
             user's rest verdict (setSessionRest), the same stamp the context
@@ -3673,8 +3673,8 @@ function SessionListPanelImpl({
         {/* Sections read top-down as "who acts next": you (Questions, Needs
             Input, Done to review), the agent right now (Working), then a
             machine event (Dormant). Nothing below Dormant is anyone's move. */}
-        {renderSection(t("Done"), statusDone, "text-sol-cyan", undefined, undefined, { floor: true, count: countOf(statusDone, done, "done"), onDropSession: dropSessionOnRest.done })}
-        {renderSection(t("Working"), railWorking, "text-sol-green", "working", undefined, { floor: true, count: plus(countOf(statusWorking, working, "working"), movedWeight(dormantSplit.working)) })}
+        {renderSection(t("Done"), statusDone, "text-sol-cyan", undefined, undefined, { key: "done", floor: true, count: countOf(statusDone, done, "done"), onDropSession: dropSessionOnRest.done })}
+        {renderSection(t("Working"), railWorking, "text-sol-green", "working", undefined, { key: "working", floor: true, count: plus(countOf(statusWorking, working, "working"), movedWeight(dormantSplit.working)) })}
         <div className="inbox-compact" data-dormant-section>{/* Shipping and Sleeping: one quiet compact line per session, whatever the layout. */}
           <div data-sv-rail>
             {renderSection(t("Shipping"), railShipping, "text-sol-text-muted", "shipping", undefined, { key: "shipping", floor: true, count: countOf(statusDormant, dormant, "dormant") === undefined ? undefined : movedWeight(dormantSplit.shipping) })}
