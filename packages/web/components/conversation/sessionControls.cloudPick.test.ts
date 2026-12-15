@@ -37,6 +37,9 @@ test("handleSwitch decides placement and builds its payload with the pure helper
   // inputs and outputs; the composer only feeds them.
   expect(handleSwitch).toContain("cloudParkNeeded({ target, locals, path: trimmed })");
   expect(handleSwitch).toContain("switchReconfigureArgs({");
+  // A profile the target machine lacks is left (and the row's stamp with it), not sent to be refused.
+  expect(handleSwitch).toContain("machineSwitchDropsClaudeProfile(");
+  expect(handleSwitch).toContain("dropClaudeProfile,");
   expect(switcher).not.toContain("cloudPlacementFor(");
   // The workspace and seed picks are read at call time, not from the closure:
   // the shared toggle sets the flag and re-parks in the same tick.

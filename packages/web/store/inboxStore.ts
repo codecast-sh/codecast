@@ -8915,13 +8915,16 @@ function pendingLaunchReconfigure(row: any): Record<string, any> | null {
   const requested = row?._launchSnapshot as SessionLaunchSnapshot | undefined;
   if (!requested) return null;
   const latest = launchSnapshotFromRow(row);
+  // The profile counts only on a machine that can start it (what the picker shows); the server refuses the whole reconcile otherwise.
+  const leftProfile = !!latest.claude_profile && !launchClaudeProfilePick(useInboxStore.getState().machineRoster.find((d: any) => d.device_id === (row.target_device_id ?? row.owner_device_id)) as any, latest.claude_profile, row.claude_profile_model).profile;
+  if (leftProfile) { latest.claude_profile = undefined; latest.model = undefined; }
   if (launchSnapshotsEqual(requested, latest)) return null;
   const agentType = latest.agent_type || requested.agent_type || "claude_code";
   // A profile's model is the provider's id; leaving a profile sends null so the server drops it.
   const model = latest.claude_profile ? (latest.model ?? "default") : modelOptionKey(latest.model ?? undefined, agentType);
   return {
     agent_type: agentType,
-    ...(latest.claude_profile || requested.claude_profile ? { claude_profile: latest.claude_profile ?? null } : {}),
+    ...(latest.claude_profile || requested.claude_profile || leftProfile ? { claude_profile: latest.claude_profile ?? null } : {}),
     ...(latest.project_path !== undefined ? { project_path: latest.project_path } : {}),
     ...(latest.git_root !== undefined ? { git_root: latest.git_root } : {}),
     // Explicit defaults clear a launch pin that was selected when the parked
@@ -9148,6 +9151,8 @@ function scheduleResolvedSessionContinuations(
         // parked, its frozen outbox args are stale. Reconfigure the still-blank
         // real session before releasing any first-message waiter.
         if (launchReconfigure) {
+          // A profile left behind because the machine lacks it is cleared on the row too.
+          if (launchReconfigure.claude_profile === null) useInboxStore.getState().setConversationClaudeProfile(convexId, null);
           try {
             await useInboxStore.getState().convCommand(
               convexId,

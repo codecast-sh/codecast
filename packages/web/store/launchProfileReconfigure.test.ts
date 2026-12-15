@@ -19,10 +19,16 @@ function fakeDispatch() {
   return calls;
 }
 
+const ROSTER = [
+  { device_id: "laptop", claude_profiles: { hash: "a", collected_at: 1, can_launch: true, profiles: [{ id: "claude-go", models: [{ id: "glm-5.4", aliases: [] }] }] } },
+  { device_id: "desktop" },
+];
+
 /** A parked stub holding `snapshot` (what its create carried) and `row` (what is on it now), then the create landing. */
 async function land(stubId: string, snapshot: Record<string, unknown>, row: Record<string, unknown>) {
   const calls = fakeDispatch();
   useInboxStore.setState({
+    machineRoster: ROSTER,
     sessions: { [stubId]: { _id: stubId, session_id: stubId, title: "New session", ...BASE, message_count: 0, is_idle: true, has_pending: false, updated_at: Date.now(), ...row, _launchSnapshot: { ...BASE, ...snapshot } } as any },
     conversations: {},
     pendingMessages: {},
@@ -39,12 +45,12 @@ describe("the parked create's launch reconfigure with a claude profile", () => {
   });
 
   it("sends the profile and the provider's model id picked after the create was parked", async () => {
-    const args = await land("parkedprofilepickaaaaaa", {}, { claude_profile: "claude-go", model: "glm-5.4", claude_profile_model: "glm-5.4" });
+    const args = await land("parkedprofilepickaaaaaa", {}, { claude_profile: "claude-go", model: "glm-5.4", claude_profile_model: "glm-5.4", target_device_id: "laptop" });
     expect(args).toMatchObject({ agent_type: "claude_code", claude_profile: "claude-go", model: "glm-5.4" });
   });
 
   it("a profile with no model of its own asks for the profile's default", async () => {
-    const args = await land("parkedprofiledefaultaa", {}, { claude_profile: "claude-go" });
+    const args = await land("parkedprofiledefaultaa", {}, { claude_profile: "claude-go", target_device_id: "laptop" });
     expect(args).toMatchObject({ claude_profile: "claude-go", model: "default" });
   });
 
@@ -57,5 +63,11 @@ describe("the parked create's launch reconfigure with a claude profile", () => {
   it("a stub with no profile before or after sends no profile field at all", async () => {
     const args = await land("parkedprofilenoneaaaaa", {}, { model: "claude-sonnet" });
     expect(args).not.toHaveProperty("claude_profile");
+  });
+
+  it("a profile the stamped machine lacks is left, so the reconcile is not refused whole, and the row says Default", async () => {
+    const args = await land("parkedprofilelacksaaaa", {}, { claude_profile: "claude-go", model: "glm-5.4", claude_profile_model: "glm-5.4", target_device_id: "desktop", effort: "high" });
+    expect(args).toMatchObject({ claude_profile: null, model: "default", effort: "high" });
+    expect(useInboxStore.getState().sessions[REAL_ID]?.claude_profile).toBeUndefined();
   });
 });

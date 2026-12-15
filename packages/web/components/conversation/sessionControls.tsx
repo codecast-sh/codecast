@@ -54,7 +54,7 @@ import { MachineChips } from "../MachineChips";
 import { SharedWithMark } from "../ProjectPathPicker";
 import { ModeSwitch, SessionModeToggles, SessionPlacementMenu, type SessionModeTogglesProps, type SessionPlacement } from "../SessionModeToggles";
 import { pathOnMyMachines, projectOfPath, repoName, resolveMachineSelection, initialMachinePick } from "../../lib/machinePicker";
-import { cloudHostOf, cloudParkNeeded, cloudToggleAvailable, defaultSessionMachineId, isCloudHost, machineLacksProject, machineSelectionAfterCloudToggle, machineSelectionAfterPick, projectPathOnPick, routeProjectPick, switchReconfigureArgs, type SessionMachine } from "../../lib/sessionMachines";
+import { cloudHostOf, cloudParkNeeded, cloudToggleAvailable, defaultSessionMachineId, isCloudHost, machineLacksProject, machineSelectionAfterCloudToggle, machineSelectionAfterPick, projectPathOnPick, routeProjectPick, switchReconfigureArgs, machineSwitchDropsClaudeProfile, type SessionMachine } from "../../lib/sessionMachines";
 import { useSessionMachines } from "../../hooks/useSessionMachines";
 import { useLocalDeviceId } from "../../hooks/useLocalDeviceId";
 import type { ConversationData, NewSessionAgentControls, PickerHandle, RecentProject } from "./types";
@@ -476,7 +476,11 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     // Read at call time, not from the closure: the shared toggle (and the
     // start-from pick) set the flag and re-park in the same tick.
     const cloudShared = useInboxStore.getState().cloudSharedCheckout;
+    // A profile the target machine lacks is left, as the picker already shows: the server refuses the switch otherwise.
+    const dropClaudeProfile = machineSwitchDropsClaudeProfile(storeSession as any, cloudPark ? target : targetDeviceId ? machineChips.find((d) => d.device_id === targetDeviceId) : undefined) && !!targetDeviceId;
+    if (dropClaudeProfile) store.setConversationClaudeProfile(id, null);
     convCommand(convexId, "reconfigureSession", switchReconfigureArgs({
+      dropClaudeProfile,
       machineOnly,
       path: trimmed,
       cloudPark,
