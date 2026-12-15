@@ -405,17 +405,6 @@ describe("call items a priority takes up", () => {
   });
 });
 
-describe("passReadTo", () => {
-  test("how far each named person's pass has read in a workspace the viewer holds; nobody without a pass, nothing for a workspace they do not hold", async () => {
-    const w = await world();
-    await w.t.run((ctx) => ctx.db.insert("priority_pass_runs", { user_id: w.ben, workspace: w.team, started_at: 500, finished_at: 600, status: "ok", cursor_at: 400, model: "m", counts: { created: 0, updated: 0, merged: 0, mapped_sessions: 0 } }));
-    const ana = w.t.withIdentity({ subject: `${w.ana}|s` });
-    expect(await ana.query((api as any).priorities.passReadTo, { workspace: w.team, user_ids: [w.ana, w.ben, "guest-1"] })).toEqual({ [String(w.ben)]: 400 });
-    const carl = w.t.withIdentity({ subject: `${w.carl}|s` });
-    expect(await carl.query((api as any).priorities.passReadTo, { workspace: w.team, user_ids: [w.ben] })).toEqual({});
-  });
-});
-
 describe("what a pass may read, and how far", () => {
   test("a session filed under a team whose data may not go to the model vendor is never read, in either workspace", async () => {
     const w = await world();

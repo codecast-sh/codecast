@@ -13,6 +13,7 @@ import { listMeta, prioritySig, withLiveRanks, type PriorityListMeta, type Prior
 import { priorityWrites } from "../lib/priorityWrites";
 import { livePlansSig, liveTasksSig } from "../lib/priorityLive";
 import { withHomeItems, type PriorityDetailRow } from "../lib/priorityDetail";
+import type { CallsWaiting } from "../lib/calls/followThrough";
 import { DEFAULT_GROUP_BY, type GroupBy } from "../lib/prioritySections";
 import {
   DEFAULT_FILTERS, DEFAULT_SORT, FILTER_PARAMS, filterParams, namesFilters, parseFilterParams, rememberedFilters, storedFilters, storedSort,
@@ -56,15 +57,15 @@ export function usePriorityListMeta(): PriorityListMeta {
   return listMeta(data as PriorityListMeta | null | undefined);
 }
 
-const NO_READ_TO: Record<string, number> = {};
+const NO_WAITING: CallsWaiting = {};
 
-/** How far each named person's priorities pass has read in a workspace (priorities.passReadTo), by user id: the calls board marks a call still being allocated on their list. It only enriches the board. */
-export function usePassReadTo(workspace: string | null, userIds: string[]): Record<string, number> {
+/** Which people each named call of a workspace is still on its way to (priorities.callsWaiting): the calls board's "Allocating priorities". It only enriches the board. */
+export function useCallsWaiting(workspace: string | null, callIds: string[]): CallsWaiting {
   const settled = useServerAuthSettled();
-  const key = [...new Set(userIds)].sort().join(",");
-  const args = useMemo(() => (settled && workspace && key ? { workspace, user_ids: key.split(",") } : "skip"), [settled, workspace, key]);
-  const { data } = useQueryNoThrow(api.priorities.passReadTo, args, { remember: true });
-  return (data as Record<string, number> | null | undefined) ?? NO_READ_TO;
+  const key = [...new Set(callIds)].sort().join(",");
+  const args = useMemo(() => (settled && workspace && key ? { workspace, transcript_ids: key.split(",") } : "skip"), [settled, workspace, key]);
+  const { data } = useQueryNoThrow(api.priorities.callsWaiting, args, { remember: true });
+  return (data as CallsWaiting | null | undefined) ?? NO_WAITING;
 }
 
 /** Every workspace the viewer holds: each of their teams, and their own. */
