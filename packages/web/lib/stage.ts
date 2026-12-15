@@ -294,10 +294,11 @@ export function stageRepointLeaves(to: (path: string) => string | null) {
 
 /** Lay the active tab's stage out as a layout saved it (store/workbench
  *  captureStage): a split, each pane's page, place, width and pin; or null,
- *  one pane, which keeps the focused one. A pane that sits where the saved one
- *  does, on the same page, keeps its id and address, so it neither remounts
- *  nor loses the conversation it shows. Focus stays on the page it was on
- *  when the new stage still has it. */
+ *  one pane, which keeps the focused one. A live pane in the saved one's place
+ *  keeps its id and what it shows, so it neither remounts nor loses its
+ *  conversation; the inbox and a session pane are one place, drawn as the
+ *  layout saved it. Focus stays on the place it was on when the new stage
+ *  still has it. */
 export function stageRestore(saved: StageNode | null) {
   const st = useInboxStore.getState();
   const tab = activeTab();
@@ -315,21 +316,30 @@ export function stageRestore(saved: StageNode | null) {
   // live one has the same shape at the same place.
   const live: StageNode = tab.layout ?? { type: "leaf", id: seedLeafId(tab.id), path: tab.path };
   const pool = leavesOf(live);
+  // The inbox and a session pane are one place: whichever conversation is open
+  // there is the moment's, not the layout's, so the live one stays, shown the
+  // way the layout saved that place (the inbox list, or the session pane).
+  const placeOf = (path: string) => (isInboxRoute(pathnameOf(path)) || stageLeafSession(path) ? "/inbox" : pathnameOf(path));
+  const inSavedSpelling = (savedPath: string, livePath: string) => {
+    if (stageLeafSession(savedPath)) return panePath(livePath);
+    const sid = stageLeafSession(livePath)?.sessionId;
+    return sid && isInboxRoute(pathnameOf(savedPath)) ? `/inbox?s=${sid}` : livePath;
+  };
   const fit = (n: StageNode, was: StageNode | undefined): StageNode => {
     if (n.type === "split") {
       const same = was?.type === "split" && was.dir === n.dir && was.children.length === n.children.length;
       return { ...n, id: same ? was.id : newLeafId(), children: n.children.map((c, i) => fit(c, same ? was.children[i] : undefined)) };
     }
-    const at = pool.findIndex((l) => pathnameOf(l.path) === pathnameOf(n.path));
+    const at = pool.findIndex((l) => placeOf(l.path) === placeOf(n.path));
     if (at < 0) return { ...n, id: newLeafId() };
     const [match] = pool.splice(at, 1);
-    return { ...n, id: match.id, path: match.path };
+    return { ...n, id: match.id, path: inSavedSpelling(n.path, match.path) };
   };
   const layout = fit(clean, live);
   const leaves = leavesOf(layout);
   const wasFocused = tab.layout ? findLeaf(tab.layout, tab.focusedLeafId ?? "") : { path: tab.path };
   const focused = (tab.focusedLeafId ? findLeaf(layout, tab.focusedLeafId) : null)
-    ?? (wasFocused && leaves.find((l) => pathnameOf(l.path) === pathnameOf(wasFocused.path)))
+    ?? (wasFocused && leaves.find((l) => placeOf(l.path) === placeOf(wasFocused.path)))
     ?? leaves.find((l) => !holdsPin(l))
     ?? leaves[0];
   st.updateTab(tab.id, { layout, focusedLeafId: focused.id, path: focused.path });
