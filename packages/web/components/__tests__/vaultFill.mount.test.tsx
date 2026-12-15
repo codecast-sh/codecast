@@ -288,3 +288,19 @@ test("a refused request and a laptop that never picks it up each say why", async
   expect(t.text()).toContain("mbp never picked it up");
   await t.unmount();
 });
+
+// ct-112023: before the CLI prints a sec-N, the card finds its request by name
+// in every workspace the viewer holds, not only the active team and their own.
+test("a card with no short id finds an open request of its name in a team other than the active one", async () => {
+  useInboxStore.getState().recordSyncMeta(syncMetaKey("secrets", "viewer"), { backfilledAt: 1 });
+  useInboxStore.setState((s: any) => ({
+    teams: [{ _id: TEAM, name: "Acme" }, { _id: "team_vault_other", name: "Other" }],
+    clientState: { ...s.clientState, ui: { ...(s.clientState?.ui ?? {}), active_team_id: "team_vault_other" } },
+  }));
+  useInboxStore.getState().stageSecret(row({ workspace: `team:${TEAM}`, team_id: TEAM } as Partial<SecretMeta>));
+  const t = await mount(<VaultRequestCard name="zz-stripe-test" kind="key" output="" isError={false} />, fakeConvex().client);
+  expect(t.q("input[name=vault-value]")).not.toBeNull();
+  expect(t.q("[data-vault-request-decline]")).not.toBeNull();
+  expect(t.q('a[href*="sec-901"]')).not.toBeNull();
+  await t.unmount();
+});

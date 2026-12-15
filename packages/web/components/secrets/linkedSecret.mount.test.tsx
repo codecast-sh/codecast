@@ -136,3 +136,22 @@ test("the Vault page opens a link into another team there, and says when no work
   expect(missing?.textContent).toContain("Not in your workspaces");
   expect(document.querySelector("[data-vault-detail]")).toBeNull();
 });
+
+// ct-112023: the request card's "Open in Vault" links by name before the CLI
+// prints a sec-N. That link must find the request wherever the viewer holds it,
+// and must not call a request still on its way "Not in your workspaces".
+test("a link by name to a request in another held team switches to that team and opens it", async () => {
+  await render("zz-sec-3");
+  expect(activeTeam()).toBe("tB");
+  await render("zz-sec-3");
+  expect(seen).toEqual({ row: "sec-3", missing: false });
+});
+
+test("a link by name whose request has not reached the store yet is not missing, and opens once it syncs", async () => {
+  await render("zz-on-its-way");
+  expect(seen).toEqual({ row: undefined, missing: false });
+  const arrived = { ...row("s4", "sec-4", "team:tA", "zz-on-its-way"), status: "requested" };
+  await act(async () => useInboxStore.setState((s: any) => ({ secrets: { ...s.secrets, s4: arrived } })));
+  await render("zz-on-its-way");
+  expect(seen).toEqual({ row: "sec-4", missing: false });
+});
