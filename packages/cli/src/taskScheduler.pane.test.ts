@@ -160,7 +160,7 @@ describe("a run tmux lost while its agent runs", () => {
   const uuid = "2c562fd3-d805-4e7f-9869-5d8ebad9b964";
 
   // A scheduler whose tmux answers that the run's server is gone, and a process `ps -o comm=` names an agent
-  // (a copy of sleep called claude), registered as the run's agent with a claim written at `claimTs`.
+  // (a bun process), registered as the run's agent with a claim written at `claimTs`.
   async function lostRun(opts: { claimTs?: (agentStartSec: number) => number; startedAt?: number; maxRuntimeMs?: number } = {}) {
     const tmux = await import("./tmux.js");
     const configDir = await import("./config/configDir.js");
@@ -173,11 +173,10 @@ describe("a run tmux lost while its agent runs", () => {
       renewTaskLease: (async () => true) as any,
     });
     const scheduler: any = new TaskScheduler({ syncService, config: {} as any, log: () => {}, runsFile: path.join(dir, "runs.json") });
-    const agentBin = path.join(dir, "claude");
-    fs.copyFileSync("/bin/sleep", agentBin);
+    // A bun process, agent-shaped by comm. A renamed copy of sleep was not: on Linux it exits 1 at once.
     const { spawn } = await import("node:child_process");
     const agentStartSec = Math.floor(Date.now() / 1000);
-    const agent = spawn(agentBin, ["60"], { stdio: "ignore" });
+    const agent = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], { stdio: "ignore" });
     const exited = new Promise((r) => agent.once("exit", r));
     const claimTs = opts.claimTs ? opts.claimTs(agentStartSec) : agentStartSec;
     fs.writeFileSync(path.join(dir, "session-registry", `${uuid}.json`), JSON.stringify({ pid: agent.pid, tty: "ttys109", ts: claimTs, term: "tmux" }));

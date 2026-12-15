@@ -8,7 +8,7 @@ import { SyncService } from "./syncService.js";
 import { hasTmux, isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
 import { deviceId, isRemoteDevice } from "./remote/device.js";
 import { spawnAgentTmux } from "./delivery/spawnAgentTmux.js";
-import { liveRunAgentPid, revivedRunPane, runPaneFinished } from "./triggerPane.js";
+import { lostRunAgent, runPaneFinished } from "./triggerPane.js";
 import { launchTokenLedger } from "./launchToken.js";
 import { launchAccountPrefix } from "./ccAccounts.js";
 import { type Config, getAgentArgs } from "./config/types.js";
@@ -729,45 +729,38 @@ export class TaskScheduler {
       if (entry.runSessionUuid) this.saveRuns();
     }
 
-    // The session is gone only when tmux says so. A probe that timed out or
-    // failed to start says nothing (tr-1474 ended a live run that way at a
-    // high load); the checks below still run, and the runtime cap bounds it.
+    // The session is gone only when tmux says so. A probe that timed out or failed to start says nothing
+    // (tr-1474 ended a live run that way at a high load); the checks below still run, and the runtime cap bounds it.
     const session = await tmuxRunAsync(["has-session", "-t", entry.tmuxSession]);
     let strandedAgentPid: number | null = null;
     if (session.status !== 0 && isTmuxSessionMissingError(session)) {
-      const revived = entry.runSessionUuid ? await revivedRunPane(entry.runSessionUuid, entry.tmuxSession) : null;
-      if (revived) {
-        this.log(`tmux session ${entry.tmuxSession} ended for task ${taskId}, but its agent session goes on in ${revived}; following it`);
-        Object.assign(entry, { tmuxSession: revived, finishedSeenAt: undefined });
+      const lost = entry.runSessionUuid ? await lostRunAgent(entry.runSessionUuid, entry.tmuxSession, entry.startedAt) : {};
+      if (lost.revivedIn) {
+        this.log(`tmux session ${entry.tmuxSession} ended for task ${taskId}, but its agent session goes on in ${lost.revivedIn}; following it`);
+        Object.assign(entry, { tmuxSession: lost.revivedIn, finishedSeenAt: undefined });
         this.saveRuns();
         return;
       }
-      strandedAgentPid = entry.runSessionUuid ? await liveRunAgentPid(entry.runSessionUuid, entry.startedAt) : null;
-      if (strandedAgentPid) {
-        // The agent's own report, or its exit on a later beat, ends the run; the runtime cap still bounds it.
-        this.log(`tmux says ${entry.tmuxSession} is gone for task ${taskId}, but its agent (pid ${strandedAgentPid}) still runs; watching on`, "warn");
-      } else {
+      // An agent still running in a server tmux lost ends the run by its own report, its exit, or the runtime
+      // cap, whose kill then goes to its pid, since tmux cannot reach it.
+      if (!(strandedAgentPid = lost.pid ?? null)) {
         this.log(`tmux session ${entry.tmuxSession} ended for task ${taskId}`);
         await this.syncService.completeTaskRun(taskId, this.daemonId, "Agent session ended", undefined, entry.runSessionUuid);
         this.cleanupTask(taskId);
         return;
       }
+      this.log(`tmux says ${entry.tmuxSession} is gone for task ${taskId}, but its agent (pid ${strandedAgentPid}) still runs; watching on`, "warn");
     }
-
-    // Check max runtime
     const elapsed = Date.now() - entry.startedAt;
     if (elapsed > entry.maxRuntimeMs) {
       this.log(`Task ${taskId} exceeded max runtime (${entry.maxRuntimeMs}ms), killing`);
       await tmuxRunAsync(["kill-session", "-t", entry.tmuxSession]);
-      // tmux cannot reach an agent it lost, so the kill goes to the process.
       if (strandedAgentPid) try { process.kill(strandedAgentPid, "SIGTERM"); } catch {}
       await this.syncService.failTaskRun(taskId, this.daemonId, `Exceeded max runtime (${Math.round(entry.maxRuntimeMs / 60000)}min)`, entry.runSessionUuid);
       this.cleanupTask(taskId);
       return;
     }
-
     if (strandedAgentPid) return;
-
     // Detect if the agent has exited: the pane's shell has nothing under it.
     // Killing the pane cannot be undone, so the reading must hold on two beats
     // in a row: one probe that resolved after a 23 s daemon freeze read three

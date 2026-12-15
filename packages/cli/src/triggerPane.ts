@@ -111,3 +111,11 @@ export async function liveRunAgentPid(
   if (startSec === null || registrationPredatesProcess(claim.ts, startSec)) return null;
   return pid;
 }
+
+/** Where a run's agent went when tmux no longer knows its session: the pane codecast revived it in, or the pid it
+ *  still runs as in a server tmux lost. Neither means the run is over. */
+export async function lostRunAgent(sessionUuid: string, gone: string, startedAt: number): Promise<{ revivedIn?: string; pid?: number }> {
+  const revivedIn = await revivedRunPane(sessionUuid, gone);
+  if (revivedIn) return { revivedIn };
+  return { pid: (await liveRunAgentPid(sessionUuid, startedAt)) ?? undefined };
+}
