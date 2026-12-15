@@ -81,7 +81,7 @@ import { RecursiveWatcher } from "./recursiveWatcher.js";
 import { SessionWatcher, type SessionEvent } from "./sessionWatcher.js";
 import { claudeProjectsDirs, redactClaudeProfileDirs } from "./claudeConfigDirs.js";
 import { postCommandResult } from "./commandResult.js";
-import { claudeProfileLaunchFor, claudeProfileModelArgs, claudeProfileModelFlag, claudeProfileProblem, claudeProfileProjectsDir, claudeProfileRefused, claudeTranscriptAt, conversationClaudeProfile, keepsProfileCopy, requestedClaudeProfile, resolveClaudeProfile, type ClaudeProfileChoice } from "./claudeProfileLaunch.js";
+import { carriedClaudeProfile, claudeProfileLaunchFor, claudeProfileModelArgs, claudeProfileModelFlag, claudeProfileProblem, claudeProfileProjectsDir, claudeProfileRefused, claudeTranscriptAt, conversationClaudeProfile, keepsProfileCopy, requestedClaudeProfile, resolveClaudeProfile, type ClaudeProfileChoice } from "./claudeProfileLaunch.js";
 import { refuseUnlaunchableProfile } from "./herdTakeProfile.js";
 import { walkFiles, walkEntryBatches, walkDirsSync, type WalkEntry, type WalkFile, type WalkOptions } from "./fsWalk.js";
 import { ensureModelInventoryFresh, pendingModelInventoryPayload, markModelInventorySent } from "./modelInventory.js";
@@ -8927,7 +8927,7 @@ async function executeRemoteCommand(
           break;
         }
         // Before the first write or teardown below, so a refused resume leaves the session as it was.
-        if (fromConvexAgentType(parsed.agent_type) === "claude" && (error = await claudeProfileProblem(syncServiceRef, conversationId))) break;
+        if (fromConvexAgentType(parsed.agent_type) === "claude" && (error = await claudeProfileProblem(syncServiceRef, conversationId, carriedClaudeProfile(parsed)))) break;
         if (conversationId) {
           folderFetchFailures.forgetConversation(conversationId);
           (await import("./sessionTransfer.js")).forgetSessionFetchFailures(conversationId);

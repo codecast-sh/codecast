@@ -129,7 +129,9 @@ export async function conversationClaudeProfile(
    *  (or left out) when it could not be read, which asks again. */
   known?: ClaudeProfileRow | null,
 ): Promise<ClaudeProfileChoice | null> {
-  if (!conversationId || (server && unprofiled.get(server)?.has(conversationId))) return null;
+  if (!conversationId) return null;
+  // A caller that holds the row asks no cache: the row is the newest answer there is.
+  if (known === undefined && server && unprofiled.get(server)?.has(conversationId)) return null;
   const memo = readMemo()[conversationId];
   // Remembered as having none: no read to confirm it. Any row a resume reads overwrites it.
   if (known === undefined && memo === null) return null;
@@ -226,28 +228,33 @@ export async function resolveClaudeProfile(
  *  starts. The conversation is remembered here, once the launch is possible.
  *  A `requested` profile (or null: a start_session that named none) is the
  *  server's answer for the conversation as of this start, so it replaces what
- *  was remembered, and a launch under a profile always leaves `unprofiled`. */
+ *  was remembered whether or not the launch can happen, and a launch under a
+ *  profile always leaves `unprofiled`. */
 export async function claudeProfileLaunchFor(
   server: ClaudeProfileServer,
   conversationId: string | undefined,
   requested?: ClaudeProfileChoice | null,
   known?: ClaudeProfileRow | null,
 ): Promise<ClaudeProfileLaunch | null> {
+  // Recorded before the disk is asked: a profile this machine lacks must not
+  // leave the conversation looking unprofiled, or the next launch (a message
+  // with no pane) would start it on the default account instead of refusing.
+  if (requested !== undefined && conversationId) recordAnswer(server, conversationId, requested);
   const profile = await resolveClaudeProfile(server, conversationId, requested, known);
-  if (!profile) {
-    if (requested === null && conversationId) recordAnswer(server, conversationId, null);
-    return null;
-  }
+  if (!profile) return null;
   const launch = await prepareClaudeProfileLaunch(profile);
   if (conversationId) recordAnswer(server, conversationId, { id: profile.id, model: profile.model });
   return launch;
 }
 
 /** A preflight for a command that is about to stop or replace a running
- *  session: the reason its profile cannot launch, or undefined. */
-export async function claudeProfileProblem(server: ClaudeProfileServer, conversationId: string | undefined): Promise<string | undefined> {
+ *  session: the reason its profile cannot launch, or undefined. `carried` is
+ *  what a resume or move command named (carriedClaudeProfile): the server's
+ *  answer for the conversation, recorded like a start_session's. */
+export async function claudeProfileProblem(server: ClaudeProfileServer, conversationId: string | undefined, carried?: ClaudeProfileChoice | null): Promise<string | undefined> {
   try {
-    await resolveClaudeProfile(server, conversationId);
+    if (carried !== undefined && conversationId) recordAnswer(server, conversationId, carried);
+    await resolveClaudeProfile(server, conversationId, carried);
     return undefined;
   } catch (err) {
     if (err instanceof ClaudeProfileUnavailableError) return err.message;
@@ -290,6 +297,15 @@ export function keepsProfileCopy(profile: ClaudeProfileLaunch | null, copy: stri
 export function requestedClaudeProfile(args: { claude_profile?: unknown; model?: unknown }): ClaudeProfileChoice | null {
   if (typeof args.claude_profile !== "string") return null;
   return { id: args.claude_profile, model: typeof args.model === "string" ? args.model : undefined };
+}
+
+/** The profile a resume_session or move carries: the choice, null when the
+ *  server says the conversation has none, undefined when the command does not
+ *  say (an older server), which asks the conversation as before. */
+export function carriedClaudeProfile(args: { claude_profile?: unknown; claude_profile_model?: unknown }): ClaudeProfileChoice | null | undefined {
+  if (args.claude_profile === null) return null;
+  if (typeof args.claude_profile !== "string") return undefined;
+  return { id: args.claude_profile, model: typeof args.claude_profile_model === "string" ? args.claude_profile_model : undefined };
 }
 
 /**

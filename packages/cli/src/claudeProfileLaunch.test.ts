@@ -12,6 +12,7 @@ import {
   ClaudeProfileUnavailableError,
   claudeProfileLaunchFor,
   claudeProfileModelArgs,
+  carriedClaudeProfile,
   claudeProfileProblem,
   claudeProfileProjectsDir,
   claudeProfileRefused,
@@ -310,6 +311,48 @@ describe("which profile a conversation has", () => {
     expect(await conversationClaudeProfile(sameServerDown, "conv1")).toBeNull();
     // A new daemon holds only the memo, which says none too.
     expect(await conversationClaudeProfile(down, "conv1")).toBeNull();
+  });
+
+  test("a start that names a profile this machine lacks still records it, so a later launch does not fall back to the default account", async () => {
+    const svc = server({});
+    expect(await claudeProfileLaunchFor(svc, "conv1", requestedClaudeProfile({ model: "opus" }))).toBeNull();
+    await expect(claudeProfileLaunchFor(svc, "conv1", requestedClaudeProfile({ claude_profile: "gone" }))).rejects.toBeInstanceOf(ClaudeProfileUnavailableError);
+    // The next message, with no pane: the lookup says "gone" and the launch refuses.
+    expect(await conversationClaudeProfile(down, "conv1")).toEqual({ id: "gone" });
+    Object.assign(svc, { getProjectInfo: async () => ({ claude_profile: "gone" }) });
+    await expect(claudeProfileLaunchFor(svc, "conv1")).rejects.toBeInstanceOf(ClaudeProfileUnavailableError);
+  });
+
+  test("a caller that holds the row uses it, whatever this machine heard before", async () => {
+    const svc = server({});
+    await claudeProfileLaunchFor(svc, "conv1", requestedClaudeProfile({ model: "opus" })); // memo none, and none in process
+    const row = { claude_profile: "claude-go", claude_profile_model: "glm-5.4" };
+    expect(await conversationClaudeProfile(svc, "conv1", row)).toEqual({ id: "claude-go", model: "glm-5.4" });
+    // The row answered, so the next plain lookup reads the server again (and finds the same).
+    expect(await conversationClaudeProfile(Object.assign(svc, { getProjectInfo: async () => row }), "conv1")).toEqual({ id: "claude-go", model: "glm-5.4" });
+  });
+
+  test("a resume or move that carries the profile is the server's answer too, in process and after a restart", async () => {
+    // Machine A launched the blank session with no profile, then it went to B (which heard the profile) and came back.
+    const a = server({});
+    await claudeProfileLaunchFor(a, "conv1", requestedClaudeProfile({ model: "opus" }));
+    expect(carriedClaudeProfile({ claude_profile: "claude-go", claude_profile_model: "glm-5.4" })).toEqual({ id: "claude-go", model: "glm-5.4" });
+    expect(carriedClaudeProfile({ claude_profile: null })).toBeNull();
+    expect(carriedClaudeProfile({ session_id: "s" })).toBeUndefined();
+    expect(await claudeProfileProblem(a, "conv1", carriedClaudeProfile({ claude_profile: "claude-go", claude_profile_model: "glm-5.4" }))).toBeUndefined();
+    expect(await conversationClaudeProfile(Object.assign(a, { getProjectInfo: down.getProjectInfo }), "conv1")).toEqual({ id: "claude-go", model: "glm-5.4" });
+    // A daemon restart: the memo alone.
+    expect(await conversationClaudeProfile(down, "conv1")).toEqual({ id: "claude-go", model: "glm-5.4" });
+    // And back to none.
+    await claudeProfileProblem(a, "conv1", carriedClaudeProfile({ claude_profile: null }));
+    expect(await conversationClaudeProfile(a, "conv1")).toBeNull();
+    expect(await conversationClaudeProfile(down, "conv1")).toBeNull();
+  });
+
+  test("a carried profile this machine lacks is a refused resume, not the default account", async () => {
+    const svc = server({});
+    expect(await claudeProfileProblem(svc, "conv1", carriedClaudeProfile({ claude_profile: "gone" }))).toContain("not on this machine");
+    expect(await conversationClaudeProfile(down, "conv1")).toEqual({ id: "gone" });
   });
 
   test("a session without a profile is asked about once", async () => {
@@ -638,7 +681,7 @@ describe("every daemon launch site goes through the profile", () => {
   test("a resume refuses before it marks, clears or tears anything down", () => {
     const start = source.indexOf('case "resume_session": {');
     const resume = source.slice(start, start + 40_000);
-    const check = resume.indexOf("claudeProfileProblem(syncServiceRef, conversationId)");
+    const check = resume.indexOf("claudeProfileProblem(syncServiceRef, conversationId, carriedClaudeProfile(parsed))");
     expect(check).toBeGreaterThan(0);
     for (const step of ["markLaunched(", "clearConversationDeliveryAndResumeState(", "claudeSdkBackend.ensure(", "teardownConversationBackendsLive("]) {
       expect(resume.indexOf(step)).toBeGreaterThan(check);
