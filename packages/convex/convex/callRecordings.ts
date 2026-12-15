@@ -151,6 +151,8 @@ import {
   teammateName,
 } from "./lib/callRecordingRuns";
 import { callRecordingErrorKindValidator, callRecordingStopReasonValidator } from "./lib/callValidators";
+import { SHARED_CALL_VIDEO_PATH } from "./lib/httpPaths";
+export { SHARED_CALL_VIDEO_PATH };
 
 type RecordingRow = Doc<"call_recordings">;
 
@@ -621,7 +623,6 @@ async function sharedVideoRows(ctx: any, call: Doc<"transcripts">): Promise<Reco
 
 /** Where the redirect lives: under /cli/, the prefix the proxy in front of
  *  prod forwards to HTTP actions today (http.ts). */
-export const SHARED_CALL_VIDEO_PATH = "/cli/share/call/video";
 
 /** The video of a publicly shared call, for its share page: each finished
  *  room recording with its time 0, so the page can follow the transcript. No

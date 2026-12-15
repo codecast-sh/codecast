@@ -70,9 +70,10 @@ import { planIdValidator } from "./assistantSchema";
 import { siteUrl } from "./lib/siteUrl";
 import { alignPeriod, credit, moveSubscription, refundTopup, setPlan, walletByCustomer, walletRow } from "./lib/wallet";
 import { isTeamSeatSubscription } from "./lib/teamSeats";
+import { STRIPE_WEBHOOK_PATH } from "./lib/httpPaths";
+export { STRIPE_WEBHOOK_PATH };
 
 /** Where Stripe posts events: `<convex site>/api/webhooks/stripe`. */
-export const STRIPE_WEBHOOK_PATH = "/api/webhooks/stripe";
 
 /** The plans that cost money, each sold through the price in
  *  `STRIPE_PRICE_<PLAN>` (STRIPE_PRICE_PLUS, STRIPE_PRICE_PRO). The catalog

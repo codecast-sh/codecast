@@ -22,12 +22,13 @@ import type { Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { CAST_MACHINE_REGION, ec2, Ec2Error } from "./lib/castMachineAws";
 import { castMachinesEnabledFor } from "./castMachines";
+import { CAST_ENV_PATH } from "./lib/httpPaths";
+export { CAST_ENV_PATH };
 
 export const CAST_ENV_LAUNCH_TEMPLATE = "cast-cloud-env";
 export const CAST_ENV_TAG = { Key: "codecast-role", Value: "cast-cloud-env" } as const;
 /** These machines running at once, across everyone. */
 export const CAST_ENV_MAX_RUNNING = 10;
-export const CAST_ENV_PATH = "/cli/cast/env-machine";
 
 const refs = () => (internal as any).castCloudEnv;
 

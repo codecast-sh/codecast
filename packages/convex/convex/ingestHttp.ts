@@ -23,8 +23,9 @@ import { clientIp, ipRateLimited, keyRateLimited, SHARED_KEY_SHARDS } from "./li
 import { CLI_ERROR_STATUS } from "./lib/cliErrorStatus";
 import { handleReplaySign, replaySignKey } from "./replaysHttp";
 import type { Id } from "./_generated/dataModel";
+import { INGEST_PREFIXES } from "./lib/httpPaths";
+export { INGEST_PREFIXES };
 
-export const INGEST_PREFIXES = ["/api/ingest/", "/cli/ingest/"];
 
 /** Batches one source may post per window. An SDK flushes every few seconds, so this is headroom, not a quota. */
 export const INGEST_RATE = { max: 120, window_ms: 60_000 } as const;
