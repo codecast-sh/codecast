@@ -155,6 +155,17 @@ export function priorityMenuSheet(row: PriorityRow, own: OwnOf, open?: () => voi
   return priorityMenu(row, ownRows, writes, ui);
 }
 
+/** A priority private to its owner (only its owner is sent one): a lock and "Private", on its row and its screen. */
+export function PrivateTag() {
+  const Theme = useTheme();
+  return (
+    <RNView style={styles.private} testID="priority-private">
+      <Feather name="lock" size={11} color={Theme.textDim} />
+      <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.pending}>Private</RNText>
+    </RNView>
+  );
+}
+
 /** "correction pending": the person's correction waits for the next pass. */
 export function PendingMark() {
   return <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.pending}>correction pending</RNText>;
@@ -171,4 +182,5 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   dayText: { width: 44, textAlign: 'center', fontSize: 10, color: Theme.textDim, fontVariant: ['tabular-nums'] },
   more: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   pending: { fontSize: 11.5, color: Theme.textDim },
+  private: { flexDirection: 'row', alignItems: 'center', gap: 4 },
 }));

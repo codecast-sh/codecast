@@ -16,6 +16,7 @@ const MUTATIONS = {
   done: "cliDone",
   close: "cliClose",
   snooze: "cliSnooze",
+  private: "cliSetPrivate",
   merge: "cliMerge",
   "session-move": "cliMoveSession",
   "session-not-this": "cliSessionNotThis",
