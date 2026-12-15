@@ -36,6 +36,7 @@ import { heldElsewhere, writeLinks } from "./priorityPassLinkWrite";
 import { parsePriorityPassOutput } from "./lib/priorityPassParse";
 import { personHeld } from "@codecast/shared/contracts/priorities";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { followPriorityRename } from "./lib/prioritySessionTitle";
 import { DAY, LATE_MARGIN_MS, MINUTE, RESERVATION_TTL_MS, cursorFor, filedAcrossFrom, firstAfter, inWorkspace, strayFrom, recentRuns, type PassInputs } from "./priorityPassInputs";
 
 /** Runs one pass chains for work that did not fit, the first included: the rest waits for the next pass. */
@@ -495,6 +496,7 @@ export async function writePlan(
       // A rewrite the priority needed is done: its title and summary are this pass's.
       const rewrote = plan.rewritten.includes(row.short_id) ? { needs_rewrite: undefined } : {};
       await ctx.db.patch(row._id, { ...(rowFields(patch) as any), ...rewrote, updated_at: now });
+      if (patch.title) await followPriorityRename(ctx as any, row, row.title, patch.title);
       counts.updated++;
       // Its linked tasks decide the status, not the plan's guess at them (lib/priorityLinks).
       await settleStatus(ctx, row._id);

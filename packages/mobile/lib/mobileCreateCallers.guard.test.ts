@@ -63,11 +63,22 @@ describe("mobile result-dependent create callers", () => {
     expect(send).toContain("sendMessageWhenReady(conversationId, content");
   });
 
+  // A session started from a priority is shared only when the person pressed
+  // the start-link notice's Share summary, and then as a summary (web
+  // StartLinkNotice): the press is what the create carries, nothing else.
+  test("the start-link notice's Share summary is what shares the create", () => {
+    const submit = sourceBetween("const handleSubmit", "\n  return (");
+    expect(submit).toContain("...(shareSummary ? { team_visibility: 'summary' as const } : {})");
+    expect(sheetSource).toMatch(/const \[shareSummary, setShareSummary\] = useState\(false\)/);
+    expect(sheetSource).toContain("shared={shareSummary} onShare={setShareSummary}");
+  });
+
   // A refused create must not vanish silently once the sheet is gone: it is
   // raised with a retry that reuses the stub's session_id. A parked create is
   // durable and needs no prompt.
   test("a refused create raises a retry under the same session_id", () => {
-    const watch = sourceBetween("function watchSessionCreate", "\n}\n");
+    const watchSource = readFileSync(`${import.meta.dir}/../components/session/watchSessionCreate.ts`, "utf8");
+    const watch = sourceBetween("export function watchSessionCreate", "\n}\n", watchSource);
     expect(watch).toContain("mobileCreateFailureDisposition(error)");
     expect(watch).toContain("create(stubId)");
     expect(watch).toContain("trackSessionCreate(stubId, retry)");

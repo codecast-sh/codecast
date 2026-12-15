@@ -305,8 +305,9 @@ export async function spawnSessionCore(
   const spawnerRow = opts.spawnerConversationId ? await ctx.db.get(opts.spawnerConversationId) : null;
   await ctx.db.patch(conversationId, { short_id: shortId });
   if (!(opts.roleStarted && await ownersModelOn(ctx, await ctx.db.get(conversationId)))) await retainSessionCreator(ctx, conversationId, userId, runnerUserId);
-  // A worker or a handoff continues its source's work (lib/priorityLinks).
-  await inheritLink(ctx, conversationId, opts.subagentFields?.parent_conversation_id ?? opts.handoffFrom?._id, runnerUserId);
+  // A worker or a handoff continues its source's work; a peer takes its spawner's priority as a first guess (lib/priorityLinks).
+  const peerOf = opts.subagentFields || opts.handoffFrom ? undefined : opts.spawnerConversationId;
+  await inheritLink(ctx, conversationId, opts.subagentFields?.parent_conversation_id ?? opts.handoffFrom?._id ?? peerOf, runnerUserId, { peer: !!peerOf });
   if (!opts.subagentFields) await ownPeerByItsSpawnersHuman(ctx, await ctx.db.get(conversationId), spawnerRow);
   if (opts.handoffFrom) {
     await applyHandoffLink(ctx, userId, opts.handoffFrom, { _id: conversationId, short_id: shortId, agent_type: agentType, model: opts.model });

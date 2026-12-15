@@ -252,6 +252,26 @@ describe("a known link maps a session at creation, with no pass", () => {
     expect(isWorker(conv)).toBe(false);
   });
 
+  test("a peer (plain `cast spawn`) starts under its spawner's priority as a first guess, even when the person placed the spawner", async () => {
+    const { t, ada, p1, cDec } = await world();
+    await t.run((ctx: any) => ctx.db.patch(cDec, { priority_set_by: "person" }));
+    const { conversationId } = await t.run((ctx: any) => spawnSessionCore(ctx, ada, { spawnerConversationId: cDec, projectPath: "/tmp/x" }));
+    const conv = await convOf(t, conversationId);
+    expect(String(conv.priority_id)).toBe(String(p1));
+    expect(conv.priority_set_by).toBe("classifier");
+    expect((await t.run((ctx: any) => ctx.db.get(p1))).session_count).toBe(3);
+  });
+
+  test("a peer's guessed priority gives way to a task link elsewhere; a peer of an unfiled spawner gets none", async () => {
+    const { t, ada, p2, cOther, cFree } = await world();
+    const { conversationId } = await t.run((ctx: any) => spawnSessionCore(ctx, ada, { spawnerConversationId: cOther, projectPath: "/tmp/x" }));
+    expect(String((await convOf(t, conversationId)).priority_id)).toBe(String(p2));
+    expect(await t.run(async (ctx: any) => linkFromTask(ctx, await ctx.db.get(conversationId), { short_id: "ct-1" }))).toBe(true);
+    expect((await convOf(t, conversationId)).priority_set_by).toBe("link");
+    const free = await t.run((ctx: any) => spawnSessionCore(ctx, ada, { spawnerConversationId: cFree, projectPath: "/tmp/x" }));
+    expect((await convOf(t, free.conversationId)).priority_id).toBeUndefined();
+  });
+
   test("a fork inherits its source's priority", async () => {
     const { t, p1 } = await world();
     const res: any = await t.mutation(api.conversations.forkFromMessage, { api_token: TOKEN, conversation_id: "jx7dec1" });
