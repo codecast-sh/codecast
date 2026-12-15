@@ -234,9 +234,10 @@ async function workspaceWorksOn(ctx: any, repository: string, workspace: string)
   return !!declared;
 }
 
-/** Close the open grant `token` holds on the repository, if any: it ended at `at`, given back or lapsed. */
+/** Close the open grant `token` holds on the repository, if any: it ended at `at`, given back or lapsed. The newest
+ *  grant of the token: a Merge station that lost the lease takes it back with the same token (repoLease.ts retake). */
 async function endGrant(ctx: any, repository: string, token: string, at: number, end: "released" | "lapsed"): Promise<void> {
-  const grant = await ctx.db.query("repo_lease_grants").withIndex("by_repository_token", (q: any) => q.eq("repository", repository).eq("token", token)).first();
+  const grant = await ctx.db.query("repo_lease_grants").withIndex("by_repository_token", (q: any) => q.eq("repository", repository).eq("token", token)).order("desc").first();
   if (grant && grant.ended_at === undefined) await ctx.db.patch(grant._id, { ended_at: at, end });
 }
 
@@ -258,10 +259,15 @@ export async function leaseHistoryCore(ctx: any, userId: Id<"users">, args: { re
     repository,
     holder: lease?.token && lease.expires_at > now ? { holder: lease.holder, since: lease.acquired_at } : null,
     waiting: waiting.map((w: Waiter) => ({ holder: w.holder, since: w.since })),
-    grants: rows.map((g: any) => ({
-      holder: g.holder, run_id: g.run_id ?? null, asked_at: g.asked_at, granted_at: g.granted_at,
-      waited_ms: g.granted_at - g.asked_at, held_ms: (g.ended_at ?? now) - g.granted_at, end: g.end ?? null,
-    })),
+    grants: rows.map((g: any) => {
+      // An open grant whose lease ran out with nobody taking it after: it lapsed when the lease did, as the header says.
+      const lapsed = g.ended_at === undefined && lease?.token === g.token && lease.expires_at <= now;
+      const ended = g.ended_at ?? (lapsed ? lease.expires_at : undefined);
+      return {
+        holder: g.holder, run_id: g.run_id ?? null, asked_at: g.asked_at, granted_at: g.granted_at,
+        waited_ms: g.granted_at - g.asked_at, held_ms: (ended ?? now) - g.granted_at, end: g.end ?? (lapsed ? "lapsed" : null),
+      };
+    }),
   };
 }
 

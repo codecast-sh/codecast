@@ -600,4 +600,23 @@ describe("repo leases", () => {
     ]);
     expect(JSON.stringify(h)).not.toContain("t1");
   });
+
+  test("a holder that lost the lease and took it back with the same token has its second turn closed at release", async () => {
+    const w = world();
+    await w.call(ME, "take", "t1", NOW, "merge A");
+    await w.call(YOU, "take", "t2", NOW + LEASE_MS + 1, "merge B");
+    await w.call(YOU, "release", "t2", NOW + LEASE_MS + 2);
+    await w.call(ME, "take", "t1", NOW + LEASE_MS + 3, "merge A");
+    await w.call(ME, "release", "t1", NOW + LEASE_MS + 5);
+    const h = await w.history(ME, NOW + LEASE_MS + 10);
+    expect(h.grants.map((g: any) => [g.holder, g.held_ms, g.end])).toEqual([["merge A", 2, "released"], ["merge B", 1, "released"], ["merge A", LEASE_MS, "lapsed"]]);
+  });
+
+  test("a lease that ran out with nobody taking it after reads lapsed at its expiry, as the free header says", async () => {
+    const w = world();
+    await w.call(ME, "take", "t1", NOW, "merge A");
+    const h = await w.history(ME, NOW + LEASE_MS + 60_000);
+    expect(h.holder).toBeNull();
+    expect(h.grants.map((g: any) => [g.held_ms, g.end])).toEqual([[LEASE_MS, "lapsed"]]);
+  });
 });
