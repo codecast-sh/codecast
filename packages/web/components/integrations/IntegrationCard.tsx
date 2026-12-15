@@ -186,8 +186,9 @@ export function IntegrationCard({
         <TokenConnectForm
           descriptor={descriptor}
           busy={busy}
-          onSubmit={async (token, config) => {
-            const stored = await connectToken(token, config);
+          current={connected?.endpoint}
+          onSubmit={async (token, config, endpoint) => {
+            const stored = await connectToken(token, config, endpoint);
             if (stored) setTokenFormOpen(false);
             return stored;
           }}
@@ -208,7 +209,7 @@ export function IntegrationCard({
       )}
 
       {hasSources && (
-        <IssueSyncSources provider={descriptor.id as "github" | "linear"} connected={!!connected} />
+        <IssueSyncSources provider={descriptor.id as "github" | "linear" | "kaneo"} connected={!!connected} />
       )}
       {descriptor.id === "slack" && scope === "team" && !!connected && <SlackMirrorsSummary />}
     </div>
