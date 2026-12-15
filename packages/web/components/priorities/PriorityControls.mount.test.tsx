@@ -35,7 +35,7 @@ const { useInboxStore } = await import("../../store/inboxStore");
 const { default: PriorityPage } = await import("./PriorityPage");
 const { PriorityCard } = await import("./PriorityRef");
 const { priorityInStore, withHomeItems } = await import("../../lib/priorityDetail");
-const { DAY, FEED, Live, NOW, VIEWER_ID, acts, block, calls, choose, counts, days, dispatched, fixtureId, item, itemLine, key, lastCompose, mount, openPast, openSub, press, priorityMenu, ranks, row, rowAct, rows, sess, setView, stored, task, tick, typeInto, resetPriorities } = await import("../../test-helpers/priorityControls");
+const { DAY, FEED, Live, MATE, NOW, VIEWER_ID, acts, block, calls, choose, counts, days, dispatched, fixtureId, item, itemLine, key, lastCompose, mount, openPast, openSub, press, priorityMenu, ranks, row, rowAct, rows, sess, setView, stored, task, tick, typeInto, resetPriorities } = await import("../../test-helpers/priorityControls");
 beforeEach(() => { resetPriorities(); setView(undefined); });
 afterAll(() => (useInboxStore.getState() as any)._clearRuntimeBindings?.());
 
@@ -53,10 +53,10 @@ test("the row's ⋯ says who placed it and offers no Move up, down or to, nor De
   }
 }, 60_000);
 
-test("an open row's hover strip is New session, Mark done and Close: Mark done rides the ⋯'s write, Close closes", async () => {
+test("an open row's hover strip is New session, Pass to…, Mark done and Close: Mark done rides the ⋯'s write, Close closes", async () => {
   const page = await mount(<Live />);
   try {
-    expect(acts(block("pri-1"))).toEqual(["new-session", "mark-done", "close"]);
+    expect(acts(block("pri-1"))).toEqual(["new-session", "pass", "mark-done", "close"]);
     await press(rowAct("pri-1", "mark-done"));
     await tick();
     expect(block("pri-1")).toBeNull();
@@ -243,6 +243,27 @@ test("Merge into… picks one of the person's other active priorities, asks firs
   }
 }, 60_000);
 
+test("Pass to… on the hover strip lists the priority's teammates, asks first, then hands it over and rides passPriority", async () => {
+  const page = await mount(<Live />);
+  try {
+    await key(rowAct("pri-1", "pass"), "Enter");
+    // The people of its team who are not its owner: Sam, who has a priority there.
+    expect([...document.querySelectorAll("[data-pass-to] [data-pass-name]")].map((n) => n.textContent)).toEqual(["Sam Teammate"]);
+    await press(item(`[data-pass-to="${MATE}"]`));
+    await page.waitFor(() => !!document.querySelector('[data-switch-review="Pass priority"]'));
+    // Nothing happened yet: the review stands between the press and the pass.
+    expect(stored("pri-1").mine).toBe(true);
+    expect(calls.some(([a]) => a === "passPriority")).toBe(false);
+    const confirm = [...document.querySelectorAll("[data-switch-review] button")].find((b) => b.textContent?.trim().startsWith("Pass")) as HTMLElement;
+    await press(confirm);
+    await tick();
+    expect(stored("pri-1")).toMatchObject({ mine: false, user_id: MATE, owner: "Sam Teammate", person_pos: null });
+    expect(await dispatched("passPriority")).toEqual([["pri-1", { id: MATE, name: "Sam Teammate", image: null }]]);
+  } finally {
+    await page.unmount();
+  }
+}, 60_000);
+
 test("a merge paints at once on a page whose items live on its detail, and the list reads that same home", async () => {
   const st = useInboxStore.getState() as any;
   const two = stored("pri-2");
@@ -314,7 +335,7 @@ test("the row's actions sit right-justified over the day strip on a mouse, on a 
       expect(headTitle.firstElementChild!.hasAttribute("data-priority-title")).toBe(true);
       const actions = head.querySelector("[data-head-actions]")!;
       expect(actions.querySelector('[data-priority-menu="pri-2"]')).not.toBeNull();
-      expect(acts(actions)).toEqual(["new-session", "mark-done", "close"]);
+      expect(acts(actions)).toEqual(["new-session", "pass", "mark-done", "close"]);
       for (const c of ["absolute", "inset-y-0", "right-0", "pl-10", "opacity-0", "group-hover/head:opacity-100", "bg-[linear-gradient(to_right,transparent,var(--sol-bg)_2.5rem)]"]) expect(actions.className).toContain(`${MOUSE}${c}`);
       // Off a mouse it is in the title's row, shown: none of its classes apply there bare.
       expect(actions.className.split(/\s+/).filter((c) => !c.startsWith(MOUSE))).toEqual(["flex", "shrink-0", "items-center", "gap-0.5"]);
@@ -382,7 +403,7 @@ test("the page: its goal whole, every item in one list, none cut to the list's f
     expect([...goal.querySelectorAll("[data-goal-part]")].map((n) => n.textContent)).toEqual(doneWhen.split("\n"));
     await key(page.container.querySelector('[data-priority-menu="pri-2"]')!, "Enter");
     // Share is the menu's last item: the page has no Share icon of its own.
-    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["rename", "snooze", "stash", "mark-done", "close", "merge", "new-session", "copy-link", "share"]);
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["rename", "snooze", "stash", "mark-done", "close", "merge", "new-session", "pass", "copy-link", "share"]);
   } finally {
     await page.unmount();
   }
@@ -534,7 +555,7 @@ test("the row's ⋯ for a sole priority: who placed it, the session verbs, no Me
     // What a mouse sees: the touch-only Rename is hidden on a fine pointer.
     const seen = [...menu.children].filter((n) => !n.className.includes("[@media(pointer:fine)]:hidden"))
       .map((n) => (n.getAttribute("role") === "separator" ? "|" : n.getAttribute("data-act") ?? (n.hasAttribute("data-menu-rank-by") ? "rank-by" : "?")));
-    expect(seen).toEqual(["rank-by", "snooze", "stash", "mark-done", "close", "|", "new-session", "copy-link"]);
+    expect(seen).toEqual(["rank-by", "snooze", "stash", "mark-done", "close", "|", "new-session", "pass", "copy-link"]);
   } finally {
     await page.unmount();
   }
