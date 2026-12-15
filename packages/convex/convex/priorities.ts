@@ -33,7 +33,7 @@ import { doCreate, typedOrigin } from "./priorityCreate";
 import { createWorkContext } from "./data";
 import { fromCallWorkspace } from "./callReads";
 import { passTiming } from "./priorityPassSweep";
-import { doArchive, doCorrect, doCorrectionDelete, doMerge, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doSnooze, doUndoPriorityDone } from "./priorityWrite";
+import { doArchive, doCorrect, doCorrectionDelete, doMerge, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doSnooze, doTaskMove, doUndoPriorityDone } from "./priorityWrite";
 import { refsOf } from "./lib/priorityRefs";
 import { linkWork, unlinkWork } from "./lib/priorityLinks";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -210,6 +210,12 @@ export const merge = mutation({
 export const moveSession = mutation({
   args: { session: v.string(), short_id: v.string(), step_key: v.optional(v.string()) },
   handler: async (ctx, args) => orThrow(await doSessionMove(ctx, await authed(ctx), args.session, args.short_id)),
+});
+
+/** A task onto one of the viewer's priorities, and off their others (doTaskMove). */
+export const moveTask = mutation({
+  args: { task: v.string(), short_id: v.string() },
+  handler: async (ctx, args) => orThrow(await doTaskMove(ctx, await authed(ctx), args.task, args.short_id)),
 });
 
 export const sessionNotThis = mutation({
