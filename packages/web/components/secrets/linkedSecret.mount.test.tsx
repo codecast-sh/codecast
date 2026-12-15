@@ -141,10 +141,23 @@ test("the Vault page opens a link into another team there, and says when no work
 // prints a sec-N. That link must find the request wherever the viewer holds it,
 // and must not call a request still on its way "Not in your workspaces".
 test("a link by name to a request in another held team switches to that team and opens it", async () => {
-  await render("zz-sec-3");
+  const asked = { ...row("s5", "sec-5", "team:tB", "zz-asked"), status: "requested" };
+  await act(async () => useInboxStore.setState((s: any) => ({ secrets: { ...s.secrets, s5: asked } })));
+  await render("zz-asked");
   expect(activeTeam()).toBe("tB");
+  await render("zz-asked");
+  expect(seen).toEqual({ row: "sec-5", missing: false });
+});
+
+test("a link by name never switches to another team's filled secret of that name; its own request opens once it syncs", async () => {
   await render("zz-sec-3");
-  expect(seen).toEqual({ row: "sec-3", missing: false });
+  expect(activeTeam()).toBe("tA");
+  expect(seen).toEqual({ row: undefined, missing: false });
+  const arrived = { ...row("s6", "sec-6", "team:tA", "zz-sec-3"), status: "requested" };
+  await act(async () => useInboxStore.setState((s: any) => ({ secrets: { ...s.secrets, s6: arrived } })));
+  await render("zz-sec-3");
+  expect(activeTeam()).toBe("tA");
+  expect(seen).toEqual({ row: "sec-6", missing: false });
 });
 
 test("a link by name whose request has not reached the store yet is not missing, and opens once it syncs", async () => {
