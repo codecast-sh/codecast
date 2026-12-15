@@ -13,7 +13,10 @@ import { git, gitTry } from "../wipSnapshot.js";
 import { MANIFEST_REL_PATH, parseManifestText } from "../workspace/manifest.js";
 import type { ShipNotifyRule } from "../workspace/types.js";
 import type { CheckoutAt, DirectoryRule } from "../directoryTeam.js";
-import { globMatch, type Log } from "./shipCheckout.js";
+import type { Exec } from "../lineMerge.js";
+import type { FrozenChange } from "../workflow/flowChangeFile.js";
+import { SESSION_TRAILER_KEY } from "@codecast/shared/blame";
+import { globMatch, type Log, type ShipOutcome, type ShipPlan } from "./shipCheckout.js";
 
 export type LandedCommit = { sha: string; subject: string; files: string[]; sessions: string[] };
 export type GuardNotice = { role: string; sha: string; subject: string; files: string[]; sessions: string[] };
@@ -161,4 +164,48 @@ export async function notifyGuarded(o: NotifyOptions): Promise<GuardNotice[]> {
     o.log(`warning: guarded paths were not checked: ${(err as Error)?.message ?? err}`);
   }
   return sent;
+}
+
+/**
+ * The checkout sweep's call, once it pushed `from..tip` (or opened its pull request): a swept commit's edits are its
+ * group's session's; any other commit (the checkout's own, replayed) names the session its trailer does. Only with the
+ * CLI's call, and only when the ship pushed; never fails the ship, and hands back the outcome it was given.
+ */
+export async function notifySwept(o: { root: string; plan: ShipPlan; out: ShipOutcome; from: string; tip: string; upstream: string; post?: Post; log: Log }): Promise<ShipOutcome> {
+  const { root, plan, out, from, tip, post, log } = o;
+  if (!post || !out.pushed) return out;
+  const groupOf = new Map(out.commits.map((c) => [c.sha, plan.groups.find((g) => g.id === c.group)] as const));
+  const trailers = new Map<string, string[]>();
+  for (const line of ((await gitTry(root, ["log", `--format=%H%x09%(trailers:key=${SESSION_TRAILER_KEY},valueonly,separator=%x20)`, `${from}..${tip}`])) ?? "").split("\n")) {
+    const [sha, value] = line.split("\t");
+    if (sha && value?.trim()) trailers.set(sha, value.trim().split(/\s+/));
+  }
+  const sessionsOf = (sha: string): string[] => {
+    if (!groupOf.has(sha)) return trailers.get(sha) ?? [];
+    const s = groupOf.get(sha)?.session;
+    const id = s?.id ?? s?.conversation_id?.slice(0, 7);
+    return id ? [`${id}${s?.title ? ` (${s.title})` : ""}`] : [];
+  };
+  let repository: string | null = null;
+  try { repository = (await import("../prCommand.js")).readLocalGitContext(root).repository; } catch {}
+  const commits = await landedCommits(root, from, tip, sessionsOf).catch((err) => { log(`warning: guarded paths not checked: ${(err as Error).message}`); return []; });
+  await notifyGuarded({ root, rulesAt: tip, commits, post, log, repository, via: "the checkout sweep (cast ship checkout)", into: o.upstream.split("/").slice(1).join("/"), ...(out.pr ? { pr: out.pr } : {}) });
+  return out;
+}
+
+/**
+ * The change flow's Land's call, once `from..sha` is on the default branch in the tree at `at`: the edits are the
+ * run's change's, each file's writer when a checkout's change names one. Never fails the landing.
+ */
+export async function notifyLanded(o: { at: string; from: string; sha: string; change: FrozenChange | null; exec: Exec; post: Post; log: Log; repository: string | null; runId: string; into: string; checkout: string }): Promise<void> {
+  const sessionsOf = (_sha: string, files: string[]): string[] => {
+    const named = new Set<string>();
+    for (const f of files) { const w = o.change?.writers?.[f]?.session; if (w) named.add(w); }
+    if (!named.size && o.change?.session) named.add(o.change.session);
+    return [...named];
+  };
+  // A pull request's squash commit was made on GitHub: the tree has it only once it fetches the default branch.
+  if (o.exec("git", ["cat-file", "-e", `${o.sha}^{commit}`], o.at).status !== 0) o.exec("git", ["fetch", "-q", "origin", o.into], o.at);
+  const commits = await landedCommits(o.at, o.from, o.sha, sessionsOf).catch((err) => { o.log(`warning: guarded paths not checked: ${(err as Error).message}`); return []; });
+  await notifyGuarded({ root: o.at, checkout: o.checkout, rulesAt: o.sha, commits, post: o.post, log: o.log, repository: o.repository, via: `the change flow's Land (run ${o.runId})`, into: o.into });
 }

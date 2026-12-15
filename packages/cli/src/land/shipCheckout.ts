@@ -21,6 +21,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { execFileAsync, spawn, type ChildProcess } from "../proc.js";
 import { SESSION_TRAILER_KEY, sessionTrailerValue } from "@codecast/shared/blame";
+import { notifySwept } from "./guardNotify.js";
 import { isCredentialFilePath, liveVendorToken, PRIVATE_KEY_RE } from "../secretPatterns.js";
 import type { SessionLinkIO } from "../sessionTrailer.js";
 import { git, gitTry } from "../wipSnapshot.js";
@@ -629,11 +630,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
       if (gaps.length) { out.import_gaps = gaps; return fail("check", `the shipped commits import files held back:\n${gaps.join("\n")}`); }
     }
 
-    if (spec.mode === "pr") {
-      const opened = await shipAsPullRequest(root, plan, tip, upstream, out, log);
-      if (opened.pr) await notifySwept(root, plan, opened, upstreamSha, tip, upstream, opts, log);
-      return opened;
-    }
+    if (spec.mode === "pr") return await notifySwept({ root, plan, out: await shipAsPullRequest(root, plan, tip, upstream, out, log), from: upstreamSha, tip, upstream, post: opts.post, log });
 
     // 4. Level the checkout onto the tip: the check below reads these files.
     out.stage = "level";
@@ -685,9 +682,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
     // 7. Push; when upstream moved, replay onto it and level again.
     out.stage = "push";
     const [remote, branch] = [upstream.split("/")[0], upstream.split("/").slice(1).join("/")];
-    // The upstream this push goes onto: the range after it is what the ship landed. Read here, since a successful
-    // push moves the tracking ref to the tip, and again after each replay onto an upstream that moved.
-    let landedFrom = upstreamSha;
+    let landedFrom = upstreamSha;  // what this push lands is landedFrom..tip; a push moves the tracking ref, so not read after
     for (let attempt = 0; ; attempt++) {
       const pushed = await gitPush(root, remote, `${tip}:refs/heads/${branch}`);
       if (pushed.ok) break;
@@ -709,7 +704,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
     await relabelCommits(root, upstreamSha, tip, out);
     await gitTry(root, ["update-ref", `refs/remotes/${upstream}`, tip]);
     log(`pushed ${tip.slice(0, 9)} to ${upstream}`);
-    await notifySwept(root, plan, out, landedFrom, tip, upstream, opts, log);
+    await notifySwept({ root, plan, out, from: landedFrom, tip, upstream, post: opts.post, log });
     await leased?.();
     leased = null;
 
@@ -726,32 +721,6 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
     await leased?.();
     release();
   }
-}
-
-/**
- * Tell the roles [[ship.notify]] names about each commit in from..tip that touches their paths (guardNotify.ts): a
- * swept commit's edits are its group's session's; any other commit (the checkout's own, replayed) names the session
- * its trailer does. Only with the CLI's call; never fails the ship.
- */
-async function notifySwept(root: string, plan: ShipPlan, out: ShipOutcome, from: string, tip: string, upstream: string, opts: RunOptions, log: Log): Promise<void> {
-  if (!opts.post) return;
-  const { landedCommits, notifyGuarded } = await import("./guardNotify.js");
-  const groupOf = new Map(out.commits.map((c) => [c.sha, plan.groups.find((g) => g.id === c.group)] as const));
-  const trailers = new Map<string, string[]>();
-  for (const line of ((await gitTry(root, ["log", `--format=%H%x09%(trailers:key=${SESSION_TRAILER_KEY},valueonly,separator=%x20)`, `${from}..${tip}`])) ?? "").split("\n")) {
-    const [sha, value] = line.split("\t");
-    if (sha && value?.trim()) trailers.set(sha, value.trim().split(/\s+/));
-  }
-  const sessionsOf = (sha: string): string[] => {
-    if (!groupOf.has(sha)) return trailers.get(sha) ?? [];
-    const s = groupOf.get(sha)?.session;
-    const id = s?.id ?? s?.conversation_id?.slice(0, 7);
-    return id ? [`${id}${s?.title ? ` (${s.title})` : ""}`] : [];
-  };
-  let repository: string | null = null;
-  try { repository = (await import("../prCommand.js")).readLocalGitContext(root).repository; } catch {}
-  const commits = await landedCommits(root, from, tip, sessionsOf).catch((err) => { log(`warning: guarded paths not checked: ${(err as Error).message}`); return []; });
-  await notifyGuarded({ root, rulesAt: tip, commits, post: opts.post, log, repository, via: "the checkout sweep (cast ship checkout)", into: upstream.split("/").slice(1).join("/"), ...(out.pr ? { pr: out.pr } : {}) });
 }
 
 async function gitPush(root: string, remote: string, refspec: string): Promise<{ ok: true } | { ok: false; error: string }> {
