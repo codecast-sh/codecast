@@ -299,6 +299,30 @@ describe("useApproveGate", () => {
     expect(sent).toEqual([1, 0]);
     await act(() => root.unmount());
   });
+
+  test("a cancelled check marks the option not answered; an answer Touch ID granted but failed to send does not", async () => {
+    const client = fakeClient({ "passkeys:presenceBegin": () => begun, "passkeys:presenceFinish": () => granted });
+    const decision = { _id: "d-10", category: "access", touch_id: true, options: [{ label: APPROVE_FOR_SESSION }, { label: DENY }] };
+    let gate: any;
+    function Probe() {
+      gate = useApproveGate(decision);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    await act(() => root.render(<ConvexProvider client={client as any}><Probe /></ConvexProvider>));
+
+    setCredentials({ get: async () => Promise.reject(Object.assign(new Error("cancelled"), { name: "NotAllowedError" })) });
+    await act(async () => { expect(await gate.answer(0, () => 0)).toBe(NOT_CONFIRMED); });
+    expect([gate.confirming, gate.unanswered]).toEqual([null, 0]);
+
+    // Touch ID grants, then the send itself fails: that is the send's error to say, not "Touch ID did not confirm".
+    setCredentials();
+    await act(async () => {
+      await expect(gate.answer(0, () => { throw new Error("offline"); })).rejects.toThrow("offline");
+    });
+    expect([gate.confirming, gate.unanswered]).toEqual([null, null]);
+    await act(() => root.unmount());
+  });
 });
 
 describe("useReveal of an Ask first secret", () => {
