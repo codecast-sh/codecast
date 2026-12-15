@@ -5818,19 +5818,17 @@ export default defineSchema({
     question: v.string(),
     // Markdown: the reasoning, the tradeoff, what happens under each choice.
     context_md: v.optional(v.string()),
-    // Re-explain (decisionReexplain.ts): while context_md holds a reader's
-    // rewrite, the asker's own words ("" when it gave none). Cleared when the
-    // reader goes back to them or the asker writes new context.
-    context_original_md: v.optional(v.string()),
-    // The last re-explain request (shared/contracts/decisionReexplain).
-    reexplain: v.optional(v.object({
+    // Re-explain (decisionReexplain.ts): each reader's own rewrite of
+    // context_md, which itself never changes. One entry per reader.
+    reexplains: v.optional(v.array(v.object({
+      user_id: v.id("users"),
       client_id: v.string(),
       style: v.string(),
       status: v.union(v.literal("pending"), v.literal("done"), v.literal("failed")),
       at: v.number(),
-      user_id: v.id("users"),
+      text: v.optional(v.string()),
       error: v.optional(v.string()),
-    })),
+    }))),
     // How many times readers asked for this card in other words: a sign the card was hard to read.
     reexplain_count: v.optional(v.number()),
     kind: v.optional(

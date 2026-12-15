@@ -1319,9 +1319,8 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       ...(checked ? { ...nextReadFields(existing, undefined), held_delivery: { queue, announce: !area.byArea, carried: false, ...(area.newOwner ? { area_owner: area.newOwner } : {}) } } : {}),
       options: args.options,
       context_md: args.context_md,
-      // The asker's new words are the card's own again: a reader's rewrite (decisionReexplain.ts) goes.
-      context_original_md: undefined,
-      reexplain: undefined,
+      // Readers' rewrites (decisionReexplain.ts) were of the old words.
+      reexplains: undefined,
       report_slug: args.report_slug,
       card: args.card,
       run,
@@ -1580,10 +1579,9 @@ export const edit = mutation({
       ...readFields,
       question,
       options,
-      // A reader's rewrite (decisionReexplain.ts) was written against this question and these options: new words
-      // from the asker replace it, and a new question or options puts the asker's own words back.
-      context_md: args.context_md ?? (args.question !== undefined || args.options !== undefined ? row.context_original_md ?? row.context_md : row.context_md),
-      ...(args.context_md !== undefined || args.question !== undefined || args.options !== undefined ? { context_original_md: undefined, reexplain: undefined } : {}),
+      context_md: args.context_md ?? row.context_md,
+      // Readers' rewrites (decisionReexplain.ts) were of the old question, options or words.
+      ...(args.context_md !== undefined || args.question !== undefined || args.options !== undefined ? { reexplains: undefined } : {}),
       report_slug: args.report_slug ?? row.report_slug,
       card: args.card ?? row.card,
       blocking,

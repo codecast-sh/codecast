@@ -245,3 +245,4 @@
 .decision-card .decision-reexplain-btn:hover { color: var(--sol-blue); }
 .decision-card .decision-reexplain-original { color: var(--sol-blue); }
 .decision-card .decision-reexplain-original:hover { color: var(--sol-text); }
+.decision-card .decision-reexplain-mark { color: var(--sol-violet); }

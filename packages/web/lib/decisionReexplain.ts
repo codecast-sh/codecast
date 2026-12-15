@@ -1,9 +1,10 @@
 // Re-explain on a decision card, for web and phone alike (both import this
 // file, so it imports by relative path). The card reads as rewriting the
-// moment the reader taps; the server rewrites the explanation in place
-// (convex decisionReexplain.ts) and the row's echo carries the new words.
+// moment the reader taps; the server writes the reader's own rewrite (convex
+// decisionReexplain.ts) and the row's echo carries it. The card's words for
+// everyone else never change.
 
-import type { ReexplainStyle } from "@codecast/shared/contracts/decisionReexplain";
+import { reexplainFailure, reexplainPending, reexplainText, type ReexplainStyle } from "@codecast/shared/contracts/decisionReexplain";
 import { useInboxStore } from "../store/inboxStore";
 import { settleEchoedSend } from "./decisionDiscussion";
 
@@ -29,4 +30,10 @@ export function reexplainDecision(decisionId: string, style: ReexplainStyle): Pr
 export function restoreDecisionContext(decisionId: string): Promise<string | null> {
   if (!held(decisionId)) return Promise.resolve(null);
   return settleEchoedSend(useInboxStore.getState().restoreDecisionContext(decisionId), () => {});
+}
+
+/** The viewer's Re-explain state on a card: their rewrite (null for the asker's words), and whether one is coming or failed. */
+export function useViewerReexplain(row: Parameters<typeof reexplainText>[0]) {
+  const viewerId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
+  return { text: reexplainText(row, viewerId), pending: reexplainPending(row, viewerId), failure: reexplainFailure(row, viewerId) };
 }
