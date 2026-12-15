@@ -159,6 +159,19 @@ export function completedRows(rows: readonly PriorityRow[], f: PriorityFilters, 
   return pageRows(rows).filter((r) => isCompleted(r) && tests.every((t) => t(r)));
 }
 
+/**
+ * The rows the Evaluating section draws: evaluating ones passing every facet
+ * but status, shown with no status filter or one that names Active (statusOf),
+ * the soonest check first, those with none set last.
+ */
+export function evaluatingRows(rows: readonly PriorityRow[], f: PriorityFilters, hidden: readonly string[], kindsOf: KindsOf = noKinds): PriorityRow[] {
+  if (f.statuses.length && !f.statuses.includes("active")) return [];
+  const tests = facetTests(rows, f, hidden, kindsOf).filter(([k]) => k !== "status").map(([, t]) => t);
+  return pageRows(rows)
+    .filter((r) => r.status === "evaluating" && tests.every((t) => t(r)))
+    .sort((a, b) => (a.check_at ?? Infinity) - (b.check_at ?? Infinity) || a.title.localeCompare(b.title));
+}
+
 export type FacetCounts = {
   /** By user id. */
   people: Record<string, number>;

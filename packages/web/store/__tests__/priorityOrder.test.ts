@@ -226,6 +226,13 @@ describe("ranks count open priorities only, as /priorities numbers them (withLiv
     expect(cold(session("x", link("o3")))?.rank).toBe(3);
   });
 
+  it("an evaluating priority has no chip and holds no rank: the open ones after it renumber", () => {
+    const w = { ...world(), c2: { ...world().c2, status: "evaluating" } };
+    expect(pageRanks(w)).toEqual({ o1: 1, c2: null, o3: 2 });
+    expect(readerOf(w)(session("x", link("c2")))).toBeNull();
+    expect(readerOf(w)(session("x", link("o3")))?.rank).toBe(2);
+  });
+
   it("a priority completing wakes the order", () => {
     const w = world();
     const checked = { ...w, o3: { ...w.o3, status: "done" } };
