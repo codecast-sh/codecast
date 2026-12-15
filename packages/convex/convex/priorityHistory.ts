@@ -5,7 +5,7 @@ import { parseWorkspaceKey } from "./lib/accessKeys";
 import { REF_JUDGE_BUDGET, featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 import { getOwnerMembership } from "./privacy";
 import { TEAM_VISIBILITY_RANK, effectiveMembershipVisibility } from "./teamVisibility";
-import type { PriorityHistory, PriorityHistoryLane, PriorityLooseSession } from "@codecast/shared/contracts/priorities";
+import { isOpenPriority, type PriorityHistory, type PriorityHistoryLane, type PriorityLooseSession } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
 import { QUARTER_MS, sessionSendDayStart } from "./lib/sessionSendDaily";
 import { type Ctx, DAY, HISTORY_CONVERSATION_CAP, HISTORY_SESSION_DAYS_CAP, LOOSE_SESSIONS, MAX_HISTORY_DAYS, type Priority, HISTORY_REACH_READS, OWN_PRIORITIES_READ, STATUS_ORDER, TEAMMATE_LINKED, type LinkReads, linkReads, owners, refReach, visiblePriorities } from "./priorityRead";
@@ -21,7 +21,7 @@ import { type Ctx, DAY, HISTORY_CONVERSATION_CAP, HISTORY_SESSION_DAYS_CAP, LOOS
  * message never counts in two lanes.
  */
 async function reachedSessions(r: Reader, reads: LinkReads, priorities: Priority[]): Promise<Map<string, Map<string, Priority | null>>> {
-  const active = priorities.filter((p) => p.status === "active").sort((a, b) => b.last_active_at - a.last_active_at);
+  const active = priorities.filter(isOpenPriority).sort((a, b) => b.last_active_at - a.last_active_at);
   const isMine = (p: Priority) => String(p.user_id) === String(r.viewer);
   const reaching = [...active.filter(isMine), ...active.filter((p) => !isMine(p)).slice(0, TEAMMATE_LINKED)];
   // The reads the links make, counted once per thing read, as linkReads reads each once.
@@ -93,9 +93,11 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
   for (const p of visible) if (String(p.user_id) !== String(viewer)) byOwner.set(String(p.user_id), [...(byOwner.get(String(p.user_id)) ?? []), p]);
   // A workspace's read follows the viewer's own reach over their active priorities in every workspace, as the
   // all-workspace read does, so a session two of them reach counts the same in both (one indexed read a workspace).
-  const ownActive = (key: string): Promise<Priority[]> => ctx.db.query("priorities")
-    .withIndex("by_user_workspace_status_active", (q: any) => q.eq("user_id", viewer).eq("workspace", key).eq("status", "active"))
+  // Open ones: an evaluating priority's sessions still count to it.
+  const ownOf = (key: string, status: "active" | "evaluating"): Promise<Priority[]> => ctx.db.query("priorities")
+    .withIndex("by_user_workspace_status_active", (q: any) => q.eq("user_id", viewer).eq("workspace", key).eq("status", status))
     .order("desc").take(OWN_PRIORITIES_READ);
+  const ownActive = async (key: string): Promise<Priority[]> => (await Promise.all([ownOf(key, "active"), ownOf(key, "evaluating")])).flat();
   const reachFrom = !args.workspace ? visible : [
     ...(await Promise.all([...r.held].map(async (key) => ((await featureOn(key)) ? ownActive(key) : [])))).flat(),
     ...visible.filter((p) => String(p.user_id) !== String(viewer)),

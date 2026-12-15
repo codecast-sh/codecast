@@ -1,11 +1,9 @@
-// The priority-session spend cap (ct-110187, ct-110188, design doc pl-1202
-// Cost and limits): a person's priority sessions and every session nested
-// under them spend at most PRIORITY_SESSION_DAILY_CAP_USD a day in their
-// timezone, counted as usage folds into their day rows (priority_spend_hours);
-// past it a machine wake into a priority session waits for their next day,
-// while their own words (typed, in chat, a goal they set) go straight in and
-// other sessions are never held. `show` gives the owner the spend line.
-// Synthetic data only.
+// What priority sessions spend (design doc pl-1202, Cost and limits; the cap
+// went in ct-111523): a person's priority sessions and every session nested
+// under them, counted per day in their timezone as usage folds into their day
+// rows (priority_spend_hours). Nothing caps it: every wake goes in. `show`
+// gives the owner the spend line. releaseCapHeld stays as a deploy alias for
+// the wakes the old cap held. Synthetic data only.
 import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
@@ -13,8 +11,6 @@ import { allModules } from "./testModules.testkit";
 import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { enqueuePendingMessage } from "./pendingMessages";
-import { performGoalControl, performSetGoal } from "./sessionGoals";
-import { PRIORITY_SESSION_DAILY_CAP_USD } from "./lib/prioritySpend";
 import { foldUsage, recordUsageDays } from "./lib/usageDaily";
 import type { Id } from "./_generated/dataModel";
 
@@ -86,155 +82,57 @@ async function world() {
   });
   const releases = (): Promise<any[]> => t.run(async (ctx: any) =>
     (await ctx.db.system.query("_scheduled_functions").collect()).filter((j: any) => j.name.includes("releaseCapHeld") && j.state.kind === "pending"));
+  /** A wake the old cap held, as it parked one. */
+  const held = (conv: Id<"conversations">, content = "a held wake"): Promise<Id<"pending_messages">> => t.run((ctx: any) => ctx.db.insert("pending_messages", {
+    conversation_id: conv, from_user_id: ids.ada, owner_user_id: ids.ada, content, status: "held", created_at: NOW, retry_count: 0,
+  }));
+  const status = (id: Id<"pending_messages">): Promise<string> => t.run(async (ctx: any) => (await ctx.db.get(id)).status);
   /** Every row sent into `conv`, oldest first. */
   const rowsInto = (conv: Id<"conversations">): Promise<any[]> => t.run((ctx: any) =>
     ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv)).collect());
-  return { t, ...ids, turn, send, releases, rowsInto };
+  return { t, ...ids, turn, send, releases, rowsInto, held, status };
 }
 
-describe("the priority-session spend cap", () => {
-  test("under the cap, a machine wake into a priority session is delivered now; a day is the person's own, not UTC's", async () => {
+describe("no cap holds a wake", () => {
+  test("a machine wake into a priority session whose owner spent $500 today is delivered, not held", async () => {
     const w = await world();
-    // $16 today in Los Angeles; counted in UTC the $30 turn the night before would put it over.
-    expect((await w.send(w.s, { origin: "scheduler" })).status).toBe("pending");
-    expect((await w.send(w.s, { from_conversation_id: w.w })).status).toBe("pending");
+    await w.turn(w.s, 484, NOON - HOUR / 2); // with the $16 already spent today: $500
+    for (const fields of [{ origin: "scheduler" }, { from_conversation_id: w.w }]) expect((await w.send(w.s, fields)).status).toBe("pending");
     expect(await w.releases()).toHaveLength(0);
   });
+});
 
-  test("over the cap, a machine wake is held and delivered once the person's day rolls over", async () => {
+describe("releaseCapHeld, the deploy alias for wakes the old cap held", () => {
+  test("releases every held wake on the session that is not queued, even when the job names none, and wakes it", async () => {
     const w = await world();
-    await w.turn(w.ww, 5, NOON - HOUR / 2); // a worker's worker's turn takes the day to $21
-    const held = await w.send(w.s, { from_conversation_id: w.w });
-    expect(held.status).toBe("held");
-    const [job] = await w.releases();
-    expect(job.scheduledTime).toBe(DAY_END);
-    expect(job.args[0]).toEqual({ conversation_id: w.s, message_ids: [held._id] });
-    // Still today (a clock that ran early): it waits on.
-    await w.t.mutation((internal as any).prioritySpendHold.releaseCapHeld, job.args[0]);
-    expect((await w.t.run((ctx: any): Promise<any> => ctx.db.get(held._id))).status).toBe("held");
-    // Ada's next day: delivered, and the session is woken for it.
-    setSystemTime(new Date(DAY_END + 60_000));
-    expect(await w.t.mutation((internal as any).prioritySpendHold.releaseCapHeld, job.args[0])).toEqual({ released: 1 });
-    expect((await w.t.run((ctx: any): Promise<any> => ctx.db.get(held._id))).status).toBe("pending");
+    await w.turn(w.s, 484, NOON - HOUR / 2);
+    const a = await w.held(w.s, "first");
+    const b = await w.held(w.s, "second");
+    const queued = await w.t.run((ctx: any) => ctx.db.insert("pending_messages", {
+      conversation_id: w.s, from_user_id: w.ada, owner_user_id: w.ada, content: "for the turn's end", status: "held", queued: true, created_at: NOON, retry_count: 0,
+    }));
+    expect(await w.t.mutation((internal as any).prioritySpendHold.releaseCapHeld, { conversation_id: w.s, message_ids: [] })).toEqual({ released: 2 });
+    expect([await w.status(a), await w.status(b), await w.status(queued)]).toEqual(["pending", "pending", "held"]);
     expect((await w.t.run((ctx: any): Promise<any> => ctx.db.get(w.s))).has_pending_messages).toBe(true);
     // Run again, it changes nothing.
-    expect(await w.t.mutation((internal as any).prioritySpendHold.releaseCapHeld, job.args[0])).toEqual({ released: 0 });
+    expect(await w.t.mutation((internal as any).prioritySpendHold.releaseCapHeld, { conversation_id: w.s, message_ids: [a] })).toEqual({ released: 0 });
   });
 
-  test("over the cap, the model/effort picker's raw slash command, sent from no session, is the person's act and goes straight in", async () => {
-    const w = await world();
-    await w.turn(w.ww, 5, NOON - HOUR / 2);
-    const res = await w.t.mutation((api as any).pendingMessages.sendSessionMessage, { api_token: ADA, to: "jx7pri1", body: "/model sonnet", raw: true });
-    expect((await w.t.run((ctx: any): Promise<any> => ctx.db.get(res.message_id))).status).toBe("pending");
-    expect(await w.releases()).toHaveLength(0);
-  });
-
-  test("over the cap, the person's own message goes straight in, carrying what waited", async () => {
-    const w = await world();
-    await w.turn(w.s, 5, NOON - HOUR / 2);
-    const held = await w.send(w.s, { origin: "scheduler" });
-    expect(held.status).toBe("held");
-    expect((await w.send(w.s, { content: "keep going", human: true })).status).toBe("pending");
-    expect((await w.t.run((ctx: any): Promise<any> => ctx.db.get(held._id))).status).toBe("pending");
-  });
-
-  test("other sessions are never held, the person's workers included", async () => {
-    const w = await world();
-    await w.turn(w.s, 5, NOON - HOUR / 2);
-    expect((await w.send(w.s, { origin: "scheduler" })).status).toBe("held");
-    expect((await w.send(w.n, { origin: "scheduler" })).status).toBe("pending");
-    expect((await w.send(w.w, { from_conversation_id: w.s })).status).toBe("pending");
-    // A session filed under pri-1 that is not its own session is not held either.
-    await w.t.run((ctx: any) => ctx.db.patch(w.n, { priority_id: w.p1 }));
-    expect((await w.send(w.n, { content: "another wake", origin: "scheduler" })).status).toBe("pending");
-  });
-});
-
-describe("what the cap counts", () => {
-  test("a session that replaced its priority's session does not take the old one's spend back", async () => {
-    const w = await world();
-    // pri-1's session is replaced by S2; S's spend today stays counted, so S2's $5 still reaches the cap.
-    const s2 = await w.t.run(async (ctx: any) => {
-      const s2 = await ctx.db.insert("conversations", { user_id: w.ada, team_id: w.acme, agent_type: "claude_code", session_id: "uuid-s2", short_id: "jx7pri2", title: "s2", model: MODEL, started_at: NOON, updated_at: NOON, message_count: 1, is_private: true, status: "active", priority_id: w.p1 });
-      await ctx.db.patch(w.p1, { session_id: s2 });
-      return s2;
-    });
-    expect((await w.send(s2, { origin: "scheduler" })).status).toBe("pending");
-    await w.turn(s2, 5, NOON - HOUR / 2);
-    expect((await w.send(s2, { content: "another wake", origin: "scheduler" })).status).toBe("held");
-  });
-});
-
-describe("a person's own acts are never held", () => {
-  /** Ada over the cap. */
-  async function over() {
-    const w = await world();
-    await w.turn(w.s, 5, NOON - HOUR / 2);
-    expect((await w.send(w.s, { origin: "scheduler" })).status).toBe("held");
-    return w;
-  }
-  const as = (w: Awaited<ReturnType<typeof world>>) => w.t.withIdentity({ subject: w.ada });
-
-  test("her @mention of the session in chat goes straight in; another session's mention of it waits", async () => {
-    const w = await over();
-    await as(w).mutation(api.chat.sendMessage, { channel_id: w.channel, content: "@jx7pri1 what is left on the beta?" });
-    const mine = (await w.rowsInto(w.s)).find((r) => r.content.includes("what is left on the beta"));
-    expect(mine?.status).toBe("pending");
-    await as(w).mutation(api.chat.sendMessage, { channel_id: w.channel, content: "@jx7pri1 the deploy is green", origin: "agent", origin_session_id: String(w.n) });
-    const agents = (await w.rowsInto(w.s)).find((r) => r.content.includes("the deploy is green"));
-    expect(agents?.status).toBe("held");
-  });
-
-  test("her reply in a thread the session started goes straight in", async () => {
-    const w = await over();
-    const root = await as(w).mutation(api.chat.sendMessage, { channel_id: w.channel, content: "Split the beta in two?", origin: "agent", origin_session_id: String(w.s) });
-    await as(w).mutation(api.chat.sendMessage, { channel_id: w.channel, thread_root_id: root.message_id, content: "yes, split it" });
-    const reply = (await w.rowsInto(w.s)).find((r) => r.content.includes("yes, split it"));
-    expect(reply?.status).toBe("pending");
-  });
-
-  test("setting the session's goal goes straight in", async () => {
-    const w = await over();
-    await w.t.run((ctx: any) => performSetGoal(ctx, w.ada, w.s, "Ship the beta to ten teams", true, "ck-goal"));
-    const start = (await w.rowsInto(w.s)).find((r) => r.content.includes("Ship the beta to ten teams"));
-    expect(start?.status).toBe("pending");
-  });
-
-  test("her Resume of the session's goal goes straight in", async () => {
-    const w = await over();
-    await w.t.run((ctx: any) => performSetGoal(ctx, w.ada, w.s, "Ship the beta to ten teams", true, "ck-goal"));
-    await w.t.run((ctx: any) => performGoalControl(ctx, w.ada, w.s, "pause", true));
-    await w.t.run((ctx: any) => performGoalControl(ctx, w.ada, w.s, "resume", true));
-    const resume = (await w.rowsInto(w.s)).find((r) => r.client_id?.includes("resume:"));
-    expect(resume?.status).toBe("pending");
-  });
-
-  test("another session setting or resuming the goal through the CLI is no act of hers, and waits", async () => {
-    const w = await over();
-    await w.t.mutation((api as any).sessionGoals.cliSet, { api_token: ADA, session: "jx7pri1", objective: "Ship the beta to ten teams", from_session: "jx7oth1" });
-    const start = (await w.rowsInto(w.s)).find((r) => r.content.includes("Ship the beta to ten teams"));
-    expect(start?.status).toBe("held");
-    await w.t.mutation((api as any).sessionGoals.cliControl, { api_token: ADA, session: "jx7pri1", op: "pause" });
-    await w.t.mutation((api as any).sessionGoals.cliControl, { api_token: ADA, session: "jx7pri1", op: "resume", from_session: "jx7oth1" });
-    const resume = (await w.rowsInto(w.s)).find((r) => r.client_id?.includes("resume:"));
-    expect(resume?.status).toBe("held");
-  });
-
-  test("a bot's mention of the session, or its reply in the session's thread, is no person's act, and waits", async () => {
-    const w = await over();
-    const bot = await w.t.run(async (ctx: any) => {
-      // The bot can name S only when the team can see it.
-      await ctx.db.patch(w.s, { is_private: false, team_visibility: "full" });
-      const bot = await ctx.db.insert("users", { name: "Deploy bot", is_bot: true });
-      await ctx.db.insert("team_memberships", { user_id: bot, team_id: w.acme, role: "member", joined_at: 1 });
-      return bot;
-    });
-    const asBot = w.t.withIdentity({ subject: bot });
-    await asBot.mutation(api.chat.sendMessage, { channel_id: w.channel, content: "@jx7pri1 build 412 passed" });
-    const root = await w.t.withIdentity({ subject: w.ada }).mutation(api.chat.sendMessage, { channel_id: w.channel, content: "Is the build green?", origin: "agent", origin_session_id: String(w.s) });
-    await asBot.mutation(api.chat.sendMessage, { channel_id: w.channel, thread_root_id: root.message_id, content: "build 413 passed" });
-    const rows = await w.rowsInto(w.s);
-    for (const text of ["build 412 passed", "build 413 passed"]) expect(rows.find((r) => r.content.includes(text))?.status).toBe("held");
+  test("drops the wakes it names on a session that ended, was killed or replaced, or whose priority sleeps", async () => {
+    const gone: Array<(w: Awaited<ReturnType<typeof world>>) => Promise<unknown>> = [
+      (w) => w.t.run((ctx: any) => ctx.db.patch(w.s, { ended_at: NOON + HOUR })),
+      (w) => w.t.run((ctx: any) => ctx.db.patch(w.s, { inbox_killed_at: NOON + HOUR })),
+      (w) => w.t.run((ctx: any) => ctx.db.patch(w.p1, { session_id: w.n })),
+      (w) => w.t.run((ctx: any) => ctx.db.patch(w.p1, { status: "set_aside" })),
+      (w) => w.t.run((ctx: any) => ctx.db.patch(w.p1, { snoozed_until: NOON + 7 * 24 * HOUR })),
+    ];
+    for (const make of gone) {
+      const w = await world();
+      const a = await w.held(w.s);
+      await make(w);
+      expect(await w.t.mutation((internal as any).prioritySpendHold.releaseCapHeld, { conversation_id: w.s, message_ids: [a] })).toEqual({ released: 0, dropped: 1 });
+      expect(await w.status(a)).toBe("cancelled");
+    }
   });
 });
 
@@ -258,60 +156,16 @@ describe("chat lines into a session that is no priority's are as they were", () 
   });
 });
 
-describe("held wakes on a session that ended", () => {
-  test("are dropped at release, not held for ever", async () => {
-    const w = await world();
-    await w.turn(w.s, 5, NOON - HOUR / 2);
-    const held = await w.send(w.s, { origin: "scheduler" });
-    expect(held.status).toBe("held");
-    const [job] = await w.releases();
-    await w.t.run((ctx: any) => ctx.db.patch(w.s, { ended_at: NOON + HOUR }));
-    setSystemTime(new Date(DAY_END + 60_000));
-    expect(await w.t.mutation((internal as any).prioritySpendHold.releaseCapHeld, job.args[0])).toEqual({ released: 0, dropped: 1 });
-    expect((await w.t.run((ctx: any): Promise<any> => ctx.db.get(held._id))).status).toBe("cancelled");
-    // Nothing is scheduled again: only the first release job is there.
-    expect(await w.releases()).toHaveLength(1);
-  });
-
-  test("are dropped on a session that was killed or replaced, so the old session never wakes beside the new one", async () => {
-    for (const gone of [{ inbox_killed_at: NOON + HOUR }, "replaced"] as const) {
-      const w = await world();
-      await w.turn(w.s, 5, NOON - HOUR / 2);
-      const held = await w.send(w.s, { origin: "scheduler" });
-      expect(held.status).toBe("held");
-      const [job] = await w.releases();
-      await w.t.run((ctx: any) => (gone === "replaced" ? ctx.db.patch(w.p1, { session_id: w.n }) : ctx.db.patch(w.s, gone)));
-      setSystemTime(new Date(DAY_END + 60_000));
-      expect(await w.t.mutation((internal as any).prioritySpendHold.releaseCapHeld, job.args[0])).toEqual({ released: 0, dropped: 1 });
-      expect((await w.t.run((ctx: any): Promise<any> => ctx.db.get(held._id))).status).toBe("cancelled");
-    }
-  });
-
-  test("are dropped when the priority was set aside or snoozed while they waited", async () => {
-    for (const asleep of [{ status: "set_aside" }, { snoozed_until: DAY_END + 7 * (DAY_END - DAY_START) }]) {
-      const w = await world();
-      await w.turn(w.s, 5, NOON - HOUR / 2);
-      const held = await w.send(w.s, { origin: "scheduler" });
-      expect(held.status).toBe("held");
-      const [job] = await w.releases();
-      await w.t.run((ctx: any) => ctx.db.patch(w.p1, asleep));
-      setSystemTime(new Date(DAY_END + 60_000));
-      expect(await w.t.mutation((internal as any).prioritySpendHold.releaseCapHeld, job.args[0])).toEqual({ released: 0, dropped: 1 });
-      expect((await w.t.run((ctx: any): Promise<any> => ctx.db.get(held._id))).status).toBe("cancelled");
-    }
-  });
-});
-
 describe("show's spend line", () => {
-  test("its owner reads its session's spend today and in all, and their priority sessions today against the cap", async () => {
+  test("its owner reads its session's spend in all, and their priority sessions today, with no cap", async () => {
     const w = await world();
     const got = await w.t.query((api as any).priorities.cliShow, { api_token: ADA, short_id: "pri-1" });
     const spend = got.spend;
     // Today: S $10 + W $6; the $30 the night before is yesterday, and N's $50 no priority session's. In all: S $60 + W $10.
     expect(spend.session_total_usd).toBeCloseTo(70, 2);
     expect(spend.today_usd).toBeCloseTo(16, 2);
-    expect(spend.cap_usd).toBe(PRIORITY_SESSION_DAILY_CAP_USD);
-    expect(PRIORITY_SESSION_DAILY_CAP_USD).toBe(20);
+    // The deploy alias for CLIs that read a cap: a placeholder no day reaches.
+    expect(spend.cap_usd).toBe(1_000_000);
   });
 
   test("nobody but its owner is sent it", async () => {
