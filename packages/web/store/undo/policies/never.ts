@@ -290,6 +290,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   setTeamFeature: SETTINGS,
   setWalkiePref: SETTINGS,
   setWeeklyCardEnabled: SETTINGS,
+  setClearSessionsOnPr: SETTINGS,
   setWeeklyCardOptions: SETTINGS,
   movePriority: PRIORITY,
   setPriorityAside: PRIORITY,
