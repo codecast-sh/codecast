@@ -254,6 +254,16 @@ export async function requireClaudeProfileRestart(
   if (conv.claude_profile) requireClaudeProfileOn(conv, await deviceRow(ctx, conv.user_id, deviceId));
 }
 
+/** Why a relaunch of this session on its own machine would be refused for its
+ *  profile, or null. For a caller that must not throw or write before it knows
+ *  (context recovery queues a prompt first). */
+export async function claudeProfileRestartRefusal(
+  ctx: { db: any },
+  conv: ProfiledRow & Pick<Doc<"conversations">, "user_id" | "owner_device_id">,
+): Promise<string | null> {
+  return runsOnClaudeProfile(conv) ? claudeProfileMoveRefusal(conv, await deviceRow(ctx, conv.user_id, conv.owner_device_id)) : null;
+}
+
 /** What a model pick changes on a profile session: "default" drops the profile
  *  model, and another pick is refused, since its ids are the provider's. */
 export function claudeProfileModelPatch(
