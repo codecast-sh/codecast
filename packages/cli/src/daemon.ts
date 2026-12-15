@@ -6095,9 +6095,9 @@ async function sendHeartbeat(): Promise<void> {
     // The device row asks for an update (Settings > Daemon). Taken only when
     // this daemon's own check says a newer release exists, so a daemon that
     // just restarted on the new version never reinstalls it before the row clears.
-    // The cached check is up to a day old, so each new request reads the
-    // manifest itself: a hotfix published after the last check was otherwise
-    // invisible to the request until the next day (MacBook-Pro-2, 2026-11-14).
+    // The cached check can be an hour old (RELEASE_CHECK_INTERVAL_MS), so each new
+    // request reads the manifest itself: a hotfix published after the last check
+    // was invisible to the request until the next read (MacBook-Pro-2, 2026-11-14).
     const ask = data.update_request as { at?: number } | undefined;
     if (typeof ask?.at === "number" && updateRun?.at !== ask.at) {
       updateRequestAnswer ??= new (await import("./deviceUpdateRequest.js")).UpdateRequestAnswerer({
