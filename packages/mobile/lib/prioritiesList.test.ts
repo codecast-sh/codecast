@@ -428,8 +428,8 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
   it('reads the pref with defaults: unknown values dropped, never a search text', () => {
     expect(viewOfPref(undefined)).toEqual({ filters: DEFAULT_FILTERS, sort: 'rank', hidden: [] });
     // A pref from before Completed names `done`: it reads as Completed.
-    expect(viewOfPref({ filters: { people: ['me', 3], statuses: ['done', 'bogus'], critical: true, q: 'stale' }, sort: 'recent', hidden: ['team:union'], compact: true }))
-      .toEqual({ filters: { ...DEFAULT_FILTERS, people: ['me'], statuses: ['completed'], critical: true }, sort: 'recent', hidden: ['team:union'] });
+    expect(viewOfPref({ filters: { people: ['me', 3], statuses: ['done', 'bogus'], critical: true, plan: true, q: 'stale' }, sort: 'recent', hidden: ['team:union'], compact: true }))
+      .toEqual({ filters: { ...DEFAULT_FILTERS, people: ['me'], statuses: ['completed'] }, sort: 'recent', hidden: ['team:union'] });
     expect(viewOfPref({ sort: 'sideways' }).sort).toBe('rank');
     // Filters never chosen show the viewer's own; a chosen everyone stays.
     expect(viewOfPref({ compact: true }, 'me').filters.people).toEqual(['me']);
@@ -437,17 +437,17 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
   });
 
   it('a change replaces only the facets it names and keeps the rest of the bag; the search text is never written', () => {
-    const current = { group_by: 'workspace', compact: true, collapsed: ['ws:team:x'], filters: { people: ['me'], statuses: [], items: [], critical: false, plan: false }, sort: 'newest', hidden: ['team:union'] };
+    const current = { group_by: 'workspace', compact: true, collapsed: ['ws:team:x'], filters: { people: ['me'], statuses: [], items: [] }, sort: 'newest', hidden: ['team:union'] };
     const opened = viewOfPref(current);
     expect(prefAfter(current, opened, { items: ['needs_you'] })).toEqual({
       ...current,
-      filters: { people: ['me'], statuses: [], items: ['needs_you'], critical: false, plan: false },
+      filters: { people: ['me'], statuses: [], items: ['needs_you'] },
     });
     expect(prefAfter(current, opened, { q: 'flag' })).toBeNull();
     const written = prefAfter(current, opened, { q: 'flag', sort: 'rank' })!;
     expect(written.sort).toBe('rank');
     expect(written.filters).not.toHaveProperty('q');
-    expect(prefAfter(current, opened, CLEAR_ALL_FILTERS)).toEqual({ ...current, filters: { people: [], statuses: [], items: [], critical: false, plan: false }, hidden: [] });
+    expect(prefAfter(current, opened, CLEAR_ALL_FILTERS)).toEqual({ ...current, filters: { people: [], statuses: [], items: [] }, hidden: [] });
   });
 
   it('the sheet lists every facet with faceted counts, no Show', () => {
@@ -457,22 +457,21 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
       Workspace: ['Codecast ✓ 3', 'Union ✓ 1'],
       Status: ['Active 4', 'Completed 1', 'Stashed 0', 'Idle 0'],
       // The viewer's own needs_you their inbox does not draw reads idle (lib/priorityList lineOf).
-      Items: ['Needs you 0', 'Working 2', 'Idle 1', 'Not started 2'],
-      More: ['Open critical tasks 2', 'Has a plan 1'],
+      'Has 1+ items with status': ['Needs you 0', 'Working 2', 'Idle 1', 'Not started 2'],
     });
   });
 
-  it('Person goes last, since its length changes with the workspaces picked; Status and More rows carry marks like Items', () => {
+  it('Person goes last, since its length changes with the workspaces picked; Status rows carry marks like the item states', () => {
     const s = sheet();
-    expect(s.map((x) => x.title)).toEqual(['Workspace', 'Status', 'Items', 'More', 'Person']);
-    for (const title of ['Status', 'More']) expect(s.find((x) => x.title === title)!.rows.every((r) => r.mark)).toBe(true);
+    expect(s.map((x) => x.title)).toEqual(['Workspace', 'Status', 'Has 1+ items with status', 'Person']);
+    expect(s.find((x) => x.title === 'Status')!.rows.every((r) => r.mark)).toBe(true);
   });
 
   it("an option's count ignores its own facet, follows the others, and a person with none is left out unless picked", () => {
-    const union = sheet({ ...DEFAULT_FILTERS, plan: true }, ['team:union']);
+    const union = sheet({ ...DEFAULT_FILTERS, statuses: ['completed'] }, ['team:union']);
     expect(said(union).Person).toEqual(['You 1']);
     expect(said(union).Workspace).toEqual(['Codecast ✓ 1', 'Union 0']);
-    expect(said(sheet({ ...DEFAULT_FILTERS, people: ['ashot'], plan: true })).Person).toEqual(['You 1', 'Ashot ✓ 0']);
+    expect(said(sheet({ ...DEFAULT_FILTERS, people: ['ashot'], statuses: ['completed'] })).Person).toEqual(['You 1', 'Ashot ✓ 0']);
   });
 
   it("a row's press is the change it names", () => {
@@ -481,12 +480,11 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
     expect(press('Status', 'Completed')).toEqual({ statuses: [] });
     expect(press('Status', 'Idle')).toEqual({ statuses: ['completed', 'quiet'] });
     expect(press('Workspace', 'Union')).toEqual({ hidden: [] });
-    expect(press('More', 'Has a plan')).toEqual({ plan: true });
   });
 
   it('an Items row filters on an open item in that state', () => {
     const s = sheet();
-    expect(s.find((x) => x.title === 'Items')!.rows.find((r) => r.label === 'Working')!.patch).toEqual({ items: ['working'] });
+    expect(s.find((x) => x.title === 'Has 1+ items with status')!.rows.find((r) => r.label === 'Working')!.patch).toEqual({ items: ['working'] });
   });
 
   it("the toolbar's faces lose Group's words first, then Sort's; Filter truncates last", () => {

@@ -337,7 +337,7 @@ function StatusMark({ status }: { status: StatusFacet }) {
 }
 
 /**
- * Filter (web's FilterMenu) as a sheet: Workspace, Status, Items, More
+ * Filter (web's FilterMenu) as a sheet: Workspace, Status, Items
  * and Person, checkbox rows with each option's count on the right
  * (lib/prioritiesList filterSheetSections). It stays up while several are
  * picked; Clear all and Done at its head.
@@ -383,7 +383,6 @@ function FilterRow({ row, onPress }: { row: FilterSheetRow; onPress: () => void 
     : 'person' in m ? <OwnerFace row={{ owner: m.person.name, owner_image: m.person.image, mine: m.person.mine }} size={18} />
     : 'workspace' in m ? <WorkspaceMark workspace={m.workspace} size={14} />
     : 'status' in m ? <StatusMark status={m.status} />
-    : 'more' in m ? <Feather name={m.more === 'plan' ? 'map' : 'flag'} size={13} color={m.more === 'plan' ? Theme.violet : Theme.orange} />
     : ITEM_MARK[m.item];
   return (
     <TouchableOpacity

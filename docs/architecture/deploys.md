@@ -336,7 +336,11 @@ person sends it and the run waits. They are declared once, in the checkout:
   main runs recorded in the target's workspace); with none, every GitHub run
   on the commit decides and the runner's rows say nothing. The Deploys queue,
   auto-deploy and a rollback pause's end all read it (`deployCiRows`,
-  convex/deployTargetsCi.ts). A run that ended `infra` (the runner broke)
+  convex/deployTargetsCi.ts). An `auto` target is checked the moment a run
+  its deciding CI reads finishes, main moves, or a deploy in its repository
+  goes live or fails (`kickAutoDeploy`), and every 10 minutes as the
+  backstop; the check is one mutation, so a burst of events asks for one
+  deploy. A run that ended `infra` (the runner broke)
   says nothing: never a pass, never a red. `after`,
   `ci` and `finish` give a release its order and steps, and `deadline` how
   long a change flow's Deploy stage waits for it (DP15).

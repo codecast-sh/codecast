@@ -315,21 +315,24 @@ export function stageRestore(saved: StageNode | null) {
   // live one has the same shape at the same place.
   const live: StageNode = tab.layout ?? { type: "leaf", id: seedLeafId(tab.id), path: tab.path };
   const pool = leavesOf(live);
+  // The inbox and a session pane are one place: whichever conversation is open
+  // there is the moment's, not the layout's, so the live one stays.
+  const placeOf = (path: string) => (isInboxRoute(pathnameOf(path)) || stageLeafSession(path) ? "/inbox" : pathnameOf(path));
   const fit = (n: StageNode, was: StageNode | undefined): StageNode => {
     if (n.type === "split") {
       const same = was?.type === "split" && was.dir === n.dir && was.children.length === n.children.length;
       return { ...n, id: same ? was.id : newLeafId(), children: n.children.map((c, i) => fit(c, same ? was.children[i] : undefined)) };
     }
-    const at = pool.findIndex((l) => pathnameOf(l.path) === pathnameOf(n.path));
+    const at = pool.findIndex((l) => placeOf(l.path) === placeOf(n.path));
     if (at < 0) return { ...n, id: newLeafId() };
     const [match] = pool.splice(at, 1);
-    return { ...n, id: match.id, path: match.path };
+    return { ...n, id: match.id, path: stageLeafSession(n.path) ? panePath(match.path) : match.path };
   };
   const layout = fit(clean, live);
   const leaves = leavesOf(layout);
   const wasFocused = tab.layout ? findLeaf(tab.layout, tab.focusedLeafId ?? "") : { path: tab.path };
   const focused = (tab.focusedLeafId ? findLeaf(layout, tab.focusedLeafId) : null)
-    ?? (wasFocused && leaves.find((l) => pathnameOf(l.path) === pathnameOf(wasFocused.path)))
+    ?? (wasFocused && leaves.find((l) => placeOf(l.path) === placeOf(wasFocused.path)))
     ?? leaves.find((l) => !holdsPin(l))
     ?? leaves[0];
   st.updateTab(tab.id, { layout, focusedLeafId: focused.id, path: focused.path });
