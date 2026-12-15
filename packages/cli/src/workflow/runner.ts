@@ -754,8 +754,10 @@ async function waitOnStation(
     // Deterministic: a second visit re-attaches to the same worktree and
     // branch, so the last round's work is what gets fixed, not redone.
     worktreeName = runSlug(graph, context, node.id);
+    // A run started on a named branch (`--branch`, a frozen change) made this same tree on that branch: keep it. A
+    // branch another tree holds is not this station's, so it gets its own.
+    if (context["worktree"] !== worktreeName || !context["branch"]) context["branch"] = `codecast/${worktreeName}`;
     context["worktree"] = worktreeName;
-    context["branch"] = `codecast/${worktreeName}`;
     // A line run starts with its branch alone (lineTrialBranch.ts freshRunBranch), so its tree is made here, on
     // that branch. The daemon's own create would take a warm slot cut from the checkout's HEAD instead.
     if (!options.dryRun) await restoreRunTree(cwd, context);
