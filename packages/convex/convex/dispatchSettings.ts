@@ -1,6 +1,6 @@
 // The person's own settings writes behind dispatch (convex/dispatch.ts spreads
-// these into SIDE_EFFECTS): Settings › Voice, the dictation switch and
-// Settings › Phone. Each store action paints the draft first; these are the
+// these into SIDE_EFFECTS): Settings › Voice, the dictation switch,
+// Settings › Phone and Handoff to Device. Each store action paints the draft first; these are the
 // server writes it reconciles against. No Convex functions here, so dispatch
 // can import it without a cycle.
 import { api, internal } from "./_generated/api";
@@ -31,4 +31,6 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
       api.channels.linqInbound.updateTextSettings,
       Object.fromEntries(PHONE_KINDS.filter((k) => typeof kinds?.[k] === "boolean").map((k) => [k, kinds[k]])),
     ),
+  // Handoff to Device (store handOffToPhone): the person's phone opens this session the next time it comes to the front.
+  handOffToPhone: async (ctx, _userId, [conversationId]: [string]) => ctx.runMutation!(api.phoneHandoff.handOff, { conversation_id: String(conversationId) }),
 };
