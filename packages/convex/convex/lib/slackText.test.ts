@@ -126,6 +126,7 @@ describe("attachments", () => {
   test("a published page's preview is dropped, a blog post's is kept: the line draws it as a plain link", () => {
     const page = "https://codecast.sh/a/abcdefgh12";
     expect(inboundTextParts({ text: `<${page}>`, attachments: [unfurl(page)] }, resolve)).toEqual([page]);
+    expect(inboundTextParts({ text: `look at <${page}> first`, attachments: [unfurl(page)] }, resolve)[1]).toContain(blurb);
     const post = "https://codecast.sh/blog/why-sessions";
     expect(inboundTextParts({ text: `<${post}>`, attachments: [unfurl(post)] }, resolve)[1]).toContain(blurb);
   });

@@ -222,26 +222,30 @@ function attachmentCardLines(a: SlackAttachment, resolve: SlackInboundResolver):
   return lines;
 }
 
-// Slack's own preview of a codecast link the line draws as a pill or embed:
-// an object (a session, task, message, or a GitHub pull request or commit,
-// with its live state) or a published page. Slack's card only repeats it, with
+// Slack's own preview of a codecast link both apps draw richly: an object (a
+// session, task, message, or a GitHub pull request or commit, a pill with its
+// live state anywhere) or a published page alone on its line (an embed; the
+// phone shows one inline as a bare link). Slack's card only repeats it, with
 // the site's generic description. Every other card stays: a web link's preview
 // (the phone draws none of its own), our blog and docs pages (plain links),
 // and an app's unfurl, which shows what only that app's sign-in can read.
-function isRedundantUnfurl(a: SlackAttachment): boolean {
+function isRedundantUnfurl(a: SlackAttachment, body: string): boolean {
   const url = a.original_url || a.from_url;
   if (!url || isSharedMessage(a) || a.is_app_unfurl || a.app_unfurl_url) return false;
-  return !!(parseEntityUrl(url) || parsePublishedPageUrl(url) || parseMessageRefUrl(url));
+  if (parseEntityUrl(url) || parseMessageRefUrl(url)) return true;
+  const page = parsePublishedPageUrl(url)?.slug;
+  return !!page && body.split("\n").some((line) => parsePublishedPageUrl(standaloneHref(line))?.slug === page);
 }
 
 export function slackAttachmentsToMarkdown(
   attachments: SlackAttachment[] | undefined,
   resolve: SlackInboundResolver,
+  body = "",
 ): string {
   if (!attachments || attachments.length === 0) return "";
   const cards: string[] = [];
   for (const a of attachments) {
-    if (!a || typeof a !== "object" || isRedundantUnfurl(a)) continue;
+    if (!a || typeof a !== "object" || isRedundantUnfurl(a, body)) continue;
     const lines = isSharedMessage(a) ? sharedMessageMarkdown(a, resolve) : attachmentCardLines(a, resolve);
     if (lines.length === 0) continue;
     cards.push(lines.map((l) => l.split("\n").map((x) => `> ${x}`).join("\n")).join("\n>\n"));
@@ -267,11 +271,13 @@ const ENTITY_ID_RE = /(^|[^\w-])((?:ct|pl|tr)-\d+)\b/g;
  *  then, so the mirror shows the same preview and a line of object pills
  *  (which travel as codecast.sh links) does not unfurl into a stack of cards. */
 export function hasStandalonePreviewLink(md: string): boolean {
-  return md.split("\n").some((line) => {
-    const t = line.trim();
-    const href = /^<?(https?:\/\/\S+?)>?$/.exec(t)?.[1] ?? /^\[[^\]]*\]\((https?:\/\/[^)\s]+)\)$/.exec(t)?.[1];
-    return !!parseLinkPreviewUrl(href);
-  });
+  return md.split("\n").some((line) => !!parseLinkPreviewUrl(standaloneHref(line)));
+}
+
+/** The web link a line holds and nothing else, bare or named. */
+function standaloneHref(line: string): string | undefined {
+  const t = line.trim();
+  return /^<?(https?:\/\/\S+?)>?$/.exec(t)?.[1] ?? /^\[[^\]]*\]\((https?:\/\/[^)\s]+)\)$/.exec(t)?.[1];
 }
 
 /** Convert codecast markdown to Slack mrkdwn. */
@@ -347,7 +353,8 @@ export function redrawableJobs<T extends { _id: unknown; link_id: unknown; paylo
 
 // A Slack message's words as markdown: its text, then its cards and quoted messages.
 export function inboundTextParts(msg: any, resolver: SlackInboundResolver): string[] {
-  return [slackToMarkdown(String(msg.text ?? ""), resolver), slackAttachmentsToMarkdown(msg.attachments, resolver)].filter(Boolean);
+  const body = slackToMarkdown(String(msg.text ?? ""), resolver);
+  return [body, slackAttachmentsToMarkdown(msg.attachments, resolver, body)].filter(Boolean);
 }
 
 // The message subtypes that carry a line a person or app wrote; every other
