@@ -1,5 +1,6 @@
 import { parseWorkflowHarnessFrame, stripPastedContent } from "@codecast/shared/contracts";
 import { promptTitle } from "@codecast/shared/contracts/assistant";
+import { internal } from "../_generated/api";
 
 const TAG_MARKER = /<\/?[a-zA-Z][\w-]*(?:\s[^>]*)?>/g;
 const LINE_MARKER = /^[ \t]*(?:#{1,6}|>|[-*+]|\d+[.)])[ \t]+/gm;
@@ -22,6 +23,20 @@ export function provisionalTitle(...texts: Array<string | null | undefined>): { 
     if (title) return { title };
   }
   return {};
+}
+
+/** A session still waiting to start (in the work queue, or for a subagent
+ *  slot) has no transcript, so the title pass that names a running session at
+ *  its second message never reaches it, and it would sit under its first
+ *  words for as long as it waits. Name it now from the words it will start
+ *  with (titleGeneration.getConversationForTitle reads them while it has no
+ *  messages). Once per row: a pass already scheduled holds the floor. */
+export async function titleWaitingSession(ctx: { db: any; scheduler?: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> } }, conversation: any): Promise<void> {
+  if (!ctx.scheduler || !conversation || (conversation.message_count ?? 0) > 0) return;
+  if (conversation.start_queue_key === undefined && conversation.subagent_slot !== "queued") return;
+  if (conversation.skip_title_generation || conversation.title_is_custom || conversation.subtitle !== undefined || conversation.title_gen_scheduled_at) return;
+  await ctx.db.patch(conversation._id, { title_gen_scheduled_at: Date.now() });
+  await ctx.scheduler.runAfter(0, internal.titleGeneration.generateTitle, { conversation_id: conversation._id });
 }
 
 /** Names a session nobody has named yet by the first words sent into it,
