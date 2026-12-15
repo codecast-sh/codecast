@@ -28,17 +28,13 @@ export const MILESTONES_GONE = "priorities no longer have milestones: a priority
 /**
  * "evaluating": a session-run priority whose critical path is complete, waiting
  * on its session's check of its done condition (pathStatus). It is open like an
- * active one (isOpenPriority) but out of ranking and the active list
- * (isRankedPriority).
+ * active one (isOpenPriority) but out of ranking and the active list.
  */
 export type PriorityStatus = "active" | "evaluating" | "done" | "quiet" | "set_aside" | "merged";
 export const PRIORITY_STATUSES: PriorityStatus[] = ["active", "evaluating", "done", "quiet", "set_aside", "merged"];
 
 /** Open: still being worked or judged, so it takes notes, tells, routing, filing and its session's wakes. Active or evaluating. */
 export const isOpenPriority = (p: { status: string }): boolean => p.status === "active" || p.status === "evaluating";
-
-/** Ranked: in the person's ordered active list. Active only; an evaluating one has left the ranking. */
-export const isRankedPriority = (p: { status: string }): boolean => p.status === "active";
 
 /** The longest goal brief (`cast priorities set --goal`), in characters. */
 export const GOAL_BRIEF_MAX = 100;
@@ -211,7 +207,8 @@ export const personHeld = (p: { status: string; status_set_by?: string | null; a
  * complete (at least one critical task, every one done by status, closed or
  * not) is evaluating, and an evaluating one whose path reopened (a new or
  * reopened critical task) is active again. One with no critical task never
- * moves; every other status stands.
+ * moves; every other status stands. An evaluating one that is no longer
+ * session-run has nobody to judge it, so the plain rule takes it as active.
  */
 export function pathStatus(
   p: { status: string; status_set_by?: string | null; archived?: boolean | null; critical_done?: number | null; critical_total?: number | null; reopened_total?: number | null },
@@ -225,6 +222,8 @@ export function pathStatus(
     if (p.status === "evaluating" && !complete) return "active";
     return null;
   }
+  // Evaluating with no session to judge it (its owner left priority sessions): the plain rule, as an active one.
+  if (p.status === "evaluating") return complete ? "done" : "active";
   if (p.status_set_by === "session") return null;
   // Critical tasks open when it last settled; null when it never stored its counts.
   const wasOpen = p.critical_total == null ? null : p.critical_total - (p.critical_done ?? 0);
