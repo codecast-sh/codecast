@@ -100,8 +100,9 @@ export async function leaseCore(
   const progressed = mine && said ? { ...row, ...said } : row;
   // A holder stalled past STALL_MS is told so on its own renewal, and that renewal does not extend the lease. The lease
   // stays with it until it has stopped its step and released (or until the last healthy renewal lapses): handing it to
-  // the next in line while the stalled step may still be alive could run two deploys to prod at once.
-  if (mine && stalledAt(progressed, now)) {
+  // the next in line while the stalled step may still be alive could run two deploys to prod at once. Only a renewal is
+  // judged so: a holder that stopped its step and lost its release takes its own token again as a fresh lease.
+  if (mine && args.op === "renew" && stalledAt(progressed, now)) {
     const why = `${progressed.doing || "the holder"} showed no progress for ${Math.round((now - progressed.progress_at) / 60_000)}m`;
     return { held: false, holder: row.holder, since: row.acquired_at, expires_at: row.expires_at, stalled: why };
   }
@@ -111,7 +112,8 @@ export async function leaseCore(
   if (args.op === "renew" && !mine) return { held: false, holder: row?.holder ?? "nobody", since: row?.acquired_at ?? now, expires_at: row?.expires_at ?? now };
   const expires_at = now + LEASE_MS;
   if (mine) {
-    await ctx.db.patch(row._id, { expires_at, ...(said ?? {}) });
+    // A take starts the holder's progress afresh (a patch's undefined clears the stale word); a renewal updates it.
+    await ctx.db.patch(row._id, { expires_at, ...(args.op === "take" ? { progress_at: said?.progress_at, doing: said?.doing } : said ?? {}) });
     return { held: true, expires_at };
   }
   const holder = (args.holder ?? "someone").slice(0, 200);

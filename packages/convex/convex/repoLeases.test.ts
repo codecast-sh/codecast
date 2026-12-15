@@ -520,6 +520,23 @@ describe("repo leases", () => {
       expect(await renew(w as any, ME, "a", NOW + 60_000 + LEASE_MS + 2000, 0)).toMatchObject({ held: false, holder: "landing B" });
     });
 
+    test("a stalled holder whose release was lost takes its own lease again once it lapses, as a fresh lease", async () => {
+      const w = stallWorld();
+      await w.call(ME, "take", "a", NOW, "landing A");
+      expect(await renew(w as any, ME, "a", NOW + 60_000, 0)).toMatchObject({ held: true });
+      expect(await renew(w as any, ME, "a", NOW + 120_000, STALL_MS)).toMatchObject({ held: false, stalled: expect.any(String) });
+      // Its release never arrived. After the lapse (and long after), a take with the same token is an ordinary take.
+      expect(await w.call(ME, "take", "a", NOW + 60_000 + LEASE_MS + 60_000)).toMatchObject({ held: true });
+      expect(w.tables.repo_leases[0].progress_at).toBeUndefined();
+      expect(await renew(w as any, ME, "a", NOW + 60_000 + LEASE_MS + 120_000, 1000)).toMatchObject({ held: true });
+      // Taken back while still live (its step stopped, restoring main), it is held too, its old stall forgotten.
+      const v = stallWorld();
+      await v.call(ME, "take", "a", NOW, "landing A");
+      expect(await renew(v as any, ME, "a", NOW + 60_000, STALL_MS)).toMatchObject({ held: false, stalled: expect.any(String) });
+      expect(await v.call(ME, "take", "a", NOW + 90_000)).toMatchObject({ held: true });
+      expect(await renew(v as any, ME, "a", NOW + 150_000, 1000)).toMatchObject({ held: true });
+    });
+
     test("a healthy long Land keeps the lease: an hour of renewals each showing recent progress", async () => {
       const w = stallWorld();
       await w.call(ME, "take", "a", NOW, "landing A");
