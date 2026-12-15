@@ -85,6 +85,7 @@ export const claudeProfileInventoryValidator = v.object({
   hash: v.string(),
   collected_at: v.number(),
   can_launch: v.optional(v.boolean()),
+  live_profile: v.optional(v.boolean()),
   profiles: v.array(v.object({
     id: v.string(),
     models: v.array(v.object({
@@ -109,7 +110,7 @@ export const claudeProfileLooksValidator = v.record(v.string(), v.object({
  *  model, name or alias is dropped alone. Null when there is no profile list to
  *  read, which leaves the stored report as it is. */
 export function sanitizeClaudeProfileInventory(raw: unknown): Omit<DeviceClaudeProfileInventory, "hash"> | null {
-  const report = raw as { collected_at?: unknown; profiles?: unknown; can_launch?: unknown } | null | undefined;
+  const report = raw as { collected_at?: unknown; profiles?: unknown; can_launch?: unknown; live_profile?: unknown } | null | undefined;
   if (!Array.isArray(report?.profiles)) return null;
   const profiles = new Map<string, ClaudeProviderProfile>();
   for (const profile of report.profiles) {
@@ -136,5 +137,6 @@ export function sanitizeClaudeProfileInventory(raw: unknown): Omit<DeviceClaudeP
     collected_at: typeof at === "number" && Number.isFinite(at) && at >= 0 ? at : Date.now(),
     profiles: [...profiles.values()],
     ...(report.can_launch === true ? { can_launch: true } : {}),
+    ...(report.live_profile === true ? { live_profile: true } : {}),
   };
 }

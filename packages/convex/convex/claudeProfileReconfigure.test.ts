@@ -17,7 +17,9 @@ async function setup() {
     const now = Date.now();
     const user = await ctx.db.insert("users", { name: "U" });
     for (const [device_id, claude_profiles] of [
-      ["laptop", { hash: "a", collected_at: 1, can_launch: true, profiles: PROFILES }],
+      ["laptop", { hash: "a", collected_at: 1, can_launch: true, live_profile: true, profiles: PROFILES }],
+      // A daemon from before a profile could change after launch: it launches under one but keeps what it first heard.
+      ["legacy", { hash: "l", collected_at: 1, can_launch: true, profiles: PROFILES }],
       ["desktop", undefined],
     ] as const) {
       await ctx.db.insert("devices", {
@@ -105,6 +107,28 @@ describe("reconfigureSession with a Claude provider profile", () => {
     await expect(call({ claude_profile: null, model: "sonnet" })).rejects.toThrow("Only the session's runner can pick its Claude profile");
     await expect(call({ claude_profile: "claude-go", model: "kimi-k3.1-pro" })).rejects.toThrow("Only the session's runner");
     expect(await row()).toEqual(before);
+  });
+
+  test("a pick or a clear on a session that already launched is refused on a machine that cannot follow the change", async () => {
+    const { reconfigure, row } = await setup();
+    const before = await row();
+    await expect(reconfigure({ claude_profile: "claude-go", model: "glm-5.4", target_device_id: "legacy" })).rejects.toThrow("Update codecast on this machine to change a session's Claude provider profile");
+    expect(await row()).toEqual(before);
+    // The same pick on a machine that reads the row goes through, and then so does the way back there.
+    await reconfigure({ claude_profile: "claude-go", model: "glm-5.4", target_device_id: "laptop" });
+    // A session first created under a profile on the legacy machine can still launch, but not be cleared.
+    await reconfigure({ claude_profile: null, model: "sonnet", target_device_id: "laptop" });
+  });
+
+  test("a clear is refused on the legacy machine, and an unchanged profile is not a change", async () => {
+    const { t, reconfigure, row } = await setup();
+    await t.run(async (ctx) => { await ctx.db.patch((await ctx.db.query("conversations").first())!._id, { claude_profile: "claude-go", owner_device_id: "legacy" }); });
+    const before = await row();
+    await expect(reconfigure({ claude_profile: null, model: "sonnet", target_device_id: "legacy" })).rejects.toThrow("Update codecast on this machine");
+    expect(await row()).toEqual(before);
+    // Naming the profile it already has changes nothing, so an older daemon may take it.
+    await reconfigure({ claude_profile: "claude-go", target_device_id: "legacy" });
+    expect((await row()).claude_profile).toBe("claude-go");
   });
 
   test("a profile on another agent is refused", async () => {
