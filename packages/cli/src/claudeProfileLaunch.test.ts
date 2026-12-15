@@ -37,7 +37,7 @@ const URL_SENTINEL = "https://sentinel-endpoint.invalid/v1";
 const TOKEN_SENTINEL = "sentinel-token-" + "0123456789";
 const SESSION = "11111111-2222-3333-4444-555555555555";
 
-const saved = { HOME: process.env.HOME, CODECAST_DIR: process.env.CODECAST_DIR, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
+const saved = { HOME: process.env.HOME, CODECAST_DIR: process.env.CODECAST_DIR, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, CODECAST_HARNESS_LEDGER: process.env.CODECAST_HARNESS_LEDGER };
 let home: string;
 let profileDir: string;
 let cwd: string;
@@ -55,6 +55,8 @@ beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), "claude-profile-o'brien-"));
   process.env.HOME = home;
   process.env.CODECAST_DIR = path.join(home, ".codecast");
+  // Its own ledger: in a parallel run other files fill the shared one past what one beat sends.
+  process.env.CODECAST_HARNESS_LEDGER = path.join(home, ".codecast", "harness-changes.jsonl");
   delete process.env.CLAUDE_CONFIG_DIR;
   cwd = path.join(home, "app");
   fs.mkdirSync(cwd);
