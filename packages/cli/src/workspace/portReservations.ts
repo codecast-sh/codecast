@@ -292,10 +292,11 @@ export function readReservations(repoRoot: string): PortReservation[] {
   );
 }
 
-/** How long one holder may keep the reservation lock before a waiter calls it stuck. Every holder only reads records
- *  and picks ports (never git, an install or a network call), so a hold this long is a fault, not a busy host. */
+/** How long a lock whose owner cannot be read (unreadable, or a legacy lock) may stay before a waiter gives up on it. */
 const HOLD_LIMIT_MS = 30_000;
-/** How long a waiter waits in all, however often the lock changes hands. */
+/** How long a waiter waits in all, however often the lock changes hands. A live owner is waited on this long: every
+ *  holder only reads records and picks ports, but on a disk-bound host that read took past 30s, and a waiter that gave
+ *  up on a live, working owner failed its change run (Dec 15, pid 48368). A dead owner is reclaimed at once instead. */
 const WAIT_LIMIT_MS = 10 * 60_000;
 
 export async function withPortReservations<T>(
@@ -308,8 +309,9 @@ export async function withPortReservations<T>(
   const lock = path.join(directory, ".codecast-capability.lock");
   ownIdentity ??= psIdentity(process.pid);
   const owner = { pid: process.pid, ...ownIdentity, token: randomUUID(), acquired_at: new Date().toISOString() };
-  // A wait times out on one holder keeping the lock past HOLD_LIMIT_MS, not on the queue ahead: on a busy host a
-  // dozen setups take turns, and a total of 30s failed change runs while the lock changed hands normally (ct-111636).
+  // A wait times out on the queue ahead only after WAIT_LIMIT_MS: on a busy host a dozen setups take turns, and a total
+  // of 30s failed change runs while the lock changed hands normally (ct-111636). A live owner is waited on, however
+  // long it holds; a dead one is reclaimed; one that names no owner is given HOLD_LIMIT_MS.
   const waitStarted = Date.now();
   let seen: string | undefined;
   let seenSince = waitStarted;
@@ -339,8 +341,10 @@ export async function withPortReservations<T>(
       }
     }
     const now = Date.now();
-    if (now - seenSince >= HOLD_LIMIT_MS || now - waitStarted >= WAIT_LIMIT_MS) {
-      const why = now - seenSince >= HOLD_LIMIT_MS ? `held ${Math.round((now - seenSince) / 1000)}s by one owner` : `waited ${Math.round((now - waitStarted) / 1000)}s in turn`;
+    // A lock released between the take and this read names no owner either; only one still there counts as stuck.
+    const stuck = judged !== undefined && !holder && now - seenSince >= HOLD_LIMIT_MS;
+    if (stuck || now - waitStarted >= WAIT_LIMIT_MS) {
+      const why = stuck ? `held ${Math.round((now - seenSince) / 1000)}s by an owner it does not name` : `waited ${Math.round((now - waitStarted) / 1000)}s in turn`;
       throw new Error(`Timed out waiting for workspace port reservations (${holder ? `pid ${holder.pid}` : "unreadable owner"}, ${why}); inspect ${lock} before manual recovery`);
     }
     await sleep(25);

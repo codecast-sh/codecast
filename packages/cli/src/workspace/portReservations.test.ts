@@ -26,8 +26,9 @@ afterEach(() => {
   else process.env.CODECAST_DIR = previousCodecastDir;
 });
 
-function expireWait() {
-  return spyOn(Date, "now").mockReturnValueOnce(0).mockReturnValue(30_000);
+/** A clock that jumps `ms` past the wait's start: 30s spends a nameless owner's hold, 10 minutes the whole wait. */
+function expireWait(ms = 10 * 60_000) {
+  return spyOn(Date, "now").mockReturnValueOnce(0).mockReturnValue(ms);
 }
 
 function deferred() {
@@ -108,7 +109,7 @@ describe("reservation-specific lock", () => {
     expect(fs.readFileSync(lock, "utf8")).toBe(contents);
   });
 
-  test("waits at most 30 seconds for a live owner without reentrancy or age-based reclaim", async () => {
+  test("waits at most 10 minutes for a live owner without reentrancy or age-based reclaim", async () => {
     await withPortReservations(root, async () => {
       const contents = fs.readFileSync(lock, "utf8");
       const callback = mock(async () => "entered");
@@ -149,7 +150,8 @@ describe("reservation-specific lock", () => {
     const holder = () => JSON.stringify({ pid: process.pid, token: `holder-${++turn}` });
     fs.writeFileSync(lock, holder());
     let now = 0;
-    const clock = spyOn(Date, "now").mockImplementation(() => (now += 2_000));
+    // 20s a read reaches the ten minutes in about 30 polls, so a loaded host does not stretch it past bun's 5s cap.
+    const clock = spyOn(Date, "now").mockImplementation(() => (now += 20_000));
     const rotate = setInterval(() => fs.writeFileSync(lock, holder()), 2);
     try {
       await expect(withPortReservations(root, async () => "entered")).rejects.toThrow(/waited \d+s in turn/);
@@ -329,6 +331,23 @@ describe("reservation-specific lock", () => {
     fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, pgid: group, started: "Mon Jan 1 00:00:00 2001", token: "dead-holder" }));
     expect(await onPlatform("darwin", () => withPortReservations(root, async () => "entered"))).toBe("entered");
     expect(fs.existsSync(lock)).toBe(false);
+  });
+
+  test("a live owner holding past 30 seconds is waited on, and the waiter enters once it lets go", async () => {
+    // A disk-bound host's holder took past 30s to read the records; the waiter that gave up failed its change run.
+    const release = deferred();
+    const holding = withPortReservations(root, () => release.promise);
+    await Bun.sleep(10);
+    const clock = expireWait(60_000);
+    try {
+      const waiting = withPortReservations(root, async () => "entered");
+      await Bun.sleep(100);
+      release.resolve();
+      await holding;
+      expect(await waiting).toBe("entered");
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   test("an owner alive since the start time its lock records keeps it", async () => {
