@@ -8,6 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import {
+  ClaudeProfileLookupError,
   ClaudeProfileUnavailableError,
   claudeProfileLaunchFor,
   claudeProfileModelArgs,
@@ -205,7 +206,39 @@ describe("which profile a conversation has", () => {
     await claudeProfileLaunchFor(server(null), "conv1", { id: "claude-go", model: "glm-5.4" });
     const down: ClaudeProfileServer = { getProjectInfo: async () => { throw new Error("offline"); } };
     expect(await conversationClaudeProfile(down, "conv1")).toEqual({ id: "claude-go", model: "glm-5.4" });
-    expect(await conversationClaudeProfile(down, "other")).toBeNull();
+  });
+
+  test("a server read that fails with no memory of the session throws a retryable error", async () => {
+    const down: ClaudeProfileServer = { getProjectInfo: async () => { throw new Error("offline"); } };
+    const err = await conversationClaudeProfile(down, "other").catch((e) => e);
+    expect(err).toBeInstanceOf(ClaudeProfileLookupError);
+    expect(err).not.toBeInstanceOf(UndeliverableMessageError);
+    expect(err).not.toBeInstanceOf(ClaudeProfileUnavailableError);
+    // A check and a launch both stop there, so a resume never runs on the default account.
+    await expect(claudeProfileProblem(down, "other")).rejects.toBeInstanceOf(ClaudeProfileLookupError);
+    await expect(claudeProfileLaunchFor(down, "other")).rejects.toBeInstanceOf(ClaudeProfileLookupError);
+  });
+
+  test("an expired login is not taken for a failed read", async () => {
+    const expired = new Error("expired");
+    expired.name = "AuthExpiredError";
+    const down: ClaudeProfileServer = { getProjectInfo: async () => { throw expired; } };
+    await claudeProfileLaunchFor(server(null), "conv1", { id: "claude-go" });
+    expect(await conversationClaudeProfile(down, "conv1").catch((e) => e)).toBe(expired);
+  });
+
+  test("the server's read is strict, so a failure reaches the lookup", async () => {
+    const asked: unknown[] = [];
+    const svc: ClaudeProfileServer = { getProjectInfo: async (_id, opts) => { asked.push(opts); return {}; } };
+    await conversationClaudeProfile(svc, "conv1");
+    expect(asked).toEqual([{ strict: true }]);
+  });
+
+  test("a row that carries a profile is remembered by the launch, for a later failed read", async () => {
+    const svc = server({ claude_profile: "claude-go", claude_profile_model: "glm-5.4" });
+    expect((await claudeProfileLaunchFor(svc, "conv1"))?.model).toBe("glm-5.4");
+    const down: ClaudeProfileServer = { getProjectInfo: async () => { throw new Error("offline"); } };
+    expect(await conversationClaudeProfile(down, "conv1")).toEqual({ id: "claude-go", model: "glm-5.4" });
   });
 
   test("a row that answers without a profile wins over what this machine remembered", async () => {

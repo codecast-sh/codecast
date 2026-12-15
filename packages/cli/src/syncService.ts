@@ -2222,7 +2222,7 @@ export class SyncService {
     }
   }
 
-  async getProjectInfo(conversationId: string): Promise<{ project_path: string | null; git_root: string | null; git_remote_url: string | null; effort: string | null; cc_account: string | null; cc_account_auto?: boolean; claude_profile?: string | null; claude_profile_model?: string | null; execution_protocol_state: string | null } | null> {
+  async getProjectInfo(conversationId: string, opts: { strict?: boolean } = {}): Promise<{ project_path: string | null; git_root: string | null; git_remote_url: string | null; effort: string | null; cc_account: string | null; cc_account_auto?: boolean; claude_profile?: string | null; claude_profile_model?: string | null; execution_protocol_state: string | null } | null> {
     try {
       return await this.guarded(async () => {
         const result = await this.client.query("conversations:getProjectInfo" as any, {
@@ -2243,7 +2243,7 @@ export class SyncService {
         };
       });
     } catch (error) {
-      if (error instanceof AuthExpiredError) throw error;
+      if (error instanceof AuthExpiredError || opts.strict) throw error;
       return null;
     }
   }

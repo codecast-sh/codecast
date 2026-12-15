@@ -36,9 +36,13 @@ export type ClaudeProfileLaunch = ClaudeProfileChoice & {
   account: string;
 };
 
-/** The server calls this needs, as SyncService has them. */
+/** The conversation row fields a profile is read from. */
+export type ClaudeProfileRow = { claude_profile?: string | null; claude_profile_model?: string | null };
+
+/** The server calls this needs, as SyncService has them. `strict` makes a read
+ *  that failed throw, instead of answering null as a conversation without a row. */
 export type ClaudeProfileServer = {
-  getProjectInfo?: (conversationId: string) => Promise<{ claude_profile?: string | null; claude_profile_model?: string | null } | null>;
+  getProjectInfo?: (conversationId: string, opts?: { strict?: boolean }) => Promise<ClaudeProfileRow | null>;
   setSessionError?: (conversationId: string, error?: string) => Promise<void>;
 } | null | undefined;
 
@@ -49,6 +53,16 @@ export class ClaudeProfileUnavailableError extends UndeliverableMessageError {
     const named = isClaudeProviderProfileId(profileId) ? ` "${profileId}"` : "";
     super(`Claude provider profile${named} is not on this machine. Restore it, or start a new session.`);
     this.name = "ClaudeProfileUnavailableError";
+  }
+}
+
+/** The server could not say whether the conversation has a profile, and this
+ *  machine has no record of it. Not terminal: the message stays queued and the
+ *  delivery is tried again, so the session never runs on the default account. */
+export class ClaudeProfileLookupError extends Error {
+  constructor() {
+    super("Could not read the session's Claude provider profile from the server. Retrying.");
+    this.name = "ClaudeProfileLookupError";
   }
 }
 
@@ -80,12 +94,26 @@ function remember(conversationId: string, choice: ClaudeProfileChoice): void {
 const unprofiled = new WeakMap<object, Set<string>>();
 
 /** The profile a conversation runs under, or null. The server row is the
- *  record. This machine's memo covers only a row it could not read, so a failed
- *  read never turns a profile session into a default account one. */
+ *  record. This machine's memo covers only a row it could not read, and with
+ *  no memo a failed read throws ClaudeProfileLookupError: it never turns a
+ *  profile session into a default account one. */
 export async function conversationClaudeProfile(server: ClaudeProfileServer, conversationId: string | undefined): Promise<ClaudeProfileChoice | null> {
   if (!conversationId || (server && unprofiled.get(server)?.has(conversationId))) return null;
-  const row = server?.getProjectInfo ? await server.getProjectInfo(conversationId).catch(() => null) : null;
-  if (!row) return readMemo()[conversationId] ?? null;
+  let row: ClaudeProfileRow | null = null;
+  let failed = false;
+  if (server?.getProjectInfo) {
+    try {
+      row = await server.getProjectInfo(conversationId, { strict: true });
+    } catch (err) {
+      if (err instanceof Error && err.name === "AuthExpiredError") throw err;
+      failed = true;
+    }
+  }
+  if (!row) {
+    const memo = readMemo()[conversationId];
+    if (memo || !failed) return memo ?? null;
+    throw new ClaudeProfileLookupError();
+  }
   if (row.claude_profile) return { id: row.claude_profile, model: row.claude_profile_model ?? undefined };
   const known = unprofiled.get(server!) ?? new Set<string>();
   unprofiled.set(server!, known.add(conversationId));
