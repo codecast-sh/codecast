@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach } from "bun:test";
+import { describe, expect, it, beforeEach, afterEach } from "bun:test";
 import { useInboxStore } from "../store/inboxStore";
 import { claudeProfileRowSig, commitClaudeProfilePick, restoreClaudeProfile, snapshotClaudeProfile, viewerRunsSession } from "./claudeProfilePick";
 import { liveSessionMetaOf } from "../hooks/useLiveSessionMeta";
@@ -11,6 +11,11 @@ const REAL = "jx70000000000000000000000profile";
 const STUB = "stub-pick";
 const calls: Array<[string, string, unknown]> = [];
 let refuse: Error | null = null;
+
+// seed() swaps convCommand for a fake that may reject; the real one is put back
+// so a later file in the same process (launchProfileReconfigure) sees none of it.
+const realConvCommand = useInboxStore.getState().convCommand;
+afterEach(() => { useInboxStore.setState({ convCommand: realConvCommand } as any); });
 
 const seed = (id: string) => useInboxStore.setState({
   sessions: { [id]: { _id: id, session_id: id, agent_type: "claude_code", message_count: 0 } as any },
