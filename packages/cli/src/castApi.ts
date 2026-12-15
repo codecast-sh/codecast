@@ -138,9 +138,7 @@ async function readApiResult(
     process.exit(1);
   }
   const result = parsed.result;
-  // A failure the backend itself answers (out of memory, a timeout) has no
-  // `error` field, only Convex's `code`, so the status decides too.
-  const raw = result?.error ?? (response.ok ? null : result?.code ?? `HTTP ${response.status}`);
+  const raw = result?.error;
   if (raw) {
     // A function's own refusal arrives wrapped in Convex's "Uncaught ConvexError: <sentence>" and a stack: show the sentence.
     const said = /Uncaught (?:Error|ConvexError): /.test(String(raw)) ? serverErrorLine(String(raw)) : String(raw);
