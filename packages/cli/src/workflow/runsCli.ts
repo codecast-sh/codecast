@@ -24,6 +24,8 @@ export interface RunNode {
   completed_at?: number;
   label?: string;
   visits?: number;
+  /** Times this stay asked the station, when the run asked it again in place; its started_at is the first ask's. */
+  asks?: number;
   cost_usd?: number;
   session?: unknown;
 }
@@ -152,6 +154,7 @@ export function formatRunDetail(run: RunListRow, labels: Map<string, string> = n
       took ? (n.completed_at ? took : `${took} so far`) : null,
       n.outcome ? (answers.get(n.node_id)?.get(n.outcome.toLowerCase()) ? `answered ${answers.get(n.node_id)!.get(n.outcome.toLowerCase())}` : isCarriedOutcome(n.outcome) ? "ended red, carried on" : `outcome ${n.outcome}`) : null,
       n.visits && n.visits > 1 ? `${n.visits} visits` : null,
+      n.asks && n.asks > 1 ? `asked ${n.asks} times` : null,
       n.session_id ? `session ${n.session_id}` : null,
     ]).filter(Boolean);
     // A station that ended red and the run went on past it (contracts/stationOutcome.ts) passed nothing; one that

@@ -1425,7 +1425,7 @@ async function executeFanout(
     const ctx = { ...state.context };
     let outcome: NodeOutcome;
     if (options.dryRun) outcome = "success";
-    else if (branch.type === "command") outcome = await withStationSlot(branch, ctx, () => executeCommand(branch, ctx, cwd, stationWatch(options), stationEnv(options)), { what: slotHolder(branch, options), watch: stationWatch(options) });
+    else if (branch.type === "command") outcome = await withStationSlot(branch, ctx, () => executeCommand(branch, ctx, cwd, { ...stationWatch(options), branch: branch.label || branch.id }, stationEnv(options)), { what: slotHolder(branch, options), watch: stationWatch(options) });
     else if (branch.type === "call") outcome = await executeCallNode(branch, graph, ctx, cwd, options);
     // A hand is checkpointed when it starts, so a resumed fanout waits on it rather than starting a second (runResume.ts).
     else if ((branch.type === "agent" || branch.type === "prompt") && branch.backend === "session") outcome = await executeSessionNode(branch, graph, ctx, cwd, options, () => {
@@ -2149,7 +2149,7 @@ async function reportRunner(options: RunOptions, nodeId: string, payload: Record
   if (await reportProgress(options, { current_node_id: nodeId, ...payload })) return;
   await reportProgress(options, { current_node_id: nodeId, node_id: nodeId, node_status: "running", ...payload });
 }
-const PROGRESS_ENRICHMENTS = ["visits", "waiting_on_session"];
+const PROGRESS_ENRICHMENTS = ["visits", "waiting_on_session", "free_visit"];
 
 // A gate with a presenting station (`asker=`) decides on the card that station
 // posted and asks no question of its own. With no card of it standing, nobody
@@ -2698,7 +2698,8 @@ async function runNodeLoop(
         current_node_id: current.id,
         node_id: current.id,
         node_status: "running",
-        visits,
+        // A free entry says so: one asked again in place (a wait that ran out) keeps its clock on the server (stationStay).
+        visits, ...(free ? { free_visit: true } : {}),
       });
     }
     stopIfEnded(options);

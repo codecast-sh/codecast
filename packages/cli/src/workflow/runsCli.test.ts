@@ -85,6 +85,17 @@ test("the detail names each station with its label, time, outcome and session, a
   expect(formatRunDetail(carried, new Map([["local_ci", "Local CI"]]), now)).toMatch(/~ local_ci \(Local CI\)\s+completed, 1m, ended red, carried on$/m);
 });
 
+// ct-111694: Merge waited in line from 12:13, its wait ran out twice and it was asked again in place; the row keeps the
+// first ask's start, so the station reads as three hours in line rather than a fresh hour after a two-hour gap.
+test("a station asked again in place reads its time from the first ask and says how often it asked", () => {
+  const HOUR = 3_600_000;
+  const run: RunListRow = { _id: "r1", status: "running", current_node_id: "land__merge", created_at: 0, updated_at: 1, node_statuses: [
+    { node_id: "land__read", status: "completed", outcome: "success", started_at: 0, completed_at: 1_000 },
+    { node_id: "land__merge", status: "running", started_at: 2_000, visits: 1, asks: 3 },
+  ] };
+  expect(formatRunDetail(run, new Map([["land__merge", "Merge"]]), 3 * HOUR)).toMatch(/land__merge \(Merge\)\s+running, 3.0h so far, asked 3 times <$/m);
+});
+
 // Polish round 5: ct-102514 read "brief running, 11.7h so far" while its session had asked a person; the run page said so.
 test("a station waiting on its session says what it waits on: a person's question, else the session", () => {
   const run: RunListRow = { _id: "r1", status: "running", current_node_id: "brief", created_at: 0, updated_at: 1, node_statuses: [{ node_id: "brief", status: "running", started_at: 0 }],

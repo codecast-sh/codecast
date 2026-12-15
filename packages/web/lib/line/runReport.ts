@@ -506,8 +506,9 @@ export const ROUTE_WORDS = "Route taken";
 /** Every step is named by its station; `note` says why when the result
  *  needs it (a merge left to a person); `href` is where the result leads:
  *  the session that did the step, or the task when a person finished it. */
-/** `visits`: how many times the run entered the station, when more than once. */
-export type ReportStep = { id: string; label: string; state: StepState; result: string; note?: string; href?: string; hrefTitle?: string; at?: number; visits?: number };
+/** `visits`: how many times the run entered the station, when more than once. `asks`: how many times this stay asked it,
+ *  when the run asked it again in place (a wait that ran out), its time counting from the first ask. */
+export type ReportStep = { id: string; label: string; state: StepState; result: string; note?: string; href?: string; hrefTitle?: string; at?: number; visits?: number; asks?: number };
 
 /** `answeredBy` names who answered the run's last gate ("Ashot Petrosian"). */
 export type PathOpts = { answeredBy?: string | null };
@@ -635,7 +636,7 @@ export function runPath(run: ReportRun, workflow?: { nodes?: Array<{ id: string;
   const rows = runNodeRows(run, workflow ?? (line ? SHIPPED_LINE : null)).filter((r) => !isHidden(r));
   if (!line) {
     const own = personalPath(workflow as RunGraph | null, run);
-    const visited = (r: RunNodeRow, s: ReportStep): ReportStep => ((r.visits ?? 0) > 1 ? { ...s, visits: r.visits } : s);
+    const visited = (r: RunNodeRow, s: ReportStep): ReportStep => ({ ...s, ...((r.visits ?? 0) > 1 ? { visits: r.visits } : {}), ...((r.asks ?? 0) > 1 ? { asks: r.asks } : {}) });
     const steps = foldLanding(rows.filter((r) => reached(r) || !!own?.shows(r)).map((r) => visited(r, own ? own.step(stepOf(r, run, task, opts), r) : stepOf(r, run, task, opts))), labelOf(run, "ship"));
     return [{ key: "steps", label: "Steps", steps, routine: [], folded: rows.filter((r) => !reached(r)).map((r) => ({ id: r.id, label: r.label })), state: phaseState(steps) }];
   }

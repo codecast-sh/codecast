@@ -208,6 +208,7 @@ function StationChip({ s, name, here, onPeek }: { s: FlowStation; name?: string;
       <Icon className={`w-3.5 h-3.5 shrink-0 ${m.color}`} />
       {name ?? s.label}
       {s.visits && <span className="tabular-nums text-sol-text-dim" title={`Ran ${s.visits} times`}>×{s.visits}</span>}
+      {s.asks && <span className="tabular-nums text-sol-text-dim" title={`Asked ${s.asks} times in place; its time counts from the first ask`}>asked {s.asks}</span>}
     </>
   );
   const cls = `inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border whitespace-nowrap hover:bg-sol-bg-alt hover:text-sol-text ${tone}`;

@@ -50,6 +50,19 @@ describe("flowContext", () => {
     expect(asking.stations[asking.at]).toMatchObject({ id: "decide__decide", state: "waiting" });
   });
 
+  // ct-111694: Merge in line for the lease, asked again in place twice; the phone's station chip says so.
+  test("a station asked again in place carries its asks", () => {
+    const graph = { nodes: [{ id: "land__read", label: "Read", type: "command" }, { id: "land__merge", label: "Merge", type: "command" }] };
+    const waiting = { _id: "r2", status: "running", current_node_id: "land__merge", node_statuses: [
+      { node_id: "land__read", status: "completed", ...t(0, 1) },
+      { node_id: "land__merge", status: "running", started_at: 2000, visits: 1, asks: 3 },
+    ] };
+    const ctx = flowContext(waiting, graph);
+    expect(ctx.stations.find((s) => s.id === "land__merge")).toMatchObject({ state: "live", started_at: 2000, asks: 3 });
+    expect(ctx.stations.find((s) => s.id === "land__merge")?.visits).toBeUndefined();
+    expect(ctx.stations.find((s) => s.id === "land__read")?.asks).toBeUndefined();
+  });
+
   test("a run whose line dropped its station reads its own history, with the gate where it stands", () => {
     const newGraph = { nodes: [{ id: "land", label: "Land", type: "agent" }, { id: "deploy", label: "Deploy", type: "command" }] };
     const ctx = flowContext(run, newGraph, { decisionId: "sd-4198" });

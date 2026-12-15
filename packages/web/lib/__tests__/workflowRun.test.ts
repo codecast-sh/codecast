@@ -24,6 +24,17 @@ describe("runNodeRows", () => {
     expect(rows[2].status).toBe("pending");
   });
 
+  // ct-111694: a station asked again in place (Merge in line for the lease) carries its ask count to the run view.
+  test("a station asked again in place carries its asks to its row", () => {
+    const run = { status: "running", current_node_id: "b", node_statuses: [{ node_id: "a", status: "completed" }, { node_id: "b", status: "running", started_at: 5, visits: 1, asks: 3 }] };
+    expect(runNodeRows(run, workflow)[1]).toMatchObject({ started_at: 5, visits: 1, asks: 3 });
+    expect(runNodeRows(run, workflow)[0].asks).toBeUndefined();
+    // The run report the phone draws (app/run/[id].tsx) carries it too.
+    const steps = runPath(run as any, workflow as any)[0].steps;
+    expect(steps.find((s) => s.id === "b")).toMatchObject({ asks: 3 });
+    expect(steps.find((s) => s.id === "a")?.asks).toBeUndefined();
+  });
+
   test("a finished run has no current node, whatever current_node_id still says", () => {
     const run = { status: "completed", current_node_id: "c", node_statuses: [{ node_id: "a", status: "completed" }, { node_id: "c", status: "completed" }] };
     expect(runNodeRows(run, workflow).every((r) => !r.current)).toBe(true);
