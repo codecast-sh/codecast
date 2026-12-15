@@ -50,6 +50,9 @@ export type CallSnapshot = {
   /** A permission-gated toggle in flight (the OS dialog may be up): the UI
    *  shows an "asking…" look instead of flipping the label optimistically. */
   pending: "mic" | "camera" | null;
+  /** Connected, but the media link dropped and LiveKit is getting it back:
+   *  the stage stays as it is, dimmed, and says so. */
+  reconnecting: boolean;
   /** Roster from the SFU (identity, name, flags) — the stage's truth. */
   participants: Array<{
     identity: string;
@@ -75,6 +78,7 @@ const IDLE: CallSnapshot = {
   speaking: [],
   error: null,
   pending: null,
+  reconnecting: false,
   participants: [],
 };
 
@@ -310,10 +314,10 @@ export async function joinCall(roomKey: string, opts: JoinOpts = {}): Promise<vo
     });
     r.on(RoomEvent.ConnectionStateChanged, (state: ConnectionState) => {
       if (snap.roomKey !== roomKey) return;
-      if (state === ConnectionState.Connected && snap.phase !== "connected") {
-        emit({ phase: "connected" });
-      } else if (state === ConnectionState.Reconnecting) {
-        emit({ phase: "connecting" });
+      if (state === ConnectionState.Connected) {
+        if (snap.phase !== "connected" || snap.reconnecting) emit({ phase: "connected", reconnecting: false });
+      } else if (state === ConnectionState.Reconnecting || state === ConnectionState.SignalReconnecting) {
+        emit({ reconnecting: true });
       }
     });
 

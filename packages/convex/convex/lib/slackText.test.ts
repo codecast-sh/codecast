@@ -9,6 +9,7 @@ import {
   slackDisplayName,
   slackToMarkdown,
   slackUserIdsIn,
+  inboundTextParts,
 } from "./slackText";
 
 const users: Record<string, { handle?: string | null; name?: string | null }> = {
@@ -114,6 +115,23 @@ describe("attachments", () => {
   });
   test("mentions inside a quoted message are found for resolving", () => {
     expect(slackUserIdsIn("hi <@U9>", [share]).sort()).toEqual(["U1", "U2", "U9"]);
+  });
+  const blurb = "Your team and its coding agents in one workspace.";
+  const unfurl = (url: string) => ({ service_name: "codecast", title: "Text message delays", title_link: url, original_url: url, from_url: url, text: blurb });
+  test("Slack's preview of one of our pages is dropped: the line draws it as a pill", () => {
+    const url = "https://codecast.sh/conversation/jx7abc1";
+    expect(inboundTextParts({ text: `yea <${url}>`, attachments: [unfurl(url)] }, resolve)).toEqual([`yea ${url}`]);
+  });
+  test("a preview of a web link on its own line is dropped, an inline one kept", () => {
+    const url = "https://example.com/post";
+    expect(inboundTextParts({ text: `<${url}>`, attachments: [unfurl(url)] }, resolve)).toEqual([url]);
+    const inline = inboundTextParts({ text: `read <${url}> later`, attachments: [unfurl(url)] }, resolve);
+    expect(inline[1]).toContain(blurb);
+  });
+  test("bot cards and quoted messages stay", () => {
+    const card = { author_name: "GitHub", title: "PR #12", title_link: "https://codecast.sh/x", text: "Fixes it" };
+    expect(inboundTextParts({ text: "", attachments: [card] }, resolve)[0]).toContain("Fixes it");
+    expect(inboundTextParts({ text: "", attachments: [share] }, resolve)[0]).toContain("Riley Baskali");
   });
   test("empty input", () => {
     expect(slackAttachmentsToMarkdown(undefined, resolve)).toBe("");
