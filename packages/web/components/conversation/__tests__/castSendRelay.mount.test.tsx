@@ -120,9 +120,20 @@ describe("a cast send reads outside the folded tool group, with no click (ct-112
       const read = call("Read", { file_path: "src/workers.ts" });
       const send = bash(`cast send ${TARGET} "${BODY}"`);
       const host = drawTurn([read, send], style, { [send.id]: { content: "error: session not found", is_error: true } });
-      const card = relayCard(host);
+      const card = relayCard(host)!;
       expect(card).not.toBeNull();
       expect(text(card)).toContain("Sagar authorizes raising concurrency");
+      expect(text(card.querySelector("[data-cc-row-meta]"))).toBe("failed");
+    });
+
+    test(`${style}: a Codex exec send claims neither sent nor failed, since the exec's result is not the send's`, () => {
+      for (const result of [{ content: "error: session not found" }, { content: "ok", is_error: true }]) {
+        const exec = codexExec("git status --short", HEREDOC);
+        const card = relayCard(drawTurn([exec], style, { [exec.id]: result }));
+        expect(card).not.toBeNull();
+        expect(card!.querySelector("[data-cc-row-meta]")).toBeNull();
+        expect(text(card)).not.toContain("error: session not found");
+      }
     });
 
     test(`${style}: a Codex exec step that ran cast send (rp-39383@2:07:13) shows as Message to ${TARGET}, zero expands`, () => {

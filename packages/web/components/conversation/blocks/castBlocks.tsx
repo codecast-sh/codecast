@@ -196,7 +196,8 @@ function CastEntityCard({ type, shortId, convexId }: { type: "task" | "plan" | "
 // Both render the target session as an EntityIdPill (clickable card), so they read
 // as conversations between sessions rather than opaque shell invocations.
 function CastSessionRefBlock({ cat, target, args, rawCmd, output, isError }: {
-  cat: string; target: string; args: string; rawCmd: string; output: string; isError: boolean;
+  /** null: the outcome is not known (a send step inside a Codex exec), so neither sent nor failed shows. */
+  cat: string; target: string; args: string; rawCmd: string; output: string; isError: boolean | null;
 }) {
   const [expanded, setExpanded] = useState(false);
 
@@ -208,7 +209,7 @@ function CastSessionRefBlock({ cat, target, args, rawCmd, output, isError }: {
           <CornerUpRight data-cc-row-icon className="w-3.5 h-3.5 text-sol-blue/70 shrink-0" />
           <span data-cc-row-verb className="text-mark font-medium tracking-wide uppercase text-sol-blue/70 shrink-0">Message to</span>
           <EntityIdPill shortId={target} />
-          {isError ? (
+          {isError === null ? null : isError ? (
             <span data-cc-row-meta className="text-sol-red/80 text-meta ml-auto shrink-0">failed</span>
           ) : (
             <span data-cc-row-meta className="text-sol-green/70 text-meta ml-auto shrink-0 inline-flex items-center gap-0.5"><Check className="w-3 h-3" />sent</span>
@@ -599,7 +600,7 @@ function CastDecideBlock({ decide, rawCmd, output, isError, conversationId }: { 
   );
 }
 
-export function CastCommandBlock({ tool, result, images, globalImageMap, conversationId, defaultExpanded = false }: { tool: ToolCall; result?: ToolResult; images?: ImageData[]; globalImageMap?: Record<string, ImageData[]>; conversationId?: Id<"conversations">; /** Open on mount: the command and its output, not just the row. */ defaultExpanded?: boolean }) {
+export function CastCommandBlock({ tool, result, images, globalImageMap, conversationId, defaultExpanded = false, outcomeUnknown = false }: { tool: ToolCall; result?: ToolResult; images?: ImageData[]; globalImageMap?: Record<string, ImageData[]>; conversationId?: Id<"conversations">; /** Open on mount: the command and its output, not just the row. */ defaultExpanded?: boolean; /** A step of a larger call (a Codex exec) whose own result isn't recorded: claim neither sent nor failed. */ outcomeUnknown?: boolean }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const cast = parseCastCommand(tool)!;
   const { category, subcommand, args } = cast;
@@ -855,7 +856,7 @@ export function CastCommandBlock({ tool, result, images, globalImageMap, convers
   // (clickable target pill + body/range) instead of a generic shell-command row.
   const sessionTarget = (cat === "send" || cat === "read") && /^jx[a-z0-9]{5,}$/i.test(subcommand) ? subcommand : null;
   if (sessionTarget) {
-    return <CastSessionRefBlock cat={cat} target={sessionTarget} args={args} rawCmd={cast.raw} output={output} isError={!!isError} />;
+    return <CastSessionRefBlock cat={cat} target={sessionTarget} args={args} rawCmd={cast.raw} output={output} isError={outcomeUnknown ? null : !!isError} />;
   }
   // `cast chat reply <id> "…"` / `cast chat send "…" --channel <id>` — the
   // agent's side of a team-chat exchange, rendered as the outgoing twin of the
