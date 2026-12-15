@@ -87,3 +87,24 @@ test("a teammate's priority shows its goal with no way to write it", async () =>
     await page.unmount();
   }
 }, 60_000);
+
+test("the list's \"No goal agreed yet\" lands on the page writing the goal; Escape leaves it unwritten and sends nothing", async () => {
+  const r2 = row(2, "One simple ship flow", 2, [task("ct-201", "Auto-deploy from main", "open", "high")], { session_run: true, done_when: undefined });
+  useInboxStore.getState().syncTable("priorities", [r2] as any, { isDelta: true });
+  answers["priorities:show"] = detail(r2);
+  answers["priorities:history"] = { days, lanes: [] };
+  const page = await inRouter(<PriorityPage id="pri-2" />, "/priorities/pri-2?goal=edit");
+  try {
+    await page.waitFor(() => !!page.container.querySelector("[data-priority-goal] [data-goal-input]"));
+    const input = page.container.querySelector("[data-goal-input]") as HTMLTextAreaElement;
+    expect(document.activeElement).toBe(input);
+    await typeInto(input, GOAL);
+    await act(async () => { input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    await tick();
+    expect(page.container.querySelector("[data-goal-input]")).toBeNull();
+    expect(stored("pri-2")?.done_when).toBeUndefined();
+    expect(calls.some(([, a]) => JSON.stringify(a).includes(GOAL))).toBe(false);
+  } finally {
+    await page.unmount();
+  }
+}, 60_000);

@@ -1849,6 +1849,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   archivePriority: async (ctx, _userId, [shortId, archived]: [string, boolean]) => ctx.runMutation!((api as any).priorities.archive, { short_id: shortId, archived }),
   renamePriorityTitle: async (ctx, _userId, [shortId, title]: [string, string]) =>
     ctx.runMutation!((api as any).priorities.renameTitle, { short_id: shortId, title }),
+  setPriorityGoal: async (ctx, _userId, [shortId, doneWhen]: [string, string]) =>
+    ctx.runMutation!((api as any).priorities.setGoal, { short_id: shortId, done_when: doneWhen }),
   markPriorityDone: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.markDone, { short_id: shortId }),
   // The undo of the person's own done (web lib/priorityWrites records it, on web and the phone): the state the press replaced comes back.
   undoPriorityDone: async (ctx, _userId, [shortId, prior]: [string, Record<string, unknown>]) =>
