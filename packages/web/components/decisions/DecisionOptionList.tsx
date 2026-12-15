@@ -41,6 +41,7 @@ export function DecisionOptionRow({
   tags,
   held,
   gated,
+  confirming = false,
   compact = false,
 }: {
   option: DecisionOption;
@@ -60,6 +61,8 @@ export function DecisionOptionRow({
   held?: string;
   /** Picking this row asks for Touch ID first. */
   gated?: boolean;
+  /** This row was picked and its Touch ID check is running. */
+  confirming?: boolean;
   compact?: boolean;
 }) {
   // An asker's "(Recommended)" is a mark, not part of the option's name: it
@@ -121,7 +124,8 @@ export function DecisionOptionRow({
         {extras}
       </span>
       {held && <span data-held className="shrink-0 self-center inline-flex items-center gap-1 text-meta font-medium text-sol-text-dim"><Lock className="w-3 h-3" />{held}</span>}
-      {gated && !held && <Fingerprint data-gated aria-label="Asks for Touch ID" className="shrink-0 self-center w-3.5 h-3.5 text-sol-text-dim" />}
+      {confirming && !held && <span data-confirming-mark className="shrink-0 self-center inline-flex items-center gap-1 text-meta font-medium text-sol-text-muted"><Fingerprint className="w-3.5 h-3.5 animate-pulse" />Confirming with Touch ID</span>}
+      {gated && !held && !confirming && <Fingerprint data-gated aria-label="Asks for Touch ID" className="shrink-0 self-center w-3.5 h-3.5 text-sol-text-dim" />}
       {suggested && <span data-cc-suggested className="shrink-0 self-center text-meta font-medium text-sol-text-dim">Suggested</span>}
       {trailing && <span className="shrink-0 flex items-center gap-0.5 self-center">{trailing}</span>}
     </>
@@ -130,7 +134,7 @@ export function DecisionOptionRow({
   return held ? (
     <button type="button" disabled title={held} className={cls} data-option={position} data-suggested={suggested ? "" : undefined}>{body}</button>
   ) : onPick ? (
-    <button type="button" onClick={onPick} title={gated ? "Confirm with Touch ID" : undefined} className={cls} data-option={position} data-suggested={suggested ? "" : undefined}>{body}</button>
+    <button type="button" onClick={onPick} title={gated ? "Confirm with Touch ID" : undefined} className={cls} data-option={position} data-suggested={suggested ? "" : undefined} aria-busy={confirming || undefined} data-confirming={confirming ? "" : undefined}>{body}</button>
   ) : (
     <div className={cls} data-option={position} data-suggested={suggested ? "" : undefined}>{body}</div>
   );
@@ -149,6 +153,7 @@ export function DecisionOptionList({
   trailing,
   held,
   gated,
+  confirming,
   compact = false,
 }: {
   options: DecisionOption[];
@@ -160,6 +165,8 @@ export function DecisionOptionList({
   trailing?: (position: number) => ReactNode;
   held?: (position: number) => string | undefined;
   gated?: (position: number) => boolean;
+  /** The position whose Touch ID check is running, if any. */
+  confirming?: number | null;
   compact?: boolean;
 }) {
   return (
@@ -177,6 +184,7 @@ export function DecisionOptionList({
           trailing={trailing?.(n)}
           held={held?.(n)}
           gated={gated?.(n)}
+          confirming={confirming === n}
           compact={compact}
         />
       ))}
