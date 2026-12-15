@@ -6,7 +6,7 @@ import Link from "next/link";
 import { ArrowLeft, ArrowRight, Check, MessageSquare, MessagesSquare } from "lucide-react";
 import { useInboxStore, type SessionDecisionItem, type DecisionDetailItem } from "../../store/inboxStore";
 import { useSyncTaskEvidence, useTaskEvidenceByShortId } from "../../hooks/useSyncTaskEvidence";
-import { useDecisionThread } from "../../hooks/useDecisionThread";
+import { DecisionThreadFeed, useDecisionComments } from "../../hooks/useDecisionThread";
 import { useJumpToDecisionAsk } from "../../hooks/useJumpToDecisionAsk";
 import { DoubtChip } from "../line/DoubtChip";
 import { formatTimeAgo } from "../../lib/messageNavigator";
@@ -44,11 +44,11 @@ import { Button } from "../ui/button";
 /** `nav` replaces the page's own way back and next step, for a host that walks decisions itself (the stepper). */
 export function DecisionDocument({ id, pager = true, nav }: { id: string; pager?: boolean; nav?: ReactNode }) {
   const page = useDecisionPage(id);
-  if (!page.detail || !page.decision) {
-    if (page.missing && page.ready) return <Empty text="This decision does not exist, or it is not yours to read." />;
-    return <AppLoader />;
-  }
-  return <DocumentBody decision={page.decision} detail={page.detail} answerable={page.answerable} pager={pager} nav={nav} />;
+  return <>
+    {page.feeder}
+    {page.detail && page.decision ? <DocumentBody decision={page.decision} detail={page.detail} answerable={page.answerable} pager={pager} nav={nav} />
+      : page.missing && page.ready ? <Empty text="This decision does not exist, or it is not yours to read." /> : <AppLoader />}
+  </>;
 }
 
 function Empty({ text }: { text: string }) {
@@ -79,7 +79,8 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
   // A card's cause task may carry the author's change guide; its evidence row holds it.
   useSyncTaskEvidence(a.cardTask);
   const guide = useTaskEvidenceByShortId(a.cardTask)?.change_guide ?? null;
-  const discussion = useDecisionThread(decision._id);
+  // The thread's feeder is drawn beside the page (DecisionThreadFeed), so its pushes re-render only itself.
+  const discussionRows = useDecisionComments(decision._id);
   const [discussOpen, setDiscussOpen] = useState(false);
 
   // Once answered, "Open the session" selects the session that asked, at its ask.
@@ -101,6 +102,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
 
   return (
     <div className={`h-full overflow-y-auto decision-doc${pager ? " decision-doc-nav" : ""}`} data-main-scroll>
+      <DecisionThreadFeed decisionId={decision._id} />
       {/* One measure for every decision: a change card stacks its proof over its examples, so it needs no wider page. */}
       {/* A priority card sets its changes beside where your words went, so it takes a wider page. */}
       <div className={`${priorityCard ? "max-w-6xl" : "max-w-4xl"} mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-16`}>
@@ -167,14 +169,14 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
             onClick={() => { setDiscussOpen(true); requestAnimationFrame(() => document.getElementById("discuss")?.scrollIntoView({ block: "nearest", behavior: "smooth" })); }}
             data-decision-discuss-button
           >
-            <MessageSquare />Comment for the team{discussion.rows.length > 0 && <span className="text-sol-text-dim">{discussion.rows.length}</span>}
+            <MessageSquare />Comment for the team{discussionRows.length > 0 && <span className="text-sol-text-dim">{discussionRows.length}</span>}
           </Button>
         </div>}
 
         {/* ── The team thread (ct-74449): people and the session that owns the
             decision. It sits under the question and the button that opens
             it, above the evidence, so what the team said reads first. ── */}
-        {!priorityCard && (discussOpen || discussion.rows.length > 0) && (
+        {!priorityCard && (discussOpen || discussionRows.length > 0) && (
           <section className="mt-5" id="discuss" data-decision-discuss-section>
             <h2 className="decision-kicker mb-3">Comments</h2>
             <DecisionDiscussion decisionId={decision._id} open={discussOpen} onOpenChange={setDiscussOpen} bare />
