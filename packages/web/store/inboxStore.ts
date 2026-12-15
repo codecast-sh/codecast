@@ -7597,6 +7597,9 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
    *  live in the plain wrappers so a no-op never reaches the outbox. */
   writeSessionAck: (conversationId: string, stamp: number) => void;
   writeSessionUnread: (conversationId: string) => void;
+  /** Handoff to Device: the viewer's phone opens this session the next time it
+   *  comes to the front. Nothing changes here; resolves once the server has it. */
+  handOffToPhone: (conversationId: string) => Promise<unknown>;
   createBucket: (opts: { name: string; color?: string }, continuation?: DurableCreateContinuation) => Promise<{ bucketId: string }>;
   /** Local-first team create: a stub team row and the active team switch land
    *  in the same tick; resolves the REAL team id once the server answers, and
@@ -11693,6 +11696,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (findSessionReadInDraft(get(), conversationId)?.manual_unread) return;
     get().writeSessionUnread(conversationId);
   },
+  handOffToPhone: asyncAction(function (this: Draft, _conversationId: string) {}),
   writeSessionUnread: action(function (this: Draft, conversationId: string) {
     const now = Date.now();
     const existing = findSessionReadInDraft(this, conversationId);
