@@ -849,6 +849,7 @@ import type * as priorityRanks from "../priorityRanks.js";
 import type * as priorityRead from "../priorityRead.js";
 import type * as prioritySessions from "../prioritySessions.js";
 import type * as prioritySpendHold from "../prioritySpendHold.js";
+import type * as priorityStartRepair from "../priorityStartRepair.js";
 import type * as priorityStepsToRefs from "../priorityStepsToRefs.js";
 import type * as priorityTaskSettle from "../priorityTaskSettle.js";
 import type * as priorityWrite from "../priorityWrite.js";
@@ -1887,6 +1888,7 @@ declare const fullApi: ApiFromModules<{
   priorityRead: typeof priorityRead;
   prioritySessions: typeof prioritySessions;
   prioritySpendHold: typeof prioritySpendHold;
+  priorityStartRepair: typeof priorityStartRepair;
   priorityStepsToRefs: typeof priorityStepsToRefs;
   priorityTaskSettle: typeof priorityTaskSettle;
   priorityWrite: typeof priorityWrite;

@@ -4,7 +4,7 @@
 import type { Id } from "./_generated/dataModel";
 import { MILESTONES_GONE } from "@codecast/shared/contracts/priorities";
 import { claimTaskOwnership } from "./lib/taskOwner";
-import { linkFromStart } from "./lib/priorityLinks";
+import { linkFromPlan, linkFromStart } from "./lib/priorityLinks";
 import { readerFor } from "./lib/priorityAccess";
 import { isTeamMember } from "./privacy";
 import { addConversationToWorkItem } from "./conversationLinks";
@@ -98,6 +98,8 @@ export async function linkConversationToObject(
     const plan = await ctx.db.get(objectId as Id<"plans">);
     if (!plan || plan.user_id.toString() !== userId.toString()) return;
     await addConversationToWorkItem(ctx, userId, "plan", plan, conversationId);
+    // A plan a priority links files a session mapped nowhere yet under it, as binding the plan does (plans.bindSession).
+    await linkFromPlan(ctx as any, conv, plan);
     return;
   }
 }

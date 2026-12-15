@@ -1334,7 +1334,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       (opts.linked_object?.type === "plan" && opts.linked_object.id
         ? (opts.linked_object.id as Id<"plans">)
         : undefined);
-    const parentConversationId = await resolveWorkerParentConversation(ctx, userId, workerPlanId);
+    const parentConversationId = await resolveWorkerParentConversation(ctx, userId, workerPlanId, { task: linkedTask });
 
     // Born in the project its composer named (session-projects.md SP1). A
     // team project routes the session to its team when the folder names none;
