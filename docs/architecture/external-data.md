@@ -414,10 +414,70 @@ than the longest wait plus the longest action, so a live import never reads as
 stalled) continues from the cursor on the next start; `--restart` or another
 window starts over.
 `started_at` names the run, so a page left scheduled by an earlier run does
-nothing. Imported recordings link to no groups: a Sentry replay is linked
-through its issue as before, and matching a PostHog recording's errors to
-groups is left out. Chunks still expire with the bucket's 30-day lifecycle
-rule, so "all" brings older recordings over only for a month.
+nothing. An imported recording links to the replay issue groups its stream
+shows (below), and a Sentry replay is also linked through its issue as before.
+Chunks still expire with the bucket's 30-day lifecycle rule, so "all" brings
+older recordings over only for a month.
+
+Once a source has an import, the "tend replay imports" cron
+(`replayBackfill.tend`, every 15 minutes) keeps it going. A run still marked
+running whose pages stopped (an action killed mid page leaves nothing
+scheduled, which stalled Union's import for 13 days in October 2026) continues
+from its cursor. A run that finished more than 30 minutes ago is followed by
+one over the recordings since its `until`, less a two-hour overlap for
+recordings the vendor lists late; the overlap costs list calls only, since
+imported recordings are skipped by id. A stop on the vendor's rate limit is
+tried again six hours later; a pause or a stop on any other error stays
+until a person starts it again.
+
+**Replay issues.** A recording that shows a person hitting a wall feeds
+`replay_issue` groups, so replays reach the line the way errors do.
+`replayIssues(events)` (`shared/replay/issues.ts`) reads the stream once and
+names each wall by what failed, one per fingerprint per recording:
+
+- `error`: a page error or console error, keyed by its first line with the
+  inline stack (V8 or Safari frames) cut and ids and numbers normalized. Not
+  keyed by page: an error a layout or provider throws shows on every page
+  under it and is one problem. One failure written by several sites at once
+  (an SDK, then the provider wrapping it) is one: errors within `ECHO_MS`
+  (100 ms) of each other take the line among them that sorts first, so the
+  key does not depend on which site wrote first. An error whose text names a
+  request that failed just before it is that request's and files nothing.
+- `request`: a request to the product's own site (its host or a sibling on
+  the same registrable domain, so a vendor's ingest refusing is not counted)
+  that answered 4xx or 5xx, or a write that got no answer, keyed by method,
+  endpoint with ids folded (`/api/users/:id`) and status. A GET with no answer
+  is left out (navigations, unmounts and long polls cancel those all the
+  time), and so is Cloudflare's `/cdn-cgi/`. A gateway status (502, 503, 504,
+  520 to 524) says the service behind the endpoint did not answer, so it is
+  keyed by the service (`/api/<service>`), one outage however many endpoints
+  a page called; a 500 is the endpoint's own handler and keeps its endpoint.
+  On Union's 717 recordings (2026-10-20) these two rules took 106 keys to 77,
+  every merge one failure or one outage.
+- `rage_click`: three clicks within a second on one button or link, keyed by
+  page and target. Text, fields, radios and checkboxes are clicked repeatedly
+  on purpose and never count.
+
+The route first seen rides along as the group's culprit and on each sample,
+with the recording's id. Every action that reads a stream (assembly, a vendor
+import, the regroup pass `replayIssues.regroupSource`, which also has a
+`dry_run` that answers the groups without writing) hands the issues to
+`ingest.applyReplayIssues`, which plans each through `planReplayIssue`
+(lib/ingestGroups.ts) into the one upsert, spends the source's group caps and
+links the recording to the group. A recording already linked to a group adds
+nothing to it, so a re-read never counts twice. The groups open, regress and
+promote by the error rules: a new one files a `bug` signal with source
+`<provider>:<name>` and fingerprint `<prefix>:replay:<kind>-<hash>`, and a
+line finder on that source with `opens_causes` makes it a problem. A vendor
+stream's clock starts at its first event, so occurrence times count from
+there; ours counts from `started_at`.
+
+Chunks this backend writes (`putChunk`: vendor imports, moment bodies, review
+transcripts) are stored as their exact gzip bytes with no Content-Encoding,
+as the SDK uploads them, so a server read hashes to the key. Chunks put
+before that were marked gzip and come back inflated; `readReplayChunks` takes
+those as plain JSON only for a recording the backend wrote itself
+(`serverWritten`), and holds an uploader's chunk to its hash.
 
 The import is paced, not cheap on the scheduler. Each recording costs up to
 three actions (the page, `importOne`, and `replays.importExternal` inside
@@ -802,8 +862,9 @@ Actions suite does not name its workflow.
 team `resolveTeamForRepository` routes the repository to; a repository no team
 routes to files nowhere), created on the first run with the team's earliest
 admin as owner and `promote: []`, so it fires triggers but files no cause
-until a person turns promotion on with `cast sources update`. It is listed by
-`cast sources ls` like any other, and pausing it stops CI filing. A person's
+until a person turns promotion on with `cast sources set github-ci --promote
+<transitions>`. It is listed by `cast sources ls` like any other, and pausing
+it stops CI filing. A person's
 own source already named `github-ci` keeps the name and CI then files nowhere.
 Each run is one `check` occurrence through `upsertGroup`, the path every feed
 shares: one group per repository and workflow, fingerprint

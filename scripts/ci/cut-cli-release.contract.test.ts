@@ -122,3 +122,26 @@ describe("finalize refuses a manifest that misdescribes the helper", () => {
     expect(validate.run).toContain("the two darwin artifacts carry different cast computer helpers");
   });
 });
+
+describe("the builder builds the commit it was dispatched on", () => {
+  test("checkout pins github.sha, never the moving main branch (ct-93387)", () => {
+    // A macOS job can wait many minutes for a runner. Checking out `main` at job
+    // start built whatever landed in that window, shipping code the release
+    // did not cut.
+    const checkout = steps.find((s) => typeof s.uses === "string" && s.uses.startsWith("actions/checkout@"));
+    expect(checkout?.with?.ref).toBe("${{ inputs.source_commit || github.sha }}");
+  });
+
+  test("a named source commit must be a full sha on main (ct-102056)", () => {
+    const resolve = steps.find((s) => s.name === "Resolve the release identity");
+    expect(resolve.env.REQUESTED_SOURCE).toBe("${{ inputs.source_commit }}");
+    expect(resolve.run).toContain("^[0-9a-f]{40}$");
+    expect(resolve.run).toContain('git merge-base --is-ancestor "$REQUESTED_SOURCE" origin/main');
+  });
+});
+
+describe("only main ships", () => {
+  test("a dispatch from another branch runs only as a dry run", () => {
+    expect((cut.jobs.build as any).if).toBe("github.ref == 'refs/heads/main' || inputs.dry_run");
+  });
+});

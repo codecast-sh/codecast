@@ -15,6 +15,9 @@ import path from "node:path";
 import { spawn, findOnPath, TOOL_PATH, execFileAsync } from "./proc.js";
 import { codecastPath } from "./codecastDir.js";
 import { MOMENT_LIMITS, type ExtractorInput } from "@codecast/shared/contracts/moments";
+import type { JudgeHandoff } from "@codecast/shared/contracts/judges";
+import type { ModelCallResult, ModelCallSpec } from "@codecast/shared/contracts/modelCall";
+import { subscriptionModelCall } from "./subscriptionCall.js";
 
 export const MOMENTS_DIR = ".codecast/moments";
 export const JUDGES_DIR = ".codecast/judges";
@@ -64,7 +67,8 @@ export type MomentClaim = {
 
 export type ExtractResult = { output?: string; error?: string; version: string };
 
-function bunPath(): string {
+/** The bun that runs a product's scripts (an extractor, a judge's gateway, the dry-run harness). */
+export function bunPath(): string {
   return findOnPath("bun", [TOOL_PATH, path.join(os.homedir(), ".bun", "bin")].join(path.delimiter)) ?? "bun";
 }
 
@@ -98,7 +102,8 @@ export async function runExtractor(claim: MomentClaim, opts: { bun?: string } = 
     child.on("close", (code: number | null) => {
       clearTimeout(timer);
       if (over) return resolve({ error: `the moment is over ${MOMENT_LIMITS.json_bytes} bytes`, version });
-      if (code !== 0) return resolve({ error: `the extractor exited ${code}: ${err.trim().split("\n").slice(-3).join(" ").slice(0, 400)}`, version });
+      // Its own words, not the stack under them: an error's frames ("    at …") say where, its message says what.
+      if (code !== 0) return resolve({ error: `the extractor exited ${code}: ${err.trim().split("\n").filter((l) => !/^\s+at /.test(l)).slice(-3).join(" ").slice(0, 400)}`, version });
       resolve({ output: out, version });
     });
     child.stdin!.end(JSON.stringify(claim.input));
@@ -131,43 +136,95 @@ export function pruneHostMoments(now: number): number {
   return removed;
 }
 
+/**
+ * Judging handed to this machine (a source that judges on subscription): each
+ * request run on this machine's Claude Code login, one at a time since the
+ * login's window is shared with every other session on it, and the replies
+ * handed back to `/cli/moments/judged`, where they are recorded as an API
+ * reply is. `scope` is what names the moment's owner there: the daemon's
+ * device_id, or a person's workspace scope.
+ */
+export async function judgeHere(
+  handoff: JudgeHandoff,
+  post: (route: string, body: Record<string, unknown>) => Promise<any>,
+  scope: Record<string, unknown>,
+  call: (spec: ModelCallSpec) => Promise<ModelCallResult> = (spec) => subscriptionModelCall(spec),
+): Promise<Array<{ judge: string; status: string; findings: number; filed: number; reason?: string; cost_usd: number }>> {
+  const results = [];
+  for (const { judge, request } of handoff.requests) {
+    const r = await call(request);
+    results.push({
+      judge,
+      result: r.ok
+        ? { ok: true, text: r.text, input_tokens: r.usage.input_tokens, output_tokens: r.usage.output_tokens, ...(r.stop_reason !== undefined ? { stop_reason: r.stop_reason } : {}) }
+        : { ok: false, error: r.error },
+    });
+  }
+  const reply = await post("/cli/moments/judged", { ...scope, moment: handoff.moment, clock: handoff.clock, ...(handoff.lines?.length ? { lines: handoff.lines } : {}), record: JSON.stringify(handoff.record), results });
+  return reply?.judged ?? [];
+}
+
 export type MomentsTickDeps = {
   post: (route: string, body: Record<string, unknown>) => Promise<any>;
   deviceId: string;
   now?: () => number;
   log?: (line: string) => void;
   run?: (claim: MomentClaim) => Promise<ExtractResult>;
+  /** Runs one judge request handed to this machine; the subscription call by default. */
+  judgeCall?: (spec: ModelCallSpec) => Promise<ModelCallResult>;
+  /** Moments one claim takes (EXTRACT_PARALLEL by default). */
+  limit?: number;
 };
+
+/** Extractors one pass runs at once, and moments it claims. */
+export const EXTRACT_PARALLEL = 4;
 
 /**
  * One pass: claim what is due on this machine, extract each, keep host
  * bodies here, and hand every result back (the server stores and judges).
- * Returns what happened per moment.
+ * Returns what happened per moment, in claim order.
  */
 export async function tickMoments(deps: MomentsTickDeps): Promise<Array<{ moment: string; status: string; error?: string }>> {
-  const now = deps.now ?? Date.now;
-  const claims: MomentClaim[] = (await deps.post("/cli/moments/claim", { device_id: deps.deviceId })) ?? [];
-  const out: Array<{ moment: string; status: string; error?: string }> = [];
-  for (const claim of claims) {
-    const result = await (deps.run ?? runExtractor)(claim);
-    if (result.output !== undefined && claim.storage === "host") {
-      try {
-        keepOnHost(claim, result.output, result.version, now());
-      } catch (err) {
-        result.error = `could not keep the moment on this machine: ${err instanceof Error ? err.message : String(err)}`;
-        delete result.output;
-      }
-    }
-    const reply = await deps.post("/cli/moments/complete", {
-      device_id: deps.deviceId,
-      moment: claim.moment,
-      extractor_version: result.version,
-      ...(result.output !== undefined ? { output: result.output } : { error: result.error ?? "the extractor printed nothing" }),
-    }).catch((err: unknown) => ({ status: "unreported", error: err instanceof Error ? err.message : String(err) }));
-    out.push({ moment: claim.moment, status: reply?.status ?? "unreported", ...(reply?.error ? { error: reply.error } : {}) });
-    deps.log?.(`[MOMENTS] ${claim.moment} ${claim.input.kind}/${claim.input.subject}: ${reply?.status ?? "unreported"}${reply?.error ? ` (${reply.error})` : ""}`);
-  }
+  const claims: MomentClaim[] = (await deps.post("/cli/moments/claim", { device_id: deps.deviceId, limit: deps.limit ?? EXTRACT_PARALLEL })) ?? [];
+  const out: Array<{ moment: string; status: string; error?: string }> = new Array(claims.length);
+  // Extractors run side by side: each mostly waits on the product's database.
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(EXTRACT_PARALLEL, claims.length) }, async () => {
+    for (let i = next++; i < claims.length; i = next++) out[i] = await handOne(deps, claims[i]!);
+  }));
   return out;
+}
+
+let judgingTurn: Promise<unknown> = Promise.resolve();
+
+async function handOne(deps: MomentsTickDeps, claim: MomentClaim): Promise<{ moment: string; status: string; error?: string }> {
+  const now = deps.now ?? Date.now;
+  const result = await (deps.run ?? runExtractor)(claim);
+  if (result.output !== undefined && claim.storage === "host") {
+    try {
+      keepOnHost(claim, result.output, result.version, now());
+    } catch (err) {
+      result.error = `could not keep the moment on this machine: ${err instanceof Error ? err.message : String(err)}`;
+      delete result.output;
+    }
+  }
+  const reply = await deps.post("/cli/moments/complete", {
+    device_id: deps.deviceId,
+    moment: claim.moment,
+    extractor_version: result.version,
+    ...(result.output !== undefined ? { output: result.output } : { error: result.error ?? "the extractor printed nothing" }),
+  }).catch((err: unknown) => ({ status: "unreported", error: err instanceof Error ? err.message : String(err) }));
+  const outcome = { moment: claim.moment, status: reply?.status ?? "unreported", ...(reply?.error ? { error: reply.error } : {}) };
+  deps.log?.(`[MOMENTS] ${claim.moment} ${claim.input.kind}/${claim.input.subject}: ${reply?.status ?? "unreported"}${reply?.error ? ` (${reply.error})` : ""}`);
+  if (reply?.judge_here) {
+    // Extractions run side by side; subscription judging stays one call at a time on the login (judgeHere).
+    const turn = judgingTurn.then(() => judgeHere(reply.judge_here, deps.post, { device_id: deps.deviceId }, deps.judgeCall));
+    judgingTurn = turn.catch(() => {});
+    const judged = await turn
+      .catch((err: unknown) => [{ judge: "*", status: "unreported", findings: 0, filed: 0, reason: err instanceof Error ? err.message : String(err), cost_usd: 0 }]);
+    deps.log?.(`[MOMENTS] ${claim.moment} judged on this machine: ${judged.map((j) => `${j.judge} ${j.status}${j.status === "ok" ? ` ${j.findings} found` : j.reason ? ` (${j.reason})` : ""}`).join("; ") || "no judges"}`);
+  }
+  return outcome;
 }
 
 /** How often the daemon looks for due moments; only a machine that published extractors asks. */
@@ -196,7 +253,9 @@ export async function daemonMomentsTick(opts: { siteUrl: string | null; token: s
       if (!resp.ok || (data && typeof data === "object" && "error" in data && !("status" in data))) throw new Error((data as any)?.error ?? `${route} answered ${resp.status}`);
       return data;
     };
-    await tickMoments({ post, deviceId: opts.deviceId, log: opts.log });
+    // A full claim means more are due (a bulk start): keep going for the rest of the minute.
+    const until = Date.now() + 50_000;
+    while ((await tickMoments({ post, deviceId: opts.deviceId, log: opts.log })).length >= EXTRACT_PARALLEL && Date.now() < until) { /* next claim */ }
   } finally {
     ticking = false;
   }

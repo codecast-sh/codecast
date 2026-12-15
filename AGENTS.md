@@ -4,13 +4,23 @@
 
 Work directly in the main checkout. Other sessions may have uncommitted work in the tree — scan `git status`/`git diff` before editing shared files and never revert changes you didn't make.
 
+Take a worktree only when parallel edits would collide, and make it with `cast ws acquire <name>`, or `cast spawn --subagent --isolated` for a worker. Either puts it at `.codecast/worktrees/<name>` on branch `codecast/<name>`, copies the gitignored env files `.codecast/workspace.toml` lists, runs `bun install` and gives it its own `PORT_WEB`, which `cast dev` serves on. `cast ws destroy <name>` removes it once its work has landed. Never make one with a raw `git worktree add` or at a path of your own (`~/src/worktrees`, `~/src/scratch`): such a tree has no env files or ports, and the worktree cleanup never reclaims it.
+
+The convex package's `.env.local`, copied into every worktree, holds the prod admin key, so any Convex CLI command run there (`convex codegen`, `convex dev`) pushes that tree's whole function set to prod and reverts whatever main has that it lacks. Run none in a worktree: typecheck against the committed `_generated`, and deploy only through `deploy.sh` from a tree that contains origin/main.
+
 ## Vendored platform packages
 
-`platform/packages/` is a GENERATED mirror of the shared `@platform/*` packages whose canonical home is `~/src/platform`. Never edit it by hand: change the canonical copy, then run `scripts/vendor-platform.sh` to refresh the mirror (`--check` reports drift). The script also purges bun's `node_modules/.bun/@platform+*` copies and `packages/web/node_modules/.vite` and reinstalls, because bun keeps serving the stale copy and vite the stale module graph otherwise. A running dev server restarts itself when that cache disappears (`plugins/depsCacheGuard.ts`); never delete the cache under a live server without that plugin, or every dep it has not served yet answers 504 "Outdated Optimize Dep". The mirror exists because Railway, the CLI release workflow and the desktop build all run from a fresh clone, so every `@platform` dep must point inside the checkout (`file:../../platform/packages/<name>`), never at `~/src/platform`. The package set is derived from the workspace `package.json` files, so adopting a new platform package is one dep line plus a rerun. A real vendor run also rewrites `platform/package.json`, the mirror's own workspace root generated from the canonical repo's root, and `platform/vendor-manifest.txt`, a content hash per mirrored package and of that root; commit both with the mirror. CI cannot run `--check`, because a runner has no `~/src/platform`, so the `test-platform` job runs `--check-manifest` instead: it re-hashes the mirror against that manifest and re-reads the dep lines the mirror was generated from, which catches a hand-edited mirror, a package adopted without a rerun, and a dep pointing outside the checkout. The same job runs `scripts/vendor-platform.sh --test`: it installs the mirror once as that workspace, the way the canonical repo installs, so a package's `@platform` peer resolves to its mirrored sibling rather than npm and the shared test tooling sits at the root; then it runs every mirrored package's own `bun test` and names each red one. The repo's own lockfile never sees the mirror's workspace.
+`platform/packages/` is a GENERATED mirror of the shared `@platform/*` packages whose canonical home is `~/src/platform`. Never edit it by hand: change the canonical copy, then run `scripts/vendor-platform.sh` to refresh the mirror (`--check` reports drift). The script also purges bun's `node_modules/.bun/@platform+*` copies and `packages/web/node_modules/.vite` and reinstalls, because bun keeps serving the stale copy and vite the stale module graph otherwise. A running dev server restarts itself when that cache disappears (`plugins/depsCacheGuard.ts`); never delete the cache under a live server without that plugin, or every dep it has not served yet answers 504 "Outdated Optimize Dep". The mirror exists because Railway, the CLI release workflow and the desktop build all run from a fresh clone, so every `@platform` dep must point inside the checkout (`file:../../platform/packages/<name>`), never at `~/src/platform`. The package set is derived from the workspace `package.json` files, so adopting a new platform package is one dep line plus a rerun. A real vendor run also rewrites `platform/package.json`, the mirror's own workspace root generated from the canonical repo's root, `platform/tsconfig.base.json`, the base every mirrored tsconfig extends, and `platform/vendor-manifest.txt`, a content hash per mirrored package and of those root files; commit them with the mirror. CI cannot run `--check`, because a runner has no `~/src/platform`, so the `test-platform` job runs `--check-manifest` instead: it re-hashes the mirror against that manifest and re-reads the dep lines the mirror was generated from, which catches a hand-edited mirror, a package adopted without a rerun, and a dep pointing outside the checkout. The same job runs `scripts/vendor-platform.sh --test`: it installs the mirror once as that workspace, the way the canonical repo installs, so a package's `@platform` peer resolves to its mirrored sibling rather than npm and the shared test tooling sits at the root; then it runs every mirrored package's own `bun test` and names each red one. The repo's own lockfile never sees the mirror's workspace.
 
 ## Typechecking
 
-Typecheck with `cast check`; never run `tsc --noEmit` yourself. This tree's programs are listed in `.codecast/check.toml`: `cli`, `web`, `convex`, `mobile`, `sim`, `evals` and `playground`. `cast check` runs all seven, and `cast check web` runs one. A fresh `tsc` for each session builds the same program again every time: thirty of them across two repos on 2026-09-17 put this machine into swap and stalled everything on it, Chrome's extension included. Run test files directly (`bun test <file>`), and keep whole suite runs rare, because they are the other load the machine cannot absorb in parallel. `cast install check` adds the full command reference to your global instructions.
+Typecheck with `cast check`; never run `tsc --noEmit` yourself. This tree's programs are listed in `.codecast/check.toml`: `cli`, `web`, `convex`, `mobile`, `sim`, `evals` and `playground`. `cast check` runs only those whose program holds a file this tree changed since it forked from origin/main, or one beside it (committed or not; all seven when nothing changed, and evals with any cli change, since it compiles cli files), `cast check --all` runs all seven, and `cast check web` runs one. A fresh `tsc` for each session builds the same program again every time: thirty of them across two repos on 2026-09-17 put this machine into swap and stalled everything on it, Chrome's extension included. Run test files directly (`bun test <file>`), and keep whole suite runs rare, because they are the other load the machine cannot absorb in parallel. `cast install check` adds the full command reference to your global instructions.
+
+A watcher built while other sessions were editing several packages keeps checking the half-written tree it first saw: it reports "has no exported member 'X'" for exports present on disk (once 9 errors in `cli` and 25 in `mobile` while `convex` was clean on the same files). When a check is red with errors nobody wrote, confirm the code on disk, then run `cast check <project> --fresh` before changing anything.
+
+## Tests
+
+Each package's test guidance is in its own `AGENTS.md` (`packages/web`, `packages/cli`, `packages/convex`, `packages/mobile`). A flaky test is fixed or deleted within 14 days of being quarantined; the policy and the list are in `QUARANTINE.md`.
 
 ## Git history
 
@@ -20,19 +30,32 @@ Keep history flat — rebase, never merge. Pull with `git pull --rebase` (never 
 
 Convex deploys push whole-tree snapshots: a tree behind origin/main doesn't just lack new code — it DELETES newer functions and routes from prod on push (three separate prod outages on 2026-07-15).
 
-- Deploy ONLY via `packages/convex/deploy.sh`. It fetches origin, hard-fails if the tree is behind origin/main (naming the missing commits), moves the repo-root `.env.local` aside for the deploy (its `CONVEX_DEPLOYMENT=anonymous` pointer hijacks the CLI away from prod) and restores it after, and holds a lock (`.git/convex-deploy.lock`) so overlapping runs wait instead of pushing out of order. **Raw `npx convex deploy` is banned.**
+- Deploy ONLY via `packages/convex/deploy.sh`. It fetches the `codecast-sh/codecast` remote (`scripts/convex-base-remote.sh` picks it: `$CONVEX_FRESHNESS_REMOTE`, else whichever remote fetches codecast-sh/codecast, else origin, so a fork clone's stale origin never passes), hard-fails if the tree is behind its main (naming the missing commits), moves the repo-root `.env.local` aside for the deploy (its `CONVEX_DEPLOYMENT=anonymous` pointer hijacks the CLI away from prod) and restores it after, and holds a lock (`.git/convex-deploy.lock`) so overlapping runs wait instead of pushing out of order. **Raw `npx convex deploy` is banned.**
 - The dev watcher pushes to prod the same way. It is `packages/convex/scripts/gated-push.ts` (behind `bun run dev`), never a raw `convex dev`: a push waits for 3s of quiet in `convex/`, refuses a tree behind origin/main, runs the whole-program typecheck, pushes once, and pushes again if files moved under it. A raw `convex dev` bundles the tree and typechecks the disk afterwards, so two saves seconds apart shipped a `ReferenceError` to prod on 2026-09-21. `dev.sh` refuses to start the pusher from a stale tree and prints the pull instruction (web keeps running; it starts automatically after the pull). Don't start it by hand from `packages/convex`.
 - A clean `git status` is NOT a freshness check — deploy only from a tree that is a superset of origin/main. If you're testing unpushed functions, push them early: any other superset deploy reverts whatever isn't on origin/main.
+- Every push is recorded, and says what it drops. Before pushing, both paths run `packages/convex/scripts/prod-diff.ts`, which reads prod (read-only) and prints each function, route, index and table prod has that the tree lacks, next to the recorded push that put it there (`cast ship added-by`); the push goes ahead regardless. A `deploy.sh` push is a deploy (`cast line deploy show dp-N`) carrying its machine, uncommitted file count and what it added and dropped. A dev watcher push is not a deploy: it is a dev push, kept apart from deploys (one per person, machine and commit until the next deploy), and the Deploys page and `cast line deploy targets` show it as uncommitted work running on top of the live deploy. When a push drops what someone else's uncommitted or watcher push added, that person gets a `deploy_dropped_work` notification (not when a later clean deploy whose diff read prod after their push kept the work, and at most once per dropper and kind of push in six hours): commit and push the work, then redeploy, or let it go. `deploy.sh` reads the diff before the Convex CLI's own typecheck, so a push another machine makes during a long typecheck is not in that list. Recording needs a cast that knows `cast ship mark --via`; with an older one the watcher records nothing and `deploy.sh` records the push without its changes.
 
 ### Deploy convex BEFORE you push
 
-The two halves ship on different clocks. Railway rebuilds web on every push to main. Convex ships only when a person runs `deploy.sh`. A push therefore delivers the new client immediately and the new backend not at all.
+The two halves ship on different clocks. Railway rebuilds web on every push to main. Convex ships only when `deploy.sh` runs. A push therefore delivers the new client immediately and the new backend not at all.
 
 Any commit that adds a convex function AND the web code calling it opens a gap. Inside it the live site asks for a function prod does not have, and convex answers "Could not find public function". Convex treats that as terminal, so `useQuery` re-throws during render and the component that subscribed drops into its ErrorBoundary. On 2026-08-11 that took out the entire conversation header, because a header pill asked for `devices.getConversationMachine`.
 
-So run `packages/convex/deploy.sh` **before** pushing such a commit, then push. Deploying a tree that is AHEAD of origin/main is safe and expected — `deploy.sh` refuses only trees that are behind. Ordering it this way costs nothing and closes the gap entirely.
+Ship closes the gap itself. A session's Ship and the checkout's Ship run the library change flow (`.codecast/workspace.toml` `[ship] flow = "change"`): its Merge runs `deploy.sh` from the change rebased onto origin/main before it merges, and its Deploy sends every other target the change touches (`.codecast/deploy.toml`). A line run's own merge (`cast line merge`) runs no such step, so it refuses a change a before-merge step covers and names the change flow instead. A commit pushed by hand or a pull request merged by hand gets no such step either: for those, run `packages/convex/deploy.sh` from a tree holding the change **before** it merges or is pushed. Deploying a tree that is AHEAD of origin/main is safe and expected — `deploy.sh` refuses only trees that are behind.
 
 Web carries a second layer of defence. A query that merely ENRICHES a surface goes through `useQueryNoThrow` (`packages/web/hooks/useQueryNoThrow.ts`), never plain `useQuery` — pills, badges, chips and name lookups all qualify. The test is what the component should show if the answer never arrives: if it can still render something honest, use the hook; if the surface is meaningless without the data, plain `useQuery` is right and the ErrorBoundary is the intended outcome.
+
+### Removing what a running client calls
+
+Open tabs, the phone app and older CLI binaries keep calling the old names after a deploy: a removed public function, HTTP route or dispatch action fails for them ("Unknown dispatch action", a 404) until they update, and a CLI only updates with the next release. So a change that removes or renames one keeps a thin alias that forwards to the new code, and files a task to delete it after the next CLI release. Delete the alias then; it is a deploy aid, not an interface.
+
+### Migrations and backfills
+
+A backfill runs after the deploy, by hand, and passes keep running in the gap, so:
+
+- **Code reads correctly before its backfill runs.** A new field is optional, and every reader falls back to what the old rows hold (a list keeps ordering by the old field while the backfill has not reached a row). Then the backfill's timing is never a correctness question.
+- **A backfill is idempotent:** a second run, or a run after people have edited rows, changes nothing that is already right. It defaults to a dry run, pages through the table (`auto: true` schedules the next page), and returns counts.
+- **Run it right after `deploy.sh`** with `packages/convex/run.sh <module>:run`: the dry run first, then the real one. Confirm by reading the rows (`env -u CONVEX_DEPLOYMENT npx convex data <table>`), not the return value. Name the command in the change's handoff, and when nothing reads the old field any more, delete the backfill and the field in a follow-up.
 
 ## Prompt dry runs
 
@@ -73,6 +96,8 @@ Two separate fields, and conflating them is the bug class this replaced.
 
 ## Writing for users (docs, blog posts, marketing pages)
 
+Read `docs/brand/facts.md` before claiming anything about codecast in public, and `docs/brand/voice.md` for how it should sound. When a fact in facts.md has gone stale, fix it in the same change.
+
 Most people use codecast through the app (web, desktop, phone), not the CLI. User-facing writing describes a feature the way they meet it: the screen, the menu, the button, what it shows and what happens next, with screenshots of the real UI. A CLI command can appear as a small aside for people who script or for agents, never as the spine of a piece, its section headings, or its main illustrations. When a feature has a UI, show the UI; when it is CLI-only today, say so plainly rather than presenting terminal output as the experience.
 
 ## UI conventions
@@ -81,12 +106,15 @@ Most people use codecast through the app (web, desktop, phone), not the CLI. Use
 
 - **A screen is an app, not a document.** State lives in structure, numbers, color, grouping and a control's own state; each element's words fit a glance: a name, a value, a state. A sentence on a screen means the structure that should carry it is missing. Find that structure, or cut the sentence; reading belongs in a doc, a report or a message, never in a panel, a row, a cell or a dialog.
 - **Show the real thing, whole.** When a screen is about something (a conversation, a finding, a fix, a decision), the person can open that thing itself, complete, in one step. Summaries, truncated quotes and labels that name it without opening it are not a view of it.
+- **Every page about one thing has its own address and a Share button.** A task, plan, doc, conversation, call, replay, issue, run or any other object a person might send to someone opens at a URL that names it (and the moment or view inside it, when the page has one), and its header carries `ShareControl` (`components/ShareControl.tsx`), which copies that address and sends it to chat. A page drawn as a pane under another route shares the object's canonical path, never the address bar. `lib/__tests__/objectPageShare.guard.test.ts` maps every entity type to the file that draws its page and fails when that page drops the control or a new type has no entry.
 - **Every place that says something waits on the person lets them act on it right there.** A label, badge, count or step that says "you decide", "waiting", "for you" or "failing" with no way to act or open is a dead end, and a dead end is a bug.
 - **Nothing on a screen without a job.** Pills, chips, tiles, captions, legends, hint lines and explanatory copy each answer to the person's job or go. Explanatory copy is a last resort for something genuinely complex, never the fix for a control that misleads: change the control. Text written for another reader (an agent-facing manifest or tool description, a prompt, a full error, a route, an id, a CLI command) is data, kept behind the element that names it and opened on demand, never the label.
-- **A consequential press is never one bare click.** Anything that spends money, starts agents or runs, grants a capability, shares or publishes, ships or merges, or is hard to undo goes through the shared confirm flow (`components/consequential`), which shows in structure what starts, how much, at what cost, what stays with the person and how to stop it, and asks for a deliberate confirm. Turning such a thing off stays one press.
+- **A consequential press is never one bare click.** Anything that spends money, starts agents or runs, grants a capability, shares or publishes, ships or merges, or is hard to undo goes through the shared confirm flow (`components/consequential`), which shows in structure what starts, how much, at what cost, what stays with the person and how to stop it, and asks for a deliberate confirm. Turning such a thing off stays one press. The one exception is Ship on a change flow whose own gate asks a person when one is needed (pl-1075, sd-4635): it is one click, since what sits beside it says what it does (the flow's steps and whether it asks a person, in the session header's picker and on a run's card; the checkout and its finished sessions with their files, on the checkouts page) and what started shows after the press (`shipConfirms`, lib/ship/journey.ts); a flow that asks on every run, a risky checkout and a Ship that starts several runs still confirm.
 - **Verify by doing the job.** Open the screen on real data and complete each job a person comes for, as that person, before calling it done; a typecheck or a screenshot that looks tidy proves neither.
 
 **Keyboard keys always render as `<KeyCap>`** (`components/KeyboardShortcutsHelp.tsx`) — never as plain text or unicode glyphs in the surrounding font (no `⌥K`, `↵ select`, `esc back` as bare strings in hints, footers, or tooltips). Use `isMac` from `shortcuts/` for the modifier name and `formatShortcutParts` when rendering a registered shortcut.
+
+**The phone app never opens a codecast web page** (Ashot, 2026-11-19). Opening one, in the in-app browser sheet or Safari, does not work for the reader: they land signed out, lose their place, or see nothing. Every codecast destination the phone can reach (a notification, a push, a pill, a search hit, a share link, a menu item) opens a native screen. When something has no phone screen, build the screen in the same change; never add `openWebPage`, `openInAppBrowser` or an "Open on the web" item as the answer. Notification and push taps both resolve through `mobileNotificationRoute` (`packages/mobile/lib/linkRoutes.ts`), which maps the web's `notificationHref` to a screen, so a new notification type gets a phone route there and a case in `lib/linkRoutes.test.ts`. The browser is only for pages that are not ours (an outside site, an OAuth sign-in) and for the reader's own explicit ask: a published page's screen carries a plain Open in browser control (`openInBrowser`, `packages/mobile/lib/links.ts`) beside its native view.
 
 **Mobile: `Text`/`TextInput` come from `packages/mobile/components/Themed`, never from `react-native`.** The Themed wrappers are what apply JetBrains Mono app-wide (web parity) and map `fontWeight` to the correct bundled face (`constants/fonts.ts`) — a raw RN `Text` renders San Francisco, and a custom `fontFamily` + `fontWeight` pair silently falls back to the system font on iOS. Nav-level styles (`headerTitleStyle`, `tabBarLabelStyle`) can't use the wrapper: give them an explicit face from `Mono` (e.g. `Mono.semiBold`) and no `fontWeight`.
 
@@ -100,6 +128,14 @@ Most people use codecast through the app (web, desktop, phone), not the CLI. Use
 
 **Build simulator binaries with signing allowed.** A simulator build carries its entitlements in a `__TEXT,__entitlements` section of the binary. A build made with `CODE_SIGNING_ALLOWED=NO` has none, every keychain call fails ("A required entitlement isn't present"), and nobody can sign in on it. Check with `otool -s __TEXT __entitlements <App>.app/<App>`.
 
+## Render gallery (every transcript rendering in one conversation)
+
+`packages/web/lib/renderGallery.ts` is one conversation that holds a row of every kind a transcript draws: each user-row kind the classifier returns, markdown blocks and all four phone table layouts, every fence, references alone on a line, each tool family, every `cast` command card, failure banners, compaction progress, workflow events and system subtypes. Both apps draw it, so a renderer change is checked against everything at once, and web against mobile side by side.
+
+- **Look at it.** Open any conversation, then `bun packages/web/scripts/render-gallery.ts --web` (your cast browser tab) or `--mobile [metro port]` (the app on a simulator). The rows go into the local store only and never reach the server; `--clear` removes them. On a simulator, the store shots build (`packages/mobile/store-shots/relaunch.sh`) gives a fixture conversation to load it into.
+- **Keep it complete.** When a renderer learns something new (a row kind, fence, tool card, `cast` card, banner, system subtype), add its row to the gallery in the same change. `packages/web/lib/__tests__/renderGallery.test.ts` fails when the classifier, `renderFence`, the tool families, the `cast` card categories, the system subtypes either app checks, or the failure-banner kinds name something the gallery lacks; `packages/mobile/lib/markdown.test.ts` fails when its tables stop covering every phone layout. Fix the gallery, never the test.
+- **Build rows with the real producers.** Use a wire format's builder (`formatSessionMessage`, `formatDecisionAnswer`, the banner prefixes, …) when one exists, so the gallery follows the format when it changes.
+
 ## Store (inboxStore)
 
 ### Local-first is the law
@@ -108,7 +144,7 @@ Most people use codecast through the app (web, desktop, phone), not the CLI. Use
 
 **Every fact has exactly one home in the store.** A field, a membership, a count: it is written in one place, and every other surface that needs it derives it from there at read time. Never keep a second writable copy (the same field on two collections, a list that repeats membership a row flag already holds, a derived twin stored beside its raw field, a component's local mirror of a row) and keep the copies in step by writing both. Copies drift the moment two feeders, two locks or two readers disagree about which one is current, and each drift costs a bespoke reconciler to paper over. When two queries return the same fact, feed both into the one home. When a surface needs a filtered or joined view, write a selector over the home, not a new key. If you find an existing duplicate, collapse it rather than add a sync between the copies.
 
-**Adding a synced collection is ONE registration** in `store/clientSyncRegistry.ts` — persistence, hydration phase, `sync` opts (`isDelta` for windowed/paged channels, snapshot for a query that returns the complete visible set), `indexes`, `workspaceScoped`, and `feeds` (the query names that feed it). From that entry the Dexie schema, the sync defaults, the `{}` at boot, the typed store slot, the workspace-enumeration guard and the feed-leakage guard all derive. Then bump `CACHE_SCHEMA_VERSION` (`store/idbCache.ts`) — the signature test tells you when. Feeder: `useSyncCollection(key, api.x.y, args)` (`hooks/useSyncCollection.ts`), or a bespoke `useSync*` hook when a payload fans out. Reader: `useCollectionRows(key, { where, sig, sort })` — subscribe to a signature of the fields you render, never the raw collection ref.
+**Adding a synced collection is ONE registration** in `store/clientSyncRegistry.ts` — persistence, hydration phase, `sync` opts (`isDelta` for windowed/paged channels, snapshot for a query that returns the complete visible set), `indexes`, and `feeds` (the query names that feed it), plus the key's scope in `DATA_SCOPE` (`store/clientSyncRegistry.scope.ts`: `workspace`, `team`, `viewer` or `entity`; a missing one is a compile error). A `workspace` or `team` key is read only through `useWorkspaceCollection` or its named selector (`windowOrgTree`, `teamMembersOf`, `teamInboxIdsOf`), which the workspace-enumeration guard enforces. From that entry the Dexie schema, the sync defaults, the `{}` at boot, the typed store slot, the workspace-enumeration guard and the feed-leakage guard all derive. Then bump `CACHE_SCHEMA_VERSION` (`store/idbCache.ts`) — the signature test tells you when. Feeder: `useSyncCollection(key, api.x.y, args)` (`hooks/useSyncCollection.ts`), or a bespoke `useSync*` hook when a payload fans out. Reader: `useCollectionRows(key, { where, sig, sort })` — subscribe to a signature of the fields you render, never the raw collection ref.
 
 **Registering a `feed` is a promise:** a source-level test (`lib/__tests__/registeredFeeds.guard.test.ts`) fails any file under `app/` or `components/` that subscribes to a registered feed query directly. If it fails on your code, the fix is to read the store and mount the feeder — not to widen the allowlist. Writes are `action()`s that patch the row on the draft and ride a named dispatch side effect (`convex/dispatch.ts`) to the real mutation; a `localFirst` collection then protects the field until the server echoes it.
 
@@ -134,6 +170,8 @@ Exactly one window per origin is the elected sync host (Web Locks; `store/syncRe
 - Raw `set()` — only for ephemeral state that doesn't need persistence or drafts (modal toggles, transient flags).
 
 Never use raw `set()` to modify `sessions`, `conversations`, `clientState`, `tasks`, `docs`, or `plans`.
+
+**A draft never outlives its action.** When an action commits, mutative revokes every proxy its draft handed out, and the next read of one throws "Cannot perform 'get' on a proxy that has been revoked". A proxy escapes two ways. It is copied into a synced collection, which is frozen whole, so finalize never swaps it out: build the replacement from the plain table, never by spreading the draft (`liftExcludesForIncoming` in chatSlice, `replayOntoPush` in orgSlice). Or a module-level memo keeps it. A memo keyed by input identity is safe, because a proxy key never matches a committed object again. A memo keyed by value signatures is not: the next caller whose signature matches gets the draft's rows (an action's `computeVisualOrder(this)` filled `placeInboxRows`' memo and the sidebar crashed on it). A selector that memoizes on signatures places over `current(draft)` when handed a draft, as `placeInboxRows` does.
 
 ### Sync
 
@@ -180,6 +218,15 @@ Convex queries return records enriched with **derived/joined** fields: `task.ass
 
 Why not store the derived value optimistically: field-protection reconciles by `===`, so an optimistic **object** never matches the server's re-enriched object and freezes forever. Why not auto-derive in `syncTable`: a `config.transform` bypasses the no-change early-return and re-pushes the whole collection on every no-op sync (jank). String-valued derived fields (e.g. `display_title`) are the exception — they reconcile cleanly, so deriving them on an optimistic write is fine.
 
+### List rows are thin; heavy fields live in detail collections (`lib/detailRows`)
+
+A list row holds what a list draws. The fields only an opened object draws live in a detail collection keyed by the same id, which holds a row only for what a surface opened: `docs` and `docDetails`, `tasks` and `taskComments` (a task's comment thread), `pullRequests` and `pullRequestDetails` (files with their patches, commits, checks). On one account those two fields were 43% of every window's store.
+
+- **A `tasks` row never has `comments`, and a `pullRequests` row never has `files`, `commits` or `checks`,** even though the server sends them on every row: `syncTable` and `syncRecord` take them off on the way in (`DETAIL_SPLITS` in `store/inboxStore.ts`) and use them to refresh a detail row the store already holds. Read a thread with `useTaskComments(taskId)`, and a pull request with `usePullRequest` (the row with its detail laid on) or `usePullRequestDetail(id)`.
+- **The surface that shows the detail feeds it:** `useSyncTaskDetail` (a task's page or inline thread), `useSyncTaskThreads` (a list that reads many threads at once, as the line does for its problems' notes), `useSyncPullRequest` (the PR page) and `useSyncPullRequestDetail` (an expanded card; `components/pr/PullRequestFiles` mounts it). A new surface that needs the detail mounts one of these; it never puts the field back on the list row.
+- **A detail collection is capped while the window lives, not only at boot** (`DETAIL_ROW_CAPS`; the store evicts the least recently opened row past the cap on every insert). A mounted reader pins its row (`useTaskComments`, `usePullRequestDetail`, `useSyncTaskThreads`), and a pinned row is never evicted. Read a detail through those hooks so what is on screen stays held; a raw read of the collection is not pinned and can lose its row.
+- **A new heavy field joins a detail collection, not a list row.** `bun perf/detailRowsSize.ts` (from `packages/web`) prints what the two lists weigh at a real account's size.
+
 ### Dev console access
 
 Every build, dev and prod, exposes the store as `window.__inboxStore` (end of `store/inboxStore.ts`). Use it from the browser console (or `cast browser eval` when verifying) to inspect state or drive flows that have no URL of their own — e.g. fire an in-app deep-link to a message:
@@ -192,6 +239,36 @@ __navLog()                                  // audit trail of every view change 
 
 Raw `setState` writes to `currentSessionId`/`pendingNavigateId` are reverted by the view-motion guard (`store/viewNav.ts`): every change of the visible conversation must declare a source, and machine-initiated sources can't move the view mid-session. If a "random session jump" is ever reported, read `__navLog()` first — it names the writer.
 
+## Typing budget
+
+Typing in the composer stays as cheap as typing in a bare text field, with the
+cache a busy account holds (thousands of sessions). `packages/web/scripts/typing-guard.sh`
+holds the budget and runs before every ship that touches web, shared or platform
+code (`.codecast/workspace.toml`) and in CI: a keystroke into a box with text
+commits React once, writes nothing to the store, changes nothing in the DOM
+tree and reads no layout. React rewrites a controlled textarea's text node on
+every change, and on a page of `:has()` rules that re-styles the page (60 ms a
+key on a long transcript), so a typing box takes its ref from
+`useHeldTextareaRef` (`lib/holdTextareaTextNode.ts`). No store subscription
+compares a long string (a wake signature is a digest: `makeCollectionSig`,
+never the rows spelled out); a write nothing reads
+re-renders nothing; list rows run no infinite animation (one pulsing dot per
+running agent re-layers the page every frame); transcript rows are not
+compositor layers; a typed key that matches no shortcut never queries the DOM.
+Background bulk work (a coalesced inbox apply, a coarse clock tick) waits for a
+pause in typing through `lib/inputQuiet.ts`. When the guard fails, fix the cost
+it names; never loosen the budget to get past it.
+
+## React Compiler (web)
+
+The web build runs React Compiler over an explicit list of files, `REACT_COMPILER_SOURCES` in `packages/web/plugins/reactCompiler.ts`, and over nothing else. `REACT_COMPILER=0` turns it off for a build or a dev server. Mobile's Metro build does not run it, so a listed file must stay correct uncompiled.
+
+A compiled component keeps whatever it computed from the same props, state, context and hook results. A read of anything else while rendering is kept too, and the value on screen stops changing: `formatRelativeTime(ts)` and every helper that calls `Date.now()` itself, a helper that calls `getState()` or reads the `store` proxy, `localStorage`, a module-level table that fills in later. The same read behind a function a hook hands back is kept as well: a hook whose callback never changes and calls `Date.now()` when called froze every compiled row's "just now", so a hook reads the instant in its own body and makes the callback from it (`useRelativeTime` in `lib/conversationFormat.tsx`). In a listed file, take such a value from a hook and pass it in (`relativeSeen(ts, now)` with `now` from `useNowWhen`), or put `"use no memo"; // <the read, and what would freeze>` first in the component. A direct `useInboxStore.getState()` in render makes the compiler skip the whole component, which is safe and silent.
+
+- `bun packages/web/scripts/react-compiler-report.ts` lists what compiled, what the compiler left as written and why, and every such read, followed through helpers and through the functions hooks hand back. It also lists each prop called while rendering, which it cannot follow: read those by hand. It must exit 0 for the list. Run it on a candidate (`bun packages/web/scripts/react-compiler-report.ts components/inbox/`) before adding it.
+- `REACT_COMPILER=1 bun test <file>` and `REACT_COMPILER=1 packages/web/scripts/perf-budgets.sh` run the listed files compiled; plain `bun test` never does.
+- Add a file only with a measured reason: `bun perf/compilerAB.ts --workload <case>` compares on against off (`packages/web/perf/README.md` has the numbers the current list was chosen on). The compiler speeds up re-renders where most of the page is unchanged, such as a message arriving; it does nothing for a conversation switch.
+
 ## Prompt evals (`evals`)
 
 `./evals` replays the prod prompts in this tree against frozen codecast
@@ -200,6 +277,10 @@ baseline, edit the prompt, `check` again. `./evals --help` and each
 command's `--help` carry the details; `./evals doctor` says what is missing.
 
 - Claim a prompt win only when `check` prints `separated: better`.
+- A correction a person typed to an agent is a test of the guidance:
+  `./evals corrections find` drafts one per correction, `corrections freeze`
+  makes them freezes, and `./evals climb guidance` rewrites the guidance
+  until they pass, with every other guidance freeze as a guard.
 - Real data (freezes, runs, labels) lives in `EVALS_HOME`, never in git: this
   repo is public. Only synthetic fixtures are committed.
 

@@ -3,6 +3,10 @@ import { extractInlineImages } from "./inlineImage.js";
 import { parseMirrorTranscript, type MirrorReadOptions, type MirrorTextRewrite } from "./cloudAgents/transcript.js";
 import { extractSentFiles, type SyncFile } from "./userFiles.js";
 import { codexTurnErrorMessage } from "./codexTurnError.js";
+import { parseMuseSessionFile } from "./museTranscript.js";
+export { parseMuseSessionFile, extractMuseCwd } from "./museTranscript.js";
+import { parseAntigravityTranscript } from "./antigravityTranscript.js";
+export { parseAntigravityTranscript } from "./antigravityTranscript.js";
 import type { CodexTurnError } from "@codecast/shared/contracts";
 import { CLIENT_ERROR_BANNER_PREFIX, claudeAutoContinueBanner, isAgentContextMessage, isModelSwitchLimitBanner, isTransientRateLimit429, throttleBannerContent } from "@codecast/shared/contracts";
 
@@ -14,7 +18,7 @@ type ContentBlock =
   | { type: "image"; source: { type: string; media_type: string; data: string } };
 
 export interface ClaudeSessionEntry {
-  type: "user" | "assistant" | "human" | "summary" | "file-history-snapshot" | "system" | "queue-operation" | "attachment";
+  type: "user" | "assistant" | "human" | "summary" | "ai-title" | "custom-title" | "file-history-snapshot" | "system" | "queue-operation" | "attachment";
   subtype?: "local_command" | "stop_hook_summary" | "compact_boundary";
   uuid?: string;
   parentUuid?: string;
@@ -40,6 +44,8 @@ export interface ClaudeSessionEntry {
     usage?: { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number };
   };
   summary?: string;
+  aiTitle?: string;
+  customTitle?: string;
   operation?: "enqueue" | "remove";
   isMeta?: boolean;
   isCompactSummary?: boolean;
@@ -64,6 +70,8 @@ export interface ClaudeSessionEntry {
     prompt?: string | ContentBlock[];
     commandMode?: string;
     origin?: { kind?: string };
+    /** The uuid the absorbed turn was sent under (an SDK host's send). */
+    source_uuid?: string;
   };
 }
 
@@ -114,6 +122,11 @@ export interface ParsedMessage {
   /** Claude's API message id (assistant records). One turn spans several
    *  records that share it; the server counts usage once per id. */
   apiMessageId?: string;
+  /** The uuid a user turn was sent under when Claude recorded it under its
+   *  own: a message absorbed mid-turn is an attachment:queued_command with a
+   *  fresh uuid, and the uuid codecast sent it with is attachment.source_uuid.
+   *  The echo ledger pairs an exact-uuid delivery by either. */
+  sourceUuid?: string;
 }
 
 export interface ClaudeUsage {
@@ -289,12 +302,14 @@ export function extractMessages(entries: ClaudeSessionEntry[], onEmit?: ClaudeEm
         if (prompt.trim() || promptImages.length > 0) {
           const deliveredAt = lastDequeue && lastDequeue.content === promptText ? lastDequeue.timestamp : 0;
           const queuedTimestamp = Math.max(timestamp, deliveredAt, lastEmittedTimestamp);
+          const sourceUuid = typeof entry.attachment.source_uuid === "string" && entry.attachment.source_uuid !== entry.uuid ? entry.attachment.source_uuid : undefined;
           messages.push({
             uuid: entry.uuid,
             role: "user",
             content: prompt,
             timestamp: queuedTimestamp,
             images: promptImages.length > 0 ? promptImages : undefined,
+            ...(sourceUuid ? { sourceUuid } : {}),
           });
           const matchedDequeue = lastDequeue?.content === promptText ? lastDequeue : undefined;
           const queuedReceiptTimestamp = Math.max(receiptTimestamp, matchedDequeue?.receiptTimestamp ?? 0, lastEmittedReceiptTimestamp);
@@ -351,14 +366,16 @@ export function extractMessages(entries: ClaudeSessionEntry[], onEmit?: ClaudeEm
           } else if (block.type === "tool_result") {
             let toolResultContent = block.content;
             if (Array.isArray(block.content)) {
-              const contentArray = block.content as Array<{ type: string; text?: string; source?: { type: string; media_type: string; data: string } }>;
+              const contentArray = block.content as Array<{ type: string; text?: string; tool_name?: string; source?: { type: string; media_type: string; data: string } }>;
               // One text block per step is how the browser extension reports a
               // batch ("[computer:click] …", "[computer:wait] …"); gluing them
               // with "" ran the steps into one line. Join on a newline unless
-              // the seam already has one.
+              // the seam already has one. A ToolSearch answer is only
+              // tool_reference blocks; dropping them showed "(empty)" for a
+              // search that loaded tools.
               toolResultContent = contentArray
-                .filter((c) => c.type === "text" && c.text)
-                .map((c) => c.text as string)
+                .map((c) => c.type === "text" ? c.text : c.type === "tool_reference" && c.tool_name ? `Loaded tool: ${c.tool_name}` : undefined)
+                .filter((text): text is string => !!text)
                 .reduce((acc, text) => (acc === "" || acc.endsWith("\n") || text.startsWith("\n") ? acc + text : `${acc}\n${text}`), "");
               const source = readImageSource(entry.toolUseResult);
               for (const item of contentArray) {
@@ -508,15 +525,20 @@ export function extractSidechain(content: string): { parentSessionId?: string } 
   return undefined;
 }
 
+// The agent's own name for the session. Claude Code re-writes an `ai-title`
+// line through the session and a `custom-title` line on /rename; the latest of
+// each wins, a rename over its own guess. Older versions wrote `summary`.
 export function extractSummaryTitle(content: string): string | undefined {
-  const lines = content.split("\n");
-  for (const line of lines) {
+  let custom: string | undefined;
+  let ai: string | undefined;
+  let summary: string | undefined;
+  for (const line of content.split("\n")) {
     const entry = parseSessionLine(line);
-    if (entry?.type === "summary" && entry?.summary) {
-      return entry.summary;
-    }
+    if (entry?.type === "custom-title" && entry.customTitle?.trim()) custom = entry.customTitle.trim();
+    else if (entry?.type === "ai-title" && entry.aiTitle?.trim()) ai = entry.aiTitle.trim();
+    else if (entry?.type === "summary" && entry.summary && !summary) summary = entry.summary;
   }
-  return undefined;
+  return custom ?? ai ?? summary;
 }
 
 // Agent-team stamps from a TEAMMATE session's transcript (see
@@ -554,8 +576,10 @@ export function detectCliFlags(content: string): string | null {
       if (parsed.permissionMode === "bypassPermissions") {
         flags.push("--dangerously-skip-permissions");
       }
-      // `claude -p`: a program wrote the prompt and nobody is at a terminal.
-      if (parsed.entrypoint === "sdk-cli") flags.push("--print");
+      // `claude` at a terminal is the one entrypoint where a person types (convex lib/messageProvenance reads
+      // the mark); `claude -p` (sdk-cli) is a program's; the Agent SDK and unknown entrypoints carry neither.
+      if (parsed.entrypoint === "cli") flags.push("--interactive");
+      else if (parsed.entrypoint === "sdk-cli") flags.push("--print");
     } catch {}
   }
   if (content.includes("mcp__claude-in-chrome__") || content.includes('"claude-in-chrome"')) {
@@ -586,13 +610,6 @@ export function parseLine(line: string): ClaudeMessage | null {
   }
 }
 
-export function parseLines(content: string): ClaudeMessage[] {
-  return content
-    .split("\n")
-    .map(parseLine)
-    .filter((m): m is ClaudeMessage => m !== null);
-}
-
 export interface CodexMessage {
   role: "user" | "assistant" | "system";
   content: string;
@@ -608,13 +625,6 @@ export function parseCodexLine(line: string): CodexMessage | null {
     console.warn(`[parser] Line content: ${preview}`);
     return null;
   }
-}
-
-export function parseCodexLines(content: string): CodexMessage[] {
-  return content
-    .split("\n")
-    .map(parseCodexLine)
-    .filter((m): m is CodexMessage => m !== null);
 }
 
 interface CodexSessionEntry {
@@ -971,160 +981,6 @@ export function parseCodexSessionFile(content: string, state: { model?: string }
   return messages;
 }
 
-export function extractCodexCwd(content: string): string | undefined {
-  const lines = content.split("\n");
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    try {
-      const entry = JSON.parse(line);
-      if (entry.type === "session_meta" && entry.payload?.cwd) {
-        return entry.payload.cwd;
-      }
-    } catch {}
-  }
-  return undefined;
-}
-
-export function extractCodexSessionId(content: string): string | undefined {
-  const lines = content.split("\n");
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    try {
-      const entry = JSON.parse(line);
-      if (entry.type === "session_meta" && entry.payload?.id) {
-        return entry.payload.id;
-      }
-    } catch {}
-  }
-  return undefined;
-}
-
-/** A Codex subagent spawned IN-PROCESS as a thread of its parent TUI. The nested
- *  `thread_spawn` object is what distinguishes it from a `codex exec` child, which
- *  is a separate OS process and writes `subagent: "review"` (a bare string). Only
- *  the thread shape shares its parent's pid — see classifyProcessOwnership. */
-export interface CodexThreadSpawn {
-  parent_thread_id?: string;
-  depth?: number;
-  agent_path?: string;
-  agent_nickname?: string;
-}
-
-export interface CodexSessionMetadata {
-  id?: string;
-  parentThreadId?: string;
-  originator?: string;
-  source?: string | { subagent?: string | { thread_spawn?: CodexThreadSpawn }; custom?: string };
-}
-
-export function extractCodexSessionMetadata(content: string): CodexSessionMetadata | undefined {
-  for (const line of content.split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      const entry = JSON.parse(line);
-      if (entry.type !== "session_meta") continue;
-      return {
-        id: entry.payload?.id,
-        parentThreadId: entry.payload?.parent_thread_id,
-        originator: entry.payload?.originator,
-        source: entry.payload?.source,
-      };
-    } catch {}
-  }
-  return undefined;
-}
-
-// A Codex thread no person started: `codex exec` (Codex's headless mode, the
-// counterpart of `claude -p`) or a thread Codex spawned itself (a reviewer, an
-// approval assessor). Its user turns are prompts a program wrote.
-export function isCodexProgramLaunch(metadata: CodexSessionMetadata | undefined): boolean {
-  return metadata?.source === "exec" || (typeof metadata?.source === "object" && !!metadata.source.subagent);
-}
-
-export function isCompletedStandaloneCodexReview(
-  metadata: CodexSessionMetadata | undefined,
-  content: string,
-): boolean {
-  if (metadata?.originator !== "codex_exec" || metadata.source !== "exec") return false;
-
-  let exitedReviewMode = false;
-  let taskComplete = false;
-  for (const line of content.split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      const entry = JSON.parse(line);
-      if (entry.type !== "event_msg") continue;
-      if (entry.payload?.type === "exited_review_mode") exitedReviewMode = true;
-      if (entry.payload?.type === "task_complete") taskComplete = true;
-    } catch {}
-  }
-  return exitedReviewMode && taskComplete;
-}
-
-export function isCompletedNativeCodexReviewChild(
-  metadata: CodexSessionMetadata | undefined,
-  content: string,
-): boolean {
-  if (
-    metadata?.originator !== "codex_exec" ||
-    typeof metadata.source !== "object" ||
-    metadata.source.subagent !== "review"
-  ) return false;
-
-  for (const line of content.split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      const entry = JSON.parse(line);
-      if (entry.type === "event_msg" && entry.payload?.type === "task_complete") return true;
-    } catch {}
-  }
-  return false;
-}
-
-// Codex Desktop forks a rollout on every resume/reopen: it writes a new file with a
-// fresh UUID, copies the prior history forward, and stacks one more session_meta record
-// at the top whose `forked_from_id` points at the parent. The whole ancestry is therefore
-// embedded as the leading run of session_meta records (newest first), back to the original
-// session that was forked from nothing. That original is the stable identity for the entire
-// lineage — resolving to it lets the daemon collapse every resume/fork of one logical
-// session into a single conversation instead of minting a duplicate per rollout file.
-//
-// Pass the leading session_meta block (see readCodexSessionMetaHead in the daemon); a file
-// whose head was truncated still resolves consistently because every fork embeds the same
-// ancestry. Returns the file's own id when there is no fork lineage, or undefined when no
-// session_meta is present at all.
-export function extractCodexForkRoot(content: string): string | undefined {
-  const parent = new Map<string, string | undefined>();
-  let ownId: string | undefined;
-  for (const line of content.split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      const entry = JSON.parse(line);
-      if (entry.type !== "session_meta") continue;
-      const id: string | undefined = entry.payload?.id;
-      if (!id) continue;
-      if (!ownId) ownId = id; // the file's own session_meta is always first
-      if (!parent.has(id)) parent.set(id, entry.payload?.forked_from_id ?? undefined);
-    } catch {}
-  }
-  if (!ownId) return undefined;
-  // Walk forked_from links to the deepest ancestor recorded in this file.
-  let root = ownId;
-  const seen = new Set<string>();
-  while (parent.get(root) && !seen.has(root)) {
-    seen.add(root);
-    root = parent.get(root)!;
-  }
-  return root;
-}
-
-export interface CursorPrompt {
-  id: string;
-  timestamp: number;
-  text: string;
-  role: "user" | "assistant";
-}
-
 function parseTimestamp(value: unknown): number {
   if (!value) return Date.now();
 
@@ -1442,34 +1298,6 @@ export function parseGeminiSessionFile(content: string, onEmit?: TranscriptEmiss
   }
 
   return messages;
-}
-
-export function extractGeminiSessionId(content: string): string | undefined {
-  try {
-    const session = JSON.parse(content);
-    return session.sessionId;
-  } catch {
-    return undefined;
-  }
-}
-
-export function extractGeminiProjectHash(content: string): string | undefined {
-  try {
-    const session = JSON.parse(content);
-    return session.projectHash;
-  } catch {
-    return undefined;
-  }
-}
-
-export function extractGeminiStartTime(content: string): number | undefined {
-  try {
-    const session = JSON.parse(content);
-    if (session.startTime) {
-      return new Date(session.startTime).getTime();
-    }
-  } catch {}
-  return undefined;
 }
 
 // ── OpenCode json-store parser ────────────────────────────────────────────────
@@ -1872,17 +1700,6 @@ export function extractPiCwd(content: string): string | undefined {
   return undefined;
 }
 
-export function extractPiSessionId(content: string): string | undefined {
-  for (const line of content.split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      const entry = JSON.parse(line);
-      if (entry.type === "session" && entry.id) return entry.id;
-    } catch {}
-  }
-  return undefined;
-}
-
 // ── Grok Build (xai-org/grok-build) ─────────────────────────────────────────
 // Grok stores each session under ~/.grok/sessions/<url-encoded cwd>/<uuid>/. The
 // canonical transcript is updates.jsonl: an APPEND-ONLY stream of session updates
@@ -2222,314 +2039,6 @@ export function isGrokInternalSession(summaryContent: string): boolean {
   }
 }
 
-/** Session id from an updates.jsonl blob (the envelope's params.sessionId; legacy
- *  lines carry it at the top level). The uuid DIRECTORY name is the on-disk
- *  identity — this is the in-band cross-check. */
-export function extractGrokSessionId(content: string): string | undefined {
-  for (const line of content.split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      const parsed = JSON.parse(line) as GrokEnvelope;
-      const id = parsed.params?.sessionId ?? parsed.sessionId;
-      if (typeof id === "string" && id) return id;
-    } catch {}
-  }
-  return undefined;
-}
-
-// ── Muse (Meta Muse Code, `muse` CLI) ─────────────────────────────────────
-// session.jsonl is an event-sourced runtime log, not a message transcript:
-// every line is an envelope {recorded_at: <unix-MICROSECONDS>, payload_type,
-// payload} where payload.kind selects the dialect. Message-bearing records
-// (all shapes live-verified against a real session.jsonl, CLI 1.3.0):
-//   - payload.kind "run", event.kind "started" → user turn (event.prompt).
-//     The message uuid is the run_id, stable across passes.
-//   - "assistant_message_committed" {message_id, text} → assistant turn.
-//   - "assistant_tool_calls_committed" {message_id, tool_calls:
-//     [{id/call_id, name, args: JSON-string}]} → assistant turn carrying
-//     toolCalls (args parse-failures become {}, never a throw).
-//   - "tool_result_batch_committed" {batch_id, results: [{tool_call_id,
-//     text}]} → the results for the calls, MERGED onto the message whose
-//     message_id equals batch_id (muse reuses the id for both halves, so
-//     emitting a second message would mint two rows with one uuid: the sync
-//     delta keys on uuid, and the collision re-sent the call row on every
-//     pass forever). A batch with no matching call stands alone.
-//   - "run_retracted" → the run never produced output and muse put the prompt
-//     back in the composer (an interrupt before the first token). Every
-//     message of that run is dropped, so the prompt the user re-submits is
-//     ONE turn, not two. Already-synced rows disappear through the daemon's
-//     orphan sweep (computePiSyncDelta), which deletes uuids the parser no
-//     longer emits.
-//   - "reasoning_summary_committed" {text} → thinking on the turn's most
-//     recent assistant message (summaries only).
-//   - "model_completed" {usage: {input_tokens, output_tokens,
-//     cached_tokens}} → usage on the most recent assistant message.
-//   - payload.kind "run_model", record.model_id → the model for that run's
-//     assistant messages (record.run_stream.id == run_id).
-// Deliberately skipped: raw "reasoning_committed" (verbatim chain-of-thought
-// stays out of the synced transcript — the same reason `muse export` keeps
-// reasoning blobs out of its share-safe variant), streaming deltas
-// (reasoning_summary_delta, tool output chunks), task/approval/scheduling
-// records, and the line-1 retained_frame permission transaction.
-// A torn LAST line is expected (buffered appends heal on the next write) —
-// skip unparsable lines silently, never fail the parse.
-interface MuseEnvelope {
-  recorded_at?: number;
-  payload?: {
-    kind?: string;
-    run_id?: string;
-    event?: { kind?: string; prompt?: unknown };
-    record?: { run_stream?: { id?: string }; model_id?: unknown; cwd?: unknown };
-  };
-}
-
-interface MuseToolCall {
-  id?: unknown;
-  call_id?: unknown;
-  name?: unknown;
-  args?: unknown;
-}
-
-function museTimestamp(recordedAt: unknown): number {
-  // recorded_at is unix MICROSECONDS (16 digits); tolerate seconds/millis.
-  if (typeof recordedAt !== "number" || !Number.isFinite(recordedAt)) return Date.now();
-  if (recordedAt > 1e14) return Math.floor(recordedAt / 1000);
-  if (recordedAt > 1e11) return Math.floor(recordedAt);
-  return Math.floor(recordedAt * 1000);
-}
-
-function museText(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
-export function parseMuseSessionFile(content: string): ParsedMessage[] {
-  const messages: ParsedMessage[] = [];
-  const runModel = new Map<string, string>();
-  // Which run produced each message, so run_retracted can drop the whole run,
-  // and the message each uuid belongs to, so a result batch merges onto its
-  // own tool-call message instead of becoming a second row under one uuid.
-  const messageRun = new Map<ParsedMessage, string | undefined>();
-  const byUuid = new Map<string, ParsedMessage>();
-  const retractedRuns = new Set<string>();
-  let lastAssistant: ParsedMessage | null = null;
-
-  const emit = (msg: ParsedMessage, runId: string | undefined): ParsedMessage => {
-    messages.push(msg);
-    messageRun.set(msg, runId);
-    if (msg.uuid) byUuid.set(msg.uuid, msg);
-    return msg;
-  };
-
-  for (const line of content.split("\n")) {
-    if (!line.trim()) continue;
-    let envelope: MuseEnvelope;
-    try {
-      envelope = JSON.parse(line) as MuseEnvelope;
-    } catch {
-      continue; // torn/corrupt line (mid-write tail) -> skip
-    }
-    const payload = envelope.payload;
-    if (!payload || typeof payload !== "object") continue;
-    const timestamp = museTimestamp(envelope.recorded_at);
-
-    if (payload.kind === "run_model") {
-      const runId = payload.record?.run_stream?.id;
-      const modelId = payload.record?.model_id;
-      if (typeof runId === "string" && typeof modelId === "string" && modelId) {
-        runModel.set(runId, modelId);
-      }
-      continue;
-    }
-
-    if (payload.kind !== "run") continue;
-    const runId = typeof payload.run_id === "string" ? payload.run_id : undefined;
-    const event = payload.event;
-    if (!event || typeof event !== "object" || typeof event.kind !== "string") continue;
-
-    switch (event.kind) {
-      case "started": {
-        const prompt = museText(event.prompt);
-        if (isCodecastImportNotice(prompt)) break;
-        if (prompt.trim()) {
-          emit({ uuid: runId, role: "user", content: prompt, timestamp }, runId);
-          lastAssistant = null;
-        }
-        break;
-      }
-      case "assistant_message_committed": {
-        const text = museText((event as { text?: unknown }).text);
-        const messageId = museText((event as { message_id?: unknown }).message_id);
-        if (text) {
-          const msg: ParsedMessage = {
-            uuid: messageId || undefined,
-            role: "assistant",
-            content: text,
-            timestamp,
-            model: runId ? runModel.get(runId) : undefined,
-          };
-          emit(msg, runId);
-          lastAssistant = msg;
-        }
-        break;
-      }
-      case "terminal": {
-        // A run that FAILED stops with no assistant turn to show for it, so
-        // the transcript otherwise goes silent and the next thing in it is
-        // the same prompt again (the user re-submits). muse's reason says
-        // what actually happened — billing, a missing login, a keychain the
-        // CLI cannot read — so carry it as the turn's last word.
-        const terminal = museText((event as { terminal?: unknown }).terminal);
-        const reason = museText((event as { reason?: unknown }).reason);
-        if (terminal === "failed" && reason.trim()) {
-          lastAssistant = emit({
-            uuid: runId ? `${runId}:failed` : undefined,
-            role: "assistant",
-            content: reason,
-            timestamp,
-            model: runId ? runModel.get(runId) : undefined,
-          }, runId);
-        }
-        break;
-      }
-      case "run_retracted": {
-        // The run produced nothing and muse restored the prompt to the
-        // composer; its records are not transcript history.
-        if (runId) retractedRuns.add(runId);
-        break;
-      }
-      case "reasoning_summary_committed": {
-        const text = museText((event as { text?: unknown }).text);
-        if (text && lastAssistant) {
-          lastAssistant.thinking = lastAssistant.thinking ? `${lastAssistant.thinking}\n${text}` : text;
-        }
-        break;
-      }
-      case "assistant_tool_calls_committed": {
-        const rawCalls = (event as { tool_calls?: unknown }).tool_calls;
-        const toolCalls: ToolCall[] = [];
-        if (Array.isArray(rawCalls)) {
-          for (const raw of rawCalls as MuseToolCall[]) {
-            if (!raw || typeof raw !== "object") continue;
-            const id = museText(raw.call_id ?? raw.id);
-            const name = museText(raw.name);
-            let input: Record<string, unknown> = {};
-            if (typeof raw.args === "string" && raw.args) {
-              try {
-                const parsedArgs: unknown = JSON.parse(raw.args);
-                if (parsedArgs && typeof parsedArgs === "object") {
-                  input = parsedArgs as Record<string, unknown>;
-                }
-              } catch {
-                // non-JSON args string -> {} (never fail the parse)
-              }
-            } else if (raw.args && typeof raw.args === "object") {
-              input = raw.args as Record<string, unknown>;
-            }
-            toolCalls.push({ id, name, input });
-          }
-        }
-        if (toolCalls.length > 0) {
-          const messageId = museText((event as { message_id?: unknown }).message_id);
-          const msg: ParsedMessage = {
-            uuid: messageId || undefined,
-            role: "assistant",
-            content: "",
-            timestamp,
-            toolCalls,
-            model: runId ? runModel.get(runId) : undefined,
-          };
-          emit(msg, runId);
-          lastAssistant = msg;
-        }
-        break;
-      }
-      case "tool_result_batch_committed": {
-        const rawResults = (event as { results?: unknown }).results;
-        const toolResults: ToolResult[] = [];
-        if (Array.isArray(rawResults)) {
-          for (const raw of rawResults as Array<{ tool_call_id?: unknown; text?: unknown; isError?: unknown }>) {
-            if (!raw || typeof raw !== "object") continue;
-            const text = museText(raw.text);
-            toolResults.push({
-              toolUseId: museText(raw.tool_call_id),
-              content: text,
-              isError: raw.isError === true ? true : undefined,
-            });
-          }
-        }
-        if (toolResults.length > 0) {
-          const batchId = museText((event as { batch_id?: unknown }).batch_id);
-          const callMessage = batchId ? byUuid.get(batchId) : undefined;
-          if (callMessage) {
-            // Same uuid, same turn step: hang the results on the calls they
-            // answer. A re-emitted batch replaces a result for the same call
-            // rather than appending a second copy of it.
-            const merged = callMessage.toolResults ?? [];
-            for (const result of toolResults) {
-              const at = merged.findIndex((r) => r.toolUseId === result.toolUseId);
-              if (at >= 0) merged[at] = result;
-              else merged.push(result);
-            }
-            callMessage.toolResults = merged;
-          } else {
-            emit({
-              uuid: batchId || undefined,
-              role: "assistant",
-              content: "",
-              timestamp,
-              toolResults,
-            }, runId);
-          }
-        }
-        break;
-      }
-      case "model_completed": {
-        const usage = (event as { usage?: unknown }).usage as
-          | { input_tokens?: unknown; output_tokens?: unknown; cached_tokens?: unknown }
-          | undefined;
-        if (usage && typeof usage === "object" && lastAssistant) {
-          const inputTokens = typeof usage.input_tokens === "number" ? usage.input_tokens : 0;
-          const outputTokens = typeof usage.output_tokens === "number" ? usage.output_tokens : 0;
-          const cached = typeof usage.cached_tokens === "number" ? usage.cached_tokens : undefined;
-          lastAssistant.usage = {
-            input_tokens: inputTokens,
-            output_tokens: outputTokens,
-            ...(cached !== undefined ? { cache_read_input_tokens: cached } : {}),
-          };
-        }
-        break;
-      }
-      default:
-        // task_stream_linked / goal_usage_attribution / model_input_trace /
-        // reminders / terminal / housekeeping — no message content.
-        break;
-    }
-  }
-
-  if (retractedRuns.size === 0) return messages;
-  return messages.filter((msg) => {
-    const runId = messageRun.get(msg);
-    return !runId || !retractedRuns.has(runId);
-  });
-}
-
-/** cwd of a muse session, from the session log's own `route_facts` record —
- *  the date-sharded directory names carry no cwd, so this record is the
- *  authoritative source for project mapping (same role as pi's header cwd). */
-export function extractMuseCwd(content: string): string | undefined {
-  for (const line of content.split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      const envelope = JSON.parse(line) as MuseEnvelope;
-      if (envelope.payload?.kind === "route_facts") {
-        const cwd = envelope.payload.record?.cwd;
-        if (typeof cwd === "string" && cwd) return cwd;
-      }
-    } catch {}
-  }
-  return undefined;
-}
-
 /**
  * Parse a transcript blob into the daemon's ParsedMessage[] using the parser for
  * `clientId`. The per-client parsers above stay the transcript-format authorities;
@@ -2556,6 +2065,8 @@ export function parseTranscriptFor(clientId: AgentClientId, content: string, onE
       return parseGrokSessionFile(content);
     case "muse":
       return parseMuseSessionFile(content);
+    case "antigravity":
+      return parseAntigravityTranscript(content);
     default:
       return parseSessionFile(content, onEmit);
   }

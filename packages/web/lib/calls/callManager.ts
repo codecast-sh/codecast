@@ -1,5 +1,7 @@
 import { isMediaDenial, mediaFailureReason, participantTiles, type ParticipantTile } from "./callMedia";
+import { teamMembersOf } from "../activeTeam";
 export { mediaFailureReason, listDevices, grantDeviceNames, type ParticipantTile } from "./callMedia";
+export { getMicLevel, subscribeMicLevel } from "./localMicLevel";
 // The media plane's one owner. Exactly one LiveKit Room lives here (module
 // singleton, never in React state, never in the store); components render
 // from the store's ephemeral `call` slice and call these methods. Convex
@@ -19,20 +21,31 @@ import {
   Room,
   RoomEvent,
   Track,
-  createAudioAnalyser,
 } from "livekit-client";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { toast } from "sonner";
 import { useInboxStore } from "../../store/inboxStore";
 import { mutateOnUnload } from "../keepaliveMutation";
 import { memberDisplayName } from "../liveEntities";
-import { RING_STUB, RING_STUB_MS, isRingStub, ringStubId, type RingStub } from "./ringStubs";
-import { startScribe, stopScribe } from "./transcription";
-import { readJoinPrefs, rememberCamera, rememberDevice, rememberMic } from "./joinPrefs";
+import { RING_STUB, RING_STUB_MS, isRingStub, ringStubId, settleRingIn, unsettleRingIn, type RingStub } from "./ringStubs";
+import { getScribeStatus, startScribe, stopScribe } from "./transcription";
+import type { ScribeRoute } from "./scribeEngine";
+import { chosenDevice, readJoinPrefs, rememberCamera, rememberDevice, rememberMic, rememberNoiseCancellation } from "./joinPrefs";
+import { DEVICE_KINDS, knownDevices, onDevicesChanged, refreshDevices, trackOnDevice, type DeviceKind } from "./deviceRank";
 import { switchRecorderMic } from "./recorder";
-import { huddleRoomOptions, SCREEN_SHARE_CAPTURE, SCREEN_SHARE_PUBLISH } from "./livekitMedia";
-import { bindPrewarmAudio, bindPrewarmConvex, takePrewarmedRoom, warmRoomPublishesMic } from "./roomPrewarm";
-import { CALL_HEARTBEAT_MS, humanizeConvexError, localTranscribeLanguages } from "@codecast/shared/contracts";
+import {
+  AUDIO_PUBLISH_DEFAULTS,
+  huddleRoomOptions,
+  MIC_PUBLISH_OPTIONS,
+  micConstraints,
+  SCREEN_SHARE_CAPTURE,
+  SCREEN_SHARE_PUBLISH,
+} from "./livekitMedia";
+import { syncRoomNoiseCancellation } from "./krispFilter";
+import { getRoomAudioStats, type RoomAudioDiagnostics } from "./audioDiagnostics";
+import { bindPrewarmAudio, bindPrewarmConvex, releasePrewarm, takePrewarmedRoom, warmRoomPublishesMic } from "./roomPrewarm";
+import { CALL_HEARTBEAT_MS, humanizeConvexError, localTranscribeLanguages, seatAnswersRing } from "@codecast/shared/contracts";
+import { finishDictationEverywhere } from "../dictation/crossWindow";
 import {
   hasCallPanel,
   isCallPanelWindow,
@@ -41,10 +54,13 @@ import {
   showCallPanel,
   voiceHostElsewhere,
 } from "../desktop";
-import { shouldYieldCallOnDisconnect } from "./callHandoff";
+import { callTakenOverBy, shouldRejoinAfterDisconnect } from "./callHandoff";
+import { track as trackEvent } from "../analytics";
 import { bindCallCursors } from "./callCursors";
+import { attachAudio, audioElementCount, clearAudio, detachAudio, markAudioBlocked, playRoomAudio, rebuildRoomAudio, roomBlocked, startAudioWatch } from "./remoteAudio";
+import { announceScreenShare } from "./shareBanner";
 import { focusExistingHuddle, huddleInOtherWindow } from "./huddleWindow";
-import { readMeterLevel } from "./walkieMeter";
+import { getMicLevel, startLevelMeter, stopLevelMeter } from "./localMicLevel";
 import { peekOsPermissions, permissionHint, refreshOsPermissions } from "../osPermissions";
 import {
   soundCallJoin,
@@ -68,11 +84,9 @@ let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 // the newer call. Without this, join A → join B while A awaits connects TWO
 // SFU rooms and leaks A's live mic.
 let callGen = 0;
-// The room a PERSON joined on purpose (JoinOpts.intent), if any. Auto-scribe
-// reads it: a walkie's background seat never transcribes.
+// The room a PERSON joined on purpose (JoinOpts.intent or .handoff), if any.
+// Auto-scribe reads it: a walkie's background seat never transcribes.
 let deliberateRoomKey: string | null = null;
-let audioHost: HTMLElement | null = null;
-const audioEls = new Map<string, HTMLMediaElement>();
 
 // React binds the live Convex client here (useCallSync); everything below
 // no-ops politely until it has.
@@ -115,16 +129,6 @@ function setCall(patch: Parameters<ReturnType<typeof useInboxStore.getState>["se
   useInboxStore.getState().setCallState(patch);
 }
 
-function ensureAudioHost(): HTMLElement {
-  if (!audioHost) {
-    audioHost = document.createElement("div");
-    audioHost.style.display = "none";
-    audioHost.dataset.role = "huddle-audio";
-    document.body.appendChild(audioHost);
-  }
-  return audioHost;
-}
-
 let tilesSnapshot: ParticipantTile[] = [];
 const tileSubscribers = new Set<() => void>();
 
@@ -154,61 +158,6 @@ function rebuildTiles() {
   for (const cb of tileSubscribers) cb();
 }
 
-// ── local mic level ───────────────────────────────────────────────────────
-// Own-mic level for the dock meter. Polled from an AnalyserNode on the local
-// mic track (livekit-client's createAudioAnalyser), fanned out through the
-// same subscribe/snapshot pattern as tiles — a level is a 20fps signal and
-// has no business in the store (every write would re-render every subscriber
-// of the call slice).
-let micLevel = 0;
-const levelSubscribers = new Set<() => void>();
-let levelTimer: ReturnType<typeof setInterval> | null = null;
-let levelCleanup: (() => void) | null = null;
-
-export function subscribeMicLevel(cb: () => void): () => void {
-  levelSubscribers.add(cb);
-  return () => levelSubscribers.delete(cb);
-}
-export function getMicLevel(): number {
-  return micLevel;
-}
-
-function stopLevelMeter() {
-  if (levelTimer) clearInterval(levelTimer);
-  levelTimer = null;
-  levelCleanup?.();
-  levelCleanup = null;
-  if (micLevel !== 0) {
-    micLevel = 0;
-    for (const cb of levelSubscribers) cb();
-  }
-}
-
-function startLevelMeter() {
-  stopLevelMeter();
-  const pub = room?.localParticipant.getTrackPublication(Track.Source.Microphone);
-  const track = pub?.track;
-  if (!track || track.kind !== Track.Kind.Audio) return;
-  try {
-    const { analyser, cleanup } = createAudioAnalyser(track as any, {
-      fftSize: 256,
-      smoothingTimeConstant: 0.6,
-    });
-    const bytes = new Uint8Array(analyser.fftSize);
-    levelCleanup = cleanup;
-    levelTimer = setInterval(() => {
-      // Muted → analyser reads silence anyway, but skip the work and pin 0 so
-      // the meter reads honestly the instant the user mutes.
-      const muted = useInboxStore.getState().call.muted;
-      const v = muted ? 0 : readMeterLevel(analyser, bytes);
-      if (Math.abs(v - micLevel) > 0.02 || (v === 0 && micLevel !== 0)) {
-        micLevel = v;
-        for (const cb of levelSubscribers) cb();
-      }
-    }, 50);
-  } catch {}
-}
-
 // ── lifecycle ─────────────────────────────────────────────────────────────
 
 // The room whose seat THIS client stamped as a walkie join. The stamp lives on
@@ -220,9 +169,12 @@ function startLevelMeter() {
 // here for the life of the seat and re-sent with every re-take.
 let walkieJoinedSeat: string | null = null;
 
-async function controlJoin(roomKey: string, opts?: { walkieJoin?: boolean }) {
+async function controlJoin(roomKey: string, opts?: { walkieJoin?: boolean; private?: boolean; intent?: JoinOpts["intent"] }) {
   if (!convex) throw new Error("calls not bound yet");
   if (opts?.walkieJoin) walkieJoinedSeat = roomKey;
+  // Taking the seat answers any ring into this room (calls.answerRingsInto),
+  // so the card, the toast and the sound stop now, not a round trip later.
+  if (seatAnswersRing(roomKey, { deliberate: opts?.intent === "deliberate", walkieJoin: opts?.walkieJoin })) stopRingsInto(roomKey);
   await convex.mutation(api.calls.joinRoom, {
     room_key: roomKey,
     muted: useInboxStore.getState().call.muted,
@@ -230,6 +182,10 @@ async function controlJoin(roomKey: string, opts?: { walkieJoin?: boolean }) {
     // Only ever true, never false: the stamp says a conversation started here
     // and nothing takes that back but leaving.
     ...(opts?.walkieJoin || walkieJoinedSeat === roomKey ? { walkie_join: true } : {}),
+    // Either choice is sent when one was made: absent lets the server pick
+    // the room's default (private for a people room).
+    ...(opts?.private !== undefined ? { private: opts.private } : {}),
+    ...(opts?.intent === "deliberate" ? { deliberate: true } : {}),
   });
 }
 
@@ -276,27 +232,6 @@ function stopHeartbeat() {
   heartbeatTimer = null;
 }
 
-function attachAudio(track: RemoteTrack, participantId: string) {
-  if (track.kind !== Track.Kind.Audio) return;
-  // Idempotent: the prewarm sweep below and the TrackSubscribed listener can
-  // both reach the same track, and a second element would play the voice twice.
-  if (audioEls.has(`${participantId}:${track.sid}`)) return;
-  const el = track.attach();
-  el.dataset.participant = participantId;
-  ensureAudioHost().appendChild(el);
-  audioEls.set(`${participantId}:${track.sid}`, el);
-}
-
-function detachAudio(track: RemoteTrack, participantId: string) {
-  const key = `${participantId}:${track.sid}`;
-  const el = audioEls.get(key);
-  track.detach().forEach((e) => e.remove());
-  if (el) {
-    el.remove();
-    audioEls.delete(key);
-  }
-}
-
 /** Is this LiveKit identity (a user id, per `mintAccessToken`) a live seat in
  *  the room's occupancy as the store holds it? Prewarm rows never reach the
  *  store: `getRoomOccupancy` projects `liveMembers`, which drops them. */
@@ -333,8 +268,7 @@ function teardownMedia() {
   stopHeartbeat();
   stopSeatSoundWatch();
   stopLevelMeter();
-  for (const el of audioEls.values()) el.remove();
-  audioEls.clear();
+  clearAudio();
   if (room) {
     room.removeAllListeners();
     void room.disconnect();
@@ -367,16 +301,28 @@ function teardownMedia() {
 //   LISTEN — the walkie taking a seat so a teammate's burst can play. Nobody
 //   pressed anything, so a microphone that will not open is not a failure to
 //   report: the seat still hears the room, which is what it was taken for.
-//   BACKGROUND (the absent default) — a window handing the call to another
-//   window of its own. These carry their own mute state, so this path never
-//   writes one; the server's muted default stands behind them.
+//   BACKGROUND (the absent default) — a seat nobody pressed for, and the
+//   window-to-window handoff (`handoff`). These carry their own mute state, so
+//   this path never writes one; the server's muted default stands behind them.
 export type JoinOpts = {
   micTrack?: MediaStreamTrack;
   intent?: "deliberate" | "listen";
+  /** The person's own call moving between their windows (takeOverCall).
+   *  BACKGROUND's media rules, but the seat counts as deliberate, so the call
+   *  panel where desktop huddles live auto-transcribes (ct-106985). */
+  handoff?: boolean;
   /** Stamp the seat as "stepped into a burst on purpose" (schema:
    *  call_members.walkie_joined_at). It is what upgrades both sides' surfaces
    *  from the walkie strip to the call. */
   walkieJoin?: boolean;
+  /** Internal: the same room again, after the media dropped (rejoinDroppedCall).
+   *  The seat, its stamps, the phase and the mute all carry through, and a
+   *  failure is handed back to the retry loop instead of ending the call. */
+  rejoin?: boolean;
+  /** Start the huddle private (calls.joinRoom `private`): locked, unlisted to
+   *  the team, its record kept to the people in it. Only a join that opens an
+   *  empty room starts a huddle, so it means nothing anywhere else. */
+  private?: boolean;
 };
 
 /**
@@ -403,7 +349,9 @@ export type JoinOpts = {
  * own words instead.
  */
 export async function openMicForJoin(
-  participant: { setMicrophoneEnabled: (on: boolean) => Promise<unknown> },
+  participant: {
+    setMicrophoneEnabled: (on: boolean, captureOptions?: any, publishOptions?: any) => Promise<unknown>;
+  },
   opts: { intent?: JoinOpts["intent"] },
 ): Promise<void> {
   // A LISTEN PUBLISHES NOTHING. A walkie is one way: the person talking is
@@ -419,7 +367,7 @@ export async function openMicForJoin(
   }
   const muted = useInboxStore.getState().call.muted;
   try {
-    await participant.setMicrophoneEnabled(!muted);
+    await participant.setMicrophoneEnabled(!muted, undefined, AUDIO_PUBLISH_DEFAULTS);
     // THE CLAIM FOLLOWS THE PUBLICATION AND NEVER PRECEDES IT. Writing
     // `muted: false` before the join — which is what the walkie's auto-listen
     // used to do — made the store's mute an intention rather than a fact, and
@@ -456,6 +404,9 @@ async function applyDeliberateJoin(roomKey: string, opts: JoinOpts): Promise<voi
   }
 }
 export async function joinCall(roomKey: string, opts?: JoinOpts): Promise<void> {
+  // The call takes the microphone: a recording in a text box keeps its words
+  // and stops listening now (its track stops at once; the words land later).
+  void finishDictationEverywhere();
   // ONE MICROPHONE. On a desktop with a voice host, no other window ever
   // joins a room: the join is sent there, where the walkie's ear already sits
   // and where the call will live whatever shape it takes. That is what makes
@@ -464,9 +415,17 @@ export async function joinCall(roomKey: string, opts?: JoinOpts): Promise<void> 
   // never crosses a window; it cannot reach here from a remote anyway.
   if (voiceHostElsewhere() && !opts?.micTrack) {
     const { micTrack: _t, ...rest } = opts ?? {};
-    if (await sendVoiceCommand("joinCall", [roomKey, rest])) return;
+    if (await seatViaHost("joinCall", [roomKey, rest])) return;
   }
   return joinCallHere(roomKey, opts);
+}
+
+/** Send a join to the voice host. A room this window warmed cannot cross to
+ *  the host, and left connected it holds our identity in the very room the
+ *  host is about to join, so it is let go first. */
+function seatViaHost(command: "joinCall" | "startHuddle" | "acceptInvite", args: unknown[]): Promise<boolean> {
+  releasePrewarm();
+  return sendVoiceCommand(command, args);
 }
 
 async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
@@ -494,16 +453,17 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     // seat is taken and the room is connected — and everything the gesture
     // means is still ahead of it: open the mic, restore the camera, and tell
     // the room that a person walked in on purpose.
-    if (opts?.intent === "deliberate") {
-      deliberateRoomKey = roomKey;
-      await applyDeliberateJoin(roomKey, opts);
-    }
+    if (opts?.intent === "deliberate" || opts?.handoff) deliberateRoomKey = roomKey;
+    if (opts?.intent === "deliberate") await applyDeliberateJoin(roomKey, opts);
     return;
   }
-  deliberateRoomKey = opts?.intent === "deliberate" ? roomKey : null;
-  // A fresh seat starts unstamped; `controlJoin` records the stamp if this
-  // join carries one.
-  walkieJoinedSeat = null;
+  const rejoin = !!opts?.rejoin;
+  if (!rejoin) {
+    deliberateRoomKey = opts?.intent === "deliberate" || opts?.handoff ? roomKey : null;
+    // A fresh seat starts unstamped; `controlJoin` records the stamp if this
+    // join carries one.
+    walkieJoinedSeat = null;
+  }
   // A deliberate join starts the way the person's last call ended: mic on
   // unless they muted once and never unmuted (lib/calls/joinPrefs).
   if (opts?.intent === "deliberate") setCall({ muted: !readJoinPrefs().micOn });
@@ -517,9 +477,14 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     if (r && r !== room) void r.disconnect();
     return true;
   };
+  // A rejoin is still the call: the phase stays "connected" and the
+  // `reconnecting` flag is what the surfaces show meanwhile.
   setCall({
-    phase: "connecting",
+    ...(rejoin ? {} : { phase: "connecting" as const }),
     roomKey,
+    // Joining anything here, the room moved back included, is this machine
+    // holding a call again.
+    onOtherDevice: null,
     error: null, errorFix: null,
     micDenied: false,
     speaking: [],
@@ -572,6 +537,7 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     r = warm ?? new Room(huddleRoomOptions(prefs));
     room = r;
     currentRoomKey = roomKey;
+    const self = r;
 
     r.on(RoomEvent.ActiveSpeakersChanged, (speakers: Participant[]) => {
       setCall({ speaking: speakers.map((s) => s.identity) });
@@ -609,13 +575,27 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     // different event from unsubscribe and must also clear the tile — without
     // this a stopped share leaves a dead hero on the stage.
     r.on(RoomEvent.TrackUnpublished, () => rebuildTiles());
+    // The browser refused to play an element until the person interacts
+    // (autoplay). LiveKit reports it here; the stage offers Turn on sound, and
+    // the next click anywhere in the window unblocks it too.
+    r.on(RoomEvent.AudioPlaybackStatusChanged, () => {
+      if (self === room) markAudioBlocked(roomBlocked(self));
+    });
+    // A teammate starting a share is worth a system banner (lib/calls/shareBanner).
+    r.on(RoomEvent.TrackPublished, (pub, participant: RemoteParticipant) => {
+      if (self !== room || pub.source !== Track.Source.ScreenShare) return;
+      announceScreenShare({ roomKey, identity: participant.identity, name: participant.name, trackSid: pub.trackSid });
+    });
     // Teammates' pointers over a screen share, on the data channel.
     bindCallCursors(r);
     r.on(RoomEvent.TrackMuted, rebuildTiles);
     r.on(RoomEvent.TrackUnmuted, rebuildTiles);
     r.on(RoomEvent.LocalTrackPublished, (pub) => {
       rebuildTiles();
-      if (pub.source === Track.Source.Microphone) startLevelMeter();
+      if (pub.source === Track.Source.Microphone) {
+        startLevelMeter(room);
+        if (r === room) void syncRoomNoiseCancellation(r, readJoinPrefs().noiseCancellation);
+      }
     });
     r.on(RoomEvent.LocalTrackUnpublished, (pub) => {
       rebuildTiles();
@@ -632,29 +612,44 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
       }
     });
     r.on(RoomEvent.Disconnected, (reason?: DisconnectReason) => {
+      // ONLY THE ROOM HOLDING THE CALL MAY END IT. A join superseded by a newer
+      // join of the SAME room disconnects its own Room with these listeners
+      // still on (`superseded`, the catch below), and that CLIENT_INITIATED
+      // read as the call's own drop: it left the room the newer join had just
+      // seated, and the far side saw the person leave and come back.
+      if (room !== self) return;
+      // A window going away: its unload hook already settled the seat, as a
+      // handoff or a leave, and there is nothing left here to rejoin.
+      if (pageLeaving) return;
       if (useInboxStore.getState().call.roomKey !== roomKey) return;
       // Another WINDOW of mine took this call over (the call panel popping out,
       // or the main window taking it back as the panel closes). Not a
       // disconnect to recover from and not a hang-up: the call is still going,
-      // one room over. Hand the room across quietly.
+      // one room over. Hand the room across quietly. Another DEVICE of mine
+      // joining evicts this one the same way (one identity per person): the
+      // room is let go the same way, and remembered as that device's.
       //
       // The policy lives in callHandoff so a LiveKit version that reports the
       // eviction as a number, a name, or PARTICIPANT_REMOVED cannot hang up a
       // call you just popped out — leaveRoom would delete the seat the other
       // window is sitting in.
-      if (
-        shouldYieldCallOnDisconnect(reason, {
-          elsewhere: hasCallPanel() && !isCallPanelWindow(),
-          outlivesWindow: callOutlivesWindow,
-        })
-      ) {
-        void yieldRoomToOtherWindow();
+      const takenBy = callTakenOverBy(reason, {
+        elsewhere: hasCallPanel() && !isCallPanelWindow(),
+        outlivesWindow: callOutlivesWindow,
+      });
+      if (takenBy) {
+        void yieldRoomToOtherWindow(takenBy === "device" ? roomKey : null);
         return;
       }
-      // SFU-side disconnect (kicked, server restart, network gave up after
-      // livekit-client's own retries): reflect reality and free the row.
-      // Not a hang-up: nobody pressed End, and they may well be back.
-      void leaveCall(undefined, { hangup: false });
+      // The media gave up under a person who never pressed End: a network
+      // drop past livekit-client's own retries, a server draining, a resume
+      // the SFU refused. They still want the call, so the call joins the room
+      // again with the seat held. Only a removal or our own disconnect ends it
+      // here, and those are not a hang-up either: nobody pressed End.
+      const rejoin = shouldRejoinAfterDisconnect(reason);
+      trackEvent("call_media_lost", { reason: disconnectReasonName(reason), rejoin });
+      if (rejoin) void rejoinDroppedCall(roomKey);
+      else void leaveCall(undefined, { hangup: false });
     });
     // A RECONNECT IS STILL THE CALL. livekit-client's `Reconnecting` is the
     // media plane repairing itself under a seat that never moved: the row is
@@ -666,9 +661,11 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     // gave up on ends it, above.
     r.on(RoomEvent.ConnectionStateChanged, (state: ConnectionState) => {
       const call = useInboxStore.getState().call;
-      if (call.roomKey !== roomKey) return;
-      if (state === ConnectionState.Connected && call.phase !== "connected") {
-        setCall({ phase: "connected" });
+      if (room !== self || call.roomKey !== roomKey) return;
+      const repairing = state === ConnectionState.Reconnecting || state === ConnectionState.SignalReconnecting;
+      if (repairing && !call.reconnecting) setCall({ reconnecting: true });
+      if (state === ConnectionState.Connected && (call.phase !== "connected" || call.reconnecting)) {
+        setCall({ phase: "connected", reconnecting: false });
       }
     });
 
@@ -718,7 +715,7 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
       }
       await openMicForJoin(r.localParticipant, { intent: opts?.intent });
     } else if (given && given.readyState === "live") {
-      await r.localParticipant.publishTrack(given, { source: Track.Source.Microphone });
+      await r.localParticipant.publishTrack(given, MIC_PUBLISH_OPTIONS);
       if (superseded(r)) return;
       // The publication now answers to setMicrophoneEnabled like any other, so
       // the mute the user chose applies to it unchanged.
@@ -729,15 +726,21 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
       await openMicForJoin(r.localParticipant, { intent: opts?.intent });
     }
     if (superseded(r)) return;
+    // Whichever way the mic arrived (a warm room's, a burst's, a fresh open),
+    // it ends on the device the person chose and carries their noise filter.
+    void applyChosenDevices(r);
+    void syncRoomNoiseCancellation(r, prefs.noiseCancellation);
     // The bookkeeping catches up here, and a refusal is still this join's
     // failure — it falls to the catch below, which frees the row and tears the
     // media down exactly as it always did.
     await seated;
     if (seatError) throw seatError;
     if (superseded(r)) return;
-    startLevelMeter();
-    setCall({ phase: "connected" });
-    soundCallJoin();
+    startLevelMeter(room);
+    setCall({ phase: "connected", reconnecting: false });
+    markAudioBlocked(roomBlocked(r));
+    startAudioWatch(() => room);
+    if (!rejoin) soundCallJoin();
     startHeartbeat(roomKey);
     rebuildTiles();
     // The camera can only be applied after connecting: it publishes a track.
@@ -751,6 +754,7 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
       return;
     }
     teardownMedia();
+    if (rejoin) throw err;
     const message =
       isMediaDenial(err)
         ? "Microphone permission denied"
@@ -759,6 +763,62 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     // Free the control-plane row so occupancy doesn't show a ghost.
     convex?.mutation(api.calls.leaveRoom, { room_key: roomKey }).catch(() => {});
   }
+}
+
+// ── joining again after the media dropped ─────────────────────────────────
+//
+// livekit-client spends ~45s on its own retries before it reports a
+// `Disconnected`, and some reasons (a resume the SFU refused, the signal socket
+// closing) arrive at once. Either way the person is still in the call: the
+// seat is held (each attempt's `joinRoom` refreshes it, so the lease never
+// lapses), the mute, camera and scribe come back as they were, and the far side
+// sees a face that went quiet rather than one that left. The attempts stop when
+// the call is over by other means (End, a handoff, another room) or the window
+// runs out, and only then does the seat go.
+const REJOIN_DELAYS_MS = [0, 1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000, 15_000, 15_000];
+
+function disconnectReasonName(reason: unknown): string {
+  if (typeof reason === "number") return DisconnectReason[reason] ?? String(reason);
+  return reason == null ? "NONE" : String(reason).slice(0, 32);
+}
+
+let rejoinRun = 0;
+
+async function rejoinDroppedCall(roomKey: string): Promise<void> {
+  const run = ++rejoinRun;
+  const startedAt = Date.now();
+  const { camera } = useInboxStore.getState().call;
+  const scribe = getScribeStatus().active;
+  await stopScribe({ keepLive: true });
+  teardownMedia();
+  setCall({ reconnecting: true, speaking: [] });
+  // Still ours: the room is this one, the call is not over, no newer run took over.
+  const stillOurs = () => {
+    const call = useInboxStore.getState().call;
+    return run === rejoinRun && call.roomKey === roomKey && call.phase === "connected";
+  };
+  let attempts = 0;
+  for (const delay of REJOIN_DELAYS_MS) {
+    if (delay) await new Promise((r) => setTimeout(r, delay));
+    if (!stillOurs()) return;
+    attempts++;
+    try {
+      await joinCallHere(roomKey, { rejoin: true });
+    } catch {
+      continue;
+    }
+    if (!stillOurs() || !room) return;
+    trackEvent("call_rejoined", { attempts, ms: Date.now() - startedAt });
+    if (camera) await setCamera(true, { remember: false });
+    if (scribe && convex && room) {
+      await startScribe({ convex, room, roomKey, routes: [] }).catch(() => {});
+    }
+    return;
+  }
+  if (!stillOurs()) return;
+  trackEvent("call_rejoin_failed", { attempts, ms: Date.now() - startedAt });
+  await leaveCall(undefined, { hangup: false });
+  setCall({ phase: "error", error: "Lost the connection to the call" });
 }
 
 // ── handing the call to another window of my own ──────────────────────────
@@ -798,7 +858,10 @@ export function setCallOutlivesWindow(on: boolean): void {
 // no `leaveRoom` (the seat moved, it did not empty) and no error state (this
 // is the plan working). The scribe's local pipes close, but the transcript
 // stays live on the server so the window taking over rejoins the same run.
-async function yieldRoomToOtherWindow(): Promise<void> {
+// `onOtherDevice`: the room went to another DEVICE of mine; the seat is its
+// now, and the room is remembered so this machine offers to move it back
+// rather than drawing that seat as its own call (lib/faces/ownSeat).
+async function yieldRoomToOtherWindow(onOtherDevice: string | null = null): Promise<void> {
   callGen++;
   deliberateRoomKey = null;
   walkieJoinedSeat = null;
@@ -813,6 +876,8 @@ async function yieldRoomToOtherWindow(): Promise<void> {
     sharing: false,
     error: null, errorFix: null,
     muted: true,
+    reconnecting: false,
+    onOtherDevice: onOtherDevice ? { roomKey: onOtherDevice, at: Date.now() } : null,
   });
 }
 
@@ -872,6 +937,7 @@ async function leaveCallHere(shown?: string, hangup = true): Promise<void> {
     error: null, errorFix: null,
     muted: true,
     micDenied: false,
+    reconnecting: false,
   });
   soundCallLeave();
   await stopScribe({ keepLive: true });
@@ -899,7 +965,7 @@ export async function takeOverCall(opts: {
   scribe?: boolean;
 }): Promise<void> {
   setCall({ muted: !opts.mic });
-  await joinCall(opts.roomKey);
+  await joinCall(opts.roomKey, { handoff: true });
   if (useInboxStore.getState().call.phase !== "connected") return;
   // Carried across the window, not chosen again — a camera a walkie burst
   // opened must not become the person's standing preference by being handed off.
@@ -921,6 +987,7 @@ export async function takeOverCall(opts: {
  * exactly as `setCamera` does for the camera.
  */
 export async function setMuted(muted: boolean, opts?: { remember?: boolean }): Promise<void> {
+  if (!muted) void finishDictationEverywhere();
   if (voiceHostElsewhere() && !room && (await sendVoiceCommand("setMuted", [muted, opts ?? {}]))) return;
   return setMutedHere(muted, opts);
 }
@@ -930,7 +997,7 @@ async function setMutedHere(muted: boolean, opts?: { remember?: boolean }): Prom
   if (opts?.remember !== false) rememberMic(!muted);
   if (room) {
     try {
-      await room.localParticipant.setMicrophoneEnabled(!muted);
+      await room.localParticipant.setMicrophoneEnabled(!muted, undefined, AUDIO_PUBLISH_DEFAULTS);
     } catch (err: any) {
       // The same rule as a join's: a microphone that will not open leaves the
       // seat intact and says why. This is the path "Join live" takes into a
@@ -943,7 +1010,12 @@ async function setMutedHere(muted: boolean, opts?: { remember?: boolean }): Prom
     // Only UNMUTING can clear it. Muting a seat that has no microphone
     // succeeds trivially — there is nothing to turn off — and reading that as
     // "the device works now" would erase a denial nobody has fixed.
-    if (!muted) setCall({ micDenied: false });
+    if (!muted) {
+      setCall({ micDenied: false });
+      const want = chosenDevice("audioinput");
+      if (want) await applyDevice(room, "audioinput", want).catch(() => {});
+      void syncRoomNoiseCancellation(room, readJoinPrefs().noiseCancellation);
+    }
   }
   pushFlags();
 }
@@ -1063,7 +1135,21 @@ export function getRoom(): Room | null {
  *  test that pins that case, and for a console checking the same thing by
  *  hand. */
 export function getAudioElementCount(): number {
-  return audioEls.size;
+  return audioElementCount();
+}
+
+/** Unblock the room's sound after the browser held it (autoplay). Must run
+ *  inside a user gesture to work. */
+export async function startCallAudio(): Promise<void> {
+  if (voiceHostElsewhere() && !room && (await sendVoiceCommand("startCallAudio"))) return;
+  await playRoomAudio(room);
+}
+
+/** Rebuild every voice's element: the person's own fix for a voice they
+ *  cannot hear. */
+export async function repairCallAudio(): Promise<void> {
+  if (voiceHostElsewhere() && !room && (await sendVoiceCommand("repairCallAudio"))) return;
+  await rebuildRoomAudio(room);
 }
 
 /** The attach path itself, for the test that proves it is idempotent — a track
@@ -1085,10 +1171,78 @@ export async function switchDevice(
   // A meeting recording holds its own microphone, outside any room.
   if (kind === "audioinput") void switchRecorderMic(deviceId);
   if (!room) return;
-  try {
-    await room.switchActiveDevice(kind, deviceId);
-  } catch {}
+  await applyDevice(room, kind, deviceId).catch(() => {});
 }
+
+/**
+ * Put the room's capture on this device, and know it happened.
+ *
+ * The microphone is judged by the track itself, never by the room's record of
+ * an active device: a mic the room was handed (a walkie burst's clone, a
+ * prewarm's) carries no such record. And livekit defers a switch on a MUTED
+ * track to its unmute, which it never applies to a track it was handed, so a
+ * join that opened on the wrong mic stayed there until the person picked a
+ * device again with the mic open. A muted mic is left for `setMutedHere`,
+ * which calls this again on the unmute: restarting it now would open a fresh
+ * capture that livekit does not know to keep silent.
+ */
+async function applyDevice(r: Room, kind: DeviceKind, want: string): Promise<void> {
+  if (kind !== "audioinput") {
+    if ((r.getActiveDevice(kind) ?? "default") !== want) await r.switchActiveDevice(kind, want);
+    return;
+  }
+  const mic = () => r.localParticipant.getTrackPublication(Track.Source.Microphone)?.audioTrack;
+  const track = mic();
+  const noiseCancellation = readJoinPrefs().noiseCancellation;
+  if (track && trackOnDevice(track.mediaStreamTrack, kind, want)) {
+    void syncRoomNoiseCancellation(r, noiseCancellation);
+    return;
+  }
+  await r.switchActiveDevice(kind, want);
+  const after = mic();
+  if (after && !after.isMuted && !trackOnDevice(after.mediaStreamTrack, kind, want)) {
+    await after.restartTrack({
+      ...micConstraints(undefined, { noiseSuppression: !noiseCancellation }),
+      deviceId: { exact: want },
+    });
+  }
+  await syncRoomNoiseCancellation(r, noiseCancellation);
+}
+
+/** Toggle enhanced (Krisp) noise cancellation for this call and every future
+ *  one. Writes the preference locally at once, and forwards to the desktop
+ *  voice-host window when the live room lives there. */
+export async function setNoiseCancellation(on: boolean): Promise<void> {
+  rememberNoiseCancellation(on);
+  if (voiceHostElsewhere() && !room && (await sendVoiceCommand("setNoiseCancellation", [on]))) return;
+  if (room) await syncRoomNoiseCancellation(room, on);
+}
+
+/** Live WebRTC capture, Krisp, encoder and NetEQ stats for the active huddle. */
+export function getAudioStats(): Promise<RoomAudioDiagnostics | null> {
+  return getRoomAudioStats(room);
+}
+
+/** Every device kind onto the person's current choice. Lists the devices first
+ *  when they were never listed with ids, which is a browser before its first
+ *  microphone grant: the join that just opened the mic is that grant. */
+async function applyChosenDevices(r: Room): Promise<void> {
+  if (!knownDevices("audioinput")) await refreshDevices();
+  for (const kind of DEVICE_KINDS) {
+    const want = chosenDevice(kind);
+    if (!want || r !== room) continue;
+    await applyDevice(r, kind, want).catch(() => {});
+  }
+}
+
+// A device that comes or goes mid-call moves the call to the best-ranked one
+// plugged in: headphones put on during a call carry it, and pulling them off
+// falls back to the next device the person ranked rather than the OS's pick.
+onDevicesChanged(() => {
+  const want = chosenDevice("audioinput");
+  if (want) void switchRecorderMic(want);
+  if (room) void applyChosenDevices(room);
+});
 
 // ── ringing ───────────────────────────────────────────────────────────────
 
@@ -1099,22 +1253,20 @@ export async function switchDevice(
 // clicking "huddle at someone" is the intent to talk, so they are speaking
 // the moment anyone answers (joining an existing room stays muted — the
 // shoulder-tap contract — this is the one deliberate exception).
-export async function startHuddle(opts: {
+export type StartHuddleOpts = {
   roomKey: string;
   toUserIds: string[];
   anchorTitle?: string;
   ringChannel?: boolean;
-}): Promise<void> {
-  if (voiceHostElsewhere() && (await sendVoiceCommand("startHuddle", [opts]))) return;
+  private?: boolean;
+};
+
+export async function startHuddle(opts: StartHuddleOpts): Promise<void> {
+  if (voiceHostElsewhere() && (await seatViaHost("startHuddle", [opts]))) return;
   return startHuddleHere(opts);
 }
 
-async function startHuddleHere(opts: {
-  roomKey: string;
-  toUserIds: string[];
-  anchorTitle?: string;
-  ringChannel?: boolean;
-}): Promise<void> {
+async function startHuddleHere(opts: StartHuddleOpts): Promise<void> {
   if (huddleInOtherWindow() && await focusExistingHuddle()) return;
   if (!convex) return;
   setCall({ phase: "ringing_out" as const, roomKey: opts.roomKey, error: null, errorFix: null, muted: !readJoinPrefs().micOn });
@@ -1123,7 +1275,7 @@ async function startHuddleHere(opts: {
   // ringInto settles them (or the join fails and they are taken back).
   ringStubs(opts.roomKey, opts.toUserIds, true);
   try {
-    await joinCall(opts.roomKey, { intent: "deliberate" });
+    await joinCall(opts.roomKey, { intent: "deliberate", private: opts.private });
     if (useInboxStore.getState().call.phase !== "connected") {
       ringStubs(opts.roomKey, opts.toUserIds, false);
       return;
@@ -1198,7 +1350,7 @@ function ringStubs(roomKey: string, toUserIds: string[], on: boolean): void {
   const now = Date.now();
   let next: any[];
   if (on) {
-    const members = st.teamMembers ?? [];
+    const members = teamMembersOf(st);
     const listed = (id: string) =>
       outgoing.some((r) => !isRingStub(r) && String(r.to_user) === id && r.room_key === roomKey && (r.status ?? "ringing") === "ringing");
     const stubs: RingStub[] = toUserIds.filter((id) => !listed(id)).map((id) => ({
@@ -1225,7 +1377,7 @@ function ringStubs(roomKey: string, toUserIds: string[], on: boolean): void {
 // in_room needs no news (they are already here); cooldown and refused mean
 // "not rung", which a caller who just promised to ring N people must hear.
 function reportRingOutcomes(results: RingOutcome[]): void {
-  const members = useInboxStore.getState().teamMembers ?? [];
+  const members = teamMembersOf(useInboxStore.getState());
   const nameOf = (id: string) =>
     memberDisplayName(members.find((m: any) => String(m._id) === id), "A teammate");
   for (const r of results) {
@@ -1246,8 +1398,49 @@ async function roomStillLive(roomKey: string): Promise<boolean> {
 }
 
 export async function acceptInvite(inviteId: string, roomKey: string): Promise<void> {
-  if (voiceHostElsewhere() && (await sendVoiceCommand("acceptInvite", [inviteId, roomKey]))) return;
+  stopRinging(inviteId);
+  if (voiceHostElsewhere() && (await seatViaHost("acceptInvite", [inviteId, roomKey]))) return;
   return acceptInviteHere(inviteId, roomKey);
+}
+
+/** The press answers the ring: the card, the toast and the sound all read
+ *  myCalls.incoming, so the invite leaves it now, not after the round trip. */
+function stopRinging(inviteId: string, ms?: number): void {
+  settleRingIn(inviteId, ms);
+  const st = useInboxStore.getState();
+  const cur = st.myCalls ?? { incoming: [], outgoing: [], membership: null };
+  if (cur.incoming?.some((r: any) => String(r._id) === inviteId)) st.syncTable("myCalls", { ...cur });
+}
+
+/** Every ring into a room this window is taking a seat in is answered. */
+function stopRingsInto(roomKey: string): void {
+  for (const r of useInboxStore.getState().myCalls?.incoming ?? []) {
+    if (r.room_key === roomKey) stopRinging(String(r._id));
+  }
+}
+
+/** The ring was answered in another window (the desktop ring window hands
+ *  Join to the call window): this one stops ringing too, without waiting on
+ *  the server to stop listing the invite. */
+export function settleRing(inviteId: string): void {
+  stopRinging(inviteId);
+}
+
+/** The person is checking their camera and microphone before answering: the
+ *  ring goes quiet for as long as that takes, the invite still open. */
+export function holdRing(inviteId: string): void {
+  stopRinging(inviteId, Number.MAX_SAFE_INTEGER / 2);
+}
+
+/** The check closed with no answer: the ring comes back, unless the server
+ *  stopped listing it meanwhile (its next push drops it again). */
+export function releaseRing(invite: { _id: unknown }): void {
+  const id = String(invite._id);
+  unsettleRingIn(id);
+  const st = useInboxStore.getState();
+  const cur = st.myCalls ?? { incoming: [], outgoing: [], membership: null };
+  if (cur.incoming?.some((r: any) => String(r._id) === id)) return;
+  st.syncTable("myCalls", { ...cur, incoming: [...(cur.incoming ?? []), invite] });
 }
 
 async function acceptInviteHere(inviteId: string, roomKey: string): Promise<void> {
@@ -1300,6 +1493,7 @@ async function acceptInviteHere(inviteId: string, roomKey: string): Promise<void
 }
 
 export async function declineInvite(inviteId: string): Promise<void> {
+  stopRinging(inviteId);
   if (!convex) return;
   await convex
     .mutation(api.calls.respondInvite, { invite_id: inviteId, accept: false })
@@ -1346,7 +1540,7 @@ export function autoScribe(roomKey: string): void {
  *  was off waits on it; the switch has already painted from the store. */
 export async function startTranscribing(
   roomKey: string,
-  routes: Array<{ kind: "session" | "doc" | "slack"; target: string; mode: "live" | "after" }> = [],
+  routes: ScribeRoute[] = [],
 ): Promise<boolean> {
   if (!convex || !room) return false;
   const store = useInboxStore.getState();
@@ -1424,6 +1618,13 @@ export async function runCallCommand(cmd: string, args: unknown[]): Promise<void
       return setMutedHere(!!a[0], a[1] && typeof a[1] === "object" ? a[1] : undefined);
     case "setCamera":
       return setCameraHere(!!a[0], a[1] && typeof a[1] === "object" ? a[1] : undefined);
+    case "setNoiseCancellation":
+      if (room) await syncRoomNoiseCancellation(room, !!a[0]);
+      return;
+    case "startCallAudio":
+      return startCallAudio();
+    case "repairCallAudio":
+      return repairCallAudio();
     case "startHuddle":
       return a[0] && typeof a[0] === "object" ? startHuddleHere(a[0]) : undefined;
     case "acceptInvite":
@@ -1438,8 +1639,20 @@ export async function runCallCommand(cmd: string, args: unknown[]): Promise<void
 // chasing the same bug one file over, and it meant this guard had never once
 // done its job: every tab that died mid-call left its row for the lease to
 // clear. See lib/keepaliveMutation.
+// Set the moment the page starts to go, before livekit's own page-leave
+// handlers run (they are added on connect, these at load), so the Room's
+// `Disconnected` can tell a window closing from a page the browser froze. A
+// cancelled unload clears it.
+let pageLeaving = false;
+
 if (typeof window !== "undefined") {
+  const leaving = () => {
+    pageLeaving = true;
+    setTimeout(() => (pageLeaving = false), 5_000);
+  };
+  window.addEventListener("pagehide", leaving);
   window.addEventListener("beforeunload", () => {
+    leaving();
     // `callOutlivesWindow` is the call panel closing on purpose: the seat is
     // shared with the window taking the call back, so freeing it here would
     // evict the window that is mid-join. The row is not ours alone to drop.
@@ -1471,9 +1684,11 @@ if (typeof window !== "undefined" && import.meta.env.DEV) {
     stopTranscribing,
     setMuted,
     setCamera,
+    setNoiseCancellation,
     setScreenShare,
     startHuddle,
     ringInto,
+    audioStats: getAudioStats,
   };
 }
 

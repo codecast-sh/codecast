@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
+import { withoutDeliveryId } from "@codecast/shared/contracts";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { defaultConfigDir } from "./config/configDir.js";
@@ -17,8 +18,17 @@ export type TmuxPasteReceipt = TmuxDeliveryIdentity & {
 };
 
 export class TmuxDeliveryUncertainError extends Error {
-  constructor(reason: string) {
+  // What the held message shows its sender, and the pane rows it was decided
+  // on, when the cause is something the person can see and clear.
+  readonly holdReason?: string;
+  readonly screen?: string;
+  /** Message of the failure this wraps, unprefixed, so the pane-rebuild count can still classify it. */
+  readonly wrappedMessage?: string;
+  constructor(reason: string, hold?: { holdReason: string; screen?: string }, wrappedMessage?: string) {
     super(`INJECT_UNVERIFIED: ${reason}; preserving the original terminal write`);
+    this.holdReason = hold?.holdReason;
+    this.screen = hold?.screen;
+    this.wrappedMessage = wrappedMessage;
   }
 }
 
@@ -35,7 +45,8 @@ export const TMUX_PASTE_WRITE_CAP = 3;
 
 /** The cap above is spent: the message is failed, loudly, never re-written. */
 export class TmuxDeliveryExhaustedError extends Error {
-  constructor(readonly messageId: string, readonly writes: number) {
+  /** submitted: whether any of those writes got an Enter. None did means the agent never had it. */
+  constructor(readonly messageId: string, readonly writes: number, readonly submitted = true) {
     super(`INJECT_EXHAUSTED: written into the pane ${writes} times and never acknowledged; not writing it again`);
   }
 }
@@ -54,7 +65,8 @@ export class TmuxDeliveryJournal {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS tmux_paste_pending ON tmux_pastes(generation) WHERE phase != 'verified';
       CREATE TABLE IF NOT EXISTS tmux_paste_failures (messageId TEXT PRIMARY KEY);
-      CREATE TABLE IF NOT EXISTS tmux_paste_writes (messageId TEXT PRIMARY KEY, writes INTEGER NOT NULL);`);
+      CREATE TABLE IF NOT EXISTS tmux_paste_writes (messageId TEXT PRIMARY KEY, writes INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS tmux_paste_submits (messageId TEXT PRIMARY KEY);`);
   }
 
   get(messageId: string): TmuxPasteReceipt | null {
@@ -66,12 +78,26 @@ export class TmuxDeliveryJournal {
     return this.db.query<{ writes: number }, [string]>("SELECT writes FROM tmux_paste_writes WHERE messageId = ?").get(messageId)?.writes ?? 0;
   }
 
+  /** Whether any write of this message got an Enter: only a submitted write can have reached the agent. */
+  submittedOnce(messageId: string): boolean {
+    return !!this.db.query("SELECT 1 FROM tmux_paste_submits WHERE messageId = ?").get(messageId);
+  }
+
   pending(generation: string): TmuxPasteReceipt | null {
     return this.db.query<TmuxPasteReceipt, [string]>("SELECT * FROM tmux_pastes WHERE generation = ? AND phase != 'verified'").get(generation);
   }
 
-  begin(identity: TmuxDeliveryIdentity, generation: string, payload: string): { receipt: TmuxPasteReceipt; fresh: boolean } {
-    const payloadHash = createHash("sha256").update(payload).digest("hex");
+  /**
+   * Opens the receipt for a write. `atPrompt` is the receipt for a payload an
+   * earlier write already put at the prompt, which this attempt only submits:
+   * nothing is written, so it neither counts toward the cap nor is refused by
+   * it. A starved agent drew the third write's text only after the daemon gave
+   * up, and the cap then refused the Enter that would have sent it (jx70102,
+   * 2026-11-11).
+   */
+  begin(identity: TmuxDeliveryIdentity, generation: string, payload: string, opts: { atPrompt?: boolean } = {}): { receipt: TmuxPasteReceipt; fresh: boolean } {
+    // A daemon from before the delivery id typed this message without it; it is still the same payload.
+    const payloadHash = createHash("sha256").update(withoutDeliveryId(payload)).digest("hex");
     return this.db.transaction(() => {
       const prior = this.get(identity.messageId);
       if (prior) {
@@ -85,10 +111,13 @@ export class TmuxDeliveryJournal {
         return { receipt: prior, fresh: false };
       }
       if (this.pending(generation)) throw new TmuxDeliveryUncertainError("an earlier message still owns the terminal input");
-      const writes = this.writesOf(identity.messageId);
-      if (writes >= TMUX_PASTE_WRITE_CAP) throw new TmuxDeliveryExhaustedError(identity.messageId, writes);
-      this.db.query("INSERT INTO tmux_paste_writes VALUES (?, 1) ON CONFLICT(messageId) DO UPDATE SET writes = writes + 1").run(identity.messageId);
-      const receipt: TmuxPasteReceipt = { ...identity, generation, payloadHash, phase: "paste", pasteAt: Date.now(), writes: writes + 1 };
+      let writes = this.writesOf(identity.messageId);
+      if (!opts.atPrompt) {
+        if (writes >= TMUX_PASTE_WRITE_CAP) throw new TmuxDeliveryExhaustedError(identity.messageId, writes, this.submittedOnce(identity.messageId));
+        this.db.query("INSERT INTO tmux_paste_writes VALUES (?, 1) ON CONFLICT(messageId) DO UPDATE SET writes = writes + 1").run(identity.messageId);
+        writes++;
+      }
+      const receipt: TmuxPasteReceipt = { ...identity, generation, payloadHash, phase: "paste", pasteAt: Date.now(), writes };
       this.db.query("INSERT INTO tmux_pastes VALUES (?, ?, ?, ?, ?, ?)")
         .run(receipt.messageId, receipt.conversationId, generation, payloadHash, receipt.phase, receipt.pasteAt);
       return { receipt, fresh: true };
@@ -98,7 +127,10 @@ export class TmuxDeliveryJournal {
   advance(messageId: string, phase: "submit" | "verified"): void {
     this.db.query("UPDATE tmux_pastes SET phase = ? WHERE messageId = ? AND phase != 'verified'").run(phase, messageId);
     // A verified message spent nothing: its write history guards only the loop.
-    if (phase === "verified") this.db.query("DELETE FROM tmux_paste_writes WHERE messageId = ?").run(messageId);
+    if (phase === "verified") {
+      this.db.query("DELETE FROM tmux_paste_writes WHERE messageId = ?").run(messageId);
+      this.db.query("DELETE FROM tmux_paste_submits WHERE messageId = ?").run(messageId);
+    } else this.db.query("INSERT OR IGNORE INTO tmux_paste_submits VALUES (?)").run(messageId);
   }
 
   abandonUnsubmitted(messageId: string): void {
@@ -160,11 +192,29 @@ export async function pendingMessageFinished(
   lookup: { getPendingMessageStatus(messageId: string): Promise<string> },
   messageId: string,
 ): Promise<boolean> {
+  const outcome = await pendingMessageOutcome(lookup, messageId);
+  return outcome === "delivered" || outcome === "cancelled";
+}
+
+/**
+ * Where a queued message ends up: delivered (or deleted with its session),
+ * cancelled by a person, stalled (failed or undeliverable: the server puts it
+ * back only once its session is up and idle again), or open (pending,
+ * injected).
+ */
+export type PendingMessageOutcome = "delivered" | "cancelled" | "stalled" | "open";
+
+/** A queued message's outcome. Throws when the lookup itself failed. */
+export async function pendingMessageOutcome(
+  lookup: { getPendingMessageStatus(messageId: string): Promise<string> },
+  messageId: string,
+): Promise<PendingMessageOutcome> {
   try {
     const status = await lookup.getPendingMessageStatus(messageId);
-    return status === "delivered" || status === "cancelled";
+    if (status === "failed" || status === "undeliverable") return "stalled";
+    return status === "delivered" ? "delivered" : status === "cancelled" ? "cancelled" : "open";
   } catch (error) {
-    if (/Message not found/.test(String(error))) return true;
+    if (/Message not found/.test(String(error))) return "delivered";
     throw error;
   }
 }
@@ -184,10 +234,10 @@ export async function prepareTmuxDelivery(
   exec: TmuxQuery,
   isDelivered: (messageId: string) => Promise<boolean>,
   journal?: TmuxDeliveryJournal,
-  opts?: { settleMs?: number },
+  opts?: { settleMs?: number; submitSpent?: () => Promise<boolean> },
 ): Promise<TmuxDeliveryPreparation> {
   try {
-    return await prepareDelivery(target, identity, exec, isDelivered, journal ?? tmuxDeliveryJournal(), opts?.settleMs);
+    return await prepareDelivery(target, identity, exec, isDelivered, journal ?? tmuxDeliveryJournal(), opts?.settleMs, opts?.submitSpent);
   } catch (error) {
     if (error instanceof TmuxDeliveryUncertainError) throw error;
     throw new TmuxDeliveryUncertainError(`receipt reconciliation failed: ${String(error)}`);
@@ -201,6 +251,7 @@ async function prepareDelivery(
   isDelivered: (messageId: string) => Promise<boolean>,
   journal: TmuxDeliveryJournal,
   settleMs?: number,
+  submitSpent?: () => Promise<boolean>,
 ): Promise<TmuxDeliveryPreparation> {
   const generation = await generationFor(target, exec);
   const pending = journal.pending(generation);
@@ -211,6 +262,13 @@ async function prepareDelivery(
     // retrying, and holding the pane for it refused every later message
     // (2026-09-14). The next write drains whatever residue it left.
     else if (pending.phase === "paste" && receiptSettled(pending, settleMs)) journal.release(pending.messageId);
+    // A settled submit whose Enter an idle agent has since taken: the prompt
+    // is empty and the agent is reading its terminal, so none of the earlier
+    // payload is left to submit or to merge with the next one. Its echo can
+    // still fail to match (a starved agent drew two sends into one turn), and
+    // holding the pane for it refused every later message for hours
+    // (jx742pa, 2026-11-11). Its own row stays with the server's healer.
+    else if (pending.phase === "submit" && receiptSettled(pending, settleMs) && await submitSpent?.()) journal.release(pending.messageId);
     else throw new TmuxDeliveryUncertainError("an earlier message still owns the terminal input");
   }
   let prior = journal.get(identity.messageId);
@@ -249,6 +307,17 @@ async function prepareDelivery(
       else journal.abandonUnsubmitted(identity.messageId);
       prior = null;
     }
+  }
+  // A verification vouches only for the pane it was made in. The same message
+  // coming round again for a different pane means that pane was torn down and
+  // the server put back what it held (switch_account's recycle, kill_session),
+  // and its agent can die before writing the turn. Taking the receipt as
+  // delivery here reported a "continue" injected that never reached the
+  // resumed session (b5790d19, 2026-11-23). Inside the echo window it holds
+  // like a submit; once settled the caller reads the transcript and the old
+  // pane's receipt is released above, so the message is written again.
+  if (prior?.phase === "verified" && prior.generation !== generation && !settled && !(await isDelivered(identity.messageId))) {
+    throw new TmuxDeliveryUncertainError("the earlier write was verified in a pane that has since been replaced, and its echo window is still open");
   }
   return { journal, generation, prior, unacknowledged };
 }
