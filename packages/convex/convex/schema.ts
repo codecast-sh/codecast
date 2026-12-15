@@ -274,6 +274,8 @@ export default defineSchema({
     // their pull request merges ("merged"), or also when it closes unmerged
     // ("merged_or_closed"). Absent is off (prSessionClear.ts).
     clear_sessions_on_pr: v.optional(v.union(v.literal("merged"), v.literal("merged_or_closed"))),
+    // When the setting was switched on (kept while it stays on): a merge older than this is not one the person asked to clear on.
+    clear_sessions_on_pr_at: v.optional(v.number()),
     // Opt-in: after a settle with new assistant text, a cheap model may file
     // silent suggestions for asks buried under later turns. Absent is off.
     ask_observer_enabled: v.optional(v.boolean()),
@@ -507,6 +509,8 @@ export default defineSchema({
     .index("by_last_heartbeat", ["last_heartbeat"])
     // The Monday weekly card sweep reads only the people who turned it on.
     .index("by_weekly_card", ["weekly_card_enabled"])
+    // Whether anyone has clear-on-pr on at all: a pull request's end reads one row of it before anything else (prSessionClear).
+    .index("by_clear_sessions_on_pr", ["clear_sessions_on_pr"])
     // One phone, one account: storePushToken takes the token off any other user.
     .index("by_push_token", ["push_token"]),
 
@@ -1285,9 +1289,10 @@ export default defineSchema({
     // (inboxPlacement rowPinPredatesTurn).
     last_turn_at: v.optional(v.number()),
     // When a person last sent the session something that starts a turn, a bare
-    // "yes" included (lib/userSend.pinTurnKind; last_turn_origin skips those).
-    // A Ship run reads it to see a person take its subject over (cli
-    // workflow/subjectPark.ts).
+    // "yes" included (lib/userSend.pinTurnKind; last_turn_origin skips those),
+    // or answers the agent's own AskUserQuestion (lib/askAnswer; a machine's close is no answer). The time is the
+    // message's own transcript time, the agent machine's clock. A Ship run reads
+    // it to see a person take its subject over (cli workflow/subjectPark.ts).
     last_person_turn_at: v.optional(v.number()),
     tool_blocker: v.optional(v.object({ tool: v.string(), at: v.number() })), // setup only a person can do, open until the next turn opens (contracts openToolBlocker)
     is_subagent: v.optional(v.boolean()),
@@ -4327,7 +4332,9 @@ export default defineSchema({
     cleared_for: v.optional(v.number()),
   })
     .index("by_pull_request", ["pull_request_id"])
-    .index("by_conversation", ["conversation_id"]),
+    .index("by_conversation", ["conversation_id"])
+    // A session's unjudged committed links, newest first, with the observed ones that could crowd them out left aside (lib/prClearSettle).
+    .index("by_conversation_tier_cleared", ["conversation_id", "tier", "cleared_for"]),
 
   reviews: defineTable({
     pull_request_id: v.id("pull_requests"),

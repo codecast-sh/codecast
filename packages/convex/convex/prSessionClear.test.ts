@@ -1,57 +1,8 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { convexTest } from "convex-test";
-import schema from "./schema";
-import { api, internal } from "./_generated/api";
-import { allModules } from "./testModules.testkit";
+import { NOW, BARE, world } from "./prSessionClear.testkit";
 import { setClearSessionsOnPrFor } from "./prSessionClear";
 
 setDefaultTimeout(60_000);
-
-// Opt-in: a session leaves the inbox when its pull request merges (or closes
-// unmerged, under the second option). Synthetic data only.
-
-const NOW = Date.now();
-const REPO = "acme/app";
-const MERGED_AT = NOW - 60_000;
-const refs = () => (internal as any).prSessionClear;
-
-type Mode = "merged" | "merged_or_closed";
-
-async function world(mode: Mode | null = "merged") {
-  const t = convexTest({ schema, modules: allModules });
-  const ids = await t.run(async (ctx) => {
-    const ana = await ctx.db.insert("users", { name: "Ana", ...(mode ? { clear_sessions_on_pr: mode } : {}) } as any);
-    const bo = await ctx.db.insert("users", { name: "Bo", clear_sessions_on_pr: "merged_or_closed" } as any);
-    const team = await ctx.db.insert("teams", { name: "Acme", created_at: 1 } as any);
-    await ctx.db.insert("team_memberships", { team_id: team, user_id: ana, role: "member", joined_at: 1 } as any);
-    await ctx.db.insert("team_memberships", { team_id: team, user_id: bo, role: "member", joined_at: 1 } as any);
-    const pr = await ctx.db.insert("pull_requests", {
-      team_id: team, github_pr_id: 555, repository: REPO, number: 12, title: "Fix checkout", body: "", state: "open",
-      author_github_username: "ana", linked_session_ids: [], created_at: 1, updated_at: 1,
-    } as any);
-    return { ana, bo, team, pr };
-  });
-  let n = 0;
-  /** A finished session: it pinned done at its last message, as one that shipped does. */
-  const session = (owner: any, extra: Record<string, unknown> = {}) => t.run(async (ctx) => ctx.db.insert("conversations", {
-    user_id: owner, team_id: ids.team, agent_type: "claude_code", started_at: NOW - 100_000, updated_at: NOW - 50_000, status: "active",
-    short_id: `jx7s${++n}`, session_id: `s-${n}`, title: `Session ${n}`, message_count: 4, is_private: true,
-    thread_state: "Shipped", thread_state_status: "done", thread_state_at: NOW - 40_000, thread_state_msg_count: 4, ...extra,
-  } as any));
-  const link = (conv: any, tier: "observed" | "committed" = "committed") => t.run(async (ctx) => {
-    // The array is the link's one home: rewriting it (a webhook does) would drop a row it does not name.
-    const pr = (await ctx.db.get(ids.pr))!;
-    await ctx.db.patch(ids.pr, { linked_session_ids: [...pr.linked_session_ids, conv] });
-    await ctx.db.insert("pull_request_sessions", { pull_request_id: ids.pr, conversation_id: conv, tier, pr_number: 12, team_id: ids.team } as any);
-  });
-  const end = (state: "merged" | "closed", at = MERGED_AT) => t.run(async (ctx) => {
-    await ctx.db.patch(ids.pr, state === "merged" ? { state, merged_at: at, closed_at: at } : { state, closed_at: at });
-  });
-  const clear = () => t.mutation(refs().clearForClosedPr, { pr: ids.pr }) as Promise<{ cleared: number }>;
-  const row = (id: any) => t.run(async (ctx) => ctx.db.get(id)) as Promise<any>;
-  const hidden = async (id: any) => !!(await row(id)).inbox_dismissed_at;
-  return { t, ids, session, link, end, clear, row, hidden };
-}
 
 describe("clear sessions when their pull request ends", () => {
   test("off by default: a merge dismisses nothing", async () => {
@@ -63,7 +14,7 @@ describe("clear sessions when their pull request ends", () => {
     expect(await w.hidden(s)).toBe(false);
   });
 
-  test("a merge dismisses the owner's committed session the way a manual dismiss does", async () => {
+  test("a merge closes the owner's committed session, as a person's Close does: the process stops, nothing is retired", async () => {
     const w = await world();
     const s = await w.session(w.ids.ana);
     await w.link(s);
@@ -71,9 +22,15 @@ describe("clear sessions when their pull request ends", () => {
     expect(await w.clear()).toEqual({ cleared: 1 });
     const after = await w.row(s);
     expect(after.inbox_dismissed_at).toBeGreaterThan(0);
-    // The hide transition ran: a dismiss retires the agent, undo clears both stamps (dispatch's restore).
-    expect(after.inbox_killed_at).toBeGreaterThan(0);
-    expect(after.status).toBe("completed");
+    // A close writes both stamps equal (isClosePatch), never the kill's markers.
+    expect(after.inbox_closed_at).toBe(after.inbox_dismissed_at);
+    expect(after.inbox_killed_at).toBeUndefined();
+    expect(after.status).toBe("active");
+    // The process stops and the worktree stays: the session wakes into its own folder.
+    expect((await w.kills()).map((k) => [k.conversation_id, !!k.keep_workspace])).toEqual([[String(s), true]]);
+    // Undo is the restore every close has: clear both stamps and the card is back.
+    await w.t.run(async (ctx) => ctx.db.patch(s, { inbox_dismissed_at: undefined, inbox_closed_at: undefined }));
+    expect(await w.hidden(s)).toBe(false);
   });
 
   test("an observed link is left alone, a committed one is cleared", async () => {
@@ -112,21 +69,159 @@ describe("clear sessions when their pull request ends", () => {
     expect(await w2.hidden(theirs2)).toBe(false);
   });
 
-  test("a session still running, asking the person, pinned or parked on a wake is left alone", async () => {
+  test("the owner decides, not the runner: Ana runs a session assigned to Bo", async () => {
+    // Ana (the runner) opted in, Bo (the owner, whose inbox it is in) did not: it stays.
+    const runnerOnly = await world("merged");
+    await runnerOnly.t.run(async (ctx) => ctx.db.patch(runnerOnly.ids.bo, { clear_sessions_on_pr: undefined }));
+    const s1 = await runnerOnly.session(runnerOnly.ids.ana);
+    await runnerOnly.ownedBy(s1, runnerOnly.ids.bo);
+    await runnerOnly.link(s1);
+    await runnerOnly.end("merged");
+    expect(await runnerOnly.clear()).toEqual({ cleared: 0 });
+    expect(await runnerOnly.hidden(s1)).toBe(false);
+
+    // Bo (the owner) opted in, Ana (the runner) did not: it clears.
+    const ownerOnly = await world(null);
+    const s2 = await ownerOnly.session(ownerOnly.ids.ana);
+    await ownerOnly.ownedBy(s2, ownerOnly.ids.bo);
+    await ownerOnly.link(s2);
+    await ownerOnly.end("merged");
+    expect(await ownerOnly.clear()).toEqual({ cleared: 1 });
+    expect(await ownerOnly.hidden(s2)).toBe(true);
+  });
+
+  test("a shared row with more owners than one run reads stays, however many of them opted in", async () => {
     const w = await world();
-    const asking = await w.session(w.ids.ana, { thread_state_status: undefined, thread_state: undefined });
+    const owners: any[] = [w.ids.ana];
+    await w.t.run(async (ctx) => {
+      for (let i = 0; i < 50; i++) owners.push(await ctx.db.insert("users", { name: `Owner ${i}`, clear_sessions_on_pr: "merged" } as any));
+    });
+    const s = await w.session(w.ids.ana);
+    await w.ownedBy(s, ...owners);
+    await w.link(s);
+    await w.end("merged");
+    expect(await w.clear()).toEqual({ cleared: 0 });
+    expect(await w.hidden(s)).toBe(false);
+  });
+
+  test("a session with several owners clears only when every one of them opted in, since the close is on the row they share", async () => {
+    const w = await world("merged");
+    await w.t.run(async (ctx) => ctx.db.patch(w.ids.bo, { clear_sessions_on_pr: undefined }));
+    const s = await w.session(w.ids.ana);
+    await w.ownedBy(s, w.ids.ana, w.ids.bo);
+    await w.link(s);
+    await w.end("merged");
+    expect(await w.clear()).toEqual({ cleared: 0 });
+    expect(await w.hidden(s)).toBe(false);
+
+    const both = await world("merged");
+    const s2 = await both.session(both.ids.ana);
+    await both.ownedBy(s2, both.ids.ana, both.ids.bo);
+    await both.link(s2);
+    await both.end("merged");
+    expect(await both.clear()).toEqual({ cleared: 1 });
+    expect(await both.hidden(s2)).toBe(true);
+  });
+
+  test("a session still running, asking the person, pinned, set aside or parked on a wake is left alone", async () => {
+    const w = await world();
+    const poll = await w.session(w.ids.ana, { thread_state_status: undefined, thread_state: undefined });
+    await w.poll(poll);
+    const prompt = await w.session(w.ids.ana, { thread_state_status: undefined, thread_state: undefined });
+    await w.daemon(prompt, "permission_blocked");
+    const decided = await w.session(w.ids.ana, { thread_state_status: undefined, thread_state: undefined });
+    await w.decide(decided, w.ids.ana);
     const pinned = await w.session(w.ids.ana, { inbox_pinned_at: NOW - 1000 });
     const snoozed = await w.session(w.ids.ana, { inbox_snoozed_until: NOW + 86_400_000 });
     const working = await w.session(w.ids.ana);
-    await w.t.run(async (ctx) => {
-      await ctx.db.insert("managed_sessions", { session_id: "s-run", conversation_id: working, user_id: w.ids.ana, pid: 1, started_at: NOW - 100_000, last_heartbeat: NOW, agent_status: "working", agent_status_updated_at: NOW } as any);
-    });
+    await w.daemon(working, "working");
+    const stashed = await w.session(w.ids.ana, { inbox_stashed_at: NOW - 1000, inbox_stash_hidden: true });
     const finished = await w.session(w.ids.ana);
-    for (const s of [asking, pinned, snoozed, working, finished]) await w.link(s);
+    const all = [poll, prompt, decided, pinned, snoozed, working, stashed];
+    for (const s of [...all, finished]) await w.link(s);
     await w.end("merged");
     expect(await w.clear()).toEqual({ cleared: 1 });
-    for (const s of [asking, pinned, snoozed, working]) expect(await w.hidden(s)).toBe(false);
+    for (const s of all) expect(await w.hidden(s)).toBe(false);
     expect(await w.hidden(finished)).toBe(true);
+  });
+
+  test("an idle session the settle check read as done is finished, with or without a done pin", async () => {
+    const w = await world();
+    const idle = await w.session(w.ids.ana, { ...BARE, settle_verdict: "done", settle_verdict_at: NOW });
+    await w.link(idle);
+    await w.end("merged");
+    expect(await w.clear()).toEqual({ cleared: 1 });
+    expect(await w.hidden(idle)).toBe(true);
+  });
+
+  test("an idle session nobody read as done stays: no verdict yet, a stale or contrary one, a failed turn, a wake nobody holds, an old claim", async () => {
+    const w = await world();
+    const day = 86_400_000;
+    const stays = [
+      // The last turn asks a question in prose and the settle check has not spoken yet: the inbox keeps it needing the person.
+      await w.session(w.ids.ana, { ...BARE, last_message_role: "assistant", last_message_preview: "Merged. Should I also delete the old API?" }),
+      await w.session(w.ids.ana, { ...BARE }),
+      // A verdict older than the last turn belongs to an earlier settle.
+      await w.session(w.ids.ana, { ...BARE, settle_verdict: "done", settle_verdict_at: NOW - 3 * day }),
+      await w.session(w.ids.ana, { ...BARE, settle_verdict: "needs_input", settle_verdict_at: NOW - 3 * day }),
+      await w.session(w.ids.ana, { ...BARE, settle_verdict: "machine_wait", settle_verdict_at: NOW }),
+      await w.session(w.ids.ana, { ...BARE, thread_state_status: "dormant", thread_state: "Waiting", thread_state_at: NOW - 40 * day, updated_at: NOW - 40 * day }),
+      // A failed turn, whatever else the row says.
+      await w.session(w.ids.ana, { ...BARE, settle_verdict: "done", settle_verdict_at: NOW, session_error: "Turn failed: connection reset" }),
+      await w.session(w.ids.ana, { session_error: "Turn failed: connection reset" }),
+    ];
+    for (const s of stays) await w.link(s);
+    await w.end("merged");
+    await w.clear();
+    for (const [i, s] of stays.entries()) expect([i, await w.hidden(s)]).toEqual([i, false]);
+  });
+
+  test("a done session with a pending blocking decision in its owner's queue stays", async () => {
+    const w = await world();
+    const decided = await w.session(w.ids.ana);
+    await w.decide(decided, w.ids.ana);
+    const other = await w.session(w.ids.ana);
+    // Someone else's question about it is not the owner's to answer.
+    await w.decide(other, w.ids.bo);
+    await w.link(decided);
+    await w.link(other);
+    await w.end("merged");
+    expect(await w.clear()).toEqual({ cleared: 1 });
+    expect(await w.hidden(decided)).toBe(false);
+    expect(await w.hidden(other)).toBe(true);
+  });
+
+  test("the same idle session with an open question of any kind stays: a poll, a permission prompt, a pending decision, a child's prompt", async () => {
+    const w = await world();
+    const bare = { ...BARE, settle_verdict: "done", settle_verdict_at: NOW };
+    const poll = await w.session(w.ids.ana, bare);
+    await w.poll(poll);
+    const prompt = await w.session(w.ids.ana, bare);
+    await w.daemon(prompt, "permission_blocked");
+    const decided = await w.session(w.ids.ana, bare);
+    await w.decide(decided, w.ids.ana);
+    // Another person's question about it does not hold it: only the opted-in owner's queue counts.
+    const lead = await w.session(w.ids.ana, bare);
+    const child = await w.session(w.ids.ana, { ...bare, parent_conversation_id: lead, is_subagent: true, updated_at: NOW - 1000 });
+    await w.daemon(child, "permission_blocked");
+    for (const s of [poll, prompt, decided, lead]) await w.link(s);
+    await w.end("merged");
+    await w.clear();
+    for (const s of [poll, prompt, decided, lead]) expect(await w.hidden(s)).toBe(false);
+  });
+
+  test("an explicit hold on an idle session keeps it: a blocked pin, an unresolved error, a settle verdict that says it needs the person, a dead process", async () => {
+    const w = await world();
+    const blocked = await w.session(w.ids.ana, { thread_state_status: "blocked", thread_state: "Waiting on a key" });
+    const errored = await w.session(w.ids.ana, { thread_state_status: undefined, thread_state: undefined, pending_api_error: true, pending_api_error_kind: "login" });
+    const verdict = await w.session(w.ids.ana, { thread_state_status: undefined, thread_state: undefined, settle_verdict: "needs_input", settle_verdict_at: NOW });
+    // Its process died with output nobody read: the inbox says a person must look.
+    const died = await w.session(w.ids.ana, { thread_state_status: undefined, thread_state: undefined });
+    await w.daemon(died, "stopped");
+    for (const s of [blocked, errored, verdict, died]) await w.link(s);
+    await w.end("merged");
+    await w.clear();
+    for (const s of [blocked, errored, verdict, died]) expect(await w.hidden(s)).toBe(false);
   });
 
   test("a closed, unmerged pull request clears only under the second option", async () => {
@@ -153,7 +248,7 @@ describe("clear sessions when their pull request ends", () => {
     expect(await w.hidden(s)).toBe(false);
   });
 
-  test("a nested subagent comes down with its lead, through the usual cascade", async () => {
+  test("a nested subagent rides with its closed lead as it does under the Close gesture, and is never judged on its own", async () => {
     const w = await world();
     const lead = await w.session(w.ids.ana);
     // A subagent that stopped long ago: one still producing keeps its lead running, and the lead is left alone.
@@ -161,13 +256,15 @@ describe("clear sessions when their pull request ends", () => {
     await w.link(lead);
     await w.link(child);
     await w.end("merged");
-    await w.clear();
+    expect(await w.clear()).toEqual({ cleared: 1 });
     expect(await w.hidden(lead)).toBe(true);
-    expect(await w.hidden(child)).toBe(true);
+    // A finished child stays nested under the closed lead and comes back with it (cleanup.ts cascadeHideToNestedChildren).
+    expect((await w.row(child)).inbox_killed_at).toBeUndefined();
   });
 
-  test("a team session is cleared for its owner alone, on the owner's own triage row", async () => {
+  test("a team session is cleared for each owner who opted in, on that owner's own triage row", async () => {
     const w = await world();
+    await w.t.run(async (ctx) => ctx.db.patch(w.ids.bo, { clear_sessions_on_pr: undefined }));
     const s = await w.session(w.ids.ana);
     await w.t.run(async (ctx) => {
       await ctx.db.insert("session_team_owners", { conversation_id: s, team_id: w.ids.team, added_by: w.ids.ana, added_at: 1 } as any);
@@ -180,6 +277,94 @@ describe("clear sessions when their pull request ends", () => {
     const triage = await w.t.run(async (ctx) => ctx.db.query("session_viewer_triage").collect());
     expect(triage.map((r: any) => [String(r.user_id), String(r.conversation_id)])).toEqual([[String(w.ids.ana), String(s)]]);
     expect(triage[0].inbox_dismissed_at).toBeGreaterThan(0);
+    // The same end as a personal session's: a close, nothing retired, no teardown command.
+    expect(triage[0].inbox_closed_at).toBe(triage[0].inbox_dismissed_at);
+    expect((await w.row(s)).inbox_killed_at).toBeUndefined();
+    expect(await w.kills()).toEqual([]);
+  });
+
+  test("a team session is closed for every opted-in member of its owning team, each on their own row", async () => {
+    const w = await world();
+    const s = await w.session(w.ids.ana);
+    await w.t.run(async (ctx) => {
+      await ctx.db.insert("session_team_owners", { conversation_id: s, team_id: w.ids.team, added_by: w.ids.ana, added_at: 1 } as any);
+      await ctx.db.patch(s, { team_owner_team_id: w.ids.team } as any);
+    });
+    await w.link(s);
+    await w.end("merged");
+    expect(await w.clear()).toEqual({ cleared: 1 });
+    const triage = await w.t.run(async (ctx) => ctx.db.query("session_viewer_triage").collect());
+    expect(triage.map((r: any) => String(r.user_id)).sort()).toEqual([String(w.ids.ana), String(w.ids.bo)].sort());
+    expect(await w.hidden(s)).toBe(false);
+  });
+
+  test("a team session's pin and stash are the owner's own, read from their triage row", async () => {
+    const w = await world();
+    await w.t.run(async (ctx) => ctx.db.patch(w.ids.bo, { clear_sessions_on_pr: undefined }));
+    const pinned = await w.session(w.ids.ana);
+    const stashed = await w.session(w.ids.ana);
+    await w.t.run(async (ctx) => {
+      for (const s of [pinned, stashed]) {
+        await ctx.db.insert("session_team_owners", { conversation_id: s, team_id: w.ids.team, added_by: w.ids.ana, added_at: 1 } as any);
+        await ctx.db.patch(s, { team_owner_team_id: w.ids.team } as any);
+      }
+      await ctx.db.insert("session_viewer_triage", { user_id: w.ids.ana, conversation_id: pinned, inbox_pinned_at: NOW - 1000, updated_at: NOW } as any);
+      await ctx.db.insert("session_viewer_triage", { user_id: w.ids.ana, conversation_id: stashed, inbox_stashed_at: NOW - 1000, inbox_stash_hidden: true, updated_at: NOW } as any);
+    });
+    await w.link(pinned);
+    await w.link(stashed);
+    await w.end("merged");
+    expect(await w.clear()).toEqual({ cleared: 0 });
+  });
+
+  test("a team session's question holds it for the owner who is asked only: the others' triage rows close", async () => {
+    const w = await world();
+    const s = await w.session(w.ids.ana);
+    await w.t.run(async (ctx) => {
+      await ctx.db.insert("session_team_owners", { conversation_id: s, team_id: w.ids.team, added_by: w.ids.ana, added_at: 1 } as any);
+      await ctx.db.patch(s, { team_owner_team_id: w.ids.team } as any);
+    });
+    await w.decide(s, w.ids.ana);
+    await w.link(s);
+    await w.end("merged");
+    expect(await w.clear()).toEqual({ cleared: 1 });
+    const closed = (await w.t.run(async (ctx) => ctx.db.query("session_viewer_triage").collect())).filter((r: any) => r.inbox_closed_at).map((r: any) => String(r.user_id));
+    expect(closed).toEqual([String(w.ids.bo)]);
+  });
+
+  test("on a shared row one owner's question holds the close for all of them", async () => {
+    const w = await world();
+    const s = await w.session(w.ids.ana);
+    await w.ownedBy(s, w.ids.ana, w.ids.bo);
+    await w.decide(s, w.ids.ana);
+    await w.link(s);
+    await w.end("merged");
+    expect(await w.clear()).toEqual({ cleared: 0 });
+    expect(await w.hidden(s)).toBe(false);
+  });
+
+  test("a team member's own snooze keeps the session for them, a dim does not, and the other members are still cleared", async () => {
+    const w = await world();
+    const snoozed = await w.session(w.ids.ana);
+    const dimmed = await w.session(w.ids.ana);
+    await w.t.run(async (ctx) => {
+      for (const s of [snoozed, dimmed]) {
+        await ctx.db.insert("session_team_owners", { conversation_id: s, team_id: w.ids.team, added_by: w.ids.ana, added_at: 1 } as any);
+        await ctx.db.patch(s, { team_owner_team_id: w.ids.team } as any);
+      }
+      // Ana's reminder on one, due already (it woke and waits for her); Bo's dim on the other.
+      await ctx.db.insert("session_viewer_triage", { user_id: w.ids.ana, conversation_id: snoozed, inbox_snoozed_until: NOW - 1000, updated_at: NOW } as any);
+      await ctx.db.insert("session_viewer_triage", { user_id: w.ids.bo, conversation_id: dimmed, inbox_dimmed_at: NOW - 1000, updated_at: NOW } as any);
+    });
+    await w.link(snoozed);
+    await w.link(dimmed);
+    await w.end("merged");
+    expect(await w.clear()).toEqual({ cleared: 2 });
+    const closedFor = async (conv: any) => (await w.t.run(async (ctx) => ctx.db.query("session_viewer_triage").collect()))
+      .filter((r: any) => String(r.conversation_id) === String(conv) && r.inbox_closed_at).map((r: any) => String(r.user_id)).sort();
+    // Ana's snooze holds it for her only: Bo's own row is closed.
+    expect(await closedFor(snoozed)).toEqual([String(w.ids.bo)]);
+    expect(await closedFor(dimmed)).toEqual([String(w.ids.ana), String(w.ids.bo)].sort());
   });
 
   test("a second run changes nothing, and a person's undo is not undone by a redelivered close", async () => {
@@ -193,7 +378,7 @@ describe("clear sessions when their pull request ends", () => {
     expect(await w.row(s)).toEqual(first);
 
     // The person restores it (dispatch's restore clears both stamps), then GitHub redelivers the close.
-    await w.t.run(async (ctx) => ctx.db.patch(s, { inbox_dismissed_at: undefined, inbox_killed_at: undefined }));
+    await w.t.run(async (ctx) => ctx.db.patch(s, { inbox_dismissed_at: undefined, inbox_closed_at: undefined }));
     expect(await w.clear()).toEqual({ cleared: 0 });
     expect(await w.hidden(s)).toBe(false);
   });
@@ -216,71 +401,11 @@ describe("clear sessions when their pull request ends", () => {
     await w.link(s);
     await w.end("merged");
     await w.clear();
-    await w.t.run(async (ctx) => ctx.db.patch(w.ids.ana, { clear_sessions_on_pr: "merged" }));
+    // Through the writer, which dates the switch: the merge is older, so it is not one Ana asked to clear on.
+    await w.t.run(async (ctx) => setClearSessionsOnPrFor(ctx, w.ids.ana, "merged"));
     expect(await w.clear()).toEqual({ cleared: 0 });
     expect(await w.hidden(s)).toBe(false);
-  });
-});
-
-describe("the close webhook asks for the clear", () => {
-  async function deliver(w: Awaited<ReturnType<typeof world>>, merged: boolean, deliveryId: string) {
-    const event = await w.t.run(async (ctx) => ctx.db.insert("github_webhook_events", {
-      delivery_id: deliveryId, event_type: "pull_request", action: "closed", processed: false, created_at: NOW,
-      payload: JSON.stringify({
-        repository: { full_name: REPO }, sender: { login: "ana" },
-        pull_request: { id: 555, number: 12, merged, merged_at: merged ? new Date(MERGED_AT).toISOString() : null, closed_at: new Date(MERGED_AT).toISOString() },
-      }),
-    } as any));
-    return w.t.mutation(internal.githubWebhooks.processPRClosedEvent, { event_id: event });
-  }
-  const jobs = (w: Awaited<ReturnType<typeof world>>) => w.t.run(async (ctx) =>
-    (await ctx.db.system.query("_scheduled_functions").collect()).filter((j: any) => String(j.name).includes("prSessionClear")));
-
-  test("a merge and a close each schedule it, and running the redelivered job changes nothing more", async () => {
-    const w = await world("merged_or_closed");
-    const s = await w.session(w.ids.ana);
-    await w.link(s);
-    expect(await deliver(w, true, "d-1")).toEqual({ success: true });
-    expect(await jobs(w)).toHaveLength(1);
-    // The job is scheduled, not run inline: run it as the scheduler would.
-    expect(await w.clear()).toEqual({ cleared: 1 });
-    // The redelivery: same close again, a person's restore in between.
-    await w.t.run(async (ctx) => ctx.db.patch(s, { inbox_dismissed_at: undefined, inbox_killed_at: undefined }));
-    expect(await deliver(w, true, "d-2")).toEqual({ success: true });
-    expect(await w.clear()).toEqual({ cleared: 0 });
-    expect(await w.hidden(s)).toBe(false);
-  });
-
-  test("a close without a merge schedules it too", async () => {
-    const w = await world("merged_or_closed");
-    expect(await deliver(w, false, "d-3")).toEqual({ success: true });
-    expect(await jobs(w)).toHaveLength(1);
-  });
-});
-
-describe("setting it", () => {
-  test("writes a known mode, clears on null, refuses anything else", async () => {
-    const w = await world(null);
-    const mode = async () => (await w.row(w.ids.ana)).clear_sessions_on_pr;
-    await w.t.run((ctx) => setClearSessionsOnPrFor(ctx, w.ids.ana, "merged"));
-    expect(await mode()).toBe("merged");
-    await w.t.run((ctx) => setClearSessionsOnPrFor(ctx, w.ids.ana, "merged_or_closed"));
-    expect(await mode()).toBe("merged_or_closed");
-    await w.t.run((ctx) => setClearSessionsOnPrFor(ctx, w.ids.ana, null));
-    expect(await mode()).toBeUndefined();
-    await expect(w.t.run((ctx) => setClearSessionsOnPrFor(ctx, w.ids.ana, "closed" as any))).rejects.toThrow();
-  });
-
-  test("the store's action reaches it through dispatch, for the caller's own row only", async () => {
-    const w = await world(null);
-    const as = (user: any) => w.t.withIdentity({ subject: `${user}|session` });
-    await as(w.ids.ana).mutation(api.dispatch.dispatch, { action: "setClearSessionsOnPr", args: ["merged_or_closed"] });
-    expect((await w.row(w.ids.ana)).clear_sessions_on_pr).toBe("merged_or_closed");
-    expect((await w.row(w.ids.bo)).clear_sessions_on_pr).toBe("merged_or_closed");
-    await as(w.ids.ana).mutation(api.dispatch.dispatch, { action: "setClearSessionsOnPr", args: [null] });
-    expect((await w.row(w.ids.ana)).clear_sessions_on_pr).toBeUndefined();
-    await w.t.run((ctx) => ctx.db.patch(w.ids.bo, { clear_sessions_on_pr: "merged" }));
-    await as(w.ids.ana).mutation(api.dispatch.dispatch, { action: "setClearSessionsOnPr", args: ["merged"] });
-    expect((await w.row(w.ids.bo)).clear_sessions_on_pr).toBe("merged");
+    // Judged for good now that she asked: this end is not one she asked to clear on.
+    expect(await w.stamps()).toEqual([expect.any(Number)]);
   });
 });

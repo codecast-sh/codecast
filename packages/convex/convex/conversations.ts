@@ -1,5 +1,6 @@
 import { refuseSeatKill } from "./lib/seatKill";
 import { hasDeliverableMessage } from "./lib/closeAside";
+import { scheduleClearOnSettle } from "./lib/prClearSettle";
 import { parkedNow } from "./lib/decisionRing";
 import { sanitizeConvexObjectKeys } from "./lib/convexFieldNames";
 import { noteWriteCause } from "./lifecycleEvents";
@@ -10606,7 +10607,7 @@ export async function buildAskingParents(
   childrenByParent: Map<string, any[]>,
   maps: Pick<InboxSessionMaps, "liveConvIds" | "agentStatusMap" | "openTasksMap"> & Partial<Pick<InboxSessionMaps, "lastHeartbeatMap">>,
   now: number,
-  alreadyAsking?: ReadonlySet<string>,
+  alreadyAsking?: Pick<ReadonlySet<string>, "has">,
   // Whether a child is still in the pool at instant t (default: always). A
   // child the scan did not return joins the pool only while it is live
   // (hydrateLivePool), so its ask leaves with its heartbeat.
@@ -10982,13 +10983,14 @@ export async function classifyNamedWorkState(
   ctx: any,
   conv: any,
   now: number,
-): Promise<{ state: WorkState; since: number; agentStatus: string | null }> {
+  decisionIds?: ReadonlyArray<Pick<ReadonlySet<string>, "has">>, // one set of pending decisions per person whose queue counts: `asks` answers per person
+): Promise<{ state: WorkState; since: number; agentStatus: string | null; asks: boolean[] }> {
   const { maps, children } = await buildNamedSessionMaps(ctx, conv.user_id, [conv], now);
   const reads = await readLivenessRowInputs(ctx, conv, maps, now);
   const cid = conv._id.toString();
-  const producingUntil = producingUntilOf(groupPoolChildren(children).get(cid) ?? [], maps);
-  const { lv, placement } = placeLivenessRowAt(conv, maps, reads, producingUntil, (lv) => ownAsk(lv, conv), now);
-  return { state: placement.work_state, since: maps.agentStatusUpdatedAtMap.get(cid) ?? conv.updated_at, agentStatus: placementStatusOf(conv, lv, now) };
+  const kids = groupPoolChildren(children), producingUntil = producingUntilOf(kids.get(cid) ?? [], maps);
+  const { lv, asking, placement } = placeLivenessRowAt(conv, maps, reads, producingUntil, (lv) => ownAsk(lv, conv), now);
+  return { state: placement.work_state, since: maps.agentStatusUpdatedAtMap.get(cid) ?? conv.updated_at, agentStatus: placementStatusOf(conv, lv, now), asks: await Promise.all((decisionIds ?? []).map(async (ids) => rowAsks(conv, asking, ids.has(cid), (await buildAskingParents(ctx, kids, maps, now, ids)).asking.has(cid)))) };
 }
 
 // The reads for one row: the un-backfilled last-role fallback and the AUQ
@@ -12528,6 +12530,7 @@ export async function performSetThreadState(
   const back = pinHideFields(conv, status, returnsOnDone);
   if (back) await ctx.db.patch(conv._id, back);
   const viewersBack = !conv.inbox_killed_at && await resurfaceViewerTriageOnPin(ctx, conv, status, returnsOnDone);
+  if (status === "done") await scheduleClearOnSettle(ctx, conv._id);
   const resurfaced = !!back || viewersBack;
   // The pin is the strip's title, and a blocked / done declaration can move
   // the row between Lock Screen statuses: those refresh at once, a reworded
