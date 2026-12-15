@@ -20,6 +20,7 @@
 // they would live. Calls go on codecast's own key. Internal, so staff run it
 // (packages/convex/run.sh).
 
+import { isOpenPriority } from "@codecast/shared/contracts/priorities";
 import { v } from "convex/values";
 import { internalAction, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
@@ -200,7 +201,7 @@ export const evalClassify = internalAction({
         if (!inherited) {
           for (const ask of s.asks) {
             if (asks.length && choice !== "new") break;
-            const priorities = classifierPriorities(state.priorities.filter((p) => p.status === "active"), tasks);
+            const priorities = classifierPriorities(state.priorities.filter(isOpenPriority), tasks);
             const reply = await classifyOnce(ctx, { person: read.input.person, priorities, session: ask.session }, args.workspace, false, args.model);
             result.cost_usd += reply.cost_usd;
             choice = reply.choice;
