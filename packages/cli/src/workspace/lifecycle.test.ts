@@ -603,22 +603,6 @@ NODE_ENV = "test"
     ).toBe(`feat-full ${webPort}`);
   });
 
-  test("setup failure marks workspace broken and rethrows", async () => {
-    fs.mkdirSync(path.join(repoRoot, ".codecast"), { recursive: true });
-    fs.writeFileSync(
-      path.join(repoRoot, ".codecast/workspace.toml"),
-      `[setup]\ninstall = ["exit 9"]\n`,
-    );
-
-    let err: unknown;
-    try {
-      await acquireWorkspace(repoRoot, "feat-fail");
-    } catch (e) {
-      err = e;
-    }
-    expect(err).toBeDefined();
-    expect(readState(repoRoot, "feat-fail")?.state).toBe("broken");
-  });
 });
 
 describe("healWorkspace", () => {

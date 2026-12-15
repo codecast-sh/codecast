@@ -1,6 +1,10 @@
 // Who and what a `cast flow run` is about (flows.md FL4): the session behind it and the one it tells about its
 // spawner, the task a session is bound to, and the change a run on a task named alone works on.
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { createHash } from "node:crypto";
 import { spawnSync } from "./proc.js";
+import { defaultConfigDir } from "./config/configDir.js";
 import type { FlowDeps } from "./flowCommand.js";
 
 /** A session's inbox row, from any ref to it (its codecast id, short id or agent session id); null when unreadable. */
@@ -68,3 +72,35 @@ export async function boundOpenTask(agentSession: string | undefined, deps: Pick
   const row = await deps.cliPost("/cli/work/get", { short_id: bound }).catch(() => null);
   return row && row.status !== "done" && row.status !== "dropped" ? bound : undefined;
 }
+
+/**
+ * The task a `cast flow run` made for a change whose start then failed (its worktree could not be made, its run did
+ * not start), kept on this machine by the change's subject, so the retry runs on that task rather than filing another:
+ * one busy night left four empty copies of one change's task (ct-111636). The same task also names the same branch
+ * and worktree, so the retry takes over what the failed start left. Forgotten once a run starts.
+ */
+export const pendingStart = {
+  file(top: string, flow: string, subject: string): string {
+    const key = createHash("sha256").update(JSON.stringify([top, flow, subject])).digest("hex").slice(0, 32);
+    return path.join(defaultConfigDir(), "flow-starts", `${key}.json`);
+  },
+  remember(file: string, task: string): void {
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ task, at: new Date().toISOString() }));
+    } catch {}
+  },
+  forget(file: string): void {
+    try { fs.rmSync(file, { force: true }); } catch {}
+  },
+  /** The task an earlier failed start made, while it is still open. */
+  async open(file: string, deps: Pick<FlowDeps, "cliPost">): Promise<string | undefined> {
+    let task: string | undefined;
+    try { task = JSON.parse(fs.readFileSync(file, "utf8")).task; } catch { return undefined; }
+    if (typeof task !== "string" || !task) return undefined;
+    const row = await deps.cliPost("/cli/work/get", { short_id: task }).catch(() => null);
+    if (row && row.status !== "done" && row.status !== "dropped") return task;
+    pendingStart.forget(file);
+    return undefined;
+  },
+};
