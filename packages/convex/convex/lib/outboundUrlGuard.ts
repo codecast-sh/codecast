@@ -20,11 +20,15 @@
 // whose messages carry no URL path, query, header or credential, and one seam
 // (PrivateHostPolicy) through which a deployment admits named private hosts.
 //
+// Codecast's own hosts are refused by name. A listed range that holds the
+// backend's own address therefore admits any name that points at it: list the
+// narrowest range the tracker needs, never a block that includes the backend.
+//
 // A leaf module with no Convex imports.
 
-import { dohResolver, internalHostRefusal, type FetchLike, type Resolver } from "./guardedFetch";
-import { internalAddressRefusal, isIpLiteral } from "@codecast/shared/contracts/internalHost";
-import { operatorPrivateHostPolicy } from "./privateHostAllowlist";
+import { dohResolver, internalHostRefusal, loopbackNameRefusal, ownHostRefusal, type FetchLike, type Resolver } from "./guardedFetch";
+import { internalAddressRefusal, internalNameRefusal, isCloudMetadataAddress, isIpLiteral } from "@codecast/shared/contracts/internalHost";
+import { operatorPrivateHostPolicy, reachesOwnMachine } from "./privateHostAllowlist";
 
 /** A base URL longer than this is a paste accident, not an address. */
 const MAX_BASE_URL_CHARS = 512;
@@ -37,6 +41,14 @@ const REQUEST_TIMEOUT_MS = 15_000;
  */
 export interface PrivateHostPolicy {
   allows(host: string, address?: string): boolean;
+  /**
+   * Whether the policy can admit a name by the address it resolves to (it lists
+   * an address or a range). False means only the names it lists get through, so
+   * an internal-looking name that is not listed is refused by name, with no
+   * lookup: a user's typed `jira.corp` is not sent to a public resolver to learn
+   * what the answer could never change. Unset counts as true.
+   */
+  admitsResolved?: boolean;
 }
 
 /** A request this guard refused or could not make. Its message is safe to store and show: it names a host at most. */
@@ -94,12 +106,41 @@ export async function outboundUrlRefusal(raw: string, opts: OutboundGuardOptions
   }
   if (url.protocol !== "https:") return "only https is allowed";
   const host = hostOf(url);
+  // One trailing dot is the same name. An empty label left after it (`a..b`, a
+  // second trailing dot) is no name the checks below can judge, whatever is listed.
+  if (!isIpLiteral(host) && host.split(".").some((label) => label === "")) return `${host} is not a valid host name`;
+
+  // The machine's own loopback names are refused by name before any lookup and
+  // whatever is listed: the runtime resolves them locally, so what public DNS
+  // says about them proves nothing, and the name has no business going to it.
+  const loopback = loopbackNameRefusal(host);
+  if (loopback) return loopback;
 
   // A listed name or a literal inside a listed range is the operator's word. An
-  // internal name cannot be resolved by the public resolvers used below anyway.
-  if (policy.allows(host)) return null;
+  // internal name cannot be resolved by the public resolvers used below anyway,
+  // so a listed name is not required to resolve. A listed name that could have a
+  // public record is asked about anyway: if a resolver answers with a cloud
+  // credential endpoint it is refused, since a listing names a tracker and not
+  // the machine's own metadata service. A listed name that looks internal
+  // (`kaneo.lan`, a single label) is never sent to a public resolver: those can
+  // never answer for it, and the name is the operator's private business.
+  if (policy.allows(host)) {
+    if (isIpLiteral(host) || internalNameRefusal(host) !== null) return null;
+    const answers = await (opts.resolve ?? dohResolver())(host).catch(() => null);
+    if (answers?.some(isCloudMetadataAddress)) return `${host} resolves to a cloud metadata or link-local address`;
+    // Nor may it point at the backend's own machine: the same test that keeps
+    // loopback and `::` out of the list keeps them out of a listed name's answer.
+    return answers?.some(reachesOwnMachine) ? `${host} resolves to the backend's own machine` : null;
+  }
   const literal = internalHostRefusal(url.href);
-  if (literal) return literal;
+  // A name that only LOOKS internal (`tracker.internal`, a single label) is not
+  // refused on its looks alone once the operator lists an address or a range:
+  // the decision then rests on what it resolves to, below. With none listed
+  // (`admitsResolved` false) it is refused here as before. An address, a
+  // numeric form or codecast's own host is refused here, whatever it resolves to.
+  const looksInternal =
+    !!literal && !isIpLiteral(host) && internalNameRefusal(host) !== null && ownHostRefusal(host) === null && policy.admitsResolved !== false;
+  if (literal && !looksInternal) return literal;
   if (isIpLiteral(host)) return null;
 
   const resolve = opts.resolve ?? dohResolver();
@@ -108,6 +149,9 @@ export async function outboundUrlRefusal(raw: string, opts: OutboundGuardOptions
   if (!addrs.length) return `${host} does not resolve`;
   for (const addr of addrs) {
     const refused = internalAddressRefusal(addr);
+    // Such a name needs every address it resolves to listed, a public one included:
+    // a public answer for an internal-looking name is not what an operator listed.
+    if (looksInternal && !policy.allows(host, addr)) return refused ? `${host} resolves to ${refused}` : literal;
     if (refused && !policy.allows(host, addr)) return `${host} resolves to ${refused}`;
   }
   return null;
