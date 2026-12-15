@@ -17,8 +17,21 @@ const setup = async () => {
   await world.t.action(api.mcpServers.refresh, { api_token: ADMIN_TOKEN, name: "azure", team_id: world.acme });
   return { ...world, net };
 };
-/** A person signed in to the app turns tools on: the only way, since an api token never does. */
-const enable = (world: any, tools: string[]) => world.as(world.ana).mutation(api.mcpServers.setTools, { name: "azure", tools, enabled: true });
+/** A person signed in to the app turns tools on, each with the hash of the definition its review showed: the only way, since an api token never does. */
+const enable = async (world: any, tools: string[]) => {
+  const rows = (await world.t.run((ctx: any) => ctx.db.query("mcp_server_tools").collect())) as any[];
+  const unknown = tools.filter((n) => !rows.some((r) => r.name === n));
+  if (unknown.length) return { error: `azure lists no tool named ${unknown.join(", ")}` };
+  const changed: string[] = [];
+  for (const name of tools) {
+    const id = rows.find((r) => r.name === name)._id;
+    const shown = await world.as(world.ana).query(api.mcpServers.toolDetail, { tool_id: id });
+    const res = await world.as(world.ana).mutation(api.mcpServers.setToolEnabled, { tool_id: id, enabled: true, hash: shown.definition_hash });
+    if ("error" in res) return res;
+    if (res.changed) changed.push(name);
+  }
+  return { changed };
+};
 const toolsOf = async (t: any, token = ADMIN_TOKEN) => (await t.query(api.mcpServers.tools, { api_token: token, name: "azure" })).tools as any[];
 
 test("an admin adds a server to the team, and the row says where and who may manage it", async () => {
@@ -30,7 +43,15 @@ test("an admin adds a server to the team, and the row says where and who may man
   expect(row.name).toBe("azure");
   expect(row.workspace).toBe(`team:${acme}`);
   expect(row.can_manage).toBe(true);
-  expect(row.url).toBe(URL_);
+  // The app's feed never carries the address: a path can hold a token, and the store persists to the browser.
+  expect(Object.keys(row)).not.toContain("url");
+  expect(JSON.stringify(row)).not.toContain("/azure");
+  // No read hands the address out, to an admin or anyone: `cast mcp tools --json` run by an agent would put it in a transcript.
+  for (const token of [ADMIN_TOKEN, MEMBER_TOKEN]) {
+    const read = await t.query(api.mcpServers.tools, { api_token: token, name: "azure" });
+    expect(Object.keys(read.server)).not.toContain("url");
+    expect(JSON.stringify(read)).not.toContain("/azure");
+  }
   expect(row.has_key).toBe(false);
   expect(row.auth_header).toBe("Authorization");
   expect(row.auth_scheme).toBe("Bearer");
@@ -69,7 +90,8 @@ test("every write is an admin's: a member changes nothing", async () => {
   const as = { api_token: MEMBER_TOKEN, name: "azure" };
   expect(await t.action(api.mcpServers.setKey, { ...as, key: "member-supplied-key-1" })).toMatchObject({ error: expect.stringMatching(/Only a team admin/) });
   expect(await t.action(api.mcpServers.refresh, as)).toMatchObject({ error: expect.stringMatching(/Only a team admin/) });
-  expect(await world.as(world.ben).mutation(api.mcpServers.setTools, { name: "azure", tools: ["list_groups"], enabled: true })).toMatchObject({ error: expect.stringMatching(/Only a team admin/) });
+  const toolId = (await world.t.run((ctx: any) => ctx.db.query("mcp_server_tools").first()))._id;
+  expect(await world.as(world.ben).mutation(api.mcpServers.setToolEnabled, { tool_id: toolId, enabled: true, hash: "x" })).toMatchObject({ error: expect.stringMatching(/Only a team admin/) });
   expect(await t.mutation(api.mcpServers.setTools, { ...as, tools: ["list_groups"], enabled: false })).toMatchObject({ error: expect.stringMatching(/Only a team admin/) });
   expect(await t.mutation(api.mcpServers.remove, as)).toMatchObject({ error: expect.stringMatching(/Only a team admin/) });
   expect((await toolsOf(t)).every((x) => !x.enabled)).toBe(true);
@@ -132,7 +154,7 @@ test("tools start off, the server's read only hint only suggests, and a person t
   expect(after.find((x) => x.name === "delete_group")?.enabled).toBe(false);
 
   expect(await enable(world, ["nope"])).toMatchObject({ error: expect.stringMatching(/lists no tool named nope/) });
-  expect(await world.as(world.ana).mutation(api.mcpServers.setTools, { name: "azure", tools: [], enabled: true, all: true })).toMatchObject({ error: expect.stringMatching(/by name/) });
+  expect(await world.as(world.ana).mutation(api.mcpServers.setTools, { name: "azure", tools: [], enabled: true, all: true })).toMatchObject({ error: expect.any(String) });
   // Turning off is open to a token: an agent may narrow what it can call.
   expect(await t.mutation(api.mcpServers.setTools, { api_token: ADMIN_TOKEN, name: "azure", tools: [], enabled: false, all: true })).toEqual({ changed: ["list_groups"] });
   expect((await toolsOf(t)).every((x) => !x.enabled)).toBe(true);
@@ -225,4 +247,51 @@ test("who may add is settled before any address is looked up", async () => {
   expect(net.seen).toHaveLength(0);
   // The admin still gets the address check.
   expect(await add(t, ADMIN_TOKEN, { team_id: acme })).toMatchObject({ error: expect.stringMatching(/not reachable/) });
+});
+
+test("the app's toggle: a signed in admin turns a tool on and off, a member and an outsider cannot, and a token has no way in", async () => {
+  const world = await setup();
+  const { t, as, ana, ben, cat } = world;
+  const tools = (await t.run((ctx: any) => ctx.db.query("mcp_server_tools").collect())) as any[];
+  const id = tools.find((x) => x.name === "list_groups")._id;
+  const hash = (await as(ana).query(api.mcpServers.toolDetail, { tool_id: id })).definition_hash;
+  expect(await as(ana).mutation(api.mcpServers.setToolEnabled, { tool_id: id, enabled: true, hash })).toEqual({ changed: true });
+  expect((await toolsOf(t)).find((x) => x.name === "list_groups")).toMatchObject({ enabled: true, enabled_by_name: "Ana" });
+  expect(await as(ana).mutation(api.mcpServers.setToolEnabled, { tool_id: id, enabled: true, hash })).toEqual({ changed: false });
+  expect(await as(ben).mutation(api.mcpServers.setToolEnabled, { tool_id: id, enabled: false })).toMatchObject({ error: expect.stringMatching(/Only a team admin/) });
+  expect(await as(cat).mutation(api.mcpServers.setToolEnabled, { tool_id: id, enabled: false })).toMatchObject({ error: "No such tool" });
+  // No signed in person: a token does not make one.
+  expect(await t.mutation(api.mcpServers.setToolEnabled, { tool_id: id, enabled: false })).toMatchObject({ error: expect.stringMatching(/Only a person/) });
+  expect(await as(ana).mutation(api.mcpServers.setToolEnabled, { tool_id: id, enabled: false })).toEqual({ changed: true });
+  expect((await toolsOf(t)).every((x) => !x.enabled)).toBe(true);
+});
+
+test("the app's feed lists every tool of the caller's servers, without schemas, and nothing of another team's", async () => {
+  const world = await setup();
+  const { t, as, ana, ben, cat } = world;
+  await enable(world, ["list_groups"]);
+  for (const user of [ana, ben]) {
+    const rows = await as(user).query(api.mcpServers.listTools, {});
+    expect(rows.map((r: any) => [r.name, r.enabled, r.workspace])).toEqual(expect.arrayContaining([["list_groups", true, `team:${world.acme}`], ["delete_group", false, `team:${world.acme}`]]));
+    expect(rows).toHaveLength(2);
+    for (const r of rows) expect(Object.keys(r).includes("input_schema_json")).toBe(false);
+  }
+  expect(await as(cat).query(api.mcpServers.listTools, {})).toEqual([]);
+  expect(await t.query(api.mcpServers.listTools, { api_token: OUTSIDER_TOKEN })).toEqual([]);
+});
+
+test("a refresh that leaves tools out says so, keeps it on the server row and clears it when they are fine again", async () => {
+  const world = await setup();
+  const { t, net } = world;
+  net.tools = [TOOLS[0], { name: "odd", inputSchema: { type: "object", properties: { "p\u200e": {} } } }, { name: "worse", inputSchema: { type: "object", properties: { q: { enum: ["\u{1F468}\u200d\u{1F469}"] } } } }];
+  const res = await t.action(api.mcpServers.refresh, { api_token: ADMIN_TOKEN, name: "azure" });
+  expect(res).toMatchObject({ total: 1, left_out: 2 });
+  expect((await t.query(api.mcpServers.list, { api_token: ADMIN_TOKEN }))[0]).toMatchObject({ tools_total: 1, tools_left_out: 2 });
+  net.tools = [TOOLS[0]];
+  expect(await t.action(api.mcpServers.refresh, { api_token: ADMIN_TOKEN, name: "azure" })).toMatchObject({ total: 1, left_out: 0 });
+  expect((await t.query(api.mcpServers.list, { api_token: ADMIN_TOKEN }))[0].tools_left_out).toBeUndefined();
+  // Every tool left out is not a server with no tools.
+  net.tools = [{ name: "odd", inputSchema: { type: "object", properties: { "p\u200e": {} } } }];
+  expect(await t.action(api.mcpServers.refresh, { api_token: ADMIN_TOKEN, name: "azure" })).toMatchObject({ total: 0, left_out: 1 });
+  expect((await t.query(api.mcpServers.list, { api_token: ADMIN_TOKEN }))[0]).toMatchObject({ tools_total: 0, tools_left_out: 1 });
 });

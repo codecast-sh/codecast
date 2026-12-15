@@ -12,6 +12,8 @@ export const MCP_MAX_TOOLS = 200;
 export const MCP_MAX_DESCRIPTION_CHARS = 2000;
 /** What `normalizeTools` keeps of a description before the caller scrubs it. The scrub comes first and the cut to MCP_MAX_DESCRIPTION_CHARS after, so a key that straddles the stored length is found whole. */
 export const MCP_MAX_RAW_DESCRIPTION_CHARS = 20_000;
+/** What a list draws of a description: its first line, cut. */
+export const MCP_SUMMARY_CHARS = 200;
 /** A tool's input schema as JSON text. A larger one is replaced by a bare object schema (see normalizeTools). */
 export const MCP_MAX_SCHEMA_CHARS = 16_000;
 export const MCP_MAX_KEY_CHARS = 4096;
@@ -271,8 +273,6 @@ export type McpServerRow = {
   name: string;
   /** The host alone, for every member. */
   host: string;
-  /** The full address, for the workspace's admins only: a path may carry more than a host name. */
-  url?: string;
   workspace: string;
   team_id?: string;
   can_manage: boolean;
@@ -299,6 +299,12 @@ export type McpToolRow = {
   /** When a refresh found the server had changed this tool after a person turned it on, and turned it off. Cleared when a person turns it on again. */
   changed_at?: number;
 };
+
+/** The first non-empty line of a description, cut to what a list row holds. */
+export function toolSummary(description: string | undefined): string | undefined {
+  const line = description?.split("\n").map((l) => l.trim()).find(Boolean);
+  return line ? clipWellFormed(line, MCP_SUMMARY_CHARS) : undefined;
+}
 
 const stable = (value: unknown): unknown =>
   Array.isArray(value) ? value.map(stable) : value && typeof value === "object"

@@ -28,6 +28,11 @@ export const mcpServerTables = {
     refreshed_at: v.optional(v.number()),
     refreshed_by: v.optional(v.id("users")),
     last_error: v.optional(v.string()),
+    /** The tool counts the list shows, kept here (refresh and every toggle write them) so a list never reads the tools to count them. */
+    tools_total: v.optional(v.number()),
+    tools_enabled: v.optional(v.number()),
+    /** Tools the last refresh left out because their name or schema held unsafe text. Absent when none. */
+    tools_left_out: v.optional(v.number()),
     created_by: v.id("users"),
     created_at: v.number(),
     updated_by: v.optional(v.id("users")),
@@ -50,9 +55,11 @@ export const mcpServerTables = {
     /** The server's workspace, so a read is one equality and a row carries its own access key. */
     workspace: v.string(),
     name: v.string(),
-    description: v.optional(v.string()),
-    input_schema_json: v.string(),
+    /** The first line of the server's description, cut: what a list draws. The whole text is in mcp_tool_details. */
+    summary: v.optional(v.string()),
     read_only_hint: v.optional(v.boolean()),
+    /** toolDefinitionHash of the stored definition (name, whole description, schema, hint): what a switch is checked against. */
+    definition_hash: v.string(),
     enabled: v.boolean(),
     enabled_by: v.optional(v.id("users")),
     enabled_at: v.optional(v.number()),
@@ -63,4 +70,20 @@ export const mcpServerTables = {
   })
     .index("by_server", ["server_id"])
     .index("by_server_name", ["server_id", "name"]),
+
+  /**
+   * What only an opened tool draws: the server's whole description and input
+   * schema (its property descriptions are text an agent reads). One row per
+   * tool, read through `toolDetail` and never in a list, so a server with big
+   * schemas cannot make the list too big to read. Written with the tool row.
+   */
+  mcp_tool_details: defineTable({
+    tool_id: v.id("mcp_server_tools"),
+    server_id: v.id("mcp_servers"),
+    workspace: v.string(),
+    description: v.optional(v.string()),
+    input_schema_json: v.string(),
+  })
+    .index("by_tool", ["tool_id"])
+    .index("by_server", ["server_id"]),
 };

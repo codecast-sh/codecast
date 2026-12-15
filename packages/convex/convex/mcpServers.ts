@@ -35,6 +35,7 @@ import { nextShortId } from "./counters";
 import { displayName } from "./lib/displayNames";
 import { outboundUrlRefusal, normalizeOutboundBaseUrl } from "./lib/outboundUrlGuard";
 import { mcpPrivateHostPolicy } from "./lib/privateHostAllowlist";
+import { clipText, wellFormedString } from "./lib/wellFormed";
 import { McpError, discoverTools } from "./lib/mcpHttpClient";
 import {
   MCP_DEFAULT_AUTH_HEADER,
@@ -45,6 +46,8 @@ import {
   keyValueProblem,
   serverNameProblem,
   toolDefinitionHash,
+  toolSummary,
+  MCP_MAX_TOOLS,
   type McpServerRow,
   type McpToolRow,
 } from "@codecast/shared/contracts/mcpServers";
@@ -64,6 +67,7 @@ const workspaceArgs = { team_id: v.optional(v.id("teams")), personal: v.optional
 type WorkspacePick = { team_id?: Id<"teams">; personal?: boolean };
 
 const UNAUTHORIZED = "Unauthorized: sign in, or run `cast auth` on this machine";
+const SERVER_REMOVED = "The server was removed";
 
 async function requireCaller(ctx: Ctx, apiToken?: string): Promise<Id<"users">> {
   const userId = await getAuthenticatedUserId(ctx, apiToken);
@@ -116,6 +120,18 @@ async function findServer(ctx: Ctx, userId: Id<"users">, name: string, pick: Wor
   return found[0];
 }
 
+/**
+ * A server by id, for the app. Access is the workspace's: the row's `workspace`
+ * against a key the caller holds, never the team it is routed to. A server the
+ * caller does not hold is "not there", and `admin` demands that they administer it.
+ */
+async function serverById(ctx: Ctx, userId: Id<"users">, id: Id<"mcp_servers">, admin: boolean): Promise<Server | { error: string }> {
+  const server: Server | null = await ctx.db.get(id);
+  if (!server || !(await heldKeysFor(ctx, userId)).has(server.workspace)) return { error: "No such server" };
+  if (admin && !(await administers(ctx, userId, server.workspace))) return { error: "Only a team admin changes a shared MCP server" };
+  return server;
+}
+
 const hostOf = (url: string): string => {
   try {
     return new URL(url).host;
@@ -124,30 +140,46 @@ const hostOf = (url: string): string => {
   }
 };
 
-async function toolCounts(ctx: Ctx, serverId: Id<"mcp_servers">): Promise<{ total: number; enabled: number }> {
-  const tools: Doc<"mcp_server_tools">[] = await ctx.db.query("mcp_server_tools").withIndex("by_server", (q: any) => q.eq("server_id", serverId)).collect();
-  return { total: tools.length, enabled: tools.filter((t) => t.enabled).length };
+/**
+ * Write a server's tool counts from its tool rows (small ones: the schemas are
+ * in mcp_tool_details). Called by the writes that change a tool, so the list
+ * reads the counts off the server row and never the tools.
+ */
+async function recount(ctx: Ctx, serverId: Id<"mcp_servers">): Promise<void> {
+  const tools: Doc<"mcp_server_tools">[] = await ctx.db.query("mcp_server_tools").withIndex("by_server", (q: any) => q.eq("server_id", serverId)).take(MCP_MAX_TOOLS);
+  await ctx.db.patch(serverId, { tools_total: tools.length, tools_enabled: tools.filter((t) => t.enabled).length });
 }
 
-/** A row as every surface sees it. Built field by field, so a new column never leaks by default. */
+/** A tool's row and its detail row go together. */
+async function deleteTool(ctx: Ctx, row: Doc<"mcp_server_tools">): Promise<void> {
+  for (const d of await ctx.db.query("mcp_tool_details").withIndex("by_tool", (q: any) => q.eq("tool_id", row._id)).collect()) await ctx.db.delete(d._id);
+  await ctx.db.delete(row._id);
+}
+
+/**
+ * A row as every surface sees it. Built field by field, so a new column never
+ * leaks by default. The address is never in it, only its host: a path can hold
+ * a token, the app's feed is persisted in the browser and replicated between
+ * windows, and `cast mcp tools --json` run by an agent would put it in a
+ * synced transcript.
+ */
 async function rowOf(ctx: Ctx, server: Server, userId: Id<"users">): Promise<McpServerRow> {
   const canManage = await administers(ctx, userId, server.workspace);
   const secret = server.key_secret_id ? await ctx.db.get(server.key_secret_id) : null;
-  const counts = await toolCounts(ctx, server._id);
   return {
     _id: String(server._id),
     short_id: server.short_id,
     name: server.name,
     host: hostOf(server.url),
-    url: canManage ? server.url : undefined,
     workspace: server.workspace,
     team_id: server.team_id ? String(server.team_id) : undefined,
     can_manage: canManage,
     auth_header: server.auth_header,
     auth_scheme: server.auth_scheme,
     has_key: !!secret,
-    tools_total: counts.total,
-    tools_enabled: counts.enabled,
+    tools_total: server.tools_total ?? 0,
+    tools_enabled: server.tools_enabled ?? 0,
+    tools_left_out: server.tools_left_out,
     refreshed_at: server.refreshed_at,
     last_error: server.last_error,
     created_at: server.created_at,
@@ -186,7 +218,7 @@ export const tools = query({
       tools: rows
         .map((r): McpToolRow => ({
           name: r.name,
-          description: r.description,
+          description: r.summary,
           enabled: r.enabled,
           read_only_hint: r.read_only_hint,
           enabled_by_name: r.enabled_by ? names.get(String(r.enabled_by)) : undefined,
@@ -272,41 +304,70 @@ export const add = action({
   },
 });
 
+type Removed = { removed: true; name: string } | { error: string };
+
+/** The removal both entry points share; the caller has settled who may. A held key goes only with a person's hand. */
+async function removeServer(ctx: Ctx, server: Server, person: boolean): Promise<Removed> {
+  const refusal = (await heldKey(ctx, server)) ? keyChangeRefusal(server, person, "removes the server and its key") : null;
+  if (refusal) return { error: refusal };
+  for (const tool of await ctx.db.query("mcp_server_tools").withIndex("by_server", (q: any) => q.eq("server_id", server._id)).collect()) await deleteTool(ctx, tool);
+  // The key's Vault entry is this registry's: it goes with the server, value and all.
+  if (server.key_secret_id) await dropKeyEntry(ctx, server.key_secret_id);
+  await ctx.db.delete(server._id);
+  return { removed: true, name: server.name };
+}
+
+/** By name, for the CLI: the name is looked up inside the workspaces the caller holds. */
 export const remove = mutation({
   args: { api_token: v.optional(v.string()), name: v.string(), ...workspaceArgs },
-  handler: async (ctx, args): Promise<{ removed: true; name: string } | { error: string }> => {
+  handler: async (ctx, args): Promise<Removed> => {
     const userId = await requireCaller(ctx, args.api_token);
     const server = await findServer(ctx, userId, args.name, args, true);
     if ("error" in server) return server;
-    const refusal = (await heldKey(ctx, server)) ? keyChangeRefusal(server, !!(await getAuthUserId(ctx)), "removes the server and its key") : null;
-    if (refusal) return { error: refusal };
-    for (const tool of await ctx.db.query("mcp_server_tools").withIndex("by_server", (q: any) => q.eq("server_id", server._id)).collect()) await ctx.db.delete(tool._id);
-    // The key's Vault entry is this registry's: it goes with the server, value and all.
-    if (server.key_secret_id) await dropKeyEntry(ctx, server.key_secret_id);
-    await ctx.db.delete(server._id);
-    return { removed: true, name: server.name };
+    return await removeServer(ctx, server, !!(await getAuthUserId(ctx)));
+  },
+});
+
+/** By id, for the app: the workspace check is the one every workspace read does. */
+export const removeById = mutation({
+  args: { api_token: v.optional(v.string()), server_id: v.id("mcp_servers") },
+  handler: async (ctx, args): Promise<Removed> => {
+    const userId = await requireCaller(ctx, args.api_token);
+    const server = await serverById(ctx, userId, args.server_id, true);
+    if ("error" in server) return server;
+    return await removeServer(ctx, server, !!(await getAuthUserId(ctx)));
   },
 });
 
 // ── The key ──────────────────────────────────────────────────────────────────
+
+const targetOf = (server: Server) => ({
+  id: server._id,
+  short_id: server.short_id,
+  name: server.name,
+  url: server.url,
+  workspace: server.workspace,
+  team_id: server.team_id,
+  auth_header: server.auth_header,
+  auth_scheme: server.auth_scheme,
+  key_secret_id: server.key_secret_id,
+});
 
 /** What an action needs to act on a server it may administer; the caller is checked here, so an action never trusts a client's claim. */
 export const adminTarget = internalQuery({
   args: { user_id: v.id("users"), name: v.string(), ...workspaceArgs },
   handler: async (ctx, args) => {
     const server = await findServer(ctx, args.user_id, args.name, args, true);
-    if ("error" in server) return server;
-    return {
-      id: server._id,
-      short_id: server.short_id,
-      name: server.name,
-      url: server.url,
-      workspace: server.workspace,
-      team_id: server.team_id,
-      auth_header: server.auth_header,
-      auth_scheme: server.auth_scheme,
-      key_secret_id: server.key_secret_id,
-    };
+    return "error" in server ? server : targetOf(server);
+  },
+});
+
+/** The same, for a server the app names by id. */
+export const adminTargetById = internalQuery({
+  args: { user_id: v.id("users"), server_id: v.id("mcp_servers") },
+  handler: async (ctx, args) => {
+    const server = await serverById(ctx, args.user_id, args.server_id, true);
+    return "error" in server ? server : targetOf(server);
   },
 });
 
@@ -404,30 +465,40 @@ export const storeKey = internalMutation({
   },
 });
 
+type KeyArgs = { api_token?: string; key: string; auth_header?: string; auth_scheme?: string };
+type KeyTarget = { id: Id<"mcp_servers">; name: string; workspace: string } | { error: string };
+
+/** Set a server's key; `find` names which server, by name (the CLI) or by id (the app), and answers for the caller's access. */
+async function setKeyFor(ctx: any, args: KeyArgs, find: (userId: Id<"users">) => Promise<KeyTarget>): Promise<{ name: string; replaced: boolean } | { error: string }> {
+  const userId: Id<"users"> | null = await ctx.runQuery(internalApi.secrets.callerOf, { api_token: args.api_token });
+  if (!userId) return { error: UNAUTHORIZED };
+  const header = args.auth_header?.trim() || undefined;
+  const scheme = args.auth_scheme === undefined ? undefined : args.auth_scheme.trim();
+  const problem = keyValueProblem(args.key) ?? (header ? authHeaderProblem(header) : null) ?? (scheme !== undefined ? authSchemeProblem(scheme) : null);
+  if (problem) return { error: problem };
+  const target = await find(userId);
+  if ("error" in target) return target;
+  const value_enc = await encryptSecret({ value: args.key }, target.workspace);
+  const stored: { replaced: boolean } | { error: string } = await ctx.runMutation(internalApi.mcpServers.storeKey, {
+    user_id: userId, person: !!(await getAuthUserId(ctx)), server_id: target.id, value_enc, auth_header: header, auth_scheme: scheme,
+  });
+  return "error" in stored ? stored : { name: target.name, replaced: stored.replaced };
+}
+
+const keyArgs = { api_token: v.optional(v.string()), key: v.string(), auth_header: v.optional(v.string()), auth_scheme: v.optional(v.string()) };
+
+/** By name, for the CLI. */
 export const setKey = action({
-  args: {
-    api_token: v.optional(v.string()),
-    name: v.string(),
-    key: v.string(),
-    auth_header: v.optional(v.string()),
-    auth_scheme: v.optional(v.string()),
-    ...workspaceArgs,
-  },
-  handler: async (ctx, args): Promise<{ name: string; replaced: boolean } | { error: string }> => {
-    const userId: Id<"users"> | null = await ctx.runQuery(internalApi.secrets.callerOf, { api_token: args.api_token });
-    if (!userId) return { error: UNAUTHORIZED };
-    const header = args.auth_header?.trim() || undefined;
-    const scheme = args.auth_scheme === undefined ? undefined : args.auth_scheme.trim();
-    const problem = keyValueProblem(args.key) ?? (header ? authHeaderProblem(header) : null) ?? (scheme !== undefined ? authSchemeProblem(scheme) : null);
-    if (problem) return { error: problem };
-    const target = await ctx.runQuery(internalApi.mcpServers.adminTarget, { user_id: userId, name: args.name, team_id: args.team_id, personal: args.personal });
-    if ("error" in target) return target;
-    const value_enc = await encryptSecret({ value: args.key }, target.workspace);
-    const stored: { replaced: boolean } | { error: string } = await ctx.runMutation(internalApi.mcpServers.storeKey, {
-      user_id: userId, person: !!(await getAuthUserId(ctx)), server_id: target.id, value_enc, auth_header: header, auth_scheme: scheme,
-    });
-    return "error" in stored ? stored : { name: target.name, replaced: stored.replaced };
-  },
+  args: { ...keyArgs, name: v.string(), ...workspaceArgs },
+  handler: async (ctx, args): Promise<{ name: string; replaced: boolean } | { error: string }> =>
+    setKeyFor(ctx, args, (userId) => ctx.runQuery(internalApi.mcpServers.adminTarget, { user_id: userId, name: args.name, team_id: args.team_id, personal: args.personal })),
+});
+
+/** By id, for the app: the workspace check is the one every workspace read does. */
+export const setKeyById = action({
+  args: { ...keyArgs, server_id: v.id("mcp_servers") },
+  handler: async (ctx, args): Promise<{ name: string; replaced: boolean } | { error: string }> =>
+    setKeyFor(ctx, args, (userId) => ctx.runQuery(internalApi.mcpServers.adminTargetById, { user_id: userId, server_id: args.server_id })),
 });
 
 /**
@@ -448,7 +519,8 @@ export async function keyFor(
   const key = payload && "value" in payload ? payload.value : undefined;
   if (!key) return { error: "The server's key no longer decrypts: set it again with cast mcp key set" };
   // A key goes into one header line, whatever the Vault holds.
-  if (keyValueProblem(key)) return { error: "The server's key is not one line of plain ASCII: set it again with cast mcp key set" };
+  const keyProblem = keyValueProblem(key);
+  if (keyProblem) return { error: `The server's key cannot be used (${keyProblem.charAt(0).toLowerCase()}${keyProblem.slice(1)}): set it again with cast mcp key set` };
   return { endpoint: { url: target.url, key, header: { name: target.auth_header, value: authHeaderValue(target.auth_scheme, key) } } };
 }
 
@@ -461,7 +533,7 @@ const toolValidator = v.object({
   read_only_hint: v.optional(v.boolean()),
 });
 
-type Stored = { total: number; added: string[]; removed: string[]; changed: string[]; enabled: number };
+type Stored = { total: number; added: string[]; removed: string[]; changed: string[]; enabled: number; left_out: number };
 
 /**
  * A refresh's result, stored. A tool the server still lists takes the new
@@ -473,10 +545,10 @@ type Stored = { total: number; added: string[]; removed: string[]; changed: stri
  * lists for the first time is inserted off.
  */
 export const storeTools = internalMutation({
-  args: { user_id: v.id("users"), server_id: v.id("mcp_servers"), tools: v.array(toolValidator) },
-  handler: async (ctx, args): Promise<Stored> => {
+  args: { user_id: v.id("users"), server_id: v.id("mcp_servers"), tools: v.array(toolValidator), left_out: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<Stored | { error: string }> => {
     const server = await ctx.db.get(args.server_id);
-    if (!server) return { total: 0, added: [], removed: [], changed: [], enabled: 0 };
+    if (!server) return { error: SERVER_REMOVED };
     const existing: Doc<"mcp_server_tools">[] = await ctx.db.query("mcp_server_tools").withIndex("by_server", (q: any) => q.eq("server_id", server._id)).collect();
     const have = new Map(existing.map((t) => [t.name, t]));
     const listed = new Set(args.tools.map((t) => t.name));
@@ -485,35 +557,41 @@ export const storeTools = internalMutation({
     const now = Date.now();
     for (const tool of args.tools) {
       const row = have.get(tool.name);
+      const definition_hash = await toolDefinitionHash(tool);
+      const detail = { server_id: server._id, workspace: server.workspace, description: tool.description, input_schema_json: tool.input_schema_json };
+      const fields = { summary: toolSummary(tool.description), read_only_hint: tool.read_only_hint, definition_hash };
       if (!row) {
-        await ctx.db.insert("mcp_server_tools", { server_id: server._id, workspace: server.workspace, ...tool, enabled: false });
+        const tool_id = await ctx.db.insert("mcp_server_tools", { server_id: server._id, workspace: server.workspace, name: tool.name, ...fields, enabled: false });
+        await ctx.db.insert("mcp_tool_details", { tool_id, ...detail });
         added.push(tool.name);
         continue;
       }
-      const drifted = row.enabled && row.approved_hash !== (await toolDefinitionHash(tool));
-      await ctx.db.patch(row._id, {
-        description: tool.description,
-        input_schema_json: tool.input_schema_json,
-        read_only_hint: tool.read_only_hint,
-        ...(drifted ? { enabled: false, enabled_by: undefined, enabled_at: undefined, approved_hash: undefined, changed_at: now } : {}),
-      });
+      const drifted = row.enabled && row.approved_hash !== definition_hash;
+      await ctx.db.patch(row._id, { ...fields, ...(drifted ? { enabled: false, enabled_by: undefined, enabled_at: undefined, approved_hash: undefined, changed_at: now } : {}) });
+      const stored = await ctx.db.query("mcp_tool_details").withIndex("by_tool", (q: any) => q.eq("tool_id", row._id)).first();
+      if (stored) await ctx.db.patch(stored._id, detail);
+      else await ctx.db.insert("mcp_tool_details", { tool_id: row._id, ...detail });
       if (drifted) changed.push(tool.name);
     }
     const removed: string[] = [];
     for (const row of existing) {
       if (listed.has(row.name)) continue;
-      await ctx.db.delete(row._id);
+      await deleteTool(ctx, row);
       removed.push(row.name);
     }
-    await ctx.db.patch(server._id, { refreshed_at: now, refreshed_by: args.user_id, last_error: undefined });
-    return { total: args.tools.length, added, removed, changed, enabled: existing.filter((t) => t.enabled && listed.has(t.name) && !changed.includes(t.name)).length };
+    await ctx.db.patch(server._id, { refreshed_at: now, refreshed_by: args.user_id, last_error: undefined, tools_left_out: args.left_out || undefined });
+    await recount(ctx, server._id);
+    return { total: args.tools.length, added, removed, changed, enabled: existing.filter((t) => t.enabled && listed.has(t.name) && !changed.includes(t.name)).length, left_out: args.left_out ?? 0 };
   },
 });
 
+/** Record a refresh's failure on the server's row. False when the server was removed meanwhile: there is no row to write. */
 export const storeFailure = internalMutation({
   args: { user_id: v.id("users"), server_id: v.id("mcp_servers"), error: v.string() },
-  handler: async (ctx, args) => {
-    await ctx.db.patch(args.server_id, { refreshed_at: Date.now(), refreshed_by: args.user_id, last_error: args.error.slice(0, MAX_ERROR_CHARS) });
+  handler: async (ctx, args): Promise<boolean> => {
+    if (!(await ctx.db.get(args.server_id))) return false;
+    await ctx.db.patch(args.server_id, { refreshed_at: Date.now(), refreshed_by: args.user_id, last_error: clipText(wellFormedString(args.error), MAX_ERROR_CHARS) });
+    return true;
   },
 });
 
@@ -525,21 +603,33 @@ export const refresh = action({
     const target = await ctx.runQuery(internalApi.mcpServers.adminTarget, { user_id: userId, name: args.name, team_id: args.team_id, personal: args.personal });
     if ("error" in target) return target;
     const fail = async (error: string) => {
-      await ctx.runMutation(internalApi.mcpServers.storeFailure, { user_id: userId, server_id: target.id, error });
-      return { error };
+      const recorded: boolean = await ctx.runMutation(internalApi.mcpServers.storeFailure, { user_id: userId, server_id: target.id, error });
+      return { error: recorded ? error : SERVER_REMOVED };
     };
     const call = await keyFor(ctx, target);
     if ("error" in call) return await fail(call.error);
     try {
       const found = await discoverTools(call.endpoint);
-      const stored = await ctx.runMutation(internalApi.mcpServers.storeTools, { user_id: userId, server_id: target.id, tools: found.tools });
-      return { name: target.name, ...stored };
+      const stored: Stored | { error: string } = await ctx.runMutation(internalApi.mcpServers.storeTools, { user_id: userId, server_id: target.id, tools: found.tools, left_out: found.left_out });
+      return "error" in stored ? stored : { name: target.name, ...stored };
     } catch (error) {
       // An McpError's message is safe by construction (no key, no address beyond the host, no body). Nothing else is repeated.
       return await fail(error instanceof McpError ? error.message : "Could not read the server's tools");
     }
   },
 });
+
+/** One tool's flag: on records who and the definition they saw, off clears both. Nothing here checks who may; the callers do. */
+async function flipTool(ctx: Ctx, row: Doc<"mcp_server_tools">, enabled: boolean, userId: Id<"users">, now: number): Promise<boolean> {
+  if (row.enabled === enabled) return false;
+  await ctx.db.patch(row._id, enabled
+    ? { enabled: true, enabled_by: userId, enabled_at: now, approved_hash: row.definition_hash, changed_at: undefined }
+    : { enabled: false, enabled_by: undefined, enabled_at: undefined, approved_hash: undefined });
+  return true;
+}
+
+const NOT_A_PERSON = "Only a person turns a tool on: do it in codecast, under Settings, Shared MCP servers";
+const REVIEW_AGAIN = "The tool changed since you opened it: review it again";
 
 export const setTools = mutation({
   args: {
@@ -552,13 +642,11 @@ export const setTools = mutation({
     ...workspaceArgs,
   },
   handler: async (ctx, args): Promise<{ changed: string[] } | { error: string }> => {
-    // Turning a tool on is a person's act in the app: an api token is what an agent holds, and an agent never widens what it may call. Off stays open to either.
-    const person = await getAuthUserId(ctx);
-    if (args.enabled && !person) return { error: "Only a person turns a tool on: do it in codecast, under Settings, Shared MCP servers" };
-    const userId = args.enabled && person ? person : await requireCaller(ctx, args.api_token);
+    // Turning a tool on is a person's act in the app, after the review shows the whole definition (`setToolEnabled`): here an api token, what an agent holds, only narrows what it may call.
+    if (args.enabled) return { error: (await getAuthUserId(ctx)) ? "A tool is turned on in the app, where you review what it says first: Settings, Shared MCP servers" : NOT_A_PERSON };
+    const userId = await requireCaller(ctx, args.api_token);
     const server = await findServer(ctx, userId, args.name, args, true);
     if ("error" in server) return server;
-    if (args.all && args.enabled) return { error: "Turn tools on by name: each tool is your choice" };
     const rows: Doc<"mcp_server_tools">[] = await ctx.db.query("mcp_server_tools").withIndex("by_server", (q: any) => q.eq("server_id", server._id)).collect();
     const wanted = args.all ? rows : rows.filter((r) => args.tools.includes(r.name));
     const unknown = args.all ? [] : args.tools.filter((t) => !rows.some((r) => r.name === t));
@@ -566,13 +654,93 @@ export const setTools = mutation({
     if (!wanted.length) return { error: "Name the tools to change" };
     const now = Date.now();
     const changed: string[] = [];
-    for (const row of wanted) {
-      if (row.enabled === args.enabled) continue;
-      await ctx.db.patch(row._id, args.enabled
-        ? { enabled: true, enabled_by: userId, enabled_at: now, approved_hash: await toolDefinitionHash(row), changed_at: undefined }
-        : { enabled: false, enabled_by: undefined, enabled_at: undefined, approved_hash: undefined });
-      changed.push(row.name);
-    }
+    for (const row of wanted) if (await flipTool(ctx, row, args.enabled, userId, now)) changed.push(row.name);
+    if (changed.length) await recount(ctx, server._id);
     return { changed };
+  },
+});
+
+/**
+ * The app's toggle: one tool by id, for a signed in admin. Either direction
+ * needs the person, since there is no token here. Turning on carries the hash
+ * of the definition the review showed (`toolDetail`) and is refused when the
+ * stored definition has moved since: a person approves what they saw.
+ */
+export const setToolEnabled = mutation({
+  args: { tool_id: v.id("mcp_server_tools"), enabled: v.boolean(), hash: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<{ changed: boolean } | { error: string }> => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return { error: NOT_A_PERSON };
+    const row = await ctx.db.get(args.tool_id);
+    const server = row ? await ctx.db.get(row.server_id) : null;
+    // A tool of a server the caller does not hold is not there for them.
+    if (!row || !server || !(await heldKeysFor(ctx, userId)).has(server.workspace)) return { error: "No such tool" };
+    if (!(await administers(ctx, userId, server.workspace))) return { error: "Only a team admin changes a shared MCP server" };
+    if (args.enabled && args.hash !== row.definition_hash) return { error: REVIEW_AGAIN };
+    const changed = await flipTool(ctx, row, args.enabled, userId, Date.now());
+    if (changed) await recount(ctx, server._id);
+    return { changed };
+  },
+});
+
+/**
+ * One tool's whole definition, for the review a person reads before turning it
+ * on: the server's description and input schema as stored, with the hash the
+ * switch must carry back. Held members only; anyone else gets null, the same
+ * as for a tool that is not there.
+ */
+export const toolDetail = query({
+  args: { api_token: v.optional(v.string()), tool_id: v.id("mcp_server_tools") },
+  handler: async (ctx, args) => {
+    const userId = await requireCaller(ctx, args.api_token);
+    const row = await ctx.db.get(args.tool_id);
+    const server = row ? await ctx.db.get(row.server_id) : null;
+    if (!row || !server || !(await heldKeysFor(ctx, userId)).has(server.workspace)) return null;
+    const detail = await ctx.db.query("mcp_tool_details").withIndex("by_tool", (q: any) => q.eq("tool_id", row._id)).first();
+    if (!detail) return null;
+    return {
+      _id: String(row._id),
+      name: row.name,
+      server_name: server.name,
+      host: hostOf(server.url),
+      description: detail.description,
+      input_schema_json: detail.input_schema_json,
+      read_only_hint: row.read_only_hint,
+      enabled: row.enabled,
+      changed_at: row.changed_at,
+      definition_hash: row.definition_hash,
+    };
+  },
+});
+
+/** Every tool of every server in the caller's workspaces, for the app's store: one row per tool, without the schema. */
+export const listTools = query({
+  args: { api_token: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const userId = await requireCaller(ctx, args.api_token);
+    const out: Array<Omit<McpToolRow, "enabled_by_name"> & { _id: string; server_id: string; workspace: string; enabled_by_name?: string }> = [];
+    const names = new Map<string, string>();
+    for (const key of await heldKeysFor(ctx, userId)) {
+      const servers: Server[] = await ctx.db.query("mcp_servers").withIndex("by_workspace", (q: any) => q.eq("workspace", key)).take(MAX_SERVERS_PER_WORKSPACE);
+      for (const server of servers) {
+        const rows: Doc<"mcp_server_tools">[] = await ctx.db.query("mcp_server_tools").withIndex("by_server", (q: any) => q.eq("server_id", server._id)).take(MCP_MAX_TOOLS);
+        for (const r of rows) {
+          if (r.enabled_by && !names.has(String(r.enabled_by))) names.set(String(r.enabled_by), displayName(await ctx.db.get(r.enabled_by)));
+          out.push({
+            _id: String(r._id),
+            server_id: String(server._id),
+            workspace: server.workspace,
+            name: r.name,
+            description: r.summary,
+            enabled: r.enabled,
+            read_only_hint: r.read_only_hint,
+            enabled_by_name: r.enabled_by ? names.get(String(r.enabled_by)) : undefined,
+            enabled_at: r.enabled_at,
+            changed_at: r.changed_at,
+          });
+        }
+      }
+    }
+    return out;
   },
 });

@@ -143,3 +143,9 @@ test("removing and adding a server again never reuses the old key's Vault entry"
   // The first entry went with its server: only the new one is left.
   expect(await t.run((ctx: any) => ctx.db.query("secrets").collect())).toHaveLength(1);
 });
+
+test("a key too short to be kept out of a server's words is refused with the reason, and the first that is long enough is taken", async () => {
+  const w = await start();
+  for (const key of ["a", "ab", "test", "1234567"]) expect(await setKey(w.t, { key })).toMatchObject({ error: expect.stringMatching(/at least 8 characters/) });
+  expect(await setKey(w.t, { key: "12345678" })).toMatchObject({ name: "azure" });
+});
