@@ -10,6 +10,7 @@ import {
   GUIDANCE_SECTION_MAX_CHARS,
   renderGuidanceFile,
   stubSectionBody,
+  LIMITS_SNIPPET,
 } from "./snippets";
 import { MESSAGING_POLICIES } from "./messagingPolicy";
 
@@ -155,5 +156,15 @@ describe("guidance size", () => {
       expect(file.includes(ref.trim())).toBe(false);
       expect(topic.section!.body).toContain(`cast guide ${topic.slug}`);
     }
+  });
+});
+
+describe("usage limits guidance", () => {
+  it("speaks of Claude accounts only: `cast usage --all` also lists other providers, which are not switch targets", () => {
+    expect(LIMITS_SNIPPET).toContain("`cast usage --all` shows the Claude pool's headroom");
+    expect(LIMITS_SNIPPET).toContain("while a Claude account has headroom");
+    expect(LIMITS_SNIPPET).toContain("shows every Claude account spent");
+    expect(LIMITS_SNIPPET).not.toContain("shows every account spent");
+    expect(LIMITS_SNIPPET).not.toContain("shows the pool's headroom");
   });
 });

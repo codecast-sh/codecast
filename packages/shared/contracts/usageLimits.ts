@@ -200,12 +200,16 @@ export function switchUsagePercent(usage: CcUsage | undefined | null, now: numbe
   if (!usage) return null;
   const windows = limitWindows(usage);
   if (!windows.length) return null;
-  for (const w of windows) {
-    if (isWindowRolled(w, now) && (w.resets_at == null || usage.fetched_at <= w.resets_at)) {
-      return null;
-    }
-  }
+  if (windows.some((w) => isWindowUnmeasured(w, usage.fetched_at, now))) return null;
   return worstUsagePercent(usage, now);
+}
+
+/** A window that rolled after the snapshot was taken: its new period has not
+ *  been read, so it has no percent (livePercent's 0 is a display convenience,
+ *  not a reading). The one test switchUsagePercent and every per-window
+ *  reader (`cast usage` rows) share. */
+export function isWindowUnmeasured(w: { resets_at?: number } | undefined | null, fetchedAt: number, now: number): boolean {
+  return isWindowRolled(w, now) && fetchedAt <= (w?.resets_at ?? Infinity);
 }
 
 /** One account's standing: the SINGLE source both the usage bars and the
@@ -421,18 +425,21 @@ export function nextPressuredReset(usage: CcUsage | undefined | null, now: numbe
 export type LimitRecoveryFacts = {
   now: number;
   next_reset?: number;
-  fallbacks: Array<{ name: string; worst: number | null }>;
+  fallbacks: Array<{ name: string; worst: number | null; /** "unknown": no usable reading, so no percent. Absent for callers that cannot tell. */ reading?: "known" | "unknown" }>;
   recovery: { auto_switch: boolean; auto_continue: boolean; mode?: RecoveryMode } | null;
 };
 
 /** One sentence on what a limit hit means for sessions on a machine, from the
  * recovery flags and the fallback set. Kept factual: the reader decides
  * whether to checkpoint. One body for `cast usage` and the role page's
- * Settings tab, so the terminal and the page never describe it differently. */
+ * Settings tab, so the wording is shared. The two can still differ in what
+ * they know: `cast usage` has the daemon's poll status and passes `reading`
+ * (an unknown fallback says "no usage reading"), the page has none and shows
+ * the snapshot's percent. */
 export function describeLimitRecovery(r: LimitRecoveryFacts): string {
   const resetNote = r.next_reset ? ` (next reset in ${formatCountdown(r.next_reset - r.now)})` : "";
   const best = r.fallbacks[0];
-  const bestNote = best ? `best: ${best.name}${best.worst != null ? ` at ${Math.round(best.worst)}%` : ""}` : "";
+  const bestNote = best ? `best: ${best.name}${best.worst != null ? ` at ${Math.round(best.worst)}%` : best.reading === "unknown" ? " (no usage reading)" : ""}` : "";
   const hop = best ? `${r.fallbacks.length} saved account(s) with headroom (${bestNote})` : "no other saved account with headroom";
   if (!r.recovery) {
     return `On a limit: ${hop}; recovery flags unknown (server unreachable)${resetNote}.`;
