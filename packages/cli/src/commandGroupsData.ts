@@ -135,7 +135,7 @@ the same command with --approval sd-N.`,
 An admin registers a remote (https, MCP streamable HTTP) server once. Its key
 is stored as an Ask first Vault entry that only the backend reads, to call the
 server: no machine, session or log ever holds it. A tool starts off, and an
-admin turns on each one they trust. The server's read only claim is a hint.`,
+admin turns on the tools they choose. The server's read only claim is a hint.`,
     load: () => import("./mcpCommand.js").then((m) => m.registerMcpCommand),
   },
 ];
