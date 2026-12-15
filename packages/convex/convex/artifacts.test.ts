@@ -11,6 +11,7 @@ import {
   submitComments,
   deliverPendingComments,
   historyBySlug,
+  metaExtras,
   ownerPanel,
   MAX_COMMENTS_PER_MINUTE,
   MAX_VIEWS_PER_MINUTE,
@@ -310,6 +311,19 @@ describe("version rows (historyBySlug / ownerPanel)", () => {
       { version: 2, title: "T2", size: 20, published_at: 1200, edited_by: null, storage_id: "st_v2", source_storage_id: undefined, kind: "html", app: null },
       { version: 1, title: "T1", size: 10, published_at: 1100, edited_by: "link editor", storage_id: "st_v1", source_storage_id: "src_v1", kind: "markdown", app: null },
     ]);
+  });
+
+  test("metaExtras (?meta=1) reads by id and returns the 5-field rows, newest first", async () => {
+    const { ctx } = makeCtx([{ ...art }, { ...h1 }, { ...h2 }]);
+    const out = await (metaExtras as any)._handler(ctx, { artifact_id: art._id });
+    expect(out).toEqual({
+      versions: [
+        { version: 3, title: "Old title", size: 100, published_at: 2000, edited_by: null },
+        { version: 2, title: "T2", size: 20, published_at: 1200, edited_by: null },
+        { version: 1, title: "T1", size: 10, published_at: 1100, edited_by: "link editor" },
+      ],
+      agent: null,
+    });
   });
 
   test("ownerPanel pins the same rows with the current flag", async () => {
@@ -925,6 +939,24 @@ describe("brandArtifactHtml", () => {
     expect(out.indexOf("__cc_bar")).toBeGreaterThan(out.indexOf("<body"));
     expect(out.indexOf('id="__cc_bar"')).toBeLessThan(out.indexOf("<h1>"));
     expect(out).toContain("<title>T</title>");
+  });
+
+  // Readwise saves the page with its extension and reads the publish date
+  // from this tag; without it, it guessed a date out of the page's text.
+  test("og meta carries the version's publish time", () => {
+    const out = brandArtifactHtml("<html><head></head><body></body></html>", opts);
+    expect(out).toContain('<meta property="article:published_time" content="2023-11-14T22:13:20.000Z">');
+  });
+
+  // The reading copy a read-later app keeps (lib/pageReading.ts) rides on
+  // every branded page, after the bar, and answers the Readwise extension's
+  // class on <html>.
+  test("ships the reading-copy script after the bar", () => {
+    const out = brandArtifactHtml("<html><head></head><body><h1>hi</h1></body></html>", opts);
+    const at = out.indexOf("readwise-extension-active");
+    expect(at).toBeGreaterThan(out.indexOf('id="__cc_bar"'));
+    expect(at).toBeLessThan(out.indexOf("<h1>hi</h1>"));
+    expect(out).toContain('"__cc_read"');
   });
 
   test("escapes the title everywhere it appears", () => {
