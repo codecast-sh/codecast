@@ -123,4 +123,19 @@ the same command with --approval sd-N.`,
   cast connector grant|revoke <source> <action>   (a person grants in the browser; this prints where)`,
     load: () => import("./connectorCommand.js").then((m) => m.registerConnectorCommand),
   },
+  {
+    token: "mcp",
+    description: `Shared MCP servers: one server and one key for the whole workspace
+
+  cast mcp ls | tools <name> | refresh <name>
+  cast mcp add <name> <https-url> [--header H] [--scheme S] [--team T | --personal]   (admins)
+  cast mcp key set <name>                      The key from a hidden prompt or stdin; it lives in the Vault
+  cast mcp enable <name> <tool...> | disable <name> <tool...|--all> | rm <name>   (admins)
+
+An admin registers a remote (https, MCP streamable HTTP) server once. Its key
+is stored as an Ask first Vault entry that only the backend reads, to call the
+server: no machine, session or log ever holds it. A tool starts off, and an
+admin turns on each one they trust. The server's read only claim is a hint.`,
+    load: () => import("./mcpCommand.js").then((m) => m.registerMcpCommand),
+  },
 ];
