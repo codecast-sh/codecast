@@ -170,6 +170,8 @@ export function registerWorkspaceCommand(program: Command): void {
             skipHooks: opts.skipHooks,
             skipPool: opts.skipPool,
             noPorts: opts.ports === false,
+            // A caller reading the JSON waits on this process: each step on stderr tells it what it waits on.
+            ...(opts.json ? { onStep: (step: string) => void process.stderr.write(`acquire: ${step}\n`) } : {}),
           });
           const ws = r.workspace;
           const tag = r.created ? "created" : "attached";

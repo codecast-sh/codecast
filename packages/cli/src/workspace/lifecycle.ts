@@ -257,12 +257,13 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
     };
 
     if (!opts.skipHooks) {
-      await runHook("before-create", ctxBase);
+      await runHook("before-create", ctxBase, opts.onStep);
     }
 
     // Create git worktree (or attach to existing branch if already present;
     // never with a start point, where a collision falls back to altBranch).
     const created = await materializing(`worktree ${name}`, async () => {
+      opts.onStep?.(`adding the git worktree on ${branch}`);
       const made = await createGitWorktree(repoRoot, name, branch, opts.startPoint, opts.altBranch);
       ctxBase.branch = made.branch;
       if (made.branch !== branch) {
@@ -286,7 +287,7 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
       linkSharedDirectories(inputRoot ?? repoRoot, made.path, manifest.setup.share);
 
       // Run setup commands.
-      if (!opts.skipSetup) await runSetup(manifest, made.path, { env: buildHookEnv(ctxBase, "after-create"), stream: null });
+      if (!opts.skipSetup) await runSetup(manifest, made.path, { env: buildHookEnv(ctxBase, "after-create"), stream: null, onStep: opts.onStep });
       return made;
     });
 
@@ -294,7 +295,7 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
     // for it (`cast ws browser`, startWorkspaceBrowser). Six parked change
     // runs each held one at ~460% CPU on Nov 21 (ct-98941).
     if (!opts.skipHooks) {
-      await runHook("after-create", ctxBase);
+      await runHook("after-create", ctxBase, opts.onStep);
     }
 
     // Validate contract and persist final state.

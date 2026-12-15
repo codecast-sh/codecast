@@ -22856,12 +22856,9 @@ workflow
     if (!resume && run.placed_change) {
       const { preparePlacedChange } = await import("./workflow/placedChange.js");
       const { lineRunDir } = await import("./workflow/runner.js");
-      const castRun = async (args: string[], cwd: string) => {
-        const { resolveCastInvocation } = await import("./castInvocation.js");
-        const { cmd, prefixArgs } = resolveCastInvocation();
-        const r = spawnSync(cmd, [...prefixArgs, ...args], { cwd, encoding: "utf-8", env: process.env });
-        return { code: r.status ?? 1, out: r.stdout ?? "", err: r.stderr ?? "" };
-      };
+      // Bounded like `cast flow run`'s: a worktree acquire that never returns stops with what it was doing (ct-112040).
+      const { acquireWithin } = await import("./flowAcquire.js");
+      const castRun = (args: string[], cwd: string) => acquireWithin(args, cwd);
       try {
         const { runHandsVia } = await import("./lineTrialBranch.js");
         const hands = runHandsVia((route, body) => cliPost(route, body, { throwOnError: true }));
