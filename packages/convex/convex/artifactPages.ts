@@ -21,6 +21,7 @@ import { MD_THEME_CSS } from "./artifactMarkdown";
 import { PAGE_AGENT_LABELS, PAGE_AGENT_PICKUP_MS, PAGE_HOSTED_JS } from "@codecast/shared/contracts";
 import { PAGE_GATE_SIGNAL } from "@codecast/shared/render";
 import { PAGE_VIEWS_CSS, PAGE_VIEWS_JS } from "./lib/pageViews";
+import { PAGE_READING_SCRIPT } from "./lib/pageReading";
 import { PAGE_IDENTITY_GLOBAL } from "./lib/castData";
 import { iconSvg, logoSvg, pageShell, topRow } from "./artifactPageShell";
 export { escAttr, escHtml };
@@ -1836,14 +1837,16 @@ function ogMeta(o: BrandOpts): string {
 <meta property="og:description" content="A page published${author} with codecast">
 <meta property="og:url" content="${escAttr(o.shareUrl)}">
 <meta property="og:site_name" content="codecast">
-<meta property="og:type" content="article">${image}
+<meta property="og:type" content="article">
+<meta property="article:published_time" content="${new Date(o.updatedAt).toISOString()}">${image}
 <meta name="robots" content="noindex">`;
 }
 
 /**
- * Inject the codecast header bar (after <body>, else prepended) and og meta
- * (after <head>, when one exists) into an artifact's HTML. The artifact's own
- * markup — including its <title> — is never modified, only added to.
+ * Inject the codecast header bar and the reading copy's script (after <body>,
+ * else prepended) and og meta (after <head>, when one exists) into an
+ * artifact's HTML. The artifact's own markup — including its <title> — is
+ * never modified, only added to.
  */
 export function brandArtifactHtml(html: string, opts: BrandOpts): string {
   let out = html;
@@ -1852,7 +1855,7 @@ export function brandArtifactHtml(html: string, opts: BrandOpts): string {
     const at = out.indexOf(headMatch[0]) + headMatch[0].length;
     out = out.slice(0, at) + ogMeta(opts) + out.slice(at);
   }
-  const bar = barHtml(opts);
+  const bar = barHtml(opts) + PAGE_READING_SCRIPT;
   const bodyMatch = out.match(/<body[^>]*>/i);
   if (bodyMatch) {
     const at = out.indexOf(bodyMatch[0]) + bodyMatch[0].length;

@@ -97,6 +97,10 @@ describe("a kill that ends a session's own server", () => {
     const socket = path.join(tmuxSocketDir(env), "cast-ct-claude-abc123");
     fs.mkdirSync(path.dirname(socket), { recursive: true });
     fs.writeFileSync(socket, "");
+    // The server bound its socket well before the kill. Linux stamps files from
+    // a coarse clock, so a socket made a moment ago could share a successor's mtime.
+    const bound = new Date(Date.now() - 60_000);
+    fs.utimesSync(socket, bound, bound);
     return { env, socket, argv: ["-L", "cast-ct-claude-abc123", "kill-session", "-t", "ct-claude-abc123"] };
   };
 
