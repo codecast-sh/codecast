@@ -271,7 +271,6 @@ export function itemsHome(s: PaintState, row: PriorityRow): { items?: PriorityIt
   return detail?.items ? detail : row;
 }
 
-/** One priority merged into another of the owner's: its items join (each once), its sessions follow, its critical path adds, and it is merged. */
 /** Who a priority is passed to, as its row draws its owner. */
 export type PriorityTaker = { id: string; name: string; image: string | null };
 
@@ -285,6 +284,7 @@ export function paintPass(row: PriorityRow, to: PriorityTaker): void {
   row.rank_source = null;
 }
 
+/** One priority merged into another of the owner's: its items join (each once), its sessions follow, its critical path adds, and it is merged. */
 export function paintMerge(s: PaintState, from: PriorityRow, into: PriorityRow): void {
   const home = itemsHome(s, into);
   const held = new Set((home.items ?? []).map((i) => i.id));
