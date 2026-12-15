@@ -18,7 +18,7 @@ const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "prioritie
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES, "decision-idle-session", "decision-idle-unrelated"]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -536,6 +536,34 @@ await test("priorities-focus", "j twice re-renders only the two priorities the f
       // milestone lines). No other row, and not the helping-on strip.
       rendered: { PrioritiesView: 2, PriorityBlock: 3, ItemRow: 2, DayStrip: 0, HelpingOnStrip: 0 },
       mounted: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
+    });
+  }
+});
+
+
+// A decision's document page open and idle (ct-112120: such a page stalled
+// 250-550 ms on server pushes, about ten times in seven minutes on a busy
+// account). A push that changes nothing the page draws may write the store and
+// commit its feeders, but renders none of the page: not the page, the
+// document, its body, or a list row.
+const DECISION_PAGE = ["DecisionsPage", "DecisionDocument", "DocumentBody", "DecisionListRow"];
+
+await test("decision-idle-session", "a session the decision page does not draw finishing its turn renders none of the page", async () => {
+  await setup("decision-idle-session");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["storeWrites", "domMutations"]), keys: r.detail.storeKeys, rendered: renders(r, DECISION_PAGE) }).toEqual({
+      storeWrites: 1, keys: ["sessions"], domMutations: 0,
+      rendered: { DecisionsPage: 0, DecisionDocument: 0, DocumentBody: 0, DecisionListRow: 0 },
+    });
+  }
+});
+
+await test("decision-idle-unrelated", "an edit to a decision the page does not draw renders none of the page", async () => {
+  await setup("decision-idle-unrelated");
+  for (const r of await twice()) {
+    expect({ domMutations: r.counts.domMutations, rendered: renders(r, DECISION_PAGE) }).toEqual({
+      domMutations: 0,
+      rendered: { DecisionsPage: 0, DecisionDocument: 0, DocumentBody: 0, DecisionListRow: 0 },
     });
   }
 });
