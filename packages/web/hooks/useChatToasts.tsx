@@ -24,6 +24,7 @@ import { memberKind } from "@codecast/shared/team/memberKind";
 import { deliverChatToFace } from "../lib/chat/faceChat";
 import { chatAuthorLookupsNow } from "./useChatSync";
 import { teamMembersOf } from "../lib/activeTeam";
+import { chatReturnState } from "../lib/chatReturn";
 // Arriving chat messages → in-app toasts.
 //
 // Mounted once, app-wide, beside the other background sync effects — the point
@@ -75,7 +76,8 @@ export function useChatToasts(): void {
   const open = useCallback(
     (data: ChatToastData) => {
       toast.dismiss(toastIdFor(data));
-      router.push(`/chat/${data.channelId}?m=${data.messageId}`);
+      const path = `/chat/${data.channelId}?m=${data.messageId}`;
+      router.push(path, { state: chatReturnState(path) });
     },
     [router],
   );
