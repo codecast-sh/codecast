@@ -205,7 +205,7 @@ describe("cast priorities done --at, set --done-when, link and unlink", () => {
     const w = await world();
     await w.seatSession();
     const at = NOW - 3 * DAY;
-    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { written_at: 1 }));
+    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { written_at: 1, status: "evaluating" }));
     await w.t.mutation(pri.cliDone, { api_token: ADA, short_id: "pri-1", at, conversation_id: "uuid-jx7pri1" });
     const p = await w.row();
     expect([p.status, p.status_set_by, p.done_at]).toEqual(["done", "session", at]);
@@ -321,28 +321,56 @@ describe("the done rule: settleStatus for a priority its session runs", () => {
     return { ...w, ...tasks, close, tells };
   }
 
-  test("a teammate closing the last critical task of a rollout owner's priority moves only the counts, and wakes its session once", async () => {
+  test("a teammate closing the last critical task of a rollout owner's priority moves it to evaluating, never done, and wakes its session once", async () => {
     const w = await pathWorld();
     await w.close(w.t6);
     expect(await w.tells()).toEqual([]);
+    expect((await w.row()).status).toBe("active");
     // Bea, outside the rollout, closes the last one: the owner's flag decides.
     await w.close(w.t5);
     const p = await w.row();
-    expect([p.status, p.done_at, p.critical_done, p.critical_total]).toEqual(["active", undefined, 2, 2]);
+    expect([p.status, p.done_at, p.critical_done, p.critical_total]).toEqual(["evaluating", undefined, 2, 2]);
+    // It keeps its place, so it comes back to active where it was.
+    expect(p.ai_rank).toBe(1);
     const [job] = await w.tells();
     expect(job.args[0]).toMatchObject({ priority_id: w.p1, wake: true, source_kind: "settle" });
     await w.t.mutation((internal as any).prioritySessions.tellFromServer, job.args[0]);
     const [m] = await w.pendingTo(p.session_id);
     expect(m.content).toContain("Its critical path is complete");
+    expect(m.content).toContain("cast priorities check");
     // Later settles of a path still complete tell nothing more.
     await w.t.mutation((internal as any).priorityTaskSettle.settleLinkedTask, { taskId: w.t5, planIds: [] });
     await w.t.run((ctx: any) => settleStatus(ctx, w.p1));
     expect(await w.tells()).toHaveLength(1);
-    // Reopened and completed again: a new completion, a new wake.
+    // Reopened: active again, its check cleared; completed again: evaluating, a new wake.
+    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { check_at: NOW + DAY }));
     await w.close(w.t5, "open");
+    expect(((r) => [r.status, r.check_at, r.ai_rank])(await w.row())).toEqual(["active", undefined, 1]);
     await w.close(w.t5);
     expect(await w.tells()).toHaveLength(2);
+    expect((await w.row()).status).toBe("evaluating");
+  });
+
+  test("a new critical task linked to an evaluating priority sends it back to active; one with no critical task never moves", async () => {
+    const w = await pathWorld();
+    await w.close(w.t6);
+    await w.close(w.t5);
+    expect((await w.row()).status).toBe("evaluating");
+    await w.t.run((ctx: any) => ctx.db.insert("tasks", { user_id: w.ada, team_id: w.acme, workspace: w.ws, short_id: "ct-9", title: "the missing piece", task_type: "task", priority: "high", source: "human", status: "open", created_at: 1, updated_at: 1 } as any));
+    expect((await w.t.mutation(pri.cliLink, { api_token: ADA, short_id: "pri-1", ref: "ct-9" })).error).toBeUndefined();
+    expect(((r) => [r.status, r.critical_done, r.critical_total])(await w.row())).toEqual(["active", 2, 3]);
+    // No critical task at all (0/0): it stays active.
+    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { refs: [], critical_done: 0, critical_total: 0 }));
+    await w.t.run((ctx: any) => settleStatus(ctx, w.p1));
     expect((await w.row()).status).toBe("active");
+  });
+
+  test("a critical task done but not yet closed counts as done", async () => {
+    const w = await pathWorld();
+    await w.close(w.t6);
+    await w.t.run((ctx: any) => ctx.db.patch(w.t5, { status: "done", closed_at: undefined, updated_at: NOW }));
+    await w.t.mutation((internal as any).priorityTaskSettle.settleLinkedTask, { taskId: w.t5, planIds: [] });
+    expect((await w.row()).status).toBe("evaluating");
   });
 
   test("an owner outside the rollout: the path still finishes it exactly as before, and nothing is told", async () => {
@@ -408,7 +436,8 @@ describe("every write by a priority session bumps written_at", () => {
         const w = await world();
         await w.seatSession();
         await w.t.run(async (ctx: any) => {
-          await ctx.db.patch(w.p1, { written_at: 1 });
+          // Its session marks done only from evaluating.
+          await ctx.db.patch(w.p1, { written_at: 1, ...(verb === "done" ? { status: "evaluating" } : {}) });
           await ctx.db.insert("conversations", { user_id: w.ada, team_id: w.acme, agent_type: "claude_code", session_id: "uuid-jx7oth1", short_id: "jx7oth1", title: "other", started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active" });
           await ctx.db.insert("tasks", { user_id: w.ada, team_id: w.acme, workspace: w.ws, short_id: "ct-5", title: "invite flow", task_type: "task", priority: "high", source: "human", status: "open", created_at: 1, updated_at: 1 } as any);
         });

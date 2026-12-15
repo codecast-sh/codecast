@@ -24,6 +24,7 @@ const MUTATIONS = {
   run: "cliRun",
   tell: "cliTell",
   set: "cliSet",
+  check: "cliCheck",
   link: "cliLink",
   "notes-seen": "cliNotesSeen",
 } as const;
