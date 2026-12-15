@@ -385,6 +385,33 @@ export function paintSessionNotThis(s: PaintState, session: string, from: Priori
   relink(s, item?.id ?? (s.sessions?.[session] ? session : undefined), null);
 }
 
+/** What the person's New priority sends (convex priorities.create): its workspace and title, and the task or call action item it is made from. */
+export type PriorityCreate = { workspace: string; title: string; task?: string; from_call?: string; call_item?: string };
+
+/** The row a New priority paints until the real one, carrying the same client key, supersedes it (store/clientSyncRegistry altKey). */
+export const localPriorityId = (clientKey: string) => `local-priority-${clientKey}`;
+
+/**
+ * The person makes a priority of their own (convex priorityCreate
+ * doWebCreate): active, last in their order in its workspace, as the server
+ * places it among `theirs` (the person's rows in that workspace), holding the
+ * call action item it was made from. A task it is made from is the caller's
+ * to paint on (paintTaskMove). Returns the row.
+ */
+export function paintCreate(s: PaintState, clientKey: string, init: PriorityCreate, me: { _id: string; name?: string; image?: string | null }, theirs: readonly PriorityRow[]): PriorityRow {
+  const id = localPriorityId(clientKey);
+  const now = Date.now();
+  s.priorities[id] = {
+    _id: id, short_id: id, title: init.title.trim(), summary: "", status: "active", rank: null, person_pos: null, ai_rank: lastPriorityKey(theirs),
+    rank_source: "ai", status_set_by: "pass", serves: null, items: [], counts: { critical_done: 0, critical_total: 0 }, workspace: init.workspace,
+    user_id: me._id, owner: me.name ?? "", owner_image: me.image ?? null, mine: true, first_seen_at: now, last_active_at: now, done_at: null,
+    session_count: 0, session_count_more: false, sessions: [], correction_pending: false, client_key: clientKey, steps: [],
+    ...(init.from_call ? { from_call: init.from_call } : {}),
+    ...(init.from_call && init.call_item ? { call_items: [{ call: init.from_call, item: init.call_item }] } : {}),
+  };
+  return s.priorities[id];
+}
+
 /** A correction the person wrote: the row reads "correction pending" until a pass reads it, and the page lists it. */
 export function paintCorrection(s: PaintState, row: PriorityRow, correction: PriorityCorrection): void {
   row.correction_pending = true;
@@ -492,6 +519,8 @@ export type PriorityWrites = {
   moveSession: (session: string, from: string, to: string) => void;
   /** A task (its short id) onto one of the person's priorities, off the one it shows on (empty: none). */
   moveTask: (task: string, from: string, to: string) => void;
+  /** A new priority of the person's own, made from a task (off `from`, the one of theirs it shows on) or a call's action item. */
+  create: (init: PriorityCreate & { from?: string }) => void;
   sessionNotThis: (session: string, from: string) => void;
   correct: (shortId: string, text: string) => void;
   deleteCorrection: (correctionId: string) => void;

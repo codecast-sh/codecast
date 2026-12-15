@@ -454,7 +454,8 @@ export const CLIENT_SYNC_REGISTRY = {
     persistence: { kind: "collection", key: "priorities" },
     indexes: "_id, workspace",
     hydration: { phase: "deferred" },
-    sync: { deepFields: Object.keys(PRIORITY_OBJECT_FIELDS) },
+    // altKey: a New priority paints as a row keyed by its client key, which the server row carries (priorities.create).
+    sync: { deepFields: Object.keys(PRIORITY_OBJECT_FIELDS), altKey: "client_key" },
     localFirst: true,
     feeds: ["priorities.list"],
   },

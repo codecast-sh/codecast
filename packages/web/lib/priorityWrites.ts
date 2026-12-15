@@ -116,6 +116,7 @@ export function priorityWrites(onError: (message: string) => void): PriorityWrit
     moveSession: (session, from, to) => run(() => st().movePrioritySession(session, from, to)),
     moveTask: (task, from, to) => run(() => st().movePriorityTask(task, from, to)),
     sessionNotThis: (session, from) => run(() => st().prioritySessionNotThis(session, from)),
+    create: (init) => run(() => st().createPriority(crypto.randomUUID(), init)),
     correct: (id, text) => run(() => st().correctPriority(id, text, crypto.randomUUID())),
     deleteCorrection: (cid) => run(() => st().deletePriorityCorrection(cid)),
   };

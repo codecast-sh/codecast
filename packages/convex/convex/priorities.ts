@@ -28,7 +28,7 @@ import { type Priority, type Result, cliWorkspace, criticalCounts, isOwner, list
 import { positionOf } from "./lib/priorityGroup";
 import { historyFor } from "./priorityHistory";
 import { passOn, prioritiesOn } from "./lib/priorityPassSchedule";
-import { doCreate, typedOrigin } from "./priorityCreate";
+import { doCreate, doWebCreate, typedOrigin } from "./priorityCreate";
 import { doPass, takersOf, type PriorityTakers } from "./priorityHandoff";
 import { createWorkContext } from "./data";
 import { canReadCall, fromCallWorkspace } from "./callReads";
@@ -301,6 +301,12 @@ export const moveSession = mutation({
 export const moveTask = mutation({
   args: { task: v.string(), short_id: v.string() },
   handler: async (ctx, args) => orThrow(await doTaskMove(ctx, await authed(ctx), args.task, args.short_id)),
+});
+
+/** The web's New priority (dispatch createPriority, which drops the web's paint-only `from`): one of the viewer's own, from a task or a call's action item; a re-driven send with the same client key finds the row it made (doWebCreate). */
+export const create = mutation({
+  args: { workspace: v.string(), title: v.string(), client_key: v.string(), task: v.optional(v.string()), from_call: v.optional(v.string()), call_item: v.optional(v.string()) },
+  handler: async (ctx, args) => orThrow(await doWebCreate(ctx, await authed(ctx), args)),
 });
 
 export const sessionNotThis = mutation({
