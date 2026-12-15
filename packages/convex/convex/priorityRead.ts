@@ -231,6 +231,7 @@ function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number
     correction_pending: pending,
     ...(p.from_call ? { from_call: String(p.from_call) } : {}),
     ...(p.call_items?.length ? { call_items: p.call_items.map((c) => ({ call: String(c.call), item: c.item })) } : {}),
+    ...(p.client_key && isOwner(viewer, p) ? { client_key: p.client_key } : {}),
     // pl-1199 deploy window: binaries built while priorities had milestones read `steps` unguarded.
     steps: [],
   };

@@ -18,7 +18,10 @@ import { teamRoster } from "./lib/mentionResolve";
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
 import { resolveFromCall } from "./callReads";
 import type { Doc, Id } from "./_generated/dataModel";
-import { type Result, readable } from "./priorityRead";
+import { type Result, OWN_SCAN_READ, echo, readable } from "./priorityRead";
+import { doTaskMove } from "./priorityWrite";
+import { heldKeysFor } from "./lib/accessKeys";
+import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 import { ensurePrioritySession } from "./prioritySessions";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { actingPersonOf } from "./lib/userSend";
@@ -54,8 +57,8 @@ async function ownerFor(ctx: Ctx, viewer: Id<"users">, workspace: string, owner:
 export async function doCreate(
   ctx: Ctx,
   viewer: Id<"users">,
-  args: { workspace: string; title: string; summary?: string; owner?: string; from_call?: string; passages?: string; origin?: string },
-): Promise<Result<{ short_id: string; title: string; owner_id: Id<"users"> }>> {
+  args: { workspace: string; title: string; summary?: string; owner?: string; from_call?: string; passages?: string; origin?: string; call_item?: string; client_key?: string },
+): Promise<Result<{ id: Id<"priorities">; short_id: string; title: string; owner_id: Id<"users"> }>> {
   const title = args.title.trim();
   if (!title) return { error: "a priority needs a title" };
   if (title.length > MAX_TITLE) return { error: `a title is at most ${MAX_TITLE} characters` };
@@ -76,6 +79,9 @@ export async function doCreate(
     last_active_at: now,
     written_at: 0,
     from_call,
+    // The call's action item it was made from: the calls page reads it as this priority taking that ask up.
+    ...(from_call && args.call_item?.trim() ? { call_items: [{ call: from_call, item: args.call_item.trim(), at: now }] } : {}),
+    ...(args.client_key ? { client_key: args.client_key } : {}),
   }, now);
   await askRerun(ctx, owner, args.workspace);
   const passages = args.passages?.trim();
@@ -83,7 +89,42 @@ export async function doCreate(
   // A teammate's typed line stays in their own session: the owner's brief says only who created it.
   const origin = passages ? `the listener started it from a call. The passages it started from:\n\n${passages}` : byTeammate ?? args.origin;
   await ensurePrioritySession(ctx, id, { now, ...(origin ? { origin } : {}) });
-  return { short_id, title, owner_id: owner };
+  return { id, short_id, title, owner_id: owner };
+}
+
+/**
+ * The web's New priority (priorities.create): one of the viewer's own in a
+ * workspace they hold, named by its title, made from a task of that
+ * workspace (which it then holds, off every other of theirs: doTaskMove) or
+ * from a call's action item (which it then takes up). `client_key` makes a
+ * retried press find the row it already made, and lets the real row supersede
+ * the one the web painted.
+ */
+export async function doWebCreate(
+  ctx: Ctx,
+  viewer: Id<"users">,
+  args: { workspace: string; title: string; client_key: string; task?: string; from_call?: string; call_item?: string },
+): Promise<Result<PriorityRow>> {
+  if (!(await heldKeysFor(ctx, viewer)).has(args.workspace)) return { error: "you are not a member of that workspace" };
+  const mine: Doc<"priorities">[] = await ctx.db
+    .query("priorities")
+    .withIndex("by_user_workspace_active", (q: any) => q.eq("user_id", viewer).eq("workspace", args.workspace))
+    .order("desc")
+    .take(OWN_SCAN_READ);
+  const made = mine.find((p) => p.client_key === args.client_key);
+  if (made) return echo(ctx, viewer, made._id);
+  const name = (await ctx.db.get(viewer))?.name?.trim() || "The person";
+  const origin = args.task
+    ? `${name} made it from task ${args.task}.`
+    : args.call_item?.trim() ? `${name} made it from a call's action item: "${args.call_item.trim()}".` : undefined;
+  const res = await doCreate(ctx, viewer, { workspace: args.workspace, title: args.title, from_call: args.from_call, call_item: args.call_item, client_key: args.client_key, origin });
+  if ("error" in res) return res;
+  if (args.task) {
+    const moved = await doTaskMove(ctx, viewer, args.task, res.short_id);
+    if ("error" in moved) throw new Error(moved.error);
+    return moved;
+  }
+  return echo(ctx, viewer, res.id);
 }
 
 /**
