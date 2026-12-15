@@ -170,7 +170,8 @@ describe("its reply", () => {
     expect(await w.pendingTo(w.graderSession)).toEqual([]);
     // A route with only unknown lines, or to an unknown priority, writes nothing.
     expect(await w.notes(w.docs)).toEqual([]);
-    expect((await w.latestRun())).toMatchObject({ status: "ok", counts: { updated: 2, created: 0 } });
+    // The run says which priorities it noted the call on, for the /priorities live line.
+    expect((await w.latestRun())).toMatchObject({ status: "ok", counts: { updated: 2, created: 0 }, listened: { noted: ["pri-101", "pri-102"], started: [] } });
   });
 
   test("start: a new priority, titled in at most six words, whose session starts from the call's passages", async () => {
@@ -204,6 +205,7 @@ describe("its reply", () => {
     expect(titles).not.toContain("Grader rewrite");
     const run = await w.latestRun();
     expect(run).toMatchObject({ status: "ok", counts: { created: 2 } });
+    expect(run.listened.started).toHaveLength(2);
     expect(run.dropped).toEqual(expect.arrayContaining([`start "Ben's hiring push": cites none of the person's own lines`, `start "Grader rewrite": past 2 new priorities in one call`]));
   });
 
