@@ -69,6 +69,18 @@ describe("a blank session's Claude provider profile", () => {
     expect(createOpts(calls).model).toBeUndefined();
   });
 
+  it("keeps the profile but not a model that machine's profile does not list", async () => {
+    const { calls } = installFakeDispatch();
+    seedStub("laptop");
+    useInboxStore.setState({ machineRoster: [machine("laptop", PROFILES)] } as any);
+    useInboxStore.getState().setConversationClaudeProfile(STUB, "claude-go", "from-another-machine");
+
+    await useInboxStore.getState().createSessionFromStub(STUB);
+
+    expect(createOpts(calls).claude_profile).toBe("claude-go");
+    expect(createOpts(calls).model).toBeUndefined();
+  });
+
   it("is dropped, not sent, when the machine it will run on has no such profile", async () => {
     const { calls } = installFakeDispatch();
     seedStub("desktop");

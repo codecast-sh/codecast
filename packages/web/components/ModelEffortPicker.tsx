@@ -30,7 +30,7 @@ import { stepEffort, stepEffortLevel, useEffortPulse } from "../lib/effortStep";
 import { MenuKeyCaps } from "./KeyboardShortcutsHelp";
 import { ClaudeProfileModelRows, ClaudeProfileRows, type ClaudeProfileScope } from "./ClaudeProfileRows";
 import { ClaudeProfileGlyph } from "./ClaudeProfileGlyph";
-import { claudeProfilesWithLooks, launchableClaudeProfileFor, launchableClaudeProfiles } from "@codecast/shared/contracts/claudeProfileLook";
+import { claudeProfilesWithLooks, launchClaudeProfilePick, launchableClaudeProfiles } from "@codecast/shared/contracts/claudeProfileLook";
 import { commitClaudeProfilePick } from "../lib/claudeProfilePick";
 
 // First-class model/effort control for the web. The commit rails live in
@@ -406,10 +406,8 @@ export function useLaunchModel(conversationId: string) {
 function useLaunchClaudeProfile(conversationId: string, agentType: string, live: ReturnType<typeof useLiveSessionMeta>): ClaudeProfileScope | undefined {
   const deviceId = live?.ownerDeviceId ?? live?.targetDeviceId;
   const device = useInboxStore((s) => (deviceId ? s.machineRoster.find((d) => d.device_id === deviceId) : undefined)) as Parameters<typeof claudeProfilesWithLooks>[0];
-  const profile = launchableClaudeProfileFor(device, live?.claudeProfile)?.id ?? null;
-  const model = profile ? live?.claudeProfileModel ?? null : null;
+  const current = launchClaudeProfilePick(device, live?.claudeProfile, live?.claudeProfileModel);
   if (agentType !== "claude_code" || launchableClaudeProfiles(device).length === 0) return undefined;
-  const current = { profile, model };
   return {
     profiles: claudeProfilesWithLooks(device),
     ...current,

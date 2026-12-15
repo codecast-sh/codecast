@@ -135,6 +135,19 @@ export function launchableClaudeProfileFor(
   return launchableClaudeProfiles(device).find((p) => p.id === profileId);
 }
 
+/** The profile and model a blank session is set to, as this machine can start
+ *  them: the default account (nulls) when it has no such profile, and the
+ *  profile's own default model when it does not list the one asked for. */
+export function launchClaudeProfilePick(
+  device: Parameters<typeof launchableClaudeProfiles>[0],
+  profileId: string | null | undefined,
+  modelId: string | null | undefined,
+): { profile: string | null; model: string | null } {
+  const profile = launchableClaudeProfileFor(device, profileId);
+  if (!profile) return { profile: null, model: null };
+  return { profile: profile.id, model: modelId && profile.models.some((m) => m.id === modelId) ? modelId : null };
+}
+
 /** A model row: its id leads (it is what is selected), its display name
  *  beside it when there is one different from the id. */
 export function claudeProfileModelLabel(model: Pick<ClaudeProviderModel, "id" | "name">): { id: string; name: string | null } {

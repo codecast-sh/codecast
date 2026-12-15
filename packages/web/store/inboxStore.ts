@@ -401,7 +401,7 @@ import { createLiveArtifactsSlice, type LiveArtifactsSliceActions } from "./live
 import { createMeetingBotsSlice, type MeetingBotsSliceActions } from "./meetingBotsSlice";
 import { createHuddleSlice, type HuddleClientUI, type HuddleSliceActions } from "./huddleSlice";
 import { createSessionOwnersSlice, type SessionOwnersSliceActions } from "./sessionOwnersSlice";
-import { launchableClaudeProfileFor } from "@codecast/shared/contracts/claudeProfileLook";
+import { launchClaudeProfilePick } from "@codecast/shared/contracts/claudeProfileLook";
 import { createClaudeProfileSlice, type ClaudeProfileSliceActions } from "./claudeProfileSlice";
 import { createAgentConnectionsSlice, type AgentConnectionsSliceActions } from "./agentConnectionsSlice";
 import { createComposeSlice, composeDraftContent, type ComposeInstance, type ComposeSliceState, type SessionStart } from "./composeSlice";
@@ -17144,6 +17144,7 @@ export function createOptionsFromStub(s: InboxStoreState, stubId: string, fallba
     && (!projectPath || cloudPlacementFor({ target: stamped, locals, paths: [gitRoot || projectPath] }) !== "native")
     ? stamped
     : undefined;
+  const claudePick = launchClaudeProfilePick(stamped, cur?.claude_profile, cur?.claude_profile_model);
   return {
     agent_type: agentType,
     project_path: projectPath,
@@ -17165,8 +17166,8 @@ export function createOptionsFromStub(s: InboxStoreState, stubId: string, fallba
     ...(cur?.project_id ? { project_id: cur.project_id, ...(cur._projectDefault ? { project_default: true } : {}) } : {}),
     ...(cur?._newProject && !cur?.project_id ? { new_project: newProjectFor(s, stubId, fallback?.firstMessage?.content) } : {}),
     // A profile the machine can start (a machine without it starts the default account, as the picker shows).
-    ...(launchableClaudeProfileFor(stamped, cur?.claude_profile)
-      ? { claude_profile: cur.claude_profile, ...(cur.claude_profile_model ? { model: cur.claude_profile_model } : {}) }
+    ...(claudePick.profile
+      ? { claude_profile: claudePick.profile, ...(claudePick.model ? { model: claudePick.model } : {}) }
       : modelKey !== "default" ? { model: modelKey } : {}),
     ...(cur?.effort ? { effort: cur.effort } : {}),
     // A cloud session's worktree is made on the HOST, by the daemon that
