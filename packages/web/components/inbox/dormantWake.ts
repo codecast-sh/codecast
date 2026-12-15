@@ -45,6 +45,8 @@ export function dormantWakeLabel(wake: DormantWake, now: number): DormantWakeLab
       return { what: "a run it started · its session's daemon is not reporting", when: "yours now", warn: DORMANT_RUN_UNREPORTED_TITLE };
     case "blocker":
       return { what: "a task it waits on", when: "when it closes", warn: null };
+    case "worker":
+      return { what: "a worker it started", when: "when it reports", warn: null };
     case "wait":
       return { what: "a pending wait", when: "when it clears", warn: null };
     case "unconfirmed":
