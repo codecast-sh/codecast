@@ -259,15 +259,22 @@ export function requireClaudeProfileOn(conv: ProfiledRow, device: ProfileDevice,
 /** requireClaudeProfileOn for a relaunch aimed at `deviceId`, before its settings are written. */
 export async function requireClaudeProfileRestart(
   ctx: { db: any },
-  conv: ProfiledRow & Pick<Doc<"conversations">, "user_id">,
+  conv: ProfiledRow & Pick<Doc<"conversations">, "user_id" | "owner_device_id">,
   deviceId: string | null | undefined,
   /** This relaunch picks, changes or clears the session's profile. */
   changesProfile = false,
 ): Promise<void> {
   const device = conv.claude_profile || changesProfile ? await deviceRow(ctx, conv.user_id, deviceId) : null;
+  // A profile kept on another machine than the one that launched the session asks that machine to launch with it: a move.
+  // A row no machine owns (never launched, or unparked) moves from nowhere, and its first start carries the profile anyway.
+  const moving = !!conv.owner_device_id && deviceId !== conv.owner_device_id;
   if (conv.claude_profile) requireClaudeProfileOn(conv, device, false);
   // An older daemon keeps what it heard at its first launch, so it cannot take a profile change to a session that already ran.
-  if (changesProfile && device && !device.claude_profiles?.live_profile) throw new Error(CLAUDE_PROFILE_UPDATE_TO_CHANGE);
+  // That holds for a profile being set, and for a change on the machine that launched the session. Leaving the profile for
+  // another machine (a machine switch) is not held up: that machine never launched the session and has no answer to keep.
+  const staleAnswer = !!conv.claude_profile || (!!conv.owner_device_id && !moving);
+  if (changesProfile && staleAnswer && device && !device.claude_profiles?.live_profile) throw new Error(CLAUDE_PROFILE_UPDATE_TO_CHANGE);
+  if (conv.claude_profile && moving) requireClaudeProfileOn(conv, device, true);
 }
 
 /** Why a relaunch of this session on its own machine would be refused for its

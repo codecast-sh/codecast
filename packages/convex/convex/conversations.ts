@@ -13101,7 +13101,7 @@ export const reconfigureSession = mutation({
     }
 
     // A machine that can't start the session's provider profile refuses before the row changes.
-    await requireClaudeProfileRestart(ctx, { ...conv, ...patch }, args.cloud_device_id ?? args.target_device_id ?? conv.owner_device_id, !!profilePick && (args.claude_profile ?? undefined) !== conv.claude_profile);
+    await requireClaudeProfileRestart(ctx, { ...conv, ...patch, owner_device_id: conv.owner_device_id }, args.cloud_device_id ?? args.target_device_id ?? conv.owner_device_id, !!profilePick && (args.claude_profile ?? undefined) !== conv.claude_profile);
     await ctx.db.patch(args.conversation_id, patch);
     // A project-path change re-resolves team/privacy; if the access inputs
     // actually moved, advance the comment view head (matrix SRV-02). Guarded

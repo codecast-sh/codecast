@@ -120,6 +120,34 @@ describe("reconfigureSession with a Claude provider profile", () => {
     await reconfigure({ claude_profile: null, model: "sonnet", target_device_id: "laptop" });
   });
 
+  test("a machine switch that drops the profile is not held up by the new machine's daemon", async () => {
+    const { reconfigure, row } = await setup();
+    await reconfigure({ claude_profile: "claude-go", model: "glm-5.4", target_device_id: "laptop" });
+    // The desktop never launched the session, so it has no stale answer to keep: nothing to update there.
+    await reconfigure({ claude_profile: null, model: "default", target_device_id: "desktop" });
+    expect((await row()).claude_profile).toBeUndefined();
+  });
+
+  test("a profiled session moved to a machine whose daemon cannot follow it is refused, with the profile kept", async () => {
+    const { reconfigure, row } = await setup();
+    await reconfigure({ claude_profile: "claude-go", model: "glm-5.4", target_device_id: "laptop" });
+    const before = await row();
+    // No claude_profile in the call: the row keeps it, and the legacy machine would resume it on the default account.
+    await expect(reconfigure({ target_device_id: "legacy" })).rejects.toThrow("Update codecast on that machine to move a session under a Claude provider profile");
+    expect(await row()).toEqual(before);
+    // A machine that reads the row from the server takes it.
+    await reconfigure({ target_device_id: "laptop" });
+  });
+
+  test("a profiled row that no machine owns is not moved by a reconfigure that names a machine", async () => {
+    const { t, reconfigure, row } = await setup();
+    await reconfigure({ claude_profile: "claude-go", model: "glm-5.4", target_device_id: "laptop" });
+    // Never launched (or unparked): there is no machine it moves from, and its start carries the profile.
+    await t.run(async (ctx) => { await ctx.db.patch((await ctx.db.query("conversations").first())!._id, { owner_device_id: undefined }); });
+    await reconfigure({ effort: "high", target_device_id: "legacy" });
+    expect((await row()).claude_profile).toBe("claude-go");
+  });
+
   test("a clear is refused on the legacy machine, and an unchanged profile is not a change", async () => {
     const { t, reconfigure, row } = await setup();
     await t.run(async (ctx) => { await ctx.db.patch((await ctx.db.query("conversations").first())!._id, { claude_profile: "claude-go", owner_device_id: "legacy" }); });
