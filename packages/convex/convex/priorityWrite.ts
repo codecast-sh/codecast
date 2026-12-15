@@ -159,6 +159,14 @@ export async function doSnooze(ctx: Ctx & { scheduler: any }, viewer: Id<"users"
   return echo(ctx, viewer, p._id);
 }
 
+/** Make a priority private to its owner (no teammate reads it: lib/accessKeys), or public again. Any status; the owner only. */
+export async function doSetPrivate(ctx: Ctx, viewer: Id<"users">, shortId: string, on: boolean): Promise<Result<PriorityRow>> {
+  const p = await owned(ctx, viewer, shortId);
+  if ("error" in p) return p;
+  await ctx.db.patch(p._id, { private: on || undefined, updated_at: Date.now() });
+  return echo(ctx, viewer, p._id);
+}
+
 /** Hide a done or closed priority from the Completed timeline, or show it again. */
 export async function doArchive(ctx: Ctx, viewer: Id<"users">, shortId: string, archived: boolean): Promise<Result<PriorityRow>> {
   const p = await owned(ctx, viewer, shortId);
@@ -208,6 +216,8 @@ export async function doMerge(ctx: Ctx & { scheduler: any }, viewer: Id<"users">
   // Its links join the survivor's (an open critical task carried onto a finished survivor reopens it).
   await addRefs(ctx, into._id, refsOf(p));
   await ctx.db.patch(p._id, { status: "merged", merged_into: into._id, status_set_by: "person", ...UNRANKED, updated_at: Date.now() });
+  // What a private priority held stays private: its survivor becomes private too.
+  if (p.private && !into.private) await ctx.db.patch(into._id, { private: true });
   // Every session of it, however many: a page now, the rest by scheduled runs.
   await moveMergedSessionsNow(ctx, p._id, into._id);
   await moveCorrections(ctx, p._id, into._id);

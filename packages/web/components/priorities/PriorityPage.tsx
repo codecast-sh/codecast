@@ -36,7 +36,7 @@ import { isSleeping } from "../../lib/priorityFilters";
 import { LIST_DAYS, goalParts, lastDays, localDayKey } from "../../lib/priorityList";
 import { DayStrip } from "./parts";
 import { GoalGlyph } from "./GoalGlyph";
-import { PriorityTitleInput } from "./PriorityBlock";
+import { PriorityTitleInput, PrivateTag } from "./PriorityBlock";
 import { ItemList } from "./Items";
 import { OwnerFace } from "./PriorityRef";
 import { PriorityMenu } from "./controls";
@@ -134,6 +134,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
             )}
             {/* A teammate's priority says whose it is; the viewer's own needs no name. */}
             {!row.mine && row.owner && <span data-priority-owner className="inline-flex items-center gap-1 whitespace-nowrap text-meta text-sol-text-dim"><OwnerFace row={row} size={16} />{row.owner}</span>}
+            {row.private && <PrivateTag />}
             {past && <span data-past className="whitespace-nowrap text-meta text-sol-text-dim">{pastBadge(row)}</span>}
             {isSleeping(row) && row.snoozed_until != null && <span data-wakes className="whitespace-nowrap text-meta text-sol-text-dim">{wakesLabel(row.snoozed_until, Date.now())}</span>}
           </div>

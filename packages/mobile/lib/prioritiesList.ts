@@ -159,8 +159,8 @@ export function standingOf(row: Pick<PriorityRow, 'status' | 'snoozed_until'>, n
  * Rename and the verbs for where it stands (open: the moves, which stand in
  * for web's drag, Snooze…, Stash, Mark done, Close, Merge into…; sleeping: Wake now, Close; stashed or
  * quiet: Restore, Close; done or closed: Restore, Hide from timeline), Clear
- * finished… when `ui` offers it (never on a stashed one, as on web) and
- * New session; Open and Copy link for anyone. `own` is the owner's active
+ * finished… when `ui` offers it (never on a stashed one, as on web), Make
+ * private or Make public, and New session; Open and Copy link for anyone. `own` is the owner's active
  * priorities in order.
  */
 export function priorityMenu(row: PriorityRow, own: readonly PriorityRow[], writes: PriorityWrites, ui: MenuUi, now: number = Date.now()): { title: string; items: SheetItem[] } {
@@ -199,7 +199,13 @@ export function priorityMenu(row: PriorityRow, own: readonly PriorityRow[], writ
       const n = ui.clearFinished.count;
       items.push({ label: 'Clear finished…', detail: n === 1 ? '1 finished session' : `${n} finished sessions`, icon: 'x-square', onPress: ui.clearFinished.press });
     }
-    items.push({ label: 'New session', icon: 'edit', onPress: ui.newSession });
+    // One press each way, as on web: private narrows who reads it, public shares it with the team again.
+    items.push(
+      row.private
+        ? { label: 'Make public', icon: 'unlock', onPress: () => writes.setPrivate(id, false) }
+        : { label: 'Make private', icon: 'lock', onPress: () => writes.setPrivate(id, true) },
+      { label: 'New session', icon: 'edit', onPress: ui.newSession },
+    );
   }
   items.push({ label: 'Copy link', icon: 'link', onPress: ui.copyLink });
   return { title: why ? `#${rank} · ${why}` : row.title, items };
