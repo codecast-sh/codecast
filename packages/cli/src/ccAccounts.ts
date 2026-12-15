@@ -1693,6 +1693,15 @@ async function failFleetOver(dead: string, login: string | null, now: number): P
   return state && `${why}; moved the ${describeFleetWrite(state)}`;
 }
 
+/** A profile with what deciding where to launch reads beside it: its cached
+ *  usage and its minted setup-token. */
+function withLaunchFacts<P extends { name: string; uuid?: string; email?: string }>(
+  p: P,
+  usage: UsageCache["accounts"],
+): P & { usage: UsageCache["accounts"][string] | undefined; setup_token: ReturnType<typeof accountTokenInfo> } {
+  return { ...p, usage: usage[p.uuid || p.email || ""], setup_token: accountTokenInfo(p.name) };
+}
+
 /** Fleet onto auto-switch's pick besides `leaving`, else null. */
 export async function moveFleetToFallback(leaving: string | undefined, now: number): Promise<FleetState | null> {
   const { accounts: usage } = readUsageCache();
@@ -1700,7 +1709,7 @@ export async function moveFleetToFallback(leaving: string | undefined, now: numb
     listProfiles()
       // A host's fleet carries only its pool copies (fleetStoreEnabled).
       .filter((p) => p.name !== leaving && (!isRemoteDevice() || !!p.pool_share_id))
-      .map((p) => ({ ...p, usage: usage[p.uuid || p.email || ""], setup_token: accountTokenInfo(p.name) })),
+      .map((p) => withLaunchFacts(p, usage)),
     leaving ? readProfileIndex().profiles[leaving]?.email : undefined,
     now,
   );
@@ -1778,10 +1787,7 @@ export function launchAccountPrefix(
   const now = opts.now ?? Date.now();
   const profiles = readProfileIndex().profiles;
   const { accounts: usage } = readUsageCache();
-  const option = (name: string): LaunchOption => {
-    const meta = profiles[name];
-    return { name, ...meta, usage: usage[meta?.uuid || meta?.email || ""], setup_token: accountTokenInfo(name) };
-  };
+  const option = (name: string): LaunchOption => withLaunchFacts({ ...profiles[name], name }, usage);
   const routes = new Map<string, LaunchRoute>();
   const choice = chooseLaunchAccount({
     natural: asked.profile && profiles[asked.profile] ? option(asked.profile) : undefined,

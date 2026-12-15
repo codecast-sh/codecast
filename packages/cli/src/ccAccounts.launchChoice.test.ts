@@ -49,7 +49,20 @@ describe("chooseLaunchAccount", () => {
       { name: "refused", email: "refused@x.com", usage: roomy(), access_refused_at: 1 },
       { name: "reviews", email: "reviews@x.com", usage: roomy(), reserved_for: "reviews" },
     ];
-    expect(chooseLaunchAccount({ natural: spent, personPin: false, others: () => others, now }).kind).toBe("wait");
+    expect(chooseLaunchAccount({ natural: spent, personPin: false, others: () => others, now })).toMatchObject({ kind: "wait", to: "spent" });
+  });
+
+  it("with every account spent, never waits on a dead login, a refused account or one kept for a job, even when it resets first", () => {
+    const soon = spentUntil(now + HOUR);
+    const others: LaunchOption[] = [
+      { name: "dead", email: "dead@x.com", usage: soon, login_expired_at: 1 },
+      { name: "refused", email: "refused@x.com", usage: soon, access_refused_at: 1 },
+      { name: "reviews", email: "reviews@x.com", usage: soon, reserved_for: "reviews" },
+    ];
+    expect(chooseLaunchAccount({ natural: spent, personPin: false, others: () => others, now })).toMatchObject({ kind: "wait", to: "spent", resets_at: now + 40 * HOUR });
+    // A dead login with a live setup-token can carry sessions, so it can be waited on.
+    const minted: LaunchOption = { ...others[0]!, name: "minted", setup_token: { expires_at: now + 24 * HOUR } };
+    expect(chooseLaunchAccount({ natural: spent, personPin: false, others: () => [...others, minted], now })).toMatchObject({ kind: "wait", to: "minted" });
   });
 
   it("with every account spent, runs on the one that resets first", () => {
