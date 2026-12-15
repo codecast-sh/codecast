@@ -168,3 +168,13 @@ test("a link by name whose request has not reached the store yet is not missing,
   await render("zz-on-its-way");
   expect(seen).toEqual({ row: "sec-4", missing: false });
 });
+
+test("a link by name opens the open request in another team over a filled secret of that name the page shows", async () => {
+  const filled = row("s7", "sec-7", "team:tA", "zz-stripe");
+  const asked = { ...row("s8", "sec-8", "team:tB", "zz-stripe"), status: "requested" };
+  await act(async () => useInboxStore.setState((s: any) => ({ secrets: { ...s.secrets, s7: filled, s8: asked } })));
+  await render("zz-stripe");
+  expect(activeTeam()).toBe("tB");
+  await render("zz-stripe");
+  expect(seen).toEqual({ row: "sec-8", missing: false });
+});

@@ -12,7 +12,7 @@ import Link from "next/link";
 import { Check, Lock, X } from "lucide-react";
 import { SECRET_KINDS, type SecretKind, type SecretMeta } from "@codecast/shared/contracts/secrets";
 import type { VaultReadyMessage } from "@codecast/shared/contracts";
-import { byName, openRequest, useHeldSecrets, useSecrets, useSecretsLoaded } from "../../../hooks/useSyncSecrets";
+import { byName, useHeldSecrets, useSecrets, useSecretsLoaded } from "../../../hooks/useSyncSecrets";
 import { stripAnsiCodes } from "../../../lib/ansi";
 import { entityRoute } from "../../../lib/entityLinks";
 import { formatFullTimestamp, useRelativeTime } from "../../../lib/conversationFormat";
@@ -32,9 +32,9 @@ export function VaultRequestCard({ name, kind, why, output, isError }: { name: s
   const loaded = useSecretsLoaded();
   // The short id the CLI printed names the row exactly, in whichever of the
   // viewer's workspaces it is; only before the command printed one does the
-  // name stand in: the Vault's own rows first (an open request first, if two
-  // workspaces share it), then an open request in any team the viewer holds.
-  const row = shortId ? held.find((r) => r.short_id === shortId) : byName(scoped, name) ?? openRequest(held, name);
+  // name stand in, an open request of it in any of their workspaces before a
+  // filled secret that shares it (byName).
+  const row = shortId ? held.find((r) => r.short_id === shortId) : byName(scoped, held, name);
   const href = entityRoute("secret", row?.short_id || shortId || name) ?? "/vault";
   const [declined, setDeclined] = useState(false);
   const modern = useIsModernStyle();

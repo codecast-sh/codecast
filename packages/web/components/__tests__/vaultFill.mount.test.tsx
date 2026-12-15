@@ -317,3 +317,19 @@ test("a card with no short id never shows another team's filled secret of its na
   expect(t.q('a[href*="sec-901"]')).toBeNull();
   await t.unmount();
 });
+
+test("a card with no short id takes its open request in another team over the active team's filled secret of its name", async () => {
+  useInboxStore.getState().recordSyncMeta(syncMetaKey("secrets", "viewer"), { backfilledAt: 1 });
+  useInboxStore.setState((s: any) => ({
+    teams: [{ _id: TEAM, name: "Acme" }, { _id: "team_vault_other", name: "Other" }],
+    clientState: { ...s.clientState, ui: { ...(s.clientState?.ui ?? {}), active_team_id: "team_vault_other" } },
+  }));
+  useInboxStore.getState().stageSecret(row({ _id: "secret_filled_here", short_id: "sec-902", workspace: "team:team_vault_other", team_id: "team_vault_other", status: "ready" } as Partial<SecretMeta>));
+  useInboxStore.getState().stageSecret(row({ workspace: `team:${TEAM}`, team_id: TEAM } as Partial<SecretMeta>));
+  const t = await mount(<VaultRequestCard name="zz-stripe-test" kind="key" output="" isError={false} />, fakeConvex().client);
+  expect(t.text()).not.toContain("Ready");
+  expect(t.q("input[name=vault-value]")).not.toBeNull();
+  expect(t.q('a[href*="sec-901"]')).not.toBeNull();
+  expect(t.q('a[href*="sec-902"]')).toBeNull();
+  await t.unmount();
+});
