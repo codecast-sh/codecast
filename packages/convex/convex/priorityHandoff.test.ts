@@ -31,7 +31,13 @@ async function passed() {
     for (const [conv, line] of [[w.c1, "ship the sync fix"], [w.c3, "my private aside"]] as const) {
       await ctx.db.insert("priority_notes", { priority_id: p1, owner: ada, text: "a note", wake: false, source_conversation_id: conv, source_line: line, source_kind: "session", created_at: NOW } as any);
     }
-    return { beas };
+    // A private session of Ada's that she and Bea already co-own: Bea reads it as an owner.
+    const both = await ctx.db.insert("conversations", {
+      user_id: ada, team_id: acme, agent_type: "claude_code", session_id: "both", short_id: "jx7both", title: "Ours",
+      started_at: NOW, updated_at: NOW, message_count: 1, is_private: true, team_visibility: "private", status: "active", priority_id: p1,
+    } as any);
+    for (const u of [ada, bea]) await ctx.db.insert("session_owners", { conversation_id: both, user_id: u, added_by: ada, added_at: NOW });
+    return { beas, both };
   });
   return { ...w, ...extra };
 }
@@ -46,7 +52,7 @@ async function drain(t: any) {
 
 describe("passing a priority to a teammate", () => {
   test("the priority, Ada's sessions on it and her open tasks become Bea's; Bea's own session and finished work keep who held them", async () => {
-    const { t, as, ada, bea, p1, c1, c3, beas } = await passed();
+    const { t, as, ada, bea, p1, c1, c3, beas, both } = await passed();
     const row = await as(ada).mutation(pri.pass, { short_id: "pri-1", to: String(bea) });
     expect(row).toMatchObject({ short_id: "pri-1", mine: false, owner: "Bea" });
     await drain(t);
@@ -66,6 +72,7 @@ describe("passing a priority to a teammate", () => {
         c1: { owners: await owners(c1), dismissed: !!(conv1 as any).inbox_dismissed_at, set_by: conv1.priority_set_by, priority: String(conv1.priority_id) },
         c3: await owners(c3),
         beas: await owners(beas),
+        both: await owners(both),
         corrections: corrections.map((c) => String(c.user_id)),
         told: told.map((n) => [String(n.owner), n.source_line ?? null]),
         notified: notes.filter((n: any) => String(n.recipient_user_id) === String(bea)).map((n: any) => n.type),
@@ -77,6 +84,8 @@ describe("passing a priority to a teammate", () => {
     expect(after.c1).toEqual({ owners: [String(bea)], dismissed: true, set_by: "person", priority: String(p1) });
     // A private session of Ada's stays hers: the pass never opens it to Bea.
     expect(after.c3).toEqual([]);
+    // One she and Bea co-own goes to Bea alone: Bea could already read it.
+    expect(after.both).toEqual([String(bea)]);
     // Bea's own session is untouched: nobody was added to it.
     expect(after.beas).toEqual([]);
     expect(after.corrections).toEqual([String(bea)]);

@@ -207,6 +207,7 @@ function passLedger(row: PriorityRow, to: PriorityTaker): SwitchLedger {
       { k: "Owner", v: to.name },
       { k: "Moves", v: "Your sessions and open tasks on it" },
       { k: "Stays", v: "Private sessions, others' work, finished tasks" },
+      ...(row.session_run ? [{ k: "Its session", v: "Stops, with its workers", tone: "warn" as const }] : []),
       { k: "Undo", v: `Only ${to.name} can pass it back`, tone: "warn" },
     ],
     confirm: "Pass",
@@ -311,7 +312,7 @@ export function PriorityMenu({ row, reveal, label, className, onRename, onShare,
   const writes = usePriorityWrites();
   const [merging, setMerging] = useState<PriorityRow | null>(null);
   const [passing, setPassing] = useState<PriorityTaker | null>(null);
-  const why =row.status === "active" && row.rank != null ? rankProvenance(row) : null;
+  const why = row.status === "active" && row.rank != null ? rankProvenance(row) : null;
   return (
     <span className={cn("inline-flex", className)} onClick={stop} onKeyDown={stop}>
       <LazyMenu

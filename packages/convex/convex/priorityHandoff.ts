@@ -127,14 +127,16 @@ export async function doPass(ctx: Ctx & { scheduler: any }, viewer: Id<"users">,
 
 /**
  * Whether the session moves: `from` holds it as a person (an owner row, or its
- * runner when no person, team or role owns it), and `to` can already read it,
- * so a pass never opens a private session to them.
+ * runner when no person, team or role owns it), and `to` can already read it
+ * (a teammate's or a co-owner's), so a pass never opens a private session to them.
  */
 async function moves(ctx: Ctx, conv: Doc<"conversations">, from: Id<"users">, to: Id<"users">, owners: Id<"users">[]): Promise<boolean> {
   if (conv.standing_role_id || conv.anchor_id) return false;
   if ((await listSessionTeamOwnerIds(ctx, conv._id)).length > 0) return false;
   const held = owners.some((id) => String(id) === String(from)) || (owners.length === 0 && !conv.org_role_id && String(conv.user_id) === String(from));
-  return held && (await checkConversationAccess(ctx, to, conv)) === "team";
+  if (!held) return false;
+  const access = await checkConversationAccess(ctx, to, conv);
+  return access === "team" || access === "owner";
 }
 
 const passArgs = {
