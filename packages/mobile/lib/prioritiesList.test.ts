@@ -180,7 +180,7 @@ describe('the menus press web\'s writes', () => {
     let movedTo = false;
     const { title, items } = priorityMenu(row(), own, writes, { ...noUi, moveTo: () => { movedTo = true; }, snooze: () => { snoozed = true; }, newSession: () => { started = true; } }, NOW);
     expect(title).toBe('#2 · you placed it');
-    expect(items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Move up', 'Move down', 'Move to #…', 'Snooze…', 'Stash', 'Mark done', 'Close', 'Merge into…', 'New session', 'Copy link']);
+    expect(items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Move up', 'Move down', 'Move to #…', 'Snooze…', 'Stash', 'Mark done', 'Close', 'Merge into…', 'Make private', 'New session', 'Copy link']);
     for (const label of ['Move up', 'Move down', 'Move to #…', 'Snooze…', 'Stash', 'Mark done', 'Close', 'New session']) items.find((i) => i.label === label)!.onPress();
     expect(snoozed && started && movedTo).toBe(true);
     expect(calls).toEqual([['move', 'pri-7', 'up'], ['move', 'pri-7', 'down'], ['setAside', 'pri-7'], ['markDone', 'pri-7'], ['close', 'pri-7']]);
@@ -191,6 +191,16 @@ describe('the menus press web\'s writes', () => {
     expect(places.map((p) => [p.label, !!p.selected])).toEqual([['#1', false], ['#2', true], ['#3', false]]);
     places[0].onPress();
     expect(calls.at(-1)).toEqual(['move', 'pri-7', 1]);
+  });
+
+  it("its owner's ⋯ makes it private, or a private one public, through web's write; a teammate's offers neither", () => {
+    const { calls, writes } = recorder();
+    priorityMenu(row(), own, writes, noUi, NOW).items.find((i) => i.label === 'Make private')!.onPress();
+    const shut = priorityMenu(row({ private: true }), own, writes, noUi, NOW).items;
+    expect(shut.map((i) => i.label)).not.toContain('Make private');
+    shut.find((i) => i.label === 'Make public')!.onPress();
+    expect(calls).toEqual([['setPrivate', 'pri-7', true], ['setPrivate', 'pri-7', false]]);
+    expect(labels(row({ mine: false }))).not.toContain('Make private');
   });
 
   it('only an open priority moves; no menu offers Set aside or Correct…', () => {
@@ -206,13 +216,13 @@ describe('the menus press web\'s writes', () => {
     const sleeping = row({ snoozed_until: NOW + DAY });
     expect(standingOf(sleeping, NOW)).toBe('sleeping');
     const items = priorityMenu(sleeping, own, writes, noUi, NOW).items;
-    expect(items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Wake now', 'Close', 'New session', 'Copy link']);
+    expect(items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Wake now', 'Close', 'Make private', 'New session', 'Copy link']);
     items.find((i) => i.label === 'Wake now')!.onPress();
     expect(calls).toEqual([['restore', 'pri-7']]);
     // A snooze that has passed is open again.
     expect(standingOf(row({ snoozed_until: NOW - 1 }), NOW)).toBe('open');
     for (const status of ['set_aside', 'quiet']) {
-      expect(labels(row({ status, rank: null }))).toEqual(['Open', 'Rename', 'Restore', 'Close', 'New session', 'Copy link']);
+      expect(labels(row({ status, rank: null }))).toEqual(['Open', 'Rename', 'Restore', 'Close', 'Make private', 'New session', 'Copy link']);
     }
   });
 
@@ -221,7 +231,7 @@ describe('the menus press web\'s writes', () => {
     let hidden = false;
     const done = row({ status: 'done', rank: null, done_at: NOW });
     const items = priorityMenu(done, own, writes, { ...noUi, hide: () => { hidden = true; } }, NOW).items;
-    expect(items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Restore', 'Hide from timeline', 'New session', 'Copy link']);
+    expect(items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Restore', 'Hide from timeline', 'Make private', 'New session', 'Copy link']);
     items.find((i) => i.label === 'Hide from timeline')!.onPress();
     items.find((i) => i.label === 'Restore')!.onPress();
     expect(hidden).toBe(true);

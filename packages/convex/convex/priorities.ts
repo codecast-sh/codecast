@@ -35,7 +35,7 @@ import { sessionVisibility } from "./lib/prioritySessionVisibility";
 import { callWait, listenerReads, listenerRun } from "./priorityListener";
 import { passReadsCall } from "./priorityCallReads";
 import { passTiming } from "./priorityPassSweep";
-import { doArchive, doCorrect, doCorrectionDelete, doMerge, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doSnooze, doTaskMove, doUndoPriorityDone } from "./priorityWrite";
+import { doArchive, doCorrect, doCorrectionDelete, doMerge, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doSetPrivate, doSnooze, doTaskMove, doUndoPriorityDone } from "./priorityWrite";
 import { refsOf } from "./lib/priorityRefs";
 import { linkWork, unlinkWork } from "./lib/priorityLinks";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -225,7 +225,7 @@ export const pinLine = query({
     // The open session is judged when it is the owner's, listed to the team that holds the priority; a teammate's session on it (a Start) never opens it: the priority must be readable (Reader.canRead).
     if (String(p.user_id) !== String(viewer)) {
       const ws = parseWorkspaceKey(p.workspace);
-      if (p.needs_rewrite || ws?.type !== "team" || !authorizedFor(accessStampFromDoc("priorities", p), String(viewer), r.held)) return null;
+      if (p.private || p.needs_rewrite || ws?.type !== "team" || !authorizedFor(accessStampFromDoc("priorities", p), String(viewer), r.held)) return null;
       if (!(String(conv.user_id) === String(p.user_id) ? await r.vis.listedTo(conv, ws.teamId) : await r.canRead(p))) return null;
     }
     if (!(await featureCheck(ctx)(p.workspace))) return null;
@@ -323,6 +323,12 @@ export const close = mutation({
 export const snooze = mutation({
   args: { short_id: v.string(), until: v.union(v.number(), v.null()) },
   handler: async (ctx, args) => orThrow(await doSnooze(ctx, await authed(ctx), args.short_id, args.until)),
+});
+
+/** Make a priority private to its owner, or public again. */
+export const setPrivate = mutation({
+  args: { short_id: v.string(), private: v.boolean() },
+  handler: async (ctx, args) => orThrow(await doSetPrivate(ctx, await authed(ctx), args.short_id, args.private)),
 });
 
 /** Hide a done priority from the Completed timeline (or show it again). */
@@ -571,6 +577,12 @@ export const cliSetAside = cliWrite({ short_id: v.string() }, (ctx, viewer, args
 
 export const cliClose = cliWrite({ short_id: v.string() }, (ctx, viewer, args) => doPriorityDone(ctx, viewer, args.short_id, true));
 
+// A priority's own session never makes it public: only its owner shares what it holds (from the menu, or a CLI of their own).
+export const cliSetPrivate = cliWrite({ short_id: v.string(), private: v.boolean() }, async (ctx, viewer, args) => {
+  const own = args.private ? null : await callerPriority(ctx, viewer, args.conversation_id);
+  if (own && own.short_id === args.short_id.trim().toLowerCase()) return { error: `${own.short_id}'s own session cannot make it public; its owner can` };
+  return doSetPrivate(ctx, viewer, args.short_id, args.private);
+});
 export const cliSnooze = cliWrite({ short_id: v.string(), until: v.union(v.number(), v.null()) }, (ctx, viewer, args) => doSnooze(ctx, viewer, args.short_id, args.until));
 
 export const cliRestore = cliWrite({ short_id: v.string() }, (ctx, viewer, args) => doSetAside(ctx, viewer, args.short_id, false));

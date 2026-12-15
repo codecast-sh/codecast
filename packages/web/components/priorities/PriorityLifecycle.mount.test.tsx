@@ -94,9 +94,9 @@ test("the hover actions follow where a priority stands: open, stashed, sleeping,
     expect(await dispatched("closePriority")).toEqual([["pri-5"]]);
     const entry = document.querySelector('[data-timeline-entry="pri-5"]')!;
     expect(acts(entry)).toEqual(["restore", "hide"]);
-    // A sleeping one's ⋯: Wake now and Close, then New session and Copy link.
+    // A sleeping one's ⋯: Wake now and Close, then Make private, New session and Copy link.
     await key(priorityMenu("pri-6"), "Enter");
-    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["rename", "restore", "close", "new-session", "copy-link"]);
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["rename", "restore", "close", "private", "new-session", "copy-link"]);
     expect(item('[data-act="restore"]').textContent).toBe("Wake now");
   } finally {
     await page.unmount();
@@ -182,6 +182,25 @@ test("the Sleeping fold sits above Stashed; when the time passes the priority is
     expect(block("pri-2").querySelector("[data-wakes]")).toBeNull();
   } finally {
     Date.now = realNow;
+    await page.unmount();
+  }
+}, 60_000);
+
+test("its owner makes a priority private from its ⋯ through setPriorityPrivate, its row says Private, and the same item makes it public again", async () => {
+  const page = await mount(<Live />);
+  try {
+    expect(block("pri-2").querySelector("[data-private]")).toBeNull();
+    await choose(priorityMenu("pri-2"), '[data-act="private"]');
+    expect(stored("pri-2").private).toBe(true);
+    expect(block("pri-2").querySelector("[data-private]")!.textContent).toBe("Private");
+    expect(await dispatched("setPriorityPrivate")).toEqual([["pri-2", true]]);
+    await key(priorityMenu("pri-2"), "Enter");
+    expect(document.querySelector('[data-act="private"]')!.textContent).toBe("Make public");
+    await press(document.querySelector('[data-act="private"]')!);
+    expect(stored("pri-2").private).toBeUndefined();
+    expect(block("pri-2").querySelector("[data-private]")).toBeNull();
+    expect(await dispatched("setPriorityPrivate")).toEqual([["pri-2", true], ["pri-2", false]]);
+  } finally {
     await page.unmount();
   }
 }, 60_000);

@@ -382,7 +382,7 @@ test("the page: its goal whole, every item in one list, none cut to the list's f
     expect([...goal.querySelectorAll("[data-goal-part]")].map((n) => n.textContent)).toEqual(doneWhen.split("\n"));
     await key(page.container.querySelector('[data-priority-menu="pri-2"]')!, "Enter");
     // Share is the menu's last item: the page has no Share icon of its own.
-    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["rename", "snooze", "stash", "mark-done", "close", "merge", "new-session", "copy-link", "share"]);
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["rename", "snooze", "stash", "mark-done", "close", "merge", "private", "new-session", "copy-link", "share"]);
   } finally {
     await page.unmount();
   }
@@ -534,7 +534,7 @@ test("the row's ⋯ for a sole priority: who placed it, the session verbs, no Me
     // What a mouse sees: the touch-only Rename is hidden on a fine pointer.
     const seen = [...menu.children].filter((n) => !n.className.includes("[@media(pointer:fine)]:hidden"))
       .map((n) => (n.getAttribute("role") === "separator" ? "|" : n.getAttribute("data-act") ?? (n.hasAttribute("data-menu-rank-by") ? "rank-by" : "?")));
-    expect(seen).toEqual(["rank-by", "snooze", "stash", "mark-done", "close", "|", "new-session", "copy-link"]);
+    expect(seen).toEqual(["rank-by", "snooze", "stash", "mark-done", "close", "|", "private", "new-session", "copy-link"]);
   } finally {
     await page.unmount();
   }

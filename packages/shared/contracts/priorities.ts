@@ -347,6 +347,8 @@ export type PriorityRow = {
   snoozed_until?: number | null;
   /** The person hid it from the Completed timeline. */
   archived?: boolean;
+  /** Private to its owner: no teammate reads it (only its owner is ever sent a row that says so). */
+  private?: boolean;
   /** Its priority session judges its done (its owner has priority sessions, and it has its session): its path only counts, so a live view never marks it done (pathStatus `sessionRun`). */
   session_run?: boolean;
   /** With session_run, to its owner alone: its session's conversation id, which the list's title opens and reads the state and open card of. */

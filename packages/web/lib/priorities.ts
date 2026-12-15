@@ -193,6 +193,9 @@ export function paintArchive(row: PriorityRow, archived: boolean): void {
   if (row.status !== "done") return;
   row.archived = archived || undefined;
 }
+export function paintPrivate(row: PriorityRow, on: boolean): void {
+  row.private = on || undefined;
+}
 /** The inbox's conversation rows, by _id: each carries its own priority link (store/priorityOrder sessionPriorityOf). */
 type ConversationLinks = Record<string, { priority_id?: string | null; title?: string } | undefined>;
 
@@ -452,7 +455,7 @@ export function prioritySig(r: PriorityRow): string {
   const sessions = r.sessions.map((s) => `${s.short_id}:${s.title}`).join(",");
   const items = (r.items ?? []).map(itemSig).join(",");
   const calls = (r.call_items ?? []).map((c) => `${c.call}.${c.item}`).join(",");
-  return [r.rank, r.person_pos, r.ai_rank, r.status, r.snoozed_until, r.abandoned, r.archived, r.title, r.summary, r.serves, r.done_at, r.last_active_at, r.owner, r.owner_image, r.correction_pending, r.counts.critical_done, r.counts.critical_total, sessions, items, r.items_partial ? 1 : 0, r.items_cut ? 1 : 0, calls].join("|");
+  return [r.rank, r.person_pos, r.ai_rank, r.status, r.snoozed_until, r.abandoned, r.archived, r.private ? 1 : 0, r.title, r.summary, r.serves, r.done_at, r.last_active_at, r.owner, r.owner_image, r.correction_pending, r.counts.critical_done, r.counts.critical_total, sessions, items, r.items_partial ? 1 : 0, r.items_cut ? 1 : 0, calls].join("|");
 }
 
 /** The person's controls, as the page hands them to its rows. */
@@ -467,6 +470,8 @@ export type PriorityWrites = {
   snooze: (shortId: string, until: number | null) => void;
   /** Hide a done or closed priority from the Completed timeline, or show it again. */
   archive: (shortId: string, archived: boolean) => void;
+  /** Private to its owner, or public again: the same one press both ways. */
+  setPrivate: (shortId: string, on: boolean) => void;
   /** The person's title for one of their priorities: the pass keeps it. */
   renamePriority: (shortId: string, title: string) => void;
   markDone: (shortId: string) => void;

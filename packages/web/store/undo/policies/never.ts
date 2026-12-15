@@ -294,6 +294,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   restorePriority: PRIORITY,
   closePriority: PRIORITY_DONE,
   snoozePriority: PRIORITY,
+  setPriorityPrivate: never("priority control: Make private and Make public are the same one press in its menu, which sets it back"),
   archivePriority: never("priority control: Hide records its own Undo on its receipt (components/priorities/controls hideFromTimeline)"),
   renamePriorityTitle: PRIORITY,
   markPriorityDone: PRIORITY_DONE,

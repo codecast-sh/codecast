@@ -103,6 +103,7 @@ export function priorityWrites(onError: (message: string) => void): PriorityWrit
     },
     snooze: (id, until) => run(() => st().snoozePriority(id, until)),
     archive: (id, archived) => run(() => st().archivePriority(id, archived)),
+    setPrivate: (id, on) => run(() => st().setPriorityPrivate(id, on)),
     renamePriority: (id, title) => run(() => st().renamePriorityTitle(id, title)),
     markDone: (id) => {
       const before = row(id);

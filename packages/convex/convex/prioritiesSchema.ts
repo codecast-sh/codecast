@@ -100,6 +100,11 @@ export const priorityTables = {
     snoozed_until: v.optional(v.number()),
     /** The person hid it from the Completed timeline. */
     archived: v.optional(v.boolean()),
+    /**
+     * Private to its owner inside its workspace: it stays filed and ranked there, but its access stamp
+     * (lib/accessKeys accessStampFromDoc) is its owner's alone, so no teammate reads it. Unset is public.
+     */
+    private: v.optional(v.boolean()),
     /** The last write of its words by the pass or its priority session; 0 for one a person created that neither has written yet. Read through priorityWrittenAt, which falls back to `pass_at`. */
     written_at: v.optional(v.number()),
     /** `written_at` under its old name, on rows written before the rename: read only as its fallback. */
