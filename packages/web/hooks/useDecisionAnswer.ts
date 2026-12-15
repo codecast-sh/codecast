@@ -3,7 +3,7 @@ import { isUsageLimitDialog } from "@codecast/shared/contracts";
 import { useInboxStore } from "../store/inboxStore";
 import { usePendingPermissions } from "./useSyncPendingPermissions";
 import { openQuestionFromMessages, lastAssistantText, visibleOptions } from "./useDecisionQueue";
-import { buildSingleAnswerPayload, buildFreeTextPayload } from "../lib/pollPayload";
+import { buildSingleAnswerPayload, buildFreeTextPayload, pollTakesWords } from "../lib/pollPayload";
 import { sendToSession } from "../lib/sendToSession";
 import { PERMISSION_SKIP_TOOLS } from "../components/PermissionCard";
 import type { QueueItem } from "../lib/decisionQueue";
@@ -59,13 +59,9 @@ export function useDecisionAnswer(item: QueueItem | null) {
   // A usage/billing interstitial is not a decision about the work, and its
   // options commit real money: rendered un-answerable everywhere.
   const isInfraDialog = !!item && item.source !== "decide" && isUsageLimitDialog(options.map((o) => o.label));
-  // Typed words reach the agent's question menu by declining it, which a
-  // terminal dialog cannot take: on a confirmation ("This session belongs to
-  // another account", Continue / Cancel) the decline is Escape, which is
-  // Cancel, so the person's answer cancelled the dialog (ct-112152). Every
-  // other terminal dialog (folder trust, a select list), a permission card and
-  // a usage prompt take only their options too.
-  const isTerminalDialog = !!poll?.question.isConfirmation || !!poll?.question.terminalDialog || !!item?.isConfirmation;
+  // A terminal dialog (pollTakesWords), a permission card and a usage prompt
+  // take only their options, never typed words.
+  const isTerminalDialog = (!!poll && !pollTakesWords(poll.question)) || !!item?.isConfirmation;
   const takesWords = !!item && !isPermissionCard && !isInfraDialog && !isTerminalDialog;
 
   // A decision's answer hands back its dispatch, so a card that held its
