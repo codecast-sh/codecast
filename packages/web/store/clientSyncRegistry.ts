@@ -1046,9 +1046,9 @@ export const CLIENT_SYNC_REGISTRY = {
     hydration: { phase: "deferred" },
     localFirst: true,
     indexes: "_id, workflow_id",
-    // A node's session is a join that moves no scalar on the row (a feed with
-    // budget attaches it where another had none), so the nodes compare by content.
-    sync: { isDelta: true, deepFields: ["node_statuses", "superseded"] },
+    // A node's session is a join that moves no scalar on the row, and the lease rewrites
+    // lease_place without updated_at (repoLeases.setRunPlace): both compare by content.
+    sync: { isDelta: true, deepFields: ["node_statuses", "superseded", "lease_place"] },
     feeds: ["workflow_runs.listDynamicRuns", "workflow_runs.listForWorkflow", "workflow_runs.get", "workflow_runs.byIds", "workflow_runs.listRuns", "sessionFlowRuns.forConversation", "sessionFlowRuns.forTeam", "sessionFlowRuns.ofSession", "sessionFlowRuns.forPullRequest"],
   },
   // Signals (the-line-end-to-end.md LE3, LE13): the active workspace's last

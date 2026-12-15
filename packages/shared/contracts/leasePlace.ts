@@ -31,6 +31,12 @@ export function sameLeasePlace(a: LeasePlace | null | undefined, b: LeasePlace |
   return a.holds === b.holds && a.since === b.since && (a.position ?? null) === (b.position ?? null) && (a.of ?? null) === (b.of ?? null);
 }
 
+/** A place as a store signature, "-" for none: the run row's lease_place changes without its updated_at, so a reader
+ *  that gates re-renders on a signature of the run (useSyncWorkflows' runSig) must carry this to see it move. */
+export function leasePlaceSig(place: LeasePlace | null | undefined): string {
+  return place ? `${place.holds ? "h" : "w"}:${place.since}:${place.position ?? ""}` : "-";
+}
+
 /** The place a station shows: the run's own `lease_place`, on the station the run is at while that station runs.
  *  A run that ended or paused, or a station that is not the running one, shows none, whatever the row still holds. */
 export function stationLeasePlace(

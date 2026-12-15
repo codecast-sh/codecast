@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { leasePlaceWords, sameLeasePlace, stationLeasePlace } from "./leasePlace";
+import { leasePlaceSig, leasePlaceWords, sameLeasePlace, stationLeasePlace } from "./leasePlace";
 
 const now = new Date(2026, 11, 15, 13, 53).getTime();
 const at = (h: number, m: number) => new Date(2026, 11, 15, h, m).getTime();
@@ -27,4 +27,19 @@ test("only the station a running run is at, while it runs, shows the run's place
   expect(stationLeasePlace(run, "land__merge", "completed")).toBeUndefined();
   expect(stationLeasePlace({ ...run, status: "failed" }, "land__merge", "running")).toBeUndefined();
   expect(stationLeasePlace({ ...run, lease_place: undefined }, "land__merge", "running")).toBeUndefined();
+});
+
+test("leasePlaceSig moves with every field of the place, and an absent place differs from any present one", () => {
+  const base = { holds: false, since: 1000, position: 6 };
+  const sigs = [
+    leasePlaceSig(undefined),
+    leasePlaceSig(base),
+    leasePlaceSig({ ...base, position: 5 }),
+    leasePlaceSig({ ...base, since: 1001 }),
+    leasePlaceSig({ holds: true, since: 1000 }),
+    leasePlaceSig({ holds: false, since: 1000 }),
+  ];
+  expect(new Set(sigs).size).toBe(sigs.length);
+  expect(leasePlaceSig(null)).toBe(leasePlaceSig(undefined));
+  expect(leasePlaceSig({ ...base })).toBe(leasePlaceSig(base));
 });

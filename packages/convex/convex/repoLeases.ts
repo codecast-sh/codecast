@@ -94,10 +94,9 @@ export async function leaseCore(
   const note = args.note ? args.note.slice(0, NOTE_MAX) : undefined;
   // Waiters that left the kept line (away past WAITER_KEEP_MS) are dropped whenever a write stores it, and their runs
   // stop saying they wait: all but a run still in the line or asking again now, whose own place this call writes.
-  const stays = line;
   const dropStale = async () => {
     for (const w of (row?.waiters ?? []) as Waiter[]) {
-      if (w.run_id !== args.run_id && !stays.some((l) => l.run_id === w.run_id)) await setRunPlace(ctx, w.run_id, undefined, false);
+      if (w.run_id !== args.run_id && !line.some((l) => l.run_id === w.run_id)) await setRunPlace(ctx, w.run_id, undefined, false);
     }
   };
   if (args.op === "release") {
