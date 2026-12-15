@@ -119,8 +119,6 @@ export type McpServerRow = {
   auth_header: string;
   auth_scheme: string;
   has_key: boolean;
-  /** The Vault entry that holds the key (its short id), never the key. */
-  key_secret_short_id?: string;
   tools_total: number;
   tools_enabled: number;
   refreshed_at?: number;
@@ -136,4 +134,30 @@ export type McpToolRow = {
   read_only_hint?: boolean;
   enabled_by_name?: string;
   enabled_at?: number;
+  /** When a refresh found the server had changed this tool after a person turned it on, and turned it off. Cleared when a person turns it on again. */
+  changed_at?: number;
 };
+
+const stable = (value: unknown): unknown =>
+  Array.isArray(value) ? value.map(stable) : value && typeof value === "object"
+    ? Object.fromEntries(Object.keys(value as object).sort().map((k) => [k, stable((value as Record<string, unknown>)[k])]))
+    : value;
+
+/**
+ * A hash of a tool's whole definition as stored: name, description, input
+ * schema (key order ignored) and the server's readOnlyHint. A person's
+ * approval is of this definition. A refresh that sees another hash turns the
+ * tool off, and the gateway calls a tool only while the hash of what it serves
+ * equals the one approved.
+ */
+export async function toolDefinitionHash(tool: { name: string; description?: string; input_schema_json: string; read_only_hint?: boolean }): Promise<string> {
+  let schema: unknown = tool.input_schema_json;
+  try {
+    schema = stable(JSON.parse(tool.input_schema_json));
+  } catch {
+    // An unparsable schema hashes as the text it is.
+  }
+  const text = JSON.stringify([tool.name, tool.description ?? null, schema, tool.read_only_hint ?? null]);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}

@@ -5,7 +5,6 @@ import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test
 import schema from "./schema";
 import { decryptSecret } from "./secrets";
 import { ADMIN_TOKEN, KEY, MEMBER_TOKEN, OTHER_KEY, URL_, api, installFakeInternet, seed, useMcpTestEnv } from "./mcpServers.testkit";
-import { read } from "./secrets.testkit";
 
 setDefaultTimeout(60_000);
 useMcpTestEnv();
@@ -30,16 +29,16 @@ const start = async () => {
 };
 const setKey = (t: any, args: Record<string, unknown> = {}) => t.action(api.mcpServers.setKey, { api_token: ADMIN_TOKEN, name: "azure", key: KEY, ...args });
 
-test("setting the key creates an Ask first Vault entry, and the key is in none of what comes back", async () => {
+test("setting the key creates a Vault entry the registry owns, and the key is in none of what comes back", async () => {
   const { t, as, ana, acme } = await start();
   const res = await setKey(t);
   // Plain checks: bun's toMatchObject writes its matchers into the object it reads.
   expect(res.name).toBe("azure");
   expect(res.replaced).toBe(false);
-  expect(res.key_secret_short_id).toMatch(/^sec-\d+$/);
+  expect(res.key_secret_short_id).toBeUndefined();
 
   const [entry] = await t.run((ctx: any) => ctx.db.query("secrets").collect());
-  expect(entry).toMatchObject({ name: expect.stringMatching(/^mcp-\d+-key$/), kind: "key", status: "ready", ask_first: true, workspace: `team:${acme}` });
+  expect(entry).toMatchObject({ name: expect.stringMatching(/^mcp-\d+-key$/), kind: "key", status: "ready", ask_first: true, managed_by: "mcp_server", workspace: `team:${acme}` });
   expect(entry.fingerprint).toBeUndefined();
   expect(await decryptSecret((await t.run((ctx: any) => ctx.db.get(entry.value_id))).value_enc, `team:${acme}`)).toEqual({ value: KEY });
 
@@ -48,28 +47,20 @@ test("setting the key creates an Ask first Vault entry, and the key is in none o
     await t.query(api.mcpServers.list, { api_token: ADMIN_TOKEN }),
     await t.query(api.mcpServers.tools, { api_token: MEMBER_TOKEN, name: "azure" }),
     await as(ana).query(api.secrets.list, {}),
-    await as(ana).query(api.secrets.show, { ref: res.key_secret_short_id }),
-    await as(ana).query(api.secrets.events, { ref: res.key_secret_short_id }),
+    await as(ana).query(api.secrets.show, { ref: entry.short_id }).catch((e: any) => String(e)),
+    await as(ana).query(api.secrets.events, { ref: entry.short_id }).catch((e: any) => String(e)),
     await t.action(api.mcpServers.refresh, { api_token: ADMIN_TOKEN, name: "azure" }),
-    await t.mutation(api.mcpServers.remove, { api_token: ADMIN_TOKEN, name: "azure" }),
+    await as(ana).mutation(api.mcpServers.remove, { name: "azure" }),
   ];
   for (const out of outputs) expect(JSON.stringify(out).includes(KEY)).toBe(false);
-  expect((await as(ana).query(api.secrets.events, { ref: res.key_secret_short_id })).map((e: any) => e.kind)).toEqual(["ask_first_on", "created"]);
+  // The Vault keeps no trail for it and answers no read of it.
+  expect(await t.run((ctx: any) => ctx.db.query("secret_events").collect())).toEqual([]);
   expect((await everything(t)).includes(KEY)).toBe(false);
   expect(logged.join("\n").includes(KEY)).toBe(false);
 });
 
-test("an agent cannot read the key: the Vault holds it for a person's approval, and returns nothing", async () => {
-  const { t } = await start();
-  const { key_secret_short_id } = await setKey(t);
-  const res = await read(t, [key_secret_short_id], { purpose: "get" });
-  expect(JSON.stringify(res).includes(KEY)).toBe(false);
-  expect(res.secrets).toBeUndefined();
-  expect(res.needs_approval ?? res.error).toBeDefined();
-});
-
 test("the key reaches the server in one header and nowhere else, and a replacement is used from then on", async () => {
-  const { t, net } = await start();
+  const { t, net, as, ana } = await start();
   await setKey(t);
   await t.action(api.mcpServers.refresh, { api_token: ADMIN_TOKEN, name: "azure" });
   expect(net.seen.length).toBeGreaterThan(0);
@@ -80,13 +71,15 @@ test("the key reaches the server in one header and nowhere else, and a replaceme
   }
 
   net.seen.length = 0;
-  const replaced = await setKey(t, { key: OTHER_KEY });
+  // Replacing a held key is a person's: signed in to the app, not an agent's token.
+  const replaced = await as(ana).action(api.mcpServers.setKey, { name: "azure", key: OTHER_KEY });
   expect(replaced).toMatchObject({ replaced: true });
   await t.action(api.mcpServers.refresh, { api_token: ADMIN_TOKEN, name: "azure" });
   expect(net.seen.every((s) => s.headers.authorization === `Bearer ${OTHER_KEY}`)).toBe(true);
-  // One Vault entry, the old value kept as a version, and neither key in plaintext anywhere.
+  // One entry and one value: the old key is gone, not kept as a version, and neither key is in plaintext anywhere.
   expect(await t.run((ctx: any) => ctx.db.query("secrets").collect())).toHaveLength(1);
-  expect(await t.run((ctx: any) => ctx.db.query("secret_versions").collect())).toHaveLength(1);
+  expect(await t.run((ctx: any) => ctx.db.query("secret_values").collect())).toHaveLength(1);
+  expect(await t.run((ctx: any) => ctx.db.query("secret_versions").collect())).toHaveLength(0);
   const dump = await everything(t);
   expect(dump.includes(KEY) || dump.includes(OTHER_KEY)).toBe(false);
 });
@@ -141,11 +134,12 @@ test("a server with no key is called without one", async () => {
 });
 
 test("removing and adding a server again never reuses the old key's Vault entry", async () => {
-  const { t, acme } = await start();
+  const { t, acme, as, ana } = await start();
   await setKey(t);
-  await t.mutation(api.mcpServers.remove, { api_token: ADMIN_TOKEN, name: "azure" });
+  await as(ana).mutation(api.mcpServers.remove, { name: "azure" });
   await t.action(api.mcpServers.add, { api_token: ADMIN_TOKEN, name: "azure", url: URL_, team_id: acme });
   expect((await t.query(api.mcpServers.list, { api_token: ADMIN_TOKEN }))[0].has_key).toBe(false);
   expect(await setKey(t, { key: OTHER_KEY })).toMatchObject({ replaced: false });
-  expect(await t.run((ctx: any) => ctx.db.query("secrets").collect())).toHaveLength(2);
+  // The first entry went with its server: only the new one is left.
+  expect(await t.run((ctx: any) => ctx.db.query("secrets").collect())).toHaveLength(1);
 });

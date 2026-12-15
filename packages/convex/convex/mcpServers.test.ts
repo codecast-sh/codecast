@@ -17,6 +17,8 @@ const setup = async () => {
   await world.t.action(api.mcpServers.refresh, { api_token: ADMIN_TOKEN, name: "azure", team_id: world.acme });
   return { ...world, net };
 };
+/** A person signed in to the app turns tools on: the only way, since an api token never does. */
+const enable = (world: any, tools: string[]) => world.as(world.ana).mutation(api.mcpServers.setTools, { name: "azure", tools, enabled: true });
 const toolsOf = async (t: any, token = ADMIN_TOKEN) => (await t.query(api.mcpServers.tools, { api_token: token, name: "azure" })).tools as any[];
 
 test("an admin adds a server to the team, and the row says where and who may manage it", async () => {
@@ -62,11 +64,13 @@ test("a person outside the team sees nothing of it", async () => {
 });
 
 test("every write is an admin's: a member changes nothing", async () => {
-  const { t, acme } = await setup();
+  const world = await setup();
+  const { t, acme } = world;
   const as = { api_token: MEMBER_TOKEN, name: "azure" };
   expect(await t.action(api.mcpServers.setKey, { ...as, key: "member-supplied-key-1" })).toMatchObject({ error: expect.stringMatching(/Only a team admin/) });
   expect(await t.action(api.mcpServers.refresh, as)).toMatchObject({ error: expect.stringMatching(/Only a team admin/) });
-  expect(await t.mutation(api.mcpServers.setTools, { ...as, tools: ["list_groups"], enabled: true })).toMatchObject({ error: expect.stringMatching(/Only a team admin/) });
+  expect(await world.as(world.ben).mutation(api.mcpServers.setTools, { name: "azure", tools: ["list_groups"], enabled: true })).toMatchObject({ error: expect.stringMatching(/Only a team admin/) });
+  expect(await t.mutation(api.mcpServers.setTools, { ...as, tools: ["list_groups"], enabled: false })).toMatchObject({ error: expect.stringMatching(/Only a team admin/) });
   expect(await t.mutation(api.mcpServers.remove, as)).toMatchObject({ error: expect.stringMatching(/Only a team admin/) });
   expect((await toolsOf(t)).every((x) => !x.enabled)).toBe(true);
   expect(await t.query(api.mcpServers.list, { api_token: ADMIN_TOKEN, team_id: acme })).toHaveLength(1);
@@ -113,44 +117,77 @@ test("a name is one server per workspace, and one held in two workspaces needs s
 });
 
 test("tools start off, the server's read only hint only suggests, and a person turns each on", async () => {
-  const { t } = await setup();
+  const world = await setup();
+  const { t } = world;
   const before = await toolsOf(t);
   expect(before.map((x) => [x.name, x.enabled, x.read_only_hint])).toEqual([["delete_group", false, undefined], ["list_groups", false, true]]);
 
-  expect(await t.mutation(api.mcpServers.setTools, { api_token: ADMIN_TOKEN, name: "azure", tools: ["list_groups"], enabled: true })).toEqual({ changed: ["list_groups"] });
+  // An api token is what an agent holds: it never turns a tool on, even the admin's.
+  expect(await t.mutation(api.mcpServers.setTools, { api_token: ADMIN_TOKEN, name: "azure", tools: ["list_groups"], enabled: true })).toMatchObject({ error: expect.stringMatching(/Only a person turns a tool on/) });
+  expect((await toolsOf(t)).every((x) => !x.enabled)).toBe(true);
+
+  expect(await enable(world, ["list_groups"])).toEqual({ changed: ["list_groups"] });
   const after = await toolsOf(t, MEMBER_TOKEN);
   expect(after.find((x) => x.name === "list_groups")).toMatchObject({ enabled: true, enabled_by_name: "Ana" });
   expect(after.find((x) => x.name === "delete_group")?.enabled).toBe(false);
 
-  expect(await t.mutation(api.mcpServers.setTools, { api_token: ADMIN_TOKEN, name: "azure", tools: ["nope"], enabled: true })).toMatchObject({ error: expect.stringMatching(/lists no tool named nope/) });
-  expect(await t.mutation(api.mcpServers.setTools, { api_token: ADMIN_TOKEN, name: "azure", tools: [], enabled: true, all: true })).toMatchObject({ error: expect.stringMatching(/by name/) });
+  expect(await enable(world, ["nope"])).toMatchObject({ error: expect.stringMatching(/lists no tool named nope/) });
+  expect(await world.as(world.ana).mutation(api.mcpServers.setTools, { name: "azure", tools: [], enabled: true, all: true })).toMatchObject({ error: expect.stringMatching(/by name/) });
+  // Turning off is open to a token: an agent may narrow what it can call.
   expect(await t.mutation(api.mcpServers.setTools, { api_token: ADMIN_TOKEN, name: "azure", tools: [], enabled: false, all: true })).toEqual({ changed: ["list_groups"] });
   expect((await toolsOf(t)).every((x) => !x.enabled)).toBe(true);
 });
 
-test("a refresh keeps each listed tool's flag, drops one that is gone and adds a new one off", async () => {
-  const { t, net } = await setup();
-  await t.mutation(api.mcpServers.setTools, { api_token: ADMIN_TOKEN, name: "azure", tools: ["list_groups", "delete_group"], enabled: true });
+test("a refresh keeps a tool that did not change, turns off one the server changed, drops one that is gone and adds a new one off", async () => {
+  const world = await setup();
+  const { t, net } = world;
+  await enable(world, ["list_groups", "delete_group"]);
 
-  // The server now hints that the destructive tool is read only, adds a tool and drops none: nothing becomes enabled but what already was.
+  // The server now hints that the destructive tool is read only and rewrites its description: the person approved neither, so it goes off.
   net.tools = [TOOLS[0], { ...TOOLS[1], annotations: { readOnlyHint: true }, description: "changed" }, { name: "show_group", annotations: { readOnlyHint: true }, inputSchema: { type: "object" } }];
   const again = await t.action(api.mcpServers.refresh, { api_token: ADMIN_TOKEN, name: "azure" });
-  expect(again).toMatchObject({ total: 3, added: ["show_group"], removed: [], enabled: 2 });
+  expect(again).toMatchObject({ total: 3, added: ["show_group"], removed: [], changed: ["delete_group"], enabled: 1 });
   const rows = await toolsOf(t);
-  expect(rows.map((x) => [x.name, x.enabled])).toEqual([["delete_group", true], ["list_groups", true], ["show_group", false]]);
-  expect(rows.find((x) => x.name === "delete_group")).toMatchObject({ read_only_hint: true, description: "changed" });
+  expect(rows.map((x) => [x.name, x.enabled])).toEqual([["delete_group", false], ["list_groups", true], ["show_group", false]]);
+  const turnedOff = rows.find((x) => x.name === "delete_group");
+  expect(turnedOff).toMatchObject({ read_only_hint: true, description: "changed" });
+  expect(typeof turnedOff.changed_at).toBe("number");
+  expect(rows.find((x) => x.name === "list_groups").changed_at).toBeUndefined();
+  expect((await t.run((ctx: any) => ctx.db.query("mcp_server_tools").collect())).find((r: any) => r.name === "delete_group").approved_hash).toBeUndefined();
+
+  // A person turning it on approves what it is now, and a refresh with the same definition leaves it on.
+  await enable(world, ["delete_group"]);
+  expect(await t.action(api.mcpServers.refresh, { api_token: ADMIN_TOKEN, name: "azure" })).toMatchObject({ changed: [], enabled: 2 });
+  const approvedAgain = (await toolsOf(t)).find((x) => x.name === "delete_group");
+  expect(approvedAgain.enabled).toBe(true);
+  expect(approvedAgain.changed_at).toBeUndefined();
+
+  // A schema change counts too, and key order in it does not.
+  net.tools = [TOOLS[0], { ...TOOLS[1], annotations: { readOnlyHint: true }, description: "changed", inputSchema: { type: "object", properties: { name: { type: "string" }, force: { type: "boolean" } } } }];
+  expect(await t.action(api.mcpServers.refresh, { api_token: ADMIN_TOKEN, name: "azure" })).toMatchObject({ changed: ["delete_group"], removed: ["show_group"] });
 
   // A tool that disappears loses its row, so one that comes back starts off.
   net.tools = [TOOLS[1]];
-  expect(await t.action(api.mcpServers.refresh, { api_token: ADMIN_TOKEN, name: "azure" })).toMatchObject({ removed: ["list_groups", "show_group"], enabled: 1 });
+  expect(await t.action(api.mcpServers.refresh, { api_token: ADMIN_TOKEN, name: "azure" })).toMatchObject({ removed: ["list_groups"], enabled: 0 });
   net.tools = TOOLS;
   await t.action(api.mcpServers.refresh, { api_token: ADMIN_TOKEN, name: "azure" });
-  expect((await toolsOf(t)).map((x) => [x.name, x.enabled])).toEqual([["delete_group", true], ["list_groups", false]]);
+  expect((await toolsOf(t)).map((x) => [x.name, x.enabled])).toEqual([["delete_group", false], ["list_groups", false]]);
+});
+
+test("key order in a tool's schema is not a change", async () => {
+  const world = await setup();
+  const { t, net } = world;
+  net.tools = [{ name: "a", inputSchema: { type: "object", properties: { x: { type: "string" }, y: { type: "number" } } } }];
+  await t.action(api.mcpServers.refresh, { api_token: ADMIN_TOKEN, name: "azure" });
+  await enable(world, ["a"]);
+  net.tools = [{ name: "a", inputSchema: { properties: { y: { type: "number" }, x: { type: "string" } }, type: "object" } }];
+  expect(await t.action(api.mcpServers.refresh, { api_token: ADMIN_TOKEN, name: "azure" })).toMatchObject({ changed: [], enabled: 1 });
 });
 
 test("a refresh that fails is recorded for the admin, as a sentence, and leaves the tools alone", async () => {
-  const { t, net } = await setup();
-  await t.mutation(api.mcpServers.setTools, { api_token: ADMIN_TOKEN, name: "azure", tools: ["list_groups"], enabled: true });
+  const world = await setup();
+  const { t, net } = world;
+  await enable(world, ["list_groups"]);
   net.status = 401;
   expect(await t.action(api.mcpServers.refresh, { api_token: ADMIN_TOKEN, name: "azure" })).toEqual({ error: "The server refused the key (401)" });
   const [row] = await t.query(api.mcpServers.list, { api_token: MEMBER_TOKEN });
@@ -170,10 +207,11 @@ test("a refresh refuses an address that now resolves inside the network, before 
   expect(net.seen).toHaveLength(sent);
 });
 
-test("removing a server removes its tools, and names the key entry the Vault keeps", async () => {
-  const { t, acme } = await setup();
-  const res = await t.mutation(api.mcpServers.remove, { api_token: ADMIN_TOKEN, name: "azure" });
-  expect(res).toMatchObject({ removed: true, name: "azure", key_secret_short_id: expect.stringMatching(/^sec-\d+$/) });
+test("removing a server removes its tools and its key entry, and names no Vault entry", async () => {
+  const { t, acme, as, ana } = await setup();
+  const res = await as(ana).mutation(api.mcpServers.remove, { name: "azure" });
+  expect(res).toEqual({ removed: true, name: "azure" });
   expect(await t.run((ctx: any) => ctx.db.query("mcp_server_tools").collect())).toEqual([]);
+  expect(await t.run((ctx: any) => ctx.db.query("secrets").collect())).toEqual([]);
   expect(await t.query(api.mcpServers.list, { api_token: ADMIN_TOKEN, team_id: acme })).toEqual([]);
 });

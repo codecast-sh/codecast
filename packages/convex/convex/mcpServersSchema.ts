@@ -37,11 +37,13 @@ export const mcpServerTables = {
     .index("by_workspace_name", ["workspace", "name"]),
 
   /**
-   * One row per tool a server listed. `enabled` is a person's and starts
-   * false: the server's `readOnlyHint` only suggests, a tool that appears on a
-   * later refresh starts off, and a refresh never turns one on (it keeps the
-   * flag of a tool that is still listed and deletes the row of one that is
-   * gone, so a tool that comes back starts off again).
+   * One row per tool a server listed. `enabled` is a person's, signed in to
+   * the app (an api token only turns one off), and starts false: the server's
+   * `readOnlyHint` only suggests, a tool that appears on a later refresh
+   * starts off, and a refresh never turns one on. A refresh keeps the flag of
+   * a tool whose definition still hashes to `approved_hash`, turns off one
+   * that changed, and deletes the row of one that is gone (so a tool that
+   * comes back starts off again).
    */
   mcp_server_tools: defineTable({
     server_id: v.id("mcp_servers"),
@@ -54,6 +56,10 @@ export const mcpServerTables = {
     enabled: v.boolean(),
     enabled_by: v.optional(v.id("users")),
     enabled_at: v.optional(v.number()),
+    /** The hash (toolDefinitionHash) of the definition a person turned the tool on for. Set with `enabled`, cleared with it. */
+    approved_hash: v.optional(v.string()),
+    /** A refresh found the definition no longer matches `approved_hash` and turned the tool off. A person's next toggle on clears it. */
+    changed_at: v.optional(v.number()),
   })
     .index("by_server", ["server_id"])
     .index("by_server_name", ["server_id", "name"]),
