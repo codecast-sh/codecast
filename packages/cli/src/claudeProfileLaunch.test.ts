@@ -602,6 +602,16 @@ describe("every daemon launch site goes through the profile", () => {
     expect(start).toContain("claudeProfile: claudeProfile ?? undefined,");
   });
 
+  test("a resume refuses before it marks, clears or tears anything down", () => {
+    const start = source.indexOf('case "resume_session": {');
+    const resume = source.slice(start, start + 40_000);
+    const check = resume.indexOf("claudeProfileProblem(syncServiceRef, conversationId)");
+    expect(check).toBeGreaterThan(0);
+    for (const step of ["markLaunched(", "clearConversationDeliveryAndResumeState(", "claudeSdkBackend.ensure(", "teardownConversationBackendsLive("]) {
+      expect(resume.indexOf(step)).toBeGreaterThan(check);
+    }
+  });
+
   test("a backend switch refuses before it stops the old backend, and carries the profile across", () => {
     const fn = functionBlock(source, "switchConversationBackend").text;
     expect(fn.indexOf("claudeProfileProblem(syncServiceRef, conversationId)")).toBeGreaterThan(0);

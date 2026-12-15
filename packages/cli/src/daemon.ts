@@ -8926,6 +8926,8 @@ async function executeRemoteCommand(
           error = "Missing session_id";
           break;
         }
+        // Before the first write or teardown below, so a refused resume leaves the session as it was.
+        if (fromConvexAgentType(parsed.agent_type) === "claude" && (error = await claudeProfileProblem(syncServiceRef, conversationId))) break;
         if (conversationId) {
           folderFetchFailures.forgetConversation(conversationId);
           (await import("./sessionTransfer.js")).forgetSessionFetchFailures(conversationId);
@@ -9010,7 +9012,6 @@ async function executeRemoteCommand(
         const resumeAgentType: AgentClientId | undefined =
           normalizedResumeAgent === "claude" ? undefined : normalizedResumeAgent;
         if (resumeAgentType === undefined && (error = await refuseMissingAgent("claude", "resume_session", conversationId))) break;
-        if (resumeAgentType === undefined && (error = await claudeProfileProblem(syncServiceRef, conversationId))) break;
         // Skip if a resume is already in flight for this session. An in-place
         // agent switch must not join that promise: it is the OLD agent, and
         // adopting it would silently no-op the switch.
