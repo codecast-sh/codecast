@@ -4,6 +4,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runUnderLease } from "./repoLeaseCommand";
+import { apiPost } from "../castApi";
+import type { LeasePost } from "./repoLease";
 import { pollUntil } from "../test-helpers/pollUntil";
 
 // `cast repo lease -- <cmd>`: the command runs only once the lease is held, the
@@ -231,4 +233,48 @@ describe("cast repo lease", () => {
       expect(existsSync(file)).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+
+  // Convex's two write-conflict messages as /cli/repo-lease relays them: lib/cliRoute.ts answers the mutation's throw
+  // through lib/cliErrorStatus.ts cliErrorReply, a 500 whose body is {"error": <message>} and nothing else. The second
+  // wording went unrecognised, so the command exited 75 at once and Union's Merge station lost its place (Dec 15).
+  const RELAYED_CONFLICTS = {
+    "a table's document": 'Documents read from or written to the "repo_leases" table changed while this mutation was being run and on every subsequent retry. Another call to this mutation changed the document with ID "jh8jvvhp0vny5ww7zcmxex3avd8m5jh6". See https://docs.convex.dev/error#1',
+    "the mutation's data": "Data read or written in this mutation changed while it was being run. Consider reducing the amount of data read by using indexed queries with selective index range expressions (https://docs.convex.dev/database/indexes/).",
+  };
+
+  test("a write conflict the route relays keeps the place: the same token asks again until the lease comes, and the command runs", async () => {
+    // Seven refusals: one more than cliFetch's own resends of a conflict, so the take loop's transient check is reached.
+    const REFUSALS = 7;
+    await Promise.all(Object.entries(RELAYED_CONFLICTS).map(async ([, message]) => {
+      const dir = mkdtempSync(join(tmpdir(), "repo-lease-"));
+      const file = join(dir, "lease-token");
+      writeFileSync(file, "kept-by-the-last-run");
+      const asked: Array<[string, string]> = [];
+      let refused = 0;
+      const server = Bun.serve({
+        port: 0,
+        async fetch(req) {
+          const body = await req.json() as Record<string, unknown>;
+          asked.push([String(body.op), String(body.token)]);
+          if (new URL(req.url).pathname !== "/cli/repo-lease") return Response.json({ error: "no such route" }, { status: 404 });
+          if (body.op === "take" && refused++ < REFUSALS) return Response.json({ error: message }, { status: 500 });
+          return Response.json(body.op === "release" ? { released: true } : { held: true, expires_at: Date.now() + 600_000 });
+        },
+      });
+      try {
+        const post: LeasePost = (p, body) => apiPost({ getCliEndpoint: () => ({ siteUrl: `http://127.0.0.1:${server.port}`, apiToken: "tok" }) } as any, p, body, { exitOnError: false });
+        const said: string[] = [];
+        const code = await runUnderLease({ post, repository: "o/r", holder: "x", log: (l) => said.push(l), waitMs: 120 * 60_000, tokenFile: file, pollMs: 5, cmd: ["sh", "-c", `touch ${join(dir, "ran")}; exit 6`] });
+        expect(code).toBe(6);
+        expect(existsSync(join(dir, "ran"))).toBe(true);
+        // Never left the line: every ask carried the kept token, and the one release came after the command.
+        expect(asked).toEqual([...Array(REFUSALS + 1).fill(["take", "kept-by-the-last-run"]), ["release", "kept-by-the-last-run"]]);
+        expect(said.filter((l) => l.startsWith("could not ask for the lease on o/r ("))).toHaveLength(1);
+      } finally {
+        server.stop(true);
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }));
+    // cliFetch waits 0.5, 1, 2, 4 and 8 s between its resends of a conflict.
+  }, 60_000);
 });

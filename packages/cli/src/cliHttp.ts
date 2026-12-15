@@ -32,11 +32,16 @@ const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  * A Convex write that lost an optimistic-concurrency race on every server
  * retry. Nothing was applied, so even a create can be sent again. A busy
  * account's message traffic keeps its sync head hot, and a spawn's insert
- * failed on it after six minutes of host preparation (2026-10-05).
+ * failed on it after six minutes of host preparation (2026-10-05). Convex says
+ * it two ways, and a CLI route relays either as a 500 carrying only the
+ * message: "Documents read from or written to the "<table>" table changed
+ * while this mutation was being run ..." and "Data read or written in this
+ * mutation changed while it was being run ...". The second ended `cast repo
+ * lease` at once, its place in line lost, on Dec 15.
  */
 export function isWriteConflict(err: unknown): boolean {
   const text = err instanceof Error ? err.message : String(err);
-  return /OptimisticConcurrencyControlFailure|changed while this mutation was being run/.test(text);
+  return /OptimisticConcurrencyControlFailure|changed while (?:this mutation|it) was being run/.test(text);
 }
 
 /**

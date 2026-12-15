@@ -1,5 +1,5 @@
 import { describe, test, expect, afterEach } from "bun:test";
-import { cliFetch, cliFetchRead, cliSearchRequest, isLoadShed } from "./cliHttp.js";
+import { cliFetch, cliFetchRead, cliSearchRequest, isLoadShed, isWriteConflict } from "./cliHttp.js";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -129,6 +129,17 @@ describe("isLoadShed", () => {
     expect(isLoadShed(new Error("Run r1 cannot lease o/r: neither its workspace nor any of your teams works on it."))).toBe(false);
     expect(isLoadShed(new Error("Too many requests"))).toBe(false);
     expect(isLoadShed(new Error("Unauthorized"))).toBe(false);
+  });
+});
+
+describe("isWriteConflict", () => {
+  test("both ways Convex says a write lost its race, as a CLI route relays them, and nothing else", () => {
+    expect(isWriteConflict(new Error('Documents read from or written to the "repo_leases" table changed while this mutation was being run and on every subsequent retry. Another call to this mutation changed the document with ID "jh8jvvhp0vny5ww7zcmxex3avd8m5jh6". See https://docs.convex.dev/error#1'))).toBe(true);
+    // The wording that ended `cast repo lease` with its place lost (Dec 15).
+    expect(isWriteConflict(new Error("Data read or written in this mutation changed while it was being run. Consider reducing the amount of data read by using indexed queries with selective index range expressions (https://docs.convex.dev/database/indexes/)."))).toBe(true);
+    expect(isWriteConflict('{"code":"OptimisticConcurrencyControlFailure"}')).toBe(true);
+    expect(isWriteConflict(new Error("Run r1 cannot lease o/r: neither its workspace nor any of your teams works on it."))).toBe(false);
+    expect(isWriteConflict(new Error("The file changed while it was being uploaded"))).toBe(false);
   });
 });
 
