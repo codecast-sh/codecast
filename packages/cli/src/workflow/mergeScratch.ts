@@ -17,6 +17,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { defaultExec, sleepSync, type Wait } from "../lineMerge.js";
+import { NoRoomToMake } from "../workspace/materializeSlot.js";
 
 /** A checkout the station rebases and runs the before-merge steps in. `setup` installs what the steps need (the
  *  workspace's env files and dependencies); a merge with no step to run never pays for it, and `again` runs it anew
@@ -191,6 +192,8 @@ export async function treeWithRetries(make: () => Promise<ScratchTree>, why: str
       return await make();
     } catch (err) {
       const said = err instanceof Error ? err.message : String(err);
+      // Out of the wait its caller gave it (makingWithin): another try would only fail the same way.
+      if (err instanceof NoRoomToMake) return { error: said };
       if (attempt >= TREE_ATTEMPTS) return { error: `could not make a worktree ${why} after ${TREE_ATTEMPTS} tries: ${said}` };
       log(`could not make a worktree ${why} (try ${attempt} of ${TREE_ATTEMPTS}): ${said}; trying again in ${TREE_RETRY_MS / 1000}s`);
       wait(TREE_RETRY_MS);
