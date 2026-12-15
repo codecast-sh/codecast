@@ -6,7 +6,7 @@
 // typed may turn into a codecast mention of somebody they did not name.
 
 import { emojiToShortcode, replaceShortcodes, shortcodeToEmoji } from "@codecast/shared/chat";
-import { parseLinkPreviewUrl } from "@codecast/shared/entities";
+import { isAppHost, parseEntityUrl, parseLinkPreviewUrl } from "@codecast/shared/entities";
 
 export { emojiToShortcode, replaceShortcodes, shortcodeToEmoji };
 
@@ -220,14 +220,29 @@ function attachmentCardLines(a: SlackAttachment, resolve: SlackInboundResolver):
   return lines;
 }
 
+// Slack's own preview of a link the line already carries. Codecast draws that
+// link itself: a pill for one of our pages or any object it names (a GitHub
+// pull request or commit included, drawn with its live state), and a preview
+// card for a web link on its own line. Slack's card only repeats it, and for
+// our pages with the site's generic description instead of the object's.
+function isRedundantUnfurl(a: SlackAttachment, body: string): boolean {
+  const url = a.original_url || a.from_url;
+  if (!url || isSharedMessage(a)) return false;
+  const host = /^https?:\/\/([^/?#]+)/i.exec(url)?.[1];
+  if (parseEntityUrl(url) || (host && isAppHost(host))) return true;
+  const preview = parseLinkPreviewUrl(url);
+  return !!preview && standalonePreviewLinks(body).includes(preview);
+}
+
 export function slackAttachmentsToMarkdown(
   attachments: SlackAttachment[] | undefined,
   resolve: SlackInboundResolver,
+  body = "",
 ): string {
   if (!attachments || attachments.length === 0) return "";
   const cards: string[] = [];
   for (const a of attachments) {
-    if (!a || typeof a !== "object") continue;
+    if (!a || typeof a !== "object" || isRedundantUnfurl(a, body)) continue;
     const lines = isSharedMessage(a) ? sharedMessageMarkdown(a, resolve) : attachmentCardLines(a, resolve);
     if (lines.length === 0) continue;
     cards.push(lines.map((l) => l.split("\n").map((x) => `> ${x}`).join("\n")).join("\n>\n"));
@@ -253,10 +268,15 @@ const ENTITY_ID_RE = /(^|[^\w-])((?:ct|pl|tr)-\d+)\b/g;
  *  then, so the mirror shows the same preview and a line of object pills
  *  (which travel as codecast.sh links) does not unfurl into a stack of cards. */
 export function hasStandalonePreviewLink(md: string): boolean {
-  return md.split("\n").some((line) => {
+  return standalonePreviewLinks(md).length > 0;
+}
+
+function standalonePreviewLinks(md: string): string[] {
+  return md.split("\n").flatMap((line) => {
     const t = line.trim();
     const href = /^<?(https?:\/\/\S+?)>?$/.exec(t)?.[1] ?? /^\[[^\]]*\]\((https?:\/\/[^)\s]+)\)$/.exec(t)?.[1];
-    return !!parseLinkPreviewUrl(href);
+    const url = parseLinkPreviewUrl(href);
+    return url ? [url] : [];
   });
 }
 
@@ -312,7 +332,8 @@ export function slackDisplayName(author: { name: string; isAgent?: boolean; via?
 
 // A Slack message's words as markdown: its text, then its cards and quoted messages.
 export function inboundTextParts(msg: any, resolver: SlackInboundResolver): string[] {
-  return [slackToMarkdown(String(msg.text ?? ""), resolver), slackAttachmentsToMarkdown(msg.attachments, resolver)].filter(Boolean);
+  const body = slackToMarkdown(String(msg.text ?? ""), resolver);
+  return [body, slackAttachmentsToMarkdown(msg.attachments, resolver, body)].filter(Boolean);
 }
 
 // The message subtypes that carry a line a person or app wrote; every other
