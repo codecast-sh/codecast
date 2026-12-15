@@ -8,8 +8,6 @@ import { sha256Hex } from "./lib/awsSigV4";
 import { forwardMessages } from "./lib/anthropic";
 import { CAST_MODEL_PROXY_PATH } from "./lib/httpPaths";
 export { CAST_MODEL_PROXY_PATH };
-
-/** Under /cli/, the prefix the public host hands to HTTP actions. */
 const ROUTES = new Set(["/v1/messages", "/v1/messages/count_tokens"]);
 const FORWARDED_REQUEST_HEADERS = ["content-type", "anthropic-version", "anthropic-beta", "accept"];
 const FORWARDED_RESPONSE_HEADERS = ["content-type", "request-id", "retry-after", "cache-control"];

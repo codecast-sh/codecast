@@ -8,9 +8,6 @@ import { callRecordingGetUrl } from "./r2";
 import { SHARED_CALL_AUDIO_PATH } from "./httpPaths";
 export { SHARED_CALL_AUDIO_PATH };
 
-/** Where a shared call's audio is served: under /cli/, the prefix the proxy
- *  in front of prod forwards to HTTP actions (see SHARED_CALL_VIDEO_PATH). */
-
 /** Largest byte span one audio response carries: an HTTP action's response
  *  stops at about 20 MB. A player reads a longer file as several ranges. */
 export const SHARED_AUDIO_CHUNK_BYTES = 8 * 1024 * 1024;

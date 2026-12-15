@@ -231,7 +231,6 @@ async function tokenRequest(
 import { accessExpiresAt, needsRefresh, REFRESH_MARGIN_MS, REFRESH_LEASE_MS } from "./lib/tokenRefresh";
 import { isAppConnectionScope, type AppConnectionScope } from "@codecast/shared/contracts";
 import { CONNECTOR_CALLBACK_PATH } from "./lib/httpPaths";
-export { CONNECTOR_CALLBACK_PATH };
 export { accessExpiresAt, needsRefresh, REFRESH_MARGIN_MS, REFRESH_LEASE_MS };
 
 /* ==========================================================================

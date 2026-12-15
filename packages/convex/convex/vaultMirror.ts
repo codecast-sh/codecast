@@ -30,7 +30,6 @@ import {
   VAULT_MIRROR_MAX_TAGS,
 } from "@codecast/shared/contracts";
 import { VAULT_BODY_UPLOAD_PATH } from "./lib/httpPaths";
-export { VAULT_BODY_UPLOAD_PATH };
 
 // One push carries at most this many notes. The daemon already chunks by
 // serialized bytes (the syncService lesson: a multi-MB mutation can't commit

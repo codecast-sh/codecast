@@ -73,8 +73,6 @@ import { isTeamSeatSubscription } from "./lib/teamSeats";
 import { STRIPE_WEBHOOK_PATH } from "./lib/httpPaths";
 export { STRIPE_WEBHOOK_PATH };
 
-/** Where Stripe posts events: `<convex site>/api/webhooks/stripe`. */
-
 /** The plans that cost money, each sold through the price in
  *  `STRIPE_PRICE_<PLAN>` (STRIPE_PRICE_PLUS, STRIPE_PRICE_PRO). The catalog
  *  decides which plans these are; nothing else lists them. */
