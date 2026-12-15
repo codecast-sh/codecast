@@ -135,6 +135,17 @@ export function launchableClaudeProfileFor(
   return launchableClaudeProfiles(device).find((p) => p.id === profileId);
 }
 
+/**
+ * The machine a session's launch runs on: the one that owns it once routing has
+ * placed it (owner_device_id is the truth then), else the machine the person
+ * picked for it, a local-only request that rides the create (target_device_id).
+ * The picker and the parked-create reconcile both ask this, so they never read
+ * different machines for one row.
+ */
+export function launchDeviceId(row: { target_device_id?: string | null; owner_device_id?: string | null; targetDeviceId?: string | null; ownerDeviceId?: string | null } | null | undefined): string | undefined {
+  return row?.owner_device_id ?? row?.ownerDeviceId ?? row?.target_device_id ?? row?.targetDeviceId ?? undefined;
+}
+
 /** The profile and model a blank session is set to, as this machine can start
  *  them: the default account (nulls) when it has no such profile, and the
  *  profile's own default model when it does not list the one asked for. */

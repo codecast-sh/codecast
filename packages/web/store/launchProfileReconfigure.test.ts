@@ -1,5 +1,6 @@
 import { describe, expect, it, beforeEach } from "bun:test";
 import { useInboxStore } from "./inboxStore";
+import { launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
 
 // A stub whose create was parked (offline) is rekeyed to its real id once the
 // create lands, and what the person picked on the stub after that create was
@@ -69,5 +70,21 @@ describe("the parked create's launch reconfigure with a claude profile", () => {
     const args = await land("parkedprofilelacksaaaa", {}, { claude_profile: "claude-go", model: "glm-5.4", claude_profile_model: "glm-5.4", target_device_id: "desktop", effort: "high" });
     expect(args).toMatchObject({ claude_profile: null, model: "default", effort: "high" });
     expect(useInboxStore.getState().sessions[REAL_ID]?.claude_profile).toBeUndefined();
+  });
+
+  it("reads the machine that owns the session before the one it was pointed at, as the picker does", async () => {
+    // Routing placed the session on the laptop although the pick said desktop: the laptop is the truth.
+    const args = await land("parkedprofileownedaaaa", {}, { claude_profile: "claude-go", model: "glm-5.4", claude_profile_model: "glm-5.4", owner_device_id: "laptop", target_device_id: "desktop" });
+    expect(args).toMatchObject({ claude_profile: "claude-go", model: "glm-5.4" });
+  });
+});
+
+describe("launchDeviceId", () => {
+  it("is the owner once there is one, else the pick, in snake and camel rows alike", () => {
+    expect(launchDeviceId({ owner_device_id: "a", target_device_id: "b" })).toBe("a");
+    expect(launchDeviceId({ ownerDeviceId: "a", targetDeviceId: "b" })).toBe("a");
+    expect(launchDeviceId({ target_device_id: "b" })).toBe("b");
+    expect(launchDeviceId({ owner_device_id: null, targetDeviceId: "b" })).toBe("b");
+    expect(launchDeviceId(undefined)).toBeUndefined();
   });
 });

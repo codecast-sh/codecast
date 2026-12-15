@@ -401,7 +401,7 @@ import { createLiveArtifactsSlice, type LiveArtifactsSliceActions } from "./live
 import { createMeetingBotsSlice, type MeetingBotsSliceActions } from "./meetingBotsSlice";
 import { createHuddleSlice, type HuddleClientUI, type HuddleSliceActions } from "./huddleSlice";
 import { createSessionOwnersSlice, type SessionOwnersSliceActions } from "./sessionOwnersSlice";
-import { launchClaudeProfilePick } from "@codecast/shared/contracts/claudeProfileLook";
+import { launchClaudeProfilePick, launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
 import { createClaudeProfileSlice, type ClaudeProfileSliceActions } from "./claudeProfileSlice";
 import { createAgentConnectionsSlice, type AgentConnectionsSliceActions } from "./agentConnectionsSlice";
 import { createComposeSlice, composeDraftContent, type ComposeInstance, type ComposeSliceState, type SessionStart } from "./composeSlice";
@@ -8916,7 +8916,7 @@ function pendingLaunchReconfigure(row: any): Record<string, any> | null {
   if (!requested) return null;
   const latest = launchSnapshotFromRow(row);
   // The profile counts only on a machine that can start it (what the picker shows); the server refuses the whole reconcile otherwise.
-  const leftProfile = !!latest.claude_profile && !launchClaudeProfilePick(useInboxStore.getState().machineRoster.find((d: any) => d.device_id === (row.target_device_id ?? row.owner_device_id)) as any, latest.claude_profile, row.claude_profile_model).profile;
+  const leftProfile = !!latest.claude_profile && !launchClaudeProfilePick(useInboxStore.getState().machineRoster.find((d: any) => d.device_id === launchDeviceId(row)) as any, latest.claude_profile, row.claude_profile_model).profile;
   if (leftProfile) { latest.claude_profile = undefined; latest.model = undefined; }
   if (launchSnapshotsEqual(requested, latest)) return null;
   const agentType = latest.agent_type || requested.agent_type || "claude_code";

@@ -30,7 +30,7 @@ import { stepEffort, stepEffortLevel, useEffortPulse } from "../lib/effortStep";
 import { MenuKeyCaps } from "./KeyboardShortcutsHelp";
 import { ClaudeProfileModelRows, ClaudeProfileRows, type ClaudeProfileScope } from "./ClaudeProfileRows";
 import { ClaudeProfileGlyph } from "./ClaudeProfileGlyph";
-import { claudeProfilesWithLooks, launchClaudeProfilePick, launchableClaudeProfiles } from "@codecast/shared/contracts/claudeProfileLook";
+import { claudeProfilesWithLooks, launchClaudeProfilePick, launchDeviceId, launchableClaudeProfiles } from "@codecast/shared/contracts/claudeProfileLook";
 import { claudeProfileRowSig, commitClaudeProfilePick, viewerRunsSession } from "../lib/claudeProfilePick";
 
 // First-class model/effort control for the web. The commit rails live in
@@ -404,7 +404,7 @@ export function useLaunchModel(conversationId: string) {
  * reads as the default, which is what starts: the picker shows what runs.
  */
 function useLaunchClaudeProfile(conversationId: string, agentType: string, live: ReturnType<typeof useLiveSessionMeta>): ClaudeProfileScope | undefined {
-  const deviceId = live?.ownerDeviceId ?? live?.targetDeviceId;
+  const deviceId = launchDeviceId(live);
   // The roster row churns with every heartbeat (last_seen, telemetry), and this runs under
   // every agent pill: subscribe to what the profile rows branch on, and read the row once that changes.
   const sig = useInboxStore((s) => claudeProfileRowSig(deviceId ? s.machineRoster.find((d) => d.device_id === deviceId) : undefined));
