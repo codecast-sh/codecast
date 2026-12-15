@@ -109,6 +109,17 @@ export function parseStoredEndpoint(raw: string): ConnectionEndpoint | null {
 }
 
 /**
+ * A secret as a server may echo it back: as it is, inside a JSON string (quotes,
+ * backslashes and escapes, and the `\/` some servers write for a slash), and in a
+ * URL (percent-encoded). A needle that is only the plain value lets the
+ * encoded one through whole.
+ */
+function secretForms(secret: string): string[] {
+  const json = JSON.stringify(secret).slice(1, -1);
+  return [...new Set([secret, json, json.replace(/\//g, "\\/"), secret.replace(/\//g, "\\/"), encodeURIComponent(secret), encodeURI(secret)])];
+}
+
+/**
  * `text` with the endpoint's address and every header value, plus any extra
  * secret (the token), taken out. For every message that can reach a log, a
  * stored `last_error` or a client: a server may echo a request back in its
@@ -135,8 +146,8 @@ export function scrubEndpoint(text: string, endpoint: ConnectionEndpoint | undef
   // is still sent, just not scrubbed, so a short one cannot eat ordinary words.
   const needles: Array<{ text: string; secret: boolean }> = [];
   for (const n of addresses) if (n.length >= MIN_SCRUB_CHARS) needles.push({ text: n, secret: false });
-  for (const n of Object.values(endpoint?.headers ?? {})) if (n.length >= MIN_SCRUB_HEADER_CHARS) needles.push({ text: n, secret: true });
-  for (const n of secrets) if (n.length >= MIN_SCRUB_CHARS) needles.push({ text: n, secret: true });
+  for (const n of Object.values(endpoint?.headers ?? {})) if (n.length >= MIN_SCRUB_HEADER_CHARS) for (const form of secretForms(n)) needles.push({ text: form, secret: true });
+  for (const n of secrets) if (n.length >= MIN_SCRUB_CHARS) for (const form of secretForms(n)) needles.push({ text: form, secret: true });
   const spans: Array<{ start: number; end: number; secret: boolean }> = [];
   for (const { text: needle, secret } of needles) {
     const re = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), secret ? "g" : "gi");
