@@ -812,6 +812,7 @@ import type * as permissionRules from "../permissionRules.js";
 import type * as permissions from "../permissions.js";
 import type * as personalCli from "../personalCli.js";
 import type * as personalDeploysBackfill from "../personalDeploysBackfill.js";
+import type * as phoneHandoff from "../phoneHandoff.js";
 import type * as pipelines from "../pipelines.js";
 import type * as planFilePurge from "../planFilePurge.js";
 import type * as planLog from "../planLog.js";
@@ -1850,6 +1851,7 @@ declare const fullApi: ApiFromModules<{
   permissions: typeof permissions;
   personalCli: typeof personalCli;
   personalDeploysBackfill: typeof personalDeploysBackfill;
+  phoneHandoff: typeof phoneHandoff;
   pipelines: typeof pipelines;
   planFilePurge: typeof planFilePurge;
   planLog: typeof planLog;
