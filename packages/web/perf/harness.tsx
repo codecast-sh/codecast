@@ -19,7 +19,7 @@ import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "append" | "tail-200" | "tail-4000" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -495,6 +495,55 @@ async function setupAppend(): Promise<Bench> {
   };
 }
 
+// The open conversation while its agent works (ct-112091): `rows` messages
+// loaded (older pages paged in), then the live tail delivers what an agent
+// writes, the way the subscription delivers it (applyTailMessages): a new row,
+// then that row again with more text, as a streamed answer grows. A run is one
+// such pair, until the grown text is drawn. The view draws a window of the
+// transcript, so nothing a run costs should grow with the history behind it.
+// `cpuMs` is the CPU the two applies took (merge, render, commit): what a
+// person waits on before the page answers again.
+async function setupTail(rows: number): Promise<Bench> {
+  const { InboxConversation } = await import("../app/inbox/QueuePageClient");
+  await seedStore(2000);
+  const a = convId(1);
+  const history = messages(a, rows);
+  useInboxStore.getState().setMessages(a, history, { hasMoreAbove: true, initialized: true });
+  mount();
+  await render(<InboxConversation sessionId={a} isIdle autoFocusInput={false} />);
+  await until(() => host.textContent!.includes(`Last line of answer ${rows - 1} in ${a.slice(-6)}`), `conversation ${a} to paint`);
+  await settle();
+  let n = rows;
+  let last = history[history.length - 1].timestamp;
+  return {
+    run: async () => {
+      const i = n++;
+      const row = { _id: `${a.slice(0, 20)}m${String(i).padStart(11, "0")}`, conversation_id: a, role: "assistant", timestamp: now + i * 1000, content: `Streamed answer ${i} is` };
+      const anchor = last;
+      last = row.timestamp;
+      // CPU inside the two applies: the store's merge and the render and
+      // commit it causes, without the polling that waits for the paint.
+      let cpuUs = 0;
+      const apply = async (content: string) => {
+        const cpu0 = process.cpuUsage();
+        await act(async () => { useInboxStore.getState().applyTailMessages(a, anchor, [{ ...row, content }] as any, row.timestamp); });
+        const cpu = process.cpuUsage(cpu0);
+        cpuUs += cpu.user + cpu.system;
+      };
+      const report = await measure(async () => {
+        await apply(row.content);
+        await until(() => host.textContent!.includes(`Streamed answer ${i} is`), "the new row to paint");
+        await apply(`${row.content} complete now.`);
+        await until(() => host.textContent!.includes(`Streamed answer ${i} is complete now.`), "the grown row to paint");
+      });
+      report.counts.cpuMs = Math.round(cpuUs / 1000);
+      await settle();
+      return report;
+    },
+    reset: async () => { await settle(); },
+  };
+}
+
 // The inbox's session list over a cache of 5,000 sessions, the size a busy
 // account holds. The panel caps what it draws (GLOBAL_CARD_BUDGET), so the
 // cost that grows with the cache is the walk over every row.
@@ -772,6 +821,8 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "palette-idle": () => setupPalette("idle"),
   switch: setupSwitch,
   append: setupAppend,
+  "tail-200": () => setupTail(200),
+  "tail-4000": () => setupTail(4000),
   "inbox-load": () => setupInboxLoad(),
   "inbox-heartbeat": () => setupInboxHeartbeat(),
   "inbox-load-modern": () => setupInboxLoad(true),

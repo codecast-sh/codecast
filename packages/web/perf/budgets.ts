@@ -16,9 +16,19 @@ import type { Report, Workload } from "./harness";
 
 const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus"];
 const only = process.argv[2] as Workload | undefined;
+// "measure:<workload>" prints that workload's reports as JSON for a test that
+// compares two worlds, each built in its own process (the "tail" test).
+if (only?.startsWith("measure:")) {
+  const { run, setup } = await import("./harness");
+  await setup(only.slice("measure:".length) as Workload);
+  const reports: Report[] = [];
+  for (let i = 0; i < Number(process.argv[3] ?? 7); i++) reports.push(await run());
+  console.log(`REPORTS ${JSON.stringify(reports)}`);
+  process.exit(0);
+}
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "append", "tail", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -27,7 +37,7 @@ if (!only) {
 const { reset, run, setup } = await import("./harness");
 
 const failures: string[] = [];
-async function test(workload: Workload, name: string, fn: () => Promise<void>) {
+async function test(workload: Workload | "tail", name: string, fn: () => Promise<void>) {
   if (workload !== only) return;
   const t0 = performance.now();
   try {
@@ -85,6 +95,31 @@ await test("append", "a message arriving in an open conversation writes the stor
       convexQueries: 0, convexActions: 0, convexMutations: 0, convexSubscribes: 0, asked: [],
     });
   }
+});
+
+// ct-112091: an open conversation froze the page for seconds at a time while
+// its agent worked, longer the more history was paged in. The view draws a
+// window of the transcript, so what one live-tail update costs (a new row, then
+// that row grown, as a streamed answer arrives) must not grow with the rows
+// loaded behind it: at 4,000 rows it does the same store writes and asks the
+// same nothing, and its time stays within twice its time at 200. Times are
+// medians of 7 runs, each world in its own process.
+await test("tail", "a live-tail update in an open conversation of 4,000 loaded rows costs no more than twice what it costs at 200", async () => {
+  const reports = (workload: string): Report[] => {
+    const child = Bun.spawnSync(["bun", import.meta.path, `measure:${workload}`, "7"], { stdout: "pipe", stderr: "inherit" });
+    const line = child.stdout.toString().split("\n").find((l) => l.startsWith("REPORTS "));
+    if (child.exitCode !== 0 || !line) throw new Error(`${workload} exited ${child.exitCode} without reports`);
+    return JSON.parse(line.slice("REPORTS ".length));
+  };
+  const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
+  const [small, large] = [reports("tail-200"), reports("tail-4000")];
+  const counts = (rs: Report[]) => rs.map((r) => pick(r, ["storeWrites", "convexQueries", "convexActions", "convexMutations", "convexSubscribes"]));
+  expect(counts(large)).toEqual(counts(small));
+  const cost = (rs: Report[]) => ({ renderMs: median(rs.map((r) => Number(r.detail.renderMs[0]))), cpuMs: median(rs.map((r) => r.counts.cpuMs)) });
+  const [at200, at4000] = [cost(small), cost(large)];
+  const ratio = { renderMs: +(at4000.renderMs / at200.renderMs).toFixed(2), cpuMs: +(at4000.cpuMs / at200.cpuMs).toFixed(2) };
+  console.log(`      at 200 rows ${JSON.stringify(at200)}, at 4,000 ${JSON.stringify(at4000)}, ratio ${JSON.stringify(ratio)}; React drew ${large.at(-1)!.detail.rendered.slice(0, 6).join(", ")}`);
+  expect({ renderWithin2x: ratio.renderMs <= 2, cpuWithin2x: ratio.cpuMs <= 2, ratio }).toEqual({ renderWithin2x: true, cpuWithin2x: true, ratio });
 });
 
 await test("inbox-load", "the inbox over 5,000 sessions draws a bounded list and asks the server for nothing but its one query", async () => {
