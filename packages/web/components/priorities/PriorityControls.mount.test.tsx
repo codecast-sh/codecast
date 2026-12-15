@@ -243,6 +243,21 @@ test("Merge into… picks one of the person's other active priorities, asks firs
   }
 }, 60_000);
 
+test("Pass to… on a priority from a team not open here reads Loading until its team answers, never that nobody can take it", async () => {
+  delete answers["priorities:takers"];
+  const page = await mount(<Live />);
+  try {
+    // The window is on another team, so its roster says nothing about pri-1's people.
+    useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, active_team_id: fixtureId("otherteam") } } }) as any);
+    await key(rowAct("pri-1", "pass"), "Enter");
+    await page.waitFor(() => !!document.querySelector("[data-pass-loading]"));
+    expect(document.querySelector("[data-pass-empty]")).toBeNull();
+    expect(document.querySelectorAll("[data-pass-to]").length).toBe(0);
+  } finally {
+    await page.unmount();
+  }
+}, 60_000);
+
 test("Pass to… on the hover strip lists the priority's teammates, asks first, then hands it over and rides passPriority", async () => {
   // Its team's people as the server answers them (priorities.takers): the viewer, its owner, is left out.
   answers["priorities:takers"] = { _id: "pri-1", people: [{ _id: MATE, name: "Sam Teammate", image: null }, { _id: VIEWER_ID, name: "Dana Viewer", image: null }] };

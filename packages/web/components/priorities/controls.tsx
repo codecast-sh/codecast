@@ -218,6 +218,7 @@ function passLedger(row: PriorityRow, to: PriorityTaker): SwitchLedger {
 /** The teammates a pass can go to, as menu items (mounted with the open menu). */
 function PassItems({ row, onPick }: { row: PriorityRow; onPick: (to: PriorityTaker) => void }) {
   const takers = usePriorityTakers(row);
+  if (!takers) return <DropdownMenuItem disabled data-pass-loading>Loading…</DropdownMenuItem>;
   if (takers.length === 0) return <DropdownMenuItem disabled data-pass-empty>No teammates in its team</DropdownMenuItem>;
   return (
     <>

@@ -76,6 +76,7 @@ describe("passing a priority to a teammate", () => {
         corrections: corrections.map((c) => String(c.user_id)),
         told: told.map((n) => [String(n.owner), n.source_line ?? null]),
         notified: notes.filter((n: any) => String(n.recipient_user_id) === String(bea)).map((n: any) => n.type),
+        notice: notes.filter((n: any) => String(n.recipient_user_id) === String(bea)).map((n: any) => [n.entity_type, n.entity_id, n.message]),
       };
     });
     expect(after.owner).toBe(String(bea));
@@ -94,9 +95,32 @@ describe("passing a priority to a teammate", () => {
     // Told once (no session per session or task).
     expect(after.notified.filter((type: string) => type === "task_assigned")).toEqual([]);
     expect(after.notified.filter((type: string) => type === "session_assigned").length).toBe(1);
+    // The notice opens the priority itself.
+    expect(after.notice).toEqual([["priority", "pri-1", 'passed you pri-1 "Priority pri-1", with 2 sessions and 1 open task']]);
 
     // Bea's now, last in her order.
     expect(await as(bea).query(pri.show, { short_id: "pri-1" })).toMatchObject({ mine: true, owner: "Bea", rank: 1 });
+  });
+
+  test("told even when nothing of Ada's moves and no priority session starts for Bea", async () => {
+    const { t, as, ada, bea, p1, c1, both } = await passed();
+    // Every session of Ada's on it is private to her, and Bea runs no priority sessions.
+    await t.run(async (ctx) => {
+      await ctx.db.patch(c1, { is_private: true, team_visibility: "private" } as any);
+      for (const row of await ctx.db.query("session_owners").withIndex("by_conversation", (q: any) => q.eq("conversation_id", both)).collect()) {
+        if (String(row.user_id) === String(bea)) await ctx.db.delete(row._id);
+      }
+    });
+    await as(ada).mutation(pri.pass, { short_id: "pri-1", to: String(bea) });
+    await drain(t);
+    const after = await t.run(async (ctx) => ({
+      p: (await ctx.db.get(p1))!,
+      notes: (await ctx.db.query("notifications").collect()).filter((n: any) => String(n.recipient_user_id) === String(bea)),
+    }));
+    expect([String(after.p.user_id), after.p.session_id ?? null]).toEqual([String(bea), null]);
+    expect(after.notes.map((n: any) => [n.type, n.entity_type, n.entity_id, n.message])).toEqual([
+      ["session_assigned", "priority", "pri-1", 'passed you pri-1 "Priority pri-1", with 1 open task'],
+    ]);
   });
 
   test("its picker lists the team's people but its owner, to its owner alone; a personal priority has none", async () => {

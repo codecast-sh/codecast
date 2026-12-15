@@ -8,7 +8,7 @@
 // where they are. Its own session runs as its owner, so it
 // ends and the teammate's starts (prioritySessions endSessionForPass,
 // passedSession); its corrections and notes go with it. The teammate is told
-// once, not once per session and task.
+// once, not once per session and task, by a notice that opens the priority.
 
 import { v } from "convex/values";
 import { internalMutation } from "./functions";
@@ -21,7 +21,7 @@ import { activeGroup } from "./lib/priorityGroup";
 import { linkedTasks } from "./lib/priorityLinks";
 import { teamRoster } from "./lib/mentionResolve";
 import { personName } from "./lib/sessionTell";
-import { deliverSessionNotification } from "./lib/sessionNotify";
+import { emitNotification } from "./notificationRouter";
 import { listSessionOwnerIds, listSessionTeamOwnerIds } from "./sessionOwners";
 import { performReparentSession } from "./sessionOwnership";
 import { checkConversationAccess } from "./privacy";
@@ -115,11 +115,10 @@ export async function doPass(ctx: Ctx & { scheduler: any }, viewer: Id<"users">,
   // What was said to the pass and to its session is about the priority, and goes with it.
   await moveAll(ctx, "priority_corrections", p, async (c) => (String(c.user_id) === String(viewer) ? { user_id: taker._id } : null));
   await moveAll(ctx, "priority_notes", p, async (n) => ({ owner: taker._id, ...((await quotable(ctx, n, taker._id)) ? {} : { source_line: undefined }) }));
-  const session = await passedSession(ctx, p._id, from);
+  await passedSession(ctx, p._id, from);
 
   await ctx.scheduler.runAfter(0, self.passTasks, {
     priority_id: p._id, from: viewer, to: taker._id,
-    ...(session ? { told_in: session } : {}),
     ...(p.session_id ? { ended: p.session_id } : {}),
   });
   return echo(ctx, viewer, p._id);
@@ -143,8 +142,6 @@ const passArgs = {
   priority_id: v.id("priorities"),
   from: v.id("users"),
   to: v.id("users"),
-  /** The teammate's new priority session, where they are told. */
-  told_in: v.optional(v.id("conversations")),
   /** The passer's priority session, ended by the pass: it does not move. */
   ended: v.optional(v.id("conversations")),
 };
@@ -152,12 +149,11 @@ const passArgs = {
 /**
  * One page of a pass's sessions, oldest first: each the passer holds is owned
  * by the teammate in their place, filed under the priority as the person's,
- * so neither one's pass maps it elsewhere. The last page tells the teammate,
- * once, on the priority's new session (`told_in`) or else the newest session
- * that moved.
+ * so neither one's pass maps it elsewhere. The last page tells the teammate
+ * once, whatever moved: the notice opens the priority.
  */
 export const passSessions = internalMutation({
-  args: { ...passArgs, after: v.number(), tasks: v.number(), moved: v.optional(v.number()), last_moved: v.optional(v.id("conversations")) },
+  args: { ...passArgs, after: v.number(), tasks: v.number(), moved: v.optional(v.number()) },
   handler: async (ctx, args): Promise<void> => {
     const p: Priority | null = await ctx.db.get(args.priority_id);
     // Passed on again (or back) since: the newer pass carries what is left.
@@ -167,7 +163,6 @@ export const passSessions = internalMutation({
       .withIndex("by_priority", (q: any) => q.eq("priority_id", p._id).gt("_creationTime", args.after))
       .take(PASS_SESSION_PAGE);
     let moved = args.moved ?? 0;
-    let lastMoved = args.last_moved;
     for (const conv of page) {
       if (String(conv._id) === String(args.ended ?? "")) continue;
       const owners = await listSessionOwnerIds(ctx, conv._id);
@@ -187,17 +182,16 @@ export const passSessions = internalMutation({
       }
       if (conv.priority_set_by !== "person") await ctx.db.patch(conv._id, { priority_set_by: "person" });
       moved++;
-      lastMoved = conv._id;
     }
     if (page.length === PASS_SESSION_PAGE) {
-      await ctx.scheduler.runAfter(0, self.passSessions, { ...args, after: page[page.length - 1]._creationTime, moved, ...(lastMoved ? { last_moved: lastMoved } : {}) });
+      await ctx.scheduler.runAfter(0, self.passSessions, { ...args, after: page[page.length - 1]._creationTime, moved });
       return;
     }
-    const where = args.told_in ?? lastMoved;
-    if (!where) return;
     const what = [moved && `${moved} session${moved === 1 ? "" : "s"}`, args.tasks && `${args.tasks} open task${args.tasks === 1 ? "" : "s"}`].filter(Boolean).join(" and ");
-    await deliverSessionNotification(ctx, args.to, where, "session_assigned", "Priority passed to you",
-      `${personName(await ctx.db.get(args.from))} passed you ${p.short_id} "${p.title}"${what ? `, with ${what}` : ""}`);
+    await emitNotification(ctx, {
+      event_type: "session_assigned", actor_user_id: args.from, entity_type: "priority", entity_id: p.short_id, recipient_ids: [args.to],
+      message: `passed you ${p.short_id} "${p.title}"${what ? `, with ${what}` : ""}`,
+    });
   },
 });
 

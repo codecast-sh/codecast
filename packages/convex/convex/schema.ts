@@ -5487,7 +5487,9 @@ export default defineSchema({
       // A metric watch by its short id: opens /ops/metrics/mw-N.
       v.literal("metric_watch"),
       // A deploy by its short id: opens /deploys?deploy=dp-N.
-      v.literal("deploy")
+      v.literal("deploy"),
+      // A priority by its short id: opens /priorities/pri-N.
+      v.literal("priority")
     )),
     entity_id: v.optional(v.string()),
     // The exact chat message a chat notification points at. entity_id names the

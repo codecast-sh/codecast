@@ -37,7 +37,9 @@ export const ENTITY_TYPE = v.union(
   // A metric watch, by its short id (metricAlerts.ts). Direct recipients only.
   v.literal("metric_watch"),
   // A deploy, by its short id (deploys.noticeDroppedWork). Direct recipients only.
-  v.literal("deploy")
+  v.literal("deploy"),
+  // A priority, by its short id (priorityHandoff: one passed to you). Direct recipients only.
+  v.literal("priority")
 );
 
 export const NOTIFICATION_TYPE = v.union(

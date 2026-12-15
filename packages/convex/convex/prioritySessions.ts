@@ -437,16 +437,13 @@ export async function endSessionForPass(ctx: any, p: Priority): Promise<void> {
 /**
  * After a pass: the new owner's session starts (a new owner outside the
  * rollout gets none), told who passed it. Its spine plan stays linked, so
- * the session reads its predecessor's memory there. The session it runs in,
- * or null.
+ * the session reads its predecessor's memory there.
  */
-export async function passedSession(ctx: any, priorityId: Id<"priorities">, from: string): Promise<Id<"conversations"> | null> {
+export async function passedSession(ctx: any, priorityId: Id<"priorities">, from: string): Promise<void> {
   const p: Priority | null = await ctx.db.get(priorityId);
-  if (!p || !(await prioritySessionsOn(ctx, p))) return null;
+  if (!p || !(await prioritySessionsOn(ctx, p))) return;
   const said = (name: string) => `${from} passed this priority to ${name}: it is theirs now, with the sessions and open tasks ${from} held on it.`;
-  const out = await tellPriority(ctx, p, { text: said(await personOf(ctx, p)), wake: true, source: { kind: "settle" }, from_name: LIFECYCLE_NAME, origin: said });
-  if ("error" in out) return null;
-  return out.session.state === "running" || out.session.state === "spawned" ? out.session.conversation_id : null;
+  await tellPriority(ctx, p, { text: said(await personOf(ctx, p)), wake: true, source: { kind: "settle" }, from_name: LIFECYCLE_NAME, origin: said });
 }
 
 /**
