@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""The weekly reads that sit beside monitor.py's table (the trigger's step 3b).
+
+    python3 packages/evals/org-comms/weekly_checks.py [--days 7] [--skip-export]
+
+Run it after monitor.py, which leaves its exports in
+$CODECAST_EVALS_HOME/org-comms/export. It prints three counts and writes them
+to runs/<today>/checks.json; it never prints message text from a DM.
+
+- DM cap (chat.ts enforceAgentPostQuota, lib/chatQuota.ts): every
+  chat_agent_quota row in a DM bucket ("since:<ts of the newest person line>")
+  that reached 30 lines or 5 roots inside the window, and for each, hours from
+  the person's last line to the row's last count. Counts only.
+- Saw-guidance split: noise and idle labels from monitor.py's labels.json, by
+  whether the sender's injection record carries `org: true`.
+- Exact repeats: the same <session-message> text into the same session more
+  than once in the window, by sender kind, with the top three texts' openings.
+"""
+import argparse, collections, datetime, json, os, re, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import monitor  # noqa: E402
+
+POSTS, ROOTS = 30, 5
+# Workflows a person runs on their own change; the rest are Line work.
+FLOW_KINDS = {"change", "quick-change", "check", "review", "ship_now", "land_model", "build", "personal", "workflow", "deploy", "ship", "judge", "intent", "eval"}
+
+
+def dm_cap(exp, since_ms):
+    chans = {r["_id"]: r.get("kind") for r in monitor.load_jsonl(os.path.join(exp, "chat_channels.jsonl"))}
+    hits = []
+    for r in monitor.load_jsonl(os.path.join(exp, "chat_agent_quota.jsonl")):
+        m = re.match(r"(post|root):([^:]+):(.+)$", r["key"])
+        if not m or r["updated_at"] < since_ms or chans.get(m.group(2)) != "dm": continue
+        kind, chan, poster = m.groups()
+        limit = POSTS if kind == "post" else ROOTS
+        if r["count"] < limit: continue
+        b = r["bucket"]
+        person = int(b[6:]) if b.startswith("since:") else None
+        hits.append({"kind": kind, "channel": chan, "poster": poster, "bucket": "since" if person is not None else "day",
+                     "person_ever": bool(person), "hours_since_person": round((r["updated_at"] - person) / 3.6e6, 1) if person else None})
+    return {
+        "posts_at_cap": sum(h["kind"] == "post" for h in hits),
+        "roots_at_cap": sum(h["kind"] == "root" for h in hits),
+        "channels": len({h["channel"] for h in hits}),
+        "posters": len({h["poster"] for h in hits}),
+        "no_person_ever": sum(not h["person_ever"] and h["bucket"] == "since" for h in hits),
+        "day_fallback": sum(h["bucket"] == "day" for h in hits),
+        "person_within_hour": sum(h["hours_since_person"] is not None and h["hours_since_person"] <= 1 for h in hits),
+        "hours_since_person": sorted(h["hours_since_person"] for h in hits if h["hours_since_person"] is not None),
+    }
+
+
+def sender_kind(conv, runs, primaries):
+    if not conv: return "other"
+    run = runs.get(conv.get("workflow_run_id") or "") or primaries.get(conv["_id"])
+    if run: return "flow station" if run.get("workflow_name") in FLOW_KINDS else "Line"
+    if conv.get("standing_role_id") or conv.get("org_role_id"): return "role routine"
+    return "other"
+
+
+def repeats(exp, since_ms, user):
+    convs = {r["_id"]: r for r in monitor.load_jsonl(os.path.join(monitor.HOME, "lineage.jsonl"))}
+    runs, primaries = {}, {}
+    for r in monitor.load_jsonl(os.path.join(exp, "workflow_runs.jsonl")):
+        runs[r["_id"]] = r
+        if r.get("primary_conversation_id"): primaries[r["primary_conversation_id"]] = r
+    groups = collections.defaultdict(list)
+    for r in monitor.load_jsonl(os.path.join(exp, "pending.jsonl")):
+        if r["_creationTime"] < since_ms or r.get("from_user_id") != user: continue
+        c = r.get("content") or ""
+        if not c.startswith("<session-message"): continue
+        body = re.sub(r"^<session-message[^>]*>\s*", "", c)
+        groups[(r["conversation_id"], body)].append(r)
+    by_kind, texts = collections.Counter(), collections.Counter()
+    total = 0
+    for (_, body), rows in groups.items():
+        if len(rows) < 2: continue
+        extra = len(rows) - 1
+        total += extra
+        by_kind[sender_kind(convs.get(rows[0].get("from_conversation_id") or ""), runs, primaries)] += extra
+        texts[body.strip().splitlines()[0][:90] if body.strip() else ""] += extra
+    return {"total": total, "by_kind": dict(by_kind), "top": texts.most_common(3)}
+
+
+def guidance_split(run_dir, exp):
+    """noise and idle (asked-for results left out, as in monitor.py's table)
+    by whether the sender's injection record carries `org: true`, which CLIs
+    that write it set; labels.json is monitor.py's, one row per pending id."""
+    inj = monitor.load_injections(os.path.join(exp, "injections.jsonl"))
+    with_org = sum(1 for v in inj.values() if v.get("org") is not None)
+    path = os.path.join(run_dir, "labels.json")
+    if not os.path.exists(path): return {"records_with_org": with_org, "split": None}
+    sender = {r["_id"]: r.get("from_conversation_id") for r in monitor.load_jsonl(os.path.join(exp, "pending.jsonl"))}
+    idle = lambda x: x.get("readable") and not x.get("urgent") and x.get("effect") != "changed" and not (x.get("kind") == "result" and x.get("solicited"))
+    split = collections.defaultdict(collections.Counter)
+    for l in json.load(open(path)):
+        if l.get("rel") in ("huddle-feed", "system"): continue
+        rec = inj.get(sender.get(l["id"]) or "")
+        g = "no record" if not rec else "org" if rec.get("org") else "no org" if rec.get("org") is not None else "record without org"
+        split[g]["n"] += 1
+        split[g]["noise"] += bool(l.get("noise"))
+        split[g]["idle"] += bool(idle(l))
+    return {"records_with_org": with_org, "split": {k: dict(v) for k, v in split.items()}}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--days", type=int, default=7)
+    ap.add_argument("--user", default=os.environ.get(monitor.USER_ENV))
+    ap.add_argument("--skip-export", action="store_true")
+    a = ap.parse_args()
+    if not a.user: a.user = json.load(open(monitor.BASELINE)).get("user")
+    exp = os.path.join(monitor.HOME, "export")
+    if not a.skip_export:
+        monitor.convex_data("chat_agent_quota", 100000, os.path.join(exp, "chat_agent_quota.jsonl"))
+        monitor.convex_data("chat_channels", 100000, os.path.join(exp, "chat_channels.jsonl"))
+    since = (datetime.datetime.now() - datetime.timedelta(days=a.days)).timestamp() * 1000
+    run_dir = os.path.join(monitor.HOME, "runs", datetime.date.today().isoformat())
+    os.makedirs(run_dir, exist_ok=True)
+    out = {"dm_cap": dm_cap(exp, since), "repeats": repeats(exp, since, a.user), "guidance": guidance_split(run_dir, exp)}
+    json.dump(out, open(os.path.join(run_dir, "checks.json"), "w"), indent=1)
+    print(json.dumps(out, indent=1))
+
+
+if __name__ == "__main__":
+    main()
