@@ -3,7 +3,7 @@ import * as path from "path";
 import { promisify } from "util";
 import { defaultConfigDir } from "./config/configDir.js";
 import { exec } from "./proc.js";
-import { isRecognizedAgentComm } from "./sessionProcessMatcher.js";
+import { isRecognizedAgentComm, processStartSecFromEtime, registrationPredatesProcess } from "./sessionProcessMatcher.js";
 import { isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
 import { findTmuxSessionsById } from "./tmuxSessionLookup.js";
 
@@ -77,7 +77,10 @@ export async function revivedRunPane(sessionUuid: string, gone: string): Promise
  * missing while the server and the agent in it go on, and has-session answers "no server running" or "No such
  * file". Reading that as the run's end woke tr-4305's owner with "ended without reporting" at 22:07:17Z while
  * pid 50814 worked on and reported at 22:07:46Z (2026-12-14, ct-106429). Only a claim written since the run
- * started counts, so a reused pid from an older run is not believed. Null when no claim names a live agent.
+ * started counts, and only while the process holding the pid started before that claim was written: a pid freed
+ * by a dead agent and handed to another program (agent-shaped by comm, like the `bun` fixture of 2026-09-07)
+ * would keep a dead run open and take the runtime cap's SIGTERM. Null when no claim names a live agent, or when
+ * its start time cannot be read.
  */
 export async function liveRunAgentPid(
   sessionUuid: string,
@@ -94,9 +97,17 @@ export async function liveRunAgentPid(
   const pid = claim.pid;
   if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return null;
   if (typeof claim.ts !== "number" || claim.ts * 1000 < startedAt - 60_000) return null;
+  let row: string;
+  let sampledAt: number;
   try {
-    return isRecognizedAgentComm((await exec(`ps -o comm= -p ${pid}`)).stdout) ? pid : null;
+    row = (await exec(`ps -o etime=,comm= -p ${pid}`)).stdout.trim();
+    sampledAt = Date.now();
   } catch {
     return null;
   }
+  const m = /^(\S+)\s+(.+)$/.exec(row);
+  if (!m || !isRecognizedAgentComm(m[2])) return null;
+  const startSec = processStartSecFromEtime(m[1], sampledAt);
+  if (startSec === null || registrationPredatesProcess(claim.ts, startSec)) return null;
+  return pid;
 }

@@ -4,6 +4,8 @@ import * as os from "os";
 import * as path from "path";
 import { FINISH_CONFIRM_MS, TaskScheduler } from "./taskScheduler.js";
 import { paneChildren, runPaneFinished } from "./triggerPane.js";
+import type { SyncService } from "./syncService.js";
+import { strictStub } from "./test-helpers/strictStub.js";
 
 // Whether a trigger run's tmux pane still has a live agent in it. Split out of
 // taskScheduler.test.ts for its max-lines cap.
@@ -155,40 +157,83 @@ describe("a run whose pane is gone", () => {
 // tr-4305 (2026-12-14): has-session said ct-claude-8hmb8e was gone at 22:07:17Z while its agent, pid 50814,
 // worked on and reported at 22:07:46Z. The owner was told the run "ended without reporting" (ct-106429).
 describe("a run tmux lost while its agent runs", () => {
-  it("keeps watching while the agent's registered process lives, and ends the run once it is gone", async () => {
+  const uuid = "2c562fd3-d805-4e7f-9869-5d8ebad9b964";
+
+  // A scheduler whose tmux answers that the run's server is gone, and a process `ps -o comm=` names an agent
+  // (a copy of sleep called claude), registered as the run's agent with a claim written at `claimTs`.
+  async function lostRun(opts: { claimTs?: (agentStartSec: number) => number; startedAt?: number; maxRuntimeMs?: number } = {}) {
     const tmux = await import("./tmux.js");
     const configDir = await import("./config/configDir.js");
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ts-lost-"));
     fs.mkdirSync(path.join(dir, "session-registry"));
-    const completed: string[] = [];
-    const syncService = { completeTaskRun: async (id: string) => { completed.push(id); }, renewTaskLease: async () => true } as any;
+    const calls: string[] = [];
+    const syncService = strictStub<SyncService>("syncService", {
+      completeTaskRun: (async (id: string) => { calls.push(`complete ${id}`); }) as any,
+      failTaskRun: (async (id: string) => { calls.push(`fail ${id}`); }) as any,
+      renewTaskLease: (async () => true) as any,
+    });
     const scheduler: any = new TaskScheduler({ syncService, config: {} as any, log: () => {}, runsFile: path.join(dir, "runs.json") });
-    const uuid = "2c562fd3-d805-4e7f-9869-5d8ebad9b964";
-    // A process `ps -o comm=` reports under an agent's name: a copy of sleep called claude.
     const agentBin = path.join(dir, "claude");
     fs.copyFileSync("/bin/sleep", agentBin);
     const { spawn } = await import("node:child_process");
+    const agentStartSec = Math.floor(Date.now() / 1000);
     const agent = spawn(agentBin, ["60"], { stdio: "ignore" });
-    fs.writeFileSync(path.join(dir, "session-registry", `${uuid}.json`), JSON.stringify({ pid: agent.pid, tty: "ttys109", ts: Math.floor(Date.now() / 1000), term: "tmux" }));
+    const exited = new Promise((r) => agent.once("exit", r));
+    const claimTs = opts.claimTs ? opts.claimTs(agentStartSec) : agentStartSec;
+    fs.writeFileSync(path.join(dir, "session-registry", `${uuid}.json`), JSON.stringify({ pid: agent.pid, tty: "ttys109", ts: claimTs, term: "tmux" }));
     const home = spyOn(configDir, "defaultConfigDir").mockReturnValue(dir);
     const probe = spyOn(tmux, "tmuxRunAsync").mockResolvedValue({ status: 1, stdout: "", stderr: "error connecting to /private/tmp/tmux-501/cast-ct-claude-8hmb8e (No such file or directory)", code: 1 } as any);
-    try {
-      scheduler.track({ taskId: "t1", tmuxSession: "ct-claude-8hmb8e", startedAt: Date.now(), maxRuntimeMs: 600_000, runSessionUuid: uuid });
-      await scheduler.checkTaskCompletion("t1");
-      await scheduler.checkTaskCompletion("t1");
-      expect(completed).toEqual([]);
-      expect(scheduler.running.has("t1")).toBe(true);
-
-      agent.kill("SIGKILL");
-      await new Promise((r) => agent.once("exit", r));
-      await scheduler.checkTaskCompletion("t1");
-      expect(completed).toEqual(["t1"]);
-    } finally {
+    scheduler.track({ taskId: "t1", tmuxSession: "ct-claude-8hmb8e", startedAt: opts.startedAt ?? Date.now(), maxRuntimeMs: opts.maxRuntimeMs ?? 600_000, runSessionUuid: uuid });
+    const done = () => {
       probe.mockRestore();
       home.mockRestore();
       agent.kill("SIGKILL");
       scheduler.stop?.();
       fs.rmSync(dir, { recursive: true, force: true });
+    };
+    return { scheduler, calls, agent, exited, done };
+  }
+
+  it("keeps watching while the agent's registered process lives, and ends the run once it is gone", async () => {
+    const { scheduler, calls, agent, exited, done } = await lostRun();
+    try {
+      await scheduler.checkTaskCompletion("t1");
+      await scheduler.checkTaskCompletion("t1");
+      expect(calls).toEqual([]);
+      expect(scheduler.running.has("t1")).toBe(true);
+
+      agent.kill("SIGKILL");
+      await exited;
+      await scheduler.checkTaskCompletion("t1");
+      expect(calls).toEqual(["complete t1"]);
+    } finally {
+      done();
+    }
+  });
+
+  // 2026-09-07: a dead agent's pid went to an agent-shaped `bun` fixture. A claim written before the process
+  // now holding the pid started is about a dead one: the run ends, and nothing is killed.
+  it("does not believe a claim older than the process now holding its pid", async () => {
+    const { scheduler, calls, agent, done } = await lostRun({ claimTs: (start) => start - 600, startedAt: Date.now() - 630_000 });
+    try {
+      await scheduler.checkTaskCompletion("t1");
+      expect(calls).toEqual(["complete t1"]);
+      expect(agent.exitCode).toBeNull();
+      expect(agent.signalCode).toBeNull();
+    } finally {
+      done();
+    }
+  });
+
+  it("at the runtime cap, fails the run and stops the agent tmux can no longer reach", async () => {
+    const { scheduler, calls, exited, done } = await lostRun({ startedAt: Date.now() - 2_000, maxRuntimeMs: 1_000 });
+    try {
+      await scheduler.checkTaskCompletion("t1");
+      expect(calls).toEqual(["fail t1"]);
+      expect(await exited).toBe(null);
+      expect(scheduler.running.has("t1")).toBe(false);
+    } finally {
+      done();
     }
   });
 });
