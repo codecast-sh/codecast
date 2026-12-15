@@ -537,7 +537,11 @@ async function setupTail(rows: number): Promise<Bench> {
   let last = history[history.length - 1].timestamp;
   const nextRow = (content: string) => {
     const i = n++;
-    return { _id: `${a.slice(0, 20)}m${String(i).padStart(11, "0")}`, conversation_id: a, role: "assistant", timestamp: now + i * 1000, content: `${content} ${i}` };
+    // A second after the last, from where the history ends whatever its
+    // length: stamped from its index, a 4,000-row world's pushes landed an
+    // hour later than a 200-row one's, in the future for part of each hour, so
+    // the tail's idle-gap rule drew at one size and not the other.
+    return { _id: `${a.slice(0, 20)}m${String(i).padStart(11, "0")}`, conversation_id: a, role: "assistant", timestamp: now + (i - rows + 1) * 1000, content: `${content} ${i}` };
   };
   // What one push costs: everything measure counts, the CPU inside the
   // applies alone (not the polling that waits for the paint), and the

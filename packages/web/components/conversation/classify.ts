@@ -11,6 +11,7 @@ import { parseInboundSessionMessage, isSessionMessage, isAgentMessage, parseAgen
 import { parseCastCommandString, stripCdPrefix, isDecideCastCommand, isFlowObjectCastCommand, isVaultRequestCastCommand, sayTextOf, type ParsedCastCommand, type DecideArgs } from "../castCommand";
 import { hasRichMarkdown } from "../../lib/richMarkdown";
 import { parseContextRecovery, parseSessionHandoff } from "../../lib/sessionHandoff";
+import { STRIPPED_TEXT_CACHE } from "../../lib/strippedTextCache";
 import type { Message, ParsedApiError, ParsedContextBlock, TeammateMessagePart, ToolCall, UserMessageKind } from "./types";
 
 // Cached: this runs seven regex passes over the full message body and is called
@@ -22,8 +23,10 @@ import type { Message, ParsedApiError, ParsedContextBlock, TeammateMessagePart, 
 // was read again and every push stripped every row afresh (ct-112091). A
 // streaming row's growing content misses once per tick; the text it grew from
 // is dropped then, so the cache keeps one copy of a streamed row, not one per
-// tick (each superseded copy is a whole message the store no longer holds).
-const STRIP_SYSTEM_TAGS_CACHE = new Map<string, string>();
+// tick (each superseded copy is a whole message the store no longer holds),
+// and a conversation the store evicts takes its rows' entries with it
+// (forgetStrippedText).
+const STRIP_SYSTEM_TAGS_CACHE = STRIPPED_TEXT_CACHE;
 const STRIP_SYSTEM_TAGS_CACHE_SIZE = 20_000;
 // The latest misses: where the text a streaming row grew from is found.
 const RECENT_MISSES: string[] = [];
