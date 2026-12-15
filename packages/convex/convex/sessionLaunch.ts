@@ -194,9 +194,11 @@ export async function claudeProfileCreate<
 }
 
 /** What a fork keeps of its source's profile: only the forker's own, since the
- *  id names a setup on their machines. */
-export function claudeProfileCarry(source: Doc<"conversations">, forkerId: Id<"users">) {
-  return source.claude_profile && source.user_id === forkerId
+ *  id names a setup on their machines, and only into a Claude fork, so a fork
+ *  into another agent never holds an id a later switch back to Claude would
+ *  launch under unasked. */
+export function claudeProfileCarry(source: Doc<"conversations">, forkerId: Id<"users">, forkAgentType: string | undefined) {
+  return source.claude_profile && fromConvexAgentType(forkAgentType) === "claude" && source.user_id === forkerId
     ? { claude_profile: source.claude_profile, claude_profile_model: source.claude_profile_model }
     : {};
 }
@@ -226,7 +228,8 @@ export function refuseHostedClaudeProfile(opts: { agent_type?: string; claude_pr
 }
 
 /** Whether this session's agent is a Claude Code on a provider profile. A fork
- *  into another agent keeps the id and runs on that agent's own account. */
+ *  into another agent does not carry the id (claudeProfileCarry) and runs on
+ *  that agent's own account. */
 export function runsOnClaudeProfile(conv: Pick<Doc<"conversations">, "agent_type" | "claude_profile">): boolean {
   return !!conv.claude_profile && fromConvexAgentType(conv.agent_type) === "claude";
 }
@@ -287,9 +290,11 @@ export async function claudeProfileForkTarget(
   agentType: string,
   cloudDeviceId: string | undefined,
 ): Promise<string | undefined> {
-  if (agentType !== "claude" || !claudeProfileCarry(source, forkerId).claude_profile) return undefined;
+  if (agentType !== "claude" || !claudeProfileCarry(source, forkerId, agentType).claude_profile) return undefined;
   const deviceId = cloudDeviceId ?? source.owner_device_id;
-  await requireClaudeProfileRestart(ctx, { ...source, agent_type: "claude_code" }, deviceId);
+  // Not requireClaudeProfileRestart: a source switched to another agent still holds the id, and the fork is the Claude one.
+  const refusal = claudeProfileRefusal(await deviceRow(ctx, source.user_id, deviceId), "claude", source.claude_profile!, source.claude_profile_model);
+  if (refusal) throw new Error(refusal);
   return deviceId;
 }
 

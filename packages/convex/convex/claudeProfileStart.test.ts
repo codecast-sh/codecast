@@ -151,8 +151,12 @@ describe("a start under a Claude provider profile", () => {
     await create({ claude_profile: "claude-go", model: "glm-5.4" });
     const [row] = await rows();
     const other = await t.run((ctx) => ctx.db.insert("users", { name: "O" }));
-    expect(claudeProfileCarry(row, user)).toEqual({ claude_profile: "claude-go", claude_profile_model: "glm-5.4" });
-    expect(claudeProfileCarry(row, other)).toEqual({});
+    expect(claudeProfileCarry(row, user, "claude_code")).toEqual({ claude_profile: "claude-go", claude_profile_model: "glm-5.4" });
+    expect(claudeProfileCarry(row, other, "claude_code")).toEqual({});
+    // Only a Claude fork holds the id.
+    expect(claudeProfileCarry(row, user, "codex")).toEqual({});
+    // A session switched in place to Codex keeps the id on its row, for a fork back into Claude.
+    expect(claudeProfileCarry({ ...row, agent_type: "codex" }, user, "claude_code")).toEqual({ claude_profile: "claude-go", claude_profile_model: "glm-5.4" });
   });
 
   test("an upgraded daemon reporting the same profiles is stored as able to launch them", async () => {
@@ -261,6 +265,28 @@ describe("a profile session and other machines", () => {
     const forks = await s.t.run(async (ctx) => (await ctx.db.query("conversations").collect()).filter((c) => c._id !== s.id));
     expect(forks).toHaveLength(1);
     expect(forks[0]).toMatchObject({ claude_profile: "claude-go", owner_device_id: "laptop" });
+  });
+
+  test("a fork into Codex does not hold the profile", async () => {
+    const s = await profiled();
+    await s.authed.mutation(api.conversations.forkFromMessage, { conversation_id: s.id, api_token: TOKEN, target_agent_type: "codex" } as any);
+    const forks = await s.t.run(async (ctx) => (await ctx.db.query("conversations").collect()).filter((c) => c._id !== s.id));
+    expect(forks).toHaveLength(1);
+    expect(forks[0].agent_type).toBe("codex");
+    expect(forks[0].claude_profile).toBeUndefined();
+    expect(forks[0].claude_profile_model).toBeUndefined();
+  });
+
+  test("a fork into Claude of a profile session switched to Codex keeps the profile, and is refused where the profile is gone", async () => {
+    const s = await profiled();
+    await s.t.run((ctx) => ctx.db.patch(s.id, { agent_type: "codex" }));
+    await s.authed.mutation(api.conversations.forkFromMessage, { conversation_id: s.id, api_token: TOKEN, target_agent_type: "claude_code" } as any);
+    const forks = await s.t.run(async (ctx) => (await ctx.db.query("conversations").collect()).filter((c) => c._id !== s.id));
+    expect(forks).toHaveLength(1);
+    expect(forks[0]).toMatchObject({ claude_profile: "claude-go", owner_device_id: "laptop" });
+    await s.t.run((ctx) => ctx.db.patch(s.id, { owner_device_id: "desktop" }));
+    await expect(s.authed.mutation(api.conversations.forkFromMessage, { conversation_id: s.id, api_token: TOKEN, target_agent_type: "claude_code" } as any))
+      .rejects.toThrow(/no Claude provider profile/);
   });
 
   test("a handoff to Claude is refused, since it would run on the default account", async () => {
