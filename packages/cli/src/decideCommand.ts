@@ -56,6 +56,7 @@ import { boundedCountOption, unknownVerbError, wrongKindIdError } from "./argChe
 import { readTaskPulseFor } from "./taskPulse.js";
 import { readCardFile } from "./cardFile.js";
 import { CARD_DECISION_OPTIONS, cardVerdictIndexes, verdictOfOption, type ChangeCard, type ChangeVerdict } from "@codecast/shared/contracts/changeCard";
+import { parseAnsweredSince, showStale } from "./decideStale.js";
 import { describePark, type DecisionPark } from "./decidePark.js";
 
 export interface DecideOption {
@@ -471,16 +472,6 @@ function explainResolved(err: unknown, result: any): never {
   fail(err instanceof Error ? err.message : String(err));
 }
 
-/** An `--answered-since` value: epoch ms, an ISO time, or a span back from now (30m, 24h, 7d). */
-export function parseAnsweredSince(value: string, now: number = Date.now()): number | null {
-  const v = value.trim();
-  if (/^\d{11,}$/.test(v)) return Number(v);
-  const span = v.match(/^(\d+)(m|h|d)$/);
-  if (span) return now - Number(span[1]) * { m: 60_000, h: 3_600_000, d: 86_400_000 }[span[2] as "m" | "h" | "d"];
-  const at = Date.parse(v);
-  return Number.isFinite(at) ? at : null;
-}
-
 /** One line per answered card: when, which card, the answer, the task it rules on. */
 export function formatAnsweredList(rows: AnsweredRow[]): string {
   if (rows.length === 0) return "No cards answered in that window.";
@@ -595,7 +586,7 @@ async function decideApi(deps: PublishDeps, body: Record<string, unknown>, route
   // is readable here; apiPost throws only the message.
   const { siteUrl, apiToken } = deps.getCliEndpoint();
   // show is a read: one retry on a timeout or 5xx, and a deadline short enough to say so instead of hanging.
-  const read = route === "/cli/decide/show";
+  const read = route === "/cli/decide/show" || route === "/cli/decide/stale";
   const response = await (read ? cliFetchRead : cliFetch)(`${siteUrl}${route}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -742,6 +733,7 @@ export const DECIDE_VERB_HELP: Record<string, VerbHelpSpec> = {
   brief: { usage: "cast decide brief", summary: "The presenter brief: how to write a decision a person answers without opening the session, with this repository's addendum" },
   read: { usage: "cast decide read <sd-N> --version <n> --verdict pass|revise|stand_down --findings -", summary: "As a card's reader, record your verdict on the version you read", flags: ["--version", "--verdict", "--findings", "--session", "--json"] },
   check: { usage: "cast decide check [sd-N]", summary: "Start fresh readers on your card's current version (when they failed to start or died)", flags: ["--session", "--json"] },
+  stale: { usage: "cast decide stale [--since 7d] [--user <person>] [--json]", summary: "Per day, your cards that were stale (re-asked after approval, dismissed after their session moved on, waiting on a closed task, hidden while their run waits), with their ids", flags: ["--since", "--user", "--json"] },
 };
 
 /** Every top-level verb and alias the root knows, lazy groups included (their stubs carry the names). */
@@ -752,7 +744,7 @@ export function castCommandNames(program: Command): Set<string> {
 export function registerDecideCommand(program: Command, deps: PublishDeps): void {
   addVerbHelp(program.command("decide"), DECIDE_VERB_HELP)
     .description(commandGroup("decide").description)
-    .argument("[question]", "The decision as one plain question a busy person answers cold, in terms of the product and the people it reaches; or a subcommand: ls | show | edit | cancel | answer | recommend | pass | brief | kit")
+    .argument("[question]", "The decision as one plain question a busy person answers cold, in terms of the product and the people it reaches; or a subcommand: ls | show | edit | cancel | answer | recommend | pass | brief | kit | stale")
     .argument("[args...]", "subcommand arguments: a decision id (sd-N) for show, answer, recommend and pass; optional for edit and cancel")
     .option(
       "-o, --option <label>",
@@ -794,6 +786,8 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
       (val: string, acc: string[]) => [...acc, val],
       [] as string[]
     )
+    .option("--since <time>", "stale: the first day counted (epoch ms, ISO time, or 7d/24h ago; default 7d)")
+    .option("--user <person>", "stale: a member of a team you administer, by name, email or @handle (default: you)")
     .option("--mine", "ls: every pending decision you hold, across sessions")
     .option("--answered-since <time>", "ls: the cards answered on a team's tasks after a time (epoch ms, ISO time, or 30m/24h/7d ago), oldest first; no session needed")
     .option("--team <name|id>", "ls --answered-since: the team (default: the active one)")
@@ -820,15 +814,16 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
       // their explicit word (--for-human).
       // The decision page kit needs no session: it prints its guide, or writes a page as it will be served.
       if (question === "kit") return runDecisionKit(rest, !!options.serve);
+      if (question === "stale") return showStale((body) => decideApi(deps, body, "/cli/decide/stale"), options).catch((err) => fail(err.message));
       if (question === "brief") return void console.log(withAddendum(presenterBrief, repoAddendum()));
       if ((question === "ls" || question === "list") && options.answeredSince !== undefined) return listAnsweredSince(deps, options);
       // A one-word lowercase "question" near a verb is a typo of the verb
       // (`cast decide shwo sd-1`), never a question a person could answer.
       if (question && !DECIDE_SUBCOMMANDS.has(question) && /^[a-z]+$/.test(question) && (options.option as string[]).length === 0) {
-        const verbs = [...DECIDE_SUBCOMMANDS, "kit", "brief"];
+        const verbs = [...DECIDE_SUBCOMMANDS, "kit", "brief", "stale"];
         if (verbTypoNextStep(["decide"], verbs, question)) {
           fail(unknownVerbError("decide", question, verbs, {
-            shown: ["ls", "edit", "cancel", "show", "recommend", "pass", "escalate", "answer", "comment", "read", "check", "kit", "brief"],
+            shown: ["ls", "edit", "cancel", "show", "recommend", "pass", "escalate", "answer", "comment", "read", "check", "kit", "brief", "stale"],
             bare: "or a question in quotes to ask one",
           }));
         }

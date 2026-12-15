@@ -46,6 +46,7 @@ const CLASSIFIED: Record<string, Kind> = {
   "lib/decisionRing.ts:cardsWaitingOn": { ignores: "counts ringing cards only (ringsPhone); a card is silent" },
   "lib/askObserver.ts:agentCardsOf": { handles: "the observer never reads a priority card as the session's own ask" },
   "lib/askObserver.ts:suggestionsOf": { ignores: "reads observer suggestions only; a priority card is never one" },
+  "staleCards.ts:staleCardsOf": { ignores: "read-only count: a session's answered cards are only the approvals a re-ask repeats, and a card re-asked after an approval is stale like any other" },
   "lib/conversationRows.ts:CONVERSATION_ROW_TABLES": { ignores: "deleting a session deletes its rows; a card's corrections stay pending for the next pass" },
   // Hand-offs: who it is asked of, who holds it, which stack it sits in.
   "decisionHandoff.ts:passCore": { handles: "openForHandoff refuses a card" },

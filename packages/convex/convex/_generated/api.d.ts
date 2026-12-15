@@ -964,6 +964,7 @@ import type * as sources_vendorProjects from "../sources/vendorProjects.js";
 import type * as sources_vendorReplay from "../sources/vendorReplay.js";
 import type * as spawn from "../spawn.js";
 import type * as sshHost from "../sshHost.js";
+import type * as staleCards from "../staleCards.js";
 import type * as startQueuesSchema from "../startQueuesSchema.js";
 import type * as storyMode from "../storyMode.js";
 import type * as strandedHandoffs from "../strandedHandoffs.js";
@@ -2004,6 +2005,7 @@ declare const fullApi: ApiFromModules<{
   "sources/vendorReplay": typeof sources_vendorReplay;
   spawn: typeof spawn;
   sshHost: typeof sshHost;
+  staleCards: typeof staleCards;
   startQueuesSchema: typeof startQueuesSchema;
   storyMode: typeof storyMode;
   strandedHandoffs: typeof strandedHandoffs;
