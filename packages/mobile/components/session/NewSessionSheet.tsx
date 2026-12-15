@@ -192,6 +192,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // top recent folder from the store on the very first frame.
   const [pathPick, setProjectPath] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  // Share summary, pressed on the start-link notice so a session started from a priority lands on it.
+  const [shareSummary, setShareSummary] = useState(false);
   // Launch options. Each holds an EXPLICIT pick only — "default"/"auto"/false
   // mean "say nothing and let the agent's or machine's own default win".
   const [model, setModel] = useState("default");

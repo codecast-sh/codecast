@@ -427,8 +427,8 @@ export function faceWords({ room, filter, group, groupBare, sort, sortBare }: {
   return { group: false, sort: false };
 }
 
-/** View options (web's InboxViewOptions-style menu) as a sheet: one line per priority, checked while on; Collapse all or Expand all while the list draws headings. */
-export function viewOptionsSheet(view: ViewOptionsState, onChange: (patch: { compact?: boolean; show_completed?: boolean; completed_open?: boolean; recent_open?: boolean }) => void, folds?: { allFolded: boolean; onToggle: () => void }): SheetItem[] {
+/** View options (web's InboxViewOptions-style menu) as a sheet: one line per priority, checked while on; Collapse all or Expand all while the list draws headings; last, Pin to bottom bar (lib/tabPin), checked while the list holds the bar's slot. */
+export function viewOptionsSheet(view: ViewOptionsState, onChange: (patch: { compact?: boolean; show_completed?: boolean; completed_open?: boolean; recent_open?: boolean }) => void, folds?: { allFolded: boolean; onToggle: () => void }, pin?: { on: boolean; onToggle: () => void }): SheetItem[] {
   return [
     { label: 'One line per priority', icon: 'align-justify', selected: view.compact, onPress: () => onChange({ compact: !view.compact }) },
     { label: 'Show completed', icon: 'check-circle', selected: view.showCompleted, onPress: () => onChange({ show_completed: !view.showCompleted }) },
@@ -437,6 +437,7 @@ export function viewOptionsSheet(view: ViewOptionsState, onChange: (patch: { com
       { label: 'Expand completed', icon: 'list' as const, selected: view.completedOpen, onPress: () => onChange({ completed_open: !view.completedOpen }) },
     ] : []),
     ...(folds ? [{ label: folds.allFolded ? 'Expand all' : 'Collapse all', icon: folds.allFolded ? 'chevrons-down' as const : 'chevrons-up' as const, onPress: folds.onToggle }] : []),
+    ...(pin ? [{ label: 'Pin to bottom bar', icon: 'map-pin' as const, selected: pin.on, onPress: pin.onToggle }] : []),
   ];
 }
 
