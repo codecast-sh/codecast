@@ -325,9 +325,10 @@ export const forDeploy = query({
  * every older one, never a newer commit that passes after it. Nothing is asked while a send on the target's machine
  * has not ended (sendOnDevice), so sends never pile up on one machine.
  */
-export async function autoDeployTargetsCore(ctx: any): Promise<Array<{ target: string; deploy?: string; why?: string }>> {
+export async function autoDeployTargetsCore(ctx: any, repository?: string): Promise<Array<{ target: string; deploy?: string; why?: string }>> {
   const out: Array<{ target: string; deploy?: string; why?: string }> = [];
-  const rows: Doc<"deploy_targets">[] = (await ctx.db.query("deploy_targets").take(500)).filter((r: Doc<"deploy_targets">) => r.policy === "auto" && r.runs === "here" && !r.retired_at && r.command && r.device_id && r.root);
+  const all: Doc<"deploy_targets">[] = await (repository ? ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", repository)) : ctx.db.query("deploy_targets")).take(500);
+  const rows = all.filter((r: Doc<"deploy_targets">) => r.policy === "auto" && r.runs === "here" && !r.retired_at && r.command && r.device_id && r.root);
   for (const t of rows) {
     if (await activePauseOf(ctx, t.workspace, t.repository)) { out.push({ target: t.name, why: "production is paused" }); continue; }
     const s = await targetState(ctx, t);
@@ -377,7 +378,7 @@ async function greenCommitHolding(ctx: any, t: Doc<"deploy_targets">, newestWait
   return undefined;
 }
 
-export const autoDeployTargets = internalMutation({ args: {}, handler: async (ctx) => autoDeployTargetsCore(ctx) });
+export const autoDeployTargets = internalMutation({ args: { repository: v.optional(v.string()) }, handler: async (ctx, args) => autoDeployTargetsCore(ctx, args.repository) });
 
 // ── a ship pass (DP11) ───────────────────────────────────────────────────────
 
@@ -602,7 +603,7 @@ export const backfillCi = internalMutation({
   args: { team_id: v.id("teams"), rows: v.array(v.object({ repository: v.string(), sha: v.string(), name: v.string(), kind: v.union(v.literal("workflow"), v.literal("suite")), run_id: v.optional(v.string()), path: v.optional(v.string()), status: v.string(), conclusion: v.optional(v.string()), url: v.optional(v.string()), started_at: v.number() })) },
   handler: async (ctx, args) => {
     let n = 0;
-    for (const r of args.rows) if (await recordCommitCi(ctx, r, args.team_id)) n++;
+    for (const r of args.rows) if (await recordCommitCi(ctx, r, args.team_id, { backfill: true })) n++;
     return n;
   },
 });
