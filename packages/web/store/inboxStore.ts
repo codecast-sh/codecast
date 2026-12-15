@@ -323,9 +323,10 @@ function newProjectFor(s: { drafts: Record<string, any>; pendingMessages: Record
   return { title: promptTitle(text) || "New project", client_key: newProjectKeyOf(stubId), ...(description ? { description } : {}), ...(team ? { team_id: team } : {}) };
 }
 
+// The title the server stores at create (convex lib/provisionalTitle), so the
+// stub and the row that supersedes it carry one name.
 function stubTitle(agentType: string, firstMessage?: string): string {
-  if (!isHostedAgentType(agentType)) return "New session";
-  return promptTitle(firstMessage) || "New conversation";
+  return promptTitle(firstMessage) || (isHostedAgentType(agentType) ? "New conversation" : "New session");
 }
 import { defaultAgentType } from "../lib/defaultAgent";
 import { retryHostedStart } from "../lib/startHostedConversation";
@@ -369,7 +370,8 @@ import type { AgentChainSpec, AgentDefinitionSpec } from "@codecast/shared/contr
 import type { PendingComment } from "../lib/quoteFormat";
 import { isRecordedQuote, mirrorQuoteBatch, type QuoteDraftWire } from "../lib/quoteDraftWire";
 import type { Comment as CommentRow } from "../lib/commentThread";
-import { pushInboxViewHistory, isApplyingViewHistory, sameInboxView, type InboxViewSnapshot } from "../lib/inboxViewHistory";
+import { pushInboxViewHistory, sameInboxView, type InboxViewSnapshot } from "../lib/inboxViewHistory";
+import { recordVisitInDraft, type RecentVisit } from "./recentVisitsList";
 import { sessionFocusKind, type SessionFocusKind } from "../lib/inboxRouting";
 // Team chat lives in its own slice: four delta-synced collections plus the
 // optimistic writers over them. Spread into the config below, and its state
@@ -8251,37 +8253,6 @@ function recordSessionView(draft: any, id: string, prevId?: string | null) {
   recordVisitInDraft(draft, { kind: "session", key: id, label: title || undefined });
 }
 
-// One ordered list behind every "recently visited" surface, whose head is the
-// place on screen (marked current; Ctrl+Tab starts below it). Entries hold ids
-// + a label snapshot; display text resolves live at render (lib/recentVisits).
-//   kind "session" — key is the conversation id
-//   kind "view"    — key "label:<bucketId>" or "project:<name>" (chip filters)
-//   kind "page"    — key "page:<path>" (in-shell tab navigation)
-export type RecentVisit = {
-  kind: "session" | "view" | "page";
-  key: string;
-  ts: number;
-  label?: string;
-  path?: string;
-};
-
-const RECENT_VISITS_CAP = 30;
-
-function recordVisitInDraft(draft: any, visit: Omit<RecentVisit, "ts">, opts?: { belowCurrent?: boolean }) {
-  // History traversal re-applies view filters through the same setters that
-  // record visits — replaying the past must not rewrite the recents order.
-  if (isApplyingViewHistory()) return;
-  const list: RecentVisit[] = draft.recentVisits ?? [];
-  // A page is one place whatever its query says (a search's terms, a
-  // canonicalized deep link): the newest spelling replaces the older.
-  const pageOf = (v: Omit<RecentVisit, "ts">) => (v.kind === "page" ? (v.path ?? v.key.slice(5)).split(/[?#]/)[0] : null);
-  const page = pageOf(visit);
-  const next = list.filter((v) => v.key !== visit.key && (page === null || pageOf(v) !== page));
-  next.splice(opts?.belowCurrent && next.length ? 1 : 0, 0, { ...visit, ts: Date.now() }); // belowCurrent: not on screen yet (a session started unopened)
-  if (next.length > RECENT_VISITS_CAP) next.length = RECENT_VISITS_CAP;
-  draft.recentVisits = next;
-}
-
 // The store's current view settings as a history snapshot (lib/inboxViewHistory).
 // Terms copy to plain objects: the snapshot lands in history.pushState, which
 // structured-clones, so it must never hold live draft proxies.
@@ -13066,6 +13037,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
     } as InboxSession;
     nextSession._launchSnapshot = launchSnapshotFromRow(nextSession);
     this.sessions[sessionId] = nextSession;
+    // Every session the web starts joins recents the moment it is started,
+    // opened or not, under the place on screen: the way back to it for a
+    // follow-up. Keyed by the stub; the rekey carries it to the server id.
+    recordVisitInDraft(this, { kind: "session", key: sessionId }, { belowCurrent: true });
     const np = opts.new_project;
     const me = String(this.currentUser?._id ?? "");
     if (np && !this.projects[np.client_key] && (np.team_id || me)) {
