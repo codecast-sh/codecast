@@ -9,45 +9,15 @@
 // the class. ct-49546.
 
 import { serverErrorLine } from "./serverError.js";
-import { cliFetch, cliFetchRead } from "./cliHttp.js";
+import { cliFetch, cliFetchRead, nonJsonError } from "./cliHttp.js";
+
+export { missingRouteError, nonJsonError } from "./cliHttp.js";
 
 /** Where to POST and who as. index.ts owns both and hands them in, so every
  *  command module stays importable by a test that supplies its own. */
 export interface PublishDeps {
   getCliEndpoint: () => { siteUrl: string; apiToken: string };
   detectCurrentSessionId: () => string | null;
-}
-
-/**
- * A route the deployment does not have answers with an HTML page, not JSON, so
- * a CLI newer than the server otherwise reports the page body as a parse
- * failure. Returns the message to print, or null when the status says nothing
- * about a missing route.
- */
-export function missingRouteError(urlPath: string, status: number): string | null {
-  return status === 404
-    ? `this codecast server has no ${urlPath} route — it needs a newer deployment.`
-    : null;
-}
-
-/**
- * What to print when the backend answered with something other than JSON. A
- * 5xx here is the gateway in front of the backend speaking (an empty body or
- * an HTML page), which used to print as a bare "API error (502):".
- */
-export function nonJsonError(urlPath: string, status: number, text: string, opts: { read?: boolean } = {}): string {
-  const missing = missingRouteError(urlPath, status);
-  if (missing) return missing;
-  if (status === 502 || status === 503) {
-    return `The codecast backend is not answering (HTTP ${status} from its gateway): it did not take the request, so most likely nothing ${opts.read ? "was read" : "was saved"}. Retry in a minute; cast status shows the connection.`;
-  }
-  if (status === 504) {
-    return opts.read
-      ? "The codecast backend took too long to answer (HTTP 504). Retry in a minute."
-      : "The codecast backend took too long to answer (HTTP 504). The change may still have landed: read it back before sending it again.";
-  }
-  const body = text.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
-  return `API error (${status})${body ? `: ${body}` : ", with an empty answer"}${status >= 500 ? ". Retry in a minute." : ""}`;
 }
 
 /**
