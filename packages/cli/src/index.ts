@@ -143,7 +143,6 @@ import { listedBlockers, listedReady } from "./listedReadiness.js";
 import { checkoutWords } from "./checkoutWords.js";
 import { applyBlockers, BLOCKER_REFS_HELP, createPlanSteps, planStepBase, planTemplate, offFrontierLines, registerTaskGraphCommands, routeBlockerRef, splitRefs, stepsFromText, stepsFromTitles, supersededLine, taskGraphSections, waitAddedLine, waitScope, writerOf, type GraphDeps } from "./taskGraphCommands.js";
 import type { PlanStep } from "@codecast/shared/tasks";
-import type { ForegroundClaudeProfile } from "./claudeProfileCli.js";
 import { TASK_STATUS_CATEGORIES } from "@codecast/shared/tasks";
 import { ensureTmux, tryInstallTmux, tmuxRun, hasTmux, listCodecastPanes, pickPaneForSession } from "./tmux.js";
 import { routeTmuxArgs, socketOfTmuxEnv } from "./tmuxRoute.js";
@@ -8515,8 +8514,7 @@ function linkSessionToConversation(sessionId: string, conversationId: string): v
 async function ensureLocalSession(
   sessionId: string,
   projectPath: string | null | undefined,
-  reconCtx?: ReconstitutionContext,
-  projectsDir?: string,
+  reconCtx?: ReconstitutionContext, projectsDir?: string,
 ): Promise<string> {
   if (!CLAUDE_UUID_RE.test(sessionId)) return sessionId;
 
@@ -8678,7 +8676,7 @@ function openInNewTab(cmd: string, cwd?: string | null): void {
   }
 }
 
-function launchClaude(sessionId: string, extraArgs?: string, showArgsHint?: boolean, projectPath?: string | null, profile?: ForegroundClaudeProfile | null): void {
+function launchClaude(sessionId: string, extraArgs?: string, showArgsHint?: boolean, projectPath?: string | null, profile?: import("./claudeProfileCli.js").ForegroundClaudeProfile | null): void {
   let resumeId = sessionId;
   if (!CLAUDE_UUID_RE.test(sessionId)) {
     const oldPath = claudeSessionPath(sessionId, projectPath, profile?.projectsDir);
