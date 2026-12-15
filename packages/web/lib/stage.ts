@@ -495,7 +495,10 @@ function showInPane(tab: AppTab, target: StageLeaf, path: string) {
     if (existing.id !== tab.focusedLeafId) stageFocus(existing.id);
     return;
   }
-  if (target.id !== tab.focusedLeafId) stageFocus(target.id);
+  // Focus without mirroring the address: the push below moves it once, from
+  // where it is to `path`. Mirroring first wrote the target pane's old page
+  // over the current entry, a second move that also cost Back its place.
+  if (target.id !== tab.focusedLeafId) useInboxStore.getState().stageFocusLeaf(target.id);
   tabNavigate(path, "push");
 }
 
