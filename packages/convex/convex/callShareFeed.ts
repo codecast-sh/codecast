@@ -252,7 +252,7 @@ export const keepShareFrame = internalMutation({
 
 /** Read the room's live picture: its bytes, or null when LiveKit has not
  *  written one yet, the bucket is not set up, or it is not a sane JPEG. */
-async function livePicture(key: string): Promise<Uint8Array | null> {
+async function livePicture(key: string): Promise<Uint8Array<ArrayBuffer> | null> {
   const signed = await callRecordingGetUrl(key, "fresh");
   if (!signed) return null;
   const res = await fetch(signed.url);
