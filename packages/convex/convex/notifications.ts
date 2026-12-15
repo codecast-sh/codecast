@@ -16,7 +16,7 @@ import {
   summarizeIdleDigest,
   isHostedAgentType,
 } from "@codecast/shared/contracts";
-import { rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
+import { declaredBlocked, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
 import { v } from "convex/values";
 import { commentIdValidator } from "./lib/conversationCommentRows";
 import { internal } from "./_generated/api";
@@ -765,7 +765,7 @@ export async function performNeedsInputCheck(
   const routed = model ? !!agent : !!(conv.org_role_id || conv.standing_role_id);
   if (routed && state === "needs_input" && !model?.reachedPeople) {
     const kind = needsInputKind({ awaitingInput, agentStatus, isUnresponsive: activity.isUnresponsive });
-    const declared = conv.thread_state_status === "blocked";
+    const declared = declaredBlocked(conv);
     const stuck = awaitingInput || kind === "permission_blocked" || kind === "stopped" || kind === "unresponsive";
     // A stall or a declared block is certain now. A plain turn is not yet: a
     // finished turn lands here too, so it waits for the settle classifier,
