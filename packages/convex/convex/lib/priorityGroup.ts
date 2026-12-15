@@ -20,6 +20,20 @@ export function activeGroup(ctx: { db: any }, userId: Id<"users">, workspace: st
 }
 
 /**
+ * A person's open priorities in one workspace (shared isOpenPriority): the
+ * ranked active group, then the evaluating ones, which have left the ranking
+ * but still take routing, notes and their session's wakes.
+ */
+export async function openGroup(ctx: { db: any }, userId: Id<"users">, workspace: string): Promise<Doc<"priorities">[]> {
+  const evaluating: Doc<"priorities">[] = await ctx.db
+    .query("priorities")
+    .withIndex("by_user_workspace_status_active", (q: any) => q.eq("user_id", userId).eq("workspace", workspace).eq("status", "evaluating"))
+    .order("desc")
+    .take(ACTIVE_GROUP_READ);
+  return [...(await activeGroup(ctx, userId, workspace)), ...evaluating];
+}
+
+/**
  * Each active priority's position among its owner's active ones in its
  * workspace (shared/contracts/priorities effectivePriorityOrder), numbered
  * over `rows`: every active one of each owner and workspace it covers for the

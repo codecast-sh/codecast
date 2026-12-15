@@ -156,7 +156,7 @@ export const run = internalMutation({
           await moveSessionCount(ctx, undefined, p._id);
         }
       }
-      const tally = (next: "done" | "active" | null) => {
+      const tally = (next: "done" | "active" | "evaluating" | null) => {
         if (next === "done") counts.finishes++;
         if (next === "active") counts.would_reopen++;
       };
