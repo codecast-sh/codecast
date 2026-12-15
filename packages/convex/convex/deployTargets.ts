@@ -45,6 +45,7 @@ import { liveDeployOf } from "@codecast/shared/contracts/deploys";
 import { checkSuiteCi, ciOf, deliveredCi, recordCommitCi, recordGithubDeployStatus, teamKey, workflowRunCi } from "./deployTargetsCi";
 import { COMMITS_MAX, commitBySha, deployCommitsOf, mainAtOf, mainCommitsAfter, repositoryArg, targetDeploys, targetRows, targetState, upsertMainCommits } from "./deployTargetsState";
 import { requestTargetDeployCore } from "./deployTargetRequest";
+import { sendOnDevice } from "./deploySendHold";
 export { requestTargetDeployCore };
 import { activePauseOf, mayLift, pauseHolderOf, pauseViewOf } from "./deployPause";
 import type { DeployPauseView } from "@codecast/shared/contracts/deployPause";
@@ -327,7 +328,8 @@ export const forDeploy = query({
  * none of the target's paths (greenCommitHolding). A target whose command sends the tree it runs in rather than a sha (`canRedeploySha`) can only send
  * main's head, so it goes only once the newest waiting commit passed. CI that ended infra (the runner broke) is not a
  * pass, so that commit waits, and it is no failure either. A deploy that failed holds back the commit it failed on and
- * every older one, never a newer commit that passes after it.
+ * every older one, never a newer commit that passes after it. Nothing is asked while a send on the target's machine
+ * has not ended (sendOnDevice), so sends never pile up on one machine.
  */
 export async function autoDeployTargetsCore(ctx: any): Promise<Array<{ target: string; deploy?: string; why?: string }>> {
   const out: Array<{ target: string; deploy?: string; why?: string }> = [];
@@ -349,6 +351,8 @@ export async function autoDeployTargetsCore(ctx: any): Promise<Array<{ target: s
       : last.sha === pick.sha ? pick.at
       : waiting.find((c) => c.sha === last.sha)?.at ?? (last.created_at >= pick.at ? pick.at : undefined);
     if (failedAt !== undefined && failedAt >= pick.at) { out.push({ target: t.name, why: `${last!.short_id} failed${last!.sha ? ` on ${last!.sha.slice(0, 7)}` : ""}` }); continue; }
+    const sending = await sendOnDevice(ctx, t);
+    if (sending) { out.push({ target: t.name, why: `${sending.short_id} is still sending on ${t.name}'s machine` }); continue; }
     try {
       const asked = await requestTargetDeployCore(ctx, t.publisher_user_id, { team_id: t.team_id!, target: t.name, repository: t.repository, auto: true, ...(bySha ? { sha: (pick as { send?: string }).send ?? pick.sha } : {}) });
       out.push({ target: t.name, deploy: asked.short_id });
