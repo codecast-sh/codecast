@@ -22,18 +22,21 @@ import { accessStampFromDoc, authorizedFor, heldKeysFor, parseWorkspaceKey } fro
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
 import { FEATURE, featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 import { hasOkRun, runBlocker } from "./priorityPassRun";
-import { MILESTONES_GONE, type PriorityDetail, type PriorityHistory, type PriorityList, type PriorityPinLine } from "@codecast/shared/contracts/priorities";
+import { CALL_LINE_WINDOW_MS, MILESTONES_GONE, type PriorityCallLine, type PriorityDetail, type PriorityHistory, type PriorityList, type PriorityPinLine } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
 import { type Priority, type Result, cliWorkspace, criticalCounts, isOwner, listFor, owned, showFor, tokenUser } from "./priorityRead";
 import { positionOf } from "./lib/priorityGroup";
 import { historyFor } from "./priorityHistory";
-import { cursorState } from "./priorityPassInputs";
-import { prioritiesOn } from "./lib/priorityPassSchedule";
+import { passOn, prioritiesOn } from "./lib/priorityPassSchedule";
 import { doCreate, typedOrigin } from "./priorityCreate";
+import { doPass, takersOf, type PriorityTakers } from "./priorityHandoff";
 import { createWorkContext } from "./data";
-import { fromCallWorkspace } from "./callReads";
+import { canReadCall, fromCallWorkspace } from "./callReads";
+import { sessionVisibility } from "./lib/prioritySessionVisibility";
+import { callWait, listenerReads, listenerRun } from "./priorityListener";
+import { passReadsCall } from "./priorityCallReads";
 import { passTiming } from "./priorityPassSweep";
-import { doArchive, doCorrect, doCorrectionDelete, doMerge, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doSnooze, doUndoPriorityDone } from "./priorityWrite";
+import { doArchive, doCorrect, doCorrectionDelete, doMerge, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doSnooze, doTaskMove, doUndoPriorityDone } from "./priorityWrite";
 import { refsOf } from "./lib/priorityRefs";
 import { linkWork, unlinkWork } from "./lib/priorityLinks";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -86,29 +89,96 @@ export const timing = query({
   },
 });
 
-/** The most people one passReadTo answers for: the people in a fortnight of a team's calls. */
-const READ_TO_PEOPLE = 40;
+/** The most calls one callsWaiting answers for: a fortnight of a team's calls. */
+const WAITING_CALLS = 60;
+/** The most people on one call it answers for, as many as a landed summary acts for (lib/priorityAfterCall). */
+const WAITING_PEOPLE = 16;
+
+/** The people a call counts as in: who spoke, was filmed, or started it (priorityCallReads passReadsCall). */
+const callPeople = (t: Doc<"transcripts">): string[] =>
+  [...new Set([...(t.participants ?? []).map((p) => String(p.id)), ...(t.recorded_people ?? []).map(String), String(t.started_by)])].slice(0, WAITING_PEOPLE);
 
 /**
- * How far each named person's priorities pass has read in one workspace (its
- * cursor, priorityPassInputs cursorState): the calls page marks a call whose
- * summary landed past a person's cursor as still being allocated on their
- * list. Only people with a pass there; nothing for a workspace the viewer
- * does not hold, or where priorities are off.
+ * Which people each named call is still on its way to, in one workspace (the
+ * calls board's "Allocating priorities"): by call id, each such person's user
+ * id and until when (priorityListener callWait; a time far off when nothing
+ * but a row changing ends it). Only calls of that workspace the viewer may
+ * read; nothing for a workspace they do not hold, or where priorities are off.
  */
-export const passReadTo = query({
-  // A call's participant ids, as its row lists them: a guest's is no user id and is skipped.
-  args: { workspace: v.string(), user_ids: v.array(v.string()) },
-  handler: async (ctx, { workspace, user_ids }): Promise<Record<string, number>> => {
+export const callsWaiting = query({
+  args: { workspace: v.string(), transcript_ids: v.array(v.string()) },
+  handler: async (ctx, { workspace, transcript_ids }): Promise<Record<string, Record<string, number>>> => {
     const viewer = await getAuthUserId(ctx);
     if (!viewer || !(await readerFor(ctx, viewer)).held.has(workspace) || !(await prioritiesOn(ctx, workspace))) return {};
-    const out: Record<string, number> = {};
-    for (const ref of [...new Set(user_ids)].slice(0, READ_TO_PEOPLE)) {
-      const id = ctx.db.normalizeId("users", ref);
-      const state = id ? await cursorState(ctx, id, workspace) : null;
-      if (state) out[ref] = state.cursor_at;
+    const vis = sessionVisibility(ctx);
+    const out: Record<string, Record<string, number>> = {};
+    for (const ref of [...new Set(transcript_ids)].slice(0, WAITING_CALLS)) {
+      const id = ctx.db.normalizeId("transcripts", ref);
+      const t: Doc<"transcripts"> | null = id ? await ctx.db.get(id) : null;
+      if (!t || `team:${t.team_id}` !== workspace || !(await canReadCall(ctx, viewer, t))) continue;
+      for (const person of callPeople(t)) {
+        const user = ctx.db.normalizeId("users", person);
+        const until = user ? await callWait(ctx, vis, user, t) : null;
+        if (until !== null) (out[ref] ??= {})[person] = until;
+      }
     }
     return out;
+  },
+});
+
+/**
+ * Deploy aid: open web tabs from before callsWaiting still subscribe to this.
+ * It answers nothing, so their board shows no spinner until they reload.
+ * Delete once those tabs have reloaded (ct-111490 follow-up).
+ */
+export const passReadTo = query({
+  args: { workspace: v.string(), user_ids: v.array(v.string()) },
+  handler: async (): Promise<Record<string, number>> => ({}),
+});
+
+/** The most of a team's recent calls the live line looks through. */
+const LINE_CALLS = 30;
+
+/**
+ * The viewer's newest call that ended in the last CALL_LINE_WINDOW_MS whose
+ * summary feeds their priorities (the listener reads it for them, or their
+ * pass does), for the /priorities live line: until when it is still on its
+ * way (callWait), and what the listener did with it once its run is ok.
+ */
+export const callLine = query({
+  args: {},
+  handler: async (ctx): Promise<PriorityCallLine | null> => {
+    const viewer = await getAuthUserId(ctx);
+    if (!viewer) return null;
+    const now = Date.now();
+    const vis = sessionVisibility(ctx);
+    const calls: Doc<"transcripts">[] = [];
+    for (const key of (await readerFor(ctx, viewer)).held) {
+      const ws = parseWorkspaceKey(key);
+      if (ws?.type !== "team" || !(await prioritiesOn(ctx, key))) continue;
+      // A call that ended in the window started at most a day before it.
+      const recent: Doc<"transcripts">[] = await ctx.db
+        .query("transcripts")
+        .withIndex("by_team_started", (q: any) => q.eq("team_id", ws.teamId).gte("started_at", now - CALL_LINE_WINDOW_MS - 24 * 3600_000))
+        .order("desc")
+        .take(LINE_CALLS);
+      calls.push(...recent.filter((t) => t.status === "ended" && now - (t.ended_at ?? t.started_at) <= CALL_LINE_WINDOW_MS && callPeople(t).includes(String(viewer))));
+    }
+    calls.sort((a, b) => (b.ended_at ?? b.started_at) - (a.ended_at ?? a.started_at));
+    for (const t of calls) {
+      if (t.summary_status !== "pending" && !(t.summary_status === "done" && (t.summary?.trim() || t.action_items?.length))) continue;
+      const listener = await listenerReads(ctx, vis, viewer, t);
+      if (listener === "skips") continue;
+      if (listener === "off" && !((await passOn(ctx, viewer, `team:${t.team_id}`)) && (await passReadsCall(ctx, vis, viewer, t)))) continue;
+      const run = listener === "reads" ? await listenerRun(ctx, viewer, t._id) : null;
+      return {
+        call: { _id: String(t._id), short_id: t.short_id, title: t.title, room_key: t.room_key, started_at: t.started_at, participants: t.participants },
+        ended_at: t.ended_at ?? t.started_at,
+        until: await callWait(ctx, vis, viewer, t, run),
+        heard: run?.status === "ok" && run.listened ? run.listened : null,
+      };
+    }
+    return null;
   },
 });
 
@@ -206,10 +276,31 @@ export const merge = mutation({
   handler: async (ctx, args) => orThrow(await doMerge(ctx, await authed(ctx), args.short_id, args.into)),
 });
 
+/** Whom the viewer may pass one of their priorities to (priorityHandoff takersOf); the web reads it while its Pass to… is open. */
+export const takers = query({
+  args: { short_id: v.string() },
+  handler: async (ctx, args): Promise<PriorityTakers | null> => {
+    const viewer = await getAuthUserId(ctx);
+    return viewer ? takersOf(ctx, viewer, args.short_id) : null;
+  },
+});
+
+/** One of the viewer's priorities to a teammate (a user id), with the sessions and open tasks they hold on it (priorityHandoff doPass). */
+export const pass = mutation({
+  args: { short_id: v.string(), to: v.string() },
+  handler: async (ctx, args) => orThrow(await doPass(ctx, await authed(ctx), args.short_id, args.to)),
+});
+
 // `step_key` is ignored: a running web client still sends it (pl-1199 follow-up: drop the arg once none does).
 export const moveSession = mutation({
   args: { session: v.string(), short_id: v.string(), step_key: v.optional(v.string()) },
   handler: async (ctx, args) => orThrow(await doSessionMove(ctx, await authed(ctx), args.session, args.short_id)),
+});
+
+/** A task onto one of the viewer's priorities, and off their others (doTaskMove). */
+export const moveTask = mutation({
+  args: { task: v.string(), short_id: v.string() },
+  handler: async (ctx, args) => orThrow(await doTaskMove(ctx, await authed(ctx), args.task, args.short_id)),
 });
 
 export const sessionNotThis = mutation({

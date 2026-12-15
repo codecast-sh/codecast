@@ -88,6 +88,7 @@ const {
   startedApps,
   decideOffer,
 } = require("./meetingDetector");
+const { createLiveCallFile } = require("./liveCallFile");
 const { mergeAgentDock, placeAgentDock } = require("./agentDock");
 const { createOsPermissions, loadNotificationsAddon } = require("./osPermissions");
 const { createComputerPermissions } = require("./computerPermissions");
@@ -2142,8 +2143,11 @@ shellIpc.handle("close-faces-window", () => {
 // notificationRouter.js; this block only feeds it window facts.
 // ---------------------------------------------------------------------------
 
-// webContents.id → what that renderer shows: { active, open: [{id,path}], inCall }
+// webContents.id → what that renderer shows: { active, open: [{id,path}], inCall, live }
 const windowStates = new Map();
+const writeLiveCallFile = createLiveCallFile({
+  dir: process.env.CODECAST_DIR || path.join(app.getPath("home"), ".codecast"),
+});
 // BrowserWindow.id → last time it held focus (tie-breaker for routing/leader)
 const lastFocusedAt = new Map();
 // Whether a banner goes up at all: duplicate collapse, the focused-and-on-screen
@@ -2216,6 +2220,7 @@ function describeWindows() {
       active: st.active || null,
       open: Array.isArray(st.open) ? st.open : [],
       inCall: st.inCall === true,
+      live: st.live === true,
     };
   });
 }
@@ -2237,6 +2242,11 @@ function flushWindowRole() {
     const windows = describeWindows();
     const leader = chooseLeader(windows);
     const anyInCall = windows.some((w) => w.inCall);
+    // A live call or a meeting recording in any window. Nothing restarts the
+    // app on its own while it holds: the renderer's below-floor update waits
+    // on it, and the daemon reads it from the file (liveCallFile.js).
+    const anyLive = windows.some((w) => w.inCall || w.live);
+    writeLiveCallFile(anyLive);
     // Whether the person is IN the app: a window they work in has focus. The
     // voice window is not one of those. Its float is glass over somebody
     // else's work, and a click on a face there must not read as "the app
@@ -2272,6 +2282,7 @@ function flushWindowRole() {
         leader: !!leader && leader.id === win.id,
         appFocused,
         anyInCall,
+        anyLive,
         peopleWindow: hasPeople,
         callPanel: hasCallPanel,
         voiceWindow,
@@ -2321,6 +2332,7 @@ shellIpc.on("report-window-state", (e, state) => {
       ? state.open.filter((t) => t && typeof t.path === "string").map((t) => ({ id: t.id ?? null, path: t.path }))
       : [],
     inCall: state.inCall === true,
+    live: state.live === true,
   });
   broadcastWindowRole();
 });

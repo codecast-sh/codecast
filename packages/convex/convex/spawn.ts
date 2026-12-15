@@ -635,6 +635,11 @@ export const createSessionFromCli = mutation({
       await ctx.db.patch(conversationId, { review_of_task_id: review.task._id });
       if (review.role) await countHand(ctx, review.role, conversationId);
     }
+    // A peer (a plain `cast spawn`) takes its spawner's priority as a first guess (lib/priorityLinks inheritLink).
+    if (spawner && !subagentFields && !handoffFrom && !review) {
+      const row = await ctx.db.get(conversationId);
+      if (row) await inheritLink(ctx, conversationId, spawner._id, row.user_id, { peer: true });
+    }
 
     return {
       conversation_id: conversationId,

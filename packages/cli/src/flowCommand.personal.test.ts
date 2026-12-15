@@ -638,8 +638,8 @@ describe("the workspace a directory resolves to (directoryWorkspace)", () => {
     expect(await kind(resolve(`${home}/codecast-old`, { mappings: rules }, `${home}/codecast-old`))).toBe("personal");
   });
 
-  test("a worktree outside the mapped folder, under a rule with no repository, is not personal: its git_root is the main checkout", async () => {
-    expect(await kind(resolve("/private/tmp/scratch/wt", { mappings: rules }, `${home}/codecast`))).toBe("doubt:team:active");
+  test("a worktree outside the mapped folder, under a rule with no repository, reads its main checkout's team: its git_root is the main checkout", async () => {
+    expect(await kind(resolve("/private/tmp/scratch/wt", { mappings: rules }, `${home}/codecast`))).toBe("team:codecast");
   });
 
   test("a lock on a subfolder of a team's repository is not personal", async () => {
@@ -652,10 +652,42 @@ describe("the workspace a directory resolves to (directoryWorkspace)", () => {
     expect(await kind(resolve(`${home}/mono/teampart`, { mappings: rules, stamped: "personal" }, `${home}/mono`, "jb/mono"))).toBe("team:mono-team");
   });
 
-  test("a second clone of a team's repository, locked or not, is not personal when the team rule names the repository", async () => {
+  test("a second clone of a team's repository is not personal when the team rule names the repository: unlocked it reads that team, locked it names none", async () => {
     const locked = [...rules, { path_prefix: "/tmp/um2", team_id: null, private: true, repository: "acme/acme-app" }];
     expect(await kind(resolve("/tmp/um2", { mappings: locked }, "/tmp/um2", "acme/acme-app"))).toBe("doubt:team:active");
-    expect(await kind(resolve("/tmp/um3", { mappings: rules }, "/tmp/um3", "acme/acme-app"))).toBe("doubt:team:active");
+    expect(await kind(resolve("/tmp/um3", { mappings: rules }, "/tmp/um3", "acme/acme-app"))).toBe("team:acme");
+  });
+
+  test("a clone of a mapped repository on another machine, and its worktrees, read the repository's team whatever team is active", async () => {
+    // The rule is on the Mac checkout and names its repository; the listing has a row of its own, with no team, for
+    // every folder with sessions, the Linux clone and its worktrees included.
+    const mac = "/Users/dev/src/acme-app";
+    const appRules: DirectoryRule[] = [{ path_prefix: mac, team_id: "acme", repository: "org/acme-app" }];
+    const linux = "/home/u/work/acme-app";
+    const wt = `${linux}/.codecast/worktrees/fix`;
+    const rows = [{ path: mac, team_id: "acme" }, { path: linux, team_id: null }, { path: wt, team_id: null }];
+    const read = (cwd: string, root: string, more: Partial<World> = {}) =>
+      kind(directoryWorkspace(io(cwd, { projects: rows, mappings: appRules, ...more }, at(root, "org/acme-app"))));
+    expect(await read(linux, linux)).toBe("team:acme");
+    expect(await read(wt, linux)).toBe("team:acme");
+    expect(await read(wt, linux, { stamped: "team:acme" })).toBe("team:acme");
+    // On the Mac, a worktree's own row no longer shadows the rule on its main checkout.
+    const macWt = `${mac}/.codecast/worktrees/x`;
+    expect(await kind(directoryWorkspace(io(macWt, { projects: [...rows, { path: macWt, team_id: null }], mappings: appRules }, at(mac, "org/acme-app"))))).toBe("team:acme");
+    // The server files their sessions under the same rule.
+    expect(matchDirectoryMapping(appRules, linux, "org/acme-app")?.team_id).toBe("acme");
+  });
+
+  test("a lock on the clone, or a rule of another repository, leaves the active workspace standing in as before", async () => {
+    const appRules: DirectoryRule[] = [
+      { path_prefix: "/Users/dev/src/acme-app", team_id: "acme", repository: "org/acme-app" },
+      { path_prefix: "/home/u/locked", team_id: null, private: true, repository: "org/acme-app" },
+    ];
+    const read = (cwd: string, repository: string, more: Partial<World> = {}) =>
+      kind(directoryWorkspace(io(cwd, { projects: [], mappings: appRules, ...more }, at(cwd, repository))));
+    expect(await read("/home/u/locked", "org/acme-app")).toBe("doubt:team:active");
+    // A session not synced yet is never personal, so this reads only whether another repository's rule names a team.
+    expect(await read("/home/u/other", "org/other", { stamped: null })).toBe("doubt:team:active");
   });
 
   test("a second clone outside every rule's folder, under a team rule that names no repository, reads personal when no team knows the repository, as the server stamps it", async () => {

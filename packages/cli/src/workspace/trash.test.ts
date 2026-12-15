@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "../proc.js";
 import { pollUntil } from "../test-helpers/pollUntil.js";
-import { SWEEPING_PREFIX, SWEEP_RETRY_MS, TRASH_GRACE_MS, lowPriorityRemove, moveToTrash, sweepTrashAtLowPriority, sweepTrashDetached } from "./trash.js";
+import { SWEEPING_PREFIX, SWEEP_RETRY_MS, TRASH_GRACE_MS, deleteInBackground, lowPriorityRemove, moveToTrash, removeAtLowPriority, sweepTrashAtLowPriority, sweepTrashDetached } from "./trash.js";
 
 let dir: string;
 beforeEach(() => {
@@ -66,7 +66,7 @@ test("the sweep is quiet about a directory that does not exist", async () => {
   expect(sweepTrashDetached(path.join(dir, "nope"), () => { throw new Error("nothing to spawn"); })).toEqual([]);
 });
 
-test("the low priority sweep removes due trash in one process at the lowest IO and CPU priority", async () => {
+test("the low priority sweep removes due trash in one process at idle IO priority", async () => {
   const old = moveToTrash(makeTree("alpha"));
   const recent = moveToTrash(makeTree("beta"));
   const past = new Date(Date.now() - TRASH_GRACE_MS - 60_000);
@@ -78,7 +78,7 @@ test("the low priority sweep removes due trash in one process at the lowest IO a
   });
   expect(calls).toEqual([[...lowPriorityRemove([old]).flat()]]);
   expect(r).toEqual({ swept: [old], young: [recent] });
-  expect(lowPriorityRemove(["/t"], "linux")).toEqual(["ionice", ["-c", "2", "-n", "7", "nice", "-n", "19", "rm", "-rf", "--", "/t"]]);
+  expect(lowPriorityRemove(["/t"], "linux")).toEqual(["ionice", ["-c3", "-t", "rm", "-rf", "--", "/t"]]);
   expect(lowPriorityRemove(["/t"], "darwin")).toEqual(["taskpolicy", ["-b", "rm", "-rf", "--", "/t"]]);
 });
 
@@ -153,4 +153,34 @@ test("without the priority tool the detached sweep still deletes the claimed tra
   age(thrown, TRASH_GRACE_MS + 60_000);
   const [claim2] = sweepTrashDetached(dir, () => { throw Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }); });
   await pollUntil(() => !fs.existsSync(claim2), "a spawn that throws ENOENT falls back too");
+});
+
+test("the host sweep uses the platform's priority tool, and a failure other than a missing tool leaves the tree to the next sweep", async () => {
+  const old = moveToTrash(makeTree("alpha"));
+  age(old, TRASH_GRACE_MS + 60_000);
+  for (const [platform, tool] of [["linux", "ionice"], ["darwin", "taskpolicy"]] as const) {
+    const calls: string[][] = [];
+    expect(await sweepTrashAtLowPriority(dir, async (file, args) => { calls.push([file, ...args]); }, platform)).toEqual({ swept: [], young: [] });
+    expect(calls).toEqual([[tool, ...lowPriorityRemove([old], platform)[1]]]);
+  }
+  // Deleting it here instead would run at full priority, which is what the tool is for.
+  expect((await sweepTrashAtLowPriority(dir, async () => { throw Object.assign(new Error("exit 1"), { code: 1 }); })).swept).toEqual([]);
+  expect(fs.existsSync(old)).toBe(true);
+});
+
+test("the real low priority command deletes a tree on this machine", async () => {
+  const tree = makeTree("alpha");
+  await removeAtLowPriority([tree]);
+  expect(fs.existsSync(tree)).toBe(false);
+});
+
+test("a background delete hands one tree to the platform's priority tool, and deletes it in this process when the tool is missing", async () => {
+  for (const [platform, tool] of [["linux", "ionice"], ["darwin", "taskpolicy"]] as const) {
+    const calls: string[][] = [];
+    deleteInBackground("/x/_trash-1", (file, args) => { calls.push([file, ...args]); }, platform);
+    expect(calls).toEqual([[tool, ...lowPriorityRemove(["/x/_trash-1"], platform)[1]]]);
+  }
+  const trashed = moveToTrash(makeTree("alpha"));
+  deleteInBackground(trashed, (_f, _a, onMissing) => onMissing());
+  await pollUntil(() => !fs.existsSync(trashed), "the in-process fallback deletes the tree");
 });

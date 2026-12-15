@@ -96,6 +96,10 @@ describe("notificationEntry", () => {
     expect(e.excerpt!.length).toBe(241);
     expect(e.excerpt!.endsWith("…")).toBe(true);
   });
+  test("a priority passed to you says so and opens the priority", () => {
+    const e = notificationEntry("https://codecast.sh", { type: "priority_passed", message: 'passed you pri-1 "Ship it", with 1 open task', actor: "Ada", entity_type: "priority", entity_id: "pri-1" });
+    expect([e.title, e.url]).toEqual(["**Ada** passed you a priority", "https://codecast.sh/priorities/pri-1"]);
+  });
   test("unknown actor falls back to Someone", () => {
     expect(notificationEntry("https://codecast.sh", { type: "mention", message: "hi" }).title).toBe("**Someone** mentioned you");
   });

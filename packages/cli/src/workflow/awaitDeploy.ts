@@ -16,6 +16,8 @@ import { DEPLOY_WAIT_CAP_MS, deployDeadlineMs, fileShipsTo, NOT_YOUR_MACHINE, re
 import { mainRedSince, type MainRedPayload } from "@codecast/shared/contracts/mainRed";
 import { deployNoteHeadline } from "@codecast/shared/contracts/lineDeploy";
 import { git, gitTry } from "../wipSnapshot.js";
+import { ciGateOf, decidingGate, runnerCiAt, type CiGate } from "./ciGate.js";
+export { ciGateOf, type CiGate };
 import { castVersionNeeded, landsConfig, republishLanded, withMergedTree, type Published } from "./republishLanded.js";
 
 /** One deploy of a target, as the targets read lists its history. */
@@ -157,12 +159,6 @@ export async function holds(cwd: string, ancestor: string, sha: string): Promise
 }
 
 /**
- * The CI verdict a target's send waits on: the workflow its `ci` step names, or every CI workflow on the commit, never
- * the deploy workflows targets name (`exclude`, deploy.toml `workflow`): a deploy's own run is no verdict on the code.
- */
-export type CiGate = { workflow?: string; exclude?: string[] };
-
-/**
  * A target the run owns: Live means every touched target carries the change. `send`: a release target that runs here,
  * which the stage sends and then waits on. `wait`: a push target (it deploys itself when main moves), an auto one (the
  * server sends it once CI on main is green), a release target in a flow that sends nothing (`send=""`), one a person
@@ -176,19 +172,13 @@ export type Duty = {
   /** Who sends an `others` target: "a person", or the line's role ("@release"). */
   by?: string;
   deadlineMs: number;
-  /** Its send waits for main CI's verdict: its `ci` step's workflow, or for an auto target the server's green-CI rule. */
+  /** Its send waits for main CI's verdict: the CI its `ci_workflow` names, else its `ci` step's workflow or every check. */
   ci: CiGate | null;
   /** Touched targets that must be live with the commit before the run sends it. */
   after: string[];
 };
 
 export type DeployDuties = { duties: Duty[]; /** Touched targets held back on purpose (`except`), which the run does not wait on. */ left: string[] };
-
-/** The workflow a `ci` step's verdict comes from (`cast line deploy ci --workflow ci.yml`); none means every check. */
-export function ciGateOf(ci: string): CiGate {
-  const workflow = ci.match(/--workflow[ =](\S+)/)?.[1];
-  return workflow ? { workflow } : {};
-}
 
 /**
  * The target a line profile's `[line.deploy]` sends, with who sends it: a person pressing Deploy, or the line's role.
@@ -230,8 +220,8 @@ export function deployDuties(declared: DeployTarget[], files: ReadonlyArray<stri
     else if (t.runs === "here" && t.ship_stage === "before_push") duties.push({ target: t.name, action: "wait", how: "merge", by: "Merge", deadlineMs: t.deadline ?? MERGE_SENT_GRACE_MS, ci: null, after: [] });
     else if (held || (t.runs === "here" && t.policy === "press")) duties.push({ target: t.name, action: "wait", how: "others", by: held ?? "a person", deadlineMs: deployDeadlineMs(t, true), ci: null, after: [] });
     else if (t.runs === "push") duties.push({ target: t.name, action: "wait", how: "push", deadlineMs: deployDeadlineMs(t), ci: null, after: [] });
-    else if (t.policy === "auto") duties.push({ target: t.name, action: "wait", how: "auto", deadlineMs: deployDeadlineMs(t), ci: gate({}), after: [] });
-    else duties.push({ target: t.name, action: send ? "send" : "wait", how: "release", deadlineMs: deployDeadlineMs(t), ci: t.ci ? gate(ciGateOf(t.ci)) : null, after: t.after ?? [] });
+    else if (t.policy === "auto") duties.push({ target: t.name, action: "wait", how: "auto", deadlineMs: deployDeadlineMs(t), ci: decidingGate(t.ci_workflow) ?? gate({}), after: [] });
+    else duties.push({ target: t.name, action: send ? "send" : "wait", how: "release", deadlineMs: deployDeadlineMs(t), ci: t.ci ? decidingGate(t.ci_workflow) ?? gate(ciGateOf(t.ci)) : null, after: t.after ?? [] });
   }
   // An `after` the change does not touch is not waited on, as a release has it.
   return { duties: duties.map((d) => ({ ...d, after: d.after.filter((a) => touched.has(a)) })), left };
@@ -402,7 +392,7 @@ export async function awaitDeploy(input: { sha: string; base: string; plan: Depl
       unknown = duties.filter((d) => d.action === "wait" && !holding.has(d.target) && !rows.some((r) => r.name === d.target)).map((d) => d.target);
       const ci = new Map<string, MainCi>();
       const ciAt = async (at: string, gate: CiGate) => {
-        const key = `${at} ${gate.workflow ?? `* -${(gate.exclude ?? []).join(",")}`}`;
+        const key = `${at} ${gate.runner ? `runner:${gate.runner}` : gate.workflow ?? `* -${(gate.exclude ?? []).join(",")}`}`;
         return ci.get(key) ?? ci.set(key, await io.mainCi(at, gate)).get(key)!;
       };
       // An `after` target the run does not send (a person, a role, a push or the server sends it, or it is held back)
@@ -573,10 +563,10 @@ export async function runAwaitDeploy(opts: AwaitDeployOptions, env: AwaitDeployE
   // A finished verdict on a commit never changes, so looking back for where main went red asks GitHub once per commit.
   const verdicts = new Map<string, MainCi>();
   const ciOf = async (at: string, gate: CiGate) => {
-    const key = `${at} ${gate.workflow ?? "*"}`;
+    const key = `${at} ${gate.runner ? `runner:${gate.runner}` : gate.workflow ?? "*"}`;
     const known = verdicts.get(key);
     if (known) return known;
-    const verdict = await mainCiAt(cwd, at, gate);
+    const verdict = await mainCiAt(cwd, at, gate, undefined, (sha) => within(castCmd.cmd, [...castCmd.prefixArgs, "ci", "show", sha, "--json"], cwd, CALL_MS));
     if (verdict.state === "passed" || verdict.state === "failed") verdicts.set(key, verdict);
     return verdict;
   };
@@ -746,12 +736,12 @@ async function firstRed(cwd: string, sha: string, ciOf: (at: string) => Promise<
 type WorkflowRun = { databaseId: number; workflowDatabaseId?: number; workflowName: string; status: string; conclusion: string | null; startedAt: string };
 
 /**
- * Main CI on a commit as a gate reads it: the newest run of the workflow it names, or of every workflow but the
- * deploy workflows it excludes, the way the target's own `ci` step and the server's auto rule decide. A workflow's
- * conclusion, not each job's, so an advisory job (continue-on-error) that fails holds nothing. The red jobs are the
- * failed jobs of the failed runs.
+ * Main CI on a commit as a gate reads it: a runner's verdict (ciGate.ts), else the newest run of the workflow it names,
+ * or of every workflow but the deploy workflows it excludes. A workflow's conclusion, not each job's, so an advisory
+ * job (continue-on-error) that fails holds nothing. The red jobs are the failed jobs of the failed runs.
  */
-export async function mainCiAt(cwd: string, sha: string, gate: CiGate, gh: (args: string[]) => Promise<{ code: number; out: string }> = (args) => within("gh", args, cwd, CALL_MS)): Promise<MainCi> {
+export async function mainCiAt(cwd: string, sha: string, gate: CiGate, gh: (args: string[]) => Promise<{ code: number; out: string }> = (args) => within("gh", args, cwd, CALL_MS), show?: (sha: string) => Promise<{ code: number; out: string }>): Promise<MainCi> {
+  if (gate.runner) return runnerCiAt(sha, gate.runner, show);
   const list = await gh(["run", "list", "--commit", sha, ...(gate.workflow ? ["--workflow", gate.workflow] : []), "--limit", "50", "--json", "databaseId,workflowDatabaseId,workflowName,status,conclusion,startedAt"]);
   let runs: WorkflowRun[] = [];
   try { runs = list.code === 0 ? JSON.parse(list.out) : []; } catch { /* no verdict */ }

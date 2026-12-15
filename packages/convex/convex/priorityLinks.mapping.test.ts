@@ -6,7 +6,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { spawnSessionCore } from "./spawn";
 import { inheritLink, linkFromPlan, linkFromStart, linkFromTask, settleLinkedTask } from "./lib/priorityLinks";
@@ -74,6 +74,9 @@ async function world() {
 }
 
 const convOf = (t: any, id: Id<"conversations">) => t.run((ctx: any) => ctx.db.get(id));
+/** A plain `cast spawn` from the session `spawner` names. */
+const spawnPeer = async (t: any, spawner: string): Promise<Id<"conversations">> =>
+  (await t.mutation(api.spawn.createSessionFromCli, { api_token: TOKEN, project_path: "/tmp/x", prompt: "go", spawner_session: spawner })).conversation_id;
 
 describe("a known link maps a session at creation, with no pass", () => {
   const startIn = (t: any, ada: Id<"users">, session_id: string, start: Record<string, string>, agent_type = "claude_code") =>
@@ -163,6 +166,72 @@ describe("a known link maps a session at creation, with no pass", () => {
     expect(String((await convOf(t, viaPlan.id)).priority_id)).toBe(String(p1));
   });
 
+  describe("a session the person starts on a task or plan a priority links is theirs, filed under it, never a worker", () => {
+    // pl-1 (which pri-1 links, holding ct-3) and pl-2 (no priority links it, holding ct-4) were both made by
+    // cFree, so a worker on either would nest under cFree (lib/taskLaunch resolveWorkerParentConversation).
+    async function plans() {
+      const w = await world();
+      await w.t.run(async (ctx: any) => {
+        const pl1 = await ctx.db.query("plans").withIndex("by_short_id", (q: any) => q.eq("short_id", "pl-1")).first();
+        await ctx.db.patch(pl1._id, { created_from_conversation_id: w.cFree });
+        const pl2 = await ctx.db.insert("plans", { user_id: w.ada, workspace: `user:${w.ada}`, short_id: "pl-2", title: "Unlinked", status: "active", source: "human", created_at: NOW, updated_at: NOW, created_from_conversation_id: w.cFree });
+        await ctx.db.insert("tasks", { user_id: w.ada, workspace: `user:${w.ada}`, short_id: "ct-4", title: "ct-4", status: "open", task_type: "task", priority: "medium", source: "human", plan_id: pl2, created_at: NOW, updated_at: NOW });
+      });
+      return w;
+    }
+    const pressStart = async (t: any, ada: Id<"users">, short_id: string) => (await t.withIdentity({ subject: `${ada}|session` }).mutation(api.tasks.assignToAgent, { short_id, agent_type: "claude_code" })).conversationId;
+    const placement = async (t: any, id: Id<"conversations">) => {
+      const c = await convOf(t, id);
+      return { parent: c.parent_conversation_id ? String(c.parent_conversation_id) : null, worker: isWorker(c), priority: c.priority_id ? String(c.priority_id) : null, by: c.priority_set_by ?? null };
+    };
+
+    test("Start on a task whose plan a priority links", async () => {
+      const { t, ada, p1 } = await plans();
+      expect(await placement(t, await pressStart(t, ada, "ct-3"))).toEqual({ parent: null, worker: false, priority: String(p1), by: "link" });
+    });
+
+    test("Start on a task in a plan no priority links still nests under the plan's maker", async () => {
+      const { t, ada, cFree } = await plans();
+      expect(await placement(t, await pressStart(t, ada, "ct-4"))).toEqual({ parent: String(cFree), worker: true, priority: null, by: null });
+    });
+
+    test("`cast task start --spawn` from an orchestrating session stays its worker", async () => {
+      const { t, cFree } = await plans();
+      const { conversationId } = await t.mutation(api.tasks.spawnForTask, { api_token: TOKEN, short_id: "ct-3" });
+      expect((await placement(t, conversationId)).parent).toBe(String(cFree));
+    });
+
+    test("the repair un-nests a Start made before the fix and files it; a second run changes nothing", async () => {
+      const { t, ada, p1, cFree } = await plans();
+      const old = await t.run(async (ctx: any) => {
+        const task = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", "ct-3")).first();
+        return ctx.db.insert("conversations", {
+          user_id: ada, agent_type: "claude_code", session_id: "sess-jx7old1", short_id: "jx7old1", title: "old Start", started_at: NOW, updated_at: NOW, message_count: 1, is_private: true, status: "active",
+          active_task_id: task._id, active_plan_id: task.plan_id, parent_conversation_id: cFree, is_subagent: true,
+        });
+      });
+      const run = (dryRun: boolean) => t.mutation(internal.priorityStartRepair.run, { sessions: [old], dryRun });
+      expect((await run(true)).out[0].result).toBe("would repair");
+      expect((await placement(t, old)).parent).toBe(String(cFree));
+      expect((await run(false)).out[0].result).toBe("repaired");
+      expect(await placement(t, old)).toEqual({ parent: null, worker: false, priority: String(p1), by: "link" });
+      expect((await run(false)).out[0].result).toBe("not a nested Start");
+    });
+
+    test("a session composed from the task, or from the plan, a priority links", async () => {
+      const { t, ada, p1 } = await plans();
+      const ids = await t.run(async (ctx: any) => ({
+        task: (await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", "ct-3")).first())._id,
+        plan: (await ctx.db.query("plans").withIndex("by_short_id", (q: any) => q.eq("short_id", "pl-1")).first())._id,
+      }));
+      await startIn(t, ada, "stub-from-task", { linked_object: { type: "task", id: ids.task } } as any);
+      await startIn(t, ada, "stub-from-plan", { linked_object: { type: "plan", id: ids.plan } } as any);
+      for (const s of ["stub-from-task", "stub-from-plan"]) {
+        expect(await placement(t, (await bySession(t, s))._id)).toEqual({ parent: null, worker: false, priority: String(p1), by: "link" });
+      }
+    });
+  });
+
   test("a plan bind on a plan a priority links, and not over an existing mapping", async () => {
     const { t, p1, p2, cFree, cOther } = await world();
     await t.mutation(api.plans.bindSession, { api_token: TOKEN, short_id: "pl-1", session_id: "sess-jx7free" });
@@ -250,6 +319,28 @@ describe("a known link maps a session at creation, with no pass", () => {
     expect(conv.parent_released_at).toBeGreaterThan(0);
     expect(String(conv.priority_id)).toBe(String(p1));
     expect(isWorker(conv)).toBe(false);
+  });
+
+  test("a peer (plain `cast spawn`) starts under its spawner's priority as a first guess, even when the person placed the spawner", async () => {
+    const { t, ada, p1, cDec } = await world();
+    await t.run((ctx: any) => ctx.db.patch(cDec, { priority_set_by: "person" }));
+    const conversationId = await spawnPeer(t, "jx7dec1");
+    const conv = await convOf(t, conversationId);
+    expect(String(conv.priority_id)).toBe(String(p1));
+    expect(conv.priority_set_by).toBe("classifier");
+    expect((await t.run((ctx: any) => ctx.db.get(p1))).session_count).toBe(3);
+    // Another path that names a spawner without nesting (a ship session whose requester was put away) takes nothing.
+    const ship = await t.run((ctx: any) => spawnSessionCore(ctx, ada, { spawnerConversationId: cDec, projectPath: "/tmp/x" }));
+    expect((await convOf(t, ship.conversationId)).priority_id).toBeUndefined();
+  });
+
+  test("a peer's guessed priority gives way to a task link elsewhere; a peer of an unfiled spawner gets none", async () => {
+    const { t, p2 } = await world();
+    const conversationId = await spawnPeer(t, "jx7oth1");
+    expect(String((await convOf(t, conversationId)).priority_id)).toBe(String(p2));
+    expect(await t.run(async (ctx: any) => linkFromTask(ctx, await ctx.db.get(conversationId), { short_id: "ct-1" }))).toBe(true);
+    expect((await convOf(t, conversationId)).priority_set_by).toBe("link");
+    expect((await convOf(t, await spawnPeer(t, "jx7free"))).priority_id).toBeUndefined();
   });
 
   test("a fork inherits its source's priority", async () => {

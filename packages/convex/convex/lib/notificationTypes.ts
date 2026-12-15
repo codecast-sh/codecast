@@ -37,7 +37,9 @@ export const ENTITY_TYPE = v.union(
   // A metric watch, by its short id (metricAlerts.ts). Direct recipients only.
   v.literal("metric_watch"),
   // A deploy, by its short id (deploys.noticeDroppedWork). Direct recipients only.
-  v.literal("deploy")
+  v.literal("deploy"),
+  // A priority, by its short id (priorityHandoff: one passed to you). Direct recipients only.
+  v.literal("priority")
 );
 
 export const NOTIFICATION_TYPE = v.union(
@@ -97,6 +99,8 @@ export const NOTIFICATION_TYPE = v.union(
   v.literal("task_unblocked"),
   // Someone outside a decision's people answered it for them.
   v.literal("decision_answered_for_you"),
+  // A teammate passed the recipient one of their priorities (priorityHandoff.ts).
+  v.literal("priority_passed"),
   // A decision passed or escalated to the recipient, with the sender's note.
   v.literal("decision_passed"),
   v.literal("decision_escalated"),

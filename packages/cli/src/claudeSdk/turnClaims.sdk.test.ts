@@ -48,7 +48,7 @@ function setup(recordings: string[]) {
     resumed: () => {},
     transcriptHas: async () => false,
     mayResume: async () => true,
-    resumeAccount: async (_c, saved) => saved,
+    resumeAccount: async (_c, saved) => ({ account: saved }),
     resumeModelEffort: () => ({ model: [], effort: [] }),
     resumeCwd: async (_c, _s, cwd) => ({ cwd }),
     transcriptExists: () => true,

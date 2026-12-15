@@ -251,6 +251,12 @@ export default defineSchema({
     // CallKit even when the app is killed; sent DIRECTLY to APNs (the Expo push
     // service has no VoIP channel). Cleared when APNs reports it unregistered.
     voip_push_token: v.optional(v.string()),
+    // Handoff to Device (phoneHandoff.ts): the session this account's phone
+    // opens the next time it comes to the front, cleared once it does.
+    phone_handoff: v.optional(v.object({
+      conversation_id: v.id("conversations"),
+      at: v.number(),
+    })),
     notifications_enabled: v.optional(v.boolean()),
     // Opt-in: widen push presence from "active in Codecast" to "active anywhere
     // on this Mac". Off, only the web/Electron client reports presence, so
@@ -5428,6 +5434,8 @@ export default defineSchema({
       // Someone outside a decision's people answered or dismissed it for
       // them (sessionDecisions.noticeAnsweredForPeople).
       v.literal("decision_answered_for_you"),
+      // A teammate passed the recipient one of their priorities (priorityHandoff.ts).
+      v.literal("priority_passed"),
       // A decision handed to the recipient with a note: passed by a teammate,
       // or escalated to them as the owner's manager or an admin (decisionHandoff.ts).
       v.literal("decision_passed"),
@@ -5487,7 +5495,9 @@ export default defineSchema({
       // A metric watch by its short id: opens /ops/metrics/mw-N.
       v.literal("metric_watch"),
       // A deploy by its short id: opens /deploys?deploy=dp-N.
-      v.literal("deploy")
+      v.literal("deploy"),
+      // A priority by its short id: opens /priorities/pri-N.
+      v.literal("priority")
     )),
     entity_id: v.optional(v.string()),
     // The exact chat message a chat notification points at. entity_id names the
@@ -6002,10 +6012,21 @@ export default defineSchema({
     // This person snoozed it (sessionDecisions.snooze): out of their queue, count, bell and digest until then, when
     // wakeSnoozed clears it. Readers also compare it with now, so a late wake never keeps it hidden.
     snoozed_until: v.optional(v.number()),
+    // This person parked it on a task, plan or decision (decisionSnooze, shared contracts decisionPark): out of their
+    // queue until that finishes (lib/decisionParkWake, from every write that closes it), or snoozed_until comes first.
+    parked_on: v.optional(v.object({
+      kind: v.union(v.literal("task"), v.literal("plan"), v.literal("decision")),
+      id: v.string(),
+      ref: v.string(),
+      title: v.optional(v.string()),
+    })),
+    // What they wrote it waits for, kept after it comes back so the returned decision still says why it was parked.
+    park_note: v.optional(v.string()),
   })
     .index("by_user_status", ["user_id", "status"])
     .index("by_user_status_at", ["user_id", "status", "status_at"])
-    .index("by_decision", ["decision_id"]),
+    .index("by_decision", ["decision_id"])
+    .index("by_parked_on", ["parked_on.id"]),
 
   // An ordered set of decisions one person clears in one sitting (D5).
   // Access is the anchor rule (lib/orgAccess): team_id / scope_user_id carry

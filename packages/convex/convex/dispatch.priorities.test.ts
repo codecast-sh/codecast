@@ -73,6 +73,13 @@ describe("priority controls ride dispatch", () => {
     expect([done.status, done.status_set_by]).toEqual(["done", "person"]);
   });
 
+  test("a pass sent the way the web sends it (the teammate whole, as the row paints them) makes the priority theirs", async () => {
+    const { t, ada, bea, p1 } = await world();
+    await dispatch(t, ada, "passPriority", ["pri-1", { id: String(bea), name: "Bea", image: null }]);
+    const passed = await t.run(async (ctx: any) => ctx.db.get(p1));
+    expect(String(passed.user_id)).toBe(String(bea));
+  });
+
   test("undoing a priority's done puts back what it replaced: it keeps its place", async () => {
     const { t, ada, p2 } = await world();
     // pri-2 placed first by the person, marked done, then undone: first again, its place kept.
@@ -115,6 +122,24 @@ describe("priority controls ride dispatch", () => {
     await dispatch(t, ada, "deletePriorityCorrection", [String(row._id)]);
     // Deleted is hidden, not erased (an applied one stays an eval case).
     expect((await t.run(async (ctx: any) => ctx.db.query("priority_corrections").collect())).map((c: any) => !!c.deleted_at)).toEqual([true]);
+    await t.run(async (ctx: any) => { for (const j of await ctx.db.system.query("_scheduled_functions").collect()) await ctx.scheduler.cancel(j._id); });
+  });
+
+  test("a task's move links it to the chosen priority as the person's and takes it off their other one", async () => {
+    const { t, ada, bea, acme, p1, p2 } = await world();
+    await t.run(async (ctx: any) => {
+      for (const id of ["ct-1", "ct-2"]) await ctx.db.insert("tasks", { short_id: id, title: id, status: "open", task_type: "task", priority: "medium", source: "human", user_id: ada, team_id: acme, workspace: `team:${acme}`, created_at: 1, updated_at: 1 } as any);
+    });
+    const refs = async () => t.run(async (ctx: any) => [(await ctx.db.get(p1)).refs ?? [], (await ctx.db.get(p2)).refs ?? []]);
+    await dispatch(t, ada, "movePriorityTask", ["ct-1", "pri-1", "pri-2"]);
+    expect(await refs()).toEqual([[], [{ kind: "task", id: "ct-1", by: "person" }]]);
+    // Onto a priority the pass already linked it to: the link becomes the person's.
+    await t.run(async (ctx: any) => ctx.db.patch(p1, { refs: [{ kind: "task", id: "ct-2", by: "pass" }] }));
+    await dispatch(t, ada, "movePriorityTask", ["ct-2", "", "pri-1"]);
+    expect((await refs())[0]).toEqual([{ kind: "task", id: "ct-2", by: "person" }]);
+    // Someone else's priority, and a plan, are refused.
+    await expect(dispatch(t, bea, "movePriorityTask", ["ct-1", "pri-2", "pri-1"])).rejects.toThrow();
+    await expect(dispatch(t, ada, "movePriorityTask", ["pl-1", "", "pri-1"])).rejects.toThrow("is not a task");
     await t.run(async (ctx: any) => { for (const j of await ctx.db.system.query("_scheduled_functions").collect()) await ctx.scheduler.cancel(j._id); });
   });
 

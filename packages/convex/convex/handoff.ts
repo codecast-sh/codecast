@@ -609,7 +609,7 @@ export const applyContextRecovery = internalMutation({
       gitRoot: conv.git_root,
       ...(model ? { model } : {}),
       ...(conv.effort ? { effort: conv.effort } : {}),
-      ...(conv.cc_account ? { ccAccount: conv.cc_account } : {}),
+      ...(conv.cc_account ? { ccAccount: conv.cc_account, ccAccountAuto: conv.cc_account_auto === true } : {}),
     });
     console.log(`[context recovery] ${args.conversation_id}: restarted in a fresh context`);
     return { recovered: true, mode };
