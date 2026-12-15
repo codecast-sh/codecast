@@ -3,6 +3,7 @@ import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, MID_TURN_AGENT_STATUSES, 
 import { enqueuePendingMessage, releaseQueuedForUser, resetConversationPendingMessages } from "./pendingMessages";
 import { parkOnCloudHost } from "./cloudPlacement";
 import { startQueuedForResume } from "./workQueue";
+import { claudeProfileResumeArgs } from "./lib/claudeProfileArgs";
 
 /**
  * Just the database handle, which is all the writers below touch. Narrower than
@@ -133,7 +134,7 @@ export async function recentConversationCommands(ctx: DbCtx, userId: Id<"users">
  */
 export async function enqueueResumeSession(
   ctx: DbCtx,
-  conv: Pick<Doc<"conversations">, "_id" | "user_id" | "session_id" | "project_path" | "git_root" | "agent_type" | "owner_device_id" | "register_only">,
+  conv: Pick<Doc<"conversations">, "_id" | "user_id" | "session_id" | "project_path" | "git_root" | "agent_type" | "owner_device_id" | "register_only"> & { claude_profile?: string | null; claude_profile_model?: string | null },
 ): Promise<{ deduplicated: boolean; command_id?: Id<"daemon_commands"> }> {
   if (conv.register_only) throw new Error("codecast does not resume a registered session");
   // Throws for a hosted conversation: no daemon resumes it.
@@ -160,6 +161,7 @@ export async function enqueueResumeSession(
       agent_type: agentType,
       conversation_id: conv._id,
       project_path: conv.project_path || conv.git_root,
+      ...claudeProfileResumeArgs(conv),
     }),
     created_at: Date.now(),
   });

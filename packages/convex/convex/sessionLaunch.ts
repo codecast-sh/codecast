@@ -1,4 +1,5 @@
 import { AGENT_MODEL_CONFIG, findModelOption, fromConvexAgentType, isHostedAgentType, localAgentTypeOf, modelAgentKey, type ConvexAgentType } from "@codecast/shared/contracts";
+import { claudeProfileResumeArgs } from "./lib/claudeProfileArgs";
 import { isClaudeProviderModelId, isClaudeProviderProfileId } from "@codecast/shared/contracts/modelOptions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { pickOwnerDevice, type RoutableDevice } from "./deviceRouting";
@@ -353,6 +354,7 @@ export async function enqueueTargetedResume(ctx: { db: any }, userId: Id<"users"
       agent_type: localAgentTypeOf(conv.agent_type),
       conversation_id: conv._id,
       project_path: projectPath,
+      ...claudeProfileResumeArgs(conv),
     }),
     created_at: Date.now(),
     target_device_id: deviceId,

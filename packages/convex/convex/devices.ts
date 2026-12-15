@@ -39,6 +39,7 @@ import { effectiveMinCliVersion } from "./systemConfig";
 import { isBelowMinimum } from "@platform/flags";
 import { queueMoveContinueIfMidTurn } from "./moveContinue";
 import { followNewRunner } from "./lib/followNewRunner";
+import { claudeProfileResumeArgs } from "./lib/claudeProfileArgs";
 import { stampPriorOwnerPage } from "./ownerAttribution";
 import { deviceManagementFor } from "./lib/teamPolicyGuard";
 import { assertNotRegisterOnly, moveRefusal } from "./lib/registerOnly";
@@ -732,6 +733,7 @@ export async function performReassignToDevice(
       agent_type: agentType,
       conversation_id: args.conversation_id,
       ...(conv.project_path ? { project_path: conv.project_path } : {}),
+      ...claudeProfileResumeArgs(conv),
     }),
     created_at: Date.now(),
     target_device_id: args.device_id,
@@ -981,6 +983,7 @@ export async function performReparentSessionToDevice(
       agent_type: agentType,
       conversation_id: conv._id,
       ...(conv.project_path ? { project_path: conv.project_path } : {}),
+      ...claudeProfileResumeArgs(conv),
       ...(remoteUrl ? { git_remote_url: remoteUrl } : {}),
       reparented: true,
       device_changed: deviceChanged,

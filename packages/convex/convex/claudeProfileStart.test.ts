@@ -217,6 +217,33 @@ describe("a profile session and other machines", () => {
     expect((await s.snapshot()).row!.owner_device_id).toBe("desktop");
   });
 
+  test("a resume the move or reassign queues carries the profile, or an explicit null", async () => {
+    const s = await profiled();
+    await s.t.run(async (ctx) => {
+      const desktop = (await ctx.db.query("devices").collect()).find((d) => d.device_id === "desktop")!;
+      await ctx.db.patch(desktop._id, { claude_profiles: { hash: "d", collected_at: 2, can_launch: true, profiles: PROFILES } });
+    });
+    const resumes = () => s.t.run(async (ctx) => (await ctx.db.query("daemon_commands").collect())
+      .filter((c) => c.command === "resume_session").map((c) => JSON.parse(c.args!)));
+    await s.authed.mutation(api.devices.moveSessionToDevice, { conversation_id: s.id, owner_device_id: "desktop", project_path: PATH, api_token: TOKEN });
+    expect((await resumes()).at(-1)).toMatchObject({ claude_profile: "claude-go" });
+    // Back to the default account: the resume says so, rather than saying nothing.
+    await s.t.run((ctx) => ctx.db.patch(s.id, { claude_profile: undefined, claude_profile_model: undefined }));
+    await s.authed.mutation(api.devices.reassignToDevice, { conversation_id: s.id, device_id: "laptop", api_token: TOKEN });
+    const last = (await resumes()).at(-1);
+    expect(last).toHaveProperty("claude_profile", null);
+  });
+
+  test("a resume of a session that is not Claude Code carries no profile field", async () => {
+    const s = await setup();
+    await s.authed.mutation(api.dispatch.dispatch, { action: "createSession", args: [{ session_id: "codex-1", agent_type: "codex", project_path: PATH, git_root: PATH, target_device_id: "laptop" }] });
+    const conv = (await s.rows())[0];
+    await s.t.run((ctx) => ctx.db.patch(conv._id, { owner_device_id: undefined }));
+    await s.authed.mutation(api.devices.moveSessionToDevice, { conversation_id: conv._id, owner_device_id: "laptop", project_path: PATH, api_token: TOKEN });
+    const resume = (await s.t.run(async (ctx) => (await ctx.db.query("daemon_commands").collect()).filter((c) => c.command === "resume_session"))).at(-1);
+    expect(JSON.parse(resume!.args!)).not.toHaveProperty("claude_profile");
+  });
+
   test("a move to a cloud host without the profile queues no transfer", async () => {
     const s = await profiled();
     await s.t.run((ctx) => ctx.db.insert("devices", { user_id: s.user, device_id: "box", label: "box", platform: "linux", is_remote: true, last_seen: Date.now() }));
