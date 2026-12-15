@@ -956,9 +956,10 @@ export type InboxSession = ToolBlockerRow & {
   // the shared classifier's structural-dormancy input (placeProjectableRow),
   // read off the row instead of agent_tasks. Absent reads as "none".
   armed_trigger_kind?: string | null;
-  // Denormalized server-seen wake ("none" | "run" | "blocker" | "wait"): a
+  // Denormalized server-seen wake ("none" | "run" | "blocker" | "worker" | "wait"): a
   // live workflow run the session spawned, an open task blocker on the task it
-  // holds, or only waits (on that task, or set elsewhere). A verified wake in
+  // holds, a fleet worker it launched that has not ended, or only waits (on
+  // that task, or set elsewhere). A verified wake in
   // placeProjectableRow (rowParkedWakeLive). Absent reads as "none".
   parked_wake_kind?: string | null;
   waiting_on?: WaitingOn | null; // What the dormant pin waits on (`cast state --on`, contracts/waitingOn).
