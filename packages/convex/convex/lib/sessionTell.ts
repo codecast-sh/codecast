@@ -77,7 +77,7 @@ export async function tellSession(
   // that hands the wait to a new owner must not. `name` signs the line in
   // place of the acting person's (Codecast, for a move no person made);
   // `intent: "inform"` marks a line that asks nothing of the agent.
-  opts: { keepsWait?: boolean; name?: string; intent?: "inform" } = {},
+  opts: { keepsWait?: boolean; hold?: boolean; name?: string; intent?: "inform" } = {},
 ): Promise<"told" | "deferred"> {
   const actor = batch ? batch.actor : await ctx.db.get(authUserId);
   const fromRef = fromSession?.trim();
@@ -88,6 +88,7 @@ export async function tellSession(
     client_id: `reparent:${conversation._id}:${moveKey}:${Date.now()}`,
     sender,
     human: !sender && !opts.keepsWait,
+    hold: opts.hold,
   });
 }
 
