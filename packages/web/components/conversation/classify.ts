@@ -2,7 +2,7 @@ import { parseGoalMessage } from "@codecast/shared/contracts/sessionGoal";
 import { isCommandMessage, isStrippedCommand, isSkillExpansion, isBackgroundAgentStoppedNotice, backgroundAgentStoppedName, parseBashInput, parseBashOutput, commandExpansionName, isCodexTurnAbortedMessage, isInterruptNotice } from "../../lib/conversationProcessor";
 import { hasAgentSetupMarker, isBootstrapPrompt, isPollResponsePayload, parseScreenRecordingMessage, parseWorkflowHarnessFrame, sessionMessageIntentOf } from "@codecast/shared/contracts";
 import { classifyApiErrorBanner, isNoResponseStub, CLIENT_ERROR_BANNER_PREFIX, parseDecisionAnswer, parseVaultReady, isSessionEscalationMessage, parseSessionEscalation, isAgentSwitchNotice, parseAgentSwitchNotice, isMachineSwitchNotice, parseMachineSwitchNotice, isModelSwitchCommandName, isModelSwitchStdout, modelSwitchStdoutLabel } from "@codecast/shared/contracts";
-import { isAskTool, isPlanWriteToolCall, isShellTool } from "@codecast/shared/render";
+import { extractNestedActions, isAskTool, isPlanWriteToolCall, isShellTool } from "@codecast/shared/render";
 import { isBackgroundBashToolCall, parseTaskNotificationBlock } from "../monitorRows";
 import { isCompactionSummaryMessage, stripMentionContext, stripPastedContent } from "@codecast/shared/contracts";
 import { jointAuthors, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
@@ -604,8 +604,36 @@ export function isAlwaysVisibleToolCall(tc: ToolCall, result?: { content?: strin
   // live, a flow the session defined) stays visible like a running workflow.
   // A `cast vault request` card holds the field the person fills. A workflow
   // agent's StructuredOutput is what its whole session was run to produce.
+  // A `cast send` relays words to another session, often the person's own, so
+  // whoever checks that they went out reads it without opening anything.
   if (hasAgentSetupMarker(result?.content)) return true;
-  return isPlanWriteToolCall(tc) || tc.name === "StructuredOutput" || isAskTool(tc.name) || tc.name === "SendUserFile" || tc.name === "Monitor" || tc.name === "monitor" || tc.name === "Workflow" || tc.name === "workflow" || tc.name === "ScheduleWakeup" || isBackgroundBashToolCall(tc) || isDecideCastCommand(parseCastCommand(tc)) || isFlowObjectCastCommand(parseCastCommand(tc)) || isVaultRequestCastCommand(parseCastCommand(tc)) || isSayToolCall(tc);
+  return isPlanWriteToolCall(tc) || tc.name === "StructuredOutput" || isAskTool(tc.name) || tc.name === "SendUserFile" || tc.name === "Monitor" || tc.name === "monitor" || tc.name === "Workflow" || tc.name === "workflow" || tc.name === "ScheduleWakeup" || isBackgroundBashToolCall(tc) || isDecideCastCommand(parseCastCommand(tc)) || isFlowObjectCastCommand(parseCastCommand(tc)) || isVaultRequestCastCommand(parseCastCommand(tc)) || isSayToolCall(tc) || isRelayOnlyToolCall(tc);
+}
+
+const CAST_SENDS_CACHE = new WeakMap<ToolCall, ToolCall[]>();
+
+/** The `cast send`s a call ran, each as a shell call the Message to card
+ *  draws: the call itself for a shell send, and each send step of a Codex
+ *  `exec` program (id `<exec id>:<step>`). A send relays words, often the
+ *  person's, to another session, so it is shown rather than folded with the
+ *  tools around it (ct-112099). */
+export function castSendsOf(tc: ToolCall): ToolCall[] {
+  const cached = CAST_SENDS_CACHE.get(tc);
+  if (cached) return cached;
+  const sends = parseCastCommand(tc)?.category === "send"
+    ? [tc]
+    : extractNestedActions(tc).flatMap((step, i) => {
+      const call = { id: `${tc.id}:${i}`, name: step.name, input: step.input };
+      return parseCastCommand(call)?.category === "send" ? [call] : [];
+    });
+  CAST_SENDS_CACHE.set(tc, sends);
+  return sends;
+}
+
+/** A call that did nothing but relay: a shell send, or an `exec` whose every step is one. */
+export function isRelayOnlyToolCall(tc: ToolCall): boolean {
+  const sends = castSendsOf(tc);
+  return sends.length > 0 && (sends[0] === tc || sends.length === extractNestedActions(tc).length);
 }
 
 /** A `cast say`: the agent's words to the person, carried by the command line. */

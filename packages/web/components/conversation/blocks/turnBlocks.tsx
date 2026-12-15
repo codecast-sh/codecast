@@ -72,7 +72,7 @@ import { useConversationIdentityRow } from "../../../hooks/useLiveIdentityRow";
 import { AgentSpeaker } from "../../identity/AgentSpeaker";
 import { ScheduleWakeupBlock, TeammateMessageCard } from "./systemBlocks";
 import { BrowserWatchButton, SimulatorWatchButton, SendMessageBlock, SkillBlock, TaskCreateUpdateBlock, TaskListBlock, TaskToolBlock, TeamCreateBlock, TodoWriteBlock, StructuredResultBlock, ToolBlock, WorkflowToolBlock } from "./toolBlocks";
-import { isAlwaysVisibleToolCall, isSayToolCall, parseApiErrorContent, parseCastCommand, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags } from "../classify";
+import { castSendsOf, isAlwaysVisibleToolCall, isSayToolCall, parseApiErrorContent, parseCastCommand, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags } from "../classify";
 import { copyMessageLink, formatFullTimestamp, formatMessagePartsForCopy, forwardMessageToChat, safeString, useRelativeTime } from "../../../lib/conversationFormat";
 import { MessageMarkdown, ReactMarkdown } from "../markdown";
 import { linkifyMentions } from "../../../lib/conversationMarkdown";
@@ -962,8 +962,10 @@ const CondensedToolsGroup = memo(function CondensedToolsGroup({ entries, expande
     let droveSim = false;
     for (const entry of entries) {
       for (const tc of entry.tools) {
+        // An exec's `cast send` steps draw outside the group, so it doesn't count them.
         const nested = extractNestedActions(tc);
-        actions.push(...(nested.length > 0 ? nested : [tc]));
+        const sent = new Set(castSendsOf(tc).map(send => send.input));
+        actions.push(...(nested.length > 0 ? nested.filter(step => !sent.has(step.input)) : [tc]));
         let toolImages = images?.filter(img => img.tool_use_id === tc.id) ?? [];
         if (!toolImages.length) toolImages = globalImageMap?.[tc.id] ?? [];
         toolImages.forEach((image, i) => shots.push({ id: `${tc.id}:${i}`, image }));
@@ -1502,6 +1504,10 @@ function AssistantBlockImpl({
             receipt group below the content instead (own tools and the folded
             tools of absorbed messages alike). Always-visible blocks stay. */}
         {hasToolCalls && toolCalls?.map((tc) => {
+          // A Codex `exec` step that ran `cast send` draws as its Message to
+          // card here; the exec's other steps stay in the receipt.
+          const execSends = condensed ? castSendsOf(tc).filter(send => send !== tc) : [];
+          if (execSends.length) return execSends.map(send => renderToolBlock(send, resultFor(tc), { messageId, messageUuid, timestamp }));
           if (condensed && !isAlwaysVisibleToolCall(tc, resultFor(tc))) return null;
           // A delivered file reads as the end of what the agent just said, so
           // its cards go under the content rather than above it.
