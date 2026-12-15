@@ -79,6 +79,7 @@ import { useComposerSuggestion } from '@codecast/web/hooks/useComposerSuggestion
 import { SlashCommandPills } from '@/components/session/SlashCommandPills';
 import { AssignmentChip, AssignedToYouBanner } from '@/components/AssignmentChip';
 import { SessionPagesChip } from '@/components/session/SessionPagesChip';
+import { SessionPriorityChip } from '@/components/session/SessionPriorityChip';
 import { RoleFailoverBanner } from '@/components/org/RoleFailoverBanner';
 import { useSessionHuddle } from '@/components/calls/SessionHuddleButton';
 import { RenameSessionSheet } from '@/components/session/RenameSessionSheet';
@@ -4547,6 +4548,12 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
                     showToast={showToast}
                   />
                 )}
+                <SessionPriorityChip
+                  conversationId={isConvexId(conversation._id) ? String(conversation._id) : null}
+                  style={[styles.metaChip, { maxWidth: 220 }]}
+                  textStyle={[styles.metaChipText, { flexShrink: 1 }]}
+                  maxFontSizeMultiplier={CHROME_FONT_CAP}
+                />
                 {!hosted && sessionProject ? (
                   <RNView style={styles.metaChip} accessibilityLabel={`Project ${sessionProject}`}>
                     <Feather name="folder" size={10} color={Theme.cyan} />

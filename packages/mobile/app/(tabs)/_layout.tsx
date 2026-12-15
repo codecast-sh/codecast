@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { Tabs, router, usePathname } from 'expo-router';
 import { usePinnedTab } from '@/hooks/usePinnedTab';
-import { pinnedTabLabel } from '@/lib/tabPin';
+import { pinFace } from '@/lib/tabPin';
 import { SlideOutDrawer } from '@/components/inbox/SlideOutDrawer';
 import { TabBarIcon, useTabSignals } from '@/components/nav/TabBarIcon';
 import { AppMenu } from '@/components/nav/AppMenu';
@@ -41,6 +41,7 @@ export default function TabLayout() {
   const onTab = TAB_PATHS.has(usePathname());
   const menuOpen = useAppMenuOpen();
   const pinned = usePinnedTab();
+  const pin = pinned ? pinFace(pinned.pin, pinned.title) : null;
 
   // The tabs are memoized on what they read: the pathname changes on every
   // tab press, and rebuilding the navigator then re-rendered every tab.
@@ -118,20 +119,21 @@ export default function TabLayout() {
       <Tabs.Screen
         name="pinned"
         options={{
-          // Shown only while a conversation is pinned (lib/tabPin.ts).
-          href: pinned ? undefined : null,
-          title: pinned?.title ?? 'Pinned',
-          tabBarLabel: fitLabel(pinnedTabLabel(pinned?.title)),
-          tabBarAccessibilityLabel: pinned?.title ? `Pinned: ${pinned.title}` : 'Pinned conversation',
+          // Shown only while something is pinned (lib/tabPin.ts).
+          href: pin ? undefined : null,
+          title: pin?.a11y ?? 'Pinned',
+          tabBarLabel: fitLabel(pin?.label ?? 'Pinned'),
+          tabBarAccessibilityLabel: pin?.a11y ?? 'Pinned',
           headerShown: false,
-          tabBarIcon: ({ color }) => <TabBarIcon name="thumb-tack" color={color} />,
+          tabBarIcon: ({ color }) => <TabBarIcon name={pin?.icon ?? 'thumb-tack'} color={color} />,
         }}
         listeners={{
           tabPress: (e) => {
-            e.preventDefault();
-            if (!pinned) return;
             void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-            router.push(`/session/${pinned.id}` as never);
+            // The Priorities list is the tab itself; a conversation opens over the tabs.
+            if (pinned?.pin.kind === 'priorities') return;
+            e.preventDefault();
+            if (pinned) router.push(`/session/${pinned.pin.id}` as never);
           },
         }}
       />
@@ -194,4 +196,5 @@ export default function TabLayout() {
 
 const menuPanel = <AppMenu />;
 const menuButton = () => <MenuButton />;
-const TAB_PATHS = new Set(MOBILE_TABS.map((t) => `/${t.name}`));
+// The pinned slot is a tab's root while it holds the Priorities list (a pinned conversation never stays on it).
+const TAB_PATHS = new Set([...MOBILE_TABS.map((t) => `/${t.name}`), '/pinned']);
