@@ -6323,7 +6323,7 @@ async function startClaudeSdkSession(o: {
   stableEnvVars: Record<string, string>;
   launchToken: string;
   account?: string;
-  /** The machine chose `account` (cc_account_auto), so a spent account yields (ccLaunchChoice.ts). */
+  /** The machine chose `account` (cc_account_auto), so a spent account yields (chooseLaunchAccount). */
   accountPinBy?: "machine";
   /** Where Claude wrote this session, when it already did (found by id, not guessed from cwd). */
   transcriptPath?: string;

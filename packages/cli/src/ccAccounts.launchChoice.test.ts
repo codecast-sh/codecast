@@ -10,7 +10,7 @@ import {
   usageCachePath,
   writeAccountToken,
 } from "./ccAccounts.js";
-import { chooseLaunchAccount, usableAgainAt, type LaunchOption } from "./ccLaunchChoice.js";
+import { chooseLaunchAccount, usableAgainAt, type LaunchOption } from "@codecast/shared/contracts";
 
 // ct-111027: unattended line hands started on an account at its weekly limit
 // while the machine had another with room, and each stopped on its first turn.
