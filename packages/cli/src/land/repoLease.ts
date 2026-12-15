@@ -36,8 +36,9 @@ export const leaseRouteMissing = (err: unknown) => /has no \/cli\/repo-lease rou
  *  leaseWorkspace, "<who> cannot lease <repository>: ..."): no one this caller could wait behind holds it for them. */
 export const leaseAccessRefused = (err: unknown, repository: string) => errorText(err).includes(` cannot lease ${repository}: `);
 
-/** A failure worth asking again: the network or the server's gateway, never an answer the server gave. */
-const transient = (err: unknown) => /ECONN|ETIMEDOUT|EPIPE|ENETUNREACH|EHOSTUNREACH|ENOTFOUND|EAI_AGAIN|fetch failed|socket|network|timed? ?out|took too long|not answering|HTTP 5\d\d|API error \(5\d\d\)/i.test(errorText(err));
+/** A failure worth asking again: the network, the server's gateway, or Convex shedding load (a busy backend refused the
+ *  call before running it), never an answer the lease gave. A load refusal ended a Merge station's whole wait on 2026-12-14. */
+const transient = (err: unknown) => /ECONN|ETIMEDOUT|EPIPE|ENETUNREACH|EHOSTUNREACH|ENOTFOUND|EAI_AGAIN|fetch failed|socket|network|timed? ?out|took too long|not answering|HTTP 5\d\d|API error \(5\d\d\)|ExpiredInQueue|TooManyConcurrentRequests|OptimisticConcurrencyControlFailure/i.test(errorText(err));
 const errorText = (err: unknown) => { const e = err as { message?: string; code?: string; cause?: { code?: string } } | null; return [e?.message ?? String(err), e?.code, e?.cause?.code].filter(Boolean).join(" "); };
 
 /** Who holds a lease, as a person waiting on it reads it: what, on which machine. */
