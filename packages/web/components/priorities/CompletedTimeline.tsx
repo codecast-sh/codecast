@@ -52,7 +52,7 @@ export function CompletedTimeline({ timeline, models, layout, faces, workspaces,
   const newest = timeline.weeks[0].entries[0].row.short_id;
   return (
     // The same ~35px from the text above as a Stashed or Sleeping fold keeps from the list (PrioritySections PastFold).
-    <section data-completed-timeline aria-label="Completed" className="mt-5">
+    <section data-completed-timeline aria-label="History" className="mt-5">
       <TimelineHeader timeline={timeline} layout={layout} />
       <div className="relative pt-3">
         <TimelineSpine layout={layout} />

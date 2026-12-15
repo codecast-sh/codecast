@@ -116,7 +116,7 @@ test("after the sections, j walks the Completed timeline: each entry, then what 
   try {
     expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
     expect(c.querySelector('[data-timeline-entry="pri-4"]')).not.toBeNull();
-    // Completed within the week, so open by default (Expand recently completed).
+    // Completed within the week, so open by default (Expand recent history).
     // Only the open low task is drawn under it, quiet: no toggle, and nothing done or critical.
     expect([...c.querySelectorAll('[data-timeline-entry="pri-4"] [data-item]')].map((e) => [e.getAttribute("data-item"), e.hasAttribute("data-quiet")])).toEqual([["ct-43", true]]);
     expect(c.querySelector("[data-timeline-critical]")).toBeNull();
@@ -313,7 +313,7 @@ test("Collapse all (in View options) folds every heading drawn; Expand all opens
   }
 }, 60_000);
 
-test("View options: the last week's Completed entries start open, Expand completed opens every one (a chevron still folds one), Show completed off drops the timeline and its stops", async () => {
+test("View options: the last week's History entries start open, Expand history opens every one (a chevron still folds one), Show history off drops the timeline and its stops", async () => {
   const done = row(4, "Fix laptop load", null, [task("ct-43", "Faster boot", "open", "low")], { status: "done", done_at: Date.now() - 3_600_000 });
   const old = row(7, "Old cleanup", null, [task("ct-71", "Sweep logs", "open", "low")], { status: "done", done_at: Date.now() - 20 * 86_400_000 });
   const p = await page([...ROWS, done, old]);
@@ -349,9 +349,9 @@ test("View options: the last week's Completed entries start open, Expand complet
     // Nothing else matching, the page says completed ones are hidden and offers the option back, not Clear filters.
     setPref({ ...pref(), filters: { people: [], statuses: ["completed"], items: [], critical: false, plan: false } });
     await settle();
-    expect(c.textContent).toContain("Completed priorities are hidden");
+    expect(c.textContent).toContain("History is hidden");
     expect(c.textContent).not.toContain("Clear filters");
-    await click([...c.querySelectorAll("button")].find((b) => b.textContent === "Show completed") ?? null);
+    await click([...c.querySelectorAll("button")].find((b) => b.textContent === "Show history") ?? null);
     expect(pref()?.show_completed).toBe(true);
     expect(c.querySelector('[data-timeline-entry="pri-4"]')).not.toBeNull();
     await click(c.querySelector("[data-clear-filters]"));

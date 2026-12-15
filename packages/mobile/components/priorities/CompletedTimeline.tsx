@@ -8,7 +8,7 @@
 // and, when it left something open, a chevron; then where its items' ages end
 // its workspace's mark (when several are shown) and how many days it took,
 // then ⋯ (the owner's Restore and Hide from timeline) in its items' ⋯ column.
-// The last week's entries start open unless closed unfinished, the rest folded (View options' Expand recently completed and Expand completed,
+// The last week's entries start open unless closed unfinished, the rest folded (View options' Expand recent history and Expand history,
 // web lib/priorityTimeline startsOpen); its chevron opens whatever it left open (web
 // lib/priorityList leftoverModel: open items off the critical path), in the
 // list's own item lines (components/priorities/Items), quiet; compact draws the head alone.
@@ -37,7 +37,7 @@ export function CompletedTimeline({ timeline, models, now, own, compact, expande
   own: OwnOf;
   /** One line per priority: the head alone. */
   compact: boolean;
-  /** View options' Expand completed and Expand recently completed: which entries start open. */
+  /** View options' Expand history and Expand recent history: which entries start open. */
   expanded: { completedOpen: boolean; recentOpen: boolean };
   /** A teammate's priority is on the page: each entry shows its owner's face. */
   faces: boolean;

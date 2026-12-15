@@ -16,7 +16,7 @@ const LABEL = "text-mark font-semibold uppercase tracking-wide tabular-nums text
 const GREEN = "var(--sol-green)";
 
 /**
- * "Completed" and a bar per day for the last seven (today last). The bars
+ * "History" and a bar per day for the last seven (today last). The bars
  * show where the rows' day strips do (PriorityBlock): only in the wide
  * layout, and gone at the width where a row's strip goes.
  */
@@ -26,7 +26,7 @@ export function TimelineHeader({ timeline, layout }: { timeline: TimelineCounts;
     <div role="heading" aria-level={2} data-timeline-header className={cn(RANK_COLUMN[layout], "items-center border-b border-sol-border/60 pb-2 pt-1")}>
       <span className="flex justify-center"><Check aria-hidden className="size-3.5 text-sol-green/70" strokeWidth={2.5} /></span>
       <span className="flex min-w-0 items-center gap-2">
-        <span className="text-ui font-medium text-sol-text-muted">Completed</span>
+        <span className="text-ui font-medium text-sol-text-muted">History</span>
         {layout === "wide" && (
           <span
             data-timeline-bars

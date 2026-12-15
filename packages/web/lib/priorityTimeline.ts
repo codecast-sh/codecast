@@ -41,8 +41,8 @@ export type CompletedTimeline = TimelineCounts & {
 const DAY = 86_400_000;
 /** How long a completed priority counts as recently shipped: a week. */
 const RECENT = 7 * DAY;
-/** Whether a Completed entry starts open: every one under View options' Expand completed, the last week's under Expand
- *  recently completed, except one the person closed unfinished (its leftovers are not worth following up). */
+/** Whether a History entry starts open: every one under View options' Expand history, the last week's under Expand
+ *  recent history, except one the person closed unfinished (its leftovers are not worth following up). */
 export const startsOpen = (e: Pick<TimelineEntry, "at" | "row">, now: number, view: { completedOpen: boolean; recentOpen: boolean }): boolean =>
   view.completedOpen || (view.recentOpen && now - e.at < RECENT && !e.row.abandoned);
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
