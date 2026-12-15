@@ -168,6 +168,19 @@ export async function outboundUrlRefusal(raw: string, opts: OutboundGuardOptions
 }
 
 /**
+ * A refusal as a request may report it. DNS can change after an address is
+ * saved, and the message of a request that then fails reaches `last_error`,
+ * which the whole team reads: it must not tell them which address the name
+ * now resolves to. The save-time check keeps the address, since the admin who
+ * typed the URL is the one reading it.
+ */
+function withoutResolvedAddress(refusal: string): string {
+  return refusal
+    .replace(/ resolves to \S+ is a private address/, " resolves to a private address")
+    .replace(/ resolves to \S+ is not an address/, " resolves to something that is not an address");
+}
+
+/**
  * fetch() for an address a person typed. Checks the URL against
  * outboundUrlRefusal on every call, sends the request with redirects off, and
  * throws OutboundUrlError for a refused URL, a redirect answer or a network
@@ -176,7 +189,7 @@ export async function outboundUrlRefusal(raw: string, opts: OutboundGuardOptions
 export async function guardedRequest(raw: string, init: RequestInit = {}, opts: GuardedRequestOptions = {}): Promise<Response> {
   const doFetch = opts.fetch ?? fetch;
   const refused = await outboundUrlRefusal(raw, { resolve: opts.resolve ?? dohResolver(doFetch), policy: opts.policy });
-  if (refused) throw new OutboundUrlError(`not reachable from codecast's servers: ${refused}`);
+  if (refused) throw new OutboundUrlError(`not reachable from codecast's servers: ${withoutResolvedAddress(refused)}`);
   const host = hostOf(new URL(raw));
   let res: Response;
   try {
