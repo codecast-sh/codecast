@@ -16,7 +16,7 @@ import { PRIORITY_OBJECT_FIELDS } from "./clientSyncRegistry";
 import type { PriorDone, PriorityRow } from "@codecast/shared/contracts/priorities";
 import {
   paintArchive, paintCorrection, paintCorrectionDelete, paintDetachedMove, paintedRow, paintMerge, paintMove, paintPriorityDone, paintSessionMove,
-  paintSessionNotThis, paintSnooze, paintStatus, paintTitle, paintUndoPriorityDone, type PaintState, type PriorityMove,
+  paintSessionNotThis, paintSnooze, paintGoal, paintStatus, paintTitle, paintUndoPriorityDone, type PaintState, type PriorityMove,
 } from "../lib/priorities";
 import { lookup } from "../lib/liveEntities";
 
@@ -28,6 +28,8 @@ export type PrioritiesSliceActions = {
   snoozePriority: (shortId: string, until: number | null) => Promise<unknown>;
   archivePriority: (shortId: string, archived: boolean) => Promise<unknown>;
   renamePriorityTitle: (shortId: string, title: string) => Promise<unknown>;
+  /** Its goal (done condition) in the owner's words; empty clears it. */
+  setPriorityGoal: (shortId: string, doneWhen: string) => Promise<unknown>;
   markPriorityDone: (shortId: string) => Promise<unknown>;
   /** The undo of the person's own done (lib/priorityWrites records it): what the press replaced comes back. */
   undoPriorityDone: (shortId: string, prior: PriorDone) => Promise<unknown>;
@@ -97,6 +99,10 @@ export function createPrioritiesSlice(): PrioritiesSliceActions {
       const row = paintedRow(this, shortId);
       if (row) paintTitle(row, title);
     }) as PrioritiesSliceActions["renamePriorityTitle"],
+    setPriorityGoal: asyncAction(function (this: PaintState, shortId: string, doneWhen: string) {
+      const row = paintedRow(this, shortId);
+      if (row) paintGoal(row, doneWhen);
+    }) as PrioritiesSliceActions["setPriorityGoal"],
     markPriorityDone: asyncAction(function (this: PaintState, shortId: string) {
       const row = paintedRow(this, shortId);
       if (row) paintPriorityDone(row, Date.now());

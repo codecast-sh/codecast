@@ -1,7 +1,9 @@
 // A session-run priority's goal on the list (design doc pl-1202): one line
 // under its title, led by its own glyph (GoalGlyph), a flag, dashed with "No
 // goal yet" while none is written; cut with an ellipsis, opening the
-// priority's page, which holds the goal whole beside all its work. It never
+// priority's page, which holds the goal whole beside all its work; on its
+// owner's row with no goal, the page opens with the goal being written
+// (PriorityPage GoalSection, `?goal=edit`). It never
 // draws the session's state: the session shows among the work while it needs
 // you (lib/priorityList workModel), and its title opens it. On its owner's
 // row, hovering the line shows Discuss with orchestrator over its end (an
@@ -23,13 +25,13 @@ const discussHref = (sessionHref: string, goal: boolean) =>
   `${sessionHref}?compose=${encodeURIComponent(goal ? "About the goal: " : "Let's agree on a goal: ")}`;
 
 /** Its goal line; nothing for a priority no session runs. `session` is its own session's href, on its owner's row alone. */
-export function PriorityGoalLine({ row, session }: { row: Pick<PriorityRow, "short_id" | "session_run" | "done_when">; session?: string }) {
+export function PriorityGoalLine({ row, session }: { row: Pick<PriorityRow, "short_id" | "session_run" | "done_when" | "mine">; session?: string }) {
   if (!row.session_run) return null;
   const goal = row.done_when?.trim();
   return (
     // The hover shade is the wrapper's, as an item row's (Items ROW), so it holds while the pointer is on Discuss.
     <div data-goal className="group/item relative -mx-1.5 rounded-control hover:bg-sol-bg-alt/60">
-      <Link href={priorityHref(row.short_id)} data-goal-line={goal ? "defined" : "none"} className={cn(LINE, goal ? "text-sol-text-muted" : "text-sol-text-dim")}>
+      <Link href={!goal && row.mine ? `${priorityHref(row.short_id)}?goal=edit` : priorityHref(row.short_id)} data-goal-line={goal ? "defined" : "none"} className={cn(LINE, goal ? "text-sol-text-muted" : "text-sol-text-dim")}>
         <span className="flex h-5 w-4 shrink-0 items-center justify-center">
           <Mark id={goal ? "priority.goal" : "priority.no_goal"} labeled={!goal}><GoalGlyph defined={!!goal} className="size-3.5 text-sol-text-dim" /></Mark>
         </span>

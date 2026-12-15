@@ -135,7 +135,7 @@ test("its own session is listed among the work, its usual line and mark, only wh
   }
 }, 30_000);
 
-test("with no goal written, its line reads No goal agreed yet beside the dashed flag, and still opens its page", async () => {
+test("with no goal written, its line reads No goal agreed yet beside the dashed flag, and opens its owner's page writing the goal", async () => {
   const rows = [row(4, "Calibrate priorities", 1, [task("ct-401", "Flow for feedback", "open", "high")], { session_run: true, session_id: SESSION })];
   const page = await mount(<PrioritiesView rows={rows as any} history={HISTORY as any} layout="wide" />);
   try {
@@ -143,7 +143,7 @@ test("with no goal written, its line reads No goal agreed yet beside the dashed 
     expect(goal.getAttribute("data-goal-line")).toBe("none");
     expect(goal.textContent).toBe("No goal agreed yet");
     expect(goal.querySelector('[data-mark="priority.no_goal"] [data-goal-glyph="none"]')!.getAttribute("stroke-dasharray")).toBeTruthy();
-    expect(goal.getAttribute("href")).toBe("/priorities/pri-4");
+    expect(goal.getAttribute("href")).toBe("/priorities/pri-4?goal=edit");
   } finally {
     await page.unmount();
   }
@@ -156,7 +156,7 @@ test("before a goal is agreed, a row whose only item is its own sleeping session
     const b = block(page.container, "pri-5");
     const goal = b.querySelector("[data-goal-line]") as HTMLAnchorElement;
     expect(goal.textContent).toBe("No goal agreed yet");
-    expect(goal.getAttribute("href")).toBe("/priorities/pri-5");
+    expect(goal.getAttribute("href")).toBe("/priorities/pri-5?goal=edit");
     expect(b.querySelector("[data-items-empty]")).toBeNull();
   } finally {
     await page.unmount();

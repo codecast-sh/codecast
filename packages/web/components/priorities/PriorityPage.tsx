@@ -13,7 +13,7 @@
 // share popover from under it); the title has the line below to itself. The
 // owner's controls are the list's (components/priorities/controls): ⋯, each
 // session's ⋯, and a delete on each correction.
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, ArrowLeft, SquarePen, Target, X } from "lucide-react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
@@ -42,6 +42,9 @@ import { OwnerFace } from "./PriorityRef";
 import { PriorityMenu } from "./controls";
 import { openPrioritySession } from "../../lib/openPrioritySession";
 import { usePriorityWrites } from "../../hooks/usePriorities";
+import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { AutoTextarea } from "../goals/goalFields";
+import { cn } from "../../lib/utils";
 
 const api = _api as any;
 
@@ -140,8 +143,14 @@ function PriorityBody({ row }: { row: PriorityView }) {
         </div>
       </header>
 
-      {/* Its goal whole, condition by condition (the list's goal line holds one line of it); "No goal agreed yet" while none is written. */}
-      {row.session_run && <GoalSection goal={row.done_when} />}
+      {/* Its goal whole, condition by condition (the list's goal line holds one line of it); "No goal agreed yet" while none is written. Its owner writes it here. */}
+      {row.session_run && (
+        <GoalSection
+          goal={row.done_when}
+          onSave={row.mine ? (next) => writes.setGoal(row.short_id, next) : undefined}
+          start={row.mine && params?.get("goal") === "edit"}
+        />
+      )}
 
       <section data-ten-days className="mt-4">
         <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={Math.max(1, ...model.counts)} pending={!history} page />
@@ -185,29 +194,82 @@ function PriorityBody({ row }: { row: PriorityView }) {
   );
 }
 
-/** The goal: its conditions as a quiet list under a small heading, or "No goal agreed yet" beside the dashed flag. */
-function GoalSection({ goal }: { goal: string | undefined }) {
+/**
+ * The goal: its conditions as a quiet list under a small heading, or "No goal
+ * agreed yet" beside the dashed flag. Its owner (`onSave`) presses the goal or
+ * the heading to write it in place: leaving the box or ⌘Enter keeps it,
+ * Escape puts it back; `start` opens it already writing (the list's "No goal
+ * agreed yet" lands here with `?goal=edit`).
+ */
+function GoalSection({ goal, onSave, start = false }: { goal: string | undefined; onSave?: (next: string) => void; start?: boolean }) {
+  const [editing, setEditing] = useState(start && !!onSave);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const cancelled = useRef(false);
+  useWatchEffect(() => { const el = box.current; if (editing && el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, [editing]);
   const parts = goal?.trim() ? goalParts(goal) : [];
+  const edit = onSave ? () => setEditing(true) : undefined;
+  const close = () => {
+    const next = box.current?.value.trim() ?? "";
+    if (!cancelled.current && next !== (goal?.trim() ?? "")) onSave?.(next);
+    cancelled.current = false;
+    setEditing(false);
+  };
+  let body;
+  if (editing) {
+    body = (
+      <AutoTextarea
+        ref={box}
+        data-goal-input
+        defaultValue={goal ?? ""}
+        placeholder="When is this priority done? One condition per line."
+        aria-label="Goal"
+        maxLength={500}
+        onBlur={close}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancelled.current = true; box.current?.blur(); }
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); box.current?.blur(); }
+        }}
+        className="-mx-2 -my-1 max-w-[calc(72ch+1rem)] rounded-md px-2 py-1 text-ui leading-5 text-sol-text ring-1 ring-sol-border/60"
+        style={{ width: "calc(100% + 1rem)" }}
+      />
+    );
+  } else if (parts.length === 0) {
+    body = <p data-goal-empty className="text-ui text-sol-text-dim">No goal agreed yet</p>;
+  } else if (parts.length === 1) {
+    body = <p data-goal-part className="max-w-[72ch] whitespace-pre-wrap break-words text-ui leading-5 text-sol-text-muted">{parts[0]}</p>;
+  } else {
+    body = (
+      <ul className="max-w-[72ch] space-y-1">
+        {parts.map((p, i) => (
+          <li key={i} data-goal-part className="flex gap-2 text-ui leading-5 text-sol-text-muted">
+            <span aria-hidden className="mt-2 h-[4px] w-[4px] shrink-0 rounded-full bg-sol-text-dim opacity-70" />
+            <span className="min-w-0 break-words">{p}</span>
+          </li>
+        ))}
+      </ul>
+    );
+  }
   return (
     <section data-priority-goal={parts.length ? "defined" : "none"} className="mt-4">
-      <h2 className={HEAD}>
+      <h2 className={cn(HEAD, edit && !editing && "cursor-text")} onClick={editing ? undefined : edit}>
         <Mark id={parts.length ? "priority.goal" : "priority.no_goal"} quiet><GoalGlyph defined={parts.length > 0} className="size-3 self-center" /></Mark>
         Goal
       </h2>
-      {parts.length === 0 ? (
-        <p data-goal-empty className="text-ui text-sol-text-dim">No goal agreed yet</p>
-      ) : parts.length === 1 ? (
-        <p data-goal-part className="max-w-[72ch] whitespace-pre-wrap break-words text-ui leading-5 text-sol-text-muted">{parts[0]}</p>
-      ) : (
-        <ul className="max-w-[72ch] space-y-1">
-          {parts.map((p, i) => (
-            <li key={i} data-goal-part className="flex gap-2 text-ui leading-5 text-sol-text-muted">
-              <span aria-hidden className="mt-2 h-[4px] w-[4px] shrink-0 rounded-full bg-sol-text-dim opacity-70" />
-              <span className="min-w-0 break-words">{p}</span>
-            </li>
-          ))}
-        </ul>
-      )}
+      {edit && !editing ? (
+        // The owner's goal is pressed to write it, as the Goals document's fields are (goals/goalFields WordsInPlace).
+        <div
+          role="button"
+          tabIndex={0}
+          data-goal-edit
+          aria-label={parts.length ? "Edit the goal" : "Write the goal"}
+          title={parts.length ? "Edit the goal" : "Write the goal"}
+          onClick={edit}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); edit(); } }}
+          className="-mx-2 -my-1 cursor-text rounded-md px-2 py-1 outline-none transition-colors hover:bg-sol-bg-highlight/40 focus-visible:bg-sol-bg-highlight/40"
+        >
+          {body}
+        </div>
+      ) : body}
     </section>
   );
 }

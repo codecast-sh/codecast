@@ -296,6 +296,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   snoozePriority: PRIORITY,
   archivePriority: never("priority control: Hide records its own Undo on its receipt (components/priorities/controls hideFromTimeline)"),
   renamePriorityTitle: PRIORITY,
+  setPriorityGoal: PRIORITY,
   markPriorityDone: PRIORITY_DONE,
   undoPriorityDone: PRIORITY_DONE,
   movePrioritySession: PRIORITY,

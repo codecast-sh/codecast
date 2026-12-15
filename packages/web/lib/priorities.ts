@@ -225,6 +225,11 @@ export function paintTitle(row: PriorityRow, title: string): void {
   if (next) row.title = next;
 }
 
+/** The owner writes its goal; empty clears it (the server keeps 500 characters). */
+export function paintGoal(row: PriorityRow, doneWhen: string): void {
+  row.done_when = doneWhen.trim().slice(0, 500) || undefined;
+}
+
 /** The person marks a priority done, or closes it unfinished (`abandon`, an ✕ in the timeline): it leaves the ranking and the pass keeps it done. */
 export function paintPriorityDone(row: PriorityRow, now: number, abandon = false): void {
   row.done_at = row.status === "done" ? row.done_at ?? now : now;
@@ -436,6 +441,8 @@ export type PriorityWrites = {
   archive: (shortId: string, archived: boolean) => void;
   /** The person's title for one of their priorities: the pass keeps it. */
   renamePriority: (shortId: string, title: string) => void;
+  /** Its goal (done condition), written on its page; empty clears it. */
+  setGoal: (shortId: string, doneWhen: string) => void;
   markDone: (shortId: string) => void;
   /** The undo of the person's own done: the priority back at its prior status and place. */
   undoDone: (shortId: string, prior: PriorDone) => void;

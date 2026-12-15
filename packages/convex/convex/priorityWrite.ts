@@ -68,6 +68,24 @@ export async function doRetitle(ctx: Ctx, viewer: Id<"users">, shortId: string, 
   return echo(ctx, viewer, p._id);
 }
 
+/** The longest done condition kept. */
+const DONE_WHEN_MAX = 500;
+
+/** Writes a priority's goal (its done condition), trimmed and cut to length; empty clears it. Returns what it stored. */
+export async function writeGoal(ctx: Ctx, p: Priority, raw: string): Promise<string | undefined> {
+  const done_when = raw.trim().slice(0, DONE_WHEN_MAX) || undefined;
+  if (done_when !== p.done_when) await ctx.db.patch(p._id, { done_when, updated_at: Date.now() });
+  return done_when;
+}
+
+/** The person writes their priority's goal on its page, as `cast priorities set --done-when` does. */
+export async function doSetGoal(ctx: Ctx, viewer: Id<"users">, shortId: string, raw: string): Promise<Result<PriorityRow>> {
+  const p = await owned(ctx, viewer, shortId);
+  if ("error" in p) return p;
+  await writeGoal(ctx, p, raw);
+  return echo(ctx, viewer, p._id);
+}
+
 /** Leaving the ranking ends both places, the person's and the pass's. */
 const UNRANKED = { person_pos: undefined, ai_rank: undefined };
 
