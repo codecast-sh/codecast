@@ -50,7 +50,7 @@ import { identityFieldsOf } from "./lib/sessionIdentityFields";
 import { clearPushTokenIfCurrent, reportPushFailures } from "./pushReceipts";
 import { sessionLabel } from "./lib/sessionLabel";
 import { projectNameOf, pushesStrippedFor, stripPushContent, type PushContent } from "./lib/pushPrivacy";
-import { expoPushHeaders, pushRelayConfig, pushRelayHeaders } from "./lib/pushRelay";
+import { PUSH_RELAY_STAMP_RESERVE_BYTES, expoPushHeaders, pushRelayConfig, pushRelayHeaders } from "./lib/pushRelay";
 import { buildExpoPushMessage, EXPO_PUSH_MESSAGE_MAX_BYTES, serializeExpoPushMessage, utf8ByteLength } from "./lib/expoPushMessage";
 
 export const sendPushNotification = internalAction({
@@ -96,8 +96,9 @@ export const sendPushNotification = internalAction({
     const content: PushContent = privacy.strip ? stripped! : { title: args.title, subtitle: args.subtitle, body: args.body, data: relay ? stripped!.data : args.data };
     const message = buildExpoPushMessage(args, content);
     const wire = serializeExpoPushMessage(message);
-    if (utf8ByteLength(wire) > EXPO_PUSH_MESSAGE_MAX_BYTES) {
-      throw new Error(`Refusing an Expo push message over ${EXPO_PUSH_MESSAGE_MAX_BYTES} UTF-8 bytes`);
+    const wireLimit = EXPO_PUSH_MESSAGE_MAX_BYTES - (relay ? PUSH_RELAY_STAMP_RESERVE_BYTES : 0);
+    if (utf8ByteLength(wire) > wireLimit) {
+      throw new Error(`Refusing an Expo push message over ${wireLimit} UTF-8 bytes`);
     }
 
     try {

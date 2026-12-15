@@ -23,6 +23,8 @@ import {
   parseRelayLiveActivity,
   parseRelayMessages,
   parseRelayReceiptIds,
+  stampRelayLiveActivity,
+  stampRelayMessages,
 } from "./pushRelay";
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -126,7 +128,10 @@ export const pushRelaySend = httpAction(async (ctx, request) => {
   if (read instanceof Response) return read;
   const parsed = parseRelayMessages(read.body);
   if ("error" in parsed) return json(400, { error: parsed.error });
-  const n = parsed.messages.length;
+  const stamped = stampRelayMessages(parsed.messages, String(who.user_id));
+  if ("error" in stamped) return json(400, { error: stamped.error });
+  const messages = stamped.messages;
+  const n = messages.length;
   const limited = await spend(ctx, [
     { key: `push-relay-min:${who.user_id}`, n, ...PUSH_RELAY_LIMITS.messages_per_minute },
     { key: `push-relay-hour:${who.user_id}`, n, ...PUSH_RELAY_LIMITS.messages_per_hour },
@@ -134,14 +139,6 @@ export const pushRelaySend = httpAction(async (ctx, request) => {
     { key: "push-relay-global-hour", n, ...PUSH_RELAY_LIMITS.global_messages_per_hour },
   ]);
   if (limited) return limited;
-  const messages = parsed.messages.map((message) => ({
-    ...message,
-    data: {
-      ...((message.data ?? {}) as Record<string, unknown>),
-      codecast_relay: "codecast.sh",
-      codecast_relay_account: String(who.user_id),
-    },
-  }));
   return await forward(
     () => fetch("https://exp.host/--/api/v2/push/send", expoRequest(messages)),
     async (payload) => {
@@ -158,6 +155,11 @@ export const pushRelayLiveActivity = httpAction(async (ctx, request) => {
   if (read instanceof Response) return read;
   const parsed = parseRelayLiveActivity(read.body);
   if ("error" in parsed) return json(400, { error: parsed.error });
+  // The caller cannot choose an APNs destination. Custom top-level keys carry
+  // the same provenance as an ordinary relayed push without changing content-state.
+  const stamped = stampRelayLiveActivity(parsed.request.payload, String(who.user_id));
+  if ("error" in stamped) return json(400, { error: stamped.error });
+  const payload = stamped.payload;
   const limited = await spend(ctx, [
     { key: `live-activity-relay-min:${who.user_id}`, n: 1, ...LIVE_ACTIVITY_RELAY_LIMITS.updates_per_minute },
     { key: `live-activity-relay-hour:${who.user_id}`, n: 1, ...LIVE_ACTIVITY_RELAY_LIMITS.updates_per_hour },
@@ -166,13 +168,6 @@ export const pushRelayLiveActivity = httpAction(async (ctx, request) => {
   ], "Too many Live Activity updates");
   if (limited) return limited;
 
-  // The caller cannot choose an APNs destination. Custom top-level keys carry
-  // the same provenance as an ordinary relayed push without changing content-state.
-  const payload = {
-    ...parsed.request.payload,
-    codecast_relay: "codecast.sh",
-    codecast_relay_account: String(who.user_id),
-  };
   let result: ApnsSendResult;
   try {
     result = await sendApns(ctx, {

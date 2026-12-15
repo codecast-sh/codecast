@@ -44,7 +44,7 @@ const RELAY_TOKEN = "s".repeat(64);
 // Built at runtime: push protection reads credential-shaped literals.
 const EXPO_TOKEN = ["expo", "access", "x".repeat(24)].join("-");
 const PUSH_TOKEN = "ExponentPushToken[abcDEF123]";
-const ENV_KEYS = ["EXPO_ACCESS_TOKEN", "PUSH_RELAY_URL", "PUSH_RELAY_TOKEN", "PUSH_RELAY_FULL_CONTENT", "APNS_KEY_ID", "APNS_TEAM_ID", "APNS_AUTH_KEY"];
+const ENV_KEYS = ["EXPO_ACCESS_TOKEN", "PUSH_RELAY_URL", "PUSH_RELAY_TOKEN", "PUSH_RELAY_FULL_CONTENT", "PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT", "APNS_KEY_ID", "APNS_TEAM_ID", "APNS_AUTH_KEY"];
 
 const realFetch = globalThis.fetch;
 let savedEnv: Record<string, string | undefined> = {};
@@ -217,6 +217,29 @@ describe("the relay route", () => {
       }
     }
     expect(sent).toHaveLength(0);
+  });
+
+  test("checks the 4096-byte limit on the stamped message and spends nothing when it is over", async () => {
+    const sent = captureFetch();
+    const { t, user, relay } = await setup();
+    const bytes = (m: unknown) => new TextEncoder().encode(JSON.stringify(m)).length;
+    const stampedBytes = (m: any) => bytes({ ...m, data: { ...m.data, codecast_relay: "codecast.sh", codecast_relay_account: String(user) } });
+    // Fits as sent (4096 bytes), over the limit once the relay adds its stamp.
+    let body = "€".repeat(1200);
+    while (bytes(push({ body })) < 4096) body += "x";
+    const fits = push({ body: body.slice(0, body.length - 1) });
+    const over = push({ body });
+    expect(bytes(over)).toBe(4096);
+    expect(stampedBytes(over)).toBeGreaterThan(4096);
+    expect(parseRelayMessages({ messages: [over] })).toHaveProperty("messages");
+    const res = await relay(PUSH_RELAY_SEND_PATH, { messages: [over] });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as any).error).toContain("4096");
+    expect(sent).toHaveLength(0);
+    expect(await t.run((ctx) => ctx.db.query("ip_rate_limits").collect())).toHaveLength(0);
+    // A message whose stamped form fits still goes through.
+    while (stampedBytes(fits) > 4096) fits.body = fits.body.slice(0, -1);
+    expect((await relay(PUSH_RELAY_SEND_PATH, { messages: [fits] })).status).toBe(200);
   });
 
   test("forwards the batch to Expo with codecast.sh's access token and returns Expo's tickets", async () => {

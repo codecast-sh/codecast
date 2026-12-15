@@ -40,8 +40,10 @@ export const PUSH_RELAY_LIVE_ACTIVITY_PATH = "/cli/push-relay/live-activity";
 /** Expo's own cap on messages per send request and ids per receipts request. */
 export const PUSH_RELAY_MAX_MESSAGES = 100;
 export const PUSH_RELAY_MAX_RECEIPT_IDS = 1000;
-/** A push payload past this does not fit APNs's 4 KB anyway. */
+/** A push payload past this does not fit APNs's 4 KB anyway. Checked on the stamped message. */
 export const PUSH_RELAY_MAX_MESSAGE_BYTES = 4096;
+/** Room a sender leaves for the relay's account stamp (a 32-char id plus keys). */
+export const PUSH_RELAY_STAMP_RESERVE_BYTES = 256;
 /** The whole request body: a full batch of full messages, plus the JSON around it. */
 export const PUSH_RELAY_MAX_BODY_BYTES = PUSH_RELAY_MAX_MESSAGES * PUSH_RELAY_MAX_MESSAGE_BYTES + 4096;
 
@@ -159,9 +161,6 @@ export function parseRelayMessages(body: unknown): { messages: Record<string, un
       if (!rule) return { error: `messages[${i}].${key} is not accepted` };
       if (!rule(value)) return { error: `messages[${i}].${key} is not valid` };
     }
-    if (new TextEncoder().encode(JSON.stringify(m)).length > PUSH_RELAY_MAX_MESSAGE_BYTES) {
-      return { error: `messages[${i}] is over ${PUSH_RELAY_MAX_MESSAGE_BYTES} bytes` };
-    }
   }
   return { messages: messages as Record<string, unknown>[] };
 }
@@ -253,10 +252,35 @@ export const LIVE_ACTIVITY_RELAY_LIMITS = {
 } as const;
 
 export const LIVE_ACTIVITY_RELAY_MAX_BODY_BYTES = 8192;
-// APNs caps the payload at 4 KB. Reserve 512 bytes for the relay account stamp.
-export const LIVE_ACTIVITY_RELAY_MAX_PAYLOAD_BYTES = 3584;
+// What the sender shrinks to: headroom under APNs's 4 KB for the relay's account stamp.
+export const LIVE_ACTIVITY_RELAY_SENDER_TARGET_BYTES = 3584;
 
 const jsonBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+
+/** The two keys the relay adds so a relayed push shows where it came from. */
+const relayStamp = (account: string) => ({ codecast_relay: "codecast.sh", codecast_relay_account: account });
+
+/** Messages as they leave the relay, or what is over the 4 KB limit. */
+export function stampRelayMessages(
+  messages: Record<string, unknown>[],
+  account: string,
+): { messages: Record<string, unknown>[] } | { error: string } {
+  const stamped = messages.map((message) => ({
+    ...message,
+    data: { ...((message.data ?? {}) as Record<string, unknown>), ...relayStamp(account) },
+  }));
+  for (const [i, m] of stamped.entries()) {
+    if (jsonBytes(m) > PUSH_RELAY_MAX_MESSAGE_BYTES) return { error: `messages[${i}] is over ${PUSH_RELAY_MAX_MESSAGE_BYTES} bytes` };
+  }
+  return { messages: stamped };
+}
+
+/** A Live Activity payload as it leaves the relay, or that it is over APNs's 4 KB. */
+export function stampRelayLiveActivity<P extends object>(payload: P, account: string): { payload: P & ReturnType<typeof relayStamp> } | { error: string } {
+  const stamped = { ...payload, ...relayStamp(account) };
+  if (jsonBytes(stamped) > PUSH_RELAY_MAX_MESSAGE_BYTES) return { error: "payload is too large" };
+  return { payload: stamped };
+}
 
 /** The payload as the relay accepts it. Long or multi-byte strings can pass its
  *  byte cap, so rows give up their detail first, then leave from the bottom
@@ -265,7 +289,7 @@ export function buildRelayLiveActivityPayload(args: LiveActivityPushArgs): { aps
   let state = args.content_state;
   for (;;) {
     const payload = buildLiveActivityPayload({ ...args, content_state: state });
-    if (jsonBytes(payload) <= LIVE_ACTIVITY_RELAY_MAX_PAYLOAD_BYTES) return payload;
+    if (jsonBytes(payload) <= LIVE_ACTIVITY_RELAY_SENDER_TARGET_BYTES) return payload;
     if (state.sessions.some((session) => session.detail !== undefined)) {
       state = { ...state, sessions: state.sessions.map(({ detail: _detail, ...session }) => session) };
     } else if (state.sessions.length > 1) {
@@ -382,7 +406,6 @@ export function parseRelayLiveActivity(body: unknown, now = Date.now()): { reque
     if (!isInt(aps["dismissal-date"], aps.timestamp as number, nowSeconds + LIVE_ACTIVITY_MAX_APNS_DELAY_S)) return { error: "payload.aps.dismissal-date is not valid" };
   }
 
-  if (jsonBytes(payload) > LIVE_ACTIVITY_RELAY_MAX_PAYLOAD_BYTES) return { error: "payload is too large" };
   return { request: request as unknown as LiveActivityRelayRequest };
 }
 

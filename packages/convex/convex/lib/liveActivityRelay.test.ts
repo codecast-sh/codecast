@@ -22,6 +22,7 @@ import {
   PUSH_RELAY_LIMITS,
   buildRelayLiveActivityPayload,
   parseRelayLiveActivity,
+  stampRelayLiveActivity,
   type LiveActivityRelayRequest,
 } from "./pushRelay";
 import { registerPushRelayRoutes } from "./pushRelayRoutes";
@@ -34,7 +35,7 @@ const modules = { ...allModules, "./http.ts": async () => ({ default: router }) 
 const ACCOUNT_TOKEN = "r".repeat(64);
 const RELAY_TOKEN = "s".repeat(64);
 const NOW = 1_800_000_000_000;
-const ENV_KEYS = ["PUSH_RELAY_URL", "PUSH_RELAY_TOKEN", "PUSH_RELAY_FULL_CONTENT", "APNS_KEY_ID", "APNS_TEAM_ID", "APNS_AUTH_KEY", "APNS_ENV"];
+const ENV_KEYS = ["PUSH_RELAY_URL", "PUSH_RELAY_TOKEN", "PUSH_RELAY_FULL_CONTENT", "PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT", "APNS_KEY_ID", "APNS_TEAM_ID", "APNS_AUTH_KEY", "APNS_ENV"];
 
 let pem: string;
 beforeAll(async () => {
@@ -262,6 +263,23 @@ describe("Live Activity relay input", () => {
         }
       }
     }
+  });
+
+  test("the 4096-byte limit applies to the stamped payload", () => {
+    const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+    const base = wire().payload;
+    // Exactly 4096 bytes as built: it fits until the relay's stamp goes on.
+    const pad = (n: number) => ({ ...base, pad: "x".repeat(n) });
+    let n = 0;
+    while (bytes(pad(n)) < 4096) n++;
+    expect(bytes(pad(n))).toBe(4096);
+    expect(stampRelayLiveActivity(pad(n), "acct")).toEqual({ error: "payload is too large" });
+    const stamped = stampRelayLiveActivity(pad(n - 100), "acct") as { payload: Record<string, unknown> };
+    expect(stamped.payload).toMatchObject({ codecast_relay: "codecast.sh", codecast_relay_account: "acct" });
+    expect(bytes(stamped.payload)).toBeLessThanOrEqual(4096);
+    // The sender's own target leaves room for a real account id's stamp.
+    const sized = buildRelayLiveActivityPayload({ event: "update", content_state: contentState(), urgent: false, now: NOW });
+    expect(stampRelayLiveActivity(sized, "k".repeat(32))).toHaveProperty("payload");
   });
 
   test("stripped multi-session detail does not repeat the project", () => {
