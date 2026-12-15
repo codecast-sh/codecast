@@ -15,7 +15,8 @@ const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http:
 const restore = replaceGlobals({ window: dom.window, document: dom.window.document, navigator: dom.window.navigator, HTMLElement: dom.window.HTMLElement, HTMLInputElement: dom.window.HTMLInputElement, Element: dom.window.Element, MutationObserver: dom.window.MutationObserver, Node: dom.window.Node, NodeFilter: dom.window.NodeFilter, CustomEvent: dom.window.CustomEvent, getComputedStyle: dom.window.getComputedStyle.bind(dom.window), localStorage: dom.window.localStorage, sessionStorage: dom.window.sessionStorage, IS_REACT_ACT_ENVIRONMENT: true });
 
 const now = Date.now();
-const device = { device_id: "mac", label: "Mac", is_remote: false, online: true, auto_switch: false, auto_continue: false, ask_first: false, profiles: [] };
+const baseDevice = { device_id: "mac", label: "Mac", is_remote: false, online: true, auto_switch: false, auto_continue: false, ask_first: false, profiles: [] as any[] };
+let device: any = baseDevice;
 const realRecovery = { ...(await import("../../hooks/useLimitRecovery")) };
 mock.module("../../hooks/useLimitRecovery", () => ({
   ...realRecovery,
@@ -23,6 +24,7 @@ mock.module("../../hooks/useLimitRecovery", () => ({
 }));
 
 const { createRoot } = await import("react-dom/client");
+const { formatResetPhrase, parseLimitResetAt } = await import("../../lib/limitReset");
 const { LimitParkCard } = await import("../LimitParkCard");
 
 const mutations: Array<{ name: string; args: any }> = [];
@@ -59,4 +61,71 @@ test("a parked card with recovery off offers the mode picker and writes the pers
   await act(async () => { option!.click(); });
   expect(mutations.at(-1)).toEqual({ name: "accountSwitch:setRecoveryMode", args: { mode: "resume" } });
   await act(() => root.unmount());
+});
+
+// ct-111478: a park no other account or model can take. Every saved account
+// is spent, so the card must either say the session resumes by itself (and
+// when) or offer the one press that makes it so; the mode picker and the
+// Accounts link alone leave the person with nothing that moves the work.
+const PARK = "You've hit your weekly limit · resets 7am (UTC)";
+const spentWeek = { fetched_at: now - 60_000, weekly: { percent: 100, resets_at: now + 3 * 3_600_000 } };
+const allSpent = [
+  { name: "work", email: "work@x.com", usage: spentWeek },
+  { name: "home", email: "home@x.com", usage: spentWeek },
+];
+
+async function mountPark() {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(() => root.render(
+    <ConvexProvider client={client}><MemoryRouter>
+      <LimitParkCard message={PARK} timestamp={now - 60_000} conversationId="c1" live />
+    </MemoryRouter></ConvexProvider>,
+  ));
+  return { host, unmount: () => act(() => root.unmount()) };
+}
+
+test("every account spent, ask-first mode: the card says it resumes by itself at the reset, not that a proposal is coming", async () => {
+  device = { ...baseDevice, ask_first: true, active_email: "work@x.com", profiles: allSpent };
+  const { host, unmount } = await mountPark();
+  const text = host.textContent ?? "";
+  expect(text).not.toContain("nothing has been proposed yet");
+  expect(text).toMatch(/resumes?\b[^.]*\b(by itself|on its own)/i);
+  // The reset time is stated in the "what next" line too, not only in the header.
+  // ("in 6h 31m, at 7:00 AM": either half will do.)
+  const phrase = formatResetPhrase(parseLimitResetAt(PARK, now - 60_000)!, now);
+  const afterHeader = text.slice(text.indexOf(phrase) + phrase.length);
+  expect(phrase.split(", ").some((part) => afterHeader.includes(part.replace(/^at /, "")))).toBe(true);
+  await unmount();
+  device = baseDevice;
+});
+
+test("every account spent, recovery off: one press on \"Resume at reset\" sets the person's mode to resume", async () => {
+  device = { ...baseDevice, active_email: "work@x.com", profiles: allSpent };
+  const { host, unmount } = await mountPark();
+  const resume = [...host.querySelectorAll("button")].find((b) => /resume at reset/i.test(b.textContent ?? ""));
+  expect(resume).toBeDefined();
+  mutations.length = 0;
+  await act(async () => { resume!.click(); });
+  expect(mutations.at(-1)).toEqual({ name: "accountSwitch:setRecoveryMode", args: { mode: "resume" } });
+  await unmount();
+  device = baseDevice;
+});
+
+test("an account with room on an offline machine: the card names it and says the machine is offline", async () => {
+  device = {
+    ...baseDevice,
+    online: false,
+    ask_first: true,
+    active_email: "work@x.com",
+    profiles: [allSpent[0], { name: "spare", email: "spare@x.com", usage: { fetched_at: now - 60_000, weekly: { percent: 20, resets_at: now + 86_400_000 } } }],
+  };
+  const { host, unmount } = await mountPark();
+  const text = host.textContent ?? "";
+  expect(text).toContain("spare");
+  expect(text).toMatch(/offline/i);
+  expect(text).not.toContain("nothing has been proposed yet");
+  await unmount();
+  device = baseDevice;
 });
