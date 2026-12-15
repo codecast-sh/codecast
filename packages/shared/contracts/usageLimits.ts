@@ -280,15 +280,22 @@ export function fallbackProfiles<
     reserved_for?: string | null;
   },
 >(profiles: readonly P[], activeEmail: string | undefined, now: number, models?: readonly string[]): P[] {
-  // A dead saved login is still a target when a minted setup-token is live:
-  // the switch lands sessions on the token and never touches the login. An
-  // account whose organization refuses subscription access takes neither.
-  const reachable = (p: P) =>
-    !p.access_refused_at && (!p.login_expired_at || (!!p.setup_token && p.setup_token.expires_at > now));
   return rankByHeadroom(
-    profiles.filter((p) => p.email && p.email !== activeEmail && !p.reserved_for && reachable(p) && !isUsageExhausted(p.usage, now, models)),
+    profiles.filter((p) => p.email && p.email !== activeEmail && canCarrySessions(p, now) && !isUsageExhausted(p.usage, now, models)),
     now,
   );
+}
+
+/** Whether the machine may put sessions on a profile at all, spent or not:
+ *  it is not kept for one job, and it can sign in. A dead saved login still
+ *  can when a minted setup-token is live, since sessions land on the token and
+ *  never touch the login; an account whose organization refuses subscription
+ *  access takes neither. */
+export function canCarrySessions(
+  p: { login_expired_at?: number | null; access_refused_at?: number | null; setup_token?: { expires_at: number } | null; reserved_for?: string | null },
+  now: number,
+): boolean {
+  return !p.reserved_for && !p.access_refused_at && (!p.login_expired_at || (!!p.setup_token && p.setup_token.expires_at > now));
 }
 
 // ---------------------------------------------------------------------------
@@ -711,10 +718,11 @@ export function chooseLaunchAccount(input: LaunchChoiceInput): LaunchChoice {
   if (best) {
     return { kind: "move", to: best.name, note: `"${natural.name}" is at its limit ${until(spentUntil)}; launching on "${best.name}", which has room` };
   }
-  // Every account is spent: the one that frees up first. An unknown reset
-  // sorts last, so a known one always wins over a guess.
+  // Every account is spent: the one that frees up first, among those the
+  // machine may use (canCarrySessions, as for a move). An unknown reset sorts
+  // last, so a known one always wins over a guess.
   const ranked = [natural, ...others.filter((o) => o.name !== natural.name)]
-    .filter((o) => !o.access_refused_at)
+    .filter((o) => canCarrySessions(o, now))
     .map((o) => ({ o, at: usableAgainAt(o.usage, now) }))
     .sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
   const first = ranked[0] ?? { o: natural, at: spentUntil };
