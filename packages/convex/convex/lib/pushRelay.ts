@@ -423,7 +423,10 @@ export async function sendLiveActivityThroughRelay(
   request: LiveActivityRelayRequest,
 ): Promise<{ ok: boolean; status: number; reason?: string; retryAfterMs?: number; final?: boolean }> {
   try {
-    const res = await fetch(relay.liveActivityUrl, { method: "POST", headers: pushRelayHeaders(relay), body: JSON.stringify(request), signal: AbortSignal.timeout(LIVE_ACTIVITY_RELAY_TIMEOUT_MS) });
+    // A start is not idempotent: cutting off one the relay delivered would be
+    // retried into a second activity. Updates and ends can be repeated.
+    const signal = request.payload.aps.event === "start" ? undefined : AbortSignal.timeout(LIVE_ACTIVITY_RELAY_TIMEOUT_MS);
+    const res = await fetch(relay.liveActivityUrl, { method: "POST", headers: pushRelayHeaders(relay), body: JSON.stringify(request), signal });
     const body: unknown = await res.json().catch(() => null);
     const result = body && typeof body === "object" ? (body as Record<string, unknown>) : null;
     const reason = typeof result?.reason === "string" ? result.reason : typeof result?.error === "string" ? result.error : undefined;

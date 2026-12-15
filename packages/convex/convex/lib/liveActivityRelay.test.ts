@@ -283,15 +283,18 @@ describe("Live Activity relay input", () => {
     expect(stampRelayLiveActivity(sized, "k".repeat(32))).toHaveProperty("payload");
   });
 
-  test("a hung relay is cut off by a timeout, as an unreachable relay", async () => {
+  test("a hung relay is cut off for an end, never for a start", async () => {
     let signal: AbortSignal | undefined;
     globalThis.fetch = (async (_url: any, init: any) => {
       signal = init.signal;
       throw new DOMException("timed out", "TimeoutError");
     }) as any;
     const relay = { sendUrl: "", receiptsUrl: "", liveActivityUrl: "https://r.test/la", token: RELAY_TOKEN, fullContent: false, liveActivityFullContent: false };
-    expect(await sendLiveActivityThroughRelay(relay, wire())).toMatchObject({ ok: false, status: 0 });
+    expect(await sendLiveActivityThroughRelay(relay, wire("end"))).toMatchObject({ ok: false, status: 0 });
     expect(signal).toBeInstanceOf(AbortSignal);
+    // A start is never cut off: it may already have been delivered.
+    expect(await sendLiveActivityThroughRelay(relay, wire("start"))).toMatchObject({ ok: false, status: 0 });
+    expect(signal).toBeUndefined();
   });
 
   test("stripped multi-session detail does not repeat the project", () => {
