@@ -89,6 +89,8 @@ export const isOpen = (row: CompletionRow): boolean => row.status === "active" &
 export function statusOf(row: CompletionRow): StatusFacet | null {
   if (row.status === "merged") return null;
   if (isCompleted(row)) return "completed";
+  // Evaluating is still open work: the Active filter keeps it.
+  if (row.status === "evaluating") return "active";
   return row.status === "done" ? "completed" : row.status;
 }
 

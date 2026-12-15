@@ -22,9 +22,9 @@ import { accessStampFromDoc, authorizedFor, heldKeysFor, parseWorkspaceKey } fro
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
 import { FEATURE, featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 import { hasOkRun, runBlocker } from "./priorityPassRun";
-import { MILESTONES_GONE, type PriorityDetail, type PriorityHistory, type PriorityList, type PriorityPinLine } from "@codecast/shared/contracts/priorities";
+import { GOAL_BRIEF_MAX, MILESTONES_GONE, type PriorityDetail, type PriorityHistory, type PriorityList, type PriorityPinLine } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
-import { type Priority, type Result, cliWorkspace, criticalCounts, isOwner, listFor, owned, showFor, tokenUser } from "./priorityRead";
+import { OPEN_STATUSES, type Priority, type Result, cliWorkspace, criticalCounts, isOwner, listFor, owned, showFor, tokenUser } from "./priorityRead";
 import { positionOf } from "./lib/priorityGroup";
 import { historyFor } from "./priorityHistory";
 import { cursorState } from "./priorityPassInputs";
@@ -34,11 +34,11 @@ import { doPass, takersOf, type PriorityTakers } from "./priorityHandoff";
 import { createWorkContext } from "./data";
 import { fromCallWorkspace } from "./callReads";
 import { passTiming } from "./priorityPassSweep";
-import { doArchive, doCorrect, doCorrectionDelete, doMerge, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doSnooze, doTaskMove, doUndoPriorityDone } from "./priorityWrite";
+import { doArchive, doCorrect, doCorrectionDelete, doMerge, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doSnooze, doTaskMove, doUndoPriorityDone, doCheck } from "./priorityWrite";
 import { refsOf } from "./lib/priorityRefs";
 import { linkWork, unlinkWork } from "./lib/priorityLinks";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
-import { markNotesSeen, sessionFieldsFor, tellPriority } from "./prioritySessions";
+import { markNotesSeen, priorityOfNest, sessionFieldsFor, tellPriority } from "./prioritySessions";
 import { inRollout, prioritySessionsOn } from "./lib/prioritySessionGate";
 import { actingPersonOf } from "./lib/userSend";
 import { priorityOfOwnSession } from "./lib/prioritySessionRow";
@@ -48,11 +48,11 @@ function orThrow<T>(res: Result<T>): T {
   return res as T;
 }
 
-const statusArg = v.optional(v.union(v.literal("active"), v.literal("done"), v.literal("quiet"), v.literal("set_aside"), v.literal("merged")));
+const statusArg = v.optional(v.union(v.literal("active"), v.literal("evaluating"), v.literal("done"), v.literal("quiet"), v.literal("set_aside"), v.literal("merged")));
 const setByArg = v.union(v.literal("pass"), v.literal("person"), v.literal("session"));
 /** What a person's done replaced (shared/contracts/priorities PriorDone). */
 const priorDoneArg = v.object({
-  status: v.union(v.literal("active"), v.literal("quiet"), v.literal("set_aside")),
+  status: v.union(v.literal("active"), v.literal("evaluating"), v.literal("quiet"), v.literal("set_aside")),
   status_set_by: v.optional(setByArg),
   person_pos: v.optional(v.number()),
   ai_rank: v.optional(v.number()),
@@ -280,12 +280,13 @@ export const archive = mutation({
 
 // ── CLI (api token) ──────────────────────────────────────────────────────
 
+// `open`: the open ones, active then evaluating (`cast priorities ls`'s default).
 export const cliList = query({
-  args: { api_token: v.string(), status: statusArg, all: v.optional(v.boolean()), ...cliScope },
+  args: { api_token: v.string(), status: statusArg, open: v.optional(v.boolean()), all: v.optional(v.boolean()), ...cliScope },
   handler: async (ctx, args) => {
     const viewer = await tokenUser(ctx, args.api_token);
     if (!viewer) return { error: "Unauthorized" };
-    return await listFor(ctx, viewer, { workspace: cliWorkspace(viewer, args), status: args.status, all: args.all });
+    return await listFor(ctx, viewer, { workspace: cliWorkspace(viewer, args), status: args.status, ...(args.open ? { statuses: OPEN_STATUSES } : {}), all: args.all });
   },
 });
 
@@ -399,14 +400,35 @@ export const cliNotesSeen = mutation({
 /** The longest done condition kept. */
 const DONE_WHEN_MAX = 500;
 
-/** `cast priorities set <id> --done-when "<line>"`: its done condition, by its owner or its priority session. */
-export const cliSet = cliWrite({ short_id: v.string(), done_when: v.optional(v.string()) }, async (ctx, viewer, args) => {
+/**
+ * `cast priorities set <id> [--done-when "<line>"] [--goal "<line>"]`: its done
+ * condition (the goal its session judges) and the one-line brief of it the
+ * list shows, by its owner or its priority session. An empty value clears it.
+ */
+export const cliSet = cliWrite({ short_id: v.string(), done_when: v.optional(v.string()), goal_brief: v.optional(v.string()) }, async (ctx, viewer, args) => {
   const w = await sessionWriter(ctx, viewer, args.short_id, args.conversation_id);
   if ("error" in w) return w;
-  if (args.done_when === undefined) return { error: "nothing to set (--done-when)" };
-  const done_when = args.done_when.trim().slice(0, DONE_WHEN_MAX);
-  await ctx.db.patch(w.p._id, { done_when: done_when || undefined, updated_at: Date.now() });
-  return { short_id: w.p.short_id, done_when: done_when || null };
+  if (args.done_when === undefined && args.goal_brief === undefined) return { error: "nothing to set (--done-when, --goal)" };
+  const goal_brief = args.goal_brief?.trim();
+  if (goal_brief && goal_brief.length > GOAL_BRIEF_MAX) return { error: `a goal brief is one line of at most ${GOAL_BRIEF_MAX} characters; this one is ${goal_brief.length}` };
+  const done_when = args.done_when?.trim().slice(0, DONE_WHEN_MAX);
+  await ctx.db.patch(w.p._id, {
+    ...(done_when !== undefined ? { done_when: done_when || undefined } : {}),
+    ...(goal_brief !== undefined ? { goal_brief: goal_brief || undefined } : {}),
+    updated_at: Date.now(),
+  });
+  return {
+    short_id: w.p.short_id,
+    ...(done_when !== undefined ? { done_when: done_when || null } : {}),
+    ...(goal_brief !== undefined ? { goal_brief: goal_brief || null } : {}),
+  };
+});
+
+/** `cast priorities check <id> --at <when>`: when an evaluating priority's session next checks its done condition, by its owner or its priority session. */
+export const cliCheck = cliWrite({ short_id: v.string(), at: v.number() }, async (ctx, viewer, args) => {
+  const w = await sessionWriter(ctx, viewer, args.short_id, args.conversation_id);
+  if ("error" in w) return w;
+  return doCheck(ctx, viewer, args.short_id, args.at);
 });
 
 /** `cast priorities link <id> <ct-N|pl-N>` and `unlink`, by its owner or its priority session. */
@@ -474,8 +496,21 @@ export const cliMilestone = mutation({
 /** `cast priorities rename <id> <title>`. */
 export const cliRename = cliWrite({ short_id: v.string(), title: v.string() }, (ctx, viewer, args) => doRetitle(ctx, viewer, args.short_id, args.title));
 
-// `at` (priority sessions): the date it was met. A done from the priority's own session is the session's.
+/** Why a priority's own session, or a worker nested under it, may not mark it done yet; null when it may (or the caller is a person). */
+async function sessionDoneRefusal(ctx: any, viewer: Id<"users">, shortId: string, conversationRef: string | undefined): Promise<string | null> {
+  const caller: Doc<"conversations"> | null = conversationRef ? await findConversationByAnyRef(ctx, conversationRef, viewer) : null;
+  // A teammate driving the turn in it is a person, whose done stands at any time.
+  if (!caller || String(actingPersonOf(caller, viewer)) !== String(viewer)) return null;
+  const p = await priorityOfNest(ctx, caller);
+  if (!p || p.short_id !== shortId.trim().toLowerCase() || p.status === "evaluating" || p.status === "done") return null;
+  return `${p.short_id} isn't evaluating yet: its critical path has open items. A priority's session marks it done only from evaluating.`;
+}
+
+// `at` (priority sessions): the date it was met. A done from the priority's own session is the session's, and only
+// from evaluating (sessionDoneRefusal); a person's done stands at any time.
 export const cliDone = cliWrite({ short_id: v.string(), at: v.optional(v.number()) }, async (ctx, viewer, args) => {
+  const refused = await sessionDoneRefusal(ctx, viewer, args.short_id, args.conversation_id);
+  if (refused) return { error: refused };
   if (args.at == null) {
     const own = await callerPriority(ctx, viewer, args.conversation_id);
     return doPriorityDone(ctx, viewer, args.short_id, false, { by: own && own.short_id === args.short_id.trim().toLowerCase() ? "session" : "person" });

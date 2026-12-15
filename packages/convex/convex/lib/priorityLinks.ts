@@ -26,7 +26,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { isRunLog } from "@codecast/shared/contracts";
-import { criticalPath, heldSetBy, lastPriorityKey, pathStatus, type CriticalPath, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
+import { criticalPath, heldSetBy, isOpenPriority, lastPriorityKey, pathStatus, type CriticalPath, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
 import { activeGroup } from "./priorityGroup";
 import { sessionVisibility } from "./prioritySessionVisibility";
 import { moveSessionCount } from "./prioritySessionCount";
@@ -55,7 +55,7 @@ const names = (p: Pick<Priority, "refs" | "steps">, kind: PriorityLinkRef["kind"
 const OWN_READ = 100;
 const ownReads = new WeakMap<object, Map<string, Promise<Priority[]>>>();
 
-/** One person's priorities in one workspace, once per mutation: active ones first, each group most recently active first. */
+/** One person's priorities in one workspace, once per mutation: open ones (active, evaluating) first, each group most recently active first. */
 function ownPriorities(ctx: Ctx, userId: Id<"users">, workspace: string): Promise<Priority[]> {
   let reads = ownReads.get(ctx.db);
   if (!reads) ownReads.set(ctx.db, (reads = new Map()));
@@ -66,19 +66,19 @@ function ownPriorities(ctx: Ctx, userId: Id<"users">, workspace: string): Promis
       .withIndex("by_user_workspace_active", (q: any) => q.eq("user_id", userId).eq("workspace", workspace))
       .order("desc")
       .take(OWN_READ)
-      .then((rows: Priority[]) => rows.filter((p) => p.status !== "merged").sort((a, b) => Number(b.status === "active") - Number(a.status === "active"))));
+      .then((rows: Priority[]) => rows.filter((p) => p.status !== "merged").sort((a, b) => Number(isOpenPriority(b)) - Number(isOpenPriority(a)))));
   }
   return reads.get(key)!;
 }
 
-/** The most of one workspace's priorities of one open status (active, quiet) a task hook reads, the most recently active first. */
+/** The most of one workspace's priorities of one open status (active, evaluating, quiet) a task hook reads, the most recently active first. */
 const WORKSPACE_OPEN_READ = 300;
 /** The most of one workspace's done priorities a task hook reads, the most recently active first: an older one no task reopens. */
 const WORKSPACE_DONE_READ = 100;
 
 /**
  * Every member's priorities in one workspace a linked task can settle: its
- * active and quiet ones (WORKSPACE_OPEN_READ each) and its newest done ones
+ * active, evaluating and quiet ones (WORKSPACE_OPEN_READ each) and its newest done ones
  * (WORKSPACE_DONE_READ). Set-aside and merged ones never settle. No index
  * reaches a priority's refs, and whoever's task it is, a priority of anyone's
  * may link it (`cast task create --under`), so membership is read here, from
@@ -92,7 +92,7 @@ async function workspacePriorities(ctx: Ctx, workspace: string): Promise<Priorit
     .withIndex("by_workspace_status_active", (q: any) => q.eq("workspace", workspace).eq("status", status))
     .order("desc")
     .take(n);
-  return (await Promise.all([read("active", WORKSPACE_OPEN_READ), read("quiet", WORKSPACE_OPEN_READ), read("done", WORKSPACE_DONE_READ)])).flat();
+  return (await Promise.all([read("active", WORKSPACE_OPEN_READ), read("evaluating", WORKSPACE_OPEN_READ), read("quiet", WORKSPACE_OPEN_READ), read("done", WORKSPACE_DONE_READ)])).flat();
 }
 
 // ── The critical path ──────────────────────────────────────────────────────
@@ -139,23 +139,22 @@ export async function criticalPathOf(ctx: Ctx, p: Pick<Priority, "refs" | "steps
  * against. Returns the status change it made.
  *
  * A priority its session runs (lib/prioritySessionGate sessionRun: its OWNER
- * in the rollout, never whoever moved the task, and it has its session) gets
- * only its counts: its session judges done. When its path goes from open to
- * complete, its session is told and woken (tellFromServer, kind settle), once
- * per completion: a later settle of a path still complete tells nothing.
+ * in the rollout, never whoever moved the task, and it has its session) is
+ * never done by its path: its session judges done. Its path moves it from
+ * active to evaluating when it completes, and its session is told and woken
+ * (tellFromServer, kind settle), once per entry; back to active when it
+ * reopens, which clears its next check (`check_at`). Both keep its place, so
+ * one that comes back to active is where it was.
  */
 /** The finish time settleStatus moves a path-done row to, when a critical task that closed later joined it (and its status stands); else null. A done the person or its session set, or one its session runs, keeps its own time. */
 export function movedDoneAt(p: Pick<Priority, "status" | "status_set_by" | "archived" | "done_at">, path: Pick<CriticalPath, "done_at">, opts: { sessionRun?: boolean } = {}): number | null {
   return !opts.sessionRun && p.status === "done" && !heldSetBy(p.status_set_by) && !p.archived && path.done_at != null && path.done_at !== p.done_at ? path.done_at : null;
 }
 
-/** Every critical task done, of at least one: by the counts a settle stored, or by a path read now. */
-const completeCounts = (done: number | null | undefined, total: number | null | undefined): boolean => total != null && total > 0 && done === total;
+/** What a priority's session is told when its critical path completes and it enters evaluating. */
+export const PATH_COMPLETE_NOTE = "Its critical path is complete: every critical task linked to it is done, so it is now evaluating. Set when to check whether its done condition is met with `cast priorities check <id> --at <when>`.";
 
-/** What a priority's session is told when its critical path completes. */
-export const PATH_COMPLETE_NOTE = "Its critical path is complete: every critical task linked to it is done. Judge whether its done condition is met.";
-
-export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">): Promise<"done" | "active" | null> {
+export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">): Promise<"done" | "active" | "evaluating" | null> {
   const p: Priority | null = await ctx.db.get(priorityId);
   if (!p || p.status === "merged") return null;
   const path = await criticalPathOf(ctx, p);
@@ -168,13 +167,14 @@ export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">): Prom
   else if (next === "active") {
     const placed = p.person_pos != null || p.ai_rank != null;
     const ai_rank = placed ? p.ai_rank : lastPriorityKey(await activeGroup(ctx, p.user_id, p.workspace));
-    await ctx.db.patch(p._id, { ...counts, status: "active", done_at: undefined, ai_rank, updated_at: now });
-  } else if (movedDoneAt(p, path, { sessionRun: run }) != null) {
+    await ctx.db.patch(p._id, { ...counts, status: "active", done_at: undefined, check_at: undefined, ai_rank, updated_at: now });
+  } else if (next === "evaluating") await ctx.db.patch(p._id, { ...counts, status: "evaluating", updated_at: now });
+  else if (movedDoneAt(p, path, { sessionRun: run }) != null) {
     // Done by its path, and a critical task that closed later joined it: it finished then.
     await ctx.db.patch(p._id, { ...counts, done_at: path.done_at, updated_at: now });
   } else if (Object.keys(counts).length) await ctx.db.patch(p._id, { ...counts, updated_at: now });
-  // The open-to-complete transition, read against the counts it last stored: one wake per completion.
-  if (run && completeCounts(path.done, path.total) && !completeCounts(p.critical_done, p.critical_total)) {
+  // Entering evaluating: one wake per entry.
+  if (next === "evaluating") {
     await (ctx as Ctx & { scheduler: any }).scheduler.runAfter(0, internal.prioritySessions.tellFromServer, { priority_id: p._id, text: PATH_COMPLETE_NOTE, wake: true, source_kind: "settle" });
   }
   return next;
