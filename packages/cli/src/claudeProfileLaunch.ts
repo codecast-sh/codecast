@@ -302,7 +302,7 @@ export function requestedClaudeProfile(args: { claude_profile?: unknown; model?:
 /** The profile a resume_session or move carries: the choice, null when the
  *  server says the conversation has none, undefined when the command does not
  *  say (an older server), which asks the conversation as before. */
-export function carriedClaudeProfile(args: { claude_profile?: unknown; claude_profile_model?: unknown }): ClaudeProfileChoice | null | undefined {
+export function carriedClaudeProfile(args: { claude_profile?: unknown; claude_profile_model?: unknown; [key: string]: unknown }): ClaudeProfileChoice | null | undefined {
   if (args.claude_profile === null) return null;
   if (typeof args.claude_profile !== "string") return undefined;
   return { id: args.claude_profile, model: typeof args.claude_profile_model === "string" ? args.claude_profile_model : undefined };

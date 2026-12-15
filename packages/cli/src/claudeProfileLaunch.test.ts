@@ -338,7 +338,7 @@ describe("which profile a conversation has", () => {
     await claudeProfileLaunchFor(a, "conv1", requestedClaudeProfile({ model: "opus" }));
     expect(carriedClaudeProfile({ claude_profile: "claude-go", claude_profile_model: "glm-5.4" })).toEqual({ id: "claude-go", model: "glm-5.4" });
     expect(carriedClaudeProfile({ claude_profile: null })).toBeNull();
-    expect(carriedClaudeProfile({ session_id: "s" })).toBeUndefined();
+    expect(carriedClaudeProfile({ model: "opus" })).toBeUndefined();
     expect(await claudeProfileProblem(a, "conv1", carriedClaudeProfile({ claude_profile: "claude-go", claude_profile_model: "glm-5.4" }))).toBeUndefined();
     expect(await conversationClaudeProfile(Object.assign(a, { getProjectInfo: down.getProjectInfo }), "conv1")).toEqual({ id: "claude-go", model: "glm-5.4" });
     // A daemon restart: the memo alone.
