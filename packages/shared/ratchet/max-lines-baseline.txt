@@ -152,7 +152,6 @@ packages/convex/convex/users.ts 4150
 packages/convex/convex/workflow_runs.ts 2450
 packages/mobile/app/(tabs)/inbox.tsx 1000
 packages/mobile/app/(tabs)/tasks.tsx 1250
-packages/mobile/app/call.tsx 950
 packages/mobile/app/session/[id].tsx 6500
 packages/mobile/components/MarkdownRenderer.tsx 950
 packages/mobile/components/session/NewSessionSheet.tsx 850
