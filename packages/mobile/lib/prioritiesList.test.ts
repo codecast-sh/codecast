@@ -13,7 +13,7 @@ import { completedTimeline } from '@codecast/web/lib/priorityTimeline';
 import {
   CLEAR_ALL_FILTERS, completedBar, filterSheetSections, faceWords, hiddenByFiltersText, prefAfter, sortSheet, viewOfPref,
   dayBar, dayLabel, foldCounts, groupBySheet, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, toggleHidden, viewOptionsSheet,
-  moveToItems, priorityMenu, rowBadge, sessionMenu, sessionTargets, snoozeItems, standingOf,
+  evaluatingBadge, moveToItems, priorityMenu, rowBadge, sessionMenu, sessionTargets, snoozeItems, standingOf,
   clearFinishedAlert, itemActions, sessionSnoozeItems, type ItemStore,
   priorityTitleRoute, prioritySessionRoute,
 } from './prioritiesList';
@@ -216,6 +216,20 @@ describe('the menus press web\'s writes', () => {
     }
   });
 
+  it('an evaluating priority is marked done or closes, and never moves (it left the ranking)', () => {
+    const { calls, writes } = recorder();
+    const evaluating = row({ status: 'evaluating', rank: null, check_at: NOW + DAY });
+    expect(standingOf(evaluating, NOW)).toBe('evaluating');
+    const { title, items } = priorityMenu(evaluating, own, writes, noUi, NOW);
+    expect(title).toBe('Priorities for Union');
+    expect(items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Mark done', 'Close', 'New session', 'Copy link']);
+    items.find((i) => i.label === 'Mark done')!.onPress();
+    items.find((i) => i.label === 'Close')!.onPress();
+    expect(calls).toEqual([['markDone', 'pri-7'], ['close', 'pri-7']]);
+    // A stale rank on the row (the live overlay moved it before the server renumbered) still offers no move.
+    expect(labels(row({ status: 'evaluating', rank: 2 }))).not.toContain('Move up');
+  });
+
   it('a done or closed priority restores or hides from the timeline; a hidden one shows again', () => {
     const { calls, writes } = recorder();
     let hidden = false;
@@ -267,6 +281,16 @@ describe('the menus press web\'s writes', () => {
     expect(rowBadge(row({ status: 'quiet', last_active_at: new Date(2026, 10, 30).getTime() }), at)).toBe('Idle since Nov 30');
     expect(rowBadge(row({ status: 'done', abandoned: true, done_at: at }), at)).toBe('✕ Closed Dec 12');
     expect(rowBadge(row({ status: 'done', done_at: at }), at)).toBe('✓ Done Dec 12');
+    // Evaluating is still open work: no past badge (never "Stashed"); its goal line says when it is checked.
+    expect(rowBadge(row({ status: 'evaluating', rank: null }), at)).toBeNull();
+  });
+
+  it("an evaluating priority's screen says when its session next checks the goal", () => {
+    expect(evaluatingBadge(row({ status: 'evaluating', check_at: NOW + 2 * DAY }), NOW)).toBe('Evaluating · check in 2d');
+    expect(evaluatingBadge(row({ status: 'evaluating', check_at: NOW + 40 * 60_000 }), NOW)).toBe('Evaluating · check in 40m');
+    expect(evaluatingBadge(row({ status: 'evaluating', check_at: NOW - 1 }), NOW)).toBe('Evaluating · check due');
+    expect(evaluatingBadge(row({ status: 'evaluating', check_at: null }), NOW)).toBe('Evaluating');
+    expect(evaluatingBadge(row(), NOW)).toBeNull();
   });
 
   it('the moves count only open priorities: a completed one has no place to move past', () => {
