@@ -9,7 +9,7 @@
 // pass that creates a priority asks again about what it left; and the
 // calibration replay asks as live would, when live would.
 import { describe, expect, setDefaultTimeout, setSystemTime, afterEach, test } from "bun:test";
-import { internal } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { nextShortId } from "./counters";
 import { performSetThreadState } from "./conversations";
@@ -341,6 +341,34 @@ describe("what it reads", () => {
     await title(w, w.teamConv, "Retry the flaky grader");
     expect(prompt).toContain("Trusted evals");
     expect(prompt).not.toContain("Clinic intake");
+  });
+
+  test("a private session in a team is offered its owner's priorities there too and filed across, which no teammate reads and the team's pass neither reads nor lets go", async () => {
+    const w = await classifierWorld();
+    await w.t.run((ctx: any) => ctx.db.patch(w.teamConv, { is_private: true, team_visibility: "private" }));
+    const grader = (await w.t.run((ctx: any) => ctx.db.get(w.grader)))!.short_id;
+    let prompt = "";
+    model.reply = (p) => ((prompt = p), answer(grader));
+    await title(w, w.teamConv, "Retry the flaky grader, privately");
+    // Its own workspace's priorities and its owner's in the team it sits in; never a teammate's.
+    expect(prompt).toContain("Laptop stops crashing");
+    expect(prompt).toContain("Trusted evals");
+    expect(prompt).not.toContain("Ben's launch");
+    expect((await classifications(w, w.teamConv)).map((r) => [r.workspace, r.status])).toEqual([[`user:${w.ana}`, "placed"]]);
+    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: w.grader, priority_set_by: "classifier", priority_across: true });
+    // Ben, her teammate, reads the priority (through a session of hers shared with the team) but not the private session.
+    await w.t.run((ctx: any) => ctx.db.patch(w.oldConv, { priority_id: w.grader, priority_set_by: "person" }));
+    const asBen = w.t.withIdentity({ subject: `${w.ben}|session` });
+    const shown = await asBen.query((api as any).priorities.show, { short_id: grader });
+    expect(shown.sessions.map((c: any) => c.short_id)).toEqual(["jx7old"]);
+    expect((await w.t.withIdentity({ subject: `${w.ana}|session` }).query((api as any).priorities.show, { short_id: grader })).sessions.map((c: any) => c.short_id)).toContain("jx7team");
+    // The team's pass neither reads it nor lets it go.
+    await w.send(w.ana, w.teamConv, w.now - H, "the secret private plan");
+    await w.send(w.ana, w.oldConv, w.now - H, "team work");
+    model.reply = () => JSON.stringify({ priorities: [], unassigned: [] });
+    await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team });
+    for (const p of model.prompts.filter((p) => !isClassifier(p))) expect(p).not.toContain("the secret private plan");
+    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: w.grader, priority_across: true });
   });
 
   test("a priority's examples are its own workspace's sessions: never one filed onto it from another, a regulated team's included", async () => {

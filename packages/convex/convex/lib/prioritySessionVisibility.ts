@@ -38,15 +38,25 @@ export function sessionListedToTeam(conv: Session, teamId: Id<"teams"> | string,
 /**
  * Pure: a session filed onto a priority of its owner's in another workspace
  * by the person: their own move, or a known link (a fork following a parent
- * they filed there), which mark it `priority_across` as they write the link.
- * The session's folder decides its workspace, so only the person crosses it:
- * a filing across by the classifier (written before it stopped crossing) is
- * no such filing, nor is one made in its own workspace that later left it
+ * they filed there), which mark it `priority_across` as they write the link,
+ * or the classifier's filing of a private session onto its owner's priority in
+ * the team it sits in (inOwnTeamFolder). Any other filing across by the
+ * classifier (written before it stopped crossing) is no such filing, nor is one made in its own workspace that later left it
  * (made private, moved). The pass lets those go. A teammate still sees a
  * filing across only where it is listed to them (Reader.listed).
  */
-export function placedAcrossWorkspaces(conv: Pick<Doc<"conversations">, "user_id" | "priority_across" | "priority_set_by">, ownerId: Id<"users"> | string): boolean {
-  return !!conv.priority_across && (conv.priority_set_by === "person" || conv.priority_set_by === "link") && String(conv.user_id) === String(ownerId);
+export function placedAcrossWorkspaces(conv: Pick<Doc<"conversations">, "user_id" | "team_id" | "priority_across" | "priority_set_by">, ownerId: Id<"users"> | string, workspace: string): boolean {
+  if (!conv.priority_across || String(conv.user_id) !== String(ownerId)) return false;
+  return conv.priority_set_by === "person" || conv.priority_set_by === "link" || (conv.priority_set_by === "classifier" && inOwnTeamFolder(conv, workspace));
+}
+
+/**
+ * Pure: `workspace` is the team the session sits in, though it counts as its owner's personal work (a private
+ * session there). The classifier may file it onto its owner's own priorities in that team, as a filing across, so
+ * no teammate reads it through the priority (lib/priorityAccess) and the team's pass never reads it.
+ */
+export function inOwnTeamFolder(conv: Pick<Doc<"conversations">, "team_id">, workspace: string): boolean {
+  return !!conv.team_id && workspace === `team:${conv.team_id}`;
 }
 
 export type SessionVisibility = {

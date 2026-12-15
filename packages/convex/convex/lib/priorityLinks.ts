@@ -28,7 +28,7 @@ import { internal } from "../_generated/api";
 import { isRunLog } from "@codecast/shared/contracts";
 import { criticalPath, heldSetBy, isOpenPriority, lastPriorityKey, pathStatus, type CriticalPath, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
 import { activeGroup } from "./priorityGroup";
-import { sessionVisibility } from "./prioritySessionVisibility";
+import { inOwnTeamFolder, sessionVisibility } from "./prioritySessionVisibility";
 import { moveSessionCount } from "./prioritySessionCount";
 import { machineSession, passOn, prioritiesOn, prioritiesPossibleFor } from "./priorityPassSchedule";
 import { readerFor } from "./priorityAccess";
@@ -284,9 +284,10 @@ const strengthOf = (by: Conv["priority_set_by"]) => STRENGTH[by ?? "pass"];
  * session the person placed, someone else's priority (without `teammate`), a
  * merged one, one the person said the session is not part of, or another
  * workspace, unless a link follows a parent the person filed there across
- * (`follows`, inheritLink), marked `priority_across`
- * (prioritySessionVisibility placedAcrossWorkspaces). The session's folder
- * decides its workspace, so nothing inferred crosses it: not the classifier,
+ * (`follows`, inheritLink) or the classifier files a private session onto its
+ * owner's priority in the team it sits in (inOwnTeamFolder), marked
+ * `priority_across` (prioritySessionVisibility placedAcrossWorkspaces). The
+ * session's folder decides its workspace, so nothing else inferred crosses it:
  * not the pass, not a Start (decision qd7bn3m). A no-op when the session is
  * already there, linked the same way.
  */
@@ -298,9 +299,11 @@ export async function linkSession(ctx: Ctx, conv: Conv, priorityId: Id<"prioriti
   const set_by = by === "pass" ? undefined : by;
   if (String(conv.priority_id ?? "") === String(priority._id) && (conv.priority_set_by ?? "pass") === by) return false;
   // Across workspaces (placedAcrossWorkspaces) only the owner's own session following a parent the person filed across,
-  // onto a priority in a workspace they still work in.
+  // or the classifier filing a private session onto a priority of the team it sits in (inOwnTeamFolder), onto a
+  // priority in a workspace they still work in.
   const across = (await sessionVisibility(ctx).workspaceOf(conv)) !== priority.workspace;
-  if (across && (!(by === "link" && follows) || String(priority.user_id) !== String(conv.user_id) || !(await passOn(ctx, conv.user_id, priority.workspace)))) return false;
+  const mayCross = (by === "link" && follows) || (by === "classifier" && inOwnTeamFolder(conv, priority.workspace));
+  if (across && (!mayCross || String(priority.user_id) !== String(conv.user_id) || !(await passOn(ctx, conv.user_id, priority.workspace)))) return false;
   await ctx.db.patch(conv._id, { priority_id: priority._id, priority_set_by: set_by, priority_across: across || undefined, priority_step_key: undefined });
   // A session still waiting to start takes its new priority's rank in the work queue.
   if (conv.start_queue_key !== undefined) await rerankQueued(ctx, conv._id);

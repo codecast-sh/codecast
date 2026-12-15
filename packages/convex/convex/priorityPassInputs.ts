@@ -123,7 +123,7 @@ export function sessionNames() {
  * (placedAcrossWorkspaces) is no stray: it stays.
  */
 export const strayFrom = async (vis: SessionVisibility, conv: Doc<"conversations">, workspace: string, ownerId: Id<"users">) =>
-  !placedAcrossWorkspaces(conv, ownerId) && (await vis.workspaceOf(conv)) !== workspace;
+  !placedAcrossWorkspaces(conv, ownerId, workspace) && (await vis.workspaceOf(conv)) !== workspace;
 
 /** The person's own session, counting in this workspace (lib/prioritySessionVisibility: its team's only while listed there). */
 export const inWorkspace = async (vis: SessionVisibility, conv: Doc<"conversations">, userId: Id<"users">, workspace: string) =>
@@ -675,7 +675,7 @@ export const passInputs = internalQuery({
         if (await strayFrom(vis, c, args.workspace, args.user_id)) {
           strays.push(c._id);
           left = true;
-        } else if (placedAcrossWorkspaces(c, args.user_id) && (await vis.workspaceOf(c)) !== args.workspace) {
+        } else if (placedAcrossWorkspaces(c, args.user_id, args.workspace) && (await vis.workspaceOf(c)) !== args.workspace) {
           // Filed here from another workspace: it stays, but the pass never reads it, so nothing of that workspace's
           // reaches this priority's title or summary, which this workspace's teammates read.
           continue;
