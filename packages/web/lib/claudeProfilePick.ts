@@ -15,6 +15,22 @@ export type ClaudeProfilePick = { profile: string | null; model: string | null }
  * (the patch rides the generic conversations rail), so restoring only the
  * profile would leave "Default + Opus" with no model.
  */
+export type ClaudeProfileBefore = ClaudeProfilePick & { rowModel: string | undefined };
+
+/** What a row holds for its profile right now: the state to put back when a write that changes it is refused. */
+export function snapshotClaudeProfile(conversationId: string, fallback: ClaudeProfilePick = { profile: null, model: null }): ClaudeProfileBefore {
+  const store = useInboxStore.getState();
+  const row: any = store.sessions[conversationId] ?? store.conversations[conversationId];
+  return row
+    ? { profile: (row.claude_profile ?? null) as string | null, model: (row.claude_profile_model ?? null) as string | null, rowModel: row.model as string | undefined }
+    : { ...fallback, rowModel: undefined };
+}
+
+/** Put a snapshot back, as no undoable change. */
+export function restoreClaudeProfile(conversationId: string, before: ClaudeProfileBefore): void {
+  withoutUndo(() => useInboxStore.getState().setConversationClaudeProfile(conversationId, before.profile, before.model, { model: before.rowModel }));
+}
+
 export async function commitClaudeProfilePick(opts: {
   conversationId: string;
   prev: ClaudeProfilePick;
@@ -23,10 +39,7 @@ export async function commitClaudeProfilePick(opts: {
 }): Promise<void> {
   const { conversationId, prev, next, notify } = opts;
   const store = useInboxStore.getState();
-  const row: any = store.sessions[conversationId] ?? store.conversations[conversationId];
-  const before = row
-    ? { profile: (row.claude_profile ?? null) as string | null, model: (row.claude_profile_model ?? null) as string | null, rowModel: row.model as string | undefined }
-    : { ...prev, rowModel: undefined };
+  const before = snapshotClaudeProfile(conversationId, prev);
   store.setConversationClaudeProfile(conversationId, next.profile, next.model);
   if (!isConvexId(conversationId)) return;
   try {
@@ -37,7 +50,7 @@ export async function commitClaudeProfilePick(opts: {
   } catch (err) {
     // A write parked for the outbox will apply on its own: keep the choice.
     if (err instanceof DispatchNotWiredError && err.parked) return;
-    withoutUndo(() => store.setConversationClaudeProfile(conversationId, before.profile, before.model, { model: before.rowModel }));
+    restoreClaudeProfile(conversationId, before);
     notify(err instanceof Error ? err.message : "Failed to switch profile");
   }
 }

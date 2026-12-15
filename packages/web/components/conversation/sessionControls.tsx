@@ -54,6 +54,7 @@ import { MachineChips } from "../MachineChips";
 import { SharedWithMark } from "../ProjectPathPicker";
 import { ModeSwitch, SessionModeToggles, SessionPlacementMenu, type SessionModeTogglesProps, type SessionPlacement } from "../SessionModeToggles";
 import { pathOnMyMachines, projectOfPath, repoName, resolveMachineSelection, initialMachinePick } from "../../lib/machinePicker";
+import { restoreClaudeProfile, snapshotClaudeProfile } from "../../lib/claudeProfilePick";
 import { cloudHostOf, cloudParkNeeded, cloudToggleAvailable, defaultSessionMachineId, isCloudHost, machineLacksProject, machineSelectionAfterCloudToggle, machineSelectionAfterPick, projectPathOnPick, routeProjectPick, switchReconfigureArgs, machineSwitchDropsClaudeProfile, type SessionMachine } from "../../lib/sessionMachines";
 import { useSessionMachines } from "../../hooks/useSessionMachines";
 import { useLocalDeviceId } from "../../hooks/useLocalDeviceId";
@@ -478,6 +479,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     const cloudShared = useInboxStore.getState().cloudSharedCheckout;
     // A profile the target machine lacks is left, as the picker already shows: the server refuses the switch otherwise.
     const dropClaudeProfile = machineSwitchDropsClaudeProfile(storeSession as any, cloudPark ? target : targetDeviceId ? machineChips.find((d) => d.device_id === targetDeviceId) : undefined) && !!targetDeviceId;
+    const priorClaudeProfile = dropClaudeProfile ? snapshotClaudeProfile(id) : undefined;
     if (dropClaudeProfile) store.setConversationClaudeProfile(id, null);
     convCommand(convexId, "reconfigureSession", switchReconfigureArgs({
       dropClaudeProfile,
@@ -492,6 +494,8 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
       if (isParkedDispatchError(err)) return;
       // The switch failed: putting the path back is not an undoable change.
       if (prevPath) withoutUndo(() => useInboxStore.getState().updateSessionProject(convexId!, prevPath));
+      // A refused switch leaves the profile it dropped on the row too.
+      if (priorClaudeProfile) restoreClaudeProfile(id, priorClaudeProfile);
       toast.error(err instanceof Error ? err.message : "Failed to switch project");
     });
   }, [storeSession, conversation._id, convCommand, currentPath, isolatedToggle, cloudMode, cloudHost, routedMachine, machineChips, scopedDeviceId]);

@@ -1,6 +1,6 @@
 import { describe, expect, it, beforeEach } from "bun:test";
 import { useInboxStore } from "../store/inboxStore";
-import { claudeProfileRowSig, commitClaudeProfilePick, viewerRunsSession } from "./claudeProfilePick";
+import { claudeProfileRowSig, commitClaudeProfilePick, restoreClaudeProfile, snapshotClaudeProfile, viewerRunsSession } from "./claudeProfilePick";
 import { liveSessionMetaOf } from "../hooks/useLiveSessionMeta";
 
 // The picker's profile choice: always painted on the row at once; a session
@@ -58,6 +58,18 @@ describe("commitClaudeProfilePick", () => {
     await commitClaudeProfilePick({ conversationId: REAL, prev: { profile: null, model: null }, next: { profile: "claude-go", model: "glm-5.4" }, notify: () => {} });
     expect(useInboxStore.getState().sessions[REAL]).toMatchObject({ model: "opus" });
     expect(useInboxStore.getState().sessions[REAL]?.claude_profile).toBeUndefined();
+  });
+});
+
+describe("a machine switch that drops the profile and is refused", () => {
+  it("puts the profile, its model and the row's catalog model back", () => {
+    seed(REAL);
+    useInboxStore.setState({ sessions: { [REAL]: { ...useInboxStore.getState().sessions[REAL], model: "glm-5.4", claude_profile: "claude-go", claude_profile_model: "glm-5.4" } as any } } as any);
+    const before = snapshotClaudeProfile(REAL);
+    useInboxStore.getState().setConversationClaudeProfile(REAL, null);
+    expect(useInboxStore.getState().sessions[REAL]?.claude_profile).toBeUndefined();
+    restoreClaudeProfile(REAL, before);
+    expect(useInboxStore.getState().sessions[REAL]).toMatchObject({ claude_profile: "claude-go", claude_profile_model: "glm-5.4", model: "glm-5.4" });
   });
 });
 
