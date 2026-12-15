@@ -89,14 +89,8 @@ export function placeTarget(declared: string | undefined, row: { machine?: strin
   return on(row?.device_id) ? { machine: pin, device_id: row!.device_id, root: row!.root } : { machine: pin };
 }
 
-/** The team a CLI call means: the one it names (a member), else the repository's (deployTeamFor). */
-export async function teamFor(ctx: any, userId: Id<"users">, repository: string, teamId?: Id<"teams">): Promise<Id<"teams">> {
-  if (teamId) {
-    await requireTeamMembership(ctx, userId, teamId);
-    return teamId;
-  }
-  return await deployTeamFor(ctx, userId, repository);
-}
+import { teamFor } from "./lib/repoTeam";
+export { teamFor };
 
 // ── publish ──────────────────────────────────────────────────────────────────
 
