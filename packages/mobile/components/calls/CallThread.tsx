@@ -1,19 +1,14 @@
-// The huddle's thread on the phone, opened from the call screen's thread
-// button: what people typed, what an agent answered, who came and went,
-// and what people said folded into passages, in time order. The same model
-// the web stage's rail and the call page draw (roomThreadModel), so the two
-// never disagree about which lines belong to this huddle. The call keeps
-// running underneath; back returns to it.
+// The huddle's thread: what people typed, what an agent answered, who came
+// and went, and what people said folded into passages, in time order. The
+// same model the web stage's rail and the call page draw (roomThreadModel),
+// so the two never disagree about which lines belong to this huddle. Drawn
+// inside the call screen as a sheet under the faces (app/call.tsx).
 import { useMemo, useState } from 'react';
-import { FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, View as RNView } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Ionicons } from '@expo/vector-icons';
+import { FlatList, Platform, Pressable, View as RNView } from 'react-native';
 import { useMutation } from 'convex/react';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { useMyUserId } from '@codecast/web/store/inboxStore';
 import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
-import { useWatchEffect } from '@codecast/web/hooks/useWatchEffect';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { attachmentKind } from '@codecast/web/components/chat/chatTypes';
 import {
@@ -27,10 +22,9 @@ import {
   type TimelineItem,
   type TranscriptSegment,
 } from '@codecast/web/components/calls/roomThreadModel';
-import { markRoomThreadSeen, setRoomThreadWatching } from '@codecast/web/lib/calls/roomThreadSeen';
 import { humanizeConvexError } from '@codecast/shared/contracts';
 import { Text } from '@/components/Themed';
-import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
+import { CHROME_FONT_CAP, Spacing, themedStyles } from '@/constants/Theme';
 import { MessageRow, type MobileChatMessage } from '@/components/chat/MessageRow';
 import { ChatComposerBar } from '@/components/chat/ChatComposerBar';
 import type { ChatAttachmentArg } from '@/components/chat/chatUpload';
@@ -40,23 +34,22 @@ import { appAlert } from '@/lib/popups';
 type LocalRow = ThreadRow & { pending?: boolean };
 type CallRead = { _id: string; status: string; started_at: number; ended_at?: number | null; segments: TranscriptSegment[] } | null | undefined;
 
-export default function CallThreadScreen() {
-  const Theme = useTheme();
-  const router = useRouter();
-  const insets = useSafeAreaInsets();
-  const { room } = useLocalSearchParams<{ room: string }>();
-  const roomKey = room ?? null;
+export function CallThread({
+  roomKey,
+  rows,
+}: {
+  roomKey: string;
+  /** The thread's rows, read by the caller (useCallThreadUnread), which also
+   *  marks them seen. */
+  rows: ThreadRow[] | null | undefined;
+}) {
   const me = useMyUserId();
   const now = useCoarseNow(30_000);
-  // When this screen opened: before the huddle has a record, the lines typed
-  // since then are this huddle's (the web stage's join time does the same).
+  // When this opened: before the huddle has a record, the lines typed since
+  // then are this huddle's (the web stage's join time does the same).
   const [openedAt] = useState(() => Date.now());
 
-  const rows = useQueryNoThrow(api.callChat.list, roomKey ? { room_key: roomKey } : 'skip').data as ThreadRow[] | null | undefined;
-  const live = useQueryNoThrow(api.transcripts.getLive, roomKey ? { room_key: roomKey, tail: 1 } : 'skip').data as
-    | { transcript_id?: string }
-    | null
-    | undefined;
+  const live = useQueryNoThrow(api.transcripts.getLive, { room_key: roomKey, tail: 1 }).data as { transcript_id?: string } | null | undefined;
   const transcriptId = live?.transcript_id ?? null;
   const call = useQueryNoThrow(api.transcripts.webGetCall, transcriptId ? { transcript_id: transcriptId as any } : 'skip').data as CallRead;
 
@@ -77,18 +70,7 @@ export default function CallThreadScreen() {
     return mergeTimeline(passages, visible).reverse();
   }, [chatRows, call, openedAt]);
 
-  // Everything on screen is read: the stage's thread button stops counting.
-  useWatchEffect(() => {
-    if (roomKey && rows) markRoomThreadSeen(roomKey, rows, true);
-  }, [roomKey, rows]);
-  useWatchEffect(() => {
-    if (!roomKey) return;
-    setRoomThreadWatching(roomKey, true);
-    return () => setRoomThreadWatching(roomKey, false);
-  }, [roomKey]);
-
   const onSend = (content: string, attachments: ChatAttachmentArg[]) => {
-    if (!roomKey) return;
     const text = content.trim();
     if (!text && attachments.length === 0) return;
     const line: LocalRow = {
@@ -123,46 +105,42 @@ export default function CallThreadScreen() {
     if (item.kind === 'event' || isEventRow(item.row)) {
       const row = item.row as any;
       const words = roomEventText(row, me && row.user_id === me ? 'You' : firstName(row.user_name));
-      return words ? <Text style={styles.event}>{words}</Text> : null;
+      return words ? (
+        <Text style={styles.event} maxFontSizeMultiplier={CHROME_FONT_CAP}>
+          {words}
+        </Text>
+      ) : null;
     }
     return <MessageRow message={toMessage(item.row as LocalRow)} now={now} onOpenImage={setViewerUri} inThread />;
   };
 
   return (
-    <RNView style={[styles.root, { paddingTop: insets.top }]}>
-      <RNView style={styles.header}>
-        <Pressable onPress={() => router.back()} hitSlop={8} style={({ pressed }) => [styles.back, pressed && styles.pressed]} accessibilityRole="button" accessibilityLabel="Back to the call">
-          <Ionicons name="chevron-back" size={20} color={Theme.text} />
-          <Text style={styles.headerTitle}>Thread</Text>
-        </Pressable>
-      </RNView>
-      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <FlatList
-          inverted
-          data={timeline}
-          keyExtractor={(item) => (item.kind === 'passage' ? `p${item.index}:${item.at}` : item.row._id)}
-          renderItem={renderItem}
-          contentContainerStyle={timeline.length === 0 ? styles.emptyList : styles.list}
-          ListEmptyComponent={
-            rows === undefined ? null : (
-              <RNView style={styles.emptyWrap}>
-                <Text style={styles.emptyTitle}>Nothing here yet</Text>
-                <Text style={styles.emptySub}>Lines typed here reach everyone in the call and any agent in the room.</Text>
-              </RNView>
-            )
-          }
-          keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-          keyboardShouldPersistTaps="handled"
-        />
-        <ChatComposerBar
-          atScreenBottom
-          channelId={undefined}
-          placeholder="Message the room"
-          mentionCandidates={[]}
-          draftKey={roomKey ? `huddle:${roomKey}` : undefined}
-          onSend={onSend}
-        />
-      </KeyboardAvoidingView>
+    <RNView style={styles.flex}>
+      <FlatList
+        inverted
+        data={timeline}
+        keyExtractor={(item) => (item.kind === 'passage' ? `p${item.index}:${item.at}` : item.row._id)}
+        renderItem={renderItem}
+        contentContainerStyle={timeline.length === 0 ? styles.emptyList : styles.list}
+        ListEmptyComponent={
+          rows === undefined ? null : (
+            <RNView style={styles.emptyWrap}>
+              <Text style={styles.emptyTitle}>Nothing here yet</Text>
+              <Text style={styles.emptySub}>Lines typed here reach everyone in the call and any agent in the room.</Text>
+            </RNView>
+          )
+        }
+        keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+        keyboardShouldPersistTaps="handled"
+      />
+      <ChatComposerBar
+        atScreenBottom
+        channelId={undefined}
+        placeholder="Message the room"
+        mentionCandidates={[]}
+        draftKey={`huddle:${roomKey}`}
+        onSend={onSend}
+      />
       <ImageViewer uri={viewerUri} onClose={() => setViewerUri(null)} />
     </RNView>
   );
@@ -179,12 +157,13 @@ function PassageBlock({ passage, following }: { passage: Passage; following: boo
     <Pressable
       onPress={() => setOpen((o) => !o)}
       disabled={following}
-      style={({ pressed }) => [styles.passage, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.passage, following && styles.passageLive, pressed && styles.pressed]}
       accessibilityRole="button"
       accessibilityLabel={full ? `Said by ${names}` : `Said by ${names}: ${passage.preview}. Show every word`}
     >
-      <Text style={styles.passageHead} numberOfLines={1}>
+      <Text style={styles.passageHead} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_CAP}>
         {names} · {passage.wordCount} word{passage.wordCount === 1 ? '' : 's'}
+        {following ? ' · live' : ''}
       </Text>
       {full ? (
         passage.turns.map((t) => (
@@ -231,11 +210,7 @@ function firstName(name: string | undefined): string {
 }
 
 const styles = themedStyles((Theme) => ({
-  root: { flex: 1, backgroundColor: Theme.bg },
   flex: { flex: 1 },
-  header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: Spacing.sm, paddingVertical: 6, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Theme.border },
-  back: { flexDirection: 'row', alignItems: 'center', gap: 2, minHeight: 44, paddingRight: 8 },
-  headerTitle: { fontSize: 15, fontWeight: '600', color: Theme.text },
   pressed: { opacity: 0.6 },
   list: { paddingVertical: Spacing.sm },
   emptyList: { flexGrow: 1, justifyContent: 'center' },
@@ -252,6 +227,7 @@ const styles = themedStyles((Theme) => ({
     borderLeftColor: Theme.border,
     gap: 3,
   },
+  passageLive: { borderLeftColor: Theme.green },
   passageHead: { fontSize: 11, color: Theme.textDim },
   passageWho: { color: Theme.textMuted, fontWeight: '600' },
   passageText: { fontSize: 13, lineHeight: 19, color: Theme.textMuted },
