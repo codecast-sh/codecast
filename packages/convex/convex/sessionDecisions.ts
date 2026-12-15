@@ -481,7 +481,7 @@ export const rerouteDecisionsHeldByAgents = internalMutation({
 // open decision whose session sits on the org chart (ct-99776) or is owned by
 // a person who answers it, and whose people differ from the ones its session
 // names now, is routed again. Decisions a person passed or addressed, a
-// trial's, and a role's under a grant stay put.
+// trial's, a role's under a grant, and approval and priority cards stay put.
 export async function rerouteAreaGivenDecisionsCore(ctx: Ctx, dryRun: boolean, now: number): Promise<{ moved: string[]; dry_run: boolean }> {
   const open: DecisionRow[] = await ctx.db
     .query("session_decisions")
@@ -489,15 +489,13 @@ export async function rerouteAreaGivenDecisionsCore(ctx: Ctx, dryRun: boolean, n
     .collect();
   const moved: string[] = [];
   for (const row of open) {
-    // rerouteRow leaves approval and priority cards where they are, so they are not counted as moved.
     if (row.passed_to || row.addressed || row.trial || row.holder?.kind === "role" || (row as any).approval_card || isPriorityCard(row)) continue;
     const conversation = await ctx.db.get(row.conversation_id);
     if (!conversation) continue;
     const task = row.task_id ? await ctx.db.get(row.task_id) : null;
     const { role, people, ladder, trial } = await routeFor(ctx, conversation, now, task);
-    if (trial) continue;
     const charted = !!role || ladder.hops.length > 0 || !!row.hops?.length;
-    if (!charted && !(row.team_id && (await ownPersonAnswers(ctx, conversation, row.team_id)))) continue;
+    if (trial || (!charted && !(row.team_id && (await ownPersonAnswers(ctx, conversation, row.team_id))))) continue;
     const key = (ids: unknown[]) => ids.map(String).sort().join(",");
     if (key(row.asked_user_ids ?? []) === key(people)) continue;
     moved.push(row.short_id ?? String(row._id));
