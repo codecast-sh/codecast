@@ -10,6 +10,7 @@ import {
   slackToMarkdown,
   slackUserIdsIn,
   inboundTextParts,
+  redrawableJobs,
 } from "./slackText";
 
 const users: Record<string, { handle?: string | null; name?: string | null }> = {
@@ -136,6 +137,17 @@ describe("attachments", () => {
     const card = { author_name: "GitHub", title: "PR #12", title_link: "https://codecast.sh/x", text: "Fixes it" };
     expect(inboundTextParts({ text: "", attachments: [card] }, resolve)[0]).toContain("Fixes it");
     expect(inboundTextParts({ text: "", attachments: [share] }, resolve)[0]).toContain("Riley Baskali");
+  });
+  test("a redraw takes each message's newest event only, edits included, and skips lines with files", () => {
+    const card = [unfurl("https://codecast.sh/x")];
+    const jobs = [
+      { _id: "new", link_id: "L", payload: { subtype: "message_changed", message: { ts: "1", text: "v2" } } },
+      { _id: "old", link_id: "L", payload: { ts: "1", attachments: card } },
+      { _id: "edit", link_id: "L", payload: { subtype: "message_changed", message: { ts: "2", attachments: card } } },
+      { _id: "files", link_id: "L", payload: { ts: "3", attachments: card, files: [{}] } },
+      { _id: "other", link_id: "M", payload: { ts: "1", attachments: [share] } },
+    ];
+    expect(redrawableJobs(jobs)).toEqual(["edit", "other"]);
   });
   test("empty input", () => {
     expect(slackAttachmentsToMarkdown(undefined, resolve)).toBe("");

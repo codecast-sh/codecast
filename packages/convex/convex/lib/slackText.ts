@@ -330,6 +330,27 @@ export function slackDisplayName(author: { name: string; isAgent?: boolean; via?
   return `${base} (agent${via})`.slice(0, 80);
 }
 
+/** The message a Slack event carries: an edit carries the new version. */
+export function slackEventMessage(payload: any): any {
+  return payload?.subtype === "message_changed" ? payload.message : payload;
+}
+
+/** Of stored events, newest first, the ones whose message is worth redrawing: the newest event for each
+ *  message, when it quotes a message or carries a link preview and holds no files (their body has file lines
+ *  the event alone cannot rebuild). An older event never redraws over a newer version. */
+export function redrawableJobs<T extends { _id: unknown; link_id: unknown; payload: unknown }>(jobs: T[]): T["_id"][] {
+  const seen = new Set<string>();
+  return jobs
+    .filter((j) => {
+      const m = slackEventMessage(j.payload);
+      const key = `${j.link_id}:${m?.ts}`;
+      if (!m?.ts || seen.has(key)) return false;
+      seen.add(key);
+      return Array.isArray(m.attachments) && m.attachments.some((a: any) => isSharedMessage(a) || a?.original_url) && !m.files?.length;
+    })
+    .map((j) => j._id);
+}
+
 // A Slack message's words as markdown: its text, then its cards and quoted messages.
 export function inboundTextParts(msg: any, resolver: SlackInboundResolver): string[] {
   const body = slackToMarkdown(String(msg.text ?? ""), resolver);

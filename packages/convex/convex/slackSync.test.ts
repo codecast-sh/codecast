@@ -30,7 +30,7 @@ import {
 import { markdownToSlack, slackToMarkdown } from "./lib/slackText";
 import { USER_SCOPES } from "./lib/slackOAuth";
 import { pushReaction, reactionSpeaker } from "./slackReactions";
-import { listChannels, sendMessage, toggleReaction } from "./chat";
+import { editMessage, listChannels, sendMessage, toggleReaction } from "./chat";
 import { resolveChatMentions } from "./lib/mentionResolve";
 import { ALICE, BOB, TEAM, CHANNEL, OTHER_CHANNEL, INSTALL, LINK, WS, SLACK_CH, context, call, messages, scheduledNames } from "./slackSync.testkit";
 
@@ -219,6 +219,25 @@ describe("edits, deletes, reactions from Slack", () => {
     const redraw = await call(applyInboundEdit, ctx, { link_id: LINK, ts: "1700.000100", content: "v1", rerender: true, never_edited: true });
     expect(redraw.status).toBe("edited");
     expect(messages(ctx)[0].edited_at).toBeUndefined();
+  });
+  test("a dry redraw counts and writes nothing", async () => {
+    const ctx = context(ALICE);
+    await call(applyInboundMessage, ctx, base);
+    await call(applyInboundEdit, ctx, { link_id: LINK, ts: "1700.000100", content: "v1 + card" });
+    const dry = await call(applyInboundEdit, ctx, { link_id: LINK, ts: "1700.000100", content: "v1", rerender: true, never_edited: true, dry: true });
+    expect(dry).toMatchObject({ status: "edited", clears_mark: true });
+    expect(messages(ctx)[0]).toMatchObject({ content: "v1 + card", edited_at: expect.any(Number) });
+  });
+  test("a linked teammate's own codecast edit survives a redraw from Slack", async () => {
+    const ctx = context(BOB);
+    await call(applyInboundMessage, ctx, { ...base, author_user_id: BOB, external_author: undefined });
+    const row = messages(ctx)[0];
+    await ctx.db.patch(row._id, { external: { ...row.external, synced_at: 1 } });
+    await call(editMessage, ctx, { message_id: row._id, content: "fixed in codecast" });
+    expect(messages(ctx)[0].edited_at).toBeGreaterThan(1);
+    const redraw = await call(applyInboundEdit, ctx, { link_id: LINK, ts: "1700.000100", content: "v1", rerender: true, never_edited: true });
+    expect(redraw.status).toBe("edited_since");
+    expect(messages(ctx)[0]).toMatchObject({ content: "fixed in codecast", edited_at: expect.any(Number) });
   });
   test("a delete tombstones an inbound row and only detaches an outbound one", async () => {
     const ctx = context(ALICE);
