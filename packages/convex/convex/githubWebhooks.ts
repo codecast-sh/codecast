@@ -158,27 +158,8 @@ function actorFrom(payload: any): { actor_login?: string; actor_avatar_url?: str
   return { actor_login: sender?.login, actor_avatar_url: sender?.avatar_url };
 }
 
-/**
- * The team a repository's activity routes to: the team that installed the App
- * on its owner account. Routing only — it grants nobody access on its own.
- */
-export async function resolveTeamForRepository(
-  ctx: { db: any },
-  repository: string,
-): Promise<Id<"teams"> | null> {
-  // One rule for every installation (githubApp.routingTeamForInstallation):
-  // a team install routes to its team, a personal install to wherever its
-  // owner is working now. Attribution only — nothing is minted here.
-  const installations = await ctx.db
-    .query("github_app_installations")
-    .withIndex("by_account_login", (q: any) => q.eq("account_login", repositoryOwner(repository)))
-    .collect();
-  for (const installation of installations) {
-    const team = await routingTeamForInstallation(ctx, installation, repository);
-    if (team) return team;
-  }
-  return null;
-}
+import { resolveTeamForRepository } from "./lib/repoTeam";
+export { resolveTeamForRepository };
 
 /**
  * The pull requests a check or a commit status belongs to.
