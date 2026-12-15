@@ -17,6 +17,7 @@
 // place for it. ct-111127 lost its place 28th in line to one such refusal.
 
 import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
 import os from "node:os";
 import { isLoadShed, isWriteConflict } from "../cliHttp.js";
 
@@ -66,6 +67,18 @@ export class LeaseLineWait extends Error {
     super(`still waiting for the lease after ${Math.round(waitedMs / 60_000)}m: ${place}`);
   }
 }
+
+/** The place a wait that ran out kept in `file` (keepPlaceIn) for the taker's next run: its token, taken out of the
+ *  file so that only this ask uses it. Undefined when none was kept. */
+export function takeKeptPlace(file: string): string | undefined {
+  let token = "";
+  try { token = fs.readFileSync(file, "utf-8").trim(); } catch { /* none kept: a first ask */ }
+  fs.rmSync(file, { force: true });
+  return token || undefined;
+}
+
+/** Keep a wait's place for the taker's next run (the Merge station's next visit, `cast repo lease --token-file`). */
+export const keepPlaceIn = (file: string, wait: LeaseLineWait) => fs.writeFileSync(file, wait.token);
 
 const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
 const placeOf = (r: any) => `${r?.position ? `${ordinal(r.position)} in line ` : ""}behind ${r?.holder || "another holder"}`;

@@ -365,6 +365,8 @@ export type PriorityRow = {
   from_call?: string;
   /** The call action items the pass said it takes up (transcript id and the item's words), present only when there are some: the calls page shows what each call became. */
   call_items?: PriorityCallItem[];
+  /** The web's key for a priority a person made there (convex priorities.create): its optimistic row is superseded by the real one carrying it. */
+  client_key?: string;
   /** pl-1199 deploy window: always []. Phone and CLI binaries built while priorities had milestones read it unguarded; it goes once they have updated. */
   steps: PriorityStep[];
 };

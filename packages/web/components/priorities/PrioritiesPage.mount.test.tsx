@@ -414,7 +414,8 @@ test("a missing backend paints the cached rows, or reads as an error on a cold c
   } finally {
     await cached.unmount();
   }
-  useInboxStore.getState().syncTable("priorities", [] as any);
+  // A cold cache. Not an empty push: the fixtures' ids are not server ids, so a push keeps them as unconfirmed new rows (altKey).
+  useInboxStore.setState({ priorities: {} } as any);
   const missing = await mount(<PrioritiesPage />);
   try {
     expect(describeFailures(missing)).toBe("");

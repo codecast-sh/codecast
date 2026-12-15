@@ -124,6 +124,8 @@ describe("isLoadShed", () => {
     // lib/cliErrorStatus.ts answers a throw as a 500 with its message alone: the code does not reach the CLI.
     expect(isLoadShed(new Error("Too many concurrent requests in a short period of time. Spread out your requests out over time or throttle them to avoid errors."))).toBe(true);
     expect(isLoadShed("Too many concurrent requests. Your backend is limited to 64 concurrent mutations.")).toBe(true);
+    // Convex's runtime failing before the function ran, as /cli/repo-lease relayed it (ct-111214, Dec 15).
+    expect(isLoadShed(new Error("Selected isolate was not clean"))).toBe(true);
     expect(isLoadShed(new Error("Run r1 cannot lease o/r: neither its workspace nor any of your teams works on it."))).toBe(false);
     expect(isLoadShed(new Error("Too many requests"))).toBe(false);
     expect(isLoadShed(new Error("Unauthorized"))).toBe(false);

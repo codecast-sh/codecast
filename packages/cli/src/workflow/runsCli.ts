@@ -267,7 +267,7 @@ export async function cancelRun(deps: PublishDeps, ref: string, options: { json?
     fail(/no \/cli\/workflow-runs\/cancel route/.test(e.message) ? `${e.message} Stop it from the run's page on the web meanwhile.` : e.message),
   );
   // A runner on this machine stops now rather than at its next report.
-  const { stopRunner } = await import("./reask.js");
+  const { stopRunner } = await import("./runResume.js");
   await stopRunner(run._id, ref).catch(() => {});
   if (options.json) {
     console.log(JSON.stringify(result, null, 2));

@@ -302,6 +302,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   movePrioritySession: PRIORITY,
   movePriorityTask: PRIORITY,
   prioritySessionNotThis: PRIORITY,
+  createPriority: CREATE,
   mergePriority: never("priority control: a merge moves items, sessions and corrections and the server has no unmerge; the merge is confirmed first"),
   passPriority: never("priority control: a pass makes the priority a teammate's, and only they can pass it back; the pass is confirmed first"),
   correctPriority: never("correction: the page lists it with its own delete"),

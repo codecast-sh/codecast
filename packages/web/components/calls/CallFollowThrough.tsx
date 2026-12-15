@@ -12,7 +12,7 @@
 
 import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import Link from "next/link";
-import { FileText, Loader2, Plus, Target } from "lucide-react";
+import { Check, ChevronDown, FileText, Loader2, Plus, Target } from "lucide-react";
 import { callPathRef, isRecRoomKey } from "@codecast/shared/contracts";
 import { PriorityChipLink } from "../inbox/PriorityRankChip";
 import { EntityIdPill } from "../EntityIdPill";
@@ -24,10 +24,17 @@ import { callTitle } from "../../lib/calls/roomLabels";
 import { fmtClock } from "../triggerCadence";
 import type { WorkspaceKey } from "../../lib/workspaceScope";
 import { buildFollowThrough, placeLine, placeOf, standingOf, type CallsWaiting, type FollowCall, type FollowItem, type FollowStage } from "../../lib/calls/followThrough";
-import { useCallsWaiting, usePriorities } from "../../hooks/usePriorities";
+import { useCallsWaiting, usePriorities, usePriorityWrites } from "../../hooks/usePriorities";
 import { useNowWhen } from "../../hooks/useCoarseNow";
 import { firstName } from "./speakers";
-import { makeCallTask, useOpenTask } from "./CallTasks";
+import { callTaskWorkspace, makeCallTask, useOpenTask } from "./CallTasks";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
+import { priorityMoveTargets } from "../../lib/priorityMoveTargets";
+import { priorityOfTask } from "../../lib/taskPriorityLink";
+import { PRIORITY_SESSIONS_EXPERIMENT, type PriorityRow } from "@codecast/shared/contracts/priorities";
+import type { PriorityCreate } from "../../lib/priorities";
+import { SwitchReview } from "../consequential/ConsequentialSwitch";
+import { priorityCreateLedger } from "../consequential/priorityCreateLedger";
 
 const WINDOW_MS = 14 * 24 * 3600_000;
 
@@ -65,13 +72,13 @@ function Standing({ item }: { item: FollowItem }) {
   const name = owner ? firstName(owner) : "No one";
   if (!p) {
     return (
-      <span className={`w-36 shrink-0 truncate pr-1.5 text-right text-meta ${owner ? "text-sol-text-muted" : "text-sol-text-dim"}`} data-standing="none">
+      <span className={`max-w-36 shrink-0 truncate pr-1.5 text-right text-meta ${owner ? "text-sol-text-muted" : "text-sol-text-dim"}`} data-standing="none">
         {name}
       </span>
     );
   }
   return (
-    <span className="flex w-36 shrink-0 items-center justify-end gap-1" data-standing={p.short_id} data-priority-rank={p.rank ?? undefined}>
+    <span className="flex max-w-36 shrink-0 items-center justify-end gap-1" data-standing={p.short_id} data-priority-rank={p.rank ?? undefined}>
       {others.length > 0 && (
         <span className="shrink-0 text-meta text-sol-text-dim" title={others.map(placeLine).join("\n")}>
           +{others.length}
@@ -97,11 +104,65 @@ const hasTask = (d: any) => !!d.task_id;
 const decisionSig = (d: any) => `${d.task_id}|${d.status}|${d.short_id ?? ""}`;
 const titleSig = (d: any) => d.title ?? "";
 
-function ItemRow({ item, call }: { item: FollowItem; call: any }) {
+const ACTION = "flex shrink-0 items-center gap-1 rounded px-1 text-meta text-sol-text-dim hover:text-sol-text focus-visible:text-sol-text";
+
+/** A New priority the person is confirming: what it sends, and what it is made from. */
+type CreateAsk = PriorityCreate & { from?: string };
+
+/**
+ * A task's priority on the viewer's list, picked from a menu: one of their open priorities in the task's workspace
+ * (the one holding it checked), or a new priority made from the task (`onCreate` opens its confirm).
+ */
+function TaskPriorityMenu({ task, priorities, onOpenChange, onCreate }: { task: any; priorities: PriorityRow[]; onOpenChange: (open: boolean) => void; onCreate: (ask: CreateAsk) => void }) {
+  const writes = usePriorityWrites();
+  const workspace = task.workspace as string | undefined;
+  // A priority made a moment ago has no pri-N until the server's row lands: nothing can be moved onto it yet.
+  const targets = (priorityMoveTargets(priorities, null, workspace)[0]?.targets ?? []).filter((t) => !t.id.startsWith("local-priority-"));
+  const held = priorityOfTask(priorities, task);
+  const from = held?.mine ? held : null;
+  if (!workspace) return null;
+  return (
+    <DropdownMenu onOpenChange={onOpenChange}>
+      <DropdownMenuTrigger asChild>
+        <button type="button" className={ACTION} title={`Put ${task.short_id} on one of your priorities, or make it one`}>
+          <Target className="h-3 w-3" /> Priority <ChevronDown className="h-3 w-3" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-[220px] max-w-[340px]">
+        {targets.length > 0 && <DropdownMenuLabel className="text-meta font-normal text-sol-text-dim">Add to priority</DropdownMenuLabel>}
+        {targets.map((t) => (
+          <DropdownMenuItem
+            key={t.shortId}
+            data-priority-target={t.shortId}
+            onSelect={() => { if (from?.short_id !== t.shortId) writes.moveTask(task.short_id, from?.short_id ?? "", t.shortId); }}
+          >
+            <span className="w-6 shrink-0 tabular-nums text-sol-text-dim">#{t.rank}</span>
+            <span className="min-w-0 flex-1 truncate">{t.title}</span>
+            {from?.short_id === t.shortId && <Check className="size-3.5 shrink-0 text-sol-cyan" />}
+          </DropdownMenuItem>
+        ))}
+        {targets.length > 0 && <DropdownMenuSeparator />}
+        <DropdownMenuItem data-priority-new onSelect={() => onCreate({ workspace, title: task.title, task: task.short_id, from: from?.short_id })}>
+          <Plus className="size-3.5 shrink-0" /> New priority from this task
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function ItemRow({ item, call, priorities }: { item: FollowItem; call: any; priorities: PriorityRow[] }) {
   const openTask = useOpenTask();
+  const writes = usePriorityWrites();
+  const me = useMyUserId();
+  // An open menu keeps the row's actions up after the pointer leaves for it.
+  const [menuOpen, setMenuOpen] = useState(false);
+  // A New priority waiting on its confirm: for someone in the priority-sessions rollout, it starts its own agent (convex prioritySessionGate).
+  const [creating, setCreating] = useState<CreateAsk | null>(null);
+  const startsAgent = useInboxStore((s) => !!(s.currentUser as { experiments?: string[] } | null)?.experiments?.includes(PRIORITY_SESSIONS_EXPERIMENT));
   const t = item.task;
   const color = groupOf(item.stage)?.color ?? "var(--sol-text-dim)";
   const decision = item.stage === "deciding" ? item.decisions[0]?.short_id : null;
+  const askWorkspace = item.raw ? callTaskWorkspace(call, me ? String(me) : "") : null;
   return (
     <li className={`group flex min-h-[30px] items-center gap-2.5 px-4 hover:bg-sol-bg-alt/40 ${item.stage === "dropped" ? "opacity-50" : ""}`}>
       <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: color }} title={STAGE_WORDS[item.stage]} />
@@ -110,12 +171,12 @@ function ItemRow({ item, call }: { item: FollowItem; call: any }) {
           href={taskFacePath(t)}
           onClick={(e: MouseEvent) => openTask(e, t)}
           title={`${t.short_id} · ${STAGE_WORDS[item.stage]}`}
-          className="min-w-0 flex-1 truncate text-[12.5px] text-sol-text hover:underline"
+          className="min-w-0 truncate text-[12.5px] text-sol-text hover:underline"
         >
           {t.title}
         </a>
       ) : (
-        <span className="flex min-w-0 flex-1 items-center gap-2">
+        <span className="flex min-w-0 items-center gap-2">
           <span className="truncate text-[12.5px] text-sol-text-muted">{item.title}</span>
           {item.guess && (
             <a
@@ -130,22 +191,46 @@ function ItemRow({ item, call }: { item: FollowItem; call: any }) {
         </span>
       )}
       {decision && <EntityIdPill shortId={decision} compact />}
-      {item.raw && (
-        <button
-          type="button"
-          onClick={() => makeCallTask(call, item.raw!)}
-          title={item.guess ? `File this ask as its own task, apart from ${item.guess.short_id}` : "File this ask as a task on the call"}
-          className="flex shrink-0 items-center gap-1 text-meta text-sol-text-dim opacity-0 transition-opacity hover:text-sol-text focus-visible:opacity-100 group-hover:opacity-100"
-        >
-          <Plus className="h-3 w-3" /> Make task
-        </button>
-      )}
+      <span className="flex-1" />
+      <span
+        data-row-actions
+        className={`flex shrink-0 items-center gap-2 transition-opacity focus-within:opacity-100 group-hover:opacity-100 ${menuOpen ? "opacity-100" : "opacity-0"}`}
+      >
+        {item.raw && (
+          <button
+            type="button"
+            onClick={() => makeCallTask(call, item.raw!)}
+            title={item.guess ? `File this ask as its own task, apart from ${item.guess.short_id}` : "File this ask as a task on the call"}
+            className={ACTION}
+          >
+            <Plus className="h-3 w-3" /> Make task
+          </button>
+        )}
+        {item.raw && askWorkspace && !item.priorities.some((p) => p.mine) && (
+          <button
+            type="button"
+            onClick={() => setCreating({ workspace: askWorkspace, title: item.title, from_call: String(call._id), call_item: item.raw })}
+            title="Make this ask one of your priorities"
+            className={ACTION}
+          >
+            <Target className="h-3 w-3" /> Make priority
+          </button>
+        )}
+        {t && item.stage !== "dropped" && <TaskPriorityMenu task={t} priorities={priorities} onOpenChange={setMenuOpen} onCreate={setCreating} />}
+      </span>
       <Standing item={item} />
+      {creating && (
+        <SwitchReview
+          ledger={priorityCreateLedger(creating.title, creating.task ? { task: creating.task } : { ask: true }, startsAgent)}
+          onClose={() => setCreating(null)}
+          onConfirm={() => { writes.create(creating); setCreating(null); }}
+        />
+      )}
     </li>
   );
 }
 
-function CallBlock({ fc, filter }: { fc: FollowCall; filter: Group | null }) {
+function CallBlock({ fc, filter, priorities }: { fc: FollowCall; filter: Group | null; priorities: PriorityRow[] }) {
   const { call, counts } = fc;
   const [open, setOpen] = useState(false);
   const stages = filter ? GROUPS.find((g) => g.key === filter)!.stages : null;
@@ -186,7 +271,7 @@ function CallBlock({ fc, filter }: { fc: FollowCall; filter: Group | null }) {
         <p className="px-4 text-meta text-sol-text-dim">No action items</p>
       ) : (
         <ul>
-          {shown.map((it) => <ItemRow key={it.key} item={it} call={call} />)}
+          {shown.map((it) => <ItemRow key={it.key} item={it} call={call} priorities={priorities} />)}
           {items.length > FOLD ? (
             <li>
               <button
@@ -268,7 +353,7 @@ export function CallFollowThrough({ calls, fallback }: { calls: any[]; fallback:
       </div>
       <div className="min-h-0 flex-1 divide-y divide-sol-border/15 overflow-y-auto">
         {shown.map((fc) => (
-          <CallBlock key={fc.call._id} fc={fc} filter={filter} />
+          <CallBlock key={fc.call._id} fc={fc} filter={filter} priorities={priorities} />
         ))}
       </div>
     </div>

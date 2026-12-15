@@ -53,7 +53,7 @@ import type { ShipDeployStep } from "../workspace/types.js";
 import { keepEnds } from "./keepEnds";
 import { readFrozenChange } from "./flowChangeFile";
 import { handedWords, mergeOffRole } from "@codecast/shared/contracts/mergeOff";
-import { LEASE_LINE_MS, LeaseLineWait, holdRepoLease, leaseAccessRefused, leaseHolder, leaseRouteMissing, type RepoLease } from "../land/repoLease.js";
+import { LEASE_LINE_MS, LeaseLineWait, holdRepoLease, keepPlaceIn, leaseAccessRefused, leaseHolder, leaseRouteMissing, takeKeptPlace, type RepoLease } from "../land/repoLease.js";
 import { acquiredTree, holdExit, landedAs, mainCheckout, noteLanded, treeOwnsExit, noteRestoring, stopSteps, sweepScratchTrees, takeMergeLock, trackStep, treeWithRetries, type ScratchTree } from "./mergeScratch";
 import { chainBetween, recordRebase, verifyRebaseChain, type RebaseLink, type RegeneratedRebase } from "./rebaseRecord";
 import { pushDefaultBranch } from "./landPush";
@@ -188,9 +188,7 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
   // station granted the lease late in the middle of its deploy. The graph runs it again with the place this one kept.
   // The change flow's Merge timeout is this budget plus the hour the merge itself had.
   const tokenFile = path.join(runDir, LINE_TOKEN_FILE);
-  let kept = "";
-  try { kept = fs.readFileSync(tokenFile, "utf-8").trim(); } catch { /* no place kept: a first visit */ }
-  fs.rmSync(tokenFile, { force: true });
+  const kept = takeKeptPlace(tokenFile);
   const stopping = new AbortController();
   let holding: Promise<RepoLease> | null = null;
   const offSignals = stopOnSignal(args, stopping, async () => { await holding?.then((l) => l.release(), () => {}); });
@@ -207,7 +205,7 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
     catch (err) {
       if (err instanceof LeaseLineWait) {
         offSignals();
-        fs.writeFileSync(tokenFile, err.token);
+        keepPlaceIn(tokenFile, err);
         return { code: 4, line: `${err.message}; nothing was done, and the run asks again in the same place` };
       }
       if (!leaseAccessRefused(err, args.repository) && !leaseRouteMissing(err)) {

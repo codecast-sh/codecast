@@ -418,6 +418,8 @@ test("the route shows the feature-off landing while no workspace has Priorities 
   }
   // The active workspace has it off, another has it on: the page lists every workspace, so it shows.
   teams(true);
+  // Earlier tests' rows out: their ids are not server ids, so an empty push keeps them as unconfirmed new rows (altKey).
+  useInboxStore.setState({ priorities: {} } as any);
   answers["priorities:list"] = listOf([]);
   const shown = await mount(<PrioritiesRoute />);
   try {
