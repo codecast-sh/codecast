@@ -160,8 +160,8 @@ export async function pathsOf(ctx: Ctx, p: Priority, now: number): Promise<{ cri
  * entry. Back to active when work is back in flight, which clears its next
  * check (`check_at`); both keep its place, so one that comes back to active is
  * where it was, and only one the pass has since ended the place of comes back
- * after every active one. A sleeping one whose work stops is done, its snooze
- * ended. Never a set-aside, merged, or person- or session-held status. The
+ * after every active one. A sleeping one keeps its status until it wakes (its
+ * work stopped because the person said not now). Never a set-aside, merged, or person- or session-held status. The
  * counts are always written: `in_flight` is the baseline the next settle
  * judges a done one's reopening against. Returns the status change it made.
  */
