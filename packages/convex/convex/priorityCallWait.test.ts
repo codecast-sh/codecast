@@ -8,6 +8,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { api } from "./_generated/api";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
 import { LISTEN_GRACE_MS, WAIT_OPEN, callWait } from "./priorityListener";
+import { RESERVATION_TTL_MS } from "./priorityPassInputs";
 import { H, world as passWorld } from "./priorityPassRun.testkit";
 
 setDefaultTimeout(60_000);
@@ -52,12 +53,21 @@ describe("callWait: a person the listener is on for", () => {
     const w = await world();
     const c = await w.call();
     const r = await w.run(c, "running");
-    expect(await w.waitOf(w.ana, c)).toBe(WAIT_OPEN);
+    expect(await w.waitOf(w.ana, c)).toBe(w.now + RESERVATION_TTL_MS);
+    expect(await w.waiting(w.ana, c)).toBe(true);
     await w.t.run((ctx: any) => ctx.db.patch(r, { status: "ok" }));
     expect(await w.waiting(w.ana, c)).toBe(false);
     await w.t.run((ctx: any) => ctx.db.patch(r, { status: "error" }));
     expect(await w.waiting(w.ana, c)).toBe(false);
     await w.t.run((ctx: any) => ctx.db.patch(r, { status: "skipped" }));
+    expect(await w.waiting(w.ana, c)).toBe(false);
+  });
+
+  test("a run that died partway (still running past the reservation TTL) stops waiting", async () => {
+    const w = await world();
+    const c = await w.call({ ago: 2 * H });
+    const r = await w.run(c, "running");
+    await w.t.run((ctx: any) => ctx.db.patch(r, { started_at: w.now - RESERVATION_TTL_MS - 60_000 }));
     expect(await w.waiting(w.ana, c)).toBe(false);
   });
 
