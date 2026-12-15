@@ -40,6 +40,7 @@ import { fillDeployRange } from "./deployTargets";
 import { performRequestRepoIcon } from "./repoIcons";
 import { afterFor, shapeView } from "./deploysView";
 import { devPushedOver } from "./deployTargetsState";
+import { kickAutoDeploy } from "./deployTargetsCi";
 import { DEPLOY_FAILED_EVENT, DEPLOY_LIVE_EVENT } from "@codecast/shared/contracts";
 import {
   carriesForMarker,
@@ -386,6 +387,7 @@ export async function onDeployStatus(ctx: any, id: Id<"deploys">, quiet?: true):
     // Sessions whose change it takes live everywhere it goes, however they shipped it, are retired (retireOnLive.ts).
     await ctx.scheduler.runAfter(0, internal.retireOnLive.retireSessionsOnLive, { deploy: id });
   }
+  if (d.repository) await kickAutoDeploy(ctx, d.repository);
   if (quiet) return;
   const sha = d.sha ? ` at ${d.sha.slice(0, 7)}` : d.version ? ` ${d.version}` : "";
   const title = d.status === "live" ? `${d.short_id} live on ${d.target}${sha}` : `${d.short_id} to ${d.target}${sha} failed`;

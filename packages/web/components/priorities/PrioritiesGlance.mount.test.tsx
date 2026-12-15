@@ -347,7 +347,7 @@ test("View options: the last week's History entries start open, Expand history o
     expect(document.querySelector("[data-expand-completed]")).toBeNull();
     await press("Escape");
     // Nothing else matching, the page says completed ones are hidden and offers the option back, not Clear filters.
-    setPref({ ...pref(), filters: { people: [], statuses: ["completed"], items: [], critical: false, plan: false } });
+    setPref({ ...pref(), filters: { people: [], statuses: ["completed"], items: [] } });
     await settle();
     expect(c.textContent).toContain("History is hidden");
     expect(c.textContent).not.toContain("Clear filters");
@@ -421,7 +421,7 @@ test("the focus survives a push that removes its row, and a fold of its group mo
 }, 60_000);
 
 test("helping on stays when the filters match no priority: it reads only the hidden workspaces", async () => {
-  setPref({ filters: { people: ["user-nobody"], statuses: [], items: [], critical: false, plan: false } });
+  setPref({ filters: { people: ["user-nobody"], statuses: [], items: [] } });
   const p = await page();
   try {
     expect(order(p.container)).toEqual([]);
