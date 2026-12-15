@@ -12,9 +12,12 @@ import { INTERACTIVE_JOB_SLOTS_DIR } from "./interactiveJob.js";
 import { listFileSlots, type SlotEntry } from "./lockFile.js";
 import { machineCap } from "./machineCaps.js";
 import { listMachineSlots } from "./machineSlot.js";
-import { ordinal, queueAhead, queuedLabel, type SlotRow } from "@codecast/shared/contracts";
+import { readLocalConfig } from "./config/readLocalConfig.js";
+import { normalizeSubagentCaps, ordinal, queueAhead, queuedLabel, type SlotRow } from "@codecast/shared/contracts";
 
-type WorkerRow = SlotRow & { title: string | null };
+/** A worker as the server reports it: the machine limit it counts against (its machine's own report, else the one
+ *  it was spawned under) and, while it waits, the limit holding it. Both absent from an older server. */
+type WorkerRow = SlotRow & { title: string | null; machine_limit?: number; held?: { full: "session" | "machine"; limit: number; running: number } | null };
 /** A session waiting in the work queue for a machine with room (convex/workQueue.ts list). */
 export type StartQueueRow = { id: string; short_id: string | null; title: string | null; place: number; rank: number | null; queued_at: number };
 
@@ -22,7 +25,8 @@ export type QueueReport = {
   check: { cap: number; memory?: { heldBytes: number; budgetBytes: number }; running: Array<{ project: string; root: string; pid: number; checking: boolean; errors?: number; holdBytes?: number }>; waiting: Array<{ project: string; root: string; pid: number; at: number }> };
   interactive_jobs: { cap: number; running: SlotEntry[]; waiting: SlotEntry[] };
   slots: Array<{ name: string; cap: number; running: SlotEntry[]; waiting: SlotEntry[] }>;
-  workers: { device: string; rows: Array<WorkerRow & { ahead: number | null }> } | { error: string };
+  /** machine_limit: this machine's subagents.per_machine from its config, which its daemon reports to the server. */
+  workers: { device: string; machine_limit?: number; rows: Array<WorkerRow & { ahead: number | null }> } | { error: string };
   /** Only with the work_queue feature on; absent when it is off or the server could not say. */
   start_queue?: { rows: StartQueueRow[] };
 };
@@ -69,7 +73,8 @@ async function serverWorkers(): Promise<QueueReport["workers"]> {
     const [{ convexClient }, { deviceId }] = await Promise.all([import("./remote/convexClient.js"), import("./remote/device.js")]);
     const cc = await convexClient({ timeoutMs: 10_000 });
     const rows = (await cc.client.query(cc.api.subagentFleet.queueStatus, { api_token: cc.token })) as WorkerRow[];
-    return { device: deviceId(), rows: withQueuePositions(rows) };
+    const machine_limit = normalizeSubagentCaps(readLocalConfig()?.subagents).per_machine;
+    return { device: deviceId(), machine_limit, rows: withQueuePositions(rows) };
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
   }
@@ -79,6 +84,14 @@ const ago = (at: number, now: number) => {
   const m = Math.max(0, Math.round((now - at) / 60_000));
   return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${m % 60 ? `${m % 60}m` : ""}`;
 };
+
+/** The limit holding a waiting worker, as the server judged it. */
+export function heldBy(held: WorkerRow["held"]): string {
+  if (!held) return "";
+  return held.full === "session"
+    ? `, held by its session's limit of ${held.limit} (${held.running} running)`
+    : `, held by this machine's limit of ${held.limit} (${held.running} running)`;
+}
 
 export function renderQueueReport(r: QueueReport, now = Date.now()): string {
   const lines: string[] = [];
@@ -105,10 +118,11 @@ export function renderQueueReport(r: QueueReport, now = Date.now()): string {
   } else {
     const device = r.workers.device;
     const here = r.workers.rows.filter((w) => w.device === device);
-    const cap = here[0]?.caps.per_machine ?? r.workers.rows[0]?.caps.per_machine;
+    // The server's view of this machine's limit first (what it judges by), else this machine's own config.
+    const cap = here.find((w) => w.machine_limit !== undefined)?.machine_limit ?? r.workers.machine_limit;
     head("Workers on this machine", here.filter((w) => w.slot === "running").length, cap === undefined ? "?" : cap === 0 ? "no limit" : String(cap), here.filter((w) => w.slot === "queued").length);
     for (const w of here.filter((w) => w.slot === "queued")) {
-      lines.push(`  ${w.id.slice(0, 7)}  ${queuedLabel(w.ahead ?? 0)}, ${ago(w.at, now)}  ${w.title ?? ""}`.trimEnd());
+      lines.push(`  ${w.id.slice(0, 7)}  ${queuedLabel(w.ahead ?? 0)}, ${ago(w.at, now)}${heldBy(w.held)}  ${w.title ?? ""}`.trimEnd());
     }
     const elsewhere = r.workers.rows.length - here.length;
     if (elsewhere) lines.push(`  (${elsewhere} more on your other machines)`);
