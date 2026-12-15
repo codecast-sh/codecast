@@ -34,7 +34,9 @@ ALT_ON = ESC + "[?1049h"
 ALT_OFF = ESC + "[?1049l"
 CLEAR = ESC + "[2J" + ESC + "[H"
 CURSOR = chr(0x276f)
-options = ["Alpha", "Bravo", "Charlie"]
+# Claude Code draws a "Type something." row under every question menu; it is
+# what tells the agent's menu from the terminal's own dialogs.
+options = ["Alpha", "Bravo", "Charlie", "Type something."]
 sel = 0
 def render():
     parts = [CLEAR, "Which option?" + CR]
@@ -53,7 +55,7 @@ try:
     render()
     while True:
         ch = sys.stdin.read(1)
-        if ch in ("1", "2", "3"):
+        if ch in ("1", "2", "3", "4"):
             sel = int(ch) - 1
             render()
         elif ch == chr(13) or ch == chr(10):
@@ -145,6 +147,90 @@ describe.skipIf(!CAN_RUN)("injectViaTmux poll: a free-text answer declines once,
       expect(captured).toContain("ZEBRA");
       // The "2","1","1" steps must NOT be replayed after the decline (the "211" bug).
       expect(captured.replace(/<CR>|<LF>/g, "")).not.toMatch(/\d/);
+    },
+    30_000,
+  );
+});
+
+// The terminal's own confirmation ("This session belongs to another account",
+// Enter to continue / Esc to cancel) is not the agent's menu: Escape there is
+// Cancel. A card's typed words used to be driven as Escape then paste, which
+// cancelled the session the person meant to continue (ct-112152). On such a
+// dialog words that name an option press it, and any other words are held,
+// as the composer's would be; nothing is typed into the dialog.
+const FAKE_CONFIRM = `
+import sys, tty, termios
+ESC = chr(27)
+CR = chr(13) + chr(10)
+fd = sys.stdin.fileno()
+old = termios.tcgetattr(fd)
+try:
+    tty.setraw(fd)
+    # A real dialog sits at the bottom of the pane, where the parser reads it.
+    sys.stdout.write(CR * 34 + "This session belongs to another account" + CR + CR + "Press Enter to continue, Esc to cancel" + CR)
+    sys.stdout.flush()
+    typed = ""
+    while True:
+        ch = sys.stdin.read(1)
+        if ch == chr(13) or ch == chr(10):
+            sys.stdout.write("CONFIRMED TYPED=[" + typed + "]" + CR)
+            sys.stdout.flush()
+            break
+        if ch == ESC:
+            sys.stdout.write("CANCELLED" + CR)
+            sys.stdout.flush()
+            break
+        typed += ch
+finally:
+    termios.tcsetattr(fd, termios.TCSADRAIN, old)
+`;
+
+describe.skipIf(!CAN_RUN)("injectViaTmux poll: typed words on a terminal confirmation never press Escape", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-confirm-test-"));
+  const pyPath = path.join(tmpDir, "fakeconfirm.py");
+  fs.writeFileSync(pyPath, FAKE_CONFIRM);
+
+  async function withDialog(label: string, run: (target: string) => Promise<void>): Promise<void> {
+    const session = `cc-confirm-${label}-${process.pid}`;
+    const target = `${session}:0.0`;
+    killSessionQuiet(session);
+    tmuxRun(["new-session", "-d", "-s", session, "-x", "120", "-y", "40", `python3 ${pyPath}; echo __DONE__; sleep 60`]);
+    try {
+      expect(await waitFor(() => capture(target).includes("Esc to cancel"), 10_000)).toBe(true);
+      await run(target);
+    } finally {
+      killSessionQuiet(session);
+    }
+  }
+
+  test(
+    "words that name no option are held: the dialog stays up and nothing is typed",
+    async () => {
+      await withDialog("hold", async (target) => {
+        const sent = injectViaTmux(target, JSON.stringify({ __cc_poll: true, text: "please keep going with the session", display: "please keep going with the session" }));
+        // Held on the dialog, as the same words typed in the composer would be.
+        const error = await sent.then(() => null, (e) => e);
+        expect(error?.constructor?.name).toBe("InputBlockedError");
+        await sleep(1000);
+        const out = capture(target);
+        expect(out).not.toContain("CANCELLED");
+        expect(out).not.toContain("CONFIRMED");
+        expect(out).not.toContain("keep going");
+        expect(out).toContain("This session belongs to another account");
+      });
+    },
+    30_000,
+  );
+
+  test(
+    "\"continue\" confirms the dialog",
+    async () => {
+      await withDialog("continue", async (target) => {
+        await injectViaTmux(target, JSON.stringify({ __cc_poll: true, text: "continue", display: "continue" }));
+        expect(await waitFor(() => capture(target).includes("CONFIRMED"), 10_000)).toBe(true);
+        expect(capture(target)).toContain("CONFIRMED TYPED=[]");
+        expect(capture(target)).not.toContain("CANCELLED");
+      });
     },
     30_000,
   );

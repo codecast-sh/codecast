@@ -59,6 +59,13 @@ export function useDecisionAnswer(item: QueueItem | null) {
   // A usage/billing interstitial is not a decision about the work, and its
   // options commit real money: rendered un-answerable everywhere.
   const isInfraDialog = !!item && item.source !== "decide" && isUsageLimitDialog(options.map((o) => o.label));
+  // Typed words reach the agent's question menu by declining it, which a
+  // terminal dialog cannot take: on a confirmation ("This session belongs to
+  // another account", Continue / Cancel) the decline is Escape, which is
+  // Cancel, so the person's answer cancelled the dialog (ct-112152). A
+  // permission card and a usage prompt take only their options too.
+  const isConfirmation = !!poll?.question.isConfirmation || !!item?.isConfirmation;
+  const takesWords = !!item && !isPermissionCard && !isInfraDialog && !isConfirmation;
 
   // A decision's answer hands back its dispatch, so a card that held its
   // buttons can tell a refusal from a write still on its way; NOT_CONFIRMED
@@ -78,9 +85,10 @@ export function useDecisionAnswer(item: QueueItem | null) {
     }
   }, [item, poll, answerDecision, gatedAnswer, held]);
 
-  const answerFreeText = useCallback((text: string) => {
+  // True when the words went out as the answer, so a surface says "sent" only then.
+  const answerFreeText = useCallback((text: string): boolean => {
     const trimmed = text.trim();
-    if (!item || !trimmed) return;
+    if (!item || !trimmed || !takesWords) return false;
     if (item.source === "decide" && item.decisionId) {
       answerDecision(item.decisionId, { text: trimmed });
     } else {
@@ -89,7 +97,8 @@ export function useDecisionAnswer(item: QueueItem | null) {
       // how a buffered question (present in no transcript yet) gets answered.
       sendToSession(item.conversationId, buildFreeTextPayload(trimmed));
     }
-  }, [item, answerDecision]);
+    return true;
+  }, [item, answerDecision, takesWords]);
 
   // "I am not going to answer this." A `cast decide` row resolves as dismissed
   // (the agent is not told); a poll/permission card is marked resolved in the
@@ -101,5 +110,5 @@ export function useDecisionAnswer(item: QueueItem | null) {
     else resolveSessionQuestion(item.conversationId);
   }, [item, answerDecision, resolveSessionQuestion]);
 
-  return { messages, needsMessages, poll, recentText, question, options, permissions, isPermissionCard, isInfraDialog, answer, gated, held, answerFreeText, dismiss };
+  return { messages, needsMessages, poll, recentText, question, options, permissions, isPermissionCard, isInfraDialog, takesWords, answer, gated, held, answerFreeText, dismiss };
 }
