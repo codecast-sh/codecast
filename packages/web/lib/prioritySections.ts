@@ -113,7 +113,7 @@ export function buildSections(rows: readonly PriorityRow[], opts: SectionOptions
   const { filters = DEFAULT_FILTERS, sort = DEFAULT_SORT, kindsOf = noKinds } = opts;
   const shown = shownRows(rows, opts.hidden);
   const groupBy = effectiveGroupBy(opts.groupBy, { workspaces: new Set(shown.map((r) => r.workspace)).size, teammates: shown.some((r) => !r.mine) });
-  const workspaces = byWorkspace(filterRows(rows, filters, opts.hidden, kindsOf).filter((r) => !isCompleted(r)), opts);
+  const workspaces = byWorkspace(filterRows(rows, filters, opts.hidden, kindsOf).filter((r) => !isCompleted(r) && r.status !== "evaluating"), opts);
   const flat = filters.statuses.length > 0;
   // A group's listed rows and its folds under the filters and sort.
   const ordered = (g: OwnerGroup): OwnerGroup => (flat || sort !== "rank"
