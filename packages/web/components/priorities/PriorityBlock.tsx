@@ -9,6 +9,7 @@
 // title (PriorityGoalLine).
 import { memo, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import Link from "next/link";
+import { isOpenPriority } from "@codecast/shared/contracts/priorities";
 import { pastBadge, priorityHref, rankProvenance, wakesLabel, type PriorityRow } from "../../lib/priorities";
 import { isSleeping } from "../../lib/priorityFilters";
 import type { ListLayout, PriorityModel } from "../../lib/priorityList";
@@ -86,7 +87,8 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
   const { row } = model;
   const headFocus = focus === rowFocusKey(row.short_id) ? focus : undefined;
   const wide = layout === "wide";
-  const past = row.status !== "active";
+  // Past: off the open list (an evaluating one is still open work, drawn as an active one with no rank).
+  const past = !isOpenPriority(row);
   const sleeping = isSleeping(row);
   const pending = !!row.correction_pending;
   const [renaming, setRenaming] = useState(false);
@@ -146,12 +148,12 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
             {pending && <PendingMark />}
           </span>
           {/* Compact, how long an active one has run, at the head's end as a Completed entry's days (hover actions cover it). */}
-          {compact && row.status === "active" && (
+          {compact && !past && (
             <span data-priority-days className="shrink-0 whitespace-nowrap pl-3 text-meta tabular-nums text-sol-text-dim">{durationLabel(ongoingDays(row, Date.now()))}</span>
           )}
           {!renaming && (
             <span data-head-actions className={HEAD_ACTIONS}>
-              {row.mine && row.status === "active" && <ClearFinished model={model} />}
+              {row.mine && !past && <ClearFinished model={model} />}
               <PriorityRowActions row={row} />
               <PriorityMenu row={row} openPage={!!model.session} onRename={() => setRenaming(true)} />
             </span>

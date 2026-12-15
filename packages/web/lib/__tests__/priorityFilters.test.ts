@@ -9,7 +9,7 @@ import { describe, expect, test } from "bun:test";
 import { isCriticalTask, type PriorityItem, type PriorityItemState } from "@codecast/shared/contracts/priorities";
 import type { PriorityRow } from "../priorities";
 import {
-  DEFAULT_FILTERS, facetCounts, filterParams, filterTerms, filterRows, hasFilters, hiddenByFilters, namesFilters, openCritical, parseFilterParams, peopleOf, rememberedFilters, sortRows,
+  DEFAULT_FILTERS, evaluatingRows, facetCounts, filterParams, filterTerms, filterRows, hasFilters, hiddenByFilters, namesFilters, openCritical, parseFilterParams, peopleOf, rememberedFilters, sortRows,
   ownByDefault, storedFilters, storedSort, type KindsOf, type PriorityFilters,
 } from "../priorityFilters";
 
@@ -113,6 +113,25 @@ describe("matching", () => {
   test("a page holding one workspace never hides it", () => {
     const one = ROWS.filter((r) => r.workspace === "team:codecast");
     expect(ids(filterRows(one, f({ statuses: ["active"] }), ["team:codecast"]))).toEqual(["a1", "a2", "z1"]);
+  });
+});
+
+describe("evaluatingRows (the Evaluating section)", () => {
+  const later = row({ short_id: "pri-later", status: "evaluating", check_at: 200, title: "Later" });
+  const sooner = row({ short_id: "pri-sooner", status: "evaluating", check_at: 100, title: "Sooner" });
+  const unset = row({ short_id: "pri-unset", status: "evaluating", check_at: null, title: "Unset" });
+  const theirs = row({ short_id: "pri-theirs", status: "evaluating", check_at: 50, user_id: "u-sam" });
+  const rows = [row({ short_id: "pri-open" }), later, unset, sooner, theirs, row({ short_id: "pri-done", status: "done" })];
+
+  test("evaluating rows alone, the soonest check first and none set last; other facets narrow them", () => {
+    expect(ids(evaluatingRows(rows, f(), []))).toEqual(["pri-theirs", "pri-sooner", "pri-later", "pri-unset"]);
+    expect(ids(evaluatingRows(rows, f({ people: [ME] }), []))).toEqual(["pri-sooner", "pri-later", "pri-unset"]);
+    expect(ids(evaluatingRows(rows, f({ q: "soon" }), []))).toEqual(["pri-sooner"]);
+  });
+
+  test("a status filter shows them only when it names Active", () => {
+    expect(ids(evaluatingRows(rows, f({ statuses: ["active"] }), []))).toHaveLength(4);
+    expect(evaluatingRows(rows, f({ statuses: ["completed"] }), [])).toEqual([]);
   });
 });
 

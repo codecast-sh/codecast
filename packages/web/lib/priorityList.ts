@@ -41,6 +41,13 @@ export function ago(ts: number, now: number): string {
   return h < 24 ? `${h}h` : `${Math.round(h / 24)}d`;
 }
 
+/** When an evaluating priority's session next checks its goal: "in 40m", "in 2d", or "check due" once the time has passed. */
+export function checkLabel(at: number, now: number): string {
+  if (at <= now) return "check due";
+  const a = ago(now, at);
+  return `in ${a === "just now" ? "1m" : a}`;
+}
+
 /** "7d", "now": a line's age (itemAgeAt), with no "ago". */
 export function ageLabel(ts: number, now: number): string {
   const a = ago(ts, now);

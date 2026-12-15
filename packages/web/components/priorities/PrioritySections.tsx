@@ -8,10 +8,13 @@
 // rail's sections are (components/inbox/ModernSectionHeader): its mark, its
 // name, its count, a rule, and its fold's chevron at the right edge; the
 // keyboard focus (usePriorityFocus) reaches a row as its `focus` and a folded
-// heading by its key.
+// heading by its key. After the sections, before the Completed timeline, the
+// Evaluating section (EvaluatingSection): the priorities whose work is done
+// and whose sessions are checking their goals, unranked, under a header drawn
+// as Completed's.
 import type { ReactNode } from "react";
 import { SessionStatusMark } from "../inbox/SessionStatusMark";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Hourglass } from "lucide-react";
 import type { PriorityRow } from "../../lib/priorities";
 import { FACE_TEXT_EDGE, RANK_COLUMN, TEXT_EDGE, type ListLayout } from "../../lib/priorityList";
 import type { SectionItem } from "../../lib/prioritySections";
@@ -21,8 +24,8 @@ import { cn } from "../../lib/utils";
 import { WorkspaceMark } from "./PrioritiesToolbar";
 import { KB_FOCUS } from "./glance";
 
-/** Draws one priority: `face` puts its owner's face after the rank (Workspace grouping). */
-export type BlockOf = (row: PriorityRow, opts?: { face?: boolean }) => ReactNode;
+/** Draws one priority: `face` puts its owner's face after the rank (Workspace grouping); `mark` ends its head with its workspace's mark (rows of several workspaces under no workspace heading). */
+export type BlockOf = (row: PriorityRow, opts?: { face?: boolean; mark?: boolean }) => ReactNode;
 
 const LABEL = "text-mark font-semibold uppercase tracking-wide text-sol-text-dim";
 
@@ -189,5 +192,36 @@ export function PrioritySections({ items, face, block, layout, folded, onFold, a
         );
       })}
     </div>
+  );
+}
+
+/**
+ * The evaluating priorities, each the list's own block with no rank (they
+ * left the ranking), under a header drawn as the Completed timeline's
+ * (timelineParts TimelineHeader): the hourglass in the rank column, the name,
+ * its count. Nothing while none is evaluating.
+ */
+export function EvaluatingSection({ rows, block, layout, face, workspaces }: {
+  rows: readonly PriorityRow[];
+  block: BlockOf;
+  layout: ListLayout;
+  /** A teammate's priority is on the page: each row shows its owner's face. */
+  face?: boolean;
+  /** More than one workspace is shown: each row ends with its workspace's mark. */
+  workspaces?: boolean;
+}) {
+  if (rows.length === 0) return null;
+  return (
+    // As far from the list above as the Completed timeline keeps (CompletedTimeline).
+    <section data-evaluating-priorities aria-label="Evaluating" className="mt-5">
+      <div role="heading" aria-level={2} data-evaluating-header className={cn(RANK_COLUMN[layout], "items-center border-b border-sol-border/60 pb-2 pt-1")}>
+        <span className="flex justify-center"><Hourglass aria-hidden className="size-3.5 text-sol-text-dim" /></span>
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="text-ui font-medium text-sol-text-muted">Evaluating</span>
+          <span data-evaluating-count className="shrink-0 text-meta tabular-nums text-sol-text-dim">{rows.length}</span>
+        </span>
+      </div>
+      <ol role="list">{rows.map((r) => block(r, { face, mark: workspaces }))}</ol>
+    </section>
   );
 }
