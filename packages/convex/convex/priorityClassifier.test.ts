@@ -154,6 +154,14 @@ describe("when it asks", () => {
     expect(reruns).toHaveLength(0);
   });
 
+  test("flag off, a person in the priority-sessions rollout still gets asks: the rollout stops their pass, so nothing else files their sessions", async () => {
+    const w = await classifierWorld(false);
+    await w.t.run((ctx) => ctx.db.patch(w.ana, { experiments: ["priority_sessions"] } as any));
+    model.reply = () => answer("pri-1");
+    await title(w, w.teamConv, "Retry the flaky grader");
+    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: w.grader, priority_set_by: "classifier" });
+  });
+
   test("never a role's standing session, a trigger's run, a workflow's run log, its station agent or a Task-tool subagent nobody typed in", async () => {
     const w = await classifierWorld();
     model.reply = () => answer("pri-1");
