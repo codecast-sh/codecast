@@ -81,7 +81,7 @@ import { RecursiveWatcher } from "./recursiveWatcher.js";
 import { SessionWatcher, type SessionEvent } from "./sessionWatcher.js";
 import { claudeProjectsDirs, redactClaudeProfileDirs } from "./claudeConfigDirs.js";
 import { postCommandResult } from "./commandResult.js";
-import { claudeProfileLaunchFor, claudeProfileModelArgs, claudeProfileModelFlag, claudeProfileProblem, claudeProfileProjectsDir, claudeProfileRefused, claudeTranscriptAt, conversationClaudeProfile, keepsProfileCopy, requestedClaudeProfile, type ClaudeProfileChoice } from "./claudeProfileLaunch.js";
+import { claudeProfileLaunchFor, claudeProfileModelArgs, claudeProfileModelFlag, claudeProfileProblem, claudeProfileProjectsDir, claudeProfileRefused, claudeTranscriptAt, conversationClaudeProfile, keepsProfileCopy, requestedClaudeProfile, resolveClaudeProfile, type ClaudeProfileChoice } from "./claudeProfileLaunch.js";
 import { walkFiles, walkEntryBatches, walkDirsSync, type WalkEntry, type WalkFile, type WalkOptions } from "./fsWalk.js";
 import { ensureModelInventoryFresh, pendingModelInventoryPayload, markModelInventorySent } from "./modelInventory.js";
 import { collectClaudeProviderProfileDirs, ensureClaudeProfileInventoryFresh, pendingClaudeProfileInventoryPayload, markClaudeProfileInventorySent } from "./claudeProfileInventory.js";
@@ -28810,7 +28810,7 @@ async function deliverMessageIntoSession(
     logDelivery(`CANNOT auto-resume: tmux is not installed. Install with: brew install tmux`);
   }
   // A profile that left this machine is terminal for the message: it throws here rather than retrying.
-  if ((agentTypeHint ?? detectedType) === "claude") await claudeProfileLaunchFor(syncService, conversationId);
+  if ((agentTypeHint ?? detectedType) === "claude") await resolveClaudeProfile(syncService, conversationId);
   // Mark "injected" best-effort (non-blocking) before the resume. autoResumeSession spins up
   // tmux + Claude and injects the content; the echo ack in addMessages flips the row
   // to "delivered" when Claude echoes the message to JSONL, so this status write is not

@@ -120,24 +120,44 @@ export async function conversationClaudeProfile(server: ClaudeProfileServer, con
   return null;
 }
 
-/** The launch for profile `id`, from this machine's disk as it is now. Throws
+/** A profile found on this machine's disk, nothing written. */
+export type ResolvedClaudeProfile = ClaudeProfileChoice & {
+  /** The profile's config dir. */
+  dir: string;
+  /** `<config dir>/projects`: where this session's transcripts live. */
+  projectsDir: string;
+};
+
+/** The profile `choice` names, from this machine's disk as it is now. Throws
  *  ClaudeProfileUnavailableError when no profile of that id is here. */
-export async function claudeProfileLaunch(choice: ClaudeProfileChoice): Promise<ClaudeProfileLaunch> {
+async function findClaudeProfile(choice: ClaudeProfileChoice): Promise<ResolvedClaudeProfile> {
   const found = (await collectClaudeProviderProfileDirs(undefined, { fresh: true })).find((p) => p.profile.id === choice.id);
   if (!found) throw new ClaudeProfileUnavailableError(choice.id);
+  return { id: choice.id, model: choice.model, dir: found.dir, projectsDir: path.join(found.dir, "projects") };
+}
+
+/** The launch for a resolved profile: the env file the pane sources, the
+ *  watcher and the hooks. Only a process that starts calls this. */
+async function prepareClaudeProfileLaunch(profile: ResolvedClaudeProfile): Promise<ClaudeProfileLaunch> {
   fs.mkdirSync(defaultConfigDir(), { recursive: true });
-  const envFile = path.join(defaultConfigDir(), `claude-profile-${found.profile.id}.sh`);
-  atomicWriteFile(envFile, `export CLAUDE_CONFIG_DIR=${shellQuote(found.dir)}\n`, { mode: 0o600 });
+  const envFile = path.join(defaultConfigDir(), `claude-profile-${profile.id}.sh`);
+  atomicWriteFile(envFile, `export CLAUDE_CONFIG_DIR=${shellQuote(profile.dir)}\n`, { mode: 0o600 });
   // A dir made since boot is watched from now, or this session would not sync.
   watchNewClaudeConfigDirs();
   await installProfileHooks();
   return {
-    id: choice.id,
-    model: shellSafeModel(choice.model),
-    projectsDir: path.join(found.dir, "projects"),
+    id: profile.id,
+    model: shellSafeModel(profile.model),
+    projectsDir: profile.projectsDir,
     prefix: `unset ${INHERITED_ACCOUNT_ENV.join(" ")}; . ${shellQuote(envFile)} && `,
     account: FLEET_GATE_ACCOUNT,
   };
+}
+
+/** The launch for profile `id`, from this machine's disk as it is now. Throws
+ *  ClaudeProfileUnavailableError when no profile of that id is here. */
+export async function claudeProfileLaunch(choice: ClaudeProfileChoice): Promise<ClaudeProfileLaunch> {
+  return prepareClaudeProfileLaunch(await findClaudeProfile(choice));
 }
 
 /** A profile dir made after `cast setup` has no status or permission hooks,
@@ -149,32 +169,46 @@ async function installProfileHooks(): Promise<void> {
   (await import("./harnessHooksInstall.js")).syncHarnessHooks(config);
 }
 
-/** The profile launch for a conversation, or null when it has no profile.
- *  `requested` is what a start command carried (null when it named none), and
- *  is left out to ask the conversation. A profile that cannot be launched is
- *  reported on the session and thrown. */
-export async function claudeProfileLaunchFor(
+/** The profile a conversation has and where it is on this machine, or null
+ *  when it has none. Reads only: no env file, hooks, watcher or memo, so a
+ *  check that starts nothing leaves nothing behind. `requested` is what a
+ *  start command carried (null when it named none), and is left out to ask
+ *  the conversation. A profile that is not here is reported on the session
+ *  and thrown. */
+export async function resolveClaudeProfile(
   server: ClaudeProfileServer,
   conversationId: string | undefined,
   requested?: ClaudeProfileChoice | null,
-): Promise<ClaudeProfileLaunch | null> {
+): Promise<ResolvedClaudeProfile | null> {
   const choice = requested !== undefined ? requested : await conversationClaudeProfile(server, conversationId);
   if (!choice) return null;
   try {
-    const launch = await claudeProfileLaunch(choice);
-    if (conversationId) remember(conversationId, { id: choice.id, model: choice.model });
-    return launch;
+    return await findClaudeProfile(choice);
   } catch (err) {
     if (conversationId && err instanceof ClaudeProfileUnavailableError) await server?.setSessionError?.(conversationId, err.message);
     throw err;
   }
 }
 
+/** resolveClaudeProfile, then the launch for it, for the places a process
+ *  starts. The conversation is remembered here, once the launch is possible. */
+export async function claudeProfileLaunchFor(
+  server: ClaudeProfileServer,
+  conversationId: string | undefined,
+  requested?: ClaudeProfileChoice | null,
+): Promise<ClaudeProfileLaunch | null> {
+  const profile = await resolveClaudeProfile(server, conversationId, requested);
+  if (!profile) return null;
+  const launch = await prepareClaudeProfileLaunch(profile);
+  if (conversationId) remember(conversationId, { id: profile.id, model: profile.model });
+  return launch;
+}
+
 /** A preflight for a command that is about to stop or replace a running
  *  session: the reason its profile cannot launch, or undefined. */
 export async function claudeProfileProblem(server: ClaudeProfileServer, conversationId: string | undefined): Promise<string | undefined> {
   try {
-    await claudeProfileLaunchFor(server, conversationId);
+    await resolveClaudeProfile(server, conversationId);
     return undefined;
   } catch (err) {
     if (err instanceof ClaudeProfileUnavailableError) return err.message;
@@ -185,7 +219,7 @@ export async function claudeProfileProblem(server: ClaudeProfileServer, conversa
 /** Where to write a transcript this machine builds for the conversation:
  *  undefined (the default dir) unless it has a profile. */
 export async function claudeProfileProjectsDir(server: ClaudeProfileServer, conversationId: string | undefined): Promise<string | undefined> {
-  return (await claudeProfileLaunchFor(server, conversationId))?.projectsDir;
+  return (await resolveClaudeProfile(server, conversationId))?.projectsDir;
 }
 
 /** For a resume's catch: a profile that cannot launch is a failed resume (the

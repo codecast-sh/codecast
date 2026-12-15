@@ -13,11 +13,13 @@ import {
   claudeProfileLaunchFor,
   claudeProfileModelArgs,
   claudeProfileProblem,
+  claudeProfileProjectsDir,
   claudeProfileRefused,
   claudeTranscriptAt,
   conversationClaudeProfile,
   keepsProfileCopy,
   requestedClaudeProfile,
+  resolveClaudeProfile,
   type ClaudeProfileServer,
 } from "./claudeProfileLaunch.js";
 import { redactClaudeProfileDirs, rememberClaudeProfileDir, resetClaudeConfigDirsCache } from "./claudeConfigDirs.js";
@@ -305,13 +307,34 @@ describe("the harness changes a profile launch uploads", () => {
   });
 });
 
+describe("a check that starts nothing", () => {
+  const settingsBefore = () => fs.readFileSync(path.join(profileDir, "settings.json"), "utf8");
+
+  test("writes no env file, memo or hooks", async () => {
+    const before = settingsBefore();
+    const svc = server({ claude_profile: "claude-go" });
+    expect(await claudeProfileProblem(svc, "conv1")).toBeUndefined();
+    expect(await claudeProfileProjectsDir(svc, "conv1")).toBe(path.join(profileDir, "projects"));
+    expect((await resolveClaudeProfile(svc, "conv1"))?.dir).toBe(profileDir);
+    expect(fs.existsSync(path.join(home, ".codecast"))).toBe(false);
+    expect(settingsBefore()).toBe(before);
+  });
+
+  test("a launch still writes them", async () => {
+    await claudeProfileLaunchFor(server({ claude_profile: "claude-go" }), "conv1");
+    expect(fs.existsSync(path.join(home, ".codecast", "claude-profile-claude-go.sh"))).toBe(true);
+    expect(fs.existsSync(path.join(home, ".codecast", "claude-profile-sessions.json"))).toBe(true);
+    expect(JSON.parse(settingsBefore()).hooks).toBeDefined();
+  });
+});
+
 describe("a message for a profile that is gone", () => {
   test("is cancelled, not retried", async () => {
     fs.rmSync(profileDir, { recursive: true });
     await expect(claudeProfileLaunchFor(undefined, undefined, { id: "claude-go" })).rejects.toBeInstanceOf(UndeliverableMessageError);
     const daemon = fs.readFileSync(path.join(import.meta.dir, "daemon.ts"), "utf8");
     const deliver = functionBlock(daemon, "deliverMessageIntoSession").text;
-    const check = deliver.indexOf('=== "claude") await claudeProfileLaunchFor(syncService, conversationId)');
+    const check = deliver.indexOf('=== "claude") await resolveClaudeProfile(syncService, conversationId)');
     expect(check).toBeGreaterThan(0);
     expect(check).toBeLessThan(deliver.indexOf("markInjectedBestEffort(syncService, messageId, undefined, { conversationId });\n  const outcome"));
   });
