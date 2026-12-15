@@ -15,6 +15,29 @@ const ACTIVE_POLL_MS = 5_000;
 // the frame pool, a second embed of it) paints the chip at once and waits out
 // the poll interval instead of asking the origin again.
 const lastRead = new Map<string, { agent: PageAgent | null; at: number }>();
+// The ?meta=1 read on the wire per page, so every embed of it that ticks
+// meanwhile waits on that one answer instead of sending its own request.
+// Resolves to the new state, or undefined when the read failed.
+const reading = new Map<string, Promise<PageAgent | null | undefined>>();
+function readPageAgent(slug: string): Promise<PageAgent | null | undefined> {
+  let pending = reading.get(slug);
+  if (pending) return pending;
+  pending = (async () => {
+    try {
+      const res = await fetch(pageMetaUrl(slug), { cache: "no-store" });
+      const meta = res.ok ? ((await res.json()) as { agent?: Omit<PageAgent, "session"> | null; session?: PageSession | null }) : null;
+      const next = meta?.agent ? { ...meta.agent, session: meta.session ?? null } : null;
+      lastRead.set(slug, { agent: next, at: Date.now() });
+      return next;
+    } catch {
+      return undefined; /* enrichment only: keep the last state */
+    } finally {
+      reading.delete(slug);
+    }
+  })();
+  reading.set(slug, pending);
+  return pending;
+}
 const pollMs = (agent: PageAgent | null) => (agent && agent.chip !== "idle" ? ACTIVE_POLL_MS : IDLE_POLL_MS);
 
 /** The publishing session of a published page, as the page's own bar shows
@@ -44,16 +67,11 @@ export function usePageAgent(slug: string, enabled: boolean): PageAgent | null {
       timer = null;
       if (first || document.visibilityState === "visible") {
         first = false;
-        try {
-          const res = await fetch(pageMetaUrl(slug), { cache: "no-store" });
-          const meta = res.ok ? ((await res.json()) as { agent?: Omit<PageAgent, "session"> | null; session?: PageSession | null }) : null;
-          if (stopped) return;
-          const next = meta?.agent ? { ...meta.agent, session: meta.session ?? null } : null;
-          lastRead.set(slug, { agent: next, at: Date.now() });
+        const next = await readPageAgent(slug);
+        if (stopped) return;
+        if (next !== undefined) {
           active = !!next && next.chip !== "idle";
           setAgent((prev) => (prev && next && prev.chip === next.chip && prev.since === next.since && sessionName(prev) === sessionName(next) ? prev : next));
-        } catch {
-          /* enrichment only: keep the last state */
         }
       }
       if (!stopped) timer = setTimeout(tick, active ? ACTIVE_POLL_MS : IDLE_POLL_MS);
