@@ -4695,6 +4695,9 @@ export default defineSchema({
     })),
     // Why it failed, or the deploy command's last words.
     note: v.optional(v.string()),
+    // The tail of what the runner printed when `cast line deploy run` exited non-zero (deploys.report, ct-112105): at
+    // most DEPLOY_OUTPUT_TAIL_MAX characters. Only deploys.get hands it out.
+    output_tail: v.optional(v.string()),
     // What was asked (DP13): a deploy of main's head, a redeploy of an earlier
     // deploy's sha, or the target's rollback command; rollback_of names the
     // deploy (dp-N) whose sha it puts back.

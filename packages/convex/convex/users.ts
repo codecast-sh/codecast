@@ -38,6 +38,7 @@ import { DAEMON_COMMAND_TTL_MS, WORK_STARTING_DAEMON_COMMANDS, isReservedDevice,
 import { activeTeamMembershipFor, canAccessTask, canAccessDoc, workspaceGrantsAccess } from "./lib/access";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { canReleaseCommandClaim, commandVisibleToClaimer, decideCommandClaim, usesDeviceClaim } from "./lib/daemonCommandClaim";
+import { stampDeployClaim } from "./lib/deployClaim";
 import { claimBroadcastCommand, heldByOtherDaemons } from "./lib/daemonCommandDeviceClaims";
 import { fetchUserSendDays, isProgramLaunched } from "./lib/userSend";
 import { bucketActivityDays, loadUserActivity } from "./lib/profileActivity";
@@ -910,6 +911,8 @@ export const claimDaemonCommand = mutation({
       claimed_at: now,
       claimed_device: args.device_id,
     });
+    // A line deploy names the machine that took it from here on (ct-112105).
+    await stampDeployClaim(ctx, command, args.device_id, now);
     return { claimed: true };
   },
 });

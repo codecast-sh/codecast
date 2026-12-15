@@ -6597,7 +6597,7 @@ async function runApprovedCast(decisionId: string, argv: string[], cwd: string |
 
 function runCastCommand(
   args: string[],
-  opts: { timeoutMs?: number; killGroup?: boolean; env?: Record<string, string>; cwd?: string; inheritEnv?: boolean; onStdoutLine?: (line: string) => void } = {},
+  opts: { timeoutMs?: number; killGroup?: boolean; env?: Record<string, string>; cwd?: string; inheritEnv?: boolean; onStdoutLine?: (line: string) => void; onOutput?: (chunk: string) => void } = {},
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const timeoutMs = opts.timeoutMs ?? 30 * 60 * 1000;
   // Each complete stdout line as it arrives, for a caller following the
@@ -6637,8 +6637,8 @@ function runCastCommand(
       if (opts.killGroup && child.pid) { try { process.kill(-child.pid, "SIGKILL"); } catch { /* group already gone */ } }
       try { child.kill("SIGKILL"); } catch { /* already gone */ }
     }, timeoutMs);
-    child.stdout?.on("data", (d) => { const s = d.toString(); stdout += s; takeLines(s); });
-    child.stderr?.on("data", (d) => { stderr += d.toString(); });
+    child.stdout?.on("data", (d) => { const s = d.toString(); stdout += s; takeLines(s); opts.onOutput?.(s); });
+    child.stderr?.on("data", (d) => { const s = d.toString(); stderr += s; opts.onOutput?.(s); });
     child.on("error", (err) => {
       clearTimeout(timer);
       resolve({ code: -1, stdout, stderr: `${stderr}${String(err)}` });
@@ -9830,18 +9830,11 @@ async function executeRemoteCommand(
         break;
       }
       case "line_deploy": {
-        // Deploy on the line (deploys.md DP2): the Line page or the line's
-        // role asked for dp-N. `cast line deploy run` in the checkout that
-        // publishes the line runs its steps as the line-deploy graph (DP8)
-        // and reports to the deploy row; CI and an eval gate take hours, so
-        // the command answers at once. args: { deploy, root }.
+        // Deploy on the line (deploys.md DP2): `cast line deploy run` in the checkout that publishes the line runs dp-N's
+        // steps, and its exit reaches the deploy with the output's redacted tail (lineDeployRunner.ts, ct-112105).
         try {
-          const args = commandArgs ? JSON.parse(commandArgs) : {};
-          if (typeof args.deploy !== "string" || !/^dp-\d+$/.test(args.deploy)) throw new Error("line_deploy needs the deploy's ref (dp-N)");
-          if (typeof args.root !== "string" || !fs.existsSync(args.root)) throw new Error(`No checkout at ${args.root} on this machine`);
-          void runCastCommand(["line", "deploy", "run", args.deploy], { cwd: args.root, env: { CODECAST_CWD: args.root }, timeoutMs: 10 * 60 * 60 * 1000 })
-            .then((r) => log(`[LINE] Deploy ${args.deploy}: exit ${r.code}`));
-          result = JSON.stringify({ accepted: args.deploy });
+          const { startLineDeploy } = await import("./lineDeployRunner.js");
+          result = JSON.stringify(startLineDeploy(commandArgs, { siteUrl, token: config.auth_token!, log, runCast: runCastCommand }));
         } catch (err) {
           error = err instanceof Error ? err.message : String(err);
         }
