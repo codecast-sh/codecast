@@ -37,6 +37,10 @@ import { showActionSheet, shownPopup, usePopups } from '@/lib/popups';
 import { BottomSheet } from '@/components/BottomSheet';
 import { SessionStatusMark, TaskStatusMark } from '@/components/marks';
 import { serverImageSource } from '@/lib/serverSources';
+import { usePathname, useRouter } from 'expo-router';
+import * as Haptics from 'expo-haptics';
+import { PRIORITIES_PIN, togglePinnedTab } from '@/lib/tabPin';
+import { goToTab } from '@/lib/tabNavigation';
 
 /** A workspace's mark: the person icon for the viewer's own, else its team's emoji, else the team glyph. */
 export function WorkspaceMark({ workspace, size = 13, dim }: { workspace: string; size?: number; dim?: boolean }) {
@@ -123,7 +127,20 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   const words = useFaceWords(terms, groupBy, sort, controls.showGroupBy);
   const pickGroupBy = () => showActionSheet('Group by', groupBySheet(controls.groupByOptions, groupBy, (g) => onChange({ group_by: g })));
   const pickSort = () => showActionSheet('Sort', sortSheet(sort, (s) => set({ sort: s })));
-  const pickView = () => showActionSheet('View options', viewOptionsSheet(view, onChange, folds));
+  const tabPin = useInboxStore((s) => s.clientState?.ui?.mobile_tab_session ?? null);
+  const updateClientUI = useInboxStore((s) => s.updateClientUI);
+  const router = useRouter();
+  const onPinnedTab = usePathname() === '/pinned';
+  const pin = {
+    on: tabPin === PRIORITIES_PIN,
+    onToggle: () => {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      updateClientUI({ mobile_tab_session: togglePinnedTab(tabPin, PRIORITIES_PIN) });
+      // Unpinned from its own tab, which leaves the bar: back to the inbox.
+      if (onPinnedTab) goToTab(router, '/(tabs)/inbox');
+    },
+  };
+  const pickView = () => showActionSheet('View options', viewOptionsSheet(view, onChange, folds, pin));
   return (
     <RNView testID="priorities-toolbar">
       <RNView style={styles.bar} onLayout={words.onBar}>
