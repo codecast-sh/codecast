@@ -1,11 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import { PRIORITY_HANDICAPS_KEY, priorityHandicapsOf, priorityOrderSig, priorityPlaceReader, publishedHandicaps, rankLabelOf, rankTitle, sortByPriority } from "../priorityOrder";
+import { PRIORITY_HANDICAPS_KEY, priorityOrderSig, priorityPlaceReader, publishedHandicaps, rankLabelOf, rankTitle, sortByPriority } from "../priorityOrder";
 import { priorityRankOfFromState } from "../priorityChips";
 import { priorityChipKeysOf } from "../workProjects";
 
-// Weighted (the filter menu's Priorities section): a mod's local half publishes
-// each workspace's handicap for the hour, and while Weighted is on every rank
-// reads rank + handicap: the sort, Top N, and the chip's "+N".
+// A mod's local half publishes each workspace's handicap for the hour, and
+// while the viewer's own enabled mod publishes one every rank reads rank +
+// handicap: the sort, Top N, and the chip's "+N". Enabling the mod is the
+// opt-in; there is no switch of its own.
 
 const ME = "user_me";
 const PERSONAL = `user:${ME}`;
@@ -20,9 +21,9 @@ const modRow = (id: string, value: unknown, extra: Record<string, unknown> = {})
   _id: id, mod_id: "mod1", user_id: ME, key: PRIORITY_HANDICAPS_KEY, value, updated_at: 1, ...extra,
 });
 
-const state = (opts: { weighted?: boolean; handicaps?: unknown; enabled?: boolean } = {}) => ({
+const state = (opts: { handicaps?: unknown; enabled?: boolean } = {}) => ({
   currentUser: { _id: ME },
-  clientState: { ui: { active_team_id: null, inbox_priority_weighted: opts.weighted ?? true } },
+  clientState: { ui: { active_team_id: null } },
   priorities: {
     p1: priority("p1", 1, PERSONAL),
     p2: priority("p2", 2, PERSONAL),
@@ -61,19 +62,14 @@ describe("publishedHandicaps", () => {
     s.modState = { r1: modRow("r1", { [PERSONAL]: 1 }, { updated_at: 5 }), r2: modRow("r2", { [PERSONAL]: 3 }, { mod_id: "mod2", updated_at: 9 }) };
     expect(publishedHandicaps(s)).toEqual({ [PERSONAL]: 3 });
   });
-
-  it("applies only while Weighted is on", () => {
-    expect(priorityHandicapsOf(state({ weighted: false }))).toBeNull();
-    expect(priorityHandicapsOf(state())).toEqual({ [PERSONAL]: 2, [UNION]: 0 });
-  });
 });
 
-describe("the order while Weighted is on", () => {
+describe("the order while a mod publishes handicaps", () => {
   it("sorts by rank + handicap: personal #1 +2 falls below Union #1", () => {
     const placeOf = priorityPlaceReader(state());
     const rows = [{ _id: "s1" }, { _id: "s2" }, { _id: "su" }];
     expect(sortByPriority(rows, placeOf).map((r) => r._id)).toEqual(["su", "s1", "s2"]);
-    const off = priorityPlaceReader(state({ weighted: false }));
+    const off = priorityPlaceReader(state({ enabled: false }));
     expect(sortByPriority(rows, off).map((r) => r._id)).toEqual(["s1", "su", "s2"]);
   });
 
@@ -84,7 +80,7 @@ describe("the order while Weighted is on", () => {
     expect(label.handicap).toBe(2);
     expect(rankTitle(label, null)).toBe("Your priority #1: p1 title, +2 for the hour");
     expect(rankLabelOf(placeOf({ _id: "su" }))!.handicap).toBeUndefined();
-    expect(rankLabelOf(priorityPlaceReader(state({ weighted: false }))({ _id: "s1" }))!.handicap).toBeUndefined();
+    expect(rankLabelOf(priorityPlaceReader(state({ enabled: false }))({ _id: "s1" }))!.handicap).toBeUndefined();
   });
 
   it("cuts Top N on rank + handicap", () => {
@@ -92,12 +88,12 @@ describe("the order while Weighted is on", () => {
     expect(rankOf({ _id: "s1" })).toBe(3);
     expect(rankOf({ _id: "s2" })).toBe(4);
     expect(priorityChipKeysOf(rankOf({ _id: "s2" }))).not.toContain("pr:3");
-    expect(priorityRankOfFromState(state({ weighted: false }))({ _id: "s2" })).toBe(2);
+    expect(priorityRankOfFromState(state({ enabled: false }))({ _id: "s2" })).toBe(2);
   });
 
-  it("wakes the order when the handicaps or Weighted change", () => {
+  it("wakes the order when the handicaps change or the mod is turned off", () => {
     const base = priorityOrderSig(state());
-    expect(priorityOrderSig(state({ weighted: false }))).not.toBe(base);
+    expect(priorityOrderSig(state({ enabled: false }))).not.toBe(base);
     expect(priorityOrderSig(state({ handicaps: { [PERSONAL]: 1 } }))).not.toBe(base);
     expect(priorityOrderSig(state())).toBe(base);
   });

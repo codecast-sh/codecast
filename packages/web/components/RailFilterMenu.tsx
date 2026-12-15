@@ -27,7 +27,6 @@ import { getLabelColor } from "../lib/labelColors";
 import { OWNS_MODIFIER_CLICK } from "../lib/openIntent";
 import { folderShortList, type FolderActivity } from "../lib/railFolderFilter";
 import { priorityMenuRows } from "../store/priorityChips";
-import { PriorityWeightedItem } from "./PriorityWeightedItem";
 import { ContextMenu, useContextMenu, CtxItem, CtxHeader, CtxSeparator } from "./ui/context-menu";
 import {
   DropdownMenu,
@@ -577,12 +576,9 @@ export function RailFilterMenu({
               {priorityRows.length > 0 && (
                 <>
                   {/* Sessions serving the viewer's N highest-ranked priorities
-                      in this workspace (store/priorityOrder). Weighted adds each
-                      workspace's handicap for the hour, which a mod publishes,
-                      to every rank: the sort, Top N and the chips. */}
+                      in this workspace (store/priorityOrder). */}
                   <DropdownMenuLabel className={groupLabel}>Priorities</DropdownMenuLabel>
                   {priorityRows.map(([name]) => folderItem(name))}
-                  <PriorityWeightedItem className={ROW} />
                   <DropdownMenuSeparator />
                 </>
               )}

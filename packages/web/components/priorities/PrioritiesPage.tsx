@@ -48,6 +48,7 @@ import { EvaluatingSection, PrioritySections, type BlockOf } from "./PrioritySec
 import { COARSE_TALL, LIST_DAYS, lastDays, layoutForWidth, TABLET_QUERY, localDayKey, type ListLayout, type PriorityModel } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
 import { PriorityBlock, type RankDrag } from "./PriorityBlock";
+import { usePriorityHandicaps } from "../../hooks/usePriorityHandicaps";
 import { DayCardHost } from "./parts";
 import { linkedSessionIds, usePriorityLiveStates, useRowModels } from "../../hooks/usePriorityModels";
 import { useSidebarFocusId } from "../../hooks/useSidebarFocusId";
@@ -235,7 +236,9 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const activeWorkspace = useActiveWorkspaceKey();
   const teams = useInboxStore((s) => s.teams);
   const workspaceNames = useMemo(() => Object.fromEntries((teams ?? []).map((t: any) => [`team:${t._id}`, String(t.name ?? "Team")])), [teams]);
-  const opts = useMemo(() => ({ activeWorkspace, hidden, workspaceNames }), [activeWorkspace, hidden, workspaceNames]);
+  // The handicaps a mod publishes: the Rank sort orders by rank + handicap across workspaces (lib/prioritySections).
+  const handicaps = usePriorityHandicaps();
+  const opts = useMemo(() => ({ activeWorkspace, hidden, workspaceNames, handicaps }), [activeWorkspace, hidden, workspaceNames, handicaps]);
   // Re-rendered by the clock only when the local day turns: the days and the live marks' floor.
   const now = useNowWhen(localDayKey, 30_000);
   const today = localDayKey(now);

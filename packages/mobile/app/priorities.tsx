@@ -55,6 +55,8 @@ import { effectiveHidden, evaluatingRows, facetCounts, hasFilters, hiddenByFilte
 import { completedTimeline } from '@codecast/web/lib/priorityTimeline';
 import { activeUnder, helpingOn, visibleItems } from '@codecast/web/lib/priorityGlance';
 import { usePriorityFolds } from '@codecast/web/hooks/usePriorityFolds';
+import { usePriorityHandicap, usePriorityHandicaps } from '@codecast/web/hooks/usePriorityHandicaps';
+import { handicapText } from '@codecast/web/store/priorityOrder';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { PriorityFiltersProvider, usePriorityFiltersState, usePriorityList, usePrioritiesView } from '@/hooks/usePriorityList';
 import { CLEAR_ALL_FILTERS, hiddenByFiltersText, priorityTitleRoute, rowBadge } from '@/lib/prioritiesList';
@@ -164,7 +166,9 @@ function PrioritiesView({ leading, rows, history, now }: { leading: Leading; row
   const activeWorkspace = useActiveWorkspaceKey();
   const teams = useInboxStore((s) => s.teams);
   const workspaceNames = useMemo(() => Object.fromEntries((teams ?? []).map((t: any) => [`team:${t._id}`, String(t.name ?? 'Team')])), [teams]);
-  const opts = useMemo(() => ({ activeWorkspace, hidden, workspaceNames }), [activeWorkspace, hidden, workspaceNames]);
+  // The handicaps a mod publishes: the Rank sort orders by rank + handicap across workspaces (web lib/prioritySections).
+  const handicaps = usePriorityHandicaps();
+  const opts = useMemo(() => ({ activeWorkspace, hidden, workspaceNames, handicaps }), [activeWorkspace, hidden, workspaceNames, handicaps]);
   const days = useMemo(() => lastDays(LIST_DAYS, now), [now]);
   const ids = useMemo(() => linkedSessionIds(all), [all]);
   // Needs you exactly when the phone's own inbox files a session under Needs You.
@@ -345,6 +349,8 @@ const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, fa
   const badge = rowBadge(row, now);
   const past = badge != null;
   const pending = row.correction_pending;
+  // The ranks its workspace moves down this hour, which a mod publishes: "+3" beside the rank, as web's list shows it.
+  const handicap = usePriorityHandicap(row.workspace);
   const openPriority = () => router.push(`/priority/${row.short_id}` as never);
   // On its owner's row of a priority its session runs, the title opens that session; its ⋯'s Open page, the priority's screen.
   const titleRoute = priorityTitleRoute(model);
@@ -365,6 +371,9 @@ const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, fa
         </RNView>
         {face && <RNView style={styles.face}><OwnerFace row={row} /></RNView>}
         <RNView style={styles.headTitle}>
+          {row.status === 'active' && row.rank != null && !!handicap && (
+            <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.handicap} testID={`priorities-handicap-${row.short_id}`}>{handicapText(handicap)}</RNText>
+          )}
           <TouchableOpacity style={styles.titlePress} onPress={() => router.push(titleRoute as never)} accessibilityRole="link" testID={`priorities-open-${row.short_id}`}>
             <RNText style={[styles.title, past && styles.pastTitle]} numberOfLines={compact ? 1 : undefined}>{row.title}</RNText>
           </TouchableOpacity>
@@ -407,6 +416,8 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   rankColumn: { width: 18, alignItems: 'center' },
   rankDisc: { marginTop: 13, marginHorizontal: -4, minWidth: 18, height: 18, paddingHorizontal: 3, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: mixColor(Theme.cyan, 70, Theme.text) },
   rankDigits: { fontSize: 11, lineHeight: 13, fontWeight: '600', color: Theme.bg, fontVariant: ['tabular-nums'] },
+  // On the title's first line (its 12 of padding and 20 of line), before it.
+  handicap: { marginTop: 15, marginRight: 4, fontSize: 11, lineHeight: 14, color: Theme.textDim, fontVariant: ['tabular-nums'] },
   face: { width: 28, height: 44, alignItems: 'center', justifyContent: 'center' },
   // The ⋯ sits right after the title, however long it runs.
   headTitle: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start' },

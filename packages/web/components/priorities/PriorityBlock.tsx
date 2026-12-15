@@ -18,6 +18,8 @@ import { durationLabel, ongoingDays } from "../../lib/priorityTimeline";
 import { cn } from "../../lib/utils";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { usePriorityWrites } from "../../hooks/usePriorities";
+import { usePriorityHandicap } from "../../hooks/usePriorityHandicaps";
+import { handicapText } from "../../store/priorityOrder";
 import { DayStrip } from "./parts";
 import { WorkspaceMark } from "./PrioritiesToolbar";
 import { ItemList } from "./Items";
@@ -102,6 +104,8 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
   // full row has lives in a spacer and the items' wrap, and the size an undrawn row reserves is the one it mounted
   // with (a drawn row remembers its own height anyway).
   const [mountedCompact] = useState(compact);
+  // The ranks its workspace moves down this hour, which a mod publishes: "+3" beside the rank, as the inbox's chip shows it.
+  const handicap = usePriorityHandicap(row.workspace);
   return (
     <li
       data-priority={row.short_id}
@@ -132,6 +136,9 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
         {face && <span data-priority-face className="flex justify-center"><OwnerFace row={row} /></span>}
         <span className="flex min-w-0 items-center gap-1">
           <span data-head-title className="flex min-w-0 flex-1 items-center gap-1">
+            {row.rank != null && !!handicap && (
+              <span data-priority-handicap={handicap} title={`${handicapText(handicap)} for the hour`} className="shrink-0 text-meta tabular-nums text-sol-text-dim">{handicapText(handicap)}</span>
+            )}
             {renaming ? (
               <PriorityTitleInput row={row} onDone={() => setRenaming(false)} className={wide ? "font-semibold sm:text-body" : "font-semibold"} />
             ) : (
