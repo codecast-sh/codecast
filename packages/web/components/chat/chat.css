@@ -638,6 +638,25 @@
   margin-bottom: 0;
 }
 
+/* Lists keep their numbers and bullets, as Slack draws them: Tailwind's reset
+ * strips list-style, which left a typed "1. … 2. …" as bare lines. Nested
+ * levels change marker the way Slack's do. Scoped to class-less lists, which
+ * only markdown produces: the cards a message unfurls draw their own lists. */
+.ch-msg-body :is(ul, ol):not([class]) {
+  margin: 0 0 4px;
+  padding-left: 22px;
+}
+.ch-msg-body :is(ul, ol):not([class]):last-child,
+.ch-msg-body li > :is(ul, ol):not([class]) {
+  margin-bottom: 0;
+}
+.ch-msg-body ul:not([class]) { list-style-type: disc; }
+.ch-msg-body ul:not([class]) ul:not([class]) { list-style-type: circle; }
+.ch-msg-body ul:not([class]) ul:not([class]) ul:not([class]) { list-style-type: square; }
+.ch-msg-body ol:not([class]) { list-style-type: decimal; }
+.ch-msg-body ol:not([class]) ol:not([class]) { list-style-type: lower-alpha; }
+.ch-msg-body ol:not([class]) ol:not([class]) ol:not([class]) { list-style-type: lower-roman; }
+
 /* Plain hyperlinks LOOK like links — the app's amber, underlined. Scoped to
  * class-less anchors: every pill in a message body (entity, mention,
  * published-page) is an <a> that brings its own dress, and only bare markdown
