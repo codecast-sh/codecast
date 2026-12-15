@@ -1609,9 +1609,13 @@ async function executeRemoteHumanGate(
   // still open is waited on, not posted twice (runResume.ts).
   const resumed = options.resumed?.gate?.node_id === node.id ? options.resumed.gate : null;
   if (options.resumed) options.resumed.gate = null;
+  // Why nobody's answer can come, kept for the run's stop: without it a gate that could not ask ended the run as a
+  // dead end ("no outgoing edge from land__card__decide (outcome failure)", ct-109011 on Dec 15) with its cause lost.
+  delete context[gateErrorKey(node.id)];
+  const failed = (why: string) => { context[gateErrorKey(node.id)] = why; };
   const ask = (asked: typeof choices) => resumed?.response ? Promise.resolve(resumed.response)
-    : resumed?.open ? pollGate(options)
-    : reportGate(options, node.id, payload, asked);
+    : resumed?.open ? pollGate(options, failed)
+    : reportGate(options, node.id, payload, asked, failed);
 
   console.log(`\n${c.bold}${c.magenta}  Human gate: ${node.label} (${resumed?.response ? "answered while the run was down" : "waiting for web response"})${c.reset}`);
 
@@ -1679,7 +1683,7 @@ async function executeRemoteHumanGate(
       return "success";
     }
     console.log(`  ${c.yellow}? a question, not a choice: asking again${c.reset}`);
-    response = await reportGate(options, node.id, { ...payload, doc_md: `**You asked:** ${trimmed}` }, choices);
+    response = await reportGate(options, node.id, { ...payload, doc_md: `**You asked:** ${trimmed}` }, choices, failed);
     if (!response) return "failure";
   }
 }
@@ -2152,7 +2156,8 @@ async function reportGate(
   options: RunOptions,
   nodeId: string,
   payload: ReturnType<typeof gatePayload> & { doc_md?: string },
-  choices: Array<{ key: string; label: string; description?: string; target: string }>
+  choices: Array<{ key: string; label: string; description?: string; target: string }>,
+  failed: (why: string) => void = () => {},
 ): Promise<string | null> {
   if (!options.runId || !options.convexSiteUrl || !options.apiToken) return null;
   try {
@@ -2168,19 +2173,24 @@ async function reportGate(
       }),
     });
     const asked = await resp.json().catch(() => null) as { error?: string; present_again?: boolean } | null;
-    if (asked?.error && payload.reask_since && /reask_since/.test(asked.error)) return reportGate(options, nodeId, withoutReask(payload), choices); // a backend from before it
+    if (asked?.error && payload.reask_since && /reask_since/.test(asked.error)) return reportGate(options, nodeId, withoutReask(payload), choices, failed); // a backend from before it
     if (asked?.present_again) return PRESENT_AGAIN;
     // Nobody was asked: stop here so the failure path says why, rather than
     // wait on an answer that cannot come.
     if (asked?.error) {
       console.log(`  ${c.red}gate not asked${c.reset}: ${asked.error}`);
+      failed(`The gate asked nobody: ${asked.error}`);
       return null;
     }
-  } catch {
+  } catch (err) {
+    failed(`The gate could not be posted: ${err instanceof Error ? err.message : String(err)}`);
     return null;
   }
-  return pollGate(options);
+  return pollGate(options, failed);
 }
+
+/** Where a gate that could not ask keeps why, for the run's stop. */
+export const gateErrorKey = (nodeId: string) => `${nodeId}.gate_error`;
 
 /**
  * A gate was answered: when the graph's files or the runner's code changed
@@ -2223,7 +2233,7 @@ export function gatePollIntervalMs(waitedMs: number, override?: number): number 
 // A gate waits on a person for as long as they take: hours, or days. It ends
 // only with an answer or when the run leaves "paused" (withdrawn, cancelled);
 // a clock ending the wait would read as an answer nobody gave.
-async function pollGate(options: RunOptions): Promise<string | null> {
+async function pollGate(options: RunOptions, failed: (why: string) => void = () => {}): Promise<string | null> {
   if (!options.runId || !options.convexSiteUrl || !options.apiToken) return null;
   const startedAt = Date.now();
   for (;;) {
@@ -2241,7 +2251,10 @@ async function pollGate(options: RunOptions): Promise<string | null> {
       // Only the run's own status ends the wait. A refused or errored poll (an
       // overloaded backend answers {error} with no status) is a poll that
       // failed, not a gate taken back: four trial gates died that way at once.
-      if (resp.ok && typeof data.status === "string" && data.status !== "paused") return null;
+      if (resp.ok && typeof data.status === "string" && data.status !== "paused") {
+        failed(`The run left the gate before anyone answered: the run is ${data.status}, not paused at it`);
+        return null;
+      }
     } catch {}
   }
 }
@@ -2915,7 +2928,8 @@ async function runNodeLoop(
       // own words: they carry why its station failed, which a dead end's words dropped (ct-111061).
       const stopWords = current.segment_exit === "stop" ? state.context["stop_reason"] : undefined;
       const said = unstarted && state.context["last_error"] ? unstartedReason(current, state.context["last_error"]) : state.context["last_error"];
-      state.failReason = noSlot ? state.context[`${current.id}.output`] : saysWhy && said ? said : stopWords || deadEndReason(graph, current.id, outcome, state.context);
+      const gateError = current.type === "human" && outcome === "failure" ? state.context[gateErrorKey(current.id)] : undefined;
+      state.failReason = noSlot ? state.context[`${current.id}.output`] : saysWhy && said ? said : stopWords || (gateError ? `${current.label || current.id}: ${gateError}` : deadEndReason(graph, current.id, outcome, state.context));
       // The station's own error stopped the run, whatever handoff the task reads (runFailure handedBack).
       if (saysWhy && state.context["last_error"]) state.context["stopped_on_error"] = current.id;
       else delete state.context["stopped_on_error"];
