@@ -6407,8 +6407,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
   if (transcript && transcript.agentType !== "claude" && transcript.agentType !== "grok") return { error: `A ${transcript.agentType} session has no direct backend` };
   const config = readConfig() ?? {};
   const binary = launchBinary(agent, { warn: log });
-  const profileProblem = agent === "claude" ? await claudeProfileProblem(syncServiceRef, conversationId) : undefined;
-  if (profileProblem) return { error: profileProblem };
+  if (agent === "claude") { const problem = await claudeProfileProblem(syncServiceRef, conversationId); if (problem) return { error: problem }; }
   // The mode the session runs in now, read before the old backend stops: the
   // resume on the other side keeps it (a person who moved a session out of
   // bypass must not get bypass back by switching backends).
@@ -6474,8 +6473,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
         binaryArgs: sanitizeBinaryArgs(binaryArgs),
         stableEnvVars: /^[a-z0-9]+$/i.test(conversationId) ? { [STABLE_ENV_CONVERSATION_ID]: conversationId } : {},
         launchToken: launchTokenLedger().issue(`cc-claude-${conversationId.slice(-12)}`, sessionId),
-        account: pin?.cc_account ?? undefined,
-        claudeProfile: profile ?? undefined,
+        account: pin?.cc_account ?? undefined, claudeProfile: profile ?? undefined,
         ...(pin?.cc_account_auto ? { accountPinBy: "machine" as const } : {}),
         transcriptPath: transcript?.agentType === "claude" ? transcript.path : undefined,
       });
@@ -7737,8 +7735,7 @@ async function executeRemoteCommand(
 
         // Before the old backend is torn down or a worktree made, so a refused start leaves both as they were.
         if ((error = await refuseMissingAgent(agentType, "start_session", conversationId))) break;
-        // A provider profile that is not on this machine throws here, with the running backend untouched.
-        const claudeProfile = agentType === "claude" ? await claudeProfileLaunchFor(syncServiceRef, conversationId, requestedClaudeProfile(parsed)) : null;
+        const claudeProfile = agentType === "claude" ? await claudeProfileLaunchFor(syncServiceRef, conversationId, requestedClaudeProfile(parsed)) : null; // throws, backend untouched, when the profile is not here
         // One backend per conversation. A cross-agent reconfigure (Codex<->Claude)
         // or a same-agent restart enqueues a fresh start_session; tear down whatever
         // backend is currently bound BEFORE spawning so the prior agent's app-server
@@ -7993,8 +7990,7 @@ async function executeRemoteCommand(
                 portIndex: worktreeResult?.portIndex,
                 stableEnvVars,
                 launchToken,
-                account: requestedAccount,
-                claudeProfile: claudeProfile ?? undefined,
+                account: requestedAccount, claudeProfile: claudeProfile ?? undefined,
                 ...(parsed.cc_account_auto === true ? { accountPinBy: "machine" as const } : {}),
                 steps: startSteps,
               });
@@ -26574,8 +26570,7 @@ export async function buildClaudeResumeCommand(a: {
   );
   let resumeId = sessionId;
   let resumeJsonlPath = jsonlPath;
-  // Resolved before the relocation: a profile session's transcript belongs in the profile's own dir.
-  const profile = await claudeProfileLaunchFor(syncServiceRef, conversationId);
+  const profile = await claudeProfileLaunchFor(syncServiceRef, conversationId); // before the relocation: the transcript belongs in the profile dir
   try {
     const rewrite = rewriteSubagentJsonlToUuid(sessionId, jsonlPath);
     if (rewrite.rewrote) {
@@ -27722,8 +27717,7 @@ async function recoverBlankCodexForDelivery(
  *  a token switch, else the keychain. Without this a token switched fleet
  *  quietly regrew sessions on the keychain login every time one lost its pane. */
 async function blankLaunchAccount(conversationId: string | undefined): Promise<{ prefix: string; account?: string; model?: string }> {
-  // A provider profile session runs on its own credentials and its own model, never on a Claude account.
-  const profile = await claudeProfileLaunchFor(syncServiceRef, conversationId);
+  const profile = await claudeProfileLaunchFor(syncServiceRef, conversationId); // its own credentials and model, never a Claude account
   if (profile) return profile;
   let pin: string | undefined;
   let pinBy: "person" | "machine" = "person";
@@ -31584,8 +31578,7 @@ async function main(): Promise<void> {
 
   // Nobody watches the daemon: a locked keychain fails its calls instead of prompting (proc.ts).
   refuseKeychainCallsWhileLocked();
-  // Logs are uploaded: learn the provider profile dirs to redact before anything names one.
-  await collectClaudeProviderProfileDirs().catch(() => {});
+  await collectClaudeProviderProfileDirs().catch(() => {}); // logs are uploaded: learn which dirs to redact first
 
   // The control plane outranks the work it supervises (threadQos.ts).
   if (!raiseThreadToInteractiveQos() && process.platform === "darwin") log("[RESOURCES] could not raise the daemon thread to interactive QoS; it competes with the fleet at default priority");
