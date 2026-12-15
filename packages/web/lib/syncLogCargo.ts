@@ -9,6 +9,7 @@
 import {
   INBOX_FACT_FIELDS,
   isInboxRowField,
+  INBOX_OWNER_ROW_FIELDS,
   INBOX_MODEL_ONLY_ROW_FIELDS,
   isSettleVerdictCurrent,
   userRestOf,
@@ -72,6 +73,8 @@ export function planCargoApply(
   coll: CargoCollection,
   cargo: Cargo,
   existing: Record<string, any> | undefined,
+  /** Who is looking: the owner-only row fields refetch for the session's owner alone. */
+  viewerId?: string | null,
 ): CargoPlan {
   const raw = cargo.patch ?? {};
   const unsetIn = cargo.unset ?? [];
@@ -91,7 +94,7 @@ export function planCargoApply(
     if (triggers.has(k) && !(existing && existing[k] === undefined)) refetch = true;
   }
 
-  if (coll === "sessions") return planSessions(raw, unsetIn, existing, refetch);
+  if (coll === "sessions") return planSessions(raw, unsetIn, existing, refetch, viewerId);
 
   const fields: Record<string, any> = { ...raw };
   const unset = [...unsetIn];
@@ -120,6 +123,7 @@ function planSessions(
   unsetIn: string[],
   existing: Record<string, any> | undefined,
   refetchIn: boolean,
+  viewerId?: string | null,
 ): CargoPlan {
   // Every non-fact raw change, renamed: the inputs the derived twins read.
   // The liveness overlay is the single writer of fact fields (convergence
@@ -163,6 +167,12 @@ function planSessions(
       ? (merged.settle_verdict ?? null)
       : null;
   }
+  // The owner-only fields never land from cargo (INBOX_OWNER_ROW_FIELDS: it fans out
+  // to every viewer), so a CHANGE to one on the owner's own row refetches the
+  // viewer-aware row instead. Never presence (a coalesced cargo re-ships what
+  // it ever carried), and never a teammate's row, which never holds the field.
+  if (viewerId && existing?.user_id != null && String(existing.user_id) === String(viewerId)
+    && INBOX_OWNER_ROW_FIELDS.some((k) => k in changed && (existing[k] ?? null) !== (changed[k] ?? null))) refetch = true;
   // A row leaving the inbox's admitted statuses would be OMITTED by byIds
   // (pruned), which a patch alone cannot express — refetch decides.
   if ("status" in raw && raw.status !== "active" && raw.status !== "completed") refetch = true;

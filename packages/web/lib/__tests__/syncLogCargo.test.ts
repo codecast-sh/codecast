@@ -28,6 +28,42 @@ describe("planCargoApply — session owners", () => {
   });
 });
 
+describe("planCargoApply — the owner's claude profile", () => {
+  // Cargo fans a raw column out to every viewer of the session, so the profile
+  // (the owner's machine-local setup) never lands from it. A CHANGE to the
+  // owner's own row refetches the viewer-aware row, where only the owner's copy
+  // carries the field; presence alone (a coalesced or full cargo re-ships every
+  // field it ever carried) refetches nothing.
+  const ME = "u-me";
+  const mine = { _id: "s1", user_id: ME, title: "t", claude_profile: "go", claude_profile_model: "kimi-k3" };
+  const plain = { _id: "s1", user_id: ME, title: "t" };
+
+  test("an unchanged profile re-shipped in coalesced cargo refetches nothing and lands nothing", () => {
+    const p = planCargoApply("sessions", { patch: { claude_profile: "go", claude_profile_model: "kimi-k3", title: "t2", inbox_pinned_at: 5 } }, mine, ME);
+    expect(p.refetch).toBe(false);
+    expect(p.fields).toMatchObject({ title: "t2" });
+    expect("claude_profile" in p.fields).toBe(false);
+  });
+
+  test("a profile set, switched or cleared on the owner's own row refetches once", () => {
+    expect(planCargoApply("sessions", { patch: { claude_profile: "go", claude_profile_model: "kimi-k3" } }, plain, ME).refetch).toBe(true);
+    expect(planCargoApply("sessions", { patch: { claude_profile: "other", claude_profile_model: "kimi-k3" } }, mine, ME).refetch).toBe(true);
+    expect(planCargoApply("sessions", { patch: { claude_profile: "go", claude_profile_model: "glm" } }, mine, ME).refetch).toBe(true);
+    const cleared = planCargoApply("sessions", { unset: ["claude_profile", "claude_profile_model"] }, mine, ME);
+    expect(cleared.refetch).toBe(true);
+    expect(cleared.fields).toEqual({});
+    // Clearing what the row never held changes nothing.
+    expect(planCargoApply("sessions", { unset: ["claude_profile"] }, plain, ME).refetch).toBe(false);
+  });
+
+  test("a teammate's row never refetches for it, whatever the cargo says", () => {
+    const theirs = { _id: "s1", user_id: "u-owner", title: "t" };
+    expect(planCargoApply("sessions", { patch: { claude_profile: "go", claude_profile_model: "kimi-k3" } }, theirs, ME).refetch).toBe(false);
+    expect(planCargoApply("sessions", { unset: ["claude_profile"] }, theirs, ME).refetch).toBe(false);
+    expect(planCargoApply("sessions", { patch: { claude_profile: "go" } }, plain).refetch).toBe(false);
+  });
+});
+
 describe("planCargoApply — tasks/docs/plans/projects", () => {
   test("raw fields land as-is; unset passes through", () => {
     const p = planCargoApply("tasks", { patch: { title: "t", status: "done" }, unset: ["closed_at"] }, { _id: "t1" });
