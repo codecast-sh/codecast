@@ -165,6 +165,8 @@ export async function tellOwnersMove(
     handoff?: string;
     fromSession?: string;
     keepsWait: boolean;
+    /** Not woken for the line: it rides the session's next turn (sayIntoSession `hold`). */
+    hold?: boolean;
   },
 ): Promise<{ sessions: number; roles: number; deferred?: number }> {
   const told: { sessions: number; roles: number; deferred?: number } = { sessions: 0, roles: 0 };
@@ -177,6 +179,7 @@ export async function tellOwnersMove(
   const line = reportsToLine(after, { note: m.note, handoff: m.handoff, by, move: await ownersMoveOf(m.read, m.ownersBefore, m.ownersAfter) });
   const how = await tellSession(ctx, authUserId, conversation, line, m.fromSession, reportsToKey(after), { actor: m.actor, sender: m.sender }, {
     keepsWait: m.keepsWait,
+    hold: m.hold,
     intent: "inform",
     ...(by.kind === "codecast" ? { name: "Codecast" } : {}),
   });
