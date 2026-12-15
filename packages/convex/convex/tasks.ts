@@ -586,7 +586,8 @@ async function handoffTaskThread(
 // hands work to a role wants to hear how it went.
 async function announceAssignment(
   ctx: any,
-  o: { task: { _id: Id<"tasks">; short_id: string; title: string; team_id?: Id<"teams"> }; assignee: string | undefined; actorUserId: Id<"users">; actorName?: string; via: SubscriptionVia; fromConversationId?: Id<"conversations">; note?: string },
+  // `quiet`: a person is subscribed and handed the thread but not notified (a priority's pass tells them once for all of it).
+  o: { task: { _id: Id<"tasks">; short_id: string; title: string; team_id?: Id<"teams"> }; assignee: string | undefined; actorUserId: Id<"users">; actorName?: string; via: SubscriptionVia; fromConversationId?: Id<"conversations">; note?: string; quiet?: boolean },
 ): Promise<void> {
   if (!o.assignee) return;
   const role = await roleAssigneeOf(ctx, o.assignee);
@@ -605,7 +606,7 @@ async function announceAssignment(
   await subscribeUser(ctx, assigneeId, o.task._id, "assignee", o.via);
   if (o.via === "human") await handoffTaskThread(ctx, o.task._id, o.actorUserId, assigneeId);
   // Ephemeral bookkeeping rings nobody (TG9), and must not touch a fold row either.
-  if (await isEphemeralTask(ctx, "task", String(o.task._id))) return;
+  if (o.quiet || await isEphemeralTask(ctx, "task", String(o.task._id))) return;
   if (await foldMachineAssignment(ctx, assigneeId, o)) return;
   await ctx.runMutation(internal.notificationRouter.emit, {
     event_type: "task_assigned",
@@ -679,10 +680,10 @@ export async function handOpenTasksUpChain(ctx: any, role: any, actorUserId: Id<
  *  row, the patch, and the assignment told the way any assignment is. A
  *  retire's hand back and a takeover's hand over (orgInit.takeOverSessions)
  *  both go through here. */
-export async function handTask(ctx: any, task: any, to: string, actorUserId: Id<"users">, actorName: string, now = Date.now()): Promise<void> {
+export async function handTask(ctx: any, task: any, to: string, actorUserId: Id<"users">, actorName: string, now = Date.now(), opts: { quiet?: boolean } = {}): Promise<void> {
   await recordTaskChange(ctx, task._id, byUser(actorUserId), [["assignee", task.assignee, to]], now);
   await patchTask(ctx, task, { assignee: to, updated_at: now });
-  await announceAssignment(ctx, { task, assignee: to, actorUserId, actorName, via: "human" });
+  await announceAssignment(ctx, { task, assignee: to, actorUserId, actorName, via: "human", quiet: opts.quiet });
 }
 
 export async function recalcPlanProgress(ctx: any, planId: Id<"plans">, updatedTaskId: Id<"tasks">, newStatus: string) {
@@ -4016,6 +4017,9 @@ export async function spawnSessionForTask(
     // The launcher typed initial_message themselves (the palette's Start), so
     // its echo is their send (lib/userSend counts the lead, not the brief).
     lead_typed?: boolean;
+    // A person pressed Start (assignToAgent): their own session, never nested
+    // as a worker where a priority of theirs links the task (startsOnPriority).
+    person_start?: boolean;
   } = {},
 ): Promise<{ conversationId: Id<"conversations">; sessionId: string }> {
   const initial_message = opts.initial_message;
@@ -4047,7 +4051,9 @@ export async function spawnSessionForTask(
       workerPlanId = plan._id;
     }
   }
-  const parentConversationId = await resolveWorkerParentConversation(ctx, userId, workerPlanId);
+  const parentConversationId = opts.person_start && (await startsOnPriority(ctx, userId, { task }))
+    ? undefined
+    : await resolveWorkerParentConversation(ctx, userId, workerPlanId);
 
   // Without a project_path the daemon has nowhere to launch the session, so the
   // run silently never starts. Resolve it (and git_root/remote) from the task
@@ -4176,7 +4182,7 @@ export const assignToAgent = mutation({
     if (!task) throw new Error("Task not found");
     if (!(await canLaunchTaskSession(ctx, userId, task))) throw new Error("Unauthorized");
 
-    return await spawnSessionForTask(ctx, userId, task, { agent_type, initial_message, lead_typed: true });
+    return await spawnSessionForTask(ctx, userId, task, { agent_type, initial_message, lead_typed: true, person_start: true });
   },
 });
 
