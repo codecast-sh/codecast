@@ -23,7 +23,7 @@ export function versionLine(v: Version): string {
   return `${v.current ? "*" : " "} v${v.n}  ${when}  ${(v.by ?? "?").padEnd(14)}  ${moved}${v.restorable ? "" : dim("  (hashes only)")}`;
 }
 
-type Deps = { cliPost: Post; realCwd: () => string; readWorkspace?: (team?: string) => Promise<Workspace> };
+type Deps = { cliPost: Post; realCwd: () => string; readWorkspace?: (team?: string) => Promise<Workspace>; directoryWorkspace?: () => Promise<{ ws: Workspace }> };
 
 const TEAM_OPTION = ["--team <name>", "The team whose flow it is (default: yours, else the workspace this directory reads)"] as const;
 
@@ -120,11 +120,16 @@ export function registerFlowVersionCommands(flow: Command, deps: Deps): void {
     });
 
   flow
-    .command("restore <flow> <version>")
-    .description("Make an earlier version (v3, or its id) the flow's current one; its runs read it from the next run")
+    .command("restore <flow> [version]")
+    .description("Make an earlier version (v3, or its id) the flow's current one; its runs read it from the next run. With no version, bring a flow the team retired back into its library")
     .option(...TEAM_OPTION)
-    .action(async (name: string, version: string, opts: { team?: string }) => {
+    .action(async (name: string, version: string | undefined, opts: { team?: string }) => {
       try {
+        if (!version) {
+          const { restoreRetired } = await import("./flowRetire.js");
+          await restoreRetired(deps, name, opts.team);
+          return;
+        }
         const r = await flowOp(deps, name, opts.team, { op: "restore", version });
         console.log(`${r.slug}  v${r.version} = v${r.restored}`);
       } catch (err) { fail(err); }

@@ -74,7 +74,7 @@ export interface BuiltStableContext {
 interface StableReads {
   feed: any | null;
   mods: string | null;
-  pool: { rows: PushedPoolRow[]; flowsOn?: boolean; defaultFlow?: string | null; undecided?: boolean } | null;
+  pool: { rows: PushedPoolRow[]; flowsOn?: boolean; defaultFlow?: string | null; retired?: string[]; undecided?: boolean } | null;
   /** Where a session in this scope sits in the org; its session fields are filled per start. */
   where: OrgWhere | null;
 }
@@ -429,7 +429,7 @@ export async function buildStableContext(
     // Its instructions give way to fit the budget beside the org, mods and
     // flows; the whole text stays one command away (cast project show).
     const project = reads.where?.project_context;
-    const rest = `${reads.mods ?? ""}${!reads.pool || reads.pool.flowsOn === false ? "" : await flowsLine(opts.cwd, reads.pool.rows, reads.pool.defaultFlow, !!reads.pool.undecided)}`;
+    const rest = `${reads.mods ?? ""}${!reads.pool || reads.pool.flowsOn === false ? "" : await flowsLine(opts.cwd, reads.pool.rows, reads.pool.defaultFlow, !!reads.pool.undecided, reads.pool.retired)}`;
     let projectBlock = "";
     if (project && !restoresTaskContext(opts.start?.source)) {
       projectBlock = `\n\n${fitProjectContextBlock(project, STABLE_CONTEXT_BUDGET - PROJECT_FEED_RESERVE - Buffer.byteLength(orgBlock + rest))}`;
@@ -503,12 +503,12 @@ async function fetchOrgWhere(siteUrl: string, apiToken: string, session?: string
  * One line naming the flows a change made here can run through (docs/architecture/flows.md FL7), read from this
  * checkout's pool with no network. Kept to one line: it rides the same 9000-byte budget the feed gives way to.
  */
-export async function flowsLine(cwd?: string, pushed: ReadonlyArray<PushedPoolRow> = [], defaultFlow?: string | null, undecided = false): Promise<string> {
+export async function flowsLine(cwd?: string, pushed: ReadonlyArray<PushedPoolRow> = [], defaultFlow?: string | null, undecided = false, retired: ReadonlyArray<string> = []): Promise<string> {
   try {
     // The pool's parser and templates load only here, so the CLI and the daemon don't carry them on every start.
-    const [{ poolFlows, workspaceDefaultFlow }, { CHANGE_FLOW_SLUG, flowPathWords, workspacePool }] = await Promise.all([import("./workflow/flowPool.js"), import("@codecast/shared/contracts/flowPool")]);
+    const [{ poolFlows, unretired, workspaceDefaultFlow }, { CHANGE_FLOW_SLUG, flowPathWords, workspacePool }] = await Promise.all([import("./workflow/flowPool.js"), import("@codecast/shared/contracts/flowPool")]);
     // The team's pool: the personal Ship is never named here (the run decides it, directoryTeam.ts).
-    const pool = workspacePool(poolFlows(cwd ?? process.cwd(), null, pushed), false).filter((f) => f.takes.includes("branch") && !f.errors.length);
+    const pool = workspacePool(unretired(poolFlows(cwd ?? process.cwd(), null, pushed), retired), false).filter((f) => f.takes.includes("branch") && !f.errors.length);
     // The flow a nameless `cast flow run` runs, by the same rule.
     const lead = workspaceDefaultFlow(pool, defaultFlow);
     if (!lead) return "";
@@ -549,7 +549,7 @@ async function sendRepoFlows(siteUrl: string, apiToken: string, cwd?: string): P
  *  team's). `flowsOn` says whether that workspace has the Flows feature on; undefined when the read failed or the
  *  server predates the flag, which leaves the line as it was. `defaultFlow` is the default flow that team set.
  *  `undecided` says the directory may ship through the personal Ship, which only the run itself decides (directoryTeam.ts). */
-async function fetchDirectoryPool(siteUrl: string, apiToken: string, cwd?: string): Promise<{ rows: PushedPoolRow[]; flowsOn?: boolean; defaultFlow?: string | null; undecided: boolean } | null> {
+async function fetchDirectoryPool(siteUrl: string, apiToken: string, cwd?: string): Promise<{ rows: PushedPoolRow[]; flowsOn?: boolean; defaultFlow?: string | null; retired: string[]; undecided: boolean } | null> {
   // Loaded here, off the boot graph.
   const where = await (await import("./directoryTeam.js")).sessionStartWorkspace(siteUrl, apiToken, cwd ?? process.cwd());
   const team = where?.ownsDefault && where.ws.kind === "team" ? where.ws.teamId : null;
@@ -559,9 +559,9 @@ async function fetchDirectoryPool(siteUrl: string, apiToken: string, cwd?: strin
     body: JSON.stringify({ api_token: apiToken, ...(team ? { team_id: team } : {}) }),
     signal: AbortSignal.timeout(10_000),
   });
-  const data = (await response.json()) as { flows?: PushedPoolRow[]; flows_on?: boolean; default_flow?: string | null };
+  const data = (await response.json()) as { flows?: PushedPoolRow[]; flows_on?: boolean; default_flow?: string | null; retired_flows?: string[] };
   if (!response.ok) return null;
-  return { rows: team ? data.flows ?? [] : [], flowsOn: typeof data.flows_on === "boolean" ? data.flows_on : undefined, defaultFlow: team ? data.default_flow ?? null : null, undecided: !!where?.personal };
+  return { rows: team ? data.flows ?? [] : [], flowsOn: typeof data.flows_on === "boolean" ? data.flows_on : undefined, defaultFlow: team ? data.default_flow ?? null : null, retired: team ? data.retired_flows ?? [] : [], undecided: !!where?.personal };
 }
 
 /**

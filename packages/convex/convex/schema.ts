@@ -569,6 +569,9 @@ export default defineSchema({
     // The library flow a session's change is offered first (flows.md FL4): a
     // flow's slug, set by an admin on /flows. Unset: the shipped `change`.
     default_flow: v.optional(v.string()),
+    // Flows the team retired (`cast flow retire`, ct-112198), by slug: a library flow of the team's or a built-in
+    // template. They leave the team's library, the Flows page and agents' flow lists; runs already started keep running.
+    retired_flows: v.optional(v.array(v.string())),
     // The team's CLI floor: members' machines below it update themselves (a device takes the highest floor that applies).
     min_cli_version: v.optional(v.string()),
     // When it was last raised: the release sweep names a machine still below it half an hour later.
