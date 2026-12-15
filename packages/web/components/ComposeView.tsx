@@ -478,10 +478,6 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
     if (first && ready) settleHostedStart(ready, sessionId, first.clientId, (m) => toast.error(m));
     navIntentRef.current = navigate;
     const store = useInboxStore.getState();
-    // A session you start belongs in recents even when Enter leaves you where
-    // you were: under the place on screen (the first Ctrl+Tab stop), keyed by
-    // the stub, which the rekey carries to the real id.
-    store.recordRecentVisit({ kind: "session", key: store.getConvexId(sessionId) ?? sessionId }, { belowCurrent: true });
     const resolveConvexId = async () => {
       if (isConvexId(sessionId)) return sessionId;
       return store.getConvexId(sessionId) ?? (await store.awaitConvexId(sessionId).catch(() => undefined));
