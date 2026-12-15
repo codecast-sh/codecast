@@ -454,33 +454,80 @@ base URL and optional extra request headers.
 - **Secret by treatment.** No query returns it, `endpoint_enc` included. The
   credential reader (`readTokenCredential`) decrypts it for an adapter, and
   an endpoint that cannot be decrypted fails the call rather than falling back
-  to the default host. `scrubEndpoint` takes the address and every header
-  value out of any message that reaches a log or a `last_error`.
+  to the default host. `scrubEndpoint` takes the base URL, its host (whatever the
+  case), the token and every header value of 8 characters or more out of any
+  message that reaches a log, a `last_error` or the candidates listing, in one pass that merges
+  overlapping matches. A shorter header value is still sent but not scrubbed,
+  so a value like `key` cannot eat ordinary words.
 - **Headers.** At most 20, names are HTTP tokens, values one line of ASCII.
   Names codecast or the transport set (`Authorization`, `Content-Type`,
   `Accept`, `Host`, `Content-Length`, `Connection`, `Proxy-*` and the like)
-  are refused, and the provider's own headers win on a clash.
+  are refused, and the provider's own headers win on a clash. Headers need a
+  base URL: without one the call would send them to the provider's own host,
+  so a save with headers and no base URL is refused.
 - **The address check** (`lib/outboundUrlGuard.ts`). https only, no
   credentials, query or fragment in the URL. The host must be public: not
   loopback, private, link-local, CGNAT, unique-local, an IPv4-mapped IPv6 of
   any of those, an internal-only name, or one of codecast's own hosts. A name
-  is resolved (DNS over HTTPS, as `lib/guardedFetch.ts`) and every address it
-  resolves to must be public. It runs when the connection is saved and again
-  on every request (`endpointRequest`), since DNS can change. A redirect is an
-  error and is never followed, to another host or the same one.
+  is resolved (DNS over HTTPS, as `lib/guardedFetch.ts`) and every address the
+  public resolvers return must be public. It runs when the connection is saved
+  and again before every request (`endpointRequest`), since DNS can change. A
+  redirect is an error and is never followed, to another host or the same one.
+  **The checked address is not pinned.** Convex fetch cannot connect to a
+  chosen IP and keep the name for TLS, so the runtime resolves the name again
+  when it sends the request. A name that answers publicly over DoH and
+  privately for the backend (a TTL 0 rebinding name, or split-horizon DNS) can
+  therefore pass and reach a private address. The guard covers what public
+  resolvers return, and the remaining gap is closed for a self-hosted install
+  by an egress firewall that blocks the ranges the guard refuses (loopback,
+  0.0.0.0/8, RFC 1918, CGNAT, link-local and fc00::/7) from the backend
+  (docs/SELF-HOSTING.md, "Issue trackers on a private network").
 - **The operator's allowlist** (`lib/privateHostAllowlist.ts`).
   `ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS` is a deployment variable of hostnames,
   addresses and CIDRs (IPv4 or IPv6). Unset is the default and means the full
   refusal above. It reaches the guard through `PrivateHostPolicy`, is read in
   that one module, and no user, team or connection setting can widen it. A
-  listed hostname is allowed by name with no lookup (an internal name has no
-  public DNS answer). A listed address or CIDR allows a literal host inside it
+  listed hostname is allowed by name and need not resolve: the guard resolves
+  over public DNS over HTTPS (Cloudflare, Google), which never answers
+  `.internal`, `.lan` or single-label names, so **a tracker on an internal name
+  has to be listed by hostname**, and a CIDR cannot admit it. A listed name
+  that looks internal is never sent to public DNS, and a public-looking listed
+  name is checked over public DoH and refused if an answer is a credential
+  endpoint (below) or reaches the backend's own machine (loopback, `::`,
+  0.0.0.0/8, tested with the allowlist floor's own predicate). The runtime then resolves the name again with its own
+  resolver, which may expand a single label with search domains. An unlisted
+  name that only looks internal is judged by its resolved addresses (all must
+  be listed) when an address or range is listed, which only matters when such a
+  name has a public record. With none listed (unset, or only hostnames) it is
+  refused by name with no lookup, so it never reaches a public resolver. The
+  names `localhost`, `*.localhost`, `localhost.localdomain` (and the `ip6-`
+  aliases) cannot be listed and are refused as URL hosts by name, before any
+  lookup and whatever is listed, since the runtime resolves them locally
+  whatever public DNS says. One
+  of codecast's own hosts is refused by name whatever it resolves to, so a
+  listed range that holds the backend's own address admits any name pointing at
+  it (list the narrowest range). A host with an empty label (`a..b`, two
+  trailing dots) is refused outright. Never allowed, however an entry covers
+  them: 169.254.0.0/16, fe80::/10, fd00:ec2::/32, fd20:ce::/32 and the named
+  `CLOUD_METADATA_ADDRESSES` in `internalHost.ts` (100.100.100.200,
+  192.0.0.192, IPv4-in-IPv6 forms included). The one exception is a listed
+  internal-looking name, which is never resolved, so the guard cannot see it
+  pointing at one of them: a listed name is trusted by name. An entry that holds loopback or
+  0.0.0.0/8, or overlaps ::/96 (`::`, `::1`, IPv4-compatible forms), is ignored.
+  Carried IPv4 is read through mapped, NAT64, the RFC 8215 local-use NAT64
+  prefix (64:ff9b:1::/48), SIIT and 6to4. A listed address or CIDR allows a literal host inside it
   and a name whose every resolved address is inside a listed range, so a public
   name that resolves to a private address is still refused unless its address
   or name is listed. It is judged at save and on every request, https only and
-  no redirects still hold for an allowed host, an entry that is not valid or is
-  a /0 is ignored, and the entries in force are logged as a warning when the
-  guard first reads the variable in a process.
+  no redirects still hold for an allowed host, an entry that is not valid, or is
+  broader than /8 (IPv4) or /16 (IPv6), is ignored (so /0 and two /1 halves
+  cannot switch the guard off). An IPv6 range that holds ::1, overlaps ::/96 or
+  covers IPv4 carried in IPv6 (mapped, NAT64, 6to4: the `IPV4_IN_IPV6` list in
+  `internalHost.ts`, which the guard judges by the IPv4 address inside) more
+  broadly than the IPv4 floor is ignored too, since it would let every IPv4
+  address back in. That is /104 or finer for mapped and NAT64, /24 for 6to4. The entries in
+  force are logged as a warning when the guard first reads the variable in a
+  process.
 - **Default endpoints are untouched.** A connection without an endpoint calls
   its provider's own host exactly as before, with a plain `fetch`.
 

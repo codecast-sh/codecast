@@ -1,12 +1,20 @@
 // The outbound guard for an address a person typed: the base URL of a
 // self-hosted tracker. Our backend makes the request, from inside codecast's
 // network, so before any request leaves the URL must be plain https and its
-// host, and every address its name resolves to, must be public (not loopback,
-// private, link-local, CGNAT, unique-local, IPv4-mapped IPv6 of any of those,
-// nor one of our own hosts). The same check runs when a connection is saved
-// and again on every request, since DNS can change in between. A redirect is an
-// error and is never followed, so a credential cannot be carried to a host
-// nobody named.
+// host, and every address a public resolver (DNS over HTTPS) returns for it,
+// must be public (not loopback, private, link-local, CGNAT, unique-local,
+// IPv4-mapped IPv6 of any of those, nor one of our own hosts). The same check
+// runs when a connection is saved and again before every request, since DNS can
+// change in between. A redirect is an error and is never followed, so a
+// credential cannot be carried to a host nobody named.
+//
+// What this cannot do: pin the address it checked. Convex fetch cannot connect
+// to a chosen IP and keep the name for TLS, so the runtime resolves the name
+// again when it sends. A name that answers publicly over DoH and privately for
+// the backend (a TTL 0 rebinding name, or split-horizon DNS) can pass this
+// check and still reach a private address. An egress firewall that blocks
+// RFC 1918, CGNAT and link-local ranges from the backend closes that gap for a
+// self-hosted install (docs/SELF-HOSTING.md); this module does not claim to.
 //
 // By default nothing private is reachable. The one exception is the operator's
 // own: a deployment environment variable (lib/privateHostAllowlist), reached
@@ -93,8 +101,10 @@ function hostOf(url: URL): string {
 
 /**
  * Why a request to this URL may not be made from our servers, or null when it
- * may. Judges the scheme, the literal host and, for a name, every address it
- * resolves to. A name no resolver answered for is refused, not tried blind.
+ * may. Judges the scheme, the literal host and, for a name, every address the
+ * public resolver returns for it (not necessarily the address the runtime then
+ * connects to, see the top of this file). A name no resolver answered for is
+ * refused, not tried blind.
  */
 export async function outboundUrlRefusal(raw: string, opts: OutboundGuardOptions = {}): Promise<string | null> {
   const policy = opts.policy ?? operatorPrivateHostPolicy();
