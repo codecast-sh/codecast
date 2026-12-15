@@ -596,6 +596,7 @@ cast send <session_id> --status                  # your recent sends there: type
 cast stash [session_id]        # out of the inbox; the agent KEEPS RUNNING. No ID = this session
 cast stash --hide [session_id] # stash and stay hidden through trigger wakes and session messages
 cast restore [session_id]      # back into the inbox (stashed or killed)
+cast pin [session_id]          # hold it at the top of the person's inbox, as Pin in the app does; cast unpin lets go
 cast kill <session_id>         # tear down, mark completed, cancel its triggers; transcript stays, restartable.
 \`\`\`
 
