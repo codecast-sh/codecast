@@ -368,16 +368,16 @@ export type FilterSheetRow = {
   checked: boolean;
   count: number;
   patch: PriorityFiltersPatch;
-  mark?: { person: FilterPerson } | { workspace: string } | { status: StatusFacet } | { item: ItemFacet } | { more: 'critical' | 'plan' };
+  mark?: { person: FilterPerson } | { workspace: string } | { status: StatusFacet } | { item: ItemFacet };
 };
 export type FilterSheetSection = { title: string; rows: FilterSheetRow[] };
 
 const toggled = <T,>(list: readonly T[], v: T): T[] => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
 /**
- * The Filter sheet (web's FilterMenu): Workspace, Status, Items, More and
- * Person, each option with its faceted count. A person whose count is 0 is left
- * out unless picked, so Person goes last: its length changes with the
+ * The Filter sheet (web's FilterMenu): Workspace, Status, Items and Person,
+ * each option with its faceted count. A person whose count is 0 is left out
+ * unless picked, so Person goes last: its length changes with the
  * workspaces picked. Every workspace is listed (hiding one is done here),
  * while the page holds more than one.
  */
@@ -401,15 +401,8 @@ export function filterSheetSections({ counts, filters, hidden, people, workspace
     rows: STATUS_FACETS.map((s) => ({ id: `status:${s}`, label: STATUS_LABEL[s], checked: filters.statuses.includes(s), count: counts.statuses[s], patch: { statuses: toggled(filters.statuses, s) }, mark: { status: s } })),
   });
   out.push({
-    title: 'Items',
+    title: 'Has 1+ items with status',
     rows: ITEM_FACETS.map((m) => ({ id: `item:${m}`, label: ITEM_LABEL[m], checked: filters.items.includes(m), count: counts.items[m], patch: { items: toggled(filters.items, m) }, mark: { item: m } })),
-  });
-  out.push({
-    title: 'More',
-    rows: [
-      { id: 'critical', label: 'Open critical tasks', checked: filters.critical, count: counts.critical, patch: { critical: !filters.critical }, mark: { more: 'critical' } },
-      { id: 'plan', label: 'Has a plan', checked: filters.plan, count: counts.plan, patch: { plan: !filters.plan }, mark: { more: 'plan' } },
-    ],
   });
   const listed = people.filter((p) => (counts.people[p.user_id] ?? 0) > 0 || filters.people.includes(p.user_id));
   if (listed.length) {

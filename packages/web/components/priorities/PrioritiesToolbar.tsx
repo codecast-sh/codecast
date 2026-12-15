@@ -9,7 +9,7 @@
 // The filters ride the address (hooks/usePriorities usePriorityFiltersState);
 // Group and View options ride clientState.ui.priorities_view.
 import { memo, useState, type ReactNode } from "react";
-import { ArrowUpDown, Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, CircleCheck, CircleDashed, Flag, History, Layers, ListFilter, ListTree, Map as MapIcon, Rows3, Search, SlidersHorizontal, User, X } from "lucide-react";
+import { ArrowUpDown, Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, CircleCheck, CircleDashed, History, Layers, ListFilter, ListTree, Rows3, Search, SlidersHorizontal, User, X } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { workspaceMarkOf } from "../../store/priorityOrder";
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from "../../lib/prioritySections";
@@ -21,7 +21,6 @@ import { viewOffDefault } from "../../lib/priorityGlance";
 import { CLEAR_ALL_FILTERS, type PrioritiesViewPatch, type PrioritiesViewPrefs, type PriorityFiltersState } from "../../hooks/usePriorities";
 import { COARSE_TALL, TOUCH_AREA } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
-import { Mark } from "../Mark";
 import { TeamIcon } from "../TeamIcon";
 import { SessionStatusMark } from "../inbox/SessionStatusMark";
 import { Face } from "./PrioritySections";
@@ -284,16 +283,12 @@ function FilterMenu({ filtering, terms, onClear, counts, people, workspaces, sho
           </Option>
         ))}
         <DropdownMenuSeparator />
-        <DropdownMenuLabel className={SECTION_LABEL}>Items</DropdownMenuLabel>
+        <DropdownMenuLabel className={SECTION_LABEL}>Has 1+ items with status</DropdownMenuLabel>
         {ITEM_FACETS.map((m) => (
           <Option key={m} id={`item:${m}`} checked={filters.items.includes(m)} count={counts.items[m]} onToggle={() => set({ items: toggled(filters.items, m) })} mark={<MarkBox>{ITEM_MARK[m]}</MarkBox>}>
             {ITEM_LABEL[m]}
           </Option>
         ))}
-        <DropdownMenuSeparator />
-        <DropdownMenuLabel className={SECTION_LABEL}>More</DropdownMenuLabel>
-        <Option id="critical" checked={filters.critical} count={counts.critical} onToggle={() => set({ critical: !filters.critical })} mark={<MarkBox><Flag className="size-3 text-sol-orange" aria-hidden /></MarkBox>}>Open critical tasks</Option>
-        <Option id="plan" checked={filters.plan} count={counts.plan} onToggle={() => set({ plan: !filters.plan })} mark={<MarkBox><Mark id="entity.plan" labeled><MapIcon className="size-3 text-sol-violet" aria-hidden /></Mark></MarkBox>}>Has a plan</Option>
         {listedPeople.length > 0 && (
           <>
             <DropdownMenuSeparator />
