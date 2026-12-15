@@ -109,11 +109,20 @@ export async function apiUpload(
  */
 export function parseApiAnswer(urlPath: string, response: { ok: boolean; status: number }, text: string, opts: { read?: boolean } = {}): { result: any } | { failure: string } {
   if (response.ok && !text.trim()) return { result: null };
+  let result: any;
   try {
-    return { result: JSON.parse(text) };
+    result = JSON.parse(text);
   } catch {
     return { failure: nonJsonError(urlPath, response.status, text, opts) };
   }
+  // A refusal the backend itself sends (a call shed for load, out of memory, a timeout) carries
+  // Convex's `code` and `message` with no `error` field. Passed on as a result, it reached
+  // callers as an answer missing every field they read (`cast read --ask` crashed on `conv.title`).
+  if (!response.ok && !result?.error) {
+    const said = result?.message ?? result?.code;
+    return { failure: `API error (${response.status}) on ${urlPath}${said ? `: ${said}` : ""}` };
+  }
+  return { result };
 }
 
 async function readApiResult(
