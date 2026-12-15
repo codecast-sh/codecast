@@ -151,10 +151,10 @@ const Entry = memo(function Entry({ model, days, layout, newest, face, workspace
             {row.mine && row.status === "done" && <TimelineEntryActions row={row} />}
             <PriorityMenu row={row} />
           </span>
-          {/* At the right edge, as the items' lines end: the workspace's mark (several shown), then the days, flush right. */}
+          {/* At the right edge, as the items' lines end: the days, then the workspace's mark (several shown) last, as a list row's head. */}
           <span data-timeline-end className="ml-auto flex shrink-0 items-center gap-1 pl-3">
-            {workspace && <span data-timeline-workspace title={workspace} className="flex w-6 justify-center"><WorkspaceMark workspace={row.workspace} className="size-3.5" /></span>}
             <span data-timeline-days title={COMPLETED_ON.format(completedAt(row))} className="whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{durationLabel(days)}</span>
+            {workspace && <span data-timeline-workspace title={workspace} className="flex w-6 justify-end"><WorkspaceMark workspace={row.workspace} className="size-3.5" /></span>}
           </span>
         </div>
         {hasLeftovers && open && (
