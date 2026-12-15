@@ -247,8 +247,9 @@ await test("priorities-load", "/priorities mounts 112 active priorities with one
       storeWrites: 0,
       // priorities.list, priorities.timing and priorities.history: one
       // history answer over every workspace serves the strips (was 7: a
-      // history read per workspace besides).
-      convexSubscribes: 3, convexQueries: 0, convexMutations: 0,
+      // history read per workspace besides). ct-111490: priorities.callLine,
+      // the live line for the viewer's newest call (was 3).
+      convexSubscribes: 4, convexQueries: 0, convexMutations: 0,
       priorities: 112,
       // wave 1: about 100 nodes per expanded priority, nothing windowed.
       // One flat list (was 11,481: a section, a group and a list per group).
