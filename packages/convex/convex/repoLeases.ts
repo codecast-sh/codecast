@@ -12,7 +12,7 @@
 // stand for a merge in progress; this table is the lease.
 
 import { v } from "convex/values";
-import { mutation } from "./functions";
+import { mutation, query } from "./functions";
 import type { Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
 import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/accessKeys";
@@ -36,7 +36,8 @@ export const WAITER_REFRESH_MS = 20_000;
  *  every waiter keeps its place for at least WAITER_STALE_MS from that ask. */
 const WAITER_DROP_MS = WAITER_STALE_MS + WAITER_REFRESH_MS;
 
-type Waiter = { token: string; holder: string; since: number; seen_at: number };
+/** `run_id`: the flow run that asked, when a station took (absent on a waiter from before runs were kept). */
+type Waiter = { token: string; holder: string; since: number; seen_at: number; run_id?: string };
 
 export type LeaseAnswer =
   | { held: true; expires_at: number }
@@ -81,9 +82,11 @@ export async function leaseCore(
   }
   const holder = (args.holder ?? "someone").slice(0, 200);
   const placed = line.find((w) => w.token === args.token);
+  // A kept token's retake keeps its first `since`; one asked from a run names the run, so its page can show its place.
+  const run = args.run_id ? { run_id: args.run_id } : {};
   const queued = placed
-    ? line.map((w) => (w.token === args.token ? { ...w, seen_at: now } : w))
-    : [...line, { token: args.token, holder, since: now, seen_at: now }];
+    ? line.map((w) => (w.token === args.token ? { ...w, ...run, seen_at: now } : w))
+    : [...line, { token: args.token, holder, since: now, seen_at: now, ...run }];
   const ahead = queued.findIndex((w) => w.token === args.token);
   if (live || ahead > 0) {
     if (!placed || now - placed.seen_at >= WAITER_REFRESH_MS) await ctx.db.patch(row._id, { waiters: queued });
@@ -92,10 +95,40 @@ export async function leaseCore(
   }
   const rest = queued.slice(1);
   const lease = { workspace, repository, token: args.token, holder, holder_user_id: userId, acquired_at: now, expires_at };
-  // A patch's undefined clears the field: the last holder's team and a line that is now empty.
-  if (row) await ctx.db.patch(row._id, { ...lease, team_id: teamId, waiters: rest.length ? rest : undefined });
-  else await ctx.db.insert("repo_leases", { ...lease, ...(teamId ? { team_id: teamId } : {}) });
+  // A patch's undefined clears the field: the last holder's team and run, and a line that is now empty.
+  if (row) await ctx.db.patch(row._id, { ...lease, team_id: teamId, holder_run_id: args.run_id, waiters: rest.length ? rest : undefined });
+  else await ctx.db.insert("repo_leases", { ...lease, ...(teamId ? { team_id: teamId } : {}), ...(args.run_id ? { holder_run_id: args.run_id } : {}) });
   return { held: true, expires_at };
+}
+
+/** Where a run stands in a repository's lease line: holding it since `since`, or `position` of `of` (the holder 1st)
+ *  since it first joined. Nothing about whoever else holds or waits, since a line spans workspaces. */
+export type RunLeasePlace =
+  | { repository: string; holds: true; since: number }
+  | { repository: string; holds: false; position: number; of: number; since: number };
+
+/** How many lease rows a run's place reads: one per repository with a holder or a line, so a handful in practice. */
+const PLACE_ROWS_READ = 200;
+
+/**
+ * A run's place in the lease line it holds or waits in, for its own reader (`cast workflow show`). Every waiter
+ * refreshes its row every WAITER_REFRESH_MS, so a subscription to this would re-run that often: it belongs on one run's
+ * page while its station waits, never in a list. A waiter written before runs were kept on the line has no run, and
+ * its run has no place until its next take writes one.
+ */
+export async function runPlaceCore(ctx: any, userId: Id<"users">, runId: string, now = Date.now()): Promise<RunLeasePlace | null> {
+  const id = ctx.db.normalizeId("workflow_runs", runId);
+  const run = id ? await ctx.db.get(id) : null;
+  if (!run || !(await workspaceGrantsAccess(ctx, userId, run.workspace))) return null;
+  const rows = await ctx.db.query("repo_leases").take(PLACE_ROWS_READ);
+  for (const row of rows) {
+    const live = !!row.token && row.expires_at > now;
+    if (live && row.holder_run_id === runId) return { repository: row.repository, holds: true, since: row.acquired_at };
+    const line: Waiter[] = (row.waiters ?? []).filter((w: Waiter) => now - w.seen_at <= WAITER_DROP_MS);
+    const at = line.findIndex((w) => w.run_id === runId);
+    if (at >= 0) return { repository: row.repository, holds: false, position: at + (live ? 2 : 1), of: line.length + (live ? 1 : 0), since: line[at].since };
+  }
+  return null;
 }
 
 /**
@@ -157,4 +190,9 @@ export const lease = mutation({
     run_id: v.optional(v.string()),
   },
   handler: async (ctx, { api_token, ...args }) => leaseCore(ctx, await requireUserOrToken(ctx, api_token), args),
+});
+
+export const runPlace = query({
+  args: { api_token: v.optional(v.string()), run_id: v.string() },
+  handler: async (ctx, { api_token, run_id }) => runPlaceCore(ctx, await requireUserOrToken(ctx, api_token), run_id),
 });

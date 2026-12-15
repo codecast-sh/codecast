@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import schema from "./schema";
-import { LEASE_MS, WAITER_REFRESH_MS, WAITER_STALE_MS, leaseCore } from "./repoLeases";
+import { LEASE_MS, WAITER_REFRESH_MS, WAITER_STALE_MS, leaseCore, runPlaceCore } from "./repoLeases";
 
 // The lease on a repository's before-merge deploys through the landing push:
 // one holder at a time across machines, named to whoever waits, freed by
@@ -24,7 +24,7 @@ function world() {
   const ctx: any = { db: makeFakeDb(tables, { indexes: schemaIndexes(schema as any), strictPatch: true }) };
   const call = (user: string, op: "take" | "renew" | "release", token: string, at = NOW, holder?: string) =>
     leaseCore(ctx, user as any, { repository: "Codecast-sh/Codecast", op, token, team_id: TEAM, ...(holder ? { holder } : {}) }, at);
-  return { tables, call };
+  return { tables, call, ctx };
 }
 
 describe("repo leases", () => {
@@ -253,5 +253,92 @@ describe("repo leases", () => {
     expect(writes).toBeLessThanOrEqual(24 * Math.ceil(5 * 60_000 / WAITER_REFRESH_MS + 1));
     expect(writes).toBeLessThan(24 * 60 / 3);
     expect(row().waiters).toHaveLength(24);
+  });
+
+  // ct-111806: a Merge in line read "running, 29m so far" on `cast workflow show`, and its owner took that for a lost
+  // place. The run's own read says where it stands, from what its station's takes wrote on the line.
+  describe("a run's place in the line", () => {
+    function runs(count: number) {
+      const w = world();
+      const ids = Array.from({ length: count }, (_, i) => `workflow_runs_${i}`);
+      w.tables.workflow_runs = ids.map((id) => ({ _id: id, workspace: `team:${TEAM}`, team_id: TEAM, user_id: ME }));
+      w.tables.repo_sources.push({ _id: "rs2", repository: "codecast-sh/other", team_id: TEAM });
+      const take = (i: number, at: number, repository = "codecast-sh/codecast", token = `t${i}`) =>
+        leaseCore(w.ctx, ME as any, { repository, op: "take", token, holder: `merge of ct-${i} on host-${i}`, run_id: ids[i] }, at);
+      const place = (i: number, at: number, user = ME) => runPlaceCore(w.ctx, user as any, ids[i], at);
+      return { ...w, ids, take, place };
+    }
+
+    test("a waiting run gets its place, the line's length with the holder, and when it joined", async () => {
+      const r = runs(4);
+      await r.take(0, NOW);
+      await r.take(1, NOW + 1000);
+      await r.take(2, NOW + 2000);
+      await r.take(3, NOW + 3000);
+      expect(await r.place(2, NOW + 4000)).toEqual({ repository: "codecast-sh/codecast", holds: false, position: 3, of: 4, since: NOW + 2000 });
+      // Freed with a line, the first waiter is 1st.
+      await r.take(0, NOW + 5000);
+      await leaseCore(r.ctx, ME as any, { repository: "codecast-sh/codecast", op: "release", token: "t0", run_id: r.ids[0] }, NOW + 5000);
+      expect(await r.place(1, NOW + 6000)).toEqual({ repository: "codecast-sh/codecast", holds: false, position: 1, of: 3, since: NOW + 1000 });
+    });
+
+    test("a holding run says it holds the lease and since when", async () => {
+      const r = runs(2);
+      await r.take(0, NOW);
+      await r.take(1, NOW + 1000);
+      expect(await r.place(0, NOW + 2000)).toEqual({ repository: "codecast-sh/codecast", holds: true, since: NOW });
+      // The next in line takes it on release, and holds it from then.
+      await leaseCore(r.ctx, ME as any, { repository: "codecast-sh/codecast", op: "release", token: "t0", run_id: r.ids[0] }, NOW + 3000);
+      await r.take(1, NOW + 4000);
+      expect(await r.place(1, NOW + 5000)).toEqual({ repository: "codecast-sh/codecast", holds: true, since: NOW + 4000 });
+      await leaseCore(r.ctx, ME as any, { repository: "codecast-sh/codecast", op: "release", token: "t1", run_id: r.ids[1] }, NOW + 6000);
+      await r.take(0, NOW + 7000);
+      // A lapsed lease is held by nobody.
+      expect(await r.place(0, NOW + 7000 + LEASE_MS + 1)).toBeNull();
+    });
+
+    test("a run in no line has no place, nor does one the caller cannot read", async () => {
+      const r = runs(3);
+      await r.take(0, NOW);
+      await r.take(1, NOW + 1000);
+      expect(await r.place(2, NOW + 2000)).toBeNull();
+      expect(await r.place(1, NOW + 2000, "users_stranger")).toBeNull();
+      expect(await runPlaceCore(r.ctx, ME as any, "not-a-run", NOW)).toBeNull();
+    });
+
+    test("a kept token asked again keeps its first since, and a waiter from before runs were kept gains its run", async () => {
+      const r = runs(3);
+      await r.take(0, NOW);
+      await r.take(1, NOW + 1000);
+      // Merge asked again on later visits with its kept token, each a refreshing write: still the first join's since.
+      const LATER = NOW + 5 * 60_000;
+      for (let t = NOW + 30_000; t <= LATER; t += 30_000) await r.take(1, t);
+      await r.take(0, LATER); // the holder takes again, which renews it
+      expect(await r.place(1, LATER)).toEqual({ repository: "codecast-sh/codecast", holds: false, position: 2, of: 2, since: NOW + 1000 });
+      // A waiter written before runs were kept has no run, so its run has no place until its next refreshing take.
+      r.tables.repo_leases[0].waiters.push({ token: "t2", holder: "old", since: NOW + 2000, seen_at: LATER });
+      expect(await r.place(2, LATER + 1000)).toBeNull();
+      await r.take(2, LATER + WAITER_REFRESH_MS);
+      expect(await r.place(2, LATER + WAITER_REFRESH_MS)).toMatchObject({ position: 3, of: 3, since: NOW + 2000 });
+    });
+
+    test("a run waiting in another repository's line gets that line's place, never this one's", async () => {
+      const r = runs(4);
+      await r.take(0, NOW);
+      await r.take(1, NOW + 1000);
+      await r.take(2, NOW + 2000, "codecast-sh/other");
+      await r.take(3, NOW + 3000, "codecast-sh/other");
+      expect(await r.place(3, NOW + 4000)).toEqual({ repository: "codecast-sh/other", holds: false, position: 2, of: 2, since: NOW + 3000 });
+      expect(await r.place(1, NOW + 4000)).toEqual({ repository: "codecast-sh/codecast", holds: false, position: 2, of: 2, since: NOW + 1000 });
+    });
+
+    test("the place names no holder, task or host", async () => {
+      const r = runs(3);
+      await r.take(0, NOW);
+      await r.take(1, NOW + 1000);
+      await r.take(2, NOW + 2000);
+      const text = JSON.stringify([await r.place(1, NOW + 3000), await r.place(2, NOW + 3000), await r.place(0, NOW + 3000)]);
+      expect(text).not.toMatch(/merge of|ct-|host-|workflow_runs_|users_|t[0-9]"/);
+    });
   });
 });

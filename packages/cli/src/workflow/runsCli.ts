@@ -14,6 +14,7 @@ import { awaySendsOf, failedDeploysOf, stuckTargetsOf } from "@codecast/shared/c
 import { sessionEndWords } from "@codecast/shared/contracts/sessionEnd";
 import { failedBeforeOutsideMerge, isCarriedOutcome, outsideMergeLine, type OutsideMergeRun } from "@codecast/shared/contracts/stationOutcome";
 import { runFlow } from "../taskShow.js";
+import { ordinal } from "@codecast/shared/contracts";
 
 export interface RunNode {
   node_id: string;
@@ -118,8 +119,26 @@ export function gateAnswers(edges: ReadonlyArray<{ from: string; label?: string 
   return out;
 }
 
-/** `cast workflow show`: the run, then each station it reached in order, with its session, time and outcome. */
-export function formatRunDetail(run: RunListRow, labels: Map<string, string> = new Map(), now: number = Date.now(), answers: Map<string, Map<string, string>> = new Map()): string {
+/** Where a run stands in its repository's lease line (repoLeases.runPlace): holding it, or `position` of `of` with the holder 1st. */
+export interface RunLeasePlace {
+  holds: boolean;
+  since: number;
+  position?: number;
+  of?: number;
+}
+
+/** "6th of 34 in line since 13:24" or "holds the lease since 15:40", in local time, with the day when it is not today. */
+export function leasePlaceWords(place: RunLeasePlace, now: number = Date.now()): string {
+  const d = new Date(place.since);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const at = d.toDateString() === new Date(now).toDateString() ? time : `${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`;
+  return place.holds ? `holds the lease since ${at}` : `${ordinal(place.position ?? 1)} of ${place.of ?? place.position ?? 1} in line since ${at}`;
+}
+
+/** `cast workflow show`: the run, then each station it reached in order, with its session, time and outcome. `place`
+ *  is the run's place in its repository's lease line, shown on the station running now. */
+export function formatRunDetail(run: RunListRow, labels: Map<string, string> = new Map(), now: number = Date.now(), answers: Map<string, Map<string, string>> = new Map(), place: RunLeasePlace | null = null): string {
   const flow = runFlow(run);
   const bound = run.task_short_id ?? run.plan_short_id;
   const lines = [`${c.bold}${flow}${c.reset}${bound ? ` ${bound}` : ""}  ${run.status}  ${fmt.muted(run._id)}`];
@@ -155,6 +174,7 @@ export function formatRunDetail(run: RunListRow, labels: Map<string, string> = n
       n.outcome ? (answers.get(n.node_id)?.get(n.outcome.toLowerCase()) ? `answered ${answers.get(n.node_id)!.get(n.outcome.toLowerCase())}` : isCarriedOutcome(n.outcome) ? "ended red, carried on" : `outcome ${n.outcome}`) : null,
       n.visits && n.visits > 1 ? `${n.visits} visits` : null,
       n.asks && n.asks > 1 ? `asked ${n.asks} times` : null,
+      place && n.status === "running" && n.node_id === run.current_node_id ? leasePlaceWords(place, now) : null,
       n.session_id ? `session ${n.session_id}` : null,
     ]).filter(Boolean);
     // A station that ended red and the run went on past it (contracts/stationOutcome.ts) passed nothing; one that
@@ -253,10 +273,14 @@ export async function showRun(deps: PublishDeps, ref: string, options: { session
     console.log(JSON.stringify(run, null, 2));
     return;
   }
-  // Station labels live on the graph the run executes; only its owner reads that, and the ids stand alone without it.
-  const got = await apiPost(deps, "/cli/workflow-runs/get", { run_id: run._id }, { read: true, exitOnError: false }).catch(() => null);
+  // Station labels live on the graph the run executes; only its owner reads that, and the ids stand alone without it. A
+  // running run's station may wait in (or hold) its repository's lease; a backend from before that read answers 404.
+  const [got, place] = await Promise.all([
+    apiPost(deps, "/cli/workflow-runs/get", { run_id: run._id }, { read: true, exitOnError: false }).catch(() => null),
+    run.status === "running" ? apiPost(deps, "/cli/repo-lease/place", { run_id: run._id }, { read: true, exitOnError: false }).catch(() => null) : null,
+  ]);
   const labels = new Map<string, string>((got?.workflow?.nodes ?? []).map((n: { id: string; label?: string }) => [n.id, n.label ?? n.id]));
-  console.log(formatRunDetail(run, labels, Date.now(), gateAnswers(got?.workflow?.edges ?? [])));
+  console.log(formatRunDetail(run, labels, Date.now(), gateAnswers(got?.workflow?.edges ?? []), typeof place?.since === "number" ? place : null));
   if (run.status === "failed") console.log(fmt.muted(`\n  ${restartHint(run, await stopWords(run, got?.workflow?.nodes ?? null))}`));
   else if (run.status === "running" || run.status === "paused" || run.status === "pending") console.log(fmt.muted(`\n  stop it: cast workflow cancel ${ref}`));
 }
