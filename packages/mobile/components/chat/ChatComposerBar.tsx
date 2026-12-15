@@ -34,7 +34,7 @@ import { useUndoBarAnchor } from '@/hooks/useUndoBarAnchor';
 
 /** Whether the keyboard is up (iOS reports it before it moves, so the bar's
  *  padding changes with the slide instead of after it). */
-function useKeyboardUp(enabled: boolean): boolean {
+export function useKeyboardUp(enabled: boolean): boolean {
   const [up, setUp] = useState(false);
   useEffect(() => {
     if (!enabled) return;

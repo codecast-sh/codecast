@@ -2029,7 +2029,8 @@ export const applyFileRepair = internalMutation({
   },
 });
 
-// Lines mirrored before quoted Slack messages rendered as quote cards, drawn
+// Lines mirrored before quoted Slack messages rendered as quote cards, or
+// before Slack's previews of links the line already draws were dropped, drawn
 // again from their stored events. Lines with files are left alone: their body
 // also carries file lines the event alone cannot rebuild.
 export const sharedQuoteJobs = internalQuery({
@@ -2039,7 +2040,7 @@ export const sharedQuoteJobs = internalQuery({
     return jobs
       .filter((j) => {
         const p = j.payload as any;
-        return Array.isArray(p?.attachments) && p.attachments.some(isSharedMessage) && !(p.files?.length);
+        return Array.isArray(p?.attachments) && p.attachments.some((a: any) => isSharedMessage(a) || a?.original_url) && !(p.files?.length);
       })
       .map((j) => j._id);
   },
@@ -2198,6 +2199,7 @@ export const processEvent = internalAction({
           const parts = inboundTextParts(m, resolver);
           const res = await ctx.runMutation(internal.slackSync.applyInboundEdit, {
             link_id: link._id, ts: String(m.ts ?? event.previous_message?.ts ?? ""), content: parts.join("\n\n").trim(),
+            unmarked: !m.edited,
           });
           await finish(res.status === "edited" ? "done" : "skipped", res.status === "edited" ? undefined : res.status);
           return;
@@ -2615,7 +2617,14 @@ export const applyInboundMessage = internalMutation({
 export const applyInboundEdit = internalMutation({
   // `rerender`: the same Slack words drawn again by a newer converter, not an
   // edit. It leaves the edited mark alone and never overwrites a real edit.
-  args: { link_id: v.id("slack_channel_links"), ts: v.string(), content: v.string(), rerender: v.optional(v.boolean()) },
+  // `unmarked`: a live change nobody typed (Slack attaching a link preview).
+  args: {
+    link_id: v.id("slack_channel_links"),
+    ts: v.string(),
+    content: v.string(),
+    rerender: v.optional(v.boolean()),
+    unmarked: v.optional(v.boolean()),
+  },
   handler: async (ctx, args) => {
     const link = await ctx.db.get(args.link_id);
     if (!link) return { status: "no_link" };
@@ -2632,7 +2641,7 @@ export const applyInboundEdit = internalMutation({
     await patchChat(ctx, row._id, {
       content,
       mentions: resolved.refs.length > 0 ? (resolved.refs as any) : undefined,
-      edited_at: args.rerender ? row.edited_at : Date.now(),
+      edited_at: args.rerender || args.unmarked ? row.edited_at : Date.now(),
       external: { ...row.external, synced_at: Date.now() },
     });
     return { status: "edited", message_id: row._id };
