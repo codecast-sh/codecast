@@ -34,6 +34,7 @@ import { SettingsScroll, SettingsGroup, ToggleRow, NavRow, SettingsSwitch, setti
 import { STYLE_ROW_SHOWN, StyleRow } from './StyleRow';
 import { LanguageRow } from './LanguageRow';
 import { TextSizeRow } from './TextSizeRow';
+import { ClearOnPrGroup } from './ClearOnPrGroup';
 import { serverImageSource } from '@/lib/serverSources';
 
 export const THEME_OPTIONS = [
@@ -216,6 +217,8 @@ function ProfilePage() {
           }
         />
       </SettingsGroup>
+
+      <ClearOnPrGroup />
 
       <SettingsGroup title="Danger Zone" footnote="Permanently delete your account and all data. This cannot be undone.">
         <NavRow
