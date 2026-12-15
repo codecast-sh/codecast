@@ -382,8 +382,8 @@ export type QueueRow = {
   place: number;
   /** The rank frozen when it queued: what orders it. */
   rank: number | null;
-  /** Its priority, with that priority's rank now (null when it is no longer active). */
-  priority: { id: string; title: string | null; rank: number | null } | null;
+  /** Its priority, with that priority's rank now (null when it is no longer active); `own`: it is the session that runs that priority. */
+  priority: { id: string; title: string | null; rank: number | null; own: boolean } | null;
   project_path: string | null;
   author_user_id: string | null;
   /** Who asked for it, when that is not the runner (null otherwise). */
@@ -399,7 +399,7 @@ export type QueueJob = {
   project: string;
   at: number;
   /** The session that asked, when there is one the viewer may read. */
-  session: { id: string; short_id: string | null; title: string | null; priority: { id: string; title: string | null; rank: number | null; workspace: string } | null } | null;
+  session: { id: string; short_id: string | null; title: string | null; priority: { id: string; title: string | null; rank: number | null; workspace: string; own: boolean } | null } | null;
 };
 /** `jobs`: the asks waiting there, in the order the machine serves them (only with the feature on). */
 export type QueueMachine = { device_id: string; name: string; working: number; room: Room; jobs: QueueJob[] };
@@ -451,7 +451,7 @@ export const list = query({
         title: r.title ?? null,
         place: i + 1,
         rank: r.start_queue?.rank ?? null,
-        priority: p ? { id: p.short_id, title: p.title ?? null, rank: await positionOf(ctx, ranks, p, memo) } : null,
+        priority: p ? { id: p.short_id, title: p.title ?? null, rank: await positionOf(ctx, ranks, p, memo), own: String(p.session_id ?? "") === String(r._id) } : null,
         project_path: r.project_path ?? r.git_root ?? null,
         author_user_id: r.author_user_id ? String(r.author_user_id) : null,
         author_name: author ? author.name ?? author.email ?? null : null,
@@ -485,7 +485,7 @@ function waitingJobsReader(ctx: Ctx, viewer: Id<"users">) {
     const priorityId = await rankPriorityId(ctx, conv);
     const p: Doc<"priorities"> | null = priorityId ? await ctx.db.get(priorityId) : null;
     const shown = p?.status === "active" && (String(p.user_id) === String(viewer) || (await ranks.canRead(p)));
-    const priority = shown ? { id: p.short_id, title: p.title ?? null, rank: await positionOf(ctx, ranks, p, memo), workspace: p.workspace } : null;
+    const priority = shown ? { id: p.short_id, title: p.title ?? null, rank: await positionOf(ctx, ranks, p, memo), workspace: p.workspace, own: String(p.session_id ?? "") === String(conv._id) } : null;
     return { id: String(conv._id), short_id: conv.short_id ?? null, title: conv.title ?? null, priority };
   };
   return async (jobs: NonNullable<Doc<"machine_resources">["snapshot"]["waitingJobs"]>): Promise<QueueJob[]> => {
