@@ -270,6 +270,8 @@ export interface UsageSlot {
  * `provider === "claude"`, or on `switch_target`. */
 export interface AccountUsageRow {
   provider: string;
+  /** Set on a Claude provider profile's row: the account is the profile, not a saved login. */
+  via?: "claude-profile";
   name: string;
   email?: string;
   active: boolean;
@@ -293,6 +295,8 @@ export interface AccountUsageRow {
   reading: "known" | "unknown";
   /** Why the reading is unknown. */
   reason?: string;
+  /** The command that would give an unknown row a reading. */
+  hint?: string;
   credits?: { has_credits: boolean; unlimited?: boolean; balance?: string };
   fetched_at?: number;
   reserved_for?: string;
@@ -401,7 +405,7 @@ const PROVIDER_TITLES: Record<string, string> = { claude: "Claude", codex: "Code
 /** One account's line: name, each window's percent and reset, then its status; an unknown reading says why instead of showing a bar. */
 function accountLine(r: AccountUsageRow, width: number, now: number, c: Record<string, string>): string {
   const windows = r.reading === "unknown"
-    ? `${c.dim}unknown: ${r.reason ?? "no reading"}${c.reset}`
+    ? `${c.dim}unknown: ${r.reason ?? "no reading"}${r.hint ? `. Fix: ${r.hint}` : ""}${c.reset}`
     : r.windows.map((w) => {
       if (w.percent === null) return `${w.label} ${c.dim}unmeasured${c.reset}`;
       const tone = w.percent >= 100 ? c.red : w.percent >= USAGE_WARN_PERCENT ? c.yellow : c.green;
@@ -435,7 +439,7 @@ export function renderAccountUsage(
   const out: string[] = [];
   for (const [provider, group] of groups) {
     if (out.length) out.push("");
-    if (headings) out.push(`${c.cyan}${PROVIDER_TITLES[provider] ?? provider}${c.reset}`);
+    if (headings) out.push(`${c.cyan}${PROVIDER_TITLES[provider] ?? (group[0]!.via ? `${provider} (Claude profiles)` : provider)}${c.reset}`);
     const width = Math.max(...group.map((r) => r.name.length)) + 1;
     out.push(...group.map((r) => accountLine(r, width, now, c)));
     if (provider !== "claude" || opts.footer === false) continue;
@@ -463,7 +467,7 @@ export function renderAccountUsage(
 export async function buildAllProviderUsage(
   profiles: UsageProfile[],
   now: number,
-  opts: { codex?: import("./codexUsageRows.js").CodexUsageProfile[] } = {},
+  opts: { codex?: import("./codexUsageRows.js").CodexUsageProfile[]; gateway?: AccountUsageRow[] } = {},
 ): Promise<AccountUsageRow[]> {
   return [...buildAccountUsage(profiles, now), ...(await buildOtherProviderUsage(now, opts))];
 }
@@ -471,16 +475,17 @@ export async function buildAllProviderUsage(
 /** The non-Claude rows alone: what `cast usage` appends under the active Claude account. */
 export async function buildOtherProviderUsage(
   now: number,
-  opts: { codex?: import("./codexUsageRows.js").CodexUsageProfile[] } = {},
+  opts: { codex?: import("./codexUsageRows.js").CodexUsageProfile[]; gateway?: AccountUsageRow[] } = {},
 ): Promise<AccountUsageRow[]> {
   const { buildCodexUsageRows, loadLocalCodexUsageProfiles } = await import("./codexUsageRows.js");
-  return buildCodexUsageRows(opts.codex ?? loadLocalCodexUsageProfiles(), now);
+  const gateway = opts.gateway ?? (await (await import("./gatewayUsageRows.js")).loadLocalGatewayUsageRows(now));
+  return [...buildCodexUsageRows(opts.codex ?? loadLocalCodexUsageProfiles(), now), ...gateway];
 }
 
 /** The report with the other providers' accounts under `providers`, when this machine has any. */
 export async function withOtherProviders(
   report: UsageReport,
-  opts: { codex?: import("./codexUsageRows.js").CodexUsageProfile[] } = {},
+  opts: { codex?: import("./codexUsageRows.js").CodexUsageProfile[]; gateway?: AccountUsageRow[] } = {},
 ): Promise<UsageReport> {
   const providers = await buildOtherProviderUsage(report.now, opts);
   return providers.length ? { ...report, providers } : report;
