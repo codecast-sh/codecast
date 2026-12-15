@@ -29,7 +29,7 @@ afterAll(() => {
   restoreGlobals();
 });
 
-const MERGE = "Clear sessions when their pull request merges";
+const MERGE = "Close sessions that committed to a pull request once it merges";
 const CLOSE = "Also when it closes without merging";
 
 async function mount(mode: string | undefined) {
@@ -44,10 +44,10 @@ async function mount(mode: string | undefined) {
 }
 
 describe("ClearOnPrRows", () => {
-  test("off by default, and the second switch is held until the first is on", async () => {
+  test("off by default, and the second switch is not drawn until the first is on", async () => {
     const m = await mount(undefined);
     expect(m.sw(MERGE).getAttribute("aria-checked")).toBe("false");
-    expect(m.sw(CLOSE).disabled).toBe(true);
+    expect(m.sw(CLOSE)).toBeNull();
     await m.unmount();
   });
 
@@ -55,7 +55,7 @@ describe("ClearOnPrRows", () => {
     const m = await mount(undefined);
     await m.click(MERGE);
     expect(m.stored()).toBe("merged");
-    expect(m.sw(CLOSE).disabled).toBe(false);
+    expect(m.sw(CLOSE).getAttribute("aria-checked")).toBe("false");
     await m.click(CLOSE);
     expect(m.stored()).toBe("merged_or_closed");
     expect(m.sw(CLOSE).getAttribute("aria-checked")).toBe("true");
@@ -64,7 +64,7 @@ describe("ClearOnPrRows", () => {
     await m.click(CLOSE);
     await m.click(MERGE);
     expect(m.stored()).toBeUndefined();
-    expect(m.sw(CLOSE).getAttribute("aria-checked")).toBe("false");
+    expect(m.sw(CLOSE)).toBeNull();
     await m.unmount();
   });
 });
