@@ -139,10 +139,11 @@ const ITEM_ICON = "mr-2 size-3.5 shrink-0 text-sol-text-dim";
 export const StashGlyph = () => <span className="flex size-3.5 shrink-0 items-center justify-center"><SessionStatusMark status="stashed" size={12} /></span>;
 const ItemStashGlyph = () => <span className="mr-2 flex size-3.5 shrink-0 items-center justify-center text-sol-text-dim"><SessionStatusMark status="stashed" size={12} /></span>;
 
-/** Where a priority stands for its controls: open (ranked), sleeping, stashed or quiet, done (or closed). */
-type Standing = "open" | "sleeping" | "stashed" | "done" | null;
+/** Where a priority stands for its controls: open (ranked), evaluating (its work done, its goal being checked), sleeping, stashed or quiet, done (or closed). */
+type Standing = "open" | "evaluating" | "sleeping" | "stashed" | "done" | null;
 function standingOf(row: PriorityRow): Standing {
   if (row.status === "active") return isSleeping(row) ? "sleeping" : "open";
+  if (row.status === "evaluating") return "evaluating";
   if (row.status === "set_aside" || row.status === "quiet") return "stashed";
   return row.status === "done" ? "done" : null;
 }
@@ -196,7 +197,7 @@ export function SnoozeButton({ onPick }: { onPick: (until: number) => void }) {
 
 /**
  * The row's hover actions, in the session card's glyphs: an open priority
- * starts a new session under it, is marked done or closes;
+ * (or an evaluating one) starts a new session under it, is marked done or closes;
  * a sleeping one wakes now or closes; a stashed or quiet one restores or
  * closes; a done one restores. The rest (Snooze…, Stash, Merge into…) stays
  * in the ⋯. Mouse only: a touch screen keeps the ⋯ alone.
@@ -209,7 +210,7 @@ export function PriorityRowActions({ row }: { row: PriorityRow }) {
   const close = <RowAct key="close" label="Close" act="close" icon={<X className={ICON} />} onClick={() => writes.close(id)} />;
   return (
     <span data-row-actions className="flex shrink-0 items-center [@media(hover:none)]:hidden [@media(pointer:coarse)]:hidden">
-      {standing === "open" ? [
+      {standing === "open" || standing === "evaluating" ? [
         <RowAct key="new-session" label="New session" act="new-session" icon={<SquarePen className={ICON} />} onClick={() => openPrioritySession(row)} />,
         <RowAct key="mark-done" label="Mark done" act="mark-done" icon={<Check className={ICON} />} onClick={() => writes.markDone(id)} />,
         close,
@@ -234,7 +235,8 @@ export function TimelineEntryActions({ row }: { row: PriorityRow }) {
 
 /**
  * The priority's ⋯: who placed it, then the owner's verbs for where it
- * stands (open: Snooze…, Stash, Mark done, Close, Merge into…;
+ * stands (open: Snooze…, Stash, Mark done, Close, Merge into…; evaluating:
+ * Mark done, Close;
  * sleeping, stashed or quiet: Restore, Close; done or closed: Restore, Hide
  * from timeline), New session, and Copy link for anyone; on its list row Open
  * page leads when its title opens its session. Rename is a
@@ -323,6 +325,12 @@ function OwnerPriorityItems({ row, onMerge }: { row: PriorityRow; onMerge: (into
               </DropdownMenuSub>
             </>
           )}
+        </>
+      )}
+      {standing === "evaluating" && (
+        <>
+          <DropdownMenuItem data-act="mark-done" onSelect={() => writes.markDone(id)}><Check className={ITEM_ICON} />Mark done</DropdownMenuItem>
+          {close}
         </>
       )}
       {(standing === "sleeping" || standing === "stashed") && (
