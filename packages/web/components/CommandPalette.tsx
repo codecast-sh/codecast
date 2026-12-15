@@ -548,6 +548,7 @@ export function ActionSubmenu({
   // Saved layouts, in the same rail order the ⌥N chords index into.
   const savedViews = useInboxStore((s) => s.savedViews);
   const activeTeamId = useInboxStore((s) => s.clientState.ui?.active_team_id);
+  const layoutOrder = useInboxStore((s) => s.clientState.ui?.layout_order);
   const activeWorkbenchId = useInboxStore((s) => s.activeWorkbenchId);
 
   const target = targets[0];
@@ -630,8 +631,8 @@ export function ActionSubmenu({
   }, [mode]);
 
   const layouts = useMemo(
-    () => sortedWorkbenches({ savedViews: savedViews ?? {}, clientState: { ui: { active_team_id: activeTeamId } } }),
-    [savedViews, activeTeamId],
+    () => sortedWorkbenches({ savedViews: savedViews ?? {}, clientState: { ui: { active_team_id: activeTeamId, layout_order: layoutOrder } } }),
+    [savedViews, activeTeamId, layoutOrder],
   );
   // Update / rename / delete only ever act on your OWN layouts; a teammate's
   // shared one is read-only here exactly as it is in the rail.
@@ -1736,6 +1737,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   // the personal workspace, so falling back to the user's default team here
   // would make personal rows unreachable from the palette.
   const activeTeamId = useInboxStore((s) => s.clientState.ui?.active_team_id);
+  const layoutOrder = useInboxStore((s) => s.clientState.ui?.layout_order);
   const savedViewRows = useInboxStore((s) => s.savedViews);
   // Opt-in team features: an off feature has no palette entry, no channel
   // rows and no "search chat" — the same "no UI at all" rule the sidebar uses.
@@ -2534,10 +2536,10 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   const showFavorites = favorites && favorites.length > 0;
   const showBookmarks = bookmarks && bookmarks.length > 0;
   const showWorkspaces = projects.length > 0;
-  // Rail order (yours first, then teammates'), the same order ⌥1-⌥9 index into.
+  // Rail order (as the person dragged it), the same order ⌥1–⌥9 index into.
   const layouts = useMemo(
-    () => sortedWorkbenches({ savedViews: savedViewRows ?? {}, clientState: { ui: { active_team_id: activeTeamId } } }),
-    [savedViewRows, activeTeamId],
+    () => sortedWorkbenches({ savedViews: savedViewRows ?? {}, clientState: { ui: { active_team_id: activeTeamId, layout_order: layoutOrder } } }),
+    [savedViewRows, activeTeamId, layoutOrder],
   );
   const myLayouts = useMemo(() => layouts.filter((v) => v.is_mine !== false), [layouts]);
   // The layout you switched to last, if it is yours: one row updates it in
