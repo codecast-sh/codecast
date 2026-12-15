@@ -126,6 +126,16 @@ export const callsWaiting = query({
   },
 });
 
+/**
+ * Deploy aid: open web tabs from before callsWaiting still subscribe to this.
+ * It answers nothing, so their board shows no spinner until they reload.
+ * Delete once those tabs have reloaded (ct-111490 follow-up).
+ */
+export const passReadTo = query({
+  args: { workspace: v.string(), user_ids: v.array(v.string()) },
+  handler: async (): Promise<Record<string, number>> => ({}),
+});
+
 /** The most of a team's recent calls the live line looks through. */
 const LINE_CALLS = 30;
 
