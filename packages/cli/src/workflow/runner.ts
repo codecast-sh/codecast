@@ -755,7 +755,8 @@ async function waitOnStation(
     // branch, so the last round's work is what gets fixed, not redone.
     worktreeName = runSlug(graph, context, node.id);
     context["worktree"] = worktreeName;
-    context["branch"] = `codecast/${worktreeName}`;
+    // A run started on a named branch (`--branch`, a frozen change) already has its tree on that branch: keep it.
+    context["branch"] ||= `codecast/${worktreeName}`;
     // A line run starts with its branch alone (lineTrialBranch.ts freshRunBranch), so its tree is made here, on
     // that branch. The daemon's own create would take a warm slot cut from the checkout's HEAD instead.
     if (!options.dryRun) await restoreRunTree(cwd, context);
@@ -2453,7 +2454,7 @@ async function driveRun(
     const isolated = state.completed.map((id) => graph.nodes.get(id)).find((n) => n?.isolated);
     if (isolated && !state.context["worktree"]) {
       state.context["worktree"] = runSlug(graph, state.context, isolated.id);
-      state.context["branch"] = `codecast/${state.context["worktree"]}`;
+      state.context["branch"] ||= `codecast/${state.context["worktree"]}`;
     }
     // A run waiting days at its card can lose its checkout; its branch puts it back, if what it runs first uses it.
     const first = [graph.nodes.get(resumeAt.node_id), ...refreshedOnResume(graph, state.completed)];
