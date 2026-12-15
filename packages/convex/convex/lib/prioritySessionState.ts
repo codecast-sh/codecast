@@ -23,18 +23,35 @@ export function linkedSessionState(c: Doc<"conversations">, now: number): Priori
   return "idle";
 }
 
+/** A session quiet this long holds no work in flight, whatever stale flag it still carries (an old error, a recurring trigger, a snooze). */
+export const PATH_STALE_MS = 14 * 86_400_000;
+
 /**
- * A session's state for the work path (shared workPath): its conversation's,
- * and where that says idle, its running process's (managed_sessions, its
- * status trusted as the inbox trusts it): mid-turn is working, a permission
- * prompt needs you, held background work is dormant.
+ * A session's state for the work path (shared workPath), and when it got
+ * there. Killed and a current done pin come first (a done session with a
+ * trigger armed is done); one quiet past PATH_STALE_MS is idle; else its
+ * conversation's state, and where that says idle, its running process's
+ * (managed_sessions, its status trusted as the inbox trusts it, against the
+ * conversation's last activity, so a long turn stays working): mid-turn is
+ * working, a permission prompt needs you, held background work is dormant.
  */
-export async function pathSessionState(ctx: { db: any }, c: Doc<"conversations">, now: number): Promise<PrioritySessionState> {
+export async function pathSessionState(ctx: { db: any }, c: Doc<"conversations">, now: number): Promise<{ state: PrioritySessionState; at: number }> {
+  const at = c.updated_at ?? c._creationTime;
+  const killedAt = c.inbox_killed_at ?? c.inbox_dismissed_at;
+  if (killedAt) return { state: "killed", at: killedAt };
+  if (!rowPinPredatesTurn(c as any) && c.thread_state_status === "done") return { state: "done", at: c.thread_state_at ?? at };
+  if (now - at > PATH_STALE_MS) return { state: "idle", at };
+  const state = await liveState(ctx, c, now);
+  // Settled done by its verdict: it finished when the verdict was given, not at its last patch.
+  return { state, at: state === "done" ? (c.settle_verdict_at ?? at) : at };
+}
+
+async function liveState(ctx: { db: any }, c: Doc<"conversations">, now: number): Promise<PrioritySessionState> {
   const state = linkedSessionState(c, now);
   if (state !== "idle") return state;
   const m: Doc<"managed_sessions"> | null = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", c._id)).first();
   if (!m) return "idle";
-  const status = trustedAgentStatus(m.agent_status, m.agent_status_updated_at, now, now - m.last_heartbeat < HEARTBEAT_ALIVE_MS);
+  const status = trustedAgentStatus(m.agent_status, Math.max(m.agent_status_updated_at ?? 0, c.updated_at ?? 0), now, now - m.last_heartbeat < HEARTBEAT_ALIVE_MS);
   if (status === "permission_blocked") return "needs_you";
   if (status === "waiting") return "dormant";
   return status && ACTIVE_AGENT_STATUSES.has(status) ? "working" : "idle";

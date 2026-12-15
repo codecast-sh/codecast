@@ -255,9 +255,11 @@ export const personHeld = (p: { status: string; status_set_by?: string | null; a
 export function pathStatus(
   p: { status: string; status_set_by?: string | null; archived?: boolean | null; in_flight?: number | null; reopened_total?: number | null },
   path: Pick<WorkPath, "finished" | "in_flight">,
-  opts: { sessionRun?: boolean } = {},
+  opts: { sessionRun?: boolean; asleep?: boolean } = {},
 ): "done" | "active" | "evaluating" | null {
   if (p.status === "set_aside" || p.status === "merged" || p.archived) return null;
+  // One the person put to sleep keeps its status until it wakes: its work stopped because they said not now.
+  if (opts.asleep && p.status === "active") return null;
   const stopped = workStopped(path);
   if (opts.sessionRun) {
     if (p.status === "active" && stopped) return "evaluating";
@@ -380,8 +382,8 @@ export type PriorityRow = {
   items_partial?: boolean;
   /** A list ran out of its ref budget (convex REF_JUDGE_BUDGET) on this teammate priority: some tasks and plans are left out here; its page shows them all. */
   items_cut?: boolean;
-  /** Its critical tasks (criticalPath, a mark) and its work path (workPath) as last settled, and its finished count when the person last reopened it (pathStatus). */
-  counts: { critical_done: number; critical_total: number; finished: number; in_flight: number; reopened_total?: number };
+  /** Its critical tasks (criticalPath, a mark) and its work path (workPath) as last settled (absent until its first settle under that rule), and its finished count when the person last reopened it (pathStatus). */
+  counts: { critical_done: number; critical_total: number; finished?: number; in_flight?: number; reopened_total?: number };
   workspace: string;
   user_id: string;
   owner: string;

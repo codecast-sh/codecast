@@ -296,7 +296,7 @@ describe("what the pass never re-tiers", () => {
     expect([shipped.status, shipped.done_at, shipped.merged_into]).toEqual(["done", 1, undefined]);
   });
 
-  test("a sleeping priority keeps getting links but no new task, nothing merges into it, and it is done once its path is", async () => {
+  test("a sleeping priority keeps getting links but no new task, nothing merges into it, and keeps its status until it wakes", async () => {
     const w = await world();
     await task(w, "ct-101", { priority: "high", status: "done", closed_at: 5 });
     await w.t.run(async (ctx) => {
@@ -313,8 +313,9 @@ describe("what the pass never re-tiers", () => {
     expect(later.refs?.map((r: any) => r.id)).toEqual(["ct-101"]);
     expect(await w.t.run((ctx) => ctx.db.query("tasks").filter((q) => q.eq(q.field("source"), "priority_pass")).collect())).toEqual([]);
     expect(live.status).toBe("active");
-    // Its one critical task is done: so is it, and nothing is left to wake for.
-    expect([later.status, later.done_at, later.snoozed_until]).toEqual(["done", 5, undefined]);
+    // Its work stopped, but the person put it to sleep: it waits for the wake.
+    expect([later.status, later.finished, later.in_flight]).toEqual(["active", 1, 0]);
+    expect(later.snoozed_until).toBeGreaterThan(Date.now());
   });
 
   test("applying links to a done priority makes none of its new tasks", async () => {

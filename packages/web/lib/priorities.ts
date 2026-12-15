@@ -284,12 +284,16 @@ export function paintPass(row: PriorityRow, to: PriorityTaker): void {
   row.rank_source = null;
 }
 
-/** One priority merged into another of the owner's: its items join (each once), its sessions follow, its critical path adds, and it is merged. */
+/** One priority merged into another of the owner's: its items join (each once), its sessions follow, its counts add, and it is merged. */
 export function paintMerge(s: PaintState, from: PriorityRow, into: PriorityRow): void {
   const home = itemsHome(s, into);
   const held = new Set((home.items ?? []).map((i) => i.id));
   home.items = [...(home.items ?? []), ...(itemsHome(s, from).items ?? []).filter((i) => !held.has(i.id))];
-  into.counts = { critical_done: into.counts.critical_done + from.counts.critical_done, critical_total: into.counts.critical_total + from.counts.critical_total, finished: (into.counts.finished ?? 0) + (from.counts.finished ?? 0), in_flight: (into.counts.in_flight ?? 0) + (from.counts.in_flight ?? 0) };
+  const { finished: af, in_flight: ai } = into.counts;
+  const { finished: bf, in_flight: bi } = from.counts;
+  // A merged work path only when both sides were settled under it: else the server's next read says.
+  const work = af != null && ai != null && bf != null && bi != null ? { finished: af + bf, in_flight: ai + bi } : {};
+  into.counts = { critical_done: into.counts.critical_done + from.counts.critical_done, critical_total: into.counts.critical_total + from.counts.critical_total, ...work };
   into.sessions = [...from.sessions, ...into.sessions];
   into.session_count += from.session_count;
   for (const conv of Object.values(s.sessions ?? {})) if (conv?.priority_id === from._id) conv.priority_id = into._id;
