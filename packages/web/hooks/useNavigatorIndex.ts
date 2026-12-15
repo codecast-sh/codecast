@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { stickyEligibleIds, stickyPromptContent, mergeNavigatorSources, buildNavigatorRows } from "../lib/messageNavigator";
+import { stickyEligibleIds, stickyPromptContent, navigatorSourcesOf, buildNavigatorRows } from "../lib/messageNavigator";
 import { isStickyWorthy } from "../components/conversation/classify";
 import type { Message, TimelineItem, UserMessageKind } from "../components/conversation/types";
 import type { UserMessage } from "../store/inboxStore";
@@ -16,10 +16,9 @@ export function useNavigatorIndex({ cachedUserMessages, messages, timeline, user
   // be missing from it while still sitting on screen — those loaded rows have
   // to join the navigator or the highlighted #1 is a later prompt.
   const serverUserMessages = cachedUserMessages;
-  const navigatorSources = useMemo(
-    () => mergeNavigatorSources(serverUserMessages, messages),
-    [serverUserMessages, messages],
-  );
+  // The same list while the window's user rows are unchanged (a reply
+  // streaming in), so the memos over it hold across the push.
+  const navigatorSources = navigatorSourcesOf(serverUserMessages, messages);
 
   const processedServerMsgIds = useMemo(() => stickyEligibleIds(navigatorSources), [navigatorSources]);
 
