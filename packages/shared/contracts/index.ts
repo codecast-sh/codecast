@@ -165,3 +165,5 @@ export * from "./resourceOffloadPolicy";
 export * from "./testArtifacts";
 // Codecast for outside agents (MCP): the address, the read tools, what a connection can do.
 export * from "./speakerTurns";
+// Clear a session from the inbox when its pull request ends (an opt-in, personal).
+export * from "./prClearSetting";
