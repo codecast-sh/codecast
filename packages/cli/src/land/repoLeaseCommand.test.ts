@@ -287,14 +287,14 @@ describe("cast repo lease", () => {
     // cliFetch waits 0.5, 1, 2, 4 and 8 s between its resends of a conflict.
   }, 60_000);
 
-  // ct-111828's Merge left Union-AI/union-mobile's line 8th on the first: Convex's rejected-before-execution for an
+  // ct-111828's Merge left a team's line 8th on the first: Convex's rejected-before-execution for an
   // unclean isolate, which its backend words the second way since b352fab05 (Oct 2026). No list has to hold either.
   test("any other Convex fault the route relays keeps the place, in whatever words, and the command runs with its own exit", async () => {
     await Promise.all(["Selected isolate was not clean", "Couldn't start running this function", "Internal error"].map((message) => throughRelayedFaults(message, 4)));
   }, 30_000);
 
   test("the lease's own refusal, relayed as a 500, still ends the wait at the first ask", async () => {
-    const repository = "Union-AI/union-mobile";
+    const repository = "acme/acme-app";
     const refusal = `Run run_1 cannot lease ${repository}: neither its workspace nor any of your teams works on it.`;
     const route = leaseRoute(() => Response.json({ error: refusal }, { status: 500 }));
     const dir = mkdtempSync(join(tmpdir(), "repo-lease-"));
