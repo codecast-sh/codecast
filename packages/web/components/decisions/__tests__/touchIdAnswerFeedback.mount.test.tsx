@@ -78,14 +78,24 @@ async function mount(client: any, decisionId: string) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  await act(() => root.render(
+  // The decision page moves the same mounted controls from one decision to the next (its pager), so `show` rerenders in place.
+  const show = (id: string) => act(() => root.render(
     <ConvexProvider client={client}>
-      <DecisionAnswerControls decision={accessCard(decisionId)} onAnswer={(a) => answers.push(a)} />
+      <DecisionAnswerControls decision={accessCard(id)} onAnswer={(a) => answers.push({ ...a, id })} />
     </ConvexProvider>,
   ));
+  await show(decisionId);
   const approve = () => container.querySelector('[data-option="0"]') as HTMLButtonElement;
-  return { container, answers, approve, unmount: () => act(() => root.unmount()) };
+  return { container, answers, approve, show, unmount: () => act(() => root.unmount()) };
 }
+
+function cancelTouchId() {
+  Object.defineProperty(dom.window.navigator, "credentials", {
+    value: { get: () => Promise.reject(Object.assign(new Error("cancelled"), { name: "NotAllowedError" })), create: () => Promise.reject(new Error("no")) },
+    configurable: true,
+  });
+}
+const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 20)); });
 
 const confirming = (el: HTMLElement) => el.getAttribute("aria-busy") === "true" || el.hasAttribute("data-confirming");
 
@@ -112,10 +122,7 @@ test("a Touch ID check that ends without an answer says on the page that the dec
     "passkeys:presenceFinish": () => ({ granted: true }),
   });
   // The person cancels the platform's Touch ID prompt.
-  Object.defineProperty(dom.window.navigator, "credentials", {
-    value: { get: () => Promise.reject(Object.assign(new Error("cancelled"), { name: "NotAllowedError" })), create: () => Promise.reject(new Error("no")) },
-    configurable: true,
-  });
+  cancelTouchId();
   const { container, answers, approve, unmount } = await mount(client, "d-cancelled");
 
   await act(async () => { approve().click(); });
@@ -128,5 +135,42 @@ test("a Touch ID check that ends without an answer says on the page that the dec
   // And the option is pressable again, no longer marked as confirming.
   expect(approve().disabled).toBe(false);
   expect(confirming(approve())).toBe(false);
+  await unmount();
+}, 30_000);
+
+test("what a Touch ID press shows belongs to the decision it was pressed on: the next decision in the same controls shows none of it and starts its own check", async () => {
+  const begun: string[] = [];
+  let release: (v: any) => void = () => {};
+  const client = fakeClient({
+    "passkeys:presenceBegin": (args: any) => {
+      begun.push(args.target);
+      // A's check is held open; B's is cancelled.
+      if (args.target === "d-a") return new Promise((r) => { release = r; });
+      return { challenge_id: "ch-b", options: AUTH_OPTIONS, expires_at: Date.now() + 120_000, grant: "g" };
+    },
+    "passkeys:presenceFinish": () => ({ granted: true }),
+  });
+  cancelTouchId();
+  const { container, answers, approve, show, unmount } = await mount(client, "d-a");
+
+  // A's check is running when the person moves on to B.
+  await act(async () => { approve().click(); });
+  expect(confirming(approve())).toBe(true);
+  await show("d-b");
+  expect(confirming(approve())).toBe(false);
+  expect(container.textContent ?? "").not.toMatch(/not answered/i);
+
+  // A press on B starts B's own check rather than joining A's, and its cancel is said on B.
+  await act(async () => { approve().click(); });
+  await settle();
+  expect(begun).toEqual(["d-a", "d-b"]);
+  expect(container.textContent ?? "").toMatch(/not answered/i);
+
+  // Back on A, B's cancel is not said there.
+  await show("d-a");
+  expect(container.textContent ?? "").not.toMatch(/not answered/i);
+  release(null);
+  await settle();
+  expect(answers).toEqual([]);
   await unmount();
 }, 30_000);
