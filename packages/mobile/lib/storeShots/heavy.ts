@@ -105,6 +105,7 @@ export function seedHeavy(now = Date.now()) {
   const rows = Array.from({ length: HEAVY_SESSIONS }, (_, i) => heavyRow(i, now, me));
   rows[0] = { ...rows[0], title: "Long transcript", message_count: LONG_ROWS };
   st.syncTable("sessions", rows as any);
+  setInterval(() => { const R = require('./zzRealRoots.json'); const cur = (useInboxStore.getState() as any).machineRoster ?? []; if (cur[0]?.local_project_roots?.length === R.length) return; (useInboxStore.getState() as any).setMachineRoster(cur.map((d: any, k: number) => k === 0 ? { ...d, local_project_roots: R } : d)); console.log('[shotsdbg] roots injected', R.length, cur.length); }, 3000);
   st.syncRecord("conversations", rows[0]._id, rows[0] as any);
   st.applyTailMessages(rows[0]._id, 0, longTranscript(now) as any, null);
   st.setLiveInboxIds([...Object.keys(useInboxStore.getState().sessions)]);
