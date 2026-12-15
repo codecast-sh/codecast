@@ -680,6 +680,14 @@ A bucket is optional. Images and the other files codecast stores live in Convex 
 3. Enable webhooks on the application with URL `https://convex.yourdomain.com/api/webhooks/linear` and resource types Issue and Comment.
 4. Set the application's client id and secret as `LINEAR_OAUTH_CLIENT_ID` and `LINEAR_OAUTH_CLIENT_SECRET`, and its webhook signing secret as `LINEAR_WEBHOOK_SECRET`.
 
+### Kaneo
+
+A Kaneo connection is made in Codecast under Settings, Integrations: the address Kaneo is opened at, an API key from Kaneo (Settings, Account, API keys) and, if a gateway sits in front of it, the headers it wants. A Kaneo behind Cloudflare Access takes `CF-Access-Client-Id` and `CF-Access-Client-Secret` from a service token. The address must be https and public, or listed under the next heading.
+
+Kaneo's webhooks are optional and need no environment variable. Without them a reconcile reads the board every 15 minutes. To get changes sooner, open the imported project in Settings, Integrations and press Set up under Webhook. Codecast shows a URL (`https://convex.yourdomain.com/api/webhooks/kaneo?source=<id>`) and a secret that belongs to that project alone. The secret is shown once, so copy both into a generic webhook on that Kaneo project before closing the panel. Rotate makes a new secret and the old one stops working at once. A webhook only makes Codecast read the task again, so a forged delivery can change nothing.
+
+Kaneo itself refuses to post to a private address unless its own operator allows it, so a Kaneo on your LAN needs that setting too. If a gateway such as Cloudflare Access sits in front of your backend, let `/api/webhooks/kaneo` through it, since Kaneo cannot send the gateway's headers.
+
 ### Issue trackers on a private network
 
 A self-hosted issue tracker is reached at an address its owner typed into a connection. Your backend makes those requests, so it refuses to call anything on a private network: the address must be https, and neither it nor any address a public DNS resolver returns for its name may be loopback, private, link-local (including the cloud metadata address), carrier-grade NAT or unique-local, in IPv4 or IPv6. The check runs when the connection is saved and again before every request, and a redirect is never followed.
