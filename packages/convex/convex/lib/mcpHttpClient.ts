@@ -17,11 +17,14 @@
 import { dohResolver, type FetchLike, type Resolver } from "./guardedFetch";
 import { OutboundUrlError, guardedRequest, type PrivateHostPolicy } from "./outboundUrlGuard";
 import { scrubEndpoint } from "./issueEndpoint";
+import { clipText } from "./wellFormed";
 import { mcpPrivateHostPolicy } from "./privateHostAllowlist";
-import { normalizeTools, MCP_MAX_TOOLS, type DiscoveredTool } from "@codecast/shared/contracts/mcpServers";
+import { normalizeToolsReport, schemaExactParts, stripUnsafeText, MCP_MAX_TOOLS, MCP_MAX_DESCRIPTION_CHARS, MCP_MAX_SCHEMA_CHARS, type DiscoveredTool } from "@codecast/shared/contracts/mcpServers";
 
 const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const REQUEST_TIMEOUT_MS = 20_000;
+/** One refresh is a handful of requests (initialize, the notification, up to MAX_PAGES of tools, the close): together they end by this, well inside the CLI's own wait. */
+const DEFAULT_DEADLINE_MS = 60_000;
 const MAX_ANSWER_BYTES = 2 * 1024 * 1024;
 const MAX_PAGES = 10;
 const MAX_ERROR_CHARS = 240;
@@ -46,7 +49,10 @@ export interface McpClientOptions {
   fetch?: FetchLike;
   resolve?: Resolver;
   policy?: PrivateHostPolicy;
+  /** One request. */
   timeoutMs?: number;
+  /** All the requests of this session together. */
+  deadlineMs?: number;
 }
 
 type JsonRpcAnswer = { jsonrpc?: string; id?: number | string | null; result?: any; error?: { code?: number; message?: unknown } };
@@ -61,7 +67,8 @@ export function sseData(text: string): string[] {
   return events;
 }
 
-async function readCapped(res: Response): Promise<string> {
+/** Reads the body up to the cap. With `enough`, stops at the first chunk after which it holds what the caller was waiting for: an event stream may stay open after its answer. */
+async function readCapped(res: Response, enough?: (text: string) => boolean): Promise<string> {
   const reader = res.body?.getReader();
   if (!reader) return "";
   const decoder = new TextDecoder();
@@ -76,8 +83,32 @@ async function readCapped(res: Response): Promise<string> {
       throw new McpError("The server's answer is larger than codecast reads");
     }
     text += decoder.decode(value, { stream: true });
+    if (enough?.(text)) {
+      await reader.cancel().catch(() => {});
+      return text;
+    }
   }
   return text + decoder.decode();
+}
+
+/**
+ * The parts of an address path that may be a secret. Some MCP URLs carry a
+ * token in the path (`/t/<token>/mcp`), and scrubbing the host and origin
+ * leaves it. The whole path counts when it is more than the protocol's usual
+ * word, and so does any one segment that looks like a token (long, with
+ * letters and digits), so a text that quotes only the token is scrubbed too.
+ */
+export function pathNeedles(url: string): string[] {
+  let path: string;
+  try {
+    path = new URL(url).pathname;
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  if (path.length >= 8 && !/^\/(?:mcp|sse|v\d+\/mcp)\/?$/i.test(path)) out.push(path);
+  for (const segment of path.split("/")) if (segment.length >= 16 && /\d/.test(segment) && /[A-Za-z]/.test(segment)) out.push(segment);
+  return out;
 }
 
 export class McpSession {
@@ -86,12 +117,33 @@ export class McpSession {
   private protocol?: string;
   serverInfo?: { name?: string; version?: string };
 
-  constructor(private readonly endpoint: McpEndpoint, private readonly opts: McpClientOptions = {}) {}
+  private readonly deadline: AbortSignal;
 
-  /** Text that may leave this module: the key, the header value and the address taken out, then cut. */
-  private safe(text: string): string {
-    const secrets = [this.endpoint.key, this.endpoint.header?.value].filter((s): s is string => !!s);
-    return scrubEndpoint(text, { base_url: this.endpoint.url }, secrets).slice(0, MAX_ERROR_CHARS);
+  constructor(private readonly endpoint: McpEndpoint, private readonly opts: McpClientOptions = {}) {
+    this.deadline = AbortSignal.timeout(opts.deadlineMs ?? DEFAULT_DEADLINE_MS);
+  }
+
+  /**
+   * Text that may leave this module: unsafe characters taken out first (a server
+   * cannot split a secret with a control or a zero-width one to dodge the scrub)
+   * and lone surrogate halves made whole, then the key, the header value and the
+   * address, then cut without splitting a surrogate pair. A key holding a quote
+   * or a backslash is written escaped inside JSON text, and a server may echo a
+   * key whole in lower or upper case, so those spellings, and each of them
+   * escaped, are needles too. A key
+   * in mixed case that the server changes the case of in part is not caught: a
+   * scrub that ignored case for secrets would change `scrubEndpoint`, which issue
+   * sync shares, and the key is never put in anything the server can lower-case.
+   */
+  private safe(text: string, max = MAX_ERROR_CHARS): string {
+    const plain = [this.endpoint.key, this.endpoint.header?.value].filter((s): s is string => !!s);
+    const spelled = plain.flatMap((s) => [s, s.toLowerCase(), s.toUpperCase()]).flatMap((v) => [v, JSON.stringify(v).slice(1, -1)]);
+    const secrets = [...new Set(spelled), ...pathNeedles(this.endpoint.url)];
+    return clipText(scrubEndpoint(stripUnsafeText(text), { base_url: this.endpoint.url }, secrets), max);
+  }
+
+  private tooLong(): McpError {
+    return new McpError("The server took too long to answer: reading its tools stops after a minute");
   }
 
   private async post(body: unknown): Promise<Response> {
@@ -104,12 +156,13 @@ export class McpSession {
       ...(this.protocol ? { "MCP-Protocol-Version": this.protocol } : {}),
     };
     const doFetch = this.opts.fetch ?? fetch;
+    if (this.deadline.aborted) throw this.tooLong();
     try {
       return await guardedRequest(this.endpoint.url, {
         method: "POST",
         headers,
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(this.opts.timeoutMs ?? REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.any([AbortSignal.timeout(this.opts.timeoutMs ?? REQUEST_TIMEOUT_MS), this.deadline]),
       }, {
         fetch: doFetch,
         resolve: this.opts.resolve ?? dohResolver(doFetch),
@@ -117,7 +170,8 @@ export class McpSession {
       });
     } catch (error) {
       // The guard's messages name a host at most and are safe as they are; scrubbing would blank the host the admin needs to see.
-      if (error instanceof OutboundUrlError) throw new McpError(error.message.slice(0, MAX_ERROR_CHARS));
+      if (this.deadline.aborted) throw this.tooLong();
+      if (error instanceof OutboundUrlError) throw new McpError(clipText(error.message, MAX_ERROR_CHARS));
       throw new McpError("Could not reach the server");
     }
   }
@@ -141,30 +195,35 @@ export class McpSession {
     }
     const session = res.headers.get("mcp-session-id");
     if (session && /^[\x21-\x7e]{1,256}$/.test(session)) this.sessionId = session;
+    const streamed = (res.headers.get("content-type") ?? "").includes("text/event-stream");
+    const answers = (text: string): JsonRpcAnswer[] => {
+      const found: JsonRpcAnswer[] = [];
+      for (const raw of streamed ? sseData(text) : [text]) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          continue;
+        }
+        for (const answer of (Array.isArray(parsed) ? parsed : [parsed]) as JsonRpcAnswer[]) if (answer && typeof answer === "object" && answer.id === id) found.push(answer);
+      }
+      return found;
+    };
     let text: string;
     try {
-      text = await readCapped(res);
+      // A stream is done at its answer: a server may keep it open for notifications that nobody here reads.
+      text = await readCapped(res, streamed ? (so) => so.includes("\n\n") && answers(so).length > 0 : undefined);
     } catch (error) {
+      if (this.deadline.aborted) throw this.tooLong();
       throw error instanceof McpError ? error : new McpError("The server's answer was cut off");
     }
-    const candidates = (res.headers.get("content-type") ?? "").includes("text/event-stream") ? sseData(text) : [text];
-    for (const raw of candidates) {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(raw);
-      } catch {
-        continue;
-      }
-      for (const answer of (Array.isArray(parsed) ? parsed : [parsed]) as JsonRpcAnswer[]) {
-        if (!answer || typeof answer !== "object" || answer.id !== id) continue;
-        if (answer.error) {
-          const said = typeof answer.error.message === "string" ? answer.error.message : "no message";
-          throw new McpError(this.safe(`${method} failed: ${said}`));
-        }
-        return answer.result;
-      }
+    const [answer] = answers(text);
+    if (!answer) throw new McpError(`The server gave no answer to ${method}`);
+    if (answer.error) {
+      const said = typeof answer.error.message === "string" ? answer.error.message : "no message";
+      throw new McpError(this.safe(`${method} failed: ${said}`));
     }
-    throw new McpError(`The server gave no answer to ${method}`);
+    return answer.result;
   }
 
   async notify(method: string): Promise<void> {
@@ -186,14 +245,14 @@ export class McpSession {
     const info = result?.serverInfo;
     if (info && typeof info === "object") {
       this.serverInfo = {
-        name: typeof info.name === "string" ? this.safe(info.name).slice(0, 80) : undefined,
-        version: typeof info.version === "string" ? this.safe(info.version).slice(0, 40) : undefined,
+        name: typeof info.name === "string" ? clipText(this.safe(info.name), 80) : undefined,
+        version: typeof info.version === "string" ? clipText(this.safe(info.version), 40) : undefined,
       };
     }
     await this.notify("notifications/initialized");
   }
 
-  async listTools(): Promise<DiscoveredTool[]> {
+  async listTools(): Promise<{ tools: DiscoveredTool[]; left_out: number }> {
     const raw: unknown[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < MAX_PAGES && raw.length < MCP_MAX_TOOLS; page++) {
@@ -202,7 +261,39 @@ export class McpSession {
       cursor = typeof result?.nextCursor === "string" && result.nextCursor ? result.nextCursor : undefined;
       if (!cursor) break;
     }
-    return normalizeTools(raw);
+    // What a server wrote about its tools is shown to people and, later, to agents: it has no business holding the key or this address.
+    // A name is an identifier, so a tool whose name holds any of it is left out rather than renamed, and so is one whose schema
+    // the scrub would rename or change (a property named after the host, an enum value that holds the key). Each is counted.
+    const report = normalizeToolsReport(raw);
+    let left_out = report.left_out;
+    const tools: DiscoveredTool[] = [];
+    for (const tool of report.tools) {
+      const schema = this.safe(tool.name, tool.name.length) === tool.name ? this.safeSchema(tool.input_schema_json) : null;
+      if (schema === null) {
+        left_out++;
+        continue;
+      }
+      tools.push({ ...tool, description: tool.description === undefined ? undefined : this.safe(tool.description, MCP_MAX_DESCRIPTION_CHARS), input_schema_json: schema });
+    }
+    return { tools, left_out };
+  }
+
+  /**
+   * The schema scrubbed, or null when the scrub would change a property name or
+   * an enum or const value: that tool is left out. The check reads the whole
+   * scrub, since a placeholder can be longer than what it replaces. Only a
+   * schema that passes and is then too long to store becomes the bare one.
+   */
+  private safeSchema(json: string): string | null {
+    const scrubbed = this.safe(json, Number.MAX_SAFE_INTEGER);
+    const bare = "{\"type\":\"object\"}";
+    try {
+      if (typeof JSON.parse(scrubbed) !== "object") return bare;
+    } catch {
+      return bare;
+    }
+    if (JSON.stringify(schemaExactParts(scrubbed)) !== JSON.stringify(schemaExactParts(json))) return null;
+    return scrubbed.length > MCP_MAX_SCHEMA_CHARS ? bare : scrubbed;
   }
 
   /** Ends the server's session. Best effort: a server that does not support it, or an error, changes nothing. */
@@ -223,11 +314,12 @@ export class McpSession {
 }
 
 /** What a refresh learns from one server: its tools and its own name. The session is closed whatever happens. */
-export async function discoverTools(endpoint: McpEndpoint, opts: McpClientOptions = {}): Promise<{ tools: DiscoveredTool[]; serverInfo?: { name?: string; version?: string } }> {
+export async function discoverTools(endpoint: McpEndpoint, opts: McpClientOptions = {}): Promise<{ tools: DiscoveredTool[]; left_out: number; serverInfo?: { name?: string; version?: string } }> {
   const session = new McpSession(endpoint, opts);
   try {
     await session.initialize();
-    return { tools: await session.listTools(), serverInfo: session.serverInfo };
+    const { tools, left_out } = await session.listTools();
+    return { tools, left_out, serverInfo: session.serverInfo };
   } finally {
     await session.close();
   }

@@ -215,3 +215,14 @@ test("removing a server removes its tools and its key entry, and names no Vault 
   expect(await t.run((ctx: any) => ctx.db.query("secrets").collect())).toEqual([]);
   expect(await t.query(api.mcpServers.list, { api_token: ADMIN_TOKEN, team_id: acme })).toEqual([]);
 });
+
+test("who may add is settled before any address is looked up", async () => {
+  const { t, acme } = await seed();
+  const net = installFakeInternet();
+  net.privateHosts.add("mcp.example.com");
+  // A member is told they are not an admin, not what the address resolves to, and nothing was resolved for them.
+  expect(await add(t, MEMBER_TOKEN, { team_id: acme })).toMatchObject({ error: expect.stringMatching(/Only a team admin/) });
+  expect(net.seen).toHaveLength(0);
+  // The admin still gets the address check.
+  expect(await add(t, ADMIN_TOKEN, { team_id: acme })).toMatchObject({ error: expect.stringMatching(/not reachable/) });
+});
