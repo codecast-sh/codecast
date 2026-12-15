@@ -84,6 +84,21 @@ export function profileRowsOffered(
 }
 
 /**
+ * What the picker shows for a session's provider profile: the rows to switch
+ * (`"rows"`), only the profile it already runs on with that profile's models
+ * (`"locked"`, a daemon that cannot follow a change: the pill still says what
+ * runs, and a model pick inside the profile is allowed), or nothing (null).
+ */
+export function claudeProfileScopeMode(
+  conversationId: string,
+  device: Parameters<typeof profileRowsOffered>[1],
+  currentProfile: string | null,
+): "rows" | "locked" | null {
+  if (profileRowsOffered(conversationId, device)) return "rows";
+  return currentProfile && device?.claude_profiles?.can_launch ? "locked" : null;
+}
+
+/**
  * Only the session's runner (its author) may pick its provider profile: the
  * server refuses a co-owner's pick. A row with no author yet is a stub the
  * viewer is making; one with an author and no known viewer is not shown.

@@ -12,6 +12,8 @@ export interface ClaudeProfileScope {
   /** The chosen model's id within that profile, null for the profile's own default. */
   model: string | null;
   onPick: (pick: ClaudeProfilePick) => void;
+  /** The profile can't be changed here (its daemon can't follow a change): show it and its models only. */
+  locked?: boolean;
 }
 
 const Dot = ({ on }: { on: boolean }) => <span className={`w-3 text-center text-xs ${on ? "text-sol-cyan" : "text-transparent"}`}>●</span>;

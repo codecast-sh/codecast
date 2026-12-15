@@ -1,7 +1,7 @@
 import { describe, expect, it, beforeEach, afterEach } from "bun:test";
 import { readFileSync } from "node:fs";
 import { useInboxStore } from "../store/inboxStore";
-import { claudeProfileRowSig, commitClaudeProfilePick, profileRowsOffered, restoreClaudeProfile, snapshotClaudeProfile, viewerRunsSession } from "./claudeProfilePick";
+import { claudeProfileRowSig, claudeProfileScopeMode, commitClaudeProfilePick, profileRowsOffered, restoreClaudeProfile, snapshotClaudeProfile, viewerRunsSession } from "./claudeProfilePick";
 import { liveSessionMetaOf } from "../hooks/useLiveSessionMeta";
 
 // The picker's profile choice: always painted on the row at once; a session
@@ -98,8 +98,22 @@ describe("profileRowsOffered", () => {
   it("the launch picker asks it, with the roster row it already reads", () => {
     const src = readFileSync(new URL("../components/ModelEffortPicker.tsx", import.meta.url), "utf8");
     const hook = src.slice(src.indexOf("function useLaunchClaudeProfile("), src.indexOf("/** The launch model as a trigger shows it"));
-    expect(hook).toContain("!profileRowsOffered(conversationId, device)");
+    expect(hook).toContain("claudeProfileScopeMode(conversationId, device, current.profile)");
     expect(hook).not.toContain("launchableClaudeProfiles(");
+  });
+
+  it("a session already on a profile keeps showing it, locked, on a daemon that cannot follow a change", () => {
+    expect(claudeProfileScopeMode(REAL, device(), "claude-go")).toBe("locked");
+    expect(claudeProfileScopeMode(REAL, device(), null)).toBe(null);
+    expect(claudeProfileScopeMode(REAL, device({ can_launch: false }), "claude-go")).toBe(null);
+    expect(claudeProfileScopeMode(REAL, device({ live_profile: true }), "claude-go")).toBe("rows");
+    expect(claudeProfileScopeMode(STUB, device(), null)).toBe("rows");
+  });
+
+  it("a locked scope hides the switch rows and keeps the profile's model rows", () => {
+    const src = readFileSync(new URL("../components/ModelEffortPicker.tsx", import.meta.url), "utf8");
+    expect(src).toContain("{claudeProfile && !claudeProfile.locked && <ClaudeProfileRows");
+    expect(src).toContain("{claudeProfile?.profile ? <ClaudeProfileModelRows");
   });
 
   it("the roster signature moves when the capability does, so the picker re-reads the row", () => {

@@ -31,7 +31,7 @@ import { MenuKeyCaps } from "./KeyboardShortcutsHelp";
 import { ClaudeProfileModelRows, ClaudeProfileRows, type ClaudeProfileScope } from "./ClaudeProfileRows";
 import { ClaudeProfileGlyph } from "./ClaudeProfileGlyph";
 import { claudeProfilesWithLooks, launchClaudeProfilePick, launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
-import { claudeProfileRowSig, commitClaudeProfilePick, profileRowsOffered, viewerRunsSession } from "../lib/claudeProfilePick";
+import { claudeProfileRowSig, commitClaudeProfilePick, claudeProfileScopeMode, viewerRunsSession } from "../lib/claudeProfilePick";
 
 // First-class model/effort control for the web. The commit rails live in
 // lib/modelSwitch.ts (shared with the mobile switcher); this module owns the
@@ -232,7 +232,7 @@ export function ModelEffortRows({
   }
   return (
     <div ref={rowsRef}>
-      {claudeProfile && <ClaudeProfileRows scope={claudeProfile} keepOpen={keepOpen} />}
+      {claudeProfile && !claudeProfile.locked && <ClaudeProfileRows scope={claudeProfile} keepOpen={keepOpen} />}
       {claudeProfile?.profile ? <ClaudeProfileModelRows scope={claudeProfile} keepOpen={keepOpen} /> : (
         <>
           <DropdownMenuLabel className="text-mark uppercase tracking-wider text-sol-text-dim">Model</DropdownMenuLabel>
@@ -413,11 +413,13 @@ function useLaunchClaudeProfile(conversationId: string, agentType: string, live:
   const current = launchClaudeProfilePick(device, live?.claudeProfile, live?.claudeProfileModel);
   // A co-owner sees no profile rows: only the runner can pick, the server refuses the rest.
   const runner = useInboxStore((s) => viewerRunsSession((s.conversations[conversationId] ?? s.sessions[conversationId]) as any, (s as any).currentUser?._id));
-  // A session on the server is only offered rows by a daemon that follows a profile change (the server refuses the rest).
-  if (agentType !== "claude_code" || !runner || !profileRowsOffered(conversationId, device)) return undefined;
+  if (agentType !== "claude_code" || !runner) return undefined;
+  const scope = claudeProfileScopeMode(conversationId, device, current.profile);
+  if (!scope) return undefined;
   return {
     profiles: claudeProfilesWithLooks(device),
     ...current,
+    ...(scope === "locked" ? { locked: true } : {}),
     onPick: (next) => { void commitClaudeProfilePick({ conversationId, prev: current, next, notify: notifyToast }); },
   };
 }
