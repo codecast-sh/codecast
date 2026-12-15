@@ -17,7 +17,7 @@
 
 import Link from "next/link";
 import { Check, Hourglass, Loader2, RefreshCw, TimerReset, Zap } from "lucide-react";
-import { exhaustionBannerCopy, isExhaustionCurrent, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
+import { exhaustionBannerCopy, isExhaustionCurrent, isUsageExhausted, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
 import { accountDisplayName, describeDecision, pendingProposal, formatAgo, standingLabel } from "@codecast/shared/contracts";
 import { useLimitRecovery } from "../hooks/useLimitRecovery";
 import { useInboxStore } from "../store/inboxStore";
@@ -147,9 +147,12 @@ export function LimitParkCard({
     nextIcon = <Zap className="h-3 w-3 shrink-0 text-sol-text-muted" />;
     next = "Asks before changing accounts; nothing has been proposed yet.";
   } else if (device.auto_switch && !best) {
-    // No account shows room (the exhaustion stamp may not be written yet:
-    // changing the recovery mode clears it), so there is no move to promise.
-    next = "No account has room — auto-switch resumes this session when the window resets.";
+    // No account shows room but the machine has not stamped the exhaustion
+    // yet, so there is no move to promise. With every meter pegged it reads
+    // as the stamp will once it lands.
+    next = profiles.length > 0 && profiles.every((p) => isUsageExhausted(p.usage, now))
+      ? exhaustionBannerCopy(profiles, now)
+      : "No account has room — auto-switch resumes this session when the window resets.";
   } else if (device.auto_switch) {
     nextIcon = <Zap className="h-3 w-3 shrink-0 text-sol-cyan" />;
     next = "Auto-switch is on — moving this session to an account with room, nothing to do.";

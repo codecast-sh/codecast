@@ -7,10 +7,10 @@ import { replaceGlobals } from "../../test-helpers/globals";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 
 // A session parked on a limit while auto-switch is on, but every saved account
-// is spent and the machine has not (yet) stamped the exhaustion: picking a
-// recovery mode clears that stamp, so this is the card the person sees right
-// after choosing auto-switch. No account has room, so the card must not
-// promise a move to one and tell them there is nothing to do (ct-111991).
+// is spent and the machine has not (yet) stamped the exhaustion: the meters
+// show it before the next check writes the stamp. No account has room, so the
+// card must not promise a move to one and tell them there is nothing to do
+// (ct-111991). It says what the stamp will say once it lands.
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://localhost", pretendToBeVisual: true });
 const restore = replaceGlobals({ window: dom.window, document: dom.window.document, navigator: dom.window.navigator, HTMLElement: dom.window.HTMLElement, HTMLInputElement: dom.window.HTMLInputElement, Element: dom.window.Element, MutationObserver: dom.window.MutationObserver, Node: dom.window.Node, NodeFilter: dom.window.NodeFilter, CustomEvent: dom.window.CustomEvent, getComputedStyle: dom.window.getComputedStyle.bind(dom.window), localStorage: dom.window.localStorage, sessionStorage: dom.window.sessionStorage, IS_REACT_ACT_ENVIRONMENT: true });
@@ -26,7 +26,7 @@ const device = {
   auto_continue: false,
   ask_first: false,
   active_email: "a@example.com",
-  // setRecoveryMode cleared cc_auto_switch_state, so no exhausted_at yet.
+  // No exhausted_at yet.
   auto_switch_state: undefined,
   profiles: [
     { name: "a", email: "a@example.com", usage: spent },
@@ -65,5 +65,6 @@ test("auto-switch with every account spent does not promise a move to an account
   expect(text).toContain("Weekly limit");
   expect(text).not.toContain("moving this session to an account with room");
   expect(text).not.toContain("nothing to do");
+  expect(text).toContain("All accounts are at their limits — auto-switch will retry at the next window reset.");
   await act(() => root.unmount());
 });

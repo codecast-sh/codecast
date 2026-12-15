@@ -1559,12 +1559,18 @@ export const setRecoveryMode = mutation({
     await ctx.db.patch(userId, { cc_recovery_mode: args.mode });
     // A fresh mode starts a fresh incident history — no stale proposal or
     // attempt list carries across the change, on whichever machine holds one.
+    // The "every account is spent" stamp is a fact about the accounts, not
+    // the mode, so it stays: readers gate it with isExhaustionCurrent, and
+    // autoSwitchCheck clears it once nothing is parked.
     const devices: Doc<"devices">[] = await ctx.db
       .query("devices")
       .withIndex("by_user_id", (q) => q.eq("user_id", userId))
       .collect();
     for (const d of devices) {
-      if (d.cc_auto_switch_state) await ctx.db.patch(d._id, { cc_auto_switch_state: undefined });
+      const exhaustedAt = d.cc_auto_switch_state?.exhausted_at;
+      if (d.cc_auto_switch_state) {
+        await ctx.db.patch(d._id, { cc_auto_switch_state: exhaustedAt ? { exhausted_at: exhaustedAt } : undefined });
+      }
     }
     // Ask and auto both act on sessions already parked: ask records a
     // recommendation now, auto switches now, rather than waiting for the next
