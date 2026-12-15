@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { buildLoginFlowCommand, buildMintFlowCommand, loginPaneSucceeded, storeBeatAction, summarizeLoginPaneTail } from "./daemon.js";
+import { buildLoginFlowCommand, buildMintFlowCommand, storeBeatAction } from "./daemon.js";
+import { loginPaneSucceeded, summarizeLoginPaneTail } from "./loginPane.js";
 
 const daemonSource = readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
 

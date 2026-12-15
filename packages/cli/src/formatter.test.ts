@@ -1,15 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { formatMonitor } from "./formatter";
+import { stripAnsi as strip } from "./test-helpers/stripAnsi";
 
 // The `cast sessions` SNAPSHOT renderer. The watch stream already handled kills
 // correctly (a killed row emits `gone`, not a transition), but the snapshot did
 // not: classifyWorkState collapses a retired row to "idle" — kill outranks every
 // other signal — so a killed session printed as an ordinary idle one, with its
 // tmux and process possibly still alive. These pin the killed marker's rendering.
-
-// Colors are on whenever stdout is a TTY, which differs between a local run and
-// CI, so assert on the text with escapes stripped.
-const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
 
 function session(overrides: Record<string, any> = {}) {
   return {

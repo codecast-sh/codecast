@@ -1,8 +1,5 @@
 import { describe, expect, test } from "bun:test";
-
-// Colors are on whenever stdout is a TTY, which differs between a local run and
-// CI, so assert on the text with escapes stripped.
-const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+import { stripAnsi as strip } from "./test-helpers/stripAnsi";
 
 import { formatReadResult } from "./formatRead";
 

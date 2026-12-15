@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { formatContextResults, formatFeedResults, formatListResults, formatSearchResults, formatSessionChangeLine } from "./formatter";
-
-const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+import { stripAnsi as strip } from "./test-helpers/stripAnsi";
 
 // A row whose 7-char short id another session shares must print the longer
 // prefix the server sends, or an agent copying it from the feed or the watch

@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { formatContextResults, formatSearchResults, formatSearchSessions, searchQualifiers, sessionFacts } from "./formatter";
-
-const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+import { stripAnsi as strip } from "./test-helpers/stripAnsi";
 
 const row = (over: Record<string, unknown> = {}) => ({
   id: "jx7abcd",

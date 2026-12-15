@@ -58,7 +58,6 @@ packages/cli/src/syncService.ts 3000
 packages/cli/src/test-helpers/messagingHarness.ts 950
 packages/cli/src/workflow/runner.test.ts 1700
 packages/cli/src/workflow/runner.ts 3000
-packages/cli/src/workspace/lifecycle.test.ts 1000
 packages/cli/src/workspace/lifecycle.ts 950
 packages/convex/convex/accountSwitch.test.ts 1650
 packages/convex/convex/accountSwitch.ts 2700

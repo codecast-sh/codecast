@@ -49,9 +49,14 @@ export function isolateCodecastDir(prefix = "cast-test-home-"): IsolatedCodecast
   };
 }
 
-/** Point CODECAST_DIR at `dir`, for a harness that builds one world per test inside its own sandbox. */
-export function pointCodecastDir(dir: string): void {
+/** Point CODECAST_DIR at `dir`, for a harness that builds one world per test inside its own sandbox. Returns the undo. */
+export function pointCodecastDir(dir: string): () => void {
+  const previous = process.env.CODECAST_DIR;
   process.env.CODECAST_DIR = dir;
+  return () => {
+    if (previous === undefined) delete process.env.CODECAST_DIR;
+    else process.env.CODECAST_DIR = previous;
+  };
 }
 
 /**

@@ -83,6 +83,7 @@ import { claudeProjectsDirs, redactClaudeProfileDirs } from "./claudeConfigDirs.
 import { postCommandResult } from "./commandResult.js";
 import { carriedClaudeProfile, claudeProfileLaunchFor, claudeProfileModelArgs, claudeProfileModelFlag, claudeProfileProblem, claudeProfileProjectsDir, claudeProfileRefused, claudeTranscriptAt, conversationClaudeProfile, keepsProfileCopy, requestedClaudeProfile, resolveClaudeProfile, type ClaudeProfileChoice } from "./claudeProfileLaunch.js";
 import { refuseUnlaunchableProfile } from "./herdTakeProfile.js";
+import { loginPaneSucceeded, summarizeLoginPaneTail } from "./loginPane.js";
 import { walkFiles, walkEntryBatches, walkDirsSync, type WalkEntry, type WalkFile, type WalkOptions } from "./fsWalk.js";
 import { ensureModelInventoryFresh, pendingModelInventoryPayload, markModelInventorySent } from "./modelInventory.js";
 import { collectClaudeProviderProfileDirs, ensureClaudeProfileInventoryFresh, pendingClaudeProfileInventoryPayload, markClaudeProfileInventorySent } from "./claudeProfileInventory.js";
@@ -4888,29 +4889,6 @@ let loginFlowActive = false;
 // (the relaunch killed it) and any outcome it reported would clobber the
 // fresh flow's pending stamp.
 let loginFlowGeneration = 0;
-
-// The last meaningful line of the dying pane — the CLI's own error is the most
-// honest "why" we can report ("Login cancelled", a network error, …).
-/** True once `claude auth login` has said it signed in. */
-export function loginPaneSucceeded(pane: string): boolean {
-  return /login successful/i.test(pane);
-}
-
-export function summarizeLoginPaneTail(pane: string): string | null {
-  const lines = pane
-    .split("\n")
-    .map((l) => l.replace(/\s+/g, " ").trim())
-    .filter((l) => l.length > 0);
-  // The CLI writes its error on the prompt's own line ("Paste code here if
-  // prompted > Login failed: …"); the prompt alone says nothing.
-  const tail = lines[lines.length - 1]?.replace(/^.*paste code here if prompted >\s*/i, "");
-  if (!tail) return null;
-  // A refused code: it was mistyped, already used, or expired (they last minutes).
-  if (/login failed: request failed with status code 400/i.test(tail)) {
-    return "Claude refused that code. Codes work once and expire within minutes; open the sign-in page again for a fresh one.";
-  }
-  return tail.slice(0, 160);
-}
 
 // A sign-in pane's command (`command` is shell text, its inputs already
 // escaped; `env` is set for that process only). The pane inherits the
