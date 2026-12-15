@@ -8,6 +8,7 @@ import { useInboxStore, InboxSession, isConvexId } from "../store/inboxStore";
 import { useConvexSync } from "./useConvexSync";
 import { INBOX_RECOVERY_STALE_MS, useRecoveryPoll } from "./useRecoveryPoll";
 import { queryWithSignal } from "../lib/queryWithSignal";
+import { querySplitWhole, useSplitQueryNoThrow } from "./useSplitQuery";
 
 import { useWatchEffect } from "./useWatchEffect";
 // Record the team-mode active id set, change-guarded so an identical payload
@@ -62,9 +63,9 @@ export function applyTeamLivenessPayload(teamId: string | undefined, data: any):
  * `teamInboxIds`, the active set the panel gates on in team scope.
  *
  * Mirrors the personal inbox's liveness split: the list subscription opts out of
- * heartbeat-derived liveness (include_liveness:false) and a tiny
- * teamSessionsLiveness overlay carries the per-second live status, so team mode
- * is as heartbeat-cheap as the personal inbox.
+ * heartbeat-derived liveness (include_liveness:false) and the
+ * teamSessionsLiveness overlay, in the split wire form, carries the per-second
+ * live status, so team mode is as heartbeat-cheap as the personal inbox.
  *
  * All subscriptions pass "skip" when scope isn't "team", so nothing runs (and no
  * team rows are fetched) until the user actually opens the team board.
@@ -79,9 +80,12 @@ export function useSyncTeamInboxSessions() {
   const teamArgs = active ? teamInboxArgs(activeTeamId) : "skip";
 
   const teamSessions = useQueryNoThrow(api.conversations.listTeamInboxSessions, teamArgs as any).data;
-  const teamLiveness = useQueryNoThrow(
+  // Split on the wire (useSplitQuery): a teammate's heartbeat carries the
+  // rows that moved, and the feeder rebuilds the whole board from held rows.
+  const teamLiveness = useSplitQueryNoThrow(
     api.conversations.teamSessionsLiveness,
     active ? { activeTeamId: activeTeamId as Id<"teams"> | undefined } : "skip",
+    "liveness",
   ).data;
 
   const lastSyncRef = useRef(Date.now());
@@ -129,12 +133,10 @@ export function useSyncTeamInboxSessions() {
 
   useRecoveryPoll(lastLivenessRef, useCallback(async (signal: AbortSignal) => {
     if (!active) return;
-    const fresh: any = await queryWithSignal(convex, api.conversations.teamSessionsLiveness, {
+    const fresh: any = await querySplitWhole(convex, api.conversations.teamSessionsLiveness, {
       activeTeamId: activeTeamId as Id<"teams"> | undefined,
-      _probe: Date.now(),
-    }, signal);
+    }, "liveness", signal);
     if (signal.aborted) return;
-    if (!fresh?.liveness) return;
     // Same applier as the subscription: a recovery pass must not fork shapes.
     if (!applyTeamLivenessPayload(activeTeamId, fresh)) return;
     lastLivenessRef.current = Date.now();
