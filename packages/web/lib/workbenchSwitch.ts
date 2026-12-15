@@ -1,6 +1,6 @@
 import { useInboxStore, type SavedViewRow } from "../store/inboxStore";
 import { surfaceForPath, type SurfaceKind } from "../store/workspace";
-import { ADDRESS_VIEW_PAGES, pathOnly, type WorkbenchSnapshot } from "../store/workbench";
+import { ADDRESS_VIEW_PAGES, pathOnly, captureStage, type WorkbenchSnapshot } from "../store/workbench";
 import { countLeaves, leavesOf } from "../store/stageSplit";
 import { isInboxRoute } from "./inboxRouting";
 import { stageRepointLeaves, stageRestore } from "./stage";
@@ -90,6 +90,15 @@ export function switchToWorkbench(
     const s = useInboxStore.getState();
     const tab = s.tabs.find((t) => t.id === s.activeTabId);
     if (tab) pathname = pathOnly(tab.path);
+  } else if (id) {
+    // A layout saved before layouts recorded panes leaves them as they are, so
+    // the split on screen is the one it has been showing: it takes that split
+    // as its own, and the next switch brings it back after a pane was closed
+    // or expanded.
+    const s = useInboxStore.getState();
+    const row = s.savedViews[id];
+    const stage = captureStage(s.tabs.find((t) => t.id === s.activeTabId)?.layout);
+    if (row?.is_mine && stage) s.updateSavedView(id, { prefs: { ...row.prefs, stage } });
   }
   const st = useInboxStore.getState();
   // On a split stage (a pinned Priorities beside the inbox) the layout
