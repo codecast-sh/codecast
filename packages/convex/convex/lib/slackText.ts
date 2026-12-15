@@ -224,8 +224,8 @@ function attachmentCardLines(a: SlackAttachment, resolve: SlackInboundResolver):
 
 // Slack's own preview of a codecast link both apps draw richly: an object (a
 // session, task, message, or a GitHub pull request or commit, a pill with its
-// live state anywhere) or a published page alone on its line (an embed; the
-// phone shows one inline as a bare link). Slack's card only repeats it, with
+// live state anywhere) or a published page alone in its paragraph (an embed;
+// the phone shows one sharing a paragraph as a bare link). Slack's card only repeats it, with
 // the site's generic description. Every other card stays: a web link's preview
 // (the phone draws none of its own), our blog and docs pages (plain links),
 // and an app's unfurl, which shows what only that app's sign-in can read.
@@ -234,7 +234,7 @@ function isRedundantUnfurl(a: SlackAttachment, body: string): boolean {
   if (!url || isSharedMessage(a) || a.is_app_unfurl || a.app_unfurl_url) return false;
   if (parseEntityUrl(url) || parseMessageRefUrl(url)) return true;
   const page = parsePublishedPageUrl(url)?.slug;
-  return !!page && body.split("\n").some((line) => parsePublishedPageUrl(standaloneHref(line))?.slug === page);
+  return !!page && body.split(/\n\s*\n/).some((para) => parsePublishedPageUrl(standaloneHref(para))?.slug === page);
 }
 
 export function slackAttachmentsToMarkdown(
@@ -274,7 +274,7 @@ export function hasStandalonePreviewLink(md: string): boolean {
   return md.split("\n").some((line) => !!parseLinkPreviewUrl(standaloneHref(line)));
 }
 
-/** The web link a line holds and nothing else, bare or named. */
+/** The web link a line (or paragraph) holds and nothing else, bare or named. */
 function standaloneHref(line: string): string | undefined {
   const t = line.trim();
   return /^<?(https?:\/\/\S+?)>?$/.exec(t)?.[1] ?? /^\[[^\]]*\]\((https?:\/\/[^)\s]+)\)$/.exec(t)?.[1];

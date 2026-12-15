@@ -127,6 +127,8 @@ describe("attachments", () => {
     const page = "https://codecast.sh/a/abcdefgh12";
     expect(inboundTextParts({ text: `<${page}>`, attachments: [unfurl(page)] }, resolve)).toEqual([page]);
     expect(inboundTextParts({ text: `look at <${page}> first`, attachments: [unfurl(page)] }, resolve)[1]).toContain(blurb);
+    expect(inboundTextParts({ text: `here's the writeup\n<${page}>`, attachments: [unfurl(page)] }, resolve)[1]).toContain(blurb);
+    expect(inboundTextParts({ text: `here's the writeup\n\n<${page}>`, attachments: [unfurl(page)] }, resolve)).toHaveLength(1);
     const post = "https://codecast.sh/blog/why-sessions";
     expect(inboundTextParts({ text: `<${post}>`, attachments: [unfurl(post)] }, resolve)[1]).toContain(blurb);
   });
