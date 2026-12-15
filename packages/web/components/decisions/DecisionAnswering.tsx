@@ -18,6 +18,7 @@ import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { useDecisionDetail, useSyncDecisionDetail } from "../../hooks/useSyncDecisionDetail";
 import { useWorkflowRun } from "../../hooks/useSyncWorkflows";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
+import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { approvalScope, closedDecisionWords, type ReportRun } from "../../lib/line/runReport";
 import { lineRefHref } from "../../lib/line/lineWorkspaceUrl";
 import { causeDoubt } from "../../lib/line/lineTrace";
@@ -54,7 +55,9 @@ const causeByShortId = (tasks: Record<string, CauseRow> | undefined, ref: string
  * short id ("sd-N") or a Convex id.
  */
 export function useDecisionPage(id: string | undefined) {
-  const { ready, missing, error } = useSyncDecisionDetail(id);
+  // The feeder is a child of its own: each push re-renders it alone, and the page only when what it says changes.
+  const [said, setFeed] = useState<{ id: string | undefined; state: DetailFeedState }>({ id, state: "loading" });
+  const feed = said.id === id ? said.state : "loading";
   const detail = useDecisionDetail(id);
   // The store holds the row before the page's context arrives (the queue, or the team's line decisions): the decision
   // paints from it at once, and the context (its doc, task, ladder) fills in when getWithDoc answers.
@@ -66,7 +69,21 @@ export function useDecisionPage(id: string | undefined) {
   // queue, not out of their hands (onAnswer adopts the detail's copy first).
   const decision: SessionDecisionItem | null = liveRow ?? detail?.decision ?? null;
   const shown = useMemo(() => detail ?? (liveRow ? rowOnlyDetail(liveRow) : null), [detail, liveRow]);
-  return { ready, missing, error: error ?? null, detail: shown, decision, answerable: !!liveRow || (!!detail && mayAnswerFromDocument(detail, meId)) };
+  return {
+    feeder: <DecisionDetailFeed id={id} onState={setFeed} />,
+    ready: feed === "found" || feed === "missing", missing: feed === "missing", failed: feed === "failed",
+    detail: shown, decision, answerable: !!liveRow || (!!detail && mayAnswerFromDocument(detail, meId)),
+  };
+}
+
+type DetailFeedState = "loading" | "found" | "missing" | "failed";
+
+/** getWithDoc's feeder for a page, drawing nothing: it tells the page only whether the answer came, and whether it found the decision. */
+function DecisionDetailFeed({ id, onState }: { id: string | undefined; onState: (s: { id: string | undefined; state: DetailFeedState }) => void }) {
+  const { ready, missing, error } = useSyncDecisionDetail(id);
+  const state: DetailFeedState = missing ? "missing" : ready ? "found" : error ? "failed" : "loading";
+  useWatchEffect(() => onState({ id, state }), [id, state, onState]);
+  return null;
 }
 
 /** A decision's page before its context arrives: the row alone, nothing yet known around it. */
