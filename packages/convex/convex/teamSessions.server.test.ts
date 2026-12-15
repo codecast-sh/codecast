@@ -242,6 +242,27 @@ describe("privacy, per-person triage and answers", () => {
     expect(sams.inbox_stashed_at).toBeNull();
   });
 
+  test("cast pin / unpin is the inbox pin: on the row for a personal session, the pinner's own on a team session", async () => {
+    const w = world();
+    w.conv().inbox_snoozed_until = Date.now() + 60_000;
+    const pinned = await (cliSetSessionVisibility as any)._handler(w.ctxAs(JASON), { session: "jx7team", action: "pin" });
+    expect(pinned).toMatchObject({ short_id: "jx7team", was_pinned: false, pinned: true });
+    expect(w.conv().inbox_pinned_at).toBeTruthy();
+    expect(w.conv().inbox_snoozed_until).toBeUndefined();
+    await (cliSetSessionVisibility as any)._handler(w.ctxAs(JASON), { session: "jx7team", action: "unpin" });
+    expect(w.conv().inbox_pinned_at).toBeUndefined();
+
+    await makeTeam(w);
+    await (cliSetSessionVisibility as any)._handler(w.ctxAs(JASON), { session: "jx7team", action: "pin" });
+    expect(w.conv().inbox_pinned_at).toBeUndefined();
+    expect((await sessionOwnerRow(w as any, CONV as any, JASON as any)).triage.inbox_pinned_at).toBeTruthy();
+    expect((await sessionOwnerRow(w as any, CONV as any, SAM as any)).triage.inbox_pinned_at).toBeUndefined();
+    const again = await (cliSetSessionVisibility as any)._handler(w.ctxAs(JASON), { session: "jx7team", action: "pin" });
+    expect(again.was_pinned).toBe(true);
+    await (cliSetSessionVisibility as any)._handler(w.ctxAs(JASON), { session: "jx7team", action: "unpin" });
+    expect((await sessionOwnerRow(w as any, CONV as any, JASON as any)).triage.inbox_pinned_at).toBeUndefined();
+  });
+
   test("an agent account on the team is not an owner of a team session", async () => {
     const w = world();
     await makeTeam(w);

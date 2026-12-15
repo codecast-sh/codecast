@@ -3865,6 +3865,8 @@ cliRoute("/cli/read/ask", async (ctx, body) => ctx.runAction(internal.sessionAsk
 // Inbox visibility (cast dismiss / undismiss / dim / kill): one mutation, the
 // action pinned per route so the URLs stay self-documenting. body: { api_token, session }.
 for (const action of ["dismiss", "undismiss", "dim", "kill"] as const) cliRoute(`/cli/sessions/${action}`, async (ctx, body) => ctx.runMutation(api.conversations.cliSetSessionVisibility, { ...body, action }));
+// The inbox pin (cast pin / unpin), on its own paths: /cli/sessions/pin is the public-profile pin.
+for (const action of ["pin", "unpin"] as const) cliRoute(`/cli/sessions/inbox-${action}`, async (ctx, body) => ctx.runMutation(api.conversations.cliSetSessionVisibility, { ...body, action }));
 // Retire (a flow run's subject once its change is live, flows.md FL4): a kill that refuses when anything would be
 // lost. body: { api_token, session, expected_message_count }.
 cliRoute("/cli/sessions/retire", async (ctx, body) => ctx.runMutation(api.conversations.cliRetireSession, body));

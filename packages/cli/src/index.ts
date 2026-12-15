@@ -3187,6 +3187,39 @@ program
     }
   });
 
+// The inbox pin, the same as pressing Pin on the row in the app: the session
+// stays at the top of the person's inbox. Not `cast share --public`'s pin,
+// which puts a conversation on a public profile.
+for (const verb of ["pin", "unpin"] as const) {
+  program
+    .command(verb)
+    .description(verb === "pin"
+      ? "Pin a session to the top of the person's inbox\n\n" +
+        "The same as pressing Pin in the app: the row stays at the top of the\n" +
+        "inbox and its snooze is cleared. On a team session the pin is yours\n" +
+        "alone. Reverse with cast unpin.\n\n" +
+        "Examples:\n" +
+        "  cast pin jx7c6zk\n" +
+        "  cast pin                 # current session"
+      : "Unpin a session from the top of the person's inbox\n\n" +
+        "Examples:\n" +
+        "  cast unpin jx7c6zk\n" +
+        "  cast unpin               # current session")
+    .argument("[session]", "Session short ID (default: current session)")
+    .action(async (session: string | undefined) => {
+      const target = session || detectCurrentSessionId();
+      if (!target) {
+        console.error(`No session given and none detected: pass a short ID (e.g. cast ${verb} jx7c6zk)`);
+        process.exit(1);
+      }
+      const result = await cliPost(`/cli/sessions/inbox-${verb}`, { session: target });
+      const changed = verb === "pin" ? !result.was_pinned : result.was_pinned;
+      console.log(changed
+        ? `${c.green}ok${c.reset} ${verb === "pin" ? "pinned" : "unpinned"} ${c.cyan}${result.short_id}${c.reset}${c.dim}: ${verb === "pin" ? "held at the top of the inbox" : "back in its usual place in the inbox"}${c.reset}`
+        : `${c.dim}${result.short_id} was already ${verb === "pin" ? "pinned" : "unpinned"}${c.reset}`);
+    });
+}
+
 program
   .command("kill")
   .description(

@@ -89,7 +89,7 @@ import { shouldShowInInbox, isNoiseTitle, isOrphanOrSubagent, isAdoptedChild, is
 import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { nestParentIdOf, subagentLinkFields } from "./ccAccountsShared";
 import { isSessionOwner, ownerRowsForUser, ownPeerByItsSpawnersHuman, sessionOwnerRow, teamOwnerRowsForUser } from "./sessionOwners";
-import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession, resurfaceViewerTriageOnPin } from "./lib/viewerTriage";
+import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession, resurfaceViewerTriageOnPin, viewerTriageFor } from "./lib/viewerTriage";
 import { inboxMemoGet, inboxOwnersOf, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
 import { CHILDREN_HORIZON, nestedOnParentCard, parentOwnedChildFields, sentOnParentCard, withAdoptedChildren } from "./lib/ownedChildRows";
 import { releaseDeadParentChildrenLater } from "./lib/agentOwnerWaits";
@@ -12089,12 +12089,16 @@ async function resurfaceHiddenSession(
 //               schedules bound to it (Killed bucket).
 //   undismiss — restore: clears both hide flags; a killed session comes back
 //               as a restartable card (mirrors the web restoreSession).
+//   pin/unpin — the inbox pin (the web pinSession): an ordering gesture that
+//               holds the row at the top and clears its snooze, nothing else.
+//               A team session's pin is this person's own. Not the public-
+//               profile pin of /cli/sessions/pin.
 // Access: the runner or the second-party owner — the same rule as killSession
 // and the dispatch triage path.
 export const cliSetSessionVisibility = mutation({
   args: {
     session: v.string(),
-    action: v.union(v.literal("dismiss"), v.literal("kill"), v.literal("undismiss"), v.literal("dim")),
+    action: v.union(v.literal("dismiss"), v.literal("kill"), v.literal("undismiss"), v.literal("dim"), v.literal("pin"), v.literal("unpin")),
     hidden: v.optional(v.boolean()),
     api_token: v.optional(v.string()),
     // The calling session (`cast stash` / `cast kill` from a session): a priority session's stash or kill is guarded.
@@ -12135,7 +12139,7 @@ export const cliSetSessionVisibility = mutation({
         const wasHidden = await unhideConversationForViewer(ctx, userId, seen._id);
         return { ok: true as const, short_id: seenShortId, action: args.action, was_hidden: wasHidden, rearmed_schedules: 0, outcome: "viewer_hide" as const };
       }
-      if (args.action === "dim") throw new Error(`Session ${seenShortId} is a teammate's: dim the sessions you run or own, or stash it to take it off your board`);
+      if (args.action === "dim" || args.action === "pin" || args.action === "unpin") throw new Error(`Session ${seenShortId} is a teammate's: ${args.action} the sessions you run or own, or stash it to take it off your board`);
       const hid = await hideConversationForViewer(ctx, userId, seen, args.action === "kill" ? "dismiss" : "stash");
       if (!hid) {
         throw new Error(
@@ -12151,6 +12155,24 @@ export const cliSetSessionVisibility = mutation({
       if (await isTeamOwnedConversation(ctx, conv._id, conv)) await recordViewerTriage(ctx, userId, conv._id, { inbox_dimmed_at: Date.now() });
       else await ctx.db.patch(conv._id, { inbox_dimmed_at: Date.now() });
       return { ok: true as const, short_id: shortId, action: args.action, outcome: "none" as const, was_hidden: false };
+    }
+
+    if (args.action === "pin" || args.action === "unpin") {
+      // The same fields the web pinSession writes: a pin stamps inbox_pinned_at
+      // and clears the snooze; it never revives a hidden or killed row.
+      const team = await isTeamOwnedConversation(ctx, conv._id, conv);
+      const current = team ? (await viewerTriageFor(ctx, userId, conv._id)).inbox_pinned_at : conv.inbox_pinned_at;
+      const wasPinned = !!current;
+      if (args.action === "pin" && !wasPinned) {
+        const now = Date.now();
+        if (await pinCapExceeded(ctx, userId, { inbox_pinned_at: current }, { inbox_pinned_at: now })) throw new Error(PIN_CAP_ERROR);
+        if (team) await recordViewerTriage(ctx, userId, conv._id, { inbox_pinned_at: now, inbox_snoozed_until: null });
+        else await ctx.db.patch(conv._id, { inbox_pinned_at: now, inbox_snoozed_until: undefined });
+      } else if (args.action === "unpin" && wasPinned) {
+        if (team) await recordViewerTriage(ctx, userId, conv._id, { inbox_pinned_at: null });
+        else await ctx.db.patch(conv._id, { inbox_pinned_at: undefined });
+      }
+      return { ok: true as const, short_id: shortId, action: args.action, outcome: "none" as const, was_hidden: false, was_pinned: wasPinned, pinned: args.action === "pin" };
     }
 
     if (args.action === "undismiss") {
