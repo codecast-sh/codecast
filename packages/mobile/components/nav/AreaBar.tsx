@@ -8,7 +8,7 @@ import { Mono, useMonoFace } from '@/constants/fonts';
 import { TabBarIcon, useTabSignals } from '@/components/nav/TabBarIcon';
 import { goToTab } from '@/lib/tabNavigation';
 import { usePinnedTab } from '@/hooks/usePinnedTab';
-import { pinnedTabLabel } from '@/lib/tabPin';
+import { pinFace } from '@/lib/tabPin';
 import { MOBILE_TABS, MOBILE_TAB_BAR_STYLE, MOBILE_TAB_LABEL_STYLE } from '@codecast/shared/render/mobileTabsStyle';
 
 /** The app's areas at the foot of a conversation's slide-out, drawn as the
@@ -48,22 +48,29 @@ export function AreaBar({ onLeave, onOpenSession }: {
           />
           <Text style={[styles.label, { fontFamily: labelFace }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{t.label}</Text>
         </TouchableOpacity>
-        {t.name === 'chat' && pinned && (
-          <TouchableOpacity
-            style={styles.item}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              if (onOpenSession) onOpenSession(pinned.id);
-              else router.push(`/session/${pinned.id}` as never);
-            }}
-            activeOpacity={0.6}
-            accessibilityRole="button"
-            accessibilityLabel={pinned.title ? `Pinned: ${pinned.title}` : 'Pinned conversation'}
-          >
-            <TabBarIcon name="thumb-tack" color={Theme.textMuted} />
-            <Text style={[styles.label, { fontFamily: labelFace }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{pinnedTabLabel(pinned.title)}</Text>
-          </TouchableOpacity>
-        )}
+        {t.name === 'chat' && pinned && (() => {
+          const { pin } = pinned;
+          const face = pinFace(pin, pinned.title);
+          return (
+            <TouchableOpacity
+              style={styles.item}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                if (pin.kind === 'priorities') {
+                  onLeave?.();
+                  goToTab(router, '/(tabs)/pinned');
+                } else if (onOpenSession) onOpenSession(pin.id);
+                else router.push(`/session/${pin.id}` as never);
+              }}
+              activeOpacity={0.6}
+              accessibilityRole="button"
+              accessibilityLabel={face.a11y}
+            >
+              <TabBarIcon name={face.icon} color={Theme.textMuted} />
+              <Text style={[styles.label, { fontFamily: labelFace }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{face.label}</Text>
+            </TouchableOpacity>
+          );
+        })()}
         </Fragment>
       ))}
     </View>
