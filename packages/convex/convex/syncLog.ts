@@ -638,6 +638,10 @@ export type RangeAction = {
   omitted?: string[];
 };
 
+// A conversation's fields that name the owner's own setup and ride only the owner's
+// cargo: the provider profile is a machine-local id (see conversationForAccess).
+const OWNER_ONLY_CARGO_FIELDS: ReadonlySet<string> = new Set(["claude_profile", "claude_profile_model"]);
+
 // Per-caller projection (E4): the row as written for a reader who may see its
 // cargo; a bare `delete` for one who may not. A row with no stamp ships no
 // cargo (fail closed — the client falls back to byIds). Cargo rides only when
@@ -659,11 +663,17 @@ export function projectAction(
     return { ...base, op: "delete" };
   }
   if (!includeCargo) return { ...base, op: "upsert" };
+  // Owner-only fields ride the owner's own cargo and nobody else's. No viewer, or
+  // any viewer who is not the row's owner (a teammate holding the team grant),
+  // gets the row without them, as getConversationWithMeta's team projection does.
+  const hide = row.entity_type === "conversations" && viewer?.userId !== row.access_owner ? OWNER_ONLY_CARGO_FIELDS : null;
+  const patch = hide && row.patch ? Object.fromEntries(Object.entries(row.patch).filter(([k]) => !hide.has(k))) : row.patch;
+  const unset = hide && row.unset ? row.unset.filter((k: string) => !hide.has(k)) : row.unset;
   return {
     ...base,
     op: "upsert",
-    ...(row.patch !== undefined ? { patch: row.patch } : {}),
-    ...(row.unset ? { unset: row.unset } : {}),
+    ...(patch !== undefined ? { patch } : {}),
+    ...(unset?.length ? { unset } : {}),
     ...(row.full ? { full: true } : {}),
     ...(row.partial ? { partial: true } : {}),
     ...(row.omitted ? { omitted: row.omitted } : {}),

@@ -1136,8 +1136,8 @@ export function conversationForAccess<T extends Record<string, any>>(
     return summary as T;
   }
   if (access === "team") {
-    if (!("peer_transfer" in conversation)) return conversation;
-    const { peer_transfer: _ownerOnly, ...teamConversation } = conversation;
+    // Owner-only: the transfer row, and the provider profile named on the owner's machine.
+    const { peer_transfer: _transfer, claude_profile: _profile, claude_profile_model: _profileModel, ...teamConversation } = conversation;
     return teamConversation as T;
   }
   const publicConversation: Record<string, any> = { ...conversation };
@@ -2283,8 +2283,8 @@ export const getProjectInfo = query({
       effort: conv.effort ?? null,
       // Same for the Claude account: a resume re-sources its token file, else it hops to the keychain.
       cc_account: conv.cc_account ?? null,
-      claude_profile: conv.claude_profile,
-      claude_profile_model: conv.claude_profile_model,
+      // The owner's machine-local profile: a teammate who can read the session never gets it.
+      ...(conv.user_id === userId ? { claude_profile: conv.claude_profile, claude_profile_model: conv.claude_profile_model } : {}),
       cc_account_auto: conv.cc_account_auto === true, // the machine's pin, not a person's: yields when spent (chooseLaunchAccount)
       // Lets the daemon refuse a legacy start_session that was enqueued before
       // this conversation crossed onto the fenced execution rail.
