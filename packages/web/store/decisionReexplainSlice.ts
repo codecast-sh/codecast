@@ -1,21 +1,22 @@
-// Re-explain on a decision card (convex decisionReexplain.ts): the card reads
-// as rewriting the moment the reader taps (`reexplain_req`, this window's
-// mark, never sent), the side effect of the same name rewrites its
-// explanation, and restoreDecisionContext puts the asker's own words back in
-// place. Spread into the store (inboxStore).
+// Re-explain on a decision card (convex decisionReexplain.ts): a reader's own
+// rewrite of the card's explanation. The card reads as rewriting the moment
+// the reader taps (`reexplain_req`), the side effect of the same name asks for
+// the rewrite, and Original puts it away at once (`reexplain_off`) while its
+// side effect drops the reader's entry. Both marks are this window's alone,
+// never sent. Spread into the store (inboxStore).
 import { asyncAction, sync } from "./mutativeMiddleware";
-import type { ReexplainState } from "@codecast/shared/contracts/decisionReexplain";
+import { viewerReexplain, type ReexplainEntry } from "@codecast/shared/contracts/decisionReexplain";
 
 /** The Re-explain fields on a decision row (SessionDecisionItem). */
 export type ReexplainRowFields = {
-  /** While context_md holds a reader's rewrite, the asker's own words. */
-  context_original_md?: string;
-  /** The card's last Re-explain request, as the server keeps it. */
-  reexplain?: ReexplainState | null;
+  /** Each reader's own rewrite of context_md, which never changes. */
+  reexplains?: ReexplainEntry[] | null;
   /** How many times readers asked for this card in other words. */
   reexplain_count?: number;
-  /** The client id of this window's last request, never sent to the server: the card reads as rewriting until the server settles it. */
+  /** The client id of this window's last request: the card reads as rewriting until the server settles it. */
   reexplain_req?: string;
+  /** The client id of the rewrite this window put away with Original. */
+  reexplain_off?: string;
 };
 
 export type DecisionReexplainSliceActions = {
@@ -37,9 +38,10 @@ export function createDecisionReexplainSlice(): DecisionReexplainSliceActions {
     }) as DecisionReexplainSliceActions["reexplainRefused"],
     restoreDecisionContext: asyncAction(function (this: any, decisionId: string) {
       const row = this.sessionDecisions[decisionId];
-      if (!row || row.context_original_md === undefined) return;
-      row.context_md = row.context_original_md || undefined;
-      row.context_original_md = undefined;
+      if (!row) return;
+      const mine = viewerReexplain(row, String(this.currentUser?._id ?? ""));
+      if (mine) row.reexplain_off = mine.client_id;
+      row.reexplain_req = undefined;
     }) as DecisionReexplainSliceActions["restoreDecisionContext"],
   };
 }
