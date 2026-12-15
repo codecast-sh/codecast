@@ -76,6 +76,33 @@ describe("resolveDeviceSelector — cast spawn --device", () => {
     expect(resolveDeviceSelector(twoHosts, "dev-host-5")).toBe("dev-host-5");
   });
 
+  // A machine that re-registers leaves its old device rows behind under the
+  // same name. Those must not make the name of the one live machine ambiguous.
+  const hosts = (...ages: number[]) => ages.map((age, i) => ({
+    device_id: `dev-row-${i}`, label: "Linux - buildbox", platform: "linux", last_seen: Date.now() - age,
+  }));
+  const HOUR = 60 * 60 * 1000;
+
+  test("a shared name resolves to the one device that is online", () => {
+    expect(resolveDeviceSelector(hosts(48 * HOUR, 0, 3 * HOUR), "buildbox")).toBe("dev-row-1");
+    const chosen = hosts(48 * HOUR, 0).map((d) => ({ ...d, display_name: "Work box" }));
+    expect(resolveDeviceSelector(chosen, "work box")).toBe("dev-row-1");
+  });
+
+  test("a shared name stays ambiguous with two devices online, or none", () => {
+    for (const rows of [hosts(0, 0), hosts(48 * HOUR, 3 * HOUR)]) {
+      expect(() => resolveDeviceSelector(rows, "buildbox")).toThrow('"buildbox" names 2 of your devices — use the device id: dev-row-0, dev-row-1');
+    }
+  });
+
+  test("a sleeping cloud host that can be woken still counts against an online one", () => {
+    const report = { managed_by: "dev-laptop-1", state: "stopped", at: Date.now() };
+    const rows = hosts(0, 48 * HOUR).map((d) => ({ ...d, is_remote: true, cloud_host: report }));
+    expect(() => resolveDeviceSelector(rows, "Cloud Linux")).toThrow('"Cloud Linux" names 2 of your devices');
+    const terminated = [rows[0], { ...rows[1], cloud_host: { ...report, state: "missing" } }];
+    expect(resolveDeviceSelector(terminated, "Cloud Linux")).toBe("dev-row-0");
+  });
+
   test("a device_id wins over another machine's identical label", () => {
     const shadowed = [
       { device_id: "dev-bare-3", label: "workhorse" },

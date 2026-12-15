@@ -10,8 +10,9 @@ import { policyWorkspaceOf, requireTeamPolicyAllows } from "./lib/teamPolicyGuar
 import { inheritedChildPrivacy, resolveCreationPrivacy } from "./privacy";
 import { admitSubagent, startSpawnedSession, type QueuedStart } from "./subagentFleet";
 import { startQueuePlace } from "./workQueue";
-import { checkoutInUseMessage, deviceDisplayName, fireAndForgetBirthFields, fromConvexAgentType, isHostedAgentType, isReservedDevice, normalizeSubagentCaps, resolveAgentLaunch, toConvexAgentType, worktreeOfPath, type AgentDefinitionSpec, type CloudWorkspaceMode, type SubagentCaps } from "@codecast/shared/contracts";
+import { checkoutInUseMessage, cloudHostBootable, deviceDisplayName, fireAndForgetBirthFields, fromConvexAgentType, isHostedAgentType, isReservedDevice, normalizeSubagentCaps, resolveAgentLaunch, toConvexAgentType, worktreeOfPath, type AgentDefinitionSpec, type CloudWorkspaceMode, type SubagentCaps } from "@codecast/shared/contracts";
 import { resolveDefinitionFor } from "./agentDefinitions";
+import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant, resolveCloudDevice } from "./cloudPlacement";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { listTeamMachines, retainSessionCreator, sessionLaunchRunner } from "./sessionLaunch";
@@ -66,8 +67,9 @@ async function spawnsFromReservedDevice(ctx: { db: any }, userId: Id<"users">, d
  * Display names are matched against the user's OWN devices only: a teammate's
  * agent box (is_remote + linux) also displays as "Cloud Linux", and a user
  * without a host of their own must not land on it by name. A display name is
- * not unique either (two remote Linux boxes), so more than one match throws
- * rather than picking whichever came first.
+ * not unique either (two remote boxes, or rows a re-registered machine left
+ * behind): a shared name resolves only when exactly one match is online or a
+ * cloud host that can be woken, else it throws rather than picking the first.
  *
  * Throws on an unknown value rather than falling back to auto-routing: a typo'd
  * `--device` silently starting the session on the laptop is exactly the failure
@@ -79,11 +81,21 @@ type DeviceSelectorRow = {
   platform?: string;
   is_remote?: boolean;
   display_name?: string | null;
-  cloud_host?: { name?: string | null } | null;
+  last_seen?: number;
+  cloud_host?: { name?: string | null; managed_by: string; state: string; at: number } | null;
 };
 
 /** How much of a device id the CLI prints (`device_id.slice(0, 8)`). */
 const PRINTED_DEVICE_ID_CHARS = 8;
+
+function onlyDeviceNamed(wanted: string, matches: DeviceSelectorRow[], roster: DeviceSelectorRow[]): string | undefined {
+  if (matches.length <= 1) return matches[0]?.device_id;
+  const now = Date.now();
+  const seen = roster.map((d) => ({ ...d, online: now - (d.last_seen ?? 0) < DEVICE_ONLINE_MS }));
+  const usable = seen.filter((d) => matches.some((m) => m.device_id === d.device_id) && (d.online || cloudHostBootable(d, seen)));
+  if (usable.length === 1) return usable[0].device_id;
+  throw new Error(`"${wanted}" names ${matches.length} of your devices — use the device id: ${matches.map((d) => d.device_id).join(", ")}`);
+}
 
 export function resolveDeviceSelector(
   devices: DeviceSelectorRow[],
@@ -98,10 +110,8 @@ export function resolveDeviceSelector(
   if (byLabel) return byLabel.device_id;
   const wantedName = wanted.toLowerCase();
   const byChosen = all.filter((d) => (d.display_name ?? "").trim().toLowerCase() === wantedName);
-  if (byChosen.length > 1) {
-    throw new Error(`"${wanted}" names ${byChosen.length} of your devices — use the device id: ${byChosen.map((d) => d.device_id).join(", ")}`);
-  }
-  if (byChosen.length === 1) return byChosen[0].device_id;
+  const chosen = onlyDeviceNamed(wanted, byChosen, all);
+  if (chosen) return chosen;
   const byDisplayName = devices.filter((d) =>
     deviceDisplayName({
       label: d.label ?? d.device_id,
@@ -110,10 +120,8 @@ export function resolveDeviceSelector(
       display_name: d.display_name,
       cloud_host: d.cloud_host,
     }).toLowerCase() === wantedName);
-  if (byDisplayName.length > 1) {
-    throw new Error(`"${wanted}" names ${byDisplayName.length} of your devices — use the device id: ${byDisplayName.map((d) => d.device_id).join(", ")}`);
-  }
-  if (byDisplayName.length === 1) return byDisplayName[0].device_id;
+  const shown = onlyDeviceNamed(wanted, byDisplayName, devices);
+  if (shown) return shown;
   if (wanted.length >= PRINTED_DEVICE_ID_CHARS) {
     const byIdPrefix = all.filter((d) => d.device_id.toLowerCase().startsWith(wantedName));
     if (byIdPrefix.length > 1) {
