@@ -229,6 +229,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   dismissThread: READ_STATE,
   writeSessionAck: READ_STATE,
   writeSessionUnread: READ_STATE,
+  handOffToPhone: never("handoff: a session queued for the phone is replaced by the next handoff, nothing here to take back"),
   updateClientDismissed: READ_STATE,
   markSessionSeen: READ_STATE,
   recordRecentVisit: never("history: recents record where you went, they change no work"),

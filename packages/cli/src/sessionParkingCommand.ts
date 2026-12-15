@@ -53,7 +53,30 @@ const DIM_HELP =
   "Examples:\n" +
   "  cast dim jx7c6zk";
 
+const PHONE_HELP =
+  "Hand a session to your phone: it opens there the next time you open Codecast\n\n" +
+  "The same as Handoff to Device in the web's session menu. Your phone opens\n" +
+  "the session when the app next comes to the front, once; a later handoff\n" +
+  "replaces an earlier one, and one left unopened for a day is dropped.\n\n" +
+  "Examples:\n" +
+  "  cast phone jx7c6zk\n" +
+  "  cast phone               # current session";
+
 export function registerSessionParkingCommands(program: Command, io: ParkingIo): void {
+  program.command("phone")
+    .description(PHONE_HELP)
+    .argument("[session]", "Session short ID (default: current session)")
+    .action(async (session: string | undefined) => {
+      const target = session || io.currentSession?.();
+      if (!target) {
+        console.error("No session given and none detected: pass a short ID (e.g. cast phone jx7c6zk)");
+        process.exit(1);
+      }
+      const result = await io.post("/cli/sessions/phone-handoff", { session: target });
+      io.print(`${c.green}ok${c.reset} ${c.cyan}${result.short_id}${c.reset}${c.dim}: opens on your phone the next time you open Codecast there${c.reset}`);
+    });
+
+
   program.command("dim")
     .description(DIM_HELP)
     .argument("[session]", "Session short ID (default: current session)")

@@ -741,6 +741,26 @@ describe('"new" and the re-run', () => {
     expect(facts.sessions.map((x: any) => [x.title, x.parent, x.asks.map((a: any) => [a.trigger, a.at])])).toEqual([["Fresh", null, [["message", w.now - 2 * H]]]]);
   });
 
+  test("the replay's facts give a plain `cast spawn` peer its spawner as parent, a peer that went on to lead an agent team included, and none to sessions live never files that way", async () => {
+    const w = await classifierWorld();
+    const ids = await w.t.run(async (ctx) => {
+      const task = await ctx.db.insert("tasks", { user_id: w.ana, short_id: "ct-77", title: "Judge", status: "open", task_type: "task", priority: "medium", source: "human", created_at: 1, updated_at: 1 } as any);
+      const make = (short_id: string, fields: Record<string, unknown>) => ctx.db.insert("conversations", {
+        user_id: w.ana, agent_type: "claude_code", session_id: short_id, short_id, title: short_id, team_id: w.acme, is_private: false, team_visibility: "full",
+        started_at: 1, updated_at: 1, message_count: 3, status: "active", spawned_by_conversation_id: w.teamConv, ...fields,
+      } as any);
+      return [
+        await make("jx7peer", {}),
+        await make("jx7lead", { agent_team_name: "crew", agent_name: "team-lead" }),
+        await make("jx7mate", { agent_team_name: "crew", agent_name: "researcher" }),
+        await make("jx7ship", { ship_target_key: "task:ct-11" }),
+        await make("jx7revw", { review_of_task_id: task }),
+      ];
+    });
+    const facts = await w.t.query(fn.priorityClassifierEval.evalFacts, { workspace: w.team, tasks: [], until: w.now, sessions: ids.map((id) => ({ conversation_id: id, first_at: w.now - H })) });
+    expect(facts.sessions.map((x: any) => [x.title, x.parent])).toEqual([["jx7peer", String(w.teamConv)], ["jx7lead", String(w.teamConv)]]);
+  });
+
   test("measuring a cadence, the replay's facts ask at each typed message in the window and none after it, each seeing the pin as of then", async () => {
     const w = await classifierWorld();
     await w.send(w.ana, w.teamConv, w.now - 3 * H, "retry the flaky grader calls");
