@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import schema from "./schema";
-import { LEASE_MS, WAITER_REFRESH_MS, WAITER_STALE_MS, leaseCore, runPlaceCore } from "./repoLeases";
+import { LEASE_MS, WAITER_KEEP_MS, WAITER_REFRESH_MS, WAITER_STALE_MS, leaseCore, placeRunCore, runPlaceCore } from "./repoLeases";
 
 // The lease on a repository's before-merge deploys through the landing push:
 // one holder at a time across machines, named to whoever waits, freed by
@@ -68,9 +68,11 @@ describe("repo leases", () => {
     expect(await w.call("users_4", "take", "d", later + 2000, "merge D")).toEqual({ held: true, expires_at: later + 2000 + LEASE_MS });
     expect(w.tables.repo_leases).toHaveLength(1);
     expect(w.tables.repo_leases[0]).toMatchObject({ token: "d", holder: "merge D" });
-    expect(w.tables.repo_leases[0].waiters).toBeUndefined();
-    // C coming back joins the back of the line; a waiter that gives up (release) leaves it.
+    // Patch 64: absent C held up nobody, but keeps its place for WAITER_KEEP_MS (it used to be dropped at 80 s).
+    expect(w.tables.repo_leases[0].waiters.map((x: any) => ({ token: x.token, since: x.since }))).toEqual([{ token: "c", since: NOW + 2000 }]);
+    // C coming back is next, with its first since; a waiter that gives up (release) leaves the line.
     expect(await w.call(USER3, "take", "c", later + 3000)).toMatchObject({ held: false, position: 2 });
+    expect(w.tables.repo_leases[0].waiters[0]).toMatchObject({ token: "c", since: NOW + 2000 });
     expect(await w.call(USER3, "release", "c", later + 4000)).toEqual({ released: false });
     expect(w.tables.repo_leases[0].waiters).toBeUndefined();
     // With no line, a release deletes the row.
@@ -340,5 +342,128 @@ describe("repo leases", () => {
       const text = JSON.stringify([await r.place(1, NOW + 3000), await r.place(2, NOW + 3000), await r.place(0, NOW + 3000)]);
       expect(text).not.toMatch(/merge of|ct-|host-|workflow_runs_|users_|t[0-9]"/);
     });
+
+    // Patch 64 (2026-12-15): Union's line had 67 waiters, and every Merge that ran out its 120m wait and asked again
+    // with its kept token rejoined at the back (ct-111390), as did one whose asks were refused by write conflicts for
+    // 80 s (ct-112114, 35th to 68th). An absent waiter now keeps its place for WAITER_KEEP_MS and holds up nobody.
+    describe("an absent waiter", () => {
+      const R = "codecast-sh/codecast";
+      const keepAsking = async (r: ReturnType<typeof runs>, i: number, from: number, to: number) => {
+        for (let t = from; t <= to; t += WAITER_REFRESH_MS) await r.take(i, t);
+      };
+      const tokens = (r: ReturnType<typeof runs>) => (r.tables.repo_leases[0].waiters ?? []).map((w: any) => w.token);
+
+      test("keeps its place through a 3-minute gap, and is passed over at the front while it is away", async () => {
+        const r = runs(4);
+        await r.take(0, NOW);
+        await r.take(1, NOW + 1000);
+        await r.take(2, NOW + 2000);
+        await r.take(3, NOW + 3000);
+        // Run 1 goes quiet for 3 minutes; runs 2 and 3 keep asking. Run 1 holds up neither of them.
+        await keepAsking(r, 2, NOW + 22_000, NOW + 140_000);
+        await keepAsking(r, 3, NOW + 23_000, NOW + 141_000);
+        expect(await r.take(2, NOW + 142_000)).toMatchObject({ held: false, position: 2 });
+        await leaseCore(r.ctx, ME as any, { repository: R, op: "release", token: "t0", run_id: r.ids[0] }, NOW + 150_000);
+        expect(tokens(r)).toEqual(["t1", "t2", "t3"]);
+        // Free, run 3 asks first: the next in line is run 2, the first present waiter, not absent run 1.
+        expect(await r.take(3, NOW + 151_000)).toMatchObject({ held: false, holder: "merge of ct-2 on host-2 (next in line)", position: 2 });
+        expect(await r.take(2, NOW + 152_000)).toEqual({ held: true, expires_at: NOW + 152_000 + LEASE_MS });
+        // Run 1 keeps its place ahead of run 3, with its first since, and is next when it asks again.
+        expect(tokens(r)).toEqual(["t1", "t3"]);
+        expect(await r.take(1, NOW + 181_000)).toMatchObject({ held: false, holder: "merge of ct-2 on host-2", position: 2 });
+        expect(r.tables.repo_leases[0].waiters[0]).toMatchObject({ token: "t1", since: NOW + 1000, seen_at: NOW + 181_000 });
+        expect(await r.take(3, NOW + 182_000)).toMatchObject({ held: false, position: 3 });
+      });
+
+      test("is gone once it has been away longer than the keep window", async () => {
+        const r = runs(3);
+        await r.take(0, NOW);
+        await r.take(1, NOW + 1000);
+        await r.take(2, NOW + 2000);
+        // The holder renews and run 2 asks throughout; run 1 is away.
+        for (let t = NOW + 22_000; t <= NOW + 1000 + WAITER_KEEP_MS + WAITER_REFRESH_MS; t += WAITER_REFRESH_MS) {
+          await r.take(0, t);
+          await r.take(2, t + 1);
+        }
+        expect(tokens(r)).toEqual(["t2"]);
+        // Run 1 asking again now joins at the back with a new since.
+        const back = NOW + 1000 + WAITER_KEEP_MS + 2 * WAITER_REFRESH_MS;
+        expect(await r.take(1, back)).toMatchObject({ held: false, position: 3 });
+        expect(r.tables.repo_leases[0].waiters.find((w: any) => w.token === "t1")).toMatchObject({ since: back });
+        expect(tokens(r)).toEqual(["t2", "t1"]);
+      });
+
+      test("ct-111390: a Merge whose wait ran out asks again with its kept token two minutes later and keeps its since and place", async () => {
+        const r = runs(3);
+        await r.take(0, NOW);
+        await r.take(1, NOW + 1000);
+        await r.take(2, NOW + 2000);
+        // Merge's wait runs out at +5m; its next visit asks again at +7m with the same token. Run 2 asks throughout.
+        await keepAsking(r, 1, NOW + 21_000, NOW + 5 * 60_000);
+        await keepAsking(r, 2, NOW + 22_000, NOW + 7 * 60_000);
+        expect(await r.take(2, NOW + 7 * 60_000 + 5000)).toMatchObject({ position: 2 });
+        const retake = NOW + 7 * 60_000 + 10_000;
+        expect(await r.take(1, retake)).toMatchObject({ held: false, position: 2 });
+        expect(r.tables.repo_leases[0].waiters[0]).toMatchObject({ token: "t1", since: NOW + 1000 });
+        expect(await r.take(2, retake + WAITER_REFRESH_MS)).toMatchObject({ position: 3 });
+      });
+
+      test("a run between visits still has its place when its page asks", async () => {
+        const r = runs(3);
+        await r.take(0, NOW);
+        await r.take(1, NOW + 1000);
+        await r.take(2, NOW + 2000);
+        await keepAsking(r, 2, NOW + 22_000, NOW + 4 * 60_000);
+        // Run 1 has not asked for 4 minutes: absent, its place kept. Present run 2 is not counted behind it.
+        expect(await r.place(1, NOW + 4 * 60_000)).toEqual({ repository: R, holds: false, position: 2, of: 3, since: NOW + 1000 });
+        expect(await r.place(2, NOW + 4 * 60_000)).toEqual({ repository: R, holds: false, position: 2, of: 2, since: NOW + 2000 });
+        expect(await r.place(1, NOW + 1000 + WAITER_KEEP_MS + 1)).toBeNull();
+      });
+
+      test("placeRun puts a lost place back where its first join puts it, dry unless told otherwise", async () => {
+        const r = runs(4);
+        await r.take(0, NOW);
+        await r.take(1, NOW + 1000);
+        await r.take(2, NOW + 2000);
+        // Run 3 lost its place (first joined at +500) and rejoined at the back at +3000.
+        await r.take(3, NOW + 3000);
+        const before = JSON.stringify(r.tables.repo_leases[0].waiters);
+        const args = { repository: "Codecast-sh/Codecast", run_id: r.ids[3], since: NOW + 500, reason: "lost its place at Merge's re-ask" };
+        expect(await placeRunCore(r.ctx, args, NOW + 4000)).toEqual({ dry: true, repository: R, run_id: r.ids[3], from: 3, to: 1, of: 3, since: NOW + 500 });
+        expect(JSON.stringify(r.tables.repo_leases[0].waiters)).toBe(before);
+        expect(await placeRunCore(r.ctx, { ...args, dry: false }, NOW + 4000)).toMatchObject({ dry: false, from: 3, to: 1 });
+        expect(tokens(r)).toEqual(["t3", "t1", "t2"]);
+        expect(r.tables.repo_leases[0].waiters[0]).toEqual({ token: "t3", holder: "merge of ct-3 on host-3", since: NOW + 500, seen_at: NOW + 3000, run_id: r.ids[3] });
+        expect(await r.take(3, NOW + 30_000)).toMatchObject({ held: false, position: 2 });
+        expect(await r.place(3, NOW + 30_000)).toMatchObject({ position: 2, since: NOW + 500 });
+      });
+
+      test("two restores applied earliest first leave the line in first-join order", async () => {
+        const r = runs(5);
+        await r.take(0, NOW);
+        await r.take(1, NOW + 10_000);
+        await r.take(2, NOW + 20_000);
+        // Runs 3 and 4 first joined at +5s and +15s, lost their places, and rejoined at the back.
+        await r.take(4, NOW + 30_000);
+        await r.take(3, NOW + 31_000);
+        expect(tokens(r)).toEqual(["t1", "t2", "t4", "t3"]);
+        expect(await placeRunCore(r.ctx, { repository: R, run_id: r.ids[3], since: NOW + 5000, dry: false }, NOW + 32_000)).toMatchObject({ from: 4, to: 1 });
+        expect(await placeRunCore(r.ctx, { repository: R, run_id: r.ids[4], since: NOW + 15_000, dry: false }, NOW + 32_000)).toMatchObject({ from: 4, to: 3 });
+        expect(tokens(r)).toEqual(["t3", "t1", "t4", "t2"]);
+        const sinces = r.tables.repo_leases[0].waiters.map((w: any) => w.since);
+        expect(sinces).toEqual([...sinces].sort((a: number, b: number) => a - b));
+      });
+
+      test("placeRun refuses a run with no place and a since later than the run's own", async () => {
+        const r = runs(3);
+        await r.take(0, NOW);
+        await r.take(1, NOW + 1000);
+        await r.take(2, NOW + 2000);
+        const before = JSON.stringify(r.tables.repo_leases[0].waiters);
+        await expect(placeRunCore(r.ctx, { repository: R, run_id: "workflow_runs_9", since: NOW, dry: false }, NOW + 3000)).rejects.toThrow("has no place");
+        await expect(placeRunCore(r.ctx, { repository: R, run_id: r.ids[1], since: NOW + 1500, dry: false }, NOW + 3000)).rejects.toThrow("only moves a run forward");
+        expect(JSON.stringify(r.tables.repo_leases[0].waiters)).toBe(before);
+      });
+  });
   });
 });

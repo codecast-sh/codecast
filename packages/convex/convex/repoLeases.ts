@@ -12,7 +12,7 @@
 // stand for a merge in progress; this table is the lease.
 
 import { v } from "convex/values";
-import { mutation, query } from "./functions";
+import { internalMutation, mutation, query } from "./functions";
 import type { Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
 import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/accessKeys";
@@ -30,9 +30,20 @@ export const WAITER_STALE_MS = 60_000;
  *  dozen waiters colliding on it (22k refused asks in 6h on 2026-12-15); between refreshes an ask only reads. A third of
  *  WAITER_STALE_MS, so a waiter backing off after refusals still lands a refresh in time. */
 export const WAITER_REFRESH_MS = 20_000;
-/** The age of a stored place at which it is dropped: a refresh can trail the waiter's last ask by WAITER_REFRESH_MS, so
- *  every waiter keeps its place for at least WAITER_STALE_MS from that ask. */
+/** The age of a stored place past which its waiter is absent: a refresh can trail the waiter's last ask by
+ *  WAITER_REFRESH_MS, so every waiter counts as present for at least WAITER_STALE_MS from that ask. An absent waiter
+ *  holds up nobody: the grant, positions and the front of the line count present waiters only. */
 const WAITER_DROP_MS = WAITER_STALE_MS + WAITER_REFRESH_MS;
+/** How long an absent waiter keeps its place, from its last stored refresh. A Merge that runs out its wait and runs
+ *  again with its kept token, or one whose asks are refused by write conflicts for a few minutes, comes back to the
+ *  place it had (2026-12-15: 67 waiters on Union's line, and every re-ask rejoined at the back after 80 s). */
+export const WAITER_KEEP_MS = 15 * 60_000;
+
+/** The waiters a row still keeps (present or absent), in the order they asked. */
+const keptLine = (row: any, now: number): Waiter[] => (row?.waiters ?? []).filter((w: Waiter) => now - w.seen_at <= WAITER_KEEP_MS);
+const isPresent = (w: Waiter, now: number) => now - w.seen_at <= WAITER_DROP_MS;
+/** How many present waiters stand before index `at`. */
+const presentAhead = (line: Waiter[], at: number, now: number) => line.slice(0, at).filter((w) => isPresent(w, now)).length;
 
 /** `run_id`: the flow run that asked, when a station took (absent on a waiter from before runs were kept). */
 type Waiter = { token: string; holder: string; since: number; seen_at: number; run_id?: string };
@@ -59,7 +70,7 @@ export async function leaseCore(
   // One lease per repository, whoever takes it: every workspace connected to it deploys the same production.
   const row = await ctx.db.query("repo_leases").withIndex("by_repository", (q: any) => q.eq("repository", repository)).first();
   const mine = !!row && !!row.token && row.token === args.token;
-  const line: Waiter[] = (row?.waiters ?? []).filter((w: Waiter) => now - w.seen_at <= WAITER_DROP_MS);
+  const line = keptLine(row, now);
   if (args.op === "release") {
     if (mine) await (line.length ? ctx.db.patch(row._id, { token: "", expires_at: now, waiters: line }) : ctx.db.delete(row._id));
     // A waiter that gives up leaves the line.
@@ -85,13 +96,17 @@ export async function leaseCore(
   const queued = placed
     ? line.map((w) => (w.token === args.token ? { ...w, ...run, seen_at: now } : w))
     : [...line, { token: args.token, holder, since: now, seen_at: now, ...run }];
-  const ahead = queued.findIndex((w) => w.token === args.token);
+  const at = queued.findIndex((w) => w.token === args.token);
+  // Only present waiters stand in front: an absent one keeps its place, and is next once it asks again.
+  const ahead = presentAhead(queued, at, now);
   if (live || ahead > 0) {
     if (!placed || now - placed.seen_at >= WAITER_REFRESH_MS) await ctx.db.patch(row._id, { waiters: queued });
-    const front = live ? { holder: row.holder, since: row.acquired_at } : { holder: `${queued[0].holder} (next in line)`, since: queued[0].since };
+    const first = queued.find((w) => isPresent(w, now))!;
+    const front = live ? { holder: row.holder, since: row.acquired_at } : { holder: `${first.holder} (next in line)`, since: first.since };
     return { held: false, ...front, expires_at: row.expires_at, position: ahead + (live ? 2 : 1) };
   }
-  const rest = queued.slice(1);
+  // Absent waiters ahead of the taker keep their places.
+  const rest = queued.filter((_, i) => i !== at);
   const lease = { workspace, repository, token: args.token, holder, holder_user_id: userId, acquired_at: now, expires_at };
   // A patch's undefined clears the field: the last holder's team and run, and a line that is now empty.
   if (row) await ctx.db.patch(row._id, { ...lease, team_id: teamId, holder_run_id: args.run_id, waiters: rest.length ? rest : undefined });
@@ -122,9 +137,12 @@ export async function runPlaceCore(ctx: any, userId: Id<"users">, runId: string,
   for (const row of rows) {
     const live = !!row.token && row.expires_at > now;
     if (live && row.holder_run_id === runId) return { repository: row.repository, holds: true, since: row.acquired_at };
-    const line: Waiter[] = (row.waiters ?? []).filter((w: Waiter) => now - w.seen_at <= WAITER_DROP_MS);
+    // A run between visits (its Merge ran out its wait and runs again) still has its kept place.
+    const line = keptLine(row, now);
     const at = line.findIndex((w) => w.run_id === runId);
-    if (at >= 0) return { repository: row.repository, holds: false, position: at + (live ? 2 : 1), of: line.length + (live ? 1 : 0), since: line[at].since };
+    if (at < 0) continue;
+    const counted = line.filter((w, i) => i === at || isPresent(w, now)).length;
+    return { repository: row.repository, holds: false, position: presentAhead(line, at, now) + (live ? 2 : 1), of: counted + (live ? 1 : 0), since: line[at].since };
   }
   return null;
 }
@@ -194,3 +212,33 @@ export const runPlace = query({
   args: { api_token: v.optional(v.string()), run_id: v.string() },
   handler: async (ctx, { api_token, run_id }) => runPlaceCore(ctx, await requireUserOrToken(ctx, api_token), run_id),
 });
+
+/**
+ * Puts back a place the lease lost: moves `run_id`'s entry to where its first join time `since` puts it, before the
+ * first entry whose since is later, and sets its since to that time, keeping its token and seen_at. A restore only
+ * moves a run forward: a since later than the entry's own is refused. A dry run (the default) changes nothing.
+ * `reason` does nothing here; run.sh's access log records it with the move. Positions are 1-based places in the stored
+ * line, the holder not counted. For a person, through packages/convex/run.sh (admin key, logged), earliest join first:
+ *   packages/convex/run.sh repoLeases:placeRun '{"repository":"owner/repo","run_id":"...","since":1797360000000,"reason":"...","dry":false}'
+ */
+export const placeRun = internalMutation({
+  args: { repository: v.string(), run_id: v.string(), since: v.number(), reason: v.optional(v.string()), dry: v.optional(v.boolean()) },
+  handler: async (ctx, args) => placeRunCore(ctx, args),
+});
+
+export async function placeRunCore(ctx: any, args: { repository: string; run_id: string; since: number; reason?: string; dry?: boolean }, now = Date.now()) {
+  const repository = repositoryArg(args.repository);
+  const row = await ctx.db.query("repo_leases").withIndex("by_repository", (q: any) => q.eq("repository", repository)).first();
+  const line = keptLine(row, now);
+  const from = line.findIndex((w) => w.run_id === args.run_id);
+  if (from < 0) throw new Error(`Run ${args.run_id} has no place in ${repository}'s lease line.`);
+  const entry = line[from];
+  if (args.since > entry.since) throw new Error(`A restore only moves a run forward: ${args.since} is later than run ${args.run_id}'s since ${entry.since}.`);
+  const without = line.filter((_, i) => i !== from);
+  const later = without.findIndex((w) => w.since > args.since);
+  const to = later < 0 ? without.length : later;
+  const moved = [...without.slice(0, to), { ...entry, since: args.since }, ...without.slice(to)];
+  const dry = args.dry !== false;
+  if (!dry) await ctx.db.patch(row._id, { waiters: moved });
+  return { dry, repository, run_id: args.run_id, from: from + 1, to: to + 1, of: moved.length, since: args.since };
+}
