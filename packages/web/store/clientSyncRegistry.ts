@@ -370,7 +370,8 @@ export const CLIENT_SYNC_REGISTRY = {
     persistence: { kind: "collection", key: "sessionDecisions" },
     hydration: { phase: "deferred" },
     localFirst: true,
-    unprotectedFields: ["reask_at"],
+    // `parked_on` is painted from the picked row before the server checks it; the echo's object replaces it whole.
+    unprotectedFields: ["reask_at", "parked_on"],
     dispatchTable: {
       table: "session_decisions",
       kind: "collection",
@@ -453,7 +454,8 @@ export const CLIENT_SYNC_REGISTRY = {
     persistence: { kind: "collection", key: "priorities" },
     indexes: "_id, workspace",
     hydration: { phase: "deferred" },
-    sync: { deepFields: Object.keys(PRIORITY_OBJECT_FIELDS) },
+    // altKey: a New priority paints as a row keyed by its client key, which the server row carries (priorities.create).
+    sync: { deepFields: Object.keys(PRIORITY_OBJECT_FIELDS), altKey: "client_key" },
     localFirst: true,
     feeds: ["priorities.list"],
   },
@@ -512,6 +514,9 @@ export const CLIENT_SYNC_REGISTRY = {
     sync: { isDelta: true, deepFields: ["people", "escalate_to"] },
     feeds: ["decisionHandoff.handoffParty"],
   },
+  // Whom a priority can be passed to (priorities.takers), per short id: its team's people, not
+  // necessarily the open workspace's roster. Fed while its Pass to… is open (hooks/usePriorityTakers).
+  priorityTakers: { sync: { isDelta: true, deepFields: ["people"] }, feeds: ["priorities.takers"] },
   // A decision's team thread (decisionThread.thread, store/decisionThreadTypes.ts).
   // decisionThreads: who the thread talks to, one row per decision viewed.
   // decisionComments: every entry, keyed by its review_comments id. Delta:
@@ -2682,6 +2687,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   replyStreams: "local",
   // Fed per view by the window showing the card.
   decisionHandoffParties: "local",
+  priorityTakers: "local",
   machineRoster: "shared",
   accountPool: "shared",
   teamMachines: "shared",

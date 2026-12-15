@@ -5926,7 +5926,7 @@ registerSyncVerbs(syncCommand);
 // ones with their own setter below. The help and the unknown-key error both
 // read this list, so they cannot disagree.
 const CONFIG_SETTABLE_KEYS = ["auth_token", "web_url", "user_id", "convex_url", "team_id", "excluded_paths", "claude_args", "codex_args", "browser_capture", "vault_sites", "cloud_mirror_enabled", "cloud_mirror_exclude", "cloud_mirror_include", "sync_always", "sync_never", "session_trailer", "tmux_server_per_session", "level_checkouts_enabled", "messaging_only"] as const;
-const CONFIG_ALL_KEYS: readonly string[] = [...CONFIG_SETTABLE_KEYS, "claude_backend", "subagents.per_session", "subagents.per_machine", "check.per_machine", "check.reserve_gb", "interactive_jobs.per_machine", "local_ci.per_machine", "worktree.per_machine", "flow.device", "agent"];
+const CONFIG_ALL_KEYS: readonly string[] = [...CONFIG_SETTABLE_KEYS, "claude_backend", "subagents.per_session", "subagents.per_machine", "check.per_machine", "check.reserve_gb", "interactive_jobs.per_machine", "local_ci.per_machine", "worktree.per_machine", "materialize.per_machine", "flow.device", "agent"];
 
 program
   .command("config")
@@ -5943,6 +5943,7 @@ program
     "  cast config set interactive_jobs.per_machine 4  # commands run as Interactive jobs at once (default 8)\n" +
     "  cast config set local_ci.per_machine 1    # Local CI runs at once (cast slot ls; default 2)\n" +
     "  cast config set worktree.per_machine 2    # worktrees at work at once (cast slot run --name worktree; default one per 16 GB)\n" +
+    "  cast config set materialize.per_machine 1 # worktrees being checked out and installed at once (default 2)\n" +
     "  cast config set flow.device <machine>     # cast flow run places runs on this machine of yours (\"here\" keeps them local)\n" +
     "  cast config set flow.device.<owner>/<repo> <machine>  # the same for one repository"
   )
@@ -6119,7 +6120,7 @@ program
     // The queue limits: whole numbers, one shape for every queue (cast queue
     // shows them all). Workers are capped per session and per machine by the
     // server; typecheck watchers and Interactive jobs per machine by this CLI.
-    const capKey = /^(subagents)\.(per_session|per_machine)$|^(check|interactive_jobs|local_ci|worktree)\.(per_machine)$/.exec(key ?? "");
+    const capKey = /^(subagents)\.(per_session|per_machine)$|^(check|interactive_jobs|local_ci|worktree|materialize)\.(per_machine)$/.exec(key ?? "");
     if (capKey) {
       const group = (capKey[1] ?? capKey[3]) as "subagents" | MachineCapKey;
       const field = (capKey[2] ?? capKey[4]) as "per_session" | "per_machine";
@@ -22821,7 +22822,7 @@ workflow
     // A row a runner already took past its start continues where it stands
     // (runResume.ts): its runner died, and starting over would re-ask gates
     // a person has answered.
-    const { isMidRun, handOffRun } = await import("./workflow/runResume.js");
+    const { isMidRun, handOffRun, runAttempt } = await import("./workflow/runResume.js");
     const resume = isMidRun(run);
     const { daemonRunGraph, publishDaemonGraph } = await import("./workflow/daemonGraph.js");
     const { graph, file: graphFile } = daemonRunGraph(run, wf, projectPath, deviceId(), resume);
@@ -22907,6 +22908,8 @@ workflow
       runSession: run.primary_conversation_id || undefined,
       flowSlug: wf?.slug || undefined,
       ...(resume ? { resume: run } : {}),
+      // Named in the runner's claim, so a daemon starting the run's next attempt can tell this runner is left over (runResume.ts leftoverClaim).
+      attempt: runAttempt(run),
       // A run re-pinned onto newer flow versions starts its next station in a fresh runner on them (runner.ts pinnedElsewhere).
       loadedFlowVersions: flowVersionsKey(run.flow_versions),
       pinnedFlowVersions: async () => {

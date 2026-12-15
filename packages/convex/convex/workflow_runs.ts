@@ -1789,7 +1789,7 @@ export const liveRunsForDevice = mutation({
       const rows = await ctx.db.query("workflow_runs")
         .withIndex("by_runner_device_status", (q) => q.eq("runner_device", args.device).eq("status", status))
         .take(100);
-      runs.push(...rows.filter((r) => r.user_id === auth.userId).map((r) => ({ run_id: r._id, status: r.status, current_node_id: r.current_node_id ?? null, updated_at: r.updated_at, restart_at: r.restart_runner_at ?? null })));
+      runs.push(...rows.filter((r) => r.user_id === auth.userId).map((r) => ({ run_id: r._id, status: r.status, current_node_id: r.current_node_id ?? null, updated_at: r.updated_at, restart_at: r.restart_runner_at ?? null, attempt: r.visits_reset_at ?? r.created_at })));
     }
     return { runs, failed: await failStrandedPendingRuns(ctx, auth.userId, Date.now()) };
   },

@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { sweepHostDisk } from "./hostDiskSweep.js";
 import { LANDED_REF } from "./remote/session-move.js";
-import { moveToTrash, SWEEPING_PREFIX, TRASH_GRACE_MS } from "./workspace/trash.js";
+import { moveToTrash, SWEEPING_PREFIX, TRASH_GRACE_MS, TRASH_PREFIX } from "./workspace/trash.js";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim();
 
@@ -86,9 +86,32 @@ test("a line run's worktree goes once no live run works in it; what it left unco
   const { runTreesInUseVia } = await import("./worktreeGc.js");
   const r = await sweepHostDisk({ workDir: work, inUsePaths: [], runTreesInUse: runTreesInUseVia(async () => new Set(["run_live"])), log: () => {} });
   expect(r.released).toEqual([failed]);
-  expect(r.kept).toEqual([{ path: live, reason: "a live run works in it" }]);
+  // The released tree's trash is listed as kept while its detached rm still runs.
+  expect(r.kept.filter((k) => !path.basename(k.path).startsWith(TRASH_PREFIX))).toEqual([{ path: live, reason: "a live run works in it" }]);
   expect(git(repo, "branch", "--list", "codecast/agentwatch-ct-1")).toContain("codecast/agentwatch-ct-1");
   expect(git(repo, "show", "codecast/agentwatch-ct-1:scratch.log")).toBe("left over");
+});
+
+test("a tree the sweep releases counts as released while its idle-priority delete still runs, never also as kept", async () => {
+  const { work, repo } = world();
+  // A busy disk holds an idle-class rm back: here the priority tool waits before it deletes.
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "slow-rm-"));
+  for (const tool of ["ionice", "taskpolicy"]) fs.writeFileSync(path.join(bin, tool), '#!/bin/sh\nwhile [ $# -gt 0 ] && [ "$1" != rm ]; do shift; done\nsleep 5\nexec "$@"\n', { mode: 0o755 });
+  const PATH = process.env.PATH;
+  process.env.PATH = `${bin}:${PATH}`;
+  try {
+    const wt = path.join(repo, ".codecast", "worktrees", "agentwatch-ct-3");
+    git(repo, "worktree", "add", "-q", "-b", "codecast/agentwatch-ct-3", wt);
+    fs.mkdirSync(path.join(repo, ".git", "cast-line", "agentwatch-ct-3", "runs"), { recursive: true });
+    fs.writeFileSync(path.join(repo, ".git", "cast-line", "agentwatch-ct-3", "runs", "run_done.json"), JSON.stringify({ run_id: "run_done", context: { worktree: "agentwatch-ct-3" } }));
+    const { runTreesInUseVia } = await import("./worktreeGc.js");
+    const r = await sweepHostDisk({ workDir: work, inUsePaths: [], runTreesInUse: runTreesInUseVia(async () => new Set()), log: () => {} });
+    expect(r.released).toEqual([wt]);
+    expect(fs.readdirSync(path.dirname(wt)).filter((n) => n.startsWith("_trash-"))).toHaveLength(1);
+    expect(r.kept).toEqual([]);
+  } finally {
+    process.env.PATH = PATH;
+  }
 });
 
 test("a destroyed worktree is deleted once its grace is over, with no git probe; a fresh one waits (line-2, 2026-11-21)", async () => {

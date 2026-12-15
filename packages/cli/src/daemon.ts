@@ -89,7 +89,7 @@ import { ensureCapabilityInventoryFresh, pendingCapabilityPayload, markCapabilit
 import { reconcileFromHeartbeat } from "./capabilities/reconcile.js";
 import { deviceId, deviceLabel, isRemoteDevice, recordRemoteLaunch, stableHostnameAsync } from "./remote/device.js";
 import { UNSAFE_PATH_RE, cloneDestination, creatableStartFolder, excludedFolderStartError, missingFolderError, missingResumeFolderError, noLocalCheckoutBannerActionable, noLocalCheckoutError, placeFreshDeliverySession, type ConversationProjectInfo } from "./resumePlacement.js";
-import { closeDeadRunPanes, liveRunnerPid, paneReplaceable, restartsForNewerFlow, runPaneLaunchLine, runPaneName } from "./workflow/runResume.js";
+import { clearWayForAttempt, closeDeadRunPanes, currentRunnerPid, paneReplaceable, restartsForNewerFlow, runAttempt, runPaneLaunchLine, runPaneName } from "./workflow/runResume.js";
 import { liveRunIdsOf, type LiveRunsOnDevice } from "./workflow/liveRuns.js";
 import {
   accountSwitchRestartReason,
@@ -1811,11 +1811,15 @@ function persistLogQueue(): void {
 // A workflow run executes in a tmux pane of its own (`cast workflow run-daemon`,
 // which resumes a row a runner already took past its start). Both a
 // run_workflow command and the resume sweep start one here. A run a live
-// runner holds is left alone, and so is a pane still starting its runner
-// (paneReplaceable); a pane a dead runner left is replaced.
+// runner holds for the attempt the run is on is left alone, and so is a pane
+// still starting its runner (paneReplaceable); a pane a dead runner left is
+// replaced, and so is a runner left over from an attempt that ended (leftoverClaim).
 async function launchWorkflowRun(siteUrl: string, apiToken: string, runId: string): Promise<{ tmux_session: string } | { error: string }> {
-  const holder = liveRunnerPid(runId);
-  if (holder) return { error: `run ${runId} is already driven by pid ${holder}` };
+  const run: any = await fetch(`${siteUrl}/cli/workflow-runs/get`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_token: apiToken, run_id: runId }) })
+    .then((resp) => resp.json() as any).then((data) => data?.run ?? null).catch(() => null);
+  const way = await clearWayForAttempt(runId, runAttempt(run));
+  if (way.heldBy) return { error: `run ${runId} is already driven by pid ${way.heldBy}` };
+  if (way.stopped) log(`[WORKFLOW] ${runId}: stopped pid ${way.stopped}, its runner from an attempt that ended, to start the attempt it is on now`);
   if (!hasTmux()) return { error: "tmux is not installed" };
   const tmuxSession = runPaneName(runId);
   let pane: { command: string; createdS: number } | null = null;
@@ -1825,21 +1829,12 @@ async function launchWorkflowRun(siteUrl: string, apiToken: string, runId: strin
     const [command, created] = tmuxExecSync(["list-panes", "-s", "-t", `=${tmuxSession}`, "-F", "#{pane_current_command}|#{session_created}"], { timeout: 5000 }).trim().split("\n")[0].split("|");
     pane = { command: command ?? "", createdS: Number(created) || 0 };
   } catch { /* no pane */ }
-  if (!paneReplaceable(pane, Date.now() / 1000)) {
+  // The pane of a leftover just stopped is that runner's, however far its exit has got.
+  if (!way.stopped && !paneReplaceable(pane, Date.now() / 1000)) {
     log(`[REMOTE] Workflow run ${runId} already has its pane ${tmuxSession} (${pane!.command}); not launching it twice`);
     return { tmux_session: tmuxSession };
   }
-  let projectPath = process.env.HOME || "/tmp";
-  try {
-    const resp = await fetch(`${siteUrl}/cli/workflow-runs/get`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ api_token: apiToken, run_id: runId }),
-    });
-    const data = await resp.json() as any;
-    const vp = data.run?.project_path ? validatePath(data.run.project_path) : null;
-    if (vp) projectPath = vp;
-  } catch {}
+  const projectPath = (run?.project_path ? validatePath(run.project_path) : null) || process.env.HOME || "/tmp";
   if (pane) try { tmuxExecSync(["kill-session", "-t", `=${tmuxSession}`], { timeout: 5000 }); } catch { /* none left */ }
   const { cmd: castCmd, prefixArgs: castPrefix } = resolveCastInvocation();
   const cmdText = runPaneLaunchLine([castCmd, ...castPrefix], runId);
@@ -1854,9 +1849,9 @@ async function launchWorkflowRun(siteUrl: string, apiToken: string, runId: strin
 }
 
 // A run outlives its runner (workflow/runResume.ts): the live runs this
-// machine drove whose runner is gone (a reboot, a crash, a closed pane)
-// continue where they stand. At most three resumes a run in six hours, so a
-// runner that dies on start is not restarted forever.
+// machine drove whose runner is gone (a reboot, a crash, a closed pane) or
+// left over from an attempt that ended continue where they stand. At most three
+// resumes a run in six hours, so a runner that dies on start is not restarted forever.
 const WORKFLOW_RESUME_TICK_MS = 2 * 60_000;
 const workflowResumes = new Map<string, number[]>();
 const runnerRestarts = new Map<string, number>();
@@ -1892,7 +1887,7 @@ async function resumeOrphanedWorkflowRuns(): Promise<void> {
   if (!data || !siteUrl || !token) return;
   const now = Date.now();
   for (const run of data?.runs ?? []) {
-    const pid = liveRunnerPid(run.run_id);
+    const pid = currentRunnerPid(run.run_id, run.attempt);
     const resumes = (workflowResumes.get(run.run_id) ?? []).filter((t) => now - t < 6 * 60 * 60_000);
     if (pid && restartsForNewerFlow(run, runnerRestarts.get(run.run_id), resumes.length < 3)) {
       // SIGTERM is the machine going away under the runner: the run stays live, and the next pass resumes it here.
@@ -6095,9 +6090,9 @@ async function sendHeartbeat(): Promise<void> {
     // The device row asks for an update (Settings > Daemon). Taken only when
     // this daemon's own check says a newer release exists, so a daemon that
     // just restarted on the new version never reinstalls it before the row clears.
-    // The cached check is up to a day old, so each new request reads the
-    // manifest itself: a hotfix published after the last check was otherwise
-    // invisible to the request until the next day (MacBook-Pro-2, 2026-11-14).
+    // The cached check can be an hour old (RELEASE_CHECK_INTERVAL_MS), so each new
+    // request reads the manifest itself: a hotfix published after the last check
+    // was invisible to the request until the next read (MacBook-Pro-2, 2026-11-14).
     const ask = data.update_request as { at?: number } | undefined;
     if (typeof ask?.at === "number" && updateRun?.at !== ask.at) {
       updateRequestAnswer ??= new (await import("./deviceUpdateRequest.js")).UpdateRequestAnswerer({
@@ -6323,6 +6318,8 @@ async function startClaudeSdkSession(o: {
   stableEnvVars: Record<string, string>;
   launchToken: string;
   account?: string;
+  /** The machine chose `account` (cc_account_auto), so a spent account yields (chooseLaunchAccount). */
+  accountPinBy?: "machine";
   /** Where Claude wrote this session, when it already did (found by id, not guessed from cwd). */
   transcriptPath?: string;
   steps?: ReturnType<typeof stepTimer>;
@@ -6350,7 +6347,7 @@ async function startClaudeSdkSession(o: {
     ...(definition?.appendSystemPrompt ? { appendSystemPrompt: definition.appendSystemPrompt } : {}),
     spawnPrefix: disclaimArgv(),
   };
-  await claudeSdkBackend.start(o.conversationId, spec, o.account);
+  await claudeSdkBackend.start(o.conversationId, spec, o.account, o.accountPinBy);
   o.steps?.mark("host_init");
   await bindSdkSession(o.conversationId, o.sessionId, o.cwd);
   o.steps?.mark("bind");
@@ -6472,6 +6469,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
         stableEnvVars: /^[a-z0-9]+$/i.test(conversationId) ? { [STABLE_ENV_CONVERSATION_ID]: conversationId } : {},
         launchToken: launchTokenLedger().issue(`cc-claude-${conversationId.slice(-12)}`, sessionId),
         account: pin?.cc_account ?? undefined,
+        ...(pin?.cc_account_auto ? { accountPinBy: "machine" as const } : {}),
         transcriptPath: transcript?.agentType === "claude" ? transcript.path : undefined,
       });
     },
@@ -7851,7 +7849,7 @@ async function executeRemoteCommand(
         // the launch falls back to the keychain login — which the OAuth refresh
         // gate must then treat as held. Attribute what runs, not what was asked.
         const { prefix: accountPrefix, account: launchedAccount } = agentType === "claude"
-          ? launchAccountPrefix(requestedAccount, log)
+          ? launchAccountPrefix(requestedAccount, log, { pinBy: parsed.cc_account_auto === true ? "machine" : "person" })
           : { prefix: "", account: undefined };
         // Launch through the disclaim wrapper so the agent is TCC
         // self-responsible: privacy prompts name the agent (its own signed
@@ -7987,6 +7985,7 @@ async function executeRemoteCommand(
                 stableEnvVars,
                 launchToken,
                 account: requestedAccount,
+                ...(parsed.cc_account_auto === true ? { accountPinBy: "machine" as const } : {}),
                 steps: startSteps,
               });
               const resultObj: Record<string, any> = { sdk_session: assignedClaudeSessionId, agent_type: agentType, project_path: cwd };
@@ -26643,11 +26642,12 @@ export async function buildClaudeResumeCommand(a: {
   // No pin at all = the fleet store, else the launch profile after a token
   // switch, else the keychain: the same rule as a fresh launch.
   const pinnedAccount = resumePin ? resumePin.cc_account ?? undefined : convInfo?.cc_account ?? undefined;
+  const pinBy = (resumePin ? resumePin.cc_account_auto : convInfo?.cc_account_auto) ? "machine" : "person";
   // An empty prefix means the pin did not resolve to a launch file, so this
   // resume lands on the keychain login after all — and then it DOES hold the
   // credential the refresh gate protects. Attribute what happens, not what
   // was asked for.
-  const { prefix: resumeAccountPrefix, account: resumeAccount } = launchAccountPrefix(pinnedAccount, log);
+  const { prefix: resumeAccountPrefix, account: resumeAccount } = launchAccountPrefix(pinnedAccount, log, { pinBy });
   const replyStream = await replyStreamFragment("claude", getAgentArgs(config, "claude") ?? "");
   const resumeCmd = `${launchBinary("claude", { warn: log })} --resume ${resumeId}${modelFlag}${effortFlag}${extraFlags ? " " + extraFlags : ""}${replyStream}`;
   if (a.keychain) {
@@ -27714,13 +27714,14 @@ async function recoverBlankCodexForDelivery(
  *  quietly regrew sessions on the keychain login every time one lost its pane. */
 async function blankLaunchAccount(conversationId: string | undefined): Promise<{ prefix: string; account?: string }> {
   let pin: string | undefined;
+  let pinBy: "person" | "machine" = "person";
   if (conversationId && syncServiceRef) {
     const resumePin = await syncServiceRef.pinForResume(conversationId).catch(() => null);
-    pin = resumePin
-      ? resumePin.cc_account ?? undefined
-      : (await syncServiceRef.getProjectInfo(conversationId).catch(() => null))?.cc_account ?? undefined;
+    const read = resumePin ?? (await syncServiceRef.getProjectInfo(conversationId).catch(() => null));
+    pin = read?.cc_account ?? undefined;
+    if (read?.cc_account_auto) pinBy = "machine";
   }
-  return launchAccountPrefix(pin, log);
+  return launchAccountPrefix(pin, log, { pinBy });
 }
 
 /**
@@ -33260,9 +33261,9 @@ async function main(): Promise<void> {
       return [cmd, ...prefixArgs];
     },
     // A Claude account pin is Claude's; a Grok host carries only its provider keys.
-    shellPrefix: (account, agent) => agent === "grok"
+    shellPrefix: (account, agent, pinBy) => agent === "grok"
       ? providerKeySourcePrefix("grok", CONFIG_DIR)
-      : `${launchAccountPrefix(account, log).prefix}${providerKeySourcePrefix("claude", CONFIG_DIR)}`,
+      : `${launchAccountPrefix(account, log, { pinBy }).prefix}${providerKeySourcePrefix("claude", CONFIG_DIR)}`,
     activity: (convId, sessionId, a, launchToken) => {
       const spec = claudeSdkBackend?.specFor(convId);
       const cwd = spec?.cwd;
@@ -33381,7 +33382,8 @@ async function main(): Promise<void> {
     resumeAccount: async (convId, saved) => {
       // The same answer the tmux resume asks for (buildClaudeResumeCommand).
       const pin = await syncService.pinForResume(convId).catch(() => null);
-      return pin ? pin.cc_account ?? undefined : saved;
+      if (!pin) return { account: saved };
+      return { account: pin.cc_account ?? undefined, ...(pin.cc_account_auto ? { pinBy: "machine" as const } : {}) };
     },
     mayResume: async (convId, sessionId, userInitiated) => !backendSwitchHeld(convId, sessionId) && resumeAllowed(sessionId, convId, userInitiated ? { userInitiated: true } : undefined),
     resumeCwd: async (convId, sessionId, cwd) => { const placed = await resolveResumeCwdOrRefuse({ recordedCwd: cwd, conversationId: convId }); return placed ? { cwd: placed } : { refused: await refuseResumeNoLocalCheckout(sessionId, convId, cwd) }; },

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { MAX_AUTO_RELOADS, RELOAD_COUNT_KEY, isChunkLoadError, tryReloadForStaleChunk } from "../chunkReloadGuard";
+import { holdReloadsWhile, resetLiveCallForTests } from "../calls/liveCall";
 
 describe("isChunkLoadError", () => {
   test("a module served without a named export is a stale-module error", () => {
@@ -64,6 +65,39 @@ describe("tryReloadForStaleChunk", () => {
     // reload, so the error UI takes over instead of a reload loop.
     expect(tryReloadForStaleChunk()).toBe(false);
     expect(reloads).toBe(1);
+  });
+
+  test("holds the reload through a live call, spends no budget, and reloads once the call ends", () => {
+    let live = true;
+    holdReloadsWhile(() => live);
+    const timers: Array<() => void> = [];
+    const realSetTimeout = globalThis.setTimeout;
+    (globalThis as any).setTimeout = (fn: () => void) => { timers.push(fn); return timers.length; };
+    try {
+      // A stale chunk mid-huddle: the error UI shows, nothing reloads, and the
+      // one-per-incident budget is still whole for after the call.
+      expect(tryReloadForStaleChunk()).toBe(false);
+      expect(reloads).toBe(0);
+      expect(store[RELOAD_COUNT_KEY]).toBeUndefined();
+      // A second crash in the same call arms no second waiter.
+      expect(tryReloadForStaleChunk()).toBe(false);
+      expect(timers.length).toBe(1);
+
+      // Still in the call at the recheck: keep waiting.
+      timers.shift()!();
+      expect(reloads).toBe(0);
+      expect(timers.length).toBe(1);
+
+      // The call ends: the next recheck reloads, once.
+      live = false;
+      timers.shift()!();
+      expect(reloads).toBe(1);
+      expect(store[RELOAD_COUNT_KEY]).toBe(String(MAX_AUTO_RELOADS));
+      expect(timers.length).toBe(0);
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+      resetLiveCallForTests();
+    }
   });
 
   test("declines when sessionStorage is unavailable — no counter, no reload", () => {

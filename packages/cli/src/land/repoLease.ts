@@ -10,9 +10,16 @@
 // lease lost when the server says another holds it or when no renewal has
 // succeeded for half the lease, and `assertHeld` asks the server outright
 // before anything that must happen under it.
+//
+// An ask the server could not answer (the network, its gateway, or Convex
+// shedding load or losing a write race, which ran nothing) is asked again with
+// the same token, backing off, so neither a waiter nor a holder gives up its
+// place for it. ct-111127 lost its place 28th in line to one such refusal.
 
 import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
 import os from "node:os";
+import { isLoadShed, isWriteConflict } from "../cliHttp.js";
 
 export type LeasePost = (path: string, body: Record<string, unknown>) => Promise<any>;
 
@@ -25,6 +32,9 @@ export type RepoLease = {
 };
 
 const POLL_MS = 5000;
+/** The longest a failed ask waits before asking again: a third of the minute the server keeps a waiter's place without
+ *  hearing from it (convex repoLeases.ts WAITER_STALE_MS), so a run of refusals still lands three asks inside it. */
+const ASK_AGAIN_MAX_MS = 20_000;
 const RENEW_MS = 60_000;
 /** Half the server's ten-minute lease: a holder that has not renewed for this long may have lost it. */
 const STALE_MS = 5 * 60_000;
@@ -36,8 +46,12 @@ export const leaseRouteMissing = (err: unknown) => /has no \/cli\/repo-lease rou
  *  leaseWorkspace, "<who> cannot lease <repository>: ..."): no one this caller could wait behind holds it for them. */
 export const leaseAccessRefused = (err: unknown, repository: string) => errorText(err).includes(` cannot lease ${repository}: `);
 
-/** A failure worth asking again: the network or the server's gateway, never an answer the server gave. */
-const transient = (err: unknown) => /ECONN|ETIMEDOUT|EPIPE|ENETUNREACH|EHOSTUNREACH|ENOTFOUND|EAI_AGAIN|fetch failed|socket|network|timed? ?out|took too long|not answering|HTTP 5\d\d|API error \(5\d\d\)/i.test(errorText(err));
+/** A failure worth asking again, never an answer the lease gave: the network or the server's gateway, or Convex
+ *  refusing to run the call for its load or losing a write race (cliHttp.ts), by its code or by the message a CLI
+ *  route relays alone. A load refusal ended a Merge station's whole wait on 2026-12-14. */
+const transient = (err: unknown) => { const text = errorText(err); return /ECONN|ETIMEDOUT|EPIPE|ENETUNREACH|EHOSTUNREACH|ENOTFOUND|EAI_AGAIN|fetch failed|socket|network|timed? ?out|took too long|not answering|HTTP 5\d\d|API error \(5\d\d\)/i.test(text) || isLoadShed(text) || isWriteConflict(text); };
+/** How long to wait after `failed` asks in a row failed: the poll, doubling each time, never past ASK_AGAIN_MAX_MS. */
+const askAgainIn = (pollMs: number, failed: number) => Math.min(pollMs * 2 ** Math.max(0, failed - 1), Math.max(pollMs, ASK_AGAIN_MAX_MS));
 const errorText = (err: unknown) => { const e = err as { message?: string; code?: string; cause?: { code?: string } } | null; return [e?.message ?? String(err), e?.code, e?.cause?.code].filter(Boolean).join(" "); };
 
 /** Who holds a lease, as a person waiting on it reads it: what, on which machine. */
@@ -54,6 +68,18 @@ export class LeaseLineWait extends Error {
   }
 }
 
+/** The place a wait that ran out kept in `file` (keepPlaceIn) for the taker's next run: its token, taken out of the
+ *  file so that only this ask uses it. Undefined when none was kept. */
+export function takeKeptPlace(file: string): string | undefined {
+  let token = "";
+  try { token = fs.readFileSync(file, "utf-8").trim(); } catch { /* none kept: a first ask */ }
+  fs.rmSync(file, { force: true });
+  return token || undefined;
+}
+
+/** Keep a wait's place for the taker's next run (the Merge station's next visit, `cast repo lease --token-file`). */
+export const keepPlaceIn = (file: string, wait: LeaseLineWait) => fs.writeFileSync(file, wait.token);
+
 const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
 const placeOf = (r: any) => `${r?.position ? `${ordinal(r.position)} in line ` : ""}behind ${r?.holder || "another holder"}`;
 
@@ -63,27 +89,30 @@ const placeOf = (r: any) => `${r?.position ? `${ordinal(r.position)} in line ` :
  *  `signal`: stops the wait, leaving the line, and throws.
  *  `waitMs`: how long to wait in line before throwing LeaseLineWait, leaving the line, or with `keepPlace` keeping
  *  the place for a retake with its `token` (the Merge station runs again; `cast repo lease --wait` exits).
- *  `onLost`: told once each time the lease, once held, is found lost (another holds it, or no renewal for half the lease). */
-export async function holdRepoLease(post: LeasePost, o: { repository: string; holder: string; runId?: string; teamId?: string; token?: string; keepPlace?: boolean; log: (line: string) => void; onLost?: () => void; signal?: AbortSignal; waitMs?: number; pollMs?: number; renewMs?: number; staleMs?: number; now?: () => number }): Promise<RepoLease> {
+ *  `onLost`: told once each time the lease, once held, is found lost (another holds it, or no renewal for half the lease).
+ *  `now` and `sleep` stand in for the clock and the waits between asks. */
+export async function holdRepoLease(post: LeasePost, o: { repository: string; holder: string; runId?: string; teamId?: string; token?: string; keepPlace?: boolean; log: (line: string) => void; onLost?: () => void; signal?: AbortSignal; waitMs?: number; pollMs?: number; renewMs?: number; staleMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<RepoLease> {
   const now = o.now ?? Date.now;
+  const pollMs = o.pollMs ?? POLL_MS;
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((res) => setTimeout(res, ms)));
   const token = o.token || randomUUID();
   const started = now();
   const waitedOut = (place: string) => o.waitMs !== undefined && now() - started >= o.waitMs ? new LeaseLineWait(token, place, now() - started) : null;
   const ask = (op: "take" | "renew" | "release") => post("/cli/repo-lease", { repository: o.repository, op, token, holder: o.holder, ...(o.runId ? { run_id: o.runId } : {}), ...(o.teamId ? { team_id: o.teamId } : {}) });
-  const pause = () => new Promise<void>((res) => {
-    // A signal that came during the take before this pause: an aborted signal fires no more abort events.
-    if (o.signal?.aborted) return res();
-    const t = setTimeout(res, o.pollMs ?? POLL_MS);
+  // A signal that came during the take before this pause: an aborted signal fires no more abort events.
+  const pause = (ms: number) => o.signal?.aborted ? Promise.resolve() : o.sleep ? o.sleep(ms) : new Promise<void>((res) => {
+    const t = setTimeout(res, ms);
     o.signal?.addEventListener("abort", () => { clearTimeout(t); res(); }, { once: true });
   });
   let told = "";
+  let failed = 0;
   for (;;) {
     if (o.signal?.aborted) {
       await ask("release").catch(() => {});
       throw new Error(`stopped waiting for the lease on ${o.repository}`);
     }
-    // A post that failed on the way (the network, the gateway) is asked again: going on would deploy beside a holder.
-    // A missing route (an older server) or a refusal ends the wait with the error.
+    // A post that failed on the way or that Convex would not run is asked again with the same token, keeping the place:
+    // going on would deploy beside a holder. A missing route (an older server) or a refusal ends the wait with the error.
     const r = await ask("take").catch((err) => {
       if (!transient(err)) throw err;
       const said = `could not ask for the lease on ${o.repository} (${errorText(err).slice(0, 200)}); asking again`;
@@ -95,7 +124,8 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
       if (!o.keepPlace) await ask("release").catch(() => {});
       throw out;
     }
-    if (r === null) { await pause(); continue; }
+    if (r === null) { await pause(askAgainIn(pollMs, ++failed)); continue; }
+    failed = 0;
     if (r?.held) break;
     const place = placeOf(r);
     if (place !== told) {
@@ -103,7 +133,7 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
       const since = Math.max(0, Math.round((now() - Number(r?.since ?? now())) / 60_000));
       o.log(`waiting for the lease on ${o.repository}: ${place} (${since}m)`);
     }
-    await pause();
+    await pause(pollMs);
   }
   let lastHeld = now();
   let lost = false;
@@ -114,19 +144,28 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
   renew.unref?.();
   let released: Promise<void> | null = null;
   return {
+    // A renewal the server could not answer says nothing of another holder: asked again, backing off, until half the
+    // lease has passed since the last answer, when it may have lapsed.
     assertHeld: async () => {
-      if (lost || now() - lastHeld > staleMs) { markLost(); return false; }
-      try { return answer(await ask("renew")); } catch { return false; }
+      for (let failed = 1; ; failed++) {
+        if (lost || now() - lastHeld > staleMs) { markLost(); return false; }
+        try { return answer(await ask("renew")); }
+        catch (err) {
+          if (!transient(err)) return false;
+          await sleep(askAgainIn(pollMs, failed));
+        }
+      }
     },
     retake: async (waitMs = 0) => {
       const until = now() + waitMs;
-      for (;;) {
+      for (let failed = 0; ;) {
         try {
           const r = await ask("take");
+          failed = 0;
           if (r?.held) { lost = false; lastHeld = now(); return true; }
-        } catch { /* the server could not be asked: try again within the wait */ }
+        } catch { failed++; /* the server could not be asked: try again within the wait */ }
         if (now() >= until) return false;
-        await new Promise((res) => setTimeout(res, o.pollMs ?? POLL_MS));
+        await sleep(failed ? askAgainIn(pollMs, failed) : pollMs);
       }
     },
     // One release however many ask for it: the station's own end and a signal that stops it.

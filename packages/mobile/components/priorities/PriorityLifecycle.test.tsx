@@ -37,7 +37,7 @@ let TestRenderer: typeof import('react-test-renderer');
 let PriorityFold: typeof import('./PriorityFold').PriorityFold;
 let CompletedTimeline: typeof import('./CompletedTimeline').CompletedTimeline;
 let parts: typeof import('./PriorityParts');
-let lib: { buildModels: typeof import('@codecast/web/lib/priorityList').buildModels; completedTimeline: typeof import('@codecast/web/lib/priorityTimeline').completedTimeline; newSessionPrompt: typeof import('@codecast/web/lib/priorityNewSession').newSessionPrompt; DEFAULT_FILTERS: typeof import('@codecast/web/lib/priorityFilters').DEFAULT_FILTERS };
+let lib: { buildModels: typeof import('@codecast/web/lib/priorityList').buildModels; completedTimeline: typeof import('@codecast/web/lib/priorityTimeline').completedTimeline; newSessionPrompt: typeof import('@codecast/shared/contracts/priorityNewSession').newSessionPrompt; DEFAULT_FILTERS: typeof import('@codecast/web/lib/priorityFilters').DEFAULT_FILTERS };
 let useCompose: typeof import('@/lib/compose').useCompose;
 
 beforeAll(async () => {
@@ -51,7 +51,7 @@ beforeAll(async () => {
   lib = {
     ...(await import('@codecast/web/lib/priorityList')),
     ...(await import('@codecast/web/lib/priorityTimeline')),
-    ...(await import('@codecast/web/lib/priorityNewSession')),
+    ...(await import('@codecast/shared/contracts/priorityNewSession')),
     ...(await import('@codecast/web/lib/priorityFilters')),
   };
   ({ useCompose } = await import('@/lib/compose'));

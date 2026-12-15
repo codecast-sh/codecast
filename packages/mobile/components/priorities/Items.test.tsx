@@ -275,7 +275,7 @@ describe('the Completed timeline', () => {
     for (const id of ['o', 'ct-5']) expect(one(left, `priorities-item-title-${id}`).props.style.flat().filter(Boolean)).toContainEqual({ color: THEME.textDim });
   });
 
-  test('with Expand recently completed on, the last week\'s entry starts open (its chevron folds it) and an older one folded; Expand completed opens both', () => {
+  test('with Expand recent history on, the last week\'s entry starts open (its chevron folds it) and an older one folded; Expand history opens both', () => {
     const old = { ...done(), short_id: 'pri-2', done_at: NOW - 10 * 24 * HOUR } as PriorityRow;
     const root = draw([done(), old], { completedOpen: false, recentOpen: true });
     expect(lines(one(root, 'priorities-completed-leftovers-pri-1'))).toEqual(['o', 'ct-5']);

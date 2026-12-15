@@ -24,7 +24,7 @@ describe("snoozing a decision", () => {
     await askApproach(ctx);
     const id = tables.session_decisions[0]._id;
     const until = Date.now() + DAY;
-    expect(await snoozeCore(ctx, HOST, "sd-1", until)).toEqual({ snoozed_until: until });
+    expect(await snoozeCore(ctx, HOST, "sd-1", until)).toEqual({ snoozed_until: until, parked_on: null, park_note: null });
     expect(tables.decision_inbox[0].snoozed_until).toBe(until);
     expect(woken).toEqual([{ at: until, args: { inbox_id: tables.decision_inbox[0]._id, until } }]);
 
@@ -43,7 +43,7 @@ describe("snoozing a decision", () => {
     const { ctx, tables } = snoozable();
     await askApproach(ctx);
     await snoozeCore(ctx, HOST, "sd-1", Date.now() + DAY);
-    expect(await snoozeCore(ctx, HOST, "sd-1", null)).toEqual({ snoozed_until: null });
+    expect(await snoozeCore(ctx, HOST, "sd-1", null)).toEqual({ snoozed_until: null, parked_on: null, park_note: null });
     expect(tables.decision_inbox[0].snoozed_until).toBeUndefined();
     expect((await pendingQueueDecisions(ctx, HOST)).length).toBe(1);
     const rows = await decisionRowsForViewer(ctx, HOST, await listForUserCore(ctx, HOST, NOW, true), () => true);
@@ -62,7 +62,7 @@ describe("snoozing a decision", () => {
   test("only someone it waits on can snooze it, and only while it is open", async () => {
     const { ctx, tables } = snoozable();
     await askApproach(ctx);
-    const refused = { error: "Only an open decision in your queue can be snoozed" };
+    const refused = { error: "Only an open decision in your queue can be parked" };
     expect(await snoozeCore(ctx, "users_nobody" as any, "sd-1", Date.now() + DAY)).toEqual(refused);
     tables.session_decisions[0].status = "answered";
     expect(await snoozeCore(ctx, HOST, "sd-1", Date.now() + DAY)).toEqual(refused);

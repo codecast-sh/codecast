@@ -43,6 +43,7 @@ import { peekOsPermissions, permissionHint, refreshOsPermissions } from "../osPe
 import { isDesktop } from "../desktop";
 import { readJoinPrefs } from "./joinPrefs";
 import { recorderMime } from "./walkieMessage";
+import { holdReloadsWhile, liveCallChanged } from "./liveCall";
 
 const api = _api as any;
 
@@ -128,11 +129,16 @@ function publish() {
   ) {
     return;
   }
+  const wasLive = snapshot.phase !== "idle";
   snapshot = next;
   for (const cb of subscribers) cb();
+  if (wasLive !== (next.phase !== "idle")) liveCallChanged();
 }
 
 engine.subscribe(publish);
+
+// A recording is a live call: no reload or restart may cut it off.
+holdReloadsWhile(() => snapshot.phase !== "idle");
 
 export function bindRecorder(client: ConvexHandle): void {
   convex = client;

@@ -29,6 +29,7 @@ export const PUSH_TYPE_LABELS: Record<string, [string, string]> = {
   permission_request: ["permission request", "permission requests"],
   session_error: ["session error", "session errors"],
   session_assigned: ["session ownership update", "session ownership updates"],
+  priority_passed: ["priority passed to you", "priorities passed to you"],
   task_completed: ["task completed", "tasks completed"],
   task_failed: ["task failed", "tasks failed"],
   task_unblocked: ["task unblocked", "tasks unblocked"],

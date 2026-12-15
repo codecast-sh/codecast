@@ -217,3 +217,15 @@ test("asks again when the slot opens because another window failed to seat Scrib
   expect(invite).toHaveBeenCalledTimes(3);
   await act(() => root.unmount());
 });
+
+// Every window that can hold a seat asks. On the desktop the call lives in the
+// call panel window (the voice host, or the panel a call was handed to); the
+// main window only mirrors it, so its store never reads connected. Without the
+// panel mounting the rule, desktop huddles transcribed but never got Scribe or
+// a board (cl-279, cl-281).
+test("the main app and the desktop call panel both mount the rule", async () => {
+  const { readFileSync } = await import("node:fs");
+  const read = (f: string) => readFileSync(`${import.meta.dir}/../../../${f}`, "utf8");
+  expect(read("components/calls/CallSyncEffects.tsx")).toContain("<HuddleAutoScribe />");
+  expect(read("app/call-panel/page.tsx")).toContain("<HuddleAutoScribe />");
+});

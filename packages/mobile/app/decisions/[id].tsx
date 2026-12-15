@@ -21,9 +21,11 @@ import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import type { AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 import { AnswerButton, AnswerControls, appAnswerLook } from '@/components/decisions/AnswerControls';
 import { decisionAnswerLabel } from '@codecast/shared/contracts';
-import { snoozeSheetItems } from '@/lib/snoozePick';
+import { snoozeChoices } from '@codecast/shared/contracts/snooze';
+import { isParkedDecision, type ParkedOn } from '@codecast/shared/contracts/decisionPark';
+import { parkedOnOf, useParkCandidates } from '@codecast/web/hooks/useParkCandidates';
+import { appPickDate } from '@/lib/popups';
 import { wakesLabel } from '@codecast/web/lib/priorities';
-import { showActionSheet } from '@/lib/popups';
 import { CHECKING_LABEL, CHECKING_NEXT, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
 
 import { DecisionThread } from '@/components/decisions/DecisionThread';
@@ -62,7 +64,7 @@ export default function DecisionScreen() {
   const decisionId = item?.decisionId ?? row?._id ?? id ?? '';
 
   const [draft, patchDraft] = useDecisionDraft<AnswerDraft>(decisionId);
-  const [handoff, setHandoff] = useState<'pass' | 'escalate' | null>(null);
+  const [handoff, setHandoff] = useState<'pass' | 'escalate' | 'park' | null>(null);
   const snoozeDecision = useInboxStore((s) => s.snoozeDecision);
   const look = appAnswerLook(Theme);
 
@@ -141,6 +143,7 @@ export default function DecisionScreen() {
           <QueueChip item={item} now={now} />
           <Text style={styles.question} selectable>{item.question}</Text>
           {row ? <HandoffNote row={row} /> : null}
+          {row ? <ParkNote row={row} now={now} /> : null}
           {askingSessionLine(item) ? (
             <TouchableOpacity onPress={() => router.push(`/session/${item.conversationId}`)} hitSlop={8}>
               <Text style={styles.session} numberOfLines={1}>{askingSessionLine(item)} ›</Text>
@@ -182,14 +185,14 @@ export default function DecisionScreen() {
             <TouchableOpacity onPress={() => answer({ dismiss: true })} hitSlop={8}>
               <Text style={styles.footerText}>Dismiss</Text>
             </TouchableOpacity>
-            {/* Out of the queue for a while (the choices everything that snoozes offers); a snoozed one says when it wakes. */}
-            {row?.snoozed_until ? (
+            {/* Out of the queue until a time or until a task, plan or decision finishes, with a note; a parked one brings back. */}
+            {row && isParkedDecision(row) ? (
               <TouchableOpacity onPress={() => snoozeDecision(decisionId, null)} hitSlop={8}>
-                <Text style={styles.footerText}>{wakesLabel(row.snoozed_until, now)} · Wake now</Text>
+                <Text style={styles.footerText}>Unpark</Text>
               </TouchableOpacity>
             ) : row?.in_queue ? (
-              <TouchableOpacity onPress={() => showActionSheet('Snooze for', snoozeSheetItems(Date.now(), (until) => { snoozeDecision(decisionId, until); goNext(); }))} hitSlop={8}>
-                <Text style={styles.footerText}>Snooze</Text>
+              <TouchableOpacity onPress={() => setHandoff(handoff === 'park' ? null : 'park')} hitSlop={8}>
+                <Text style={[styles.footerText, handoff === 'park' && { color: Theme.text }]}>Park</Text>
               </TouchableOpacity>
             ) : null}
             {/* A priority card stays with its person: no Pass or Escalate (THE RULE on isPriorityCard). */}
@@ -209,11 +212,85 @@ export default function DecisionScreen() {
               </TouchableOpacity>
             ) : null}
           </View>
-          {handoff ? <HandoffPanel key={handoff} mode={handoff} decisionId={decisionId} holderKey={row?.holder_key} onDone={goNext} /> : null}
+          {handoff === 'park' ? <ParkPanel decisionId={decisionId} onDone={() => { setHandoff(null); goNext(); }} /> : handoff ? <HandoffPanel key={handoff} mode={handoff} decisionId={decisionId} holderKey={row?.holder_key} onDone={goNext} /> : null}
           <DecisionThread decisionId={decisionId} conversationId={item?.conversationId ?? row?.conversation_id} />
         </ScrollView>
       </KeyboardAvoidingView>
     </>
+  );
+}
+
+// A park's wait and note: what it waits on while parked, and the note once it came back.
+function ParkNote({ row, now }: { row: SessionDecisionItem; now: number }) {
+  const Theme = useTheme();
+  const parked = isParkedDecision(row);
+  if (row.status !== 'pending' || (!parked && !row.park_note)) return null;
+  const on = row.parked_on;
+  const label = !parked ? 'Back from parking' : on ? `Parked until ${on.ref} finishes` : `Parked · ${wakesLabel(row.snoozed_until!, now)}`;
+  return (
+    <View style={[styles.handoffNote, { borderColor: parked ? Theme.yellow : Theme.borderLight }]}>
+      <Text style={[styles.handoffLabel, { color: parked ? Theme.yellow : Theme.textMuted }]}>{label}</Text>
+      {on && parked && on.title ? <Text style={styles.muted} numberOfLines={1}>{on.title}</Text> : null}
+      {row.park_note ? <Text style={styles.context} selectable>{row.park_note}</Text> : null}
+    </View>
+  );
+}
+
+// Park: a note on what it waits for, then a time, a picked day, or a task, plan or decision to wait on.
+function ParkPanel({ decisionId, onDone }: { decisionId: string; onDone: () => void }) {
+  const Theme = useTheme();
+  const [note, setNote] = useState('');
+  const [query, setQuery] = useState<string | null>(null);
+  const snoozeDecision = useInboxStore((s) => s.snoozeDecision);
+  const found = useParkCandidates(query ?? '', decisionId);
+  const park = (until: number | null, on?: ParkedOn) => {
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    snoozeDecision(decisionId, until, { ...(note.trim() ? { note } : {}), ...(on ? { on } : {}) });
+    onDone();
+  };
+  return (
+    <View style={styles.other}>
+      <TextInput
+        style={[styles.input, styles.otherInput]}
+        value={note}
+        onChangeText={setNote}
+        placeholder="Waiting for… (optional)"
+        placeholderTextColor={Theme.inputPlaceholder}
+        maxLength={200}
+      />
+      <View style={styles.people}>
+        {snoozeChoices(Date.now()).map((c) => (
+          <TouchableOpacity key={c.key} onPress={() => park(c.until)} style={styles.person}>
+            <Text style={styles.personText}>{c.label}</Text>
+          </TouchableOpacity>
+        ))}
+        <TouchableOpacity onPress={() => appPickDate('Park until', (until) => park(until))} style={styles.person}>
+          <Text style={styles.personText}>Pick date…</Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={() => setQuery(query === null ? '' : null)} style={[styles.person, query !== null && { borderColor: Theme.blue }]}>
+          <Text style={[styles.personText, query !== null && { color: Theme.blue }]}>Until done…</Text>
+        </TouchableOpacity>
+      </View>
+      {query !== null ? (
+        <>
+          <TextInput
+            style={styles.input}
+            value={query}
+            onChangeText={setQuery}
+            placeholder="ct-12, pl-3, sd-40 or words"
+            placeholderTextColor={Theme.inputPlaceholder}
+            autoFocus
+            autoCapitalize="none"
+          />
+          {found.map((c) => (
+            <TouchableOpacity key={c.ref} onPress={() => park(null, parkedOnOf(c))} style={styles.parkOn}>
+              <Text style={styles.muted}>{c.ref}</Text>
+              <Text style={styles.personText} numberOfLines={1}>{c.title}</Text>
+            </TouchableOpacity>
+          ))}
+        </>
+      ) : null}
+    </View>
   );
 }
 
@@ -316,5 +393,6 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   handoffLabel: { fontSize: 12, fontWeight: '600' },
   people: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm },
   person: { borderWidth: 1, borderColor: Theme.borderLight, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: 6 },
-  personText: { fontSize: 14, color: Theme.text },
+  personText: { fontSize: 14, color: Theme.text, flexShrink: 1 },
+  parkOn: { flexDirection: 'row', gap: Spacing.sm, alignItems: 'center', paddingVertical: 6 },
 }));

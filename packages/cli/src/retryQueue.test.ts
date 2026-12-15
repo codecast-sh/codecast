@@ -147,6 +147,8 @@ describe("RetryQueue", () => {
     ["transcript pass deadline", new IngestDeadlineExceeded("ingest transaction deadline").message],
     ["Convex concurrency cap", '{"code":"TooManyConcurrentRequests","message":"Too many concurrent requests. Your backend is limited to 64 concurrent mutations."}'],
     ["Convex queue expiry", '{"code":"ExpiredInQueue","message":"Too many concurrent requests in a short period of time."}'],
+    ["Convex queue expiry, as a CLI route relays it", "Too many concurrent requests in a short period of time. Spread out your requests out over time or throttle them to avoid errors."],
+    ["Convex OCC contention, as a CLI route relays it", 'Documents read from or written to the "rate_limits" table changed while this mutation was being run and on every subsequent retry.'],
     ["Convex OCC contention", '{"code":"OptimisticConcurrencyControlFailure","message":"Documents read from or written to the \\"rate_limits\\" table changed"}'],
     ["fetch abort timeout", "The operation timed out."],
   ])("never drops an op refused for load (%s)", async (_label, error) => {

@@ -309,6 +309,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
     .option("--checkout", "The change is everything uncommitted in this shared checkout, a commit per session that wrote it (as cast ship checkout plans a pass); each finding goes to the sessions that wrote the files it names")
     .option("--title <text>", "Title for the task the run binds to, when one is made")
     .option("--only <paths>", "With a session's edits: only these files belong to the change (comma-separated paths or globs)")
+    .option("--hold <groups>", "With --checkout: these groups of the pass stay uncommitted in the checkout (comma-separated, as cast ship checkout --dry-run names them: s:jx7abc1, unattributed)")
     .option("--foreground", "Run here and wait, rather than handing the run to this machine's daemon")
     .option("--device <name>", "Run the whole flow on this machine of yours (id, label or hostname), in its checkout of this repository; \"here\" keeps it on this one. Default: cast config flow.device")
     .option("--dry-run", "Say what would run on what, and start nothing")
@@ -316,7 +317,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
     .option("--library", "Run the library's flow of that name even though the repo's default branch has its own")
     .option("--json", "Print {run_id, task, branch, worktree, files} as JSON")
     .option("--no-subject", "With --task, --branch, --pr or --checkout: no session is the run's subject, so none hears its stages or is asked at its gates")
-    .action(async (named: string | undefined, opts: { task?: string; session?: string | boolean; branch?: string; pr?: string; checkout?: boolean; title?: string; only?: string; foreground?: boolean; device?: string; dryRun?: boolean; json?: boolean; team?: string; library?: boolean; subject: boolean }) => {
+    .action(async (named: string | undefined, opts: { task?: string; session?: string | boolean; branch?: string; pr?: string; checkout?: boolean; hold?: string; title?: string; only?: string; foreground?: boolean; device?: string; dryRun?: boolean; json?: boolean; team?: string; library?: boolean; subject: boolean }) => {
       // Who asked, read before anything else: this session's own agent, false when a subagent runs this or
       // --no-subject says nobody did (ct-101911).
       const asker = opts.subject ? await deps.subjectSession() : false;
@@ -332,6 +333,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         console.error("--checkout runs the whole checkout's change: it takes no --session, --branch, --pr or --only");
         process.exit(1);
       }
+      if (opts.hold && !opts.checkout) { console.error("--hold names groups of the checkout's pass: it goes with --checkout"); process.exit(1); }
       if (!opts.subject && opts.session !== undefined) { console.error("--no-subject runs a named change with no session: a session's own edits (--session) always have that session as subject"); process.exit(1); }
       const only = opts.only ? opts.only.split(",").map((s) => s.trim()).filter(Boolean) : null;
       const cwd = deps.realCwd();
@@ -412,7 +414,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       for (const e of preview?.unmatched ?? []) console.error(`  --only ${e} names no file this session changed, so nothing of it is in the change`);
       // The checkout's change is planned first too: a checkout with nothing that can ship stops before anything is made.
       const roster = inboxRosterVia((route, body) => deps.cliPost(route, body));
-      const pass = opts.checkout ? await previewCheckoutChange(top, { roster }).catch((err) => { console.error(err.message); process.exit(1); }) : null;
+      const pass = opts.checkout ? await previewCheckoutChange(top, { roster, hold: opts.hold }).catch((err) => { console.error(err.message); process.exit(1); }) : null;
       if (pass && !pass.groups.length) { console.error(new NoCheckoutChange(top, pass.held).message); process.exit(1); }
       // A change upstream already holds has nothing to land: nothing is made for it.
       const landed = preview?.landed ?? pass?.landed;
@@ -513,7 +515,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         const { freezeCheckoutChange } = await import("./workflow/flowChange.js");
         try {
           // The session that ran this hears the findings that name none of the change's files.
-          change = { ...(await freezeCheckoutChange(top, { branch: `codecast/${worktree}`, worktree, title: changeTitle, roster, fetched: true })), ...(await callingSubject(deps, typeof opts.session === "string" ? opts.session : asker, task)) };
+          change = { ...(await freezeCheckoutChange(top, { branch: `codecast/${worktree}`, worktree, title: changeTitle, roster, fetched: true, hold: opts.hold })), ...(await callingSubject(deps, typeof opts.session === "string" ? opts.session : asker, task)) };
         } catch (err) {
           console.error(err instanceof Error ? err.message : String(err));
           process.exit(1);

@@ -2221,7 +2221,7 @@ export class SyncService {
     }
   }
 
-  async getProjectInfo(conversationId: string): Promise<{ project_path: string | null; git_root: string | null; git_remote_url: string | null; effort: string | null; cc_account: string | null; execution_protocol_state: string | null } | null> {
+  async getProjectInfo(conversationId: string): Promise<{ project_path: string | null; git_root: string | null; git_remote_url: string | null; effort: string | null; cc_account: string | null; cc_account_auto?: boolean; execution_protocol_state: string | null } | null> {
     try {
       return await this.guarded(async () => {
         const result = await this.client.query("conversations:getProjectInfo" as any, {
@@ -2235,6 +2235,7 @@ export class SyncService {
           git_remote_url: result.git_remote_url ?? null,
           effort: result.effort ?? null,
           cc_account: result.cc_account ?? null,
+          ...(result.cc_account_auto === true ? { cc_account_auto: true } : {}),
           execution_protocol_state: result.execution_protocol_state ?? null,
         };
       });
@@ -2507,7 +2508,7 @@ export class SyncService {
    * continue on — then the server rewrites the row and answers with the
    * corrected pin. Falls back to the raw row read when the call fails, so an
    * old server or a blip never blocks a resume. */
-  async pinForResume(conversationId: string): Promise<{ cc_account: string | null } | null> {
+  async pinForResume(conversationId: string): Promise<{ cc_account: string | null; cc_account_auto?: boolean } | null> {
     if (!this.apiToken) return null;
     try {
       const res = await this.mutate("accountSwitch:pinForResume" as any, {
@@ -2515,7 +2516,11 @@ export class SyncService {
         device_id: deviceId(),
         api_token: this.apiToken,
       });
-      return res && typeof res === "object" ? { cc_account: (res as any).cc_account ?? null } : null;
+      // `cc_account_auto`: the machine chose this pin, so a launch may move off
+      // it when its account is spent (chooseLaunchAccount). An old server omits it.
+      return res && typeof res === "object"
+        ? { cc_account: (res as any).cc_account ?? null, ...((res as any).cc_account_auto === true ? { cc_account_auto: true } : {}) }
+        : null;
     } catch {
       return null;
     }

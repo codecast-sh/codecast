@@ -1,7 +1,7 @@
 import { stationName } from "./flowContext";
 import { flowName } from "@codecast/shared/contracts/flowPool";
 import type { DecisionDetailItem, SessionDecisionItem } from "../store/inboxStore";
-import { inViewerQueue } from "./decisionQueue";
+import { inViewerQueue, isParkedDecision } from "./decisionQueue";
 
 // The route of a decision's document page: its short id when it has one.
 export function decisionHref(d: Pick<SessionDecisionItem, "_id" | "short_id">): string {
@@ -72,10 +72,10 @@ export function waitsOnViewer(d: Pick<SessionDecisionItem, "in_queue" | "asked_u
 
 /** What a pending decision's wait means for the person, in plain words: the consequence, never the mechanism. One held
  *  by someone else (passed, escalated, shared out) waits on them; a silent card was asked by codecast, not an agent. */
-export function decisionWaitLabel(d: Pick<SessionDecisionItem, "status" | "blocking" | "silent" | "in_queue" | "asked_user_ids" | "asker_ended" | "snoozed_until">, viewerId?: string): string {
+export function decisionWaitLabel(d: Pick<SessionDecisionItem, "status" | "blocking" | "silent" | "in_queue" | "asked_user_ids" | "asker_ended" | "snoozed_until" | "parked_on">, viewerId?: string): string {
   if (d.status !== "pending") return d.status;
-  // The viewer set it aside: their Snooze control beside this says when it wakes.
-  if (d.snoozed_until) return "Snoozed";
+  // The viewer parked it: their Park control beside this says until when or on what.
+  if (isParkedDecision(d)) return "Parked";
   if (!waitsOnViewer(d, viewerId)) return "Waiting on a teammate";
   if (d.blocking) return "Waiting on you";
   return d.silent ? "Asked of you" : "The agent went ahead; you can change course";

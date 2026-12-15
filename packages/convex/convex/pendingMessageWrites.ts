@@ -1,12 +1,12 @@
 import type { Id } from "./_generated/dataModel";
 import { byQueueOrder, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
-import { nameUntitledSession } from "./lib/provisionalTitle";
+import { nameUntitledSession, titleWaitingSession } from "./lib/provisionalTitle";
 import { internal } from "./_generated/api";
 import { isHostedAgentType } from "@codecast/shared/contracts";
 import type { WakeCause } from "@codecast/shared/contracts/assistant";
 import { isConversationSafetyBlocked } from "./conversationSafety";
 
-type DbCtx = { db: any };
+type DbCtx = { db: any; scheduler?: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> } };
 
 /** A row queued for a conversation no device owns yet (schema pending_messages.target_device_id). */
 export const UNOWNED_TARGET_DEVICE = "none";
@@ -204,6 +204,8 @@ export async function insertEnqueuedPendingMessage(
   // session, a fire-and-forget start) name it until the titler runs. It reuses
   // the row the insert read, so a batch of sends (a takeover) reads nothing more.
   if (!fields.held) await nameUntitledSession(ctx, conversation, fields.content);
+  // A first message held while its session waits to start names it now.
+  if (!fields.held) await titleWaitingSession(ctx, conversation);
   return id;
 }
 

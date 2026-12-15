@@ -9,7 +9,9 @@
 // row's ⋯ leads with Open page. Menus mount their Radix roots only when first used.
 import { cloneElement, createContext, useContext, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactElement, type ReactNode, type Ref } from "react";
 import { toast } from "sonner";
-import { ArrowUpLeft, Check, Clock, ExternalLink, EyeOff, Link as LinkIcon, MoreHorizontal, Share2, SquarePen, X } from "lucide-react";
+import { ArrowUpLeft, Check, Clock, ExternalLink, EyeOff, Forward, Link as LinkIcon, MoreHorizontal, Share2, SquarePen, X } from "lucide-react";
+import { usePriorityTakers } from "../../hooks/usePriorityTakers";
+import { AuthorAvatar } from "../entityDisplay";
 import Link from "next/link";
 import { ShortcutTooltip } from "../ShortcutTooltip";
 import { SessionStatusMark } from "../inbox/SessionStatusMark";
@@ -20,7 +22,7 @@ import {
 } from "../ui/dropdown-menu";
 import { SwitchReview, type SwitchLedger } from "../consequential/ConsequentialSwitch";
 import { usePriorities, usePriorityWrites } from "../../hooks/usePriorities";
-import { priorityHref, rankProvenance, type PriorityWrites } from "../../lib/priorities";
+import { priorityHref, rankProvenance, type PriorityTaker, type PriorityWrites } from "../../lib/priorities";
 import { snoozeChoices } from "@codecast/shared/contracts/snooze";
 import { PickDateItem, SnoozeDateForm } from "../SnoozeDateForm";
 import { itemsOf } from "../../lib/priorityList";
@@ -194,6 +196,62 @@ export function SnoozeButton({ onPick }: { onPick: (until: number) => void }) {
   );
 }
 
+/** A pass: who takes it, what goes with it and what stays, before it happens (only they can pass it back). */
+function passLedger(row: PriorityRow, to: PriorityTaker): SwitchLedger {
+  return {
+    name: "Pass priority",
+    subject: `${row.title} to ${to.name}`,
+    shift: null,
+    figures: [],
+    rows: [
+      { k: "Owner", v: to.name },
+      { k: "Moves", v: "Your sessions and open tasks on it" },
+      { k: "Stays", v: "Private sessions, others' work, finished tasks" },
+      ...(row.session_run ? [{ k: "Its session", v: "Stops, with its workers", tone: "warn" as const }] : []),
+      { k: "Undo", v: `Only ${to.name} can pass it back`, tone: "warn" },
+    ],
+    confirm: "Pass",
+    keep: "Cancel",
+  };
+}
+
+/** The teammates a pass can go to, as menu items (mounted with the open menu). */
+function PassItems({ row, onPick }: { row: PriorityRow; onPick: (to: PriorityTaker) => void }) {
+  const takers = usePriorityTakers(row);
+  if (!takers) return <DropdownMenuItem disabled data-pass-loading>Loading…</DropdownMenuItem>;
+  if (takers.length === 0) return <DropdownMenuItem disabled data-pass-empty>No teammates in its team</DropdownMenuItem>;
+  return (
+    <>
+      {takers.map((p) => (
+        <DropdownMenuItem key={p.id} data-pass-to={p.id} onSelect={() => onPick(p)}>
+          <span className="mr-2 flex size-4 shrink-0"><AuthorAvatar name={p.name} avatar={p.image} size="100%" /></span>
+          <span data-pass-name className={WRAP}>{p.name}</span>
+        </DropdownMenuItem>
+      ))}
+    </>
+  );
+}
+
+/** A team priority's owner may pass it, whatever its status but merged. */
+const passable = (row: PriorityRow) => row.mine && row.status !== "merged" && row.workspace.startsWith("team:");
+
+/** The hover Pass to…: a menu of the priority's teammates, then the review of what goes with it. */
+function PassButton({ row }: { row: PriorityRow }) {
+  const writes = usePriorityWrites();
+  const [to, setTo] = useState<PriorityTaker | null>(null);
+  return (
+    <span className="inline-flex" onClick={stop} onKeyDown={stop}>
+      <LazyMenu label="Pass to…" button={<button type="button" data-row-act="pass" aria-label="Pass to…" onClick={stop} className={cn(ROW_ACT, "data-[state=open]:bg-sol-bg-highlight data-[state=open]:text-sol-text")}><Forward className={ICON} /></button>}>
+        <DropdownMenuContent align="end" data-pass-menu className={cn(SUB_LIST, "min-w-[12rem]", TOUCH_ITEMS)} onClick={stop} onCloseAutoFocus={(e) => e.preventDefault()}>
+          <DropdownMenuLabel className="text-meta font-normal text-sol-text-dim">Pass to</DropdownMenuLabel>
+          <PassItems row={row} onPick={(p) => afterMenu(() => setTo(p))()} />
+        </DropdownMenuContent>
+      </LazyMenu>
+      {to && <SwitchReview ledger={passLedger(row, to)} onClose={() => setTo(null)} onConfirm={() => { writes.pass(row.short_id, to); setTo(null); }} />}
+    </span>
+  );
+}
+
 /**
  * The row's hover actions, in the session card's glyphs: an open priority
  * starts a new session under it, is marked done or closes;
@@ -211,6 +269,7 @@ export function PriorityRowActions({ row }: { row: PriorityRow }) {
     <span data-row-actions className="flex shrink-0 items-center [@media(hover:none)]:hidden [@media(pointer:coarse)]:hidden">
       {standing === "open" ? [
         <RowAct key="new-session" label="New session" act="new-session" icon={<SquarePen className={ICON} />} onClick={() => openPrioritySession(row)} />,
+        passable(row) ? <PassButton key="pass" row={row} /> : null,
         <RowAct key="mark-done" label="Mark done" act="mark-done" icon={<Check className={ICON} />} onClick={() => writes.markDone(id)} />,
         close,
       ] : [
@@ -253,6 +312,7 @@ export function PriorityMenu({ row, reveal, label, className, onRename, onShare,
 }) {
   const writes = usePriorityWrites();
   const [merging, setMerging] = useState<PriorityRow | null>(null);
+  const [passing, setPassing] = useState<PriorityTaker | null>(null);
   const why = row.status === "active" && row.rank != null ? rankProvenance(row) : null;
   return (
     <span className={cn("inline-flex", className)} onClick={stop} onKeyDown={stop}>
@@ -273,6 +333,14 @@ export function PriorityMenu({ row, reveal, label, className, onRename, onShare,
           )}
           {row.mine && onRename && <DropdownMenuItem data-act="rename" onSelect={afterMenu(onRename)} className="[@media(pointer:fine)]:hidden">Rename</DropdownMenuItem>}
           {row.mine && <OwnerPriorityItems row={row} onMerge={setMerging} />}
+          {passable(row) && (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger data-act="pass"><Forward className={ITEM_ICON} />Pass to…</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent {...SUB_PROPS} data-sub-list="pass" className={cn(SUB_LIST, TOUCH_ITEMS)} onClick={stop}>
+                <PassItems row={row} onPick={(p) => afterMenu(() => setPassing(p))()} />
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          )}
           <DropdownMenuItem data-act="copy-link" onSelect={() => copyLink(row.short_id)}><LinkIcon className={ITEM_ICON} />Copy link</DropdownMenuItem>
           {onShare && <DropdownMenuItem data-act="share" onSelect={afterMenu(onShare)}><Share2 className={ITEM_ICON} />Share…</DropdownMenuItem>}
         </DropdownMenuContent>
@@ -284,6 +352,7 @@ export function PriorityMenu({ row, reveal, label, className, onRename, onShare,
           onConfirm={() => { writes.merge(row.short_id, merging.short_id); setMerging(null); }}
         />
       )}
+      {passing && <SwitchReview ledger={passLedger(row, passing)} onClose={() => setPassing(null)} onConfirm={() => { writes.pass(row.short_id, passing); setPassing(null); }} />}
     </span>
   );
 }

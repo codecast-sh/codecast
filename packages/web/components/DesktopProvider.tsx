@@ -1,12 +1,14 @@
 import { inHuddle } from "../lib/calls/huddlePresence";
 import { withInboxView } from "../lib/inboxViewHistory";
-import { useRef, useState } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useRouter } from "next/navigation";
 import { useLocation } from "react-router";
 import { useMutation, useConvexAuth, useConvex } from "convex/react";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
-import { floorRequestDue, isBelowFloor } from "../lib/desktopFloor";
+import { armFloorRestart, floorRequestDue, isBelowFloor } from "../lib/desktopFloor";
+import { liveCallHere, subscribeLiveCall } from "../lib/calls/liveCall";
+import { whenInputQuiet } from "../lib/inputQuiet";
 import { updateCardState } from "../lib/desktopUpdateState";
 import { api } from "@codecast/convex/convex/_generated/api";
 import {
@@ -17,6 +19,8 @@ import {
   checkDesktopUpdate,
   onUpdateStatus,
   restartForUpdate,
+  getDesktopWindowRole,
+  subscribeWindowRole,
   checkForUpdate,
   hasInProcessUpdater,
   desktopShellVersion,
@@ -120,6 +124,10 @@ export function DesktopProvider() {
   }, [authLoading, isAuthenticated]);
   const floor = useQueryNoThrow(api.systemConfig.getMinDesktopVersion, shellVersion ? {} : "skip").data ?? null;
   const belowFloor = isBelowFloor(shellVersion, floor);
+  // A live call here, or in another of the app's windows (the shell's role).
+  const liveHere = useSyncExternalStore(subscribeLiveCall, liveCallHere, liveCallHere);
+  const role = useSyncExternalStore(subscribeWindowRole, getDesktopWindowRole, getDesktopWindowRole);
+  const liveAnywhere = liveHere || role.anyLive;
 
   const startUpdate = () => {
     setStalled(false);
@@ -437,7 +445,7 @@ export function DesktopProvider() {
     // reporting them told the shell the float was showing the main window's
     // channel, so a banner for that channel landed in the float.
     if (isDetachedTabWindow() || isSatelliteWindow() || st.tabs.length === 0 || !st.activeTabId) {
-      reportDesktopWindowState({ active: withSession(live), open: [], inCall: inHuddle(st, walkie) });
+      reportDesktopWindowState({ active: withSession(live), open: [], inCall: inHuddle(st, walkie), live: liveCallHere() });
       return;
     }
     const open = st.tabs.map((t) => ({
@@ -449,8 +457,9 @@ export function DesktopProvider() {
       active: activeTab?.path ?? withSession(live),
       open,
       inCall: inHuddle(st, walkie),
+      live: liveCallHere(),
     });
-  }, [surfaceSig, location.pathname, location.search]);
+  }, [surfaceSig, location.pathname, location.search, liveHere]);
 
   // Desktop update detection: compare the running app version against the latest
   // published version (same-origin /api/desktop/latest). Poll on mount, on window
@@ -492,8 +501,13 @@ export function DesktopProvider() {
   // daemon path quits and relaunches the app to apply, so the relaunched
   // window must not ask again at once — a swap that keeps failing would
   // otherwise restart the app on every boot.
+  //
+  // Never during a live call, in this window or any other (cl-137, 2026-10-05:
+  // a desktop release raised the floor and restarted three people out of their
+  // huddle). The ask waits for the call to end; liveAnywhere is a dep, so the
+  // effect runs again the moment it does.
   useWatchEffect(() => {
-    if (!belowFloor || !isAuthenticated || !shellVersion) return;
+    if (!belowFloor || !isAuthenticated || !shellVersion || liveAnywhere) return;
     const key = `codecast:floor-update-requested:${shellVersion}`;
     let last: number | null = null;
     try {
@@ -505,12 +519,21 @@ export function DesktopProvider() {
       window.localStorage.setItem(key, String(Date.now()));
     } catch {}
     startUpdate();
-  }, [belowFloor, isAuthenticated, shellVersion]);
+  }, [belowFloor, isAuthenticated, shellVersion, liveAnywhere]);
 
-  // Below the floor, a staged update installs without waiting for a click.
+  // Below the floor, a staged update installs without waiting for a click:
+  // once no call is live anywhere in the app, and at a pause in typing.
   useWatchEffect(() => {
-    if (belowFloor && ready) restartForUpdate();
-  }, [belowFloor, ready]);
+    const cancel = armFloorRestart({
+      belowFloor,
+      ready,
+      live: liveAnywhere,
+      stillLive: () => liveCallHere() || getDesktopWindowRole().anyLive,
+      restart: restartForUpdate,
+      whenQuiet: whenInputQuiet,
+    });
+    return cancel ?? undefined;
+  }, [belowFloor, ready, liveAnywhere]);
 
   // "Stalled" means NO SIGN OF PROGRESS for 90s — not merely "slow". The timer
   // re-arms on every reported percent, so a big download over a cold CDN edge

@@ -9,15 +9,13 @@ import { toast } from "sonner";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { serverErrorText } from "../lib/errorCause";
-import { listMeta, prioritySig, withLiveRanks, type PriorityListMeta, type PriorityRow, type PriorityWrites } from "../lib/priorities";
+import { listMeta, type PriorityListMeta, type PriorityWrites } from "../lib/priorities";
 import { priorityWrites } from "../lib/priorityWrites";
-import { livePlansSig, liveTasksSig } from "../lib/priorityLive";
-import { withHomeItems, type PriorityDetailRow } from "../lib/priorityDetail";
+import type { CallsWaiting } from "../lib/calls/followThrough";
 import { DEFAULT_GROUP_BY, type GroupBy } from "../lib/prioritySections";
 import {
   DEFAULT_FILTERS, DEFAULT_SORT, FILTER_PARAMS, filterParams, namesFilters, parseFilterParams, rememberedFilters, storedFilters, storedSort,
   type PriorityFilters, type PrioritySort,
-  isSleeping,
 } from "../lib/priorityFilters";
 import { useMountEffect } from "./useMountEffect";
 import { useWatchEffect } from "./useWatchEffect";
@@ -30,7 +28,10 @@ import { usePollPriorities } from "./usePriorityFeeds";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { useServerAuthSettled } from "./useServerAuthSettled";
 import { useNowWhen } from "./useCoarseNow";
-import { useActiveWorkspaceKey, useWorkspacesCollection } from "./useWorkspaceCollection";
+import { useActiveWorkspaceKey } from "./useWorkspaceCollection";
+
+// The collection's reader lives apart, so the phone can import it (usePriorityRows says why).
+export { useHeldWorkspaceKeys, usePriorities } from "./usePriorityRows";
 
 const api = _api as any;
 
@@ -56,44 +57,15 @@ export function usePriorityListMeta(): PriorityListMeta {
   return listMeta(data as PriorityListMeta | null | undefined);
 }
 
-const NO_READ_TO: Record<string, number> = {};
+const NO_WAITING: CallsWaiting = {};
 
-/** How far each named person's priorities pass has read in a workspace (priorities.passReadTo), by user id: the calls board marks a call still being allocated on their list. It only enriches the board. */
-export function usePassReadTo(workspace: string | null, userIds: string[]): Record<string, number> {
+/** Which people each named call of a workspace is still on its way to (priorities.callsWaiting): the calls board's "Allocating priorities". It only enriches the board. */
+export function useCallsWaiting(workspace: string | null, callIds: string[]): CallsWaiting {
   const settled = useServerAuthSettled();
-  const key = [...new Set(userIds)].sort().join(",");
-  const args = useMemo(() => (settled && workspace && key ? { workspace, user_ids: key.split(",") } : "skip"), [settled, workspace, key]);
-  const { data } = useQueryNoThrow(api.priorities.passReadTo, args, { remember: true });
-  return (data as Record<string, number> | null | undefined) ?? NO_READ_TO;
-}
-
-/** Every workspace the viewer holds: each of their teams, and their own. */
-export function useHeldWorkspaceKeys(): string[] {
-  const teams = useInboxStore((s) => (s.teams ?? []).map((t: any) => `team:${t._id}`).join("\n"));
-  const personal = useInboxStore((s) => (s.currentUser?._id ? `user:${s.currentUser._id}` : ""));
-  return useMemo(() => [...(teams ? teams.split("\n") : []), ...(personal ? [personal] : [])], [teams, personal]);
-}
-
-/** Which rows sleep at `now`: the clock below re-renders only when one wakes (or a snooze passes). */
-const sleepingSig = (rows: readonly PriorityRow[]) => (now: number) => rows.filter((r) => isSleeping(r, now)).map((r) => r.short_id).join(",");
-
-/**
- * Reader: the priorities in every workspace the viewer holds, waking on what a
- * row paints and on the store's rows of the tasks they link (lib/priorityLive,
- * so a task closed here moves its priority at once), the viewer's ranks read
- * live from their places. A sleeping priority holds no rank (lib/priorityFilters
- * isSleeping), so when its snooze passes the ranks are read again on the clock:
- * it is back in its place within half a minute, with no reload.
- */
-export function usePriorities(): PriorityRow[] {
-  const rows = useWorkspacesCollection<PriorityRow>("priorities", prioritySig, useHeldWorkspaceKeys());
-  const now = useNowWhen(sleepingSig(rows), 30_000);
-  const tasks = useInboxStore((s) => liveTasksSig(s.tasks as Record<string, any>));
-  const plans = useInboxStore((s) => livePlansSig(s.plans as Record<string, any>));
-  // A priority's items live on its detail while its page holds them (lib/priorities itemsHome): a per-window collection that changes only on a `show` push or a write.
-  const details = useInboxStore((s) => s.priorityDetails as Record<string, PriorityDetailRow> | undefined);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- the signatures stand in for the churny tasks and plans collections read through getState; `now` moves only when a row wakes
-  return useMemo(() => withLiveRanks(rows.map((r) => withHomeItems(r, details, useInboxStore.getState().tasks, useInboxStore.getState().plans as Record<string, any>))), [rows, tasks, plans, now, details]);
+  const key = [...new Set(callIds)].sort().join(",");
+  const args = useMemo(() => (settled && workspace && key ? { workspace, transcript_ids: key.split(",") } : "skip"), [settled, workspace, key]);
+  const { data } = useQueryNoThrow(api.priorities.callsWaiting, args, { remember: true });
+  return (data as CallsWaiting | null | undefined) ?? NO_WAITING;
 }
 
 /** The viewer's view of /priorities (components/priorities/PrioritiesToolbar): the grouping as stored, Compact, folded headings (lib/priorityGlance), and whether the Completed timeline shows and starts expanded. The workspaces turned off, the filters and the sort are the address's (usePriorityFiltersState). */

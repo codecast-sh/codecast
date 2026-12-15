@@ -11,6 +11,7 @@ import { serviceWorkerHooks } from "@platform/update-prompt";
 import { App } from "./App";
 import { useInboxStore } from "../store/inboxStore";
 import { inHuddle } from "../lib/calls/huddlePresence";
+import { holdReloadsWhile, liveCallChanged, liveCallHere } from "../lib/calls/liveCall";
 // Registers the session row entrance an undo of a hide plays (undo/onRevert).
 import "../store/undoActions";
 import { recordUndoOnlyWhereReachable } from "../hooks/useUndoUnreachable";
@@ -36,6 +37,12 @@ recordUndoOnlyWhereReachable();
 setupErrorToasts();
 // A stale hashed chunk (JS or CSS) whose preload fails outside a React
 // boundary: reload onto the current build rather than leaving a dead tab.
+// A connected huddle holds every reload and restart nobody asked for
+// (lib/calls/liveCall). Registered before anything can reload.
+holdReloadsWhile(() => inHuddle(useInboxStore.getState()));
+useInboxStore.subscribe((st, prev) => {
+  if (inHuddle(st) !== inHuddle(prev)) liveCallChanged();
+});
 installStaleChunkReload();
 // Stop compositing infinite animations while the desktop window is backgrounded.
 installIdleAnimationPause();
@@ -131,7 +138,7 @@ idle(() => {
         // for a release that asked for it or an update a day old.
         ...serviceWorkerHooks(() => {
           void import("../lib/updatePrompt").then((m) => m.noteUpdateWaiting()).catch(() => {});
-        }, { busy: () => inHuddle(useInboxStore.getState()), idle: !isDesktop() }),
+        }, { busy: liveCallHere, idle: !isDesktop() }),
       })
     )
     .catch(() => {});

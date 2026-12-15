@@ -1,5 +1,5 @@
 // `cast repo lease --repo <owner/name> [--holder <text>] [--team <name|id>]
-// [--run <id>] [--wait <dur>] [--strict] [--require] -- <cmd...>`: a command run under the repository's
+// [--run <id>] [--wait <dur>] [--token-file <path>] [--strict] [--require] -- <cmd...>`: a command run under the repository's
 // lease (repoLease.ts), so a merge made outside the Merge station (Union's
 // line.ts merge) takes its turn in the same line, across machines. It waits in
 // line, runs the command, and releases on the command's exit, or on
@@ -9,6 +9,11 @@
 // bounds the wait in line as the Merge station's own budget does (repoLease.ts
 // waitMs): past it the command leaves the line and exits as refused, so a
 // station that wraps a merge in it is never killed mid-merge by a long line.
+// --token-file keeps the place instead, as the Merge station keeps its own:
+// a wait that runs out leaves its token in the file, still in line, and the
+// next run given the file asks again in that place, so a station that runs
+// again goes on waiting where it was. The next run must ask within the
+// server's minute; any other ending leaves no file behind.
 // A workspace the server will not lease the repository to, or a server with
 // no lease, runs the command unleased with one warning, as the Merge station
 // merges; --require refuses instead.
@@ -19,7 +24,7 @@ import { apiPost, type PublishDeps } from "../castApi.js";
 import { loadWorkspaceRoster, matchTeam, unknownTeamMessage } from "../resolveWorkspace.js";
 import { commandGroup } from "../commandGroupLookup.js";
 import { spawn } from "../proc.js";
-import { holdRepoLease, leaseAccessRefused, leaseHolder, leaseRouteMissing, type LeasePost } from "./repoLease.js";
+import { LeaseLineWait, holdRepoLease, keepPlaceIn, leaseAccessRefused, leaseHolder, leaseRouteMissing, takeKeptPlace, type LeasePost } from "./repoLease.js";
 
 const SIGNALS = { SIGINT: 2, SIGTERM: 15 } as const;
 type Signal = keyof typeof SIGNALS;
@@ -33,7 +38,7 @@ export const LEASE_REFUSED_EXIT = 75;
  * `forwardInt`: pass a SIGINT on to the command. By default only without a terminal: the command runs in our process
  * group, and a Ctrl-C at the terminal reaches it already, so a second one would cut short its own handling of the first.
  */
-export async function runUnderLease(o: { post: LeasePost; repository: string; holder: string; cmd: string[]; log: (line: string) => void; teamId?: string; runId?: string; waitMs?: number; strict?: boolean; require?: boolean; forwardInt?: boolean; signals?: EventEmitter; pollMs?: number; renewMs?: number }): Promise<number> {
+export async function runUnderLease(o: { post: LeasePost; repository: string; holder: string; cmd: string[]; log: (line: string) => void; teamId?: string; runId?: string; waitMs?: number; tokenFile?: string; strict?: boolean; require?: boolean; forwardInt?: boolean; signals?: EventEmitter; pollMs?: number; renewMs?: number }): Promise<number> {
   const signals = o.signals ?? process;
   const forwardInt = o.forwardInt ?? !process.stdin.isTTY;
   const waiting = new AbortController();
@@ -52,9 +57,14 @@ export async function runUnderLease(o: { post: LeasePost; repository: string; ho
   for (const [sig, h] of handlers) signals.on(sig, h);
   const stopped = () => 128 + SIGNALS[run.stoppedBy!];
   try {
-    const lease = await holdRepoLease(o.post, { repository: o.repository, holder: o.holder, log: o.log, onLost, signal: waiting.signal, ...(o.teamId ? { teamId: o.teamId } : {}), ...(o.runId ? { runId: o.runId } : {}), ...(o.waitMs !== undefined ? { waitMs: o.waitMs } : {}), ...(o.pollMs ? { pollMs: o.pollMs } : {}), ...(o.renewMs ? { renewMs: o.renewMs } : {}) })
+    const kept = o.tokenFile ? takeKeptPlace(o.tokenFile) : undefined;
+    const lease = await holdRepoLease(o.post, { repository: o.repository, holder: o.holder, log: o.log, onLost, signal: waiting.signal, ...(o.teamId ? { teamId: o.teamId } : {}), ...(o.runId ? { runId: o.runId } : {}), ...(o.waitMs !== undefined ? { waitMs: o.waitMs } : {}), ...(o.tokenFile ? { keepPlace: true } : {}), ...(kept ? { token: kept } : {}), ...(o.pollMs ? { pollMs: o.pollMs } : {}), ...(o.renewMs ? { renewMs: o.renewMs } : {}) })
       .catch((err) => {
         if (run.stoppedBy) return null;
+        if (o.tokenFile && err instanceof LeaseLineWait) {
+          keepPlaceIn(o.tokenFile, err);
+          o.log(`still in line for the lease on ${o.repository}: the place is kept in ${o.tokenFile} for the next run`);
+        }
         // As the Merge station does: a workspace the server will not lease this repository to, or a server with no
         // lease, has no line to wait in, so the command runs without one (a caller that wraps every merge in it would
         // otherwise stop them all). --require keeps the refusal.
@@ -90,10 +100,11 @@ export function registerRepoCommand(program: Command, deps: PublishDeps): void {
     .option("--team <name|id>", "The team that takes it, when more than one of yours works on the repository")
     .option("--run <id>", "The flow run the command is a station of: its workspace takes the lease")
     .option("--wait <dur>", `How long to wait in line (90s, 20m, 1h30m): past it, leave the line and exit ${LEASE_REFUSED_EXIT} (default: as long as it takes)`)
+    .option("--token-file <path>", `Keep the place in line between runs: when --wait runs out, the token is written here and the place kept (exit ${LEASE_REFUSED_EXIT}), and the next run given the file asks again in that place if it asks within a minute; any other ending leaves no file`)
     .option("--strict", "End the command (SIGTERM) if the lease is lost while it runs")
     .option("--require", `Never run the command without the lease: a workspace refused it, or a server with none, exits ${LEASE_REFUSED_EXIT} too`)
     .argument("<cmd...>", "The command, after --")
-    .action(async (cmd: string[], opts: { repo: string; holder?: string; team?: string; run?: string; wait?: string; strict?: boolean; require?: boolean }) => {
+    .action(async (cmd: string[], opts: { repo: string; holder?: string; team?: string; run?: string; wait?: string; tokenFile?: string; strict?: boolean; require?: boolean }) => {
       const post: LeasePost = (p, body) => apiPost(deps, p, body, { exitOnError: false });
       let waitMs: number | undefined;
       if (opts.wait !== undefined) {
@@ -110,7 +121,7 @@ export function registerRepoCommand(program: Command, deps: PublishDeps): void {
           if (!hit) throw new Error(unknownTeamMessage(roster, opts.team));
           teamId = hit._id;
         }
-        process.exit(await runUnderLease({ post, repository: opts.repo, holder: leaseHolder(opts.holder ?? `\`${cmd.join(" ")}\``), cmd, log: (l) => console.error(l), teamId, runId: opts.run, waitMs, strict: !!opts.strict, require: !!opts.require }));
+        process.exit(await runUnderLease({ post, repository: opts.repo, holder: leaseHolder(opts.holder ?? `\`${cmd.join(" ")}\``), cmd, log: (l) => console.error(l), teamId, runId: opts.run, waitMs, ...(opts.tokenFile ? { tokenFile: opts.tokenFile } : {}), strict: !!opts.strict, require: !!opts.require }));
       } catch (err) {
         console.error(`could not take the lease on ${opts.repo}: ${err instanceof Error ? err.message : String(err)}`);
         process.exit(LEASE_REFUSED_EXIT);

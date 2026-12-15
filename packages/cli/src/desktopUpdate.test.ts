@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
-import { archiveRefusal, macosMeetsMinimum, shouldApplyWhileRunning, shouldAttemptDesktopUpdate, shouldRelaunch, stagingPaths, swapInBundle, waitForAppSwap, wantsReinstall } from "./desktopUpdate";
+import { appInLiveCall, archiveRefusal, holdForLiveCall, macosMeetsMinimum, shouldApplyWhileRunning, shouldAttemptDesktopUpdate, shouldRelaunch, stagingPaths, swapInBundle, waitForAppSwap, wantsReinstall } from "./desktopUpdate";
 
 // An update swapped in while the app was closed must leave it closed: the
 // updater once reopened an app a person had quit on purpose, and a silenced
@@ -200,5 +200,47 @@ describe("swapInBundle", () => {
     expect(fs.readFileSync(path.join(appPath, "Contents", "Info.plist"), "utf8")).toBe("new");
     expect(fs.readdirSync(dir).sort()).toEqual(["Codecast.app", "fresh.app"]);
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+// cl-137, 2026-10-05: a desktop release raised the floor mid-huddle and the
+// daemon's below-floor apply quit and relaunched the app for everyone in it.
+describe("holdForLiveCall", () => {
+  it("leaves a running app in a live call alone", () => {
+    expect(holdForLiveCall({ force: false, appRunning: true, inLiveCall: true })).toBe(true);
+  });
+  it("applies once the call has ended, or when the app is not running", () => {
+    expect(holdForLiveCall({ force: false, appRunning: true, inLiveCall: false })).toBe(false);
+    expect(holdForLiveCall({ force: false, appRunning: false, inLiveCall: true })).toBe(false);
+  });
+  it("a person's forced update goes ahead mid-call", () => {
+    expect(holdForLiveCall({ force: true, appRunning: true, inLiveCall: true })).toBe(false);
+  });
+});
+
+describe("appInLiveCall", () => {
+  const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), "live-call-"));
+  const write = (d: string, body: unknown) => fs.writeFileSync(path.join(d, "desktop-live-call.json"), JSON.stringify(body));
+
+  it("reads what the app wrote while its process lives", () => {
+    const d = dir();
+    write(d, { live: true, pid: 77, at: 1 });
+    expect(appInLiveCall(d, (pid) => pid === 77)).toBe(true);
+    write(d, { live: false, pid: 77, at: 2 });
+    expect(appInLiveCall(d, () => true)).toBe(false);
+  });
+  it("a file left by a dead app, an unreadable file or none at all is no call", () => {
+    const d = dir();
+    expect(appInLiveCall(d, () => true)).toBe(false);
+    write(d, { live: true, pid: 77, at: 1 });
+    expect(appInLiveCall(d, () => false)).toBe(false);
+    fs.writeFileSync(path.join(d, "desktop-live-call.json"), "{not json");
+    expect(appInLiveCall(d, () => true)).toBe(false);
+  });
+  it("reads the file the app's writer produces", async () => {
+    const { createLiveCallFile } = await import("../../electron/liveCallFile.js");
+    const d = dir();
+    createLiveCallFile({ dir: d, pid: process.pid })(true);
+    expect(appInLiveCall(d)).toBe(true);
   });
 });

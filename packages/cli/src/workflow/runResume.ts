@@ -75,14 +75,81 @@ export async function closeDeadRunPanes(tmux: (args: string[]) => Promise<string
   }
 }
 
-/** The pid driving `runId` on this machine, or null when no live process does. */
-export function liveRunnerPid(runId: string): number | null {
+/** A live runner's hold on a run here: its pid, when it took the run, and the attempt of the run it drives (runAttempt). */
+export type RunnerClaim = { pid: number; at: number; attempt?: number };
+
+/** The claim on `runId` on this machine, or null when no live process holds the run. */
+export function runnerClaim(runId: string): RunnerClaim | null {
   try {
-    const pid = Number(JSON.parse(fs.readFileSync(runnerPidFile(runId), "utf-8")).pid);
-    return isPidAlive(pid) ? pid : null;
+    const held = JSON.parse(fs.readFileSync(runnerPidFile(runId), "utf-8"));
+    const pid = Number(held.pid);
+    if (!isPidAlive(pid)) return null;
+    return { pid, at: Number(held.at) || 0, ...(typeof held.attempt === "number" ? { attempt: held.attempt } : {}) };
   } catch {
     return null;
   }
+}
+
+/** The pid driving `runId` on this machine, or null when no live process does. */
+export function liveRunnerPid(runId: string): number | null {
+  return runnerClaim(runId)?.pid ?? null;
+}
+
+/**
+ * Which attempt of its run a row is on: when the run was last sent off again as a new attempt (a stopped run resumed,
+ * workflow_runs.resumeRunAt), else when it was made. The server tells attempts apart the same way (orgLineMerge runAttempt).
+ */
+export function runAttempt(run: { visits_reset_at?: number | null; created_at?: number | null } | null | undefined): number | undefined {
+  return run?.visits_reset_at ?? run?.created_at ?? undefined;
+}
+
+/** How far a machine's clock may stand from the server's, for a claim that is judged by when it was taken. */
+export const CLAIM_CLOCK_SLACK_MS = 60_000;
+
+/**
+ * Whether a live runner holds the run for an attempt that is over. A cancel ends the run on the server while its runner
+ * may still be alive here, and the runner learns of it only at its next look (a station's command looks every 30 s, a
+ * hold never). A resume soon after starts a new attempt and turns the run back to running first, so that runner never
+ * sees the end, and it holds the run against the new attempt's own runner: ct-94073 and ct-97432 sat at Cleared for an
+ * hour behind runners still waiting in their earlier attempt's Ready to land (2026-12-15). A claim names its attempt;
+ * one written before claims did is judged by when it was taken.
+ */
+export function leftoverClaim(claim: RunnerClaim, attempt: number | undefined): boolean {
+  if (attempt === undefined) return false;
+  if (claim.attempt !== undefined) return claim.attempt < attempt;
+  return claim.at > 0 && claim.at < attempt - CLAIM_CLOCK_SLACK_MS;
+}
+
+/** The pid driving the attempt `runId` is on now here: null when no live process holds the run, or the one that does is left over from an attempt that ended. */
+export function currentRunnerPid(runId: string, attempt: number | undefined): number | null {
+  const claim = runnerClaim(runId);
+  return claim && !leftoverClaim(claim, attempt) ? claim.pid : null;
+}
+
+/**
+ * Stop this machine's runner on `runId`, if one is alive, and wait for it to exit. SIGTERM is the machine going away
+ * under the runner: it reports nothing and ends its stations' processes (runner.ts stopRunOnSignals). Returns the pid
+ * it stopped, or null when none held the run; throws when the runner did not exit.
+ */
+export async function stopRunner(runId: string, ref: string = runId, waitMs = 5_000): Promise<number | null> {
+  const pid = liveRunnerPid(runId);
+  if (!pid) return null;
+  try { process.kill(pid, "SIGTERM"); } catch { /* it went first */ }
+  for (const until = Date.now() + waitMs; liveRunnerPid(runId) && Date.now() < until;) await new Promise((r) => setTimeout(r, 100));
+  if (liveRunnerPid(runId)) throw new Error(`The runner on ${ref} (pid ${pid}) did not stop`);
+  return pid;
+}
+
+/**
+ * Clear the way on this machine for the attempt `runId` is on now (`attempt`, from the row as the server has it): a
+ * live runner driving that attempt keeps the run and is returned as `heldBy`, and one left over from an attempt that
+ * ended is stopped and returned as `stopped` (leftoverClaim). A leftover that would not stop still holds the run.
+ */
+export async function clearWayForAttempt(runId: string, attempt: number | undefined): Promise<{ heldBy?: number; stopped?: number }> {
+  const claim = runnerClaim(runId);
+  if (!claim) return {};
+  if (!leftoverClaim(claim, attempt)) return { heldBy: claim.pid };
+  return (await stopRunner(runId).then(() => true, () => false)) ? { stopped: claim.pid } : { heldBy: claim.pid };
 }
 
 /**
@@ -101,14 +168,16 @@ export function restartsForNewerFlow(run: { status: string; restart_at?: number 
  * Claim `runId` for this process: one runner per run, so a resume never
  * drives a run a live runner still holds. Returns the release, or the pid of
  * the live holder. A holder that died (SIGKILL, a reboot) leaves a pid file
- * naming no process, which the next claim takes over.
+ * naming no process, which the next claim takes over. The claim names the
+ * attempt this runner drives (runAttempt), so a daemon starting the run's
+ * next attempt can tell this runner is left over (leftoverClaim).
  */
-export function claimRun(runId: string): { release: () => void } | { heldBy: number } {
+export function claimRun(runId: string, attempt?: number): { release: () => void } | { heldBy: number } {
   const held = liveRunnerPid(runId);
   if (held && held !== process.pid) return { heldBy: held };
   const file = runnerPidFile(runId);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: Date.now() }), { mode: 0o600 });
+  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: Date.now(), ...(attempt !== undefined ? { attempt } : {}) }), { mode: 0o600 });
   const release = () => {
     process.removeListener("exit", release);
     try {

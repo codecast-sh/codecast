@@ -102,6 +102,11 @@ describe("cast decide ls formatting", () => {
     expect(text).not.toContain("→ 1.");
   });
 
+  it("says who parked an open decision, on what, and why, so an agent does not ask it again", () => {
+    const text = formatDecisionList([row({ parks: [{ by: "Ada", on: { kind: "task", ref: "ct-12", title: "Pricing experiment" }, note: "waiting for the pricing experiment" }] })]);
+    expect(text).toContain("parked by Ada until ct-12 finishes (Pricing experiment): waiting for the pricing experiment");
+  });
+
   it("marks the default of an open advisory decision", () => {
     const now = 1 + 5 * 60_000;
     const text = formatDecisionList([row({ blocking: false, default_option: 0 })], now);
