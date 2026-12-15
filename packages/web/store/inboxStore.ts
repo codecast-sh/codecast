@@ -14226,7 +14226,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
     msgs = dedupeReplayedMessages(msgs);
     if (msgs.length === 0) return;
     prunePendingEchoes(this, convId, msgs);
-    const existing = this.messages[convId] || [];
+    // Read the rows as plain objects: walking the draft array would wrap each
+    // of a long history's rows in a proxy, then copy every one of them back
+    // out for the cache write, on every push of a streaming reply.
+    const existing: Message[] = plain(this.messages[convId] || []);
     const tailLast = lastTimestamp ?? msgs[msgs.length - 1].timestamp;
     const incomingIds = new Set(msgs.map((m: Message) => m._id));
     const keep = existing.filter((m: Message) => m.timestamp <= anchorTs && !incomingIds.has(m._id));
@@ -14251,7 +14254,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
     // row to pick that up. Replaced only when it changed, so refs stay stable.
     const incomingById = new Map(msgs.map((m: Message) => [m._id, m]));
     let refreshed = false;
-    const existing = (this.messages[convId] || []).map((m: Message) => {
+    // Plain rows, as in applyTailMessages: no proxy per loaded row.
+    const existing = (plain(this.messages[convId] || []) as Message[]).map((m: Message) => {
       const next = incomingById.get(m._id);
       if (!next || !serverRowChanged(m, next)) return m;
       refreshed = true;
