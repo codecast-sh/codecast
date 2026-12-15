@@ -35,11 +35,12 @@ import {
   Hourglass,
   Link2,
   Lock,
+  Target,
   Users,
 } from "lucide-react";
 import { toast } from "sonner";
 import { isDimmed } from "@codecast/shared/contracts";
-import { CtxItem, CtxHeader, CtxMenuClose, CtxSeparator, CtxSub, CtxSubTrigger, CtxSubContent } from "../ui/context-menu";
+import { CtxItem, CtxHeader, CtxLabel, CtxMenuClose, CtxSeparator, CtxSub, CtxSubTrigger, CtxSubContent } from "../ui/context-menu";
 import { useMenuTarget } from "../../lib/hoverTarget";
 import { SessionAccountLine } from "../conversation/SessionAccountLabel";
 import {
@@ -72,6 +73,11 @@ import { canControlModel } from "../../lib/modelSwitch";
 import { isSessionKilled, isSessionSetAside } from "../../lib/sessionRetirement";
 import { KillSelection } from "../BulkMoveSessions";
 import { teamMembersOf } from "../../lib/activeTeam";
+import { priorityMoveTargets, type PriorityTargetGroup } from "../../lib/priorityMoveTargets";
+import { priorityWrites } from "../../lib/priorityWrites";
+import { priorityOfTask } from "../../lib/taskPriorityLink";
+import { activeWorkspaceKey, workspaceRefOf } from "../../lib/workspaceScope";
+import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 
 // Menu CONTENT per object type — the items every right-click surface renders
 // inside a <ContextMenu>. Verbs call the same store actions the command
@@ -126,6 +132,113 @@ function MoveToWorkspaceSubmenu({ session }: { session: InboxSession }) {
         ))}
       </CtxSubContent>
     </CtxSub>
+  );
+}
+
+const PRIORITY_WRITES = priorityWrites((message) => toast.error(message));
+
+/** The viewer's open priorities a session or task can move to (only `workspace`'s when given), active workspace first. One-shot, like the labels. */
+function priorityTargetsNow(workspace?: string): { groups: PriorityTargetGroup[]; rows: PriorityRow[] } {
+  const s = useInboxStore.getState();
+  const rows = Object.values(s.priorities ?? {}) as PriorityRow[];
+  const viewer = s.currentUser?._id ? String(s.currentUser._id) : null;
+  return { rows, groups: priorityMoveTargets(rows, activeWorkspaceKey(s.clientState.ui?.active_team_id, viewer), workspace) };
+}
+
+function workspaceLabel(workspace: string): string {
+  const ref = workspaceRefOf({ workspace });
+  if (ref?.kind !== "team") return "Personal";
+  return ((useInboxStore.getState().teams ?? []) as Array<{ _id?: string; name?: string }>).find((t) => t?._id === ref.id)?.name ?? "Team";
+}
+
+/** "Move to priority": the viewer's open priorities by rank, the one it is on checked; workspaces named only when there are several. */
+function MoveToPrioritySubmenu({
+  groups,
+  current,
+  onPick,
+  onRemove,
+}: {
+  groups: PriorityTargetGroup[];
+  /** The _id of the priority it is on. */
+  current?: string | null;
+  onPick: (shortId: string, title: string) => void;
+  onRemove?: () => void;
+}) {
+  if (groups.length === 0) return null;
+  return (
+    <CtxSub>
+      <CtxSubTrigger icon={Target}>Move to priority</CtxSubTrigger>
+      <CtxSubContent className="min-w-[220px] max-w-[340px]">
+        {groups.map((g) => (
+          <React.Fragment key={g.workspace}>
+            {groups.length > 1 && <CtxLabel>{workspaceLabel(g.workspace)}</CtxLabel>}
+            {g.targets.map((t) => (
+              <CtxItem
+                key={t.shortId}
+                leading={<span className="w-6 shrink-0 text-sol-text-dim tabular-nums">#{t.rank}</span>}
+                trailing={current === t.id ? <Check className="size-3.5 text-sol-cyan" /> : undefined}
+                onSelect={() => { if (current !== t.id) onPick(t.shortId, t.title); }}
+              >
+                <span className="truncate">{t.title}</span>
+              </CtxItem>
+            ))}
+          </React.Fragment>
+        ))}
+        {onRemove && (
+          <>
+            <CtxSeparator />
+            <CtxItem icon={X} onSelect={onRemove}>Not this priority</CtxItem>
+          </>
+        )}
+      </CtxSubContent>
+    </CtxSub>
+  );
+}
+
+/** A task's "Move to priority": the viewer's priorities in its workspace; a selection moves every task in it. */
+function TaskMoveToPriority({ tasks, label }: { tasks: TaskItem[]; label: string }) {
+  const workspace = (tasks[0] as any)?.workspace as string | undefined;
+  const { groups, rows } = React.useMemo(() => priorityTargetsNow(workspace), [workspace]);
+  // Each task's priority, when it is the viewer's: the one a move takes it off, and the one checked for a single task.
+  const fromOf = React.useMemo(() => {
+    const out = new Map<string, PriorityRow | null>();
+    for (const t of tasks) {
+      const p = priorityOfTask(rows, t as any);
+      out.set(t.short_id, p?.mine ? p : null);
+    }
+    return out;
+  }, [tasks, rows]);
+  if (!workspace || tasks.some((t) => (t as any).workspace !== workspace)) return null;
+  const single = tasks.length === 1 ? fromOf.get(tasks[0].short_id) : null;
+  return (
+    <MoveToPrioritySubmenu
+      groups={groups}
+      current={single ? String(single._id) : null}
+      onPick={(to, title) => {
+        for (const t of tasks) PRIORITY_WRITES.moveTask(t.short_id, fromOf.get(t.short_id)?.short_id ?? "", to);
+        toast.success(`${label} → ${title}`);
+      }}
+    />
+  );
+}
+
+/** A session's "Move to priority": any of the viewer's open priorities; "Not this priority" when it is on one of theirs. */
+function SessionMoveToPriority({ session }: { session: InboxSession }) {
+  const { groups, rows } = React.useMemo(() => priorityTargetsNow(), []);
+  const on = session.priority_id ? rows.find((r) => String(r._id) === String(session.priority_id) && r.mine) ?? null : null;
+  return (
+    <MoveToPrioritySubmenu
+      groups={groups}
+      current={on ? String(on._id) : null}
+      onPick={(to, title) => {
+        PRIORITY_WRITES.moveSession(session._id, on?.short_id ?? "", to);
+        toast.success(`Moved to ${title}`);
+      }}
+      onRemove={on ? () => {
+        PRIORITY_WRITES.sessionNotThis(session._id, on.short_id);
+        toast.success(`Took it off ${on.title}`);
+      } : undefined}
+    />
   );
 }
 
@@ -228,6 +341,7 @@ export function TaskMenuItems({
           toast.success(`${bulkLabel} priority → ${PRIORITY_OPTIONS.find((o) => o.key === key)?.label ?? key}`);
         }}
       />
+      <TaskMoveToPriority tasks={tasks} label={bulkLabel} />
       <CtxSub>
         <CtxSubTrigger icon={User}>Assign</CtxSubTrigger>
         <CtxSubContent className="min-w-[190px]">
@@ -583,6 +697,7 @@ export function SessionMenuItems({
       </CtxSub>
       {extra}
       <MoveToWorkspaceSubmenu session={session} />
+      <SessionMoveToPriority session={session} />
       {canControlModel(session.agent_type, session.session_id, session.model) && (
         <CtxItem icon={Cpu} onSelect={() => openPaletteMode([session], "session", "model")}>
           Change model &amp; effort…
