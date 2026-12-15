@@ -1854,10 +1854,13 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   undoPriorityDone: async (ctx, _userId, [shortId, prior]: [string, Record<string, unknown>]) =>
     ctx.runMutation!((api as any).priorities.undoDone, { short_id: shortId, prior }),
   mergePriority: async (ctx, _userId, [shortId, into]: [string, string]) => ctx.runMutation!((api as any).priorities.merge, { short_id: shortId, into }),
+  // [shortId, the teammate's user id]: the priority and what the viewer holds on it become theirs.
+  passPriority: async (ctx, _userId, [shortId, to]: [string, string]) => ctx.runMutation!((api as any).priorities.pass, { short_id: shortId, to }),
   // The second argument is the priority the web painted the session off; the mutation reads the session's own. The
   // fourth, a milestone key, is ignored: a running tab still sends it (pl-1199 follow-up: drop it once none does).
   movePrioritySession: async (ctx, _userId, [session, _from, shortId]: [string, string, string, string | null]) =>
     ctx.runMutation!((api as any).priorities.moveSession, { session, short_id: shortId }),
+  movePriorityTask: async (ctx, _userId, [task, _from, shortId]: [string, string, string]) => ctx.runMutation!((api as any).priorities.moveTask, { task, short_id: shortId }),
   prioritySessionNotThis: async (ctx, _userId, [session]: [string, string]) => ctx.runMutation!((api as any).priorities.sessionNotThis, { session }),
   // Must-deliver on the web (its outbox re-drives it until acknowledged): the client key stores it once.
   // Web sends [shortId, text, clientKey]; a tab from before pl-1199 sends a milestone key third and the client key fourth

@@ -30,10 +30,11 @@ import { historyFor } from "./priorityHistory";
 import { cursorState } from "./priorityPassInputs";
 import { prioritiesOn } from "./lib/priorityPassSchedule";
 import { doCreate, typedOrigin } from "./priorityCreate";
+import { doPass, takersOf, type PriorityTakers } from "./priorityHandoff";
 import { createWorkContext } from "./data";
 import { fromCallWorkspace } from "./callReads";
 import { passTiming } from "./priorityPassSweep";
-import { doArchive, doCorrect, doCorrectionDelete, doMerge, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doSnooze, doUndoPriorityDone } from "./priorityWrite";
+import { doArchive, doCorrect, doCorrectionDelete, doMerge, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doSnooze, doTaskMove, doUndoPriorityDone } from "./priorityWrite";
 import { refsOf } from "./lib/priorityRefs";
 import { linkWork, unlinkWork } from "./lib/priorityLinks";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -206,10 +207,31 @@ export const merge = mutation({
   handler: async (ctx, args) => orThrow(await doMerge(ctx, await authed(ctx), args.short_id, args.into)),
 });
 
+/** Whom the viewer may pass one of their priorities to (priorityHandoff takersOf); the web reads it while its Pass to… is open. */
+export const takers = query({
+  args: { short_id: v.string() },
+  handler: async (ctx, args): Promise<PriorityTakers | null> => {
+    const viewer = await getAuthUserId(ctx);
+    return viewer ? takersOf(ctx, viewer, args.short_id) : null;
+  },
+});
+
+/** One of the viewer's priorities to a teammate (a user id), with the sessions and open tasks they hold on it (priorityHandoff doPass). */
+export const pass = mutation({
+  args: { short_id: v.string(), to: v.string() },
+  handler: async (ctx, args) => orThrow(await doPass(ctx, await authed(ctx), args.short_id, args.to)),
+});
+
 // `step_key` is ignored: a running web client still sends it (pl-1199 follow-up: drop the arg once none does).
 export const moveSession = mutation({
   args: { session: v.string(), short_id: v.string(), step_key: v.optional(v.string()) },
   handler: async (ctx, args) => orThrow(await doSessionMove(ctx, await authed(ctx), args.session, args.short_id)),
+});
+
+/** A task onto one of the viewer's priorities, and off their others (doTaskMove). */
+export const moveTask = mutation({
+  args: { task: v.string(), short_id: v.string() },
+  handler: async (ctx, args) => orThrow(await doTaskMove(ctx, await authed(ctx), args.task, args.short_id)),
 });
 
 export const sessionNotThis = mutation({
