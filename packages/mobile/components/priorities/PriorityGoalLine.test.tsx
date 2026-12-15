@@ -21,6 +21,17 @@ const palette = new Proxy({}, { get: (_t, k) => `color:${String(k)}` });
 mock.module('@/constants/Theme', () => ({ CHROME_FONT_CAP: 1.2, useTheme: () => palette, themedStyles: (build: (t: unknown) => unknown) => build(palette) }));
 mock.module('@/components/marks', () => ({ SessionStatusMark: host('SessionStatusMark') }));
 mock.module('@/components/marks/WebGlyph', () => ({ SvgGlyph: host('SvgGlyph') }));
+mock.module('@expo/vector-icons/Feather', () => ({ default: host('Feather') }));
+// The composer drafts Discuss writes, keyed by session: the store's getDraft/setDraft over a plain map.
+const drafts: Record<string, Record<string, any>> = {};
+/** The drafts written as kept ones (no `seed`), which the store syncs to every device. */
+const kept: Record<string, Record<string, any>> = {};
+mock.module('@codecast/web/store/inboxStore', () => ({
+  useInboxStore: { getState: () => ({
+    getDraft: (id: string) => drafts[id],
+    setDraft: (id: string, fields: Record<string, any>, opts?: { seed?: boolean }) => { drafts[id] = fields; if (!opts?.seed) kept[id] = fields; },
+  }) },
+}));
 
 let TestRenderer: typeof import('react-test-renderer');
 let lines: typeof import('./PriorityGoalLine');
@@ -102,5 +113,43 @@ describe("the priority screen's Open session", () => {
 
   test('is not there when no session runs it for the reader', () => {
     expect(render(<lines.OpenSessionButton />).toJSON()).toBeNull();
+  });
+});
+
+describe("the priority screen's Discuss with orchestrator", () => {
+  beforeEach(() => { for (const map of [drafts, kept]) for (const k of Object.keys(map)) delete map[k]; });
+
+  test('opens its session with the composer started on the goal, nothing sent, as display state no other device sees', () => {
+    const r = render(<lines.DiscussButton session={session('idle')} goal />);
+    const [button] = byId(r.root, 'priority-discuss');
+    expect(textOf(button)).toBe('Discuss with orchestrator');
+    press(button);
+    expect(drafts[SESSION]?.draft_message).toBe('About the goal: ');
+    expect(kept[SESSION]).toBeUndefined();
+    expect(pushed).toEqual([`/session/${SESSION}`]);
+  });
+
+  test('a second press, back without typing, adds nothing', () => {
+    const r = render(<lines.DiscussButton session={session('idle')} goal />);
+    press(byId(r.root, 'priority-discuss')[0]);
+    press(byId(r.root, 'priority-discuss')[0]);
+    expect(drafts[SESSION]?.draft_message).toBe('About the goal: ');
+  });
+
+  test('with no goal yet, starts on agreeing one, after the draft the session already held', () => {
+    drafts[SESSION] = { draft_message: 'half a thought' };
+    press(byId(render(<lines.DiscussButton session={session('idle')} goal={false} />).root, 'priority-discuss')[0]);
+    expect(drafts[SESSION]?.draft_message).toBe("half a thought\n\nLet's agree on a goal: ");
+  });
+
+  test('writes the draft to the session the tap opens, when a live verdict moved on from the row\'s own', () => {
+    press(byId(render(<lines.DiscussButton session={{ id: SESSION, mark: 'working', href: '/conversation/conv-next' } as any} goal />).root, 'priority-discuss')[0]);
+    expect(drafts['conv-next']?.draft_message).toBe('About the goal: ');
+    expect(drafts[SESSION]).toBeUndefined();
+    expect(pushed).toEqual(['/session/conv-next']);
+  });
+
+  test('is not there when no session runs it for the reader', () => {
+    expect(render(<lines.DiscussButton goal />).toJSON()).toBeNull();
   });
 });

@@ -11,7 +11,7 @@ import { featureCheck } from "./lib/priorityAccess";
 import { activeGroup } from "./lib/priorityGroup";
 import { priorityPositions } from "@codecast/shared/contracts/priorities";
 
-export type PriorityRankEntry = { _id: string; workspace: string; rank: number; short_id: string; title: string };
+export type PriorityRankEntry = { _id: string; workspace: string; rank: number; short_id: string; title: string; session_id?: string };
 
 /** Each of the viewer's active priorities with its rank among theirs in its workspace, in every held workspace with the feature on. */
 export const mine = query({
@@ -27,7 +27,7 @@ export const mine = query({
       const ranks = priorityPositions(group, (p) => String(p._id));
       for (const p of group) {
         const rank = ranks.get(String(p._id));
-        if (rank != null) out.push({ _id: String(p._id), workspace, rank, short_id: p.short_id, title: p.title });
+        if (rank != null) out.push({ _id: String(p._id), workspace, rank, short_id: p.short_id, title: p.title, ...(p.session_id ? { session_id: String(p.session_id) } : {}) });
       }
     }
     return out;
