@@ -27,7 +27,7 @@ import { workflowEdgeValidator, workflowNodeValidator, workflowSnapshotValidator
 import { cardReadFields } from "./lib/cardReaders";
 import { ccAccountsValidator, ccAutoSwitchStateValidator, ccLoginFlowValidator, ccMintFlowValidator } from "./ccAccountsShared";
 import { mcpLoginFlowValidator } from "./lib/mcpLoginFlow";
-import { cloudAgentBlocksValidator, cloudSessionSyncFields, deviceSettingsValidator, modelInventoryValidator } from "./deviceSettingsShared";
+import { claudeProfileInventoryValidator, cloudAgentBlocksValidator, cloudSessionSyncFields, deviceSettingsValidator, modelInventoryValidator } from "./deviceSettingsShared";
 import { metricValidator } from "./lib/metricSeries";
 import { callSpeakerValidator } from "./lib/callSpeakers";
 import { capabilityTables, teamKitTables } from "./capabilitiesSchema";
@@ -251,6 +251,12 @@ export default defineSchema({
     // CallKit even when the app is killed; sent DIRECTLY to APNs (the Expo push
     // service has no VoIP channel). Cleared when APNs reports it unregistered.
     voip_push_token: v.optional(v.string()),
+    // Handoff to Device (phoneHandoff.ts): the session this account's phone
+    // opens the next time it comes to the front, cleared once it does.
+    phone_handoff: v.optional(v.object({
+      conversation_id: v.id("conversations"),
+      at: v.number(),
+    })),
     notifications_enabled: v.optional(v.boolean()),
     // Opt-in: widen push presence from "active in Codecast" to "active anywhere
     // on this Mac". Off, only the web/Electron client reports presence, so
@@ -264,6 +270,9 @@ export default defineSchema({
     // session reads only the DMs it was brought into (chatAccess). Never
     // extends to an anchor or role session, which answer other people.
     sessions_read_dms: v.optional(v.boolean()),
+    // Opt-in: after a settle with new assistant text, a cheap model may file
+    // silent suggestions for asks buried under later turns. Absent is off.
+    ask_observer_enabled: v.optional(v.boolean()),
     // Codecast-owned default model per agent client (client id → shared-contract
     // option key, e.g. { claude: "fable" }). enqueueStartSession applies it when
     // a launch carries no explicit per-session model, so every managed session
@@ -287,6 +296,8 @@ export default defineSchema({
       // here — a preference key the row cannot hold is a mute that silently
       // never applies.
       session_assigned: v.optional(v.boolean()),
+      // An agent's `cast alert` to its session's owner. Absent reads as ON.
+      agent_notice: v.optional(v.boolean()),
       task_activity: v.optional(v.boolean()),
       doc_activity: v.optional(v.boolean()),
       plan_activity: v.optional(v.boolean()),
@@ -327,6 +338,10 @@ export default defineSchema({
       // you). Absent reads as the `mention` switch they used to ride
       // (shared decisionPushOn), so no backfill is needed.
       decision: v.optional(v.boolean()),
+      // A teammate's decision shared out to this person because they cover its
+      // project (decision_assigned). Absent reads as `decision`
+      // (shared decisionAreasPushOn).
+      decision_areas: v.optional(v.boolean()),
     })),
     // Cooldown stamp for the email digest — at most one digest per cooldown
     // window, and items created before this stamp are never re-emailed.
@@ -411,6 +426,12 @@ export default defineSchema({
     // Its own field, not a notification_preferences key: the phone rebuilds
     // that object by hand on every toggle.
     priority_focus: v.optional(priorityFocusValidator),
+    // Their priority-session migration is under way (prioritySessions startMigration): while set,
+    // each priority session's settled pin starts the next one; cleared when none is left.
+    priority_migration_at: v.optional(v.number()),
+    // The machine their priority sessions start on (prioritySessions setHost), a device_id. Naming it is the
+    // "by name" a reserved machine waits for; unset, the always-on pick chooses (alwaysOnHost).
+    priority_session_device_id: v.optional(v.string()),
     team_conversations_last_seen: v.optional(v.number()),
     cli_version: v.optional(v.string()),
     cli_platform: v.optional(v.string()),
@@ -1220,6 +1241,14 @@ export default defineSchema({
     // done) always outranks the classifier.
     settle_verdict: v.optional(v.string()),
     settle_verdict_at: v.optional(v.number()),
+    // Newest assistant text the opt-in ask observer has read. No new text, no pass.
+    ask_observer_last_text_at: v.optional(v.number()),
+    // When the last observer pass was claimed: the lease against a concurrent
+    // settle and the start of the minimum interval. A pass that paid for
+    // nothing clears it.
+    ask_observer_claimed_at: v.optional(v.number()),
+    // When the one trailing run for settles inside that interval fires.
+    ask_observer_trailing_at: v.optional(v.number()),
     // Distinct from inbox_pinned_at: this is the PUBLIC-profile pin. Setting it
     // is the consent act that makes a session world-visible (the mutation also
     // guarantees a share_token, so the card deep-links to the existing /share
@@ -3736,6 +3765,9 @@ export default defineSchema({
     // Launchable `provider/model` ids per dynamic client (opencode/pi) on this
     // machine — heartbeat-reported (hash-gated), drives the web model pickers.
     model_inventory: v.optional(modelInventoryValidator),
+    // Claude provider ids and their allowlisted model metadata on this machine.
+    // Optional and independently hash-gated; never credentials, URLs or paths.
+    claude_profiles: v.optional(claudeProfileInventoryValidator),
     // The cast version this device's daemon runs, and a newer release it could
     // update to (absent when none), for the device page. Heartbeat-written.
     cli_version: v.optional(v.string()),
@@ -4921,6 +4953,10 @@ export default defineSchema({
     unattended: v.optional(v.boolean()),
     token_hours: v.array(v.number()),
     spend_hours: v.array(v.number()),
+    // The part of spend_hours that priority sessions and the sessions nested
+    // under them spent (lib/prioritySessionRow.spendsForPrioritySession), the
+    // running count the priority-session spend cap reads (lib/prioritySpend).
+    priority_spend_hours: v.optional(v.array(v.number())),
     updated_at: v.number(),
   })
     .index("by_user_day", ["user_id", "day_start"])
@@ -5388,6 +5424,8 @@ export default defineSchema({
       // A deploy took off what the recipient's uncommitted push had put on its
       // target (deploys.noticeDroppedWork). Entity is the dropping deploy.
       v.literal("deploy_dropped_work"),
+      // A deploy that went out by itself (policy auto) failed, addressed to the person it ran as (deploys.onDeployStatus).
+      v.literal("auto_deploy_failed"),
       // Production is still paused and the recipient lifts it (deployPause.remindPauses), in working hours.
       v.literal("production_paused"),
       // The last blocker of a task assigned to the recipient cleared and no
@@ -5396,6 +5434,8 @@ export default defineSchema({
       // Someone outside a decision's people answered or dismissed it for
       // them (sessionDecisions.noticeAnsweredForPeople).
       v.literal("decision_answered_for_you"),
+      // A teammate passed the recipient one of their priorities (priorityHandoff.ts).
+      v.literal("priority_passed"),
       // A decision handed to the recipient with a note: passed by a teammate,
       // or escalated to them as the owner's manager or an admin (decisionHandoff.ts).
       v.literal("decision_passed"),
@@ -5418,7 +5458,10 @@ export default defineSchema({
       v.literal("metric_alert"),
       // A role's standing session failed over off a quiet host, or could not
       // (roleFailover.ts). Entity is the role: it opens the role's page.
-      v.literal("role_moved")
+      v.literal("role_moved"),
+      // An agent's own alert to the person who owns its session (`cast alert`,
+      // notificationRouter.agentNoticeCore). Entity is the session.
+      v.literal("agent_notice")
     ),
     actor_user_id: v.optional(v.id("users")),
     // Display identity for actors without an account (an anonymous artifact
@@ -5452,7 +5495,9 @@ export default defineSchema({
       // A metric watch by its short id: opens /ops/metrics/mw-N.
       v.literal("metric_watch"),
       // A deploy by its short id: opens /deploys?deploy=dp-N.
-      v.literal("deploy")
+      v.literal("deploy"),
+      // A priority by its short id: opens /priorities/pri-N.
+      v.literal("priority")
     )),
     entity_id: v.optional(v.string()),
     // The exact chat message a chat notification points at. entity_id names the
@@ -5468,6 +5513,9 @@ export default defineSchema({
     message: v.string(),
     read: v.boolean(),
     created_at: v.number(),
+    // Delivery state for an unread agent alert's idempotency and urgent upgrade.
+    // Optional so existing rows need no backfill; absent reads as not urgent.
+    time_sensitive: v.optional(v.boolean()),
     // A row that belongs in the list but must not interrupt: no desktop
     // banner, no push. The needs-input digest writes these while its window is
     // open, then one aggregate row carries the alert for all of them.
@@ -5803,7 +5851,15 @@ export default defineSchema({
     // (`cast decide cancel`): the facts changed and there is nothing left to decide. checking: written by a session
     // and not yet read by its independent readers (lib/cardReaders.ts); nobody is asked until both pass the current
     // version, when it becomes pending.
-    status: v.union(v.literal("pending"), v.literal("answered"), v.literal("dismissed"), v.literal("withdrawn"), v.literal("checking")),
+    status: v.union(v.literal("pending"), v.literal("answered"), v.literal("dismissed"), v.literal("withdrawn"), v.literal("checking"), v.literal("suggested")),
+    // An observer suggestion's own record. Suggested rows never enter the
+    // pending queue. Dismissed and resolved rows retain the ask's fingerprint.
+    observer: v.optional(v.object({
+      fingerprint: v.string(),
+      evidence: v.array(v.string()),
+      state: v.union(v.literal("open"), v.literal("dismissed"), v.literal("resolved")),
+      at: v.number(),
+    })),
     // The independent read: its versions, readers, verdicts and held delivery (lib/cardReaders.ts cardReadFields).
     ...cardReadFields,
     // Why it was withdrawn, when the withdrawing path knows (a problem closing takes its open questions with it).
@@ -5936,7 +5992,11 @@ export default defineSchema({
     .index("by_user_status_created", ["user_id", "status", "created_at"])
     .index("by_user_status_resolved", ["user_id", "status", "resolved_at"])
     // A team's Decisions page and its Flows' decisions: one team's rows, never the deployment's.
-    .index("by_team_status_created", ["team_id", "status", "created_at"]),
+    .index("by_team_status_created", ["team_id", "status", "created_at"])
+    // The owner's open observer suggestions. Closed states stay off the feed.
+    .index("by_user_observer_state", ["user_id", "observer.state"])
+    // One session's open suggestions, without its closed history.
+    .index("by_conversation_observer_state", ["conversation_id", "observer.state"]),
 
   // One row per person a decision is visible to (D2): the queue reads
   // (user, pending) here and joins the decision. `done` once the decision is
@@ -5952,10 +6012,21 @@ export default defineSchema({
     // This person snoozed it (sessionDecisions.snooze): out of their queue, count, bell and digest until then, when
     // wakeSnoozed clears it. Readers also compare it with now, so a late wake never keeps it hidden.
     snoozed_until: v.optional(v.number()),
+    // This person parked it on a task, plan or decision (decisionSnooze, shared contracts decisionPark): out of their
+    // queue until that finishes (lib/decisionParkWake, from every write that closes it), or snoozed_until comes first.
+    parked_on: v.optional(v.object({
+      kind: v.union(v.literal("task"), v.literal("plan"), v.literal("decision")),
+      id: v.string(),
+      ref: v.string(),
+      title: v.optional(v.string()),
+    })),
+    // What they wrote it waits for, kept after it comes back so the returned decision still says why it was parked.
+    park_note: v.optional(v.string()),
   })
     .index("by_user_status", ["user_id", "status"])
     .index("by_user_status_at", ["user_id", "status", "status_at"])
-    .index("by_decision", ["decision_id"]),
+    .index("by_decision", ["decision_id"])
+    .index("by_parked_on", ["parked_on.id"]),
 
   // An ordered set of decisions one person clears in one sitting (D5).
   // Access is the anchor rule (lib/orgAccess): team_id / scope_user_id carry
@@ -8858,6 +8929,8 @@ export default defineSchema({
     .index("by_user_id", ["user_id"])
     .index("by_team_id", ["team_id"])
     .index("by_workspace", ["workspace"])
+    // A workspace's flows of one slug: the team's library flow a teammate's run reads (flowVersions.teamLibraryFlowFor).
+    .index("by_workspace_slug", ["workspace", "slug"])
     .index("by_user_slug", ["user_id", "slug"]),
 
   // Every version of a pushed graph (line-workspace.md LW4: every save is a
@@ -9165,6 +9238,9 @@ export default defineSchema({
     // (cast workflow resume --queue): the line's sweep resumes it there, ahead
     // of new starts (orgLine.planSweep), onto the current flow when asked.
     resume_queued: v.optional(v.object({ at: v.string(), current_flow: v.optional(v.boolean()), by: v.id("users"), since: v.number() })),
+    // The run's resumes after its machine killed it (machineDeaths.ts): the station, how many times in a row it resumed
+    // there, when, the failure last read (its updated_at then), and whether the run gave up after the last try.
+    machine_tries: v.optional(v.object({ station: v.string(), tries: v.number(), at: v.number(), failed_at: v.number(), gave_up: v.optional(v.boolean()) })),
     // The run's last stop at a stop exit (flowStops.ts): the station to resume it at, the key a shared exit's stop files
     // under, and the incident that holds it (its task waits on it; the run resumes at stop_station when it closes).
     stop_station: v.optional(v.string()),

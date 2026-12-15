@@ -14,6 +14,7 @@ import { useDeployReach } from "../../hooks/useDeployReach";
 import { FAILED_ICON, REACH_ICON, TONE_TEXT, deployLook } from "../../lib/deploys/deployLook";
 import { REACH_LOOK, deployAgo, deployElapsed, deployHeadline, deployStepLabel, reachTime, replacedLine } from "../../lib/deploys/deployPill";
 import { deploysFocusHref, focusOfRef } from "../../lib/deploys/focus";
+import { startedByWords } from "../../lib/deploys/targets";
 import { entityRoute } from "../../lib/entityLinks";
 import { findEntityInStore } from "../../lib/liveEntities";
 import { HoverCardClose } from "../../lib/hoverCardsOff";
@@ -83,7 +84,7 @@ export function DeployHoverContent({ deploy: d, href, onOpen, showOpen }: { depl
               )}
             </div>
             <div className="mt-0.5 text-meta text-sol-text-dim truncate">
-              {startedBy ? `started by ${startedBy} · ` : "started "}{fmtClock(d.created_at, now)}
+              {d.trigger === "schedule" ? `${startedByWords(d)} · ` : startedBy ? `started by ${startedBy} · ` : "started "}{fmtClock(d.created_at, now)}
               {ended ? ` · ended ${deployAgo(ended, now)}` : ""}
             </div>
           </Link>

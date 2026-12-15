@@ -388,6 +388,7 @@ describe("desktop window role", () => {
       leader: true,
       appFocused: false,
       anyInCall: false,
+      anyLive: false,
       peopleWindow: false,
       callPanel: false,
       voiceWindow: false,
@@ -428,6 +429,8 @@ describe("desktop window role", () => {
       expect(woke).toBe(1);
       expect(isNotificationLeader()).toBe(false);
       expect(getDesktopWindowRole().anyInCall).toBe(true);
+      // An older shell sends no anyLive; a call it reports still holds restarts.
+      expect(getDesktopWindowRole().anyLive).toBe(true);
       // A people window elsewhere: this window knows without being one.
       expect(getDesktopWindowRole().peopleWindow).toBe(true);
       expect(isPeopleWindow()).toBe(false);

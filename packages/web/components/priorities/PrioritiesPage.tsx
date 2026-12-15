@@ -32,7 +32,7 @@ import { useInboxStore } from "../../store/inboxStore";
 import { behindLabel, nextPassLabel, passDue, type PriorityRow } from "../../lib/priorities";
 import { buildSections, pageControls, rankDraggable, sectionItems, showsFaces, visibleCount, type SectionItem, type Sections } from "../../lib/prioritySections";
 import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, isOpen, kindsOfModels, ownByDefault, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
-import { completedTimeline } from "../../lib/priorityTimeline";
+import { completedTimeline, startsOpen } from "../../lib/priorityTimeline";
 import { CompletedTimeline } from "./CompletedTimeline";
 import { activeUnder, helpingOn, visibleItems } from "../../lib/priorityGlance";
 import { itemFocusKey, rowFocusKey } from "../../lib/priorityNav";
@@ -42,6 +42,7 @@ import { useRouter } from "next/navigation";
 import { usePriorityFocus } from "./usePriorityFocus";
 import { HelpingOnStrip } from "./HelpingOn";
 import { HiddenByFiltersText, PrioritiesToolbar } from "./PrioritiesToolbar";
+import { CallLiveLine } from "./CallLiveLine";
 import { PrioritySections, type BlockOf } from "./PrioritySections";
 import { COARSE_TALL, LIST_DAYS, lastDays, layoutForWidth, TABLET_QUERY, localDayKey, type ListLayout, type PriorityModel } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
@@ -263,17 +264,20 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const togglePast = useCallback((key: string) => setOpenPast((o) => toggled(o, key)), []);
   // The Completed timeline under the sections: every facet but status applies, and a status filter shows it only with Completed.
   const timeline = useMemo(() => completedTimeline(rows, filters, hidden, sectionKinds, now), [rows, filters, hidden, sectionKinds, now]);
-  const timelineRows = useMemo(() => timeline.weeks.flatMap((w) => w.entries.map((e) => e.row)), [timeline]);
-  // The Completed entries expanded, by short id. View options' Expand completed says where they all start (folded by default);
-  // a chevron flips one from there, and changing that option starts them all over.
-  const { showCompleted, completedOpen } = view;
-  const [flipped, setFlipped] = useState<{ base: boolean; ids: ReadonlySet<string> }>({ base: completedOpen, ids: NO_KEYS });
-  if (flipped.base !== completedOpen) setFlipped({ base: completedOpen, ids: NO_KEYS });
-  const flips = flipped.base === completedOpen ? flipped.ids : NO_KEYS;
+  const timelineEntries = useMemo(() => timeline.weeks.flatMap((w) => w.entries), [timeline]);
+  const timelineRows = useMemo(() => timelineEntries.map((e) => e.row), [timelineEntries]);
+  // The History entries expanded, by short id. View options' Expand recent history and Expand history say where they
+  // start (the last week's open by default, closed ones aside, lib/priorityTimeline startsOpen); a chevron flips one from there, and changing
+  // either option starts them all over.
+  const { showCompleted, completedOpen, recentOpen } = view;
+  const base = completedOpen ? "all" : recentOpen ? "recent" : "none";
+  const [flipped, setFlipped] = useState<{ base: string; ids: ReadonlySet<string> }>({ base, ids: NO_KEYS });
+  if (flipped.base !== base) setFlipped({ base, ids: NO_KEYS });
+  const flips = flipped.base === base ? flipped.ids : NO_KEYS;
   const toggleCompleted = useCallback((id: string) => setFlipped((f) => ({ base: f.base, ids: toggled(f.ids, id) })), []);
   const openCompleted = useMemo<ReadonlySet<string>>(
-    () => (completedOpen ? new Set(timelineRows.map((r) => r.short_id).filter((id) => !flips.has(id))) : flips),
-    [completedOpen, timelineRows, flips],
+    () => new Set(timelineEntries.filter((e) => startsOpen(e, now, { completedOpen, recentOpen }) !== flips.has(e.row.short_id)).map((e) => e.row.short_id)),
+    [completedOpen, recentOpen, timelineEntries, flips, now],
   );
   const byId = useMemo(() => new Map(models.map((m) => [m.row.short_id, m])), [models]);
   const activeCounts = useMemo(() => activeUnder(items), [items]);
@@ -364,6 +368,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
           people={people}
           folds={items.some((i) => i.kind === "heading") ? { allFolded: folds.allFolded, onToggle: folds.toggleAll } : undefined}
         />
+        <CallLiveLine />
         {/* Above the sections, whatever the filters leave of them: it reads only the hidden workspaces. */}
         <HelpingOnStrip items={helping} layout={layout} />
         {controls.showChips && controls.workspaces.every((w) => hidden.includes(w.key)) ? (
@@ -372,7 +377,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
           </EmptyState>
         ) : !drawsAny(sections) && !showCompleted && timeline.count > 0 ? (
           // Only completed priorities match, and View options hides them: the way back is that option, not the filters.
-          <EmptyState icon={EyeOff} title="Completed priorities are hidden" action={{ label: "Show completed", onClick: () => setView({ show_completed: true }) }} />
+          <EmptyState icon={EyeOff} title="History is hidden" action={{ label: "Show history", onClick: () => setView({ show_completed: true }) }} />
         ) : !drawsAny(sections) && timeline.count === 0 ? (
           <EmptyState icon={SearchX} title="No priorities match" action={{ label: "Clear filters", onClick: clearAll }}>
             {hiddenNow && hiddenNow.count > 0 && <p className="text-meta text-sol-text-muted"><HiddenByFiltersText count={hiddenNow.count} needsYou={hiddenNow.needsYou} /></p>}

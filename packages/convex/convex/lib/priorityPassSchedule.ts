@@ -8,8 +8,9 @@
 // its own (passActivity), PASS_DEBOUNCE_MS after their last one and no later
 // than PASS_MAX_WAIT_MS after their first; priorityPassSchedule.ts holds the
 // one job per pair those asks coalesce into. A call's summary landing asks
-// for a pass for each person in it (passAfterCall, sd-6008), so what they
-// took on there shows on their list minutes after the call.
+// for a pass for each person in it outside the priority-sessions rollout
+// (passAfterCall, sd-6008; lib/priorityAfterCall), so what they took on there
+// shows on their list minutes after the call.
 //
 // Automatic passes of one pair start only when a token bucket of dollars,
 // refilled at 80% of the daily ceiling a day, holds one more
@@ -97,21 +98,6 @@ export const PASS_AFTER_CALL_MS = 6 * MINUTE;
 export async function passAfterCall(ctx: { db: any; scheduler?: any }, userId: Id<"users">, workspace: string): Promise<void> {
   if (!ctx.scheduler || !(await prioritiesOn(ctx, workspace)) || (await isBot(ctx, userId))) return;
   await ctx.scheduler.runAfter(0, (internal as any).priorityPassSchedule.request, { user_id: userId, workspace, delay_ms: PASS_AFTER_CALL_MS });
-}
-
-/** The most people on one call whose passes a landed summary asks for. */
-const CALL_PASS_PEOPLE = 16;
-
-/**
- * A call's summary landed (transcripts setSummary): each person it counts as in the call (spoke, was filmed, or ran
- * the scribe, as priorityPassInputs callsIn reads it) gets their pass in the call's team (passAfterCall).
- */
-export async function passesAfterCall(ctx: { db: any; scheduler?: any }, t: Pick<Doc<"transcripts">, "participants" | "recorded_people" | "started_by" | "team_id">): Promise<void> {
-  const people = new Set<string>([...(t.participants ?? []).map((p) => String(p.id)), ...(t.recorded_people ?? []).map(String), String(t.started_by)]);
-  for (const id of [...people].slice(0, CALL_PASS_PEOPLE)) {
-    const user = ctx.db.normalizeId("users", id);
-    if (user) await passAfterCall(ctx, user, `team:${t.team_id}`);
-  }
 }
 
 /**

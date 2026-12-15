@@ -202,7 +202,7 @@ describe("words", () => {
   });
 });
 
-test("View options is off its default while one line per priority is on, completed is hidden, or completed starts expanded", () => {
-  const DEFAULT = { compact: false, showCompleted: true, completedOpen: false };
-  expect([DEFAULT, { ...DEFAULT, compact: true }, { ...DEFAULT, showCompleted: false }, { ...DEFAULT, completedOpen: true }].map(viewOffDefault)).toEqual([false, true, true, true]);
+test("View options is off its default while one line per priority is on, completed is hidden, completed starts expanded, or recent completed starts folded", () => {
+  const DEFAULT = { compact: false, showCompleted: true, completedOpen: false, recentOpen: true };
+  expect([DEFAULT, { ...DEFAULT, compact: true }, { ...DEFAULT, showCompleted: false }, { ...DEFAULT, completedOpen: true }, { ...DEFAULT, recentOpen: false }].map(viewOffDefault)).toEqual([false, true, true, true, true]);
 });

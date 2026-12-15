@@ -61,6 +61,7 @@ const FOCUS_REASON: Record<string, string> = {
   off: "rings: no workspace is set to its top priorities",
   not_yours: "rings: it is someone else's session reaching you",
   session_setting: "rings: you set this session to notify you",
+  priority_session: "rings: it is a priority's own session, which reaches you whatever the priority's rank",
   all: "rings: its workspace is set to All",
   in_top: "rings: it serves one of your top priorities",
   out_of_top: "held: it serves a priority outside your top",

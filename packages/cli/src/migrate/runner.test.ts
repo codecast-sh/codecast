@@ -325,7 +325,7 @@ describe("migrateRow — a session to the cloud", () => {
     const w = world({ statuses: ["idle"], resumeNeverExecutes: true });
     const out = await migrateRow(w.io, w.batch, row(), new SharedTreeLedger());
     expect(out.outcome).toBe("done");
-    expect(w.calls.find((c) => c[0] === "confirm")?.[3]).toContain("has not confirmed the resume yet");
+    expect(w.calls.find((c) => c[0] === "confirm")?.[3]).toContain("its resume is queued there until that machine picks it up");
   });
 
   test("safe offload never marks an unconfirmed destination resume successful", async () => {
@@ -334,7 +334,7 @@ describe("migrateRow — a session to the cloud", () => {
     const out = await migrateRow(w.io, w.batch, row(), new SharedTreeLedger());
     expect(out.outcome).toBe("failed");
     expect(w.calls.find((c) => c[0] === "confirm")?.[2]).toBe(false);
-    expect(out.detail).toContain("not confirmed the resume");
+    expect(out.detail).toContain("resume is still queued");
   });
 
   test("a refused begin is a skip, not a failure", async () => {

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { autoDeployTargetsCore, publish } from "./deployTargets";
 import { ciOf } from "./deployTargetsCi";
-import { recordDeployMarker } from "./deploys";
+import { onDeployStatus, recordDeployMarker } from "./deploys";
 import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha, viewOf } from "./deployTargets.testkit";
 
 // Each deploy target reads its own deciding CI (`ci_workflow`, deployTargetsCi.ts deployCiRows): our runner by name,
@@ -48,6 +48,22 @@ describe("a target's deciding CI (ci_workflow)", () => {
     const out = await autoDeployTargetsCore(ctx);
     expect(out).toEqual([{ target: "production", deploy: expect.any(String) }]);
     expect(t.deploys.find((d) => d.short_id === out[0].deploy).sha).toBe(sha(2));
+  });
+
+  test("an automatic deploy is recorded as one, and its failure tells the person it ran as that its commit waits", async () => {
+    const { t, ctx } = await waiting("runner:union-ci");
+    runner(t, 2, "success");
+    const asked = (await autoDeployTargetsCore(ctx))[0].deploy!;
+    const dp = t.deploys.find((d) => d.short_id === asked);
+    expect(dp.trigger).toBe("schedule");
+    expect(dp.started_by.user_id).toBeDefined();
+    Object.assign(dp, { status: "failed", note: "Stopped at Send: gh is not authenticated: gh auth login\nexited 1" });
+    await onDeployStatus(ctx, dp._id);
+    const told = (t.notifications ?? []).filter((n: any) => n.type === "auto_deploy_failed");
+    expect(told).toHaveLength(1);
+    expect(String(told[0].recipient_user_id)).toBe(String(dp.started_by.user_id));
+    expect(told[0].message).toContain(`${asked}, the automatic deploy of production at ${sha(2).slice(0, 7)}, failed: Stopped at Send: gh is not authenticated: gh auth login. production gets nothing new until a newer commit passes CI or someone deploys it.`);
+    expect(told[0].link).toBe(`/deploys?deploy=${asked}`);
   });
 
   test("infra is no pass and no failure: the cron waits on it, then sends once a newer commit passes", async () => {

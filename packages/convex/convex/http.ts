@@ -2500,6 +2500,16 @@ http.route({
         }
       }
 
+      // Claude provider profiles, in their own call for the same reason. The log
+      // names no error: its text can quote the report.
+      if (body.claude_profiles && typeof device_id === "string") {
+        try {
+          await ctx.runMutation(api.harnessChanges.reportClaudeProfiles, { api_token, device_id, report: body.claude_profiles });
+        } catch {
+          console.warn(`[heartbeat] claude profiles from ${device_id.slice(0, 8)} not recorded`);
+        }
+      }
+
       // Capability inventory, when the daemon attached one. Deviation from
       // ct-42826's literal wording (an arg on daemonHeartbeat): forwarding to
       // reportInventory reuses its whole pipeline — sanitizer, scope cap, hash
@@ -3855,6 +3865,9 @@ cliRoute("/cli/read/ask", async (ctx, body) => ctx.runAction(internal.sessionAsk
 // Inbox visibility (cast dismiss / undismiss / dim / kill): one mutation, the
 // action pinned per route so the URLs stay self-documenting. body: { api_token, session }.
 for (const action of ["dismiss", "undismiss", "dim", "kill"] as const) cliRoute(`/cli/sessions/${action}`, async (ctx, body) => ctx.runMutation(api.conversations.cliSetSessionVisibility, { ...body, action }));
+// Handoff to Device (cast phone): the caller's phone opens this session the next time it comes to the front.
+// body: { api_token, session }.
+cliRoute("/cli/sessions/phone-handoff", async (ctx, body) => ctx.runMutation(api.phoneHandoff.cliHandOff, body));
 // Retire (a flow run's subject once its change is live, flows.md FL4): a kill that refuses when anything would be
 // lost. body: { api_token, session, expected_message_count }.
 cliRoute("/cli/sessions/retire", async (ctx, body) => ctx.runMutation(api.conversations.cliRetireSession, body));

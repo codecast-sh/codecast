@@ -1,8 +1,12 @@
 import type { Id } from "./_generated/dataModel";
 import { byQueueOrder, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
-import { nameUntitledSession } from "./lib/provisionalTitle";
+import { nameUntitledSession, titleWaitingSession } from "./lib/provisionalTitle";
+import { internal } from "./_generated/api";
+import { isHostedAgentType } from "@codecast/shared/contracts";
+import type { WakeCause } from "@codecast/shared/contracts/assistant";
+import { isConversationSafetyBlocked } from "./conversationSafety";
 
-type DbCtx = { db: any };
+type DbCtx = { db: any; scheduler?: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> } };
 
 /** A row queued for a conversation no device owns yet (schema pending_messages.target_device_id). */
 export const UNOWNED_TARGET_DEVICE = "none";
@@ -200,6 +204,8 @@ export async function insertEnqueuedPendingMessage(
   // session, a fire-and-forget start) name it until the titler runs. It reuses
   // the row the insert read, so a batch of sends (a takeover) reads nothing more.
   if (!fields.held) await nameUntitledSession(ctx, conversation, fields.content);
+  // A first message held while its session waits to start names it now.
+  if (!fields.held) await titleWaitingSession(ctx, conversation);
   return id;
 }
 
@@ -260,4 +266,21 @@ export async function putAheadOfMachineRows(ctx: { db: any }, conversationId: Id
 export function isAlreadyRepended(msg: { status: string; retry_count?: number; delivered_at?: number; paste_verified_at?: number; delivery_disposition_reason?: string; delivery_hold_screen?: string }): boolean {
   return msg.status === "pending" && (msg.retry_count ?? 0) === 0 && msg.delivered_at === undefined
     && msg.paste_verified_at === undefined && msg.delivery_disposition_reason === undefined && msg.delivery_hold_screen === undefined;
+}
+
+export type WakeScheduler = { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> };
+
+/** The one wake rule for a hosted conversation: a row became pending, so the
+ *  turn engine runs (assistant/entry.ts wake). A safety stop never starts a
+ *  turn. Returns false for any other conversation, which a daemon serves. */
+export async function wakeHostedConversation(
+  ctx: { scheduler?: WakeScheduler },
+  conversation: any,
+  cause: WakeCause,
+): Promise<boolean> {
+  if (!isHostedAgentType(conversation?.agent_type)) return false;
+  if (isConversationSafetyBlocked(conversation)) return true;
+  if (!ctx.scheduler) throw new Error("A hosted conversation needs a scheduler to wake");
+  await ctx.scheduler.runAfter(0, internal.assistant.entry.wake, { conversation_id: conversation._id, cause });
+  return true;
 }

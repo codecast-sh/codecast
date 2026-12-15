@@ -101,6 +101,13 @@ export const ALL_GUIDES: Guide[] = [
     feature: "stable",
   },
   {
+    slug: "manage-many-claude-code-sessions",
+    published: "2026-12-10",
+    title: "Manage many Claude Code sessions at once",
+    dek: "Claude Code's agent view lists the sessions on one machine. Codecast puts every session from every machine and agent in one inbox, filed by who acts next, on the web, the Mac and your iPhone.",
+    category: "Working together",
+  },
+  {
     slug: "team-sessions",
     published: "2026-08-20",
     title: "See your whole team's agent sessions in one place",

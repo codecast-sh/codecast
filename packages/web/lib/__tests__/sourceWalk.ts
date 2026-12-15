@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { type Dirent, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 // THE source walker the guard tests share. Every guard is an allowlist plus
@@ -13,16 +13,20 @@ const SKIP_DIRS = new Set(["node_modules", "__tests__", ".next", ".expo", "dist"
 // Every non-test .ts/.tsx source under `dir` (recursive). `keepTests` walks
 // __tests__ directories too, for guards that police test files.
 export function walkSources(dir: string, opts: { keepTests?: boolean } = {}, out: string[] = []): string[] {
-  let entries: string[];
+  let entries: Dirent[];
   try {
-    entries = readdirSync(dir);
+    entries = readdirSync(dir, { withFileTypes: true });
   } catch {
     return out;
   }
-  for (const name of entries) {
+  for (const entry of entries) {
+    const name = entry.name;
     if (SKIP_DIRS.has(name) && !(opts.keepTests && name === "__tests__")) continue;
     const full = join(dir, name);
-    if (statSync(full).isDirectory()) walkSources(full, opts, out);
+    // The entry's own type, so the walk makes no stat call per file; a
+    // symlink is followed as the stat did.
+    const isDir = entry.isDirectory() || (entry.isSymbolicLink() && statSync(full, { throwIfNoEntry: false })?.isDirectory());
+    if (isDir) walkSources(full, opts, out);
     else if (/\.tsx?$/.test(name) && (opts.keepTests || !/\.test\.tsx?$/.test(name))) out.push(full);
   }
   return out;

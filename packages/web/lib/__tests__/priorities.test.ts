@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import type { PriorityItem, PrioritySessionState } from "@codecast/shared/contracts/priorities";
 import { itemStateOfSession } from "@codecast/shared/contracts/priorityDerive";
 import {
-  behindLabel, listMeta, listRows, passDue, nextPassLabel, ownerGroups, paintArchive, paintMerge, paintPriorityDone, paintSnooze, wakesLabel, paintMove, paintSessionMove, paintSessionNotThis, paintStatus, pastBadge, prioritySig,
+  behindLabel, listMeta, listRows, passDue, nextPassLabel, ownerGroups, paintArchive, paintMerge, paintPriorityDone, paintSnooze, priorDoneOf, wakesLabel, paintMove, paintSessionMove, paintSessionNotThis, paintStatus, paintTaskMove, pastBadge, prioritySig,
   withLiveRanks, writeOrRestore,
   type PriorityRow,
 } from "../priorities";
@@ -161,6 +161,29 @@ describe("a session's move, \"not this\" and a merge", () => {
     expect(w.one.session_count).toBe(2);
   });
 
+  test("a session on no priority moves onto one by its _id (the inbox menu): linked, and listed as the person's", () => {
+    const w = world();
+    w.s.sessions["jx7thre0000"] = { _id: "jx7thre0000", priority_id: null, title: "third" };
+    paintSessionMove(w.s as any, "jx7thre0000", undefined, w.one);
+    expect(w.s.sessions["jx7thre0000"]).toMatchObject({ priority_id: w.one._id });
+    expect(w.one.sessions[0]).toEqual({ short_id: "jx7thre", title: "third", set_by_person: true });
+    expect(w.one.session_count).toBe(2);
+  });
+
+  test("a task's move takes it off the priority it shows on and lists it first on the new one as the person's", () => {
+    const w = world();
+    w.s.tasks["t-ct-8"] = { _id: "t-ct-8", short_id: "ct-8", title: "Eight", status: "open", priority: "high", created_at: 5, updated_at: 6 };
+    paintTaskMove(w.s as any, "ct-8", w.two, w.one);
+    expect(shorts(w.two)).toEqual(["jx7c-two"]);
+    expect(shorts(w.one)).toEqual(["ct-8", "jx7c-one", "ct-1"]);
+    expect(w.one.items[0]).toMatchObject({ kind: "task", id: "t-ct-8", title: "Eight", status: "open", priority: "high", critical: true, by: "person" });
+    // From no priority, a task the store holds joins too; one it does not hold paints nothing.
+    paintTaskMove(w.s as any, "ct-7", undefined, w.one);
+    expect(shorts(w.one)[0]).toBe("ct-7");
+    paintTaskMove(w.s as any, "ct-404", undefined, w.one);
+    expect(shorts(w.one)).not.toContain("ct-404");
+  });
+
   test("a move to the priority it is on changes nothing", () => {
     const w = world();
     const before = JSON.stringify(w.two);
@@ -284,6 +307,13 @@ describe("the store actions' paints", () => {
       expect(ranks(rows)).toMatchObject({ "pri-1": 1, "pri-2": 2, "pri-3": 3 });
     } finally {
       Date.now = realNow;
+    }
+  });
+
+  test("Mark done's undo keeps who held the status: the person's or its priority session's, never the pass's", () => {
+    for (const by of ["person", "session", "pass"] as const) {
+      const r = row("pri-9", { status: "active", status_set_by: by });
+      expect(priorDoneOf(r)?.status_set_by).toBe(by === "pass" ? undefined : by);
     }
   });
 

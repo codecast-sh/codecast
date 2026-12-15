@@ -1,5 +1,6 @@
-import { Id } from "../_generated/dataModel";
+import { Doc, Id } from "../_generated/dataModel";
 import { isViableInboxParent } from "../inboxFilters";
+import { startsOnPriority } from "./priorityLinks";
 import { pickInheritedGitMeta, type GitMetaSource } from "../projectPaths";
 import { resolveTeamForPath } from "../privacy";
 
@@ -10,12 +11,20 @@ import { resolveTeamForPath } from "../privacy";
 // per-worker auto-binding. Returns undefined when there's no plan, no recorded
 // creator, or the creator isn't a renderable inbox parent, in which case the
 // worker stays top-level and the client's plan-grouping fallback handles it.
+//
+// `personStart`: a person started the session on this task (a task's Start,
+// a session composed from a task or plan). Where a priority of theirs links
+// the work, the session is theirs, filed under that priority as it binds,
+// and never a worker, which no priority lists (lib/priorityLinks
+// startsOnPriority).
 export async function resolveWorkerParentConversation(
   ctx: any,
   userId: Id<"users">,
   planId: Id<"plans"> | undefined,
+  personStart?: { task?: Doc<"tasks"> | null },
 ): Promise<Id<"conversations"> | undefined> {
   if (!planId) return undefined;
+  if (personStart && (await startsOnPriority(ctx, userId, { task: personStart.task, planId }))) return undefined;
   let plan;
   try {
     plan = await ctx.db.get(planId);

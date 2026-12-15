@@ -29,7 +29,7 @@ type World = Awaited<ReturnType<typeof world>>;
 const TYPED = "get grader faults under five percent, then calibrate the grader";
 
 const create = (now: number, ref: string, title: string, ai_rank: number) =>
-  ({ ref, first_seen_at: now, title, summary: "", status: "active" as const, ai_rank, serves: null, last_active_at: now - H, done_at: null, pass_at: now });
+  ({ ref, first_seen_at: now, title, summary: "", status: "active" as const, ai_rank, serves: null, last_active_at: now - H, done_at: null, written_at: now });
 
 /** Seeds Ana's priorities in Acme with one ok run five hours ago, so the next run reads the last few hours. */
 async function seed(w: World, creates: MergePlan["creates"], sessions: MergePlan["sessions"] = []) {
@@ -119,7 +119,7 @@ describe("a pass run", () => {
       model.reply = noMerge;
       await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team });
       // Each world has its own clock and ids; everything else must match.
-      const timeless = ({ _id, _creationTime, created_at, updated_at, pass_at, first_seen_at, last_active_at, user_id, workspace, ...p }: any) => p;
+      const timeless = ({ _id, _creationTime, created_at, updated_at, written_at, pass_at, first_seen_at, last_active_at, user_id, workspace, ...p }: any) => p;
       const placed = await Promise.all([w.teamConv, w.oldConv].map(async (id) => { const c = await w.conversation(id); return c?.priority_id ? (await w.t.run((ctx) => ctx.db.get(c.priority_id!)))?.short_id : null; }));
       return { priorities: (await rows(w)).map(timeless).sort((a, b) => a.short_id.localeCompare(b.short_id)), placed, cards: (await cards(w)).length, counts: (await w.latestRun())?.counts };
     };
@@ -289,6 +289,15 @@ describe("a pass run", () => {
       expect((await w.conversation(w.oldConv))?.priority_id).toBe((await row(w, "pri-2"))._id);
       expect(await outcome(w, d._id)).toMatchObject({ accepted: [], skipped: [(d.priority_card as PriorityCard).changes[0].id] });
     }
+  });
+
+  test("a merge goes stale when its priority session marked the absorbed one done: accepting it keeps that done", async () => {
+    const { w, d } = await posted();
+    const grader = await row(w, "pri-2");
+    await w.t.run((ctx) => ctx.db.patch(grader._id, { status: "done", status_set_by: "session", done_at: w.now - H }));
+    await answer(w, d, [0]);
+    expect(((p) => [p.status, p.status_set_by, p.done_at, p.merged_into])(await row(w, "pri-2"))).toEqual(["done", "session", w.now - H, undefined]);
+    expect(await outcome(w, d._id)).toMatchObject({ accepted: [], skipped: [(d.priority_card as PriorityCard).changes[0].id] });
   });
 
   test("on, proposing nothing posts no card", async () => {

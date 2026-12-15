@@ -5,7 +5,7 @@ import path from "node:path";
 import { parseWorkflowSource, validateWorkflow } from "./workflow/parser";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./workflow/templates";
 import { spawnSync } from "node:child_process";
-import { deployEnv, deployFailureSignal, devPushLine, expandDeployCommand, failedStep, followJobs, formatDeploy, formatTargets, jobsVerdict, pinnedSha, returnDeploy, runDeployStep, waitForCi, watchDeploy } from "./lineDeploy";
+import { deployEnv, deployFailureSignal, devPushLine, expandDeployCommand, failedStep, followJobs, formatDeploy, formatTargets, jobsVerdict, LIVE_WAIT_MS, pinnedSha, returnDeploy, runDeployStep, waitForCi, watchDeploy } from "./lineDeploy";
 import { askUntilRead, releaseRequest, requestShaFor } from "./deployCommand";
 
 // The line's deploy stage (deploys.md DP2, DP8, DP9): each step runs a
@@ -33,6 +33,12 @@ describe("the line-deploy graph", () => {
     while (next(order[order.length - 1], "success")) order.push(next(order[order.length - 1], "success")!);
     expect(order).toEqual(["ci", "send", "gate", "rollout", "live", "finish", "watch"]);
     for (const s of ["ci", "send", "gate", "rollout", "live", "finish"]) expect(next(s, "failure")).toBe("returned");
+  });
+
+  test("Live's station holds a healthy gated workflow run and the wait after its end (awaitLive)", () => {
+    const g = parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES["line-deploy"]);
+    // dp-5577 stopped at the station's old 1800s while deploy.yml was in its eval gate; healthy runs took up to 141 minutes.
+    expect(g.nodes.get("live")!.timeout! * 1000).toBeGreaterThanOrEqual(141 * 60_000 + LIVE_WAIT_MS);
   });
 });
 

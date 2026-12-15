@@ -228,6 +228,9 @@ export async function spawnSessionCore(
     // Merge this isolated worker's changes into its parent's checkout when it
     // finishes done.
     mergeBackOnDone?: boolean;
+    // Who may read it, decided by the caller rather than the folder (a priority
+    // session: its owner's alone, routed to its priority's team).
+    privacy?: { team_id: Id<"teams"> | undefined; is_private: boolean; team_visibility?: "private"; auto_shared: undefined };
     // A role starts it: under the session_owners feature, read on the NEW row
     // (it may land in another team than its spawner's), the account that
     // asked is the role's seat, not a person who wants it, so it gets no owner row.
@@ -241,6 +244,7 @@ export async function spawnSessionCore(
 
   const parent = opts.subagentFields ? await ctx.db.get(opts.subagentFields.parent_conversation_id) : null;
   const privacy =
+    opts.privacy ??
     inheritedChildPrivacy(parent, runnerUserId) ??
     (await resolveCreationPrivacy(ctx, userId, opts.privacyPath || opts.gitRoot || opts.projectPath));
   if (opts.cloudPark?.workspace === "shared") {
@@ -622,6 +626,11 @@ export const createSessionFromCli = mutation({
     if (review) {
       await ctx.db.patch(conversationId, { review_of_task_id: review.task._id });
       if (review.role) await countHand(ctx, review.role, conversationId);
+    }
+    // A peer (a plain `cast spawn`) takes its spawner's priority as a first guess (lib/priorityLinks inheritLink).
+    if (spawner && !subagentFields && !handoffFrom && !review) {
+      const row = await ctx.db.get(conversationId);
+      if (row) await inheritLink(ctx, conversationId, spawner._id, row.user_id, { peer: true });
     }
 
     return {

@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { moveArgs } from "./cli";
+import { moveArgs, moveOutcomeLines, moveState } from "./cli";
 
 const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "migrate-move-")));
 const sit = path.join(home, "code", "sit");
@@ -38,5 +38,34 @@ describe("cast migrate move arguments", () => {
     expect(moveArgs("jx70y7r", { dir: "~/sit-link" }, home, personShell)).toEqual({ session: "jx70y7r", dir: sit });
     expect(moveArgs("jx70y7r", { dir: "~/code/nope" }, home, personShell)).toEqual({ error: `${path.join(home, "code", "nope")}: no folder there` });
     expect(moveArgs("jx70y7r", { dir: path.join(sit, "README.md") }, home, personShell)).toEqual({ error: expect.stringContaining("no folder there") });
+  });
+});
+
+describe("cast migrate move outcome", () => {
+  const status = (s: Partial<{ executed_at: number; claimed_at: number; error: string }>) => ({ executed_at: null, claimed_at: null, error: null, ...s });
+
+  test("a resume nobody has run is queued or starting, never failed", () => {
+    expect(moveState(status({}))).toBe("queued");
+    expect(moveState(null)).toBe("queued");
+    expect(moveState(status({ claimed_at: 1 }))).toBe("starting");
+    expect(moveState(status({ executed_at: 2 }))).toBe("resumed");
+    expect(moveState(status({ executed_at: 2, error: "no checkout" }))).toBe("failed");
+  });
+
+  test("a queued move says it is queued, when it starts, and how to check it (jx78vnc read 'has not answered' as a failure)", () => {
+    const online = moveOutcomeLines("jx7ft821", "jb-m2-pro", "queued", { online: true });
+    expect(online[0]).toContain("queued on jb-m2-pro");
+    expect(online[0]).toContain("starts there once it does");
+    expect(online[0]).toContain("with the next message sent to it");
+    expect(online[0]).not.toMatch(/not answered|failed/);
+    expect(online[1]).toBe("  check: cast sessions jx7ft821");
+    const offline = moveOutcomeLines("jx7ft821", "jb-m2-pro", "queued", { online: false });
+    expect(offline[0]).toContain("which is offline");
+    expect(offline[0]).toContain("back within 5 min");
+    expect(moveOutcomeLines("jx7ft821", "jb-m2-pro", "starting", { online: true })).toEqual([
+      "jx7ft821 → moving: jb-m2-pro picked it up and is still starting it",
+      "  check: cast sessions jx7ft821",
+    ]);
+    expect(moveOutcomeLines("jx7ft821", "jb-m2-pro", "failed", { online: true, error: "no checkout" })).toEqual(["jx7ft821 → moved, but jb-m2-pro could not resume it: no checkout"]);
   });
 });

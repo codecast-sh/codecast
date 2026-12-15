@@ -1,6 +1,6 @@
 // The inbox's priority chips and Priorities view as the person sees it: the
 // WHOLE panel mounted over a seeded store. In every view a card serving one of
-// the viewer's priorities shows its rank and title ("#1 p1"), with that
+// the viewer's priorities shows its rank ("#1", the title in its label), with that
 // workspace's mark when the priority is in another workspace (priorityRanks),
 // and links to the priority's page; a card serving none, or a teammate's,
 // shows no chip. In the Priorities view Needs You lists the active
@@ -166,22 +166,22 @@ test("in the Priorities view a card shows its rank and title, another workspace'
   const m = await mountInbox();
   const chip = (sid: string) => m.host.querySelector(`[data-session-id="${sid}"] [data-priority-rank]`);
   const link = (sid: string) => chip(sid)?.querySelector("a");
-  expect(rankOf(m.host, FIRST)).toBe("#1p1");
-  expect(rankOf(m.host, SECOND)).toBe("#7p2");
+  expect(rankOf(m.host, FIRST)).toBe("#1");
+  expect(rankOf(m.host, SECOND)).toBe("#7");
   expect(link(FIRST)?.getAttribute("aria-label")).toBe("Your priority #1: p1");
   // It opens the priority's page at this card's session.
   expect(link(FIRST)?.getAttribute("href")).toBe(`/priorities/p1?session=${FIRST}`);
-  expect(chip(FIRST)?.querySelectorAll("svg").length).toBe(1);
+  expect(chip(FIRST)?.querySelectorAll("svg").length).toBe(0);
   // No priority, a teammate's, or one whose rank is nowhere loaded: no chip at all.
   expect(chip(UNLINKED)).toBeNull();
   expect(chip(TEAMMATES)).toBeNull();
   expect(chip(UNKNOWN)).toBeNull();
-  // The viewer's personal priority: its rank there, the target then the personal mark.
-  expect(rankOf(m.host, ELSEWHERE)).toBe("#2Personal goal");
+  // The viewer's personal priority: its rank there, then the personal mark.
+  expect(rankOf(m.host, ELSEWHERE)).toBe("#2");
   expect(chip(ELSEWHERE)?.getAttribute("data-priority-workspace")).toBe("user:me");
   expect(link(ELSEWHERE)?.getAttribute("aria-label")).toBe("Your priority #2: Personal goal in your personal workspace");
   expect(link(ELSEWHERE)?.getAttribute("href")).toBe(`/priorities/pri-9?session=${ELSEWHERE}`);
-  expect(chip(ELSEWHERE)?.querySelectorAll("svg").length).toBe(2);
+  expect(chip(ELSEWHERE)?.querySelectorAll("svg").length).toBe(1);
   // By rank whatever the workspace: the personal #2 above this workspace's #7, then the rest.
   const order = cardOrder(m.host);
   expect(order.indexOf(FIRST)).toBeLessThan(order.indexOf(ELSEWHERE));
@@ -208,9 +208,9 @@ test("a stored Priorities view in a workspace with Priorities off falls back to 
 test("every other view shows the same chips, in the order that view keeps", async () => {
   seed("grouped");
   const m = await mountInbox();
-  expect(rankOf(m.host, FIRST)).toBe("#1p1");
-  expect(rankOf(m.host, SECOND)).toBe("#7p2");
-  expect(rankOf(m.host, ELSEWHERE)).toBe("#2Personal goal");
+  expect(rankOf(m.host, FIRST)).toBe("#1");
+  expect(rankOf(m.host, SECOND)).toBe("#7");
+  expect(rankOf(m.host, ELSEWHERE)).toBe("#2");
   for (const none of [UNLINKED, TEAMMATES, UNKNOWN]) expect(rankOf(m.host, none)).toBeNull();
   await m.unmount();
   // Not sorted by rank there: the Status view's own order.
@@ -269,7 +269,7 @@ test("Decisions rows carry their rank too, sorted by it, numbered as the stepper
   const order = [...queue.querySelectorAll("[data-session-id]")].map((el) => el.getAttribute("data-session-id"));
   expect(order).toEqual([ASK_FIRST, ASK_SECOND, ASK_NONE]);
   const rankIn = (sid: string) => queue.querySelector(`[data-session-id="${sid}"] [data-priority-rank]`)?.textContent ?? null;
-  expect([rankIn(ASK_FIRST), rankIn(ASK_SECOND), rankIn(ASK_NONE)]).toEqual(["#1p1", "#7p2", null]);
+  expect([rankIn(ASK_FIRST), rankIn(ASK_SECOND), rankIn(ASK_NONE)]).toEqual(["#1", "#7", null]);
   // Numbered in the order they show, which is the order the stepper walks: one numbering everywhere.
   expect([...queue.querySelectorAll("[data-decision-queue-row]")].map((r) => r.getAttribute("data-decision-queue-row"))).toEqual(["1", "2", "3"]);
   expect(await stepperOrder()).toEqual([ASK_FIRST, ASK_SECOND, ASK_NONE]);
@@ -278,7 +278,7 @@ test("Decisions rows carry their rank too, sorted by it, numbered as the stepper
   seed("grouped");
   useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, ...Object.fromEntries(asks.map((r) => [r._id, r])) } }));
   const g = await mountInbox();
-  expect(g.host.querySelector(`[data-inbox-decision-queue] [data-session-id="${ASK_FIRST}"] [data-priority-rank]`)?.textContent).toBe("#1p1");
+  expect(g.host.querySelector(`[data-inbox-decision-queue] [data-session-id="${ASK_FIRST}"] [data-priority-rank]`)?.textContent).toBe("#1");
   // The queue's own order there, longest waiting first, in the panel and the stepper alike.
   const plain = [...g.host.querySelectorAll("[data-inbox-decision-queue] [data-session-id]")].map((el) => el.getAttribute("data-session-id"));
   expect(plain).toEqual([ASK_NONE, ASK_SECOND, ASK_FIRST]);
@@ -337,17 +337,17 @@ test("the host's feeders feed the priorities the view sorts by, with no inbox pa
   asked.length = 0;
   const m = await mountInbox();
   expect(asked).not.toContain("priorities:list");
-  expect(rankOf(m.host, FIRST)).toBe("#1p1");
-  expect(rankOf(m.host, SECOND)).toBe("#7p2");
+  expect(rankOf(m.host, FIRST)).toBe("#1");
+  expect(rankOf(m.host, SECOND)).toBe("#7");
   // The host's pass swaps p1 and p2; the replicated rows reach the follower's store through syncTable.
   await act(async () => {
     const st = useInboxStore.getState() as any;
     st.syncTable("priorities", Object.values(st.priorities).map((p: any) => (p._id === "p2" ? { ...p, ai_rank: 1 } : p._id === "p1" ? { ...p, ai_rank: 7 } : p)));
   });
   // The store's sync wakes subscribers on its own beat, not inside this act.
-  for (let i = 0; i < 40 && rankOf(m.host, SECOND) !== "#1p2"; i++) await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
-  expect(rankOf(m.host, SECOND)).toBe("#1p2");
-  expect(rankOf(m.host, FIRST)).toBe("#7p1");
+  for (let i = 0; i < 40 && rankOf(m.host, SECOND) !== "#1"; i++) await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+  expect(rankOf(m.host, SECOND)).toBe("#1");
+  expect(rankOf(m.host, FIRST)).toBe("#7");
   expect(cardOrder(m.host).indexOf(SECOND)).toBeLessThan(cardOrder(m.host).indexOf(FIRST));
   await m.unmount();
   useInboxStore.setState({ syncRole: "host" } as any);
@@ -369,8 +369,8 @@ test("the view re-sorts when a session's priority changes after it mounted", asy
       },
     }));
   });
-  expect(rankOf(m.host, UNLINKED)).toBe("#1p1");
-  expect(rankOf(m.host, FIRST)).toBe("#7p2");
+  expect(rankOf(m.host, UNLINKED)).toBe("#1");
+  expect(rankOf(m.host, FIRST)).toBe("#7");
   expect(order().indexOf(UNLINKED)).toBeLessThan(order().indexOf(FIRST));
   await m.unmount();
 });

@@ -8,6 +8,8 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { isLowSignalPrompt } from "./titleGeneration";
 import { callModel, CHEAP_MODEL, type SurfaceRequest } from "./lib/anthropic";
+import { applyObserverPassCore, askObserverInputCore, claimObserverPassCore, closeOwnerSuggestionsCore, releaseObserverPassCore, type ObserverInput } from "./lib/askObserver";
+import { observeAsks } from "./modelCalls";
 
 // Which rows carry human-readable conversation: real user/assistant text, not
 // tool-result carriers or machine noise (task notifications, interruption
@@ -294,43 +296,54 @@ export function settleRequest(tail: SettleTailMessage[]): SurfaceRequest {
   return { model: CHEAP_MODEL, max_tokens: 200, prompt: buildSettlePrompt(tail) };
 }
 
+async function classifySettledTail(ctx: any, conversationId: any): Promise<void> {
+  const messages: SettleTailMessage[] = await ctx.runQuery(internal.idleSummary.getMessagesForSummary, {
+    conversation_id: conversationId,
+  });
+
+  if (messages.length === 0) return;
+
+  try {
+    const reply = await callModel({ ...settleRequest(messages), label: "Idle summary", gate: { ctx, scope: { conversationId } } });
+    if (!reply) return;
+    const { verdict, summary } = parseSettleReply(reply.text);
+    const usableSummary = summary && isUsableIdleSummary(summary) ? summary : undefined;
+
+    // The verdict is written even when the summary line fails the prose
+    // guards — the two are independent claims about the same settle. A
+    // missing verdict writes nothing, so the row keeps its needs-input default.
+    if (usableSummary || verdict) {
+      await ctx.runMutation(internal.idleSummary.setIdleSummary, {
+        conversation_id: conversationId,
+        idle_summary: usableSummary,
+        settle_verdict: verdict ?? undefined,
+      });
+    }
+    if (usableSummary) {
+      await ctx.runAction(internal.sessionInsights.generateSessionInsight, {
+        conversation_id: conversationId,
+        reason: "idle",
+      });
+    }
+  } catch (error) {
+    console.error("Failed to generate idle summary:", error);
+  }
+}
+
 export const generateIdleSummary = internalAction({
   args: {
     conversation_id: v.id("conversations"),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<void> => {
     if (!process.env.ANTHROPIC_API_KEY) return;
 
-    const messages = await ctx.runQuery(internal.idleSummary.getMessagesForSummary, {
-      conversation_id: args.conversation_id,
-    });
-
-    if (messages.length === 0) return;
-
+    await classifySettledTail(ctx, args.conversation_id);
+    // The opt-in observer reads earlier turns once the settle classifier is
+    // done with the final one, whether or not it had anything to say.
     try {
-      const reply = await callModel({ ...settleRequest(messages), label: "Idle summary", gate: { ctx, scope: { conversationId: args.conversation_id } } });
-      if (!reply) return;
-      const { verdict, summary } = parseSettleReply(reply.text);
-      const usableSummary = summary && isUsableIdleSummary(summary) ? summary : undefined;
-
-      // The verdict is written even when the summary line fails the prose
-      // guards — the two are independent claims about the same settle. A
-      // missing verdict writes nothing, so the row keeps its needs-input default.
-      if (usableSummary || verdict) {
-        await ctx.runMutation(internal.idleSummary.setIdleSummary, {
-          conversation_id: args.conversation_id,
-          idle_summary: usableSummary,
-          settle_verdict: verdict ?? undefined,
-        });
-      }
-      if (usableSummary) {
-        await ctx.runAction(internal.sessionInsights.generateSessionInsight, {
-          conversation_id: args.conversation_id,
-          reason: "idle",
-        });
-      }
+      await observeAsks(ctx, args.conversation_id);
     } catch (error) {
-      console.error("Failed to generate idle summary:", error);
+      console.error("Ask observer failed:", error);
     }
   },
 });
@@ -374,3 +387,44 @@ export const classifySettle = internalMutation({
   },
 });
 
+// The observer's data, claim and write stay beside the settle trigger.
+// modelCalls.ts owns its metered call.
+export const askObserverInput = internalQuery({
+  args: { conversation_id: v.id("conversations") },
+  handler: async (ctx, args): Promise<ObserverInput | null> => askObserverInputCore(ctx, args.conversation_id, isSummarizableMessage, Date.now()),
+});
+
+// The claim stamp, or null. A settle inside the interval leaves one trailing
+// run behind, booked here so it is written with the stamp that dedupes it.
+export const claimAskObserver = internalMutation({
+  args: { conversation_id: v.id("conversations"), last_text_at: v.number() },
+  handler: async (ctx, args): Promise<number | null> => {
+    const claim = await claimObserverPassCore(ctx, args, Date.now());
+    if (!claim) return null;
+    if ("claimed_at" in claim) return claim.claimed_at;
+    await ctx.scheduler.runAfter(claim.retry_in, internal.modelCalls.observeAsksTrailing, { conversation_id: args.conversation_id });
+    return null;
+  },
+});
+
+export const closeAskObserverSuggestions = internalMutation({
+  args: { user_id: v.id("users") },
+  handler: async (ctx, args): Promise<void> => {
+    if (await closeOwnerSuggestionsCore(ctx, args.user_id, Date.now())) await ctx.scheduler.runAfter(0, internal.idleSummary.closeAskObserverSuggestions, args);
+  },
+});
+
+export const releaseAskObserver = internalMutation({
+  args: { conversation_id: v.id("conversations"), claimed_at: v.number() },
+  handler: (ctx, args): Promise<void> => releaseObserverPassCore(ctx, args),
+});
+
+export const applyAskObserver = internalMutation({
+  args: {
+    conversation_id: v.id("conversations"),
+    last_text_at: v.number(),
+    suggestions: v.array(v.object({ question: v.string(), evidence: v.array(v.string()) })),
+    handled: v.array(v.string()),
+  },
+  handler: (ctx, args) => applyObserverPassCore(ctx, args, Date.now()),
+});

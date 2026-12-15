@@ -17,6 +17,15 @@ export async function sessionTitleOf(conversation: string, deps: Pick<FlowDeps, 
   return t && t !== "New Session" ? t.slice(0, 120) : null;
 }
 
+/** What a session's change is named, and so its landing commit's subject: the title of the task it runs on, which the
+ *  session set for this work, else the session's own title. */
+export async function changeTitleOf(task: string | undefined, conversation: string | null | undefined, deps: Pick<FlowDeps, "cliPost">): Promise<string | null> {
+  const row = task ? await deps.cliPost("/cli/work/get", { short_id: task }).catch(() => null) : null;
+  const t = String(row?.title ?? "").trim();
+  if (t) return t.slice(0, 120);
+  return conversation ? sessionTitleOf(conversation, deps) : null;
+}
+
 /** What `cast workflow run` is told about its spawner. Its own process cannot tell a subagent asked, so a run nobody's
  *  session asked for (asker false) names the session given with --session, else none: never the subagent's parent. */
 export function spawnerArgs(asker: string | false | undefined, session: string | boolean | undefined): string[] {

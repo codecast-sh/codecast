@@ -48,3 +48,30 @@ test("my share draws a placeholder and never attaches; a teammate's share draws 
   expect(container.querySelector("[data-own-screen]")?.textContent).toContain("your screen is live");
   await act(() => root.unmount());
 });
+
+// A teammate's share is subscribed before its first frame arrives. Until the
+// video has a size, the tile says the picture is coming instead of showing an
+// empty gray box (ct-111004).
+test("a teammate's share says it is connecting until its first frame decodes", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await act(() =>
+    root.render(
+      <StageHostProvider value={{ getRoom: () => null }}>
+        <GridStage roster={[]} cameras={[]} screens={[screen("Cam Rivera", false)]} speaking={new Set()} />
+      </StageHostProvider>,
+    ),
+  );
+  const waiting = container.querySelector("[data-share-connecting]");
+  expect(waiting?.textContent).toContain("connecting to Cam's screen");
+
+  const video = container.querySelector("video")!;
+  Object.defineProperty(video, "videoWidth", { value: 2560, configurable: true });
+  Object.defineProperty(video, "videoHeight", { value: 1440, configurable: true });
+  await act(() => {
+    video.dispatchEvent(new dom.window.Event("resize"));
+  });
+  expect(container.querySelector("[data-share-connecting]")).toBeNull();
+  await act(() => root.unmount());
+});

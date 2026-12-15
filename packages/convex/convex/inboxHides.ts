@@ -41,6 +41,11 @@ async function findHide(ctx: Ctx, userId: Id<"users">, conversationId: Id<"conve
     .first();
 }
 
+/** Whether hideConversationForViewer would hide `conv` for `userId`: a session they can see and neither run nor own. */
+export async function mayHideForViewer(ctx: Ctx, userId: Id<"users">, conv: any): Promise<boolean> {
+  return !!conv && !(await isRunnerOrOwner(ctx, conv, userId)) && (await canAccessConversation(ctx, userId, conv));
+}
+
 /**
  * Record that `userId` hid a conversation they can see but do not run or own.
  * Returns false (and writes nothing) when the caller is the runner or an owner,
@@ -53,8 +58,7 @@ export async function hideConversationForViewer(
   kind: ViewerHideKind,
   at: number = Date.now(),
 ): Promise<boolean> {
-  if (!conv || (await isRunnerOrOwner(ctx, conv, userId))) return false;
-  if (!(await canAccessConversation(ctx, userId, conv))) return false;
+  if (!(await mayHideForViewer(ctx, userId, conv))) return false;
   const existing = await findHide(ctx, userId, conv._id);
   if (existing) await ctx.db.patch(existing._id, { kind, at });
   else await ctx.db.insert("inbox_hides", { user_id: userId, conversation_id: conv._id, kind, at });

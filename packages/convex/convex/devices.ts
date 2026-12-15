@@ -192,6 +192,7 @@ export async function enqueueStartSession(
     // Saved Claude account profile to launch on (the daemon sources its
     // setup-token file; a name with no token file falls back to the keychain).
     ccAccount?: string;
+    ccAccountAuto?: boolean; // a pin the machine kept, not a person: yields when spent (chooseLaunchAccount)
     // Stable-context launch prefs from the new-session page: override the
     // machine's stable mode for this session ("off" suppresses injection) and
     // drop specific feed cards. Same ride-along contract as model/effort.
@@ -337,6 +338,7 @@ export async function enqueueStartSession(
     }
   }
   if (ccAccount) args.cc_account = ccAccount;
+  if (ccAccount && (opts.ccAccountAuto || ccAccount !== opts.ccAccount)) args.cc_account_auto = true;
   if (opts.stableMode) args.stable_mode = opts.stableMode;
   if (opts.stableExclude?.length) args.stable_exclude = opts.stableExclude;
   if (opts.definition) args.definition = opts.definition;
@@ -1245,6 +1247,8 @@ export const listDevices = query({
         update_state: d.update_state ?? undefined,
         update_error: d.update_error ?? undefined,
         model_inventory: d.model_inventory ?? undefined,
+        // Optional for rows written before provider profiles existed.
+        claude_profiles: d.claude_profiles ?? undefined,
         // Managed provider keys (pl-207): the ECDH public key the web seals a key
         // to, and which providers have a key on this device (ids only).
         provider_key_pubkey: d.provider_key_pubkey ?? undefined,

@@ -139,9 +139,39 @@ export type PriorityModel = {
   done: ItemLine[];
   /** Messages typed into it per shown day. */
   counts: number[];
+  /** Its own session, on its owner's row of a priority a session runs (row.session_id): what its title opens. */
+  session?: PrioritySessionLine;
 };
 
+/** A priority's own session as its row draws it: its state (the inbox's mark, else the server's), and where its title goes. */
+export type PrioritySessionLine = { id: string; mark: SessionStatus; href: string };
+
+/**
+ * A priority's goal (its done condition) as the conditions it lists: one per
+ * line when it is written in lines (a leading "-", "*", "•", "1." or "2)"
+ * dropped), else one per clause of a ";" list (a leading "and " dropped from
+ * every clause after the first). A goal with no list is one condition.
+ */
+export function goalParts(goal: string): string[] {
+  const lines = goal.split(/\n+/).map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, "").trim()).filter(Boolean);
+  const parts = lines.length > 1 ? lines : goal.split(/;\s+/).map((p, i) => (i > 0 ? p.replace(/^and\s+/i, "") : p).trim()).filter(Boolean);
+  return parts.length ? parts : [goal.trim()];
+}
+
+/** The row's own session (row.session_id), the inbox's verdict laid over it as over any item; undefined when the row names none. */
+function ownSessionOf(row: PriorityRow, live: (conversationId: string) => DrawnMark | undefined): PrioritySessionLine | undefined {
+  const id = row.session_id;
+  if (!id) return undefined;
+  const drawn = live(id);
+  if (drawn) return { id, mark: drawn.asks ? "needs_you" : drawn.mark, href: `/conversation/${drawn.target}` };
+  // The server's state as lineOf reads it with no live mark: a stale Needs you on the viewer's own reads idle.
+  const item = itemsOf(row).find((i) => i.kind === "session" && i.id === id);
+  const line = item ? lineOf(item, live, NO_SHIPPED) : undefined;
+  return { id, mark: line?.kind === "session" ? line.session_state : "idle", href: `/conversation/${id}` };
+}
+
 const NO_ITEMS: PriorityItem[] = [];
+const NO_SHIPPED: ReadonlySet<string> = new Set();
 const NO_IDS: string[] = [];
 
 /** A row's items: a row cached before items existed has none. */
@@ -162,19 +192,41 @@ export function buildModels(
     // A priority's own page lays show's answer on (lib/priorityDetail PriorityView); a list row has none.
     const shipped = new Set((row as { shipped_sessions?: readonly string[] }).shipped_sessions ?? NO_IDS);
     const lines = orderItems(itemsOf(row).map((i) => lineOf(i, live, shipped)));
+    const session = ownSessionOf(row, live);
     return {
       row,
       open: lines.filter((l) => l.state !== "done" && !lowPriority(l)),
       low: lines.filter((l) => l.state !== "done" && lowPriority(l)),
       done: lines.filter((l) => l.state === "done"),
       counts: alignCounts(history, days, lanes.get(row.short_id)?.counts),
+      ...(session ? { session } : {}),
     };
   });
 }
 
-/** The conversation ids a row's items name: its sessions'. */
-export function itemSessionIds(row: Pick<PriorityRow, "items">): string[] {
-  return itemsOf(row).flatMap((i) => (i.kind === "session" ? [i.id] : []));
+/** The conversation ids a row's items name (its sessions'), and its own session's when the row names it. */
+export function itemSessionIds(row: Pick<PriorityRow, "items" | "session_id">): string[] {
+  const ids = itemsOf(row).flatMap((i) => (i.kind === "session" ? [i.id] : []));
+  return row.session_id && !ids.includes(row.session_id) ? [...ids, row.session_id] : ids;
+}
+
+const workMemo = new WeakMap<PriorityModel, PriorityModel>();
+/**
+ * A list row's work (web and phone): its own session (model.session), which
+ * its title opens, is listed among the work only while it needs you, as the
+ * same line any session there draws; else it is left out. Its page lists it
+ * always. The same object while the model is.
+ */
+export function workModel(m: PriorityModel): PriorityModel {
+  const own = m.session?.id;
+  if (!own) return m;
+  let out = workMemo.get(m);
+  if (!out) {
+    const keep = (i: ItemLine) => !(i.kind === "session" && i.id === own) || i.state === "needs_you";
+    out = { ...m, open: m.open.filter(keep), low: m.low.filter(keep), done: m.done.filter(keep) };
+    workMemo.set(m, out);
+  }
+  return out;
 }
 
 // ── Layout ───────────────────────────────────────────────────────────────
@@ -247,10 +299,11 @@ export function raisableTask(item: PriorityItem): string | null {
 }
 
 type SessionLine = Extract<ItemLine, { kind: "session" }>;
-/** Clear finished's sessions: the viewer's own among a model's open and low lines that their inbox reads Done or idle (not working, asking, asleep or stashed). */
-export function finishedSessions(m: Pick<PriorityModel, "open" | "low">): SessionLine[] {
+/** Clear finished's sessions: the viewer's own among a model's open and low lines that their inbox reads Done or idle (not working, asking, asleep or stashed). Never the priority's own session (model.session), which Clear finished would close. */
+export function finishedSessions(m: Pick<PriorityModel, "open" | "low" | "session">): SessionLine[] {
+  const own = m.session?.id;
   return [...m.open, ...m.low].filter((item): item is SessionLine => {
-    if (item.kind !== "session" || !item.mine) return false;
+    if (item.kind !== "session" || !item.mine || item.id === own) return false;
     // Its own mark, not the line's: a session marked Needs you reads idle on a line that asks no one the viewer answers for, but it is not finished.
     const mark = item.mark ?? item.session_state;
     return mark === "done" || mark === "idle";

@@ -408,7 +408,7 @@ export async function migrateRow(
     if (fin.resume_command_id) {
       const st = await awaitCommand(io, fin.resume_command_id, RESUME_CONFIRM_TIMEOUT_MS);
       if (!st && batch.interrupt_on_timeout === false) {
-        const detail = `Moved to ${facts.to_label ?? "the destination"}, but its daemon has not confirmed the resume. Open the session on that machine before retrying.`;
+        const detail = `Moved to ${facts.to_label ?? "the destination"}, where its resume is still queued: that machine has not picked it up yet. It starts there when it does, or with the next message sent to it. Open it on that machine before retrying.`;
         await io.confirm(id, false, { error: detail });
         return { migration_id: id, outcome: "failed", detail };
       }
@@ -420,7 +420,7 @@ export async function migrateRow(
       }
       const stage = st
         ? (forced ? `running on ${facts.to_label ?? "the destination"} (its turn was interrupted to move it)` : `running on ${facts.to_label ?? "the destination"}`)
-        : `moved to ${facts.to_label ?? "the destination"}; its daemon has not confirmed the resume yet`;
+        : `moved to ${facts.to_label ?? "the destination"}; its resume is queued there until that machine picks it up`;
       await io.confirm(id, true, { stage });
     } else {
       if (batch.interrupt_on_timeout === false) {

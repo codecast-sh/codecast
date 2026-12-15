@@ -118,7 +118,7 @@ describe("where a deploy step runs", () => {
   }, T);
 
   test("a step that only follows the deploy (its CI, its run, its live reader) runs where it is, with no tree made", async () => {
-    for (const command of ["cast line deploy await-live $deploy", "cast line deploy ci", "cast line deploy follow --jobs gate"]) {
+    for (const command of ["cast line deploy await-live $deploy", "cast line deploy await-live $deploy --workflow deploy.yml", "cast line deploy ci", "cast line deploy follow --jobs gate"]) {
       expect(await stepCheckout(checkout, landed, command)).toEqual({ cwd: checkout, said: null, release: expect.any(Function) });
     }
     let ran: { cwd: string; castCwd?: string } | null = null;

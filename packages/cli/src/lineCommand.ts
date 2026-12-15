@@ -211,9 +211,10 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
     .command("await-live")
     .description("Wait until a deploy (dp-N) is recorded live by its target's reader (GitHub, a release's latest.json): the live step of a target codecast reads from elsewhere")
     .argument("<deploy>", "The deploy (dp-N)")
-    .action(async (ref: string) => {
+    .option("--workflow <file>", "The target's deploy workflow (deploy.yml): wait while the deploy's run of it is going, and fail when that run fails")
+    .action(async (ref: string, options: { workflow?: string }) => {
       const { awaitLive } = await import("./lineDeploy.js");
-      process.exit(await awaitLive({ deploy: ref, read: (d) => apiPost(deps, "/cli/deploys/get", { ref: d }, { read: true }) }));
+      process.exit(await awaitLive({ deploy: ref, ...(options.workflow ? { workflow: options.workflow } : {}), read: (d) => apiPost(deps, "/cli/deploys/get", { ref: d }, { read: true }) }));
     });
   deploy
     .command("show")

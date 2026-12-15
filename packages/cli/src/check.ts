@@ -56,6 +56,7 @@ import { repoOf, startWhenSlotFrees } from "./checkCapacity.js";
 import { tscFileVersion } from "./tscFileVersion.js";
 export * from "./checkCapacity.js";
 import { readCheckConfig, type CheckProject } from "./checkConfig.js";
+import { noEnvFileArgs } from "./castInvocation.js";
 
 export * from "./checkConfig.js";
 
@@ -844,7 +845,7 @@ export function startCheckProcess(root: string, { name, tsconfig }: CheckProject
   fs.mkdirSync(dir, { recursive: true });
   const base = path.basename(process.execPath).toLowerCase();
   const viaRuntime = base.includes("bun") || base.includes("node");
-  const args = [...(viaRuntime ? [process.argv[1]] : []), "check-watch", root, name, tsconfig, ...extra];
+  const args = [...(viaRuntime ? [...noEnvFileArgs(), process.argv[1]] : []), "check-watch", root, name, tsconfig, ...extra];
   const label = watcherLabel(dir);
   // A cap the asker raised in NODE_OPTIONS reaches the watcher under launchd only by this name.
   const asked = heapCapMb(process.env.NODE_OPTIONS);

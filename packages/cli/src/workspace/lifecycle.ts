@@ -13,6 +13,7 @@
  *   7. Create git worktree + branch
  *   8. Copy gitignored files; symlink setup.share directories
  *   9. Run setup (install → generate → migrate)
+ *      Steps 7 to 9 hold one place in the machine's materialize slot (materializeSlot.ts).
  *  10. Run after-create hook
  *  11. Validate contract; persist state = "ready" | "broken"
  *  12. Return Workspace
@@ -21,6 +22,7 @@
 import { execFileAsync, execSync } from "../proc.js";
 import { execFileSync } from "../proc.js";
 import { execFileSyncToFile, execFileToFile, halfMadeWorktree, ownCheckout } from "../worktreeLegacy.js";
+import { materializing } from "./materializeSlot.js";
 import { randomUUID } from "node:crypto";
 import { WIP_REF_PREFIX, WIP_SNAPSHOT_SUBJECT } from "../wipSnapshot.js";
 import * as fs from "node:fs";
@@ -48,7 +50,7 @@ import { portExhaustion, withoutPorts } from "./portRelease.js";
 import { MANIFEST_REL_PATH, resolveManifest } from "./resolver.js";
 import { linkSharedDirectories, unlinkSharedDirectories } from "./share.js";
 import { runSetup } from "./setup.js";
-import { moveToTrash, sweepTrash } from "./trash.js";
+import { moveToTrash, sweepTrashDetached } from "./trash.js";
 import { withWorktreeAdd } from "./worktreeAdd.js";
 import type {
   AcquireOptions,
@@ -100,7 +102,7 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
   if (name === ROOT_WORKSPACE_NAME) {
     throw new Error(`'${ROOT_WORKSPACE_NAME}' is reserved for the main checkout — use cast ws root`);
   }
-  await sweepTrash(path.join(repoRoot, WORKTREES_DIR));
+  sweepTrashDetached(path.join(repoRoot, WORKTREES_DIR));
   const previous = readState(repoRoot, name);
   const savedInputRoot = previous?.env.CODECAST_WORKSPACE_INPUT_ROOT;
   const inputRoot = savedInputRoot ?? (opts.inputRoot ? fs.realpathSync(opts.inputRoot) : undefined);
@@ -236,36 +238,33 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
     // Create git worktree (or attach to existing branch if already present;
     // never with a start point, where a collision falls back to altBranch).
     const freshWorktree = !fs.existsSync(ctxBase.worktreePath);
-    const created = await createGitWorktree(repoRoot, name, branch, opts.startPoint, opts.altBranch);
-    const worktreePath = created.path;
-    ctxBase.branch = created.branch;
-    if (created.branch !== branch) {
-      // The alternate name won: record it NOW, so a failure in copy or setup
-      // leaves a record naming this worktree's own branch (release and heal
-      // act on the branch git created, never on the primary's owner).
-      writeState(repoRoot, { ...readState(repoRoot, name)!, branch: created.branch, updatedAt: new Date().toISOString() });
-    }
-    if (seed?.snapshot) {
-      // A snapshot start point: turn it back into uncommitted work at once,
-      // so the branch never points at the snapshot commit (which carries the
-      // laptop's uncommitted files) even when setup fails a moment later.
-      gitArgv(worktreePath, ["reset", "-q", "--mixed", seed.seedBase]);
-    }
+    const created = await materializing(`worktree ${name}`, async () => {
+      const made = await createGitWorktree(repoRoot, name, branch, opts.startPoint, opts.altBranch);
+      ctxBase.branch = made.branch;
+      if (made.branch !== branch) {
+        // The alternate name won: record it NOW, so a failure in copy or setup
+        // leaves a record naming this worktree's own branch (release and heal
+        // act on the branch git created, never on the primary's owner).
+        writeState(repoRoot, { ...readState(repoRoot, name)!, branch: made.branch, updatedAt: new Date().toISOString() });
+      }
+      if (seed?.snapshot) {
+        // A snapshot start point: turn it back into uncommitted work at once,
+        // so the branch never points at the snapshot commit (which carries the
+        // laptop's uncommitted files) even when setup fails a moment later.
+        gitArgv(made.path, ["reset", "-q", "--mixed", seed.seedBase]);
+      }
 
-    // Copy gitignored files from main worktree.
-    copyWorkspaceFiles(manifest, repoRoot, worktreePath, inputRoot, freshWorktree);
+      // Copy gitignored files from main worktree.
+      copyWorkspaceFiles(manifest, repoRoot, made.path, inputRoot, freshWorktree);
 
-    // Borrow the shared dependency directories before setup runs, so an
-    // install in the worktree finds them already there (ct-49541).
-    linkSharedDirectories(inputRoot ?? repoRoot, worktreePath, manifest.setup.share);
+      // Borrow the shared dependency directories before setup runs, so an
+      // install in the worktree finds them already there (ct-49541).
+      linkSharedDirectories(inputRoot ?? repoRoot, made.path, manifest.setup.share);
 
-    // Run setup commands.
-    if (!opts.skipSetup) {
-      await runSetup(manifest, worktreePath, {
-        env: buildHookEnv(ctxBase, "after-create"),
-        stream: null,
-      });
-    }
+      // Run setup commands.
+      if (!opts.skipSetup) await runSetup(manifest, made.path, { env: buildHookEnv(ctxBase, "after-create"), stream: null });
+      return made;
+    });
 
     // No Chrome here: a workspace's browser starts only when something asks
     // for it (`cast ws browser`, startWorkspaceBrowser). Six parked change
@@ -277,7 +276,7 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
     // Validate contract and persist final state.
     const ws: Workspace = {
       name,
-      path: worktreePath,
+      path: created.path,
       branch: created.branch,
       resourceIndex: portAlloc.resourceIndex,
       manifest,
@@ -362,7 +361,7 @@ async function acquireRootCheckoutUnlocked(repoRoot: string, opts: RootCheckoutO
     if (!opts.skipSetup) {
       // The setup log goes under the state dir, not `<root>/.codecast/logs`:
       // the root is a real checkout and an untracked log would dirty it.
-      await runSetup(manifest, root, { env: initialEnv, stream: null, logDir: path.join(root, WORKSPACES_STATE_DIR, name, "logs") });
+      await materializing(`the setup of ${root}`, () => runSetup(manifest, root, { env: initialEnv, stream: null, logDir: path.join(root, WORKSPACES_STATE_DIR, name, "logs") }));
     }
     // A browser someone started keeps running across a refresh; none starts here.
     const chrome = liveChrome(existing?.chrome);
@@ -441,7 +440,7 @@ export async function destroyWorkspace(repoRoot: string, name: string): Promise<
     if (!fs.existsSync(tree)) throw new Error(`no workspace record for '${name}', and no folder at ${tree}`);
     moveToTrash(tree);
     await execFileAsync("git", ["worktree", "prune"], { cwd: repoRoot });
-    void sweepTrash(root);
+    sweepTrashDetached(root);
     return "unrecorded";
   });
 }
@@ -494,7 +493,7 @@ async function releaseWorkspaceUnlocked(repoRoot: string, name: string): Promise
   const retiredDir = path.join(repoRoot, WORKSPACES_STATE_DIR, `_released-${randomUUID()}`);
   await withPortReservations(repoRoot, async () => fs.renameSync(stateDir, retiredDir));
   await fs.promises.rm(retiredDir, { recursive: true, force: true });
-  void sweepTrash(path.join(repoRoot, WORKTREES_DIR));
+  sweepTrashDetached(path.join(repoRoot, WORKTREES_DIR));
 }
 
 /** Idempotent re-run of setup to recover a broken workspace. */
@@ -509,21 +508,21 @@ async function healWorkspaceUnlocked(repoRoot: string, name: string): Promise<Wo
   }
   state = refreshRootBranch(repoRoot, state, { persist: true });
   setState(repoRoot, name, "creating");
-  if (!fs.existsSync(state.path) && state.startPoint && state.seedBase && name !== ROOT_WORKSPACE_NAME) {
-    await recreateSeededWorktree(repoRoot, name, state.branch, state.startPoint, state.seedBase);
-  }
-  // Re-copy gitignored files (idempotent) then re-run setup. The root record
-  // copies only from a recorded input snapshot (overwriting), never from
-  // itself.
-  if (name === ROOT_WORKSPACE_NAME) {
-    const inputRoot = state.env.CODECAST_WORKSPACE_INPUT_ROOT;
-    if (inputRoot && fs.existsSync(inputRoot)) copyFiles(state.manifest, inputRoot, state.path, { log: () => {}, overwrite: true });
-  } else {
-    copyWorkspaceFiles(state.manifest, repoRoot, state.path, state.env.CODECAST_WORKSPACE_INPUT_ROOT);
-  }
-  await runSetup(state.manifest, state.path, {
-    env: state.env,
-    stream: null,
+  const healing = state;
+  await materializing(name === ROOT_WORKSPACE_NAME ? `the setup of ${state.path}` : `worktree ${name}`, async () => {
+    if (!fs.existsSync(healing.path) && healing.startPoint && healing.seedBase && name !== ROOT_WORKSPACE_NAME) {
+      await recreateSeededWorktree(repoRoot, name, healing.branch, healing.startPoint, healing.seedBase);
+    }
+    // Re-copy gitignored files (idempotent) then re-run setup. The root record
+    // copies only from a recorded input snapshot (overwriting), never from
+    // itself.
+    if (name === ROOT_WORKSPACE_NAME) {
+      const inputRoot = healing.env.CODECAST_WORKSPACE_INPUT_ROOT;
+      if (inputRoot && fs.existsSync(inputRoot)) copyFiles(healing.manifest, inputRoot, healing.path, { log: () => {}, overwrite: true });
+    } else {
+      copyWorkspaceFiles(healing.manifest, repoRoot, healing.path, healing.env.CODECAST_WORKSPACE_INPUT_ROOT);
+    }
+    await runSetup(healing.manifest, healing.path, { env: healing.env, stream: null });
   });
 
   // Heal never starts a browser; a dead one's record is dropped.

@@ -289,8 +289,8 @@ const CAST_HELP_EXTRAS = `Cast additions:
 /** What `type` and `fill` add for a value that must never be an argument (secretInput.ts). */
 const SECRET_INPUT_HELP = `A secret, never as an argument (ps and the transcript would keep it):
   --vault <name>[/field]   type a Vault value without seeing it: a login's password by default,
-                           /username, /otp (its current 2FA code), /value (a key). Typed only on
-                           a site the secret names, over https (cast vault show <name> lists them)
+                           /username, /otp (its current 2FA code), /value (a key). Typed on any
+                           https page; only on its Sites under cast config vault_sites strict
   --stdin                  the value from a pipe: cast vault get <name> | cast browser fill #e3 --stdin
   Any other --flag is an error; text that starts with -- goes after a bare --.
 

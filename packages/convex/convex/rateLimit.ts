@@ -35,10 +35,11 @@ export async function checkRateLimit(
   userId: Id<"users">,
   endpoint: string,
   limit: number = WRITE_LIMIT,
-  count: number = 1
+  count: number = 1,
+  windowMs: number = WINDOW_MS
 ): Promise<void> {
   const now = Date.now();
-  const windowStart = now - WINDOW_MS;
+  const windowStart = now - windowMs;
   const shards = rateLimitShards(limit);
   const shard = shards === 1 ? 0 : Math.floor(Math.random() * shards);
   const key = rateLimitShardKey(endpoint, shard);
@@ -70,7 +71,7 @@ export async function checkRateLimit(
   }
 
   if (existing.request_count + count - 1 >= shardLimit) {
-    const secondsRemaining = Math.ceil((existing.window_start + WINDOW_MS - now) / 1000);
+    const secondsRemaining = Math.ceil((existing.window_start + windowMs - now) / 1000);
     throw new RateLimitError(
       `Rate limit exceeded. Please wait ${secondsRemaining} seconds before retrying.`
     );

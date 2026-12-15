@@ -2,18 +2,22 @@
 // mutations: each marks its field set by the person, so the pass never
 // overrides it. No Convex functions here.
 
-import { lastPriorityKey, placePriority } from "@codecast/shared/contracts/priorities";
+import { heldSetBy, lastPriorityKey, placePriority } from "@codecast/shared/contracts/priorities";
 import { readerFor } from "./lib/priorityAccess";
 import { moveCorrections } from "./priorityPassRun";
 import { moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
 import { activeGroup, positionsOf } from "./lib/priorityGroup";
 import { passActivity, passOn } from "./lib/priorityPassSchedule";
-import { addRefs, criticalPathOf, refsOf, settleStatus } from "./lib/priorityLinks";
+import { addRefs, criticalPathOf, linkWork, refsOf, settleStatus, unlinkWork, workRef } from "./lib/priorityLinks";
 import type { PriorDone, PriorityCorrection, PriorityRow } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
 import { type Ctx, OWN_SCAN_READ, type Priority, type Result, correctionOut, echo, owned } from "./priorityRead";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { appendCallItems } from "./lib/priorityCallItems";
+import { cancelNextLooks, mergeSessions, wakeOnRestore } from "./prioritySessions";
+import { followPriorityRename } from "./lib/prioritySessionTitle";
+import { prioritySessionsOn } from "./lib/prioritySessionGate";
+import { internal } from "./_generated/api";
 
 /** Where the person moves a priority: a position (1 = first), or one up or down from where it shows. */
 type MoveTo = number | "up" | "down";
@@ -62,6 +66,7 @@ export async function doRetitle(ctx: Ctx, viewer: Id<"users">, shortId: string, 
   const title = raw.trim();
   if (!title || title.length > MAX_TITLE) return { error: `a priority title is 1 to ${MAX_TITLE} characters` };
   if (title !== p.title || p.title_set_by !== "person") await ctx.db.patch(p._id, { title, title_set_by: "person", updated_at: Date.now() });
+  await followPriorityRename(ctx as any, p, p.title, title);
   return echo(ctx, viewer, p._id);
 }
 
@@ -81,11 +86,14 @@ export async function doSetAside(ctx: Ctx, viewer: Id<"users">, shortId: string,
   const now = Date.now();
   if (aside) {
     if (p.status !== "set_aside" || p.snoozed_until != null) await ctx.db.patch(p._id, { status: "set_aside", status_set_by: undefined, snoozed_until: undefined, ...UNRANKED, updated_at: now });
+    await cancelNextLooks(ctx, p);
     return echo(ctx, viewer, p._id);
   }
   if (p.status === "active") {
     if (p.snoozed_until == null) return { error: `${p.short_id} is already active` };
     await ctx.db.patch(p._id, { snoozed_until: undefined, updated_at: now });
+    // A snooze that already ran out woke it then.
+    if (p.snoozed_until > now) await wakeOnRestore(ctx, p._id, "woke from its snooze");
     return echo(ctx, viewer, p._id);
   }
   if (p.status === "merged") return { error: `${p.short_id} is merged; only a stashed, quiet, sleeping or done priority is restored` };
@@ -93,6 +101,7 @@ export async function doSetAside(ctx: Ctx, viewer: Id<"users">, shortId: string,
   if (p.status === "quiet") {
     await ctx.db.patch(p._id, { status: "active", status_set_by: undefined, last_active_at: Math.max(p.last_active_at, now), updated_at: now });
     await settleStatus(ctx, p._id);
+    await wakeOnRestore(ctx, p._id, "restored");
     return echo(ctx, viewer, p._id);
   }
   // A done one back is the person's reopening: its path as it stands now is the baseline, and only work linked after
@@ -108,6 +117,7 @@ export async function doSetAside(ctx: Ctx, viewer: Id<"users">, shortId: string,
     person_pos: undefined, ai_rank: lastPriorityKey(await activeGroup(ctx, viewer, p.workspace)), updated_at: now,
   });
   if (!reopen) await settleStatus(ctx, p._id);
+  await wakeOnRestore(ctx, p._id, "restored");
   return echo(ctx, viewer, p._id);
 }
 
@@ -116,26 +126,38 @@ export async function doSetAside(ctx: Ctx, viewer: Id<"users">, shortId: string,
  * leaves the ranking and the pass keeps it done; a closed one shows an ✕ in
  * the Completed timeline.
  */
-export async function doPriorityDone(ctx: Ctx, viewer: Id<"users">, shortId: string, abandon = false): Promise<Result<PriorityRow>> {
+export async function doPriorityDone(ctx: Ctx, viewer: Id<"users">, shortId: string, abandon = false, opts: { at?: number; by?: "person" | "session" } = {}): Promise<Result<PriorityRow>> {
   const p = await owned(ctx, viewer, shortId);
   if ("error" in p) return p;
-  if (p.status !== "done" || p.status_set_by !== "person" || !!p.abandoned !== abandon) {
+  // Marked by its priority session (`cast priorities done --at`): held as the person's is, with the date the evidence gives.
+  const by = opts.by ?? "person";
+  if (p.status !== "done" || p.status_set_by !== by || !!p.abandoned !== abandon || (opts.at != null && opts.at !== p.done_at)) {
     const now = Date.now();
     await ctx.db.patch(p._id, {
-      status: "done", status_set_by: "person", done_at: p.status === "done" ? p.done_at ?? now : now,
+      status: "done", status_set_by: by, done_at: opts.at ?? (p.status === "done" ? p.done_at ?? now : now),
       abandoned: abandon || undefined, snoozed_until: undefined, ...UNRANKED, updated_at: now,
     });
   }
   return echo(ctx, viewer, p._id);
 }
 
-/** Snooze an active priority until `until` (it keeps its rank and sleeps until then); null wakes it now. */
-export async function doSnooze(ctx: Ctx, viewer: Id<"users">, shortId: string, until: number | null): Promise<Result<PriorityRow>> {
+/**
+ * Snooze an active priority until `until` (it keeps its rank and sleeps until
+ * then); null wakes it now. A snooze puts its session's next looks to sleep,
+ * so for an owner in the rollout the snooze's end is scheduled as its wake
+ * (prioritySessions wakeFromSnooze), which starts a session when it has none,
+ * as an early wake does; a re-snooze or an earlier wake turns it into a no-op.
+ */
+export async function doSnooze(ctx: Ctx & { scheduler: any }, viewer: Id<"users">, shortId: string, until: number | null): Promise<Result<PriorityRow>> {
   const p = await owned(ctx, viewer, shortId);
   if ("error" in p) return p;
   if (p.status !== "active") return { error: `${p.short_id} is ${p.status.replace("_", " ")}; only an active priority sleeps` };
   if (until != null && until <= Date.now()) return { error: "a snooze ends in the future" };
   await ctx.db.patch(p._id, { snoozed_until: until ?? undefined, updated_at: Date.now() });
+  if (until != null) {
+    await cancelNextLooks(ctx, p);
+    if (await prioritySessionsOn(ctx, p)) await ctx.scheduler.runAt(until, internal.prioritySessions.wakeFromSnooze, { priority_id: p._id, snoozed_until: until });
+  } else if (p.snoozed_until != null && p.snoozed_until > Date.now()) await wakeOnRestore(ctx, p._id, "woke from its snooze");
   return echo(ctx, viewer, p._id);
 }
 
@@ -160,7 +182,7 @@ export async function doUndoPriorityDone(ctx: Ctx, viewer: Id<"users">, shortId:
   if (p.status !== "done" || p.status_set_by !== "person") return { error: `${p.short_id} is no longer marked done by you` };
   await ctx.db.patch(p._id, {
     status: prior.status,
-    status_set_by: prior.status_set_by === "person" ? "person" : undefined,
+    status_set_by: heldSetBy(prior.status_set_by) ? prior.status_set_by : undefined,
     done_at: undefined,
     abandoned: undefined,
     person_pos: prior.person_pos,
@@ -192,6 +214,8 @@ export async function doMerge(ctx: Ctx & { scheduler: any }, viewer: Id<"users">
   await moveMergedSessionsNow(ctx, p._id, into._id);
   await moveCorrections(ctx, p._id, into._id);
   await appendCallItems(ctx, into._id, p.call_items ?? []);
+  // Its session: the plan body to the survivor's session, its own killed with its workers (prioritySessions).
+  await mergeSessions(ctx, p, into);
   return echo(ctx, viewer, into._id);
 }
 
@@ -215,6 +239,36 @@ export async function doSessionMove(ctx: Ctx, viewer: Id<"users">, sessionRef: s
   const not = (conv.priority_not ?? []).filter((id) => String(id) !== String(p._id));
   if (not.length !== (conv.priority_not ?? []).length) await ctx.db.patch(conv._id, { priority_not: not.length ? not : undefined });
   await recount();
+  return echo(ctx, viewer, p._id);
+}
+
+/**
+ * The person puts a task of the priority's workspace on that priority of
+ * theirs: linked as theirs, and taken off every other priority of theirs that
+ * links it by itself, so the pass never links it elsewhere again
+ * (heldElsewhere). A task those reach through its plan stays there.
+ */
+export async function doTaskMove(ctx: Ctx, viewer: Id<"users">, taskRef: string, shortId: string): Promise<Result<PriorityRow>> {
+  const ref = workRef(taskRef);
+  if (ref?.kind !== "task") return { error: `"${taskRef}" is not a task (ct-N)` };
+  const p = await owned(ctx, viewer, shortId);
+  if ("error" in p) return p;
+  const linked = await linkWork(ctx, p, ref.id);
+  if ("error" in linked) return linked;
+  // Already linked by the pass: the person's now, so the pass never takes it off.
+  if (!linked.linked) {
+    const row = (await ctx.db.get(p._id)) as Priority;
+    if ((row.refs ?? []).some((r) => r.kind === "task" && r.id === ref.id && r.by !== "person")) {
+      await ctx.db.patch(p._id, { refs: (row.refs ?? []).map((r) => (r.kind === "task" && r.id === ref.id ? { ...r, by: "person" as const } : r)), updated_at: Date.now() });
+    }
+  }
+  const others: Priority[] = await ctx.db
+    .query("priorities")
+    .withIndex("by_user_workspace_active", (q: any) => q.eq("user_id", viewer).eq("workspace", p.workspace))
+    .take(OWN_SCAN_READ);
+  for (const o of others) {
+    if (String(o._id) !== String(p._id) && (o.refs ?? []).some((r) => r.kind === "task" && r.id === ref.id)) await unlinkWork(ctx, o, ref.id);
+  }
   return echo(ctx, viewer, p._id);
 }
 
@@ -275,7 +329,8 @@ export async function doCorrect(ctx: Ctx & { scheduler: any }, viewer: Id<"users
     ...(client_key ? { client_key } : {}),
   };
   const id = await ctx.db.insert("priority_corrections", row);
-  await passActivity(ctx, viewer, p.workspace);
+  // A person in the priority-sessions rollout has no pass to ask: the listener replaces it.
+  if (!(await prioritySessionsOn(ctx, p))) await passActivity(ctx, viewer, p.workspace);
   return correctionOut({ _id: id, _creationTime: 0, ...row });
 }
 

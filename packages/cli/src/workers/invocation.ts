@@ -1,11 +1,12 @@
 import path from "node:path";
 import { scrubAgentEnv } from "../agentEnv.js";
 import type { WorkerKind } from "./operations.js";
+import { noEnvFileArgs } from "../castInvocation.js";
 export function workerInvocation(kind: WorkerKind, execPath = process.execPath, entry = process.argv[1] ?? ""): { command: string; args: string[] } {
   if (/\.(?:[cm]?js|ts)$/.test(entry) && !entry.startsWith("/$bunfs/") && !entry.includes("~BUN/")) {
     if (!/^(?:main|daemon|index)\.(?:[cm]?js|ts)$/.test(path.basename(entry))) throw new Error("worker requires a CLI entry or explicit invocation");
     const ext = entry.endsWith(".ts") ? ".ts" : ".js";
-    return { command: execPath, args: [path.join(path.dirname(entry), `main${ext}`), "_worker", kind] };
+    return { command: execPath, args: [...noEnvFileArgs(execPath), path.join(path.dirname(entry), `main${ext}`), "_worker", kind] };
   }
   return { command: execPath, args: ["_worker", kind] };
 }

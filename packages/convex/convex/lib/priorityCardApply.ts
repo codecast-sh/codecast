@@ -12,7 +12,7 @@
 
 import type { Doc, Id } from "../_generated/dataModel";
 import { changeLine, type PriorityCard } from "@codecast/shared/contracts/priorityCard";
-import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
+import { effectivePriorityOrder, heldSetBy } from "@codecast/shared/contracts/priorities";
 import { activeGroup } from "./priorityGroup";
 import { priorityCardRefusal } from "./priorityCardAccess";
 import { declinedMergeText } from "./priorityCardPass";
@@ -84,8 +84,8 @@ export async function settlePriorityCard(
       if (declines && gone && gone.status !== "merged") await doCorrect(ctx as any, person, gone.short_id, declinedMergeText(c.priority, into?.title ?? c.priority), undefined);
       continue;
     }
-    // A merge stands when neither priority was merged by hand, deleted or set aside since (and the absorbed one is not the person's done).
-    if (!gone || gone.status === "merged" || gone.status === "set_aside" || gone.status_set_by === "person" || !into || into.status === "merged" || into.status === "set_aside") {
+    // A merge stands when neither priority was merged by hand, deleted or set aside since (and the absorbed one is not the person's or its session's done).
+    if (!gone || gone.status === "merged" || gone.status === "set_aside" || heldSetBy(gone.status_set_by) || !into || into.status === "merged" || into.status === "set_aside") {
       skipped.push(c.id);
       continue;
     }

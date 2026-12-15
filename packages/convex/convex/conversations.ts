@@ -1,6 +1,6 @@
 import { refuseSeatKill } from "./lib/seatKill";
 import { hasDeliverableMessage } from "./lib/closeAside";
-import { snoozedNow } from "./lib/decisionRing";
+import { parkedNow } from "./lib/decisionRing";
 import { sanitizeConvexObjectKeys } from "./lib/convexFieldNames";
 import { noteWriteCause } from "./lifecycleEvents";
 import { isClaudeSubagentSessionId } from "@codecast/shared/contracts/claudeSubagentSession";
@@ -93,7 +93,7 @@ import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refus
 import { inboxMemoGet, inboxOwnersOf, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
 import { CHILDREN_HORIZON, nestedOnParentCard, parentOwnedChildFields, sentOnParentCard, withAdoptedChildren } from "./lib/ownedChildRows";
 import { releaseDeadParentChildrenLater } from "./lib/agentOwnerWaits";
-import { hideConversationForViewer, unhideConversationForViewer, viewerHiddenConversationIds } from "./inboxHides";
+import { hideConversationForViewer, mayHideForViewer, unhideConversationForViewer, viewerHiddenConversationIds } from "./inboxHides";
 import { approxMessageBytes, filterUserMessages, isImportNotice, isNavigableUserMessage, navPromptField, navPromptPatch, toNavigatorRow, type FilteredUserMessage } from "./userMessagesFilter";
 import {
   isTeamMember,
@@ -105,7 +105,7 @@ import {
   isConversationTeamVisible,
   createTeamFeedFilter,
   resolveTeamForPath,
-  resolveCreationPrivacy,
+  resolveCreationPrivacy, fallbackTeamForNoRules,
   inheritedChildPrivacy,
   isConversationOwner,
   resolveVisibilityMode,
@@ -179,6 +179,9 @@ import { askClassifier } from "./lib/priorityClassifierHook";
 import { parseServesHint } from "@codecast/shared/contracts/priorities";
 import { stageTextAlert } from "./lib/textRail";
 import { focusHolds } from "./lib/priorityFocus";
+import { prioritySessionHideRefusal, schedulePrioritySessionPin } from "./prioritySessions";
+import { killRetires } from "./lib/prioritySessionRow";
+import { queuedResumeFor } from "./lib/queuedResume";
 export { generateShareToken, isNonEmptyMessage };
 
 // Single relevance-ranked search-index lookup shared by every message-search
@@ -1623,12 +1626,12 @@ export const createConversation = mutation({
       }
     }
 
-    // A subagent shares as its parent does; a fork (parent_message_uuid) and a
-    // top-level session resolve from their own path.
+    // A subagent shares as its parent does; a fork (parent_message_uuid) and a top-level session resolve from their own path. args.team_id,
+    // the caller's active team, fills in only for a person with no folder rules (fallbackTeamForNoRules), with or without a path yet.
     const subagentParent = parentConversationId && !args.parent_message_uuid ? await ctx.db.get(parentConversationId) : null;
     const { team_id: resolvedTeamId, is_private: isPrivate, auto_shared: autoShared, team_visibility: inheritedTeamVisibility } =
       inheritedChildPrivacy(subagentParent, args.user_id) ??
-      (await resolveCreationPrivacy(ctx, args.user_id, conversationPath, args.team_id as Id<"teams"> | undefined, startedAt, args.git_remote_url));
+      (await resolveCreationPrivacy(ctx, args.user_id, conversationPath, await fallbackTeamForNoRules(ctx, args.user_id, args.team_id as Id<"teams"> | undefined), startedAt, args.git_remote_url));
 
     const conversationId = await ctx.db.insert("conversations", {
       user_id: args.user_id,
@@ -2305,9 +2308,9 @@ export const getProjectInfo = query({
       // switched in-session has no transcript echo to re-pin from; the
       // conversation row is the only durable record.
       effort: conv.effort ?? null,
-      // Same for the per-session Claude account: a resume must re-source that
-      // account's token file or the session hops to the keychain login.
+      // Same for the Claude account: a resume re-sources its token file, else it hops to the keychain.
       cc_account: conv.cc_account ?? null,
+      cc_account_auto: conv.cc_account_auto === true, // the machine's pin, not a person's: yields when spent (chooseLaunchAccount)
       // Lets the daemon refuse a legacy start_session that was enqueued before
       // this conversation crossed onto the fenced execution rail.
       execution_protocol_state: conv.execution_protocol_state ?? null,
@@ -10564,7 +10567,7 @@ export async function loadPendingDecisionConvIds(ctx: any, userId: Id<"users">):
   const now = Date.now();
   for (const r of inbox) {
     // A decision the person snoozed lifts nothing until it wakes.
-    if (snoozedNow(r, now)) continue;
+    if (parkedNow(r, now)) continue;
     const d = await ctx.db.get(r.decision_id);
     if (!d || !liftsAskingSession(d)) continue;
     if (d.asked_user_ids !== undefined && !d.asked_user_ids.some((id: any) => String(id) === uid)) continue;
@@ -11427,14 +11430,13 @@ export const inboxForCLI = query({
       // Only a view that lists dormant rows reads their wakes.
       railActivity: !stateFilter || stateFilter === "dormant" ? await dormantRailActivities(ctx, sessions, now, String(userId)) : undefined,
     });
-    // A person's newest turn (schema last_person_turn_at) on the rows named by
-    // id: a Ship run reads it off its subject's row to see a person take the
-    // subject over (cli workflow/subjectPark.ts). It stays off the inbox row,
-    // which every window syncs (INBOX_ROW_FIELDS).
+    // On rows named by id only, kept off the inbox row every window syncs (INBOX_ROW_FIELDS): a person's newest turn (a Ship
+    // run sees a person take its subject over, cli workflow/subjectPark.ts) and a move its machine has not run (lib/queuedResume.ts).
     for (const r of rows) {
       if (!requestedIds.has(String(r.id))) continue;
       const conv = await ctx.db.get(r.id as Id<"conversations">);
       r.last_person_turn_at = conv?.last_person_turn_at ?? null;
+      if (conv) r.resume_queued = await queuedResumeFor(ctx, conv, now);
     }
     // Rows under the cluster cut: listed (and tallied above) under -a, omitted
     // otherwise — either way the figure is the same fold count.
@@ -12095,6 +12097,8 @@ export const cliSetSessionVisibility = mutation({
     action: v.union(v.literal("dismiss"), v.literal("kill"), v.literal("undismiss"), v.literal("dim")),
     hidden: v.optional(v.boolean()),
     api_token: v.optional(v.string()),
+    // The calling session (`cast stash` / `cast kill` from a session): a priority session's stash or kill is guarded.
+    from_session: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     noteWriteCause(ctx, `cli:${args.action}`);
@@ -12108,11 +12112,16 @@ export const cliSetSessionVisibility = mutation({
       c.owner_user_id?.toString() === userId.toString() ||
       (await isTeamOwnedConversation(ctx, c._id, c) && await isSessionOwner(ctx, c._id, userId))
     );
+    const seen = conv ? null : await findConversationByAnyRefWhere(ctx, args.session, () => true);
+    if (args.from_session && (args.action === "dismiss" || args.action === "kill")) {
+      // Judged only on a session the caller may hide: any other gets the not-found below, its state unsaid.
+      const refusal = await prioritySessionHideRefusal(ctx, userId, args.from_session, conv ?? ((await mayHideForViewer(ctx, userId, seen)) ? seen : null), args.action);
+      if (refusal) throw new Error(refusal);
+    }
     if (!conv) {
       // Not the runner or an owner: a teammate's session on the team board.
       // The row's own stamps are the owner's, so the caller's gesture is a
       // viewer hide (inbox_hides) — out of THEIR board only, the agent untouched.
-      const seen = await findConversationByAnyRefWhere(ctx, args.session, () => true);
       if (!seen) {
         throw new Error(
           `No session found for "${args.session}" (you can only manage sessions you run or own)`
@@ -12564,6 +12573,8 @@ export async function performSetThreadState(
   // worktree (subagentFleet.ts).
   const outcome = outcomeOfDeclaration(status);
   if (outcome && conv.parent_conversation_id) await subagentEnded(ctx, conv, outcome);
+  // A priority's own session ending a turn (a settled pin) advances its owner's migration (prioritySessions).
+  await schedulePrioritySessionPin(ctx, conv, status);
   return { at, resurfaced };
 }
 
@@ -14308,8 +14319,8 @@ export async function killConversation(ctx: any, userId: Id<"users">, args: { co
     // from both — killing an anchor is dormancy, not death. Same guard as
     // applyHideTransition: the two kill surfaces must agree about anchors, or
     // the web button and `cast kill` leave the same session in different
-    // states (its queue survives one and not the other).
-    if (!conv.persistent) {
+    // states (its queue survives one and not the other). A priority's own session retires (killRetires).
+    if (await killRetires(ctx, conv)) {
       canceledSchedules = await cancelTasksBoundToConversation(ctx, conv.user_id, args.conversation_id);
       if (conv.user_id !== userId) {
         canceledSchedules += await cancelTasksBoundToConversation(ctx, userId, args.conversation_id);

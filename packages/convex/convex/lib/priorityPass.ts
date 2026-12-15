@@ -448,7 +448,7 @@ export type PriorityWrite = {
   serves: string | null;
   last_active_at: number;
   done_at: number | null;
-  pass_at: number;
+  written_at: number;
 };
 
 /** A priority the plan names: an existing short id, or a create's `new-N`. */
@@ -543,7 +543,7 @@ export function mergePriorities(input: PriorityPassInput, output: PriorityPassOu
     rows.push({
       target, prior, proposal: prop, absorbed, order,
       write: {
-        title, summary: prop.summary, status, ai_rank: prior?.ai_rank ?? null, serves: prop.serves, last_active_at: 0, done_at: null, pass_at: now,
+        title, summary: prop.summary, status, ai_rank: prior?.ai_rank ?? null, serves: prop.serves, last_active_at: 0, done_at: null, written_at: now,
         ...(heldPlace !== Infinity ? { person_pos: heldPlace } : {}),
       },
     });
@@ -555,7 +555,7 @@ export function mergePriorities(input: PriorityPassInput, output: PriorityPassOu
     if (proposed.has(p.short_id) || mergedAway.has(p.short_id)) continue;
     rows.push({
       target: p.short_id, prior: p, proposal: null, absorbed: [], order: Infinity,
-      write: { title: p.title, summary: p.summary, status: p.status, ai_rank: p.ai_rank, serves: p.serves, last_active_at: 0, done_at: null, pass_at: now },
+      write: { title: p.title, summary: p.summary, status: p.status, ai_rank: p.ai_rank, serves: p.serves, last_active_at: 0, done_at: null, written_at: now },
     });
   }
 
@@ -617,7 +617,7 @@ export function mergePriorities(input: PriorityPassInput, output: PriorityPassOu
     }
     const patch: Partial<PriorityWrite> = {};
     for (const k of Object.keys(w) as Array<keyof PriorityWrite>) {
-      if (k === "pass_at" && !r.proposal) continue;
+      if (k === "written_at" && !r.proposal) continue;
       if (k === "done_at") {
         if (w.status !== "done" && r.prior.status === "done") patch.done_at = null;
         continue;

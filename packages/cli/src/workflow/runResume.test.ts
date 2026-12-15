@@ -4,7 +4,8 @@ import * as path from "path";
 import * as os from "os";
 import { parseWorkflowSource } from "./parser.js";
 import { runWorkflow, type RunOptions } from "./runner.js";
-import { checkpointPath, claimRun, closeDeadRunPanes, DEAD_RUN_PANE_IDLE_S, deadRunPanes, isMidRun, PANE_CLAIM_GRACE_S, paneReplaceable, readCheckpoint, restartsForNewerFlow, resumePoint, runnerPidFile, runPaneLaunchLine, type ResumeRow } from "./runResume.js";
+import { CLAIM_CLOCK_SLACK_MS, checkpointPath, claimRun, clearWayForAttempt, closeDeadRunPanes, currentRunnerPid, DEAD_RUN_PANE_IDLE_S, deadRunPanes, isMidRun, leftoverClaim, liveRunnerPid, PANE_CLAIM_GRACE_S, paneReplaceable, readCheckpoint, restartsForNewerFlow, resumePoint, runAttempt, runnerClaim, runnerPidFile, runPaneLaunchLine, stopRunner, type ResumeRow } from "./runResume.js";
+import { pollUntil } from "../test-helpers/pollUntil.js";
 import { lineRunDir } from "./runner.js";
 import { deviceId } from "../remote/device.js";
 
@@ -490,6 +491,14 @@ describe("workflow/runResume (a run outlives its runner)", () => {
     expect(fs.readFileSync(path.join(runDir, "route.log"), "utf-8")).toBe("merged\n");
   }, 30000);
 
+  test("a runner names the attempt of the run it drives in its claim", async () => {
+    hangOn = "/cli/workflow-runs/gate";
+    void runWorkflow(graph(), options({ attempt: 1_797_318_882_902 }));
+    await until(() => calls.some((c) => c.route === "/cli/workflow-runs/gate"));
+    hangOn = null;
+    expect(runnerClaim(runId)).toMatchObject({ pid: process.pid, attempt: 1_797_318_882_902 });
+  });
+
   test("a run a live runner holds is not driven a second time", async () => {
     const other = Bun.spawn(["sleep", "30"]);
     try {
@@ -508,6 +517,117 @@ describe("workflow/runResume (a run outlives its runner)", () => {
     if ("release" in claim) claim.release();
     expect(fs.existsSync(runnerPidFile(runId))).toBe(false);
   }, 30000);
+});
+
+describe("workflow/runResume a runner left over from an attempt that ended", () => {
+  // ct-94073 and ct-97432 (2026-12-15): each was cancelled and resumed within half a minute. Its runner, waiting in
+  // Ready to land, looks for the run's end every 30 s and found it running again, so it held the run on: the daemon
+  // refused the new attempt's runner ("already driven by pid ...") and its sweep passed over a run with a live runner.
+  // Both sat at Cleared for an hour, until their runners were stopped by hand.
+  const made = 1_797_250_000_000;
+  const resumed = 1_797_318_882_902;
+  let stateDir: string;
+  let origDir: string | undefined;
+  let runId: string;
+  const procs: Array<ReturnType<typeof Bun.spawn>> = [];
+
+  beforeEach(() => {
+    stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-leftover-state-"));
+    origDir = process.env.CODECAST_DIR;
+    process.env.CODECAST_DIR = stateDir;
+    runId = `run-leftover-${Math.random().toString(36).slice(2, 10)}`;
+  });
+
+  afterEach(async () => {
+    for (const p of procs.splice(0)) {
+      p.kill();
+      await p.exited;
+    }
+    if (origDir === undefined) delete process.env.CODECAST_DIR;
+    else process.env.CODECAST_DIR = origDir;
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  });
+
+  /** A runner in a process of its own, holding the run through claimRun as a runner takes it. */
+  async function runnerHolding(attempt: number): Promise<ReturnType<typeof Bun.spawn>> {
+    const script = path.join(stateDir, `runner-${procs.length}.ts`);
+    fs.writeFileSync(script, `import { claimRun } from ${JSON.stringify(path.join(import.meta.dir, "runResume.ts"))};\nclaimRun(${JSON.stringify(runId)}, ${attempt});\nsetInterval(() => {}, 1 << 30);\n`);
+    const p = Bun.spawn([process.execPath, script], { env: { ...process.env, CODECAST_DIR: stateDir }, stdout: "ignore", stderr: "inherit" });
+    procs.push(p);
+    await pollUntil(() => liveRunnerPid(runId) === p.pid, "the runner's claim on the run", { ms: 15_000 });
+    return p;
+  }
+
+  test("the runner the cancelled attempt left is stopped, and the resumed attempt takes the run", async () => {
+    // As on union-line-3: claimed at 07:01:34 by a CLI that wrote no attempt, the run resumed at 07:14:42.
+    const left = Bun.spawn(["sleep", "300"]);
+    procs.push(left);
+    fs.mkdirSync(path.dirname(runnerPidFile(runId)), { recursive: true });
+    fs.writeFileSync(runnerPidFile(runId), JSON.stringify({ pid: left.pid, at: resumed - 788_000 }));
+    // Live, so the daemon took it for the run's runner and refused the new one.
+    expect(liveRunnerPid(runId)).toBe(left.pid);
+    // The sweep resumes the run instead of passing over it, and the launch stops the leftover first.
+    expect(currentRunnerPid(runId, resumed)).toBeNull();
+    expect(await clearWayForAttempt(runId, resumed)).toEqual({ stopped: left.pid });
+    expect(await left.exited).not.toBe(0);
+    expect(left.signalCode).toBe("SIGTERM");
+    // The new attempt's runner takes the run, naming its attempt.
+    const claim = claimRun(runId, resumed);
+    expect("release" in claim).toBe(true);
+    expect(runnerClaim(runId)).toMatchObject({ pid: process.pid, attempt: resumed });
+    if ("release" in claim) claim.release();
+  }, 30_000);
+
+  test("a runner on the attempt the run is on keeps it; one on an earlier attempt gives way", async () => {
+    const current = await runnerHolding(resumed);
+    expect(currentRunnerPid(runId, resumed)).toBe(current.pid);
+    expect(await clearWayForAttempt(runId, resumed)).toEqual({ heldBy: current.pid });
+    expect(liveRunnerPid(runId)).toBe(current.pid);
+    current.kill();
+    await current.exited;
+
+    const earlier = await runnerHolding(made);
+    expect(currentRunnerPid(runId, resumed)).toBeNull();
+    expect(await clearWayForAttempt(runId, resumed)).toEqual({ stopped: earlier.pid });
+    expect(await earlier.exited).not.toBe(0);
+    expect(liveRunnerPid(runId)).toBeNull();
+  }, 30_000);
+
+  test("whether a claim is left over, by the attempt it names or else by when it was taken", () => {
+    const claim = (over: Partial<{ at: number; attempt: number }>) => ({ pid: 1, at: made, ...over });
+    expect(leftoverClaim(claim({ attempt: made }), resumed)).toBe(true);
+    expect(leftoverClaim(claim({ attempt: resumed }), resumed)).toBe(false);
+    // A row that read ahead of its claim, which no resume makes, never stops a runner.
+    expect(leftoverClaim(claim({ attempt: resumed + 1 }), resumed)).toBe(false);
+    // Unread, the run's attempt stops no runner.
+    expect(leftoverClaim(claim({ attempt: made }), undefined)).toBe(false);
+    // A claim an older CLI wrote names no attempt: taken well before the resume, it is left over; inside the clock's
+    // slack, or after, it is the new attempt's.
+    expect(leftoverClaim(claim({ at: resumed - 788_000 }), resumed)).toBe(true);
+    expect(leftoverClaim(claim({ at: resumed - CLAIM_CLOCK_SLACK_MS + 1_000 }), resumed)).toBe(false);
+    expect(leftoverClaim(claim({ at: resumed + 9_000 }), resumed)).toBe(false);
+    expect(leftoverClaim(claim({ at: 0 }), resumed)).toBe(false);
+  });
+
+  test("a run's attempt is when it was last resumed as a new attempt, else when it was made", () => {
+    expect(runAttempt({ created_at: made })).toBe(made);
+    expect(runAttempt({ created_at: made, visits_reset_at: resumed })).toBe(resumed);
+    expect(runAttempt(null)).toBeUndefined();
+  });
+
+  test("stopping a runner that will not exit says which, and stopping none is nothing", async () => {
+    expect(await stopRunner(runId)).toBeNull();
+    // A process that ignores SIGTERM stands in for a runner stuck in its exit, signalled only once it ignores it.
+    const ready = path.join(stateDir, "ignoring");
+    const stuck = Bun.spawn(["sh", "-c", `trap '' TERM; touch '${ready}'; while :; do sleep 1; done`]);
+    procs.push(stuck);
+    await pollUntil(() => fs.existsSync(ready), "the stand-in ignoring SIGTERM");
+    fs.mkdirSync(path.dirname(runnerPidFile(runId)), { recursive: true });
+    fs.writeFileSync(runnerPidFile(runId), JSON.stringify({ pid: stuck.pid, at: made }));
+    await expect(stopRunner(runId, "ct-94073", 300)).rejects.toThrow(`The runner on ct-94073 (pid ${stuck.pid}) did not stop`);
+    expect(await clearWayForAttempt(runId, resumed)).toEqual({ heldBy: stuck.pid });
+    stuck.kill("SIGKILL");
+  }, 30_000);
 });
 
 describe("workflow/runResume restartsForNewerFlow", () => {

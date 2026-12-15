@@ -380,6 +380,10 @@ export type DesktopWindowState = {
   active: string | null;
   open: Array<{ id: string | null; path: string }>;
   inCall: boolean;
+  /** A live call of any kind in this window, a meeting recording included
+   *  (lib/calls/liveCall). The shell holds unasked restarts while any window
+   *  says so. Optional: an older bundle does not send it. */
+  live?: boolean;
 };
 
 // This window's role among the desktop's windows, pushed by the shell.
@@ -388,6 +392,8 @@ export type DesktopWindowState = {
 //                 voice window) has OS focus. The voice host shows the float
 //                 for a ring or a burst only while this is false
 //   anyInCall:    some window hosts a connected call
+//   anyLive:      some window holds a live call or a meeting recording, so
+//                 nothing may restart the app on its own (lib/calls/liveCall)
 //   peopleWindow: a people window exists somewhere in the app. The window that
 //                 IS it (isPeopleWindow) owns the roster, the call and walkie
 //                 pumps and their sounds; the others stand down from them.
@@ -398,6 +404,7 @@ export type DesktopWindowRole = {
   leader: boolean;
   appFocused: boolean;
   anyInCall: boolean;
+  anyLive: boolean;
   peopleWindow: boolean;
   callPanel: boolean;
   /** A VOICE HOST exists: the persistent window that holds the walkie's ear
@@ -1419,6 +1426,7 @@ let windowRole: DesktopWindowRole = {
   leader: true,
   appFocused: false,
   anyInCall: false,
+  anyLive: false,
   peopleWindow: false,
   callPanel: false,
   voiceWindow: false,
@@ -1466,6 +1474,8 @@ export function installWindowRoleTracker(): void {
       leader: role.leader !== false,
       appFocused: !!role.appFocused,
       anyInCall: !!role.anyInCall,
+      // An older shell sends no anyLive; its calls still count.
+      anyLive: !!role.anyLive || !!role.anyInCall,
       peopleWindow: !!role.peopleWindow,
       callPanel: !!role.callPanel,
       voiceWindow: !!role.voiceWindow,

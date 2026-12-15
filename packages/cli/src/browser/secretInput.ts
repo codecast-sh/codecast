@@ -4,8 +4,8 @@
  *
  * The plain form hands its text to the engine as an argument, where `ps`
  * shows it and the transcript keeps the command line. These two forms never
- * reach the engine: the value goes from the Vault (typeSecret, with its Sites
- * and origin checks) or from stdin straight into CDP `Input.insertText` on
+ * reach the engine: the value goes from the Vault (typeSecret, with its origin
+ * checks, and its Sites under `cast config vault_sites strict`) or from stdin straight into CDP `Input.insertText` on
  * the session's tab, and the command reports what it typed by name only.
  *
  * Every flag type and fill take is listed here; any other `--flag` is an
@@ -134,14 +134,14 @@ export function stdinValue(read: () => string = () => fs.readFileSync(0, "utf-8"
 export async function typeSecretInput(
   verb: string,
   input: SecretInput,
-  env: { page: SecretTypePage; vault: Pick<SecretTypeDeps, "meta" | "read">; policy: SitePolicy | null; text?: string },
+  env: { page: SecretTypePage; vault: Pick<SecretTypeDeps, "meta" | "read">; policy: SitePolicy | null; strictSites?: boolean; text?: string },
 ): Promise<string> {
   const append = verb === "type";
   if (input.mode === "stdin") {
     const res = await typeText(env.text ?? "", { append }, env.page);
     return input.json ? JSON.stringify({ typed: true, source: "stdin", origin: res.origin }) : `${fmt.success(icons.check)} typed the value from stdin on ${res.origin}`;
   }
-  const res = await typeSecret(input.name!, { field: input.field, append }, { ...env.vault, policy: env.policy, page: env.page });
+  const res = await typeSecret(input.name!, { field: input.field, append }, { ...env.vault, policy: env.policy, strictSites: env.strictSites, page: env.page });
   return input.json ? JSON.stringify(res) : typedLine(res);
 }
 

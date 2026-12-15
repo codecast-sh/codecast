@@ -1,13 +1,19 @@
 // The newest three unique questions go out on their own, oldest first, so a
 // burst still names what several agents are waiting on without buzzing once
 // per question. Older questions and everything else fold into one push.
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { enqueuePush, performPushFlush, planPushBatches } from "./pushRouter";
 
 setDefaultTimeout(60_000);
+
+// enqueuePush schedules a flush 20s out (AWAY_DEBOUNCE_MS); these tests flush
+// by hand. Under real timers the scheduled flushes outlive the test and fire
+// inside whatever file runs next, calling its fetch mock. Fake timers keep them here.
+beforeEach(() => jest.useFakeTimers());
+afterEach(() => jest.useRealTimers());
 
 type Row = { type?: string; created_at?: number; data?: any; body?: string };
 
@@ -143,5 +149,36 @@ describe("a flush with several questions waiting", () => {
       ["aggregate", "1 permission request"],
     ]);
     expect(pushes[3].data).toMatchObject({ type: "aggregate", count: 1 });
+  });
+});
+
+describe("sendPushBatch urgency", () => {
+  test.each([
+    { name: "urgent-only", urgent: [true], expected: "time-sensitive" },
+    { name: "plain-only", urgent: [false], expected: undefined },
+    { name: "mixed urgent+plain aggregate", urgent: [true, false], expected: "time-sensitive" },
+  ])("$name flush has the right interruption level", async ({ urgent, expected }) => {
+    const t = convexTest(schema, allModules);
+    const pushes = await t.run(async (ctx: any) => {
+      const userId = await ctx.db.insert("users", {
+        name: "Ada", push_token: "ExponentPushToken[x]", notifications_enabled: true, machine_wide_presence: false,
+      } as any);
+      const user = await ctx.db.get(userId);
+      for (const [i, timeSensitive] of urgent.entries()) {
+        await enqueuePush(ctx, {
+          user,
+          type: "agent_notice",
+          title: "Session",
+          body: `Alert ${i}`,
+          data: { type: "agent_notice", ...(timeSensitive ? { timeSensitive: true } : {}) },
+        });
+      }
+      for (const row of await ctx.db.query("push_outbox").collect()) await ctx.db.patch(row._id, { due_at: Date.now() - 1 });
+      await performPushFlush(ctx, userId);
+      return ctx.db.query("push_ring").collect();
+    });
+    expect(pushes).toHaveLength(1);
+    expect(pushes[0].type).toBe(urgent.length > 1 ? "aggregate" : "agent_notice");
+    expect(pushes[0].interruption_level).toBe(expected);
   });
 });

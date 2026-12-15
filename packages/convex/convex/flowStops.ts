@@ -33,6 +33,7 @@ import { resumeFailedRunCore } from "./failedRunResume";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { FLOW_STOP_SOURCE, flowStopFingerprint, holdsFlowStop } from "@codecast/shared/contracts/signalFingerprint";
 import { extractRepoFromRemoteUrl } from "@codecast/shared/contracts";
+import { machineDeathOf } from "@codecast/shared/contracts/lineWords";
 
 const STOP_PREFIX = "Stopped: ";
 const RELEASE_HANDLE = "release";
@@ -55,6 +56,15 @@ export const LIVE_STOP_MS = 24 * 60 * 60_000;
 
 /** A run that ended at a stop exit of its graph (runner.ts), not one cancelled or crashed. */
 export const isFlowStop = (failReason: string | undefined): boolean => !!failReason?.startsWith(STOP_PREFIX);
+
+export type WithScheduler = { scheduler: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> } };
+
+/** What a run's failure sets going, each in its own transaction: a stop exit files the stop, which may make an
+ *  incident of it (recordStop), and a run its machine killed resumes itself where it died (machineDeaths.ts). */
+export async function followUpFailure(ctx: WithScheduler, runId: Id<"workflow_runs">, reason: string | undefined): Promise<void> {
+  if (isFlowStop(reason)) await ctx.scheduler.runAfter(0, internal.flowStops.recordStop, { run_id: runId });
+  if (machineDeathOf(reason)) await ctx.scheduler.runAfter(0, internal.machineDeaths.noteMachineDeath, { run_id: runId });
+}
 
 type StationRow = { node_id: string; status: string; outcome?: string; completed_at?: number };
 /** What a stop reads of the run's graph (cli graphPayload.ts); a graph pushed before these were sent has none. */
@@ -182,7 +192,7 @@ export async function recordRunStop(ctx: any, runId: Id<"workflow_runs">, now: n
  * resuming it would race the run that replaced it. Given the stop's
  * `workspace`, its task must be in it too.
  */
-async function standsForTask(ctx: any, run: Doc<"workflow_runs">, workspace?: string): Promise<boolean> {
+export async function standsForTask(ctx: any, run: Doc<"workflow_runs">, workspace?: string): Promise<boolean> {
   if (!run.task_id) return false;
   const task: Doc<"tasks"> | null = await ctx.db.get(run.task_id);
   if (!task || isTerminalTaskStatus(task.status)) return false;
@@ -274,7 +284,7 @@ export async function heldByIncident(ctx: { db: any }, run: Doc<"workflow_runs">
 
 /** Whether a line carries out the run's queued resume (orgLine.planQueuedResumes): a role's run, whether or not lines
  *  run now, so switching Flows off holds it until they are back on (linesRunIn's promise). */
-async function lineResumes(ctx: any, run: Doc<"workflow_runs">): Promise<boolean> {
+export async function lineResumes(ctx: any, run: Doc<"workflow_runs">): Promise<boolean> {
   return !!run.org_role_id && !!(await ctx.db.get(run.org_role_id));
 }
 

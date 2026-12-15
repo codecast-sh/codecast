@@ -14,6 +14,7 @@ import { useSyncTeams } from "../../hooks/useSyncTeams";
 import { useSyncInboxSessions } from "../../hooks/useSyncInboxSessions";
 import { useSyncTeamInboxSessions } from "../../hooks/useSyncTeamInboxSessions";
 import { useCallSync } from "../../hooks/useCallSync";
+import { HuddleAutoScribe } from "../../components/calls/HuddleAutoScribe";
 import { useWalkieSync } from "../../hooks/useWalkieSync";
 import { useRoomThreadAlerts } from "../../hooks/useRoomThreadAlerts";
 import { isVoiceHost } from "../../lib/desktop";
@@ -134,6 +135,10 @@ function CallPanelSyncEffects() {
   return (
     <>
       {isVoiceHost() && <VoiceHostSyncEffects />}
+      {/* This window holds every desktop huddle (the voice host, or the panel a
+          call was handed to), so it is the one whose seat invites Scribe. The
+          main window's call is only a mirror and never reads as connected. */}
+      <HuddleAutoScribe />
       <TeamMembersPump teamId={activeTeamId} />
     </>
   );

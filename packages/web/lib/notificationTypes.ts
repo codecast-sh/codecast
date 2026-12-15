@@ -22,6 +22,8 @@ export const sessionTypes = new Set([
   "sessions_need_input",
   // New replies in a session the reader subscribed to every message of.
   "session_activity",
+  // An agent's own alert to the person who owns its session (`cast alert`).
+  "agent_notice",
 ]);
 
 // Which rows wear an agent's face. A row about a session does; the daemon's
@@ -70,6 +72,8 @@ export const socialTypes = new Set([
 
 export const taskTypes = new Set([
   "task_assigned",
+  // A teammate passed you one of their priorities.
+  "priority_passed",
   "task_status_changed",
   "task_commented",
   "task_completed",
@@ -85,6 +89,8 @@ export const taskTypes = new Set([
   "cause_reopened",
   // A deploy took off what the person's uncommitted push put live (convex deploys.ts noticeDroppedWork).
   "deploy_dropped_work",
+  // An automatic deploy failed and holds its commit (convex deploys.ts onDeployStatus).
+  "auto_deploy_failed",
   // Production is still paused and the person lifts it (convex deployPause.ts remindPauses).
   "production_paused",
 ]);
@@ -102,6 +108,7 @@ export const typeLabels: Record<string, string> = {
   task_failed: "run stopped",
   task_unblocked: "unblocked",
   task_assigned: "assigned to you",
+  priority_passed: "passed you a priority",
   task_status_changed: "status changed",
   task_commented: "commented",
   doc_updated: "doc updated",
@@ -125,6 +132,7 @@ export const typeLabels: Record<string, string> = {
   change_shipped: "change shipped",
   cause_reopened: "problem came back",
   deploy_dropped_work: "dropped your work",
+  auto_deploy_failed: "automatic deploy failed",
   production_paused: "production still paused",
   decision_answered_for_you: "answered for you",
   decision_passed: "passed you a decision",
@@ -138,6 +146,7 @@ export const typeLabels: Record<string, string> = {
   weekly_card: "your week is ready",
   metric_alert: "metric alert",
   role_moved: "moved machines",
+  agent_notice: "alerted you",
 };
 
 export const typeColors: Record<string, string> = {
@@ -153,6 +162,7 @@ export const typeColors: Record<string, string> = {
   task_failed: "text-red-400",
   task_unblocked: "text-sol-green",
   task_assigned: "text-sol-yellow",
+  priority_passed: "text-sol-yellow",
   task_status_changed: "text-sol-yellow",
   task_commented: "text-sol-cyan",
   doc_updated: "text-sol-violet",
@@ -176,6 +186,7 @@ export const typeColors: Record<string, string> = {
   change_shipped: "text-sol-green",
   cause_reopened: "text-red-400",
   deploy_dropped_work: "text-sol-orange",
+  auto_deploy_failed: "text-red-400",
   production_paused: "text-sol-orange",
   decision_answered_for_you: "text-sol-yellow",
   decision_passed: "text-sol-yellow",
@@ -189,6 +200,7 @@ export const typeColors: Record<string, string> = {
   weekly_card: "text-sol-magenta",
   metric_alert: "text-red-400",
   role_moved: "text-sol-orange",
+  agent_notice: "text-sol-orange",
 };
 
 /** Who a notification is FROM. A snapshot on the row (Slack person, anonymous
@@ -292,6 +304,8 @@ export function notificationRoute(
   if (entityType === "metric_watch") return `/ops/metrics/${encodeURIComponent(entityId)}`;
   // A deploy by its short id: the Deploys page open on it.
   if (entityType === "deploy") return `/deploys?deploy=${encodeURIComponent(entityId)}`;
+  // A priority by its short id: its page (one passed to you).
+  if (entityType === "priority") return `/priorities/${encodeURIComponent(entityId)}`;
   // A role's page opens on its Scope tab, where a person who reports to it
   // reads their goals with what moved and what stalled.
   if (entityType === "org_role") return `/org/${entityId}`;

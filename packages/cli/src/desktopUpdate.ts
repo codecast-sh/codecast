@@ -19,6 +19,7 @@ import { isDevMode } from "./update.js";
 // The desktop app's own updater rules (zip name, version floor), shared so
 // this out-of-band path accepts exactly what the app would.
 import { bundleRefusal, parseFeed } from "../../electron/updatePolicy.js";
+import { liveCallFilePath } from "../../electron/liveCallFile.js";
 
 const DESKTOP_FEED = "https://dl.codecast.sh/desktop/latest-mac.yml";
 const DESKTOP_BASE = "https://dl.codecast.sh/desktop";
@@ -98,6 +99,44 @@ export function shouldApplyWhileRunning(
 ): boolean {
   if (opts.force === true) return true;
   return isBelowMinimum(installed, opts.minVersion);
+}
+
+// Whether to open the app after a swap. Only when it was running before, or
+// this run put it on a Mac that had none. Otherwise an app the person quit
+// would reopen, and a machine they silenced (a home server) would make sound again.
+export function shouldRelaunch(before: { running: boolean; installed: boolean }): boolean {
+  return before.running || !before.installed;
+}
+
+// Whether the running app holds a live call or a meeting recording, as the app
+// itself last wrote it (electron liveCallFile.js). A file whose pid is gone was
+// left by an app that is no longer running and says nothing.
+export function appInLiveCall(
+  dir: string = CONFIG_DIR,
+  pidAlive: (pid: number) => boolean = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (e) {
+      return (e as NodeJS.ErrnoException)?.code === "EPERM";
+    }
+  },
+): boolean {
+  try {
+    const st = JSON.parse(fs.readFileSync(liveCallFilePath(dir), "utf-8"));
+    return st?.live === true && typeof st.pid === "number" && pidAlive(st.pid);
+  } catch {
+    return false;
+  }
+}
+
+// Whether an automatic apply must leave the running app alone for now. The
+// below-floor path quits and relaunches a running app, which drops a call in
+// progress (cl-137, 2026-10-05: a desktop release raised the floor and three
+// people lost their huddle). It waits for the call to end; the daemon checks
+// again every few minutes. A forced run is a person's press and goes ahead.
+export function holdForLiveCall(opts: { force: boolean; appRunning: boolean; inLiveCall: boolean }): boolean {
+  return !opts.force && opts.appRunning && opts.inLiveCall;
 }
 
 // Whether a forced run should reinstall an app that is ALREADY at the feed
@@ -426,6 +465,11 @@ export async function checkForDesktopUpdate(
       return false;
     }
 
+    if (applyWhileRunning && holdForLiveCall({ force, appRunning: isDesktopAppRunning(), inLiveCall: appInLiveCall() })) {
+      log(`desktop update: v${version} waits; the app is in a live call`);
+      return false;
+    }
+
     // Throttle repeated failures for the same target version (skip when forced).
     const state = readState();
     const retryAfter = state.lastAttemptPid === process.pid ? RETRY_INTERVAL_MS : INTERRUPTED_RETRY_MS;
@@ -493,6 +537,15 @@ export async function checkForDesktopUpdate(
     // Bundle is downloaded + verified — only NOW stop the app and swap just in
     // time. Forced/below-floor: graceful quit → SIGTERM → SIGKILL. Routine: this
     // bails if the app launched mid-download (we'll swap on a later closed check).
+    // A call may have started during the download.
+    if (applyWhileRunning && holdForLiveCall({ force, appRunning: isDesktopAppRunning(), inLiveCall: appInLiveCall() })) {
+      log(`desktop update: v${version} downloaded; the swap waits, the app is in a live call`);
+      // Not a failed attempt: the next check after the call must not be throttled.
+      writeState({ ...readState(), lastAttemptAt: undefined });
+      rmrf(WORK_DIR);
+      return false;
+    }
+    const relaunch = shouldRelaunch({ running: isDesktopAppRunning(), installed: fs.existsSync(APP_PATH) });
     if (!(await ensureAppNotRunning(applyWhileRunning, log))) {
       bail("desktop update: could not stop the app; deferring swap");
       rmrf(WORK_DIR);
@@ -529,6 +582,10 @@ export async function checkForDesktopUpdate(
     } catch {}
 
     writeState({ appliedVersion: version });
+    if (!relaunch) {
+      log(`desktop update: installed v${version}; the app was closed, so it stays closed`);
+      return true;
+    }
     log(`desktop update: installed v${version}; relaunching`);
 
     // Relaunch. When the user explicitly asked for this (force — the in-app

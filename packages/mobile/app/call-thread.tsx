@@ -28,7 +28,7 @@ import {
   type TranscriptSegment,
 } from '@codecast/web/components/calls/roomThreadModel';
 import { markRoomThreadSeen, setRoomThreadWatching } from '@codecast/web/lib/calls/roomThreadSeen';
-import { humanizeConvexError } from '@codecast/shared/contracts';
+import { humanizeConvexError, isCallLive } from '@codecast/shared/contracts';
 import { Text } from '@/components/Themed';
 import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { MessageRow, type MobileChatMessage } from '@/components/chat/MessageRow';
@@ -115,7 +115,7 @@ export default function CallThreadScreen() {
   };
 
   const [viewerUri, setViewerUri] = useState<string | null>(null);
-  const liveCall = !call || call.status === 'live';
+  const liveCall = !call || isCallLive(call);
   const newestPassage = timeline.find((t) => t.kind === 'passage') as Passage | undefined;
 
   const renderItem = ({ item }: { item: TimelineItem }) => {

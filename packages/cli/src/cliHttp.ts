@@ -38,6 +38,17 @@ export function isWriteConflict(err: unknown): boolean {
   const text = err instanceof Error ? err.message : String(err);
   return /OptimisticConcurrencyControlFailure|changed while this mutation was being run/.test(text);
 }
+
+/**
+ * Convex shed the call for its load: its cap on concurrent functions, or a request that expired in its queue. The
+ * function never ran. A CLI route relays only the message (convex lib/cliErrorStatus.ts answers a throw as a 500
+ * carrying its message), so the messages count as well as the codes. Convex's runtime failing to hand the call a clean
+ * isolate ran nothing either, and ended ct-111214's Merge round 15th in line. It says "not now", never "not this".
+ */
+export function isLoadShed(err: unknown): boolean {
+  const text = err instanceof Error ? err.message : String(err);
+  return /TooManyConcurrentRequests|ExpiredInQueue|Too many concurrent requests|Selected isolate was not clean/.test(text);
+}
 const WRITE_CONFLICT_RETRIES = 5;
 const backoffMs = (attempt: number) => 400 * (attempt + 1);
 

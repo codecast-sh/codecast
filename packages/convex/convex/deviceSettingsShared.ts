@@ -11,6 +11,17 @@
 
 import { v } from "convex/values";
 import { CLOUD_AGENT_SETUP_KINDS, CLOUD_SESSION_SOURCES, type CloudSessionSyncField } from "@codecast/shared/contracts";
+import {
+  CLAUDE_PROVIDER_MODEL_ALIASES,
+  MAX_CLAUDE_PROVIDER_MODELS_PER_PROFILE,
+  MAX_CLAUDE_PROVIDER_PROFILES,
+  isClaudeProviderModelId,
+  isClaudeProviderModelName,
+  isClaudeProviderProfileId,
+  type ClaudeProviderModel,
+  type ClaudeProviderProfile,
+  type DeviceClaudeProfileInventory,
+} from "@codecast/shared/contracts/modelOptions";
 
 const optionalBoolean = v.optional(v.boolean());
 
@@ -66,3 +77,52 @@ export const modelInventoryValidator = v.object({
   collected_at: v.number(),
   clients: v.record(v.string(), v.array(v.string())),
 });
+
+/** Machine-local Claude provider metadata, carried outside model_inventory so
+ *  an older server ignores the whole field rather than rejecting that object. */
+export const claudeProfileInventoryValidator = v.object({
+  hash: v.string(),
+  collected_at: v.number(),
+  profiles: v.array(v.object({
+    id: v.string(),
+    models: v.array(v.object({
+      id: v.string(),
+      name: v.optional(v.string()),
+      aliases: v.array(v.union(...CLAUDE_PROVIDER_MODEL_ALIASES.map((alias) => v.literal(alias)))),
+    })),
+  })),
+});
+
+/** A daemon's report rebuilt from the keys known here, so nothing else is
+ *  stored: a daemon newer than this server may send more. An invalid profile,
+ *  model, name or alias is dropped alone. Null when there is no profile list to
+ *  read, which leaves the stored report as it is. */
+export function sanitizeClaudeProfileInventory(raw: unknown): Omit<DeviceClaudeProfileInventory, "hash"> | null {
+  const report = raw as { collected_at?: unknown; profiles?: unknown } | null | undefined;
+  if (!Array.isArray(report?.profiles)) return null;
+  const profiles = new Map<string, ClaudeProviderProfile>();
+  for (const profile of report.profiles) {
+    if (profiles.size >= MAX_CLAUDE_PROVIDER_PROFILES) break;
+    const id: unknown = profile?.id;
+    if (typeof id !== "string" || !isClaudeProviderProfileId(id) || profiles.has(id) || !Array.isArray(profile.models)) continue;
+    const models = new Map<string, ClaudeProviderModel>();
+    for (const model of profile.models) {
+      if (models.size >= MAX_CLAUDE_PROVIDER_MODELS_PER_PROFILE) break;
+      const modelId: unknown = model?.id;
+      if (typeof modelId !== "string" || !isClaudeProviderModelId(modelId) || models.has(modelId)) continue;
+      const name: unknown = model.name;
+      const aliases: unknown[] = Array.isArray(model.aliases) ? model.aliases : [];
+      models.set(modelId, {
+        id: modelId,
+        ...(typeof name === "string" && isClaudeProviderModelName(name) ? { name } : {}),
+        aliases: CLAUDE_PROVIDER_MODEL_ALIASES.filter((alias) => aliases.includes(alias)),
+      });
+    }
+    profiles.set(id, { id, models: [...models.values()] });
+  }
+  const at = report.collected_at;
+  return {
+    collected_at: typeof at === "number" && Number.isFinite(at) && at >= 0 ? at : Date.now(),
+    profiles: [...profiles.values()],
+  };
+}

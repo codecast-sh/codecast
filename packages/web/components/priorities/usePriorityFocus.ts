@@ -9,7 +9,7 @@
 import { useLayoutEffect, useMemo, useState, type RefObject } from "react";
 import type { PriorityRow } from "../../lib/priorities";
 import { type PriorityModel } from "../../lib/priorityList";
-import { focusAction, focusStops, moveFocus, resolveFocus, timelineItems, timelineStops, type FocusAction, type FocusStop } from "../../lib/priorityNav";
+import { focusAction, focusStops, moveFocus, resolveFocus, rowItems, timelineItems, timelineStops, type FocusAction, type FocusStop } from "../../lib/priorityNav";
 import type { SectionItem } from "../../lib/prioritySections";
 import { usePriorityKeys } from "./usePriorityKeys";
 
@@ -52,7 +52,7 @@ export function usePriorityFocus(opts: PriorityFocusOptions): { focused: string 
   const { items, folded, compact, models, openPast, timeline, openCompleted } = opts;
   const stops = useMemo(
     () => [
-      ...focusStops(items, { folded, compact, itemsOf: (row) => { const m = models.get(row.short_id); return m ? m.open.map((x) => x.short_id) : []; }, openPast }),
+      ...focusStops(items, { folded, compact, itemsOf: (row) => { const m = models.get(row.short_id); return m ? rowItems(m) : []; }, openPast }),
       ...timelineStops(timeline, { compact, open: openCompleted, itemsOf: (row) => { const m = models.get(row.short_id); return m ? timelineItems(m) : []; } }),
     ],
     [items, folded, compact, models, openPast, timeline, openCompleted],

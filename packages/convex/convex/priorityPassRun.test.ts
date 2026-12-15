@@ -355,7 +355,7 @@ describe("runPass, harder cases", () => {
   test("of two interleaved runs, the one that applies after the other finished writes nothing and keeps the newer cursor", async () => {
     const w = await world();
     const plan = (title: string): MergePlan => ({
-      creates: [{ ref: "new-1", first_seen_at: 1, title, summary: "", status: "active", ai_rank: 1, serves: null, last_active_at: 1, done_at: null, pass_at: 1 }],
+      creates: [{ ref: "new-1", first_seen_at: 1, title, summary: "", status: "active", ai_rank: 1, serves: null, last_active_at: 1, done_at: null, written_at: 1 }],
       updates: [], merges: [], sessions: [{ session: "jx7team", priority: "new-1" }], unmap: [], notes: [], rewritten: [],
     });
     const apply = (title: string, started_at: number, from_cursor: number, cursor_at: number) =>
@@ -384,7 +384,7 @@ describe("call items a priority takes up", () => {
   test("a plan's cited items land on the row by transcript, once each; a merge carries the absorbed one's to its survivor", async () => {
     const w = await world();
     const call = await w.t.run((ctx) => ctx.db.insert("transcripts", { room_key: "channel:x", team_id: w.acme, started_by: w.ana, status: "ended", started_at: 1, routes: [], last_seq: 0, short_id: "cl-5" } as any));
-    const create = (title: string): MergePlan["creates"][number] => ({ ref: "new-1", first_seen_at: 1, title, summary: "", status: "active", ai_rank: 1, serves: null, last_active_at: 1, done_at: null, pass_at: 1 });
+    const create = (title: string): MergePlan["creates"][number] => ({ ref: "new-1", first_seen_at: 1, title, summary: "", status: "active", ai_rank: 1, serves: null, last_active_at: 1, done_at: null, written_at: 1 });
     const empty = { creates: [], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [] };
     let at = Date.now();
     const apply = (plan: MergePlan) => w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: (at += 60_000), from_cursor: 0, cursor_at: at, model: "m", plan });
@@ -402,17 +402,6 @@ describe("call items a priority takes up", () => {
     // A list row carries them by transcript id.
     const listed = await w.t.withIdentity({ subject: `${w.ana}|s` }).query((api as any).priorities.list, { workspace: w.team });
     expect(listed.priorities.find((p: any) => p.short_id === board.short_id)?.call_items).toEqual([{ call: String(call), item: "Ana: ship the board" }, { call: String(call), item: "Ana: pass the exam" }]);
-  });
-});
-
-describe("passReadTo", () => {
-  test("how far each named person's pass has read in a workspace the viewer holds; nobody without a pass, nothing for a workspace they do not hold", async () => {
-    const w = await world();
-    await w.t.run((ctx) => ctx.db.insert("priority_pass_runs", { user_id: w.ben, workspace: w.team, started_at: 500, finished_at: 600, status: "ok", cursor_at: 400, model: "m", counts: { created: 0, updated: 0, merged: 0, mapped_sessions: 0 } }));
-    const ana = w.t.withIdentity({ subject: `${w.ana}|s` });
-    expect(await ana.query((api as any).priorities.passReadTo, { workspace: w.team, user_ids: [w.ana, w.ben, "guest-1"] })).toEqual({ [String(w.ben)]: 400 });
-    const carl = w.t.withIdentity({ subject: `${w.carl}|s` });
-    expect(await carl.query((api as any).priorities.passReadTo, { workspace: w.team, user_ids: [w.ben] })).toEqual({});
   });
 });
 
@@ -683,7 +672,7 @@ describe("what a pass may read, and how far", () => {
 
 
 describe("applyPlan", () => {
-  const write = { title: "Mine", summary: "s", status: "active" as const, ai_rank: 1, serves: null, last_active_at: 1, done_at: null, pass_at: 1 };
+  const write = { title: "Mine", summary: "s", status: "active" as const, ai_rank: 1, serves: null, last_active_at: 1, done_at: null, written_at: 1 };
 
   test("never maps a conversation of another person or another workspace, never touches another person's priority, and lets a place the person set meanwhile stand", async () => {
     const w = await world();

@@ -79,9 +79,13 @@ each published flow the CLI reads from the pool is written under
 `~/.codecast/flows/<row id>/` and indexed by slug (`teamFlowIndex.ts`), so the
 parser finds a team segment on this machine for a local run and a daemon run
 alike. A read that names no team reads the pool of the team the directory's
-listing maps it to (`cast teams map`), else the active team
-(`directoryTeam.ts`), unless the directory is established as personal. That
-takes all of these:
+listing maps it to (`cast teams map`), else the team of the person's folder
+rule that governs the checkout the way the server files its sessions (a rule
+covering its git_root, else a rule on another checkout of the same repository:
+`ruledTeam`), else the active team (`directoryTeam.ts`), unless the directory
+is established as personal. So a worktree of a mapped checkout, and a clone of
+a mapped repository on another machine, read the repository's team whatever
+team is active. Being established as personal takes all of these:
 
 - The calling session, if there is one, is stamped personal (the stamp the
   web's Ship reads). A session not synced yet, and an agent with no session
@@ -122,7 +126,13 @@ graph a draft or drops `kind=` takes it back to its owner. A row from before
 keys stays its owner's (`workflows.backfillWorkspace`). To run a teammate's
 flow, the CLI writes the row's source and each station's text under
 `~/.codecast/flows/<row id>/` at the paths the publisher's checkout held them,
-and runs that file.
+and runs that file. A run a member's daemon executes from that member's own
+copy of a flow the team keeps in its library runs the team's flow: it records
+the library's current versions, as the team's own hosts' runs do, so a machine
+that pushed an old file still runs what the team saved
+(`flowVersions.teamLibraryFlowFor`, sd-6638). A copy pinned to its checkout
+(`cast flow pin <flow> --repo` on that account) keeps its file, and a run in
+the calling process runs the graph that process chose.
 
 The web holds no parser and reads no checkout, so each checkout reports its
 repo's own flows: the session-start refresh (`stableContext.ts`,

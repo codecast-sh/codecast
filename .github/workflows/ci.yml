@@ -751,6 +751,7 @@ jobs:
           src/resourceMonitor.test.ts
           src/sim/sim.test.ts
           src/supervision.recovery.e2e.test.ts
+          src/syncService.uploadImageDownscale.test.ts
           src/tmuxSessionServer.e2e.test.ts
           src/workers/scanWatcher.test.ts
 

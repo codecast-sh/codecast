@@ -73,7 +73,12 @@ describe("the word anchor is retired from what a person reads (S22)", () => {
     for (const root of ROOTS) {
       for (const file of walkSources(root)) {
         const rel = file.slice(REPO.length + 1);
-        for (const { line, n } of codeLines(readFileSync(file, "utf8"))) {
+        const text = readFileSync(file, "utf8");
+        // Only a line holding the letters can hold the word, so the tokenizer
+        // runs on those lines alone.
+        if (!/anchor/i.test(text)) continue;
+        for (const { line, n } of codeLines(text)) {
+          if (!/anchor/i.test(line)) continue;
           const hit = readable(line).some((s) => WORD.test(s.replace(COMMAND, "")));
           if (!hit) continue;
           if (ALLOWED.some(([f, text]) => rel === f && line.includes(text))) continue;

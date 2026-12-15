@@ -40,3 +40,34 @@ export const FLOOR_REQUEST_INTERVAL_MS = 30 * 60_000;
 export function floorRequestDue(now: number, lastRequestedAt: number | null): boolean {
   return lastRequestedAt == null || now - lastRequestedAt >= FLOOR_REQUEST_INTERVAL_MS;
 }
+
+// A below-floor restart waits for a pause in typing, but no longer than this:
+// someone typing without a break for a minute still gets the update.
+export const FLOOR_RESTART_MAX_TYPING_WAIT_MS = 60_000;
+
+// Below the floor, a staged update restarts the app without a click. Never
+// while a call is live anywhere in the app: on 2026-10-05 a desktop release
+// raised the floor and this restart cut three people out of a huddle (cl-137).
+// The caller runs this again when `live` flips, so the restart lands once the
+// call ends, at a pause in typing; `stillLive` is read again at that moment.
+// Returns the cancel, or null when nothing was armed.
+export function armFloorRestart({
+  belowFloor,
+  ready,
+  live,
+  stillLive,
+  restart,
+  whenQuiet,
+}: {
+  belowFloor: boolean;
+  ready: boolean;
+  live: boolean;
+  stillLive: () => boolean;
+  restart: () => void;
+  whenQuiet: (fn: () => void, maxDeferMs: number) => () => void;
+}): (() => void) | null {
+  if (!belowFloor || !ready || live) return null;
+  return whenQuiet(() => {
+    if (!stillLive()) restart();
+  }, FLOOR_RESTART_MAX_TYPING_WAIT_MS);
+}

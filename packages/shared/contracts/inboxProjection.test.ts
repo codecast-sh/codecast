@@ -259,9 +259,8 @@ describe("placeInboxRow — bucket precedence", () => {
     expect(placeInboxRow(input({ stashed: true, asking: true, pinned: true })).bucket).toBe("stashed");
   });
 
-  test("an anchor is hidden unless hard blocked or asking", () => {
+  test("an anchor is hidden unless hard blocked, asking or pinned", () => {
     expect(placeInboxRow(input({ isAnchor: true })).bucket).toBe("hidden");
-    expect(placeInboxRow(input({ isAnchor: true, pinned: true })).bucket).toBe("hidden");
     // A `cast decide` in a standing session's own thread is how a lead raises
     // a choice (org-staffing.md S28): it files as a question like any row.
     expect(placeInboxRow(input({ isAnchor: true, asking: true })).bucket).toBe("questions");
@@ -273,6 +272,18 @@ describe("placeInboxRow — bucket precedence", () => {
     expect(placeInboxRow(input({ isAnchor: true, isUnresponsive: true })).bucket).toBe("needs_input");
     // A dead anchor with no content is not blocked on anyone.
     expect(placeInboxRow(input({ isAnchor: true, agentStatus: "stopped", messageCount: 0 })).bucket).toBe("hidden");
+  });
+
+  test("a pinned anchor files under pinned, where the palette says it is (ct-111003)", () => {
+    // A role's standing session the person pinned from Cmd-K: the palette reads
+    // is_pinned, the inbox reads this bucket, and the two must agree.
+    expect(placeInboxRow(input({ isAnchor: true, pinned: true })).bucket).toBe("pinned");
+    expect(placeInboxRow(input({ isAnchor: true, pinned: true, personTurn: false, agentStatus: "dormant" })).bucket).toBe("pinned");
+    const row = { _id: "a", updated_at: 1, message_count: 5, is_idle: true, agent_status: "dormant", anchor_id: "an1", last_turn_origin: "machine" as const };
+    expect(placeProjectableRow(row, false, 2).bucket).toBe("hidden");
+    expect(placeProjectableRow({ ...row, inbox_pinned_at: 1 }, false, 2).bucket).toBe("pinned");
+    // A stash still outranks the pin, as for any session.
+    expect(placeInboxRow(input({ isAnchor: true, pinned: true, stashed: true })).bucket).toBe("stashed");
   });
 
   test("an anchor answering a turn a person started files like any session", () => {
@@ -807,9 +818,9 @@ describe("field ownership constants", () => {
     for (const f of INBOX_PROJECTION_FIELDS) expect(INBOX_FACT_FIELDS).not.toContain(f);
   });
 
-  test("the caps are the single source and the version is 35", () => {
+  test("the caps are the single source and the version is 36", () => {
     expect(INBOX_WINDOW_CAPS).toEqual({ recent: 200, pinned: 100, dismissed: 200, stashed: 200, snoozed: 200, owned: 200, adopted: 100, nested: 25, escalated: 200 });
-    expect(INBOX_PROJECTION_VERSION).toBe(35);
+    expect(INBOX_PROJECTION_VERSION).toBe(36);
   });
 });
 

@@ -84,8 +84,8 @@ function plans() {
     },
   };
   const conversationRows: PurgeNode[] = [
-    ...CONVERSATION_ROW_TABLES.map(([table, index]): PurgeNode =>
-      under(table, index, "conversation_id", {
+    ...CONVERSATION_ROW_TABLES.map(([table, index, field = "conversation_id"]): PurgeNode =>
+      under(table, index, field, {
         ...(HEAVY_TABLES.has(table) ? HEAVY : {}),
         ...(table === "messages" ? message : {}),
         before: async (ctx, row, counts) => {
@@ -146,6 +146,10 @@ function plans() {
       under("call_chat_messages", "by_transcript", "transcript_id"),
       under("call_agent_feeds", "by_transcript", "transcript_id"),
       under("call_session_links", "by_transcript", "transcript_id"),
+      // A listener note copies the call's lines, other speakers' included (priorityListener).
+      under("priority_notes", "by_source_transcript", "source_transcript_id"),
+      // A listener run's drop reasons can quote what the model drew from the call (priorityListener).
+      under("priority_pass_runs", "by_transcript_user", "transcript_id"),
     ],
     before: async (ctx: any, row: any, counts: any) => {
       // Rows, loops and the call's whole prefix in the recordings bucket;
@@ -266,7 +270,7 @@ function plans() {
     byWorkspace("live_flows", "by_workspace"),
     byWorkspace("flow_map_rollups", "by_workspace"),
     byWorkspace("session_flows", "by_workspace_hash"),
-    byWorkspace("priorities", "by_workspace_status"),
+    byWorkspace("priorities", "by_workspace_status", { children: [under("priority_notes", "by_priority_created", "priority_id")] }),
     byWorkspace("priority_corrections", "by_workspace"),
     byWorkspace("priority_rechecks", "by_workspace"),
     byWorkspace("landed_changes", "by_workspace_landed"),
@@ -359,6 +363,7 @@ export const LEFT_OUT: Record<string, string> = {
   users: "accounts belong to people, not to the team; retireTeam repoints their team",
   team_subscriptions: "billing records",
   user_send_daily: "per-person counts, no content",
+  permission_rules: "a person's saved approval or deny pattern, kept by person; source_conversation_id only records which session saved it",
   channel_messages: "a person's own texts with codecast's line, kept by person and number like their phone's history; conversation_id only records which session a text went to",
   user_usage_daily: "per-person counts, no content",
   user_activity_daily: "per-person counts, no content",
@@ -366,7 +371,6 @@ export const LEFT_OUT: Record<string, string> = {
   ci_workflows: "which workflow files of a repository are CI, read from GitHub: paths, no content",
   ci_leases: "which pool host runs CI for a repository's sha: repository, sha, host and status, no content; indexed by repository first",
   ci_pools: "a repository's CI pool: its branch, lanes and last host, no content; indexed by repository first",
-  priority_pass_runs: "a run's counts and error line, no content; indexed by person first",
   priority_pass_schedules: "when a person's next pass runs, no content; indexed by person first",
   // Per-person pointers, indexed by person first: no index reaches them from the conversation.
   inbox_hides: "per-person pointer, no conversation-leading index",

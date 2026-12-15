@@ -10,7 +10,7 @@ import { relateCore } from "./taskLinks";
 import { normalizeCharacterFields } from "@codecast/shared/contracts/sessionCharacter";
 import type { CodeAnchorText } from "@codecast/shared/comments";
 import { answerRefusal, guardClientResolution, personMayResolve, reopenCore, settleClientResolution, userMayRead } from "./sessionDecisions";
-import { snoozeCore } from "./decisionSnooze";
+import { snoozeCore, type ParkWire } from "./decisionSnooze";
 import { writeWaitingOn } from "./lib/waitingOn";
 import { escalateCore, passCore, type PassTarget, unassignCore } from "./decisionHandoff";
 import { applyAreasCore } from "./decisionAreas";
@@ -719,7 +719,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   passDecision: async (ctx, userId, [decisionId, to, note]: [string, PassTarget, string | undefined]) => refuseLoudly(await passCore(ctx, userId, decisionId, to, note)),
   // A person sends it up to the owner's manager, else the admins, with a required note.
   escalateDecision: async (ctx, userId, [decisionId, note]: [string, string]) => refuseLoudly(await escalateCore(ctx, userId, decisionId, note)),
-  snoozeDecision: async (ctx, userId, [decisionId, until]: [string, number | null]) => refuseLoudly(await snoozeCore(ctx, userId, decisionId, until)), // until null wakes it
+  snoozeDecision: async (ctx, userId, [decisionId, until, park]: [string, number | null, ParkWire | undefined]) => refuseLoudly(await snoozeCore(ctx, userId, decisionId, until, park)), // until null and no thing brings it back
   // A person takes a pass or an escalation back: the decision is routed as its session would route it now.
   unassignDecision: async (ctx, userId, [decisionId]: [string]) => refuseLoudly(await unassignCore(ctx, userId, decisionId)),
   // Who decides for which areas, from the map "Change areas" previewed; and Share out's previewed moves (decisionAreas.ts, decisionShareOut.ts).
@@ -747,10 +747,10 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // store paints first; a refusal throws, so the write rolls back whole and
   // the client's permanent-refusal path takes the paint back and says why.
   setSessionGoal: async (ctx, userId, [conversationId, objective, clientKey]: [string, string, string]) =>
-    performSetGoal(ctx as any, userId, conversationId, objective, clientKey),
-  pauseSessionGoal: async (ctx, userId, [conversationId]: [string]) => performGoalControl(ctx as any, userId, conversationId, "pause"),
-  resumeSessionGoal: async (ctx, userId, [conversationId]: [string]) => performGoalControl(ctx as any, userId, conversationId, "resume"),
-  clearSessionGoal: async (ctx, userId, [conversationId]: [string]) => performGoalControl(ctx as any, userId, conversationId, "clear"),
+    performSetGoal(ctx as any, userId, conversationId, objective, true, clientKey),
+  pauseSessionGoal: async (ctx, userId, [conversationId]: [string]) => performGoalControl(ctx as any, userId, conversationId, "pause", true),
+  resumeSessionGoal: async (ctx, userId, [conversationId]: [string]) => performGoalControl(ctx as any, userId, conversationId, "resume", true),
+  clearSessionGoal: async (ctx, userId, [conversationId]: [string]) => performGoalControl(ctx as any, userId, conversationId, "clear", true),
   reorderStack: async (ctx, userId, [stackId, decisionIds]: [string, string[]]) =>
     reorderStackCore(ctx, userId, stackId, decisionIds as Id<"session_decisions">[]),
   removeFromStack: async (ctx, userId, [stackId, decisionId]: [string, string]) => removeFromStackCore(ctx, userId, stackId, decisionId),
@@ -1334,7 +1334,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       (opts.linked_object?.type === "plan" && opts.linked_object.id
         ? (opts.linked_object.id as Id<"plans">)
         : undefined);
-    const parentConversationId = await resolveWorkerParentConversation(ctx, userId, workerPlanId);
+    const parentConversationId = await resolveWorkerParentConversation(ctx, userId, workerPlanId, { task: linkedTask });
 
     // Born in the project its composer named (session-projects.md SP1). A
     // team project routes the session to its team when the folder names none;
@@ -1847,18 +1847,18 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   closePriority: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.close, { short_id: shortId }),
   snoozePriority: async (ctx, _userId, [shortId, until]: [string, number | null]) => ctx.runMutation!((api as any).priorities.snooze, { short_id: shortId, until }),
   archivePriority: async (ctx, _userId, [shortId, archived]: [string, boolean]) => ctx.runMutation!((api as any).priorities.archive, { short_id: shortId, archived }),
-  renamePriorityTitle: async (ctx, _userId, [shortId, title]: [string, string]) =>
-    ctx.runMutation!((api as any).priorities.renameTitle, { short_id: shortId, title }),
+  renamePriorityTitle: async (ctx, _userId, [shortId, title]: [string, string]) => ctx.runMutation!((api as any).priorities.renameTitle, { short_id: shortId, title }),
   markPriorityDone: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.markDone, { short_id: shortId }),
   // The undo of the person's own done (web lib/priorityWrites records it, on web and the phone): the state the press replaced comes back.
-  undoPriorityDone: async (ctx, _userId, [shortId, prior]: [string, Record<string, unknown>]) =>
-    ctx.runMutation!((api as any).priorities.undoDone, { short_id: shortId, prior }),
+  undoPriorityDone: async (ctx, _userId, [shortId, prior]: [string, Record<string, unknown>]) => ctx.runMutation!((api as any).priorities.undoDone, { short_id: shortId, prior }),
   mergePriority: async (ctx, _userId, [shortId, into]: [string, string]) => ctx.runMutation!((api as any).priorities.merge, { short_id: shortId, into }),
+  passPriority: async (ctx, _userId, [shortId, to]: [string, { id: string }]) => ctx.runMutation!((api as any).priorities.pass, { short_id: shortId, to: to.id }),
   // The second argument is the priority the web painted the session off; the mutation reads the session's own. The
   // fourth, a milestone key, is ignored: a running tab still sends it (pl-1199 follow-up: drop it once none does).
-  movePrioritySession: async (ctx, _userId, [session, _from, shortId]: [string, string, string, string | null]) =>
-    ctx.runMutation!((api as any).priorities.moveSession, { session, short_id: shortId }),
+  movePrioritySession: async (ctx, _userId, [session, _from, shortId]: [string, string, string, string | null]) => ctx.runMutation!((api as any).priorities.moveSession, { session, short_id: shortId }),
+  movePriorityTask: async (ctx, _userId, [task, _from, shortId]: [string, string, string]) => ctx.runMutation!((api as any).priorities.moveTask, { task, short_id: shortId }),
   prioritySessionNotThis: async (ctx, _userId, [session]: [string, string]) => ctx.runMutation!((api as any).priorities.sessionNotThis, { session }),
+  createPriority: async (ctx, _userId, [client_key, { from: _from, ...init }]: [string, { workspace: string; title: string; task?: string; from_call?: string; call_item?: string; from?: string }]) => ctx.runMutation!((api as any).priorities.create, { client_key, ...init }),
   // Must-deliver on the web (its outbox re-drives it until acknowledged): the client key stores it once.
   // Web sends [shortId, text, clientKey]; a tab from before pl-1199 sends a milestone key third and the client key fourth
   // (pl-1199 follow-up: drop the four-argument form once none does).

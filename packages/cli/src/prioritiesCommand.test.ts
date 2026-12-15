@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { useCliHarness } from "./externalDataCli.testHarness.js";
 import { clearWorkspaceCache } from "./resolveWorkspace.js";
-import { formatHistory, formatPriorityDetail, formatPriorityLines, itemCritical, priorityId } from "./prioritiesCommand.js";
+import { formatHistory, formatPriorityDetail, formatPriorityLines, itemCritical, parseDoneAt, priorityId } from "./prioritiesCommand.js";
 import type { PriorityItem, PriorityRow, PrioritySessionItem, PriorityTaskItem } from "@codecast/shared/contracts/priorities";
 
 const NOW = Date.UTC(2026, 10, 24, 18);
@@ -112,6 +112,45 @@ describe("output", () => {
     ]);
   });
 
+  test("priority sessions: its owner's show adds its session, its done condition and the notes since it last looked", () => {
+    const base = { ...row({}), other_sessions: [], corrections: [], shipped_sessions: [] };
+    const lines = formatPriorityDetail({
+      ...base,
+      priority_session: { short_id: "jx7pri1", state: "dormant", host_offline: true },
+      done_when: "ten people use it weekly",
+      notes_since: [
+        { source_kind: "session", source_session: "jx7ada1", source_line: "beta is done when ten people use it", text: "ten is the bar", wake: false, created_at: NOW - 2 * HOUR },
+        { source_kind: "listener", source_line: "cl-280:14", text: "Ada said ship it", wake: true, created_at: NOW - HOUR },
+      ],
+    }, NOW);
+    expect(lines).toContain("Session: jx7pri1 dormant · host offline");
+    expect(lines).toContain("Done when: ten people use it weekly");
+    expect(lines.some((l) => l.includes("session jx7ada1: ten is the bar"))).toBe(true);
+    expect(lines).toContain('      from "beta is done when ten people use it"');
+    expect(lines.some((l) => l.includes("call cl-280:14 · woke it: Ada said ship it"))).toBe(true);
+    // A teammate, or an owner outside the rollout, is sent none of it, and sees none of it.
+    expect(formatPriorityDetail(base, NOW).some((l) => l.startsWith("Session:") || l.startsWith("Notes"))).toBe(false);
+    expect(formatPriorityDetail({ ...base, priority_session: null, notes_since: [] }, NOW).slice(-3)).toEqual(["Session: none yet", "", "No notes since you last looked."]);
+    // Cut at its cap: it says how many more wait.
+    const note = { source_kind: "settle", text: "x", wake: false, created_at: NOW } as const;
+    expect(formatPriorityDetail({ ...base, notes_since: [note], notes_more: 7 }, NOW).at(-1)).toBe("  7 more: show it again to read them");
+  });
+
+  test("priority sessions: its owner's show has a spend line, saying when wakes wait for tomorrow", () => {
+    const base = { ...row({}), other_sessions: [], corrections: [], shipped_sessions: [] };
+    const spend = { session_total_usd: 41.234, today_usd: 12.4, cap_usd: 20 };
+    expect(formatPriorityDetail({ ...base, priority_session: null, spend }, NOW)).toContain("Spend: $41.23 in all · your priority sessions today $12.40 of $20.00");
+    expect(formatPriorityDetail({ ...base, priority_session: null, spend: { ...spend, today_usd: 20.5 } }, NOW)).toContain("Spend: $41.23 in all · your priority sessions today $20.50 of $20.00, wakes held until tomorrow");
+    // Not its owner: no spend is sent, and none is shown.
+    expect(formatPriorityDetail(base, NOW).some((l) => l.startsWith("Spend:"))).toBe(false);
+  });
+
+  test("done --at takes a date or a date and time", () => {
+    expect(parseDoneAt("2026-12-20")).toBe(new Date(2026, 11, 20).getTime());
+    expect(parseDoneAt("2026-12-20T15:00:00Z")).toBe(Date.UTC(2026, 11, 20, 15));
+    expect(() => parseDoneAt("yesterday")).toThrow("is not a date");
+  });
+
   test("ids: pri-N in any case, or a bare number", () => {
     expect(priorityId("PRI-3")).toBe("pri-3");
     expect(priorityId("3")).toBe("pri-3");
@@ -122,17 +161,32 @@ describe("cast priorities on the wire", () => {
   const h = useCliHarness("priorities", async () => (await import("./prioritiesCommand.js")).registerPrioritiesCommand);
   const roster = { teams: [{ _id: "t1", name: "Acme" }], active_team_id: "t1" };
 
+  const facts = "/cli/workflows/workspace-facts";
+
   test("bare `cast priorities` lists the active team's active priorities; --all and --json widen and reshape", async () => {
     clearWorkspaceCache();
-    h.answer = (p) => (p === "/cli/teams" ? roster : { priorities: FIXTURE.slice(0, 2) });
+    h.answer = (p) => (p === "/cli/teams" ? roster : p === facts ? { workspace: null } : { priorities: FIXTURE.slice(0, 2) });
     await h.run();
-    expect(h.calls.filter((c) => c.path !== "/cli/teams")).toEqual([{ path: "/cli/priorities/list", body: { status: "active", team_id: "t1" } }]);
+    expect(h.calls.filter((c) => c.path !== "/cli/teams" && c.path !== facts)).toEqual([{ path: "/cli/priorities/list", body: { status: "active", team_id: "t1" } }]);
     expect(h.out()).toContain("pri-4  Priorities in Codecast");
     h.calls.length = 0;
     h.logs.length = 0;
     await h.run("ls", "--all", "--json", "--team", "personal");
     expect(h.calls.filter((c) => c.path !== "/cli/teams")).toEqual([{ path: "/cli/priorities/list", body: { all: true, personal: true } }]);
     expect(JSON.parse(h.out()).map((r: any) => r.short_id)).toEqual(["pri-1", "pri-4"]);
+  });
+
+  test("a session in a personal folder lists personal priorities, whatever team is active; --team still wins", async () => {
+    clearWorkspaceCache();
+    h.answer = (p) => (p === "/cli/teams" ? roster : p === facts ? { workspace: "personal" } : { priorities: [] });
+    await h.run("ls");
+    expect(h.calls.filter((c) => c.path !== "/cli/teams")).toEqual([
+      { path: facts, body: { session: "s1" } },
+      { path: "/cli/priorities/list", body: { status: "active", personal: true } },
+    ]);
+    h.calls.length = 0;
+    await h.run("ls", "--team", "Acme");
+    expect(h.calls.filter((c) => c.path !== "/cli/teams")).toEqual([{ path: "/cli/priorities/list", body: { status: "active", team_id: "t1" } }]);
   });
 
   test("before any pass it says when the first runs; a pass far behind says so above the list", async () => {
@@ -151,6 +205,85 @@ describe("cast priorities on the wire", () => {
     expect(h.logs).toEqual(["No active priorities. cast priorities ls --all shows the rest."]);
   });
 
+  test("tell, set, link, unlink and done --at post their words with the calling session; the server stamps the rest", async () => {
+    clearWorkspaceCache();
+    h.answer = (p, body) => (p === "/cli/priorities/tell" ? { short_id: body.short_id, delivered: !!body.wake, session: { state: "spawned", short_id: "jx7pri1" } }
+      : p === "/cli/priorities/set" ? { short_id: body.short_id, done_when: body.done_when }
+        : p === "/cli/priorities/link" ? { short_id: body.short_id, ref: body.ref, linked: true }
+          : row({ short_id: body.short_id }));
+    await h.run("tell", "pri-3", "ten", "people", "is", "the", "bar");
+    await h.run("tell", "3", "it shipped", "--wake");
+    await h.run("set", "pri-3", "--done-when", "ten people use it");
+    await h.run("link", "pri-3", "ct-12");
+    await h.run("unlink", "pri-3", "pl-4");
+    await h.run("done", "pri-3", "--at", "2026-12-20");
+    await h.run("done", "pri-3");
+    expect(h.calls).toEqual([
+      { path: "/cli/priorities/tell", body: { short_id: "pri-3", text: "ten people is the bar", conversation_id: "s1" } },
+      { path: "/cli/priorities/tell", body: { short_id: "pri-3", text: "it shipped", wake: true, conversation_id: "s1" } },
+      { path: "/cli/priorities/set", body: { short_id: "pri-3", done_when: "ten people use it", conversation_id: "s1" } },
+      { path: "/cli/priorities/link", body: { short_id: "pri-3", ref: "ct-12", conversation_id: "s1" } },
+      { path: "/cli/priorities/link", body: { short_id: "pri-3", ref: "pl-4", unlink: true, conversation_id: "s1" } },
+      { path: "/cli/priorities/done", body: { short_id: "pri-3", at: new Date(2026, 11, 20).getTime(), conversation_id: "s1" } },
+      { path: "/cli/priorities/done", body: { short_id: "pri-3", conversation_id: "s1" } },
+    ]);
+    expect(h.logs.slice(0, 2)).toEqual(["ok note on pri-3; started its session jx7pri1", "ok note on pri-3, woke its session; started its session jx7pri1"]);
+  });
+
+  test("tell over the spend cap says its session starts tomorrow", async () => {
+    clearWorkspaceCache();
+    h.answer = (_p, body) => ({ short_id: body.short_id, delivered: false, session: { state: "held", until: 1 } });
+    await h.run("tell", "pri-3", "ten people");
+    expect(h.logs.at(-1)).toBe("ok note on pri-3; its session starts tomorrow: today's priority-session spend is at its cap");
+  });
+
+  test("tell and done --at refuse without exact evidence of the calling session, rather than guess it from recent session files", async () => {
+    clearWorkspaceCache();
+    h.callingSession = undefined;
+    await expect(h.run("tell", "pri-3", "ten people")).rejects.toThrow(/exit 1/);
+    await expect(h.run("done", "pri-3", "--at", "2026-12-20")).rejects.toThrow(/exit 1/);
+    expect(h.calls).toEqual([]);
+    expect(h.out()).toContain("could not tell which session this is");
+  });
+
+  test("a write any caller may make names the calling session only from exact evidence, never the recent-file guess", async () => {
+    clearWorkspaceCache();
+    h.callingSession = undefined;
+    h.answer = (p, body) => (p === "/cli/priorities/set" ? { short_id: body.short_id, done_when: body.done_when } : p === "/cli/priorities/link" ? { short_id: body.short_id, ref: body.ref, linked: true } : row({ short_id: body.short_id ?? "pri-3" }));
+    await h.run("set", "pri-3", "--done-when", "ten people use it");
+    await h.run("link", "pri-3", "ct-12");
+    await h.run("rename", "pri-3", "Grader");
+    await h.run("done", "pri-3");
+    await h.run("session", "move", "jx7abc1", "pri-3");
+    await h.run("session", "not-this", "jx7abc1");
+    for (const verb of ["set-aside", "close", "restore"]) await h.run(verb, "pri-3");
+    await h.run("rank", "pri-3", "2");
+    await h.run("snooze", "pri-3", "2d");
+    await h.run("merge", "pri-3", "--into", "pri-4");
+    expect(h.calls.every((c) => !("conversation_id" in c.body))).toBe(true);
+    expect(h.calls).toHaveLength(12);
+  });
+
+  test("show from a session marks the notes it was shown as read, up to the newest", async () => {
+    clearWorkspaceCache();
+    const note = (text: string, created_at: number) => ({ source_kind: "settle", text, wake: false, created_at });
+    h.answer = (p) => (p === "/cli/priorities/show" ? { ...row({}), other_sessions: [], corrections: [], shipped_sessions: [], notes_since: [note("a", 5), note("b", 9)] } : { marked: true });
+    await h.run("show", "pri-1", "--json");
+    expect(h.calls.map((c) => [c.path, c.body])).toEqual([
+      ["/cli/priorities/show", { short_id: "pri-1" }],
+      ["/cli/priorities/notes-seen", { short_id: "pri-1", seen_at: 9, conversation_id: "s1" }],
+    ]);
+  });
+
+  test("show still prints when the notes-seen mark is refused", async () => {
+    clearWorkspaceCache();
+    const note = { source_kind: "settle", text: "path complete", wake: true, created_at: 9 };
+    h.answer = (p) => (p === "/cli/priorities/show" ? { ...row({}), other_sessions: [], corrections: [], shipped_sessions: [], notes_since: [note] } : { error: "someone else is driving this session's turn" });
+    await h.run("show", "pri-1", "--json");
+    expect(h.calls.map((c) => c.path)).toEqual(["/cli/priorities/show", "/cli/priorities/notes-seen"]);
+    expect(JSON.parse(h.logs.find((l) => l.startsWith("{"))!)).toMatchObject({ short_id: "pri-1", notes_since: [note] });
+  });
+
   test("the person's controls post what they name", async () => {
     clearWorkspaceCache();
     h.answer = (p, body) => (p === "/cli/teams" ? roster : p === "/cli/priorities/run" ? { scheduled: ["team:t1"], note: "A pass is running." } : row({ short_id: body.short_id, rank: body.to ?? 1 }));
@@ -158,10 +291,10 @@ describe("cast priorities on the wire", () => {
     await h.run("set-aside", "pri-3");
     await h.run("restore", "pri-3");
     await h.run("run");
-    expect(h.calls.filter((c) => c.path !== "/cli/teams")).toEqual([
-      { path: "/cli/priorities/move", body: { short_id: "pri-3", to: 2 } },
-      { path: "/cli/priorities/set-aside", body: { short_id: "pri-3" } },
-      { path: "/cli/priorities/restore", body: { short_id: "pri-3" } },
+    expect(h.calls.filter((c) => c.path !== "/cli/teams" && c.path !== facts)).toEqual([
+      { path: "/cli/priorities/move", body: { short_id: "pri-3", to: 2, conversation_id: "s1" } },
+      { path: "/cli/priorities/set-aside", body: { short_id: "pri-3", conversation_id: "s1" } },
+      { path: "/cli/priorities/restore", body: { short_id: "pri-3", conversation_id: "s1" } },
       { path: "/cli/priorities/run", body: { team_id: "t1" } },
     ]);
     expect(h.logs).toEqual(["ok pri-3 now #2", "ok pri-3 set aside", "ok pri-3 active", "A pass is running."]);
@@ -183,14 +316,14 @@ describe("cast priorities on the wire", () => {
     await h.run("correct", "3", "not", "mine");
     await h.run("correction", "delete", "c1");
     expect(h.calls).toEqual([
-      { path: "/cli/priorities/rename", body: { short_id: "pri-3", title: "Grader in prod" } },
-      { path: "/cli/priorities/done", body: { short_id: "pri-3" } },
-      { path: "/cli/priorities/merge", body: { short_id: "pri-3", into: "pri-4" } },
-      { path: "/cli/priorities/session-move", body: { session: "jx7abc1", short_id: "pri-3" } },
-      { path: "/cli/priorities/session-move", body: { session: "jx7abc2", short_id: "pri-3" } },
-      { path: "/cli/priorities/session-not-this", body: { session: "jx7abc1" } },
-      { path: "/cli/priorities/correct", body: { short_id: "pri-3", text: "the grader already shipped" } },
-      { path: "/cli/priorities/correct", body: { short_id: "pri-3", text: "not mine" } },
+      { path: "/cli/priorities/rename", body: { short_id: "pri-3", title: "Grader in prod", conversation_id: "s1" } },
+      { path: "/cli/priorities/done", body: { short_id: "pri-3", conversation_id: "s1" } },
+      { path: "/cli/priorities/merge", body: { short_id: "pri-3", into: "pri-4", conversation_id: "s1" } },
+      { path: "/cli/priorities/session-move", body: { session: "jx7abc1", short_id: "pri-3", conversation_id: "s1" } },
+      { path: "/cli/priorities/session-move", body: { session: "jx7abc2", short_id: "pri-3", conversation_id: "s1" } },
+      { path: "/cli/priorities/session-not-this", body: { session: "jx7abc1", conversation_id: "s1" } },
+      { path: "/cli/priorities/correct", body: { short_id: "pri-3", text: "the grader already shipped", conversation_id: "s1" } },
+      { path: "/cli/priorities/correct", body: { short_id: "pri-3", text: "not mine", conversation_id: "s1" } },
       { path: "/cli/priorities/correction-delete", body: { correction_id: "c1" } },
     ]);
     expect(h.logs).toEqual([

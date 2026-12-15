@@ -39,6 +39,12 @@ export type CompletedTimeline = TimelineCounts & {
 };
 
 const DAY = 86_400_000;
+/** How long a completed priority counts as recently shipped: a week. */
+const RECENT = 7 * DAY;
+/** Whether a History entry starts open: every one under View options' Expand history, the last week's under Expand
+ *  recent history, except one the person closed unfinished (its leftovers are not worth following up). */
+export const startsOpen = (e: Pick<TimelineEntry, "at" | "row">, now: number, view: { completedOpen: boolean; recentOpen: boolean }): boolean =>
+  view.completedOpen || (view.recentOpen && now - e.at < RECENT && !e.row.abandoned);
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -100,6 +106,11 @@ export function weekLabel(sunday: string, today: string): string {
   const weekYear = shiftKey(sunday, 6).slice(0, 4);
   const year = weekYear === today.slice(0, 4) ? "" : `, ${weekYear}`;
   return `W${weekNumber(sunday)}${year}: ${from} – ${to}`;
+}
+
+/** Whole days an open priority has run, from first seen to now (a completed one's `days` counts to when it finished). */
+export function ongoingDays(row: Pick<PriorityRow, "first_seen_at">, now: number): number {
+  return Math.max(0, Math.floor((now - row.first_seen_at) / DAY));
 }
 
 /** "<1 day", "1 day", "6 days". */

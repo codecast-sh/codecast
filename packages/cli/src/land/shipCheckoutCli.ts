@@ -172,12 +172,13 @@ export function checkoutFlowArgs(named: string | undefined, opts: CheckoutOption
   const flow = named?.trim();
   if (!flow || opts.dryRun) return null;
   const steered = [
-    opts.plan !== undefined && "--plan", opts.only !== undefined && "--only", opts.hold && "--hold", opts.commitsOnly && "--commits-only",
+    opts.plan !== undefined && "--plan", opts.only !== undefined && "--only", opts.commitsOnly && "--commits-only",
     opts.message?.length && "--message", opts.check === false && "--no-check", opts.push === false && "--no-push", opts.deploy === false && "--no-deploy",
     opts.fetch === false && "--no-fetch",
   ].filter((f): f is string => !!f);
   if (steered.length) throw new Error(`[ship] flow = "${flow}" runs the pass through that flow, which plans, checks and lands it; ${steered.join(", ")} only steer${steered.length === 1 ? "s" : ""} a pass cast ship checkout pushes itself`);
-  return ["flow", "run", flow, "--checkout", ...(opts.json ? ["--json"] : [])];
+  // --hold is the one steer the flow takes: its planner keeps those groups out of the pass it freezes.
+  return ["flow", "run", flow, "--checkout", ...(opts.hold ? ["--hold", opts.hold] : []), ...(opts.json ? ["--json"] : [])];
 }
 
 /** Run a `cast` command in `cwd` with this terminal, returning its exit code. */

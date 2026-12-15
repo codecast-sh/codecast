@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mergeDeployRow, orderTargets, prOfSubject, readQueue, rebuiltOnly, rollbackTarget, sessionTargets, targetNow, targetTone, teamRowOfView, type DeployTargetRow, type TeamDeployRow } from "../targets";
+import { mergeDeployRow, orderTargets, prOfSubject, readQueue, rebuiltOnly, rollbackTarget, sessionTargets, startedByWords, targetNow, targetTone, teamRowOfView, type DeployTargetRow, type TeamDeployRow } from "../targets";
 
 const target = (name: string, over: Partial<DeployTargetRow> = {}, groups: DeployTargetRow["queue"]["groups"] = []): DeployTargetRow => ({
   _id: `r#${name}`, workspace: "team:t", team_id: "t", name, repository: "o/r", runs: "here", policy: "press", command: "x", rollback: null, paths: [],
@@ -167,5 +167,14 @@ describe("readQueue: what waits reads as of the live deploy the store holds (pl-
     expect(readQueue(bare, [older, newer])).toBe(bare);
     // A base the store never saw go live: nothing says the store's live deploy is the newer one.
     expect(readQueue(counted("bbbbbbb1"), [older, newer]).queue.reading).toBeUndefined();
+  });
+});
+
+describe("startedByWords: who sent a deploy, the same on every surface", () => {
+  test("an automatic deploy says so beside the person it ran as; a pressed one names its sender; neither falls back to the source", () => {
+    expect(startedByWords({ trigger: "schedule", started_by: "Ana", source: "codecast", url: null } as any)).toBe("auto, as Ana");
+    expect(startedByWords({ trigger: "schedule", started_by: { name: "Ana" }, source: "codecast", url: null } as any)).toBe("auto, as Ana");
+    expect(startedByWords({ trigger: "person", started_by: "Ana", source: "codecast", url: null } as any)).toBe("Ana");
+    expect(startedByWords({ trigger: "outside", started_by: null, source: "github", url: null } as any)).toBe("GitHub");
   });
 });

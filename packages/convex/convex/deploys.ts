@@ -27,7 +27,8 @@ import { enqueueConfigCommand } from "./users";
 import { normalizeRepository } from "./lib/gitRefs";
 import { personName, readableProjectFor } from "./lib/deployProjects";
 import { deployIsLive } from "@codecast/shared/contracts/causeHistory";
-import { normalizeRoleHandle } from "@codecast/shared/contracts/lineDeploy";
+import { deployNoteHeadline, normalizeRoleHandle } from "@codecast/shared/contracts/lineDeploy";
+import { emitNotification } from "./notificationRouter";
 import { deployAllowance, deployGrantOf, type DeployAllowance } from "./lib/deployAllowance";
 import { countersFor } from "./lib/orgCaps";
 import { tellRole } from "./pendingMessages";
@@ -390,6 +391,19 @@ export async function onDeployStatus(ctx: any, id: Id<"deploys">, quiet?: true):
   // phone and turned failed deploys on (off by default; lib/textRail).
   if (d.status === "failed" && d.started_by?.user_id) {
     await stageTextAlert(ctx, d.started_by.user_id, { kind: "deploy_failed", body: `Deploy ${title}.`, deploy_id: d._id });
+    // Nobody pressed an automatic deploy, so nobody is watching it: the person it ran as hears it failed, and that its
+    // commit waits (deployTargets.autoDeployTargetsCore holds a failed commit and every older one).
+    if (d.trigger === "schedule") {
+      const why = deployNoteHeadline(d.note);
+      await emitNotification(ctx, {
+        event_type: "auto_deploy_failed",
+        entity_type: "deploy",
+        entity_id: d.short_id,
+        link: `/deploys?deploy=${d.short_id}`,
+        message: `${d.short_id}, the automatic deploy of ${d.target}${sha}, failed${why ? `: ${why}` : ""}. ${d.target} gets nothing new until a newer commit passes CI or someone deploys it.`,
+        recipient_ids: [d.started_by.user_id],
+      });
+    }
   }
   await scheduleTriggerMatch(ctx, {
     event_type: d.status === "live" ? DEPLOY_LIVE_EVENT : DEPLOY_FAILED_EVENT,

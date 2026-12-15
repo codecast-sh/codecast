@@ -3960,6 +3960,8 @@ async function maybeRelayToOriginSession(
       inline: opts.inline,
     }),
     client_id: key,
+    // A person's reply is their own act: a priority session's spend cap never holds it; a session's or bot's answer it may.
+    personAct: !mentionReply && opts.message.origin !== "agent" && opts.message.author_kind !== "agent" && !(await ctx.db.get(opts.senderId))?.is_bot,
   });
   await openSessionReply(ctx, {
     channel: opts.channel,
@@ -4425,6 +4427,8 @@ export async function wakeMentionedParties(
     const wakeId = await enqueuePendingMessage(ctx, conversation, opts.senderId, {
       content: `<chat-mention channel="${where.replace(/"/g, "'")}" thread="${threadRootId}" from="${opts.senderName.replace(/"/g, "'")}">\n${body}\n</chat-mention>`,
       client_id: chatMentionClientId(opts.message._id, conversation._id),
+      // A person's mention is their own act: a priority session's spend cap never holds it.
+      personAct: personLine && !(await ctx.db.get(opts.senderId))?.is_bot,
     });
     out.sessions++;
     await openSessionReply(ctx, { channel: opts.channel, threadRootId, wakeId, grant: personLine ? "room" : false });

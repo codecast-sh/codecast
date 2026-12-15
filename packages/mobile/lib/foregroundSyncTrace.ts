@@ -16,7 +16,8 @@ import { socketStats } from '@/lib/socketStats';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { convex } from '@/lib/convex';
 import { track } from '@/lib/analytics';
-import { currentRoute, lastCatchUp, lastPrefetch, socketState, newestLocalTimestamp as lastTimestamp, sessionIdFromRoute } from '@/lib/foregroundResume';
+import { socketState } from '@/lib/socketNudge';
+import { currentRoute, lastCatchUp, lastPrefetch, newestLocalTimestamp as lastTimestamp, sessionIdFromRoute } from '@/lib/foregroundResume';
 
 const TICK_MS = 200;
 const WS_STATES = ['ready', 'connecting', 'disconnected', 'stopped', 'terminated', 'unknown'] as const;

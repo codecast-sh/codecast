@@ -13,7 +13,8 @@
 // (palette + main share an origin); BroadcastChannel never crosses it.
 //
 // Every send from the popup, opened or not, also broadcasts the new session's
-// id on a second channel, so the main window puts it in its recents.
+// id and title on a second channel, so the main window puts it in its recents
+// before the session's own row has synced there.
 
 export type ComposeOptimistic = { conversationId: string; content: string; clientId: string };
 
@@ -47,10 +48,12 @@ export function subscribeComposeOptimistic(cb: (info: ComposeOptimistic) => void
   return subscribe(CHANNEL, cb);
 }
 
-export function broadcastComposeStarted(conversationId: string): void {
-  post(STARTED_CHANNEL, { conversationId });
+export type ComposeStarted = { conversationId: string; label?: string };
+
+export function broadcastComposeStarted(info: ComposeStarted): void {
+  post(STARTED_CHANNEL, info);
 }
 
-export function subscribeComposeStarted(cb: (info: { conversationId: string }) => void): () => void {
+export function subscribeComposeStarted(cb: (info: ComposeStarted) => void): () => void {
   return subscribe(STARTED_CHANNEL, cb);
 }

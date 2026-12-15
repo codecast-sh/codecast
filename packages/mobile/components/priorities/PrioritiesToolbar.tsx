@@ -7,8 +7,8 @@
 // among them while the page holds more than one. Group and
 // Sort are faces of their own (an icon, the choice's short name, a chevron)
 // opening picker sheets. On the right, Search opens a field across the row,
-// and View options (a sheet) holds one line per priority, Show completed,
-// Expand completed and Collapse all; its dot says the view is off its default
+// and View options (a sheet) holds one line per priority, Show history,
+// Expand history, Collapse all and Pin to bottom bar; its dot says the view is off its default
 // (web lib/priorityGlance viewOffDefault). When the row runs short, Group's
 // name goes first, then Sort's, and the Filter face truncates last, measured
 // (lib/prioritiesList faceWords). Every press is 44pt. Which controls show is
@@ -95,7 +95,7 @@ function Glyph({ name, color }: { name: keyof typeof GLYPHS; color: string }) {
   );
 }
 
-export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering, off, counts, people, folds }: {
+export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering, off, counts, people, folds, pin }: {
   controls: PageControls;
   view: PrioritiesViewPrefs;
   /** The grouping the list draws (lib/prioritySections effectiveGroupBy). */
@@ -111,6 +111,8 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   people: FilterPerson[];
   /** Collapse all / Expand all in View options, while the list draws headings. */
   folds?: { allFolded: boolean; onToggle: () => void };
+  /** Pin to bottom bar in View options (lib/tabPin). */
+  pin?: { on: boolean; onToggle: () => void };
 }) {
   const { filters, sort, set } = filtering;
   const [filterOpen, setFilterOpen] = useState(false);
@@ -123,7 +125,7 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   const words = useFaceWords(terms, groupBy, sort, controls.showGroupBy);
   const pickGroupBy = () => showActionSheet('Group by', groupBySheet(controls.groupByOptions, groupBy, (g) => onChange({ group_by: g })));
   const pickSort = () => showActionSheet('Sort', sortSheet(sort, (s) => set({ sort: s })));
-  const pickView = () => showActionSheet('View options', viewOptionsSheet(view, onChange, folds));
+  const pickView = () => showActionSheet('View options', viewOptionsSheet(view, onChange, folds, pin));
   return (
     <RNView testID="priorities-toolbar">
       <RNView style={styles.bar} onLayout={words.onBar}>
@@ -326,10 +328,10 @@ const ITEM_MARK: Record<ItemFacet, ReactNode> = {
   unstarted: <TaskStatusMark status="open" size={13} />,
 };
 
-/** Each status as the page draws it (web's STATUS_MARK): an active priority's orange rank square, the timeline's check, the folds' session marks. */
+/** Each status as the page draws it (web's STATUS_MARK): an active priority's cyan rank square, the timeline's check, the folds' session marks. */
 function StatusMark({ status }: { status: StatusFacet }) {
   const Theme = useTheme();
-  if (status === 'active') return <RNView style={{ width: 10, height: 10, borderRadius: 2, backgroundColor: Theme.orange }} />;
+  if (status === 'active') return <RNView style={{ width: 10, height: 10, borderRadius: 2, backgroundColor: Theme.cyan }} />;
   if (status === 'completed') return <Feather name="check" size={13} color={Theme.green} />;
   return <SessionStatusMark status={status === 'set_aside' ? 'stashed' : 'idle'} size={13} />;
 }

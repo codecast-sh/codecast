@@ -14,7 +14,6 @@
 // and the recap read as one thread (components/calls/RoomThread.tsx).
 
 import { useRecordCallRecordingOpen } from "../../lib/accessLogOpen";
-import { isCallLive } from "../../lib/calls/callStatus";
 import { DeleteCallButton } from "../../components/calls/DeleteCallButton";
 import { useWorkspaceCallsOn } from "../../lib/teamFeatures";
 import { callOnlyMine, personalViewerOf } from "../../lib/calls/personalCalls";
@@ -25,7 +24,7 @@ import { DocTypeMark } from "../../components/docs/DocTypeMark";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { ShareControl } from "../../components/ShareControl";
 import { KeyCap } from "../../components/KeyCap";
-import { hasVoiceSpeakers, policyTeamOf } from "@codecast/shared/contracts";
+import { hasVoiceSpeakers, isCallLive, policyTeamOf } from "@codecast/shared/contracts";
 import { SpeakerAttribution, SpeakerStrip } from "../../components/calls/SpeakerAttribution";
 import { useNamedSegments } from "../../components/calls/speakerRoster";
 import { GuestInvite } from "../../components/calls/GuestDoor";
@@ -41,6 +40,7 @@ import { joinCall } from "../../lib/calls/callManager";
 import { callTitle, type CallPlace } from "../../lib/calls/roomLabels";
 import { isConvexId, useInboxStore, useMyUserId } from "../../store/inboxStore";
 import { RevealInBandCtx } from "../../lib/revealHost";
+import { DetailListCtx } from "../../lib/detailSplitContext";
 import { RoomThread } from "../../components/calls/RoomThread";
 import { CallSearchField, CallSearchHits } from "../../components/calls/CallSearch";
 import { termsOf, useCallSearch } from "../../hooks/useCallSearch";
@@ -221,7 +221,7 @@ function CallListRow({ call, selected, place, below }: { call: any; selected: bo
         </span>
         {filmingNow && <RecordingMark size="dot" className="h-[18px]" />}
         <span className={`shrink-0 text-meta leading-[18px] ${live ? "text-sol-green" : "text-sol-text-dim"}`}>
-          {fmtCallLength(call.started_at, call.ended_at)}
+          {fmtCallLength(call)}
         </span>
       </div>
       <div className="mt-1 flex items-center gap-2 pl-4">
@@ -337,14 +337,14 @@ function CallDetailSkeleton({ preview, lead }: { preview?: any; lead?: React.Rea
   const meta = preview?.started_at ? (
     <>
       <span>{fmtWhen(preview.started_at)}</span>
-      <span>{fmtCallLength(preview.started_at, preview.ended_at)}</span>
+      <span>{fmtCallLength(preview)}</span>
     </>
   ) : (
     <div className={`${bar} h-3.5 w-40`} />
   );
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col" aria-busy="true">
-      <PageHeader legacy={<CallSkeletonLegacyHead lead={lead} title={preview?.title} bar={bar} meta={meta} />} title={preview?.title || "Call"} crumbs={callCrumbs(lead)}>
+      <PageHeader legacy={<CallSkeletonLegacyHead lead={lead} title={preview?.title} bar={bar} meta={meta} />} title={preview?.title || "Call"} {...callPlace(lead)}>
         <div className="flex items-center gap-3 text-meta text-sol-text-dim">{meta}</div>
       </PageHeader>
       <div className="space-y-4 px-6 pt-5" aria-hidden="true">
@@ -362,8 +362,10 @@ function CallDetailSkeleton({ preview, lead }: { preview?: any; lead?: React.Rea
   );
 }
 
-/** Modern: with the list folded away, a call's header leads with the way back to it. */
-const callCrumbs = (lead?: React.ReactNode) => (lead ? <>{lead}<Link href="/calls" className="hover:text-sol-text">Calls</Link></> : undefined);
+/** Modern: with the list folded away, the press that unfolds it stands before
+ *  the call's name. The back control already names Calls, so no crumb repeats it. */
+const callPlace = (lead: React.ReactNode | undefined, recording = false) =>
+  lead ? { crumbs: null, glyph: <span className="flex items-center gap-1.5">{lead}{recording && <Mic className="size-4 text-sol-text-muted" aria-hidden />}</span> } : { crumbs: undefined };
 
 function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: React.ReactNode }) {
   // A live call's transcript streams into this subscription in real time
@@ -388,7 +390,8 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
   // copied); a recording has neither.
   const roomless = isRoomlessKey(call?.room_key);
   const sendExcerpt = useSendExcerpt();
-  const isLive = call?.status === "live";
+  // Over the moment the room empties, though the record waits out its grace.
+  const isLive = !!call && isCallLive(call);
   // This huddle's thread: what was typed and what the agents answered. Read
   // here, not in the thread, because the passages the thread folds the words
   // into break on these lines, and the selection below indexes those same
@@ -722,7 +725,7 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
   const meta = (
     <>
           <span>{fmtWhen(call.started_at)}</span>
-          <span>{fmtCallLength(call.started_at, call.ended_at)}</span>
+          <span>{fmtCallLength(call)}</span>
           {/* Which part of the call has video, in the call's own clock: the
               player sits under the whole call, and only these stretches of
               it play. */}
@@ -825,7 +828,7 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
       <PageHeader
         legacy={<CallLegacyHeader lead={lead} recording={recording} title={title} marks={marks} meta={meta} del={del} share={share} guestRoom={guestRoom} onJoin={onJoin} onSend={onSend} />}
         title={title}
-        crumbs={callCrumbs(lead)}
+        {...callPlace(lead, recording)}
         icon={recording ? Mic : undefined}
         actions={<>
           {marks}
@@ -1182,6 +1185,10 @@ export default function CallsPage() {
             opened on a phone lands on a page the width of the phone. */}
         <div className="flex h-full min-h-0">
           <div className={`${!showList ? "hidden" : selectedId ? "hidden md:flex" : "flex"} w-full shrink-0 flex-col border-r border-sol-border/20 md:w-72`}>
+            {/* With a call open, the call's header heads the pane: the list's
+                keeps its own row (and no back control) rather than moving
+                into the pane strip beside it, even while the list is hidden. */}
+            <DetailListCtx.Provider value={!!selectedId}>
             <PageHeader
               legacy={<CallsListLegacyHead onHide={hideList} records={records} huddlesOff={huddlesOff} />}
               title="Calls"
@@ -1196,6 +1203,7 @@ export default function CallsPage() {
               <div className="-mt-2.5 w-full">{records}</div>
               {huddlesOff}
             </PageHeader>
+            </DetailListCtx.Provider>
             {calls.length > 0 && (
               <div className="shrink-0 px-3 pb-2">
                 <CallSearchField value={query} onChange={setQuery} inputRef={searchRef} />

@@ -28,7 +28,6 @@ import * as Haptics from 'expo-haptics';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { isParkedDispatchError } from '@codecast/web/store/mutativeMiddleware';
 import { useCallDetail, useCallPlaces } from '@codecast/web/hooks/useSyncCalls';
-import { isCallLive } from '@codecast/web/lib/calls/callStatus';
 import { callTitle } from '@codecast/web/lib/calls/roomLabels';
 import { speakerColor, speakerShortName } from '@codecast/web/components/calls/speakers';
 import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
@@ -46,6 +45,7 @@ import {
   recordingSpeakers,
   resolveLineSpeaker,
   segmentAt,
+  isCallLive,
   type SpeakerAssignment,
   type SpeakerChoice,
 } from '@codecast/shared/contracts';

@@ -65,16 +65,30 @@ mock.module("../callManager", () => ({
 const live = new Map();
 const watching = new Map();
 let watches = 0;
+// Convex's socket manager, as lib/socketNudge reaches it.
+const socket = { state: "ready" };
+const reconnects = [];
+const webSocketManager = {
+  socket,
+  closeAndReconnect: (reason) => void reconnects.push(reason),
+  tryReconnectImmediately: () => {},
+};
 mock.module("../../convex", () => ({
   convex: {
+    sync: { webSocketManager },
     mutation: async () => {},
     watchQuery: (_fn, args) => {
       watches++;
+      let stopped = false;
       return {
-        localQueryResult: () => live.get(args.invite_id),
+        // Convex drops an unsubscribed query, so a stopped watch reads undefined.
+        localQueryResult: () => (stopped ? undefined : live.get(args.invite_id)),
         onUpdate: (fn) => {
           watching.set(args.invite_id, fn);
-          return () => watching.delete(args.invite_id);
+          return () => {
+            stopped = true;
+            watching.delete(args.invite_id);
+          };
         },
       };
     },
@@ -134,6 +148,43 @@ assert.deepEqual(ended, []);
 await ring("ck4", "inv4");
 await ring("ck4", "inv4");
 assert.equal(watches, 4, "one watch per ring");
+
+// 6. Woken from suspension onto a socket iOS killed that still says "ready":
+// the ring's watch never answers, so the socket is replaced inside the proof
+// window rather than after Convex's own 60 s, and the settle then lands.
+await advance(10_000); // case 5's unanswered ring runs its own proof first
+ended.length = 0;
+reconnects.length = 0;
+await ring("ck6", "inv6");
+await advance(4_000);
+assert.deepEqual(reconnects, []);
+await advance(1_500);
+assert.deepEqual(reconnects, ["InactiveServer"], "a silent socket is replaced");
+await push("inv6", false);
+assert.deepEqual(ended, [{ id: "ck6", reason: "remoteEnded" }]);
+
+// 7. A live socket answers the watch: it is left alone.
+reconnects.length = 0;
+live.set("inv7", true);
+await ring("ck7", "inv7");
+await advance(10_000);
+assert.deepEqual(reconnects, [], "a socket that answered is kept");
+
+// 8. A ring settled inside the proof window keeps a healthy socket, though
+// its stopped watch now reads undefined.
+reconnects.length = 0;
+await ring("ck8", "inv8");
+await push("inv8", false);
+await advance(6_000);
+assert.deepEqual(reconnects, [], "a ring settled elsewhere keeps the socket");
+
+// 9. Picked up on the phone before the server answered: the join runs over
+// this socket, so it is not torn down under it.
+await ring("ck9", "inv9");
+listeners.answered({ id: "ck9", requestId: "r9" });
+await flush();
+await advance(6_000);
+assert.deepEqual(reconnects, [], "a ring answered on the phone keeps the socket");
 
 process.exitCode = 0;
 console.log("callKit settle: ok");

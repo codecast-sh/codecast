@@ -116,7 +116,7 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
       try {
         const { runCi } = await import("./ciRun/command.js");
         const { readSecrets } = await import("./secrets/command.js");
-        const { primaryValue } = await import("./secrets/inject.js");
+        const { ciSecretValue } = await import("./secrets/inject.js");
         const inputs: Record<string, string> = {};
         for (const kv of (opts.input ?? []) as string[]) {
           const eq = kv.indexOf("=");
@@ -134,7 +134,7 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
           readVault: async (names) => {
             const out: Record<string, string> = {};
             for (const s of await readSecrets(deps, names, "run", "codecast CI run")) {
-              const v = primaryValue(s);
+              const v = ciSecretValue(s);
               if ("value" in v) out[s.name] = v.value;
             }
             return out;

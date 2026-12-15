@@ -55,7 +55,7 @@ export { startHostedConversationFor, type HostedStartArgs } from "./start";
 
 /** Something gave a hosted conversation new input: a message, a routine, an
  *  answered approval, or the engine itself when input arrived during a turn.
- *  Scheduled by wakeHostedConversation (pendingMessages.ts) whenever a row
+ *  Scheduled by wakeHostedConversation (pendingMessageWrites.ts) whenever a row
  *  becomes pending: an enqueue, a Retry, and the retryStuckMessages backstop
  *  (cause "continue") when a row sat pending past the in-flight window. Never
  *  for a safety-stopped conversation, and only the owner can enqueue.

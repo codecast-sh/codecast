@@ -12,8 +12,8 @@ import { hashToken } from "./apiTokens";
 import { patchTask } from "./lib/taskWrite";
 import { setTaskStatus } from "./orgInit";
 import { createTaskAs } from "./tasks";
-import { addRefs, settleStatus } from "./lib/priorityLinks";
-import { MILESTONES_GONE } from "@codecast/shared/contracts/priorities";
+import { addRefs, movedDoneAt, settleStatus } from "./lib/priorityLinks";
+import { MILESTONES_GONE, pathStatus, personHeld } from "@codecast/shared/contracts/priorities";
 import type { Id } from "./_generated/dataModel";
 import { typedIn } from "./priorityPassRun.testkit";
 
@@ -168,6 +168,48 @@ describe("a finished critical path finishes its priority at once, without waitin
     await close(t, ct1, NOW - 2 * H);
     await close(t, ct3, NOW - H);
     expect((await rowOf(t, p1)).status).toBe("active");
+  });
+});
+
+describe("a priority's own session holds its status, as the person does", () => {
+  const complete = { done: 2, total: 2, done_at: NOW - H };
+  const worse = { done: 1, total: 3, done_at: null };
+
+  test("pathStatus: a done its session set is never reopened, and an active one it set is never finished, by the path", () => {
+    const sessionDone = { status: "done", status_set_by: "session", critical_done: 2, critical_total: 2 };
+    expect(pathStatus(sessionDone, worse)).toBeNull();
+    expect(pathStatus({ ...sessionDone, status_set_by: undefined }, worse)).toBe("active");
+    expect(pathStatus({ status: "active", status_set_by: "session" }, complete)).toBeNull();
+  });
+
+  test("pathStatus: a session-run priority (owner flagged, session started) is only counted, never moved", () => {
+    const active = { status: "active", critical_done: 1, critical_total: 2 };
+    expect(pathStatus(active, complete)).toBe("done");
+    expect(pathStatus(active, complete, { sessionRun: true })).toBeNull();
+    const pathDone = { status: "done", critical_done: 2, critical_total: 2 };
+    expect(pathStatus(pathDone, worse)).toBe("active");
+    expect(pathStatus(pathDone, worse, { sessionRun: true })).toBeNull();
+  });
+
+  test("personHeld: a done its session set is held; an active one is not", () => {
+    expect(personHeld({ status: "done", status_set_by: "session" })).toBe(true);
+    expect(personHeld({ status: "done", status_set_by: "pass" })).toBe(false);
+    expect(personHeld({ status: "active", status_set_by: "session" })).toBe(false);
+  });
+
+  test("movedDoneAt: a done its session set keeps its own time", () => {
+    expect(movedDoneAt({ status: "done", status_set_by: "session", done_at: NOW - 5 * H } as any, { done_at: NOW - H })).toBeNull();
+    expect(movedDoneAt({ status: "done", done_at: NOW - 5 * H } as any, { done_at: NOW - H })).toBe(NOW - H);
+  });
+
+  test("its own follow-up work never reopens a done its session marked, nor moves its date", async () => {
+    const { t, p1, ct1, ct3, ct5, plan } = await world();
+    await t.run((ctx: any) => ctx.db.patch(p1, { status: "done", status_set_by: "session", done_at: NOW - 4 * H, critical_done: 0, critical_total: 2 }));
+    // A follow-up critical task joins its plan open, then the rest close later than its date.
+    await update(t, ct5, { plan_id: plan });
+    expect(await rowOf(t, p1)).toMatchObject({ status: "done", status_set_by: "session", done_at: NOW - 4 * H, critical_total: 3 });
+    for (const id of [ct1, ct3, ct5]) await close(t, id, NOW - H);
+    expect(await rowOf(t, p1)).toMatchObject({ status: "done", status_set_by: "session", done_at: NOW - 4 * H, critical_done: 3, critical_total: 3 });
   });
 });
 

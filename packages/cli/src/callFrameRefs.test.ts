@@ -140,7 +140,7 @@ describe("the sync", () => {
     let uploads = 0;
     (sync as any).uploadImage = async () => {
       uploads++;
-      return "sid";
+      return { storageId: "sid", mediaType: "image/png" };
     };
     await sync.offloadImages(messages as any);
     expect(uploads).toBe(0);
@@ -155,7 +155,7 @@ describe("the sync", () => {
     let uploads = 0;
     (sync as any).uploadImage = async () => {
       uploads++;
-      return "sid";
+      return { storageId: "sid", mediaType: "image/png" };
     };
     const msg = { role: "assistant", content: `The slide changed:\n\n![frame](${file})\n\nas planned.` };
     await sync.rescueLocalImageLinks([msg]);

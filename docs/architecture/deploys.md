@@ -558,6 +558,15 @@ goes out after the CLI release in flight (runs 4604…), then sends 1a2b3c4`. Th
 - `ci` before the send: the sha's verdict (`cast line deploy ci`).
 - `gate` after the send: the gate's verdict on what went out.
 - `rollout` after the gate: the rollout finishing.
+- the live step (`cast line deploy await-live`): waits 30 minutes
+  (`LIVE_WAIT_MS`) for the target's reader to record the sha. A target that
+  names a `workflow` (DP11) is recorded live when the deploy's run of it ends,
+  and a gated run outlasts 30 minutes: dp-5577 stopped at Live while
+  deploy.yml was still in its eval gate. Its live step (`--workflow`) reads
+  that run on GitHub. While the run is going, Live waits on, and its 30
+  minutes count from the run's end. A run that ends any way but success fails
+  Live at once. The Live station's timeout, four hours, caps the whole wait:
+  Union's deploy.yml runs took up to 141 minutes when healthy.
 - `finish` once live: what follows (`$version` expands).
 
 A target whose send dispatches one GitHub Actions run that does CI, the gate

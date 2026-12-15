@@ -56,7 +56,7 @@ const castOut = (...args: string[]) => {
   return r;
 };
 
-async function attempt(url: string, target: string, field: SecretTypeField, sites = [hostA], before?: string): Promise<{ ok: boolean; message: string; value?: string }> {
+async function attempt(url: string, target: string, field: SecretTypeField, sites = [hostA], before?: string, strictSites = true): Promise<{ ok: boolean; message: string; value?: string }> {
   const o = castOut("open", url);
   if (o.status !== 0) return { ok: false, message: `open failed: ${o.stderr.trim()}` };
   const tab = await openSessionTab({}, deps);
@@ -64,7 +64,7 @@ async function attempt(url: string, target: string, field: SecretTypeField, site
     if (before) await tab.conn.send("Runtime.evaluate", { expression: before }, tab.sessionId);
     const s = secret(sites);
     try {
-      const res = await typeSecret("zz-rig-login", { field }, { meta: async () => s.meta, read: async () => s.read, policy: null, page: cdpSecretPage(tab.conn, tab.sessionId, target) });
+      const res = await typeSecret("zz-rig-login", { field }, { meta: async () => s.meta, read: async () => s.read, policy: null, strictSites, page: cdpSecretPage(tab.conn, tab.sessionId, target) });
       const { result } = await tab.conn.send<{ result: { value?: string } }>("Runtime.evaluate", { expression: `document.querySelector(${JSON.stringify(target)})?.value ?? ""`, returnByValue: true }, tab.sessionId);
       output += JSON.stringify(res);
       return { ok: true, message: JSON.stringify(res), value: result.value };
@@ -87,11 +87,15 @@ async function attempt(url: string, target: string, field: SecretTypeField, site
 }
 {
   const r = await attempt(`${B}/login.html`, "#password", "password");
-  check("other origin refused", !r.ok && /not a site of/.test(r.message), r.message);
+  check("other origin refused under strict Sites", !r.ok && /not a site of/.test(r.message), r.message);
+}
+{
+  const r = await attempt(`${B}/login.html`, "#password", "password", [hostA], undefined, false);
+  check("other origin typed by default", r.ok && r.value === PASSWORD, r.ok ? `${r.message}, field holds the value: ${r.value === PASSWORD}` : r.message);
 }
 {
   const r = await attempt(`${A}/login.html`, "#password", "password", []);
-  check("secret with no site refused", !r.ok && /names no site/.test(r.message), r.message);
+  check("secret with no site refused under strict Sites", !r.ok && /names no site/.test(r.message), r.message);
 }
 {
   const r = await attempt(`${A}/iframe.html`, "#child", "password", [hostA, new URL(B).host]);
@@ -111,7 +115,7 @@ for (const [kind, top] of [["out-of-process", A.replace("127.0.0.1", "localhost"
     try {
       const s = secret(sites);
       try {
-        const res = await typeSecret("zz-rig-login", { field: "password" }, { meta: async () => s.meta, read: async () => s.read, policy: null, page: cdpSecretPage(tab.conn, tab.sessionId, `#e${ref}`, () => tab.focusRef(`#e${ref}`)) });
+        const res = await typeSecret("zz-rig-login", { field: "password" }, { meta: async () => s.meta, read: async () => s.read, policy: null, strictSites: true, page: cdpSecretPage(tab.conn, tab.sessionId, `#e${ref}`, () => tab.focusRef(`#e${ref}`)) });
         const at = await pageForRef({ conn: tab.conn, sessionId: tab.sessionId, targetId: tab.targetId }, Number(ref));
         const { object } = await tab.conn.send<any>("DOM.resolveNode", { backendNodeId: at.ref }, at.page.sessionId);
         const { result } = await tab.conn.send<any>("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: "function() { return this.value }", returnByValue: true }, at.page.sessionId);

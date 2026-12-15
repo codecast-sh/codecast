@@ -22,6 +22,10 @@ const MUTATIONS = {
   correct: "cliCorrect",
   "correction-delete": "cliDeleteCorrection",
   run: "cliRun",
+  tell: "cliTell",
+  set: "cliSet",
+  link: "cliLink",
+  "notes-seen": "cliNotesSeen",
 } as const;
 
 export function registerPriorityRoutes(http: HttpRouter): void {

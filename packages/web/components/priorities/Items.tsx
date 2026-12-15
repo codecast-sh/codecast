@@ -87,9 +87,9 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
     if (!row.items) return null;
     // The list read none of a cut row's items: its page has them. On that page they are still loading, so it draws nothing yet.
     if (cut && page) return null;
-    return cut
-      ? <Link data-items-more href={priorityHref(row.short_id)} className={SMALL}>Its items are on its page</Link>
-      : <p data-items-empty className="py-1 text-meta text-sol-text-dim">Nothing linked yet</p>;
+    if (cut) return <Link data-items-more href={priorityHref(row.short_id)} className={SMALL}>Its items are on its page</Link>;
+    // A priority a session runs: its title opens its session and its goal line sits above (PriorityGoalLine), so never "nothing linked".
+    return row.session_run ? null : <p data-items-empty className="py-1 text-meta text-sol-text-dim">Nothing linked yet</p>;
   }
   if (page) {
     return (
@@ -132,7 +132,7 @@ function DoneTimeline({ done, line }: { done: readonly ItemLine[]; line: (item: 
   const t = useMemo(() => itemsTimeline(done, now), [done, now]);
   const newest = t.days[0]?.entries[0]?.item;
   return (
-    <section data-items-done-list data-items-timeline aria-label="Completed" className="mt-5">
+    <section data-items-done-list data-items-timeline aria-label="History" className="mt-5">
       <TimelineHeader timeline={t} layout="wide" />
       <div className="relative pt-3">
         <TimelineSpine layout="wide" />
@@ -192,8 +192,7 @@ const ItemRow = memo(function ItemRow({ item, now, owner, kbFocus, focused, quie
           {!dated && <span className="flex h-5 w-4 shrink-0 items-center justify-center"><ItemMark item={item} /></span>}
           <span className="flex min-w-0 flex-1 items-baseline gap-x-2">
             <ItemTitle item={item} quiet={quiet} />
-            {/* A narrow list gives an age's width to the title; a plan keeps its progress. */}
-            <span data-item-meta className={cn("ml-auto shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim", item.kind !== "plan" && "[@container(max-width:40rem)]:hidden")}>{dated && item.kind !== "plan" ? null : itemMeta(item, now)}</span>
+            <span data-item-meta className="ml-auto shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{dated && item.kind !== "plan" ? null : itemMeta(item, now)}</span>
           </span>
           {/* A shipping change's line under the title, the rail's own under-line, its ↳ centred under the mark. */}
           {shipping && item.kind === "session" && <span data-item-shipping className="-ml-0.5 flex min-w-0 basis-full"><ShippingStatus activity={shipping} /></span>}

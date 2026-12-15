@@ -1,6 +1,6 @@
 {
   "name": "@codecast/electron",
-  "version": "1.1.141",
+  "version": "1.1.142",
   "description": "Codecast Desktop (Electron)",
   "main": "main.js",
   "private": true,
@@ -43,6 +43,7 @@
       "paletteFace.js",
       "composeShot.js",
       "meetingDetector.js",
+      "liveCallFile.js",
       "agentDock.js",
       "notificationRouter.js",
       "osPermissions.js",

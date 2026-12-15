@@ -188,6 +188,9 @@ export interface Config extends CloudSessionSyncSettings {
   // machine-wide; anything else (or unset) leaves it on. Set via
   // `cast config browser_capture off`; `--no-capture` overrides per command.
   browser_capture?: string;
+  // "strict" binds each Vault secret to its Sites for `cast browser
+  // type-secret`; unset types it on any https page. browser/secretType.ts.
+  vault_sites?: string;
   chat_enabled?: boolean;
   chat_version?: string;
   calls_enabled?: boolean;
@@ -345,6 +348,8 @@ export interface Config extends CloudSessionSyncSettings {
   local_ci?: { per_machine?: number };
   // Places in the named slot worktree (default one per 16 GB of memory): `cast slot run --name worktree`.
   worktree?: { per_machine?: number };
+  // Places in the named slot materialize (default 2): worktrees being checked out and installed at once (workspace/lifecycle.ts).
+  materialize?: { per_machine?: number };
 
   // --- Server-stamped bookkeeping (index.ts) ---
   created_at?: string;

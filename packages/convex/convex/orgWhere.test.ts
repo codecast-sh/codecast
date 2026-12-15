@@ -73,6 +73,19 @@ describe("org.where", () => {
     expect(text).toContain("Two kinds of instruction reach you");
   });
 
+  test("a priority's own session bound to a team plan answers to its owner, not the plan's lead role", async () => {
+    const ctx = { db: db() };
+    await ctx.db.insert("priorities", { _id: "priorities_p1", workspace: WS, user_id: ME, title: "Win search", status: "active", session_id: "conversations_bound", created_at: 1, updated_at: 1 });
+    await ctx.db.patch("conversations_bound" as any, { priority_id: "priorities_p1" });
+    const w = (await computeOrgWhere(ctx, ME as any, TEAM, await ctx.db.get("conversations_bound" as any)))!;
+    expect(w.work.plan?.short_id).toBe("pl-1");
+    expect(w.seat).toEqual({ how: "none", handles: [] });
+    expect(orgContextBlock(w)).not.toContain("@seo (SEO lead)");
+    // Filed under a priority it is not the own session of, the plan's lead still answers for it.
+    await ctx.db.patch("priorities_p1" as any, { session_id: "conversations_other" });
+    expect((await computeOrgWhere(ctx, ME as any, TEAM, await ctx.db.get("conversations_bound" as any)))!.seat).toEqual({ how: "owner", handles: ["seo"] });
+  });
+
   test("a spawned worker bound to nothing sits under no role, whatever its folder, and names its lead", async () => {
     const w = (await read("conversations_worker"))!;
     expect(w.seat).toEqual({ how: "none", handles: [] });

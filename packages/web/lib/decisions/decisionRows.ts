@@ -6,9 +6,10 @@ import { CARD_GATE_NODE_ID } from "@codecast/shared/contracts/changeCard";
 import { decisionOwnerOf, type DecisionOwnerRef } from "@codecast/shared/contracts/decisionAreas";
 import { byImpact } from "@codecast/shared/contracts/decisionImpact";
 import type { SessionDecisionItem } from "../../store/inboxStore";
+import { isParkedDecision } from "@codecast/shared/contracts/decisionPark";
 
 type Row = Pick<SessionDecisionItem, "_id" | "status" | "blocking" | "created_at" | "category" | "workflow_run_id" | "gate_node_id" | "task_id" | "trial" | "card"
-  | "holder" | "passed_to" | "asked_user_ids" | "user_id" | "escalated" | "area_project_id" | "source_flow" | "problem_severity" | "problem_findings" | "problem_reach" | "resolved_at" | "impact" | "snoozed_until">;
+  | "holder" | "passed_to" | "asked_user_ids" | "user_id" | "escalated" | "area_project_id" | "source_flow" | "problem_severity" | "problem_findings" | "problem_reach" | "resolved_at" | "impact" | "snoozed_until" | "parked_on">;
 
 export type DecisionOwner = DecisionOwnerRef;
 
@@ -51,7 +52,7 @@ export const decisionSourceOf = (d: Pick<Row, "source_flow" | "workflow_run_id">
 
 export type DecisionTab = "mine" | "team" | "unassigned" | "escalated" | "snoozed" | "answered";
 export const DECISION_TABS: readonly DecisionTab[] = ["mine", "team", "unassigned", "escalated", "snoozed", "answered"];
-export const DECISION_TAB_LABEL: Record<DecisionTab, string> = { mine: "Mine", team: "Team", unassigned: "Unassigned", escalated: "Escalated", snoozed: "Snoozed", answered: "Answered" };
+export const DECISION_TAB_LABEL: Record<DecisionTab, string> = { mine: "Mine", team: "Team", unassigned: "Unassigned", escalated: "Escalated", snoozed: "Parked", answered: "Answered" };
 
 export type DecisionAxis = "owner" | "area" | "kind" | "source" | "category";
 export const DECISION_AXES: readonly DecisionAxis[] = ["owner", "area", "kind", "source", "category"];
@@ -116,9 +117,9 @@ export function viewFields(view: DecisionView): Record<string, string> {
 export function inTab(d: Row, tab: DecisionTab, me: string | null): boolean {
   if (tab === "answered") return d.status === "answered" || d.status === "dismissed";
   if (!isOpen(d)) return false;
-  // The viewer's snooze takes it out of Mine until it wakes; Snoozed holds it meanwhile.
-  if (tab === "snoozed") return !!d.snoozed_until;
-  if (tab === "mine") return ownedBy(d, me) && !d.snoozed_until;
+  // The viewer's park takes it out of Mine until it comes back; Parked holds it meanwhile.
+  if (tab === "snoozed") return isParkedDecision(d);
+  if (tab === "mine") return ownedBy(d, me) && !isParkedDecision(d);
   if (tab === "unassigned") return !decisionOwner(d);
   if (tab === "escalated") return isEscalated(d);
   return true;

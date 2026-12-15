@@ -304,6 +304,17 @@ describe("writes", () => {
     expect(await as(ada).mutation(pri.undoDone, { short_id: "pri-2", prior: { status: "active", ai_rank: 2 } })).toMatchObject({ status: "done", done_at: 42 });
   });
 
+  test("the undo of a Mark done on a status its priority session held gives it back to the session: its finished tasks do not settle it", async () => {
+    const { t, as, ada, acme, ws, p2 } = await world();
+    await t.run(async (ctx) => {
+      await ctx.db.insert("tasks", { user_id: ada, team_id: acme, workspace: ws, short_id: "ct-2", title: "ct-2", task_type: "task", priority: "high", source: "human", status: "done", closed_at: 42, created_at: 1, updated_at: 1 } as any);
+      await ctx.db.patch(p2, { refs: [{ kind: "task", id: "ct-2", by: "pass" }], status_set_by: "session" });
+    });
+    await as(ada).mutation(pri.markDone, { short_id: "pri-2" });
+    const back = await as(ada).mutation(pri.undoDone, { short_id: "pri-2", prior: { status: "active", status_set_by: "session", ai_rank: 2 } });
+    expect(back).toMatchObject({ status: "active", status_set_by: "session" });
+  });
+
   test("a quiet priority restores in its own place, still the path's, its quiet clock started again", async () => {
     const { t, as, ada, p2 } = await world();
     await t.run(async (ctx) => ctx.db.patch(p2, { status: "quiet" }));
