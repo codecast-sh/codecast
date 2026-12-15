@@ -115,6 +115,7 @@ import { pinCapExceeded, PIN_CAP_ERROR } from "./inboxProjection";
 import { dismissGuestSuggestionFor, sendGuestSuggestionFor, writeGuestSuggestions } from "./guestSuggestions";
 import { proposeAnswerFor, proposePermissionFor, sendMineNowFor, withdrawTeamSuggestionFor } from "./teamSuggestions";
 import { acknowledgeIfReadable, markUnreadIfReadable } from "./sessionReads";
+import { handOffToPhone } from "./phoneHandoff";
 import { MILESTONE_VERBS, answerPresence, charterWire, deepMergeField, isServerId, linkConversationToObject, linkStartedSession, liveSecretWrite, opsRowId, startWorkspace, type HandlerCtx } from "./dispatchHelpers";
 import { assertMayBind, handIsPrivate, handThreadToSession, handableThread } from "./chatHandoff";
 import { DISPATCHABLE_CONVERSATION_FIELDS, CLOUD_SESSION_SOURCES, type CloudSessionSource } from "@codecast/shared/contracts";
@@ -1854,11 +1855,22 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   undoPriorityDone: async (ctx, _userId, [shortId, prior]: [string, Record<string, unknown>]) =>
     ctx.runMutation!((api as any).priorities.undoDone, { short_id: shortId, prior }),
   mergePriority: async (ctx, _userId, [shortId, into]: [string, string]) => ctx.runMutation!((api as any).priorities.merge, { short_id: shortId, into }),
+  // [shortId, the teammate's user id]: the priority and what the viewer holds on it become theirs.
+  passPriority: async (ctx, _userId, [shortId, to]: [string, string]) => ctx.runMutation!((api as any).priorities.pass, { short_id: shortId, to }),
   // The second argument is the priority the web painted the session off; the mutation reads the session's own. The
   // fourth, a milestone key, is ignored: a running tab still sends it (pl-1199 follow-up: drop it once none does).
   movePrioritySession: async (ctx, _userId, [session, _from, shortId]: [string, string, string, string | null]) =>
     ctx.runMutation!((api as any).priorities.moveSession, { session, short_id: shortId }),
+  // The second argument is the priority the web painted the task off; the mutation finds every one of the person's that links it.
+  movePriorityTask: async (ctx, _userId, [task, _from, shortId]: [string, string, string]) =>
+    ctx.runMutation!((api as any).priorities.moveTask, { task, short_id: shortId }),
   prioritySessionNotThis: async (ctx, _userId, [session]: [string, string]) => ctx.runMutation!((api as any).priorities.sessionNotThis, { session }),
+  // The web's New priority: [clientKey, { workspace, title, task?, from_call?, call_item? }]; the client key makes a re-driven send find the row it made.
+  createPriority: async (ctx, _userId, [client_key, init]: [string, { workspace: string; title: string; task?: string; from_call?: string; call_item?: string }]) =>
+    ctx.runMutation!((api as any).priorities.create, {
+      client_key, workspace: init.workspace, title: init.title,
+      ...(init.task ? { task: init.task } : {}), ...(init.from_call ? { from_call: init.from_call } : {}), ...(init.call_item ? { call_item: init.call_item } : {}),
+    }),
   // Must-deliver on the web (its outbox re-drives it until acknowledged): the client key stores it once.
   // Web sends [shortId, text, clientKey]; a tab from before pl-1199 sends a milestone key third and the client key fourth
   // (pl-1199 follow-up: drop the four-argument form once none does).
@@ -3285,6 +3297,11 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   writeSessionAck: async (ctx, userId, [conversationId, at]: [string, number?]) => {
     if (!isServerId(conversationId)) return;
     return await acknowledgeIfReadable(ctx as any, userId, conversationId, typeof at === "number" && at > 0 ? at : undefined);
+  },
+  // Handoff to Device: the viewer's phone opens this session the next time it comes to the front.
+  handOffToPhone: async (ctx, userId, [conversationId]: [string]) => {
+    if (!isServerId(conversationId)) throw new Error("This session is still starting; hand it off once it has");
+    await handOffToPhone(ctx as any, userId, conversationId as Id<"conversations">);
   },
   // The manual "leave it lit" gesture. Cleared by the next presence ack.
   writeSessionUnread: async (ctx, userId, [conversationId]: [string]) => {
