@@ -49,10 +49,10 @@ describe('priorityInboxView', () => {
   });
 
   it('labels a ranked row with its rank, title and other workspace, and every other row with nothing', () => {
-    expect(view.rankOf(row('a', 'p1'))).toEqual({ rank: 1, workspace: null, shortId: 'pri-p1', title: 'p1 title' });
-    expect(view.rankOf(row('b', 'p2'))).toEqual({ rank: 2, workspace: null, shortId: 'pri-p2', title: 'p2 title' });
+    expect(view.rankOf(row('a', 'p1'))).toEqual({ rank: 1, workspace: null, shortId: 'pri-p1', title: 'p1 title', own: false });
+    expect(view.rankOf(row('b', 'p2'))).toEqual({ rank: 2, workspace: null, shortId: 'pri-p2', title: 'p2 title', own: false });
     const personal = view.rankOf(row('c', 'personal'))!;
-    expect(personal).toEqual({ rank: 1, workspace: 'user:me', shortId: 'pri-9', title: 'Personal goal' });
+    expect(personal).toEqual({ rank: 1, workspace: 'user:me', shortId: 'pri-9', title: 'Personal goal', own: false });
     expect(rankTitle(personal, workspaceMarkOf(personal.workspace!, [], 'me'))).toBe('Your priority #1: Personal goal in your personal workspace');
     expect(view.rankOf(row('d', 'not-loaded'))).toBeNull();
     expect(view.rankOf(row('e', 'theirs'))).toBeNull();
@@ -63,11 +63,11 @@ describe('priorityInboxView', () => {
     // The phone feeds `priorities` only while the Priorities view is up, so elsewhere its rows can be old.
     const live = { ...RANKS, p1: { _id: 'p1', workspace: 'team:t1', rank: 3, short_id: 'pri-p1', title: 'Renamed since' } };
     const elsewhere = priorityInboxView({ ...state(), priorityRanks: live }, false);
-    expect(elsewhere.rankOf(row('a', 'p1'))).toEqual({ rank: 3, workspace: null, shortId: 'pri-p1', title: 'Renamed since' });
+    expect(elsewhere.rankOf(row('a', 'p1'))).toEqual({ rank: 3, workspace: null, shortId: 'pri-p1', title: 'Renamed since', own: false });
     // p2 is cached but no longer among the live ranks (retired): no tag.
     expect(elsewhere.rankOf(row('b', 'p2'))).toBeNull();
     // In the Priorities view the fed rows win, so a move paints at once.
-    expect(priorityInboxView({ ...state(), priorityRanks: live }, true).rankOf(row('a', 'p1'))).toEqual({ rank: 1, workspace: null, shortId: 'pri-p1', title: 'p1 title' });
+    expect(priorityInboxView({ ...state(), priorityRanks: live }, true).rankOf(row('a', 'p1'))).toEqual({ rank: 1, workspace: null, shortId: 'pri-p1', title: 'p1 title', own: false });
   });
 
   it("names a team's workspace by the team and its icon", () => {
