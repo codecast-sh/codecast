@@ -17346,12 +17346,12 @@ async function resolveChatChannelId(ref: string, teamId?: string): Promise<strin
   return String(match._id);
 }
 
-// `throwOnError` hands a failure back as an Error with the same message
-// instead of printing it and exiting, for a command that must report every
+// `throwOnError` hands a failure back as an Error with the same message (and
+// the answer's HTTP `status`) instead of printing it and exiting, for one that must report every
 // failure its own way (`cast call snap --json` answers in JSON).
 async function cliPost(urlPath: string, body: Record<string, any>, opts?: { timeoutMs?: number; throwOnError?: boolean }): Promise<any> {
-  const fail = (message: string, label = "Error: "): never => {
-    if (opts?.throwOnError) throw new Error(message);
+  const fail = (message: string, label = "Error: ", status?: number): never => {
+    if (opts?.throwOnError) throw Object.assign(new Error(message), status === undefined ? {} : { status });
     console.error(`${label}${message}`);
     process.exit(1);
   };
@@ -17371,9 +17371,9 @@ async function cliPost(urlPath: string, body: Record<string, any>, opts?: { time
   }, opts);
   const { parseApiAnswer } = await import("./castApi.js");
   const parsed = parseApiAnswer(urlPath, response, await response.text());
-  if ("failure" in parsed) return fail(parsed.failure, "");
+  if ("failure" in parsed) return fail(parsed.failure, "", response.status);
   const result = parsed.result;
-  if (result?.error) fail(cliErrorMessage(result.error));
+  if (result?.error) fail(cliErrorMessage(result.error), undefined, response.status);
   return result;
 }
 

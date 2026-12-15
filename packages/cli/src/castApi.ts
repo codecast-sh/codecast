@@ -125,6 +125,10 @@ export function parseApiAnswer(urlPath: string, response: { ok: boolean; status:
   return { result };
 }
 
+/** A backend failure as an Error that keeps the HTTP status it came with, so a caller can tell a 4xx (this request
+ *  will not be accepted however often it is sent) from a fault worth sending again (land/repoLease.ts leaseAnswered). */
+export const apiError = (message: string, status: number) => Object.assign(new Error(message), { status });
+
 async function readApiResult(
   response: Response,
   urlPath: string,
@@ -133,7 +137,7 @@ async function readApiResult(
   const text = await response.text();
   const parsed = parseApiAnswer(urlPath, response, text, opts);
   if ("failure" in parsed) {
-    if (opts.exitOnError === false) throw new Error(parsed.failure);
+    if (opts.exitOnError === false) throw apiError(parsed.failure, response.status);
     console.error(parsed.failure);
     process.exit(1);
   }
@@ -143,7 +147,7 @@ async function readApiResult(
     // A function's own refusal arrives wrapped in Convex's "Uncaught ConvexError: <sentence>" and a stack: show the sentence.
     const said = /Uncaught (?:Error|ConvexError): /.test(String(raw)) ? serverErrorLine(String(raw)) : String(raw);
     const error = opts.describeError ? opts.describeError(said) : said;
-    if (opts.exitOnError === false) throw new Error(error);
+    if (opts.exitOnError === false) throw apiError(error, response.status);
     console.error(`Error: ${error}`);
     process.exit(1);
   }

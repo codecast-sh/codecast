@@ -11,15 +11,16 @@
 // succeeded for half the lease, and `assertHeld` asks the server outright
 // before anything that must happen under it.
 //
-// An ask the server could not answer (the network, its gateway, or Convex
-// shedding load or losing a write race, which ran nothing) is asked again with
-// the same token, backing off, so neither a waiter nor a holder gives up its
-// place for it. ct-111127 lost its place 28th in line to one such refusal.
+// An ask the lease did not answer (the network, its gateway, or any fault
+// Convex raises around the call, in whatever words) is asked again with the
+// same token, backing off, so neither a waiter nor a holder gives up its place
+// for it. Only the lease's own refusals and a 4xx end the wait (leaseAnswered).
+// ct-111127 lost its place 28th in line, and ct-111828 8th, each to a Convex
+// fault whose wording the CLI did not list yet.
 
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import os from "node:os";
-import { isLoadShed, isWriteConflict } from "../cliHttp.js";
 
 export type LeasePost = (path: string, body: Record<string, unknown>) => Promise<any>;
 
@@ -46,10 +47,25 @@ export const leaseRouteMissing = (err: unknown) => /has no \/cli\/repo-lease rou
  *  leaseWorkspace, "<who> cannot lease <repository>: ..."): no one this caller could wait behind holds it for them. */
 export const leaseAccessRefused = (err: unknown, repository: string) => errorText(err).includes(` cannot lease ${repository}: `);
 
-/** A failure worth asking again, never an answer the lease gave: the network or the server's gateway, or Convex
- *  refusing to run the call for its load or losing a write race (cliHttp.ts), by its code or by the message a CLI
- *  route relays alone. A load refusal ended a Merge station's whole wait on 2026-12-14. */
-const transient = (err: unknown) => { const text = errorText(err); return /ECONN|ETIMEDOUT|EPIPE|ENETUNREACH|EHOSTUNREACH|ENOTFOUND|EAI_AGAIN|fetch failed|socket|network|timed? ?out|took too long|not answering|HTTP 5\d\d|API error \(5\d\d\)/i.test(text) || isLoadShed(text) || isWriteConflict(text); };
+/** Every refusal convex repoLeases.ts throws as a plain Error, which the route relays as a 500 carrying only the
+ *  message, so only the words tell it from a fault: the access refusals above, a run the caller cannot lease for, and
+ *  (with no run) a repository none or several of the caller's teams work on (changesDeploy.ts deployTeamFor). */
+export const leaseRefused = (err: unknown, repository: string) => {
+  const text = errorText(err);
+  return leaseAccessRefused(err, repository) || /No run \S+ you can lease a repository for\./.test(text)
+    || text.includes(`None of your teams has ${repository} connected`) || text.includes(`More than one of your teams works on ${repository};`);
+};
+
+/** Whether a failed ask is the lease's answer, which asking again cannot change: one of its refusals, a missing route,
+ *  or a 4xx (a token it does not take, arguments refused, access forbidden, no such route); 408 and 429 say "later".
+ *  Anything else is asked again with the same token: a fault with no status (the network, a timeout) or a 5xx whatever
+ *  it says, since Convex keeps finding new words for a call it did not run. A list of those words ended ct-111828's
+ *  Merge 8th in line on "Selected isolate was not clean", the third new one in a day. */
+export const leaseAnswered = (err: unknown, repository: string) => {
+  const status = (err as { status?: unknown } | null)?.status;
+  if (typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 429) return true;
+  return leaseRefused(err, repository) || leaseRouteMissing(err);
+};
 /** How long to wait after `failed` asks in a row failed: the poll, doubling each time, never past ASK_AGAIN_MAX_MS. */
 const askAgainIn = (pollMs: number, failed: number) => Math.min(pollMs * 2 ** Math.max(0, failed - 1), Math.max(pollMs, ASK_AGAIN_MAX_MS));
 const errorText = (err: unknown) => { const e = err as { message?: string; code?: string; cause?: { code?: string } } | null; return [e?.message ?? String(err), e?.code, e?.cause?.code].filter(Boolean).join(" "); };
@@ -111,10 +127,10 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
       await ask("release").catch(() => {});
       throw new Error(`stopped waiting for the lease on ${o.repository}`);
     }
-    // A post that failed on the way or that Convex would not run is asked again with the same token, keeping the place:
-    // going on would deploy beside a holder. A missing route (an older server) or a refusal ends the wait with the error.
+    // A post the lease did not answer is asked again with the same token, keeping the place: going on would deploy
+    // beside a holder. A missing route (an older server), a 4xx or the lease's refusal ends the wait with the error.
     const r = await ask("take").catch((err) => {
-      if (!transient(err)) throw err;
+      if (leaseAnswered(err, o.repository)) throw err;
       const said = `could not ask for the lease on ${o.repository} (${errorText(err).slice(0, 200)}); asking again`;
       if (said !== told) { told = said; o.log(said); }
       return null;
@@ -151,7 +167,7 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
         if (lost || now() - lastHeld > staleMs) { markLost(); return false; }
         try { return answer(await ask("renew")); }
         catch (err) {
-          if (!transient(err)) return false;
+          if (leaseAnswered(err, o.repository)) return false;
           await sleep(askAgainIn(pollMs, failed));
         }
       }
@@ -163,7 +179,10 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
           const r = await ask("take");
           failed = 0;
           if (r?.held) { lost = false; lastHeld = now(); return true; }
-        } catch { failed++; /* the server could not be asked: try again within the wait */ }
+        } catch (err) {
+          if (leaseAnswered(err, o.repository)) return false;
+          failed++; // the lease did not answer: try again within the wait
+        }
         if (now() >= until) return false;
         await sleep(failed ? askAgainIn(pollMs, failed) : pollMs);
       }
