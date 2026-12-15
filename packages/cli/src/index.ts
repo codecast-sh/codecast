@@ -22802,7 +22802,8 @@ workflow
 workflow
   .command("run-daemon <run_id>")
   .description("Execute a workflow run from the daemon (internal)")
-  .action(async (runId: string) => {
+  .option("--automatic", "The daemon's resume of a runner that died, which nobody asked for")
+  .action(async (runId: string, cmdOpts: { automatic?: boolean }) => {
     const config = readConfig();
     if (!config?.auth_token || !config?.convex_url) {
       console.error("Not authenticated. Run: cast login");
@@ -22911,7 +22912,7 @@ workflow
       spawnerSession: run.spawner_conversation_id || undefined,
       runSession: run.primary_conversation_id || undefined,
       flowSlug: wf?.slug || undefined,
-      ...(resume ? { resume: run } : {}),
+      ...(resume ? { resume: run, automaticResume: !!cmdOpts.automatic } : {}),
       // Named in the runner's claim, so a daemon starting the run's next attempt can tell this runner is left over (runResume.ts leftoverClaim).
       attempt: runAttempt(run),
       // A run re-pinned onto newer flow versions starts its next station in a fresh runner on them (runner.ts pinnedElsewhere).

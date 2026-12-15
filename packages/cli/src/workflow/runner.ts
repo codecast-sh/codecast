@@ -30,7 +30,7 @@ import { argvOnLaunchAccount } from "../ccAccounts.js";
 import { deviceId } from "../remote/device.js";
 import { LineProfileError, lineProfileVars, loadLineProfile } from "../lineProfile.js";
 import { deadEndReason, handedBack, invalidGraphFailure, profileFailure, quotedTitle, resumeRefused, roundsOut, taskStopCard } from "./runFailure.js";
-import { claimRun, clearVisits, fanoutOf, readCheckpoint, resumePoint, runnerStamp, withOptionWords, writeCheckpoint, type ResumePoint, type ResumeRow } from "./runResume.js";
+import { automaticResumeRefusal, claimRun, clearVisits, fanoutOf, readCheckpoint, refuseResumedStation, resumePoint, runnerStamp, withOptionWords, writeCheckpoint, type ResumePoint, type ResumeRow } from "./runResume.js";
 import { buildNodePrompt, expandAgentPrompt, expandPromptVars, presentsDecision, resolveModel, stationBrief, stationSubagents } from "./nodePrompt";
 import { writeSubagentFiles } from "./subagents";
 import * as fs from "fs";
@@ -1731,8 +1731,10 @@ export interface RunOptions {
   verdictAskGraceMs?: number;
   /** Continue this run row from where it stands instead of from start (runResume.ts). */
   resume?: ResumeRow;
-  /** Set by runWorkflow on a resume: the gate and the hand the node it resumes at left open, each taken once. */
-  resumed?: Pick<ResumePoint, "node_id" | "gate" | "hands" | "finished">;
+  /** The resume is the daemon's own, after its runner died: a station it must not run again fails (automaticResumeRefusal). */
+  automaticResume?: boolean;
+  /** Set by runWorkflow on a resume: the gate and the hand the node it resumes at left open, and why it fails instead of running, each taken once. */
+  resumed?: Pick<ResumePoint, "node_id" | "gate" | "hands" | "finished"> & { refused?: string };
   /**
    * How this run continues in a fresh runner (the daemon's runner passes one
    * that hands off and exits; runResume.ts handOffRun). Given, a gate answered
@@ -2462,7 +2464,7 @@ async function driveRun(
     // A run waiting days at its card can lose its checkout; its branch puts it back, if what it runs first uses it.
     const first = [graph.nodes.get(resumeAt.node_id), ...refreshedOnResume(graph, state.completed)];
     if (!options.dryRun && first.some((n) => n && usesRunTree(n, graph))) await restoreRunTree(cwd, state.context);
-    options.resumed = { node_id: resumeAt.node_id, gate: resumeAt.gate, hands: resumeAt.hands, finished: resumeAt.finished };
+    options.resumed = { node_id: resumeAt.node_id, gate: resumeAt.gate, hands: resumeAt.hands, finished: resumeAt.finished, refused: (options.automaticResume && automaticResumeRefusal(options.flowSlug, resumeAt.node_id)) || undefined };
     console.log(`${c.dim}Resuming at ${graph.nodes.get(resumeAt.node_id)?.label ?? resumeAt.node_id} (state from the ${resumeAt.from})${c.reset}`);
     // The line's own text is read as it is now (line-versions.md LV4).
     for (const node of refreshedOnResume(graph, state.completed)) await executeCommand(node, state.context, cwd, {}, stationEnv(options));
@@ -2719,7 +2721,8 @@ async function runNodeLoop(
     } else if (current.type === "start") {
       outcome = "success";
     } else if (current.type === "command") {
-      outcome = await withStationSlot(current, state.context, () => executeCommand(current, state.context, cwd, stationWatch(options), stationEnv(options)), { what: slotHolder(current, options), watch: stationWatch(options) });
+      outcome = options.resumed?.refused && options.resumed.node_id === current.id ? refuseResumedStation(current, state.context, options.resumed)
+        : await withStationSlot(current, state.context, () => executeCommand(current, state.context, cwd, stationWatch(options), stationEnv(options)), { what: slotHolder(current, options), watch: stationWatch(options) });
     } else if (current.type === "call") {
       outcome = await executeCallNode(current, graph, state.context, cwd, options);
     } else if (current.type === "human" && options.runId) {

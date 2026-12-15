@@ -12,7 +12,9 @@ import { fileURLToPath } from "url";
 import { codecastPath } from "../codecastDir.js";
 import { isPidAlive } from "../workspace/chrome.js";
 import { tookPastStart } from "@codecast/shared/contracts/runStart";
-import type { NodeOutcome, WorkflowGraph, WorkflowRunState } from "./types";
+import { LINE_DEPLOY_GRAPH } from "@codecast/shared/contracts/lineDeploy";
+import type { NodeOutcome, WorkflowGraph, WorkflowNode, WorkflowRunState } from "./types";
+import { stationNotRun } from "./commandStation";
 
 // ─── The runner's claim on a run ──────────────────────────
 
@@ -30,7 +32,8 @@ export const runPaneName = (runId: string): string => `wf-${runId.slice(-6)}`;
  * 2026-10-23, and every fleet listing asks every server, so message delivery
  * waited 40s on average.
  */
-export const runPaneLaunchLine = (cast: string[], runId: string): string => `exec ${cast.join(" ")} workflow run-daemon ${runId}`;
+// `automatic`: the daemon's resume of a runner that died, which no person asked for (automaticResumeRefusal).
+export const runPaneLaunchLine = (cast: string[], runId: string, automatic = false): string => `exec ${cast.join(" ")} workflow run-daemon ${runId}${automatic ? " --automatic" : ""}`;
 
 const SHELLS = new Set(["bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh", "csh"]);
 /** A fresh pane's runner has this long to claim the run before the pane counts as dead. */
@@ -319,6 +322,28 @@ export interface ResumeRow {
   gate_card?: string | null;
   /** When a failed run was resumed at a station as a new attempt (`cast workflow resume`): visits count again from then. */
   visits_reset_at?: number | null;
+}
+
+/** Why a resume nobody asked for fails a deploy's Send rather than running it again (automaticResumeRefusal). */
+export const SEND_NOT_RESUMED = "the runner died during Send; not resumed, so a stale sha cannot go out late";
+
+/**
+ * Why the daemon's own resume of a runner that died (`cast workflow run-daemon --automatic`) must not run `nodeId`
+ * again, or null when it resumes as any other. `flowSlug` is the run's workflow (RunOptions.flowSlug). A line-deploy's
+ * Send is the one: its runner died at Send's 90-minute timeout and the daemon started Send over, so a deploy that had
+ * already failed sat waiting for a worktree and would have sent its old sha hours late (dp-5774, Dec 15). Failing it
+ * sends the run to Returned, which reports the deploy failed, and the next automatic pass sends the target fresh. A
+ * person's `cast workflow resume --at send` still runs it.
+ */
+export function automaticResumeRefusal(flowSlug: string | undefined, nodeId: string): string | null {
+  return flowSlug === LINE_DEPLOY_GRAPH && nodeId === "send" ? SEND_NOT_RESUMED : null;
+}
+
+/** Fails, once, the station a resume nobody asked for must not run again (`resumed.refused`, automaticResumeRefusal). */
+export function refuseResumedStation(node: WorkflowNode, context: Record<string, string>, resumed: { refused?: string }): NodeOutcome {
+  const why = resumed.refused;
+  resumed.refused = undefined;
+  return stationNotRun(node, context, `${node.label} did not run: ${why}`);
 }
 
 /** A row is mid-run when it is live and a runner reported past its start. */

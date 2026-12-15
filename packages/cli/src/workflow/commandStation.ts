@@ -40,6 +40,17 @@ export function recordNodeOutput(context: Record<string, string>, nodeId: string
   else delete context[`${nodeId}.json`];
 }
 
+/**
+ * A command station that does not run this visit: `words` say why, where its output would, and no exit code an earlier
+ * visit left routes it. Fails it, so the graph's failure edge takes the run on.
+ */
+export function stationNotRun(node: WorkflowNode, context: Record<string, string>, words: string): NodeOutcome {
+  console.log(`  ${c.yellow}! ${words}${c.reset}`);
+  recordNodeOutput(context, node.id, words);
+  delete context[`${node.id}.exit_code`];
+  return "failure";
+}
+
 // $var in a script expands like $var in a prompt, but each value is quoted
 // for the place it lands, so a task title with shell metacharacters stays
 // data: single-quoted in bare words, backslash-escaped inside "...", and

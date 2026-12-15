@@ -1818,7 +1818,7 @@ function persistLogQueue(): void {
 // runner holds for the attempt the run is on is left alone, and so is a pane
 // still starting its runner (paneReplaceable); a pane a dead runner left is
 // replaced, and so is a runner left over from an attempt that ended (leftoverClaim).
-async function launchWorkflowRun(siteUrl: string, apiToken: string, runId: string): Promise<{ tmux_session: string } | { error: string }> {
+async function launchWorkflowRun(siteUrl: string, apiToken: string, runId: string, opts: { automatic?: boolean } = {}): Promise<{ tmux_session: string } | { error: string }> {
   const run: any = await fetch(`${siteUrl}/cli/workflow-runs/get`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_token: apiToken, run_id: runId }) })
     .then((resp) => resp.json() as any).then((data) => data?.run ?? null).catch(() => null);
   const way = await clearWayForAttempt(runId, runAttempt(run));
@@ -1841,7 +1841,7 @@ async function launchWorkflowRun(siteUrl: string, apiToken: string, runId: strin
   const projectPath = (run?.project_path ? validatePath(run.project_path) : null) || process.env.HOME || "/tmp";
   if (pane) try { tmuxExecSync(["kill-session", "-t", `=${tmuxSession}`], { timeout: 5000 }); } catch { /* none left */ }
   const { cmd: castCmd, prefixArgs: castPrefix } = resolveCastInvocation();
-  const cmdText = runPaneLaunchLine([castCmd, ...castPrefix], runId);
+  const cmdText = runPaneLaunchLine([castCmd, ...castPrefix], runId, opts.automatic);
   try {
     await tmuxExec(["new-session", "-d", ...TMUX_SIZE_ARGS, "-s", tmuxSession, "-c", projectPath], { timeout: 5000 });
     await typeIntoPane(tmuxSession, cmdText);
@@ -1909,7 +1909,7 @@ async function resumeOrphanedWorkflowRuns(): Promise<void> {
     if (resumes.length >= 3) continue;
     workflowResumes.set(run.run_id, [...resumes, now]);
     log(`[WORKFLOW] ${run.run_id} has no runner here; resuming it at ${run.current_node_id ?? "its start"}`);
-    const started = await launchWorkflowRun(siteUrl, token, run.run_id);
+    const started = await launchWorkflowRun(siteUrl, token, run.run_id, { automatic: true });
     if ("error" in started) log(`[WORKFLOW] resume of ${run.run_id} failed: ${started.error}`);
   }
 }
