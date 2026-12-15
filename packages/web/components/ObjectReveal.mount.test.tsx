@@ -45,7 +45,8 @@ beforeAll(async () => {
   const realOpenIntent = { ...(await import("../lib/openIntent")) };
   mock.module("../lib/openIntent", () => ({ ...realOpenIntent, openIn() {} }));
   mock.module("next/link", () => ({ default: ({ href, children, ...rest }: any) => h("a", { href, ...rest }, children) }));
-  mock.module("next/navigation", () => ({ useRouter: () => ({ push() {}, replace() {} }) }));
+  const realNavigation = { ...(await import("next/navigation")) };
+  mock.module("next/navigation", () => ({ ...realNavigation, useRouter: () => ({ push() {}, replace() {} }) }));
   ({ createRoot } = await import("react-dom/client"));
   mod = await import("./ObjectReveal");
   store = await import("../lib/revealHost");
