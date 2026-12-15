@@ -4,7 +4,8 @@
 // opens its page); its ⋯ leads with Open page and keeps New session (any
 // other row's has New session and no Open page); its goal line follows the
 // title on one line, led by its own flag, never the session's state, and
-// opens its page, dashed with "No goal agreed yet" while none is written; its own
+// opens its page, dashed with "No goal agreed yet" while none is written, and on
+// its owner's row hovering it offers Discuss with orchestrator; its own
 // session is listed among the work, as any session is, only while it needs
 // you; a teammate reads the goal and no session link.
 // Run: cd packages/web && bun test --isolate components/priorities/PrioritySessionRow.mount.test.tsx
@@ -88,9 +89,25 @@ test("its goal line sits under the title on one line, led by its own flag, never
     expect(goal.getAttribute("href")).toBe("/priorities/pri-1");
     // The goal line comes before the work.
     const wrap = block(page.container, "pri-1").querySelector("[data-items-wrap]")!;
-    expect(wrap.firstElementChild).toBe(goal);
+    expect(wrap.firstElementChild!.querySelector("[data-goal-line]")).toBe(goal);
   } finally {
     clear();
+    await page.unmount();
+  }
+}, 30_000);
+
+test("on its owner's row the goal line's hover holds Discuss with orchestrator, opening its session with the composer started on the goal", async () => {
+  const rows = [ROWS[0], row(4, "Calibrate priorities", 2, [task("ct-401", "Flow for feedback", "open", "high")], { session_run: true, session_id: SESSION })];
+  const page = await mount(<PrioritiesView rows={rows as any} history={HISTORY as any} layout="wide" />);
+  try {
+    const discuss = (id: string) => block(page.container, id).querySelector('[data-goal-actions] [data-act="discuss"]') as HTMLAnchorElement;
+    expect(discuss("pri-1").textContent).toBe("Discuss with orchestrator");
+    expect(discuss("pri-1").getAttribute("href")).toBe(`/conversation/${SESSION}?compose=${encodeURIComponent("About the goal: ")}`);
+    // With no goal written, it starts on agreeing one.
+    expect(discuss("pri-4").getAttribute("href")).toBe(`/conversation/${SESSION}?compose=${encodeURIComponent("Let's agree on a goal: ")}`);
+    // A link beside the goal's own, never inside it.
+    expect(discuss("pri-1").closest("[data-goal-line]")).toBeNull();
+  } finally {
     await page.unmount();
   }
 }, 30_000);
