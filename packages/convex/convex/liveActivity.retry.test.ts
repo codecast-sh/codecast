@@ -420,11 +420,35 @@ describe("a refused relay send", () => {
     // The push action never reported back. A wake-up waits at the lease.
     const armed = w.refreshes().filter((job) => job.delay >= LIVE_ACTIVITY_END_LEASE_MS);
     expect(armed.length).toBeGreaterThan(0);
+    // The row names the armed job as the one that owns the next fire.
+    expect((await w.row()).refresh_due_at).toBe(armed.at(-1)!.args.due);
     expect((await w.row()).pending_end?.in_flight_at).toBe(NOW);
     await w.tick(NOW + LIVE_ACTIVITY_END_LEASE_MS);
     expect(await w.refresh()).toEqual({ action: "end" });
     expect(w.sends()).toHaveLength(2);
     expect((await w.row()).pending_end?.in_flight_at).toBe(NOW + LIVE_ACTIVITY_END_LEASE_MS);
+  });
+
+  test("a due end and a new end in one refresh: the second waits, so a refusal of the first still finds its marker", async () => {
+    const old = { token: "d".repeat(64), activity_id: "actOld", environment: "production", content_state: { version: 1, headline: "old", status: "idle", live: 0, waiting: 0, overflow: 0, sessions: [] }, attempts: 0 };
+    const w = await world({ quiet: true, row: { pending_end: old } });
+    expect(await w.refresh()).toEqual({ action: "end" });
+    // Only the marker's end went out; the bound activity keeps its binding for the next round.
+    expect(w.sends().map((job) => job.args.activity_id)).toEqual(["actOld"]);
+    expect((await w.row()).activity_id).toBe("act1");
+    expect((await w.row()).pending_end).toMatchObject({ activity_id: "actOld", in_flight_at: NOW });
+    // The marker's end is refused: it is still the marker, so it is retried rather than dropped as superseded.
+    relayAnswers({ status: 503 });
+    await w.send();
+    expect((await w.row()).pending_end).toMatchObject({ activity_id: "actOld", attempts: 1 });
+    // Once it is delivered, the next refresh ends the bound activity.
+    relayAnswers({ status: 200 });
+    await w.waitOut();
+    await w.refresh();
+    await w.send();
+    expect((await w.row()).pending_end).toBeUndefined();
+    await w.refresh();
+    expect(w.sends().map((job) => job.args.activity_id)).toEqual(["actOld", "actOld", "act1"]);
   });
 
   test("a refresh inside the lease arms the wake-up for what is left of it", async () => {

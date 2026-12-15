@@ -502,6 +502,7 @@ export async function performLiveActivityRefresh(
   const spent = (attempts?.retry_count ?? 0) >= LIVE_ACTIVITY_MAX_SEND_ATTEMPTS;
 
   const next: LiveActivityDecision = spent ? { action: "none" } : decision;
+  let deferredEnd = false;
   switch (next.action) {
     case "start": {
       await ctx.db.patch(row._id, {
@@ -551,6 +552,13 @@ export async function performLiveActivityRefresh(
       break;
     }
     case "end": {
+      // One marker per row: a second end would overwrite the first, and a
+      // refusal of that one could no longer be told from a stale send. The
+      // lease or retry wake-up brings the next refresh, which decides again.
+      if (relay && marker) {
+        deferredEnd = true;
+        break;
+      }
       await ctx.db.patch(row._id, {
         activity_id: undefined,
         activity_token: undefined,
@@ -596,6 +604,7 @@ export async function performLiveActivityRefresh(
     await coalesceLiveActivityRefresh(ctx, userId, { delayMs: at - now });
   }
   if (spent) return { action: "none", reason: "retry_exhausted" };
+  if (deferredEnd) return { action: endDue ? "end" : "wait" };
   return { action: endDue && decision.action === "none" ? "end" : decision.action };
 }
 
