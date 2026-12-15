@@ -75,6 +75,7 @@ describe("team liveness overlay on the wire", () => {
   test("one teammate's heartbeat pushes that teammate's row, not the whole team board", async () => {
     const { installRealm, advance, now } = await realm;
     const { SimWorld } = await import("../../store/__tests__/sim/world");
+    const { rebuildSplitPayload, seedSplitCache } = await import("../useSplitQuery");
     installRealm(7);
     // A busy team: eight people, each with a working set of sessions on the
     // board (the reporter's team showed sixteen faces).
@@ -93,15 +94,22 @@ describe("team liveness overlay on the wire", () => {
     // A quiet board: nothing on it moved in the last hour.
     advance(60 * 60_000);
     const viewer = w.clientAs("ada");
-    const before = await viewer.query("conversations:teamSessionsLiveness", args);
+    // What the feeder holds once its first push settles: a split push the
+    // empty cache cannot vouch for, so it fetches the whole board once
+    // (settleSplitPush). An unsplit subscription is its own whole result.
+    const cache = new Map();
+    const { split: _split, ...wholeArgs } = args as Record<string, unknown>;
+    const before = await viewer.query("conversations:teamSessionsLiveness", wholeArgs);
+    seedSplitCache("liveness", before, cache);
     const board = Object.keys(livenessMapOf(before) ?? {}).length;
     expect(board).toBeGreaterThan(100);
 
     // bo's daemon beats once: the push the viewer's open page receives.
     const managed = w.backend.db._tables.managed_sessions.find((m: any) => m.conversation_id === w.idOf(live));
     await w.backend.db.patch(managed._id, { last_heartbeat: now() });
+    // The push on the wire, and the whole board the feeder rebuilds from it.
     const push = await viewer.query("conversations:teamSessionsLiveness", args);
-    const whole = livenessMapOf(push) ?? {};
+    const whole = livenessMapOf(rebuildSplitPayload("liveness", push, cache)) ?? {};
     expect(whole[w.idOf(live)]?.last_heartbeat).toBe(now());
 
     const pushBytes = bytes(push);

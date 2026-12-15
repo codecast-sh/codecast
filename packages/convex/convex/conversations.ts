@@ -11268,19 +11268,31 @@ export const sessionsLiveness = query({
 // Team-mode twin of sessionsLiveness: the same tiny heartbeat overlay, but over
 // the team-scoped candidate set (so teammate rows on the board refresh their
 // live status without the full team list re-pushing every heartbeat). Membership
-// gated. Mounted by the client only while team mode is active.
+// gated. Mounted by the client only while team mode is active. Every teammate's
+// heartbeat re-runs it, so it travels split like the personal overlay: whole,
+// a busy board re-sent hundreds of kB per beat and the open page spent 200-750
+// ms decoding each push (ct-111992).
 export const teamSessionsLiveness = query({
   args: {
     activeTeamId: v.optional(v.id("teams")),
     _probe: v.optional(v.number()),
+    // The split wire form, as on sessionsLiveness.
+    split: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
-    if (!userId) return { liveness: {} };
+    if (!userId) {
+      if (args.split) return splitInboxLiveness({ liveness: {} });
+      return { liveness: {} };
+    }
     const teamScope = await resolveInboxTeamScope(ctx, userId, args.activeTeamId);
-    if (!teamScope) return { liveness: {} };
+    if (!teamScope) {
+      if (args.split) return splitInboxLiveness({ liveness: {} });
+      return { liveness: {} };
+    }
+    const result = await computeSessionsLiveness(ctx, userId, teamScope);
     // Packed: a team board's map passes Convex's 1024-field object limit.
-    return packLivenessResult(await computeSessionsLiveness(ctx, userId, teamScope));
+    return args.split ? splitInboxLiveness(result) : packLivenessResult(result);
   },
 });
 
