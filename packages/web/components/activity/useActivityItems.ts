@@ -53,6 +53,13 @@ const taskSig = (t: TaskRowLike) =>
 
 const NO_DECISIONS: Record<string, SessionDecisionItem> = {};
 
+// A teammate's is_active is the server's verdict when it sent the row: active
+// and updated within the last five minutes (conversations.ts, the feed query).
+// The feed cache keeps every row a page ever brought, so the verdict is held
+// to the same window against the clock: a row that left the live page while
+// running stops counting once it has not moved for five minutes.
+const TEAMMATE_LIVE_MS = 5 * 60 * 1000;
+
 export type ActivityItems = { items: ActivityItem[]; loose: PrThread[] };
 
 export function useActivityItems(rows: readonly Conversation[], opts: { teamId: string | null; teamMode: boolean }): ActivityItems {
@@ -117,7 +124,8 @@ export function useActivityItems(rows: readonly Conversation[], opts: { teamId: 
       } else {
         // A teammate's row carries liveness and nothing finer: running now,
         // an ask waiting on someone, or neither.
-        status = pendingAsk ? "needs_you" : conv.is_active ? "working" : "idle";
+        const liveNow = conv.is_active && now - conv.updated_at <= TEAMMATE_LIVE_MS;
+        status = pendingAsk ? "needs_you" : liveNow ? "working" : "idle";
         reason = pendingAsk ? "Decision" : null;
         line = sessionCardSummary({ subtitle: conv.visibility_mode === "minimal" ? null : conv.subtitle }) || conv.activity_summary?.trim() || "";
         title = cleanTitle(conv.title || "Untitled");
