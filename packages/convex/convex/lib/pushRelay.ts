@@ -31,6 +31,7 @@ import {
   type LiveActivitySessionInput,
 } from "@codecast/shared/contracts";
 import { ROUTING_KEYS } from "./pushPrivacy";
+import { EXPO_PUSH_MESSAGE_MAX_BYTES } from "./expoPushMessage";
 
 /** Under /cli/, a prefix both public proxies forward to HTTP actions (infra/convex-host, infra/convex-proxy). */
 export const PUSH_RELAY_SEND_PATH = "/cli/push-relay/send";
@@ -44,6 +45,9 @@ export const PUSH_RELAY_MAX_RECEIPT_IDS = 1000;
 export const PUSH_RELAY_MAX_MESSAGE_BYTES = 4096;
 /** Room a sender leaves for the relay's account stamp (a 32-char id plus keys). */
 export const PUSH_RELAY_STAMP_RESERVE_BYTES = 256;
+/** The wire limit a sender holds a push to: preflight and POST both use it. */
+export const expoWireLimit = (relayConfigured: boolean) =>
+  EXPO_PUSH_MESSAGE_MAX_BYTES - (relayConfigured ? PUSH_RELAY_STAMP_RESERVE_BYTES : 0);
 /** The whole request body: a full batch of full messages, plus the JSON around it. */
 export const PUSH_RELAY_MAX_BODY_BYTES = PUSH_RELAY_MAX_MESSAGES * PUSH_RELAY_MAX_MESSAGE_BYTES + 4096;
 
