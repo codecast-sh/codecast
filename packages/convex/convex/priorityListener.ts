@@ -29,7 +29,7 @@ import {
   listenerPriorities, listenerPrompt, parseListenerOutput, passagesOf, proposeRanks,
   type ListenerInput, type ListenerOutput,
 } from "./lib/priorityListener";
-import { cursorFor, cursorState } from "./priorityPassInputs";
+import { RESERVATION_TTL_MS, cursorFor, cursorState } from "./priorityPassInputs";
 import { callSegments, passReadsCall } from "./priorityCallReads";
 import { PASS_TIMEOUT_MS, PRIORITY_PASS_DAILY_USD, callScope, runsOfDay } from "./priorityPassRun";
 import { declinedMergesFor, openCards, postPriorityCard } from "./priorityCardPost";
@@ -79,7 +79,7 @@ const landedWithContent = (t: Doc<"transcripts">): number | null =>
  * it is not: the calls board's spinner and the /priorities live line. For a
  * person the listener is on for: a call it reads, while the summary is being
  * written, or once it landed while their listener run for the call is
- * running, or missing and the summary landed under LISTEN_GRACE_MS ago. For
+ * running (until RESERVATION_TTL_MS after it started), or missing and the summary landed under LISTEN_GRACE_MS ago. For
  * everyone else: a call their pass reads, while the summary is being written
  * or once it landed past their pass's cursor. `run` is their listener run row
  * for the call, when the caller has read it.
@@ -93,7 +93,8 @@ export async function callWait(ctx: { db: any }, vis: SessionVisibility, userId:
   if (listener === "reads") {
     // Its run settles it for good: the listener runs once per call and person, however often the summary lands again.
     const row = run !== undefined ? run : await listenerRun(ctx, userId, t._id);
-    if (row) return row.status === "running" ? WAIT_OPEN : null;
+    // A run still "running" past the reservation TTL died partway through: nothing settles the row (the listener has no abandon sweep), so it stops waiting then.
+    if (row) return row.status === "running" ? row.started_at + RESERVATION_TTL_MS : null;
     return t.summary_status === "pending" ? WAIT_OPEN : landed! + LISTEN_GRACE_MS;
   }
   const workspace = `team:${t.team_id}`;
