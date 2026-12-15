@@ -79,6 +79,8 @@ function inheritsFrom(conv: Doc<"conversations">): string | null {
   if (conv.forked_from) return String(conv.forked_from);
   if (conv.handed_off_from_conversation_id) return String(conv.handed_off_from_conversation_id);
   if (conv.parent_conversation_id && conv.parent_message_uuid) return String(conv.parent_conversation_id);
+  // A peer (plain `cast spawn`) takes its spawner's placement as a first guess.
+  if (conv.spawned_by_conversation_id && !conv.parent_conversation_id && classifierReads(conv)) return String(conv.spawned_by_conversation_id);
   return null;
 }
 
