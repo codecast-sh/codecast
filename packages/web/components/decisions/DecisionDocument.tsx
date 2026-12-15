@@ -32,7 +32,7 @@ import { TOUCH_HEIGHT } from "../../lib/narrowTouch";
 import { PriorityCardDecision } from "./PriorityCardDecision";
 import { ShareControl } from "../ShareControl";
 import { decisionWaitLabel, ladderRecommenders, waitsOnViewer } from "../../lib/decisionLinks";
-import { DecisionAnswerPanel, restatesCard, useDecisionAnswering, useDecisionPage } from "./DecisionAnswering";
+import { DecisionAnswerPanel, DecisionAnswerRecord, restatesCard, useDecisionAnswering, useDecisionPage } from "./DecisionAnswering";
 import "./decisions.css";
 import { Button } from "../ui/button";
 
@@ -72,6 +72,10 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
   const snooze = canSnoozeDecision(decision, meId) ? <SnoozeDecision decision={decision} keys={!priorityCard} /> : null;
   const snoozeBelow = !!snooze && !priorityCard && answerInOptions;
   const banner = priorityCard && decision.status === "dismissed" ? null : a.banner;
+  // An answer nobody can change any more reads as a record, not as rows: the
+  // options collapse into one outcome line where they were, so nothing on the
+  // page looks like it could still be pressed (ct-112032).
+  const settled = decision.status === "answered" && !a.changeable && !decision.card && !priorityCard;
   // A card's cause task may carry the author's change guide; its evidence row holds it.
   useSyncTaskEvidence(a.cardTask);
   const guide = useTaskEvidenceByShortId(a.cardTask)?.change_guide ?? null;
@@ -126,7 +130,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
             )}
             <span>{!outcome && !banner && !(priorityCard && !pending) && "· "}asked {formatTimeAgo(decision.created_at, now)}</span>
             {snooze && !snoozeBelow && <><span>·</span>{snooze}</>}
-            {decision.resolved_at && !outcome && !banner && <span>· resolved {formatTimeAgo(decision.resolved_at, now)}</span>}
+            {decision.resolved_at && !outcome && !banner && !settled && <span>· resolved {formatTimeAgo(decision.resolved_at, now)}</span>}
             {/* A line card answered Ship: the deploy that put its fix live (deploys.md). */}
             {decision.workflow_run_id && decision.status === "answered" && <DeployedIn taskId={decision.task_id} />}
             {/* The id is for citing, so it trails the line. */}
@@ -216,8 +220,12 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
 
 
         {/* ── Options ── */}
-        {/* A settled card's options collapse into its outcome line. */}
-        {!verdictBar && !outcome && !priorityCard && <section className="mt-8">
+        {/* A settled decision's options collapse into its outcome line. */}
+        {settled && <section className="mt-8" data-decision-outcome>
+          <h2 className="decision-kicker mb-2">The answer</h2>
+          <DecisionAnswerRecord decision={decision} a={a} />
+        </section>}
+        {!verdictBar && !outcome && !priorityCard && !settled && <section className="mt-8">
           <h2 className="decision-kicker">{!pending && a.changeable ? "Change your answer" : decision.card ? "Your call" : "Options"}{decision.kind && decision.kind !== "single" ? ` · ${decision.kind === "multi" ? "pick several" : decision.kind === "rank" ? "rank them" : "a form"}` : ""}</h2>
           {/* Option pages (L6) compare side by side above the list; a card's
               number answers on a single kind, where one option is the answer. */}
@@ -265,8 +273,9 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
         </section>}
 
         {/* ── Answer ── */}
-        {a.answerSection && !priorityCard && <section className="mt-8 decision-footer rounded-xl border border-sol-border/70 bg-sol-card/50 p-4 sm:p-5">
-          <DecisionAnswerPanel decision={decision} detail={detail} answerable={answerable} a={a} />
+        {/* What follows a settled answer (reopen, a grant offer); the answer itself is said above. */}
+        {a.answerSection && !priorityCard && (!settled || a.canReopen || !!detail.grant_offer) && <section className="mt-8 decision-footer rounded-xl border border-sol-border/70 bg-sol-card/50 p-4 sm:p-5">
+          <DecisionAnswerPanel decision={decision} detail={detail} answerable={answerable} a={a} recorded={settled} />
         </section>}
 
         {/* Settled: where to go from here, the thread that asked or the next decision waiting. */}

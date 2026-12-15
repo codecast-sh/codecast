@@ -199,7 +199,24 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
 }
 
 /** The answer section: the controls while it waits, else the answer on record, a reopen and a grant offer. */
-export function DecisionAnswerPanel({ decision, detail, answerable, a, keys = true, keyScope }: { decision: SessionDecisionItem; detail: DecisionDetailItem; answerable: boolean; a: DecisionAnswering; keys?: boolean; keyScope?: RefObject<HTMLElement | null> }) {
+/** The answer on record: what was chosen, what an approval covered, who answered and when. */
+export function DecisionAnswerRecord({ decision, a }: { decision: SessionDecisionItem; a: DecisionAnswering }) {
+  return (
+    <>
+      <DecisionRecordedAnswer decision={decision} />
+      {a.scope && <div className="mt-2 text-[12.5px] text-sol-text-muted" data-decision-approval-scope>{a.scope}{decision.gate_node_id !== CARD_GATE_NODE_ID ? ", not shipping it. Shipping asks again on its own card." : "."}</div>}
+      {a.answeredByLine && (
+        <div className="mt-2 flex items-center gap-1.5 flex-wrap text-[12px] text-sol-text-dim">
+          {a.answeredByLine}
+          {decision.resolved_at && <span>· {settledAgo(decision.resolved_at, a.now)}</span>}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** `recorded`: the page already says the answer where its options were, so the panel keeps only what follows it (reopen, a grant offer). */
+export function DecisionAnswerPanel({ decision, detail, answerable, a, keys = true, keyScope, recorded = false }: { decision: SessionDecisionItem; detail: DecisionDetailItem; answerable: boolean; a: DecisionAnswering; keys?: boolean; keyScope?: RefObject<HTMLElement | null>; recorded?: boolean }) {
   const grant = useMutation(api.sessionDecisions.grant);
   if (a.pending) {
     return answerable ? (
@@ -214,12 +231,10 @@ export function DecisionAnswerPanel({ decision, detail, answerable, a, keys = tr
   }
   return (
     <>
-      {!a.outcome && (
+      {!a.outcome && !recorded && (
         <>
           <h2 className="decision-kicker mb-2">{decision.status === "answered" ? "The answer" : a.closedWords?.headline ?? "Closed without an answer"}</h2>
-          <DecisionRecordedAnswer decision={decision} />
-          {a.scope && <div className="mt-2 text-[12.5px] text-sol-text-muted" data-decision-approval-scope>{a.scope}{decision.gate_node_id !== CARD_GATE_NODE_ID ? ", not shipping it. Shipping asks again on its own card." : "."}</div>}
-          {a.answeredByLine && <div className="mt-2 text-[12px] text-sol-text-dim">{a.answeredByLine}</div>}
+          <DecisionAnswerRecord decision={decision} a={a} />
         </>
       )}
       {a.changeable && decision.kind === "form" && (
