@@ -27716,13 +27716,15 @@ async function recoverBlankCodexForDelivery(
  *  a token switch, else the keychain. Without this a token switched fleet
  *  quietly regrew sessions on the keychain login every time one lost its pane. */
 async function blankLaunchAccount(conversationId: string | undefined): Promise<{ prefix: string; account?: string; model?: string }> {
-  const profile = await claudeProfileLaunchFor(syncServiceRef, conversationId); // its own credentials and model, never a Claude account
+  // One strict row read serves the profile (the row is the answer) and the pin below.
+  const info = conversationId && syncServiceRef ? await syncServiceRef.getProjectInfo(conversationId, { strict: true }).catch(() => undefined) : null;
+  const profile = await claudeProfileLaunchFor(syncServiceRef, conversationId, undefined, info); // its own credentials and model, never a Claude account
   if (profile) return profile;
   let pin: string | undefined;
   let pinBy: "person" | "machine" = "person";
   if (conversationId && syncServiceRef) {
     const resumePin = await syncServiceRef.pinForResume(conversationId).catch(() => null);
-    const read = resumePin ?? (await syncServiceRef.getProjectInfo(conversationId).catch(() => null));
+    const read = resumePin ?? info ?? null;
     pin = read?.cc_account ?? undefined;
     if (read?.cc_account_auto) pinBy = "machine";
   }

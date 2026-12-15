@@ -216,7 +216,7 @@ describe("which profile a conversation has", () => {
     await conversationClaudeProfile(asked, "conv2");
     fs.rmSync(memoFile());
     expect(await conversationClaudeProfile(asked, "conv2")).toBeNull();
-    expect(asked.reads()).toBe(1);
+    expect(asked.reads()).toBe(2); // each launch asks the server first
   });
 
   test("a later answer from the server replaces the remembered one", async () => {
@@ -355,15 +355,49 @@ describe("which profile a conversation has", () => {
     expect(await conversationClaudeProfile(down, "conv1")).toEqual({ id: "gone" });
   });
 
-  test("a session without a profile is asked about once", async () => {
+  test("a launch asks the server every time: a session without a profile is not trusted to stay without", async () => {
     const svc = server({});
-    for (let i = 0; i < 4; i++) expect(await claudeProfileLaunchFor(svc, "conv1")).toBeNull();
-    expect(svc.reads()).toBe(1);
+    for (let i = 0; i < 3; i++) expect(await claudeProfileLaunchFor(svc, "conv1")).toBeNull();
+    expect(svc.reads()).toBe(3);
     // A failed read is asked again.
     const unread = server(null);
     await claudeProfileLaunchFor(unread, "conv2");
     await claudeProfileLaunchFor(unread, "conv2");
     expect(unread.reads()).toBe(2);
+  });
+
+  test("a blank session that gained a profile while this machine was asleep launches under it (the start_session expired)", async () => {
+    const a = server({});
+    // Launched blank on A: A remembers none, in process and in the memo.
+    expect(await claudeProfileLaunchFor(a, "conv1", requestedClaudeProfile({ model: "opus" }))).toBeNull();
+    // The person picks a profile while A sleeps; its start_session never arrives. The next message launches blank again.
+    Object.assign(a, { getProjectInfo: async () => ({ claude_profile: "claude-go", claude_profile_model: "glm-5.4" }) });
+    const launch = await claudeProfileLaunchFor(a, "conv1");
+    expect(launch?.id).toBe("claude-go");
+    expect(launch?.model).toBe("glm-5.4");
+    // After a daemon restart (memo only), too.
+    expect(await conversationClaudeProfile({ getProjectInfo: a.getProjectInfo }, "conv1")).toEqual({ id: "claude-go", model: "glm-5.4" });
+  });
+
+  test("a session that dropped its profile elsewhere launches without it, whatever this machine remembered", async () => {
+    await claudeProfileLaunchFor(server({ claude_profile: "claude-go" }), "conv1");
+    expect(await claudeProfileLaunchFor(server({}), "conv1")).toBeNull();
+    expect(await conversationClaudeProfile(down, "conv1")).toBeNull();
+  });
+
+  test("a failed read still falls back to what this machine last heard, and throws with none", async () => {
+    const a = server({});
+    await claudeProfileLaunchFor(a, "conv1");
+    expect(await conversationClaudeProfile(Object.assign(a, { getProjectInfo: down.getProjectInfo }), "conv1")).toBeNull();
+    await expect(conversationClaudeProfile(down, "never-heard")).rejects.toBeInstanceOf(ClaudeProfileLookupError);
+  });
+
+  test("cast resume on a machine that last heard none runs under the profile the session has now (A -> B(P) -> A)", async () => {
+    const a = server({});
+    await claudeProfileLaunchFor(a, "conv1", requestedClaudeProfile({ model: "opus" }));
+    Object.assign(a, { getProjectInfo: async () => ({ claude_profile: "claude-go" }) });
+    const profile = await foregroundClaudeProfile(null, SESSION, "conv1", a);
+    expect(profile?.prefix).toContain("claude-profile-claude-go.sh");
   });
 });
 
@@ -660,7 +694,7 @@ describe("resuming", () => {
     let reads = 0;
     setSyncServiceForTests({ ...server({}), getProjectInfo: async () => { reads++; throw new Error("offline"); } } as never);
     expect((await resume(file)).resumeAccountPrefix).not.toContain("claude-profile");
-    expect(reads).toBe(1);
+    expect(reads).toBe(2); // the resume's own read, then the lookup asks once more before it falls back
   });
 });
 
@@ -697,11 +731,11 @@ describe("every daemon launch site goes through the profile", () => {
 
   test("blank launches and every transcript the daemon writes use it", () => {
     const blank = functionBlock(source, "blankLaunchAccount").text;
-    // The profile answer comes from the cache or memo first, then the pin as before: one row read, only when the pin is missing.
-    expect(blank).toContain("claudeProfileLaunchFor(syncServiceRef, conversationId)");
+    // The row is read once, strictly, before anything: it is the profile's answer (known) and the pin's fallback.
     expect(blank.match(/getProjectInfo\(/g)).toHaveLength(1);
-    expect(blank.indexOf("pinForResume(")).toBeLessThan(blank.indexOf("getProjectInfo("));
-    expect(blank).toContain("resumePin ?? (await syncServiceRef.getProjectInfo(conversationId)");
+    expect(blank.indexOf("getProjectInfo(")).toBeLessThan(blank.indexOf("claudeProfileLaunchFor("));
+    expect(blank).toContain("claudeProfileLaunchFor(syncServiceRef, conversationId, undefined, info)");
+    expect(blank).toContain("resumePin ?? info ?? null");
     const writes = source.split("\n").filter((line) => line.includes("writeClaudeCodeSession("));
     expect(writes.length).toBeGreaterThan(0);
     for (const line of writes) expect(line).toContain("claudeProfileProjectsDir(syncServiceRef, ");

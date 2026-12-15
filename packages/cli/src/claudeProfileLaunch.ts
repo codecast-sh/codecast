@@ -97,16 +97,19 @@ function remember(conversationId: string, choice: ClaudeProfileChoice | null): v
   atomicWriteFile(path.join(defaultConfigDir(), MEMO_FILE), JSON.stringify(Object.fromEntries(entries)), { mode: 0o600 });
 }
 
-// A conversation the server last answered "no profile" for costs no second
-// read. That answer is only as old as the last one heard: a blank session can
-// gain a profile (the new-session picker) and a profile session can drop it, so
-// every answer, from a row read or from the profile a start_session carries,
-// goes through recordAnswer, which moves the conversation in or out of this set.
+// What this machine last heard the server say a conversation's profile is:
+// the memo (profile or none, on disk) and `unprofiled` (none, in process). A
+// conversation can gain or lose a profile after it launches (the new-session
+// picker reconfigures a blank session) and a command that told this machine
+// can expire or go to another machine, so either can be stale. They answer
+// only when the server row cannot be read: every launch reads the row, and
+// the row is the answer. Every answer, from a row read or from the profile a
+// start_session or resume carries, goes through recordAnswer.
 const unprofiled = new WeakMap<object, Set<string>>();
 
 /** What the server last said a conversation's profile is (null for none): kept
- *  in the memo and, for none, in `unprofiled`. A row read and a start_session's
- *  own args are the same kind of answer. */
+ *  in the memo and, for none, in `unprofiled`. A row read and a command's own
+ *  args are the same kind of answer. */
 function recordAnswer(server: ClaudeProfileServer, conversationId: string, answer: ClaudeProfileChoice | null): void {
   remember(conversationId, answer);
   if (!server) return;
@@ -117,11 +120,12 @@ function recordAnswer(server: ClaudeProfileServer, conversationId: string, answe
 }
 
 /** The profile a conversation runs under, or null. The server row is the
- *  record, and each answer it gives is kept in the memo (profile or none). A
- *  row that cannot be read falls back to a cached or remembered answer, and
- *  with none throws ClaudeProfileLookupError: a failed read (an expired login
- *  included) never turns a profile session into a default account one, and
- *  never stops a session known to have no profile. */
+ *  record: it is read (strictly) at every launch, and each answer it gives is
+ *  kept in the memo (profile or none). A row that cannot be read falls back to
+ *  what this machine last heard, and with nothing throws ClaudeProfileLookupError:
+ *  a failed read (an expired login included) never turns a profile session
+ *  into a default account one, and never stops a session known to have no
+ *  profile. */
 export async function conversationClaudeProfile(
   server: ClaudeProfileServer,
   conversationId: string | undefined,
@@ -130,11 +134,7 @@ export async function conversationClaudeProfile(
   known?: ClaudeProfileRow | null,
 ): Promise<ClaudeProfileChoice | null> {
   if (!conversationId) return null;
-  // A caller that holds the row asks no cache: the row is the newest answer there is.
-  if (known === undefined && server && unprofiled.get(server)?.has(conversationId)) return null;
   const memo = readMemo()[conversationId];
-  // Remembered as having none: no read to confirm it. Any row a resume reads overwrites it.
-  if (known === undefined && memo === null) return null;
   let row: ClaudeProfileRow | null = known ?? null;
   let failed = false;
   if (known === undefined && server?.getProjectInfo) {
@@ -145,7 +145,9 @@ export async function conversationClaudeProfile(
     }
   }
   if (!row) {
-    if (memo || !failed) return memo ?? null;
+    if (!failed) return memo ?? null;
+    if (server && unprofiled.get(server)?.has(conversationId)) return null;
+    if (memo !== undefined) return memo;
     throw new ClaudeProfileLookupError();
   }
   const answer = row.claude_profile ? { id: row.claude_profile, model: row.claude_profile_model ?? undefined } : null;
