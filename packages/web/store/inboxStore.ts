@@ -402,6 +402,7 @@ import { createLiveArtifactsSlice, type LiveArtifactsSliceActions } from "./live
 import { createMeetingBotsSlice, type MeetingBotsSliceActions } from "./meetingBotsSlice";
 import { createHuddleSlice, type HuddleClientUI, type HuddleSliceActions } from "./huddleSlice";
 import { createSessionOwnersSlice, type SessionOwnersSliceActions } from "./sessionOwnersSlice";
+import { createDecisionReexplainSlice, type DecisionReexplainSliceActions, type ReexplainRowFields } from "./decisionReexplainSlice";
 import { putBackCreatedProfile } from "../lib/launchProfileRefusal";
 import { launchClaudeProfilePick, launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
 import { createClaudeProfileSlice, type ClaudeProfileSliceActions } from "./claudeProfileSlice";
@@ -1609,14 +1610,6 @@ export type SessionDecisionItem = {
   run?: import("@codecast/shared/contracts/commandRun").CommandRun;
   /** When this window last had the decision's run asked again (reaskDecision) from the viewer's queue row, never sent to the server: the Re-ask button reads it until a new decision replaces this one. */
   reask_at?: number;
-  /** While context_md holds a reader's rewrite (Re-explain, convex decisionReexplain.ts), the asker's own words. */
-  context_original_md?: string;
-  /** The card's last Re-explain request, as the server keeps it. */
-  reexplain?: import("@codecast/shared/contracts/decisionReexplain").ReexplainState | null;
-  /** How many times readers asked for this card in other words. */
-  reexplain_count?: number;
-  /** The client id of this window's last Re-explain request, never sent to the server: the card reads as rewriting until the server settles that request. */
-  reexplain_req?: string;
   /** In the viewer's queue but for the viewer having Closed the session that asked it (convex askerEnded): out of every queue, and the queue feed's row alone to prune. */
   asker_ended?: boolean;
   /** An Ask first read of a Touch ID secret: its Approve confirms with a passkey. */
@@ -1679,7 +1672,7 @@ export type SessionDecisionItem = {
   // Who asked, as a snapshot (see schema); the live session row wins at render.
   session_title?: string;
   project_path?: string;
-} & DecisionRowStamps & ParkFields; // and the viewer's park (convex decisionSnooze, shared decisionPark)
+} & DecisionRowStamps & ParkFields & ReexplainRowFields; // and the viewer's park (convex decisionSnooze, shared decisionPark)
 
 // What the stack page hands setStackPolicy: the mutation's own argument names.
 export type StackPolicyPatch = {
@@ -6568,7 +6561,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, ClaudeProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, ClaudeProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -7534,11 +7527,6 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // does the server write.
   reopenDecision: (decisionId: string) => void;
   reaskDecision: (decisionId: string) => Promise<unknown>;
-  // Re-explain (convex decisionReexplain.ts): the card reads as rewriting at once, the side effect rewrites its
-  // explanation; restoreDecisionContext puts the asker's own words back in place.
-  reexplainDecision: (decisionId: string, style: string, clientId: string) => Promise<unknown>;
-  reexplainRefused: (decisionId: string) => void;
-  restoreDecisionContext: (decisionId: string) => Promise<unknown>;
   reaskRefused: (decisionId: string) => void;
   // Hands an open question to a teammate (it leaves this viewer's queue) or a
   // role (it stays here, held by the role); the passDecision side effect.
@@ -11474,21 +11462,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (row) { if (row.status === "pending") row.reask_at = Date.now(); return; }
     const detail = this.decisionDetails[decisionId];
     if (detail?.decision.status === "pending") detail.reask_at = Date.now();
-  }),
-  reexplainDecision: asyncAction(function (this: Draft, decisionId: string, _style: string, clientId: string) {
-    const row = this.sessionDecisions[decisionId];
-    if (row) row.reexplain_req = clientId;
-  }),
-  // A refused request takes its mark back, so the card stops reading as rewriting.
-  reexplainRefused: sync(function (this: Draft, decisionId: string) {
-    const row = this.sessionDecisions[decisionId];
-    if (row) row.reexplain_req = undefined;
-  }),
-  restoreDecisionContext: asyncAction(function (this: Draft, decisionId: string) {
-    const row = this.sessionDecisions[decisionId];
-    if (!row || row.context_original_md === undefined) return;
-    row.context_md = row.context_original_md || undefined;
-    row.context_original_md = undefined;
   }),
   // A refused re-ask takes its stamp back: the button then offers it again rather than read as asking.
   reaskRefused: sync(function (this: Draft, decisionId: string) {
@@ -16947,6 +16920,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   ...createAgentConnectionsSlice(),
   // Session owners under the session_owners model (store/sessionOwnersSlice.ts).
   ...createSessionOwnersSlice(),
+  ...createDecisionReexplainSlice(),
   ...createClaudeProfileSlice(),
   ...createShareLinkSlice(patchConversationRows),
 
