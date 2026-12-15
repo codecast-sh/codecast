@@ -941,6 +941,24 @@ describe("brandArtifactHtml", () => {
     expect(out).toContain("<title>T</title>");
   });
 
+  // Readwise saves the page with its extension and reads the publish date
+  // from this tag; without it, it guessed a date out of the page's text.
+  test("og meta carries the version's publish time", () => {
+    const out = brandArtifactHtml("<html><head></head><body></body></html>", opts);
+    expect(out).toContain('<meta property="article:published_time" content="2023-11-14T22:13:20.000Z">');
+  });
+
+  // The reading copy a read-later app keeps (lib/pageReading.ts) rides on
+  // every branded page, after the bar, and answers the Readwise extension's
+  // class on <html>.
+  test("ships the reading-copy script after the bar", () => {
+    const out = brandArtifactHtml("<html><head></head><body><h1>hi</h1></body></html>", opts);
+    const at = out.indexOf("readwise-extension-active");
+    expect(at).toBeGreaterThan(out.indexOf('id="__cc_bar"'));
+    expect(at).toBeLessThan(out.indexOf("<h1>hi</h1>"));
+    expect(out).toContain('"__cc_read"');
+  });
+
   test("escapes the title everywhere it appears", () => {
     const out = brandArtifactHtml("<body></body>", opts);
     expect(out).toContain("Q3 &lt;Report&gt;");
