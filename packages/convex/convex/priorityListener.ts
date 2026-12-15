@@ -30,7 +30,7 @@ import {
   type ListenerInput, type ListenerOutput,
 } from "./lib/priorityListener";
 import { RESERVATION_TTL_MS, cursorFor, cursorState } from "./priorityPassInputs";
-import { callSegments, passReadsCall } from "./priorityCallReads";
+import { callSegments, listenerReadsCall, passReadsCall, teamWideCall } from "./priorityCallReads";
 import { PASS_TIMEOUT_MS, PRIORITY_PASS_DAILY_USD, callScope, runsOfDay } from "./priorityPassRun";
 import { declinedMergesFor, openCards, postPriorityCard } from "./priorityCardPost";
 import { tellPriority } from "./prioritySessions";
@@ -44,6 +44,8 @@ const passRun = (internal as any).priorityPassRun;
 type Priority = Doc<"priorities">;
 type Counts = { created: number; updated: number; merged: number; mapped_sessions: number };
 const NO_COUNTS: Counts = { created: 0, updated: 0, merged: 0, mapped_sessions: 0 };
+/** What a note from a call the team cannot read tells a public priority's session. */
+export const PRIVATE_CALL_NOTE = "This call was private (a DM call or a private huddle). Your teammates can read this priority's title, summary and done condition, so write nothing from this call into them; keep what it said in this session.";
 /** The most of a reply's drops its run row keeps. */
 const DROPPED_KEPT = 30;
 
@@ -56,13 +58,14 @@ type ListenGate =
 /**
  * The listener's rule for one person and one call: "off" when it is not on
  * for them in the call's team (not in the rollout there, or not a member, or
- * an agent account), else whether it reads the call (passReadsCall). The one
+ * an agent account), else whether it reads the call (listenerReadsCall, DM
+ * calls and private huddles they were on included). The one
  * rule listenInputs and callWait share.
  */
 export async function listenerReads(ctx: { db: any }, vis: SessionVisibility, userId: Id<"users">, t: Doc<"transcripts">): Promise<"off" | "reads" | "skips"> {
   const workspace = `team:${t.team_id}`;
   if (!(await inRollout(ctx, userId, workspace)) || !(await passOn(ctx, userId, workspace))) return "off";
-  return (await passReadsCall(ctx, vis, userId, t)) ? "reads" : "skips";
+  return (await listenerReadsCall(ctx, vis, userId, t)) ? "reads" : "skips";
 }
 
 /** A listener run that has not shown up this long after the call's summary landed is not coming: the job failed or skipped. */
@@ -111,8 +114,8 @@ export const listenerRun = (ctx: { db: any }, userId: Id<"users">, transcriptId:
 /**
  * What the listener reads for one person and one call, or why it does not
  * run: the person in the rollout in the call's team (and a member there, not
- * an agent account), the call one it reads for them (listenerReads), and a
- * transcript with lines.
+ * an agent account), a call the listener reads for them (listenerReads:
+ * a DM call or a private huddle they were on included), and a transcript with lines.
  */
 export const listenInputs = internalQuery({
   args: { user_id: v.id("users"), transcript_id: v.id("transcripts") },
@@ -219,18 +222,23 @@ export const applyListen = internalMutation({
     const counts: Counts = { ...NO_COUNTS };
     const noted = new Set<string>();
     const header = `From the call ${input.call.id}, "${input.call.title}":`;
+    // A call the team cannot read (a DM call, a private huddle): what it starts is private, and a public priority it
+    // routes to hears it with a warning, since its title, summary and done condition are its owner's teammates' to read.
+    const call: Doc<"transcripts"> | null = await ctx.db.get(args.transcript_id);
+    const privateCall = !call || !(await teamWideCall(ctx, sessionVisibility(ctx), call));
+    const privateNote = (p: Priority) => (privateCall && !p.private ? `\n\n${PRIVATE_CALL_NOTE}` : "");
 
     for (const r of output.route) {
       const p = await mine(ctx, user_id, workspace, r.priority);
       if (!p) { dropped.push(`route ${r.priority}: no longer one of theirs`); continue; }
-      const res = await tellPriority(ctx, p, { text: `${header}\n\n${passagesOf(r.lines, input)}`, wake: r.wake, source: { kind: "listener", call_line: callLineOf(r.lines), transcript_id: args.transcript_id }, now });
+      const res = await tellPriority(ctx, p, { text: `${header}\n\n${passagesOf(r.lines, input)}${privateNote(p)}`, wake: r.wake, source: { kind: "listener", call_line: callLineOf(r.lines), transcript_id: args.transcript_id }, now });
       if ("error" in res) dropped.push(`route ${r.priority}: ${res.error}`);
       else { counts.updated++; noted.add(p.short_id); }
     }
 
     const started = new Map<string, string>();
     for (const s of output.start) {
-      const res = await doCreate(ctx, user_id, { workspace, title: s.title, from_call: input.call.id, passages: `${header}\n\n${passagesOf(s.lines, input)}` });
+      const res = await doCreate(ctx, user_id, { workspace, title: s.title, from_call: input.call.id, passages: `${header}\n\n${passagesOf(s.lines, input)}`, ...(privateCall ? { private: true } : {}) });
       if ("error" in res) { dropped.push(`start "${s.title}": ${res.error}`); continue; }
       started.set(s.title.toLowerCase(), res.short_id);
       counts.created++;

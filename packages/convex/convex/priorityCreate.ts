@@ -54,7 +54,8 @@ async function ownerFor(ctx: Ctx, viewer: Id<"users">, workspace: string, owner:
 export async function doCreate(
   ctx: Ctx,
   viewer: Id<"users">,
-  args: { workspace: string; title: string; summary?: string; owner?: string; from_call?: string; passages?: string; origin?: string },
+  /** `private`: its owner's alone from the start (prioritiesSchema private), as one the listener starts from a call the team cannot read. */
+  args: { workspace: string; title: string; summary?: string; owner?: string; from_call?: string; passages?: string; origin?: string; private?: boolean },
 ): Promise<Result<{ short_id: string; title: string; owner_id: Id<"users"> }>> {
   const title = args.title.trim();
   if (!title) return { error: "a priority needs a title" };
@@ -76,12 +77,15 @@ export async function doCreate(
     last_active_at: now,
     written_at: 0,
     from_call,
+    ...(args.private ? { private: true } : {}),
   }, now);
   await askRerun(ctx, owner, args.workspace);
   const passages = args.passages?.trim();
   const byTeammate = String(owner) !== String(viewer) ? `${(await ctx.db.get(viewer))?.name?.trim() || "a teammate"} created it for them, so it is theirs to take on or set aside.` : undefined;
   // A teammate's typed line stays in their own session: the owner's brief says only who created it.
-  const origin = passages ? `the listener started it from a call. The passages it started from:\n\n${passages}` : byTeammate ?? args.origin;
+  // A private one's session is told so: its title and done condition are its owner's alone, but tasks and plans it files in the team are not.
+  const privately = args.private ? " The call was private, and so is this priority: only its owner sees its title, summary and done condition. Tasks, plans and pages you file in the team are still teammates' to read, so keep what the call said out of them." : "";
+  const origin = passages ? `the listener started it from a call.${privately} The passages it started from:\n\n${passages}` : byTeammate ?? args.origin;
   await ensurePrioritySession(ctx, id, { now, ...(origin ? { origin } : {}) });
   return { short_id, title, owner_id: owner };
 }

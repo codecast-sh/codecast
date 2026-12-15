@@ -13,6 +13,9 @@ import { LISTENER_MODEL, listenerPrompt, passagesOf, proposeRanks } from "./lib/
 import { LISTENER_REPLACES_PASS } from "./priorities";
 import { settlePriorityCard } from "./lib/priorityCardApply";
 import { H, pass, stubModel, world as passWorld } from "./priorityPassRun.testkit";
+import { listenerReadsCall } from "./priorityCallReads";
+import { sessionVisibility } from "./lib/prioritySessionVisibility";
+import { PRIVATE_CALL_NOTE } from "./priorityListener";
 
 setDefaultTimeout(60_000);
 
@@ -284,6 +287,65 @@ describe("the old pass is off for rollout owners", () => {
     expect(await w.t.run((ctx: any) => ctx.db.query("priority_pass_schedules").collect())).toEqual([]);
     expect(model.prompts).toHaveLength(0);
     expect(await w.runs()).toEqual([]);
+  });
+});
+
+describe("a call the team cannot read", () => {
+  /** Makes cl-9 a DM call between Ana and Ben: private, in a people room. */
+  const dm = (w: Awaited<ReturnType<typeof world>>) => w.t.run((ctx: any) => ctx.db.patch(w.call, { room_key: `dm:${w.ana}:${w.ben}`, private: true }));
+  const reads = (w: Awaited<ReturnType<typeof world>>, user: Id<"users">, call: Id<"transcripts">): Promise<boolean> =>
+    w.t.run(async (ctx: any) => listenerReadsCall(ctx, sessionVisibility(ctx), user, await ctx.db.get(call)));
+
+  test("listenerReadsCall: a rollout person's DM call they were on, never one they were not on; anyone else keeps the team-wide rule", async () => {
+    const w = await world();
+    // Before: a team-wide call, read for both (Ben by the old rule).
+    expect([await reads(w, w.ana, w.call), await reads(w, w.ben, w.call)]).toEqual([true, true]);
+    await dm(w);
+    // Ana is in the rollout and was on it; Ben was on it too, but is not in the rollout, so the old rule leaves it out.
+    expect([await reads(w, w.ana, w.call), await reads(w, w.ben, w.call)]).toEqual([true, false]);
+    // A DM call Ana was not on.
+    const theirs = await w.t.run(async (ctx: any) => {
+      const dee = await ctx.db.insert("users", { name: "Dee" });
+      await ctx.db.insert("team_memberships", { user_id: dee, team_id: w.acme, role: "member", joined_at: 1 });
+      return ctx.db.insert("transcripts", {
+        room_key: `dm:${w.ben}:${dee}`, team_id: w.acme, started_by: w.ben, status: "ended", started_at: Date.now() - H, ended_at: Date.now(), short_id: "cl-10", title: "Ben and Dee",
+        routes: [], last_seq: 0, summary_status: "done", private: true, participants: [{ id: String(w.ben), name: "Ben" }, { id: String(dee), name: "Dee" }],
+      });
+    });
+    expect(await reads(w, w.ana, theirs)).toBe(false);
+  });
+
+  test("its listener starts private priorities, warns a public priority's session it routes to, and a teammate on the call sees nothing it started", async () => {
+    const w = await world();
+    await dm(w);
+    await w.t.run((ctx: any) => ctx.db.patch(w.grader, { private: true }));
+    w.reply({
+      start: [{ title: "Pricing page relaunch", lines: ["cl-9:3"] }],
+      route: [{ priority: "pri-101", lines: ["cl-9:1"], wake: false }, { priority: "pri-102", lines: ["cl-9:6"], wake: false }],
+    });
+    await w.land();
+    expect(model.prompts).toHaveLength(1);
+    const made: any = await w.t.run((ctx: any) => ctx.db.query("priorities").filter((q: any) => q.eq(q.field("title"), "Pricing page relaunch")).first());
+    expect(made).toMatchObject({ private: true, from_call: w.call });
+    const [brief] = await w.pendingTo(made.session_id);
+    expect(brief.content).toContain("The call was private, and so is this priority");
+    // A public priority hears the call, told to keep its words out of what teammates read; a private one needs no warning.
+    expect((await w.notes(w.beta))[0].text).toContain(PRIVATE_CALL_NOTE);
+    expect((await w.notes(w.grader))[0].text).not.toContain(PRIVATE_CALL_NOTE);
+    // Ben was on the call, and still reads nothing of what it started: private beats the call's door.
+    const ben = w.t.withIdentity({ subject: `${w.ben}|session` });
+    expect(await ben.query(api.priorities.show, { short_id: made.short_id })).toBeNull();
+    expect(((await ben.query(api.priorities.list, { workspace: w.ws, all: true }))?.priorities ?? []).map((r: any) => r.short_id)).not.toContain(made.short_id);
+    expect(await w.t.withIdentity({ subject: `${w.ana}|session` }).query(api.priorities.show, { short_id: made.short_id })).toMatchObject({ private: true });
+  });
+
+  test("a team-wide call starts public priorities and warns nobody", async () => {
+    const w = await world();
+    w.reply({ start: [{ title: "Pricing page relaunch", lines: ["cl-9:3"] }], route: [{ priority: "pri-101", lines: ["cl-9:1"], wake: false }] });
+    await w.land();
+    const made: any = await w.t.run((ctx: any) => ctx.db.query("priorities").filter((q: any) => q.eq(q.field("title"), "Pricing page relaunch")).first());
+    expect(made.private).toBeUndefined();
+    expect((await w.notes(w.beta))[0].text).not.toContain(PRIVATE_CALL_NOTE);
   });
 });
 
