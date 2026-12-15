@@ -13007,6 +13007,10 @@ export const reconfigureSession = mutation({
     // What the row said BEFORE this call's patch — the placed-row rule below
     // compares the requested folder against it.
     const priorProjectPath = conv.project_path;
+    // The provider profile is the runner's credential choice, like the cloud move below.
+    if (args.claude_profile !== undefined && userId !== conv.user_id) {
+      throw new Error("Only the session's runner can pick its Claude profile");
+    }
     if (args.cloud_device_id) {
       if (userId !== conv.user_id) throw new Error("Only the session's runner can move it to the cloud");
       await resolveCloudDevice(ctx, conv.user_id, args.cloud_device_id);

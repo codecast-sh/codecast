@@ -40,7 +40,7 @@ async function setup() {
     return last && { device: last.target_device_id, args: JSON.parse(last.args!) };
   });
   const meta = () => authed.query(api.conversations.getConversationWithMeta, { conversation_id: (convId?.conversation_id ?? convId) as any }) as Promise<any>;
-  return { reconfigure, row, lastStart, meta };
+  return { t, user, reconfigure, row, lastStart, meta };
 }
 
 describe("reconfigureSession with a Claude provider profile", () => {
@@ -89,6 +89,22 @@ describe("reconfigureSession with a Claude provider profile", () => {
     const cleared = await meta();
     expect(cleared.claude_profile).toBeNull();
     expect(cleared.claude_profile_model).toBeNull();
+  });
+
+  test("a co-owner may not pick or clear the runner's profile, and nothing is written", async () => {
+    const { t, user, reconfigure, row } = await setup();
+    await reconfigure({ claude_profile: "claude-go", model: "glm-5.4", target_device_id: "laptop" });
+    const before = await row();
+    const guest = await t.run(async (ctx) => {
+      const guest = await ctx.db.insert("users", { name: "Co-owner" });
+      await ctx.db.insert("session_owners", { conversation_id: before._id, user_id: guest, added_by: user, added_at: Date.now() });
+      return guest;
+    });
+    const asGuest = t.withIdentity({ subject: `${guest}|session` });
+    const call = (args: Record<string, unknown>) => asGuest.mutation(api.conversations.reconfigureSession, { conversation_id: before._id, ...args } as any);
+    await expect(call({ claude_profile: null, model: "sonnet" })).rejects.toThrow("Only the session's runner can pick its Claude profile");
+    await expect(call({ claude_profile: "claude-go", model: "kimi-k3.1-pro" })).rejects.toThrow("Only the session's runner");
+    expect(await row()).toEqual(before);
   });
 
   test("a profile on another agent is refused", async () => {
