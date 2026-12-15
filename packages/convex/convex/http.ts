@@ -1488,6 +1488,10 @@ cliRoute("/cli/decide/comment", (ctx, body) =>
 cliRoute("/cli/decide/show", (ctx, body) =>
   ctx.runQuery(api.sessionDecisions.showForCli, { api_token: body.api_token, decision_id: body.decision_id }),
 );
+// `cast decide stale`: one window of a person's stale cards (staleCards.ts).
+cliRoute("/cli/decide/stale", (ctx, body) =>
+  ctx.runQuery(api.staleCards.forCli, { api_token: body.api_token, user: body.user, from: body.from, to: body.to, pending: body.pending }),
+);
 // Stacks (D5): create | ls | show | add | remove | reorder | policy. Delegation
 // rides create and policy (`delegate: "@handle"`).
 cliRoute("/cli/stack/create", (ctx, body) =>
