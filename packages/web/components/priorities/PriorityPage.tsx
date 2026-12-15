@@ -17,7 +17,7 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, ArrowLeft, SquarePen, Target, X } from "lucide-react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
-import type { PriorityHistory } from "@codecast/shared/contracts/priorities";
+import { isOpenPriority, type PriorityHistory } from "@codecast/shared/contracts/priorities";
 import type { PriorityView } from "../../lib/priorityDetail";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { usePriorityDetail, useSyncPriorityDetail } from "../../hooks/usePriorityDetail";
@@ -33,7 +33,7 @@ import { SkeletonRows } from "../ui/skeleton";
 import { PageFrame } from "../ui/page-header";
 import { pastBadge, priorityHref, wakesLabel } from "../../lib/priorities";
 import { isSleeping } from "../../lib/priorityFilters";
-import { LIST_DAYS, goalParts, lastDays, localDayKey } from "../../lib/priorityList";
+import { LIST_DAYS, checkLabel, goalParts, lastDays, localDayKey } from "../../lib/priorityList";
 import { DayStrip } from "./parts";
 import { GoalGlyph } from "./GoalGlyph";
 import { PriorityTitleInput } from "./PriorityBlock";
@@ -98,7 +98,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
   const writes = usePriorityWrites();
   const [renaming, setRenaming] = useState(false);
   const [sharing, setSharing] = useState(false);
-  const past = row.status !== "active";
+  const past = !isOpenPriority(row);
 
   return (
     <article data-priority-page={row.short_id} className="[container-type:inline-size]">
@@ -135,6 +135,9 @@ function PriorityBody({ row }: { row: PriorityView }) {
             {/* A teammate's priority says whose it is; the viewer's own needs no name. */}
             {!row.mine && row.owner && <span data-priority-owner className="inline-flex items-center gap-1 whitespace-nowrap text-meta text-sol-text-dim"><OwnerFace row={row} size={16} />{row.owner}</span>}
             {past && <span data-past className="whitespace-nowrap text-meta text-sol-text-dim">{pastBadge(row)}</span>}
+            {row.status === "evaluating" && (
+              <span data-evaluating className="whitespace-nowrap text-meta text-sol-text-dim">Evaluating{row.check_at != null && ` · ${checkLabel(row.check_at, now).replace(/^in /, "check in ")}`}</span>
+            )}
             {isSleeping(row) && row.snoozed_until != null && <span data-wakes className="whitespace-nowrap text-meta text-sol-text-dim">{wakesLabel(row.snoozed_until, Date.now())}</span>}
           </div>
         </div>

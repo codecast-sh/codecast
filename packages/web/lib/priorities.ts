@@ -249,7 +249,7 @@ export function paintUndoPriorityDone(row: PriorityRow, prior: PriorDone): void 
 
 /** What Mark done replaces on `row`, for its undo; null for a row it cannot take back (already done). */
 export function priorDoneOf(row: Pick<PriorityRow, "status" | "status_set_by" | "person_pos" | "ai_rank" | "snoozed_until">): PriorDone | null {
-  if (row.status !== "active" && row.status !== "quiet" && row.status !== "set_aside") return null;
+  if (row.status !== "active" && row.status !== "evaluating" && row.status !== "quiet" && row.status !== "set_aside") return null;
   return {
     status: row.status,
     ...(row.status_set_by === "person" || row.status_set_by === "session" ? { status_set_by: row.status_set_by } : {}),
@@ -368,11 +368,11 @@ export type OwnerGroup = { user_id: string; owner: string; mine: boolean; active
 const PAST_ORDER: Partial<Record<PriorityStatus, number>> = { done: 0, quiet: 1, set_aside: 2 };
 
 
-/** One group per owner, the viewer's first, then by name: active in rank order, sleeping by when it wakes, then done, quiet and stashed. */
+/** One group per owner, the viewer's first, then by name: active in rank order, sleeping by when it wakes, then done, quiet and stashed. Evaluating ones are the page's Evaluating section's (lib/priorityFilters evaluatingRows). */
 export function ownerGroups(rows: readonly PriorityRow[]): OwnerGroup[] {
   const groups: OwnerGroup[] = [];
   for (const r of rows) {
-    if (r.status === "merged") continue;
+    if (r.status === "merged" || r.status === "evaluating") continue;
     let g = groups.find((x) => x.user_id === String(r.user_id));
     if (!g) groups.push((g = { user_id: String(r.user_id), owner: r.owner, mine: r.mine, active: [], sleeping: [], past: [] }));
     (isSleeping(r) ? g.sleeping : r.status === "active" ? g.active : g.past).push(r);
@@ -419,7 +419,7 @@ export function prioritySig(r: PriorityRow): string {
   const sessions = r.sessions.map((s) => `${s.short_id}:${s.title}`).join(",");
   const items = (r.items ?? []).map(itemSig).join(",");
   const calls = (r.call_items ?? []).map((c) => `${c.call}.${c.item}`).join(",");
-  return [r.rank, r.person_pos, r.ai_rank, r.status, r.snoozed_until, r.abandoned, r.archived, r.title, r.summary, r.serves, r.done_at, r.last_active_at, r.owner, r.owner_image, r.correction_pending, r.counts.critical_done, r.counts.critical_total, sessions, items, r.items_partial ? 1 : 0, r.items_cut ? 1 : 0, calls].join("|");
+  return [r.rank, r.person_pos, r.ai_rank, r.status, r.snoozed_until, r.abandoned, r.archived, r.title, r.summary, r.serves, r.done_at, r.last_active_at, r.owner, r.owner_image, r.correction_pending, r.counts.critical_done, r.counts.critical_total, r.session_run ? 1 : 0, r.done_when, r.goal_brief, r.check_at, sessions, items, r.items_partial ? 1 : 0, r.items_cut ? 1 : 0, calls].join("|");
 }
 
 /** The person's controls, as the page hands them to its rows. */
