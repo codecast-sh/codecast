@@ -720,8 +720,7 @@ export type InboxSession = ToolBlockerRow & {
   /** Blank session: the agent definition it launches as (compose "as" pill). */
   agent_definition?: string;
   /** A Claude provider profile id and the id of its model (store/claudeProfileSlice). */
-  claude_profile?: string;
-  claude_profile_model?: string;
+  claude_profile?: string; claude_profile_model?: string;
   stable_exclude?: string[];
   message_count: number;
   idle_summary?: string;
@@ -14581,8 +14580,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   resolveSessionId: (sessionId: string, convexId: string) => {
-    const stub = get().sessions[sessionId] || get().conversations[sessionId];
-    const launchReconfigure = pendingLaunchReconfigure(stub);
+    const stub = get().sessions[sessionId] || get().conversations[sessionId], launchReconfigure = pendingLaunchReconfigure(stub);
     (get() as any)._rekeySession(sessionId, convexId);
     scheduleResolvedSessionContinuations(convexId, launchReconfigure, stub);
   },
