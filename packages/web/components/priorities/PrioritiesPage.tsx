@@ -3,7 +3,8 @@
 // can read, in every workspace they hold, each with its open items in the
 // app's own language (components/priorities/PriorityBlock, Items;
 // lib/priorityList), grouped as the viewer chooses (lib/prioritySections,
-// components/priorities/PrioritySections), then the Completed timeline
+// components/priorities/PrioritySections), then the evaluating ones
+// (EvaluatingSection), then the Completed timeline
 // (lib/priorityTimeline, CompletedTimeline). The rows come from the store
 // (useSyncPriorities feeds convex priorities.list, whose rows carry each
 // priority's sessions, tasks and plans); typing per day is an enrichment read
@@ -31,7 +32,7 @@ import { useServerAuthSettled } from "../../hooks/useServerAuthSettled";
 import { useInboxStore } from "../../store/inboxStore";
 import { behindLabel, nextPassLabel, passDue, type PriorityRow } from "../../lib/priorities";
 import { buildSections, pageControls, rankDraggable, sectionItems, showsFaces, visibleCount, type SectionItem, type Sections } from "../../lib/prioritySections";
-import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, isOpen, kindsOfModels, ownByDefault, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
+import { effectiveHidden, evaluatingRows, facetCounts, hasFilters, hiddenByFilters, isOpen, kindsOfModels, ownByDefault, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
 import { completedTimeline, startsOpen } from "../../lib/priorityTimeline";
 import { CompletedTimeline } from "./CompletedTimeline";
 import { activeUnder, helpingOn, visibleItems } from "../../lib/priorityGlance";
@@ -42,7 +43,7 @@ import { useRouter } from "next/navigation";
 import { usePriorityFocus } from "./usePriorityFocus";
 import { HelpingOnStrip } from "./HelpingOn";
 import { HiddenByFiltersText, PrioritiesToolbar } from "./PrioritiesToolbar";
-import { PrioritySections, type BlockOf } from "./PrioritySections";
+import { EvaluatingSection, PrioritySections, type BlockOf } from "./PrioritySections";
 import { COARSE_TALL, LIST_DAYS, lastDays, layoutForWidth, TABLET_QUERY, localDayKey, type ListLayout, type PriorityModel } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
 import { PriorityBlock, type RankDrag } from "./PriorityBlock";
@@ -256,6 +257,13 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const sections = useMemo(() => buildSections(rows, { ...opts, groupBy: view.groupBy, filters, sort, kindsOf: sectionKinds }), [rows, opts, view.groupBy, filters, sort, sectionKinds]);
   const faces = showsFaces(controls, filters);
   const items = useMemo(() => sectionItems(sections, { headings: controls.showSectionHeadings, people: faces }), [sections, controls.showSectionHeadings, faces]);
+  // The Evaluating section, between the sections and the timeline: every facet but status applies, as to the timeline.
+  const evaluating = useMemo(() => evaluatingRows(rows, filters, hidden, sectionKinds), [rows, filters, hidden, sectionKinds]);
+  // Its rows are focus stops after the sections' (usePriorityFocus), as rows under no heading.
+  const focusItems = useMemo<SectionItem[]>(
+    () => (evaluating.length ? [...items, ...evaluating.map((row): SectionItem => ({ kind: "row", key: row.short_id, row, under: [] }))] : items),
+    [items, evaluating],
+  );
   const folds = usePriorityFolds(view.collapsed, useCallback((collapsed: string[]) => setView({ collapsed }), [setView]), items);
   const shown = useMemo(() => visibleItems(items, folds.folded), [items, folds.folded]);
   // The Sleeping and Stashed folds open, by their item key: their rows are focus stops.
@@ -285,7 +293,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const root = useRef<HTMLDivElement>(null);
   const router = useRouter();
   const { focused } = usePriorityFocus({
-    items,
+    items: focusItems,
     folded: folds.folded,
     compact: view.compact,
     models: byId,
@@ -346,7 +354,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
         peak={peak}
         typingPending={!history}
         drag={dragOf(r)}
-        mark={controls.showSectionHeadings && sections.groupBy === "none"}
+        mark={o?.mark ?? (controls.showSectionHeadings && sections.groupBy === "none")}
         compact={view.compact}
         face={o?.face}
         focus={focusOf(r.short_id, focused)}
@@ -373,19 +381,19 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
           <EmptyState icon={EyeOff} title="Every workspace is hidden" action={{ label: "Show all", onClick: () => filtering.set({ hidden: [] }) }}>
             {hiddenNow && hiddenNow.count > 0 && <p className="text-meta text-sol-text-muted"><HiddenByFiltersText count={hiddenNow.count} needsYou={hiddenNow.needsYou} /></p>}
           </EmptyState>
-        ) : !drawsAny(sections) && !showCompleted && timeline.count > 0 ? (
+        ) : !drawsAny(sections) && !evaluating.length && !showCompleted && timeline.count > 0 ? (
           // Only completed priorities match, and View options hides them: the way back is that option, not the filters.
           <EmptyState icon={EyeOff} title="Completed priorities are hidden" action={{ label: "Show completed", onClick: () => setView({ show_completed: true }) }} />
-        ) : !drawsAny(sections) && timeline.count === 0 ? (
+        ) : !drawsAny(sections) && !evaluating.length && timeline.count === 0 ? (
           <EmptyState icon={SearchX} title="No priorities match" action={{ label: "Clear filters", onClick: clearAll }}>
             {hiddenNow && hiddenNow.count > 0 && <p className="text-meta text-sol-text-muted"><HiddenByFiltersText count={hiddenNow.count} needsYou={hiddenNow.needsYou} /></p>}
           </EmptyState>
         ) : (
           <>
             {/* One day card for every row's strip. */}
-            {drawsAny(sections) && (
+            {(drawsAny(sections) || evaluating.length > 0) && (
               <DayCardHost>
-                <PrioritySections
+                {drawsAny(sections) && <PrioritySections
                   items={shown}
                   face={faces && (sections.groupBy === "workspace" || sections.groupBy === "none")}
                   block={block}
@@ -396,7 +404,8 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
                   openPast={openPast}
                   onTogglePast={togglePast}
                   focused={focused}
-                />
+                />}
+                <EvaluatingSection rows={evaluating} block={block} layout={layout} face={faces} workspaces={controls.showSectionHeadings} />
               </DayCardHost>
             )}
             {showCompleted && (

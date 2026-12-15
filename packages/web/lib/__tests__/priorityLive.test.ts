@@ -37,11 +37,18 @@ describe("withLiveTasks", () => {
     expect(s.task_status).toBe("done");
   });
 
-  test("a priority its session runs stays active when its path completes: only the counts move, its session judges done", () => {
+  test("a priority its session runs moves to evaluating when its path completes, never done: its session judges done", () => {
     const r = row([task(1, "done", "high"), standIn(2, "in_progress", "urgent")], { counts: { critical_done: 1, critical_total: 2 }, session_run: true });
     const live = withLiveTasks(r, tasks(["ct-1", "done", "high"], ["ct-2", "done", "urgent"]));
     expect(live.counts).toEqual({ critical_done: 2, critical_total: 2 });
-    expect([live.status, live.done_at]).toEqual(["active", null]);
+    expect([live.status, live.done_at]).toEqual(["evaluating", null]);
+  });
+
+  test("an evaluating priority whose path reopens is active again on the same read", () => {
+    const r = row([task(1, "done", "high"), task(2, "done", "urgent")], { status: "evaluating", rank: null, ai_rank: null, counts: { critical_done: 2, critical_total: 2 }, session_run: true, check_at: 99 });
+    const live = withLiveTasks(r, tasks(["ct-1", "open", "high"], ["ct-2", "done", "urgent"]));
+    expect(live.counts).toEqual({ critical_done: 1, critical_total: 2 });
+    expect(live.status).toBe("active");
   });
 
   test("a task item takes the store's status, priority and title, and its state follows", () => {
