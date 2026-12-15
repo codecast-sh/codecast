@@ -3,7 +3,7 @@
 import { useMemo } from "react";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 import { priorityOfTask } from "../lib/taskPriorityLink";
-import { usePriorities } from "./usePriorities";
+import { usePriorities } from "./usePriorityRows";
 
 export function useTaskPriority(task: { short_id?: string; plan?: { short_id?: string } | null } | null | undefined): PriorityRow | null {
   const rows = usePriorities();
