@@ -53,16 +53,15 @@ import type { ShipDeployStep } from "../workspace/types.js";
 import { keepEnds } from "./keepEnds";
 import { readFrozenChange } from "./flowChangeFile";
 import { handedWords, mergeOffRole } from "@codecast/shared/contracts/mergeOff";
-import { watchSteps } from "../land/stepProgress.js";
 import { LEASE_LINE_MS, LeaseLineWait, holdRepoLease, keepPlaceIn, leaseAccessRefused, leaseHolder, leaseRouteMissing, takeKeptPlace, type RepoLease } from "../land/repoLease.js";
-import { acquiredTree, holdExit, landedAs, mainCheckout, noteLanded, treeOwnsExit, noteRestoring, stopSteps, sweepScratchTrees, takeMergeLock, trackStep, treeWithRetries, type ScratchTree } from "./mergeScratch";
+import { acquiredTree, holdExit, landedAs, mainCheckout, noteLanded, treeOwnsExit, noteRestoring, stopSteps, sweepScratchTrees, takeMergeLock, trackStep, treeWithRetries, type ScratchTree, watchStationSteps, type StepTiming } from "./mergeScratch";
 import { chainBetween, recordRebase, verifyRebaseChain, type RebaseLink, type RegeneratedRebase } from "./rebaseRecord";
 import { pushDefaultBranch } from "./landPush";
 import { GENERATED_FILE, generatorsFor, readGenerators, writtenBy, type Generator } from "./generatedFiles";
 
 export type MergeStationResult = { code: 0 | 1 | 2 | 3 | 4 | 5; line: string };
 
-export type MergeStationArgs = {
+export type MergeStationArgs = StepTiming & {
   /** The run's checkout: the repository the scratch tree is made from. */
   cwd: string;
   /** The pull request that merges; null lands `head` straight onto `into` with no pull request. */
@@ -87,8 +86,6 @@ export type MergeStationArgs = {
   leaseWaitMs?: number;
   /** How long it waits in line for the lease before exit 4 (default LEASE_LINE_MS). */
   leaseLineMs?: number;
-  /** How long a before-merge step may show no progress (default STALL_MS), and how often the lease renews: tests shorten both. */
-  stallMs?: number; renewMs?: number;
   /** Where SIGINT/SIGTERM arrive (default the process), and how the station then exits (default process.exit). */
   signals?: EventEmitter;
   exit?: (code: number) => void;
@@ -196,10 +193,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   // The change flow's Merge timeout is this budget plus the hour the merge itself had.
   const tokenFile = path.join(runDir, LINE_TOKEN_FILE);
   const kept = takeKeptPlace(tokenFile);
-  const stopping = new AbortController();
-  // A step's progress rides the lease's renewals: one stalled past the bound is stopped (killed if it ignores SIGTERM),
-  // then gives the lease up (a deploy.sh sat 48 minutes idle on 2026-12-14); a lease lost otherwise stops it too.
-  const stepWatch = watchSteps(runDir, trackStep, () => stopSteps().then((ok) => ok || stopSteps(undefined, "SIGKILL")));
+  const stopping = new AbortController(), stepWatch = watchStationSteps(runDir);
   let holding: Promise<RepoLease> | null = null;
   const offSignals = stopOnSignal(args, stopping, async () => { await holding?.then((l) => l.release(), () => {}); });
   let lease: RepoLease = { assertHeld: async () => true, retake: async () => true, release: async () => {} };
@@ -234,8 +228,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   const deployed = new Map<string, { step: ShipDeployStep; tip: string }>();
   let tree: ScratchTree | null = null;
   const leaseHeld = () => lease.assertHeld();
-  const lostLease = (before: string, during = false) => stepWatch.stalled() ? stalledLine(before) : `the lease on ${args.repository}'s deploys was lost ${during ? "while" : "before"} ${before}${during ? " ran, so it was stopped" : ""}`;
-  const stalledLine = (step: string) => `stopped at ${step}: ${stepWatch.stalled()}, so the lease on ${args.repository}'s deploys went to the next in line once it had stopped; nothing merged, and the change can land again once the cause is clear`;
+  const lostLease = (before: string, during = false) => stepWatch.lostLine(args.repository, before, during);
   try {
     if (!args.scratch) await sweepScratchTrees(repo);
     const made = await treeWithRetries(() => (args.scratch ?? acquiredTree)(repo, already ?? head), "to rebase in", log, args.wait);
@@ -260,8 +253,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       const outcomes: Outcome[] = [];
       for (const step of steps) {
         log(`${step.name} from ${into} at ${short(fresh)}: ${step.run}`);
-        const w = stepWatch.watched(step.name);
-        const r = await runStep(step.run, at, log, { CAST_SHIP_BASE: from, CAST_SHIP_TIP: fresh, ...w.env }, w.onChild);
+        const r = await stepWatch.run(step.name, (env, onChild) => runStep(step.run, at, log, { CAST_SHIP_BASE: from, CAST_SHIP_TIP: fresh, ...env }, onChild));
         outcomes.push({ step, ok: r.code === 0, sha: fresh, ...(r.code ? { output: r.output } : {}) });
       }
       return { sha: fresh, outcomes };
@@ -416,8 +408,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         if (!(await leaseHeld())) return await fail(2, lostLease(step.name));
         if (latest() !== onto) { log(`${into} moved before ${step.name}; onto it again`); continue rounds; }
         log(`before the merge, ${step.name}: ${step.run}`);
-        const w = stepWatch.watched(step.name);
-        const r = await runStep(step.run, at, log, { CAST_SHIP_BASE: onto, CAST_SHIP_TIP: tip, ...w.env }, w.onChild);
+        const r = await stepWatch.run(step.name, (env, onChild) => runStep(step.run, at, log, { CAST_SHIP_BASE: onto, CAST_SHIP_TIP: tip, ...env }, onChild));
         if (stepWatch.stalled() || stepWatch.cut()) return await fail(2, lostLease(step.name, true));
         if (r.code !== 0) {
           if (latest() !== onto) { log(`${into} moved while ${step.name} ran (${tail(r.output)}); onto it again`); continue rounds; }
