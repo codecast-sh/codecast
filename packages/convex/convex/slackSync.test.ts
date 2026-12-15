@@ -206,6 +206,18 @@ describe("edits, deletes, reactions from Slack", () => {
     expect(echo.status).toBe("not_inbound");
     expect((await ctx.db.get(ours._id)).content).toBe("ours");
   });
+  test("a change nobody typed (Slack attaching a link preview) is not an edit, and clears a false mark", async () => {
+    const ctx = context(ALICE);
+    await call(applyInboundMessage, ctx, base);
+    await call(applyInboundEdit, ctx, { link_id: LINK, ts: "1700.000100", content: "v1 + card", never_edited: true });
+    expect(messages(ctx)[0].content).toBe("v1 + card");
+    expect(messages(ctx)[0].edited_at).toBeUndefined();
+    await call(applyInboundEdit, ctx, { link_id: LINK, ts: "1700.000100", content: "v1" });
+    expect(messages(ctx)[0].edited_at).toBeTruthy();
+    const redraw = await call(applyInboundEdit, ctx, { link_id: LINK, ts: "1700.000100", content: "v1", rerender: true, never_edited: true });
+    expect(redraw.status).toBe("edited");
+    expect(messages(ctx)[0].edited_at).toBeUndefined();
+  });
   test("a delete tombstones an inbound row and only detaches an outbound one", async () => {
     const ctx = context(ALICE);
     await call(applyInboundMessage, ctx, base);
