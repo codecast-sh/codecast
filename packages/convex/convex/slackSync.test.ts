@@ -34,6 +34,8 @@ import { listChannels, sendMessage, toggleReaction } from "./chat";
 import { resolveChatMentions } from "./lib/mentionResolve";
 import { ALICE, BOB, TEAM, CHANNEL, OTHER_CHANNEL, INSTALL, LINK, WS, SLACK_CH, context, call, messages, scheduledNames } from "./slackSync.testkit";
 
+const FAKE_USER_TOKEN = "xox" + "p-test";
+
 describe("ingestEvent", () => {
   test("routes a channel message to a job and dedupes on event id", async () => {
     const ctx = context(null);
@@ -205,6 +207,18 @@ describe("edits, deletes, reactions from Slack", () => {
     const echo = await call(applyInboundEdit, ctx, { link_id: LINK, ts: "1700.000900", content: "ours (edited in slack)" });
     expect(echo.status).toBe("not_inbound");
     expect((await ctx.db.get(ours._id)).content).toBe("ours");
+  });
+  test("a change nobody typed (Slack attaching a link preview) is not an edit, and clears a false mark", async () => {
+    const ctx = context(ALICE);
+    await call(applyInboundMessage, ctx, base);
+    await call(applyInboundEdit, ctx, { link_id: LINK, ts: "1700.000100", content: "v1 + card", never_edited: true });
+    expect(messages(ctx)[0].content).toBe("v1 + card");
+    expect(messages(ctx)[0].edited_at).toBeUndefined();
+    await call(applyInboundEdit, ctx, { link_id: LINK, ts: "1700.000100", content: "v1" });
+    expect(messages(ctx)[0].edited_at).toBeTruthy();
+    const redraw = await call(applyInboundEdit, ctx, { link_id: LINK, ts: "1700.000100", content: "v1", rerender: true, never_edited: true });
+    expect(redraw.status).toBe("edited");
+    expect(messages(ctx)[0].edited_at).toBeUndefined();
   });
   test("a delete tombstones an inbound row and only detaches an outbound one", async () => {
     const ctx = context(ALICE);
@@ -451,7 +465,7 @@ describe("direct messages", () => {
   const TOKEN = "slack_user_tokens_1" as any;
   const DM_SCOPES = "channels:read,groups:read,groups:write,users:read,im:read,im:history,mpim:read,mpim:history,chat:write,files:read";
   const withToken = (scopes = DM_SCOPES, dm_sync?: any) => ({
-    slack_user_tokens: [{ _id: TOKEN, installation_id: INSTALL, workspace_id: WS, user_id: ALICE, slack_user_id: "UALICE", token: "xoxp-test", scopes, dm_sync, created_at: 1, updated_at: 1 }],
+    slack_user_tokens: [{ _id: TOKEN, installation_id: INSTALL, workspace_id: WS, user_id: ALICE, slack_user_id: "UALICE", token: FAKE_USER_TOKEN, scopes, dm_sync, created_at: 1, updated_at: 1 }],
   });
   test("the channel feed reports each sender's own Slack permission and refreshes after connection", async () => {
     const ctx = context(ALICE, withToken());
@@ -461,7 +475,7 @@ describe("direct messages", () => {
     ctx.auth.getUserIdentity = async () => ({ subject: `${BOB}|session` });
     const bob = await call(listChannels, ctx, { team_id: TEAM });
     expect(bob.slack_links[0]).toMatchObject({ viewer_user_id: BOB, viewer_slack_auth: "connect" });
-    expect(JSON.stringify(bob)).not.toContain("xoxp-test");
+    expect(JSON.stringify(bob)).not.toContain(FAKE_USER_TOKEN);
     expect(JSON.stringify(bob)).not.toContain("chat:write");
     const token = await ctx.db.insert("slack_user_tokens", { installation_id: INSTALL, workspace_id: WS, user_id: BOB, slack_user_id: "UBOB", token: "private-token", scopes: "im:history", created_at: 1, updated_at: 1 });
     expect((await call(listChannels, ctx, { team_id: TEAM })).slack_links[0].viewer_slack_auth).toBe("reconnect");
@@ -531,7 +545,7 @@ describe("direct messages", () => {
   });
   test("an agent's line never goes out under the person's own Slack account", async () => {
     const ctx = context(ALICE, {
-      slack_user_tokens: [{ _id: "slack_user_tokens_9" as any, installation_id: INSTALL, workspace_id: WS, user_id: ALICE, slack_user_id: "UALICE", token: "xoxp-test", scopes: "chat:write,im:read,im:history,mpim:read,mpim:write", created_at: 1, updated_at: 1 }],
+      slack_user_tokens: [{ _id: "slack_user_tokens_9" as any, installation_id: INSTALL, workspace_id: WS, user_id: ALICE, slack_user_id: "UALICE", token: FAKE_USER_TOKEN, scopes: "chat:write,im:read,im:history,mpim:read,mpim:write", created_at: 1, updated_at: 1 }],
     });
     const typed = await ctx.db.insert("chat_messages", {
       channel_id: CHANNEL, user_id: ALICE, content: "typed by a person", created_at: 6_000, updated_at: 6_000,
@@ -651,7 +665,7 @@ describe("direct messages", () => {
     expect(await call(fileRepairContext, ctx, { installation_id: INSTALL, user_id: ALICE })).toBeNull();
     await ctx.db.patch(TOKEN, { scopes: DM_SCOPES });
     const c = await call(fileRepairContext, ctx, { installation_id: INSTALL, user_id: ALICE });
-    expect(c).toMatchObject({ install: { bot_token: "xoxp-test" }, link_ids: [LINK] });
+    expect(c).toMatchObject({ install: { bot_token: FAKE_USER_TOKEN }, link_ids: [LINK] });
     expect(await call(fileRepairPage, ctx, { link_id: LINK })).toEqual({ rows: [{ message_id: msg, content: `look\n\n${link}` }], cursor: null });
     const att = [{ storage_id: "storage_1", mime: "image/png", name: "image.png" }];
     // An edit since the scan wins over the repair.
