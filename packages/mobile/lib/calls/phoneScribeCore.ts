@@ -8,6 +8,8 @@ import { decidePhoneScribe } from "./phoneScribeRule";
 
 export type PhoneCallView = {
   phase: "idle" | "connecting" | "connected" | "error";
+  /** Connected, with LiveKit getting the media back after a drop. */
+  reconnecting?: boolean;
   roomKey: string | null;
   muted: boolean;
   participants: Array<{ identity: string; name: string; phone: boolean; isLocal: boolean }>;
@@ -145,7 +147,7 @@ export function createPhoneScribe(d: PhoneScribeDeps) {
       roomKey,
       // Reconnecting holds whatever is running (decideAutoScribe holds while
       // not connected), so a network blip neither ends the run nor starts one.
-      connected: call.phase === "connected",
+      connected: call.phase === "connected" && !call.reconnecting,
       // The phone has no walkie: every seat it holds was taken on purpose.
       deliberate: true,
       transcribeOff: !!flags?.transcribe_off,
