@@ -146,6 +146,10 @@ export function LimitParkCard({
   } else if (device.ask_first) {
     nextIcon = <Zap className="h-3 w-3 shrink-0 text-sol-text-muted" />;
     next = "Asks before changing accounts; nothing has been proposed yet.";
+  } else if (device.auto_switch && !best) {
+    // No account shows room (the exhaustion stamp may not be written yet:
+    // changing the recovery mode clears it), so there is no move to promise.
+    next = "No account has room — auto-switch resumes this session when the window resets.";
   } else if (device.auto_switch) {
     nextIcon = <Zap className="h-3 w-3 shrink-0 text-sol-cyan" />;
     next = "Auto-switch is on — moving this session to an account with room, nothing to do.";
