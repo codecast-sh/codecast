@@ -5,6 +5,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { isRefusalProse } from "./idleSummary";
 import { isHostedAgentType, isToolResultCarrier, parseWorkflowHarnessFrame } from "@codecast/shared/contracts";
+import { withoutNewSessionPreamble } from "@codecast/shared/contracts/priorityNewSession";
 import { callModel, CHEAP_MODEL, type SurfaceRequest } from "./lib/anthropic";
 import { earlierTitlesAfter } from "./searchCore";
 import { redactSecrets } from "./redact";
@@ -486,8 +487,9 @@ export function selectTitleInput(
   const llmTitled = !conversation.title_is_custom && !!conversation.subtitle;
 
   // A workflow subagent's task opens with a header of harness boilerplate
-  // longer than the excerpt the model sees; read past it to the task.
-  const text = (m: TitleRow) => ({ role: m.role, content: parseWorkflowHarnessFrame(m.content)?.body ?? m.content });
+  // longer than the excerpt the model sees, and a priority's New session with
+  // a preamble that says nothing about the work; read past both to the task.
+  const text = (m: TitleRow) => ({ role: m.role, content: withoutNewSessionPreamble(parseWorkflowHarnessFrame(m.content)?.body ?? m.content ?? "") });
   return {
     spine: spine.map(text),
     recent: recent.map(text),
@@ -495,6 +497,21 @@ export function selectTitleInput(
     messageCount: conversation.message_count ?? 0,
     ...(isHostedAgentType(conversation.agent_type) ? { hosted: true } : {}),
   };
+}
+
+/** The opening of a session that has not started: a worker's brief held for
+ *  its subagent slot, then the first messages held for its start. */
+async function heldOpening(ctx: { db: any }, conversation: Doc<"conversations">): Promise<TitleRow[]> {
+  const rows: TitleRow[] = [];
+  const brief = conversation.subagent_queued_start?.prompt;
+  if (typeof brief === "string" && brief.trim()) rows.push({ _id: `${conversation._id}:brief`, role: "user", content: brief, timestamp: conversation._creationTime });
+  const held = await ctx.db
+    .query("pending_messages")
+    .withIndex("by_conversation_created", (q: any) => q.eq("conversation_id", conversation._id))
+    .order("asc")
+    .take(5);
+  for (const m of held) if (m.content?.trim() && m.status !== "cancelled") rows.push({ _id: String(m._id), role: "user", content: m.content, timestamp: m.created_at });
+  return rows;
 }
 
 export const getConversationForTitle = internalQuery({
@@ -526,7 +543,7 @@ export const getConversationForTitle = internalQuery({
     const firstPrompts = await userPrompts("asc").take(SPINE_END_FETCH);
     const lastPrompts = await userPrompts("desc").take(SPINE_END_FETCH);
 
-    const spineRows: Doc<"messages">[] = [...firstPrompts, ...lastPrompts];
+    const spineRows: TitleRow[] = [...firstPrompts, ...lastPrompts];
     const lo = firstPrompts[0]?.timestamp;
     const hi = lastPrompts[0]?.timestamp;
     if (lo !== undefined && hi !== undefined) {
@@ -559,6 +576,10 @@ export const getConversationForTitle = internalQuery({
       )
       .order("desc")
       .take(20);
+
+    // A session still waiting to start has no transcript: read the words it
+    // will start with (lib/provisionalTitle titleWaitingSession).
+    if (latest.length === 0) spineRows.push(...(await heldOpening(ctx, conversation)));
 
     return selectTitleInput({ spine: spineRows, latest }, conversation);
   },
