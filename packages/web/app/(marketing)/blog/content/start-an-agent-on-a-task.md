@@ -8,7 +8,10 @@ Open a task and the button sits at the right end of the header, beside the menu 
 
 The same button is on the hover card a task reference shows wherever it appears, such as an agent's reply. So when a session ends by listing what it filed, you can hover each one and start it without leaving the conversation.
 
-![The hover card of a task reference in Codecast, with the task's title and status above a band holding a Start button and Open task](/blog/start-an-agent-on-a-task/hover-card.png#narrow "The hover card for the same task, opened from a progress note in one of our own sessions that names it. With no session on the task yet, the band holds only Start and Open task.")
+```cards 380
+![The hover card of a task reference in Codecast, with the task's title and status above a band holding a Start button and Open task](/blog/start-an-agent-on-a-task/hover-card.png)
+The hover card for the same task, opened from a progress note in one of our own sessions that names it. With no session on the task yet, the band holds only Start and Open task.
+```
 
 ## What one press does
 
@@ -26,7 +29,7 @@ The button reads the sessions already linked to the task and picks one of three 
 - **Resume** when the last session on the task is yours, has finished, and got as far as running an agent. Resume wakes that session with its own agent and its whole history, which is usually what you want for a task that came back: the session already read the code.
 - **No button** while a session is still working the task. Its chip shows in the card's band instead, so nobody starts a second agent beside one that is running. Done and dropped tasks have no button either.
 
-Two details decide those cases. A session that only filed the task does not count as working it, so a follow-up stays startable after the session that wrote it goes quiet; it counts once it binds the task or moves it to in progress or in review. And a session that has been marked active for more than 30 days without a change is treated as one that never closed, not one at work, so an old task with a long-dead session offers **Start** again.
+Two details decide those cases. A session that only filed the task does not count as working it, so a follow-up stays startable after the session that wrote it goes quiet; it counts once it binds the task or moves it to in progress or in review. And a session that has been marked active for more than 30 days without a change is treated as one that never closed, not one at work, so it stops holding the task: the button comes back as **Start**, or **Resume** when that session is yours.
 
 ## Why it is one click
 
