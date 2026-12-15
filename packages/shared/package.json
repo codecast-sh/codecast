@@ -71,6 +71,7 @@
     "./contracts/authorityEvents": "./contracts/authorityEvents.ts",
     "./contracts/modelOptions": "./contracts/modelOptions.ts",
     "./contracts/claudeProfileLook": "./contracts/claudeProfileLook.ts",
+    "./contracts/claudeProfileSession": "./contracts/claudeProfileSession.ts",
     "./contracts/ingest": "./contracts/ingest.ts",
     "./contracts/metricMonitor": "./contracts/metricMonitor.ts",
     "./contracts/volumeWatch": "./contracts/volumeWatch.ts",

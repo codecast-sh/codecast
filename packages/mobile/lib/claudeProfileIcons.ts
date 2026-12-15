@@ -1,10 +1,11 @@
 // The phone's glyph for each Claude provider profile icon key (shared
 // contracts/claudeProfileLook): FontAwesome names for the generic ones. The two
-// agent marks are drawn by AgentGlyph, not named here. Kept free of React
+// agent marks are drawn by AgentGlyph and Kimi's monogram from its shared path
+// (ClaudeProfileMark), so none of them is named here. Kept free of React
 // Native so the mapping is testable.
 import type { ClaudeProfileIcon } from '@codecast/shared/contracts/claudeProfileLook';
 
-export type GenericProfileIcon = Exclude<ClaudeProfileIcon, 'claude' | 'opencode'>;
+export type GenericProfileIcon = Exclude<ClaudeProfileIcon, 'claude' | 'opencode' | 'kimi'>;
 
 export const PROFILE_FA_ICONS: Record<GenericProfileIcon, string> = {
   plug: 'plug', cloud: 'cloud', server: 'server', globe: 'globe', zap: 'bolt', star: 'star', flame: 'fire', cpu: 'microchip',
