@@ -134,7 +134,7 @@ export async function recentConversationCommands(ctx: DbCtx, userId: Id<"users">
  */
 export async function enqueueResumeSession(
   ctx: DbCtx,
-  conv: Pick<Doc<"conversations">, "_id" | "user_id" | "session_id" | "project_path" | "git_root" | "agent_type" | "owner_device_id" | "register_only"> & { claude_profile?: string | null; claude_profile_model?: string | null },
+  conv: Doc<"conversations">,
 ): Promise<{ deduplicated: boolean; command_id?: Id<"daemon_commands"> }> {
   if (conv.register_only) throw new Error("codecast does not resume a registered session");
   // Throws for a hosted conversation: no daemon resumes it.

@@ -357,7 +357,7 @@ export async function stampLaunchModel(
  * untargeted, every daemon of the user's fetched it and had to decline via
  * the owner guard.
  */
-export async function enqueueTargetedResume(ctx: { db: any }, userId: Id<"users">, conv: any, deviceId: string, projectPath: string | undefined): Promise<string> {
+export async function enqueueTargetedResume(ctx: { db: any }, userId: Id<"users">, conv: Doc<"conversations">, deviceId: string, projectPath: string | undefined): Promise<string> {
   return await ctx.db.insert("daemon_commands", {
     user_id: userId,
     command: "resume_session" as const,
