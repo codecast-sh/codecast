@@ -491,6 +491,15 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
     expect(viewOptionsSheet({ ...DEFAULT, showCompleted: false }, () => {}).map((i) => i.label)).toEqual(['One line per priority', 'Show completed']);
   });
 
+  it('View options ends in Pin to bottom bar, checked while the list holds the slot', () => {
+    const DEFAULT = { compact: false, showCompleted: false, completedOpen: false, recentOpen: true };
+    let toggled = 0;
+    const last = (on: boolean) => viewOptionsSheet(DEFAULT, () => {}, undefined, { on, onToggle: () => toggled++ }).at(-1)!;
+    expect([last(false).label, !!last(false).selected, !!last(true).selected]).toEqual(['Pin to bottom bar', false, true]);
+    last(true).onPress();
+    expect(toggled).toBe(1);
+  });
+
   it('Sort offers the five sorts, the current one checked, and a press on it changes nothing', () => {
     const chosen: string[] = [];
     const items = sortSheet('recent', (x) => chosen.push(x));

@@ -323,9 +323,10 @@ function newProjectFor(s: { drafts: Record<string, any>; pendingMessages: Record
   return { title: promptTitle(text) || "New project", client_key: newProjectKeyOf(stubId), ...(description ? { description } : {}), ...(team ? { team_id: team } : {}) };
 }
 
+// The title the server stores at create (convex lib/provisionalTitle), so the
+// stub and the row that supersedes it carry one name.
 function stubTitle(agentType: string, firstMessage?: string): string {
-  if (!isHostedAgentType(agentType)) return "New session";
-  return promptTitle(firstMessage) || "New conversation";
+  return promptTitle(firstMessage) || (isHostedAgentType(agentType) ? "New conversation" : "New session");
 }
 import { defaultAgentType } from "../lib/defaultAgent";
 import { retryHostedStart } from "../lib/startHostedConversation";
@@ -369,7 +370,8 @@ import type { AgentChainSpec, AgentDefinitionSpec } from "@codecast/shared/contr
 import type { PendingComment } from "../lib/quoteFormat";
 import { isRecordedQuote, mirrorQuoteBatch, type QuoteDraftWire } from "../lib/quoteDraftWire";
 import type { Comment as CommentRow } from "../lib/commentThread";
-import { pushInboxViewHistory, isApplyingViewHistory, sameInboxView, type InboxViewSnapshot } from "../lib/inboxViewHistory";
+import { pushInboxViewHistory, sameInboxView, type InboxViewSnapshot } from "../lib/inboxViewHistory";
+import { recordVisitInDraft, type RecentVisit } from "./recentVisitsList";
 import { sessionFocusKind, type SessionFocusKind } from "../lib/inboxRouting";
 // Team chat lives in its own slice: four delta-synced collections plus the
 // optimistic writers over them. Spread into the config below, and its state
@@ -7027,7 +7029,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // `resumeStubId` picks an existing never-created stub (a kept compose draft)
   // back up instead of seeding a new one; its row already carries the project,
   // agent and draft.
-  beginOptimisticSession: (opts: { agentType: string; projectPath?: string; gitRoot?: string; reuse?: boolean; deferCreate?: boolean; landing?: boolean; resumeStubId?: string; create: (stubId: string) => Promise<string> }) => { stubId: string; ready: Promise<string>; materialize: () => Promise<string> };
+  beginOptimisticSession: (opts: { agentType: string; projectPath?: string; gitRoot?: string; reuse?: boolean; deferCreate?: boolean; landing?: boolean; resumeStubId?: string; background?: boolean; create: (stubId: string) => Promise<string> }) => { stubId: string; ready: Promise<string>; materialize: () => Promise<string> };
   // Ghost removal: hard-drop cached session rows nothing will re-deliver
   // (orphaned optimistic stubs). Plants the exclude pending entries that
   // authorize the IDB row delete and block re-adds.
@@ -8249,37 +8251,6 @@ function recordSessionView(draft: any, id: string, prevId?: string | null) {
   // fallback for sessions that later leave the store — display resolves live.
   const title = draft.sessions[id]?.title ?? draft.conversations[id]?.title;
   recordVisitInDraft(draft, { kind: "session", key: id, label: title || undefined });
-}
-
-// One ordered list behind every "recently visited" surface, whose head is the
-// place on screen (marked current; Ctrl+Tab starts below it). Entries hold ids
-// + a label snapshot; display text resolves live at render (lib/recentVisits).
-//   kind "session" — key is the conversation id
-//   kind "view"    — key "label:<bucketId>" or "project:<name>" (chip filters)
-//   kind "page"    — key "page:<path>" (in-shell tab navigation)
-export type RecentVisit = {
-  kind: "session" | "view" | "page";
-  key: string;
-  ts: number;
-  label?: string;
-  path?: string;
-};
-
-const RECENT_VISITS_CAP = 30;
-
-function recordVisitInDraft(draft: any, visit: Omit<RecentVisit, "ts">, opts?: { belowCurrent?: boolean }) {
-  // History traversal re-applies view filters through the same setters that
-  // record visits — replaying the past must not rewrite the recents order.
-  if (isApplyingViewHistory()) return;
-  const list: RecentVisit[] = draft.recentVisits ?? [];
-  // A page is one place whatever its query says (a search's terms, a
-  // canonicalized deep link): the newest spelling replaces the older.
-  const pageOf = (v: Omit<RecentVisit, "ts">) => (v.kind === "page" ? (v.path ?? v.key.slice(5)).split(/[?#]/)[0] : null);
-  const page = pageOf(visit);
-  const next = list.filter((v) => v.key !== visit.key && (page === null || pageOf(v) !== page));
-  next.splice(opts?.belowCurrent && next.length ? 1 : 0, 0, { ...visit, ts: Date.now() }); // belowCurrent: not on screen yet (a session started unopened)
-  if (next.length > RECENT_VISITS_CAP) next.length = RECENT_VISITS_CAP;
-  draft.recentVisits = next;
 }
 
 // The store's current view settings as a history snapshot (lib/inboxViewHistory).
@@ -13128,7 +13099,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // for normal sessions, the createQuickSession mutation when isolated/worktree
   // options are needed). The stub uses the same Math.random id scheme as
   // createSession — never 32 chars, so isConvexId() correctly treats it as local.
-  beginOptimisticSession: (opts: { agentType: string; projectPath?: string; gitRoot?: string; reuse?: boolean; deferCreate?: boolean; landing?: boolean; resumeStubId?: string; create: (stubId: string) => Promise<string> }) => {
+  beginOptimisticSession: (opts: { agentType: string; projectPath?: string; gitRoot?: string; reuse?: boolean; deferCreate?: boolean; landing?: boolean; resumeStubId?: string; background?: boolean; create: (stubId: string) => Promise<string> }) => {
     const store = get();
     // Only an INCLUDE label chip files new sessions — excluding a label means
     // "hide it", never "file new work there".
@@ -13217,6 +13188,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
         }
         return convexId;
       });
+      // A person's start joins recents now, opened or not, under the place on screen (the rekey carries it to
+      // the real id); a background one (a Scribe working out of sight) does not take that first Ctrl+Tab stop.
+      if (!opts.background) store.recordRecentVisit({ kind: "session", key: stubId }, { belowCurrent: true });
       store.trackSessionCreate(stubId, ready);
       // Callers attach their own handling; swallow here so an unobserved create
       // failure doesn't surface as an unhandled rejection.
