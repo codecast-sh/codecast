@@ -438,7 +438,7 @@ describe("every daemon launch site goes through the profile", () => {
     const resolve = start.indexOf("claudeProfileLaunchFor(syncServiceRef, conversationId, requestedClaudeProfile(parsed))");
     expect(resolve).toBeGreaterThan(0);
     expect(resolve).toBeLessThan(start.indexOf("teardownConversationBackendsLive(conversationId"));
-    expect(start).toContain("claudeProfile ?? launchAccountPrefix(requestedAccount, log)");
+    expect(start).toContain("claudeProfile ?? launchAccountPrefix(requestedAccount, log, {");
     expect(start).toContain("claudeProfile: claudeProfile ?? undefined,");
   });
 

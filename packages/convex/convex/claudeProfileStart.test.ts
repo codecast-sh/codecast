@@ -143,7 +143,7 @@ describe("a start under a Claude provider profile", () => {
     const { authed, create } = await setup();
     const id = await create({ claude_profile: "claude-go" });
     expect(await authed.mutation(api.accountSwitch.pinForResume, { conversation_id: id as any, device_id: "laptop", api_token: TOKEN }))
-      .toEqual({ cc_account: null });
+      .toEqual({ cc_account: null, cc_account_auto: false });
   });
 
   test("only the owner's own fork keeps the profile", async () => {
