@@ -83,6 +83,41 @@ describe("setClaudeProfileLook", () => {
   });
 });
 
+describe("looks for profiles the machine no longer reports", () => {
+  const report = (t: any, profiles: Array<{ id: string; models: any[] }>) => t.run(async (ctx: any) => {
+    const d = (await ctx.db.query("devices").first())!;
+    await ctx.db.patch(d._id, { claude_profiles: { hash: "next", collected_at: 9, can_launch: true, profiles } });
+  });
+
+  test("are dropped on the next change, so they never crowd out a new look", async () => {
+    const { t, set, looks, mine } = await setup();
+    await set(mine, { name: "Work" }, "work");
+    await set(mine, { name: "Go" }, "claude-go");
+    await report(t, PROFILES.slice(0, 1));
+    await set(mine, { color: "blue" }, "claude-go");
+    expect(await looks()).toEqual({ "claude-go": { name: "Go", color: "blue" } });
+  });
+
+  test("do not count toward the cap of 16", async () => {
+    const { t, set, looks, mine } = await setup();
+    await t.run(async (ctx) => {
+      const d = (await ctx.db.query("devices").first())!;
+      const stale = Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`old-${i}`, { name: `Old ${i}` }]));
+      await ctx.db.patch(d._id, { claude_profile_looks: stale });
+    });
+    await set(mine, { name: "Fresh" });
+    expect(await looks()).toEqual({ "claude-go": { name: "Fresh" } });
+  });
+
+  test("a profile id that names an Object property is not taken for a stored look", async () => {
+    const { t, set, looks, mine } = await setup();
+    await expect(set(mine, { name: "Ghost" }, "constructor")).rejects.toThrow("no Claude provider profile");
+    await report(t, [{ id: "constructor", models: [] }]);
+    await set(mine, { name: "Ctor" }, "constructor");
+    expect(await looks()).toEqual({ constructor: { name: "Ctor" } });
+  });
+});
+
 describe("the look contract", () => {
   test("defaults derive from the profile id", () => {
     expect(resolveClaudeProfileLook("claude-go")).toEqual({ id: "claude-go", name: "claude-go", icon: "plug", color: null });

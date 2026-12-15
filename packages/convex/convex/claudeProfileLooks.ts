@@ -12,8 +12,9 @@ import { ownDevice } from "./devices";
 
 /** Applies one change to the look of profile `profileId` on the caller's own
  *  device. The id is validated against the contract's charset, and an entry
- *  is kept only for an id the machine reported or already holds a look for,
- *  so the record can't grow past the profiles a machine can have. Throws on an
+ *  is kept only for an id the machine reports, and every entry for a profile it
+ *  no longer reports is dropped on the way, so the record can't grow past the
+ *  profiles a machine has. Throws on an
  *  unknown device, a bad id, an unknown icon or color. A look that ends up
  *  empty removes its entry. */
 export async function performSetClaudeProfileLook(
@@ -26,10 +27,13 @@ export async function performSetClaudeProfileLook(
   const device = await ownDevice(ctx, userId, deviceId);
   if (!device) throw new Error("Unknown device");
   if (typeof profileId !== "string" || !isClaudeProviderProfileId(profileId)) throw new Error("Unknown Claude provider profile");
-  const reported = device.claude_profiles?.profiles.some((p: { id: string }) => p.id === profileId);
-  const looks: Record<string, unknown> = { ...(device.claude_profile_looks ?? {}) };
-  if (!reported && !(profileId in looks)) throw new Error(`This machine has no Claude provider profile "${profileId}"`);
-  const next = applyClaudeProfileLookChange(looks[profileId] as any, {
+  const reportedIds = new Set<string>((device.claude_profiles?.profiles ?? []).map((p: { id: string }) => p.id));
+  if (!reportedIds.has(profileId)) throw new Error(`This machine has no Claude provider profile "${profileId}"`);
+  // A look for a profile the machine stopped reporting is dead weight the
+  // settings list can't show, so it goes before this change and the cap count.
+  const looks: Record<string, unknown> = {};
+  for (const [id, look] of Object.entries(device.claude_profile_looks ?? {})) if (reportedIds.has(id)) looks[id] = look;
+  const next = applyClaudeProfileLookChange(Object.hasOwn(looks, profileId) ? (looks[profileId] as any) : undefined, {
     name: change?.name,
     icon: change?.icon,
     color: change?.color,
