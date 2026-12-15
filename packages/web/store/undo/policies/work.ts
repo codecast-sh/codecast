@@ -569,26 +569,18 @@ export const WORK_UNDO_POLICY: UndoPolicy = {
       },
     },
   },
-  // A decision's park is the viewer's own: undo sets back the time, thing and note it replaced, or brings it back.
-  // A field the press left as it was held the value the press wrote.
+  // A decision's park is the viewer's own: undo puts back the time, thing and note the row held before the press,
+  // read whole from the state before it. The note always rides along ("" clears it), so undoing a first park takes
+  // its note away too, and undoing a re-park keeps the earlier note.
   snoozeDecision: {
     spec: {
       label: (ctx) => (ctx.args[1] || (ctx.args[2] as any)?.on ? "Parked a decision" : "Brought back a decision"),
-      inverse: (ctx) => {
-        const cells = cellsOf(ctx, "sessionDecisions");
-        const [, until, park] = ctx.args as [string, number | null, { on?: unknown } | undefined];
-        return rowIds(cells).map((id) => {
-          const before = (field: string, after: unknown) => {
-            const c = cells.find((x) => x.id === id && x.field === field);
-            return c ? c.before : after;
-          };
-          const u = before("snoozed_until", until);
-          const on = before("parked_on", park?.on ?? null);
-          const note = before("park_note", null);
-          const back = { ...(on ? { on } : {}), ...(typeof note === "string" && note ? { note } : {}) };
-          return call("snoozeDecision", id, typeof u === "number" ? u : null, ...(on ? [back] : []));
-        });
-      },
+      inverse: (ctx) =>
+        rowIds(cellsOf(ctx, "sessionDecisions")).map((id) => {
+          const row = ctx.before?.sessionDecisions?.[id] ?? {};
+          const until = typeof row.snoozed_until === "number" ? row.snoozed_until : null;
+          return call("snoozeDecision", id, until, { note: typeof row.park_note === "string" ? row.park_note : "", ...(row.parked_on ? { on: row.parked_on } : {}) });
+        }),
     },
   },
   editProjectUpdate: {

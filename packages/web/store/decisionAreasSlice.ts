@@ -43,7 +43,8 @@ export function createDecisionAreasSlice(): DecisionAreasSliceActions {
       const on = park?.on ?? null;
       row.snoozed_until = timed ? until : null;
       row.parked_on = on;
-      if (timed || on) row.park_note = cleanParkNote(park?.note) ?? null;
+      // A park writes its note; bringing it back keeps the note unless it names one ("" clears it: an undo).
+      if (timed || on || (park && "note" in park)) row.park_note = cleanParkNote(park?.note) ?? null;
       row.in_queue = !timed && !on;
       const detail = this.decisionDetails[decisionId];
       if (detail) detail.decision = { ...row };

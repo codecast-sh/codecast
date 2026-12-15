@@ -19,7 +19,8 @@ import { mutation, query, internalMutation } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
-import { canAccessConversation, canAccessTask, computeWorkspaceKey } from "./lib/access";
+import { canAccessConversation, canAccessPlan, canAccessTask, computeWorkspaceKey } from "./lib/access";
+import type { ParkedOn } from "@codecast/shared/contracts/decisionPark";
 import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { withDecisionFacts } from "./lib/decisionRowFacts";
 import { decisionTeamOf } from "./lib/decisionTeam";
@@ -1791,14 +1792,14 @@ export async function listForSessionCore(
     // Parked ones too, marked with their park, so an agent sees why they wait instead of asking again.
     for (const r of await listForUserCore(ctx, auth.userId, Date.now(), true)) if (r.status === "pending" && !isPriorityCard(r) && !(await askerEnded(ctx, auth.userId, r, ended))) rows.push(r);
     rows.sort((a, b) => a.created_at - b.created_at);
-    return { decisions: await withParks(ctx, rows, (r) => cliRowShape(r, own(r))) };
+    return { decisions: await withParks(ctx, auth.userId, rows, (r) => cliRowShape(r, own(r))) };
   }
   if (args.stack) {
     const bound = await resolveDecisionBindings(ctx, auth.userId, { stack: args.stack });
     if ("error" in bound) return bound;
     const stack = bound.stack!;
     rows = (await Promise.all(stack.decision_ids.map((id) => ctx.db.get(id)))).filter(Boolean) as DecisionRow[];
-    return { decisions: await withParks(ctx, rows, (r) => cliRowShape(r, own(r))) };
+    return { decisions: await withParks(ctx, auth.userId, rows, (r) => cliRowShape(r, own(r))) };
   }
   if (args.task) {
     const bound = await resolveDecisionBindings(ctx, auth.userId, { task: args.task });
@@ -1824,15 +1825,29 @@ export async function listForSessionCore(
   }
   rows.sort((a, b) => b.created_at - a.created_at);
   // A priority card only sits in the session: it is not the session's question.
-  return { decisions: await withParks(ctx, rows.filter((r) => !isPriorityCard(r)), (r) => cliRowShape(r, own(r))) };
+  return { decisions: await withParks(ctx, auth.userId, rows.filter((r) => !isPriorityCard(r)), (r) => cliRowShape(r, own(r))) };
 }
 
-/** Each row as the CLI shows it, an open one with the parks people put on it (`parks`, lib/decisionInbox decisionParks). */
-async function withParks<T extends object>(ctx: Ctx, rows: DecisionRow[], shape: (r: DecisionRow) => T): Promise<Array<T & { parks?: Awaited<ReturnType<typeof decisionParks>> }>> {
+/** Whether `readerId` may read the thing a park waits on. A park is checked against its parker only, so another reader
+ *  of the decision sees what it waits on only when that task, plan or decision is theirs to read too. */
+async function parkTargetReadable(ctx: Ctx, readerId: Id<"users">, on: ParkedOn): Promise<boolean> {
+  const table = on.kind === "task" ? "tasks" : on.kind === "plan" ? "plans" : "session_decisions";
+  const id = ctx.db.normalizeId(table, on.id);
+  const row: any = id ? await ctx.db.get(id) : null;
+  if (!row) return false;
+  if (on.kind === "task") return canAccessTask(ctx as any, readerId, row);
+  if (on.kind === "plan") return canAccessPlan(ctx as any, readerId, row);
+  return userMayRead(ctx, readerId, row);
+}
+
+/** Each row as the CLI shows it, an open one with the parks people put on it (`parks`, lib/decisionInbox decisionParks):
+ *  who parked it and why, and what it waits on only when the reader may read that thing. */
+async function withParks<T extends object>(ctx: Ctx, readerId: Id<"users">, rows: DecisionRow[], shape: (r: DecisionRow) => T): Promise<Array<T & { parks?: Awaited<ReturnType<typeof decisionParks>> }>> {
   const now = Date.now();
   const out = [];
   for (const r of rows) {
     const parks = r.status === "pending" ? await decisionParks(ctx, r._id, now) : [];
+    for (const p of parks) if (p.on && !(await parkTargetReadable(ctx, readerId, p.on))) delete p.on;
     out.push(parks.length ? { ...shape(r), parks } : shape(r));
   }
   return out;
@@ -2151,7 +2166,7 @@ export const showForCli = query({
     // Only the card's own person may withdraw it (ownedDecision), so the CLI offers that only to them.
     const yours = String(row.user_id) === String(auth.userId);
     // Its person also gets what its readers wrote and the presenter's answer to them (readDetail).
-    const [shaped] = await withParks(ctx, [row], (r) => cliRowShape(r));
+    const [shaped] = await withParks(ctx, auth.userId, [row], (r) => cliRowShape(r));
     return { decision: { ...shaped, context_md: row.context_md, asked_in, yours, ...readDetail(row, yours) }, ...(await decisionContext(ctx, row, auth.userId)) };
   },
 });

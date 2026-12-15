@@ -54,3 +54,26 @@ describe("parking a decision", () => {
     expect(s().sessionDecisions[D1]).toMatchObject({ in_queue: true, snoozed_until: null, parked_on: null, park_note: "after the board call" });
   });
 });
+
+describe("undoing a park", () => {
+  const { WORK_UNDO_POLICY } = require("../undo/policies/work") as typeof import("../undo/policies/work");
+  const inverse = (WORK_UNDO_POLICY.snoozeDecision as any).spec.inverse;
+  // Park with the store action, then replay the inverse the undo stack would send, against the state before the press.
+  const parkThenUndo = (until: number | null, park: object) => {
+    const before = { sessionDecisions: { [D1]: { ...s().sessionDecisions[D1] } } };
+    s().snoozeDecision(D1, until, park);
+    const ctx = { action: "snoozeDecision", args: [D1, until, park], result: undefined, before, after: {}, changes: [{ store: "sessionDecisions", id: D1, field: "snoozed_until", kind: "protected" }] };
+    for (const step of inverse(ctx)) s()[step.action](...step.args);
+    return s().sessionDecisions[D1];
+  };
+
+  it("undoing a re-park restores the earlier time and note", () => {
+    const first = Date.now() + 86_400_000;
+    s().snoozeDecision(D1, first, { note: "after the board call" });
+    expect(parkThenUndo(null, { note: "after the experiment", on: TASK })).toMatchObject({ in_queue: false, snoozed_until: first, parked_on: null, park_note: "after the board call" });
+  });
+
+  it("undoing a first park brings it back with no note left behind", () => {
+    expect(parkThenUndo(null, { note: "after the experiment", on: TASK })).toMatchObject({ in_queue: true, snoozed_until: null, parked_on: null, park_note: null });
+  });
+});

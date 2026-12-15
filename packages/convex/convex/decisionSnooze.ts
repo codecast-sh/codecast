@@ -43,7 +43,7 @@ async function resolveParkOn(ctx: Ctx, userId: Id<"users">, decision: Doc<"sessi
 }
 
 /** Park (or, with no time and no thing, bring back) this person's open decision. A new park replaces the last one,
- *  note included; bringing it back keeps the note. */
+ *  note included; bringing it back keeps the note unless the request names one. */
 export async function snoozeCore(ctx: Ctx, userId: Id<"users">, decisionId: string, until: number | null, park: ParkRequest = {}): Promise<ParkResult | { error: string }> {
   const row = await findDecision(ctx, decisionId);
   if (!row) return { error: "Decision not found" };
@@ -58,8 +58,10 @@ export async function snoozeCore(ctx: Ctx, userId: Id<"users">, decisionId: stri
     on = got;
   }
   if (!timed && !on) {
-    await ctx.db.patch(queued._id, { snoozed_until: undefined, parked_on: undefined });
-    return { snoozed_until: null, parked_on: null, park_note: queued.park_note ?? null };
+    // Bringing it back keeps the note, unless the request names one ("" clears it: an undo of a first park).
+    const kept = park.note !== undefined ? cleanParkNote(park.note) : queued.park_note;
+    await ctx.db.patch(queued._id, { snoozed_until: undefined, parked_on: undefined, park_note: kept });
+    return { snoozed_until: null, parked_on: null, park_note: kept ?? null };
   }
   const note = cleanParkNote(park.note);
   await ctx.db.patch(queued._id, { snoozed_until: timed ? until! : undefined, parked_on: on ?? undefined, park_note: note });

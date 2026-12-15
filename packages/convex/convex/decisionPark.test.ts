@@ -13,6 +13,7 @@ setDefaultTimeout(60_000);
 
 const NOW = Date.now();
 const TOKEN = "decision-park-token";
+const BEA_TOKEN = "decision-park-bea-token";
 
 async function world() {
   const t = convexTest(schema, allModules);
@@ -21,13 +22,17 @@ async function world() {
     await ctx.db.insert("api_tokens", { user_id: ada, token_hash: await hashToken(TOKEN), name: "cli", created_at: NOW, last_used_at: NOW } as any);
     const acme = await ctx.db.insert("teams", { name: "Acme", created_at: NOW } as any);
     await ctx.db.insert("team_memberships", { user_id: ada, team_id: acme, role: "member", joined_at: 1 } as any);
+    // A teammate also asked the decisions, who cannot read Ada's private task.
+    const bea = await ctx.db.insert("users", { name: "Bea" } as any);
+    await ctx.db.insert("api_tokens", { user_id: bea, token_hash: await hashToken(BEA_TOKEN), name: "cli", created_at: NOW, last_used_at: NOW } as any);
+    await ctx.db.insert("team_memberships", { user_id: bea, team_id: acme, role: "member", joined_at: 1 } as any);
     const conv = await ctx.db.insert("conversations", {
       user_id: ada, team_id: acme, agent_type: "claude_code", session_id: "s1", short_id: "jx7park", title: "asking",
       started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active",
     } as any);
     const ask = async (short_id: string, question: string) => {
       const id = await ctx.db.insert("session_decisions", {
-        conversation_id: conv, session_id: "s1", user_id: ada, asked_user_ids: [ada], short_id, question,
+        conversation_id: conv, session_id: "s1", user_id: ada, asked_user_ids: [ada, bea], short_id, question,
         options: [{ label: "Yes" }, { label: "No" }], blocking: true, status: "pending", created_at: NOW,
       } as any);
       await ctx.db.insert("decision_inbox", { decision_id: id, user_id: ada, status: "pending", created_at: NOW } as any);
@@ -37,7 +42,8 @@ async function world() {
     const sd2 = await ask("sd-2", "Run the pricing experiment?");
     const task = await ctx.db.insert("tasks", { short_id: "ct-1", title: "Pricing experiment", status: "open", task_type: "task", priority: "medium", source: "human", user_id: ada, team_id: acme, workspace: `team:${acme}`, created_at: NOW, updated_at: NOW } as any);
     const plan = await ctx.db.insert("plans", { short_id: "pl-1", title: "Pricing rollout", status: "active", source: "human", user_id: ada, team_id: acme, workspace: `team:${acme}`, created_at: NOW, updated_at: NOW } as any);
-    return { ada, sd1, sd2, task, plan };
+    await ctx.db.insert("tasks", { short_id: "ct-2", title: "Ada's private pricing memo", status: "open", task_type: "task", priority: "medium", source: "human", user_id: ada, workspace: `user:${ada}`, created_at: NOW, updated_at: NOW } as any);
+    return { ada, bea, sd1, sd2, task, plan };
   });
   const as = t.withIdentity({ subject: `${ids.ada}|session` });
   const dispatch = (action: string, args: unknown[]) => as.mutation(api.dispatch.dispatch, { action, args });
@@ -103,5 +109,15 @@ describe("parking a decision", () => {
     expect(shown.decision.parks).toEqual([{ by: "Ada", on: expect.objectContaining({ kind: "task", ref: "ct-1" }), note: "after the experiment" }]);
     const listed: any = await t.mutation(api.sessionDecisions.listForSession, { api_token: TOKEN, mine: true });
     expect(listed.decisions.map((d: any) => [d.short_id, d.parks?.[0]?.note ?? null])).toEqual([["sd-1", "after the experiment"], ["sd-2", null]]);
+  });
+
+  test("a reader who cannot read the parked-on thing sees the park and its note, never the thing", async () => {
+    const { t, dispatch } = await world();
+    await dispatch("snoozeDecision", ["sd-1", null, { note: "after my memo", on: "ct-2" }]);
+    const mine: any = await t.query(api.sessionDecisions.showForCli, { api_token: TOKEN, decision_id: "sd-1" });
+    expect(mine.decision.parks[0].on).toEqual(expect.objectContaining({ ref: "ct-2", title: "Ada's private pricing memo" }));
+    const theirs: any = await t.query(api.sessionDecisions.showForCli, { api_token: BEA_TOKEN, decision_id: "sd-1" });
+    expect(theirs.decision.parks).toEqual([{ by: "Ada", note: "after my memo" }]);
+    expect(JSON.stringify(theirs)).not.toContain("private pricing memo");
   });
 });

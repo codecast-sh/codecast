@@ -724,7 +724,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // The web hands the picked thing whole (store snoozeDecision paints it); the server reads only its short id.
   snoozeDecision: async (ctx, userId, [decisionId, until, park]: [string, number | null, { note?: string; on?: string | { ref?: string } } | undefined]) => {
     const on = typeof park?.on === "string" ? park.on : park?.on?.ref;
-    const req: ParkRequest = { ...(park?.note ? { note: park.note } : {}), ...(on ? { on } : {}) };
+    const req: ParkRequest = { ...(park && "note" in park ? { note: park.note ?? "" } : {}), ...(on ? { on } : {}) };
     return refuseLoudly(await snoozeCore(ctx, userId, decisionId, until, req));
   },
   // A person takes a pass or an escalation back: the decision is routed as its session would route it now.
