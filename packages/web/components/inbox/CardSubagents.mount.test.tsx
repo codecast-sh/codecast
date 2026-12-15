@@ -132,3 +132,24 @@ test("no rows when the filter keeps nothing", () => {
   render(React.createElement(parts.CardSubagentRows, { rows: rowsOf([doneSub], NOW, "active"), activeSessionId: null, onOpen }));
   expect(document.getElementById("root")!.innerHTML).toBe("");
 });
+
+// ct-112106: the overflow line's leading "+" reads as show-more, so pressing it
+// must answer, and the sidebar must then list every folded subagent as a row
+// that opens it (the per-state counts reach only the newest in each state).
+test("pressing the overflow line's plus lists the folded subagents, each opening its own", () => {
+  render(React.createElement(parts.CardSubagentRows, { rows: rowsOf(fanOut, NOW, "all"), activeSessionId: null, onOpen }));
+  const overflow = document.querySelector<HTMLElement>("[data-sv-subagent-overflow]")!;
+  const walker = document.createTreeWalker(overflow, 4 /* NodeFilter.SHOW_TEXT */);
+  let plusText: Text | null = null;
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) if ((n as Text).data.trim().startsWith("+")) { plusText = n as Text; break; }
+  expect(plusText).not.toBeNull();
+  const plus = plusText!.parentElement!.closest<HTMLElement>("button, [role=button]");
+  expect(plus).not.toBeNull();
+  expect(plus!.closest("[aria-hidden=true]")).toBeNull();
+  click(plus!);
+  const titles = [...document.querySelectorAll<HTMLElement>("[data-sv-subagent-row]")].map((r) => r.textContent);
+  for (const s of fanOut) expect(titles).toContain(s.title as string);
+  const folded = [...document.querySelectorAll<HTMLElement>("[data-sv-subagent-row]")].find((r) => r.textContent === "Work 4")!;
+  click(folded);
+  expect(opened).toEqual(["Work 4"]);
+});
