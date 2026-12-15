@@ -36,21 +36,34 @@ export function usesRunTree(node: WorkflowNode, graph: WorkflowGraph): boolean {
   });
 }
 
-export type RunWorktreeRestore = "present" | "restored" | "no_branch";
+export type RunWorktreeRestore = "present" | "restored" | "no_branch" | "taken";
 
-/** A run's checkout, from the context it runs with, back before a station (runner.ts driveRun and runNodeLoop). */
-export async function restoreRunTree(cwd: string, context: Record<string, string>): Promise<void> {
+/**
+ * A run's checkout, from the context it runs with, back before a station (runner.ts driveRun and runNodeLoop). Returns
+ * why the run cannot go on when its branch is checked out in another worktree: a newer run of the change took the
+ * branch after this one ended (runBranch.ts claimRunBranch releases an ended run's tree), and this run was resumed
+ * after. That run carries the change now; this one stopping says so, where its station would fail "Workspace not
+ * found" (Union's ct-111141, resumed three minutes after ct-111239 took codecast/ma-listings). Null otherwise.
+ */
+export async function restoreRunTree(cwd: string, context: Record<string, string>): Promise<string | null> {
   const worktree = context["worktree"];
-  if (!worktree) return;
+  if (!worktree) return null;
   const branch = context["branch"] || `codecast/${worktree}`;
   try {
     // A change run's stations run no dev server of their own, so its tree takes no port (ct-101923).
     const { readFrozenChange } = await import("./flowChangeFile.js");
-    if (await restoreRunWorktree(cwd, worktree, branch, { noPorts: !!readFrozenChange(context["run_dir"]) }) === "restored") console.log(`${c.dim}Made worktree ${worktree} on ${branch}${c.reset}`);
+    const done = await restoreRunWorktree(cwd, worktree, branch, { noPorts: !!readFrozenChange(context["run_dir"]) });
+    if (done === "restored") console.log(`${c.dim}Made worktree ${worktree} on ${branch}${c.reset}`);
+    if (done === "taken") {
+      const { worktreeOf } = await import("../lineTrialBranch.js");
+      const holder = worktreeOf(cwd, branch);
+      return `this run's worktree ${worktree} is gone and its branch ${branch} is checked out in ${holder ? path.basename(holder) : "another worktree"}, where a newer run of this change took it after this one ended: that run carries the change, so this one cannot go on`;
+    }
   } catch (err) {
     // The station that needs it still fails with its own error; the run is not stopped here.
     console.error(`${c.yellow}Could not put worktree ${worktree} back on ${branch}: ${(err as Error).message}${c.reset}`);
   }
+  return null;
 }
 
 /** Put the run's worktree `name` back on `branch` when its directory is gone; `cwd` is the run's checkout. */
@@ -74,6 +87,9 @@ export async function restoreRunWorktree(cwd: string, name: string, branch: stri
   }
   // git refuses to check a branch out again while it still lists the removed directory as its worktree.
   git("worktree", "prune");
+  // A branch checked out in another worktree is another run's now (restoreRunTree): git would refuse it anyway.
+  const { worktreeOf } = await import("../lineTrialBranch.js");
+  if (worktreeOf(repoRoot, branch)) return "taken";
   // An explicit branch with no start point attaches to the branch as it stands and never takes a warm pool slot cut from main.
   const { acquireWorkspace } = await import("../workspace/lifecycle.js");
   await acquireWorkspace(repoRoot, name, { branch, skipPool: true, ...(opts.noPorts ? { noPorts: true } : {}) });
