@@ -427,6 +427,8 @@ function sleepingOf<T extends DormantTriggerRow>(input: SessionActivityInput<T>,
     case "blocker":
     case "wait":
       return { state: "sleeping", flavor: "waiting", on: input.waitTask ? { kind: "task", ref: input.waitTask } : null, since: null, wake, hibernated };
+    case "worker":
+      return { state: "sleeping", flavor: "waiting", on: null, since: null, wake, hibernated };
     case "unconfirmed":
     case "run_unreported":
       return { state: "sleeping", flavor: "unconfirmed", wake, hibernated };
