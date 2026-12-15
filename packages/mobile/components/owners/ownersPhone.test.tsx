@@ -29,7 +29,7 @@ mock.module('react-native-svg', () => ({
 }));
 mock.module('@/components/Themed', () => ({ Text: host('Text'), TextInput: host('TextInput') }));
 mock.module('@/components/org/RoleFace', () => ({ RoleFace: host('RoleFace') }));
-mock.module('@/components/AgentLogo', () => ({ AgentLogoSvg: host('AgentLogoSvg') }));
+mock.module('@/components/AgentLogo', () => ({ AgentLogoSvg: host('AgentLogoSvg'), AgentGlyph: host('AgentGlyph') }));
 mock.module('@/components/chat/ImageViewer', () => ({ ImageViewer: host('ImageViewer') }));
 mock.module('@/components/EntityPill', () => ({ EntityPill: host('EntityPill') }));
 mock.module('@/lib/gestureHandler', () => ({ gestureHandler: () => null }));

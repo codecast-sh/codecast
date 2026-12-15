@@ -24,6 +24,8 @@ import { copyToClipboard } from '@/lib/clipboard';
 import { useActiveTeamFeature } from '@/lib/teamFeatures';
 import { usePolicyRefusal } from '@codecast/web/lib/managedPolicy';
 import { AgentLogoSvg } from '@/components/AgentLogo';
+import { ProfileBadge } from '@/components/SessionAgentBadge';
+import { useSessionClaudeProfile } from '@/hooks/useSessionClaudeProfile';
 import { ConversationSkeleton } from '@/components/SkeletonLoader';
 import { MobileAgentSpeaker, MobileIdentityFace, MobileSessionIdentityLine, useSessionIdentityRow } from '@/components/identity';
 import { RoleFace } from '@/components/org/RoleFace';
@@ -3077,6 +3079,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
 
   // Off the conversation doc, which is a new object on every heartbeat.
   const childConversationMap = useShallowStable(conversation?.child_conversation_map);
+  // The Claude provider profile it runs under, with its look from the machine's roster (null: none).
+  const sessionProfile = useSessionClaudeProfile(conversation as any);
   const taskSubjectMap = useShallowStable(useMemo(() => {
     const createInputs: Record<string, string> = {};
     const idMap: Record<string, string> = {};
@@ -3897,7 +3901,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       { key: 'favorite', label: 'Favorite', icon: 'star', on: !!conversation?.is_favorite, onPress: handleToggleFavorite },
       ...(isRealConversation ? [{ key: 'tabpin', label: 'Pin to bottom bar', icon: 'map-pin' as const, on: tabPin === conversation!._id, onPress: () => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); updateClientUI({ mobile_tab_session: togglePinnedTab(tabPin, conversation!._id) }); } }] : []),
       ...(notify.me ? [{ key: 'notify', label: 'Notifications', icon: (notifyValue === 'Muted' ? 'bell-off' : 'bell') as 'bell', value: notifyValue, onPress: handleNotifyMenu }] : []),
-      ...(moveVerbs.includes('switch') ? [{ key: 'switch', label: 'Switch agent', icon: 'repeat' as const, value: conversation ? agentDisplayName(conversation.agent_type) : undefined, onPress: () => pickAgentFor('switch') }] : []),
+      ...(moveVerbs.includes('switch') ? [{ key: 'switch', label: 'Switch agent', icon: 'repeat' as const, value: conversation ? `${agentDisplayName(conversation.agent_type)}${sessionProfile ? `, via ${sessionProfile.name}` : ''}` : undefined, onPress: () => pickAgentFor('switch') }] : []),
       ...(moveVerbs.includes('fork') && isRealConversation ? [{ key: 'fork', label: 'Fork as…', icon: 'git-branch' as const, onPress: () => pickAgentFor('fork') }] : []),
     ],
     [
@@ -4480,7 +4484,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
             row={identityRow}
             size={22}
             style={styles.headerFace}
-            badge={conversation.agent_type ? <AgentLogoSvg agentType={conversation.agent_type} size={10} /> : undefined}
+            badge={conversation.agent_type ? (sessionProfile ? <ProfileBadge profile={sessionProfile} size={10} /> : <AgentLogoSvg agentType={conversation.agent_type} size={10} />) : undefined}
           />
           {/* Tap the title bar to go to the top of the conversation, as on
               any iOS nav bar (the status bar's tap lands on the newest
@@ -4567,6 +4571,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
                     sessionId={conversation.session_id}
                     agentType={conversation.agent_type}
                     model={conversation.model}
+                    profile={sessionProfile}
                     effort={conversation.effort}
                     messageCount={conversation.message_count}
                     canEdit={!!conversation.is_own}
