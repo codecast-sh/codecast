@@ -1,5 +1,5 @@
 import type { MentionItem } from "./mentionItem";
-import type { RecentVisit } from "../store/inboxStore";
+import type { RecentVisit } from "../store/recentVisitsList";
 import { DEFAULT_IDENTITY_PREFS, identityLine, type IdentityPrefs } from "./sessionIdentity";
 import { mentionContextPosition, type MentionContext } from "./mentionContext";
 
