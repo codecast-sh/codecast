@@ -32,7 +32,7 @@ import { applyHideTransition } from "./cleanup";
 import { classifyNamedWorkState } from "./conversations";
 import { noteWriteCause } from "./lifecycleEvents";
 import { isTeamOwnedConversation, recordViewerTriage, viewerTriageFor } from "./lib/viewerTriage";
-import { clearsOnPrEnd, parseClearOnPrMode, type ClearOnPrMode } from "@codecast/shared/contracts";
+import { clearsOnPrEnd, parseClearOnPrMode, type ClearOnPrMode } from "@codecast/shared/contracts/prClearSetting";
 
 /** Committed links one pull request judges at a time; a branch that many sessions pushed to is far under it. */
 const LINKS_MAX = 200;

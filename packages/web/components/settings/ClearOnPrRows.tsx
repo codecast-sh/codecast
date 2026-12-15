@@ -2,7 +2,7 @@
 // request ends (users.clear_sessions_on_pr, off until a person turns it on;
 // convex prSessionClear.ts). Two switches over one stored mode: the second,
 // a pull request closed without merging, only stands under the first.
-import { clearOnPrModeFor, clearOnPrSwitches } from "@codecast/shared/contracts";
+import { clearOnPrModeFor, clearOnPrSwitches } from "@codecast/shared/contracts/prClearSetting";
 import { useT } from "../../hooks/useI18n";
 import { useInboxStore } from "../../store/inboxStore";
 import { Switch } from "../ui/switch";

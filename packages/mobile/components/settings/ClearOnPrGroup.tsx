@@ -1,4 +1,4 @@
-import { clearOnPrModeFor, clearOnPrSwitches } from '@codecast/shared/contracts';
+import { clearOnPrModeFor, clearOnPrSwitches } from '@codecast/shared/contracts/prClearSetting';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { SettingsGroup, ToggleRow } from './SettingsUI';
 
