@@ -18,7 +18,7 @@ End your turn with one verdict:
 
   cast task verdict $task_id approve|changes|reject --note -
 
-The note is the review's record, for the implementer and for the station that presents the change afterwards: each unmet point as `<id>: <what fails, and where>`, with a principle id or a P-section, then the ids you checked and passed. You write findings only; whether a person is asked, and what they read, is the presenting station's to settle.
+The note is the review's record, for the implementer and whatever the flow does with the change after you: each unmet point as `<id>: <what fails, and where>`, with a principle id or a P-section, then the ids you checked and passed. You write findings only; whether a person is ever asked, and what they read, is settled after you, never by your note.
 
 State every finding that names a place in the code on its own line in the note, in this form, so it is recorded as a finding on the task and not only as prose:
 
@@ -26,4 +26,4 @@ State every finding that names a place in the code on its own line in the note, 
 
 severity is blocker, high, medium, low or nit. A finding the implementer already fixed in this round ends with `-> fixed`; one you do not hold against the branch ends with `-> rejected`. When the implementer asks to leave a finding for later and you accept that, the finding ends with `-> deferred owner=<@role or person> due=<date or 7d>`: a deferral is a promise, and a promise with nobody to keep it or no day to keep it by is refused, so an accepted deferral names both. A finding line with none of these endings is one you hold, and an approve holds none. A finding about security or about losing data is never deferred: it is fixed in this round or the verdict is changes. Prose around the finding lines stays as it is.
 
-approve sends the branch and your note on to the presenting station; changes sends them back to the implementer, who fixes what you hold and comes back to you; reject ends the run with your note on the problem, which stays open.
+approve sends the branch and your note on to the flow's next station; changes sends them back to the implementer, who fixes what you hold and comes back to you; reject ends the run with your note on the problem, which stays open.
