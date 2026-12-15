@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { levelCheckout } from "./level.js";
+import { indexOffTarget, levelCheckout, treeDiff } from "./level.js";
 import { isAncestor, replayOnto } from "./replay.js";
 
 const dirs: string[] = [];
@@ -308,7 +308,7 @@ describe("a checkout diverged only by commits upstream already holds", () => {
   });
 });
 
-describe("a level that moves the branch last (--ref-last, the personal Ship's Land)", () => {
+describe("a level moves the branch last", () => {
   test("cut off midway, it leaves HEAD where it was, and run again it finishes, keeping every edit", async () => {
     const { shared, upstream } = setup({ "a.txt": "a\n", "b.txt": "b\n", "c.txt": "c\n", "d.txt": "d\n", "x.txt": "x\n" });
     upstream({ "a.txt": "A\n", "b.txt": "B\n", "c.txt": "C\n", "d.txt": null });
@@ -319,11 +319,11 @@ describe("a level that moves the branch last (--ref-last, the personal Ship's La
     write(shared, "y.txt", "staged\n");
     sh(shared, "add", "y.txt");
     let writes = 0;
-    await expect(levelCheckout(shared, "origin/main", { refLast: true, onWrite: () => { if (++writes === 2) throw new Error("killed"); } })).rejects.toThrow("killed");
+    await expect(levelCheckout(shared, "origin/main", { onWrite: () => { if (++writes === 2) throw new Error("killed"); } })).rejects.toThrow("killed");
     // Never a staged revert: the branch did not move, whatever was written.
     expect(sh(shared, "rev-parse", "HEAD")).toBe(from);
     expect(sh(shared, "rev-parse", "main")).toBe(from);
-    const again = await levelCheckout(shared, "origin/main", { refLast: true });
+    const again = await levelCheckout(shared, "origin/main");
     expect(again.ok).toBe(true);
     expect(sh(shared, "rev-parse", "HEAD")).toBe(to);
     expect([read(shared, "a.txt"), read(shared, "b.txt"), read(shared, "c.txt")]).toEqual(["A\n", "B\n", "C\n"]);
@@ -338,7 +338,7 @@ describe("a level that moves the branch last (--ref-last, the personal Ship's La
     write(shared, "w.txt", "staged\n");
     sh(shared, "add", "w.txt");
     let committed = "";
-    const r = await levelCheckout(shared, "origin/main", { refLast: true, onWrite: () => {
+    const r = await levelCheckout(shared, "origin/main", { onWrite: () => {
       if (committed) return;
       write(shared, "z.txt", "z\n");
       sh(shared, "add", "z.txt");
@@ -358,7 +358,7 @@ describe("a level that moves the branch last (--ref-last, the personal Ship's La
     write(shared, "w.txt", "staged\n");
     sh(shared, "add", "w.txt");
     let committed = "";
-    const r = await levelCheckout(shared, "origin/main", { refLast: true, onWrite: (rel) => {
+    const r = await levelCheckout(shared, "origin/main", { onWrite: (rel) => {
       if (rel !== "c.txt") return;
       // Once every file is written: the person edits a.txt on top of what the level wrote there, and commits it with
       // c.txt exactly as the level wrote it.
@@ -377,7 +377,7 @@ describe("a level that moves the branch last (--ref-last, the personal Ship's La
     const { shared, upstream } = setup({ "a.txt": "a\n", "b.txt": "one\ntwo\nthree\n" });
     upstream({ "a.txt": "A\n", "b.txt": "ONE\ntwo\nthree\n" });
     let committed = "";
-    const r = await levelCheckout(shared, "origin/main", { refLast: true, onWrite: (rel) => {
+    const r = await levelCheckout(shared, "origin/main", { onWrite: (rel) => {
       // After a.txt is written and before b.txt is, the person edits b.txt's last line, so the loop merges it.
       if (rel === "a.txt") { write(shared, "b.txt", "one\ntwo\nthree mine\n"); return; }
       // Then a commit of another file wins the swap.
@@ -389,6 +389,47 @@ describe("a level that moves the branch last (--ref-last, the personal Ship's La
     expect(r.ok).toBe(false);
     expect(sh(shared, "rev-parse", "HEAD")).toBe(committed);
     expect([read(shared, "a.txt"), read(shared, "b.txt")]).toEqual(["a\n", "one\ntwo\nthree mine\n"]);
+  });
+});
+
+describe("a level cut off midway (the intern Mac's split, Dec 15)", () => {
+  test("leaves the branch where it was, and the next level onto a newer upstream finishes every path it left", async () => {
+    const { shared, upstream } = setup({ "a/m1.ts": "m1\n", "a/m2.ts": "m2\n", "z/m3.ts": "m3\n", "z/m4.ts": "m4\n" });
+    // One upstream commit that adds files and changes others, as 3679e4b915 did.
+    upstream({ "a/m1.ts": "m1 new\n", "a/new1.md": "n1\n", "a/new2.md": "n2\n", "z/m3.ts": "m3 new\n", "z/m4.ts": "m4 new\n" });
+    const from = sh(shared, "rev-parse", "HEAD");
+    let writes = 0;
+    // The daemon restarts after the third file is written.
+    await expect(levelCheckout(shared, "origin/main", { onWrite: () => { if (++writes === 3) throw new Error("daemon restarted"); } })).rejects.toThrow("daemon restarted");
+    expect(sh(shared, "rev-parse", "HEAD")).toBe(from);
+    // Later upstream work touches none of those paths, and the sweep levels onto it.
+    upstream({ "a/m2.ts": "m2 later\n" });
+    const r = await levelCheckout(shared, "origin/main");
+    expect(r.ok).toBe(true);
+    expect(sh(shared, "rev-parse", "HEAD")).toBe(sh(shared, "rev-parse", "origin/main"));
+    // HEAD, the index and the files agree: no staged deletes of the added files, no stale copies past the cut.
+    expect(sh(shared, "diff", "--cached", "--name-status", "HEAD")).toBe("");
+    expect(status(shared)).toBe("");
+    expect([read(shared, "a/new2.md"), read(shared, "z/m3.ts"), read(shared, "z/m4.ts")]).toEqual(["n2\n", "m3 new\n", "m4 new\n"]);
+  });
+});
+
+describe("indexOffTarget (the check before the branch moves)", () => {
+  test("is empty when the index holds target's entry for every path, and names each path it does not", async () => {
+    const { shared, upstream } = setup({ "a.txt": "a\n", "b.txt": "b\n", "gone.txt": "g\n" });
+    upstream({ "a.txt": "A\n", "new.txt": "n\n", "gone.txt": null });
+    const from = sh(shared, "rev-parse", "HEAD");
+    const to = sh(shared, "rev-parse", "origin/main");
+    const entries = await treeDiff(shared, from, to);
+    // Before a level the index is the old tree's: every moved path is off.
+    expect((await indexOffTarget(shared, entries)).sort()).toEqual(["a.txt", "gone.txt", "new.txt"]);
+    expect((await levelCheckout(shared, "origin/main")).ok).toBe(true);
+    expect(await indexOffTarget(shared, entries)).toEqual([]);
+    // An entry dropped from the index, or staged with other content, is named.
+    sh(shared, "rm", "-q", "--cached", "new.txt");
+    write(shared, "a.txt", "mine\n");
+    sh(shared, "add", "a.txt");
+    expect((await indexOffTarget(shared, entries)).sort()).toEqual(["a.txt", "new.txt"]);
   });
 });
 

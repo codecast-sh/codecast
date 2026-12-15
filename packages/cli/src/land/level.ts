@@ -14,8 +14,11 @@
  *
  * Every other file, dirty or not, is left exactly as it is. Nothing is written
  * until every path has a clean answer, so a conflict leaves the checkout as it
- * was. The branch moves by compare-and-swap, so an agent committing at the same
- * moment wins and the level reports that HEAD moved.
+ * was. The branch moves last, by compare-and-swap, once the files and the index
+ * hold `target`: a level cut off midway leaves HEAD where it was, so the next
+ * level diffs from the same commit and finishes the paths this one left. An
+ * agent committing at the same moment wins, and everything the level wrote is
+ * put back.
  */
 
 import { createHash } from "node:crypto";
@@ -276,7 +279,7 @@ function removeFile(root: string, rel: string): void {
  * typing descends from the frozen blob, so the merge must start there or
  * every later keystroke reads as a conflict with the shipped version.
  */
-export async function levelCheckout(cwd: string, target: string, opts: { rewritten?: boolean; dryRun?: boolean; worktreeBase?: Map<string, string | null>; refLast?: boolean; onWrite?: (rel: string) => void } = {}): Promise<LevelResult> {
+export async function levelCheckout(cwd: string, target: string, opts: { rewritten?: boolean; dryRun?: boolean; worktreeBase?: Map<string, string | null>; onWrite?: (rel: string) => void } = {}): Promise<LevelResult> {
   const root = await git(cwd, ["rev-parse", "--show-toplevel"]);
   const from = await git(root, ["rev-parse", "HEAD"]);
   const to = await git(root, ["rev-parse", `${target}^{commit}`]);
@@ -316,16 +319,13 @@ export async function levelCheckout(cwd: string, target: string, opts: { rewritt
   if (conflicts.length) return { ...result, ok: false, reason: `${conflicts.length} file(s) changed here and in ${to.slice(0, 9)} without a clean merge` };
   if (opts.dryRun) return result;
 
-  // The branch by compare-and-swap: a commit made in the checkout since we read HEAD wins. By default it moves first,
-  // before anything is written. With `refLast` (one person's checkout, `cast land level --ref-last`) it moves last, so
-  // a level cut off midway never leaves the branch at `to` over an index and files still at `from` (a staged revert):
-  // at worst some files and the index are at `to` with HEAD still at `from`, which a rerun finishes. A commit made
-  // during that write loses the swap at the end, and everything the level wrote is put back as it was.
+  // The branch moves last, by compare-and-swap. Moved first, a level cut off midway (a daemon restart, a killed station)
+  // left it at `to` over an index and files still at `from`, and since every later level diffs from the new HEAD, none
+  // ever came back to those paths: a staged revert of them that outlived every level after it (the intern Mac, Dec 15).
+  // Last, a cut leaves at worst some files at `to` with HEAD and the index at `from`, which the next level absorbs. A
+  // commit made during the write loses the swap, and everything the level wrote is put back as it was.
   const moveRef = async () => (await gitTry(root, ["update-ref", "-m", `cast land level ${from.slice(0, 9)} -> ${to.slice(0, 9)}`, branch, to, from])) !== null;
-  if (!opts.refLast && !(await moveRef())) {
-    return { ...empty, ok: false, reason: "HEAD moved while levelling; run again" };
-  }
-  const before = opts.refLast ? await priorState(root, entries) : null;
+  const before = await priorState(root, entries);
 
   // Files next. Each is re-hashed right before its write; one edited since
   // the plan is decided again from what is on disk now, so a keystroke that
@@ -344,27 +344,33 @@ export async function levelCheckout(cwd: string, target: string, opts: { rewritt
       if (a.kind === "absorb" || a.kind === "keep") break;
     }
     // The bytes a lost swap puts back are the file's as this write found it, so an edit merged in during the loop survives.
-    if (before && (a.kind === "merge" || a.kind === "write")) before.files.set(a.entry.path, fileState(file));
+    if (a.kind === "merge" || a.kind === "write") before.files.set(a.entry.path, fileState(file));
     if (a.kind === "merge") writeAtomic(file, a.content, a.entry.dstMode);
     else if (a.kind === "write") {
       if (a.entry.dst) writeAtomic(file, await blobContent(root, a.entry.dst), a.entry.dstMode);
       else removeFile(root, a.entry.path);
     } else if (!gaveUp) levelMode(file, a.entry);
-    if (before && (a.kind === "merge" || a.kind === "write")) before.wrote.set(a.entry.path, a.kind === "merge" ? blobSha(a.content) : a.entry.dst);
+    if (a.kind === "merge" || a.kind === "write") before.wrote.set(a.entry.path, a.kind === "merge" ? blobSha(a.content) : a.entry.dst);
     opts.onWrite?.(a.entry.path);
   }
 
-  // The index last: target's entry for every path that moved, the rest of the
+  // The index next: target's entry for every path that moved, the rest of the
   // index (and its stat cache) untouched.
   const info = entries.map((e) => (e.dst ? `${e.dstMode} ${e.dst}\t${e.path}` : `0 ${NULL_SHA}\t${e.path}`)).join("\n") + "\n";
   await withIndexLockRetry(() => git(root, ["update-index", "--index-info"], undefined, info));
-  await gitTry(root, ["update-index", "-q", "--refresh"]);
 
-  if (before && !(await moveRef())) {
+  // The branch moves only over an index that holds `to` for every path the level moved.
+  const off = await indexOffTarget(root, entries);
+  if (off.length) {
+    await putBack(root, before, from, from);
+    return { ...empty, ok: false, conflicts: off, reason: `the index did not take ${to.slice(0, 9)}'s entry for ${off.length} file(s) (another git process wrote it meanwhile), so HEAD stays at ${from.slice(0, 9)} and the files are as they were; run again` };
+  }
+  if (!(await moveRef())) {
     const now = (await gitTry(root, ["rev-parse", "HEAD"]))?.trim() ?? "";
     await putBack(root, before, from, now);
     return { ...empty, ok: false, reason: `HEAD moved to ${now.slice(0, 9)} while levelling (a commit was made here), so nothing of ${to.slice(0, 9)} was kept: the index and files are as they were, on that commit; run again once it sits on ${to.slice(0, 9)}'s line` };
   }
+  await gitTry(root, ["update-index", "-q", "--refresh"]);
 
   if (raced.length) return { ...result, ok: false, conflicts: raced, reason: `${raced.length} file(s) kept changing during the level; their edits stand but lack ${to.slice(0, 9)}'s change` };
   return result;
@@ -373,7 +379,7 @@ export async function levelCheckout(cwd: string, target: string, opts: { rewritt
 /** A blob's object id, as git names the bytes (what `worktreeBlobs` reads back from disk). */
 const blobSha = (bytes: Buffer) => createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 
-/** What a `refLast` level changed, so a lost swap puts it back: each written file's bytes as its write found them, and the index entries. */
+/** What a level changed, so a lost swap puts it back: each written file's bytes as its write found them, and the index entries. */
 type Prior = { files: Map<string, { link: string } | { bytes: Buffer; mode: number } | null>; index: string; paths: string[]; wrote: Map<string, string | null> };
 
 function fileState(file: string): { link: string } | { bytes: Buffer; mode: number } | null {
@@ -390,7 +396,7 @@ async function priorState(root: string, entries: DiffEntry[]): Promise<Prior> {
 }
 
 /**
- * Put back what a `refLast` level wrote once a commit made meanwhile (`from` to `now`) won the swap: a file still as the
+ * Put back what a level wrote once a commit made meanwhile (`from` to `now`) won the swap: a file still as the
  * level left it gets its old bytes, then the index entries. A file that commit touched is the person's and stays as it
  * is, whatever its bytes (a commit can take the level's own write): its index entry becomes the commit's, never the
  * level's or the one before it, so nothing reverts the commit.
@@ -419,6 +425,25 @@ async function putBack(root: string, prior: Prior, from: string, now: string): P
   const committed = mine.length ? entriesOf((await gitTry(root, ["ls-tree", "-z", now, "--", ...mine])) ?? "") : new Map<string, string>();
   const lines = prior.paths.map((p) => `${(touched.has(p) ? committed : before).get(p) ?? `0 ${NULL_SHA}`}\t${p}`);
   await withIndexLockRetry(() => git(root, ["update-index", "--index-info"], undefined, lines.join("\n") + "\n"));
+}
+
+/**
+ * The paths whose index entry is not `to`'s (mode and blob at stage 0, or no entry where `to` deleted the file): empty
+ * when the index agrees with `to` on everything the level moved.
+ */
+export async function indexOffTarget(root: string, entries: DiffEntry[]): Promise<string[]> {
+  if (!entries.length) return [];
+  const out = (await execFileAsync("git", ["-C", root, "ls-files", "-s", "-z", "--", ...entries.map((e) => `:(literal)${e.path}`)], { encoding: "utf-8", maxBuffer: BLOB_MAX_BUFFER })).stdout;
+  const held = new Map<string, string[]>();
+  for (const l of out.split("\0").filter(Boolean)) {
+    const tab = l.indexOf("\t");
+    const p = l.slice(tab + 1);
+    held.set(p, [...(held.get(p) ?? []), l.slice(0, tab)]);
+  }
+  return entries.filter((e) => {
+    const h = held.get(e.path) ?? [];
+    return e.dst ? !(h.length === 1 && h[0] === `${e.dstMode} ${e.dst} 0`) : h.length > 0;
+  }).map((e) => e.path);
 }
 
 /** Retry `fn` while another git process holds an index lock (the daemon snapshots the same checkouts). */
