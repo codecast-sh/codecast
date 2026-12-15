@@ -17,6 +17,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { atomicWriteFile } from "./atomicWrite.js";
+import { redactClaudeProfileDirs } from "./claudeConfigDirs.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { getVersion } from "./cliVersion.js";
 
@@ -113,7 +114,7 @@ function record(file: string, action: HarnessAction, what: string, before: strin
   const cause = currentHarnessCause();
   const entry: HarnessChange = {
     at: Date.now(),
-    file: homeRelative(file),
+    file: redactClaudeProfileDirs(homeRelative(file)),
     action,
     what,
     why: cause.why.slice(0, 200),
@@ -270,7 +271,9 @@ export function unsentHarnessChanges(max = 50): HarnessChange[] {
   return readHarnessChanges(LEDGER_KEEP)
     .filter((c) => c.at > cursor)
     .reverse()
-    .slice(0, max);
+    .slice(0, max)
+    // A provider profile's config dir never leaves the machine.
+    .map((c) => ({ ...c, file: redactClaudeProfileDirs(c.file) }));
 }
 
 export function markHarnessChangesSent(changes: HarnessChange[]): void {

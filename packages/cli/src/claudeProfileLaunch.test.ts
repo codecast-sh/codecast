@@ -21,6 +21,7 @@ import {
 } from "./claudeProfileLaunch.js";
 import { redactClaudeProfileDirs, rememberClaudeProfileDir, resetClaudeConfigDirsCache } from "./claudeConfigDirs.js";
 import { foregroundClaudeProfile } from "./claudeProfileCli.js";
+import { unsentHarnessChanges } from "./harness.js";
 import { postCommandResult } from "./commandResult.js";
 import { UndeliverableMessageError } from "./terminalHold.js";
 import { buildClaudeResumeCommand, resetSessionFileIndexForTests, setSyncServiceForTests } from "./daemon.js";
@@ -256,6 +257,18 @@ describe("what leaves the machine", () => {
     }
     expect(JSON.parse(body)).toMatchObject({ command_id: "cmd1", result: "read <claude-profile:claude-go>/a", error: "lost <claude-profile:claude-go>/b" });
     expectNothingLocal(body);
+  });
+});
+
+describe("the harness changes a profile launch uploads", () => {
+  test("name neither the profile's dir nor its home-relative form", async () => {
+    await claudeProfileLaunchFor(undefined, undefined, { id: "claude-go" });
+    const changes = unsentHarnessChanges();
+    expect(changes.some((c) => c.what.length > 0)).toBe(true);
+    const text = JSON.stringify(changes);
+    expect(text).not.toContain(profileDir);
+    expect(text).not.toContain("~/.claude-go");
+    expect(text).toContain("<claude-profile:claude-go>/settings.json");
   });
 });
 
