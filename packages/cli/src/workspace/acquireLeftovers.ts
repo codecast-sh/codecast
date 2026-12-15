@@ -1,0 +1,100 @@
+// What an acquire leaves when it fails or is killed, and how a failure or a retry of the same request removes it
+// (ct-111636), with the argv git helpers acquire shares.
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { randomUUID } from "node:crypto";
+import { execFileAsync, execFileSync } from "../proc.js";
+import { ownCheckout } from "../worktreeLegacy.js";
+import { WORKSPACES_STATE_DIR, type PersistedWorkspaceState } from "./contract.js";
+import { withPortReservations } from "./portReservations.js";
+import { moveToTrash } from "./trash.js";
+
+export function branchExists(repoRoot: string, branch: string): boolean {
+  try { gitArgv(repoRoot, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]); return true; } catch { return false; }
+}
+
+export function gitArgv(cwd: string, args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+
+/** Git's stderr for a failed argv call, and the line worth reporting (the `fatal:`/`error:` one, else the last). */
+export function gitFailure(err: unknown): { all: string; line: string } {
+  const e = err as { stderr?: string | Buffer; message?: string };
+  const all = (e.stderr?.toString() || e.message || String(err)).trim();
+  const lines = all.split("\n").map((l) => l.trim()).filter(Boolean);
+  return { all, line: lines.find((l) => /^(fatal|error):/.test(l)) ?? lines.at(-1) ?? "git failed" };
+}
+
+export function firstStderrLine(err: unknown): string {
+  return gitFailure(err).line;
+}
+
+/** `git rev-parse --verify <rev>^{commit}` in the repo, or a throw naming the rev. */
+export function resolveCommit(repoRoot: string, rev: string): string {
+  try {
+    return gitArgv(repoRoot, ["rev-parse", "--verify", `${rev}^{commit}`]);
+  } catch (err) {
+    throw new Error(`cannot resolve ${rev}: ${firstStderrLine(err)}`);
+  }
+}
+
+/** The tip of refs/heads/<branch>, or null when the branch does not exist. */
+export function branchTip(repoRoot: string, branch: string): string | null {
+  try {
+    return gitArgv(repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]) || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether `state` is what an earlier, unfinished acquire of the same start point and branch left. */
+export function leftoverOf(state: PersistedWorkspaceState, startPoint: string, branches: Array<string | undefined>): boolean {
+  return state.state !== "ready" && state.startPoint === startPoint && branches.includes(state.branch);
+}
+
+/**
+ * Remove what an unfinished acquire left (its tree, its branch, its record) so the same request can make them again.
+ * A branch that moved past where it was cut holds someone's commits: then nothing is removed and the caller hears why.
+ */
+export async function clearLeftover(repoRoot: string, state: PersistedWorkspaceState): Promise<void> {
+  const tip = branchTip(repoRoot, state.branch);
+  let snapshot: string | null = null;
+  try { snapshot = state.startPoint ? resolveCommit(repoRoot, state.startPoint) : null; } catch {}
+  if (tip !== null && tip !== state.seedBase && tip !== snapshot) {
+    throw new Error(`workspace ${state.name} was left unfinished, and its branch ${state.branch} has commits past ${state.startPoint}; keep them elsewhere or remove it (cast ws destroy ${state.name}), then run this again`);
+  }
+  // A tree cut from a plain commit starts clean, so edits in it are someone's work (a snapshot seed's are the laptop's,
+  // which the seed still holds).
+  const tree = fs.existsSync(state.path) ? state.path : undefined;
+  if (tree && snapshot === state.seedBase && ownCheckout(tree)) {
+    let edits = "";
+    try { edits = gitArgv(tree, ["status", "--porcelain", "--untracked-files=no"]); } catch {}
+    if (edits) throw new Error(`workspace ${state.name} was left unfinished, and its worktree ${tree} holds uncommitted edits; keep them elsewhere or remove it (cast ws destroy ${state.name}), then run this again`);
+  }
+  await removeMade(repoRoot, { worktree: tree, branches: tip === null ? [] : [state.branch] });
+  await dropRecord(repoRoot, state.name);
+}
+
+/** Move a worktree this process made to the trash and delete the branches it made. Best effort: a failure here must
+ *  never hide the error that brought it here. */
+export async function removeMade(repoRoot: string, made: { worktree?: string; branches: string[] }): Promise<void> {
+  if (made.worktree && fs.existsSync(made.worktree)) {
+    try { moveToTrash(made.worktree); } catch {}
+  }
+  await execFileAsync("git", ["worktree", "prune"], { cwd: repoRoot }).catch(() => {});
+  for (const branch of made.branches) {
+    if (branchExists(repoRoot, branch)) await execFileAsync("git", ["branch", "-D", branch], { cwd: repoRoot }).catch(() => {});
+  }
+}
+
+/** Remove a workspace's record, freeing its ports: renamed aside under the reservation lock, deleted after it. */
+export async function dropRecord(repoRoot: string, name: string): Promise<void> {
+  const stateDir = path.join(repoRoot, WORKSPACES_STATE_DIR, name);
+  const retiredDir = path.join(repoRoot, WORKSPACES_STATE_DIR, `_released-${randomUUID()}`);
+  const moved = await withPortReservations(repoRoot, async () => {
+    if (!fs.existsSync(stateDir)) return false;
+    fs.renameSync(stateDir, retiredDir);
+    return true;
+  });
+  if (moved) await fs.promises.rm(retiredDir, { recursive: true, force: true });
+}

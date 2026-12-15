@@ -124,6 +124,42 @@ describe("reservation-specific lock", () => {
     expect(fs.existsSync(lock)).toBe(false);
   });
 
+  test("a wait outlasts 30 seconds while the lock changes hands, and enters once it is free (ct-111636)", async () => {
+    // A queue of live holders, each brief: the lock names a new owner on every look.
+    let turn = 0;
+    const holder = () => JSON.stringify({ pid: process.pid, token: `holder-${++turn}` });
+    fs.writeFileSync(lock, holder());
+    let now = 0;
+    const clock = spyOn(Date, "now").mockImplementation(() => (now += 5_000));
+    const rotate = setInterval(() => {
+      if (turn >= 40) { clearInterval(rotate); fs.rmSync(lock, { force: true }); return; }
+      fs.writeFileSync(lock, holder());
+    }, 5);
+    try {
+      expect(await withPortReservations(root, async () => "entered")).toBe("entered");
+      expect(now).toBeGreaterThan(30_000);
+    } finally {
+      clearInterval(rotate);
+      clock.mockRestore();
+    }
+  });
+
+  test("a wait in turn still ends after ten minutes in all", async () => {
+    let turn = 0;
+    const holder = () => JSON.stringify({ pid: process.pid, token: `holder-${++turn}` });
+    fs.writeFileSync(lock, holder());
+    let now = 0;
+    const clock = spyOn(Date, "now").mockImplementation(() => (now += 2_000));
+    const rotate = setInterval(() => fs.writeFileSync(lock, holder()), 2);
+    try {
+      await expect(withPortReservations(root, async () => "entered")).rejects.toThrow(/waited \d+s in turn/);
+    } finally {
+      clearInterval(rotate);
+      clock.mockRestore();
+      fs.rmSync(lock, { force: true });
+    }
+  });
+
   test("live concurrent holders in one process enter only after the previous holder releases", async () => {
     const entered: number[] = [];
     const releaseFirst = deferred();

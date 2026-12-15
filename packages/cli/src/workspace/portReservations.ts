@@ -12,32 +12,68 @@ export interface PortReservation {
   workspace: PersistedWorkspaceState;
 }
 
-export function partitionReservations(reservations: PortReservation[]): {
-  live: PortReservation[];
-  stale: Array<{ reservation: PortReservation; reason: string }>;
-} {
-  const live: PortReservation[] = [];
-  const stale: Array<{ reservation: PortReservation; reason: string }> = [];
+/** A record judged stale outside the lock: the judgment holds inside it only while the record is unchanged. */
+export type StaleJudgments = Map<string, { updatedAt: string; reason: string }>;
+
+const judgmentKey = (repoRoot: string, name: string) => `${repoRoot}\0${name}`;
+
+/** Whether a reservation is held by something in flight, whatever its tree or branch look like. */
+function inFlight({ repoRoot, workspace }: PortReservation): boolean {
+  return workspace.state === "creating" || workspace.state === "destroying" ||
+    fs.existsSync(workspaceOperationFile(repoRoot, workspace.name)) ||
+    (fs.existsSync(workspace.path) && fs.realpathSync(workspace.path) === fs.realpathSync(repoRoot));
+}
+
+/**
+ * Which reservations' worktree or branch is gone, judged WITHOUT the reservation lock: it runs `git for-each-ref` in
+ * every repository that holds one, and on a loaded host each took seconds, so judging them under the lock kept every
+ * other worktree on the machine waiting (ct-111636). partitionReservations, under the lock, trusts a judgment only for
+ * a record still as it was read here.
+ */
+export function judgeStaleReservations(reservations: PortReservation[]): StaleJudgments {
+  const judged: StaleJudgments = new Map();
   const branches = new Map<string, Set<string> | null>();
   for (const reservation of reservations) {
     const { repoRoot, workspace } = reservation;
-    if (workspace.state === "creating" || workspace.state === "destroying" ||
-      fs.existsSync(workspaceOperationFile(repoRoot, workspace.name)) ||
-      (fs.existsSync(workspace.path) && fs.realpathSync(workspace.path) === fs.realpathSync(repoRoot))) {
-      live.push(reservation);
-      continue;
-    }
+    if (inFlight(reservation)) continue;
     let reason: string | undefined;
     if (!fs.existsSync(workspace.path)) reason = "worktree missing";
-    else {
+    else if (workspace.branch) {
       if (!branches.has(repoRoot)) {
         const result = spawnSync("git", ["for-each-ref", "--format=%(refname:short)", "refs/heads"], {
           cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
         });
         branches.set(repoRoot, result.status === 0 ? new Set(result.stdout.trim().split("\n")) : null);
       }
-      if (workspace.branch && branches.get(repoRoot) && !branches.get(repoRoot)!.has(workspace.branch)) reason = "branch gone";
+      const known = branches.get(repoRoot);
+      if (known && !known.has(workspace.branch)) reason = "branch gone";
     }
+    if (reason) judged.set(judgmentKey(repoRoot, workspace.name), { updatedAt: workspace.updatedAt, reason });
+  }
+  return judged;
+}
+
+/**
+ * The reservations that still hold their ports, and the ones that do not. Cheap enough for the reservation lock: only
+ * file checks. A record whose branch is gone counts as stale only when judgeStaleReservations said so of it unchanged;
+ * without a judgment (a record made since) it holds its ports, which never hands one port out twice.
+ */
+export function partitionReservations(reservations: PortReservation[], judged: StaleJudgments = new Map()): {
+  live: PortReservation[];
+  stale: Array<{ reservation: PortReservation; reason: string }>;
+} {
+  const live: PortReservation[] = [];
+  const stale: Array<{ reservation: PortReservation; reason: string }> = [];
+  for (const reservation of reservations) {
+    const { repoRoot, workspace } = reservation;
+    if (inFlight(reservation)) {
+      live.push(reservation);
+      continue;
+    }
+    const prior = judged.get(judgmentKey(repoRoot, workspace.name));
+    const reason = !fs.existsSync(workspace.path) ? "worktree missing"
+      : prior && prior.updatedAt === workspace.updatedAt ? prior.reason
+      : undefined;
     if (reason) stale.push({ reservation, reason });
     else live.push(reservation);
   }
@@ -243,6 +279,25 @@ export async function withWorkspaceOperation<T>(repoRoot: string, name: string, 
   }
 }
 
+/** Every local workspace record on this machine that may hold ports: the known repositories' and `repoRoot`'s. A read
+ *  outside the lock is a snapshot, good for judging (judgeStaleReservations), never for handing out a port. */
+export function readReservations(repoRoot: string): PortReservation[] {
+  const root = fs.realpathSync(repoRoot);
+  const file = path.join(defaultConfigDir(), "workspace-ports", "repositories.json");
+  const known: string[] = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : [];
+  return [...new Set([...known, root])].flatMap((repo) =>
+    listStates(repo)
+      .filter((workspace) => !workspace.manifest.backend || workspace.manifest.backend === "local")
+      .map((workspace) => ({ repoRoot: repo, workspace })),
+  );
+}
+
+/** How long one holder may keep the reservation lock before a waiter calls it stuck. Every holder only reads records
+ *  and picks ports (never git, an install or a network call), so a hold this long is a fault, not a busy host. */
+const HOLD_LIMIT_MS = 30_000;
+/** How long a waiter waits in all, however often the lock changes hands. */
+const WAIT_LIMIT_MS = 10 * 60_000;
+
 export async function withPortReservations<T>(
   repoRoot: string,
   fn: (reservations: PortReservation[]) => Promise<T>,
@@ -253,12 +308,20 @@ export async function withPortReservations<T>(
   const lock = path.join(directory, ".codecast-capability.lock");
   ownIdentity ??= psIdentity(process.pid);
   const owner = { pid: process.pid, ...ownIdentity, token: randomUUID(), acquired_at: new Date().toISOString() };
-  const deadline = Date.now() + 30_000;
+  // A wait times out on one holder keeping the lock past HOLD_LIMIT_MS, not on the queue ahead: on a busy host a
+  // dozen setups take turns, and a total of 30s failed change runs while the lock changed hands normally (ct-111636).
+  const waitStarted = Date.now();
+  let seen: string | undefined;
+  let seenSince = waitStarted;
   // The lock whose owner's start time was last compared: ps runs once per owner, not on every poll.
   let compared: string | undefined;
   while (!tryReservationLock(lock, owner)) {
     let judged: string | undefined;
     try { judged = fs.readFileSync(lock, "utf8"); } catch {}
+    if (judged !== undefined && judged !== seen) {
+      if (seen !== undefined) seenSince = Date.now();
+      seen = judged;
+    }
     const holder = judged === undefined ? undefined : parseReservationLock(judged);
     if (holder) {
       let gone = pidDead(holder.pid);
@@ -275,20 +338,17 @@ export async function withPortReservations<T>(
         reclaimReservationLock(lock, judged!);
       }
     }
-    if (Date.now() >= deadline) {
-      throw new Error(`Timed out waiting for workspace port reservations (${holder ? `pid ${holder.pid}` : "unreadable owner"}); inspect ${lock} before manual recovery`);
+    const now = Date.now();
+    if (now - seenSince >= HOLD_LIMIT_MS || now - waitStarted >= WAIT_LIMIT_MS) {
+      const why = now - seenSince >= HOLD_LIMIT_MS ? `held ${Math.round((now - seenSince) / 1000)}s by one owner` : `waited ${Math.round((now - waitStarted) / 1000)}s in turn`;
+      throw new Error(`Timed out waiting for workspace port reservations (${holder ? `pid ${holder.pid}` : "unreadable owner"}, ${why}); inspect ${lock} before manual recovery`);
     }
     await sleep(25);
   }
 
   try {
     const file = path.join(directory, "repositories.json");
-    const known: string[] = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : [];
-    const reservations = [...new Set([...known, root])].flatMap((repo) =>
-      listStates(repo)
-        .filter((workspace) => !workspace.manifest.backend || workspace.manifest.backend === "local")
-        .map((workspace) => ({ repoRoot: repo, workspace })),
-    );
+    const reservations = readReservations(root);
     const roots = [...new Set([...reservations.map((reservation) => reservation.repoRoot), root])];
     atomicWriteFile(file, JSON.stringify(roots));
     const result = await fn(reservations);
