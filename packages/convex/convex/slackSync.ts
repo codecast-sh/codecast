@@ -2029,17 +2029,29 @@ export const applyFileRepair = internalMutation({
   },
 });
 
-// Lines mirrored before quoted Slack messages rendered as quote cards, drawn
-// again from their stored events. Lines with files are left alone: their body
-// also carries file lines the event alone cannot rebuild.
+// Lines mirrored before quoted Slack messages rendered as quote cards, or
+// before Slack's previews of links the line already draws were dropped, drawn
+// again from the newest stored event for each Slack message. A preview Slack
+// attached later arrives as an edit, so those events count too. Lines with
+// files are left alone: their body also carries file lines the event alone
+// cannot rebuild.
+function eventMessage(payload: any): any {
+  return payload?.subtype === "message_changed" ? payload.message : payload;
+}
+
 export const sharedQuoteJobs = internalQuery({
   args: {},
   handler: async (ctx) => {
     const jobs = await ctx.db.query("slack_sync_events").order("desc").take(2000);
+    const seen = new Set<string>();
     return jobs
       .filter((j) => {
-        const p = j.payload as any;
-        return Array.isArray(p?.attachments) && p.attachments.some(isSharedMessage) && !(p.files?.length);
+        const m = eventMessage(j.payload);
+        if (!m?.ts) return false;
+        const key = `${j.link_id}:${m.ts}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return Array.isArray(m.attachments) && m.attachments.some((a: any) => isSharedMessage(a) || a?.original_url) && !(m.files?.length);
       })
       .map((j) => j._id);
   },
@@ -2053,10 +2065,10 @@ export const rerenderSharedQuotes = internalAction({
     for (const job_id of ids) {
       const c = await ctx.runQuery(internal.slackSync.jobContext, { job_id });
       if (!c?.link || !c.install) continue;
-      const msg = c.job.payload as any;
+      const msg = eventMessage(c.job.payload);
       const resolver = await buildInboundResolver(ctx, c.install, c.link, c.anchor_handle, String(msg.text ?? ""), msg.attachments);
       const res = await ctx.runMutation(internal.slackSync.applyInboundEdit, {
-        link_id: c.link._id, ts: String(msg.ts), content: inboundTextParts(msg, resolver).join("\n\n").trim(), rerender: true,
+        link_id: c.link._id, ts: String(msg.ts), content: inboundTextParts(msg, resolver).join("\n\n").trim(), rerender: true, never_edited: !msg.edited,
       });
       if (res.status === "edited") rerendered++;
     }
@@ -2198,6 +2210,7 @@ export const processEvent = internalAction({
           const parts = inboundTextParts(m, resolver);
           const res = await ctx.runMutation(internal.slackSync.applyInboundEdit, {
             link_id: link._id, ts: String(m.ts ?? event.previous_message?.ts ?? ""), content: parts.join("\n\n").trim(),
+            never_edited: !m.edited,
           });
           await finish(res.status === "edited" ? "done" : "skipped", res.status === "edited" ? undefined : res.status);
           return;
@@ -2615,7 +2628,15 @@ export const applyInboundMessage = internalMutation({
 export const applyInboundEdit = internalMutation({
   // `rerender`: the same Slack words drawn again by a newer converter, not an
   // edit. It leaves the edited mark alone and never overwrites a real edit.
-  args: { link_id: v.id("slack_channel_links"), ts: v.string(), content: v.string(), rerender: v.optional(v.boolean()) },
+  // `never_edited`: Slack's copy carries no edit, so a change is one nobody
+  // typed (Slack attaching a link preview) and the line is not marked edited.
+  args: {
+    link_id: v.id("slack_channel_links"),
+    ts: v.string(),
+    content: v.string(),
+    rerender: v.optional(v.boolean()),
+    never_edited: v.optional(v.boolean()),
+  },
   handler: async (ctx, args) => {
     const link = await ctx.db.get(args.link_id);
     if (!link) return { status: "no_link" };
@@ -2624,15 +2645,15 @@ export const applyInboundEdit = internalMutation({
     // Slack also reports OUR chat.update as message_changed: never loop that back.
     if (row.external?.direction !== "inbound") return { status: "not_inbound" };
     if (row.deleted_at) return { status: "deleted" };
-    if (args.rerender && row.edited_at) return { status: "edited_since" };
+    if (args.rerender && row.edited_at && !args.never_edited) return { status: "edited_since" };
     const content = capContent(args.content);
     if (!content.trim() && !(row.attachments?.length)) return { status: "empty" };
-    if (content === row.content) return { status: "unchanged" };
+    if (content === row.content && !(args.never_edited && row.edited_at)) return { status: "unchanged" };
     const resolved = await resolveChatMentions(ctx, row.team_id, content, row.user_id);
     await patchChat(ctx, row._id, {
       content,
       mentions: resolved.refs.length > 0 ? (resolved.refs as any) : undefined,
-      edited_at: args.rerender ? row.edited_at : Date.now(),
+      edited_at: args.never_edited ? undefined : args.rerender ? row.edited_at : Date.now(),
       external: { ...row.external, synced_at: Date.now() },
     });
     return { status: "edited", message_id: row._id };
