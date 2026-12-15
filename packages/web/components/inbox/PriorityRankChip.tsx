@@ -11,12 +11,13 @@ import { useEntityResolution } from "../../lib/entityDisplay";
 import { priorityHref } from "../../lib/priorities";
 import { Mark } from "../Mark";
 import { useInboxStore } from "../../store/inboxStore";
-import { rankTitle, workspaceMarkOf, type PriorityRankLabel } from "../../store/priorityOrder";
+import { handicapText, rankTitle, workspaceMarkOf, type PriorityRankLabel } from "../../store/priorityOrder";
 
 /**
  * On a session card filed under one of the viewer's priorities: the
  * priority's target glyph when the card is the session that runs it, its rank
- * ("#2"; the title is in its card and its label), then that
+ * ("#2"; the title is in its card and its label), the handicap its workspace
+ * carries this hour while Weighted is on ("#2 +1"), then that
  * workspace's icon when the priority is in another workspace than the active
  * one. It behaves as the `pri-N` pill does (priorities/PriorityRef): a mouse
  * hovers it for the priority's card and clicks through to its page; a finger
@@ -46,6 +47,7 @@ export function PriorityRankChip({ rank, sessionId, neutral = false, workspaceMa
       <PriorityChipLink shortId={rank.shortId} sessionId={sessionId} neutral={neutral} label={rankTitle(rank, mark)}>
         {rank.own && <Mark id="inbox.priority_own" quiet><Target className="size-3 shrink-0" aria-hidden /></Mark>}
         <Mark id="inbox.priority_rank" quiet><span className="tabular-nums">#{rank.rank}</span></Mark>
+        {!!rank.handicap && <Mark id="inbox.priority_handicap" quiet><span data-priority-handicap={rank.handicap} className="tabular-nums opacity-70">{handicapText(rank.handicap)}</span></Mark>}
         {mark && workspaceMark && (
           <Mark id="inbox.priority_workspace" tinted quiet>
             {mark.personal

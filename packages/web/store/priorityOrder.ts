@@ -3,7 +3,10 @@
 // rankLabelOf); the Priorities view also sorts: each status section by the viewer's
 // priority a session serves, by its rank in whichever workspace holds it (the
 // active workspace's first on a tie), every other session after, in the
-// order it already had. A leaf (no store imports)
+// order it already had. With Weighted on (ui.inbox_priority_weighted), each
+// rank carries its workspace's handicap, which a mod publishes
+// (priorityHandicapsOf), and everything that orders or cuts by rank reads
+// rank + handicap. A leaf (no store imports)
 // so the store and the panel share it without a cycle.
 import { priorityPositions, type PriorityRow } from "@codecast/shared/contracts/priorities";
 import { workspaceFeatureEnabled } from "@codecast/shared/contracts";
@@ -24,13 +27,27 @@ export type PriorityRankEntry = { _id: string; workspace: string; rank: number; 
  * with the priority's `pri-N` and title, which its chip names. `own`: the
  * session is the one that runs the priority (its session_id).
  */
-export type PriorityPlace = { rank: number; workspace: string | null; shortId: string; title: string; own: boolean };
+export type PriorityPlace = { rank: number; workspace: string | null; shortId: string; title: string; own: boolean; handicap?: number };
 
 /** A session's place, or null: no link, or no rank of the viewer's (a teammate's priority, one not active). */
 export type PriorityStanding = PriorityPlace | null;
 
-/** What a card's priority chip shows: the rank and title, the `pri-N` it opens, and the other workspace it is in. null: no chip. */
-export type PriorityRankLabel = { rank: number; workspace: string | null; shortId: string; title: string; own: boolean } | null;
+/** What a card's priority chip shows: the rank and title, the `pri-N` it opens, the other workspace it is in, and the ranks Weighted adds (0: none). null: no chip. */
+export type PriorityRankLabel = { rank: number; workspace: string | null; shortId: string; title: string; own: boolean; handicap?: number } | null;
+
+/** A place's rank as everything that orders or cuts by rank reads it: its rank plus its workspace's handicap while Weighted is on. */
+export function weightedRank(p: { rank: number; handicap?: number }): number {
+  return p.rank + (p.handicap ?? 0);
+}
+
+/**
+ * The key a mod's local half publishes ($.publish) to weight the viewer's
+ * priorities: { [workspace key ("team:<id>", "user:<id>")]: ranks added }.
+ * The day balancer's mod publishes its time-of-day handicaps under it.
+ */
+export const PRIORITY_HANDICAPS_KEY = "priority_handicaps";
+
+type ModStateRow = { mod_id?: string; user_id?: string; key?: string; value?: unknown; updated_at?: number };
 
 /** What the order reads off the store. */
 export type PriorityOrderState = {
@@ -38,8 +55,39 @@ export type PriorityOrderState = {
   priorityRanks?: Record<string, PriorityRankEntry>;
   sessions?: Record<string, PriorityLinked | undefined>;
   currentUser?: { _id?: unknown } | null;
-  clientState?: { ui?: { active_team_id?: string | null } };
+  clientState?: { ui?: { active_team_id?: string | null; inbox_priority_weighted?: boolean } };
+  /** What mods' local halves published, and the mods (whether each is on): the handicaps' source. */
+  modState?: Record<string, ModStateRow | undefined>;
+  mods?: Record<string, { enabled?: boolean } | undefined>;
 };
+
+/**
+ * The handicaps the viewer's own enabled mod publishes, each rounded to whole
+ * ranks (a chip shows "+2", and Top N cuts on the same number), by workspace
+ * key; null when none does. The newest wins when two mods publish.
+ */
+export function publishedHandicaps(state: PriorityOrderState): Record<string, number> | null {
+  const viewer = state.currentUser?._id ? String(state.currentUser._id) : null;
+  if (!viewer || !state.modState) return null;
+  let best: ModStateRow | null = null;
+  for (const row of Object.values(state.modState)) {
+    if (!row || row.key !== PRIORITY_HANDICAPS_KEY || String(row.user_id) !== viewer) continue;
+    if (!row.mod_id || !state.mods?.[row.mod_id]?.enabled) continue;
+    if (!best || (row.updated_at ?? 0) > (best.updated_at ?? 0)) best = row;
+  }
+  const value = best?.value;
+  if (!value || typeof value !== "object") return null;
+  const out: Record<string, number> = {};
+  for (const [ws, n] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof n === "number" && Number.isFinite(n)) out[ws] = Math.round(n);
+  }
+  return out;
+}
+
+/** The handicaps the order applies: the published ones while Weighted is on, else null. */
+export function priorityHandicapsOf(state: PriorityOrderState): Record<string, number> | null {
+  return state.clientState?.ui?.inbox_priority_weighted ? publishedHandicaps(state) : null;
+}
 
 /** Whether any workspace the viewer works in has priorities on: then every card's chip is fed and read. */
 export function prioritiesAnywhere(s: { teams?: readonly unknown[] | null }): boolean {
@@ -71,20 +119,23 @@ export function priorityPlaceReader(state: PriorityOrderState, { activeRowsLive 
   const viewer = state.currentUser?._id ? String(state.currentUser._id) : null;
   const active = activeWorkspaceKey(state.clientState?.ui?.active_team_id, viewer);
   const ranks = priorityRanks(state.priorities);
+  const handicaps = priorityHandicapsOf(state);
+  // Only a non-zero handicap rides on the place, so an unweighted place reads as it always has.
+  const handicapOf = (workspace: string) => (handicaps?.[workspace] ? { handicap: handicaps[workspace] } : null);
   return (s) => {
     const link = sessionPriorityOf((s._id && state.sessions?.[s._id]) || s);
     if (!link || !viewer) return null;
     const row = state.priorities?.[link.priorityId];
     if (row && row.workspace === active && activeRowsLive) {
       const rank = String(row.user_id) === viewer ? ranks.get(String(row._id)) : undefined;
-      return rank == null ? null : { rank, workspace: null, shortId: row.short_id, title: row.title, own: !!s._id && String(row.session_id ?? "") === s._id };
+      return rank == null ? null : { rank, workspace: null, shortId: row.short_id, title: row.title, own: !!s._id && String(row.session_id ?? "") === s._id, ...handicapOf(row.workspace) };
     }
     const entry = state.priorityRanks?.[link.priorityId];
     if (!entry) return null;
     // The server's rank still counts completed priorities, so a live loaded row's rank wins (none once completed); an unloaded one keeps the server's number.
     const rank = row && activeRowsLive && String(row.user_id) === viewer ? ranks.get(String(row._id)) : entry.rank;
     if (rank == null) return null;
-    return { rank, workspace: entry.workspace === active ? null : entry.workspace, shortId: entry.short_id, title: entry.title, own: !!s._id && (entry.session_id ?? "") === s._id };
+    return { rank, workspace: entry.workspace === active ? null : entry.workspace, shortId: entry.short_id, title: entry.title, own: !!s._id && (entry.session_id ?? "") === s._id, ...handicapOf(entry.workspace) };
   };
 }
 
@@ -93,9 +144,10 @@ const labels = new Map<string, NonNullable<PriorityRankLabel>>();
 /** A standing's chip label, one object per rank, workspace and priority, so a card's prop keeps its identity while its label does. */
 export function rankLabelOf(standing: PriorityStanding): PriorityRankLabel {
   if (!standing) return null;
-  const key = `${standing.rank}|${standing.workspace ?? ""}|${standing.shortId}|${standing.title}|${standing.own ? 1 : 0}`;
+  const handicap = standing.handicap ?? 0;
+  const key = `${standing.rank}|${standing.workspace ?? ""}|${standing.shortId}|${standing.title}|${standing.own ? 1 : 0}|${handicap}`;
   let label = labels.get(key);
-  if (!label) labels.set(key, (label = { rank: standing.rank, workspace: standing.workspace, shortId: standing.shortId, title: standing.title, own: standing.own }));
+  if (!label) labels.set(key, (label = { rank: standing.rank, workspace: standing.workspace, shortId: standing.shortId, title: standing.title, own: standing.own, ...(handicap ? { handicap } : null) }));
   return label;
 }
 
@@ -117,15 +169,20 @@ export function workspaceMarkOf(
 
 /** The chip's accessible name. */
 export function rankTitle(label: NonNullable<PriorityRankLabel>, mark: WorkspaceMark | null): string {
-  return `${label.own ? "Runs your" : "Your"} priority #${label.rank}${label.title ? `: ${label.title}` : ""}${mark ? ` in ${mark.name}` : ""}`;
+  return `${label.own ? "Runs your" : "Your"} priority #${label.rank}${label.title ? `: ${label.title}` : ""}${mark ? ` in ${mark.name}` : ""}${label.handicap ? `, ${handicapText(label.handicap)} for the hour` : ""}`;
 }
 
-/** Stable: ranked rows by rank in any workspace, the active workspace's first on a tie; every other row after in its given order. */
+/** A handicap as its chip shows it: "+2", "−1". */
+export function handicapText(n: number): string {
+  return n > 0 ? `+${n}` : `−${-n}`;
+}
+
+/** Stable: ranked rows by rank in any workspace (weightedRank), the active workspace's first on a tie; every other row after in its given order. */
 export function sortByPriority<T>(items: readonly T[], placeOf: (s: T) => PriorityStanding): T[] {
   const tier = (p: PriorityStanding) => (!p ? 2 : p.workspace ? 1 : 0);
   const keyed = items.map((s, i) => ({ s, i, p: placeOf(s) }));
   keyed.sort((a, b) =>
-    (a.p && b.p ? a.p.rank - b.p.rank : 0)
+    (a.p && b.p ? weightedRank(a.p) - weightedRank(b.p) : 0)
     || tier(a.p) - tier(b.p)
     || a.i - b.i);
   return keyed.map((k) => k.s);
@@ -177,5 +234,6 @@ export function priorityOrderSig(s: PriorityOrderState): string {
     priorityRankEntriesSig(s.priorityRanks ?? EMPTY),
     String(s.currentUser?._id ?? ""),
     s.clientState?.ui?.active_team_id ?? "",
+    JSON.stringify(priorityHandicapsOf(s) ?? null),
   ].join("|");
 }
