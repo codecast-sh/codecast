@@ -98,6 +98,9 @@ const FEED_CASES: Record<string, (ids: Ids) => Record<string, unknown>[]> = {
   "deployTargets.view": (ids) => [{ team_id: ids.T }, { team_id: ids.O }],
   // One team's pipelines (pipeline.md PL6), asked of both teams; a pipeline is always a team's.
   "pipelines.forTeam": (ids) => [{ team_id: ids.T }, { team_id: ids.O }],
+  // Shared MCP servers and their tools: every workspace the viewer holds a key for, in one answer.
+  "mcpServers.list": () => [{}],
+  "mcpServers.listTools": () => [{}],
   // Repository faces (repoIcons.ts), asked of every workspace a placement names and each identity's own.
   "repoIcons.forWorkspace": (ids) => [...new Set([`team:${ids.T}`, `team:${ids.O}`, ...WHO.map((w) => `user:${ids[w]}`)])].map((workspace) => ({ workspace })),
   // One team's checkouts, every device's (ct-98780), asked of both teams.
@@ -191,7 +194,7 @@ async function seed(t: ReturnType<typeof convexTest>) {
     };
     let n = 0;
     const base = (place: string) => ({ title: `${place} row`, created_at: now, updated_at: now });
-    const rows: Record<string, Record<string, string>> = { tasks: {}, docs: {}, plans: {}, projects: {}, liveFlows: {}, sessionFlows: {}, flowMaps: {}, teamKitItems: {}, opsGroups: {}, opsEvents: {}, opsReplays: {}, teamDeploys: {}, pipelines: {}, repoIcons: {}, checkouts: {}, messageFeed: {}, workflowRuns: {}, envStandings: {}, priorities: {}, prNumbers: {} };
+    const rows: Record<string, Record<string, string>> = { tasks: {}, docs: {}, plans: {}, projects: {}, liveFlows: {}, sessionFlows: {}, flowMaps: {}, teamKitItems: {}, opsGroups: {}, opsEvents: {}, opsReplays: {}, teamDeploys: {}, pipelines: {}, repoIcons: {}, checkouts: {}, messageFeed: {}, workflowRuns: {}, envStandings: {}, priorities: {}, prNumbers: {}, mcpServers: {}, mcpServerTools: {} };
     const groupRefs: Record<string, string> = {};
     const runSessions: Record<string, string> = {};
     for (const [place, p] of Object.entries(placements)) {
@@ -255,6 +258,10 @@ async function seed(t: ReturnType<typeof convexTest>) {
         const lane = { slug: "change", label: "Change", base: "change", file: null, removed: [], graph: { nodes: [], edges: [] }, stations: [] };
         rows.pipelines[place] = await db.insert("pipelines", { workspace: p.workspace, repository, change: lane, release: { ...lane, slug: "line-deploy", targets: [] }, hash: place, publisher_user_id: p.user_id, published_at: now, updated_at: now } as any);
         rows.checkouts[place] = await db.insert("checkouts", { workspace: p.workspace, repository, device_id: `dev-${place}`, path: `/work/${place}`, report: { level: { state: "off", reason: "test" }, uncommitted: { total: 0, sessions: [], unattributed: [], unattributed_more: 0 } }, hash: place, reporter_user_id: p.user_id, reported_at: now, updated_at: now } as any);
+        // A shared MCP server and one of its tools: always a team's, so only the team placements exist.
+        const server = await db.insert("mcp_servers", { workspace: p.workspace, team_id: p.team_id, short_id: `mcp-${++n}`, name: `srv-${place}`, url: "https://mcp.example.com/x", auth_header: "Authorization", auth_scheme: "Bearer", created_by: p.user_id, created_at: now, updated_at: now } as any);
+        rows.mcpServers[place] = server;
+        rows.mcpServerTools[place] = await db.insert("mcp_server_tools", { server_id: server, workspace: p.workspace, name: "list_groups", definition_hash: "h", enabled: false } as any);
         rows.teamDeploys[place] = await db.insert("deploys", { short_id: `dp-${++n}`, workspace: p.workspace, target: "web", repository: "acme/app", status: "live", trigger: "person", source: "test", event_ids: [], carries: [], created_at: now, updated_at: now } as any);
       }
     }
@@ -277,6 +284,8 @@ const EXPECTED_FOR: Record<string, Record<Who, string[]>> = {
   flowMaps: { ...EXPECTED, owner: ["personal", "team"] },
   teamDeploys: { ...EXPECTED, owner: ["team"] },
   pipelines: { ...EXPECTED, owner: ["team"] },
+  mcpServers: { ...EXPECTED, owner: ["team"] },
+  mcpServerTools: { ...EXPECTED, owner: ["team"] },
   repoIcons: { ...EXPECTED, owner: ["personal", "team"] },
   checkouts: { ...EXPECTED, owner: ["team"] },
 };
