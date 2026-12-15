@@ -530,13 +530,7 @@ export function grantIsLive(g: Doc<"decision_grants">, now: number): boolean {
 }
 
 // The first live grant among these roles for (category, one of the scopes).
-export async function activeGrantFor(
-  ctx: Ctx,
-  roleIds: Id<"org_roles">[],
-  category: string,
-  scopeKeys: string[],
-  now: number,
-): Promise<Doc<"decision_grants"> | null> {
+export async function activeGrantFor(ctx: Ctx, roleIds: Id<"org_roles">[], category: string, scopeKeys: string[], now: number): Promise<Doc<"decision_grants"> | null> {
   for (const roleId of roleIds) {
     const rows: Doc<"decision_grants">[] = await ctx.db
       .query("decision_grants")
