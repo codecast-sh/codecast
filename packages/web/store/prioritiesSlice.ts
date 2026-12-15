@@ -16,7 +16,8 @@ import { PRIORITY_OBJECT_FIELDS } from "./clientSyncRegistry";
 import type { PriorDone, PriorityRow } from "@codecast/shared/contracts/priorities";
 import {
   paintArchive, paintCorrection, paintCorrectionDelete, paintDetachedMove, paintedRow, paintMerge, paintMove, paintPriorityDone, paintSessionMove,
-  paintSessionNotThis, paintSnooze, paintStatus, paintTitle, paintUndoPriorityDone, type PaintState, type PriorityMove,
+  paintCreate, paintSessionNotThis, paintSnooze, paintStatus, paintTaskMove, paintTitle, paintUndoPriorityDone, type PaintState, type PriorityCreate,
+  type PriorityMove,
 } from "../lib/priorities";
 import { lookup } from "../lib/liveEntities";
 
@@ -32,9 +33,13 @@ export type PrioritiesSliceActions = {
   /** The undo of the person's own done (lib/priorityWrites records it): what the press replaced comes back. */
   undoPriorityDone: (shortId: string, prior: PriorDone) => Promise<unknown>;
   mergePriority: (shortId: string, into: string) => Promise<unknown>;
-  /** `from` is the priority the session shows on, for the paint; the server reads the session's own. */
+  /** `from` is the priority the session shows on (empty: none), for the paint; the server reads the session's own. */
   movePrioritySession: (session: string, from: string, to: string) => Promise<unknown>;
+  /** `from` is the priority the task shows on (empty: none), for the paint; the server takes it off every other of the person's. */
+  movePriorityTask: (task: string, from: string, to: string) => Promise<unknown>;
   prioritySessionNotThis: (session: string, from: string) => Promise<unknown>;
+  /** A new priority of the viewer's own, painted under `clientKey` until the real row supersedes it; one made from a task takes it off `from` (the one of theirs it shows on), for the paint. */
+  createPriority: (clientKey: string, init: PriorityCreate & { from?: string }) => Promise<unknown>;
   /** Must-deliver (store/mutativeMiddleware): `clientKey` lets the server store a retried write once. */
   correctPriority: (shortId: string, text: string, clientKey: string) => Promise<unknown>;
   deletePriorityCorrection: (correctionId: string) => Promise<unknown>;
@@ -112,16 +117,30 @@ export function createPrioritiesSlice(): PrioritiesSliceActions {
       heldWhole(from, to);
     }) as PrioritiesSliceActions["mergePriority"],
     movePrioritySession: asyncAction(function (this: PaintState, session: string, from: string, to: string) {
-      const a = paintedRow(this, from);
+      const a = from ? paintedRow(this, from) : undefined;
       const b = paintedRow(this, to);
-      if (a && b) paintSessionMove(this, session, a, b);
+      if (b) paintSessionMove(this, session, a, b);
       heldWhole(a, b);
     }) as PrioritiesSliceActions["movePrioritySession"],
+    movePriorityTask: asyncAction(function (this: PaintState, task: string, from: string, to: string) {
+      const a = from ? paintedRow(this, from) : undefined;
+      const b = paintedRow(this, to);
+      if (b) paintTaskMove(this, task, a, b);
+      heldWhole(a, b);
+    }) as PrioritiesSliceActions["movePriorityTask"],
     prioritySessionNotThis: asyncAction(function (this: PaintState, session: string, from: string) {
       const row = paintedRow(this, from);
       if (row) paintSessionNotThis(this, session, row);
       heldWhole(row);
     }) as PrioritiesSliceActions["prioritySessionNotThis"],
+    createPriority: asyncAction(function (this: PaintState & { currentUser?: { _id: string; name?: string; image?: string | null } | null }, clientKey: string, init: PriorityCreate & { from?: string }) {
+      if (!this.currentUser?._id) return;
+      const theirs = listOf(this).filter((r) => r.mine && r.workspace === init.workspace);
+      const row = paintCreate(this, clientKey, init, { ...this.currentUser, _id: String(this.currentUser._id) }, theirs);
+      const from = init.task && init.from ? paintedRow(this, init.from) : undefined;
+      if (init.task) paintTaskMove(this, init.task, from, row);
+      heldWhole(from, row);
+    }) as PrioritiesSliceActions["createPriority"],
     correctPriority: asyncAction(function (this: PaintState, shortId: string, text: string, clientKey: string) {
       const row = paintedRow(this, shortId);
       // A local id until the server's own list of corrections arrives with the detail's next push.
