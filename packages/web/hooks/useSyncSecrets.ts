@@ -81,20 +81,29 @@ export function useHeldSecrets(): SecretMeta[] {
 
 const byId = (rows: SecretMeta[], ref: string) => rows.find((r) => r.short_id === ref || r._id === ref);
 
+/** The secret of this name among `rows`, an open request first when two workspaces share the name. */
+export const byName = (rows: SecretMeta[], name: string) => rows.find((r) => r.name === name && r.status === "requested") ?? rows.find((r) => r.name === name);
+
+/** A short id names a row that exists; any other ref may name a request still on its way. */
+const SHORT_ID = /^sec-\d+$/;
+
 /**
  * The secret a Vault link names (?s=sec-N, by short id or id, or by name for
- * one just created here). A row the page shows opens as it is. One the viewer
- * holds in another team switches the active team to it, once per link, so the
- * page opens it there; a team picked by hand while the link is open stays.
- * `missing` once the Vault has loaded and no workspace of theirs holds it.
+ * a request whose command has not printed its id yet, or one just created
+ * here). A row the page shows opens as it is. One the viewer holds in another
+ * team, by id or by name, switches the active team to it, once per link, so
+ * the page opens it there; a team picked by hand while the link is open stays.
+ * `missing` once the Vault has loaded and no workspace of theirs holds the
+ * short id; a link by name that matches nothing yet is a request on its way,
+ * never missing, and opens when its row syncs.
  */
 export function useLinkedSecret(rows: SecretMeta[], ref: string | null): { row: SecretMeta | undefined; missing: boolean } {
   const sample = !!useSampleVault();
   const held = useHeldSecrets();
   const loaded = useSecretsLoaded();
   const switchWorkspace = useSwitchWorkspace();
-  const row = ref ? byId(rows, ref) ?? rows.find((r) => r.name === ref) : undefined;
-  const elsewhere = ref && !row && !sample ? byId(held, ref) : undefined;
+  const row = ref ? byId(rows, ref) ?? byName(rows, ref) : undefined;
+  const elsewhere = ref && !row && !sample ? byId(held, ref) ?? byName(held, ref) : undefined;
   const team = elsewhere?.workspace.startsWith("team:") ? elsewhere.workspace.slice("team:".length) : null;
   const switchedFor = useRef<string | null>(null);
   useWatchEffect(() => {
@@ -103,7 +112,7 @@ export function useLinkedSecret(rows: SecretMeta[], ref: string | null): { row: 
     switchedFor.current = ref;
     void switchWorkspace(team);
   }, [ref, team]);
-  return { row, missing: !!ref && !row && !elsewhere && loaded };
+  return { row, missing: !!ref && SHORT_ID.test(ref) && !row && !elsewhere && loaded };
 }
 
 export type SecretEvent = Extract<FunctionReturnType<typeof api.secrets.events>, unknown[]>[number];
