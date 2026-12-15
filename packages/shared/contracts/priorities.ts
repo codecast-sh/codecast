@@ -140,6 +140,22 @@ export type PriorityPinLine = {
   critical_total: number;
 };
 
+/** How long after a call ended the /priorities live line names it. */
+export const CALL_LINE_WINDOW_MS = 12 * 3600_000;
+
+/**
+ * The /priorities live line: the viewer's newest ended call whose summary
+ * feeds their priorities (priorities.callLine). `until` is when it stops
+ * waiting to reach them (null: it is not waiting); `heard` is what the call
+ * listener did with it, for a person it listens for, once its run is ok.
+ */
+export type PriorityCallLine = {
+  call: { _id: string; short_id?: string; title?: string; room_key: string; started_at: number; participants?: Array<{ id: string; name: string }> };
+  ended_at: number;
+  until: number | null;
+  heard: { noted: string[]; started: string[] } | null;
+};
+
 // ── The critical path: linked tasks of priority urgent or high ──
 
 /** What the critical path reads of a linked task. */
