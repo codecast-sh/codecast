@@ -103,16 +103,18 @@ describe("a take checks the claude profile before the kill", () => {
   });
 
   test("a session that gained a profile since the last launch is checked against the server row, not the cached none", async () => {
-    let row: { claude_profile?: string } | null = null;
+    // A row with no profile: the first take records "none" in the memo.
+    let row: { claude_profile?: string } | null = {};
     const reads: string[] = [];
     const server: ClaudeProfileServer = { getProjectInfo: async (id) => { reads.push(id); return row; } };
     expect((await take(server).run()).ok).toBe(true);
+    const firstReads = reads.length;
     row = { claude_profile: "claude-go" };
     const second = take(server);
     await expect(second.run()).rejects.toThrow(MESSAGE);
     expect(second.calls).toEqual([]);
-    // The preflight and prepareLaunch each ask the server; the cache answers neither.
-    expect(reads.length).toBeGreaterThanOrEqual(3);
+    // The preflight asks the server and refuses; the cached none never answers it.
+    expect(reads.length).toBe(firstReads + 1);
   });
 
   test("the check writes no launch env file", async () => {
