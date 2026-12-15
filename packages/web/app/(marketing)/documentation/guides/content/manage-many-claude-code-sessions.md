@@ -17,12 +17,13 @@ Keeping track gets harder once sessions run on a laptop, a desktop and a cloud m
 | Section | What is in it |
 |---------|---------------|
 | **Decisions** | Questions agents are waiting on you for ([Decisions](/documentation/decisions)) |
+| **Pinned** | Sessions you pinned so they stay near the top |
 | **Needs You** | Blocked on you: a question, a permission prompt, a finished turn to review |
 | **Done** | Delivered. Read it when you have time |
 | **Working** | The agent is still going |
 | **Sleeping** | Waiting on something scheduled, such as a test run or a reply |
 
-![The inbox with sessions under Needs You, Done and Working, and one conversation open beside it](/documentation/shots/inbox.webp "Sessions from every machine and agent, filed by who acts next.")
+![The inbox with sessions under Decisions, Pinned and Done, and one conversation open beside it that needs you](/documentation/shots/inbox.webp "Sessions from every machine and agent, filed by who acts next.")
 
 A session that stops on any of your machines moves to **Needs You**. Open it to read the whole conversation, with its commands and file changes, and type in the message box to send the next instruction. A permission prompt is answered in the session itself, with its own approve and deny controls.
 
@@ -38,7 +39,7 @@ Agents can also pin a short note when they stop, saying where the work stands, w
 
 The iPhone app shows the same inbox, so a session that needs you on the laptop at home can be answered from wherever you are. There is no Android app.
 
-![The phone inbox with sessions filed under Needs You and Working](/documentation/team-sessions/phone-inbox.webp "The same inbox on the iPhone.")
+![The phone inbox with sessions under Decisions, Pinned and Done](/documentation/team-sessions/phone-inbox.webp "The same inbox on the iPhone.")
 
 ## What it costs
 
