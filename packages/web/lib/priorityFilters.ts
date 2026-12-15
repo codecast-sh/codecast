@@ -24,7 +24,7 @@ export type ItemFacet = Exclude<PriorityItemState, "done" | "delivered">;
 export const ITEM_FACETS: readonly ItemFacet[] = ["needs_you", "working", "idle", "unstarted"];
 export const ITEM_LABEL: Record<ItemFacet, string> = { needs_you: "Needs you", working: "Working", idle: "Idle", unstarted: "Not started" };
 
-/** Active is open (its critical path not finished); Completed is done (isCompleted). */
+/** Active is open (its work not stopped); Completed is done (isCompleted). */
 export type StatusFacet = "active" | "completed" | "set_aside" | "quiet";
 export const STATUS_FACETS: readonly StatusFacet[] = ["active", "completed", "set_aside", "quiet"];
 export const STATUS_LABEL: Record<StatusFacet, string> = { active: "Active", completed: "Completed", set_aside: "Stashed", quiet: "Idle" };
@@ -62,9 +62,9 @@ type CompletionRow = Pick<PriorityRow, "status" | "snoozed_until">;
 
 /**
  * Finished: done. The row's status is read live (lib/priorityLive lays the
- * store's task rows over it and takes the status its critical path gives), so
- * closing the last critical task moves the priority into the timeline, and
- * reopening one back into its ranked list, on the same paint.
+ * store's task rows over it and takes the status its work path gives), so
+ * closing the last task in flight moves the priority into the timeline, and
+ * starting one again back into its ranked list, on the same paint.
  */
 export const isCompleted = (row: CompletionRow): boolean => row.status === "done";
 

@@ -90,7 +90,7 @@ export function listenerPrompt(input: ListenerInput): string {
   const list = input.priorities.length
     ? input.priorities.map((p) => [
       p.rank == null
-        ? `-. ${p.short_id} "${p.title}" (evaluating: its critical path is done, and its session is checking its done condition; not ranked)`
+        ? `-. ${p.short_id} "${p.title}" (evaluating: its work has stopped, and its session is checking its done condition; not ranked)`
         : `${p.rank}. ${p.short_id} "${p.title}"${p.placed ? " (placed by the person)" : ""}`,
       `   Done when: ${p.done_when ?? "not set yet"}`,
       `   Where it stands: ${p.standing ?? "no pinned state yet"}`,

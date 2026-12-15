@@ -6,7 +6,7 @@
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { parseWorkspaceKey } from "./lib/accessKeys";
-import { addRefs, linkedTasks, refsOf, settleStatus } from "./lib/priorityLinks";
+import { addRefs, linkedTasks, refsOf, settleLater } from "./lib/priorityLinks";
 import { passMayTier, tierPriority } from "./lib/priorityTaskTier";
 import { patchTask } from "./lib/taskWrite";
 import { bySystem, recordTaskChange } from "./lib/taskHistory";
@@ -106,6 +106,6 @@ export async function writeLinks(ctx: MutationCtx, userId: Id<"users">, priority
     refs.push({ kind: "task", id: short_id, by: "pass" });
     made++;
   }
-  if (!(await addRefs(ctx, row._id, refs))) await settleStatus(ctx, row._id);
+  if (!(await addRefs(ctx, row._id, refs, { later: true }))) await settleLater(ctx, row._id);
   return made;
 }

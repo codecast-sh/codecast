@@ -574,6 +574,10 @@ crons.cron(
 // (priorityPassSweep.ts; its DAILY_PASS_UTC names this time for the list's "Next pass").
 crons.cron("priorities daily pass", "50 10 * * *", (internal as any).priorityPassSweep.sweep, {});
 
+// A session's own moves reach its priority's status only here: every open
+// priority settles against its work path (priorityWorkSweep.ts).
+crons.interval("priorities work sweep", { minutes: 15 }, (internal as any).priorityWorkSweep.sweep, {});
+
 crons.interval(
   // Pin trail rows older than 30 days (prioritiesSchema.ts): the priorities
   // pass reads only what came after its last run.
