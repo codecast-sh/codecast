@@ -92,12 +92,12 @@ test('one row with nothing narrowing it: Filter, Group, Sort, Search and View op
 
 test("the Filter face names every term in web's order, and its × clears them all", () => {
   const { root, patches, viewPatches } = render({
-    workspaces: [A, B], hidden: [B], off: [B], text: ' eval ', filters: { people: ['u-ashot'], items: ['needs_you'], critical: true },
+    workspaces: [A, B], hidden: [B], off: [B], text: ' eval ', filters: { people: ['u-ashot'], items: ['needs_you'] },
   });
-  expect(textOf(one(root, 'priorities-filter-face-text'))).toBe('‘eval’, Ashot, Needs you, Open critical, alpha');
-  expect(one(root, 'priorities-filter').props.accessibilityLabel).toBe('Filter: ‘eval’, Ashot, Needs you, Open critical, alpha');
+  expect(textOf(one(root, 'priorities-filter-face-text'))).toBe('‘eval’, Ashot, Needs you, alpha');
+  expect(one(root, 'priorities-filter').props.accessibilityLabel).toBe('Filter: ‘eval’, Ashot, Needs you, alpha');
   press(root, 'priorities-clear-filter');
-  expect(patches).toEqual([{ people: [], statuses: [], items: [], critical: false, plan: false, q: '', hidden: [] }]);
+  expect(patches).toEqual([{ people: [], statuses: [], items: [], q: '', hidden: [] }]);
   expect(viewPatches).toEqual([]);
 });
 
@@ -187,7 +187,7 @@ function openSheet(root: Instance) {
   return one(root, 'priorities-filter-sheet');
 }
 
-test("the Filter sheet lists Status, Items and More, each option with its count; a press writes the filters", () => {
+test("the Filter sheet lists Status and the items' states, each option with its count; a press writes the filters", () => {
   const { root, patches, viewPatches } = render();
   const sheet = openSheet(root);
   expect(textOf(sheet).includes('SHOW')).toBe(false);
@@ -198,7 +198,7 @@ test("the Filter sheet lists Status, Items and More, each option with its count;
     ['priorities-filter-option-item:idle', 'Idle, 1', false],
     ['priorities-filter-option-item:unstarted', 'Not started, 4', false],
   ]);
-  expect(one(root, 'priorities-filter-option-critical').props.accessibilityLabel).toBe('Open critical tasks, 0');
+  expect(byTestID(root, 'priorities-filter-option-critical')).toHaveLength(0);
   TestRenderer.act(() => { items[1]!.props.onPress(); });
   expect(patches).toEqual([{ items: ['working'] }]);
   expect(viewPatches).toEqual([]);
@@ -217,5 +217,5 @@ test('with an item filter on, its row is checked, the face names it, and Clear a
   openSheet(root);
   expect(one(root, 'priorities-filter-option-item:idle').props.accessibilityState.checked).toBe(true);
   press(root, 'priorities-filter-clear-all');
-  expect(patches).toEqual([{ people: [], statuses: [], items: [], critical: false, plan: false, q: '', hidden: [] }]);
+  expect(patches).toEqual([{ people: [], statuses: [], items: [], q: '', hidden: [] }]);
 });

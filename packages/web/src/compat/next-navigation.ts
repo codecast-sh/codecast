@@ -19,6 +19,16 @@ import { openInPinnedStage } from "@/lib/stage";
  */
 export function usePathname(): string {
   const tabCtx = useTabContext();
+  const shellPath = useShellPathname();
+  return tabCtx ? tabCtx.pathname : shellPath;
+}
+
+/**
+ * The shell's pathname: the active tab's path (a split stage's focused pane),
+ * which the sidebar reads, whatever pane the caller is mounted in. A pane's
+ * own usePathname answers with that pane's route instead.
+ */
+export function useShellPathname(): string {
   const tabPath = useInboxStore((s) => {
     if (s.tabs.length > 0 && s.activeTabId) {
       const tab = s.tabs.find((t) => t.id === s.activeTabId);
@@ -28,7 +38,6 @@ export function usePathname(): string {
   });
   const routerPath = useLocation().pathname;
 
-  if (tabCtx) return tabCtx.pathname;
   // A detached tab window or a browser pane's page hydrates the SHARED tabs
   // but renders no tab shell — the active tab there belongs to another window
   // and says nothing about what this document shows. Its truth is the real URL.

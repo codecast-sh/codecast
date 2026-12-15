@@ -217,13 +217,10 @@ describe("filters reach the timeline", () => {
   const kindsOf: KindsOf = (r) => new Map(Object.entries(kinds[r.short_id] ?? {}) as [PriorityItemState, number][]);
   const shown = (filters: PriorityFilters, hidden: string[] = []) => entryIds(completedTimeline(ROWS, filters, hidden, kindsOf, NOW, TZ));
 
-  test("every facet but status applies: person, hidden workspace, item state, open critical, plan, search", () => {
+  test("every facet but status applies: person, hidden workspace, item state, search", () => {
     expect(shown(f({ people: ["zoe"] }))).toEqual(["wed"]);
     expect(shown(f(), ["team:union"])).toEqual(["today-late", "today-early", "yesterday", "last-month"]);
     expect(shown(f({ items: ["needs_you"] }))).toEqual(["today-late"]);
-    // Only a priority marked done with a critical task still open answers to Open critical.
-    expect(shown(f({ critical: true }))).toEqual(["yesterday"]);
-    expect(shown(f({ plan: true }))).toEqual(["last-month"]);
     expect(shown(f({ q: "deploy" }))).toEqual(["today-late"]);
   });
 
