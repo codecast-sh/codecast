@@ -21,6 +21,7 @@ import { performGoalControl, performSetGoal } from "./sessionGoals";
 import { askCore as askDecisionCore, commentCore, deleteCore as deleteDecisionCommentCore, editCore as editDecisionCommentCore, resolveCore as resolveDecisionThreadCore } from "./decisionThread";
 import { sendLineChatCore } from "./lineChat";
 import { askCore as askSideQuestionCore } from "./sideAnswers";
+import { requestCore as reexplainRequestCore, restoreCore as reexplainRestoreCore } from "./decisionReexplain";
 import { clearHoldCore, libraryFlowId, moveLiveFlowCore, setOnCore, startLiveFlowCore, type LibraryFlowRef } from "./liveFlows";
 import { THREAD_KIND_NAMES, type ThreadKind } from "./threadReads";
 import { ConvexError, v } from "convex/values";
@@ -728,6 +729,10 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // A decision's team thread (decisionThread.ts): comment, ask its session, edit or delete your own, resolve.
   // A refusal is returned, not thrown: the outbox would redrive a throw forever.
   askDecisionSession: async (ctx, userId, [decisionId, clientId]: [string, string]) => askDecisionCore(ctx, userId, { decision: decisionId, client_id: clientId }),
+  // Re-explain on a decision card (decisionReexplain.ts): a reader's rewrite of its explanation, and the way back.
+  reexplainDecision: async (ctx, userId, [decisionId, style, clientId]: [string, string, string]) =>
+    reexplainRequestCore(ctx as any, userId, { decision: decisionId, style, client_id: clientId }),
+  restoreDecisionContext: async (ctx, userId, [decisionId]: [string]) => reexplainRestoreCore(ctx as any, userId, { decision: decisionId }),
   editDecisionComment: async (ctx, userId, [commentId, text]: [string, string]) => editDecisionCommentCore(ctx, userId, { comment_id: commentId, text }),
   deleteDecisionComment: async (ctx, userId, [commentId]: [string]) => deleteDecisionCommentCore(ctx, userId, { comment_id: commentId }),
   resolveDecisionThread: async (ctx, userId, [decisionId, resolved]: [string, boolean]) => resolveDecisionThreadCore(ctx, userId, { decision: decisionId, resolved }),

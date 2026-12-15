@@ -29,6 +29,7 @@ import { wakesLabel } from '@codecast/web/lib/priorities';
 import { CHECKING_LABEL, CHECKING_NEXT, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
 
 import { DecisionThread } from '@/components/decisions/DecisionThread';
+import { DecisionReexplain } from '@/components/decisions/DecisionReexplain';
 import { FlowContext } from '@/components/flow/FlowContext';
 import { useDecisionAnswer } from '@/components/decisions/DecisionCard';
 import { teamMembersOf } from '@codecast/web/lib/activeTeam';
@@ -157,6 +158,7 @@ export default function DecisionScreen() {
               <MarkdownContent text={words} baseStyle={styles.context} />
             </CollapsibleBody>
           ) : null}
+          {row && !row.card && !isPriorityCard(row) ? <DecisionReexplain row={row} /> : null}
           {reportSlug ? <PageEmbed slug={reportSlug} decision={decisionId} kicker="Report" height={360} /> : null}
 
           <AnswerControls decisionId={decisionId} decision={{ options, form: source.form, kind }} onAnswer={answer} look={look} proceedingWith={blocking ? undefined : defaultOption} guarded={(i) => approveNeedsPresence(source, i)} />

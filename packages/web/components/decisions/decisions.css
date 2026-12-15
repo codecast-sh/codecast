@@ -241,3 +241,7 @@
   overflow: hidden;
   mask-image: linear-gradient(to bottom, #000 70%, transparent);
 }
+.decision-card .decision-reexplain-btn { color: var(--sol-text-muted); }
+.decision-card .decision-reexplain-btn:hover { color: var(--sol-blue); }
+.decision-card .decision-reexplain-original { color: var(--sol-blue); }
+.decision-card .decision-reexplain-original:hover { color: var(--sol-text); }
