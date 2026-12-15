@@ -253,6 +253,7 @@ export async function joinCall(roomKey: string, opts: JoinOpts = {}): Promise<vo
     phase: "connecting",
     roomKey,
     error: null,
+    reconnecting: false,
     speaking: [],
     cameraOn: false,
     participants: [],
