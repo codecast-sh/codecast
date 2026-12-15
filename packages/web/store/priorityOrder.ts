@@ -12,24 +12,25 @@ import { activeWorkspaceKey, workspaceDisplayName, workspaceRefOf } from "../lib
 import { makeCollectionSig } from "./wakeSig";
 
 type PriorityLinked = { priority_id?: string | null };
-type RankedRow = Pick<PriorityRow, "_id" | "short_id" | "title" | "status" | "person_pos" | "ai_rank" | "last_active_at" | "user_id" | "workspace" | "mine">;
+type RankedRow = Pick<PriorityRow, "_id" | "short_id" | "title" | "status" | "person_pos" | "ai_rank" | "last_active_at" | "user_id" | "workspace" | "mine" | "session_id">;
 type Ranks = Map<string, number>;
 
-/** One of the viewer's active priorities with its rank, id and title, in any workspace they hold (convex priorityRanks.mine). */
-export type PriorityRankEntry = { _id: string; workspace: string; rank: number; short_id: string; title: string };
+/** One of the viewer's active priorities with its rank, id, title and own session, in any workspace they hold (convex priorityRanks.mine). */
+export type PriorityRankEntry = { _id: string; workspace: string; rank: number; short_id: string; title: string; session_id?: string };
 
 /**
  * Where a session sits in the viewer's order: the priority's rank, and the
  * priority's workspace when that is not the active one (null when it is);
- * with the priority's `pri-N` and title, which its chip names.
+ * with the priority's `pri-N` and title, which its chip names. `own`: the
+ * session is the one that runs the priority (its session_id).
  */
-export type PriorityPlace = { rank: number; workspace: string | null; shortId: string; title: string };
+export type PriorityPlace = { rank: number; workspace: string | null; shortId: string; title: string; own: boolean };
 
 /** A session's place, or null: no link, or no rank of the viewer's (a teammate's priority, one not active). */
 export type PriorityStanding = PriorityPlace | null;
 
 /** What a card's priority chip shows: the rank and title, the `pri-N` it opens, and the other workspace it is in. null: no chip. */
-export type PriorityRankLabel = { rank: number; workspace: string | null; shortId: string; title: string } | null;
+export type PriorityRankLabel = { rank: number; workspace: string | null; shortId: string; title: string; own: boolean } | null;
 
 /** What the order reads off the store. */
 export type PriorityOrderState = {
@@ -76,14 +77,14 @@ export function priorityPlaceReader(state: PriorityOrderState, { activeRowsLive 
     const row = state.priorities?.[link.priorityId];
     if (row && row.workspace === active && activeRowsLive) {
       const rank = String(row.user_id) === viewer ? ranks.get(String(row._id)) : undefined;
-      return rank == null ? null : { rank, workspace: null, shortId: row.short_id, title: row.title };
+      return rank == null ? null : { rank, workspace: null, shortId: row.short_id, title: row.title, own: !!s._id && String(row.session_id ?? "") === s._id };
     }
     const entry = state.priorityRanks?.[link.priorityId];
     if (!entry) return null;
     // The server's rank still counts completed priorities, so a live loaded row's rank wins (none once completed); an unloaded one keeps the server's number.
     const rank = row && activeRowsLive && String(row.user_id) === viewer ? ranks.get(String(row._id)) : entry.rank;
     if (rank == null) return null;
-    return { rank, workspace: entry.workspace === active ? null : entry.workspace, shortId: entry.short_id, title: entry.title };
+    return { rank, workspace: entry.workspace === active ? null : entry.workspace, shortId: entry.short_id, title: entry.title, own: !!s._id && (entry.session_id ?? "") === s._id };
   };
 }
 
@@ -92,9 +93,9 @@ const labels = new Map<string, NonNullable<PriorityRankLabel>>();
 /** A standing's chip label, one object per rank, workspace and priority, so a card's prop keeps its identity while its label does. */
 export function rankLabelOf(standing: PriorityStanding): PriorityRankLabel {
   if (!standing) return null;
-  const key = `${standing.rank}|${standing.workspace ?? ""}|${standing.shortId}|${standing.title}`;
+  const key = `${standing.rank}|${standing.workspace ?? ""}|${standing.shortId}|${standing.title}|${standing.own ? 1 : 0}`;
   let label = labels.get(key);
-  if (!label) labels.set(key, (label = { rank: standing.rank, workspace: standing.workspace, shortId: standing.shortId, title: standing.title }));
+  if (!label) labels.set(key, (label = { rank: standing.rank, workspace: standing.workspace, shortId: standing.shortId, title: standing.title, own: standing.own }));
   return label;
 }
 
@@ -116,7 +117,7 @@ export function workspaceMarkOf(
 
 /** The chip's accessible name. */
 export function rankTitle(label: NonNullable<PriorityRankLabel>, mark: WorkspaceMark | null): string {
-  return `Your priority #${label.rank}${label.title ? `: ${label.title}` : ""}${mark ? ` in ${mark.name}` : ""}`;
+  return `${label.own ? "Runs your" : "Your"} priority #${label.rank}${label.title ? `: ${label.title}` : ""}${mark ? ` in ${mark.name}` : ""}`;
 }
 
 /** Stable: ranked rows by rank in any workspace, the active workspace's first on a tie; every other row after in its given order. */
@@ -166,8 +167,8 @@ export function walkPick<T extends { _id: string }>(order: readonly T[], current
 const EMPTY = {};
 const sessionPriorityLinkSig = makeCollectionSig((s: PriorityLinked) => (s.priority_id ? s.priority_id : null));
 const priorityRowsSig = makeCollectionSig((p: RankedRow) =>
-  `${p.user_id}:${p.workspace}:${p.status}:${isOpen(p) ? 1 : 0}:${p.person_pos ?? ""}:${p.ai_rank ?? ""}:${p.last_active_at}:${p.short_id}:${p.title}`);
-const priorityRankEntriesSig = makeCollectionSig((e: PriorityRankEntry) => `${e.workspace}:${e.rank}:${e.short_id}:${e.title}`);
+  `${p.user_id}:${p.workspace}:${p.status}:${isOpen(p) ? 1 : 0}:${p.person_pos ?? ""}:${p.ai_rank ?? ""}:${p.last_active_at}:${p.short_id}:${p.title}:${p.session_id ?? ""}`);
+const priorityRankEntriesSig = makeCollectionSig((e: PriorityRankEntry) => `${e.workspace}:${e.rank}:${e.short_id}:${e.title}:${e.session_id ?? ""}`);
 
 export function priorityOrderSig(s: PriorityOrderState): string {
   return [

@@ -15,6 +15,7 @@ import { type Ctx, OWN_SCAN_READ, type Priority, type Result, correctionOut, ech
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { appendCallItems } from "./lib/priorityCallItems";
 import { cancelNextLooks, mergeSessions, wakeOnRestore } from "./prioritySessions";
+import { followPriorityRename } from "./lib/prioritySessionTitle";
 import { prioritySessionsOn } from "./lib/prioritySessionGate";
 import { internal } from "./_generated/api";
 
@@ -65,6 +66,7 @@ export async function doRetitle(ctx: Ctx, viewer: Id<"users">, shortId: string, 
   const title = raw.trim();
   if (!title || title.length > MAX_TITLE) return { error: `a priority title is 1 to ${MAX_TITLE} characters` };
   if (title !== p.title || p.title_set_by !== "person") await ctx.db.patch(p._id, { title, title_set_by: "person", updated_at: Date.now() });
+  await followPriorityRename(ctx as any, p, p.title, title);
   return echo(ctx, viewer, p._id);
 }
 

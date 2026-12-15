@@ -146,9 +146,9 @@ test("ungrouped across workspaces, each line ends flush right in its numbers, wi
   const p = await page([...ROWS, done]);
   const c = p.container;
   try {
-    // A row's head: its mark, then its day strip last.
+    // A row's head: its day strip, then its mark last.
     const end = c.querySelector('[data-priority="pri-3"] [data-head-end]')!;
-    expect([...end.children].map((e) => e.hasAttribute("data-head-mark") ? "mark" : e.matches("[data-day-strip], :has([data-day-strip])") ? "strip" : "?")).toEqual(["mark", "strip"]);
+    expect([...end.children].map((e) => e.hasAttribute("data-head-mark") ? "mark" : e.matches("[data-day-strip], :has([data-day-strip])") ? "strip" : "?")).toEqual(["strip", "mark"]);
     // An item line: its age ends the title's line, pushed flush right.
     const meta = c.querySelector('li[data-item="jx7nap1"] [data-item-meta]')!;
     expect(meta.parentElement!.lastElementChild).toBe(meta);

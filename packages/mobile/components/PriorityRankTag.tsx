@@ -1,4 +1,5 @@
-// On a session row filed under one of the viewer's priorities: its rank
+// On a session row filed under one of the viewer's priorities: a target when
+// the row is the session that runs the priority, its rank
 // (the title is in its label), then that workspace's mark when it is not
 // the active one (web's PriorityRankChip). A tap opens the priority's screen;
 // the nested Pressable wins the touch over the row's own.
@@ -27,6 +28,7 @@ export function PriorityRankTag({ rank, neutral = false, workspaceMark = true }:
       accessibilityRole="link"
       accessibilityLabel={rankTitle(rank, mark)}
     >
+      {rank.own && <Feather name="target" size={9} color={neutral ? Theme.textMuted : Theme.cyan} />}
       <Text style={[styles.text, neutral && { color: Theme.textMuted }]} numberOfLines={1}>
         #{rank.rank}
       </Text>
