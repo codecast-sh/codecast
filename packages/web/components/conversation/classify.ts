@@ -16,13 +16,17 @@ import type { Message, ParsedApiError, ParsedContextBlock, TeammateMessagePart, 
 // Cached: this runs seven regex passes over the full message body and is called
 // from renderItem/first-in-sequence logic for every visible row on every feed
 // render. Message content strings are identity-stable in the store, so an
-// insertion-order cache keyed by the string dedupes the work; a streaming row's
-// growing content just misses once per tick. The timeline's passes run it over
-// every loaded row, so the cache holds more rows than a long loaded history:
-// at 2,000 a pass over 4,000 rows evicted each entry before it was read again
-// and every push stripped every row afresh (ct-112091).
+// insertion-order cache keyed by the string dedupes the work. The timeline's
+// passes run it over every loaded row, so the cache holds more rows than a long
+// loaded history: at 2,000 a pass over 4,000 rows evicted each entry before it
+// was read again and every push stripped every row afresh (ct-112091). A
+// streaming row's growing content misses once per tick; the text it grew from
+// is dropped then, so the cache keeps one copy of a streamed row, not one per
+// tick (each superseded copy is a whole message the store no longer holds).
 const STRIP_SYSTEM_TAGS_CACHE = new Map<string, string>();
 const STRIP_SYSTEM_TAGS_CACHE_SIZE = 20_000;
+// The latest misses: where the text a streaming row grew from is found.
+const RECENT_MISSES: string[] = [];
 export function stripSystemTags(content: string): string {
   const hit = STRIP_SYSTEM_TAGS_CACHE.get(content);
   if (hit !== undefined) return hit;
@@ -35,12 +39,23 @@ export function stripSystemTags(content: string): string {
     .replace(/<\/?(?:command-(?:name|message|args)|antml:[a-z_]+)[^>]*>/g, '')
     .replace(/^\s*Caveat:.*$/gm, '')
     .replace(/\n{3,}/g, '\n\n');
+  for (let i = RECENT_MISSES.length - 1; i >= 0; i--) {
+    const prev = RECENT_MISSES[i];
+    if (prev.length < content.length && content.startsWith(prev)) {
+      STRIP_SYSTEM_TAGS_CACHE.delete(prev);
+      RECENT_MISSES.splice(i, 1);
+    }
+  }
+  RECENT_MISSES.push(content);
+  if (RECENT_MISSES.length > 8) RECENT_MISSES.shift();
   if (STRIP_SYSTEM_TAGS_CACHE.size > STRIP_SYSTEM_TAGS_CACHE_SIZE) {
     STRIP_SYSTEM_TAGS_CACHE.delete(STRIP_SYSTEM_TAGS_CACHE.keys().next().value!);
   }
   STRIP_SYSTEM_TAGS_CACHE.set(content, out);
   return out;
 }
+/** Test hook: whether stripSystemTags holds `content`. */
+export const _stripSystemTagsCached = (content: string) => STRIP_SYSTEM_TAGS_CACHE.has(content);
 
 // Assistant stub the timeline renders as nothing (see renderTimelineItem).
 // Fork-point selection and branch-chip anchoring must treat it as invisible:
