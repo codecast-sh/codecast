@@ -166,6 +166,18 @@ describe("resolveInteractiveQuestions", () => {
     expect(out[0].options).toBe(prompt.options);
   });
 
+  test("marks the terminal's own dialog, never the agent's question menu, as taking no typed words", () => {
+    // This question menu draws side previews, so its "Chat about this" row
+    // sits below a rule rather than among the numbered options.
+    const menu = parseInteractivePrompt(pane)!;
+    expect(menu.askUserQuestion).toBe(true);
+    expect(resolveInteractiveQuestions(menu, null)[0].terminalDialog).toBeUndefined();
+    const trust = { question: "Do you trust the files in this folder?", options: [{ label: "Yes, proceed" }, { label: "No, exit" }] };
+    expect(resolveInteractiveQuestions(trust as any, null)[0].terminalDialog).toBe(true);
+    const confirm = { question: "This session belongs to another account", options: [{ label: "Continue" }, { label: "Cancel (exit)" }], isConfirmation: true };
+    expect(resolveInteractiveQuestions(confirm as any, null)[0].terminalDialog).toBe(true);
+  });
+
   test("falls back to the scrape when the sidecar is for a different (stale) question", () => {
     const prompt = parseInteractivePrompt(pane)!;
     const out = resolveInteractiveQuestions(prompt, { questions: [{ question: "Pick a deploy target", options: [] }] });

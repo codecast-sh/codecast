@@ -19,6 +19,10 @@ export type PollQuestion = {
   options: Array<{ label: string; description?: string; preview?: string }>;
   multiSelect?: boolean;
   isConfirmation?: boolean;
+  // Set by the daemon on a scraped terminal dialog (confirmation, folder trust,
+  // a select list) as opposed to the agent's AskUserQuestion menu: such a
+  // dialog takes only its options, never typed words.
+  terminalDialog?: boolean;
 };
 
 export type PollSelection = { key: string; label: string; text?: string };
