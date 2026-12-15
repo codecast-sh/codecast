@@ -1,0 +1,61 @@
+import { describe, expect, it, beforeEach } from "bun:test";
+import { useInboxStore } from "./inboxStore";
+
+// A stub whose create was parked (offline) is rekeyed to its real id once the
+// create lands, and what the person picked on the stub after that create was
+// enqueued is sent as one reconfigureSession (pendingLaunchReconfigure). The
+// Claude provider profile rides it: the profile and the provider's model id
+// when one is picked, an explicit null to go back to the default account.
+
+const REAL_ID = "jx70000000000000000000000000prof"; // 32-char => isConvexId
+const BASE = { agent_type: "claude_code", project_path: "/Users/me/proj", git_root: "/Users/me/proj" };
+
+function fakeDispatch() {
+  const calls: Array<{ action: string; args: any[] }> = [];
+  (useInboxStore.getState() as any)._setDispatch((action: string, args: any[]) => {
+    calls.push({ action, args });
+    return Promise.resolve(undefined);
+  });
+  return calls;
+}
+
+/** A parked stub holding `snapshot` (what its create carried) and `row` (what is on it now), then the create landing. */
+async function land(stubId: string, snapshot: Record<string, unknown>, row: Record<string, unknown>) {
+  const calls = fakeDispatch();
+  useInboxStore.setState({
+    sessions: { [stubId]: { _id: stubId, session_id: stubId, title: "New session", ...BASE, message_count: 0, is_idle: true, has_pending: false, updated_at: Date.now(), ...row, _launchSnapshot: { ...BASE, ...snapshot } } as any },
+    conversations: {},
+    pendingMessages: {},
+    pendingSessionCreates: {},
+  } as any);
+  useInboxStore.getState().syncTable("sessions", [{ _id: REAL_ID, session_id: stubId, title: "New session", ...BASE, message_count: 0, is_idle: true, has_pending: false, updated_at: Date.now() } as any]);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  return calls.find((c) => c.action === "convCommand" && c.args[1] === "reconfigureSession")?.args[2];
+}
+
+describe("the parked create's launch reconfigure with a claude profile", () => {
+  beforeEach(() => {
+    useInboxStore.setState({ sessions: {}, conversations: {}, pendingMessages: {}, pendingSessionCreates: {}, bucketAssignments: {}, activeBucketFilter: null } as any);
+  });
+
+  it("sends the profile and the provider's model id picked after the create was parked", async () => {
+    const args = await land("parkedprofilepickaaaaaa", {}, { claude_profile: "claude-go", model: "glm-5.4", claude_profile_model: "glm-5.4" });
+    expect(args).toMatchObject({ agent_type: "claude_code", claude_profile: "claude-go", model: "glm-5.4" });
+  });
+
+  it("a profile with no model of its own asks for the profile's default", async () => {
+    const args = await land("parkedprofiledefaultaa", {}, { claude_profile: "claude-go" });
+    expect(args).toMatchObject({ claude_profile: "claude-go", model: "default" });
+  });
+
+  it("leaving a profile that the create carried sends an explicit null", async () => {
+    const args = await land("parkedprofileleaveaaaa", { claude_profile: "claude-go", model: "glm-5.4" }, { model: "claude-opus" });
+    expect(args.claude_profile).toBeNull();
+    expect(args.model).toBe("opus");
+  });
+
+  it("a stub with no profile before or after sends no profile field at all", async () => {
+    const args = await land("parkedprofilenoneaaaaa", {}, { model: "claude-sonnet" });
+    expect(args).not.toHaveProperty("claude_profile");
+  });
+});
