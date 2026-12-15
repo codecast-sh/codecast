@@ -8,7 +8,7 @@ import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useInboxStore } from "../store/inboxStore";
 import { useRecentProjectsFeed } from "./useRecentProjectsFeed";
-import { mergeRecentProjectPaths, padWithMachineRoots, recentProjectPathsFromSessionKeys, recentProjectSessionKey, type RecentProject } from "../lib/recentProjectPaths";
+import { mergeRecentProjectPaths, padWithMachineRoots, recentProjectPathsFromSessionKeys, recentProjectSessionKeys, type RecentProject } from "../lib/recentProjectPaths";
 import { dedupeProjectsByRepoName, type MachineCandidate } from "../lib/machinePicker";
 
 const NO_KEYS: string[] = [];
@@ -32,7 +32,7 @@ export function useNewSessionProjects(opts: {
   const currentUserId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
   // Stable primitive keys, not session objects (replaced on heartbeats).
   const loadedSessionProjectKeys = useInboxStore(useShallow((s) =>
-    active ? Object.values(s.sessions).map(recentProjectSessionKey) : NO_KEYS,
+    active ? recentProjectSessionKeys(s.sessions) : NO_KEYS,
   ));
   // Roots as one string, so a heartbeat that changes nothing re-runs nothing.
   const rootsSig = machines.map((m) => (m.local_project_roots ?? []).join("\u0001")).join("\u0002");
