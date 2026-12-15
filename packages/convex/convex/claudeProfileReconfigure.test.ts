@@ -159,6 +159,29 @@ describe("reconfigureSession with a Claude provider profile", () => {
     expect((await row()).claude_profile).toBe("claude-go");
   });
 
+  test("a session with messages is refused a profile pick or clear: switching is for blank sessions only", async () => {
+    const { t, reconfigure, row } = await setup();
+    await t.run(async (ctx) => { await ctx.db.patch((await ctx.db.query("conversations").first())!._id, { message_count: 1 }); });
+    const before = await row();
+    // A pick from a row with no profile, then (after a profile is on it) a clear.
+    await expect(reconfigure({ claude_profile: "claude-go", model: "glm-5.4", target_device_id: "laptop" })).rejects.toThrow("Cannot reconfigure session with messages");
+    expect(await row()).toEqual(before);
+    await t.run(async (ctx) => { await ctx.db.patch((await ctx.db.query("conversations").first())!._id, { claude_profile: "claude-go" }); });
+    const withProfile = await row();
+    await expect(reconfigure({ claude_profile: null, model: "sonnet", target_device_id: "laptop" })).rejects.toThrow("Cannot reconfigure session with messages");
+    expect(await row()).toEqual(withProfile);
+  });
+
+  test("a blank session switched to another agent keeps the profile on its row, and switching back relaunches under it", async () => {
+    const { reconfigure, row, lastStart } = await setup();
+    await reconfigure({ claude_profile: "claude-go", model: "glm-5.4", target_device_id: "laptop" });
+    await reconfigure({ agent_type: "codex", target_device_id: "laptop" });
+    expect(await row()).toMatchObject({ agent_type: "codex", claude_profile: "claude-go", claude_profile_model: "glm-5.4" });
+    expect((await lastStart()).args.claude_profile).toBeUndefined();
+    await reconfigure({ agent_type: "claude_code", target_device_id: "laptop" });
+    expect((await lastStart()).args).toMatchObject({ claude_profile: "claude-go" });
+  });
+
   test("a profile on another agent is refused", async () => {
     const { reconfigure } = await setup();
     await expect(reconfigure({ agent_type: "codex", claude_profile: "claude-go", target_device_id: "laptop" })).rejects.toThrow("only applies to Claude Code");
