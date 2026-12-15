@@ -8,7 +8,7 @@
 
 import { internal } from "../../_generated/api";
 import * as githubIssuesApi from "../../githubIssuesApi";
-import { hmacSha256Hex, timingSafeEqualHex } from "../hmac";
+import { verifyGithubSignature } from "../hmac";
 import { scrubbingErrors } from "../issueEndpoint";
 import {
   diffAgainstTask,
@@ -79,12 +79,12 @@ export const githubAdapter: IssueProviderAdapter = {
   },
 
   async verifyWebhook(req) {
-    if (!req.secret) return { ok: false, status: 500, error: "Webhook not configured" };
-    const signature = req.header("x-hub-signature-256");
-    const expected = "sha256=" + (await hmacSha256Hex(req.secret, req.rawBody));
-    if (!signature || !timingSafeEqualHex(signature, expected)) {
-      return { ok: false, status: 401, error: "Invalid signature" };
-    }
+    // Same check, same outcomes as the /api/webhooks/github-app route, so a later
+    // switch of that route to this method changes nothing.
+    const verdict = await verifyGithubSignature(req.secret, req.rawBody, req.header("x-hub-signature-256"));
+    if (verdict === "no_secret") return { ok: false, status: 500, error: "Webhook not configured" };
+    if (verdict === "no_signature") return { ok: false, status: 401, error: "Missing signature" };
+    if (verdict === "bad_signature") return { ok: false, status: 401, error: "Invalid signature" };
     let payload: any;
     try {
       payload = JSON.parse(req.rawBody);

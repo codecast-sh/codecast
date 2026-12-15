@@ -35,6 +35,30 @@ describe("the engine does not branch on a provider", () => {
   });
 });
 
+describe("one GitHub signature check", () => {
+  const http = readFileSync(join(import.meta.dir, "..", "..", "http.ts"), "utf8");
+
+  test("both GitHub routes and the adapter verify through verifyGithubSignature, and none keeps its own compare", () => {
+    expect(http.match(/verifyGithubSignature\(/g)?.length).toBe(2);
+    expect(http).not.toMatch(/timingSafeEqualHex\(signature/);
+    expect(readFileSync(join(import.meta.dir, "github.ts"), "utf8")).toContain("verifyGithubSignature(");
+  });
+
+  test("the verdicts", async () => {
+    const { verifyGithubSignature } = await import("../hmac");
+    const sig = "sha256=" + (await hmacSha256Hex("s", "body"));
+    expect(await verifyGithubSignature("s", "body", sig)).toBe("ok");
+    expect(await verifyGithubSignature(undefined, "body", sig)).toBe("no_secret");
+    expect(await verifyGithubSignature("", "body", sig)).toBe("no_secret");
+    expect(await verifyGithubSignature("s", "body", null)).toBe("no_signature");
+    expect(await verifyGithubSignature("s", "body", "")).toBe("no_signature");
+    expect(await verifyGithubSignature("s", "body", "sha256=00")).toBe("bad_signature");
+    expect(await verifyGithubSignature("s", "body2", sig)).toBe("bad_signature");
+    // The secret is judged first, as both routes do.
+    expect(await verifyGithubSignature(undefined, "body", null)).toBe("no_secret");
+  });
+});
+
 describe("linear verifyWebhook", () => {
   const secret = "lin_secret";
   const now = 1_760_000_000_000;
@@ -99,9 +123,15 @@ describe("github verifyWebhook", () => {
     expect(await req({ secret: undefined })).toEqual({ ok: false, status: 500, error: "Webhook not configured" });
   });
 
-  test("a missing, unprefixed, wrong or tampered signature is 401", async () => {
+  test("a missing signature is 401 'Missing signature', as the github-app route answers it", async () => {
+    for (const sig of [null, ""]) {
+      expect(await req({ sig }), String(sig)).toEqual({ ok: false, status: 401, error: "Missing signature" });
+    }
+  });
+
+  test("an unprefixed, wrong or tampered signature is 401 'Invalid signature'", async () => {
     const good = "sha256=" + (await hmacSha256Hex(secret, raw));
-    for (const sig of [null, "", good.slice("sha256=".length), "sha256=00", good.toUpperCase()]) {
+    for (const sig of [good.slice("sha256=".length), "sha256=00", good.toUpperCase()]) {
       expect(await req({ sig }), String(sig)).toEqual({ ok: false, status: 401, error: "Invalid signature" });
     }
     expect(await req({ sig: good, raw: raw + " " })).toMatchObject({ ok: false, status: 401 });
