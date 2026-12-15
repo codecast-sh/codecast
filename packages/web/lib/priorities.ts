@@ -194,7 +194,7 @@ export function paintArchive(row: PriorityRow, archived: boolean): void {
   row.archived = archived || undefined;
 }
 /** The inbox's conversation rows, by _id: each carries its own priority link (store/priorityOrder sessionPriorityOf). */
-type ConversationLinks = Record<string, { priority_id?: string | null } | undefined>;
+type ConversationLinks = Record<string, { priority_id?: string | null; title?: string } | undefined>;
 
 /** The rows a write paints: the list's, and the detail rows (lib/priorityDetail) a page or a reference opened. */
 
@@ -301,42 +301,75 @@ function leftBehind(s: PaintState & { tasks?: Record<string, any> }, item: Prior
   }];
 }
 
-/** Takes a session (by short id) off a priority's items, its stand-in task left behind; unless it stays on the priority, off its sessions too. Returns its item. */
+/** Whether a session's short id names `session`, given as its short id or its _id (whose first 7 characters are the short id). */
+const isSession = (shortId: string, session: string) => shortId === session || (session.length > shortId.length && session.startsWith(shortId));
+
+/** Takes a session (by short id or _id) off a priority's items, its stand-in task left behind; unless it stays on the priority, off its sessions too. Returns its item. */
 function takeSession(s: PaintState, row: PriorityRow, session: string, stays: boolean): PrioritySessionItem | undefined {
   let taken: PrioritySessionItem | undefined;
   const home = itemsHome(s, row);
-  const at = (home.items ?? []).findIndex((i) => i.kind === "session" && i.short_id === session);
+  const at = (home.items ?? []).findIndex((i) => i.kind === "session" && isSession(i.short_id, session));
   if (at !== -1) {
     taken = home.items![at] as PrioritySessionItem;
     home.items = [...home.items!.slice(0, at), ...leftBehind(s, taken), ...home.items!.slice(at + 1)];
   }
-  if (!stays && row.sessions.some((x) => x.short_id === session)) {
-    row.sessions = row.sessions.filter((x) => x.short_id !== session);
+  if (!stays && row.sessions.some((x) => isSession(x.short_id, session))) {
+    row.sessions = row.sessions.filter((x) => !isSession(x.short_id, session));
     row.session_count = Math.max(0, row.session_count - 1);
   }
   return taken;
 }
 
-/** The person puts one of their sessions on another priority: the pass never moves it. */
-export function paintSessionMove(s: PaintState, session: string, from: PriorityRow, to: PriorityRow): void {
+/**
+ * The person puts one of their sessions on a priority, from the one it shows
+ * on or from none: the pass never moves it. `session` is its short id or its
+ * _id (a short id is the _id's first 7 characters).
+ */
+export function paintSessionMove(s: PaintState, session: string, from: PriorityRow | undefined, to: PriorityRow): void {
   if (from === to) return;
-  const item = takeSession(s, from, session, false);
-  const held = from.sessions.find((x) => x.short_id === session);
-  const entry = { short_id: session, title: item?.title ?? held?.title ?? "", set_by_person: true };
-  to.sessions = [entry, ...to.sessions.filter((x) => x.short_id !== session)];
-  to.session_count += 1;
+  const held = from?.sessions.find((x) => isSession(x.short_id, session));
+  const item = from ? takeSession(s, from, session, false) : undefined;
+  const short = item?.short_id ?? held?.short_id ?? session.slice(0, 7);
+  const conv = item?.id ?? (s.sessions?.[session] ? session : undefined);
+  const entry = { short_id: short, title: item?.title ?? held?.title ?? (conv ? s.sessions?.[conv]?.title : undefined) ?? "", set_by_person: true };
+  if (!to.sessions.some((x) => x.short_id === short)) to.session_count += 1;
+  to.sessions = [entry, ...to.sessions.filter((x) => x.short_id !== short)];
   if (item) {
     const { task: _t, task_status: _s, task_priority: _p, plan: _pl, ...own } = item;
     const home = itemsHome(s, to);
     home.items = [{ ...own, set_by_person: true }, ...(home.items ?? []).filter((i) => i.id !== item.id)];
   }
-  relink(s, item?.id, to._id);
+  relink(s, conv, to._id);
 }
 
-/** "Not this priority": the session leaves it, and the pass never maps it there again. */
+/** The person puts a task on one of their priorities (convex priorityWrite doTaskMove): its row joins that priority's items as theirs and leaves `from`'s. */
+export function paintTaskMove(s: PaintState & { tasks?: Record<string, any> }, task: string, from: PriorityRow | undefined, to: PriorityRow): void {
+  if (from === to) return;
+  const isIt = (i: PriorityItem) => i.kind === "task" && i.short_id === task;
+  let moved: PriorityItem | undefined;
+  if (from) {
+    const home = itemsHome(s, from);
+    moved = (home.items ?? []).find(isIt);
+    if (moved) home.items = home.items!.filter((i) => !isIt(i));
+  }
+  const t = lookup(s.tasks, task) as { _id?: string; title?: string; status?: string; priority?: string; created_at?: number; updated_at?: number } | undefined;
+  if (!moved && !t) return;
+  const status = t?.status ?? (moved as { status?: string }).status ?? "open";
+  const priority = t?.priority ?? (moved as { priority?: string }).priority ?? "medium";
+  const now = Date.now();
+  const item: PriorityItem = {
+    kind: "task", id: String(t?._id ?? moved!.id), short_id: task, title: t?.title ?? moved?.title ?? task, status, priority,
+    critical: isCriticalTask({ priority, status }), state: taskItemState(status), last_active_at: t?.updated_at ?? moved?.last_active_at ?? now,
+    created_at: t?.created_at ?? (moved as { created_at?: number } | undefined)?.created_at ?? now, by: "person",
+  };
+  const home = itemsHome(s, to);
+  home.items = [item, ...(home.items ?? []).filter((i) => !isIt(i))];
+}
+
+/** "Not this priority": the session (its short id or _id) leaves it, and the pass never maps it there again. */
 export function paintSessionNotThis(s: PaintState, session: string, from: PriorityRow): void {
   const item = takeSession(s, from, session, false);
-  relink(s, item?.id, null);
+  relink(s, item?.id ?? (s.sessions?.[session] ? session : undefined), null);
 }
 
 /** A correction the person wrote: the row reads "correction pending" until a pass reads it, and the page lists it. */
@@ -440,8 +473,10 @@ export type PriorityWrites = {
   /** The undo of the person's own done: the priority back at its prior status and place. */
   undoDone: (shortId: string, prior: PriorDone) => void;
   merge: (shortId: string, into: string) => void;
-  /** A session (its short id) from the priority it shows on to another. */
+  /** A session (its short id or _id) from the priority it shows on (empty: none) to another. */
   moveSession: (session: string, from: string, to: string) => void;
+  /** A task (its short id) onto one of the person's priorities, off the one it shows on (empty: none). */
+  moveTask: (task: string, from: string, to: string) => void;
   sessionNotThis: (session: string, from: string) => void;
   correct: (shortId: string, text: string) => void;
   deleteCorrection: (correctionId: string) => void;
