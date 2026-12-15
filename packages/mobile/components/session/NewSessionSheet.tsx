@@ -25,6 +25,7 @@ import { SettingsSwitch } from '@/components/settings/SettingsUI';
 import { useAgentsByUse, useDefaultAgentType, useOnlyHostedAgent, usePinnedPickerOptions } from '@codecast/web/hooks/usePinnedAgents';
 import { startHostedConversation } from '@codecast/web/lib/startHostedConversation';
 import { sayIfStartUnlinked } from '@codecast/web/lib/priorityStartLink';
+import { StartLinkNotice } from './StartLinkNotice';
 import { useStartFolderPath } from '@/hooks/useStartFolderPath';
 import { AssistantStart } from '@/components/hosted/AssistantStart';
 import { RecentScreenshots } from '@/components/session/RecentScreenshots';
@@ -192,6 +193,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // top recent folder from the store on the very first frame.
   const [pathPick, setProjectPath] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  // Share summary, pressed on the start-link notice so a session started from a priority lands on it.
+  const [shareSummary, setShareSummary] = useState(false);
   // Launch options. Each holds an EXPLICIT pick only — "default"/"auto"/false
   // mean "say nothing and let the agent's or machine's own default win".
   const [model, setModel] = useState("default");
@@ -364,6 +367,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
         ...launchStampsForCreate(),
         // Linked at creation (lib/compose) to its priority, plan and task, as on web.
         ...linkedCreateArgs(start ?? null, task ?? null),
+        ...(shareSummary ? { team_visibility: 'summary' as const } : {}),
       }), start, (message) => appAlert("Not on the priority", message));
     let stubId: string;
     try {
@@ -696,6 +700,10 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
               </TouchableOpacity>
             </RNView>
           )}
+
+          {start?.priority && !hosted ? (
+            <StartLinkNotice priority={start.priority} path={projectPath.trim()} shared={shareSummary} onShare={() => setShareSummary(true)} />
+          ) : null}
 
           {submitError ? (
             <RNText style={modalStyles.errorText}>{submitError}</RNText>

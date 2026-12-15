@@ -15,17 +15,19 @@ mock.module('@/components/Themed', () => ({ Text: host('Text') }));
 const THEME = { text: '#111', textMuted: '#555', textMuted0: '#777', orange: '#cb4b16', borderLight: '#ccc' };
 mock.module('@/constants/Theme', () => ({ Spacing: { lg: 16 }, CHROME_FONT_CAP: 1.2, useTheme: () => THEME, themedStyles: (build: (t: typeof THEME) => unknown) => build(THEME) }));
 mock.module('@/components/marks', () => ({ SessionStatusMark: host('SessionStatusMark') }));
-mock.module('@/components/decisions/QueueMeta', () => ({ askingSessionLine: () => '' }));
+mock.module('@/components/decisions/QueueMeta', () => ({ askingSessionLine: () => 'Rebuild Changes' }));
+mock.module('@/components/PriorityRankTag', () => ({ PriorityRankTag: host('PriorityRankTag') }));
 
 let TestRenderer: typeof import('react-test-renderer');
 let DecisionStackRow: typeof import('./DecisionRow').DecisionStackRow;
+let DecisionRow: typeof import('./DecisionRow').DecisionRow;
 
 beforeAll(async () => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   const error = console.error;
   console.error = (...args: unknown[]) => { if (!String(args[0]).includes('react-test-renderer is deprecated')) error(...args); };
   TestRenderer = await import('react-test-renderer');
-  ({ DecisionStackRow } = await import('./DecisionRow'));
+  ({ DecisionStackRow, DecisionRow } = await import('./DecisionRow'));
 });
 
 const next = { key: 'd1', conversationId: 'a', question: 'Should we send 351 first cold emails?', source: 'decide', options: [], blocking: true, createdAt: 1 } as unknown as QueueItem;
@@ -51,5 +53,19 @@ describe('DecisionStackRow', () => {
   test('a run a lead holds says so', () => {
     const r = render(<DecisionStackRow count={3} next={next} withLead onOpen={() => {}} />);
     expect(textOf(r.root.findByType('TouchableOpacity' as never))).toContain('3 with a lead');
+  });
+});
+
+describe('DecisionRow', () => {
+  test("the asking session leads with the rank of the viewer's priority it serves (web InboxDecisionQueue)", () => {
+    const rank = { shortId: 'pri-9', rank: 2, title: 'Priorities for Union' } as any;
+    const r = render(<DecisionRow item={next} now={2} onOpen={() => {}} priorityRank={rank} />);
+    expect(r.root.findByType('PriorityRankTag' as never).props.rank).toBe(rank);
+    expect(textOf(r.root.findByType('TouchableOpacity' as never))).toContain('Rebuild Changes');
+  });
+
+  test('a session on no priority shows no rank', () => {
+    const r = render(<DecisionRow item={next} now={2} onOpen={() => {}} />);
+    expect(r.root.findAllByType('PriorityRankTag' as never)).toHaveLength(0);
   });
 });

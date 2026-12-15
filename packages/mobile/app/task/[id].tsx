@@ -32,6 +32,11 @@ import {
   PRIORITY_CONFIG,
 } from "@/components/TaskItem";
 import { PriorityMark, TaskStatusMark } from "@/components/marks";
+import { EntityPill } from "@/components/EntityPill";
+import { appForeground } from "@/hooks/useInboxPriorityView";
+import { usePollPriorities } from "@codecast/web/hooks/usePriorityFeeds";
+import { useTaskPriority } from "@codecast/web/hooks/useTaskPriority";
+import { prioritiesAnywhere } from "@codecast/web/store/priorityOrder";
 
 type TaskStatus = keyof typeof STATUS_CONFIG;
 type TaskPriority = keyof typeof PRIORITY_CONFIG;
@@ -60,6 +65,9 @@ export default function TaskDetailScreen() {
 
   // The task's thread, read from the store by the row's own id (the route may name it by short id).
   const thread = useTaskComments(task?._id);
+  // The priority the task serves (web lib/taskPriorityLink), from the priorities list, read fresh while this screen is open.
+  usePollPriorities(useInboxStore(prioritiesAnywhere), appForeground);
+  const linkedPriority = useTaskPriority(task);
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
@@ -200,6 +208,21 @@ export default function TaskDetailScreen() {
         ) : (
           <TouchableOpacity onPress={startEditTitle} activeOpacity={0.7}>
             <RNText style={styles.title}>{task.title}</RNText>
+          </TouchableOpacity>
+        )}
+
+        {/* The priority this task serves, as web's task header leads with it: its owner, rank and title; a tap opens it. */}
+        {/* The whole 44pt line opens it: the pill alone is one text line tall. */}
+        {linkedPriority && (
+          <TouchableOpacity
+            style={styles.priorityLine}
+            onPress={() => router.push(`/priority/${linkedPriority.short_id}` as any)}
+            activeOpacity={0.6}
+            accessibilityRole="link"
+            accessibilityLabel={`Priority${linkedPriority.rank != null ? ` ${linkedPriority.rank}` : ""}: ${linkedPriority.title}`}
+            testID="task-priority"
+          >
+            <EntityPill shortId={linkedPriority.short_id} type="priority" />
           </TouchableOpacity>
         )}
 
@@ -554,6 +577,12 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     borderColor: Theme.accent + "60",
     paddingHorizontal: 10,
     paddingVertical: 8,
+  },
+  priorityLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: 44,
+    marginBottom: Spacing.xs,
   },
   badgeRow: {
     flexDirection: "row",
