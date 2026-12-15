@@ -10,6 +10,12 @@
  * them. Across the fleet those repeats were three of every four heartbeat calls
  * (2026-12-15, while the backend shed load).
  */
-export function shouldPollCommands(state: { socketConnected: boolean; commandSubscriptionLive: boolean }): boolean {
+export type CommandPollState = { socketConnected: boolean; commandSubscriptionLive: boolean };
+
+/** The daemon's own state: its connection listener and command subscription
+ *  write it. Both start false, so a booting daemon polls. */
+export const commandPollState: CommandPollState = { socketConnected: false, commandSubscriptionLive: false };
+
+export function shouldPollCommands(state: CommandPollState = commandPollState): boolean {
   return !(state.socketConnected && state.commandSubscriptionLive);
 }

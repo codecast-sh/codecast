@@ -4,7 +4,7 @@
 // new while last_seen is still fresh, which puts the whole throttle on this
 // comparison: a false "unchanged" here silently drops a real device update.
 import { describe, expect, test } from "bun:test";
-import { deviceBeatChanged, sameHeartbeatValue } from "./users";
+import { deviceBeatChanged, sameHeartbeatValue } from "./lib/deviceBeat";
 
 describe("sameHeartbeatValue", () => {
   test("equal primitives match, different ones do not", () => {
