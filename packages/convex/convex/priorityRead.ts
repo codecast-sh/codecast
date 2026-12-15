@@ -211,7 +211,8 @@ function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number
     status_set_by: p.status_set_by ?? "pass",
     serves: p.serves ?? null,
     items,
-    counts: { ...criticalCounts(p), finished: p.finished ?? 0, in_flight: p.in_flight ?? 0, ...(p.reopened_total != null ? { reopened_total: p.reopened_total } : {}) },
+    // Its work path only once a settle stored it: a client lays no status over a row whose baseline it cannot know.
+    counts: { ...criticalCounts(p), ...(p.finished != null && p.in_flight != null ? { finished: p.finished, in_flight: p.in_flight } : {}), ...(p.reopened_total != null ? { reopened_total: p.reopened_total } : {}) },
     workspace: p.workspace,
     user_id: p.user_id,
     owner: owner.name,

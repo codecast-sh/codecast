@@ -275,14 +275,14 @@ describe("priorityStepsToRefs", () => {
     expect(dry).toMatchObject({ legacy_person_active: 2 });
   });
 
-  test("done_at_moved counts the done rows whose finish the settle moves to a critical task that closed later; the real run moves just those", async () => {
+  test("done_at_moved counts the done rows whose finish the settle moves to a task that closed later; the real run moves just those", async () => {
     const t = convexTest(schema, allModules);
     const { later, held } = await t.run(async (ctx) => {
       const ada = await ctx.db.insert("users", { name: "Ada" } as any);
       const ws = `user:${ada}`;
       await ctx.db.insert("tasks", { user_id: ada, workspace: ws, short_id: "ct-1", title: "ct-1", status: "done", closed_at: NOW - H, task_type: "task", priority: "high", source: "human", created_at: NOW, updated_at: NOW } as any);
       const row = (short_id: string, fields: Record<string, unknown>) => ctx.db.insert("priorities", {
-        user_id: ada, workspace: ws, short_id, title: short_id, summary: "", status: "done", done_at: NOW - 5 * H,
+        user_id: ada, workspace: ws, short_id, title: short_id, summary: "", status: "done", done_at: NOW - 5 * H, finished: 1, in_flight: 0,
         steps: [step("s1", [{ kind: "task", id: "ct-1" }])], step_key_max: 1,
         first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW, session_count: 0, ...fields,
       } as any);

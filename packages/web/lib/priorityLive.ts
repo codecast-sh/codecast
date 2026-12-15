@@ -113,10 +113,12 @@ export function withLiveTasks(row: PriorityRow, tasks: Tasks, plans?: Plans): Pr
     if (i.kind === "task") return { ...i, status: t.status, priority: t.priority, title: t.title || i.title, critical: isCriticalTask(now), state: taskItemState(t.status), closed_at: t.closed_at ?? i.closed_at };
     return { ...i, task_status: t.status, task_priority: t.priority } as PriorityItem;
   });
-  const counts = { ...row.counts, critical_done: Math.max(0, done), critical_total: Math.max(0, total), finished: Math.max(0, finished), in_flight: Math.max(0, inFlight) };
-  // Against the counts the server settled at, as it judges a reopen. A row from before the server kept its work path (a cached one) keeps its status.
+  // A row the server has not settled under the work path (no finished/in_flight: its baseline is unknown) moves only its critical counts and keeps its status.
   const settled = row.counts.finished != null && row.counts.in_flight != null;
-  const status = settled ? pathStatus({ ...row, ...row.counts }, counts, { sessionRun: !!row.session_run }) : null;
+  const work = settled ? { finished: Math.max(0, finished), in_flight: Math.max(0, inFlight) } : {};
+  const counts = { ...row.counts, critical_done: Math.max(0, done), critical_total: Math.max(0, total), ...work };
+  // Against the counts the server settled at, as it judges a reopen.
+  const status = settled ? pathStatus({ ...row, ...row.counts }, { finished: Math.max(0, finished), in_flight: Math.max(0, inFlight) }, { sessionRun: !!row.session_run, asleep: (row.snoozed_until ?? 0) > Date.now() }) : null;
   const out: PriorityRow = { ...row, items: next, counts };
   if (status === "done") {
     out.status = "done";
