@@ -4,7 +4,7 @@ import { LayoutDashboard, Users, UserMinus, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { useInboxStore, type SavedViewRow } from "../store/inboxStore";
 import { chipFilterOf, matchesWorkbench, type WorkbenchSnapshot } from "../store/workbench";
-import { switchToWorkbench, sortedWorkbenches } from "../lib/workbenchSwitch";
+import { switchToWorkbench, sortedWorkbenches, reorderedWorkbenchKeys } from "../lib/workbenchSwitch";
 import { KeyCap } from "./KeyboardShortcutsHelp";
 import { getShortcutsForAction, formatShortcutParts, useKeyBindingsVersion, type ShortcutAction } from "../shortcuts";
 
@@ -13,6 +13,7 @@ import { getShortcutsForAction, formatShortcutParts, useKeyBindingsVersion, type
 // saved from a real arrangement, and adjusting one is the same gesture in
 // reverse: switch to it, move the panels, hit update. No per-panel controls
 // appear anywhere; the point of a workbench is that you stop touching panels.
+// The rows sit in the order the person drags them into (ui.layout_order).
 
 function keyHint(action: ShortcutAction): string[] | null {
   const defs = getShortcutsForAction(action);
@@ -38,6 +39,7 @@ export function WorkbenchSection({
   const deleteSavedView = useInboxStore((s) => s.deleteSavedView);
   const updateSavedView = useInboxStore((s) => s.updateSavedView);
   const activeTeamId = useInboxStore((s) => s.clientState.ui?.active_team_id);
+  const layoutOrder = useInboxStore((s) => s.clientState.ui?.layout_order);
   // The chip filter is part of the layout, so matching reads it too. Selected
   // field by field: one selector returning the composed filter would hand
   // zustand a fresh object every render.
@@ -56,8 +58,8 @@ export function WorkbenchSection({
   );
 
   const saved = useMemo(
-    () => sortedWorkbenches({ savedViews: savedViewRows ?? {}, clientState: { ui: { active_team_id: activeTeamId } } }),
-    [savedViewRows, activeTeamId],
+    () => sortedWorkbenches({ savedViews: savedViewRows ?? {}, clientState: { ui: { active_team_id: activeTeamId, layout_order: layoutOrder } } }),
+    [savedViewRows, activeTeamId, layoutOrder],
   );
 
   // The row you are "in". The stamped id (last switch) wins, so the highlight
@@ -76,6 +78,19 @@ export function WorkbenchSection({
   }, [saved, activeId, workspace, zen, liveFilter, buckets]);
 
   const [naming, setNaming] = useState(false);
+  // Drag a layout onto another to move it there: before the row when the
+  // pointer is above its middle, after it otherwise.
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dropHint, setDropHint] = useState<{ id: string; after: boolean } | null>(null);
+  const clearDrag = useCallback(() => {
+    setDraggingId(null);
+    setDropHint(null);
+  }, []);
+  const moveLayout = useCallback((draggedId: string, targetId: string, after: boolean) => {
+    const st = useInboxStore.getState();
+    const next = reorderedWorkbenchKeys(st.savedViews ?? {}, st.clientState.ui?.layout_order, draggedId, targetId, after);
+    if (next) st.updateClientUI({ layout_order: next });
+  }, []);
   const [name, setName] = useState("");
 
   const apply = useCallback(
@@ -141,7 +156,33 @@ export function WorkbenchSection({
           return (
             <div
               key={v._id}
-              className={`flex items-center group/wb border-l-2 transition-colors motion-reduce:transition-none ${
+              data-layout-row={v._id}
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.setData("codecast/layout-id", v._id);
+                e.dataTransfer.effectAllowed = "move";
+                setDraggingId(v._id);
+              }}
+              onDragEnd={clearDrag}
+              onDragOver={(e) => {
+                if (!e.dataTransfer.types.includes("codecast/layout-id")) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "move";
+                const rect = e.currentTarget.getBoundingClientRect();
+                const after = e.clientY > rect.top + rect.height / 2;
+                setDropHint((cur) => (cur?.id === v._id && cur.after === after ? cur : { id: v._id, after }));
+              }}
+              onDragLeave={() => setDropHint((cur) => (cur?.id === v._id ? null : cur))}
+              onDrop={(e) => {
+                const draggedId = e.dataTransfer.getData("codecast/layout-id");
+                if (!draggedId) return;
+                e.preventDefault();
+                const rect = e.currentTarget.getBoundingClientRect();
+                moveLayout(draggedId, v._id, e.clientY > rect.top + rect.height / 2);
+                clearDrag();
+              }}
+              style={dropHint?.id === v._id ? { boxShadow: `inset 0 ${dropHint.after ? "-2px" : "2px"} 0 0 var(--sol-cyan)` } : undefined}
+              className={`flex items-center group/wb border-l-2 transition-colors motion-reduce:transition-none ${draggingId === v._id ? "opacity-40" : ""} ${
                 active
                   ? "bg-sol-bg-highlight text-sol-text border-sol-cyan"
                   : "text-sol-text-muted border-transparent hover:text-sol-text hover:bg-sol-bg-highlight/60"
@@ -150,7 +191,7 @@ export function WorkbenchSection({
               <button
                 onClick={() => apply(v)}
                 className="flex-1 flex items-center gap-2.5 px-4 py-1.5 min-w-0 text-left"
-                title={`Switch to "${v.name}"`}
+                title={`Switch to "${v.name}" (drag to reorder)`}
                 aria-current={active ? "true" : undefined}
               >
                 <LayoutDashboard className="w-3.5 h-3.5 flex-shrink-0" />
