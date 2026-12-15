@@ -323,9 +323,10 @@ function newProjectFor(s: { drafts: Record<string, any>; pendingMessages: Record
   return { title: promptTitle(text) || "New project", client_key: newProjectKeyOf(stubId), ...(description ? { description } : {}), ...(team ? { team_id: team } : {}) };
 }
 
+// The title the server stores at create (convex lib/provisionalTitle), so the
+// stub and the row that supersedes it carry one name.
 function stubTitle(agentType: string, firstMessage?: string): string {
-  if (!isHostedAgentType(agentType)) return "New session";
-  return promptTitle(firstMessage) || "New conversation";
+  return promptTitle(firstMessage) || (isHostedAgentType(agentType) ? "New conversation" : "New session");
 }
 import { defaultAgentType } from "../lib/defaultAgent";
 import { retryHostedStart } from "../lib/startHostedConversation";
@@ -8277,7 +8278,10 @@ function recordVisitInDraft(draft: any, visit: Omit<RecentVisit, "ts">, opts?: {
   const pageOf = (v: Omit<RecentVisit, "ts">) => (v.kind === "page" ? (v.path ?? v.key.slice(5)).split(/[?#]/)[0] : null);
   const page = pageOf(visit);
   const next = list.filter((v) => v.key !== visit.key && (page === null || pageOf(v) !== page));
-  next.splice(opts?.belowCurrent && next.length ? 1 : 0, 0, { ...visit, ts: Date.now() }); // belowCurrent: not on screen yet (a session started unopened)
+  // belowCurrent: not on screen yet (a session started unopened). A visit that
+  // already is the head (a blank you are typing into) stays the place on screen.
+  const below = opts?.belowCurrent && next.length && list[0]?.key !== visit.key;
+  next.splice(below ? 1 : 0, 0, { ...visit, ts: Date.now() });
   if (next.length > RECENT_VISITS_CAP) next.length = RECENT_VISITS_CAP;
   draft.recentVisits = next;
 }
@@ -13066,6 +13070,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
     } as InboxSession;
     nextSession._launchSnapshot = launchSnapshotFromRow(nextSession);
     this.sessions[sessionId] = nextSession;
+    // Every session the web starts joins recents the moment it is started,
+    // opened or not, under the place on screen: the way back to it for a
+    // follow-up. Keyed by the stub; the rekey carries it to the server id.
+    recordVisitInDraft(this, { kind: "session", key: sessionId }, { belowCurrent: true });
     const np = opts.new_project;
     const me = String(this.currentUser?._id ?? "");
     if (np && !this.projects[np.client_key] && (np.team_id || me)) {
