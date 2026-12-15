@@ -106,3 +106,12 @@ test("an answered decision a person may still change keeps its live option contr
   expect(host.querySelectorAll("[data-option]").length).toBeGreaterThan(0);
   await unmount();
 }, 30_000);
+
+test("a settled answer with no answerer on record still says when it was answered", async () => {
+  seed(approval({ silent: true, answered_by: undefined }));
+  const { host, unmount } = await mount();
+  const text = host.textContent ?? "";
+  expect(count(text, APPROVE)).toBe(1);
+  expect(text).toContain("Answered 1m ago");
+  await unmount();
+}, 30_000);
