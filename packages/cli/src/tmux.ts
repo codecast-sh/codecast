@@ -120,7 +120,7 @@ export function runTmuxSync<T>(args: string[], env: TmuxEnv, exec: (argv: string
     const ending = isOwnServerKill(argvs[0], env) ? ownServerEnding(argvs[0], env, () => stdoutText(exec(serverPidQuery(argvs[0])))) : null;
     if (ending) {
       const result = run(argvs[0]);
-      for (const until = Date.now() + OWN_SERVER_EXIT_MS; !ending.gone() && Date.now() < until;) sleepSync(20);
+      while (ending.pending()) sleepSync(OWN_SERVER_POLL_MS);
       ending.settle();
       return result;
     }
@@ -138,8 +138,11 @@ export function runTmuxSync<T>(args: string[], env: TmuxEnv, exec: (argv: string
 // along, leaving the next call with "can't find pane" (12 of 167 scheduled
 // starts on one Mac, 2026-12-15). So such a kill waits for the server process
 // to exit, then removes the socket it left, and the next start launches a
-// fresh server without probing a dead one.
-export const OWN_SERVER_EXIT_MS = 3_000;
+// fresh server without probing a dead one. The socket is removed only while it
+// is still the file that server made: a start of the same name in that gap
+// binds a new one, and removing that would strand the new server's agent.
+const OWN_SERVER_EXIT_MS = 3_000;
+const OWN_SERVER_POLL_MS = 20;
 const SERVER_PID_FORMAT = "#{pid} #{server_sessions}";
 
 function serverPidQuery(argv: string[]): string[] {
@@ -162,18 +165,37 @@ function pidAlive(pid: number): boolean {
   }
 }
 
+/** Which file sits at `socketPath` now, `null` when none does. */
+function socketIdentity(socketPath: string): string | null {
+  try {
+    const st = fs.statSync(socketPath);
+    return `${st.dev}:${st.ino}`;
+  } catch {
+    return null;
+  }
+}
+
+export type OwnServerEndingDeps = {
+  alive?: (pid: number) => boolean;
+  socketId?: (socketPath: string) => string | null;
+  now?: () => number;
+};
+
 /**
  * When `argv` kills the last session on a session's own server (or that
- * server), how to tell the server has gone and to clear its socket after.
- * `null` for any other call, and when the server cannot say its pid: the
- * kill then runs as it always has.
+ * server): `pending` is true until that server has exited or the wait ran
+ * out, and `settle` then removes the socket it left. `null` for any other
+ * call, and when the server cannot say its pid: the kill then runs as it
+ * always has. Call it before the kill, which it reads the socket's identity
+ * ahead of.
  */
 export function ownServerEnding(
   argv: string[],
   env: TmuxEnv,
   readPid: () => string,
-  alive: (pid: number) => boolean = pidAlive,
-): { gone: () => boolean; settle: () => void } | null {
+  deps: OwnServerEndingDeps = {},
+): { pending: () => boolean; settle: () => void } | null {
+  const { alive = pidAlive, socketId = socketIdentity, now = Date.now } = deps;
   const socketPath = sessionServerKey(argv, env);
   if (!socketPath || !isOwnServerKill(argv, env)) return null;
   const verb = splitServerFlags(argv)[1][0];
@@ -183,12 +205,17 @@ export function ownServerEnding(
   const pid = Number(pidText);
   if (!Number.isInteger(pid) || pid <= 1) return null;
   if (verb === "kill-session" && Number(sessionsText) > 1) return null;
+  const socketBefore = socketId(socketPath);
+  let deadline: number | null = null;
   return {
-    gone: () => !alive(pid),
+    pending: () => {
+      deadline ??= now() + OWN_SERVER_EXIT_MS;
+      return alive(pid) && now() < deadline;
+    },
     settle: () => {
-      if (alive(pid)) return;
-      fs.rmSync(socketPath, { force: true });
       fleetInventory.invalidate(socketPath);
+      if (alive(pid) || socketBefore === null || socketId(socketPath) !== socketBefore) return;
+      fs.rmSync(socketPath, { force: true });
     },
   };
 }
@@ -204,7 +231,7 @@ async function runEndingOwnServer<T>(argv: string[], env: TmuxEnv, exec: (argv: 
   const ending = ownServerEnding(argv, env, () => pidAnswer);
   if (!ending) return undefined;
   const result = await run(argv);
-  for (const until = Date.now() + OWN_SERVER_EXIT_MS; !ending.gone() && Date.now() < until;) await new Promise((r) => setTimeout(r, 20));
+  while (ending.pending()) await new Promise((r) => setTimeout(r, OWN_SERVER_POLL_MS));
   ending.settle();
   return result;
 }
