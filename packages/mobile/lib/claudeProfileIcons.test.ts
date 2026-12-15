@@ -41,3 +41,10 @@ describe('a profile name field', () => {
     expect(resyncProfileName(settled, 'Go')).toBe(settled);
   });
 });
+
+describe('the profile sheet rows keep the app face', () => {
+  test('a model id with a weight sets no fontFamily of its own (a family + weight pair falls back to the system font on iOS)', async () => {
+    const source = await Bun.file(new URL('../components/ClaudeProfileSheetRows.tsx', import.meta.url)).text();
+    expect(source).not.toMatch(/fontFamily/);
+  });
+});

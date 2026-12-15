@@ -82,5 +82,5 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   name: { fontSize: 15, fontWeight: '500', color: Theme.text },
   nameActive: { color: Theme.cyan, fontWeight: '600' },
   id: { fontSize: 12, color: Theme.textMuted, marginTop: 1 },
-  modelId: { fontFamily: 'JetBrainsMono-Regular', fontSize: 14, color: Theme.text, marginTop: 0 },
+  modelId: { fontSize: 14, color: Theme.text, marginTop: 0 },
 }));
