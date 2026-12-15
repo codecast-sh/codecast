@@ -1,0 +1,121 @@
+import { beforeEach, describe, expect, it } from "bun:test";
+import { useInboxStore, type AppTab } from "../inboxStore";
+import { findLeaf } from "../stageSplit";
+import { declareViewNav } from "../viewNav";
+import { beginLocalFork } from "../beginLocalFork";
+import { forkSessionAsAgent } from "../../lib/sessionAgentActions";
+import { directConversationId } from "../../lib/desktopHandoff";
+
+// A fork opens where it was made. Dec 15: Jason forked a session he was
+// reading in a split-stage pane while the window's current session was
+// another one. The fork moved only that pointer, which no pane showed; the
+// pane kept the parent, whose transcript is the fork's to the message, so the
+// next message he typed "into the fork" went to the parent and closed it.
+
+const P = "jx7pppp0nvbf8jnk1234567890abcdef"; // the session the pane shows
+const X = "jx7xxxx0nvbf8jnk1234567890abcdef"; // the window's current session
+const REAL = "jx7ffff0nvbf8jnk1234567890abcdef"; // the fork's server id
+
+const state = () => useInboxStore.getState();
+const activeTab = () => state().tabs.find((t) => t.id === state().activeTabId)!;
+const row = (id: string) => ({ _id: id, session_id: `s-${id}`, title: "Popover", updated_at: Date.now(), agent_type: "claude_code", message_count: 2, is_idle: true, has_pending: false });
+
+/** The session a stage leaf draws: a session pane its own, an inbox leaf its `?s=`. */
+function leafSession(path: string): string | null {
+  const direct = directConversationId(path);
+  if (direct) return direct;
+  const [page, query] = path.split("?");
+  return page === "/inbox" ? new URLSearchParams(query ?? "").get("s") : null;
+}
+const shownInPane = () => leafSession(findLeaf(activeTab().layout!, "pane")!.path);
+
+let resolveCreate: (id: string) => void = () => {};
+function split(other: { path: string; pinned?: boolean }) {
+  declareViewNav("gesture");
+  useInboxStore.setState({
+    sessions: { [P]: row(P), [X]: row(X) },
+    conversations: {},
+    messages: {},
+    pendingSessionCreates: {},
+    optimisticForkChildren: [],
+    currentSessionId: X,
+    viewingDismissedId: null,
+    pendingNavigateId: null,
+    currentUser: { _id: "user_fork", name: "Jason" } as any,
+    convCommand: (() => new Promise((resolve) => { resolveCreate = (id) => resolve({ conversation_id: id }); })) as any,
+    tabs: [{
+      id: "t1",
+      title: "Popover",
+      path: `/conversation/${P}`,
+      createdAt: 0,
+      layout: { type: "split", id: "root", dir: "row", sizes: [50, 50], children: [
+        { type: "leaf", id: "other", ...other },
+        { type: "leaf", id: "pane", path: `/conversation/${P}` },
+      ] },
+      focusedLeafId: "pane",
+    } as AppTab],
+    activeTabId: "t1",
+  } as any);
+}
+
+const parent = {
+  _id: P,
+  title: "Popover",
+  agent_type: "claude_code",
+  project_path: "/tmp/p",
+  messages: [
+    { _id: "m1", message_uuid: "u1", role: "user", content: "hi", timestamp: 1 },
+    { _id: "m2", message_uuid: "u2", role: "assistant", content: "OK", timestamp: 2 },
+  ],
+};
+
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+describe("a fork made in a focused session pane opens in that pane", () => {
+  beforeEach(() => { resolveCreate = () => {}; });
+
+  for (const [layout, other] of [
+    ["beside a pinned page", { path: "/priorities", pinned: true }],
+    // An inbox pane draws the window's current session; it must not take the
+    // fork away from the pane the person forked in.
+    ["beside an inbox pane", { path: `/inbox?s=${X}` }],
+  ] as const) {
+    it(layout, async () => {
+      split(other);
+      const fork = beginLocalFork(parent, "u2", { currentUser: state().currentUser, hasMoreAbove: false })!;
+      // The pane shows the fork from the first frame, as the window's view.
+      expect(shownInPane()).toBe(fork.forkSessionId);
+      expect(state().currentSessionId).toBe(fork.forkSessionId);
+      expect(activeTab().path).toBe(findLeaf(activeTab().layout!, "pane")!.path);
+      // The other pane is untouched.
+      expect(findLeaf(activeTab().layout!, "other")!.path).toBe(other.path);
+
+      // The server create lands: the pane follows the stub to its real id.
+      resolveCreate(REAL);
+      await fork.ready;
+      await settle();
+      expect(shownInPane()).toBe(REAL);
+      expect(state().currentSessionId).toBe(REAL);
+      expect(activeTab().path).toBe(findLeaf(activeTab().layout!, "pane")!.path);
+    });
+  }
+
+  it("a move to another agent opens its fork in the pane too", async () => {
+    split({ path: "/priorities", pinned: true });
+    const fork = forkSessionAsAgent(row(P) as any, "codex");
+    expect(shownInPane()).toBe(fork.sessionId);
+    resolveCreate(REAL);
+    await fork.ready;
+    await settle();
+    expect(shownInPane()).toBe(REAL);
+  });
+
+  // A pin says what is opened from elsewhere goes beside the pane; a fork is
+  // made inside it, so it still takes the pane.
+  it("a pinned session pane takes its own fork", () => {
+    split({ path: "/priorities" });
+    state().stageSetLeafPinned("pane", true);
+    const fork = beginLocalFork(parent, "u2", { currentUser: state().currentUser, hasMoreAbove: false })!;
+    expect(shownInPane()).toBe(fork.forkSessionId);
+  });
+});
