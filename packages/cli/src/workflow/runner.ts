@@ -1705,6 +1705,8 @@ export interface RunOptions {
   agentTimeout?: number;
   cwd?: string;
   runId?: string;
+  /** The attempt of the run this runner drives (runResume.ts runAttempt), named in its claim on the run. */
+  attempt?: number;
   convexSiteUrl?: string;
   apiToken?: string;
   taskId?: string;
@@ -2354,7 +2356,7 @@ export async function runWorkflow(graph: WorkflowGraph, options: RunOptions = {}
 
   if (options.continueFresh) options.loadedStamp = runnerStamp(graph);
   // One runner per run: a resume never drives a run a live runner holds.
-  const claim = options.runId && !options.dryRun ? claimRun(options.runId) : null;
+  const claim = options.runId && !options.dryRun ? claimRun(options.runId, options.attempt) : null;
   if (claim && "heldBy" in claim) {
     console.error(`${c.yellow}Run ${options.runId} is already driven by pid ${claim.heldBy} on this machine${c.reset}`);
     return "invalid";

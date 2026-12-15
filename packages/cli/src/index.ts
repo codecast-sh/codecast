@@ -22822,7 +22822,7 @@ workflow
     // A row a runner already took past its start continues where it stands
     // (runResume.ts): its runner died, and starting over would re-ask gates
     // a person has answered.
-    const { isMidRun, handOffRun } = await import("./workflow/runResume.js");
+    const { isMidRun, handOffRun, runAttempt } = await import("./workflow/runResume.js");
     const resume = isMidRun(run);
     const { daemonRunGraph, publishDaemonGraph } = await import("./workflow/daemonGraph.js");
     const { graph, file: graphFile } = daemonRunGraph(run, wf, projectPath, deviceId(), resume);
@@ -22908,6 +22908,8 @@ workflow
       runSession: run.primary_conversation_id || undefined,
       flowSlug: wf?.slug || undefined,
       ...(resume ? { resume: run } : {}),
+      // Named in the runner's claim, so a daemon starting the run's next attempt can tell this runner is left over (runResume.ts leftoverClaim).
+      attempt: runAttempt(run),
       // A run re-pinned onto newer flow versions starts its next station in a fresh runner on them (runner.ts pinnedElsewhere).
       loadedFlowVersions: flowVersionsKey(run.flow_versions),
       pinnedFlowVersions: async () => {

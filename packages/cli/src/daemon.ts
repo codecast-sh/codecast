@@ -89,7 +89,7 @@ import { ensureCapabilityInventoryFresh, pendingCapabilityPayload, markCapabilit
 import { reconcileFromHeartbeat } from "./capabilities/reconcile.js";
 import { deviceId, deviceLabel, isRemoteDevice, recordRemoteLaunch, stableHostnameAsync } from "./remote/device.js";
 import { UNSAFE_PATH_RE, cloneDestination, creatableStartFolder, excludedFolderStartError, missingFolderError, missingResumeFolderError, noLocalCheckoutBannerActionable, noLocalCheckoutError, placeFreshDeliverySession, type ConversationProjectInfo } from "./resumePlacement.js";
-import { closeDeadRunPanes, liveRunnerPid, paneReplaceable, restartsForNewerFlow, runPaneLaunchLine, runPaneName } from "./workflow/runResume.js";
+import { clearWayForAttempt, closeDeadRunPanes, currentRunnerPid, paneReplaceable, restartsForNewerFlow, runAttempt, runPaneLaunchLine, runPaneName } from "./workflow/runResume.js";
 import { liveRunIdsOf, type LiveRunsOnDevice } from "./workflow/liveRuns.js";
 import {
   accountSwitchRestartReason,
@@ -1811,11 +1811,15 @@ function persistLogQueue(): void {
 // A workflow run executes in a tmux pane of its own (`cast workflow run-daemon`,
 // which resumes a row a runner already took past its start). Both a
 // run_workflow command and the resume sweep start one here. A run a live
-// runner holds is left alone, and so is a pane still starting its runner
-// (paneReplaceable); a pane a dead runner left is replaced.
+// runner holds for the attempt the run is on is left alone, and so is a pane
+// still starting its runner (paneReplaceable); a pane a dead runner left is
+// replaced, and so is a runner left over from an attempt that ended (leftoverClaim).
 async function launchWorkflowRun(siteUrl: string, apiToken: string, runId: string): Promise<{ tmux_session: string } | { error: string }> {
-  const holder = liveRunnerPid(runId);
-  if (holder) return { error: `run ${runId} is already driven by pid ${holder}` };
+  const run: any = await fetch(`${siteUrl}/cli/workflow-runs/get`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_token: apiToken, run_id: runId }) })
+    .then((resp) => resp.json() as any).then((data) => data?.run ?? null).catch(() => null);
+  const way = await clearWayForAttempt(runId, runAttempt(run));
+  if (way.heldBy) return { error: `run ${runId} is already driven by pid ${way.heldBy}` };
+  if (way.stopped) log(`[WORKFLOW] ${runId}: stopped pid ${way.stopped}, its runner from an attempt that ended, to start the attempt it is on now`);
   if (!hasTmux()) return { error: "tmux is not installed" };
   const tmuxSession = runPaneName(runId);
   let pane: { command: string; createdS: number } | null = null;
@@ -1825,21 +1829,12 @@ async function launchWorkflowRun(siteUrl: string, apiToken: string, runId: strin
     const [command, created] = tmuxExecSync(["list-panes", "-s", "-t", `=${tmuxSession}`, "-F", "#{pane_current_command}|#{session_created}"], { timeout: 5000 }).trim().split("\n")[0].split("|");
     pane = { command: command ?? "", createdS: Number(created) || 0 };
   } catch { /* no pane */ }
-  if (!paneReplaceable(pane, Date.now() / 1000)) {
+  // The pane of a leftover just stopped is that runner's, however far its exit has got.
+  if (!way.stopped && !paneReplaceable(pane, Date.now() / 1000)) {
     log(`[REMOTE] Workflow run ${runId} already has its pane ${tmuxSession} (${pane!.command}); not launching it twice`);
     return { tmux_session: tmuxSession };
   }
-  let projectPath = process.env.HOME || "/tmp";
-  try {
-    const resp = await fetch(`${siteUrl}/cli/workflow-runs/get`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ api_token: apiToken, run_id: runId }),
-    });
-    const data = await resp.json() as any;
-    const vp = data.run?.project_path ? validatePath(data.run.project_path) : null;
-    if (vp) projectPath = vp;
-  } catch {}
+  const projectPath = (run?.project_path ? validatePath(run.project_path) : null) || process.env.HOME || "/tmp";
   if (pane) try { tmuxExecSync(["kill-session", "-t", `=${tmuxSession}`], { timeout: 5000 }); } catch { /* none left */ }
   const { cmd: castCmd, prefixArgs: castPrefix } = resolveCastInvocation();
   const cmdText = runPaneLaunchLine([castCmd, ...castPrefix], runId);
@@ -1854,9 +1849,9 @@ async function launchWorkflowRun(siteUrl: string, apiToken: string, runId: strin
 }
 
 // A run outlives its runner (workflow/runResume.ts): the live runs this
-// machine drove whose runner is gone (a reboot, a crash, a closed pane)
-// continue where they stand. At most three resumes a run in six hours, so a
-// runner that dies on start is not restarted forever.
+// machine drove whose runner is gone (a reboot, a crash, a closed pane) or
+// left over from an attempt that ended continue where they stand. At most three
+// resumes a run in six hours, so a runner that dies on start is not restarted forever.
 const WORKFLOW_RESUME_TICK_MS = 2 * 60_000;
 const workflowResumes = new Map<string, number[]>();
 const runnerRestarts = new Map<string, number>();
@@ -1892,7 +1887,7 @@ async function resumeOrphanedWorkflowRuns(): Promise<void> {
   if (!data || !siteUrl || !token) return;
   const now = Date.now();
   for (const run of data?.runs ?? []) {
-    const pid = liveRunnerPid(run.run_id);
+    const pid = currentRunnerPid(run.run_id, run.attempt);
     const resumes = (workflowResumes.get(run.run_id) ?? []).filter((t) => now - t < 6 * 60 * 60_000);
     if (pid && restartsForNewerFlow(run, runnerRestarts.get(run.run_id), resumes.length < 3)) {
       // SIGTERM is the machine going away under the runner: the run stays live, and the next pass resumes it here.

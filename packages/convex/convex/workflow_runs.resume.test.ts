@@ -139,6 +139,15 @@ describe("resumeFailedRunCore (cast workflow resume)", () => {
     expect(commandArgs(tables)).toEqual([{ command: "run_workflow", device: "dev-mini", args: { workflow_run_id: RUN } }]);
   });
 
+  // ct-94073 and ct-97432 (2026-12-15): cancelled and resumed within half a minute, each sat an hour at Cleared behind
+  // its cancelled attempt's runner. The run's machine reads the new attempt, so it can tell that runner is left over.
+  test("its machine's sweep reads the new attempt the resume started", async () => {
+    const { ctx } = await failed();
+    const handler = (liveRunsForDevice as any)._handler ?? (liveRunsForDevice as any).handler;
+    await resumeFailedRunCore(ctx, HOST, RUN, "verify", {}, NOW + 60_000);
+    expect((await handler(ctx, { api_token: TOKEN, device: "dev-mini" })).runs.map((r: any) => [r.status, r.attempt])).toEqual([["running", NOW + 60_000]]);
+  });
+
   test("a station the run stood at when its runner stopped no longer reads running once the run goes on from another", async () => {
     // ct-97276: a reboot stopped the runner at Hold; resumed at Guard, Hold still read "running" beside it.
     const { ctx, tables } = await failed({ node_statuses: [{ node_id: "guard", status: "completed", outcome: "failure", started_at: NOW - 9 }, { node_id: "hold", status: "running", started_at: NOW - 5, visits: 1 }] });
@@ -207,7 +216,8 @@ describe("liveRunsForDevice", () => {
     const { ctx } = await seed({ runner_device: "dev-mini", status: "paused" });
     const handler = (liveRunsForDevice as any)._handler ?? (liveRunsForDevice as any).handler;
     const mine = await handler(ctx, { api_token: TOKEN, device: "dev-mini" });
-    expect(mine.runs.map((r: any) => [r.run_id, r.status, r.current_node_id])).toEqual([[RUN, "paused", "decide"]]);
+    // `attempt`: which attempt of the run its runner must be driving (cli runResume.ts leftoverClaim), when it was made until a resume starts another.
+    expect(mine.runs.map((r: any) => [r.run_id, r.status, r.current_node_id, r.attempt])).toEqual([[RUN, "paused", "decide", NOW]]);
     expect((await handler(ctx, { api_token: TOKEN, device: "dev-other" })).runs).toEqual([]);
   });
 });
