@@ -75,6 +75,14 @@ const menu = {
   options: [{ label: "Postgres" }, { label: "SQLite" }],
 };
 
+// Folder trust as the daemon scrapes it: numbered, no "Type something." row,
+// so not the agent's menu; the daemon marks it terminalDialog.
+const trust = {
+  question: "Do you trust the files in this folder?",
+  options: [{ label: "Yes, proceed" }, { label: "No, exit" }],
+  terminalDialog: true,
+};
+
 const item = (isConfirmation: boolean): any => ({
   key: `ask:${CONV}`,
   source: "ask",
@@ -107,6 +115,15 @@ for (const [style, size] of [["sheet", "full"], ["Modern dock", "line"]] as cons
     unmount();
   });
 
+  test(`${style}: a terminal folder-trust card offers no box for typed words`, async () => {
+    modern = style === "Modern dock";
+    seed(trust);
+    const { pane, unmount } = await mount(<SessionDecisionCard item={item(false)} stepper={null} startSize={size} />);
+    expect(pane.textContent).toContain("Yes, proceed");
+    expect(wordsOffered(pane)).toBe(false);
+    unmount();
+  });
+
   test(`${style}: an agent's question menu card still offers the box`, async () => {
     modern = style === "Modern dock";
     seed(menu);
@@ -132,6 +149,17 @@ test("typed words on a confirmation are neither offered nor sent", async () => {
   sent.length = 0;
   const out: { takesWords?: boolean; sent?: boolean } = {};
   const { unmount } = await mount(<Probe item={item(true)} words="please keep going" out={out} />);
+  expect(out.takesWords).toBe(false);
+  expect(out.sent).toBe(false);
+  expect(sent).toEqual([]);
+  unmount();
+});
+
+test("typed words on a folder-trust dialog are neither offered nor sent", async () => {
+  seed(trust);
+  sent.length = 0;
+  const out: { takesWords?: boolean; sent?: boolean } = {};
+  const { unmount } = await mount(<Probe item={item(false)} words="yes go ahead" out={out} />);
   expect(out.takesWords).toBe(false);
   expect(out.sent).toBe(false);
   expect(sent).toEqual([]);
