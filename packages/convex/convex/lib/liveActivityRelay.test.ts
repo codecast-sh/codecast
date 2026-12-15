@@ -289,7 +289,7 @@ describe("Live Activity relay input", () => {
       signal = init.signal;
       throw new DOMException("timed out", "TimeoutError");
     }) as any;
-    const relay = { sendUrl: "", receiptsUrl: "", liveActivityUrl: "https://r.test/la", token: RELAY_TOKEN, fullContent: false };
+    const relay = { sendUrl: "", receiptsUrl: "", liveActivityUrl: "https://r.test/la", token: RELAY_TOKEN, fullContent: false, liveActivityFullContent: false };
     expect(await sendLiveActivityThroughRelay(relay, wire())).toMatchObject({ ok: false, status: 0 });
     expect(signal).toBeInstanceOf(AbortSignal);
   });
@@ -528,12 +528,18 @@ describe("the Live Activity relay sender", () => {
     expect(JSON.stringify(stripped)).not.toContain("A session detail");
     expect(parseRelayLiveActivity(sent[0].body)).toHaveProperty("request");
 
+    // The push opt-in does not reach the Lock Screen.
     process.env.PUSH_RELAY_FULL_CONTENT = "1";
     await t.action(internal.liveActivity.push, { ...args(user), alert: fullAlert });
-    expect(sent[1].body.payload.aps["content-state"].headline).toBe("Fix the parser");
-    expect(sent[1].body.payload.aps["content-state"].sessions[0].detail).toBe("A session detail");
-    expect(sent[1].body.payload.aps.alert).toEqual(fullAlert);
-    expect(parseRelayLiveActivity(sent[1].body)).toHaveProperty("request");
+    expect(JSON.stringify(sent[1].body)).not.toContain("Fix the parser");
+    delete process.env.PUSH_RELAY_FULL_CONTENT;
+
+    process.env.PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT = "1";
+    await t.action(internal.liveActivity.push, { ...args(user), alert: fullAlert });
+    expect(sent[2].body.payload.aps["content-state"].headline).toBe("Fix the parser");
+    expect(sent[2].body.payload.aps["content-state"].sessions[0].detail).toBe("A session detail");
+    expect(sent[2].body.payload.aps.alert).toEqual(fullAlert);
+    expect(parseRelayLiveActivity(sent[2].body)).toHaveProperty("request");
   });
 
   test("a relayed dead-token answer keeps the existing token cleanup", async () => {

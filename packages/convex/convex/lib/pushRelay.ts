@@ -60,13 +60,14 @@ export const PUSH_RELAY_LIMITS = {
   unknown_token_per_minute: { max: 20, window_ms: 60_000 },
 } as const;
 
-export type PushRelayConfig = { sendUrl: string; receiptsUrl: string; liveActivityUrl: string; token: string; fullContent: boolean };
+export type PushRelayConfig = { sendUrl: string; receiptsUrl: string; liveActivityUrl: string; token: string; fullContent: boolean; liveActivityFullContent: boolean };
 
 /**
  * The relay this deployment sends through, or null to talk to Expo and APNs.
  * PUSH_RELAY_URL is the relay's origin (https://convex.codecast.sh), and both
- * variables must be set. PUSH_RELAY_FULL_CONTENT=1 sends pushes and Live
- * Activities as built; otherwise both are stripped before they leave.
+ * variables must be set. PUSH_RELAY_FULL_CONTENT=1 sends pushes as built and
+ * PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT=1 does the same for Live Activities
+ * (each is its own opt-in); otherwise they are stripped before they leave.
  */
 export function pushRelayConfig(env: Record<string, string | undefined> = process.env): PushRelayConfig | null {
   const base = env.PUSH_RELAY_URL?.trim().replace(/\/+$/, "");
@@ -78,6 +79,7 @@ export function pushRelayConfig(env: Record<string, string | undefined> = proces
     liveActivityUrl: `${base}${PUSH_RELAY_LIVE_ACTIVITY_PATH}`,
     token,
     fullContent: env.PUSH_RELAY_FULL_CONTENT === "1",
+    liveActivityFullContent: env.PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT === "1",
   };
 }
 

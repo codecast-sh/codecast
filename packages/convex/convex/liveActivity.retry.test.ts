@@ -32,7 +32,7 @@ const HANDLERS: Record<string, any> = {
   "liveActivity:finishLiveActivitySend": finishLiveActivitySend,
   "liveActivity:clearDeadToken": clearDeadToken,
 };
-const ENV_KEYS = ["PUSH_RELAY_URL", "PUSH_RELAY_TOKEN", "PUSH_RELAY_FULL_CONTENT", "APNS_KEY_ID", "APNS_TEAM_ID", "APNS_AUTH_KEY"];
+const ENV_KEYS = ["PUSH_RELAY_URL", "PUSH_RELAY_TOKEN", "PUSH_RELAY_FULL_CONTENT", "PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT", "APNS_KEY_ID", "APNS_TEAM_ID", "APNS_AUTH_KEY"];
 const realNow = Date.now;
 const realFetch = globalThis.fetch;
 const realError = console.error;

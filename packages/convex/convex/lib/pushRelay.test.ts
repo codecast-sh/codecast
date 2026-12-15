@@ -155,8 +155,10 @@ describe("relay input", () => {
       liveActivityUrl: `https://convex.codecast.sh${PUSH_RELAY_LIVE_ACTIVITY_PATH}`,
       token: RELAY_TOKEN,
       fullContent: false,
+      liveActivityFullContent: false,
     });
-    expect(pushRelayConfig({ PUSH_RELAY_URL: "https://r.test", PUSH_RELAY_TOKEN: RELAY_TOKEN, PUSH_RELAY_FULL_CONTENT: "1" })?.fullContent).toBe(true);
+    expect(pushRelayConfig({ PUSH_RELAY_URL: "https://r.test", PUSH_RELAY_TOKEN: RELAY_TOKEN, PUSH_RELAY_FULL_CONTENT: "1" })).toMatchObject({ fullContent: true, liveActivityFullContent: false });
+    expect(pushRelayConfig({ PUSH_RELAY_URL: "https://r.test", PUSH_RELAY_TOKEN: RELAY_TOKEN, PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT: "1" })).toMatchObject({ fullContent: false, liveActivityFullContent: true });
     expect(expoPushHeaders({}).Authorization).toBeUndefined();
     expect(expoPushHeaders({ EXPO_ACCESS_TOKEN: EXPO_TOKEN }).Authorization).toBe(`Bearer ${EXPO_TOKEN}`);
   });

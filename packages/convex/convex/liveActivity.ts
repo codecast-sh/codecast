@@ -428,7 +428,7 @@ export async function performLiveActivityRefresh(
   const collected = enabled ? await collectLiveActivitySessions(ctx, userId, now) : [];
   // Strip before deriving so the state key, alert and payload all describe the
   // same relay-safe picture. The app's own currentState remains unchanged.
-  const sessions = relay && !relay.fullContent ? collected.map(stripLiveActivitySession) : collected;
+  const sessions = relay && !relay.liveActivityFullContent ? collected.map(stripLiveActivitySession) : collected;
   const state = deriveLiveActivityState(sessions, now);
   const quiet = isLiveActivityQuiet(state);
   const stateKey = liveActivityStateKey(state);
@@ -635,8 +635,8 @@ export const push = internalAction({
       console.error(`Live Activity relay skipped a ${args.environment} token; only production is supported`);
       return { ok: false, status: 0, reason: "Live Activity relay supports production tokens only" };
     }
-    const contentState = relay && !relay.fullContent ? stripLiveActivityContentState(args.content_state) : args.content_state;
-    const alert = relay && !relay.fullContent && args.event === "start"
+    const contentState = relay && !relay.liveActivityFullContent ? stripLiveActivityContentState(args.content_state) : args.content_state;
+    const alert = relay && !relay.liveActivityFullContent && args.event === "start"
       ? { title: contentState.headline, body: contentState.detail ?? liveActivityStrapline(contentState) }
       : args.alert;
     const build = relay ? buildRelayLiveActivityPayload : buildLiveActivityPayload;

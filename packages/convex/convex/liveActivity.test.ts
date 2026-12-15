@@ -115,7 +115,7 @@ function createCtx(seed: Record<string, Rec[]>) {
 
 const NOW = 1_754_000_000_000;
 const realNow = Date.now;
-const RELAY_ENV_KEYS = ["PUSH_RELAY_URL", "PUSH_RELAY_TOKEN", "PUSH_RELAY_FULL_CONTENT"];
+const RELAY_ENV_KEYS = ["PUSH_RELAY_URL", "PUSH_RELAY_TOKEN", "PUSH_RELAY_FULL_CONTENT", "PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT"];
 const originalRelayEnv = Object.fromEntries(RELAY_ENV_KEYS.map((key) => [key, process.env[key]]));
 afterEach(() => {
   Date.now = realNow;
@@ -520,10 +520,10 @@ describe("performLiveActivityRefresh", () => {
     expect(JSON.stringify(push.args)).not.toContain("Fix the parser");
   });
 
-  test("PUSH_RELAY_FULL_CONTENT=1 keeps the session words on a relayed start", async () => {
+  test("PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT=1 keeps the session words on a relayed start", async () => {
     process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
     process.env.PUSH_RELAY_TOKEN = "relay-token";
-    process.env.PUSH_RELAY_FULL_CONTENT = "1";
+    process.env.PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT = "1";
     freezeTime(NOW);
     const w = world({ row: { environment: "production" } });
     expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "start" });
@@ -533,10 +533,22 @@ describe("performLiveActivityRefresh", () => {
     expect(push.args.alert.title).toBe("Fix the parser");
   });
 
-  test("a relayed burst sends the latest state when the coalescing window opens", async () => {
+  test("PUSH_RELAY_FULL_CONTENT=1 alone still strips a relayed Live Activity", async () => {
     process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
     process.env.PUSH_RELAY_TOKEN = "relay-token";
     process.env.PUSH_RELAY_FULL_CONTENT = "1";
+    freezeTime(NOW);
+    const w = world({ row: { environment: "production" } });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "start" });
+    const [push] = pushes(w);
+    expect(push.args.alert.title).toBe("codecast");
+    expect(JSON.stringify(push.args)).not.toContain("Fix the parser");
+  });
+
+  test("a relayed burst sends the latest state when the coalescing window opens", async () => {
+    process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
+    process.env.PUSH_RELAY_TOKEN = "relay-token";
+    process.env.PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT = "1";
     freezeTime(NOW);
     const w = world({ row: { environment: "production", activity_id: "act1", activity_token: "act-token", last_state_key: "S0", last_status_key: "conv1:working|0", last_push_at: NOW - 1_000 } });
     await w.ctx.db.patch("ms1", { agent_status: "idle", agent_status_updated_at: NOW - 60_000 });
