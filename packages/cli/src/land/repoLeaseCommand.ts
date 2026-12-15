@@ -1,5 +1,5 @@
 // `cast repo lease --repo <owner/name> [--holder <text>] [--team <name|id>]
-// [--run <id>] [--wait <dur>] [--token-file <path>] [--strict] [--require] -- <cmd...>`: a command run under the repository's
+// [--run <id>] [--wait <dur>] [--token-file <path>] [--note <text>] [--strict] [--require] -- <cmd...>`: a command run under the repository's
 // lease (repoLease.ts), so a merge made outside the Merge station (Union's
 // line.ts merge) takes its turn in the same line, across machines. It waits in
 // line, runs the command, and releases on the command's exit, or on
@@ -16,7 +16,9 @@
 // server's minute; any other ending leaves no file behind.
 // A workspace the server will not lease the repository to, or a server with
 // no lease, runs the command unleased with one warning, as the Merge station
-// merges; --require refuses instead.
+// merges; --require refuses instead. --note leaves a line on the place (and on
+// the lease once granted) that `cast repo leases` shows, so a landing holding
+// the turn sees what the landings behind it would land (Union's line.ts batches).
 
 import type { EventEmitter } from "node:events";
 import type { Command } from "commander";
@@ -38,7 +40,7 @@ export const LEASE_REFUSED_EXIT = 75;
  * `forwardInt`: pass a SIGINT on to the command. By default only without a terminal: the command runs in our process
  * group, and a Ctrl-C at the terminal reaches it already, so a second one would cut short its own handling of the first.
  */
-export async function runUnderLease(o: { post: LeasePost; repository: string; holder: string; cmd: string[]; log: (line: string) => void; teamId?: string; runId?: string; waitMs?: number; tokenFile?: string; strict?: boolean; require?: boolean; forwardInt?: boolean; signals?: EventEmitter; pollMs?: number; renewMs?: number }): Promise<number> {
+export async function runUnderLease(o: { post: LeasePost; repository: string; holder: string; note?: string; cmd: string[]; log: (line: string) => void; teamId?: string; runId?: string; waitMs?: number; tokenFile?: string; strict?: boolean; require?: boolean; forwardInt?: boolean; signals?: EventEmitter; pollMs?: number; renewMs?: number }): Promise<number> {
   const signals = o.signals ?? process;
   const forwardInt = o.forwardInt ?? !process.stdin.isTTY;
   const waiting = new AbortController();
@@ -58,7 +60,7 @@ export async function runUnderLease(o: { post: LeasePost; repository: string; ho
   const stopped = () => 128 + SIGNALS[run.stoppedBy!];
   try {
     const kept = o.tokenFile ? takeKeptPlace(o.tokenFile) : undefined;
-    const lease = await holdRepoLease(o.post, { repository: o.repository, holder: o.holder, log: o.log, onLost, signal: waiting.signal, ...(o.teamId ? { teamId: o.teamId } : {}), ...(o.runId ? { runId: o.runId } : {}), ...(o.waitMs !== undefined ? { waitMs: o.waitMs } : {}), ...(o.tokenFile ? { keepPlace: true } : {}), ...(kept ? { token: kept } : {}), ...(o.pollMs ? { pollMs: o.pollMs } : {}), ...(o.renewMs ? { renewMs: o.renewMs } : {}) })
+    const lease = await holdRepoLease(o.post, { repository: o.repository, holder: o.holder, ...(o.note ? { note: o.note } : {}), log: o.log, onLost, signal: waiting.signal, ...(o.teamId ? { teamId: o.teamId } : {}), ...(o.runId ? { runId: o.runId } : {}), ...(o.waitMs !== undefined ? { waitMs: o.waitMs } : {}), ...(o.tokenFile ? { keepPlace: true } : {}), ...(kept ? { token: kept } : {}), ...(o.pollMs ? { pollMs: o.pollMs } : {}), ...(o.renewMs ? { renewMs: o.renewMs } : {}) })
       .catch((err) => {
         if (run.stoppedBy) return null;
         if (o.tokenFile && err instanceof LeaseLineWait) {
@@ -101,10 +103,11 @@ export function registerRepoCommand(program: Command, deps: PublishDeps): void {
     .option("--run <id>", "The flow run the command is a station of: its workspace takes the lease")
     .option("--wait <dur>", `How long to wait in line (90s, 20m, 1h30m): past it, leave the line and exit ${LEASE_REFUSED_EXIT} (default: as long as it takes)`)
     .option("--token-file <path>", `Keep the place in line between runs: when --wait runs out, the token is written here and the place kept (exit ${LEASE_REFUSED_EXIT}), and the next run given the file asks again in that place if it asks within a minute; any other ending leaves no file`)
+    .option("--note <text>", "A line left on this place in line, and on the lease once held, that `cast repo leases` shows (a landing's branch and commit)")
     .option("--strict", "End the command (SIGTERM) if the lease is lost while it runs")
     .option("--require", `Never run the command without the lease: a workspace refused it, or a server with none, exits ${LEASE_REFUSED_EXIT} too`)
     .argument("<cmd...>", "The command, after --")
-    .action(async (cmd: string[], opts: { repo: string; holder?: string; team?: string; run?: string; wait?: string; tokenFile?: string; strict?: boolean; require?: boolean }) => {
+    .action(async (cmd: string[], opts: { repo: string; holder?: string; team?: string; run?: string; wait?: string; tokenFile?: string; note?: string; strict?: boolean; require?: boolean }) => {
       const post: LeasePost = (p, body) => apiPost(deps, p, body, { exitOnError: false });
       let waitMs: number | undefined;
       if (opts.wait !== undefined) {
@@ -121,7 +124,7 @@ export function registerRepoCommand(program: Command, deps: PublishDeps): void {
           if (!hit) throw new Error(unknownTeamMessage(roster, opts.team));
           teamId = hit._id;
         }
-        process.exit(await runUnderLease({ post, repository: opts.repo, holder: leaseHolder(opts.holder ?? `\`${cmd.join(" ")}\``), cmd, log: (l) => console.error(l), teamId, runId: opts.run, waitMs, ...(opts.tokenFile ? { tokenFile: opts.tokenFile } : {}), strict: !!opts.strict, require: !!opts.require }));
+        process.exit(await runUnderLease({ post, repository: opts.repo, holder: leaseHolder(opts.holder ?? `\`${cmd.join(" ")}\``), ...(opts.note ? { note: opts.note } : {}), cmd, log: (l) => console.error(l), teamId, runId: opts.run, waitMs, ...(opts.tokenFile ? { tokenFile: opts.tokenFile } : {}), strict: !!opts.strict, require: !!opts.require }));
       } catch (err) {
         console.error(`could not take the lease on ${opts.repo}: ${err instanceof Error ? err.message : String(err)}`);
         process.exit(LEASE_REFUSED_EXIT);
@@ -150,9 +153,10 @@ export function registerRepoCommand(program: Command, deps: PublishDeps): void {
 const span = (ms: number) => ms < 60_000 ? `${Math.round(ms / 1000)}s` : ms < 3_600_000 ? `${Math.round(ms / 60_000)}m` : `${(ms / 3_600_000).toFixed(1)}h`;
 
 /** `cast repo leases` in words: who holds and waits now, then each grant with its wait and hold. */
-export function leaseHistoryText(r: { repository: string; holder: { holder: string; since: number } | null; waiting: Array<{ holder: string; since: number }>; grants: Array<{ holder: string; run_id: string | null; granted_at: number; waited_ms: number; held_ms: number; end: string | null }> }, now = Date.now()): string {
+export function leaseHistoryText(r: { repository: string; holder: { holder: string; since: number; note?: string } | null; waiting: Array<{ holder: string; since: number; note?: string }>; grants: Array<{ holder: string; run_id: string | null; granted_at: number; waited_ms: number; held_ms: number; end: string | null }> }, now = Date.now()): string {
   const lines = [`${r.repository}: ${r.holder ? `held by ${r.holder.holder} for ${span(now - r.holder.since)}` : "free"}, ${r.waiting.length} waiting`];
-  for (const w of r.waiting) lines.push(`  waiting ${span(now - w.since)}  ${w.holder}`);
+  if (r.holder?.note) lines.push(`  ${r.holder.note}`);
+  for (const w of r.waiting) lines.push(`  waiting ${span(now - w.since)}  ${w.holder}${w.note ? `\n           ${w.note}` : ""}`);
   if (!r.grants.length) return [...lines, "no grants recorded yet"].join("\n");
   lines.push("", "granted (UTC)      waited  held   end       holder");
   for (const g of r.grants) {

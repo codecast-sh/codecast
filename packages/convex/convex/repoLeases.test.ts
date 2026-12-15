@@ -23,8 +23,8 @@ function world() {
     repo_lease_grants: [],
   };
   const ctx: any = { db: makeFakeDb(tables, { indexes: schemaIndexes(schema as any), strictPatch: true }) };
-  const call = (user: string, op: "take" | "renew" | "release", token: string, at = NOW, holder?: string) =>
-    leaseCore(ctx, user as any, { repository: "Codecast-sh/Codecast", op, token, team_id: TEAM, ...(holder ? { holder } : {}) }, at);
+  const call = (user: string, op: "take" | "renew" | "release", token: string, at = NOW, holder?: string, note?: string) =>
+    leaseCore(ctx, user as any, { repository: "Codecast-sh/Codecast", op, token, team_id: TEAM, ...(holder ? { holder } : {}), ...(note ? { note } : {}) }, at);
   const history = (user: string, at = NOW) => leaseHistoryCore(ctx, user as any, { repository: "Codecast-sh/Codecast", team_id: TEAM }, at);
   return { tables, call, ctx, history };
 }
@@ -628,5 +628,27 @@ describe("repo leases", () => {
     expect(await w.call(ME, "release", "t1", NOW + LEASE_MS + 300_000)).toEqual({ released: true });
     const after = await w.history(ME, NOW + LEASE_MS + 400_000);
     expect(after.grants.map((g: any) => [g.held_ms, g.end])).toEqual([[LEASE_MS, "lapsed"]]);
+  });
+
+  test("each place's note reads in the line, in order; a waiter asking with a new note replaces it, and a granted note rides on the lease", async () => {
+    const w = world();
+    await w.call(ME, "take", "a", NOW, "landing A", '{"sha":"aaa"}');
+    await w.call(YOU, "take", "b", NOW + 1000, "landing B", '{"sha":"bbb"}');
+    await w.call(ME, "take", "c", NOW + 2000, "landing C");
+    let h = await w.history(YOU, NOW + 3000);
+    expect(h.holder).toEqual({ holder: "landing A", since: NOW, note: '{"sha":"aaa"}' });
+    expect(h.waiting).toEqual([{ holder: "landing B", since: NOW + 1000, note: '{"sha":"bbb"}' }, { holder: "landing C", since: NOW + 2000 }]);
+    // B, carried onto a newer main, asks again in its place with its new commit: stored at once, place kept.
+    expect(await w.call(YOU, "take", "b", NOW + 4000, "landing B", '{"sha":"bbb2"}')).toMatchObject({ held: false, position: 2 });
+    expect((await w.history(ME, NOW + 4500)).waiting[0]).toEqual({ holder: "landing B", since: NOW + 1000, note: '{"sha":"bbb2"}' });
+    await w.call(ME, "release", "a", NOW + 5000);
+    // B's next ask (no note: a plain poll) takes it, and its note is the lease's.
+    expect(await w.call(YOU, "take", "b", NOW + 6000, "landing B")).toMatchObject({ held: true });
+    h = await w.history(ME, NOW + 6500);
+    expect(h.holder).toEqual({ holder: "landing B", since: NOW + 6000, note: '{"sha":"bbb2"}' });
+    // The next holder without a note leaves none of B's behind.
+    await w.call(YOU, "release", "b", NOW + 7000);
+    expect(await w.call(ME, "take", "c", NOW + 7500, "landing C")).toMatchObject({ held: true });
+    expect((await w.history(ME, NOW + 8000)).holder).toEqual({ holder: "landing C", since: NOW + 7500 });
   });
 });
