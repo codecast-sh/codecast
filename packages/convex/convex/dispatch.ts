@@ -195,7 +195,7 @@ const PATCH_ONLY_ACTIONS = new Set([
   "adoptSession", "patchConversation", "pinSession", "renameSession", "requestNavigate",
   "saveCurrentTabState", "selectPanelSession", "setActiveBucketFilter",
   "setActiveProjectFilter", "setCloudSessionMode", "setCloudSharedCheckout", "setConversationAgent",
-  "setConversationAgentDefinition", "setConversationModel", "setCurrentConversation", "setCurrentSession",
+  "setConversationAgentDefinition", "setConversationClaudeProfile", "setConversationModel", "setCurrentConversation", "setCurrentSession",
   "setIsolatedWorktreeMode", "setNavCollapsed", "setPagination", "setRecentProjects",
   "setSessionCharacter", "setSessionCharacters", "setSessionRest", "setViewingDismissedId",
   "snoozeSession", "stageCloseLeaf", "stageExpandLeaf", "stageFocusLeaf",

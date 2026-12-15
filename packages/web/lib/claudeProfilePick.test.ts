@@ -1,0 +1,52 @@
+import { describe, expect, it, beforeEach } from "bun:test";
+import { useInboxStore } from "../store/inboxStore";
+import { commitClaudeProfilePick } from "./claudeProfilePick";
+
+// The picker's profile choice: always painted on the row at once; a session
+// that exists on the server is reconfigured with the profile and the profile's
+// own model id; a refusal puts the previous choice back and says why.
+
+const REAL = "jx70000000000000000000000profile";
+const STUB = "stub-pick";
+const calls: Array<[string, string, unknown]> = [];
+let refuse: Error | null = null;
+
+const seed = (id: string) => useInboxStore.setState({
+  sessions: { [id]: { _id: id, session_id: id, agent_type: "claude_code", message_count: 0 } as any },
+  conversations: {},
+  convCommand: (cid: string, name: string, args: unknown) => { calls.push([cid, name, args]); return refuse ? Promise.reject(refuse) : Promise.resolve(undefined); },
+} as any);
+
+describe("commitClaudeProfilePick", () => {
+  beforeEach(() => { calls.length = 0; refuse = null; });
+
+  it("on a stub only paints the row; the create carries it", async () => {
+    seed(STUB);
+    await commitClaudeProfilePick({ conversationId: STUB, prev: { profile: null, model: null }, next: { profile: "claude-go", model: "glm-5.4" }, notify: () => {} });
+    expect(useInboxStore.getState().sessions[STUB]).toMatchObject({ claude_profile: "claude-go", claude_profile_model: "glm-5.4" });
+    expect(calls).toEqual([]);
+  });
+
+  it("on a created session reconfigures it with the profile and its model id", async () => {
+    seed(REAL);
+    await commitClaudeProfilePick({ conversationId: REAL, prev: { profile: null, model: null }, next: { profile: "claude-go", model: "glm-5.4" }, notify: () => {} });
+    expect(calls).toEqual([[REAL, "reconfigureSession", { claude_profile: "claude-go", model: "glm-5.4" }]]);
+  });
+
+  it("a profile with no model asks for the profile's own default, and Default leaves the profile", async () => {
+    seed(REAL);
+    await commitClaudeProfilePick({ conversationId: REAL, prev: { profile: null, model: null }, next: { profile: "claude-go", model: null }, notify: () => {} });
+    await commitClaudeProfilePick({ conversationId: REAL, prev: { profile: "claude-go", model: null }, next: { profile: null, model: null }, notify: () => {} });
+    expect(calls.map((c) => c[2])).toEqual([{ claude_profile: "claude-go", model: "default" }, { claude_profile: null, model: "default" }]);
+    expect(useInboxStore.getState().sessions[REAL]?.claude_profile).toBeUndefined();
+  });
+
+  it("a refusal puts the previous choice back and reports it", async () => {
+    seed(REAL);
+    refuse = new Error('This machine has no Claude provider profile "claude-go"');
+    const said: string[] = [];
+    await commitClaudeProfilePick({ conversationId: REAL, prev: { profile: null, model: null }, next: { profile: "claude-go", model: null }, notify: (m) => said.push(m) });
+    expect(useInboxStore.getState().sessions[REAL]?.claude_profile).toBeUndefined();
+    expect(said).toEqual(['This machine has no Claude provider profile "claude-go"']);
+  });
+});

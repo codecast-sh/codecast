@@ -1106,7 +1106,7 @@ function AgentSwitcher({ conversation, showWorkflow, onToggleWorkflow, selectedW
               <AgentTypeIcon agentType={currentAgent} labeled />
               <span className="contents" title="Agent and model for this session">
                 <span className={agentAccent(currentAgent).text}>{current?.label ?? currentAgent}</span>
-                {!hosted && launch.cfg && <LaunchModelLabel label={launch.label} noDefault={launch.noDefault} />}
+                {!hosted && launch.cfg && <LaunchModelLabel label={launch.label} noDefault={launch.noDefault} glyph={launch.glyph} />}
                 <ChevronDown className="w-3 h-3 opacity-50" />
               </span>
             </button>

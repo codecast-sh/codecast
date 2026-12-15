@@ -16,6 +16,10 @@ import {
  *  generic; each surface maps a key to its own glyph. */
 export const CLAUDE_PROFILE_ICONS = ["claude", "opencode", "plug", "cloud", "server", "globe", "zap", "star", "flame", "cpu"] as const;
 export type ClaudeProfileIcon = (typeof CLAUDE_PROFILE_ICONS)[number];
+/** Spoken names for the icon radios. */
+export const CLAUDE_PROFILE_ICON_LABELS: Record<ClaudeProfileIcon, string> = {
+  claude: "Claude", opencode: "OpenCode", plug: "Plug", cloud: "Cloud", server: "Server", globe: "Globe", zap: "Lightning bolt", star: "Star", flame: "Flame", cpu: "Chip",
+};
 /** The icon a profile wears until one is picked. */
 export const DEFAULT_CLAUDE_PROFILE_ICON: ClaudeProfileIcon = "plug";
 
