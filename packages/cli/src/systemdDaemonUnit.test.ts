@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { autostartDisabledByEnv, daemonUnitFor, isTemplateInstance, supervisedBySystemdUnit, systemdRestartArgs } from "./systemdDaemonUnit";
+import { autostartDisabledByEnv, daemonUnitFor, isTemplateInstance, supervisedBySystemdUnit, systemdRestartArgs, userDaemonUnit, userUnit, userUnitInCharge } from "./systemdDaemonUnit";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { ownDaemonPids, type ProcRow } from "./processTable";
 
 const unit = (user: string, exec = "/usr/local/bin/cast _daemon") => `[Service]\nUser=${user}\nExecStart=${exec}\nRestart=always\n`;
@@ -41,12 +44,24 @@ test("ownDaemonPids: cast stop stops this user's daemons, never another person's
   expect(ownDaemonPids(rows, 13, 1005)).toEqual([11]);
 });
 
+test("the user unit stops the daemon alone, so the tmux sessions it started outlive a stop or restart", () => {
+  const service = userDaemonUnit("/usr/local/bin/cast -- _daemon", "/home/u").split("[Service]\n")[1]!.split("\n[Install]")[0]!;
+  expect(service.split("\n")).toContain("KillMode=process");
+  expect(service).toContain("ExecStart=/usr/local/bin/cast -- _daemon\n");
+  expect(service).toContain("Restart=always\n");
+});
+
 describe("supervisedBySystemdUnit", () => {
   test("a daemon a unit started exits to restart; one started by hand beside no unit spawns its replacement", () => {
     expect(supervisedBySystemdUnit({ INVOCATION_ID: "abc" }, () => "codecast-daemon.service")).toBe(true);
     expect(supervisedBySystemdUnit({}, () => "codecast-daemon.service")).toBe(false);
     // A terminal launched by a systemd user service carries INVOCATION_ID too: without a unit, nothing would bring it back.
-    expect(supervisedBySystemdUnit({ INVOCATION_ID: "abc" }, () => null)).toBe(false);
+    expect(supervisedBySystemdUnit({ INVOCATION_ID: "abc" }, () => null, () => null)).toBe(false);
+  });
+  test("the user unit's own daemon exits to restart: a replacement would survive the exit and hold the pid file", () => {
+    expect(supervisedBySystemdUnit({ INVOCATION_ID: "abc" }, () => null, () => process.pid)).toBe(true);
+    // A daemon started from a session inside the unit inherits INVOCATION_ID but is not the unit's main process.
+    expect(supervisedBySystemdUnit({ INVOCATION_ID: "abc" }, () => null, () => process.pid + 1)).toBe(false);
   });
 });
 
@@ -82,5 +97,46 @@ describe("systemdRestartArgs: a bounce from inside the unit still comes back up"
   });
   test("a wanted-file unit has no sudo verb and keeps the stop-then-start path", () => {
     expect(systemdRestartArgs("codecast-daemon-user@jb.service", true)).toBeNull();
+  });
+});
+
+describe("the user unit supervises the daemon, so stop, start and restart go through it", () => {
+  const home = (installed: boolean) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "user-unit-"));
+    if (installed) {
+      fs.mkdirSync(path.join(dir, ".config", "systemd", "user"), { recursive: true });
+      fs.writeFileSync(path.join(dir, ".config", "systemd", "user", "codecast.service"), userDaemonUnit("cast _daemon", dir));
+    }
+    return dir;
+  };
+  const systemctl = (enabled: boolean, state: string) => {
+    const calls: string[] = [];
+    const run = (args: string[]) => {
+      calls.push(args.join(" "));
+      if (args[0] === "is-enabled") return { status: enabled ? 0 : 1, stdout: "" };
+      if (args[0] === "is-active") return { status: state === "active" ? 0 : 3, stdout: `${state}\n` };
+      return { status: 0, stdout: "" };
+    };
+    return { calls, run };
+  };
+
+  test.skipIf(process.platform !== "linux")("an enabled or running unit takes the verb", () => {
+    for (const [enabled, state] of [[true, "inactive"], [false, "active"], [false, "activating"]] as const) {
+      const { calls, run } = systemctl(enabled, state);
+      expect(userUnit("restart", home(true), run)).toBe(true);
+      expect(calls.at(-1)).toBe("restart codecast.service");
+    }
+  });
+
+  test("a unit that is neither enabled nor running is left alone", () => {
+    const { calls, run } = systemctl(false, "inactive");
+    expect(userUnit("start", home(true), run)).toBe(false);
+    expect(calls).not.toContain("start codecast.service");
+  });
+
+  test("with no unit file under this HOME, the user manager is never asked", () => {
+    const { calls, run } = systemctl(true, "active");
+    expect(userUnitInCharge(home(false), run)).toBe(false);
+    expect(calls).toEqual([]);
   });
 });

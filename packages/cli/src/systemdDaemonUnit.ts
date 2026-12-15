@@ -35,6 +35,31 @@ export function findSystemDaemonUnit(user = os.userInfo().username, dir = "/etc/
   return daemonUnitFor(units, user);
 }
 
+/**
+ * The user-level codecast.service that `cast setup` and autostart write.
+ * KillMode=process: the tmux server the daemon starts lives in the unit's
+ * cgroup, and systemd's default would kill it, with every session in it,
+ * whenever the daemon stops.
+ */
+export function userDaemonUnit(execStart: string, home: string): string {
+  return `[Unit]
+Description=Codecast Sync Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=${execStart}
+Restart=always
+RestartSec=10
+KillMode=process
+Environment=HOME=${home}
+
+[Install]
+WantedBy=default.target
+`;
+}
+
 /** A user-level codecast.service from before a system unit took over would start a second daemon beside it. */
 export function retireUserDaemonService(): void {
   const servicePath = path.join(process.env.HOME || "", ".config", "systemd", "user", "codecast.service");
@@ -55,11 +80,40 @@ export function autostartDisabledByEnv(env: NodeJS.ProcessEnv = process.env): bo
   return env.CODECAST_NO_AUTOSTART === "1" || env.CODECAST_NO_AUTOSTART === "true";
 }
 
-/** This process runs under a systemd service (INVOCATION_ID is set for every
- *  service process) and this user has a daemon unit: the unit restarts the
- *  daemon itself, so a restart is an exit, never a spawned replacement. */
-export function supervisedBySystemdUnit(env: NodeJS.ProcessEnv = process.env, unit: () => string | null = findSystemDaemonUnit): boolean {
-  return !!env.INVOCATION_ID && unit() !== null;
+type UserSystemctl = (args: string[]) => { status: number | null; stdout?: { toString(): string } };
+
+const userSystemctl: UserSystemctl = (args) => spawnSync("systemctl", ["--user", ...args], { encoding: "utf-8", timeout: 60_000 });
+
+/** This user's codecast.service supervises the daemon: installed under this
+ *  HOME, and enabled or running. A daemon stopped or spawned beside it makes
+ *  the unit revive its own copy, which then exits "already running" forever. */
+export function userUnitInCharge(home = process.env.HOME, run: UserSystemctl = userSystemctl): boolean {
+  if (process.platform !== "linux" || !home || !fs.existsSync(path.join(home, ".config", "systemd", "user", "codecast.service"))) return false;
+  if (run(["is-enabled", "--quiet", "codecast.service"]).status === 0) return true;
+  return ["active", "activating"].includes(run(["is-active", "codecast.service"]).stdout?.toString().trim() ?? "");
+}
+
+/** Run `action` on the user unit when it is in charge; false leaves the daemon to the caller. */
+export function userUnit(action: "start" | "stop" | "restart", home = process.env.HOME, run: UserSystemctl = userSystemctl): boolean {
+  return userUnitInCharge(home, run) && run([action, "codecast.service"]).status === 0;
+}
+
+/** The main process of this user's codecast.service, when it is running. */
+export function userUnitMainPid(): number | null {
+  const res = spawnSync("systemctl", ["--user", "show", "-p", "MainPID", "--value", "codecast.service"], { encoding: "utf-8", timeout: 5_000 });
+  return Number(res.stdout?.toString().trim()) || null;
+}
+
+/** A systemd unit runs this daemon and restarts it itself, so a restart is an
+ *  exit, never a spawned replacement. INVOCATION_ID is set for every service
+ *  process and inherited by its children, so the user unit also has to name
+ *  this process as its main one. */
+export function supervisedBySystemdUnit(
+  env: NodeJS.ProcessEnv = process.env,
+  unit: () => string | null = findSystemDaemonUnit,
+  userMainPid: () => number | null = userUnitMainPid,
+): boolean {
+  return !!env.INVOCATION_ID && (unit() !== null || userMainPid() === process.pid);
 }
 
 /**
