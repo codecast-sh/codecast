@@ -25,6 +25,13 @@ export type PollQuestion = {
   terminalDialog?: boolean;
 };
 
+// Typed words reach the agent's question menu by declining it; a terminal
+// dialog cannot take that (on a confirmation the decline is Escape, which is
+// Cancel: ct-112152), so a card for one offers no box for words.
+export function pollTakesWords(q: Pick<PollQuestion, "isConfirmation" | "terminalDialog">): boolean {
+  return !q.isConfirmation && !q.terminalDialog;
+}
+
 export type PollSelection = { key: string; label: string; text?: string };
 export type PollSelections = Record<number, PollSelection[]>;
 
