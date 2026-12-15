@@ -725,6 +725,8 @@ export const daemonHeartbeat = mutation({
       }
       // Every machine's return, cloud hosts included, re-sends the kills that expired while it was away (reissueMissedKills).
       if (cameOnline && existingDevice) await ctx.scheduler.runAfter(0, internal.users.catchUpMissedKills, { user_id: auth.userId, device_id: args.device_id, away_since: existingDevice.last_seen, at: now });
+      // A machine's worker limit changed (or it reported one for the first time): its waiting workers are judged again.
+      if (args.settings && args.settings.subagents_per_machine !== (existingDevice as any)?.settings?.subagents_per_machine) await ctx.scheduler.runAfter(0, internal.subagentFleet.drainAfterLimitChange, { user_id: auth.userId });
     }
 
     const updateRequest = updateRequestFor(deviceRow);

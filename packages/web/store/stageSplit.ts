@@ -98,9 +98,46 @@ export function followSessionPane<T extends { id: string; path: string; layout?:
   const existing = leaves.find((l) => paneSession(l.path) === id);
   const inbox = existing ? undefined : leaves.find((l) => !l.pinned && l.path.split("?")[0] === "/inbox");
   const leafId = (existing ?? inbox)?.id ?? tab.focusedLeafId;
-  const path = existing?.path ?? tabSafePath(cached && !inbox ? `/conversation/${id}` : `/inbox?s=${id}`);
+  const path = existing?.path ?? sessionLeafPath(id, cached && !inbox);
   const layout = existing ? tab.layout : setLeafPath(tab.layout, leafId, path);
   return tabs.map((t) => (t === tab ? { ...tab, path, layout, focusedLeafId: leafId } : t));
+}
+
+/** A session opened from inside the focused session pane (its fork) takes
+ *  that pane, pinned or not: the gesture was made there. Moving only the
+ *  window's current session left the pane on the parent, whose transcript is
+ *  the fork's up to the fork point, so the next message went to the parent
+ *  (Dec 15). Returns `tabs` itself when the focused pane is no session pane. */
+export function openInFocusedSessionPane<T extends { id: string; path: string; layout?: StageNode; focusedLeafId?: string }>(
+  tabs: T[],
+  activeTabId: string | null,
+  id: string,
+): T[] {
+  const tab = tabs.find((t) => t.id === activeTabId);
+  const shown = tab && paneSession(tab.path);
+  if (!tab || !shown || shown === id || !tab.layout || !tab.focusedLeafId) return tabs;
+  const path = sessionLeafPath(id, true);
+  return tabs.map((t) => (t === tab ? { ...tab, path, layout: setLeafPath(tab.layout!, tab.focusedLeafId!, path) } : t));
+}
+
+/** A stub's server id lands (inboxStore rekeyId): a pane drawing the stub
+ *  (a fork opened in the pane it was made in) follows it, or it is left on
+ *  an id no row answers. */
+export function rekeySessionLeaves(root: StageNode, oldId: string, newId: string): StageNode {
+  let next = root;
+  for (const leaf of leavesOf(root)) {
+    if (leaf.path === `/inbox?s=${oldId}`) next = setLeafPath(next, leaf.id, `/inbox?s=${newId}`);
+    else if (leaf.path === `/conversation/${oldId}`) next = setLeafPath(next, leaf.id, `/conversation/${newId}`);
+  }
+  return next;
+}
+
+/** How a leaf spells a session: the pane form for a server id the store
+ *  holds, else the inbox form. Only the inbox loads a row by id, and only it
+ *  draws a local stub (a fork or new session before its server id lands). */
+function sessionLeafPath(id: string, cached: boolean): string {
+  const pane = `/conversation/${id}`;
+  return tabSafePath(cached && directConversationId(pane) ? pane : `/inbox?s=${id}`);
 }
 
 /** A pane path's session, its `#msg-<id>` anchor allowed (lib/stage
