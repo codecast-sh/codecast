@@ -25,7 +25,7 @@ const restoreGlobals = replaceGlobals({
 mock.module("next/link", () => ({ default: ({ href, children, ...rest }: any) => React.createElement("a", { href, ...rest }, children) }));
 mock.module("next/navigation", () => ({
   useRouter: () => ({ push: () => {}, replace: () => {} }),
-  useSearchParams: () => new URLSearchParams(), usePathname: () => "/decisions/sd-6836", useParams: () => ({}),
+  useSearchParams: () => new URLSearchParams(), usePathname: () => "/decisions/sd-6836", useShellPathname: () => "/decisions/sd-6836", useParams: () => ({}),
 }));
 const convexReact = await import("convex/react");
 // No server reply ever arrives: what the page shows comes from the store alone.
