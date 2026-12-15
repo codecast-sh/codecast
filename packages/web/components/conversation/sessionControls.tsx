@@ -43,7 +43,7 @@ import { createProjectFolder, useDirListing, useDirSearch } from "../../lib/fsBr
 import { CollabComposer } from "../CollabComposer";
 import { ComposerAttachButton } from "../chat/ComposerAttachButton";
 import { useInboxStore, isConvexId, convBucketMap, type BucketItem, resolveCloudStartFrom } from "../../store/inboxStore";
-import { isParkedDispatchError, isRefusedDispatchError } from "../../store/mutativeMiddleware";
+import { isParkedDispatchError } from "../../store/mutativeMiddleware";
 import { withoutUndo } from "../../store/undoStack";
 import { getLabelColor } from "../../lib/labelColors";
 import { browseProjectOrder, frequentProjectChips } from "../../lib/recentProjectPaths";
@@ -54,7 +54,8 @@ import { MachineChips } from "../MachineChips";
 import { SharedWithMark } from "../ProjectPathPicker";
 import { ModeSwitch, SessionModeToggles, SessionPlacementMenu, type SessionModeTogglesProps, type SessionPlacement } from "../SessionModeToggles";
 import { pathOnMyMachines, projectOfPath, repoName, resolveMachineSelection, initialMachinePick } from "../../lib/machinePicker";
-import { restoreClaudeProfile, snapshotClaudeProfile } from "../../lib/claudeProfilePick";
+import { snapshotClaudeProfile } from "../../lib/claudeProfilePick";
+import { rollBackRefusedProjectSwitch } from "../../lib/projectSwitchRollback";
 import { cloudHostOf, cloudParkNeeded, cloudToggleAvailable, defaultSessionMachineId, isCloudHost, machineLacksProject, machineSelectionAfterCloudToggle, machineSelectionAfterPick, projectPathOnPick, routeProjectPick, switchReconfigureArgs, machineSwitchDropsClaudeProfile, type SessionMachine } from "../../lib/sessionMachines";
 import { useSessionMachines } from "../../hooks/useSessionMachines";
 import { useLocalDeviceId } from "../../hooks/useLocalDeviceId";
@@ -492,11 +493,9 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
       cloudStartFrom: resolveCloudStartFrom(useInboxStore.getState().clientState.ui),
     })).catch((err) => {
       if (isParkedDispatchError(err)) return;
-      // The switch failed: putting the path back is not an undoable change.
-      if (prevPath) withoutUndo(() => useInboxStore.getState().updateSessionProject(convexId!, prevPath));
-      // A refused switch leaves the profile it dropped on the row too.
-      if (priorClaudeProfile && isRefusedDispatchError(err)) restoreClaudeProfile(id, priorClaudeProfile, { profile: null, model: null });
-      toastWriteError(err, "Failed to switch project");
+      // Only a refusal puts back the path and the profile the switch dropped, and says it failed: a failure left queued replays the switch
+      // (rollBackRefusedProjectSwitch), as a profile pick stays quiet on one.
+      if (rollBackRefusedProjectSwitch(err, { convexId: convexId!, id }, { path: prevPath ? { prev: prevPath, shown: trimmed } : undefined, claudeProfile: priorClaudeProfile })) toastWriteError(err, "Failed to switch project");
     });
   }, [storeSession, conversation._id, convCommand, currentPath, isolatedToggle, cloudMode, cloudHost, routedMachine, machineChips, scopedDeviceId]);
 
