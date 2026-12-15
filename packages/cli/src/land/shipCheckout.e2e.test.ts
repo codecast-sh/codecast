@@ -392,6 +392,22 @@ describe("cast ship checkout tells the role that guards the files it lands", () 
     expect(n.wakes[0].message).not.toContain("app.ts");
   });
 
+  test("a commit that edits a guarded path and drops the rule guarding it in the same commit still notifies", async () => {
+    const w = world({ "prompts/broker.njk": "v1\n", "app.ts": "1\n" }, GUARDED);
+    const { shared } = w;
+    write(shared, "prompts/broker.njk", "v2\n");
+    write(shared, ".codecast/workspace.toml", GUARDED.slice(0, GUARDED.indexOf("[[ship.notify]]")));
+    transcript("sess-d", "jx7ddddddddddddddddddddddddddddddd", [edit(shared, "prompts/broker.njk", 30_000), edit(shared, ".codecast/workspace.toml", 25_000)]);
+    const n = notifyPost();
+    const r = await runPlan(await makePlan(shared, {}), { post: n.post });
+    expect(r.reason).toBeUndefined();
+    expect(r.commits).toHaveLength(1);
+    expect(sh(shared, "show", `${r.commits[0].sha}:.codecast/workspace.toml`)).not.toContain("ship.notify");
+    expect(n.wakes).toHaveLength(1);
+    expect(n.wakes[0].message).toContain(r.commits[0].sha);
+    expect(n.wakes[0].message).toContain("- prompts/broker.njk");
+  });
+
   test("a sweep that touches no guarded path sends nothing", async () => {
     const w = world({ "prompts/broker.njk": "v1\n", "app.ts": "1\n" }, GUARDED);
     const { shared } = w;

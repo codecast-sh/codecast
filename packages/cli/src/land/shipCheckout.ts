@@ -704,9 +704,9 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
     await relabelCommits(root, upstreamSha, tip, out);
     await gitTry(root, ["update-ref", `refs/remotes/${upstream}`, tip]);
     log(`pushed ${tip.slice(0, 9)} to ${upstream}`);
-    await notifySwept({ root, plan, out, from: landedFrom, tip, upstream, post: opts.post, log });
     await leased?.();
     leased = null;
+    await notifySwept({ root, plan, out, from: landedFrom, tip, upstream, post: opts.post, log });
 
     // 8. The rest of the deploys.
     for (const step of steps.filter((s) => s.stage === "after_push")) {

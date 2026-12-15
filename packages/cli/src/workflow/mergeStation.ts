@@ -121,11 +121,15 @@ function readJson(file: string): any {
  *  on an uncaught error, which would brief the change's session to resolve a conflict that is not there. */
 export async function runMergeStation(args: MergeStationArgs): Promise<MergeStationResult> {
   noteLanded(null);
+  const afterLease: Array<() => Promise<void>> = [];
   try {
-    return await mergeStation(args);
+    return await mergeStation(args, afterLease);
   } catch (err) {
     const first = (err instanceof Error ? `${err.name}: ${err.message}` : String(err)).split("\n")[0];
     return { code: 2, line: `station crashed: ${first}` };
+  } finally {
+    // What a landing leaves for later (the guarded-path notices) runs once the station let the repository lease go.
+    for (const run of afterLease) await run().catch(() => {});
   }
 }
 
@@ -148,7 +152,7 @@ function mainSteps(exec: Exec, at: string, onto: string): { steps: ShipDeploySte
   }
 }
 
-async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult> {
+async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Promise<void>>): Promise<MergeStationResult> {
   const exec = args.exec ?? defaultExec;
   const log = args.log ?? (() => {});
   const { pr, branch, into, runDir } = args;
@@ -288,9 +292,9 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
       if (steps.length && unleased) return refuse(`merged as ${short(already)}, but ${needsLease(steps)}`);
       if (steps.length) {
         const sent = await sendFromMain(steps, already);
-        return await recordLanded(args, url, already, sent.outcomes, { at, from: `${already}^` });
+        return await recordLanded(args, afterLease, url, already, sent.outcomes, { from: `${already}^` });
       }
-      return await recordLanded(args, url, already, [], { at, from: `${already}^` });
+      return await recordLanded(args, afterLease, url, already, [], { from: `${already}^` });
     }
 
     let tip = head;
@@ -447,7 +451,7 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
       for (const o of sent.outcomes) if (!o.ok) log(`merged, but ${o.step.name} failed again from ${short(o.sha)}: production runs it at ${short(again[0].tip)} (${tail(o.output ?? "")})`);
       outcomes.push(...sent.outcomes);
     }
-    return await recordLanded(args, landedUrl, landed.sha, outcomes, { at, from: pr === null ? landedOnto : `${landed.sha}^` });
+    return await recordLanded(args, afterLease, landedUrl, landed.sha, outcomes, { from: pr === null ? landedOnto : `${landed.sha}^` });
   } finally {
     await lease.release();
     offSignals();
@@ -695,8 +699,9 @@ async function recordDeploys(args: MergeStationArgs, url: string, steps: Outcome
 /** Record the merge as `cast line merge` does, and the deploys that went with it. A landing with no pull request is
  *  cleared by its graph, which the server cannot see (clearDirect), so it records where the change landed as observed:
  *  as a merge it would be refused for want of a role, a stamp or a person's Ship. `landed.from..sha` is what this
- *  landing put on the default branch, in the tree at `landed.at`, and the roles guarding its paths hear about it. */
-async function recordLanded(args: MergeStationArgs, url: string, sha: string, steps: Outcome[], landed: { at: string; from: string }): Promise<MergeStationResult> {
+ *  landing put on the default branch; the roles guarding its paths hear about it once the lease is released
+ *  (afterLease), read from the checkout the change came from, since the station's own tree is gone by then. */
+async function recordLanded(args: MergeStationArgs, afterLease: Array<() => Promise<void>>, url: string, sha: string, steps: Outcome[], landed: { from: string }): Promise<MergeStationResult> {
   const log = args.log ?? (() => {});
   try {
     await args.post("/cli/line/merge/record", { run_id: args.runId, sha, branch: args.branch, into: args.into, pr_url: url, ...(args.pr === null ? { observed: true } : {}) });
@@ -704,8 +709,8 @@ async function recordLanded(args: MergeStationArgs, url: string, sha: string, st
     log(`merged, but the merge could not be recorded on the run: ${message(err)}`);
   }
   await recordDeploys(args, url, steps, log);
-  await (await import("../land/guardNotify.js")).notifyLanded({ ...landed, sha, change: readFrozenChange(args.runDir), exec: args.exec ?? defaultExec,
-    post: args.post, log, repository: args.repository ?? null, runId: args.runId, into: args.into, checkout: mainCheckout(args.cwd) });
+  afterLease.push(async () => (await import("../land/guardNotify.js")).notifyLanded({ from: landed.from, at: mainCheckout(args.cwd), sha, change: readFrozenChange(args.runDir), exec: args.exec ?? defaultExec,
+    post: args.post, log, repository: args.repository ?? null, runId: args.runId, into: args.into }));
   // The checkout the change came from moves onto what landed now, its copies of the change replaced by it.
   const { levelAfterLand } = await import("../land/levelSweep.js");
   const levelled = await levelAfterLand(mainCheckout(args.cwd), readFrozenChange(args.runDir), sha).catch((err) => `the checkout was not levelled: ${message(err)}`);
