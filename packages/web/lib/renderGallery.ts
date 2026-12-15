@@ -684,6 +684,8 @@ export function renderGalleryMessages(now: number): Row[] {
   section("cast commands");
   sh('cast send jx7bm3n "Parser cost on open is **under 2ms**; no action needed."', "sent to jx7bm3n");
   sh("cast send jx7bm3n \"$(cat /tmp/brief.md)\"", "sent to jx7bm3n");
+  // A Codex exec step that ran a send: the send draws as its Message to card, outside the folded steps.
+  tool("exec", { input: `await tools.exec_command({cmd: "git status --short"});\nawait tools.exec_command({cmd: ${JSON.stringify("cast send jx7bm3n - <<'EOF'\nApproved: raise the worker count to four.\nEOF")}});` }, "sent to jx7bm3n");
   sh("cast read jx7bm3n 560:579", "560: [assistant] Done.");
   sh('cast task create "Port mermaid diagrams to mobile" -p low -d "Web transcripts do not draw mermaid either."', "Created task ct-61002: Port mermaid diagrams to mobile");
   sh('cast task comment ct-61002 "Measured: 2ms per open." -t progress', "Comment added to ct-61002");

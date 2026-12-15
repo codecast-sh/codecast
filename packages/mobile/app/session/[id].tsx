@@ -12,7 +12,7 @@ import { useLocalSearchParams, Stack, useRouter, useFocusEffect, router } from '
 import { useQuery, useMutation } from 'convex/react';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { Id } from '@codecast/convex/convex/_generated/dataModel';
-import { memo, useState, useCallback, useContext, useEffect, useRef, useMemo, type ReactNode } from 'react';
+import { Fragment, memo, useState, useCallback, useContext, useEffect, useRef, useMemo, type ReactNode } from 'react';
 import * as Haptics from 'expo-haptics';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import Feather from '@expo/vector-icons/Feather';
@@ -143,7 +143,7 @@ import { ScrollProgressTrack, useScrollProgressBar } from '@/components/session/
 import { goToTab } from '@/lib/tabNavigation';
 import { parseJointMessage } from '@codecast/shared/contracts/jointMessage';
 import { goalFrameLine, goalMessageBody } from '@codecast/shared/contracts/sessionGoal';
-import { parseCommandInvocation, cleanCommandExpansion, parseCastCommand, parseApiErrorContent, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags as stripTagsShared } from '@codecast/web/components/conversation/classify';
+import { parseCommandInvocation, cleanCommandExpansion, castSendsOf, parseCastCommand, parseApiErrorContent, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags as stripTagsShared } from '@codecast/web/components/conversation/classify';
 import type { ParsedContextBlock } from '@codecast/web/components/conversation/types';
 import { sayTextOf } from '@codecast/web/components/castCommand';
 import { useRecordConversationOpen } from '@/lib/accessLogOpen';
@@ -2270,7 +2270,7 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
               return <HostedStep key={tc.id} call={tc} result={result} conversationId={conversationId} />;
             }
             // Default rendering for other tools
-            return (
+            const item = (
               <ToolCallItem
                 images={message.images}
                 globalImageMap={globalImageMap}
@@ -2281,6 +2281,18 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
                 expanded={expandedTools.has(tc.id)}
                 onToggle={() => toggleTool(tc.id)}
               />
+            );
+            // A Codex `exec` that ran `cast send` shows each send as the
+            // Message to card a shell send draws, above the exec's own row.
+            const execSends = castSendsOf(tc as any);
+            if (execSends.length === 0) return item;
+            return (
+              <Fragment key={tc.id}>
+                {execSends.map((send) => (
+                  <CastCommandBlock key={send.id} cast={parseCastCommand(send)!} output={result?.content || ''} isError={result?.is_error} />
+                ))}
+                {item}
+              </Fragment>
             );
           })}
           {hostedAgent ? (

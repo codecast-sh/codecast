@@ -1,6 +1,6 @@
 import { hasAgentSetupMarker } from "@codecast/shared/contracts";
 import { sameMessageAuthor } from "./messageAuthors";
-import { isAlwaysVisibleToolCall, isHiddenStubMessage, parseCastCommand, stripSystemTags } from "../components/conversation/classify";
+import { castSendsOf, isAlwaysVisibleToolCall, isHiddenStubMessage, parseCastCommand, stripSystemTags } from "../components/conversation/classify";
 import type { Message, ReceiptEntry, TimelineItem, UserMessageKind } from "../components/conversation/types";
 
 
@@ -80,8 +80,8 @@ export function buildTurnAggregates({ timeline, messages, userKindOf, messageAut
       const tools = msg.tool_calls ?? [];
       if (curBoundary) {
         const routing = routingOf.get(curBoundary)!;
-        for (const tc of tools) {
-          const ref = sentToRef(parseCastCommand(tc));
+        for (const send of tools.flatMap(castSendsOf)) {
+          const ref = sentToRef(parseCastCommand(send));
           if (ref && !routing.sentTo.includes(ref)) routing.sentTo.push(ref);
         }
       }
@@ -117,8 +117,9 @@ export function buildTurnAggregates({ timeline, messages, userKindOf, messageAut
         if (hideable.length) receiptOf.get(ownerId)!.push(entry);
         // A message carrying an always-visible block (poll, plan write) must
         // still render that block — fold its hideable tools into the receipt but
-        // don't absorb the message itself.
-        if (hideable.length === tools.length) absorbed.add(msg._id);
+        // don't absorb the message itself. So must one whose folded `exec`
+        // ran a `cast send` among other steps: the send draws outside it.
+        if (hideable.length === tools.length && !hideable.some(tc => castSendsOf(tc).length)) absorbed.add(msg._id);
       } else {
         ownerId = msg._id;
         receiptOf.set(msg._id, hideable.length ? [entry] : []);
