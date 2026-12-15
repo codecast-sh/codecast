@@ -21,7 +21,7 @@ import {
   TouchableOpacity,
   View as RNView,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import * as Haptics from 'expo-haptics';
@@ -106,6 +106,7 @@ const HOLD_FIRST_ROW = { minIndexForVisible: 1 };
 export default function RecordingDetailScreen() {
   const Theme = useTheme();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{ id: string; t?: string; turns?: string }>();
   const ref = params.id;
   // A short id (`cl-42`, what a pill carries) is resolved to the call's full
@@ -499,7 +500,7 @@ export default function RecordingDetailScreen() {
       )}
       {follow && behind ? (
         <TouchableOpacity
-          style={styles.newest}
+          style={[styles.newest, { bottom: insets.bottom + Spacing.md }]}
           activeOpacity={0.7}
           accessibilityRole="button"
           accessibilityLabel="Jump to the newest line"
@@ -550,7 +551,6 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   newest: {
     position: 'absolute',
     alignSelf: 'center',
-    bottom: Spacing.xl,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
