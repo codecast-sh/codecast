@@ -74,6 +74,12 @@ export async function restoreCore(ctx: MutationCtx, userId: Id<"users">, args: {
   return { ok: true };
 }
 
+/** The dispatch side effects (dispatch.ts): a reader's rewrite of the card's explanation, and the way back. A refusal is returned, not thrown. */
+export const REEXPLAIN_SIDE_EFFECTS: Record<string, (ctx: any, userId: Id<"users">, args: any) => Promise<unknown>> = {
+  reexplainDecision: async (ctx, userId, [decision, style, client_id]: [string, string, string]) => requestCore(ctx, userId, { decision, style, client_id }),
+  restoreDecisionContext: async (ctx, userId, [decision]: [string]) => restoreCore(ctx, userId, { decision }),
+};
+
 export const row = internalQuery({
   args: { id: v.id("session_decisions") },
   handler: async (ctx, args): Promise<Doc<"session_decisions"> | null> => ctx.db.get(args.id),

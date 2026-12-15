@@ -12,13 +12,21 @@ function newReexplainId(): string {
   return `reexplain:${id}`;
 }
 
+// A card the store does not hold (a fixture, as the marketing hero draws) sends nothing.
+const held = (decisionId: string) => {
+  const s = useInboxStore.getState();
+  return !!(s.sessionDecisions[decisionId] ?? s.decisionDetails[decisionId]);
+};
+
 /** Ask for the card in other words. Resolves with the refusal, if the server refused. */
 export function reexplainDecision(decisionId: string, style: ReexplainStyle): Promise<string | null> {
+  if (!held(decisionId)) return Promise.resolve(null);
   const store = useInboxStore.getState();
   return settleEchoedSend(store.reexplainDecision(decisionId, style, newReexplainId()), () => useInboxStore.getState().reexplainRefused(decisionId));
 }
 
 /** Put the asker's own words back on the card. */
 export function restoreDecisionContext(decisionId: string): Promise<string | null> {
+  if (!held(decisionId)) return Promise.resolve(null);
   return settleEchoedSend(useInboxStore.getState().restoreDecisionContext(decisionId), () => {});
 }
