@@ -156,7 +156,7 @@ import { DAEMON_BUILD_ID } from "./daemonBuildId.js";
 import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
 import { findAgentAncestor, ownDaemonPids, snapshotProcessTable } from "./processTable.js";
-import { autostartDisabledByEnv, findSystemDaemonUnit, isTemplateInstance, retireUserDaemonService, setDaemonWanted, systemdRestartArgs, unitUsesWantedFlag, userDaemonUnit, userUnit, userUnitInCharge, userUnitMainPid } from "./systemdDaemonUnit.js";
+import { autostartDisabledByEnv, findSystemDaemonUnit, isTemplateInstance, retireUserDaemonService, setDaemonWanted, systemdRestartArgs, unitUsesWantedFlag, userDaemonUnit, restartUserDaemonUnit, userUnit, userUnitRestarts } from "./systemdDaemonUnit.js";
 import { expandCommandStdinDashes, readStdinBody, rejectBareDash, stdinText } from "./sendBody.js";
 import { registerDocDraftingCommands } from "./docDraftingCommand.js";
 import { briefKey, docKey, docReadBase, latestDocReadBase, noteDocRevisions, planKey } from "./docReads.js";
@@ -1073,7 +1073,7 @@ function ensureDaemonRunning(): void {
           if (daemonBuildUnchanged(readRunningBuildId(), DAEMON_BUILD_ID)) return;
           if (!ownsDaemonInstallation()) return;
           const pid = getDaemonPid();
-          if (pid && !restartUserDaemonUnit()) {
+          if (pid && !restartUserDaemonUnit(waitForPidExit)) {
             try { process.kill(pid, "SIGTERM"); } catch { return; }
             try { fs.unlinkSync(PID_FILE); } catch {}
             startDaemonQuiet();
@@ -1582,32 +1582,6 @@ function stopDaemon(): void {
   }
 }
 
-/** A system unit comes first: the user unit is never restarted beside it. */
-function userUnitRestarts(): boolean {
-  return !findSystemDaemonUnit() && userUnitInCharge();
-}
-
-/**
- * Restart through this user's codecast.service when it is in charge. One
- * `restart` job, so the start still happens when the caller sits in an older
- * unit's cgroup and dies at the stop. A daemon running beside the unit goes
- * first, or the unit's new copy exits "already running".
- */
-function restartUserDaemonUnit(): boolean {
-  if (!userUnitRestarts()) return false;
-  const main = userUnitMainPid();
-  try {
-    for (const pid of ownDaemonPids(snapshotProcessTable({ timeout: 5_000 }))) {
-      if (pid === main) continue;
-      try { process.kill(pid, "SIGTERM"); } catch { continue; }
-      if (!waitForPidExit(pid, DAEMON_STOP_SIGKILL_MS)) {
-        try { process.kill(pid, "SIGKILL"); } catch {}
-      }
-    }
-  } catch {}
-  return userUnit("restart");
-}
-
 /**
  * Bounce the daemon after a self update, but only when the code it runs
  * actually changed.
@@ -1648,7 +1622,7 @@ function bounceDaemonIfBuildChanged(daemonWasRunning: boolean): boolean {
   const unit = findSystemDaemonUnit();
   const restart = unit ? systemdRestartArgs(unit, unitUsesWantedFlag(unit)) : null;
   if (restart && spawnSync("sudo", restart, { stdio: "ignore", timeout: 60_000 }).status === 0) return true;
-  if (restartUserDaemonUnit()) return true;
+  if (restartUserDaemonUnit(waitForPidExit)) return true;
   stopDaemon();
   startDaemon({ afterStop: true });
   return true;
@@ -5185,7 +5159,7 @@ program
         console.log(error === UPDATE_IN_PROGRESS ? "another update of this install is in progress; restarting without updating" : `Update failed${error ? ` (${error})` : ""}, restarting with current version`);
       }
     }
-    if (viaUnit && restartUserDaemonUnit()) {
+    if (viaUnit && restartUserDaemonUnit(waitForPidExit)) {
       console.log("Daemon restarted (codecast.service)");
     } else {
       if (viaUnit) stopDaemon();
@@ -5214,7 +5188,7 @@ daemonCmd
     const { rotateIdentityToken, identityFile } = await import("./loopbackIdentity.js");
     const rotated = rotateIdentityToken(CONFIG_DIR);
     console.log(`New terminal token ${rotated.token.slice(0, 8)}... written to ${identityFile(CONFIG_DIR)}`);
-    if (!restartUserDaemonUnit()) {
+    if (!restartUserDaemonUnit(waitForPidExit)) {
       stopDaemon();
       startDaemon({ afterStop: true });
     }

@@ -11,6 +11,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "./proc.js";
+import { ownDaemonPids, snapshotProcessTable } from "./processTable.js";
+import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
 
 export function daemonUnitFor(units: { name: string; content: string }[], user: string): string | null {
   let template: string | null = null;
@@ -96,6 +98,32 @@ export function userUnitInCharge(home = process.env.HOME, run: UserSystemctl = u
 /** Run `action` on the user unit when it is in charge; false leaves the daemon to the caller. */
 export function userUnit(action: "start" | "stop" | "restart", home = process.env.HOME, run: UserSystemctl = userSystemctl): boolean {
   return userUnitInCharge(home, run) && run([action, "codecast.service"]).status === 0;
+}
+
+/** A system unit comes first: the user unit is never restarted beside it. */
+export function userUnitRestarts(): boolean {
+  return !findSystemDaemonUnit() && userUnitInCharge();
+}
+
+/**
+ * Restart through this user's codecast.service when it is in charge. One
+ * `restart` job, so the start still happens when the caller sits in an older
+ * unit's cgroup and dies at the stop. A daemon running beside the unit goes
+ * first, or the unit's new copy exits "already running".
+ */
+export function restartUserDaemonUnit(waitForExit: (pid: number, timeoutMs: number) => boolean): boolean {
+  if (!userUnitRestarts()) return false;
+  const main = userUnitMainPid();
+  try {
+    for (const pid of ownDaemonPids(snapshotProcessTable({ timeout: 5_000 }))) {
+      if (pid === main) continue;
+      try { process.kill(pid, "SIGTERM"); } catch { continue; }
+      if (!waitForExit(pid, DAEMON_STOP_SIGKILL_MS)) {
+        try { process.kill(pid, "SIGKILL"); } catch {}
+      }
+    }
+  } catch {}
+  return userUnit("restart");
 }
 
 /** The main process of this user's codecast.service, when it is running. */
