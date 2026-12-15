@@ -31,6 +31,18 @@ describe("holdRepoLease", () => {
     expect(s.ops).toEqual(["take", "renew", "renew", "take", "renew", "release"]);
   });
 
+  test("a busy backend's load refusal asks again rather than ending the wait; a refusal of the lease itself ends it", async () => {
+    const lines: string[] = [];
+    const s = server([new Error("Convex error: ExpiredInQueue"), { held: true }]);
+    const lease = await holdRepoLease(s.post, { repository: "o/r", holder: "merge A", log: (l) => lines.push(l), pollMs: 1, renewMs: 1e9 });
+    expect(s.ops).toEqual(["take", "take"]);
+    expect(lines.some((l) => l.includes("ExpiredInQueue") && l.includes("asking again"))).toBe(true);
+    await lease.release();
+    const refused = server([new Error("Run r cannot lease o/r: neither its workspace nor any of your teams works on it.")]);
+    expect(await holdRepoLease(refused.post, { repository: "o/r", holder: "merge B", log: () => {}, pollMs: 1 }).then(() => null, (e) => e)).toBeInstanceOf(Error);
+    expect(refused.ops).toEqual(["take"]);
+  });
+
   test("a background renewal answered by another holder marks it lost", async () => {
     const s = server([{ held: true }, { held: false, holder: "merge B" }]);
     const lease = await holdRepoLease(s.post, { repository: "o/r", holder: "merge A", log: () => {}, renewMs: 20 });
