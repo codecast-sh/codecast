@@ -16,6 +16,9 @@ import { switchSessionAgent, forkSessionAsAgent, sessionRowFor } from "../lib/se
 import { startHandoff, HANDOFF_EXPLAINER } from "../lib/handoffWeb";
 import { agentAccent } from "../lib/agentColors";
 import { AgentTypeIcon, formatAgentType } from "./AgentTypeIcon";
+import { SessionAgentIcon } from "./SessionAgentIcon";
+import { profileRowOfLive, useSessionClaudeProfile } from "../hooks/useSessionClaudeProfile";
+import { profileModelTitle } from "./SessionModelText";
 import { EffortMeter, ModelEffortRows, useDefaultModelPin } from "./ModelEffortPicker";
 import { effortLevelsFor, stepEffort } from "../lib/effortStep";
 import {
@@ -283,6 +286,9 @@ export function SessionControlPanel({
   const [view, setView] = useState<{ step: "main" } | { step: "pick"; verb: MoveVerb } | { step: "handoff"; agent: ConvexAgentType }>({ step: "main" });
   const blank = (messageCount ?? 0) === 0;
   const { sessionId, controllable, cloud, glyph, cloudNote } = useModelControl(conversationId, agentType, model, effort);
+  // The harness stays "Claude Code"; a session under a provider profile says which one beside it.
+  const profileRow = profileRowOfLive(useLiveSessionMeta(conversationId), agentType, model);
+  const profile = useSessionClaudeProfile(profileRow);
   // A cloud session is named by its provider, and its launch by what it asked for ("2 attempts").
   const agentLabel = cloud?.label ?? formatAgentType(agentType);
   const modelText = model ? modelLabel(agentType, model) : "";
@@ -350,12 +356,14 @@ export function SessionControlPanel({
     <div data-session-control-panel>
       <div className="flex items-center gap-2.5 border-b border-sol-border/30 bg-sol-bg-alt/40 px-3 py-2.5">
         <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-sol-border/40 bg-sol-bg ring-1 ${agentAccent(agentType).ring}`}>
-          <AgentTypeIcon agentType={agentType || "claude_code"} labeled className="h-3.5 w-3.5" />
+          <SessionAgentIcon row={profileRow} labeled className="h-3.5 w-3.5" />
         </span>
         <div className="flex min-w-0 flex-col">
           <div className="flex min-w-0 items-baseline gap-1.5 text-xs">
             <span className="font-medium text-sol-text">{agentLabel}</span>
-            {modelText && <span className="truncate font-mono text-sol-text-secondary" title={model}>{modelText}</span>}
+            {profile && <span data-session-profile className="truncate text-sol-text-dim">{t("via {name}", { name: profile.name })}</span>}
+            {modelText && <span className="truncate font-mono text-sol-text-secondary" title={model ? profileModelTitle(model, profile?.modelName) : undefined}>{modelText}</span>}
+            {profile?.modelName && <span data-session-model-name className="truncate text-sol-text-dim">{profile.modelName}</span>}
             {glyph && <span className="text-sol-text-dim/80" title={t("{effort} effort", { effort: effort ?? "" })}>{glyph}</span>}
           </div>
           <span data-session-state className="text-meta text-sol-text-dim">{stateLine}</span>
@@ -468,6 +476,8 @@ export function HeaderModelControl({
   const storeModel = (live ? live.model : modelProp) ?? undefined;
   const storeEffort = (live ? live.effort : effortProp) ?? undefined;
   const ownerDeviceId = live?.ownerDeviceId;
+  const profileRow = profileRowOfLive(live, agentType, storeModel);
+  const profile = useSessionClaudeProfile(profileRow);
   const [picked, setPicked] = useState<{ model?: string; effort?: string } | null>(null);
 
   useWatchEffect(() => {
@@ -508,7 +518,8 @@ export function HeaderModelControl({
     if (!label) return null;
     return (
       <div className="hidden sm:flex items-center flex-shrink-0">
-        <span className="font-mono truncate max-w-none" title={overlayModel}>{label}</span>
+        <span className="font-mono truncate max-w-none" title={overlayModel && profileModelTitle(overlayModel, profile?.modelName)}>{label}</span>
+        {profile?.modelName && <span className="ml-1 truncate text-sol-text-dim">{profile.modelName}</span>}
         {glyph && <span className="ml-1 text-sol-text-dim/80" title={`${overlayEffort} effort`}>{glyph}</span>}
       </div>
     );
@@ -517,13 +528,14 @@ export function HeaderModelControl({
   const composer = variant === "composer";
   const title = cloudNote
     ? `${cloudNote} · switch attempt, fork, hand off`
-    : `Model: ${overlayModel ?? "default"}${overlayEffort ? ` · ${overlayEffort} effort` : ""} · model, agent, fork, hand off`;
+    : `Model: ${overlayModel ? profileModelTitle(overlayModel, profile?.modelName) : "default"}${overlayEffort ? ` · ${overlayEffort} effort` : ""} · model, agent, fork, hand off`;
   // A cloud launch that asked for nothing more names what the panel does instead: move it (fork or hand off).
   // The effort as a level meter: it lights when Alt+. / Alt+, move it.
   const effortLevels = overlayEffort ? effortLevelsFor(agentType, storeModel, live?.sessionId, blank) : [];
   const triggerBody = <>
     {!triggerLabel && cloud && <MoveRight className="h-2.5 w-2.5 shrink-0" aria-hidden />}
     <span className="truncate max-w-none">{triggerLabel || (cloud ? "move" : "model")}</span>
+    {profile?.modelName && label && <span className="truncate max-w-none text-sol-text-dim">{profile.modelName}</span>}
     {effortLevels.length > 0
       ? <EffortMeter levels={effortLevels} effort={overlayEffort} conversationId={conversationId} className="text-sol-text-dim/80" />
       : glyph && <span className="text-sol-text-dim/80">{glyph}</span>}
@@ -540,7 +552,7 @@ export function HeaderModelControl({
               onMouseDown={(e) => e.preventDefault()}
               className="group -my-0.5 flex items-center gap-1.5 rounded px-1.5 py-0.5 font-mono text-meta text-sol-text-dim transition-colors hover:bg-sol-bg-alt hover:text-sol-text data-[state=open]:bg-sol-bg-alt data-[state=open]:text-sol-text"
             >
-              <AgentTypeIcon agentType={agentType || "claude_code"} className="h-3 w-3" />
+              <SessionAgentIcon row={profileRow} className="h-3 w-3" />
               {/* The title rides the model's words, not the agent's mark beside them. */}
               <span className="contents" title={title}>
                 {triggerBody}

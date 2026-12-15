@@ -10,7 +10,9 @@ import { toast } from "sonner";
 import { formatElapsedClock, shouldShowElapsed } from "../workingStatus";
 import { activitySig } from "../../lib/sessionActivity";
 import { LivePulseDot } from "../SessionActivityLine";
-import { AgentTypeIcon, formatAgentType } from "../AgentTypeIcon";
+import { formatAgentType } from "../AgentTypeIcon";
+import { SessionAgentIcon } from "../SessionAgentIcon";
+import { profileRowOfLive } from "../../hooks/useSessionClaudeProfile";
 import { HeaderModelControl } from "../SessionControlMenu";
 import { useLiveSessionMeta } from "../../hooks/useLiveSessionMeta";
 import { SessionAccountFact } from "./SessionAccountLabel";
@@ -705,7 +707,7 @@ export function ConversationMetadata({
           className="flex items-center flex-shrink-0 cursor-default"
           title={formatAgentType(resolvedAgent)}
         >
-          <AgentTypeIcon agentType={resolvedAgent} />
+          <SessionAgentIcon row={profileRowOfLive(live, resolvedAgent, resolvedModel)} />
         </div>
       )}
       {/* The hosted assistant's plan picks its model, and it has no machine

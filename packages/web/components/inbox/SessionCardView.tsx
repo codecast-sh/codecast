@@ -15,13 +15,14 @@ import { sessionCardSummary } from "../../lib/sessionSummary";
 import { isHandoffFrom } from "../../lib/sessionHandoff";
 import { threadStateView, THREAD_STATE_PIN_CLASS, THREAD_STATE_STATUS_META } from "../../lib/threadState";
 import { getProjectName, isFork, isAgentActive, showsBlockedBadge } from "../../store/inboxStore";
-import { msgCountColor, formatModel } from "../../lib/conversationProcessor";
+import { msgCountColor } from "../../lib/conversationProcessor";
 import { ViewerFaces } from "../presence/ViewerFaces";
 import { DeviceIcon, deviceDisplayName } from "../DeviceBadge";
 import { SessionWorktreeChip } from "../SessionWorktreeChip";
 import { SubagentFleetChip } from "../SubagentFleetChip";
 import { cleanUserMessage } from "../sessionMessage";
-import { AgentTypeIcon } from "../AgentTypeIcon";
+import { SessionAgentIcon } from "../SessionAgentIcon";
+import { SessionModelText } from "../SessionModelText";
 import { Mark } from "../Mark";
 import { AnchorScopePill, HeadOfPeopleFace } from "../anchor/AnchorIdentity";
 import { IdentityFace, SessionIdentityLine } from "../identity";
@@ -97,6 +98,7 @@ export function SessionCardView({
   anchorIdentity,
   runHost,
   placeDevice,
+  claudeProfile,
   thumbSrc,
   ship = null,
   linkedPrs = NO_PRS,
@@ -303,7 +305,7 @@ export function SessionCardView({
             </Mark>
             {showAgentIcon && (
               <span className="flex-shrink-0 flex items-center opacity-70">
-                <AgentTypeIcon agentType={session.agent_type || "claude_code"} className="w-3 h-3" />
+                <SessionAgentIcon row={session} profile={claudeProfile} className="w-3 h-3" />
               </span>
             )}
             {isUnread && !isActive && <UnreadDot />}
@@ -495,7 +497,7 @@ export function SessionCardView({
                 side="bottom"
                 align="start"
                 className="mt-[1px]"
-                badge={showAgentIcon ? <AgentTypeIcon agentType={session.agent_type || "claude_code"} className="w-full h-full p-[1px]" /> : undefined}
+                badge={showAgentIcon ? <SessionAgentIcon row={session} profile={claudeProfile} className="w-full h-full p-[1px]" /> : undefined}
               />
             ) : session.is_anchor ? (
               <span className="flex-shrink-0 flex items-center" title="The workspace's agent">
@@ -503,7 +505,7 @@ export function SessionCardView({
               </span>
             ) : showAgentIcon ? (
               <span className="flex-shrink-0 flex items-center">
-                <AgentTypeIcon agentType={session.agent_type || "claude_code"} className="w-3.5 h-3.5" />
+                <SessionAgentIcon row={session} profile={claudeProfile} className="w-3.5 h-3.5" />
               </span>
             ) : null}
             </span>
@@ -684,7 +686,7 @@ export function SessionCardView({
           {session.active_task && <SessionTaskChip task={session.active_task} className="flex-shrink" />}
           {showModelBadge && session.model && (
             <span data-simple-hide className="text-meta text-sol-text-dim font-mono truncate max-w-[90px]" title={session.model}>
-              {formatModel(session.model)}
+              <SessionModelText row={session} model={session.model} compact profile={claudeProfile} />
             </span>
           )}
           {session.message_count > 0 && (
