@@ -9,6 +9,7 @@
 import { internal } from "../../_generated/api";
 import * as githubIssuesApi from "../../githubIssuesApi";
 import { hmacSha256Hex, timingSafeEqualHex } from "../hmac";
+import { scrubbingErrors } from "../issueEndpoint";
 import {
   diffAgainstTask,
   githubStateFor,
@@ -130,7 +131,7 @@ export const githubAdapter: IssueProviderAdapter = {
         const token = await ctx.runAction(internal.githubApp.getInstallationToken, {
           installation_id: installation.installation_id,
         });
-        repos = await githubIssuesApi.listInstallationRepos(token.token);
+        repos = await scrubbingErrors(undefined, [token.token], () => githubIssuesApi.listInstallationRepos(token.token));
       }
       for (const repo of repos) {
         if (seen.has(repo.full_name)) continue;

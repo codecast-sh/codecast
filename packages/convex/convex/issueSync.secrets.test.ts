@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { importSource, pushComment, pushNewTask, pushTask, reconcileSources } from "./issueSync";
+import { cliListRemoteCandidates, importSource, pushComment, pushNewTask, pushTask, reconcileSources } from "./issueSync";
 
 // Built at runtime: a credential-shaped literal trips secret scanners.
 const TOKEN = ["ghp", "_SECRETTOKEN123"].join("");
@@ -99,5 +99,28 @@ describe("a sync error never carries the connection's token", () => {
     const source = { _id: "src1", provider: "linear", kind: "linear_team", external_id: "team_1", user_id: "u", team_id: "tm" };
     const res = await (importSource as any)._handler(connected({ runQuery: async () => source }), { source_id: "src1" });
     expect(res.error).toBe("network down");
+  });
+
+  test("the candidates listing, a public action, passes no token out of a provider error", async () => {
+    // The actions read, in order: the token's user, the workspace to read, then the provider's own lookups.
+    const answers = (...rest: unknown[]) => {
+      const queue = [{ user_id: "u" }, { user_id: "u", team_id: "tm" }, ...rest];
+      return async () => queue.shift();
+    };
+    const linear = connected({ runQuery: answers() });
+    const err = await (cliListRemoteCandidates as any)._handler(linear, { api_token: "cli_x", provider: "linear" }).catch((e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(String(err.message)).toContain("connect failed");
+    expect(String(err.message)).not.toContain("SECRETTOKEN");
+
+    // GitHub reads a token per installation, which the error must not carry out either.
+    globalThis.fetch = (async () => {
+      throw new Error(`HTTP failed: token ${TOKEN} for https://api.github.com/installation/repositories`);
+    }) as any;
+    const github = connected({ runQuery: answers([{ installation_id: 7, repository_selection: "all" }]) });
+    const gh = await (cliListRemoteCandidates as any)._handler(github, { api_token: "cli_x", provider: "github" }).catch((e: Error) => e);
+    expect(gh).toBeInstanceOf(Error);
+    expect(String(gh.message)).toContain("HTTP failed");
+    expect(String(gh.message)).not.toContain("SECRETTOKEN");
   });
 });

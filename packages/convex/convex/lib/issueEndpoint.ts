@@ -27,6 +27,8 @@ const MAX_HEADER_NAME_CHARS = 64;
 const MAX_HEADER_VALUE_CHARS = 2048;
 /** A secret shorter than this is not scrubbed from text: a lone digit would eat every message it appears in. */
 const MIN_SCRUB_CHARS = 3;
+/** A header value shorter than this is not scrubbed: "key" would turn "the keys" into "the [redacted]s". */
+const MIN_SCRUB_HEADER_CHARS = 8;
 
 /** Headers codecast or the transport set. A custom one of these would break the call or change who it is made as. */
 const RESERVED_HEADERS = new Set([
@@ -123,13 +125,60 @@ export function scrubEndpoint(text: string, endpoint: ConnectionEndpoint | undef
       // Stored endpoints are validated; nothing more to add.
     }
   }
-  const redact = (needles: string[], mark: string, from: string) =>
-    [...new Set(needles)]
-      .filter((n) => n.length >= MIN_SCRUB_CHARS)
-      .sort((a, b) => b.length - a.length)
-      .reduce((out, n) => out.split(n).join(mark), from);
-  const withoutAddress = redact(addresses, "[endpoint]", text);
-  return redact([...Object.values(endpoint?.headers ?? {}), ...secrets], "[redacted]", withoutAddress);
+  // Every occurrence of every needle becomes a span, and spans that overlap or
+  // touch merge into one, so a header value that holds the host
+  // ("abc.tracker.example.com-secret") or two secrets that overlap
+  // ("tokABC", "ABCtok") leave no half behind. A merged span reads
+  // [redacted] when any secret is in it, [endpoint] when only an address is.
+  // Addresses match whatever their case (a host name is case-blind); secrets
+  // and header values match exactly. A header value under MIN_SCRUB_HEADER_CHARS
+  // is still sent, just not scrubbed, so a short one cannot eat ordinary words.
+  const needles: Array<{ text: string; secret: boolean }> = [];
+  for (const n of addresses) if (n.length >= MIN_SCRUB_CHARS) needles.push({ text: n, secret: false });
+  for (const n of Object.values(endpoint?.headers ?? {})) if (n.length >= MIN_SCRUB_HEADER_CHARS) needles.push({ text: n, secret: true });
+  for (const n of secrets) if (n.length >= MIN_SCRUB_CHARS) needles.push({ text: n, secret: true });
+  const spans: Array<{ start: number; end: number; secret: boolean }> = [];
+  for (const { text: needle, secret } of needles) {
+    const re = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), secret ? "g" : "gi");
+    for (let m = re.exec(text); m; m = re.exec(text)) spans.push({ start: m.index, end: m.index + m[0].length, secret });
+  }
+  if (spans.length === 0) return text;
+  spans.sort((x, y) => x.start - y.start || y.end - x.end);
+  const merged = [{ ...spans[0] }];
+  for (const span of spans.slice(1)) {
+    const last = merged[merged.length - 1];
+    if (span.start <= last.end) {
+      last.end = Math.max(last.end, span.end);
+      last.secret = last.secret || span.secret;
+    } else {
+      merged.push({ ...span });
+    }
+  }
+  let out = "";
+  let at = 0;
+  for (const span of merged) {
+    out += text.slice(at, span.start) + (span.secret ? "[redacted]" : "[endpoint]");
+    at = span.end;
+  }
+  return out + text.slice(at);
+}
+
+/**
+ * Run a provider call and let nothing it throws carry the credential out: an
+ * error whose message holds the token (or the endpoint's address or header
+ * values) is rethrown scrubbed, any other error as it was. For the calls whose
+ * errors reach a client, a log or a stored `last_error` outside issueSync's own
+ * handlers, such as the candidates listing.
+ */
+export async function scrubbingErrors<T>(endpoint: ConnectionEndpoint | undefined, secrets: readonly string[], run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    const raw = error instanceof Error ? error.message : String(error);
+    const message = scrubEndpoint(raw, endpoint, secrets);
+    if (message !== raw) throw new Error(message);
+    throw error;
+  }
 }
 
 export interface EndpointRequest {
@@ -162,9 +211,23 @@ const PATH_RE = /^\/(?!\/)[\x21-\x7e]*$/;
 export async function endpointRequest(req: EndpointRequest): Promise<Response> {
   const { endpoint } = req;
   if (!PATH_RE.test(req.path) || /(^|\/)\.\.(\/|\?|$)/.test(req.path)) throw new OutboundUrlError("The request path is not valid");
-  const own = (req.init.headers ?? {}) as Record<string, string>;
+  // A Headers instance has no own enumerable keys and an array is a list of
+  // pairs: normalize both, so the provider's headers are never dropped. A plain
+  // object is kept as it is, with its own spelling.
+  const rawHeaders = req.init.headers;
+  let own: Record<string, string> = {};
+  if (rawHeaders instanceof Headers || Array.isArray(rawHeaders)) {
+    new Headers(rawHeaders).forEach((value, name) => {
+      own[name] = value;
+    });
+  } else if (rawHeaders) {
+    own = rawHeaders as Record<string, string>;
+  }
   const ownNames = new Set(Object.keys(own).map((n) => n.toLowerCase()));
-  const extra = Object.entries(endpoint?.headers ?? {}).filter(([name]) => !ownNames.has(name.toLowerCase()));
+  // Custom headers belong to the tracker at the custom base URL. Without one the
+  // call goes to the provider's own host, which must never be sent them (parsing
+  // refuses that shape; this holds if one reaches the sender anyway).
+  const extra = endpoint?.base_url ? Object.entries(endpoint.headers ?? {}).filter(([name]) => !ownNames.has(name.toLowerCase())) : [];
   const init: RequestInit = extra.length > 0 ? { ...req.init, headers: { ...Object.fromEntries(extra), ...own } } : req.init;
   const doFetch = req.fetch ?? fetch;
 

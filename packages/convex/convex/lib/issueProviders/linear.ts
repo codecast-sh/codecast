@@ -9,6 +9,7 @@
 import { internal } from "../../_generated/api";
 import * as linearApi from "../../linearApi";
 import { verifyHmacHex } from "../hmac";
+import { scrubbingErrors } from "../issueEndpoint";
 import { resolveLinearLabelIds } from "../issueSyncAccess";
 import {
   diffAgainstTask,
@@ -159,7 +160,9 @@ export const linearAdapter: IssueProviderAdapter = {
   async listCandidates(ctx, scope) {
     const conn = await linearAdapter.connect(ctx, scope);
     if (!conn) return [];
-    const [teams, projects] = await Promise.all([linearApi.fetchTeams(conn.token), linearApi.fetchProjects(conn.token)]);
+    const [teams, projects] = await scrubbingErrors(conn.endpoint, [conn.token], () =>
+      Promise.all([linearApi.fetchTeams(conn.token), linearApi.fetchProjects(conn.token)]),
+    );
     return [
       ...teams.map((t) => ({ kind: "linear_team", external_id: t.id, external_key: t.key, name: `${t.key} · ${t.name}` })),
       ...projects.map((p) => ({

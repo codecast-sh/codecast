@@ -101,6 +101,52 @@ describe("scrubEndpoint", () => {
     expect(scrubEndpoint("Bearer tok_1234567890 rejected", undefined, ["tok_1234567890"])).toBe("Bearer [redacted] rejected");
   });
 
+  test("a header value that contains the host is redacted whole, not half", () => {
+    const withHost = { base_url: "https://tracker.example.com/api", headers: { "X-Key": "abc.tracker.example.com-secret" } };
+    const out = scrubEndpoint("echoed abc.tracker.example.com-secret at https://tracker.example.com/api/x", withHost);
+    expect(out).not.toContain("secret");
+    expect(out).not.toContain("abc.");
+    expect(out).not.toContain("tracker.example.com");
+    expect(out).toBe("echoed [redacted] at [endpoint]/x");
+  });
+
+  test("a secret that contains another secret, and an address inside a secret, are each redacted whole", () => {
+    const e = { base_url: "https://t.example.com", headers: { A: "tok-1234", B: "tok-1234-longer-t.example.com" } };
+    expect(scrubEndpoint("x tok-1234-longer-t.example.com y tok-1234 z t.example.com", e)).toBe("x [redacted] y [redacted] z [endpoint]");
+  });
+
+  test("needles that overlap without one containing the other are redacted as one span", () => {
+    const e = { base_url: "https://api.example.com", headers: { "X-Key": "example.com-SECRETKEY" } };
+    const out = scrubEndpoint("see api.example.com-SECRETKEY", e);
+    expect(out).not.toContain("SECRETKEY");
+    expect(out).toBe("see [redacted]");
+    expect(scrubEndpoint("x tokABCtok", undefined, ["tokABC", "ABCtok"])).toBe("x [redacted]");
+    // Spans that only touch are one span too.
+    expect(scrubEndpoint("x tokABCABCtok", undefined, ["tokABC", "ABCtok"])).toBe("x [redacted]");
+  });
+
+  test("an address is matched whatever its case, a secret only as typed", () => {
+    expect(scrubEndpoint("host API.EXAMPLE.COM failed", { base_url: "https://api.example.com" })).toBe("host [endpoint] failed");
+    expect(scrubEndpoint("see HTTPS://API.Example.com/x", { base_url: "https://api.example.com" })).toBe("see [endpoint]/x");
+    const value = ["Mixed", "Case", "Value1"].join("");
+    const e = { headers: { "X-Key": value } };
+    expect(scrubEndpoint(`echo ${value.toLowerCase()}`, e)).toBe(`echo ${value.toLowerCase()}`);
+    expect(scrubEndpoint(`echo ${value}`, e)).toBe("echo [redacted]");
+  });
+
+  test("a short header value is not scrubbed, so ordinary words survive, while the token and the address keep the low floor", () => {
+    const e = { base_url: "https://api.example.com", headers: { "X-Key": "key" } };
+    expect(scrubEndpoint("the keys were refused", e)).toBe("the keys were refused");
+    expect(scrubEndpoint("12345678 rejected", { headers: { "X-Key": "12345678" } })).toBe("[redacted] rejected");
+    expect(scrubEndpoint("1234567 rejected", { headers: { "X-Key": "1234567" } })).toBe("1234567 rejected");
+    expect(scrubEndpoint("token abc rejected", undefined, ["abc"])).toBe("token [redacted] rejected");
+    expect(scrubEndpoint("at t.io failed", { base_url: "https://t.io" })).toBe("at [endpoint] failed");
+  });
+
+  test("regex characters in a secret are literal", () => {
+    expect(scrubEndpoint("a.*+?b and aXb", undefined, ["a.*+?b"])).toBe("[redacted] and aXb");
+  });
+
   test("leaves very short values alone, so a lone digit does not eat the message", () => {
     expect(scrubEndpoint("org 7 not found", endpoint)).toBe("org 7 not found");
   });
@@ -150,6 +196,35 @@ describe("endpointRequest", () => {
     const r = recorder();
     await endpointRequest({ defaultBase: "https://api.example.com", endpoint: undefined, path: "/v1/x", init: { method: "GET", headers: { Authorization: "Bearer t" } }, fetch: r.fetch, resolve: async () => { throw new Error("must not resolve"); } });
     expect(r.seen[0]).toEqual({ url: "https://api.example.com/v1/x", init: { method: "GET", headers: { Authorization: "Bearer t" } } });
+  });
+
+  test("the provider's own headers survive whatever shape they come in: Headers, pairs or a plain object", async () => {
+    for (const own of [
+      new Headers({ Authorization: "Bearer t", "X-Org": "mine" }),
+      [["Authorization", "Bearer t"], ["X-Org", "mine"]] as [string, string][],
+      { Authorization: "Bearer t", "X-Org": "mine" },
+    ]) {
+      const r = recorder();
+      await endpointRequest({ defaultBase: "https://d.example.com", endpoint, path: "/x", init: { headers: own }, fetch: r.fetch, resolve });
+      const sent = new Headers(r.seen[0].init.headers as HeadersInit);
+      expect(sent.get("authorization")).toBe("Bearer t");
+      // The provider's value wins over the custom header of the same name, and the other custom header rides along.
+      expect(sent.get("x-org")).toBe("mine");
+      expect(sent.get("cf-access-client-id")).toBe("abc");
+    }
+  });
+
+  test("headers with no base url are never forwarded to the provider's own host, even if such an endpoint reaches the sender", async () => {
+    const r = recorder();
+    await endpointRequest({ defaultBase: "https://api.example.com", endpoint: { headers: { "CF-Access-Client-Secret": "s3cr3t-value" } }, path: "/v1/x", init: { headers: { Authorization: "Bearer t" } }, fetch: r.fetch });
+    expect(r.seen[0]).toEqual({ url: "https://api.example.com/v1/x", init: { headers: { Authorization: "Bearer t" } } });
+    expect(JSON.stringify(r.seen[0])).not.toContain("s3cr3t-value");
+  });
+
+  test("a plain header object keeps its own spelling, as before", async () => {
+    const r = recorder();
+    await endpointRequest({ defaultBase: "https://d.example.com", endpoint, path: "/x", init: { headers: { Authorization: "Bearer t" } }, fetch: r.fetch, resolve });
+    expect(Object.keys(r.seen[0].init.headers as object)).toContain("Authorization");
   });
 
   test("a path must stay on the base: it starts with one slash and carries no host", async () => {
