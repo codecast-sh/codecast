@@ -33,7 +33,7 @@ import { rowBadge } from '@/lib/prioritiesList';
 import { usePriorityDetail, useSyncPriorityDetail } from '@codecast/web/hooks/usePriorityDetail';
 import type { PriorityView } from '@codecast/web/lib/priorityDetail';
 import { ObjectHeader, ObjectMissing, SectionLabel, objectStyles } from '@/components/objects/ObjectParts';
-import { DayStrip, PendingMark, newSession, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';
+import { DayStrip, PendingMark, PrivateTag, newSession, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';
 import { ItemList } from '@/components/priorities/Items';
 import { GoalSection, OpenSessionButton } from '@/components/priorities/PriorityGoalLine';
 
@@ -101,8 +101,9 @@ function PriorityBody({ row }: { row: PriorityView }) {
       />
       <ScrollView style={objectStyles.container} contentContainerStyle={objectStyles.content} testID={`priority-screen-${row.short_id}`}>
         <RNText style={[objectStyles.title, styles.title]}>{row.title}</RNText>
-        {(badge || pending) && (
+        {(badge || pending || row.private) && (
           <RNView style={styles.badges}>
+            {row.private && <PrivateTag />}
             {badge && <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.dim} testID="priority-badge">{badge}</RNText>}
             {pending && <PendingMark />}
           </RNView>

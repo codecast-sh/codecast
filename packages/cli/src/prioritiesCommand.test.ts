@@ -264,6 +264,22 @@ describe("cast priorities on the wire", () => {
     expect(h.calls).toHaveLength(12);
   });
 
+  test("private and public set the flag on one route, and ls and show mark a private one", async () => {
+    clearWorkspaceCache();
+    h.callingSession = undefined;
+    h.answer = (_p, body) => row({ short_id: body.short_id, ...(body.private ? { private: true } : {}) });
+    await h.run("private", "pri-3");
+    await h.run("public", "3");
+    expect(h.calls.map((c) => [c.path, c.body])).toEqual([
+      ["/cli/priorities/private", { short_id: "pri-3", private: true }],
+      ["/cli/priorities/private", { short_id: "pri-3", private: false }],
+    ]);
+    const shut = { ...FIXTURE[0], private: true };
+    expect(formatPriorityLines([shut], NOW)[0]).toEndWith(" · private");
+    expect(formatPriorityLines([FIXTURE[0]], NOW)[0]).not.toContain("private");
+    expect(formatPriorityDetail({ ...shut, other_sessions: [], corrections: [], shipped_sessions: [] } as any, NOW)[1]).toContain("· private");
+  });
+
   test("show from a session marks the notes it was shown as read, up to the newest", async () => {
     clearWorkspaceCache();
     const note = (text: string, created_at: number) => ({ source_kind: "settle", text, wake: false, created_at });
