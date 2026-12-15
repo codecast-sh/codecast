@@ -3,7 +3,6 @@
 import { useState, useRef, useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { ScrollProgressSignal } from "./conversation/scrollProgressSignal";
 import { createPortal } from "react-dom";
-import { useShallow } from "zustand/react/shallow";
 import { MessagePromptPreview } from "./MessagePromptPreview";
 import { MachineKindIcon, MachineSourceLabel, AuthorFace, AuthorTag, HoverPreview } from "./MessageNavPreview";
 import { AvatarImg } from "../lib/avatarCache";
@@ -19,7 +18,8 @@ import {
   activeTickIndex,
   navigatorHeaderLabels,
   countCommentsByMessage,
-  mergeNavigatorSources,
+  navigatorSourcesOf,
+  loadedUserRows,
   MACHINE_KIND_LABEL,
   resolveNavigatorAuthors,
   authorToneColor,
@@ -504,7 +504,7 @@ export function MessageNavButton({
    *  active tick. */
   scrollProgress?: ScrollProgressSignal;
   onScrollToMessage?: (messageId: string) => void;
-  loadedMessages?: Parameters<typeof mergeNavigatorSources>[1];
+  loadedMessages?: Parameters<typeof navigatorSourcesOf>[1];
 }) {
   const [open, setOpen] = useState(false);
   const [pinned, setPinned] = useState(false);
@@ -533,15 +533,13 @@ export function MessageNavButton({
       : "skip"
   ).data;
   const rawUserMessages = cachedUserMessages ?? queryUserMessages;
-  const messages = useMemo(
-    () => mergeNavigatorSources(rawUserMessages, loadedMessages),
-    [rawUserMessages, loadedMessages],
-  );
-  const loadedImages = useInboxStore(useShallow((s) => Object.fromEntries(
-    (s.messages[conversationId] ?? [])
-      .filter(message => message.images !== undefined)
-      .map(message => [message._id, message.images])
-  )));
+  // Both stay the same objects while the loaded window's user rows do, so an
+  // agent's reply streaming in rebuilds none of the rows below.
+  const messages = navigatorSourcesOf(rawUserMessages, loadedMessages);
+  const userRows = loadedUserRows(loadedMessages);
+  const loadedImages = useMemo(() => Object.fromEntries(
+    userRows.filter((message) => message.images !== undefined).map((message) => [message._id, message.images]),
+  ), [userRows]);
 
   // Used only to decide whether to render a loading skeleton while the cache
   // is still empty. `message_count` includes assistant + system messages, so
@@ -554,7 +552,7 @@ export function MessageNavButton({
 
   const commentSummary = useConversationCommentSummary(conversationId).data;
 
-  const commentsByMessage = countCommentsByMessage(commentSummary);
+  const commentsByMessage = useMemo(() => countCommentsByMessage(commentSummary), [commentSummary]);
   const topLevelComments: CommentEntry[] = [];
   if (commentSummary) {
     for (const c of commentSummary) {
@@ -570,13 +568,14 @@ export function MessageNavButton({
     }
   }
 
-  const processed: NavigatorRow[] = messages
-    ? buildNavigatorRows(messages, commentsByMessage, resolveSessionTitle, loadedImages)
-    : [];
+  const processed: NavigatorRow[] = useMemo(
+    () => buildNavigatorRows(messages, commentsByMessage, resolveSessionTitle, loadedImages),
+    [messages, commentsByMessage, loadedImages],
+  );
 
   // Who sent each row: the transcript's own sender context, so a row and its
   // bubble name the same person.
-  const authorship = resolveNavigatorAuthors(processed, senders);
+  const authorship = useMemo(() => resolveNavigatorAuthors(processed, senders), [processed, senders]);
 
   const total = processed.length;
   const humanTotal = processed.filter((m) => m.kind === "user").length;
