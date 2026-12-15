@@ -42,6 +42,8 @@ crons.interval("approval status sweep", { minutes: 30 }, (internal as any).chang
 crons.interval("group findings grouping refused", { minutes: 10 }, internal.findingRegroup.groupAwaiting, {});
 // A problem under a live flow's bar that got no new finding in the bar's days closes; a new one reopens it (sd-1700).
 crons.interval("close quiet problems under a live flow bar", { hours: 6 }, internal.liveFlowQuiet.sweepAll, {});
+// A card every queue hides while its run still waits on it tells the run's session, once per card and reason (hiddenCards.ts).
+crons.interval("tell runs their waiting card is hidden", { minutes: 15 }, (internal as any).hiddenCards.tellHiddenCards, {});
 
 crons.interval("summarize long assistant conversations", { minutes: 10 }, internal.assistant.longHistory.compress, {});
 

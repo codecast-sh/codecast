@@ -123,6 +123,11 @@ owner: the run's machine asks it again at the step as it is now (`cast
 workflow reask`, which finds a renamed step by its segment station). Nothing
 is deleted.
 
+Hiding a card never closes it, so a run can wait on a card no queue shows. A
+sweep (`hiddenCards.tellHiddenCards`, every 15 minutes) tells the run's
+session, once per card and reason, that its card is hidden and why: re-ask it
+when the flow renamed or dropped its step, else take it back.
+
 ## LV4. Versions stay honest
 
 The rule reads facts, so those facts must be true:
