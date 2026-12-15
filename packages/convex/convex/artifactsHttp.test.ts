@@ -303,20 +303,26 @@ describe("living pages over HTTP", () => {
   };
   const agent = { state: "working", since: 140, awaiting_since: 150 };
 
-  test("?meta=1 carries the session's agent state next to the comments", async () => {
+  test("?meta=1 carries the session's agent state next to the comments, in two reads", async () => {
+    const seen: Array<[string, unknown]> = [];
+    const versions = [{ version: 4, title: "T", size: 1, published_at: 100, edited_by: null }];
     const ctx = {
-      runQuery: async (fn: unknown) => {
+      runQuery: async (fn: unknown, args: unknown) => {
         const name = getFunctionName(fn as never);
+        seen.push([name, args]);
         if (name === "artifacts:bySlug") return artifact;
-        if (name === "artifacts:historyBySlug") return { ...artifact, versions: [{ version: 4, title: "T", size: 1, published_at: 100 }] };
-        if (name === "artifacts:agentStateBySlug") return agent;
+        if (name === "artifacts:metaExtras") return { versions, agent };
         throw new Error(`unexpected query ${name}`);
       },
     };
     const res = await (serve as any)._handler(ctx, new Request("https://x/cli/a/s1?meta=1"));
     const body = await res.json();
     expect(body.agent).toEqual(agent);
+    expect(body.versions).toEqual(versions);
+    expect(body).toMatchObject({ version: 4, updated_at: 100, views: 2, comment_count: 1 });
     expect(body.comments[0]).toMatchObject({ delivered: true, role: "owner" });
+    // The gates' row is reused: the page is looked up by slug once, then by id.
+    expect(seen).toEqual([["artifacts:bySlug", { slug: "s1" }], ["artifacts:metaExtras", { artifact_id: "a1" }]]);
   });
 
   test("the comment route passes the batch and per-comment deliver flags through", async () => {
@@ -345,8 +351,7 @@ describe("email wall and ?meta=1", () => {
       const name = getFunctionName(fn as never);
       seen.push(name);
       if (name === "artifacts:bySlug") return artifact;
-      if (name === "artifacts:historyBySlug") return { ...artifact, versions: [] };
-      if (name === "artifacts:agentStateBySlug") return null;
+      if (name === "artifacts:metaExtras") return { versions: [], agent: null };
       throw new Error(`unexpected query ${name}`);
     },
   });

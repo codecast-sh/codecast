@@ -260,27 +260,27 @@ export const bySlug = internalQuery({
   },
 });
 
-// The publishing session's live state for the page's agent chip (?meta=1):
-// the canonical work state (classifyNamedWorkState), when it last moved, the
+// What ?meta=1 adds to the bySlug row the gates already read: the version
+// list and the publishing session's live state for the page's agent chip (the
+// canonical work state from classifyNamedWorkState, when it last moved, the
 // newest send to the agent no newer version has answered, and the chip both
-// the bar and the conversation embed show (pageAgentChip).
-export const agentStateBySlug = internalQuery({
-  args: { slug: v.string() },
+// the bar and the conversation embed show, pageAgentChip). Keyed on the id the
+// handler holds, so the page is not looked up by slug again.
+export const metaExtras = internalQuery({
+  args: { artifact_id: v.id("artifacts") },
   handler: async (ctx, args) => {
-    const artifact = await ctx.db
-      .query("artifacts")
-      .withIndex("by_slug", (q) => q.eq("slug", args.slug))
-      .first();
-    if (!artifact?.session_conversation_id) return null;
-    const conv = await ctx.db.get(artifact.session_conversation_id);
-    if (!conv) return null;
+    const artifact = await ctx.db.get(args.artifact_id);
+    if (!artifact) return null;
+    const [history, conv, comments] = await Promise.all([
+      ctx.db.query("artifact_versions").withIndex("by_artifact", (q) => q.eq("artifact_id", artifact._id)).collect(),
+      artifact.session_conversation_id ? ctx.db.get(artifact.session_conversation_id) : null,
+      ctx.db.query("artifact_comments").withIndex("by_artifact", (q) => q.eq("artifact_id", artifact._id)).collect(),
+    ]);
+    const versions = [currentVersionRow(artifact), ...history.map(historyVersionRow).sort((a, b) => b.version - a.version)];
+    if (!conv) return { versions, agent: null };
     const { state, since } = await classifyNamedWorkState(ctx, conv, Date.now());
-    const comments = await ctx.db
-      .query("artifact_comments")
-      .withIndex("by_artifact", (q) => q.eq("artifact_id", artifact._id))
-      .collect();
     const awaiting = awaitingSince(comments, artifact.version);
-    return { state, since, awaiting_since: awaiting, chip: pageAgentChip(state, awaiting, Date.now()) };
+    return { versions, agent: { state, since, awaiting_since: awaiting, chip: pageAgentChip(state, awaiting, Date.now()) } };
   },
 });
 
