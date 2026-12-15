@@ -16,8 +16,8 @@ export function useSyncMcpServers(enabled = true) {
   return { servers, tools };
 }
 
-/** The fields a server row draws. The address is an admin's alone and is not on this row's wake signature. */
-export const mcpServerSig = (s: any) => `${s.name}|${s.host}|${s.has_key ? 1 : 0}|${s.can_manage ? 1 : 0}|${s.tools_total}|${s.tools_enabled}|${s.refreshed_at ?? 0}|${s.last_error ?? ""}`;
+/** The fields a server row draws. The feed never carries the address, and the tool counts are the tools' own (the server row's are the CLI's). */
+export const mcpServerSig = (s: any) => `${s.name}|${s.host}|${s.has_key ? 1 : 0}|${s.can_manage ? 1 : 0}|${s.refreshed_at ?? 0}|${s.last_error ?? ""}`;
 export const mcpToolSig = (t: any) => `${t.enabled ? 1 : 0}|${t.name}|${t.description ?? ""}|${t.read_only_hint ?? ""}|${t.enabled_by_name ?? ""}|${t.enabled_at ?? 0}|${t.changed_at ?? 0}`;
 
 export function useMcpServers(): any[] {
