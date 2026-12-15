@@ -43,8 +43,8 @@ Return nothing for a call that bears on none of their priorities. Use only ids t
 export type ListenerPriority = {
   short_id: string;
   title: string;
-  /** 1 first, in the person's effective order. */
-  rank: number;
+  /** 1 first, in the person's effective order; null for an evaluating one, which has left the ranking. */
+  rank: number | null;
   /** The person placed it (person_pos). */
   placed: boolean;
   done_when?: string;
@@ -64,13 +64,14 @@ export type ListenerInput = {
 
 const firstLine = (s: string | undefined): string | undefined => s?.split("\n").map((l) => l.trim()).find(Boolean);
 
-/** The person's active priorities in rank order, as the listener reads them. */
+/** The person's open priorities as the listener reads them: the active ones in rank order, then the evaluating ones, unranked. */
 export function listenerPriorities<T extends PriorityOrderRow & { short_id: string; title: string; done_when?: string }>(rows: readonly T[], standingOf: (p: T) => string | undefined): ListenerPriority[] {
-  return effectivePriorityOrder(rows).map((p, i) => ({
-    short_id: p.short_id, title: p.title, rank: i + 1, placed: p.person_pos != null,
+  const one = (p: T, rank: number | null): ListenerPriority => ({
+    short_id: p.short_id, title: p.title, rank, placed: rank != null && p.person_pos != null,
     ...(p.done_when ? { done_when: p.done_when } : {}),
     ...(firstLine(standingOf(p)) ? { standing: firstLine(standingOf(p))! } : {}),
-  }));
+  });
+  return [...effectivePriorityOrder(rows).map((p, i) => one(p, i + 1)), ...rows.filter((p) => p.status === "evaluating").map((p) => one(p, null))];
 }
 
 /**
@@ -88,7 +89,9 @@ export function lineOf(l: ListenerLine, person: string): string {
 export function listenerPrompt(input: ListenerInput): string {
   const list = input.priorities.length
     ? input.priorities.map((p) => [
-      `${p.rank}. ${p.short_id} "${p.title}"${p.placed ? " (placed by the person)" : ""}`,
+      p.rank == null
+        ? `-. ${p.short_id} "${p.title}" (evaluating: its critical path is done, and its session is checking its done condition; not ranked)`
+        : `${p.rank}. ${p.short_id} "${p.title}"${p.placed ? " (placed by the person)" : ""}`,
       `   Done when: ${p.done_when ?? "not set yet"}`,
       `   Where it stands: ${p.standing ?? "no pinned state yet"}`,
     ].join("\n")).join("\n")

@@ -8,7 +8,7 @@ import type { Command } from "commander";
 import { apiPost, type PublishDeps } from "./castApi.js";
 import { commandGroup } from "./commandGroupLookup.js";
 import { ago, sparkline } from "./externalDataCli.js";
-import { MILESTONES_GONE, isCriticalTask, type PriorityCorrection, type PriorityDetail, type PriorityHistory, type PriorityItem, type PriorityList, type PriorityNoteOut, type PriorityRow, type PrioritySpend } from "@codecast/shared/contracts/priorities";
+import { GOAL_BRIEF_MAX, MILESTONES_GONE, isCriticalTask, type PriorityCorrection, type PriorityDetail, type PriorityHistory, type PriorityItem, type PriorityList, type PriorityNoteOut, type PriorityRow, type PrioritySpend } from "@codecast/shared/contracts/priorities";
 
 function fail(message: string): never {
   console.error(`Error: ${message}`);
@@ -46,18 +46,18 @@ export function priorityId(raw: string): string {
   return id;
 }
 
-/** A snooze's end: a span ahead of now (12h, 2d, 1w) or a date (2026-12-20, read as that day's start). */
+/** A snooze's end, or a check's time: a span ahead of now (40m, 12h, 2d, 1w) or a date (2026-12-20, read as that day's start). */
 export function parseSnoozeUntil(text: string, now: number = Date.now()): number {
   const t = text.trim();
-  const span = /^(\d+)\s*(h|d|w)$/.exec(t);
-  if (span) return now + Number(span[1]) * { h: 3_600_000, d: 86_400_000, w: 604_800_000 }[span[2] as "h" | "d" | "w"];
+  const span = /^(\d+)\s*(m|h|d|w)$/.exec(t);
+  if (span) return now + Number(span[1]) * { m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 }[span[2] as "m" | "h" | "d" | "w"];
   if (/^\d{4}-\d{2}-\d{2}$/.test(t)) {
     const [y, m, d] = t.split("-").map(Number);
     return new Date(y, m - 1, d).getTime();
   }
   const at = Date.parse(t);
   if (/^\d{4}-\d{2}-\d{2}T/.test(t) && Number.isFinite(at)) return at;
-  throw new Error(`"${text}" is neither a span ahead (12h, 2d, 1w) nor a date (2026-12-20)`);
+  throw new Error(`"${text}" is neither a span ahead (40m, 12h, 2d, 1w) nor a date (2026-12-20)`);
 }
 
 /** When a priority was done (`done --at`): a date (2026-12-20, read as that day's start) or a date and time. */
@@ -83,12 +83,21 @@ export function formatNote(n: PriorityNoteOut, now = Date.now()): string[] {
   return out;
 }
 
-const STATUS_WORD: Record<string, string> = { active: "active", done: "done", quiet: "quiet", set_aside: "stashed", merged: "merged" };
+const STATUS_WORD: Record<string, string> = { active: "active", evaluating: "evaluating", done: "done", quiet: "quiet", set_aside: "stashed", merged: "merged" };
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const day = (at: number) => new Date(at).toLocaleDateString("en-US", { month: "short", day: "numeric" });
-/** What a priority's status says: closed (✕) or done (✓) with its day, sleeping until when, else its status. */
-function statusWord(r: Pick<PriorityRow, "status" | "done_at" | "abandoned" | "snoozed_until">, now: number): string {
+/** When an evaluating priority's next check is: "check in 2d", "check in 40m", "check due", or "no check set". */
+export function checkWord(checkAt: number | null | undefined, now: number): string {
+  if (checkAt == null) return "no check set";
+  const ms = checkAt - now;
+  if (ms <= 0) return "check due";
+  return `check in ${ms < 3_600_000 ? `${Math.ceil(ms / 60_000)}m` : ms < 2 * 86_400_000 ? `${Math.round(ms / 3_600_000)}h` : `${Math.round(ms / 86_400_000)}d`}`;
+}
+
+/** What a priority's status says: closed (✕) or done (✓) with its day, sleeping until when, evaluating with its next check, else its status. */
+function statusWord(r: Pick<PriorityRow, "status" | "done_at" | "abandoned" | "snoozed_until" | "check_at">, now: number): string {
   if (r.status === "done" && r.done_at) return `${r.abandoned ? "✕ closed" : "✓ done"} ${day(r.done_at)}`;
+  if (r.status === "evaluating") return `evaluating, ${checkWord(r.check_at, now)}`;
   if (r.status === "active" && r.snoozed_until && r.snoozed_until > now) return `sleeps to ${day(r.snoozed_until)}`;
   return STATUS_WORD[r.status] ?? r.status;
 }
@@ -132,10 +141,9 @@ function itemNotes(item: PriorityItem): string[] {
 /** One priority: its line of facts, its summary, and its items best first, done ones last, each with its title. */
 const usd = (n: number) => `$${n.toFixed(2)}`;
 
-/** Its session (with its workers) in all; all the person's priority sessions today against the cap. */
+/** Its session (with its workers) in all; all the person's priority sessions today. */
 export function formatSpend(s: PrioritySpend): string {
-  const over = s.today_usd >= s.cap_usd;
-  return `Spend: ${usd(s.session_total_usd)} in all · your priority sessions today ${usd(s.today_usd)} of ${usd(s.cap_usd)}${over ? ", wakes held until tomorrow" : ""}`;
+  return `Spend: ${usd(s.session_total_usd)} in all · your priority sessions today ${usd(s.today_usd)}`;
 }
 
 export function formatPriorityDetail(p: PriorityDetail, now = Date.now()): string[] {
@@ -172,6 +180,7 @@ export function formatPriorityDetail(p: PriorityDetail, now = Date.now()): strin
     out.push("", `Session: ${s ? `${s.short_id} ${s.state}${s.host_offline ? " · host offline" : ""}` : "none yet"}`);
   }
   if (p.spend) out.push(formatSpend(p.spend));
+  if (p.goal_brief) out.push(`Goal: ${p.goal_brief}`);
   if (p.done_when) out.push(`Done when: ${p.done_when}`);
   if (p.notes_since) {
     out.push("", p.notes_since.length ? "Notes since you last looked" : "No notes since you last looked.");
@@ -246,7 +255,7 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
 
   pri
     .command("ls", { isDefault: true })
-    .description("Priorities in rank order, one line each; active only unless --all")
+    .description("Priorities in rank order, one line each, then the evaluating ones; open only unless --all")
     .option("--all", "Include done, quiet and set-aside ones")
     .option("--team <name|id|personal>", TEAM_HELP)
     .option("--json", "As JSON")
@@ -254,7 +263,7 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
     .argument("[words...]")
     .action(async (words: string[], options: { all?: boolean; team?: string; json?: boolean }) => {
       if (words.length) fail(`"${words[0]}" is not a priorities command${words[0] === "milestone" ? `: ${MILESTONES_GONE}` : ""} (cast priorities --help lists them)`);
-      const res = await apiPost(deps, "/cli/priorities/list", { ...(options.all ? { all: true } : { status: "active" }), ...(await scope(deps, options.team, exactSession())) }, { read: true });
+      const res = await apiPost(deps, "/cli/priorities/list", { ...(options.all ? { all: true } : { open: true }), ...(await scope(deps, options.team, exactSession())) }, { read: true });
       const list = res as PriorityList;
       const rows: PriorityRow[] = list.priorities ?? [];
       if (options.json) return console.log(JSON.stringify(rows, null, 2));
@@ -263,7 +272,14 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
       const behind = behindLine(list.behind_by_ms);
       if (behind) console.log(behind);
       if (!rows.length) return console.log(options.all ? "No priorities here." : "No active priorities. cast priorities ls --all shows the rest.");
-      for (const line of formatPriorityLines(rows)) console.log(line);
+      // Without --all: the ranked active ones, then the evaluating ones in their own group.
+      const evaluating = options.all ? [] : rows.filter((r) => r.status === "evaluating");
+      for (const line of formatPriorityLines(rows.filter((r) => !evaluating.includes(r)))) console.log(line);
+      if (evaluating.length) {
+        console.log("");
+        console.log("Evaluating");
+        for (const line of formatPriorityLines(evaluating)) console.log(line);
+      }
       if (res.own_truncated) console.log("Your priorities past the most recently active ones are not listed.");
       if (res.teammates_truncated) console.log("Teammates' priorities past the most recently active ones are not listed.");
     });
@@ -366,20 +382,45 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
       const res = await apiPost(deps, "/cli/priorities/tell", { short_id: priorityId(id), text, ...(options.wake ? { wake: true } : {}), conversation_id: sessionId });
       if (options.json) return console.log(JSON.stringify(res, null, 2));
       const s = res.session;
-      const session = s.state === "spawned" ? `; started its session ${s.short_id}` : s.state === "waits" ? "; it waits until the priority is restored"
-        : s.state === "held" ? "; its session starts tomorrow: today's priority-session spend is at its cap" : "";
+      const session = s.state === "spawned" ? `; started its session ${s.short_id}` : s.state === "waits" ? "; it waits until the priority is restored" : "";
       console.log(`ok note on ${res.short_id}${res.delivered ? ", woke its session" : ""}${session}`);
     });
 
   pri
     .command("set <id>")
-    .description("Set a priority's done condition")
-    .requiredOption("--done-when <line>", "Its done condition, one line")
+    .description("Set a priority's done condition, and the one-line brief of it its list row shows")
+    .option("--done-when <line>", "Its done condition, one line: the goal its session judges")
+    .option("--goal <line>", `A brief of the goal for its list row, about 10 words (at most ${GOAL_BRIEF_MAX} characters)`)
     .option("--json", "As JSON")
-    .action(async (id: string, options: { doneWhen: string; json?: boolean }) => {
-      const res = await apiPost(deps, "/cli/priorities/set", { short_id: priorityId(id), done_when: options.doneWhen, ...calledFrom() });
+    .action(async (id: string, options: { doneWhen?: string; goal?: string; json?: boolean }) => {
+      if (options.doneWhen === undefined && options.goal === undefined) fail("nothing to set: pass --done-when, --goal or both");
+      if (options.goal !== undefined && options.goal.trim().length > GOAL_BRIEF_MAX) fail(`a goal brief is at most ${GOAL_BRIEF_MAX} characters; this one is ${options.goal.trim().length}`);
+      const res = await apiPost(deps, "/cli/priorities/set", {
+        short_id: priorityId(id),
+        ...(options.doneWhen !== undefined ? { done_when: options.doneWhen } : {}),
+        ...(options.goal !== undefined ? { goal_brief: options.goal } : {}),
+        ...calledFrom(),
+      });
       if (options.json) return console.log(JSON.stringify(res, null, 2));
-      console.log(`ok ${res.short_id} done when: ${res.done_when ?? "(cleared)"}`);
+      if ("done_when" in res) console.log(`ok ${res.short_id} done when: ${res.done_when ?? "(cleared)"}`);
+      if ("goal_brief" in res) console.log(`ok ${res.short_id} goal: ${res.goal_brief ?? "(cleared)"}`);
+    });
+
+  pri
+    .command("check <id>")
+    .description("Set when an evaluating priority's session next checks its done condition; its session is woken then")
+    .requiredOption("--at <when>", "A span ahead (40m, 12h, 2d, 1w) or a date (2026-12-20)")
+    .option("--json", "The updated priority as JSON")
+    .action(async (id: string, options: { at: string; json?: boolean }) => {
+      let at: number;
+      try {
+        at = parseSnoozeUntil(options.at);
+      } catch (err) {
+        fail(err instanceof Error ? err.message : String(err));
+      }
+      const row: PriorityRow = await apiPost(deps, "/cli/priorities/check", { short_id: priorityId(id), at, ...calledFrom() });
+      if (options.json) return console.log(JSON.stringify(row, null, 2));
+      console.log(`ok ${row.short_id} checks at ${new Date(row.check_at ?? at).toLocaleString()}`);
     });
 
   for (const [verb, unlink, description] of [
