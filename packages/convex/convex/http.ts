@@ -38,7 +38,7 @@ import { publishedKeys } from "./lib/codecastSigning";
 import { CODECAST_KEYS_PATH } from "@codecast/shared/contracts/codecastSignature";
 import { ENROLL_PATH, enrollHttp } from "./lib/enrollHttp";
 import { TEAM_SESSIONS_PATH, teamSessionsHttp } from "./lib/teamReadKeyHttp";
-import { hmacSha256Hex, timingSafeEqualHex } from "./lib/hmac";
+import { verifyGithubSignature } from "./lib/hmac";
 import { slackWebhook } from "./lib/slackHttp";
 import { realtimeWebhook as recallRealtimeWebhook, statusWebhook as recallStatusWebhook } from "./meetingBotsHttp";
 import { RECALL_REALTIME_PATH, RECALL_STATUS_PATH } from "./lib/recall";
@@ -233,27 +233,16 @@ http.route({
     // Fail CLOSED. The old `if (webhookSecret && signature)` skipped verification
     // entirely when the secret was unconfigured or the signature header absent —
     // i.e. it processed unsigned payloads. A missing secret or signature must reject.
-    if (!webhookSecret) {
-      console.error("[github-app webhook] GITHUB_APP_WEBHOOK_SECRET not configured; refusing webhook");
-      return new Response(JSON.stringify({ error: "Webhook not configured" }), {
-        status: 500,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-    if (!signature) {
-      return new Response(JSON.stringify({ error: "Missing signature" }), {
-        status: 401,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    const expectedSignature = "sha256=" + (await hmacSha256Hex(webhookSecret, body));
-
-    if (!timingSafeEqualHex(signature, expectedSignature)) {
-      return new Response(JSON.stringify({ error: "Invalid signature" }), {
-        status: 401,
-        headers: { "Content-Type": "application/json" },
-      });
+    const verdict = await verifyGithubSignature(webhookSecret, body, signature);
+    if (verdict === "no_secret") console.error("[github-app webhook] GITHUB_APP_WEBHOOK_SECRET not configured; refusing webhook");
+    if (verdict !== "ok") {
+      const [status, error] =
+        verdict === "no_secret"
+          ? [500, "Webhook not configured"]
+          : verdict === "no_signature"
+            ? [401, "Missing signature"]
+            : [401, "Invalid signature"];
+      return new Response(JSON.stringify({ error }), { status, headers: { "Content-Type": "application/json" } });
     }
 
     const payload = JSON.parse(body);
@@ -377,44 +366,21 @@ http.route({
   method: "POST",
   handler: httpAction(async (ctx, request) => {
     const rawBody = await request.text();
-    const secret = process.env.LINEAR_WEBHOOK_SECRET;
-
-    // Missing secret is OUR misconfiguration, not a bad caller: 500 asks Linear
-    // to retry once it is set, where a 401 would tell it to give up for good.
-    if (!secret) {
-      console.error("[linear webhook] LINEAR_WEBHOOK_SECRET not configured; refusing webhook");
-      return new Response(JSON.stringify({ error: "Webhook not configured" }), {
-        status: 500,
+    // Each provider verifies its own deliveries (lib/issueProviders, S12).
+    const { linearAdapter } = await import("./lib/issueProviders/linear");
+    const verdict = await linearAdapter.verifyWebhook({
+      rawBody,
+      header: (name) => request.headers.get(name),
+      secret: process.env.LINEAR_WEBHOOK_SECRET,
+    });
+    if (!verdict.ok) {
+      if (verdict.status === 500) console.error("[linear webhook] LINEAR_WEBHOOK_SECRET not configured; refusing webhook");
+      return new Response(JSON.stringify({ error: verdict.error }), {
+        status: verdict.status,
         headers: { "Content-Type": "application/json" },
       });
     }
-    if (!(await (await import("./linearWebhooks")).verifyLinearSignature(rawBody, request.headers.get("linear-signature"), secret))) {
-      return new Response(JSON.stringify({ error: "Invalid signature" }), {
-        status: 401,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    let payload: any;
-    try {
-      payload = JSON.parse(rawBody);
-    } catch {
-      return new Response(JSON.stringify({ error: "Invalid JSON" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    // Replay window. The signature alone would let a captured delivery be
-    // replayed forever; Linear signs the timestamp INTO the body, so a stale
-    // one cannot be rewritten without breaking the HMAC.
-    const ts = Number(payload?.webhookTimestamp);
-    if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > 60_000) {
-      return new Response(JSON.stringify({ error: "Stale timestamp" }), {
-        status: 401,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
+    const payload = verdict.payload;
 
     const deliveryId = (await import("./linearWebhooks")).linearDeliveryId(payload);
     const result = await ctx.runMutation(internal.linearWebhooks.storeWebhookEvent, {
@@ -450,17 +416,16 @@ http.route({
       const body = await request.text();
       const webhookSecret = process.env.GITHUB_WEBHOOK_SECRET;
 
-      if (!webhookSecret) {
+      const verdict = await verifyGithubSignature(webhookSecret, body, signature);
+      if (verdict === "no_secret") {
         console.error("GITHUB_WEBHOOK_SECRET not configured");
         return new Response(JSON.stringify({ error: "Server configuration error" }), {
           status: 500,
           headers: { "Content-Type": "application/json" },
         });
       }
-
-      const expectedSignature = "sha256=" + (await hmacSha256Hex(webhookSecret, body));
-
-      if (!signature || !timingSafeEqualHex(signature, expectedSignature)) {
+      if (verdict !== "ok") {
+        // This route answers a missing signature at the header check above, so here it is a mismatch.
         return new Response(JSON.stringify({ error: "Invalid signature" }), {
           status: 401,
           headers: { "Content-Type": "application/json" },
