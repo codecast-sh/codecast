@@ -3711,6 +3711,7 @@ cliRoute("/cli/docs/patch", async (ctx, body) => (await import("./lib/docBody"))
 cliRoute("/cli/workflows/upsert", async (ctx, body) => ctx.runMutation(api.workflows.upsert, body));
 // `cast flow versions|restore|pin` (flowVersions.ts, ct-70169).
 cliRoute("/cli/flows/versions", async (ctx, body) => ctx.runMutation((api as any).flowVersions.fromCli, body));
+cliRoute("/cli/flows/retire", async (ctx, body) => ctx.runMutation((api as any).workflows.setRetiredForCli, body));
 cliRoute("/cli/workflows/line-version", async (ctx, body) => ctx.runQuery(api.workflows.lineVersionForCli, body));
 cliRoute("/cli/workflows/list", async (ctx, body) => {
   return await ctx.runMutation(api.workflows.list, body);

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { appPool } from "../flowPool";
-import { CHANGE_FLOW_SLUG, defaultFlowOf } from "@codecast/shared/contracts/flowPool";
+import { CHANGE_FLOW_SLUG, defaultFlowOf, unretired } from "@codecast/shared/contracts/flowPool";
 import quickRun from "./quickChangeRun.fixture.json";
 
 const row = (over: Record<string, unknown>) => ({
@@ -51,4 +51,14 @@ describe("defaultFlowOf (flows.md FL4)", () => {
     expect(stored.some((f) => f.slug === "quick-change")).toBe(false);
     expect(defaultFlowOf(stored, "quick-change")?.slug).toBe(CHANGE_FLOW_SLUG);
   });
+});
+
+test("the Flows page's pool leaves out what the team retired, a built-in and a team flow alike, but not a repository's own (ct-112198)", () => {
+  const row = (slug: string) => ({ _id: `k57${slug}`, slug, name: slug, workspace: "team:t", source: `digraph ${slug} {\n  graph [kind="line", label="${slug}"]\n  start [shape=Mdiamond]\n  exit [shape=Msquare]\n  start -> exit\n}`, nodes: [{ id: "start", label: "start", type: "start" }, { id: "exit", label: "exit", type: "exit" }], edges: [{ from: "start", to: "exit" }] });
+  const pool = appPool([row("agentwatch"), row("judge-fixes")]);
+  expect(pool.map((f) => f.slug)).toEqual(expect.arrayContaining(["agentwatch", "judge-fixes", "prototype", "check"]));
+  const left = unretired(pool, ["agentwatch", "prototype", "check"]).map((f) => f.slug);
+  for (const gone of ["agentwatch", "prototype", "check"]) expect(left).not.toContain(gone);
+  expect(left).toEqual(expect.arrayContaining(["judge-fixes", "change", "review"]));
+  expect(unretired([{ slug: "check", where: "repo" }], ["check"])).toEqual([{ slug: "check", where: "repo" }]);
 });

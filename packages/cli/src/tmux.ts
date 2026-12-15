@@ -165,11 +165,17 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-/** Which file sits at `socketPath` now, `null` when none does. */
+/**
+ * Which file sits at `socketPath` now, `null` when none does. The inode alone
+ * is not enough: Linux gives a removed file's inode to the next file made in
+ * the same directory, so a new server's socket can carry the old one's number.
+ * Its modification time is fresh, and tmux's chmod of a live socket (on attach
+ * and detach) moves only the change time, so the pair names one file.
+ */
 function socketIdentity(socketPath: string): string | null {
   try {
-    const st = fs.statSync(socketPath);
-    return `${st.dev}:${st.ino}`;
+    const st = fs.statSync(socketPath, { bigint: true });
+    return `${st.dev}:${st.ino}:${st.mtimeNs}`;
   } catch {
     return null;
   }

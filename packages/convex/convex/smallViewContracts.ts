@@ -111,6 +111,7 @@ export function projectPrincipalTeam(team: Record<string, any>, membership: Reco
     ...(team.task_statuses !== undefined ? { task_statuses: team.task_statuses } : {}),
     ...(team.features !== undefined ? { features: team.features } : {}),
     ...(team.default_flow !== undefined ? { default_flow: team.default_flow } : {}),
+    ...(team.retired_flows !== undefined ? { retired_flows: team.retired_flows } : {}),
     // Installed apps policy (teams.setAppsPolicy); unset reads as the default (pageApp teamAppsPolicy).
     ...(team.apps_install !== undefined ? { apps_install: team.apps_install } : {}),
     ...(team.apps_full_access !== undefined ? { apps_full_access: team.apps_full_access } : {}),

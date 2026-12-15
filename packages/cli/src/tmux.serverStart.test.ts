@@ -97,6 +97,9 @@ describe("a kill that ends a session's own server", () => {
     const socket = path.join(tmuxSocketDir(env), "cast-ct-claude-abc123");
     fs.mkdirSync(path.dirname(socket), { recursive: true });
     fs.writeFileSync(socket, "");
+    // The killed server bound its socket when it started, well before the kill.
+    const started = new Date(Date.now() - 60_000);
+    fs.utimesSync(socket, started, started);
     return { env, socket, argv: ["-L", "cast-ct-claude-abc123", "kill-session", "-t", "ct-claude-abc123"] };
   };
 

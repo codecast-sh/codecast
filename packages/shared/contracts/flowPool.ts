@@ -293,6 +293,14 @@ const RETIRED_FLOWS: Readonly<Record<string, string>> = {
 export const retiredFlowLine = (slug: string): string | null =>
   Object.prototype.hasOwnProperty.call(RETIRED_FLOWS, slug) ? `${slug} is no longer in the library: use ${RETIRED_FLOWS[slug]}` : null;
 
+/** A pool without the flows its team retired (teams.retired_flows, `cast flow retire`): what `cast flow ls`, session
+ *  start's <flows> line and the Flows page list. A repository's own flow of that name stays, since its checkout names
+ *  it; a run already on a retired flow is untouched. */
+export function unretired<F extends { slug: string; where?: string }>(pool: ReadonlyArray<F>, retired: ReadonlyArray<string> | null | undefined): F[] {
+  const out = new Set(retired ?? []);
+  return out.size ? pool.filter((f) => f.where === "repo" || !out.has(f.slug)) : pool.slice();
+}
+
 /** Can a session's own change run through it? A flow that takes a branch can (the run freezes the session's edits onto one). */
 export const takesSessionChange = (flow: { takes: ReadonlyArray<string> }) => flow.takes.includes("branch");
 

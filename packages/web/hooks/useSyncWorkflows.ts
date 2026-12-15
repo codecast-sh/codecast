@@ -70,6 +70,15 @@ export function useTeamDefaultFlowSlug(teamId?: string | null): string | null {
   });
 }
 
+/** The flows a team retired (teams.retired_flows, `cast flow retire`), joined by "," so the selector stays stable: none
+ *  for a personal workspace. */
+export function useTeamRetiredFlows(space: string | null | undefined): string {
+  return useInboxStore((s) => {
+    const team = space?.startsWith("team:") ? space.slice(5) : null;
+    return (team && ((s.teams || []) as Array<{ _id: string; retired_flows?: string[] }>).find((t) => String(t._id) === team)?.retired_flows?.join(",")) || "";
+  });
+}
+
 /** Feeder: the viewer's workflow of one slug, whatever its age (webList is a
  *  50-newest window, and a project's customized line must always arrive). */
 export function useSyncWorkflowBySlug(slug: string | null | undefined) {

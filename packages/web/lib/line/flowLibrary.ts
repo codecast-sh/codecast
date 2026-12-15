@@ -103,9 +103,12 @@ export const changesAnything = (c: VariantChange | null): boolean => !!c && (c.a
 /**
  * The library: every line of the pool, the spine (the live flow's flow, whatever its row says it is) and every row
  * that extends a flow already in it, as a tree; then the pool's segments. The spine leads, then the roots by name;
- * variants by name under their base. `rows` is newest first, so the first row of a slug is the one read.
+ * variants by name under their base. `rows` is newest first, so the first row of a slug is the one read. `retired`: the
+ * slugs the team retired, which `pool` already leaves out (unretired) and no row brings back as a variant.
  */
-export function flowLibrary(pool: ReadonlyArray<AppFlow>, rows: ReadonlyArray<LibraryRow>, spine: { slug?: string | null; id?: string | null } | null): FlowLibrary {
+export function flowLibrary(pool: ReadonlyArray<AppFlow>, rows: ReadonlyArray<LibraryRow>, spine: { slug?: string | null; id?: string | null } | null, retired: ReadonlyArray<string> = []): FlowLibrary {
+  // A flow the team retired (cast flow retire) never joins as a variant of a listed base; the live flow's spine stays.
+  const out = new Set(retired);
   const rowOf = new Map<string, LibraryRow>();
   for (const r of rows) if (!rowOf.has(r.slug)) rowOf.set(r.slug, r);
   const spineRow = spine ? rows.find((r) => r._id === spine.id) ?? (spine.slug ? rowOf.get(spine.slug) : undefined) : undefined;
@@ -122,7 +125,7 @@ export function flowLibrary(pool: ReadonlyArray<AppFlow>, rows: ReadonlyArray<Li
     for (const r of rowOf.values()) {
       const base = flowBaseOf(r);
       // A session's draft is not the library's until it is saved (flowPool publishableFlowSource).
-      if (base && flows.has(base) && !flows.has(r.slug) && r.slug !== base && !flowGraphAttr(r.source, "draft")) { flows.set(r.slug, asFlow(r)); grew = true; }
+      if (base && flows.has(base) && !flows.has(r.slug) && !out.has(r.slug) && r.slug !== base && !flowGraphAttr(r.source, "draft")) { flows.set(r.slug, asFlow(r)); grew = true; }
     }
   }
   const entries = new Map<string, LibraryEntry>();

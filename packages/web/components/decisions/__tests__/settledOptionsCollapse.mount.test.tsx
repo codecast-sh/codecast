@@ -28,7 +28,7 @@ afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
 mock.module("next/link", () => ({ default: ({ href, children, ...rest }: any) => React.createElement("a", { href, ...rest }, children) }));
 mock.module("next/navigation", () => ({
   useRouter: () => ({ push: () => {}, replace: () => {} }),
-  useSearchParams: () => new URLSearchParams(), usePathname: () => "/decisions/sd-1", useParams: () => ({}),
+  useSearchParams: () => new URLSearchParams(), usePathname: () => "/decisions/sd-1", useShellPathname: () => "/decisions/sd-1", useParams: () => ({}),
 }));
 const convexReact = await import("convex/react");
 mock.module("convex/react", () => ({ ...convexReact, useQuery: () => undefined, useQueries: () => ({}), useMutation: () => async () => undefined, useConvex: () => ({ query: async () => null, mutation: async () => null }) }));

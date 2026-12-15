@@ -91,7 +91,7 @@ function world() {
     mock.module("next/navigation", () => ({
       useRouter: () => ({ replace: (u: string) => calls.push(`replace:${u}`), push: (u: string) => calls.push(`push:${u}`) }),
       useSearchParams: () => new URLSearchParams(env.qs),
-      usePathname: () => "/org/or-1",
+      usePathname: () => "/org/or-1", useShellPathname: () => "/org/or-1",
     }));
     mock.module("next/link", () => ({ default: ({ href, children, ...rest }: any) => React.createElement("a", { href, ...rest }, children) }));
     mock.module("convex/react", () => ({ useMutation: () => async (args: any) => { calls.push(`mutation:${JSON.stringify(args)}`); return {}; }, useQuery: () => undefined }));

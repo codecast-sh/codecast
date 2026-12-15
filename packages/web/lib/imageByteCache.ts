@@ -142,6 +142,9 @@ export function createByteCache(opts: ByteCacheOpts): ByteCache {
   const memCache = new Map<string, string | null>();
   const failedAt = new Map<string, number>();
   const inflight = new Set<string>();
+  // url -> the prefetch downloading it now, so a consumer that mounts
+  // mid-download reads its bytes instead of fetching them again.
+  const prefetching = new Map<string, Promise<void>>();
   const waiters = new Map<string, Set<() => void>>();
 
   async function prune(cache: Cache): Promise<void> {
@@ -220,10 +223,12 @@ export function createByteCache(opts: ByteCacheOpts): ByteCache {
       // A mounted consumer is already resolving it — don't fetch twice.
       if (inflight.has(url) || memCache.has(url)) continue;
       prefetchRunning++;
-      void prefetchOne(url).finally(() => {
+      const done = prefetchOne(url).finally(() => {
+        prefetching.delete(url);
         prefetchRunning--;
         pump();
       });
+      prefetching.set(url, done);
     }
   }
 
@@ -261,7 +266,10 @@ export function createByteCache(opts: ByteCacheOpts): ByteCache {
       set.add(wake);
       if (!inflight.has(url)) {
         inflight.add(url);
-        void resolve(url).finally(() => inflight.delete(url));
+        // A prefetch on the wire for it lands in Cache Storage; resolving
+        // after it reads those bytes rather than starting a second download.
+        const ahead = prefetching.get(url) ?? Promise.resolve();
+        void ahead.then(() => resolve(url)).finally(() => inflight.delete(url));
       }
       return () => {
         live = false;
