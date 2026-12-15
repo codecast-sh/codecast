@@ -75,7 +75,7 @@ describe("followThrough", () => {
 
     test("each ask carries the priorities that took it up (its words cited, or its task among its items), best ranked first; the call lists those asks first by rank and names who is still allocating", () => {
       const samBoard = pri({ short_id: "pri-5", title: "Sam's board", rank: 4, user_id: "u-sam", owner: "Samvit", call_items: [{ call: "c1", item: "Jason: ship the calls board" }] });
-      const [fc] = buildFollowThrough([call], [task], [], [], [board, inbox, ads, elsewhere, samBoard], { "u-jason": 2_000, "u-sam": 2_000, "u-cam": 500 });
+      const [fc] = buildFollowThrough([call], [task], [], [], [board, inbox, ads, elsewhere, samBoard], { [String(call._id)]: { "u-cam": 5_000, "u-sam": 900 } }, 1_000);
       const byTitle = (t: string) => fc.items.find((i) => i.title.includes(t))!;
       expect(byTitle("calls board").priorities.map((p) => p.short_id)).toEqual(["pri-2", "pri-1", "pri-5"]);
       // Jason's #1 before Samvit's #3; the ask no list took keeps its place after them.
@@ -120,14 +120,13 @@ describe("followThrough", () => {
       for (const [over, place, line] of cases) expect([placeOf(at(over)), placeLine(at(over))]).toEqual([place, line]);
     });
 
-    test("still allocating: while the summary is written, or once it landed past how far the person's pass has read; never for someone with no pass or an empty summary", () => {
-      expect(stillAllocating(call, "u-cam", { "u-cam": 1_099 })).toBe(true);
-      expect(stillAllocating(call, "u-cam", { "u-cam": 1_100 })).toBe(false);
-      expect(stillAllocating(call, "u-cam", {})).toBe(false);
-      expect(stillAllocating({ ...call, summary_status: "pending" }, "u-cam", { "u-cam": 5_000 })).toBe(true);
-      expect(stillAllocating({ ...call, summary_status: "failed" }, "u-cam", { "u-cam": 0 })).toBe(false);
-      expect(stillAllocating({ ...call, summary: "", action_items: [] }, "u-cam", { "u-cam": 0 })).toBe(false);
-      expect(stillAllocating({ ...call, summary_at: null }, "u-cam", { "u-cam": 999 })).toBe(true);
+    test("still allocating: while the server says the call is on its way to the person and its clock has not run out; never for someone it named nothing for, or on another call", () => {
+      const waiting = { [String(call._id)]: { "u-cam": 1_100 } };
+      expect(stillAllocating(call, "u-cam", waiting, 1_099)).toBe(true);
+      expect(stillAllocating(call, "u-cam", waiting, 1_100)).toBe(false);
+      expect(stillAllocating(call, "u-sam", waiting, 0)).toBe(false);
+      expect(stillAllocating({ ...call, _id: "other" }, "u-cam", waiting, 0)).toBe(false);
+      expect(stillAllocating(call, "u-cam", {}, 0)).toBe(false);
     });
   });
 });
