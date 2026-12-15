@@ -513,6 +513,13 @@ export const CLIENT_SYNC_REGISTRY = {
     sync: { isDelta: true, deepFields: ["people", "escalate_to"] },
     feeds: ["decisionHandoff.handoffParty"],
   },
+  // Whom a priority can be passed to (priorities.takers), one row per
+  // priority short id: its team's people, which need not be the open
+  // workspace's roster. Fed while its Pass to… is open (components/priorities/controls).
+  priorityTakers: {
+    sync: { isDelta: true, deepFields: ["people"] },
+    feeds: ["priorities.takers"],
+  },
   // A decision's team thread (decisionThread.thread, store/decisionThreadTypes.ts).
   // decisionThreads: who the thread talks to, one row per decision viewed.
   // decisionComments: every entry, keyed by its review_comments id. Delta:
@@ -2683,6 +2690,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   replyStreams: "local",
   // Fed per view by the window showing the card.
   decisionHandoffParties: "local",
+  priorityTakers: "local",
   machineRoster: "shared",
   accountPool: "shared",
   teamMachines: "shared",

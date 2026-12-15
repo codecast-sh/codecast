@@ -16,7 +16,7 @@ import { PRIORITY_OBJECT_FIELDS } from "./clientSyncRegistry";
 import type { PriorDone, PriorityRow } from "@codecast/shared/contracts/priorities";
 import {
   paintArchive, paintCorrection, paintCorrectionDelete, paintDetachedMove, paintedRow, paintMerge, paintMove, paintPriorityDone, paintSessionMove,
-  paintSessionNotThis, paintSnooze, paintStatus, paintTaskMove, paintTitle, paintUndoPriorityDone, type PaintState, type PriorityMove,
+  paintSessionNotThis, paintSnooze, paintStatus, paintTaskMove, paintTitle, paintUndoPriorityDone, type PaintState, type PriorityMove, paintPass, type PriorityTaker,
 } from "../lib/priorities";
 import { lookup } from "../lib/liveEntities";
 
@@ -32,6 +32,8 @@ export type PrioritiesSliceActions = {
   /** The undo of the person's own done (lib/priorityWrites records it): what the press replaced comes back. */
   undoPriorityDone: (shortId: string, prior: PriorDone) => Promise<unknown>;
   mergePriority: (shortId: string, into: string) => Promise<unknown>;
+  /** To a teammate: the server reads `to.id`; the rest is the paint's owner face. */
+  passPriority: (shortId: string, to: PriorityTaker) => Promise<unknown>;
   /** `from` is the priority the session shows on (empty: none), for the paint; the server reads the session's own. */
   movePrioritySession: (session: string, from: string, to: string) => Promise<unknown>;
   /** `from` is the priority the task shows on (empty: none), for the paint; the server takes it off every other of the person's. */
@@ -113,6 +115,10 @@ export function createPrioritiesSlice(): PrioritiesSliceActions {
       if (from && to && from !== to) paintMerge(this, from, to);
       heldWhole(from, to);
     }) as PrioritiesSliceActions["mergePriority"],
+    passPriority: asyncAction(function (this: PaintState, shortId: string, to: PriorityTaker) {
+      const row = paintedRow(this, shortId);
+      if (row) paintPass(row, to);
+    }) as PrioritiesSliceActions["passPriority"],
     movePrioritySession: asyncAction(function (this: PaintState, session: string, from: string, to: string) {
       const a = from ? paintedRow(this, from) : undefined;
       const b = paintedRow(this, to);

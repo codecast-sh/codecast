@@ -272,6 +272,19 @@ export function itemsHome(s: PaintState, row: PriorityRow): { items?: PriorityIt
 }
 
 /** One priority merged into another of the owner's: its items join (each once), its sessions follow, its critical path adds, and it is merged. */
+/** Who a priority is passed to, as its row draws its owner. */
+export type PriorityTaker = { id: string; name: string; image: string | null };
+
+/** One of the person's priorities passed to a teammate: theirs now, out of the person's order (convex priorityHandoff doPass). */
+export function paintPass(row: PriorityRow, to: PriorityTaker): void {
+  row.user_id = to.id;
+  row.owner = to.name;
+  row.owner_image = to.image;
+  row.mine = false;
+  row.person_pos = null;
+  row.rank_source = null;
+}
+
 export function paintMerge(s: PaintState, from: PriorityRow, into: PriorityRow): void {
   const home = itemsHome(s, into);
   const held = new Set((home.items ?? []).map((i) => i.id));
@@ -473,6 +486,8 @@ export type PriorityWrites = {
   /** The undo of the person's own done: the priority back at its prior status and place. */
   undoDone: (shortId: string, prior: PriorDone) => void;
   merge: (shortId: string, into: string) => void;
+  /** To a teammate, with the sessions and open tasks the person holds on it. */
+  pass: (shortId: string, to: PriorityTaker) => void;
   /** A session (its short id or _id) from the priority it shows on (empty: none) to another. */
   moveSession: (session: string, from: string, to: string) => void;
   /** A task (its short id) onto one of the person's priorities, off the one it shows on (empty: none). */

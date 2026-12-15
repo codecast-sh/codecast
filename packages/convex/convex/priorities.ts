@@ -30,6 +30,7 @@ import { historyFor } from "./priorityHistory";
 import { cursorState } from "./priorityPassInputs";
 import { prioritiesOn } from "./lib/priorityPassSchedule";
 import { doCreate, typedOrigin } from "./priorityCreate";
+import { doPass, takersOf, type PriorityTakers } from "./priorityHandoff";
 import { createWorkContext } from "./data";
 import { fromCallWorkspace } from "./callReads";
 import { passTiming } from "./priorityPassSweep";
@@ -204,6 +205,21 @@ export const undoDone = mutation({
 export const merge = mutation({
   args: { short_id: v.string(), into: v.string() },
   handler: async (ctx, args) => orThrow(await doMerge(ctx, await authed(ctx), args.short_id, args.into)),
+});
+
+/** Whom the viewer may pass one of their priorities to (priorityHandoff takersOf); the web reads it while its Pass to… is open. */
+export const takers = query({
+  args: { short_id: v.string() },
+  handler: async (ctx, args): Promise<PriorityTakers | null> => {
+    const viewer = await getAuthUserId(ctx);
+    return viewer ? takersOf(ctx, viewer, args.short_id) : null;
+  },
+});
+
+/** One of the viewer's priorities to a teammate (a user id), with the sessions and open tasks they hold on it (priorityHandoff doPass). */
+export const pass = mutation({
+  args: { short_id: v.string(), to: v.string() },
+  handler: async (ctx, args) => orThrow(await doPass(ctx, await authed(ctx), args.short_id, args.to)),
 });
 
 // `step_key` is ignored: a running web client still sends it (pl-1199 follow-up: drop the arg once none does).

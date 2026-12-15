@@ -112,6 +112,7 @@ export function priorityWrites(onError: (message: string) => void): PriorityWrit
     },
     undoDone,
     merge: (id, into) => run(() => st().mergePriority(id, into)),
+    pass: (id, to) => run(() => st().passPriority(id, to)),
     moveSession: (session, from, to) => run(() => st().movePrioritySession(session, from, to)),
     moveTask: (task, from, to) => run(() => st().movePriorityTask(task, from, to)),
     sessionNotThis: (session, from) => run(() => st().prioritySessionNotThis(session, from)),
