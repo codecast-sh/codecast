@@ -16,6 +16,27 @@ const KEY = `key-${crypto.randomUUID().replaceAll("-", "")}`;
 const TEAMS = { teams: [{ _id: "team1", name: "Acme" }], user_id: "u1" };
 
 describe("lines", () => {
+  test("tools left out are said in ls and tools, and a server that kept none does not read as one with none", () => {
+    expect(formatServers([row({ tools_left_out: 3 })])).toContain("1/4 tools on, 3 left out: unsafe text in their definition");
+    expect(formatServers([row({ tools_total: 0, tools_enabled: 0, tools_left_out: 2 })])).toMatch(/no usable tools, 2 left out/);
+    expect(formatServers([row({ tools_total: 0, tools_enabled: 0, tools_left_out: 2 })])).not.toContain("not read yet");
+    expect(formatTools(row({ tools_left_out: 2 }), [tool()])).toContain("2 tools left out: unsafe text in their definition");
+    expect(formatTools(row({ tools_left_out: 1 }), [tool()])).toContain("1 tool left out");
+    const none = formatTools(row({ tools_left_out: 3 }), []);
+    expect(none).toContain("azure has no usable tools");
+    expect(none).not.toContain("lists no tools yet");
+    expect(formatTools(row({ can_manage: true }), [])).toContain("lists no tools yet");
+  });
+
+  test("text a server or a person wrote prints without control or bidi characters", () => {
+    const dirty = "x\u001b]52;c;ZXZpbA==\u0007y\u202ez\u009b";
+    const unsafe = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+    expect(unsafe.test(formatServers([row({ last_error: dirty })]))).toBe(false);
+    const text = formatTools(row(), [tool({ name: "delete_group", enabled: true, enabled_by_name: dirty, enabled_at: Date.now(), description: dirty })]);
+    expect(unsafe.test(text)).toBe(false);
+    expect(text).toContain("x]52;c;ZXZpbA==yz");
+  });
+
   test("a server says where it lives, whether it has a key and how many tools are on", () => {
     const text = formatServers([row(), row({ short_id: "mcp-2", name: "docs", team_id: undefined, has_key: false, tools_total: 0, tools_enabled: 0, last_error: "The server refused the key (401)" })]);
     expect(text).toContain("azure");
@@ -30,7 +51,9 @@ describe("lines", () => {
     const text = formatTools(row(), [tool({ read_only_hint: true }), tool({ name: "delete_group", enabled: true, enabled_by_name: "Ana", enabled_at: Date.now() })]);
     expect(text).toMatch(/off list_groups\s+server says read only/);
     expect(text).toMatch(/on\s+delete_group\s+turned on by Ana/);
-    expect(text).toContain("each is your choice");
+    expect(text).toContain("A person turns tools on, in the app");
+    expect(text).toContain("/settings/mcp-servers");
+    expect(formatTools(row(), [tool({ name: "delete_group", changed_at: Date.now() })])).toMatch(/changed .*, now off/);
     expect(formatTools(row({ can_manage: false }), [])).toBe("azure lists no tools yet");
   });
 });
@@ -63,12 +86,23 @@ describe("cast mcp on the wire", () => {
   });
 
   test("key set sends the key from the prompt, and prints neither it nor anything that holds it", async () => {
-    h.answer = () => ({ name: "azure", key_secret_short_id: "sec-7", replaced: false });
+    h.answer = () => ({ name: "azure", replaced: false });
     await h.run("key", "set", "azure");
     expect(h.calls).toEqual([{ path: "/cli/mcp/key", body: { name: "azure", key: KEY } }]);
     expect(h.out().includes(KEY)).toBe(false);
-    expect(h.out()).toContain("sec-7");
-    expect(h.out()).toContain("Ask first");
+    expect(h.out()).toContain("stored the key for azure");
+    expect(h.out()).not.toContain("sec-");
+  });
+
+  test("a held key is replaced and its server removed by a person: the CLI shows the refusal and where to go", async () => {
+    h.answer = () => ({ error: "azure's key is held, so only a person replaces it: do it in the app, under Settings, Shared MCP servers" });
+    await expect(h.run("key", "set", "azure")).rejects.toThrow(/exit 1/);
+    expect(h.out()).toContain("only a person replaces it");
+    h.logs.length = 0;
+    h.answer = () => ({ name: "azure", replaced: false });
+    await h.run("key", "set", "azure");
+    expect(h.out()).toContain("/settings/mcp-servers");
+    expect(h.out().includes(KEY)).toBe(false);
   });
 
   test("a key with a space or a newline is refused before it is sent", async () => {
@@ -83,16 +117,17 @@ describe("cast mcp on the wire", () => {
     expect(h.calls).toEqual([]);
   });
 
-  test("enable names each tool, disable can turn all off, and the backend's refusal is printed and exits 1", async () => {
+  test("enable never turns a tool on: it names the page where a person does, and disable can turn all off", async () => {
+    await expect(h.run("enable", "azure", "list_groups", "show_group")).rejects.toThrow(/exit 1/);
+    expect(h.out()).toContain("a person's call");
+    expect(h.out()).toContain("/settings/mcp-servers");
+    expect(h.calls).toEqual([]);
+
     h.answer = () => ({ changed: ["list_groups"] });
-    await h.run("enable", "azure", "list_groups", "show_group");
     await h.run("disable", "azure", "--all");
-    expect(h.calls.map((c) => c.body)).toEqual([
-      { name: "azure", tools: ["list_groups", "show_group"], enabled: true },
-      { name: "azure", tools: [], enabled: false, all: true },
-    ]);
+    expect(h.calls.map((c) => c.body)).toEqual([{ name: "azure", tools: [], enabled: false, all: true }]);
     h.answer = () => ({ error: "Only a team admin changes a shared MCP server" });
-    await expect(h.run("enable", "azure", "list_groups")).rejects.toThrow(/exit 1/);
+    await expect(h.run("disable", "azure", "list_groups")).rejects.toThrow(/exit 1/);
     expect(h.out()).toContain("Only a team admin");
   });
 
@@ -101,14 +136,26 @@ describe("cast mcp on the wire", () => {
     expect(h.calls).toEqual([]);
   });
 
-  test("refresh and rm print what changed, and rm says the Vault entry stays", async () => {
-    h.answer = (p) => (p === "/cli/mcp/refresh" ? { name: "azure", total: 3, added: ["show_group"], removed: ["old"], enabled: 1 } : { name: "azure", key_secret_short_id: "sec-7" });
+  test("refresh says how many tools it left out, and nothing when none", async () => {
+    h.answer = () => ({ name: "azure", total: 0, added: [], removed: [], changed: [], enabled: 0, left_out: 3 });
+    await h.run("refresh", "azure");
+    expect(h.out()).toContain("read azure: 0 tools, 0 on");
+    expect(h.out()).toContain("3 tools left out: unsafe text in their definition");
+    h.answer = () => ({ name: "azure", total: 1, added: [], removed: [], changed: [], enabled: 0, left_out: 0 });
+    await h.run("refresh", "azure");
+    expect(h.out().split("\n").filter((l) => l.includes("left out"))).toHaveLength(1);
+  });
+
+  test("refresh prints what changed, and rm names no Vault entry", async () => {
+    h.answer = (p) => (p === "/cli/mcp/refresh" ? { name: "azure", total: 3, added: ["show_group"], removed: ["old"], changed: ["delete_group"], enabled: 1 } : { name: "azure" });
     await h.run("refresh", "azure");
     expect(h.out()).toContain("3 tools, 1 on");
     expect(h.out()).toContain("new, off: show_group");
     expect(h.out()).toContain("gone: old");
+    expect(h.out()).toContain("changed, now off: delete_group");
     h.logs.length = 0;
     await h.run("rm", "azure");
-    expect(h.out()).toContain("still in the Vault as sec-7");
+    expect(h.out()).toContain("removed azure");
+    expect(h.out()).not.toContain("Vault");
   });
 });

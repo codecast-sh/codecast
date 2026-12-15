@@ -11,7 +11,9 @@
 //
 // Routes: /cli/mcp/* in http.ts (convex/mcpServers.ts). Any member reads; only
 // the workspace's admins write, which the backend decides. A tool starts off,
-// and enabling it is a choice made one tool at a time.
+// and only a person turns one on, in the app: `enable` names the page and
+// changes nothing, since an agent runs this command with a token. `disable`
+// is open to both.
 import type { Command } from "commander";
 import type { PublishDeps } from "./castApi.js";
 import { apiPost } from "./castApi.js";
@@ -20,8 +22,12 @@ import { commandGroup } from "./commandGroupLookup.js";
 import { JSON_OPTION, ago, emit, fail } from "./externalDataCli.js";
 import { promptHiddenSecret } from "./hiddenSecret.js";
 import { lineDefaults } from "./lineScope.js";
+import { webBaseUrl } from "./config/readLocalConfig.js";
 import { loadWorkspaceRoster, resolveWorkspaceForWrite, workspaceLabel } from "./resolveWorkspace.js";
-import { MCP_DEFAULT_AUTH_SCHEME, authHeaderProblem, authSchemeProblem, keyValueProblem, serverNameProblem, type McpServerRow, type McpToolRow } from "@codecast/shared/contracts/mcpServers";
+import { MCP_DEFAULT_AUTH_SCHEME, authHeaderProblem, authSchemeProblem, keyValueProblem, serverNameProblem, clipWellFormed, stripUnsafeText, type McpServerRow, type McpToolRow } from "@codecast/shared/contracts/mcpServers";
+
+/** Where a person turns a tool on: Settings, Shared MCP servers. */
+export const MCP_SETTINGS_PATH = "/settings/mcp-servers";
 
 const TEAM_OPTION = ["--team <name|id|personal>", "The workspace: for a name more than one of yours holds, or where an add goes (default: the repo profile's team, else your active team, else personal)"] as const;
 const PERSONAL_OPTION = ["--personal", "The same as --team personal"] as const;
@@ -76,8 +82,9 @@ export function formatServers(rows: McpServerRow[], now: number = Date.now()): s
   return rows
     .map((r) => {
       const key = r.has_key ? "key set" : "no key";
-      const tools = r.tools_total ? `${r.tools_enabled}/${r.tools_total} tools on` : "tools not read yet";
-      const state = r.last_error ? fmt.error(`last refresh failed: ${r.last_error}`) : r.refreshed_at ? fmt.muted(`read ${ago(r.refreshed_at, now)}`) : "";
+      const out = r.tools_left_out ? `${r.tools_left_out} left out: unsafe text in their definition` : "";
+      const tools = [r.tools_total ? `${r.tools_enabled}/${r.tools_total} tools on` : r.tools_left_out ? "no usable tools" : "tools not read yet", out].filter(Boolean).join(", ");
+      const state = r.last_error ? fmt.error(`last refresh failed: ${stripUnsafeText(r.last_error)}`) : r.refreshed_at ? fmt.muted(`read ${ago(r.refreshed_at, now)}`) : "";
       return `${fmt.id(r.short_id)} ${fmt.highlight(r.name)}  ${r.host}  ${fmt.muted(`${scopeWord(r)}, ${key}, ${tools}`)}${state ? `  ${state}` : ""}`;
     })
     .join("\n");
@@ -85,15 +92,17 @@ export function formatServers(rows: McpServerRow[], now: number = Date.now()): s
 
 /** `cast mcp tools`: each tool, on or off, with the server's own read only claim shown as the hint it is. */
 export function formatTools(server: McpServerRow, tools: McpToolRow[]): string {
-  if (!tools.length) return `${server.name} lists no tools yet${server.can_manage ? `: cast mcp refresh ${server.name}` : ""}`;
+  const out = server.tools_left_out ? fmt.muted(`${server.tools_left_out} ${server.tools_left_out === 1 ? "tool" : "tools"} left out: unsafe text in their definition`) : "";
+  if (!tools.length) return server.tools_left_out ? `${server.name} has no usable tools\n${out}` : `${server.name} lists no tools yet${server.can_manage ? `: cast mcp refresh ${server.name}` : ""}`;
   const width = Math.max(...tools.map((t) => t.name.length));
   const lines = tools.map((t) => {
     const state = t.enabled ? fmt.success("on ") : fmt.muted("off");
     const hint = t.read_only_hint ? fmt.muted("  server says read only") : "";
-    const by = t.enabled && t.enabled_by_name ? fmt.muted(`  turned on by ${t.enabled_by_name} ${ago(t.enabled_at)}`) : "";
-    return `${state} ${t.name.padEnd(width)}${hint}${by}${t.description ? `  ${fmt.muted(t.description.split("\n")[0].slice(0, 80))}` : ""}`;
+    const changed = t.changed_at && !t.enabled ? fmt.error(`  changed ${ago(t.changed_at)}, now off`) : "";
+    const by = t.enabled && t.enabled_by_name ? fmt.muted(`  turned on by ${stripUnsafeText(t.enabled_by_name)} ${ago(t.enabled_at)}`) : "";
+    return `${state} ${t.name.padEnd(width)}${hint}${changed}${by}${t.description ? `  ${fmt.muted(clipWellFormed(stripUnsafeText(t.description).split("\n")[0], 80))}` : ""}`;
   });
-  return `${lines.join("\n")}\n${fmt.muted(`${server.tools_enabled} of ${tools.length} on. cast mcp enable ${server.name} <tool...> turns tools on; each is your choice`)}`;
+  return `${lines.join("\n")}${out ? `\n${out}` : ""}\n${fmt.muted(`${server.tools_enabled} of ${tools.length} on. A person turns tools on, in the app: ${webBaseUrl()}${MCP_SETTINGS_PATH}`)}`;
 }
 
 export function registerMcpCommand(program: Command, deps: PublishDeps, io: McpIO = terminalIO): void {
@@ -144,7 +153,7 @@ export function registerMcpCommand(program: Command, deps: PublishDeps, io: McpI
   const key = mcp.command("key").description("The key a server is called with");
   key
     .command("set")
-    .description("Store or replace the server's key in the Vault. The key comes from a hidden prompt or stdin, never an argument")
+    .description("Store the server's first key in the Vault, from a hidden prompt or stdin, never an argument. A held key is replaced by a person, in the app")
     .argument("<name>", "Server name")
     .option("--header <name>", "Change the header the key travels in")
     .option("--scheme <word>", "Change the word before the key (none for a bare key)")
@@ -157,25 +166,27 @@ export function registerMcpCommand(program: Command, deps: PublishDeps, io: McpI
       const value = await io.readKey(`Key for ${name} (hidden): `);
       const bad = keyValueProblem(value);
       if (bad) fail(bad);
-      const res = ok<{ name: string; key_secret_short_id: string; replaced: boolean }>(
+      const res = ok<{ name: string; replaced: boolean }>(
         await apiPost(deps, "/cli/mcp/key", { name, key: value, ...(o.header ? { auth_header: o.header } : {}), ...(o.scheme ? { auth_scheme: o.scheme === "none" ? "" : o.scheme } : {}), ...(await readWhere(deps, o)) }),
       );
-      emit(o.json, res, () => `${fmt.success(res.replaced ? "replaced" : "stored")} the key for ${res.name} in the Vault as ${fmt.id(res.key_secret_short_id)} (Ask first: no agent reads it)`);
+      emit(o.json, res, () => `${fmt.success("stored")} the key for ${res.name} in the Vault (it stays out of every agent's reach: a person replaces it later, in the app: ${webBaseUrl()}${MCP_SETTINGS_PATH})`);
     });
 
   mcp
     .command("refresh")
-    .description("Read the server's tool list again. New tools start off; tools you turned on stay on")
+    .description("Read the server's tool list again. New tools start off; a tool the server changed turns off")
     .argument("<name>", "Server name")
     .option(...TEAM_OPTION)
     .option(...PERSONAL_OPTION)
     .option(...JSON_OPTION)
     .action(async (name: string, o: Pick & { json?: boolean }) => {
-      const res = ok<{ name: string; total: number; added: string[]; removed: string[]; enabled: number }>(await apiPost(deps, "/cli/mcp/refresh", { name, ...(await readWhere(deps, o)) }, { timeoutMs: 120_000 }));
+      const res = ok<{ name: string; total: number; added: string[]; removed: string[]; changed: string[]; enabled: number; left_out?: number }>(await apiPost(deps, "/cli/mcp/refresh", { name, ...(await readWhere(deps, o)) }, { timeoutMs: 120_000 }));
       emit(o.json, res, () => {
         const lines = [`${fmt.success("read")} ${res.name}: ${res.total} tools, ${res.enabled} on`];
         if (res.added.length) lines.push(`new, off: ${res.added.join(", ")}`);
         if (res.removed.length) lines.push(`gone: ${res.removed.join(", ")}`);
+        if (res.left_out) lines.push(fmt.muted(`${res.left_out} ${res.left_out === 1 ? "tool" : "tools"} left out: unsafe text in their definition`));
+        if (res.changed.length) lines.push(`changed, now off: ${res.changed.join(", ")} (a person turns them on again after reading what changed)`);
         return lines.join("\n");
       });
     });
@@ -184,7 +195,7 @@ export function registerMcpCommand(program: Command, deps: PublishDeps, io: McpI
     const verb = on ? "enable" : "disable";
     const cmd = mcp
       .command(verb)
-      .description(on ? "Turn tools on. Each tool is your choice: name them" : "Turn tools off")
+      .description(on ? "Where a person turns tools on: the app, one tool at a time" : "Turn tools off")
       .argument("<name>", "Server name")
       .argument(on ? "<tool...>" : "[tool...]", "Tool names, as cast mcp tools lists them");
     if (!on) cmd.option("--all", "Turn every tool of the server off");
@@ -193,6 +204,8 @@ export function registerMcpCommand(program: Command, deps: PublishDeps, io: McpI
       .option(...PERSONAL_OPTION)
       .option(...JSON_OPTION)
       .action(async (name: string, tools: string[], o: Pick & { all?: boolean; json?: boolean }) => {
+        // An agent runs this with a token, and a token never widens what an agent may call: the person does it in the app.
+        if (on) fail(`Turning on ${tools.join(", ")} on ${name} is a person's call, made in the app: ${webBaseUrl()}${MCP_SETTINGS_PATH}`);
         const res = ok<{ changed: string[] }>(await apiPost(deps, "/cli/mcp/set-tools", { name, tools, enabled: on, ...(o.all ? { all: true } : {}), ...(await readWhere(deps, o)) }));
         emit(o.json, res, () => (res.changed.length ? `${fmt.success(on ? "on" : "off")}: ${res.changed.join(", ")}` : `Nothing changed: those tools were already ${on ? "on" : "off"}`));
       });
@@ -201,13 +214,13 @@ export function registerMcpCommand(program: Command, deps: PublishDeps, io: McpI
   mcp
     .command("rm")
     .alias("remove")
-    .description("Remove a server and its tool list (admins). Its key's Vault entry stays until a person deletes it on the Vault page")
+    .description("Remove a server with no key, and its tool list (admins). One that holds a key is removed by a person, in the app")
     .argument("<name>", "Server name")
     .option(...TEAM_OPTION)
     .option(...PERSONAL_OPTION)
     .option(...JSON_OPTION)
     .action(async (name: string, o: Pick & { json?: boolean }) => {
-      const res = ok<{ name: string; key_secret_short_id?: string }>(await apiPost(deps, "/cli/mcp/remove", { name, ...(await readWhere(deps, o)) }));
-      emit(o.json, res, () => `${fmt.success("removed")} ${res.name}${res.key_secret_short_id ? `\nIts key is still in the Vault as ${res.key_secret_short_id}: delete it there` : ""}`);
+      const res = ok<{ name: string }>(await apiPost(deps, "/cli/mcp/remove", { name, ...(await readWhere(deps, o)) }));
+      emit(o.json, res, () => `${fmt.success("removed")} ${res.name}`);
     });
 }
