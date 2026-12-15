@@ -223,7 +223,7 @@ describe("show's unread notes", () => {
 });
 
 describe("a teammate's create --owner", () => {
-  test("starts the owner's session with the short first turn: the brief says a teammate created it, which the prompt reads as ask first", async () => {
+  test("starts the owner's session with the short first turn: the brief says a teammate created it, judged like any other", async () => {
     const w = await world();
     await w.t.run((ctx: any) => ctx.db.patch(w.ada, { github_username: "ada" }));
     const res: any = await w.t.run((ctx: any) => doCreate(ctx, w.bea, { workspace: w.ws, title: "Hire a designer", owner: "@ada" }));
@@ -231,7 +231,7 @@ describe("a teammate's create --owner", () => {
     const p: any = await w.t.run((ctx: any) => ctx.db.query("priorities").filter((q: any) => q.eq(q.field("title"), "Hire a designer")).first());
     const brief = await w.briefOf(p.session_id);
     expect(brief).toContain("Why it was started: Bea created it for them, so it is theirs to take on or set aside.");
-    expect(brief).toContain("**If someone or something other than Ada started it** (the origin line says who)");
+    expect(brief).toContain("one the listener started from a call, or a teammate filed, gets the same judgment");
   });
 
   test("the teammate's typed line stays out of the owner's brief", async () => {
