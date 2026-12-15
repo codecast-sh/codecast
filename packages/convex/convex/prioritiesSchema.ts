@@ -172,6 +172,8 @@ export const priorityTables = {
     transcript_id: v.optional(v.id("transcripts")),
     /** A call listener's run: what of its reply was not written, and why (lib/priorityListener parseListenerOutput, applyListen). */
     dropped: v.optional(v.array(v.string())),
+    /** A call listener's ok run: the priorities it noted the call on and the ones it started, by short id (the /priorities live line). */
+    listened: v.optional(v.object({ noted: v.array(v.string()), started: v.array(v.string()) })),
   })
     .index("by_user_workspace_started", ["user_id", "workspace", "started_at"])
     // Whether the listener already ran on a call for a person (priorityListener reserveListen).
