@@ -77,6 +77,17 @@ export function floorWords(project: string, f: MemoryFloor): string {
   return `with every watcher stopped this machine could give a new one ${fmtGb(f.roomBytes ?? 0)} (${fmtGb(f.totalBytes)} total, ${fmtGb(f.availableBytes ?? 0)} available, ${fmtGb(f.heldBytes)} held by watchers, ${fmtGb(f.marginBytes)} kept free) and the ${project} typecheck needs ${fmtGb(f.needBytes)} (${BASIS[f.basis]})`;
 }
 
+/**
+ * A watcher memory killed (no-room), told with what the machine could give
+ * its project now beside what it needs, which counts the size it died at
+ * (Linux; elsewhere the watcher's own line, with the machine's size, stands).
+ */
+export function withRoomNow(failure: CheckFailure, root: string, project: string): CheckFailure {
+  if (failure.kind !== "no-room") return failure;
+  const floor = machineCapacity(root, project).floor;
+  return floor ? new CheckFailure(`${failure.message}; now ${floorWords(project, floor)}`, failure.kind, failure.detail) : failure;
+}
+
 export function neverFitsWords(project: string, f: MemoryFloor): string {
   return `this machine can never hold the ${project} typecheck: its ${fmtGb(f.totalBytes)} of memory leaves at most ${fmtGb(f.wholeBytes)} for one watcher once ${fmtGb(f.marginBytes)} is kept free, and ${project} needs ${fmtGb(f.needBytes)} (${BASIS[f.basis]}). Check it on a machine with at least ${fmtGb(machineFor(f.needBytes))} of memory`;
 }
@@ -576,7 +587,7 @@ export async function startWhenSlotFrees(
               const deadline = Date.now() + 30_000;
               const live = opts.isUp ?? (() => { const s = readWatchState(dir); return !!s && isPidAlive(s.pid); });
               while (Date.now() < deadline && !live()) await sleep(200);
-              if (!live()) throw watcherDeath(project, dir, "did not start", logFrom);
+              if (!live()) throw withRoomNow(watcherDeath(project, dir, "did not start", logFrom), root, project);
               return true;
             }
           } finally {

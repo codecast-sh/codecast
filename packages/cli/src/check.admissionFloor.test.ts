@@ -203,11 +203,11 @@ describe("the refusal is the machine's, never the change's", () => {
     expect(hint).toMatch(/^this machine could not check cli, so the change has no verdict here/);
     expect(route(exit)).toEqual(["unjudged"]);
     // The other no-verdict exits still read as they did.
-    expect(route(summarize([{ project: "cli", failure: new CheckFailure("x", "oom") }]).exit)).toEqual(["failed"]);
+    expect(route(summarize([{ project: "cli", failure: new CheckFailure("x", "died") }]).exit)).toEqual(["failed"]);
   });
 
   test("it decides the exit over other failures with no verdict", () => {
-    expect(summarize([noRoom, { project: "web", failure: new CheckFailure("x", "oom") }]).exit).toBe(2);
+    expect(summarize([noRoom, { project: "web", failure: new CheckFailure("x", "died") }]).exit).toBe(2);
     expect(summarize([noRoom, { project: "web", failure: new CheckFailure("x", "busy") }]).exit).toBe(2);
   });
 
