@@ -338,7 +338,7 @@ import { keepsArrangementToItself, withoutSharedArrangement } from "./agentTabAr
 import { healTabPaths, isNonTabRoute, shellTabPath } from "../lib/tabRoutes";
 import { tabSafePath, tabSafeTitle } from "../lib/tabSafePath";
 import {
-  countLeaves, followSessionPane,
+  countLeaves, followSessionPane, openInFocusedSessionPane,
   findLeaf as findStageLeaf,
   insertLeaf as insertStageLeaf,
   seedLeafId as stageSeedLeafId,
@@ -956,9 +956,10 @@ export type InboxSession = ToolBlockerRow & {
   // the shared classifier's structural-dormancy input (placeProjectableRow),
   // read off the row instead of agent_tasks. Absent reads as "none".
   armed_trigger_kind?: string | null;
-  // Denormalized server-seen wake ("none" | "run" | "blocker" | "wait"): a
+  // Denormalized server-seen wake ("none" | "run" | "blocker" | "worker" | "wait"): a
   // live workflow run the session spawned, an open task blocker on the task it
-  // holds, or only waits (on that task, or set elsewhere). A verified wake in
+  // holds, a fleet worker it launched that has not ended, or only waits (on
+  // that task, or set elsewhere). A verified wake in
   // placeProjectableRow (rowParkedWakeLive). Absent reads as "none".
   parked_wake_kind?: string | null;
   waiting_on?: WaitingOn | null; // What the dormant pin waits on (`cast state --on`, contracts/waitingOn).
@@ -7168,7 +7169,9 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   setComposerPrefill: (req: { convId: string; fill: string; add: string } | null) => void;
   setViewingDismissedId: (id: string | null) => void;
   getCurrentSession: () => InboxSession | null;
-  injectSession: (session: InboxSession) => void;
+  /** Seed a row and show it, as navigateToSession does. `inPlace`: a session
+   *  opened from inside the focused session pane (its fork) takes that pane. */
+  injectSession: (session: InboxSession, opts?: { inPlace?: boolean }) => void;
   seedSession: (session: InboxSession) => void;
   preloadForkSessions: (forks: ForkChild[], forkedFrom?: string) => void;
   updateSessionProject: (id: string, projectPath: string) => void;
@@ -9341,6 +9344,14 @@ function rekeyId(draft: any, oldId: string, newId: string) {
   // create instead of an in-pane click.
   for (const t of draft.tabs) {
     if (t.sessionId === oldId) t.sessionId = newId;
+    // A split pane drawing the stub (a fork opened in the pane it was made
+    // in) follows it too, or it is left on an id no row answers.
+    if (t.layout) {
+      for (const leaf of stageLeavesOf(t.layout)) {
+        if (leaf.path === `/inbox?s=${oldId}`) t.layout = setStageLeafPath(t.layout, leaf.id, `/inbox?s=${newId}`);
+        else if (leaf.path === `/conversation/${oldId}`) t.layout = setStageLeafPath(t.layout, leaf.id, `/conversation/${newId}`);
+      }
+    }
     if (t.path === `/inbox?s=${oldId}`) t.path = `/inbox?s=${newId}`;
     else if (t.path === `/conversation/${oldId}`) t.path = `/conversation/${newId}`;
     // A newly created channel is navigated to by its stub id, because the rail
@@ -13970,7 +13981,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     return sessions[currentSessionId] ?? null;
   },
 
-  injectSession: action(function (this: Draft, session: InboxSession) {
+  injectSession: action(function (this: Draft, session: InboxSession, opts?: { inPlace?: boolean }) {
     // Dismiss/stash are absolute — never altered by viewing. If the injected
     // session arrived hidden, surface it through viewingDismissedId so the user
     // can read it without resurrecting it into the active inbox.
@@ -13981,6 +13992,12 @@ const inboxStoreConfig = (set: any, get: any) => ({
       declareViewNav("gesture");
       commitCurrentSession(this, session._id);
     }
+    // A focused session pane draws its own session, not the current one, so
+    // it follows here as it does in navigateToSession; else the view moves
+    // where nothing shows it.
+    this.tabs = opts?.inPlace
+      ? openInFocusedSessionPane(this.tabs, this.activeTabId, session._id)
+      : followSessionPane(this.tabs, this.activeTabId, session._id, true);
   }),
 
   // Put one fetched row in the store without moving the view: a pane showing a
