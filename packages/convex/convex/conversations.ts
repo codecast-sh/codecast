@@ -23,7 +23,7 @@ import { cloudPlacementFor,
 } from "@codecast/shared/contracts";
 import { enqueueCloudSpawn } from "./cloudPlacement";
 import { SHARE_HIDDEN_CONVERSATION_FIELDS } from "./lib/shareHiddenFields";
-import { claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, requireClaudeProfileRestart } from "./sessionLaunch";
+import { claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, claudeProfileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";
 import { isConversationSafetyBlocked, safetyBlockPatch } from "./conversationSafety";
 import { onFreshApiErrorPark } from "./accountSwitch";
 import { callerFirst, findConversationBySessionReference, resolveConversationRefRanked, findConversationByAnyRefWhere, findConversationByAnyRef, otherShortIdMatches, distinctShortRef, withDistinctShortIds } from "./conversationSessionLookup";
@@ -12987,6 +12987,9 @@ export const reconfigureSession = mutation({
     // through this mutation with the latest values before its first message.
     stable_mode: v.optional(v.string()),
     stable_exclude: v.optional(v.array(v.string())),
+    // The new-session picker's Claude provider profile (null = the default
+    // account). With one, `model` is the profile's own model id.
+    claude_profile: v.optional(v.union(v.string(), v.null())),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -13043,10 +13046,13 @@ export const reconfigureSession = mutation({
     }
     const reconfAgent = args.agent_type || conv.agent_type || "claude_code";
     const launchCfg = AGENT_MODEL_CONFIG[modelAgentKey(reconfAgent)];
-    const launchModelOpt = args.model ? findModelOption(reconfAgent, args.model) : undefined;
-    if (args.model !== undefined) {
+    // A profile pick (or leaving one) carries its own model: the provider's id, checked against the machine below.
+    const profilePick = claudeProfileReconfigure(reconfAgent, args);
+    Object.assign(patch, profilePick?.patch);
+    const launchModelOpt = args.model && !profilePick?.providerModel ? findModelOption(reconfAgent, args.model) : undefined;
+    if (args.model !== undefined && !profilePick?.providerModel) {
       if (!launchModelOpt) throw new Error(`Unknown model: ${args.model}`);
-      Object.assign(patch, claudeProfileModelPatch(conv, reconfAgent, args.model));
+      Object.assign(patch, claudeProfileModelPatch(profilePick ? {} : conv, reconfAgent, args.model));
       patch.model = launchModelOpt.cliAlias
         ? (modelAgentKey(reconfAgent) === "claude" ? `claude-${launchModelOpt.key}` : launchModelOpt.key)
         : undefined;

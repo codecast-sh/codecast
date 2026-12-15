@@ -280,6 +280,24 @@ export function claudeProfileModelPatch(
   return {};
 }
 
+/**
+ * reconfigureSession's `claude_profile`: the row fields a profile pick (or
+ * `null`, back to the default account) changes, and whether the call's `model`
+ * is then the provider's id rather than a catalog key. Null when the call
+ * names no profile. Whether the machine has the profile and the model is
+ * checked by requireClaudeProfileRestart once the row is patched.
+ */
+export function claudeProfileReconfigure(
+  agentType: string,
+  args: { claude_profile?: string | null; model?: string },
+): { patch: { claude_profile: string | undefined; claude_profile_model: string | undefined; model: string | undefined }; providerModel: boolean } | null {
+  if (args.claude_profile === undefined) return null;
+  if (args.claude_profile === null) return { patch: { claude_profile: undefined, claude_profile_model: undefined, model: undefined }, providerModel: false };
+  if (modelAgentKey(agentType) !== "claude") throw new Error(CLAUDE_PROFILE_NOT_CLAUDE);
+  const model = args.model && args.model !== "default" ? args.model : undefined;
+  return { patch: { claude_profile: args.claude_profile, claude_profile_model: model, model }, providerModel: true };
+}
+
 /** Where a fork that keeps its source's profile runs: the source's own machine,
  *  refused before any row exists when it can't start it. Undefined for every
  *  other fork, which is routed as usual. */

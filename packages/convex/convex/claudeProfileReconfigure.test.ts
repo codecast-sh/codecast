@@ -1,0 +1,86 @@
+// The new-session picker's choice on a blank session whose row already exists:
+// reconfigureSession takes the Claude provider profile and the profile's own
+// model id, or null to go back to the default account.
+
+import { describe, expect, test } from "bun:test";
+import { convexTest } from "convex-test";
+import schema from "./schema";
+import { api } from "./_generated/api";
+import { allModules } from "./testModules.testkit";
+
+const PATH = "/Users/me/app";
+const PROFILES = [{ id: "claude-go", models: [{ id: "glm-5.4", aliases: [] }, { id: "kimi-k3.1-pro", name: "Kimi K3.1 Pro", aliases: ["opus" as const] }] }];
+
+async function setup() {
+  const t = convexTest(schema, allModules);
+  const user = await t.run(async (ctx) => {
+    const now = Date.now();
+    const user = await ctx.db.insert("users", { name: "U" });
+    for (const [device_id, claude_profiles] of [
+      ["laptop", { hash: "a", collected_at: 1, can_launch: true, profiles: PROFILES }],
+      ["desktop", undefined],
+    ] as const) {
+      await ctx.db.insert("devices", {
+        user_id: user, device_id, label: device_id, platform: "darwin", last_seen: now,
+        local_project_roots: [PATH], ...(claude_profiles ? { claude_profiles: claude_profiles as any } : {}),
+      });
+    }
+    return user;
+  });
+  const authed = t.withIdentity({ subject: `${user}|session` });
+  const convId = await authed.mutation(api.dispatch.dispatch, {
+    action: "createSession",
+    args: [{ session_id: "stub-1", agent_type: "claude_code", project_path: PATH, git_root: PATH, target_device_id: "laptop", model: "opus" }],
+  }) as any;
+  const row = () => t.run(async (ctx) => (await ctx.db.query("conversations").first())!);
+  const reconfigure = (args: Record<string, unknown>) => authed.mutation(api.conversations.reconfigureSession, { conversation_id: (convId?.conversation_id ?? convId) as any, ...args } as any);
+  const lastStart = () => t.run(async (ctx) => {
+    const starts = (await ctx.db.query("daemon_commands").collect()).filter((c) => c.command === "start_session");
+    const last = starts[starts.length - 1];
+    return last && { device: last.target_device_id, args: JSON.parse(last.args!) };
+  });
+  return { reconfigure, row, lastStart };
+}
+
+describe("reconfigureSession with a Claude provider profile", () => {
+  test("a profile and its model id are stored and sent to the machine that reported them", async () => {
+    const { reconfigure, row, lastStart } = await setup();
+    await reconfigure({ claude_profile: "claude-go", model: "kimi-k3.1-pro", target_device_id: "laptop" });
+    expect(await row()).toMatchObject({ claude_profile: "claude-go", claude_profile_model: "kimi-k3.1-pro", model: "kimi-k3.1-pro" });
+    const start = await lastStart();
+    expect(start.device).toBe("laptop");
+    expect(start.args.claude_profile).toBe("claude-go");
+  });
+
+  test("a profile with no model leaves the profile's own default", async () => {
+    const { reconfigure, row } = await setup();
+    await reconfigure({ claude_profile: "claude-go", model: "default", target_device_id: "laptop" });
+    const r = await row();
+    expect(r.claude_profile).toBe("claude-go");
+    expect(r.claude_profile_model).toBeUndefined();
+  });
+
+  test("null goes back to the default account and a catalog model", async () => {
+    const { reconfigure, row } = await setup();
+    await reconfigure({ claude_profile: "claude-go", model: "glm-5.4", target_device_id: "laptop" });
+    await reconfigure({ claude_profile: null, model: "sonnet", target_device_id: "laptop" });
+    const r = await row();
+    expect(r.claude_profile).toBeUndefined();
+    expect(r.claude_profile_model).toBeUndefined();
+    expect(r.model).toBe("claude-sonnet");
+  });
+
+  test("a model the profile does not list, or a machine without the profile, is refused and nothing is written", async () => {
+    const { reconfigure, row } = await setup();
+    const before = await row();
+    await expect(reconfigure({ claude_profile: "claude-go", model: "gpt-9", target_device_id: "laptop" })).rejects.toThrow("has no");
+    await expect(reconfigure({ claude_profile: "claude-go", model: "glm-5.4", target_device_id: "desktop" })).rejects.toThrow("no Claude provider profile");
+    await expect(reconfigure({ claude_profile: "nope", target_device_id: "laptop" })).rejects.toThrow("no Claude provider profile");
+    expect(await row()).toEqual(before);
+  });
+
+  test("a profile on another agent is refused", async () => {
+    const { reconfigure } = await setup();
+    await expect(reconfigure({ agent_type: "codex", claude_profile: "claude-go", target_device_id: "laptop" })).rejects.toThrow("only applies to Claude Code");
+  });
+});
