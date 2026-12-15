@@ -115,7 +115,7 @@ import { pinCapExceeded, PIN_CAP_ERROR } from "./inboxProjection";
 import { dismissGuestSuggestionFor, sendGuestSuggestionFor, writeGuestSuggestions } from "./guestSuggestions";
 import { proposeAnswerFor, proposePermissionFor, sendMineNowFor, withdrawTeamSuggestionFor } from "./teamSuggestions";
 import { acknowledgeIfReadable, markUnreadIfReadable } from "./sessionReads";
-import { MILESTONE_VERBS, answerPresence, charterWire, deepMergeField, isServerId, linkConversationToObject, linkStartedSession, liveSecretWrite, opsRowId, startWorkspace, type HandlerCtx } from "./dispatchHelpers";
+import { PRIORITY_CONTROL_VERBS, answerPresence, charterWire, deepMergeField, isServerId, linkConversationToObject, linkStartedSession, liveSecretWrite, opsRowId, startWorkspace, type HandlerCtx } from "./dispatchHelpers";
 import { assertMayBind, handIsPrivate, handThreadToSession, handableThread } from "./chatHandoff";
 import { DISPATCHABLE_CONVERSATION_FIELDS, CLOUD_SESSION_SOURCES, type CloudSessionSource } from "@codecast/shared/contracts";
 import { claimProjectDefaultSession, readableProject } from "./sessionProjects";
@@ -1835,26 +1835,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     await setWeeklyCardEnabledFor(ctx, userId, enabled === true);
   },
 
-  // A person's controls over their priorities (priorities.ts; web store/prioritiesSlice).
-  // The API's own mutations, so the owner, feature and step checks are theirs.
-  movePriority: async (ctx, _userId, [shortId, to]: [string, number | "up" | "down"]) =>
-    to === "up" ? ctx.runMutation!((api as any).priorities.moveUp, { short_id: shortId })
-      : to === "down" ? ctx.runMutation!((api as any).priorities.moveDown, { short_id: shortId })
-        : ctx.runMutation!((api as any).priorities.moveTo, { short_id: shortId, to }),
-  ...MILESTONE_VERBS,
-  setPriorityAside: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.setAside, { short_id: shortId }),
-  restorePriority: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.restore, { short_id: shortId }),
-  closePriority: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.close, { short_id: shortId }),
-  snoozePriority: async (ctx, _userId, [shortId, until]: [string, number | null]) => ctx.runMutation!((api as any).priorities.snooze, { short_id: shortId, until }),
-  archivePriority: async (ctx, _userId, [shortId, archived]: [string, boolean]) => ctx.runMutation!((api as any).priorities.archive, { short_id: shortId, archived }),
-  setPriorityPrivate: async (ctx, _userId, [shortId, on]: [string, boolean]) => ctx.runMutation!((api as any).priorities.setPrivate, { short_id: shortId, private: on }),
-  renamePriorityTitle: async (ctx, _userId, [shortId, title]: [string, string]) =>
-    ctx.runMutation!((api as any).priorities.renameTitle, { short_id: shortId, title }),
-  markPriorityDone: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.markDone, { short_id: shortId }),
-  // The undo of the person's own done (web lib/priorityWrites records it, on web and the phone): the state the press replaced comes back.
-  undoPriorityDone: async (ctx, _userId, [shortId, prior]: [string, Record<string, unknown>]) =>
-    ctx.runMutation!((api as any).priorities.undoDone, { short_id: shortId, prior }),
-  mergePriority: async (ctx, _userId, [shortId, into]: [string, string]) => ctx.runMutation!((api as any).priorities.merge, { short_id: shortId, into }),
+  // A person's controls over their priorities (dispatchHelpers PRIORITY_CONTROL_VERBS).
+  ...PRIORITY_CONTROL_VERBS,
   // The second argument is the priority the web painted the session off; the mutation reads the session's own. The
   // fourth, a milestone key, is ignored: a running tab still sends it (pl-1199 follow-up: drop it once none does).
   movePrioritySession: async (ctx, _userId, [session, _from, shortId]: [string, string, string, string | null]) =>

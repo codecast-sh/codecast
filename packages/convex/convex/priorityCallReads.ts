@@ -1,12 +1,13 @@
 // Which calls the priority pass and the priority listener read for a person,
 // and a call's lines with which are that person's own. Split from
-// priorityPassInputs so both readers share one rule.
+// priorityPassInputs so both readers share these rules.
 
 import type { Doc, Id } from "./_generated/dataModel";
 import type { SessionVisibility } from "./lib/prioritySessionVisibility";
 import { canReadCall } from "./transcripts";
 import { isRestricted } from "./chatAccess";
 import { parseRoomKey } from "@codecast/shared/contracts";
+import { inRollout } from "./lib/prioritySessionGate";
 
 /** The lines of one call read for what the person said on it (an hour's call holds about a thousand). */
 const CALL_SEGMENTS_READ = 3_000;
@@ -17,7 +18,7 @@ const CALL_SEGMENTS_READ = 3_000;
  * for a team-visible session, and a recording or meeting bot's call only once
  * its creator shared it with the team.
  */
-async function teamWideCall(ctx: { db: any }, vis: SessionVisibility, t: Doc<"transcripts">): Promise<boolean> {
+export async function teamWideCall(ctx: { db: any }, vis: SessionVisibility, t: Doc<"transcripts">): Promise<boolean> {
   if (t.private) return false;
   const room = parseRoomKey(t.room_key);
   if (!room) return false;
@@ -48,9 +49,24 @@ export async function callSegments(ctx: { db: any }, t: Doc<"transcripts">, me: 
   return { segments, isMine: (s) => (voiceOf.get(s.speaker_id) ?? s.speaker_id) === me };
 }
 
-/** Whether the pass (and the listener) reads a call for the person: they were in it (spoke, were filmed, or ran the scribe), the whole team may read it, and so may they. */
-export async function passReadsCall(ctx: { db: any }, vis: SessionVisibility, userId: Id<"users">, t: Doc<"transcripts">): Promise<boolean> {
+/** Whether the person was in a call: spoke, were filmed, or ran the scribe. */
+function joinedCall(t: Doc<"transcripts">, userId: Id<"users">): boolean {
   const me = String(userId);
-  const joined = (t.participants ?? []).some((p) => String(p.id) === me) || (t.recorded_people ?? []).some((id) => String(id) === me) || String(t.started_by) === me;
-  return joined && (await teamWideCall(ctx, vis, t)) && (await canReadCall(ctx, userId, t));
+  return (t.participants ?? []).some((p) => String(p.id) === me) || (t.recorded_people ?? []).some((id) => String(id) === me) || String(t.started_by) === me;
+}
+
+/** Whether the pass reads a call for the person: they were in it, the whole team may read it, and so may they. */
+export async function passReadsCall(ctx: { db: any }, vis: SessionVisibility, userId: Id<"users">, t: Doc<"transcripts">): Promise<boolean> {
+  return joinedCall(t, userId) && (await teamWideCall(ctx, vis, t)) && (await canReadCall(ctx, userId, t));
+}
+
+/**
+ * Whether the call listener reads a call for the person. In the priority-sessions rollout in the call's team: any call
+ * they were in and may read, a DM call or a private huddle included, since what it starts from a call the team cannot
+ * read is private (priorityListener applyListen) and its notes reach only a priority's session, which is its owner's.
+ * Anyone else: the pass's rule (passReadsCall).
+ */
+export async function listenerReadsCall(ctx: { db: any }, vis: SessionVisibility, userId: Id<"users">, t: Doc<"transcripts">): Promise<boolean> {
+  if (!t.team_id || !(await inRollout(ctx, userId, `team:${t.team_id}`))) return passReadsCall(ctx, vis, userId, t);
+  return joinedCall(t, userId) && (await canReadCall(ctx, userId, t));
 }
