@@ -168,8 +168,10 @@ function pidAlive(pid: number): boolean {
 /** Which file sits at `socketPath` now, `null` when none does. */
 function socketIdentity(socketPath: string): string | null {
   try {
-    const st = fs.statSync(socketPath);
-    return `${st.dev}:${st.ino}`;
+    // Linux hands a freed inode number straight to the next file, so a server
+    // that rebinds the path can get the same dev:ino; its mtime tells it apart.
+    const st = fs.statSync(socketPath, { bigint: true });
+    return `${st.dev}:${st.ino}:${st.mtimeNs}`;
   } catch {
     return null;
   }
