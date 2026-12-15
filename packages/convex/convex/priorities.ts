@@ -167,7 +167,7 @@ export const callLine = query({
     calls.sort((a, b) => (b.ended_at ?? b.started_at) - (a.ended_at ?? a.started_at));
     for (const t of calls) {
       if (t.summary_status !== "pending" && !(t.summary_status === "done" && (t.summary?.trim() || t.action_items?.length))) continue;
-      const listener = await listenerReads(ctx, vis, viewer, t);
+      const listener = await listenerReads(ctx, viewer, t);
       if (listener === "skips") continue;
       if (listener === "off" && !((await passOn(ctx, viewer, `team:${t.team_id}`)) && (await passReadsCall(ctx, vis, viewer, t)))) continue;
       const run = listener === "reads" ? await listenerRun(ctx, viewer, t._id) : null;

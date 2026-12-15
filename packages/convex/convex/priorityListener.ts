@@ -21,7 +21,7 @@ import { runModelCall } from "./modelCalls";
 import { activeGroup, openGroup } from "./lib/priorityGroup";
 import { inRollout } from "./lib/prioritySessionGate";
 import { passOn } from "./lib/priorityPassSchedule";
-import { sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
+import type { SessionVisibility } from "./lib/prioritySessionVisibility";
 import { lineSpeakerNames } from "./lib/callSpeakers";
 import { dropDeclined, type CardDraft } from "./lib/priorityCardPass";
 import {
@@ -30,11 +30,12 @@ import {
   type ListenerInput, type ListenerOutput,
 } from "./lib/priorityListener";
 import { RESERVATION_TTL_MS, cursorFor, cursorState } from "./priorityPassInputs";
-import { callSegments, passReadsCall } from "./priorityCallReads";
+import { callSegments, listenerReadsCall, passReadsCall } from "./priorityCallReads";
 import { PASS_TIMEOUT_MS, PRIORITY_PASS_DAILY_USD, callScope, runsOfDay } from "./priorityPassRun";
 import { declinedMergesFor, openCards, postPriorityCard } from "./priorityCardPost";
 import { tellPriority } from "./prioritySessions";
 import { doCreate } from "./priorityCreate";
+import { fromCallWorkspace } from "./callReads";
 import { doMove } from "./priorityWrite";
 
 // Codegen catches up on the next push.
@@ -56,13 +57,13 @@ type ListenGate =
 /**
  * The listener's rule for one person and one call: "off" when it is not on
  * for them in the call's team (not in the rollout there, or not a member, or
- * an agent account), else whether it reads the call (passReadsCall). The one
+ * an agent account), else whether it reads the call (listenerReadsCall). The one
  * rule listenInputs and callWait share.
  */
-export async function listenerReads(ctx: { db: any }, vis: SessionVisibility, userId: Id<"users">, t: Doc<"transcripts">): Promise<"off" | "reads" | "skips"> {
+export async function listenerReads(ctx: { db: any }, userId: Id<"users">, t: Doc<"transcripts">): Promise<"off" | "reads" | "skips"> {
   const workspace = `team:${t.team_id}`;
   if (!(await inRollout(ctx, userId, workspace)) || !(await passOn(ctx, userId, workspace))) return "off";
-  return (await passReadsCall(ctx, vis, userId, t)) ? "reads" : "skips";
+  return (await listenerReadsCall(ctx, userId, t)) ? "reads" : "skips";
 }
 
 /** A listener run that has not shown up this long after the call's summary landed is not coming: the job failed or skipped. */
@@ -88,7 +89,7 @@ export async function callWait(ctx: { db: any }, vis: SessionVisibility, userId:
   if (t.summary_status !== "pending" && t.summary_status !== "done") return null;
   const landed = landedWithContent(t);
   if (t.summary_status === "done" && landed === null) return null;
-  const listener = await listenerReads(ctx, vis, userId, t);
+  const listener = await listenerReads(ctx, userId, t);
   if (listener === "skips") return null;
   if (listener === "reads") {
     // Its run settles it for good: the listener runs once per call and person, however often the summary lands again.
@@ -120,7 +121,7 @@ export const listenInputs = internalQuery({
     const t: Doc<"transcripts"> | null = await ctx.db.get(args.transcript_id);
     if (!t?.team_id) return { on: false, reason: "no such team call" };
     const workspace = `team:${t.team_id}`;
-    const gate = await listenerReads(ctx, sessionVisibility(ctx), args.user_id, t);
+    const gate = await listenerReads(ctx, args.user_id, t);
     if (gate === "off") return { on: false, reason: "the listener is not on for this person here" };
     if (gate === "skips") return { on: false, reason: "the call is not one the listener reads for this person" };
     const me = String(args.user_id);
@@ -230,8 +231,10 @@ export const applyListen = internalMutation({
     }
 
     const started = new Map<string, string>();
+    // A priority pulled from one person's own huddle is theirs (fromCallWorkspace), as a typed create from it is.
+    const startIn = (await fromCallWorkspace(ctx, user_id, input.call.id)) === "personal" ? `user:${user_id}` : workspace;
     for (const s of output.start) {
-      const res = await doCreate(ctx, user_id, { workspace, title: s.title, from_call: input.call.id, passages: `${header}\n\n${passagesOf(s.lines, input)}` });
+      const res = await doCreate(ctx, user_id, { workspace: startIn, title: s.title, from_call: input.call.id, passages: `${header}\n\n${passagesOf(s.lines, input)}` });
       if ("error" in res) { dropped.push(`start "${s.title}": ${res.error}`); continue; }
       started.set(s.title.toLowerCase(), res.short_id);
       counts.created++;
