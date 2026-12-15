@@ -4,10 +4,12 @@
 // with "No goal agreed yet" while none is written; opening the priority's screen,
 // which holds the goal whole. It never draws the session's state: the session
 // shows among the work while it needs you (web lib/priorityList workModel).
-// And the priority screen's Goal section and Open session. Every press opens
-// a native screen.
+// And the priority screen's Goal section, Open session and Discuss with
+// orchestrator. Every press opens a native screen.
 import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { useRouter } from 'expo-router';
+import Feather from '@expo/vector-icons/Feather';
+import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { Text as RNText } from '@/components/Themed';
 import { themedStyles, useTheme } from '@/constants/Theme';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
@@ -77,6 +79,32 @@ export function OpenSessionButton({ session }: { session?: PrioritySessionLine }
     <TouchableOpacity style={styles.button} onPress={() => router.push(route as never)} accessibilityRole="button" testID="priority-open-session">
       <SessionStatusMark status={session.mark} size={12} />
       <RNText style={[styles.buttonText, { color: Theme.text }]}>Open session</RNText>
+    </TouchableOpacity>
+  );
+}
+
+/**
+ * The priority screen's Discuss with orchestrator (web PriorityGoalLine's
+ * hover action): its own session's screen with the composer started on the
+ * goal, or on agreeing one, after whatever draft it already held. Nothing is
+ * sent. Nothing when no session runs it for the reader.
+ */
+export function DiscussButton({ session, goal }: { session?: PrioritySessionLine; goal: boolean }) {
+  const Theme = useTheme();
+  const router = useRouter();
+  const route = session ? prioritySessionRoute(session) : null;
+  if (!session || !route) return null;
+  const discuss = () => {
+    const store = useInboxStore.getState();
+    const held = store.getDraft(session.id)?.draft_message?.trim();
+    const start = goal ? 'About the goal: ' : "Let's agree on a goal: ";
+    store.setDraft(session.id, { ...store.getDraft(session.id), draft_message: held ? `${held}\n\n${start}` : start });
+    router.push(route as never);
+  };
+  return (
+    <TouchableOpacity style={styles.button} onPress={discuss} accessibilityRole="button" testID="priority-discuss">
+      <Feather name="message-square" size={13} color={Theme.textMuted} />
+      <RNText style={[styles.buttonText, { color: Theme.text }]}>Discuss with orchestrator</RNText>
     </TouchableOpacity>
   );
 }
