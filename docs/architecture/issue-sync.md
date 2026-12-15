@@ -468,9 +468,19 @@ base URL and optional extra request headers.
   resolves to must be public. It runs when the connection is saved and again
   on every request (`endpointRequest`), since DNS can change. A redirect is an
   error and is never followed, to another host or the same one.
-- **The seam.** `PrivateHostPolicy` is the one place a deployment could admit
-  named private hosts or ranges. Nothing implements it: the default refuses
-  everything private, and nothing in the app can widen that.
+- **The operator's allowlist** (`lib/privateHostAllowlist.ts`).
+  `ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS` is a deployment variable of hostnames,
+  addresses and CIDRs (IPv4 or IPv6). Unset is the default and means the full
+  refusal above. It reaches the guard through `PrivateHostPolicy`, is read in
+  that one module, and no user, team or connection setting can widen it. A
+  listed hostname is allowed by name with no lookup (an internal name has no
+  public DNS answer). A listed address or CIDR allows a literal host inside it
+  and a name whose every resolved address is inside a listed range, so a public
+  name that resolves to a private address is still refused unless its address
+  or name is listed. It is judged at save and on every request, https only and
+  no redirects still hold for an allowed host, an entry that is not valid or is
+  a /0 is ignored, and the entries in force are logged as a warning when the
+  guard first reads the variable in a process.
 - **Default endpoints are untouched.** A connection without an endpoint calls
   its provider's own host exactly as before, with a plain `fetch`.
 

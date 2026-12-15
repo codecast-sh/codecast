@@ -661,6 +661,7 @@ Each is off until its variables are set on the Convex deployment (`npx convex en
 | Calls (huddles, transcripts) | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` |
 | Slack | `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `SLACK_SIGNING_SECRET` (`SLACK_REDIRECT_BASE` defaults to `CONVEX_SITE_URL`) |
 | Linear | `LINEAR_OAUTH_CLIENT_ID`, `LINEAR_OAUTH_CLIENT_SECRET`, `LINEAR_WEBHOOK_SECRET` |
+| Issue trackers on a private network | `ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS` (unset by default: full refusal, see below) |
 | Gmail and other Google connectors | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` |
 | Token-based connections (stored API tokens) | `CONNECTION_SECRETS_KEY` (rotating it orphans every stored token) |
 | iOS push notifications | `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_AUTH_KEY`, `APNS_ENV` |
@@ -678,6 +679,22 @@ A bucket is optional. Images and the other files codecast stores live in Convex 
 2. Codecast requests the scopes `read`, `write`, `comments:create` and `app:assignable`, and installs as the app (`actor=app`). `app:assignable` lets people delegate an issue to the Codecast app. A workspace connected before it was requested gets it by reconnecting Linear in Codecast.
 3. Enable webhooks on the application with URL `https://convex.yourdomain.com/api/webhooks/linear` and resource types Issue and Comment.
 4. Set the application's client id and secret as `LINEAR_OAUTH_CLIENT_ID` and `LINEAR_OAUTH_CLIENT_SECRET`, and its webhook signing secret as `LINEAR_WEBHOOK_SECRET`.
+
+### Issue trackers on a private network
+
+A self-hosted issue tracker is reached at an address its owner typed into a connection. Your backend makes those requests, so it refuses to call anything on a private network: the address must be https, and neither it nor any address its name resolves to may be loopback, private, link-local (including the cloud metadata address), carrier-grade NAT or unique-local, in IPv4 or IPv6. The check runs when the connection is saved and again on every request, and a redirect is never followed.
+
+If your tracker sits on the same LAN or tailnet as your backend, list it in `ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS`, a comma separated list of hostnames, IP addresses and CIDR ranges:
+
+```bash
+npx convex env set ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS "kaneo.lan,10.20.0.0/16,fd12:3456:789a::/48"
+```
+
+- **Default: unset.** Nothing private is allowed, which is the full refusal described above. codecast.sh runs it unset. Only someone who can set the backend's environment can change it. No user or team setting can widen it.
+- **A hostname** is allowed by name, without a lookup, so use it for a name only your own DNS answers (`kaneo.lan`, a tailnet name). It must match exactly, so `sub.kaneo.lan` needs its own entry.
+- **An address or CIDR** allows a literal address inside it, and a name whose resolved addresses are all inside a listed range. The lookup uses public DNS, so a name only your own DNS answers needs the hostname entry instead. A public name that resolves to a private address is still refused unless its address or its name is listed.
+- **Still enforced for a listed host:** https only, no redirects, and the check on every request.
+- An entry that is not a hostname, address or CIDR is ignored, and so is `/0`, which would allow every address. The backend logs a warning naming the entries it applies and the ones it ignored. It logs it the first time the guard runs in a process, because Convex has no startup hook, so look for `ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS` in the function logs after a connection is saved.
 
 ### Embeddings (grouping findings)
 
@@ -722,6 +739,7 @@ Without it, findings are grouped by word overlap.
 | `GITHUB_APP_CLIENT_ID` | For PR integration | Verifies who completes an install |
 | `GITHUB_APP_CLIENT_SECRET` | For PR integration | Verifies who completes an install |
 | `GITHUB_WEBHOOK_SECRET` | For repository webhooks | Verifies `/api/webhooks/github` deliveries |
+| `ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS` | No | Hostnames, IPs and CIDRs of private hosts a self-hosted issue tracker may be reached at, comma separated. Unset (default) refuses every loopback, private and link-local address |
 | `R2_REGION` | Optional | Signing region for the media, call recording and replay buckets (default `auto`, which R2 expects; AWS S3 and Garage need their own region) |
 
 The integrations in Step 8 add their own variables.

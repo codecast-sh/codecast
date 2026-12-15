@@ -138,14 +138,21 @@ describe("outboundUrlRefusal: the policy seam", () => {
     expect(asked).toEqual(["10.0.0.7", "10.0.0.8"]);
   });
 
-  test("a policy is consulted for a resolved address too, and only for what is refused", async () => {
+  test("a policy is asked about the name first, then about each resolved address the checks refused", async () => {
     const asked: string[] = [];
     const policy: PrivateHostPolicy = { allows: (host, address) => { asked.push(`${host}>${address ?? ""}`); return address === "10.0.0.7"; } };
     expect(await outboundUrlRefusal("https://tracker.example.com", { resolve: dns({ "tracker.example.com": ["10.0.0.7"] }), policy })).toBeNull();
     expect(await outboundUrlRefusal("https://tracker.example.com", { resolve: dns({ "tracker.example.com": ["10.0.0.7", "10.0.0.8"] }), policy })).not.toBeNull();
     asked.length = 0;
     expect(await outboundUrlRefusal("https://tracker.example.com", { resolve: dns({ "tracker.example.com": PUBLIC }), policy })).toBeNull();
-    expect(asked).toEqual([]);
+    expect(asked).toEqual(["tracker.example.com>"]);
+  });
+
+  test("a policy that lists a name lets it through without a lookup, since no public resolver answers for an internal name", async () => {
+    const policy: PrivateHostPolicy = { allows: (host, address) => host === "kaneo.lan" && address === undefined };
+    const never: Resolver = async () => { throw new Error("must not resolve"); };
+    expect(await outboundUrlRefusal("https://kaneo.lan", { resolve: never, policy })).toBeNull();
+    expect(await outboundUrlRefusal("https://other.lan", { resolve: dns({}), policy })).not.toBeNull();
   });
 });
 

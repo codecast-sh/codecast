@@ -34,6 +34,9 @@ const tables = () => ({
 });
 const dbCtx = (t: Record<string, any[]>) => ({ db: makeFakeDb(t) }) as any;
 
+// These tests mean the default: the operator's allowlist unset.
+beforeEach(() => { delete process.env.ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS; });
+
 describe("endpointSupported", () => {
   test("no provider takes a custom endpoint yet: Linear and GitHub are fixed, and the token providers have no adapter", () => {
     for (const provider of ["linear", "github", "sentry", "posthog", "app", "toString", "kaneo"]) {
@@ -62,6 +65,22 @@ describe("prepareEndpoint", () => {
     for (const base_url of ["https://127.0.0.1", "https://169.254.169.254/x", "https://[::ffff:10.0.0.1]", "https://postgres:5432", "https://evil.example.com", "https://gone.example.com", "http://tracker.example.com"]) {
       const res = await prepareEndpoint({ base_url }, KEY, { resolve });
       expect(res.ok, base_url).toBe(false);
+    }
+  });
+
+  test("the operator's allowlist applies at save: a listed private range is accepted, anything else still refused", async () => {
+    const realWarn = console.warn;
+    console.warn = () => {};
+    process.env.ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS = "10.50.0.0/16,kaneo.save-test.lan";
+    try {
+      expect((await prepareEndpoint({ base_url: "https://10.50.3.4/api" }, KEY, { resolve })).ok).toBe(true);
+      expect((await prepareEndpoint({ base_url: "https://kaneo.save-test.lan" }, KEY, { resolve })).ok).toBe(true);
+      expect((await prepareEndpoint({ base_url: "https://evil.example.com" }, KEY, { resolve })).ok).toBe(false);
+      expect((await prepareEndpoint({ base_url: "https://10.51.0.1" }, KEY, { resolve })).ok).toBe(false);
+      expect((await prepareEndpoint({ base_url: "http://10.50.3.4" }, KEY, { resolve })).ok).toBe(false);
+    } finally {
+      console.warn = realWarn;
+      delete process.env.ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS;
     }
   });
 

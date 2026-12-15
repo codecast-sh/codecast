@@ -8,34 +8,36 @@
 // error and is never followed, so a credential cannot be carried to a host
 // nobody named.
 //
+// By default nothing private is reachable. The one exception is the operator's
+// own: a deployment environment variable (lib/privateHostAllowlist), reached
+// from here and from nowhere else in the app, so no caller can forget it and no
+// setting can widen it. https only and the no redirect rule hold for an
+// allowed host too.
+//
 // The address classification is shared with every other server fetch
 // (@codecast/shared/contracts/internalHost, lib/guardedFetch); this module adds
 // what an issue tracker connection needs on top: https only, one error type
 // whose messages carry no URL path, query, header or credential, and one seam
-// (PrivateHostPolicy) through which a deployment could later admit named
-// private hosts. No policy ships: by default nothing private is allowed.
+// (PrivateHostPolicy) through which a deployment admits named private hosts.
 //
 // A leaf module with no Convex imports.
 
 import { dohResolver, internalHostRefusal, type FetchLike, type Resolver } from "./guardedFetch";
 import { internalAddressRefusal, isIpLiteral } from "@codecast/shared/contracts/internalHost";
+import { operatorPrivateHostPolicy } from "./privateHostAllowlist";
 
 /** A base URL longer than this is a paste accident, not an address. */
 const MAX_BASE_URL_CHARS = 512;
 const REQUEST_TIMEOUT_MS = 15_000;
 
 /**
- * The one place a deployment could admit a private host. Asked only about a
- * host or an address the checks above already refused: `address` is the
- * resolved address under judgement, absent for a host named by a literal.
- * Return true to let it through.
+ * The one place a deployment admits a private host. Asked about the host
+ * first (a name, or a literal address), and then about each resolved address
+ * the checks refused, with `address` set. Return true to let it through.
  */
 export interface PrivateHostPolicy {
   allows(host: string, address?: string): boolean;
 }
-
-/** The default: nothing private is reachable. */
-export const DENY_PRIVATE_HOSTS: PrivateHostPolicy = { allows: () => false };
 
 /** A request this guard refused or could not make. Its message is safe to store and show: it names a host at most. */
 export class OutboundUrlError extends Error {
@@ -83,7 +85,7 @@ function hostOf(url: URL): string {
  * resolves to. A name no resolver answered for is refused, not tried blind.
  */
 export async function outboundUrlRefusal(raw: string, opts: OutboundGuardOptions = {}): Promise<string | null> {
-  const policy = opts.policy ?? DENY_PRIVATE_HOSTS;
+  const policy = opts.policy ?? operatorPrivateHostPolicy();
   let url: URL;
   try {
     url = new URL(raw);
@@ -93,8 +95,11 @@ export async function outboundUrlRefusal(raw: string, opts: OutboundGuardOptions
   if (url.protocol !== "https:") return "only https is allowed";
   const host = hostOf(url);
 
+  // A listed name or a literal inside a listed range is the operator's word. An
+  // internal name cannot be resolved by the public resolvers used below anyway.
+  if (policy.allows(host)) return null;
   const literal = internalHostRefusal(url.href);
-  if (literal && !policy.allows(host)) return literal;
+  if (literal) return literal;
   if (isIpLiteral(host)) return null;
 
   const resolve = opts.resolve ?? dohResolver();
