@@ -14,3 +14,11 @@ export const PROFILE_FA_ICONS: Record<GenericProfileIcon, string> = {
 export function profileIconAgent(icon: ClaudeProfileIcon): 'claude_code' | 'opencode' | null {
   return icon === 'claude' ? 'claude_code' : icon === 'opencode' ? 'opencode' : null;
 }
+
+/** A name field's text and the name it last saved. A name changed elsewhere
+ *  (another device, a rejected save) replaces the text unless the person has
+ *  typed something since: the same rule as the web row. */
+export function resyncProfileName(state: { value: string; committed: string }, storedName: string): { value: string; committed: string } {
+  if (storedName !== state.committed && state.value === state.committed) return { value: storedName, committed: storedName };
+  return state;
+}

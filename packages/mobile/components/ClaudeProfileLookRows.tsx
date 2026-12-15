@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { resyncProfileName } from '@/lib/claudeProfileIcons';
 import { ScrollView, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { TextInput } from '@/components/Themed';
 import { themedStyles, useTheme } from '@/constants/Theme';
@@ -22,7 +23,13 @@ type ProfileRow = ReturnType<typeof claudeProfilesWithLooks>[number];
 function ProfileLookRow({ deviceId, p, stored }: { deviceId: string; p: ProfileRow; stored: { name?: string; icon?: string; color?: string } }) {
   const Theme = useTheme();
   const setLook = useInboxStore((s) => s.setClaudeProfileLook);
-  const [value, setValue] = useState(stored.name ?? '');
+  const storedName = stored.name ?? '';
+  const [text, setText] = useState({ value: storedName, committed: storedName });
+  // A rename elsewhere, or a save the server refused, replaces the text unless the person is mid-edit.
+  const synced = resyncProfileName(text, storedName);
+  if (synced !== text) setText(synced);
+  const value = synced.value;
+  const setValue = (v: string) => setText({ ...synced, value: v });
   const save = (change: { name?: string; icon?: string; color?: string }) => setLook(deviceId, p.id, change);
   return (
     <RNView style={styles.row}>
@@ -32,7 +39,7 @@ function ProfileLookRow({ deviceId, p, stored }: { deviceId: string; p: ProfileR
           accessibilityLabel={`Name of ${p.id}`}
           value={value}
           onChangeText={setValue}
-          onEndEditing={() => { const next = value.replace(/\s+/g, ' ').trim(); setValue(next); if (next !== (stored.name ?? '')) save({ name: next }); }}
+          onEndEditing={() => { const next = value.replace(/\s+/g, ' ').trim(); if (next === synced.committed) { setText({ ...synced, value: next }); return; } setText({ value: next, committed: next }); save({ name: next }); }}
           placeholder={p.id}
           placeholderTextColor={Theme.textMuted0}
           maxLength={CLAUDE_PROFILE_NAME_MAX}

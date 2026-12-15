@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { CLAUDE_PROFILE_ICONS } from '@codecast/shared/contracts/claudeProfileLook';
-import { PROFILE_FA_ICONS, profileIconAgent } from './claudeProfileIcons';
+import { PROFILE_FA_ICONS, profileIconAgent, resyncProfileName } from './claudeProfileIcons';
 // The glyph names the phone draws, checked against the font's own glyph map so a typo can't ship a blank icon.
 import glyphs from '@expo/vector-icons/build/vendor/react-native-vector-icons/glyphmaps/FontAwesome.json';
 
@@ -19,5 +19,25 @@ describe('claude profile icons on the phone', () => {
     expect(profileIconAgent('claude')).toBe('claude_code');
     expect(profileIconAgent('opencode')).toBe('opencode');
     expect(profileIconAgent('plug')).toBeNull();
+  });
+});
+
+describe('a profile name field', () => {
+  const state = (value: string, committed: string) => ({ value, committed });
+
+  test('follows a rename made elsewhere, until the person types', () => {
+    expect(resyncProfileName(state('Go', 'Go'), 'Go Pro')).toEqual(state('Go Pro', 'Go Pro'));
+    const typing = state('Go 2', 'Go');
+    expect(resyncProfileName(typing, 'Go Pro')).toBe(typing);
+  });
+
+  test('goes back to the stored name when a save was refused', () => {
+    // The person saved "New" (value and committed both "New") and the server kept "Old".
+    expect(resyncProfileName(state('New', 'New'), 'Old')).toEqual(state('Old', 'Old'));
+  });
+
+  test('leaves a settled field alone', () => {
+    const settled = state('Go', 'Go');
+    expect(resyncProfileName(settled, 'Go')).toBe(settled);
   });
 });
