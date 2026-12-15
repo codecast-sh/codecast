@@ -54,7 +54,7 @@ import { PriorityFiltersProvider, usePriorityFiltersState, usePriorityList, useP
 import { CLEAR_ALL_FILTERS, hiddenByFiltersText, priorityTitleRoute, rowBadge } from '@/lib/prioritiesList';
 import { SessionStatusMark } from '@/components/marks';
 import { ObjectMissing, objectStyles } from '@/components/objects/ObjectParts';
-import { More, PendingMark, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';
+import { More, PendingMark, PrivateTag, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';
 import { ItemList } from '@/components/priorities/Items';
 import { PriorityGoalLine } from '@/components/priorities/PriorityGoalLine';
 import { OwnerFace, PrioritiesToolbar } from '@/components/priorities/PrioritiesToolbar';
@@ -326,8 +326,9 @@ const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, fa
           <More label={`More for ${row.title}`} onPress={menu} testID={`priorities-menu-${row.short_id}`} />
         </RNView>
       </RNView>
-      {!compact && (past || pending) && (
+      {!compact && (past || pending || row.private) && (
         <RNView style={styles.badges}>
+          {row.private && <PrivateTag />}
           {past && <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.dim} testID={`priorities-badge-${row.short_id}`}>{badge}</RNText>}
           {pending && <PendingMark />}
         </RNView>

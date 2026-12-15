@@ -9,6 +9,7 @@
 // title (PriorityGoalLine).
 import { memo, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import Link from "next/link";
+import { Lock } from "lucide-react";
 import { pastBadge, priorityHref, rankProvenance, wakesLabel, type PriorityRow } from "../../lib/priorities";
 import { isSleeping } from "../../lib/priorityFilters";
 import type { ListLayout, PriorityModel } from "../../lib/priorityList";
@@ -143,6 +144,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
             )}
             {past && <span data-past className="shrink-0 whitespace-nowrap text-meta text-sol-text-dim">{pastBadge(row)}</span>}
             {sleeping && row.snoozed_until != null && <span data-wakes className="shrink-0 whitespace-nowrap text-meta text-sol-text-dim">{wakesLabel(row.snoozed_until, Date.now())}</span>}
+            {row.private && <PrivateTag />}
             {pending && <PendingMark />}
           </span>
           {/* Compact, how long an active one has run, at the head's end as a Completed entry's days (hover actions cover it). */}
@@ -286,6 +288,11 @@ export function PriorityTitleInput({ row, onDone, className }: { row: Pick<Prior
       onDone={(next) => { onDone(); if (next) writes.renamePriority(row.short_id, next); }}
     />
   );
+}
+
+/** A priority private to its owner (only its owner is sent one): a lock and "Private", on its row and its page. */
+export function PrivateTag() {
+  return <span data-private title="Only you can see this priority" className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-meta text-sol-text-dim"><Lock aria-hidden className="size-3" />Private</span>;
 }
 
 /** "correction pending": the person's correction waits for the next pass. */
