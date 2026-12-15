@@ -29,9 +29,13 @@ const shotSrc = (shot: Shot) => shot.uri;
 
 async function loadRecentScreenshots(): Promise<Shot[]> {
   // The screenshot subtype is an iOS Photos notion.
+  console.log('[shotsdbg] start', !!MediaLibrary);
   if (!MediaLibrary || Platform.OS !== 'ios') return [];
-  const perm = await MediaLibrary.getPermissionsAsync();
+  const perm = await MediaLibrary.requestPermissionsAsync();
+  console.log('[shotsdbg] perm', JSON.stringify(perm));
   if (!perm.granted) return [];
+  const dbg = await MediaLibrary.getAssetsAsync({ first: 5, mediaType: MediaLibrary.MediaType.photo, sortBy: [[MediaLibrary.SortBy.creationTime, false]] });
+  console.log('[shotsdbg]', JSON.stringify(dbg.assets.map((a) => [a.filename, a.creationTime, (a as any).mediaSubtypes])));
   const page = await MediaLibrary.getAssetsAsync({
     first: MAX_SHOTS,
     mediaType: MediaLibrary.MediaType.photo,
@@ -58,7 +62,8 @@ export function RecentScreenshots({ attachedUris, onAttach }: {
   const [shots, setShots] = useState<Shot[]>([]);
   useEffect(() => {
     let live = true;
-    loadRecentScreenshots().then((s) => { if (live) setShots(s); }).catch(() => {});
+    const t0 = Date.now();
+    loadRecentScreenshots().then((s) => { console.log('[shotsdbg] loaded', s.length, Date.now() - t0); if (live) setShots(s); }).catch(() => {});
     return () => { live = false; };
   }, []);
 
