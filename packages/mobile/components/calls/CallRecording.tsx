@@ -21,7 +21,6 @@ import { LivePulse } from "@/components/calls/LiveRooms";
 import { recNoticeStyles } from "@/components/calls/RecordingNotice";
 import { useConfirmStopRecording, useRecordingField, useRoomRecordingMark } from "@/lib/calls/recordingMark";
 import { appAlert } from "@/lib/popups";
-import { Captions } from "@/components/calls/CallControls";
 import { styles } from "@/components/calls/callStageStyles";
 
 // The room is being recorded (convex callRecordings, filmed on LiveKit's

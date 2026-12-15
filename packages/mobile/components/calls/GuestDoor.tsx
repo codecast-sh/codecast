@@ -15,7 +15,6 @@ import { Text } from "@/components/Themed";
 import { SolarizedLight as Theme } from "@/constants/Theme";
 import { useAuth } from "@/lib/auth";
 import { appAlert, showActionSheet } from "@/lib/popups";
-import { Ionicons } from "@expo/vector-icons";
 
 // THE DOOR, ON A PHONE: somebody from outside the team, on a guest link,
 // asking to be let in (callGuests.ts has the rules).

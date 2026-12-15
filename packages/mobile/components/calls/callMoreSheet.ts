@@ -2,7 +2,6 @@ import { useRouter } from "expo-router";
 import * as Haptics from "expo-haptics";
 import { useQueryNoThrow } from "@codecast/web/hooks/useQueryNoThrow";
 import { useInboxStore, useMyUserId } from "@codecast/web/store/inboxStore";
-import { RECORDING_SAVING_WORDS } from "@codecast/web/lib/calls/roomRecordingEnd";
 import { teamMembersOf } from "@codecast/web/lib/activeTeam";
 import { isRecordingFilming, parseRoomKey } from "@codecast/shared/contracts";
 import { mobileRouteForUrl } from "@/lib/linkRoutes";
@@ -13,7 +12,6 @@ import { useGuestInvite } from "@/components/calls/GuestDoor";
 import { useConfirmStopRecording, useRecordingField, useRoomRecordingMark } from "@/lib/calls/recordingMark";
 import { appAlert, showActionSheet, type SheetItem } from "@/lib/popups";
 import { boardButtonRoom, callBoardRoute } from "@/lib/calls/callBoardRoute";
-import { Captions } from "@/components/calls/CallControls";
 import { useConfirmStartRecording, useRoomRecordingCooling } from "@/components/calls/CallRecording";
 import { useTranscribeToggle } from "@/components/calls/CallThreadSheet";
 
@@ -54,8 +52,8 @@ export function useMoreSheet(call: CallSnapshot, transcribing: boolean, addPeopl
         : { label: "Transcribe", detail: "Captions and a transcript for everyone", icon: "type", onPress: toggleTranscribe },
     );
     if (filming) items.push({ label: "Stop recording", icon: "stop-circle", destructive: true, onPress: confirmStop });
-    else if (cooling) items.push({ label: "Recording is saving", detail: RECORDING_SAVING_WORDS, icon: "circle", onPress: () => {} });
-    else if (configured === true)
+    // While the last run is still saving, the header says so and Record waits.
+    else if (!cooling && configured === true)
       items.push(
         unavailable
           ? { label: "Record", detail: unavailable, icon: "circle", onPress: () => appAlert("Recording is unavailable", unavailable) }
@@ -83,7 +81,7 @@ export function useAddPeople(call: CallSnapshot): () => void {
     if (members.length === 0) return appAlert("Everyone's here", "Every teammate is already in this call.");
     showActionSheet(
       "Ring into this call",
-      members.slice(0, 12).map((m) => ({
+      members.map((m) => ({
         label: m.name ?? m.email ?? "Teammate",
         icon: "phone-call" as const,
         onPress: () => {

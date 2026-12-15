@@ -8,7 +8,7 @@ import { Text } from "@/components/Themed";
 import { CHROME_FONT_CAP, SolarizedLight as Theme } from "@/constants/Theme";
 import { FadeGradient } from "@/components/CollapsibleBody";
 import { participantName } from "@/components/calls/callNames";
-import { CAPTIONS_HEIGHT, CAPTION_LINES, CAPTION_LINE_HEIGHT, ctlTone, styles } from "@/components/calls/callStageStyles";
+import { CAPTIONS_HEIGHT, CAPTION_LINES, ctlTone, styles } from "@/components/calls/callStageStyles";
 
 // Attributed captions in a lane of their own under the stage (the web's
 // CaptionsLane): the speaker first, then the words, left-aligned the way a
