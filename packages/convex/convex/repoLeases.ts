@@ -87,7 +87,9 @@ export async function leaseCore(
   const mine = !!row && !!row.token && row.token === args.token;
   const line = keptLine(row, now);
   if (args.op === "release") {
-    if (mine) await endGrant(ctx, repository, args.token, now, "released");
+    // A holder giving back a lease that already ran out (its machine slept past it) held it until it lapsed, as the
+    // history read says (leaseHistoryCore), not until it woke.
+    if (mine) await (row.expires_at <= now ? endGrant(ctx, repository, args.token, row.expires_at, "lapsed") : endGrant(ctx, repository, args.token, now, "released"));
     if (mine) await (line.length ? ctx.db.patch(row._id, { token: "", expires_at: now, waiters: line }) : ctx.db.delete(row._id));
     // A waiter that gives up leaves the line.
     else if (line.some((w) => w.token === args.token)) {

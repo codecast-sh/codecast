@@ -619,4 +619,14 @@ describe("repo leases", () => {
     expect(h.holder).toBeNull();
     expect(h.grants.map((g: any) => [g.held_ms, g.end])).toEqual([[LEASE_MS, "lapsed"]]);
   });
+
+  test("a holder that slept past its lease and then gives it back held it until it lapsed, before and after the release", async () => {
+    const w = world();
+    await w.call(ME, "take", "t1", NOW, "merge A");
+    const before = await w.history(ME, NOW + LEASE_MS + 60_000);
+    expect(before.grants.map((g: any) => [g.held_ms, g.end])).toEqual([[LEASE_MS, "lapsed"]]);
+    expect(await w.call(ME, "release", "t1", NOW + LEASE_MS + 300_000)).toEqual({ released: true });
+    const after = await w.history(ME, NOW + LEASE_MS + 400_000);
+    expect(after.grants.map((g: any) => [g.held_ms, g.end])).toEqual([[LEASE_MS, "lapsed"]]);
+  });
 });
