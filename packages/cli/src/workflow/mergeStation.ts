@@ -87,10 +87,8 @@ export type MergeStationArgs = {
   leaseWaitMs?: number;
   /** How long it waits in line for the lease before exit 4 (default LEASE_LINE_MS). */
   leaseLineMs?: number;
-  /** How long a before-merge step may show no progress before the station gives up the lease and stops (default the
-   *  lease's STALL_MS), and how often it renews the lease (default a minute): tests shorten both. */
-  stallMs?: number;
-  renewMs?: number;
+  /** How long a before-merge step may show no progress (default STALL_MS), and how often the lease renews: tests shorten both. */
+  stallMs?: number; renewMs?: number;
   /** Where SIGINT/SIGTERM arrive (default the process), and how the station then exits (default process.exit). */
   signals?: EventEmitter;
   exit?: (code: number) => void;
@@ -199,11 +197,9 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   const tokenFile = path.join(runDir, LINE_TOKEN_FILE);
   const kept = takeKeptPlace(tokenFile);
   const stopping = new AbortController();
-  // Each step's proof of progress rides the lease's renewals: a step stalled past the bound is stopped, then gives the
-  // lease to the line (a deploy.sh sat 48 minutes doing nothing on 2026-12-14). A step that ignores SIGTERM is killed,
-  // and a lease lost any other way stops the running step too.
+  // A step's progress rides the lease's renewals: one stalled past the bound is stopped (killed if it ignores SIGTERM),
+  // then gives the lease up (a deploy.sh sat 48 minutes idle on 2026-12-14); a lease lost otherwise stops it too.
   const stepWatch = watchSteps(runDir, trackStep, () => stopSteps().then((ok) => ok || stopSteps(undefined, "SIGKILL")));
-  const { progress, onStalled, onLost } = stepWatch;
   let holding: Promise<RepoLease> | null = null;
   const offSignals = stopOnSignal(args, stopping, async () => { await holding?.then((l) => l.release(), () => {}); });
   let lease: RepoLease = { assertHeld: async () => true, retake: async () => true, release: async () => {} };
@@ -214,7 +210,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   let unleased: string | null = null;
   if (!args.repository) unleased = "no GitHub repository is named for this checkout's origin";
   else {
-    holding = holdRepoLease(args.post, { repository: args.repository, holder: leaseHolder(`${pr === null ? `the landing of ${short(head)}` : `the merge of PR #${pr}`} (run ${args.runId})`), runId: args.runId, log, signal: stopping.signal, waitMs: args.leaseLineMs ?? LEASE_LINE_MS, keepPlace: true, ...(kept ? { token: kept } : {}), progress, onStalled, onLost, ...(args.stallMs ? { stallMs: args.stallMs } : {}), ...(args.renewMs ? { renewMs: args.renewMs } : {}) });
+    holding = holdRepoLease(args.post, { repository: args.repository, holder: leaseHolder(`${pr === null ? `the landing of ${short(head)}` : `the merge of PR #${pr}`} (run ${args.runId})`), runId: args.runId, log, signal: stopping.signal, waitMs: args.leaseLineMs ?? LEASE_LINE_MS, keepPlace: true, ...(kept ? { token: kept } : {}), progress: stepWatch.progress, onStalled: stepWatch.onStalled, onLost: stepWatch.onLost, ...(args.stallMs ? { stallMs: args.stallMs } : {}), ...(args.renewMs ? { renewMs: args.renewMs } : {}) });
     try { lease = await holding; }
     catch (err) {
       if (err instanceof LeaseLineWait) {
