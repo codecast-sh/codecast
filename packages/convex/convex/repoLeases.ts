@@ -234,11 +234,12 @@ async function workspaceWorksOn(ctx: any, repository: string, workspace: string)
   return !!declared;
 }
 
-/** Close the open grant `token` holds on the repository, if any: it ended at `at`, given back or lapsed. The newest
- *  grant of the token: a Merge station that lost the lease takes it back with the same token (repoLease.ts retake). */
+/** Close the open grant `token` holds on the repository, if any: it ended at `at`, given back or lapsed. A token can
+ *  hold several grants, since a Merge station that lost the lease takes it back with the same one (repoLease.ts
+ *  retake), so the open grant is found among them, never the first. */
 async function endGrant(ctx: any, repository: string, token: string, at: number, end: "released" | "lapsed"): Promise<void> {
-  const grant = await ctx.db.query("repo_lease_grants").withIndex("by_repository_token", (q: any) => q.eq("repository", repository).eq("token", token)).order("desc").first();
-  if (grant && grant.ended_at === undefined) await ctx.db.patch(grant._id, { ended_at: at, end });
+  const grants = await ctx.db.query("repo_lease_grants").withIndex("by_repository_token", (q: any) => q.eq("repository", repository).eq("token", token)).take(50);
+  for (const grant of grants) if (grant.ended_at === undefined) await ctx.db.patch(grant._id, { ended_at: at, end });
 }
 
 /** The most grants one history read returns, newest first. */
