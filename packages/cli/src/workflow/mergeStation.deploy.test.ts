@@ -337,6 +337,53 @@ describe("cast flow merge: before-merge steps", () => {
     } finally { s.done(); }
   }, T);
 
+  // ct-111614: deploy.sh sat 48 minutes as a bash with no child, no CPU and no output while the station renewed the
+  // lease, and every landing behind it (red main's fixes included) waited until a person cancelled the run.
+  test("a step that shows no progress loses the lease to the line and is stopped; the station refuses (exit 2) saying why, merging nothing", async () => {
+    const s = setup();
+    try {
+      s.profile("deploy");
+      const head = s.branch("api/route.ts", "export {}\n");
+      s.ci(head);
+      s.answers["/cli/repo-lease"] = (body) => body.op === "release" ? { released: true } : { held: true, expires_at: Date.now() + 600_000 };
+      let group = 0;
+      // A real step that prints once and then sits: no output, no CPU, no process starting or ending.
+      const step = async (cmd: string, cwd: string, log: (l: string) => void, env: Record<string, string> = {}, onChild?: (c: any) => void) =>
+        runShell("echo starting; exec sleep 60", cwd, log, env, (child) => { group = child.pid!; onChild?.(child); });
+      const started = Date.now();
+      const r = await s.run({ runStep: step, stallMs: 1500, renewMs: 100 });
+      expect(r.code).toBe(2);
+      expect(r.line).toContain("stopped at convex: convex showed no progress");
+      expect(r.line).toContain("the lease on o/r's deploys went to the next in line; nothing merged");
+      // Stopped well before the step would have ended by itself, with its whole group gone.
+      expect(Date.now() - started).toBeLessThan(30_000);
+      expect(() => process.kill(-group, 0)).toThrow();
+      expect(s.merged()).toBe(false);
+      expect(s.logged.some((l) => l.includes("giving up the lease on o/r: convex showed no progress"))).toBe(true);
+      const leases = s.posts.filter((p) => p.path === "/cli/repo-lease");
+      expect(leases.some((p) => p.body.op === "release")).toBe(true);
+      // Every renewal told the server how long the step had been idle and what it was.
+      expect(leases.filter((p) => p.body.op === "renew" && p.body.idle_ms !== undefined).every((p) => p.body.doing === "convex" || p.body.doing === "")).toBe(true);
+    } finally { s.done(); }
+  }, T);
+
+  test("a healthy long step keeps the lease: one that keeps working past the stall bound merges", async () => {
+    const s = setup();
+    try {
+      s.profile("deploy");
+      const head = s.branch("api/route.ts", "export {}\n");
+      s.ci(head);
+      s.answers["/cli/repo-lease"] = (body) => body.op === "release" ? { released: true } : { held: true, expires_at: Date.now() + 600_000 };
+      // Quiet on its output, but busy: it spends CPU for three times the stall bound, as a typecheck under load does.
+      const step = async (cmd: string, cwd: string, log: (l: string) => void, env: Record<string, string> = {}, onChild?: (c: any) => void) =>
+        runShell(`end=$(( $(date +%s) + 4 )); while [ $(date +%s) -lt $end ]; do :; done`, cwd, log, env, onChild);
+      const r = await s.run({ runStep: step, stallMs: 1500, renewMs: 100 });
+      expect(r.code).toBe(0);
+      expect(s.merged()).toBe(true);
+      expect(s.logged.some((l) => l.includes("giving up the lease"))).toBe(false);
+    } finally { s.done(); }
+  }, T);
+
   test("a station signalled after its change merged says merged (exit 0, the sha), never Not merged", async () => {
     const signals = new EventEmitter();
     const codes: number[] = [];

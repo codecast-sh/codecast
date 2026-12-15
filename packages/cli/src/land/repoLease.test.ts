@@ -125,4 +125,57 @@ describe("holdRepoLease", () => {
     expect(leaseAccessRefused(new Error("No run r1 you can lease a repository for."), "o/r")).toBe(false);
     expect(leaseAccessRefused(new Error("this codecast server has no /cli/repo-lease route — it needs a newer deployment."), "o/r")).toBe(false);
   });
+
+  // ct-111614: a Land's convex deploy sat 48 minutes as a bash doing nothing while its station renewed the lease.
+  test("a holder whose step shows no progress for stallMs gives the lease up and says why; one that progresses keeps it", async () => {
+    const bodies: any[] = [];
+    const post = async (_p: string, body: Record<string, unknown>) => { bodies.push(body); return body.op === "release" ? { released: true } : { held: true }; };
+    let idle = { idleMs: 0, doing: "" };
+    let sampled = 0;
+    const progress = { sample: async () => { sampled++; }, idle: () => idle };
+    const why: string[] = [];
+    let lost = 0;
+    const lease = await holdRepoLease(post, { repository: "o/r", holder: "landing A", log: () => {}, renewMs: 10, stallMs: 1000, progress, onLost: () => lost++, onStalled: (w) => why.push(w) });
+    idle = { idleMs: 400, doing: "convex" };
+    await new Promise((r) => setTimeout(r, 60));
+    expect(why).toEqual([]);
+    expect(await lease.assertHeld()).toBe(true);
+    // Each renewal sampled the step first and told the server how long it has been idle.
+    expect(sampled).toBeGreaterThan(0);
+    expect(bodies.filter((b) => b.op === "renew").every((b) => b.idle_ms === 400 && b.doing === "convex")).toBe(true);
+    idle = { idleMs: 1000, doing: "convex" };
+    await new Promise((r) => setTimeout(r, 60));
+    expect(why).toEqual(["convex showed no progress (no output, no CPU, no process started or ended) for 0m"]);
+    expect(lost).toBe(1);
+    // Given up at once: a release went out, and no renewal after it.
+    const at = bodies.findIndex((b) => b.op === "release");
+    expect(at).toBeGreaterThan(0);
+    expect(bodies.slice(at + 1).filter((b) => b.op === "renew")).toEqual([]);
+    expect(await lease.assertHeld()).toBe(false);
+    await lease.release();
+  });
+
+  test("the server's word that the holder stalled ends the hold the same way", async () => {
+    const s = server([{ held: true }, { held: false, holder: "nobody", stalled: "convex showed no progress for 10m" }]);
+    const why: string[] = [];
+    const lease = await holdRepoLease(s.post, { repository: "o/r", holder: "landing A", log: () => {}, renewMs: 10, progress: { sample: async () => {}, idle: () => ({ idleMs: 5, doing: "convex" }) }, onStalled: (w) => why.push(w) });
+    await new Promise((r) => setTimeout(r, 60));
+    expect(why).toEqual(["convex showed no progress for 10m"]);
+    expect(await lease.assertHeld()).toBe(false);
+    await lease.release();
+  });
+
+  test("a load refusal while waiting (ExpiredInQueue, a rate limit) is asked again, never ends the wait", async () => {
+    const s = server([
+      new Error('{"code":"ExpiredInQueue","message":"Too many concurrent requests in a short period of time."}'),
+      new Error("API error (429): rate limit exceeded"),
+      { held: false, holder: "landing A", since: 0, position: 2 },
+      { held: true },
+    ]);
+    const lines: string[] = [];
+    const lease = await holdRepoLease(s.post, { repository: "o/r", holder: "landing B", log: (l) => lines.push(l), pollMs: 1, renewMs: 1e9 });
+    expect(s.ops).toEqual(["take", "take", "take", "take"]);
+    expect(lines.some((l) => l.includes("asking again"))).toBe(true);
+    await lease.release();
+  });
 });

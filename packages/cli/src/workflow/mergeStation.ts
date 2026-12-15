@@ -47,12 +47,14 @@ import os from "node:os";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { EventEmitter } from "node:events";
+import type { ChildProcess } from "node:child_process";
 import { defaultExec, landedSha, mergePullRequest, undoneChanges, type Exec, type Wait } from "../lineMerge.js";
 import { deploysFor, runShell, shipKeyRefusal, shipSpec, type Log } from "../land/shipCheckout.js";
 import type { ShipDeployStep } from "../workspace/types.js";
 import { keepEnds } from "./keepEnds";
 import { readFrozenChange } from "./flowChangeFile";
 import { handedWords, mergeOffRole } from "@codecast/shared/contracts/mergeOff";
+import { stepProgress } from "../land/stepProgress.js";
 import { LEASE_LINE_MS, LeaseLineWait, holdRepoLease, leaseAccessRefused, leaseHolder, leaseRouteMissing, type RepoLease } from "../land/repoLease.js";
 import { acquiredTree, holdExit, landedAs, mainCheckout, noteLanded, treeOwnsExit, noteRestoring, stopSteps, sweepScratchTrees, takeMergeLock, trackStep, treeWithRetries, type ScratchTree } from "./mergeScratch";
 import { chainBetween, recordRebase, verifyRebaseChain, type RebaseLink, type RegeneratedRebase } from "./rebaseRecord";
@@ -86,6 +88,10 @@ export type MergeStationArgs = {
   leaseWaitMs?: number;
   /** How long it waits in line for the lease before exit 4 (default LEASE_LINE_MS). */
   leaseLineMs?: number;
+  /** How long a before-merge step may show no progress before the station gives up the lease and stops (default the
+   *  lease's STALL_MS), and how often it renews the lease (default a minute): tests shorten both. */
+  stallMs?: number;
+  renewMs?: number;
   /** Where SIGINT/SIGTERM arrive (default the process), and how the station then exits (default process.exit). */
   signals?: EventEmitter;
   exit?: (code: number) => void;
@@ -192,6 +198,14 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
   try { kept = fs.readFileSync(tokenFile, "utf-8").trim(); } catch { /* no place kept: a first visit */ }
   fs.rmSync(tokenFile, { force: true });
   const stopping = new AbortController();
+  // The running step's proof of progress, sent with each renewal of the lease. A step that shows none for the stall
+  // bound loses the lease to the line, and is stopped: the run stops at Land, saying why, rather than hold every
+  // landing behind it (a deploy.sh that sat 48 minutes doing nothing on 2026-12-14).
+  const progress = stepProgress();
+  let stalled = "";
+  // A step that ignores SIGTERM (it is stuck, after all) is killed: its tree holds nothing worth a clean exit.
+  const onStalled = (why: string) => { stalled = why; void stopSteps().then((ok) => ok || stopSteps(undefined, "SIGKILL")); };
+  const watched = (name: string) => (child: ChildProcess) => { trackStep(child); progress.watch(child, name); };
   let holding: Promise<RepoLease> | null = null;
   const offSignals = stopOnSignal(args, stopping, async () => { await holding?.then((l) => l.release(), () => {}); });
   let lease: RepoLease = { assertHeld: async () => true, retake: async () => true, release: async () => {} };
@@ -202,7 +216,7 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
   let unleased: string | null = null;
   if (!args.repository) unleased = "no GitHub repository is named for this checkout's origin";
   else {
-    holding = holdRepoLease(args.post, { repository: args.repository, holder: leaseHolder(`${pr === null ? `the landing of ${short(head)}` : `the merge of PR #${pr}`} (run ${args.runId})`), runId: args.runId, log, signal: stopping.signal, waitMs: args.leaseLineMs ?? LEASE_LINE_MS, keepPlace: true, ...(kept ? { token: kept } : {}) });
+    holding = holdRepoLease(args.post, { repository: args.repository, holder: leaseHolder(`${pr === null ? `the landing of ${short(head)}` : `the merge of PR #${pr}`} (run ${args.runId})`), runId: args.runId, log, signal: stopping.signal, waitMs: args.leaseLineMs ?? LEASE_LINE_MS, keepPlace: true, ...(kept ? { token: kept } : {}), progress, onStalled, ...(args.stallMs ? { stallMs: args.stallMs } : {}), ...(args.renewMs ? { renewMs: args.renewMs } : {}) });
     try { lease = await holding; }
     catch (err) {
       if (err instanceof LeaseLineWait) {
@@ -226,7 +240,8 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
   const deployed = new Map<string, { step: ShipDeployStep; tip: string }>();
   let tree: ScratchTree | null = null;
   const leaseHeld = () => lease.assertHeld();
-  const lostLease = (before: string) => `the lease on ${args.repository}'s deploys was lost before ${before}`;
+  const lostLease = (before: string) => stalled ? stalledLine(before) : `the lease on ${args.repository}'s deploys was lost before ${before}`;
+  const stalledLine = (step: string) => `stopped at ${step}: ${stalled}, so the lease on ${args.repository}'s deploys went to the next in line; nothing merged, and the change can land again once the cause is clear`;
   try {
     if (!args.scratch) await sweepScratchTrees(repo);
     const made = await treeWithRetries(() => (args.scratch ?? acquiredTree)(repo, already ?? head), "to rebase in", log, args.wait);
@@ -251,7 +266,7 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
       const outcomes: Outcome[] = [];
       for (const step of steps) {
         log(`${step.name} from ${into} at ${short(fresh)}: ${step.run}`);
-        const r = await runStep(step.run, at, log, { CAST_SHIP_BASE: from, CAST_SHIP_TIP: fresh }, trackStep);
+        const r = await runStep(step.run, at, log, { CAST_SHIP_BASE: from, CAST_SHIP_TIP: fresh }, watched(step.name));
         outcomes.push({ step, ok: r.code === 0, sha: fresh, ...(r.code ? { output: r.output } : {}) });
       }
       return { sha: fresh, outcomes };
@@ -395,7 +410,8 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
         if (!(await leaseHeld())) return await fail(2, lostLease(step.name));
         if (latest() !== onto) { log(`${into} moved before ${step.name}; onto it again`); continue rounds; }
         log(`before the merge, ${step.name}: ${step.run}`);
-        const r = await runStep(step.run, at, log, { CAST_SHIP_BASE: onto, CAST_SHIP_TIP: tip }, trackStep);
+        const r = await runStep(step.run, at, log, { CAST_SHIP_BASE: onto, CAST_SHIP_TIP: tip }, watched(step.name));
+        if (stalled) return await fail(2, stalledLine(step.name));
         if (r.code !== 0) {
           if (latest() !== onto) { log(`${into} moved while ${step.name} ran (${tail(r.output)}); onto it again`); continue rounds; }
           return await fail(2, `before-merge step ${step.name} failed (exit ${r.code}): ${tail(r.output) || "no output"}`);

@@ -11,7 +11,7 @@ import { enqueuePendingMessage } from "../pendingMessages";
 import { createTaskAs } from "../tasks";
 import { commitBySha } from "../deployTargetsState";
 import { formatSessionMessage } from "@codecast/shared/contracts";
-import { mainRedBrief, type MainRedPayload } from "@codecast/shared/contracts/mainRed";
+import { RED_MAIN_LABEL, mainRedBrief, type MainRedPayload } from "@codecast/shared/contracts/mainRed";
 
 const DAY = 86_400_000;
 
@@ -134,6 +134,8 @@ export async function brief(ctx: any, h: Doc<"main_ci_runs">, p: MainRedPayload,
       description: mainRedBrief(p, { note }),
       ...(h.team_id ? { workspace: "team" as const, team_id: h.team_id } : { workspace: "personal" as const }),
       priority: "high",
+      // The fix's Land goes ahead of the line for the repository's lease (repoLeases.ts).
+      labels: [RED_MAIN_LABEL],
       assignee: String(user),
       client_key: clientId,
     });

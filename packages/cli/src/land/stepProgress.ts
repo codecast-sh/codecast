@@ -1,0 +1,86 @@
+// Whether the step a lease holder runs is doing anything (land/repoLease.ts, convex repoLeases.ts STALL_MS).
+//
+// A holder renews its lease from a timer, so a step that hangs keeps the lease for as long as the station lives: on
+// 2026-12-14 a convex deploy sat 48 minutes as a bash with no child, no CPU and no output, and every Land behind it
+// waited. Progress is what the step's own processes show: a line of output, or a change in the processes of its
+// process group (one started or ended, or one spent CPU). A slow typecheck under load prints nothing for minutes but
+// spends CPU, so it shows progress; a process blocked with nothing running shows none.
+
+import type { ChildProcess } from "node:child_process";
+import { execFile } from "node:child_process";
+import * as fs from "node:fs";
+
+export type Idle = { idleMs: number; doing: string };
+
+export type StepProgress = {
+  /** Watch a running step: its output and its process group are its progress until it closes. */
+  watch: (child: ChildProcess, doing: string) => void;
+  /** Read the watched groups' processes once, counting any change as progress. */
+  sample: () => Promise<void>;
+  /** How long the running step has shown no progress; zero when no step runs (the holder is between steps). */
+  idle: () => Idle;
+};
+
+/** Every process of the given groups as one string: pid and CPU time each, with the CPU of children it has reaped,
+ *  so work done by short-lived children (a loop of git or date calls) counts. Empty when it cannot be read. */
+export function groupSignature(pgids: number[]): Promise<string> {
+  if (!pgids.length) return Promise.resolve("");
+  const want = new Set(pgids.map(String));
+  if (process.platform === "linux") return Promise.resolve(procSignature(want));
+  return new Promise((resolve) => {
+    // BSD ps: -S adds each process's reaped children to its time, which reads to the hundredth of a second.
+    execFile("ps", ["-A", "-S", "-o", "pid=,pgid=,time="], { timeout: 10_000, maxBuffer: 8 << 20 }, (err, stdout) => {
+      if (err) return resolve("");
+      resolve(String(stdout).split("\n").map((l) => l.trim().split(/\s+/)).filter((f) => f.length >= 3 && want.has(f[1])).map((f) => `${f[0]}:${f[2]}`).sort().join(" "));
+    });
+  });
+}
+
+/** Linux: /proc/<pid>/stat holds the group (field 5) and utime, stime, cutime, cstime (fields 14-17) in clock ticks. */
+function procSignature(want: Set<string>): string {
+  let pids: string[];
+  try { pids = fs.readdirSync("/proc").filter((d) => /^\d+$/.test(d)); } catch { return ""; }
+  const out: string[] = [];
+  for (const pid of pids) {
+    let stat: string;
+    try { stat = fs.readFileSync(`/proc/${pid}/stat`, "utf-8"); } catch { continue; }
+    // The command name (field 2) is in parentheses and may hold spaces: count fields from after its closing one.
+    const f = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    if (!want.has(f[2])) continue;
+    out.push(`${pid}:${Number(f[11]) + Number(f[12]) + Number(f[13]) + Number(f[14])}`);
+  }
+  return out.sort().join(" ");
+}
+
+export function stepProgress(o: { now?: () => number; signature?: (pgids: number[]) => Promise<string> } = {}): StepProgress {
+  const now = o.now ?? Date.now;
+  const signature = o.signature ?? groupSignature;
+  const steps = new Map<ChildProcess, string>();
+  let at = now();
+  let seen = "";
+  const mark = () => { at = now(); };
+  return {
+    watch(child, doing) {
+      steps.set(child, doing);
+      mark();
+      seen = "";
+      child.stdout?.on("data", mark);
+      child.stderr?.on("data", mark);
+      child.once("close", () => { steps.delete(child); mark(); });
+    },
+    async sample() {
+      // A step spawned detached leads a group of its own, whose id is its pid.
+      const pgids = [...steps.keys()].map((c) => c.pid).filter((p): p is number => !!p);
+      if (!pgids.length) return;
+      const sig = await signature(pgids);
+      // Unreadable (ps failed) says nothing either way: the step keeps the benefit of the doubt.
+      if (!sig || sig !== seen) mark();
+      seen = sig;
+    },
+    idle() {
+      const live = [...steps.entries()].filter(([c]) => c.exitCode === null && c.signalCode === null);
+      if (!live.length) return { idleMs: 0, doing: "" };
+      return { idleMs: Math.max(0, now() - at), doing: live.map(([, d]) => d).join(", ") };
+    },
+  };
+}
