@@ -104,6 +104,7 @@ export function priorityWrites(onError: (message: string) => void): PriorityWrit
     snooze: (id, until) => run(() => st().snoozePriority(id, until)),
     archive: (id, archived) => run(() => st().archivePriority(id, archived)),
     renamePriority: (id, title) => run(() => st().renamePriorityTitle(id, title)),
+    setGoal: (id, doneWhen) => run(() => st().setPriorityGoal(id, doneWhen)),
     markDone: (id) => {
       const before = row(id);
       const prior = before ? priorDoneOf(before) : null;

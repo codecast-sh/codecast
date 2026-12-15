@@ -73,6 +73,20 @@ describe("priority controls ride dispatch", () => {
     expect([done.status, done.status_set_by]).toEqual(["done", "person"]);
   });
 
+  test("a priority's goal is written, cut to length and cleared by its owner, and refused to a teammate", async () => {
+    const { t, ada, bea, p1 } = await world();
+    await dispatch(t, ada, "setPriorityGoal", ["pri-1", "  Every eval request is answered within a day "]);
+    let one = await t.run(async (ctx: any) => ctx.db.get(p1));
+    expect(one.done_when).toBe("Every eval request is answered within a day");
+    await dispatch(t, ada, "setPriorityGoal", ["pri-1", "x".repeat(600)]);
+    one = await t.run(async (ctx: any) => ctx.db.get(p1));
+    expect(one.done_when).toHaveLength(500);
+    await dispatch(t, ada, "setPriorityGoal", ["pri-1", "  "]);
+    one = await t.run(async (ctx: any) => ctx.db.get(p1));
+    expect(one.done_when).toBeUndefined();
+    await expect(dispatch(t, bea, "setPriorityGoal", ["pri-1", "Bea's goal"])).rejects.toThrow();
+  });
+
   test("undoing a priority's done puts back what it replaced: it keeps its place", async () => {
     const { t, ada, p2 } = await world();
     // pri-2 placed first by the person, marked done, then undone: first again, its place kept.

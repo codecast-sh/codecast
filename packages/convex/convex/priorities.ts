@@ -33,7 +33,7 @@ import { doCreate, typedOrigin } from "./priorityCreate";
 import { createWorkContext } from "./data";
 import { fromCallWorkspace } from "./callReads";
 import { passTiming } from "./priorityPassSweep";
-import { doArchive, doCorrect, doCorrectionDelete, doMerge, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doSnooze, doUndoPriorityDone } from "./priorityWrite";
+import { doArchive, doCorrect, doCorrectionDelete, doMerge, doMove, doPriorityDone, doRetitle, doSetGoal, doSessionMove, doSessionNotThis, doSetAside, doSnooze, doUndoPriorityDone, writeGoal } from "./priorityWrite";
 import { refsOf } from "./lib/priorityRefs";
 import { linkWork, unlinkWork } from "./lib/priorityLinks";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -188,6 +188,12 @@ export const moveDown = mutation({
 export const renameTitle = mutation({
   args: { short_id: v.string(), title: v.string() },
   handler: async (ctx, args) => orThrow(await doRetitle(ctx, await authed(ctx), args.short_id, args.title)),
+});
+
+/** Its goal (done condition), written by its owner on the priority's page; empty clears it. */
+export const setGoal = mutation({
+  args: { short_id: v.string(), done_when: v.string() },
+  handler: async (ctx, args) => orThrow(await doSetGoal(ctx, await authed(ctx), args.short_id, args.done_when)),
 });
 
 export const markDone = mutation({
@@ -374,17 +380,13 @@ export const cliNotesSeen = mutation({
   },
 });
 
-/** The longest done condition kept. */
-const DONE_WHEN_MAX = 500;
-
 /** `cast priorities set <id> --done-when "<line>"`: its done condition, by its owner or its priority session. */
 export const cliSet = cliWrite({ short_id: v.string(), done_when: v.optional(v.string()) }, async (ctx, viewer, args) => {
   const w = await sessionWriter(ctx, viewer, args.short_id, args.conversation_id);
   if ("error" in w) return w;
   if (args.done_when === undefined) return { error: "nothing to set (--done-when)" };
-  const done_when = args.done_when.trim().slice(0, DONE_WHEN_MAX);
-  await ctx.db.patch(w.p._id, { done_when: done_when || undefined, updated_at: Date.now() });
-  return { short_id: w.p.short_id, done_when: done_when || null };
+  const done_when = await writeGoal(ctx, w.p, args.done_when);
+  return { short_id: w.p.short_id, done_when: done_when ?? null };
 });
 
 /** `cast priorities link <id> <ct-N|pl-N>` and `unlink`, by its owner or its priority session. */
