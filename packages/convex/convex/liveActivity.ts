@@ -34,7 +34,9 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { listLiveManagedSessions } from "./lib/liveSessions";
 import {
   LIVE_ACTIVITY_MAX_SEND_ATTEMPTS,
+  LIVE_ACTIVITY_END_LEASE_MS,
   coalesceLiveActivityRefresh,
+  endLeaseLeftMs,
   liveActivityAttempts,
   recordRefusedLiveActivitySend,
   scheduleLiveActivityRefresh,
@@ -144,7 +146,7 @@ export const reportActivity = mutation({
       const token = args.token.toLowerCase();
       if (row.pending_end!.token !== token) {
         // An end in flight to the old token can no longer answer for the marker.
-        await ctx.db.patch(row._id, { pending_end: { ...row.pending_end!, token, in_flight: false } });
+        await ctx.db.patch(row._id, { pending_end: { ...row.pending_end!, token, in_flight_at: undefined } });
         await scheduleLiveActivityRefresh(ctx, userId, { urgent: true });
       }
       return { ok: true };
@@ -466,7 +468,8 @@ export async function performLiveActivityRefresh(
   // it names an activity the row has let go of, which stays on the phone beside
   // any newer one until it is ended. Only the relay leaves markers.
   const marker = row.pending_end;
-  const endDue = !!relay && !!marker && !marker.in_flight;
+  const leaseLeft = relay ? endLeaseLeftMs(marker, now) : 0;
+  const endDue = !!relay && !!marker && leaseLeft === 0;
   // A refused send holds every send until its retry time.
   const holdMs = relay ? (row.retry_after_at ?? 0) - now : 0;
   const sends = decision.action === "start" || decision.action === "update" || decision.action === "end";
@@ -475,9 +478,12 @@ export async function performLiveActivityRefresh(
     return { action: "wait" };
   }
   if (marker && !relay) await ctx.db.patch(row._id, { pending_end: undefined, updated_at: now });
+  // A quiet strip has no sweep: this wake-up is what finds a lost end.
+  if (marker && leaseLeft > 0) await coalesceLiveActivityRefresh(ctx, userId, { delayMs: leaseLeft });
   // Queued ahead of whatever the decision sends.
   if (endDue) {
-    await ctx.db.patch(row._id, { pending_end: { ...marker!, in_flight: true }, updated_at: now });
+    await ctx.db.patch(row._id, { pending_end: { ...marker!, in_flight_at: now }, updated_at: now });
+    await coalesceLiveActivityRefresh(ctx, userId, { delayMs: LIVE_ACTIVITY_END_LEASE_MS });
     await ctx.scheduler.runAfter(0, internal.liveActivity.push, {
       user_id: userId,
       event: "end",
@@ -554,11 +560,12 @@ export async function performLiveActivityRefresh(
         last_status_key: undefined,
         ...(relay
           ? {
-              pending_end: { token: activityToken!, activity_id: activityId!, environment: row.environment, content_state: state, attempts: 0, in_flight: true },
+              pending_end: { token: activityToken!, activity_id: activityId!, environment: row.environment, content_state: state, attempts: 0, in_flight_at: now },
             }
           : {}),
         updated_at: now,
       });
+      if (relay) await coalesceLiveActivityRefresh(ctx, userId, { delayMs: LIVE_ACTIVITY_END_LEASE_MS });
       await ctx.scheduler.runAfter(0, internal.liveActivity.push, {
         user_id: userId,
         event: "end",

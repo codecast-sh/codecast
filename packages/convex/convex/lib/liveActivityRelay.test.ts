@@ -22,6 +22,7 @@ import {
   PUSH_RELAY_LIMITS,
   buildRelayLiveActivityPayload,
   parseRelayLiveActivity,
+  sendLiveActivityThroughRelay,
   stampRelayLiveActivity,
   type LiveActivityRelayRequest,
 } from "./pushRelay";
@@ -280,6 +281,17 @@ describe("Live Activity relay input", () => {
     // The sender's own target leaves room for a real account id's stamp.
     const sized = buildRelayLiveActivityPayload({ event: "update", content_state: contentState(), urgent: false, now: NOW });
     expect(stampRelayLiveActivity(sized, "k".repeat(32))).toHaveProperty("payload");
+  });
+
+  test("a hung relay is cut off by a timeout, as an unreachable relay", async () => {
+    let signal: AbortSignal | undefined;
+    globalThis.fetch = (async (_url: any, init: any) => {
+      signal = init.signal;
+      throw new DOMException("timed out", "TimeoutError");
+    }) as any;
+    const relay = { sendUrl: "", receiptsUrl: "", liveActivityUrl: "https://r.test/la", token: RELAY_TOKEN, fullContent: false };
+    expect(await sendLiveActivityThroughRelay(relay, wire())).toMatchObject({ ok: false, status: 0 });
+    expect(signal).toBeInstanceOf(AbortSignal);
   });
 
   test("stripped multi-session detail does not repeat the project", () => {

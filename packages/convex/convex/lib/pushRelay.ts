@@ -251,6 +251,8 @@ export const LIVE_ACTIVITY_RELAY_LIMITS = {
   global_updates_per_hour: { max: 100_000, window_ms: 3_600_000 },
 } as const;
 
+// Well under the end lease (lib/liveActivityRefresh): a hung relay must not outlive it.
+export const LIVE_ACTIVITY_RELAY_TIMEOUT_MS = 20_000;
 export const LIVE_ACTIVITY_RELAY_MAX_BODY_BYTES = 8192;
 // What the sender shrinks to: headroom under APNs's 4 KB for the relay's account stamp.
 export const LIVE_ACTIVITY_RELAY_SENDER_TARGET_BYTES = 3584;
@@ -415,7 +417,7 @@ export async function sendLiveActivityThroughRelay(
   request: LiveActivityRelayRequest,
 ): Promise<{ ok: boolean; status: number; reason?: string; retryAfterMs?: number; final?: boolean }> {
   try {
-    const res = await fetch(relay.liveActivityUrl, { method: "POST", headers: pushRelayHeaders(relay), body: JSON.stringify(request) });
+    const res = await fetch(relay.liveActivityUrl, { method: "POST", headers: pushRelayHeaders(relay), body: JSON.stringify(request), signal: AbortSignal.timeout(LIVE_ACTIVITY_RELAY_TIMEOUT_MS) });
     const body: unknown = await res.json().catch(() => null);
     const result = body && typeof body === "object" ? (body as Record<string, unknown>) : null;
     const reason = typeof result?.reason === "string" ? result.reason : typeof result?.error === "string" ? result.error : undefined;

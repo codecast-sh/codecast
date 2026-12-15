@@ -5624,7 +5624,9 @@ export default defineSchema({
       environment: v.union(v.literal("production"), v.literal("sandbox")),
       content_state: v.any(),
       attempts: v.number(),
-      in_flight: v.boolean(),
+      // When the end was handed to the push action. A lease: past it the end
+      // counts as lost and goes out again (lib/liveActivityRefresh).
+      in_flight_at: v.optional(v.number()),
     })),
     // The relay sends to production only; set once it has said it skips this row.
     relay_skip_logged: v.optional(v.boolean()),

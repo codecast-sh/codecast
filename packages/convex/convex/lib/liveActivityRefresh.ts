@@ -78,6 +78,12 @@ function refreshDueAt(row: any, opts: { urgent?: boolean; delayMs?: number }, no
 // undone here and the refresh retries it, a bounded number of times.
 
 export const LIVE_ACTIVITY_MAX_SEND_ATTEMPTS = 5;
+/** How long an end handed to the push action holds its marker before it counts as lost. */
+export const LIVE_ACTIVITY_END_LEASE_MS = 60_000;
+
+/** Ms left on an end's lease, or 0 when it is due (never sent, or the action died). */
+export const endLeaseLeftMs = (marker: { in_flight_at?: number } | undefined, now: number) =>
+  marker?.in_flight_at === undefined ? 0 : Math.max(0, marker.in_flight_at + LIVE_ACTIVITY_END_LEASE_MS - now);
 const MAX_RETRY_DELAY_MS = 3_600_000;
 // One exhausted shared budget hands every account the same Retry-After.
 const RETRY_JITTER = 0.2;
@@ -137,8 +143,10 @@ export async function recordRefusedLiveActivitySend(
   const delayMs = Math.round(wait * (1 + Math.random() * RETRY_JITTER));
   await ctx.db.patch(row._id, {
     retry_after_at: Date.now() + delayMs,
+    // The wake-up armed for an end's lease is moot now; the retry time replaces it.
+    ...(spent ? {} : { refresh_due_at: undefined }),
     ...(send.event === "end"
-      ? { pending_end: spent ? undefined : { ...end, attempts: count, in_flight: false } }
+      ? { pending_end: spent ? undefined : { ...end, attempts: count, in_flight_at: undefined } }
       : {
           retry_key: await retryKey(send.event, send.token, send.state_key ?? ""),
           retry_count: count,

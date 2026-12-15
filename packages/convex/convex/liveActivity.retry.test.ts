@@ -18,6 +18,7 @@ import {
   reportActivityEnded,
 } from "./liveActivity";
 import { parseRelayLiveActivity } from "./lib/pushRelay";
+import { LIVE_ACTIVITY_END_LEASE_MS } from "./lib/liveActivityRefresh";
 
 setDefaultTimeout(120_000);
 
@@ -408,9 +409,30 @@ describe("a refused relay send", () => {
   test("an end still in flight is not sent twice", async () => {
     const w = await world({ quiet: true });
     expect(await w.refresh()).toEqual({ action: "end" });
-    await w.tick(NOW + 60_000);
+    await w.tick(NOW + LIVE_ACTIVITY_END_LEASE_MS - 1);
     expect(await w.refresh()).toEqual({ action: "none" });
     expect(w.sends()).toHaveLength(1);
+  });
+
+  test("an end whose action died is sent again once the lease is over, by the refresh armed with it", async () => {
+    const w = await world({ quiet: true });
+    expect(await w.refresh()).toEqual({ action: "end" });
+    // The push action never reported back. A wake-up waits at the lease.
+    const armed = w.refreshes().filter((job) => job.delay >= LIVE_ACTIVITY_END_LEASE_MS);
+    expect(armed.length).toBeGreaterThan(0);
+    expect((await w.row()).pending_end?.in_flight_at).toBe(NOW);
+    await w.tick(NOW + LIVE_ACTIVITY_END_LEASE_MS);
+    expect(await w.refresh()).toEqual({ action: "end" });
+    expect(w.sends()).toHaveLength(2);
+    expect((await w.row()).pending_end?.in_flight_at).toBe(NOW + LIVE_ACTIVITY_END_LEASE_MS);
+  });
+
+  test("a refresh inside the lease arms the wake-up for what is left of it", async () => {
+    const w = await world({ quiet: true });
+    await w.refresh();
+    await w.tick(NOW + 30_000);
+    await w.refresh();
+    expect(w.refreshes().at(-1)!.delay).toBe(LIVE_ACTIVITY_END_LEASE_MS - 30_000);
   });
 
   test("the phone reporting the activity gone drops the pending end", async () => {
