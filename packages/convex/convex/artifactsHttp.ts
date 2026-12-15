@@ -1254,34 +1254,26 @@ export const serve = httpAction(async (ctx, request) => {
 
   // --- ?meta=1 — version/state JSON for the in-page bar (never cached) ---
   if (q.get("meta") === "1") {
-    // Independent reads: one round trip, not two in a row.
-    const [art, agent] = await Promise.all([
-      ctx.runQuery(internal.artifacts.historyBySlug, { slug }),
-      ctx.runQuery(internal.artifacts.agentStateBySlug, { slug }),
-    ]);
-    if (!art) return notFound("Page not found");
+    // One read for what bySlug did not already return: the version list and
+    // the agent's state, keyed on the id the gates read.
+    const extras = await ctx.runQuery(internal.artifacts.metaExtras, { artifact_id: artifact._id });
+    if (!extras) return notFound("Page not found");
     return new Response(
       JSON.stringify({
-        version: art.version,
-        updated_at: art.updated_at,
+        version: artifact.version,
+        updated_at: artifact.updated_at,
         kind,
-        views: art.views,
-        comment_count: art.comments_disabled ? 0 : artifact.comment_count,
-        comments: art.comments_disabled ? [] : artifact.open_comments,
-        session: art.session_short_id && !art.hide_session ? { short_id: art.session_short_id, conversation_id: artifact.session_conversation_id ?? null, title: artifact.session_title, short_title: artifact.session_short_title } : null,
+        views: artifact.views,
+        comment_count: artifact.comments_disabled ? 0 : artifact.comment_count,
+        comments: artifact.comments_disabled ? [] : artifact.open_comments,
+        session: artifact.session_short_id && !artifact.hide_session ? { short_id: artifact.session_short_id, conversation_id: artifact.session_conversation_id ?? null, title: artifact.session_title, short_title: artifact.session_short_title } : null,
         // The publishing session's live state for the agent chip: state is a
         // work state (working / needs_input / done / dormant / idle), since
         // when it last moved, awaiting_since when a comment sent to the agent
         // has not been answered by a newer version yet.
-        agent,
-        gated: { team: !!artifact.team_gate, password: !!art.password_hash, email: !!art.email_gate },
-        versions: (art.versions as HistoryVersion[]).map((x) => ({
-          version: x.version,
-          title: x.title,
-          size: x.size,
-          published_at: x.published_at,
-          edited_by: x.edited_by,
-        })),
+        agent: extras.agent,
+        gated: { team: !!artifact.team_gate, password: !!artifact.password_hash, email: !!artifact.email_gate },
+        versions: extras.versions,
       }),
       {
         status: 200,
