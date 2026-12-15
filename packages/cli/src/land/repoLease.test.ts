@@ -223,7 +223,7 @@ describe("holdRepoLease", () => {
     const progress = { sample: async () => { sampled++; }, idle: () => idle };
     const why: string[] = [];
     let lost = 0;
-    const lease = await holdRepoLease(post, { repository: "o/r", holder: "landing A", log: () => {}, renewMs: 10, stallMs: 1000, progress, onLost: () => lost++, onStalled: (w) => why.push(w) });
+    const lease = await holdRepoLease(post, { repository: "o/r", holder: "landing A", log: () => {}, renewMs: 10, stallMs: 1000, progress, onLost: () => lost++, onStalled: (w) => { why.push(w); } });
     idle = { idleMs: 400, doing: "convex" };
     await new Promise((r) => setTimeout(r, 60));
     expect(why).toEqual([]);
@@ -264,7 +264,7 @@ describe("holdRepoLease", () => {
   test("the server's word that the holder stalled ends the hold the same way", async () => {
     const s = server([{ held: true }, { held: false, holder: "nobody", stalled: "convex showed no progress for 10m" }]);
     const why: string[] = [];
-    const lease = await holdRepoLease(s.post, { repository: "o/r", holder: "landing A", log: () => {}, renewMs: 10, progress: { sample: async () => {}, idle: () => ({ idleMs: 5, doing: "convex" }) }, onStalled: (w) => why.push(w) });
+    const lease = await holdRepoLease(s.post, { repository: "o/r", holder: "landing A", log: () => {}, renewMs: 10, progress: { sample: async () => {}, idle: () => ({ idleMs: 5, doing: "convex" }) }, onStalled: (w) => { why.push(w); } });
     await new Promise((r) => setTimeout(r, 60));
     expect(why).toEqual(["convex showed no progress for 10m"]);
     expect(await lease.assertHeld()).toBe(false);

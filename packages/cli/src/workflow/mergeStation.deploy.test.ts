@@ -366,7 +366,7 @@ describe("cast flow merge: before-merge steps", () => {
       expect(s.logged.some((l) => l.includes("giving up the lease on o/r: convex showed no progress"))).toBe(true);
       const leases = s.posts.filter((p) => p.path === "/cli/repo-lease");
       expect(leases.some((p) => p.body.op === "release")).toBe(true);
-      expect(aliveAtRelease).toBe(false);
+      expect(aliveAtRelease as boolean | null).toBe(false);
       // Every renewal told the server how long the step had been idle and what it was.
       expect(leases.filter((p) => p.body.op === "renew" && p.body.idle_ms !== undefined).every((p) => p.body.doing === "convex" || p.body.doing === "")).toBe(true);
     } finally { s.done(); }
