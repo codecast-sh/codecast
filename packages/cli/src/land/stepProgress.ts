@@ -13,6 +13,7 @@
 
 import { execFile, type ChildProcess } from "../proc.js";
 import * as fs from "node:fs";
+import * as path from "node:path";
 
 export type Idle = { idleMs: number; doing: string };
 
@@ -98,6 +99,26 @@ export function stepProgress(o: { now?: () => number; signature?: (pgids: number
       const live = [...steps.entries()].filter(([c]) => c.exitCode === null && c.signalCode === null);
       if (!live.length) return { idleMs: 0, doing: "" };
       return { idleMs: Math.max(0, now() - at), doing: live.map(([, d]) => d).join(", ") };
+    },
+  };
+}
+
+/**
+ * A station's watch over the steps it runs under the lease: `progress` and `onStalled` go to holdRepoLease, and
+ * `watched(name)` gives each step its progress file (in `dir`, the run's directory) and the hook that tracks its process.
+ * `stalled()` is why the lease was given up, once it was; `stop` ends the running steps then.
+ */
+export function watchSteps(dir: string, track: (child: ChildProcess) => void, stop: () => void) {
+  const progress = stepProgress();
+  let why = "";
+  return {
+    progress,
+    onStalled: (said: string) => { why = said; stop(); },
+    stalled: () => why,
+    watched(name: string) {
+      const file = path.join(dir, `step-progress-${name.replace(/[^\w.-]/g, "_")}`);
+      fs.rmSync(file, { force: true });
+      return { env: { CAST_STEP_PROGRESS_FILE: file }, onChild: (child: ChildProcess) => { track(child); progress.watch(child, name, file); } };
     },
   };
 }

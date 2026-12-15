@@ -35,7 +35,7 @@ export const WAITER_STALE_MS = 60_000;
 export const STALL_MS = 10 * 60_000;
 
 /** How long a run's place in line outlives its asking. A run's Merge waits in line for a budget, then leaves to read CI
- *  and asks again (union-mobile's line.ts takes its turn with `cast repo lease --wait 120m --run`): without this every
+ *  and asks again (a repository's own Merge takes its turn with `cast repo lease --wait 120m --run`): without this every
  *  return joined the back, so a change 20th in line went round, retesting on each move of main, until its visits ran
  *  out (ct-111315). A run that asks again within this gets its place back; a stale one is never waited on meanwhile. */
 export const PLACE_KEEP_MS = 30 * 60_000;

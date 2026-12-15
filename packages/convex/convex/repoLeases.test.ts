@@ -308,7 +308,7 @@ describe("repo leases", () => {
     });
   });
 
-  // ct-111315 (union-mobile): a Land 20th in line left after its wait budget to read CI, came back at the back, and
+  // ct-111315: a Land 20th in line left after its wait budget to read CI, came back at the back, and
   // went round retesting until its visits ran out.
   test("a run that leaves the line for its budget and asks again keeps its place; a stale run is never waited on, and lapses", async () => {
     const tables: Record<string, any[]> = {

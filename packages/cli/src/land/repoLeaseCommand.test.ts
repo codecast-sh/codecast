@@ -71,7 +71,7 @@ describe("cast repo lease", () => {
     expect(s.ops.filter((o) => o !== "take")).toEqual(["release"]);
   });
 
-  // ct-111315: union-mobile's Merge takes its turn with `cast repo lease --wait 120m --run`, reads CI when the wait
+  // ct-111315: a private repository's Merge takes its turn with `cast repo lease --wait 120m --run`, reads CI when the wait
   // runs out, and asks again. Leaving the line each time sent a change 20th in line to the back on every return.
   test("--wait with --run: a line that outlasts it keeps the run's place (no release), so the run's next ask has it back", async () => {
     const s = server(Infinity);
