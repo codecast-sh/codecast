@@ -103,7 +103,7 @@ ship lands on them goes to that role as one message:
 [[ship.notify]]
 role = "prompting"                     # a role handle in the checkout's workspace
 paths = ["prompts/", "lib/budget.json", "fixtures/**/*.json"]   # a directory (trailing slash), a file, a glob
-command = "bun scripts/guarded.ts"     # optional: prints more paths, one per line, run at the repository root
+command = "git ls-files -- '*.prompt'"   # optional: prints more paths, one per line, run at the repository root
 ```
 
 After the sweep pushes (or opens its pull request), and after a flow's Land

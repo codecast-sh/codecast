@@ -704,30 +704,13 @@ async function recordLanded(args: MergeStationArgs, url: string, sha: string, st
     log(`merged, but the merge could not be recorded on the run: ${message(err)}`);
   }
   await recordDeploys(args, url, steps, log);
-  await notifyLanded(args, sha, landed, log);
+  await (await import("../land/guardNotify.js")).notifyLanded({ ...landed, sha, change: readFrozenChange(args.runDir), exec: args.exec ?? defaultExec,
+    post: args.post, log, repository: args.repository ?? null, runId: args.runId, into: args.into, checkout: mainCheckout(args.cwd) });
   // The checkout the change came from moves onto what landed now, its copies of the change replaced by it.
   const { levelAfterLand } = await import("../land/levelSweep.js");
   const levelled = await levelAfterLand(mainCheckout(args.cwd), readFrozenChange(args.runDir), sha).catch((err) => `the checkout was not levelled: ${message(err)}`);
   if (levelled) log(levelled);
   return { code: 0, line: sha };
-}
-
-/** The roles [[ship.notify]] names hear about each landed commit on their paths (land/guardNotify.ts): the edits are
- *  the run's change's, each file's writer when a checkout's change names one. Never fails the landing. */
-async function notifyLanded(args: MergeStationArgs, sha: string, landed: { at: string; from: string }, log: Log): Promise<void> {
-  const change = readFrozenChange(args.runDir);
-  const sessionsOf = (_sha: string, files: string[]): string[] => {
-    const named = new Set<string>();
-    for (const f of files) { const w = change?.writers?.[f]?.session; if (w) named.add(w); }
-    if (!named.size && change?.session) named.add(change.session);
-    return [...named];
-  };
-  const exec = args.exec ?? defaultExec;
-  // A pull request's squash commit was made on GitHub: the tree has it only once it fetches the default branch.
-  if (exec("git", ["cat-file", "-e", `${sha}^{commit}`], landed.at).status !== 0) exec("git", ["fetch", "-q", "origin", args.into], landed.at);
-  const { landedCommits, notifyGuarded } = await import("../land/guardNotify.js");
-  const commits = await landedCommits(landed.at, landed.from, sha, sessionsOf).catch((err) => { log(`warning: guarded paths not checked: ${message(err)}`); return []; });
-  await notifyGuarded({ root: landed.at, checkout: mainCheckout(args.cwd), rulesAt: sha, commits, post: args.post, log, repository: args.repository ?? null, via: `the change flow's Land (run ${args.runId})`, into: args.into });
 }
 
 /** One call on the team's model budget, the call node's path: do main's changes since CI and the change's interact?
