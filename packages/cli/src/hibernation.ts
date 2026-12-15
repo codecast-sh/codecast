@@ -218,11 +218,45 @@ export function selectHibernationCandidates(
  * nothing a Bash command starts, a dev server or a background shell included,
  * can pass as the agent's own, while the agent's servers never block a park.
  *
+ * One process group outside the agent's is still the agent's own: the git
+ * fsmonitor daemon Claude Code starts for its repository (gitFsmonitorGroup).
+ *
  * Fails closed: a row without a group, from a table read without one, is work.
  */
 export function agentForeignDescendants(procs: ProcRow[], agentPid: number): ProcRow[] {
   const group = procs.find(p => p.pid === agentPid)?.pgid;
-  return descendantRows(procs, agentPid).filter(p => group === undefined || p.pgid !== group);
+  const fsmonitor = gitFsmonitorGroup(procs, agentPid);
+  return descendantRows(procs, agentPid).filter(p => (group === undefined || p.pgid !== group) && !fsmonitor.has(p.pid));
+}
+
+/** The stdin watcher Claude Code wraps its git fsmonitor daemon in: it runs
+ *  the daemon ("$@") and kills its own group when the agent's stdin closes. */
+const FSMONITOR_WRAPPER = `/bin/sh -c exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper sh `;
+
+/**
+ * The pids of Claude Code's own git fsmonitor daemon under the agent, when
+ * its group has exactly the shape Claude Code starts: a wrapper shell, a
+ * direct child of the agent leading its own group, running
+ * `<git> ... fsmonitor--daemon run`; under it only that daemon and the
+ * wrapper's forked stopper subshell (the same command line). It lives as long
+ * as the session, ends when the agent's stdin closes, and starts again on
+ * resume, so a park may kill it. Anything else in or under that group, or a
+ * daemon a Bash command started, keeps the whole group foreign.
+ */
+function gitFsmonitorGroup(procs: ProcRow[], agentPid: number): Set<number> {
+  const owned = new Set<number>();
+  for (const wrapper of procs) {
+    if (wrapper.ppid !== agentPid || wrapper.pgid !== wrapper.pid || !wrapper.command.startsWith(FSMONITOR_WRAPPER)) continue;
+    const daemon = wrapper.command.slice(FSMONITOR_WRAPPER.length);
+    if (!/^\S*\bgit\s.*\sfsmonitor--daemon run$/.test(daemon)) continue;
+    const members = descendantRows(procs, wrapper.pid);
+    const shaped = members.every(p =>
+      p.ppid === wrapper.pid && p.pgid === wrapper.pid && (p.command === daemon || p.command === wrapper.command));
+    if (!shaped || members.filter(p => p.command === daemon).length !== 1) continue;
+    owned.add(wrapper.pid);
+    for (const p of members) owned.add(p.pid);
+  }
+  return owned;
 }
 
 /**
