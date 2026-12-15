@@ -190,6 +190,7 @@ function GenericAnswerControls({
             tags={tags}
             held={held}
             gated={gate.gated}
+            confirming={gate.confirming}
           />
           {takesWords && <TypeAnswerButton onOpen={openOther} keys={keys} />}
         </div>
@@ -268,6 +269,9 @@ function GenericAnswerControls({
     <div>
       {body}
       {error && <div className="mt-2 text-[12px] text-sol-red">{error}</div>}
+      {gate.unanswered !== null && decision.status === "pending" && (
+        <div className="mt-2 text-[12px] text-sol-orange" role="status" data-not-answered>Not answered: Touch ID did not confirm. Press it again to answer.</div>
+      )}
       {otherOpen && (
         <div className="mt-3">
           <textarea
