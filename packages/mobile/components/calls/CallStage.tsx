@@ -8,7 +8,7 @@ import { guestIdFromIdentity } from "@codecast/shared/contracts";
 import { Track } from "livekit-client";
 import { Text } from "@/components/Themed";
 import { CHROME_FONT_CAP, SolarizedLight as Theme } from "@/constants/Theme";
-import { flipCamera, getRoom, joinCall, type CallSnapshot } from "@/lib/calls/callManager";
+import { flipCamera, getRoom, type CallSnapshot } from "@/lib/calls/callManager";
 import { useGuestRemover } from "@/components/calls/GuestDoor";
 import { stageGrid, stageMode, type Box } from "@/lib/calls/stageLayout";
 import { firstName, participantName } from "@/components/calls/callNames";
