@@ -172,6 +172,24 @@ describe("Activity in Modern", () => {
     } finally { await unmount(); }
   }, 30_000);
 
+  // The feed keeps every row a page ever fetched, and a teammate's is_active is
+  // the server's verdict at the moment it sent the row (active and updated in
+  // the last five minutes). A row that fell off the live page while running
+  // keeps that verdict forever, so the Now strip must judge it against the
+  // clock: Ana's session last moved 90 minutes ago and is not live now.
+  test("Now: a teammate's row flagged active long ago is not live now", async () => {
+    const { el, unmount } = await mount("modern");
+    try {
+      const stale = teamRow(id("anastale"), ANA, "Ana Ruiz", today(90), { title: "Profile the export job", subtitle: "Sampling the export worker", is_active: true });
+      await act(async () => {
+        useInboxStore.setState({ feedConversations: { [`${TEAM}|`]: [...FEED, stale] } } as any);
+      });
+      const people = q(el, "[data-activity-now] [data-now-person]").map((n) => n.getAttribute("data-now-person"));
+      expect(people.sort()).toEqual([ME, SAM].sort());
+      expect(el.querySelector("[data-activity-now]")!.textContent).not.toContain("Sampling the export worker");
+    } finally { await unmount(); }
+  }, 30_000);
+
   test("days, then people; one line a session; outcome chips lead each group", async () => {
     const { el, unmount } = await mount("modern");
     try {
