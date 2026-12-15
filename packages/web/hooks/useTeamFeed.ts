@@ -10,7 +10,7 @@ import {
 import { feedCoverMetaKey, newestTs, oldestTs, planFeedCatchup, walkStep, FEED_CATCHUP_PAGE_LIMIT, FEED_CATCHUP_MAX_PAGES } from "../lib/feedCatchup";
 import { resolveSessionAuthor } from "../lib/liveEntities";
 import { shouldShowSession, isWarmupSession } from "../lib/sessionFilters";
-import { mergeOwnSessionsIntoTeamFeed, visibleTeamFeedRows } from "../lib/teamFeedRows";
+import { expireTeammateLiveness, mergeOwnSessionsIntoTeamFeed, visibleTeamFeedRows } from "../lib/teamFeedRows";
 import { useTeamFeature } from "../lib/teamFeatures";
 import { useCoarseNow } from "./useCoarseNow";
 import { useViewerIdentity } from "./useTeamRoster";
@@ -220,7 +220,7 @@ export function useTeamFeed({ directoryFilter, members }: {
     if (!activeTeamId) return [];
     const dirLeaf = directoryFilter ? directoryFilter.split("/").filter(Boolean).pop() : null;
     return visibleTeamFeedRows(mergeOwnSessionsIntoTeamFeed({
-      feedRows,
+      feedRows: expireTeammateLiveness(feedRows, coarseNow),
       sessions: st.sessions,
       teamId: String(activeTeamId),
       viewerId: viewer?._id,
@@ -247,7 +247,7 @@ export function useTeamFeed({ directoryFilter, members }: {
         };
       },
     }), memberIds, orgEnabled);
-    // coarseNow: the mapped rows carry time-driven fields (duration, liveness).
+    // coarseNow: the rows carry time-driven fields (duration, a teammate's liveness).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [feedRows, st.sessions, activeTeamId, directoryFilter, viewer, coarseNow, members, memberIds, orgEnabled]);
 
