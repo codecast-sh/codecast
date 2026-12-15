@@ -28,14 +28,14 @@ The root `CLAUDE.md` covers the store, the sync host, guard tests for registered
 
 ## Interface languages
 
-The interface ships in English and Simplified Chinese; a person picks one in Settings › Appearance, and it follows them to every device (`clientState.ui.locale`).
+The interface ships in English and Simplified Chinese; a person picks one in Settings › Appearance, and it follows them to every device (`clientState.ui.locale`). Anything not yet translated shows in English.
 
-**Write copy so it can be translated.** In a component, `const t = useT()` (`hooks/useI18n.ts`), then wrap what a person reads: `{t("Save changes")}`, `placeholder={t("Your name")}`, `aria-label={t("Close")}`. The English sentence is the key.
+**Wrap new copy in `t()`; the Chinese answer is optional.** In a component, `const t = useT()` (`hooks/useI18n.ts`), then wrap what a person reads: `{t("Save changes")}`, `placeholder={t("Your name")}`, `aria-label={t("Close")}`. The English sentence is the key. Wrapping is the expectation. Adding the answer is welcome and never required: a missing one shows in English and never fails CI. Translators find what is left with `bun scripts/i18n-coverage.ts --missing <dir>` (from `packages/web`), which also reports coverage by directory.
 
 - A value goes in as a named argument: `t("Signed in as {email}", { email })`. A count takes a plural: `t("{count, plural, one {# session} other {# sessions}}", { count })`. The syntax lives in `packages/shared/i18n/message.ts`.
+- **Only a fixed sentence goes through `t()`.** A name a person typed (a project, a device, a role, a plan) is rendered as it is, or passed in as an argument. Through `t()` it would be translated if it read like a sentence, and a `{word}` in it would render empty. `components/inbox/SectionHeader.tsx` shows the split: its callers translate the headings the rail always has, and pass names untouched.
 - Code that runs outside a render (an event handler, a toast, a plain formatter) uses `tActive("…")` from `@codecast/shared/i18n`.
-- Add the Chinese answer to the domain file under `packages/shared/i18n/catalogs/zh-CN/` (`common.ts`, `settings.ts`, `navigation.ts`, `conversation.ts`, `inboxAndPalette.ts`), keyed by the exact English sentence. `lib/__tests__/i18nCatalog.guard.test.ts` refuses missing keys, duplicate keys across modules, empty answers, parse errors, and mismatched placeholders.
-- `bun scripts/i18n-coverage.ts` (from `packages/web`) reports coverage by directory; pass `--missing <dir>` to list untranslated copy.
+- To add an answer, put it in the domain file under `packages/shared/i18n/catalogs/zh-CN/` (`common.ts`, `settings.ts`, `navigation.ts`, `conversation.ts`, `inboxAndPalette.ts`), keyed by the exact English sentence. `bun test ./packages/shared/i18n` holds the answers that exist to their standard: each one parses, keeps its sentence's arguments, and is given by one file only.
 
 **Time and numbers follow the locale.** `@codecast/shared/time` and `lib/conversationFormat.tsx` read the active locale. Inside `plugins/reactCompiler.ts` files, take `locale` from `useLocale()` and pass it to the locale-explicit helper (`formatRelativeTimeFor`, `relTimeShortFor`, `formatDateFullFor`), so React Compiler invalidates on language switch. Verify with `bun scripts/react-compiler-report.ts`.
 
