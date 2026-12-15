@@ -4167,6 +4167,11 @@ cliRoute("/cli/connector/refresh", async (ctx, body) => ctx.runAction(api.source
 cliRoute("/cli/connector/calls", async (ctx, body) => ctx.runQuery(api.sources.app.listCalls, body));
 // No grant or revoke door: grants are a person's, made in the browser
 // (sources/app.ts grant refuses an api token), never from an agent's CLI.
+// Shared MCP servers (docs/architecture/shared-mcp-servers.md, convex/mcpServers.ts): `cast mcp`. Each function checks the caller and the workspace itself.
+for (const [path, kind, fn] of [
+  ["list", "runQuery", "list"], ["tools", "runQuery", "tools"], ["add", "runAction", "add"], ["remove", "runMutation", "remove"],
+  ["key", "runAction", "setKey"], ["refresh", "runAction", "refresh"], ["set-tools", "runMutation", "setTools"],
+] as const) cliRoute(`/cli/mcp/${path}`, async (ctx, body) => ctx[kind]((api as any).mcpServers[fn], body));
 
 cliRoute("/cli/artifacts/list", async (ctx, body) => ctx.runQuery(api.artifacts.listFromCLI, body));
 cliRoute("/cli/artifacts/delete", async (ctx, body) => ctx.runMutation(api.artifacts.deleteFromCLI, body));
