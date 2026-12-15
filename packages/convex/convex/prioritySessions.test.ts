@@ -665,6 +665,17 @@ describe("evaluating: the check and the done", () => {
       await done(w);
       expect(((r) => [r.status, r.status_set_by])(await w.row())).toEqual(["done", "person"]);
     }
+    // The person typing "it's done" in the priority's own session: that turn is theirs.
+    {
+      const w = await evalWorld();
+      await w.t.run(async (ctx: any) => {
+        await ctx.db.patch(w.p1, { status: "active" });
+        const conv = await ctx.db.query("conversations").filter((q: any) => q.eq(q.field("session_id"), "uuid-jx7pri1")).first();
+        await ctx.db.patch(conv._id, { last_turn_origin: "person" });
+      });
+      expect((await w.t.mutation(pri.cliDone, { api_token: ADA, short_id: "pri-1", conversation_id: "uuid-jx7pri1" })).error).toBeUndefined();
+      expect((await w.row()).status).toBe("done");
+    }
     // Evaluating: its session may.
     const w = await evalWorld();
     expect((await w.t.mutation(pri.cliDone, { api_token: ADA, short_id: "pri-1", conversation_id: "uuid-jx7wrk1" })).error).toBeUndefined();
