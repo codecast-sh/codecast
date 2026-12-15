@@ -32,6 +32,13 @@ export function useDecisionThreadFeed(decisionId: string, enabled = true): { rea
   return { ready: data !== undefined };
 }
 
+/** The thread's feeder as a component that draws nothing, mounted beside a page that reads the thread from the store:
+ *  each push of the thread then re-renders this alone, never the page around it. */
+export function DecisionThreadFeed({ decisionId, enabled = true }: { decisionId: string; enabled?: boolean }): null {
+  useDecisionThreadFeed(decisionId, enabled);
+  return null;
+}
+
 // One `where` per decision, so the slice signature is shared, not rebuilt per
 // render. The most recently read decisions only: an evicted one gets a fresh
 // predicate (one rebuilt signature) the next time it is read.

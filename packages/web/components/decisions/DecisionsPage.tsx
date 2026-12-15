@@ -44,10 +44,12 @@ export function DecisionPeek({ d, onClose }: { d: SessionDecisionItem; onClose: 
   );
 }
 
-/** The feeders behind the page: the workspace's decisions and its open flow decisions. */
-function useDecisionFeeds(workspace: string | null) {
+/** The feeders behind the page: the workspace's decisions and its open flow decisions. A component that draws nothing,
+ *  so a push re-renders it alone; the list reads the rows from the store. */
+function DecisionFeeds({ workspace }: { workspace: string | null }) {
   useSyncTeamDecisions(workspace);
   useSyncTeamLineDecisions(workspace ? [workspace] : []);
+  return null;
 }
 
 export function DecisionsList({ activeId }: { activeId?: string }) {
@@ -55,7 +57,6 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
   const router = useRouter();
   const state = useDecisionView();
   const rows = useDecisionRows();
-  useDecisionFeeds(rows.workspaceKey);
   // A row inside the set the address names opens with that set, so Next keeps walking it; any other row leaves it.
   const named = parseDecisionSet(params?.get(DECISION_SET_PARAM));
   const routeOf = (d: SessionDecisionItem) => {
@@ -86,7 +87,8 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
     </div>
   ) : undefined;
 
-  return (
+  return (<>
+    <DecisionFeeds workspace={rows.workspaceKey} />
     <DecisionList
       title="Decisions"
       state={state}
@@ -106,32 +108,38 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
       displayExtra={viewControls}
       customContent={cards ? () => <div className="flex-1 overflow-y-auto"><DecisionQueueList /></div> : feed ? (items) => <AnsweredFeed rows={items} /> : undefined}
     />
-  );
+  </>);
 }
 
 /** Old stepper addresses still land somewhere useful: `&d=<key>` on its decision's page, `?s=<conversation>` on that
- *  session, and `?mode=step` on the first decision waiting, once the queue has loaded. */
-function useLegacyStepRedirect(id: string | undefined) {
+ *  session, and `?mode=step` on the first decision waiting, once the queue has loaded. Only an old address reads the
+ *  queue, so an ordinary page never re-renders when a session or decision changes. */
+function LegacyStepRedirect({ id }: { id: string | undefined }) {
   const params = useSearchParams();
-  const router = useRouter();
-  const queue = useDecisionQueue();
   const conv = params?.get("s") ?? null;
   const key = params?.get("d") ?? null;
   const legacy = !id && (!!conv || params?.get("mode") === "step");
+  return legacy ? <QueueRedirect conv={conv} decisionKey={key} /> : null;
+}
+
+function QueueRedirect({ conv, decisionKey: key }: { conv: string | null; decisionKey: string | null }) {
+  const router = useRouter();
+  const queue = useDecisionQueue();
   const pageOf = (i?: QueueItem) => (i?.source === "decide" ? i.shortId ?? i.decisionId ?? null : null);
-  const ref = !legacy ? null : key ? pageOf(queue.find((i) => i.key === key)) ?? (key.startsWith("decide:") ? key.slice(7) : null) : conv ? null : pageOf(queue.find((i) => i.source === "decide"));
+  const ref = key ? pageOf(queue.find((i) => i.key === key)) ?? (key.startsWith("decide:") ? key.slice(7) : null) : conv ? null : pageOf(queue.find((i) => i.source === "decide"));
   // An empty queue may be a cache still loading: wait for it rather than fall back, or the address is lost before the
   // decision it names arrives. A queue that stays empty leaves the list showing under the old address.
   const waiting = !ref && queue.length === 0 && (!!key || !conv);
-  const target = !legacy || waiting ? null : ref ? `/decisions/${ref}` : conv ? `/conversation/${conv}` : "/decisions";
+  const target = waiting ? null : ref ? `/decisions/${ref}` : conv ? `/conversation/${conv}` : "/decisions";
   useWatchEffect(() => {
     if (target) router.replace(target);
   }, [target]);
+  return null;
 }
 
 export function DecisionsPage({ id }: { id?: string }) {
-  useLegacyStepRedirect(id);
-  return (
+  return (<>
+    <LegacyStepRedirect id={id} />
     <DetailSplitLayout list={<DecisionsList activeId={id} />} closeHref="/decisions">
       {id ? (
         <ErrorBoundary name="Decision" level="panel">
@@ -139,5 +147,5 @@ export function DecisionsPage({ id }: { id?: string }) {
         </ErrorBoundary>
       ) : null}
     </DetailSplitLayout>
-  );
+  </>);
 }

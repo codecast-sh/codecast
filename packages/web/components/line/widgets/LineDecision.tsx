@@ -112,16 +112,17 @@ export function LineDecision({ id, ...rest }: LineDecisionProps) {
   const page = useDecisionPage(id);
   if (!page.detail || !page.decision) {
     // A read the server refused never arrives: it is said, with the decision's own page to try, never left loading.
-    const state = page.missing && page.ready ? "missing" : page.error ? "unread" : "loading";
-    return (
+    const state = page.missing && page.ready ? "missing" : page.failed ? "unread" : "loading";
+    return (<>
+      {page.feeder}
       <article className={`ld ${rest.className ?? ""}`} data-line-decision={id} data-state={state}>
         <div className="ld-empty">
           {state === "missing" ? "This decision does not exist, or it is not yours to read." : state === "unread" ? <>This decision could not be read <Link className="lw-link" href={`/decisions/${id}`}>Open {id}</Link></> : "Loading the decision"}
         </div>
       </article>
-    );
+    </>);
   }
-  return <LineDecisionBody decision={page.decision} detail={page.detail} answerable={page.answerable} {...rest} />;
+  return <>{page.feeder}<LineDecisionBody decision={page.decision} detail={page.detail} answerable={page.answerable} {...rest} /></>;
 }
 
 /** The decision drawn from its row and detail; exported for a test that mounts it on a fixture. */

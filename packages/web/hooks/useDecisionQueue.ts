@@ -155,17 +155,19 @@ export function buildDecisionQueue(
   return sortQueue(items);
 }
 
-export function useDecisionQueue(): QueueItem[] {
+/** `enabled: false` reads nothing and wakes on nothing, for a caller that needs the queue only some of the time. */
+export function useDecisionQueue(enabled = true): QueueItem[] {
   const s = useTrackedStore([
-    (st: any) => decisionsWakeSig(st.sessionDecisions),
-    (st: any) => sessionsWakeSig(st.sessions),
-    (st: any) => st.questionResolutions,
-    (st: any) => st.currentUser?._id,
-    (st: any) => arrangeSig(st),
+    (st: any) => enabled && decisionsWakeSig(st.sessionDecisions),
+    (st: any) => enabled && sessionsWakeSig(st.sessions),
+    (st: any) => enabled && st.questionResolutions,
+    (st: any) => enabled && st.currentUser?._id,
+    (st: any) => enabled && arrangeSig(st),
   ]);
-  const arranged = arrangeSig(s);
+  const arranged = enabled ? arrangeSig(s) : "";
 
   return useMemo(() => {
+    if (!enabled) return NO_QUEUE;
     const queue = buildDecisionQueue(s.sessionDecisions, s.sessions, s.questionResolutions, s.currentUser?._id);
     if (!arranged) return queue;
     // Grouped by Status, Decisions is a status section: the panel numbers and the
@@ -177,8 +179,9 @@ export function useDecisionQueue(): QueueItem[] {
     }
     return arrangeQueue(queue, arrange, (id) => s.sessions[id]);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- arranged is the signature of what the sort reads
-  }, [s.sessionDecisions, s.sessions, s.questionResolutions, s.currentUser?._id, arranged]);
+  }, [enabled, s.sessionDecisions, s.sessions, s.questionResolutions, s.currentUser?._id, arranged]);
 }
+const NO_QUEUE: QueueItem[] = [];
 
 /** While the inbox is grouped by Status with a sort other than its queue's own
  *  (Recent, newest first), a signature of what orders it; "" otherwise. */
