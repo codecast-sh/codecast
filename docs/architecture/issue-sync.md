@@ -431,3 +431,68 @@ installations and the reader's own. The OAuth confirm step
 - `cast task start <id> --spawn [--agent <type>] [--isolated] [--worktree <name>] [--device <name>] [--as <definition>]`.
 - `cast trigger add --on issue_opened|issue_assigned|issue_labeled|issue_closed|issue_commented`.
 - `cast integrations ls|connect <provider> [--personal|--team]|disconnect <provider> [--personal|--team]|candidates <provider>|import <provider> <ref> [--project <ref>] [--kind <kind>]|sources|sync <source>|pause <source>|resume <source>|remove <source>|set <source> [--delegate-label] [--delegate-assignee] [--auto-spawn on|off] [--push-new-tasks on|off] [--isolated on|off] [--device <name>|none] [--as <definition>|none]`. `none` clears `--device` and `--as`. `connect` binds to the active team unless `--personal`; `disconnect` acts on the one connected scope, or the one named.
+
+## S11. A connection's own endpoint
+
+A self-hosted tracker lives at an address its owner chooses, often behind a
+proxy that wants its own header. A connection can therefore carry an optional
+base URL and optional extra request headers.
+
+- **Where.** `app_installations.endpoint_enc`: one encrypted JSON blob
+  (`{ base_url?, headers? }`) under the token connection key
+  (`tokenConnectors.ts`), beside `access_token_enc`. It is written by
+  `connectWithToken` in the same request as the token, and a reconnect
+  replaces it with the credential: none given is none kept. There is no way
+  to change the address of a stored token, because that would let a team
+  member send the team's token to a host of their choosing.
+- **Who may carry one.** Only a provider whose adapter says
+  `customEndpoint: true`, which means the credential is a token a person
+  pasted for their own server. Linear (OAuth, valid at api.linear.app) and
+  GitHub (an App installation, whose tokens are minted for github.com) are
+  fixed. GitHub Enterprise Server needs its own App registration and token
+  minting, so it is separate work.
+- **Secret by treatment.** No query returns it, `endpoint_enc` included. The
+  credential reader (`readTokenCredential`) decrypts it for an adapter, and
+  an endpoint that cannot be decrypted fails the call rather than falling back
+  to the default host. `scrubEndpoint` takes the address and every header
+  value out of any message that reaches a log or a `last_error`.
+- **Headers.** At most 20, names are HTTP tokens, values one line of ASCII.
+  Names codecast or the transport set (`Authorization`, `Content-Type`,
+  `Accept`, `Host`, `Content-Length`, `Connection`, `Proxy-*` and the like)
+  are refused, and the provider's own headers win on a clash.
+- **The address check** (`lib/outboundUrlGuard.ts`). https only, no
+  credentials, query or fragment in the URL. The host must be public: not
+  loopback, private, link-local, CGNAT, unique-local, an IPv4-mapped IPv6 of
+  any of those, an internal-only name, or one of codecast's own hosts. A name
+  is resolved (DNS over HTTPS, as `lib/guardedFetch.ts`) and every address it
+  resolves to must be public. It runs when the connection is saved and again
+  on every request (`endpointRequest`), since DNS can change. A redirect is an
+  error and is never followed, to another host or the same one.
+- **The seam.** `PrivateHostPolicy` is the one place a deployment could admit
+  named private hosts or ranges. Nothing implements it: the default refuses
+  everything private, and nothing in the app can widen that.
+- **Default endpoints are untouched.** A connection without an endpoint calls
+  its provider's own host exactly as before, with a plain `fetch`.
+
+## S12. Provider adapters
+
+`issueSync.ts` owns what a sync means: the loop rule (S4), the conflict policy
+(S3) and the one write path (`applyRemote`). An adapter
+(`lib/issueProviders/`) owns how one tracker is spoken to. The engine calls
+`adapterFor(provider)` and never branches on a provider id (a test fails if it
+does).
+
+An adapter provides: `connect` (the credential for a call), `normalizeIssue`
+and `normalizeComment`, `diff`, `pushTask`, `createIssue`, `pushComment`,
+`verifyWebhook`, `pull` (the reconcile and import fetch), `listCandidates`
+(what a connection can import) and `healthRows` (the connections a webhook
+stamps healthy).
+
+Each provider verifies its own webhooks: Linear's route calls
+`linearAdapter.verifyWebhook` (secret, signature, body, replay window), and the
+reconcile (S6) stays the safety net every 15 minutes for a delivery that never
+arrived. The two inbound entry points per provider (`onLinearEvent`,
+`onGithubIssue`) stay where they are: each reads its own webhook event table.
+
+A new tracker is its adapter file, a line in `lib/issueProviders/index.ts`, and
+its id in `issueProviderValidator`.
