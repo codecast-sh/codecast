@@ -106,7 +106,7 @@ export function formatPriorityLines(rows: PriorityRow[], now = Date.now()): stri
       `critical ${r.counts.critical_done}/${r.counts.critical_total}`.padEnd(13),
       status.padEnd(15),
       ago(r.last_active_at, now),
-      r.mine ? "" : ` · ${r.owner || "teammate"}`,
+      `${r.mine ? "" : ` · ${r.owner || "teammate"}`}${r.private ? " · private" : ""}`,
     ].join("  ").trimEnd();
   });
 }
@@ -148,6 +148,7 @@ export function formatPriorityDetail(p: PriorityDetail, now = Date.now()): strin
     p.session_count ? `${p.session_count}${p.session_count_more ? "+" : ""} session${p.session_count === 1 && !p.session_count_more ? "" : "s"}` : null,
     `last active ${ago(p.last_active_at, now)}`,
     p.mine ? null : p.owner,
+    p.private ? "private" : null,
   ].filter(Boolean);
   const out = [`${p.short_id}  ${p.title}`, facts.join(" · ")];
   if (p.summary) out.push(p.summary);
@@ -422,6 +423,21 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
       if (options.json) return console.log(JSON.stringify(row, null, 2));
       console.log(`ok ${row.short_id} sleeps until ${new Date(row.snoozed_until ?? 0).toLocaleString()}`);
     });
+
+  for (const [verb, on, description] of [
+    ["private", true, "Make a priority private: only you see it, though it keeps its place in your list"],
+    ["public", false, "Make a private priority public again: teammates see it as before"],
+  ] as const) {
+    pri
+      .command(`${verb} <id>`)
+      .description(description)
+      .option("--json", "The updated priority as JSON")
+      .action(async (id: string, options: { json?: boolean }) => {
+        const row: PriorityRow = await apiPost(deps, "/cli/priorities/private", { short_id: priorityId(id), private: on, ...calledFrom() });
+        if (options.json) return console.log(JSON.stringify(row, null, 2));
+        console.log(`ok ${row.short_id} ${on ? "private" : "public"}`);
+      });
+  }
 
   pri
     .command("merge <id>")

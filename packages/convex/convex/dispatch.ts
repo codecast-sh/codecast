@@ -1847,6 +1847,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   closePriority: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.close, { short_id: shortId }),
   snoozePriority: async (ctx, _userId, [shortId, until]: [string, number | null]) => ctx.runMutation!((api as any).priorities.snooze, { short_id: shortId, until }),
   archivePriority: async (ctx, _userId, [shortId, archived]: [string, boolean]) => ctx.runMutation!((api as any).priorities.archive, { short_id: shortId, archived }),
+  setPriorityPrivate: async (ctx, _userId, [shortId, on]: [string, boolean]) => ctx.runMutation!((api as any).priorities.setPrivate, { short_id: shortId, private: on }),
   renamePriorityTitle: async (ctx, _userId, [shortId, title]: [string, string]) =>
     ctx.runMutation!((api as any).priorities.renameTitle, { short_id: shortId, title }),
   markPriorityDone: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.markDone, { short_id: shortId }),
