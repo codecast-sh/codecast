@@ -16,7 +16,7 @@ import { PRIORITY_OBJECT_FIELDS } from "./clientSyncRegistry";
 import type { PriorDone, PriorityRow } from "@codecast/shared/contracts/priorities";
 import {
   paintArchive, paintCorrection, paintCorrectionDelete, paintDetachedMove, paintedRow, paintMerge, paintMove, paintPriorityDone, paintSessionMove,
-  paintSessionNotThis, paintSnooze, paintStatus, paintTitle, paintUndoPriorityDone, type PaintState, type PriorityMove,
+  paintSessionNotThis, paintSnooze, paintStatus, paintTaskMove, paintTitle, paintUndoPriorityDone, type PaintState, type PriorityMove,
 } from "../lib/priorities";
 import { lookup } from "../lib/liveEntities";
 
@@ -32,8 +32,10 @@ export type PrioritiesSliceActions = {
   /** The undo of the person's own done (lib/priorityWrites records it): what the press replaced comes back. */
   undoPriorityDone: (shortId: string, prior: PriorDone) => Promise<unknown>;
   mergePriority: (shortId: string, into: string) => Promise<unknown>;
-  /** `from` is the priority the session shows on, for the paint; the server reads the session's own. */
+  /** `from` is the priority the session shows on (empty: none), for the paint; the server reads the session's own. */
   movePrioritySession: (session: string, from: string, to: string) => Promise<unknown>;
+  /** `from` is the priority the task shows on (empty: none), for the paint; the server takes it off every other of the person's. */
+  movePriorityTask: (task: string, from: string, to: string) => Promise<unknown>;
   prioritySessionNotThis: (session: string, from: string) => Promise<unknown>;
   /** Must-deliver (store/mutativeMiddleware): `clientKey` lets the server store a retried write once. */
   correctPriority: (shortId: string, text: string, clientKey: string) => Promise<unknown>;
@@ -112,11 +114,17 @@ export function createPrioritiesSlice(): PrioritiesSliceActions {
       heldWhole(from, to);
     }) as PrioritiesSliceActions["mergePriority"],
     movePrioritySession: asyncAction(function (this: PaintState, session: string, from: string, to: string) {
-      const a = paintedRow(this, from);
+      const a = from ? paintedRow(this, from) : undefined;
       const b = paintedRow(this, to);
-      if (a && b) paintSessionMove(this, session, a, b);
+      if (b) paintSessionMove(this, session, a, b);
       heldWhole(a, b);
     }) as PrioritiesSliceActions["movePrioritySession"],
+    movePriorityTask: asyncAction(function (this: PaintState, task: string, from: string, to: string) {
+      const a = from ? paintedRow(this, from) : undefined;
+      const b = paintedRow(this, to);
+      if (b) paintTaskMove(this, task, a, b);
+      heldWhole(a, b);
+    }) as PrioritiesSliceActions["movePriorityTask"],
     prioritySessionNotThis: asyncAction(function (this: PaintState, session: string, from: string) {
       const row = paintedRow(this, from);
       if (row) paintSessionNotThis(this, session, row);
