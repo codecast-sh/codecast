@@ -120,6 +120,11 @@ export async function lostRunAgent(sessionUuid: string, gone: string, startedAt:
   return { pid: (await liveRunAgentPid(sessionUuid, startedAt)) ?? undefined };
 }
 
-/** tmux sessions of the trigger runs this daemon's scheduler is running (track adds, cleanupTask removes). Their agent
- *  runs in print mode with no composer, so a message typed into one never lands, and its pane must outlive that. */
-export const runningTriggerPanes = new Set<string>();
+/** The tmux session and agent session id of every trigger run this daemon's scheduler is running. Their agent runs in
+ *  print mode with no composer, so a message typed into one never lands, and neither its pane nor its process may be torn down for that. */
+export const runningTriggerRuns = new Set<string>();
+
+/** Add a run's keys while the scheduler holds it, remove them when it lets go. */
+export function markTriggerRun(run: { tmuxSession: string; runSessionUuid?: string }, live: boolean): void {
+  for (const key of [run.tmuxSession, run.runSessionUuid]) if (key) live ? runningTriggerRuns.add(key) : runningTriggerRuns.delete(key);
+}

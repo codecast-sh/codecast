@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { FINISH_CONFIRM_MS, TaskScheduler } from "./taskScheduler.js";
-import { paneChildren, runPaneFinished, runningTriggerPanes } from "./triggerPane.js";
+import { paneChildren, runPaneFinished, runningTriggerRuns } from "./triggerPane.js";
 import type { SyncService } from "./syncService.js";
 import { strictStub } from "./test-helpers/strictStub.js";
 
@@ -93,9 +93,9 @@ describe("ending a run on a finished pane", () => {
       return { status: 0, stdout: args[0] === "list-panes" ? `${panePid}\n` : "", stderr: "" } as any;
     });
     try {
-      scheduler.track({ taskId: "t1", tmuxSession: "ct-claude-abc123", startedAt: Date.now(), maxRuntimeMs: 600_000 });
-      // The daemon reads this set before tearing down a pane it cannot type into (daemon.paneRebuildHold).
-      expect(runningTriggerPanes.has("ct-claude-abc123")).toBe(true);
+      scheduler.track({ taskId: "t1", tmuxSession: "ct-claude-abc123", startedAt: Date.now(), maxRuntimeMs: 600_000, runSessionUuid: "run-uuid-1" });
+      // The daemon reads this set before tearing down a pane or process it cannot type into (daemon.paneRebuildHold).
+      expect([runningTriggerRuns.has("ct-claude-abc123"), runningTriggerRuns.has("run-uuid-1")]).toEqual([true, true]);
       await scheduler.checkTaskCompletion("t1");
       expect([killed, completed]).toEqual([[], []]);
 
@@ -113,7 +113,7 @@ describe("ending a run on a finished pane", () => {
       scheduler.running.get("t1").finishedSeenAt -= FINISH_CONFIRM_MS;
       await scheduler.checkTaskCompletion("t1");
       expect([killed, completed]).toEqual([["ct-claude-abc123"], ["t1"]]);
-      expect(runningTriggerPanes.has("ct-claude-abc123")).toBe(false);
+      expect([runningTriggerRuns.has("ct-claude-abc123"), runningTriggerRuns.has("run-uuid-1")]).toEqual([false, false]);
       expect(scheduler.running.has("t1")).toBe(false);
     } finally {
       probe.mockRestore();

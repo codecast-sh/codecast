@@ -280,7 +280,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
         return JSON.stringify({ ok: true, result: {} });
       },
     }),
-    hasOpenBackgroundWork: () => false, subagentActiveAgoMs: () => Infinity, runningTriggerPanes: new Set<string>(),
+    hasOpenBackgroundWork: () => false, subagentActiveAgoMs: () => Infinity, runningTriggerRuns: new Set<string>(),
     planSessionTeardown, acquireSessionProcessOwnership: async () => "owned",
     reapPidTree: async (pid: number) => { reaped.push(pid); return 1; }, sessionProcessCache: new Map(),
     workflowAgentTranscriptPathFor: async () => null, isSessionCircuitOpen: () => false,
