@@ -3,7 +3,7 @@ import { matchPath } from "react-router";
 import { ROUTES } from "../src/routes.manifest";
 import { SITE_URL } from "../lib/seoRoutes";
 import { buildHead, escapeHtml, withHead } from "../lib/seoHead";
-import { repoBlobHref, repoHomeHref, repoTreeHref } from "../lib/repoView";
+import { commitPageHref, repoBlobHref, repoHomeHref, repoTreeHref } from "../lib/repoView";
 import { getShellHtml } from "./share";
 
 /**
@@ -94,25 +94,31 @@ export function repoPageMeta(pathname: string, search: URLSearchParams): RepoPag
 // TEMPORARY. Google held ~62K /r/ URLs in Dec 2026, each a thin page posing as
 // the homepage. They now carry noindex, but Google only drops a page after it
 // recrawls it, and it rarely recrawls pages nobody links to. This sitemap lists
-// the codecast repo's root, folder and file URLs so they are recrawled soon.
-// Remove it (this block, its route and the second Sitemap line in
+// the codecast repo's root, folder, file and commit URLs so they are recrawled
+// soon. Remove it (this block, its route and the second Sitemap line in
 // public/robots.txt) once Search Console's indexed page count falls near the
 // size of sitemap.xml (about 115 pages). Tracked on ct-112608.
 
 const SITEMAP_REPO = "codecast-sh/codecast";
 const SITEMAP_REF = "main";
 const SITEMAP_MAX_URLS = 50_000;
-const SITEMAP_TTL_MS = 24 * 60 * 60 * 1000;
+const TREE_TTL_MS = 24 * 60 * 60 * 1000;
+// Unauthenticated, GitHub answers 60 API calls an hour per address, and the
+// commit list alone is over 100 pages, so it is gathered a run of pages at a
+// time and the sitemap lists what has been gathered so far.
+const RETRY_MS = 60 * 60 * 1000;
+const COMMITS_PER_PAGE = 100;
 
 export type RepoTreeEntry = { path: string; type: string };
 
-/** The sitemap document for a repository's tree: its root, every folder and every file. */
-export function repoSitemapXml(repository: string, ref: string, tree: RepoTreeEntry[]): string {
+/** The sitemap document: the repository's root, every folder, every file and every commit, up to 50,000 URLs. */
+export function repoSitemapXml(repository: string, ref: string, tree: RepoTreeEntry[], commits: string[] = []): string {
   const hrefs = [repoHomeHref(repository, "standalone")];
   for (const entry of tree) {
     if (entry.type === "tree") hrefs.push(repoTreeHref(repository, ref, entry.path, "standalone"));
     else if (entry.type === "blob") hrefs.push(repoBlobHref(repository, ref, entry.path, "standalone"));
   }
+  for (const sha of commits) hrefs.push(commitPageHref(repository, sha, "standalone"));
   const urls = hrefs
     .slice(0, SITEMAP_MAX_URLS)
     .map((href) => `  <url><loc>${escapeHtml(`${SITE_URL}${href}`)}</loc></url>`)
@@ -120,44 +126,97 @@ export function repoSitemapXml(repository: string, ref: string, tree: RepoTreeEn
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`;
 }
 
-/** The repository's file list from GitHub's public tree API; Railway builds have no .git to ask. */
-async function fetchRepoTree(repository: string, ref: string): Promise<RepoTreeEntry[]> {
-  const res = await fetch(`https://api.github.com/repos/${repository}/git/trees/${encodeURIComponent(ref)}?recursive=1`, {
-    headers: { Accept: "application/vnd.github+json", "User-Agent": "codecast-web" },
-  });
-  if (!res.ok) throw new Error(`GitHub tree ${res.status}`);
-  const body = (await res.json()) as { tree?: RepoTreeEntry[] };
-  if (!Array.isArray(body.tree)) throw new Error("GitHub tree has no entries");
-  return body.tree;
+/** What has been read of the repository so far. `nextPage` is the next commit page to read, null once all are read. */
+export type RepoListing = {
+  tree: RepoTreeEntry[] | null;
+  treeAt: number;
+  commits: string[];
+  nextPage: number | null;
+  /** When a read last failed (a rate limit, GitHub down): nothing is asked again for RETRY_MS. */
+  failedAt: number;
+};
+
+export const emptyListing = (): RepoListing => ({ tree: null, treeAt: 0, commits: [], nextPage: 1, failedAt: -Infinity });
+
+type GetJson = (url: string) => Promise<unknown>;
+
+/**
+ * Read as much more of the repository as GitHub allows: the tree when it is
+ * missing or a day old, then commit pages until the list ends, the sitemap is
+ * full, or a read fails. Never throws; a failure only pauses the reading.
+ */
+export async function advanceListing(listing: RepoListing, getJson: GetJson, now: number): Promise<RepoListing> {
+  if (now - listing.failedAt < RETRY_MS) return listing;
+  const next = { ...listing, commits: [...listing.commits] };
+  const api = `https://api.github.com/repos/${SITEMAP_REPO}`;
+  try {
+    if (!next.tree || now - next.treeAt > TREE_TTL_MS) {
+      const body = (await getJson(`${api}/git/trees/${encodeURIComponent(SITEMAP_REF)}?recursive=1`)) as { tree?: RepoTreeEntry[] };
+      if (!Array.isArray(body.tree)) throw new Error("GitHub tree has no entries");
+      next.tree = body.tree;
+      next.treeAt = now;
+    }
+    const seen = new Set(next.commits);
+    while (next.nextPage !== null && 1 + next.tree.length + next.commits.length < SITEMAP_MAX_URLS) {
+      const page = (await getJson(
+        `${api}/commits?sha=${encodeURIComponent(SITEMAP_REF)}&per_page=${COMMITS_PER_PAGE}&page=${next.nextPage}`,
+      )) as Array<{ sha?: string }>;
+      if (!Array.isArray(page)) throw new Error("GitHub commit page is no list");
+      for (const { sha } of page) {
+        if (sha && !seen.has(sha)) {
+          seen.add(sha);
+          next.commits.push(sha);
+        }
+      }
+      next.nextPage = page.length < COMMITS_PER_PAGE ? null : next.nextPage + 1;
+    }
+  } catch (err) {
+    console.error("[sitemap-r] stopped reading the repository", err instanceof Error ? err.message : err);
+    next.failedAt = now;
+  }
+  return next;
 }
 
-let sitemap: { at: number; xml: Promise<string> } | null = null;
+async function githubJson(url: string): Promise<unknown> {
+  const token = process.env.GITHUB_TOKEN;
+  const res = await fetch(url, {
+    headers: {
+      Accept: "application/vnd.github+json",
+      "User-Agent": "codecast-web",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  });
+  if (!res.ok) throw new Error(`GitHub ${res.status} for ${url}`);
+  return res.json();
+}
 
-function repoSitemap(): Promise<string> {
-  if (!sitemap || Date.now() - sitemap.at > SITEMAP_TTL_MS) {
-    const xml = fetchRepoTree(SITEMAP_REPO, SITEMAP_REF).then((tree) => repoSitemapXml(SITEMAP_REPO, SITEMAP_REF, tree));
-    // A failed fetch is not kept: the next request asks GitHub again.
-    xml.catch(() => {
-      if (sitemap?.xml === xml) sitemap = null;
+let listing = emptyListing();
+let reading: Promise<void> | null = null;
+
+/** The sitemap from what has been read, after one more read when none is running. */
+async function repoSitemap(): Promise<string | null> {
+  if (!reading) {
+    reading = advanceListing(listing, githubJson, Date.now()).then((next) => {
+      listing = next;
+      reading = null;
     });
-    sitemap = { at: Date.now(), xml };
   }
-  return sitemap.xml;
+  // The first request waits for the tree; later ones answer at once while the commit pages are read.
+  if (!listing.tree) await reading;
+  return listing.tree ? repoSitemapXml(SITEMAP_REPO, SITEMAP_REF, listing.tree, listing.commits) : null;
 }
 
 // --- Routes -------------------------------------------------------------------
 
 export function registerRepoPages(app: Hono) {
   app.get("/sitemap-r.xml", async (c) => {
-    try {
-      const xml = await repoSitemap();
-      c.header("Cache-Control", "public, max-age=3600");
-      return c.body(xml, 200, { "Content-Type": "application/xml; charset=utf-8" });
-    } catch (err) {
-      console.error("[sitemap-r] could not list the repository", err instanceof Error ? err.message : err);
+    const xml = await repoSitemap();
+    if (!xml) {
       c.header("Retry-After", "3600");
       return c.text("Repository listing unavailable", 503);
     }
+    c.header("Cache-Control", "public, max-age=3600");
+    return c.body(xml, 200, { "Content-Type": "application/xml; charset=utf-8" });
   });
 
   app.get("/r/*", async (c, next) => {
