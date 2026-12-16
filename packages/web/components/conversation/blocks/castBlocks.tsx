@@ -17,7 +17,7 @@ import { RelativeTimeNow } from "../../../lib/conversationFormat";
 import { THREAD_STATE_STATUS_META } from "../../../lib/threadState";
 import { entityRemarkPlugins } from "../../../lib/remarkEntityIds";
 import { MESSAGE_MD_REHYPE, MESSAGE_MD_COMPONENTS } from "../../messageMarkdown";
-import { extractSendBody, extractChatSendArgs, normalizeCastCategory, extractCastBodyParts, extractStateArgs, extractBrowserDoSteps, splitBrowserDoOutput, extractDecideArgs, extractVaultArgs, browserTabOf, type CastBodyPart, type ChatSendArgs, type DecideArgs } from "../../castCommand";
+import { extractSendBody, extractChatSendArgs, normalizeCastCategory, extractCastBodyParts, extractStateArgs, extractBrowserDoSteps, splitBrowserDoOutput, extractDecideArgs, extractVaultArgs, browserTabOf, textSendOf, type CastBodyPart, type ChatSendArgs, type DecideArgs } from "../../castCommand";
 import { useInboxStore, useTrackedStore, type SessionDecisionItem } from "../../../store/inboxStore";
 import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
 import { api } from "@codecast/convex/convex/_generated/api";
@@ -28,6 +28,7 @@ import { FileText, CornerUpRight, BookOpen, Check, Split, Pin, Lock } from "luci
 import { ImageBlock } from "./interactiveBlocks";
 import { CastBrowserRowContext, ChatWakeContext } from "../../../lib/conversationBlockContexts";
 import { NestedStepList } from "./shared";
+import { CastTextBlock } from "./castTextBlock";
 import { ChatChannelPill } from "./systemBlocks";
 import { chatHref } from "../../../lib/chatHref";
 import { BrowserWatchButton, SimulatorWatchButton } from "./toolBlocks";
@@ -857,6 +858,12 @@ export function CastCommandBlock({ tool, result, images, globalImageMap, convers
   // `cast chat reply <id> "…"` / `cast chat send "…" --channel <id>` — the
   // agent's side of a team-chat exchange, rendered as the outgoing twin of the
   // ChatWakeBlock that asked.
+  // `cast text <me|@handle> "…"`: a text from codecast's number, shown as the
+  // text it was, with who got it and whether it went.
+  const textSend = cat === "text" ? textSendOf(cast) : null;
+  if (textSend) {
+    return <CastTextBlock send={textSend} output={stripAnsi(output)} isError={!!isError} />;
+  }
   const chatSend = cat === "chat" ? extractChatSendArgs(subcommand, args) : null;
   if (chatSend) {
     return <CastChatSendBlock send={chatSend} isReply={subcommand === "reply"} isError={!!isError} />;
