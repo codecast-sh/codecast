@@ -511,6 +511,7 @@ import { getProviderKeyPublicKey, applyProviderKeyCommand, decryptProviderKeyPay
 import type { LoopFreezeSummary, LoopFreezeState } from "./loopFreezeState.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { readTitleCache, saveTitleCache, type TitleCache } from "./titleCache.js";
+import { answerAccountCopyDialog, followAccountCopy, isAccountCopyDialog, isCopyTitle } from "./accountCopyResume.js";
 import { findTmuxSessionsById, matchesTmuxConversation } from "./tmuxSessionLookup.js";
 
 // A file a person changed in the web's config editor. It goes in the change
@@ -12727,7 +12728,7 @@ async function processSessionFilePass(
     // Check for summary title using the already-read new chunk + small tail read
     if (conversationId) {
       const summaryTitle = metadata.summaryTitle;
-      if (summaryTitle && titleCache[sessionId] !== summaryTitle) {
+      if (summaryTitle && titleCache[sessionId] !== summaryTitle && !isCopyTitle(titleCache[sessionId], summaryTitle)) {
         try {
           await syncService.updateAgentTitle(conversationId, summaryTitle);
           titleCache[sessionId] = summaryTitle;
@@ -12856,6 +12857,12 @@ async function processSessionFilePass(
         }
       }
 
+      if (!conversationId && !subagentTranscript) {
+        conversationId = await followAccountCopy(filePath, sessionId, {
+          conversations: conversationCache, titles: titleCache, paneOf: (id) => resumeSessionCache.get(id),
+          rebind: (from, conv, pane) => { rebindConversationSession(from, sessionId, conv, actualProjectPath, conversationCache); registerManagedStartedSession(conv, sessionId, pane); },
+        }) ?? conversationId;
+      }
       let matchedStartedConversation: string | null = null;
       if (!conversationId && !subagentTranscript && !parentConversationId) {
         matchedStartedConversation = (await matchStartedStub("claude", sessionId, actualProjectPath))?.conversationId ?? null;
@@ -27113,6 +27120,9 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
             await acceptTrustPrompt(tmuxSession);
             continue;
           }
+          if (isAccountCopyDialog(paneContent) && !parsePollMessage(content) && !forkFromSessionId && await answerAccountCopyDialog(paneContent,
+            { enabled: readConfig()?.claude_account_copy_auto === true, sessionId, jsonlPath, account: resumeAccount, accountPrefix: resumeAccountPrefix },
+            (isRow, dialog) => selectHighlightedOption(tmuxSession, isRow, dialog))) continue;
           if (!parsePollMessage(content) && parseInteractivePrompt(paneContent, true)) {
             throw new InputBlockedError("terminal is waiting for a human answer");
           }

@@ -30,6 +30,7 @@ import { BackendSwitchHoldError } from "./claudeSdk/switchBackend";
 import { ghosttyPane } from "./ghostty";
 import { orcaPane } from "./orca";
 import { unreachableTerminalOf } from "../../shared/contracts/deliveryHold";
+import { isAccountCopyDialog } from "./accountCopyResume.js";
 import { CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, CLAUDE_OVERPAINTED_RULE, CLAUDE_TURN_STATUS_LINE, composerScrolledPastCaret, isClaudeRewindDialog } from "./tmuxPaneState.js";
 import * as interactivePrompt from "./interactivePrompt";
 import { planSessionTeardown } from "./sessionProcessMatcher";
@@ -308,7 +309,7 @@ function fixture(transport = "tmux", cached = true) {
     messageRetryTimers: new Map(), injectedMarkWrites, syncService, conversationCache: cached ? { sid: "conv" } : {}, titleCache: {},
     sendAgentStatus: () => {}, awaitDeliveryEcho: () => {}, recentSessionInjections: new Map(), resetReconnectDelay: () => {},
     checkForInteractivePrompt: async () => {},
-    claudeSdkBackend: null,
+    claudeSdkBackend: null, isAccountCopyDialog,
   };
   if (!fixtureFactory) {
     const names = [
