@@ -24,6 +24,29 @@ describe("runNodeRows", () => {
     expect(rows[2].status).toBe("pending");
   });
 
+  // ct-111694: a station asked again in place (Merge in line for the lease) carries its ask count to the run view.
+  test("a station asked again in place carries its asks to its row", () => {
+    const run = { status: "running", current_node_id: "b", node_statuses: [{ node_id: "a", status: "completed" }, { node_id: "b", status: "running", started_at: 5, visits: 1, asks: 3 }] };
+    expect(runNodeRows(run, workflow)[1]).toMatchObject({ started_at: 5, visits: 1, asks: 3 });
+    expect(runNodeRows(run, workflow)[0].asks).toBeUndefined();
+    // The run report the phone draws (app/run/[id].tsx) carries it too.
+    const steps = runPath(run as any, workflow as any)[0].steps;
+    expect(steps.find((s) => s.id === "b")).toMatchObject({ asks: 3 });
+    expect(steps.find((s) => s.id === "a")?.asks).toBeUndefined();
+  });
+
+  // Patch 63: a Merge waiting in its repository's lease line shows its place, read from the run row (lease_place).
+  test("the station running now carries the run's place in the lease line, and no other station or run does", () => {
+    const place = { holds: false, position: 6, since: 1000 };
+    const run = { status: "running", current_node_id: "b", lease_place: place, node_statuses: [{ node_id: "a", status: "completed" }, { node_id: "b", status: "running", started_at: 5 }] };
+    expect(runNodeRows(run, workflow)[1].lease).toEqual(place);
+    expect(runNodeRows(run, workflow)[0].lease).toBeUndefined();
+    expect(runPath(run as any, workflow as any)[0].steps.find((s) => s.id === "b")?.lease).toEqual(place);
+    // Paused or ended, the row's place is not shown, whatever it still holds.
+    expect(runNodeRows({ ...run, status: "paused" }, workflow).some((r) => r.lease)).toBe(false);
+    expect(runNodeRows({ ...run, status: "failed" }, workflow).some((r) => r.lease)).toBe(false);
+  });
+
   test("a finished run has no current node, whatever current_node_id still says", () => {
     const run = { status: "completed", current_node_id: "c", node_statuses: [{ node_id: "a", status: "completed" }, { node_id: "c", status: "completed" }] };
     expect(runNodeRows(run, workflow).every((r) => !r.current)).toBe(true);

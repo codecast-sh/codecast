@@ -21,6 +21,7 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { defaultConfigDir } from "./config/configDir.js";
 
 const CACHE_MS = 60_000;
 let cache: { key: string; at: number; dirs: string[] } | null = null;
@@ -92,10 +93,11 @@ export function claudeProjectsDirs(home: string = homeDir()): string[] {
 }
 
 /** claudeConfigDirs through fs.promises, sharing its cache, for callers that
- *  must not block the event loop (the daemon's background refreshes). */
-export async function claudeConfigDirsAsync(home: string = homeDir()): Promise<string[]> {
+ *  must not block the event loop (the daemon's background refreshes). `fresh`
+ *  reads the disk again, for a caller about to act on a dir. */
+export async function claudeConfigDirsAsync(home: string = homeDir(), opts: { fresh?: boolean } = {}): Promise<string[]> {
   const key = cacheKey(home);
-  let dirs = cachedDirs(key);
+  let dirs = opts.fresh ? null : cachedDirs(key);
   if (!dirs) {
     dirs = [defaultClaudeConfigDir(home), ...await discoverClaudeConfigDirsAsync(home, process.env.CLAUDE_CONFIG_DIR || undefined)];
     cache = { key, at: Date.now(), dirs };
@@ -111,4 +113,84 @@ export async function claudeProjectsDirsAsync(home: string = homeDir()): Promise
 /** Tests only: forget the cached answer. */
 export function resetClaudeConfigDirsCache(): void {
   cache = null;
+}
+
+// Provider profile config dirs never leave the machine. Daemon log lines and
+// error texts are uploaded, and a transcript path or an fs error would name one,
+// so every such text passes through here. Profile discovery registers the dirs.
+// The set is kept on disk too: the harness ledger outlives a daemon restart and
+// a renamed or deleted profile dir, and still names the path.
+const profileDirs = new Map<string, string>();
+const DIRS_FILE = "claude-profile-dirs.json";
+let persisted: { file: string; dirs: Record<string, string> } | null = null;
+
+function persistedDirs(): { file: string; dirs: Record<string, string> } {
+  const file = path.join(defaultConfigDir(), DIRS_FILE);
+  if (persisted?.file !== file) {
+    let dirs: Record<string, string> = {};
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (parsed && typeof parsed === "object") dirs = parsed;
+    } catch {}
+    persisted = { file, dirs };
+  }
+  return persisted;
+}
+
+export function rememberClaudeProfileDir(dir: string, id: string): void {
+  const forms = [dir];
+  // A path the OS hands back (a process cwd, an fs error) is the resolved one.
+  try { forms.push(fs.realpathSync(dir)); } catch {}
+  // The harness ledger names a file home-relative, so that form leaves too.
+  const home = homeDir();
+  if (home && dir.startsWith(home + path.sep)) forms.push("~" + dir.slice(home.length));
+  let fresh = false;
+  for (const form of forms) {
+    if (profileDirs.get(form) !== id) { profileDirs.set(form, id); fresh = true; }
+  }
+  if (fresh) schedulePersist();
+}
+
+// Written off the calling thread (discovery runs on the daemon's): the file is
+// read again and merged, so another process's dirs are kept.
+let persisting: Promise<void> = Promise.resolve();
+
+function schedulePersist(): void {
+  const file = path.join(defaultConfigDir(), DIRS_FILE);
+  persisting = persisting.then(async () => {
+    try {
+      let dirs: Record<string, string> = {};
+      try {
+        const parsed = JSON.parse(await fs.promises.readFile(file, "utf8"));
+        if (parsed && typeof parsed === "object") dirs = parsed;
+      } catch {}
+      const merged = { ...dirs, ...Object.fromEntries(profileDirs) };
+      if (Object.keys(merged).length === Object.keys(dirs).length && Object.entries(merged).every(([k, v]) => dirs[k] === v)) return;
+      await fs.promises.mkdir(path.dirname(file), { recursive: true });
+      const tmp = `${file}.${process.pid}.tmp`;
+      await fs.promises.writeFile(tmp, JSON.stringify(merged), { mode: 0o600 });
+      await fs.promises.rename(tmp, file);
+    } catch {}
+  });
+}
+
+/** Tests only: resolves once the dirs learned so far are on disk. */
+export function claudeProfileDirsPersisted(): Promise<void> {
+  return persisting;
+}
+
+/** Tests only: forget the dirs this process learned, as a new process would. */
+export function resetClaudeProfileDirsForTests(): void {
+  profileDirs.clear();
+  persisted = null;
+}
+
+/** `text` with each known profile dir replaced by the profile's id. */
+export function redactClaudeProfileDirs(text: string): string {
+  const known = new Map([...Object.entries(persistedDirs().dirs), ...profileDirs]);
+  // Longest first, so a dir that extends another is not cut at the shorter one.
+  for (const [dir, id] of [...known].sort(([a], [b]) => b.length - a.length)) {
+    text = text.split(dir).join(`<claude-profile:${id}>`);
+  }
+  return text;
 }

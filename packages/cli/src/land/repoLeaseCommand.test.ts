@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runUnderLease } from "./repoLeaseCommand";
+import { apiPost } from "../castApi";
+import type { LeasePost } from "./repoLease";
 import { pollUntil } from "../test-helpers/pollUntil";
 
 // `cast repo lease -- <cmd>`: the command runs only once the lease is held, the
@@ -11,13 +13,15 @@ import { pollUntil } from "../test-helpers/pollUntil";
 
 function server(waits = 0) {
   const ops: string[] = [];
+  const notes: unknown[] = [];
   const post = async (_path: string, body: Record<string, unknown>) => {
     ops.push(String(body.op));
+    notes.push(body.note);
     if (body.op === "release") return { released: true };
     if (body.op === "take" && waits-- > 0) return { held: false, holder: "the merge of PR #9 on host-2", since: 0, position: 2 };
     return { held: true, expires_at: 0 };
   };
-  return { ops, post };
+  return { ops, notes, post };
 }
 
 describe("cast repo lease", () => {
@@ -33,6 +37,13 @@ describe("cast repo lease", () => {
       expect(s.ops).toEqual(["take", "take", "release"]);
       expect(lines.some((l) => l.startsWith("waiting for the lease on o/r: 2nd in line behind the merge of PR #9 on host-2"))).toBe(true);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("--note rides on every take, never on a renewal or the release", async () => {
+    const s = server(1);
+    expect(await runUnderLease({ post: s.post, repository: "o/r", holder: "x", note: '{"sha":"abc"}', log: () => {}, pollMs: 1, cmd: ["sh", "-c", "exit 0"] })).toBe(0);
+    expect(s.ops).toEqual(["take", "take", "release"]);
+    expect(s.notes).toEqual(['{"sha":"abc"}', '{"sha":"abc"}', undefined]);
   });
 
   test("SIGTERM passes to the command and the lease is released; a command that cannot start exits 127, released", async () => {
@@ -178,4 +189,163 @@ describe("cast repo lease", () => {
     expect(s.ops.at(-1)).toBe("release");
     expect(s.ops.filter((o) => o !== "take")).toEqual(["release"]);
   });
+
+  // Union's Merge station runs `cast repo lease --wait 120m` once a visit: without the file, each visit after a wait
+  // ran out rejoined the line at its back.
+  test("--token-file: a wait that runs out keeps its place in the file, and the next run asks again in it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "repo-lease-"));
+    const file = join(dir, "lease-token");
+    try {
+      const asked: Array<[string, string]> = [];
+      let grant = false;
+      const post = async (_p: string, body: Record<string, unknown>) => {
+        asked.push([String(body.op), String(body.token)]);
+        if (body.op === "release") return { released: true };
+        return grant ? { held: true, expires_at: 0 } : { held: false, holder: "the merge of PR #9 on host-2", since: 0, position: 2 };
+      };
+      const said: string[] = [];
+      const err = await runUnderLease({ post, repository: "o/r", holder: "x", log: (l) => said.push(l), waitMs: 30, pollMs: 5, tokenFile: file, cmd: ["sh", "-c", "exit 0"] }).then(() => null, (e: Error) => e);
+      expect(err?.message).toStartWith("still waiting for the lease after 0m: 2nd in line behind the merge of PR #9 on host-2");
+      // Still in line: nothing released, and every ask carried the token now in the file.
+      const token = readFileSync(file, "utf-8");
+      expect(asked.length).toBeGreaterThan(0);
+      expect(asked.filter(([op, t]) => op !== "take" || t !== token)).toEqual([]);
+      expect(said.at(-1)).toBe(`still in line for the lease on o/r: the place is kept in ${file} for the next run`);
+
+      asked.length = 0;
+      grant = true;
+      expect(await runUnderLease({ post, repository: "o/r", holder: "x", log: () => {}, waitMs: 30, pollMs: 5, tokenFile: file, cmd: ["sh", "-c", "exit 6"] })).toBe(6);
+      expect(asked).toEqual([["take", token], ["release", token]]);
+      expect(existsSync(file)).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("--token-file: a refusal or a stop while waiting keeps no place", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "repo-lease-"));
+    const file = join(dir, "lease-token");
+    try {
+      writeFileSync(file, "kept-by-the-last-run");
+      const tokens: string[] = [];
+      const refuse = async (_p: string, body: Record<string, unknown>) => { tokens.push(String(body.token)); throw new Error("No run run_1 you can lease a repository for."); };
+      const err = await runUnderLease({ post: refuse, repository: "o/r", holder: "x", log: () => {}, waitMs: 30, pollMs: 5, tokenFile: file, cmd: ["sh", "-c", "exit 0"] }).then(() => null, (e: Error) => e);
+      expect(err?.message).toBe("No run run_1 you can lease a repository for.");
+      expect(tokens).toEqual(["kept-by-the-last-run"]);
+      expect(existsSync(file)).toBe(false);
+
+      const s = server(Infinity);
+      const signals = new EventEmitter();
+      const running = runUnderLease({ post: s.post, repository: "o/r", holder: "x", log: () => {}, signals, pollMs: 5, tokenFile: file, cmd: ["sh", "-c", "exit 0"] });
+      await pollUntil(() => s.ops.length >= 2, "a wait in line");
+      signals.emit("SIGINT");
+      expect(await running).toBe(130);
+      expect(s.ops.at(-1)).toBe("release");
+      expect(existsSync(file)).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  // Convex's two write-conflict messages as /cli/repo-lease relays them: lib/cliRoute.ts answers the mutation's throw
+  // through lib/cliErrorStatus.ts cliErrorReply, a 500 whose body is {"error": <message>} and nothing else. The second
+  // wording went unrecognised, so the command exited 75 at once and Union's Merge station lost its place (Dec 15).
+  const RELAYED_CONFLICTS = {
+    "a table's document": 'Documents read from or written to the "repo_leases" table changed while this mutation was being run and on every subsequent retry. Another call to this mutation changed the document with ID "jh8jvvhp0vny5ww7zcmxex3avd8m5jh6". See https://docs.convex.dev/error#1',
+    "the mutation's data": "Data read or written in this mutation changed while it was being run. Consider reducing the amount of data read by using indexed queries with selective index range expressions (https://docs.convex.dev/database/indexes/).",
+  };
+
+  // /cli/repo-lease as the real route answers, reached through the real apiPost: `answer` gives the reply to an ask, or
+  // undefined to grant it. Each ask is recorded as its op and token.
+  function leaseRoute(answer: (body: Record<string, unknown>) => Response | undefined) {
+    const asked: Array<[string, string]> = [];
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const body = await req.json() as Record<string, unknown>;
+        asked.push([String(body.op), String(body.token)]);
+        if (new URL(req.url).pathname !== "/cli/repo-lease") return Response.json({ error: "no such route" }, { status: 404 });
+        return answer(body) ?? Response.json(body.op === "release" ? { released: true } : { held: true, expires_at: Date.now() + 600_000 });
+      },
+    });
+    const post: LeasePost = (p, body) => apiPost({ getCliEndpoint: () => ({ siteUrl: `http://127.0.0.1:${server.port}`, apiToken: "tok" }) } as any, p, body, { exitOnError: false });
+    return { asked, post, stop: () => server.stop(true) };
+  }
+
+  /** The take is refused `times` times with `message` as a relayed 500, then granted: the command runs under the token
+   *  the last run kept, and every ask carries it. */
+  async function throughRelayedFaults(message: string, times: number) {
+    const dir = mkdtempSync(join(tmpdir(), "repo-lease-"));
+    const file = join(dir, "lease-token");
+    writeFileSync(file, "kept-by-the-last-run");
+    let refused = 0;
+    const route = leaseRoute((body) => body.op === "take" && refused++ < times ? Response.json({ error: message }, { status: 500 }) : undefined);
+    try {
+      const said: string[] = [];
+      const code = await runUnderLease({ post: route.post, repository: "o/r", holder: "x", log: (l) => said.push(l), waitMs: 120 * 60_000, tokenFile: file, pollMs: 5, cmd: ["sh", "-c", `touch ${join(dir, "ran")}; exit 6`] });
+      expect(code).toBe(6);
+      expect(existsSync(join(dir, "ran"))).toBe(true);
+      // Never left the line: every ask carried the kept token, and the one release came after the command.
+      expect(route.asked).toEqual([...Array(times + 1).fill(["take", "kept-by-the-last-run"]), ["release", "kept-by-the-last-run"]]);
+      expect(said.filter((l) => l.startsWith("could not ask for the lease on o/r ("))).toHaveLength(1);
+    } finally {
+      route.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("a write conflict the route relays keeps the place: the same token asks again until the lease comes, and the command runs", async () => {
+    // Seven refusals: one more than cliFetch's own resends of a conflict, so the take loop is reached.
+    await Promise.all(Object.values(RELAYED_CONFLICTS).map((message) => throughRelayedFaults(message, 7)));
+    // cliFetch waits 0.5, 1, 2, 4 and 8 s between its resends of a conflict.
+  }, 60_000);
+
+  // ct-111828's Merge left a team's line 8th on the first: Convex's rejected-before-execution for an
+  // unclean isolate, which its backend words the second way since b352fab05 (Oct 2026). No list has to hold either.
+  test("any other Convex fault the route relays keeps the place, in whatever words, and the command runs with its own exit", async () => {
+    await Promise.all(["Selected isolate was not clean", "Couldn't start running this function", "Internal error"].map((message) => throughRelayedFaults(message, 4)));
+  }, 30_000);
+
+  test("the lease's own refusal, relayed as a 500, still ends the wait at the first ask", async () => {
+    const repository = "acme/acme-app";
+    const refusal = `Run run_1 cannot lease ${repository}: neither its workspace nor any of your teams works on it.`;
+    const route = leaseRoute(() => Response.json({ error: refusal }, { status: 500 }));
+    const dir = mkdtempSync(join(tmpdir(), "repo-lease-"));
+    try {
+      const err = await runUnderLease({ post: route.post, repository, holder: "x", log: () => {}, require: true, waitMs: 5_000, pollMs: 5, cmd: ["sh", "-c", `touch ${join(dir, "ran")}`] }).then(() => null, (e: Error) => e);
+      expect(err?.message).toBe(refusal);
+      expect(route.asked.map(([op]) => op)).toEqual(["take"]);
+      // Without --require the command runs, told why it has no turn, after the same single ask.
+      route.asked.length = 0;
+      const said: string[] = [];
+      expect(await runUnderLease({ post: route.post, repository, holder: "x", log: (l) => said.push(l), waitMs: 5_000, pollMs: 5, cmd: ["sh", "-c", "exit 5"] })).toBe(5);
+      expect(said).toEqual([`running without the repository's turn: ${refusal}`]);
+      expect(route.asked.map(([op]) => op)).toEqual(["take"]);
+      expect(existsSync(join(dir, "ran"))).toBe(false);
+    } finally {
+      route.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a 401 ends the wait at once, whatever its words", async () => {
+    const route = leaseRoute(() => Response.json({ error: "Unauthorized: this token was revoked" }, { status: 401 }));
+    try {
+      const err = await runUnderLease({ post: route.post, repository: "o/r", holder: "x", log: () => {}, waitMs: 5_000, pollMs: 5, cmd: ["sh", "-c", "exit 0"] }).then(() => null, (e: Error) => e);
+      expect(err?.message).toBe("Unauthorized: this token was revoked");
+      expect((err as Error & { status?: number })?.status).toBe(401);
+      expect(route.asked.map(([op]) => op)).toEqual(["take"]);
+    } finally { route.stop(); }
+  });
+});
+
+test("cast repo leases says who holds and waits now, then each grant with its wait and hold", async () => {
+  const { leaseHistoryText } = await import("./repoLeaseCommand");
+  const now = 1_800_000_000_000;
+  const text = leaseHistoryText({ repository: "o/r", holder: { holder: "merge C on host", since: now - 120_000 }, waiting: [{ holder: "merge D", since: now - 30_000 }], grants: [
+    { holder: "merge C on host", run_id: "th1", granted_at: now - 120_000, waited_ms: 0, held_ms: 120_000, end: null },
+    { holder: "merge B", run_id: null, granted_at: now - 900_000, waited_ms: 65_000, held_ms: 600_000, end: "lapsed" },
+  ] }, now);
+  expect(text).toContain("o/r: held by merge C on host for 2m, 1 waiting");
+  expect(text).toContain("holding   merge C on host (run th1)");
+  expect(text).toContain("1 ended: mean wait 1m, mean hold 10m");
+  const noted = leaseHistoryText({ repository: "o/r", holder: { holder: "landing A", since: now, note: '{"sha":"aaa"}' }, waiting: [{ holder: "landing B", since: now, note: '{"sha":"bbb"}' }], grants: [] }, now);
+  expect(noted).toContain('  {"sha":"aaa"}');
+  expect(noted).toContain('waiting 0s  landing B\n           {"sha":"bbb"}');
 });

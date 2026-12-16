@@ -16,7 +16,7 @@ import {
   summarizeIdleDigest,
   isHostedAgentType,
 } from "@codecast/shared/contracts";
-import { rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
+import { declaredBlocked, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
 import { v } from "convex/values";
 import { commentIdValidator } from "./lib/conversationCommentRows";
 import { internal } from "./_generated/api";
@@ -50,7 +50,7 @@ import { identityFieldsOf } from "./lib/sessionIdentityFields";
 import { clearPushTokenIfCurrent, reportPushFailures } from "./pushReceipts";
 import { sessionLabel } from "./lib/sessionLabel";
 import { projectNameOf, pushesStrippedFor, stripPushContent, type PushContent } from "./lib/pushPrivacy";
-import { expoPushHeaders, pushRelayConfig, pushRelayHeaders } from "./lib/pushRelay";
+import { expoPushHeaders, expoWireLimit, pushRelayConfig, pushRelayHeaders } from "./lib/pushRelay";
 import { buildExpoPushMessage, EXPO_PUSH_MESSAGE_MAX_BYTES, serializeExpoPushMessage, utf8ByteLength } from "./lib/expoPushMessage";
 
 export const sendPushNotification = internalAction({
@@ -96,8 +96,9 @@ export const sendPushNotification = internalAction({
     const content: PushContent = privacy.strip ? stripped! : { title: args.title, subtitle: args.subtitle, body: args.body, data: relay ? stripped!.data : args.data };
     const message = buildExpoPushMessage(args, content);
     const wire = serializeExpoPushMessage(message);
-    if (utf8ByteLength(wire) > EXPO_PUSH_MESSAGE_MAX_BYTES) {
-      throw new Error(`Refusing an Expo push message over ${EXPO_PUSH_MESSAGE_MAX_BYTES} UTF-8 bytes`);
+    const wireLimit = expoWireLimit(!!relay);
+    if (utf8ByteLength(wire) > wireLimit) {
+      throw new Error(`Refusing an Expo push message over ${wireLimit} UTF-8 bytes`);
     }
 
     try {
@@ -764,7 +765,7 @@ export async function performNeedsInputCheck(
   const routed = model ? !!agent : !!(conv.org_role_id || conv.standing_role_id);
   if (routed && state === "needs_input" && !model?.reachedPeople) {
     const kind = needsInputKind({ awaitingInput, agentStatus, isUnresponsive: activity.isUnresponsive });
-    const declared = conv.thread_state_status === "blocked";
+    const declared = declaredBlocked(conv);
     const stuck = awaitingInput || kind === "permission_blocked" || kind === "stopped" || kind === "unresponsive";
     // A stall or a declared block is certain now. A plain turn is not yet: a
     // finished turn lands here too, so it waits for the settle classifier,

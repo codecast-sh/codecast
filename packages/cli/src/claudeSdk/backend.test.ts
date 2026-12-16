@@ -44,7 +44,7 @@ function makeBackend(world: FakeWorld, answer: (r: SdkPermissionRequest) => SdkP
     resumed: () => {},
     transcriptHas: async () => false,
     mayResume: async () => true,
-    resumeAccount: async (_c, saved) => saved,
+    resumeAccount: async (_c, saved) => ({ account: saved }),
     resumeModelEffort: () => ({ model: [], effort: [] }),
     resumeCwd: async (_c, _s, cwd) => ({ cwd }),
     transcriptExists: () => true,
@@ -133,6 +133,37 @@ describe("ClaudeSdkBackend", () => {
     await until(() => b.activity.some((a) => a.message === "AskUserQuestion"), 240_000, "question");
     expect(await b.backend.deliver("conv1", "m2", JSON.stringify({ __cc_poll: true, keys: ["9"] }))).toBe("answered");
     await until(() => b.activity.some((a) => a.turnCompletedAt), 240_000, "turn end");
+  }, T);
+
+  test("a provider profile stays with the session when a restarted daemon resumes it", async () => {
+    const world = fakeWorld(["text", "text"]);
+    worlds.push(world);
+    // Claude notes the config dir each process was started under.
+    const dirs = path.join(world.dir, "config-dirs");
+    const exe = world.spec().executable;
+    fs.writeFileSync(exe, fs.readFileSync(exe, "utf8").replace("\n", `\necho "$CLAUDE_CONFIG_DIR" >> ${JSON.stringify(dirs)}\n`));
+    const asked: unknown[] = [];
+    const over: Partial<ClaudeSdkBackendDeps> = {
+      shellPrefix: async (_account, _agent, _pinBy, spec) => {
+        asked.push(spec?.claudeProfile);
+        return spec?.claudeProfile ? `export CLAUDE_CONFIG_DIR=/profiles/${spec.claudeProfile.id} && ` : "";
+      },
+      resumeModelEffort: (_session, _cwd, profile) => ({ model: profile?.model ? ["--model", profile.model] : [], effort: [] }),
+    };
+    const first = makeBackend(world, undefined, over);
+    await first.backend.start("conv1", world.spec({ claudeProfile: { id: "claude-go", model: "glm-5.4" } }));
+    await first.backend.deliver("conv1", "m1", "Reply with exactly the word pong and nothing else.");
+    await until(() => first.activity.some((a) => a.turnCompletedAt), 240_000, "turn end");
+    const { readHostState } = await import("./client.js");
+    first.backend.detachAll();
+    backends.splice(backends.indexOf(first.backend), 1);
+    process.kill(readHostState(world.spec().sessionId, world.hostDir)!.pid, "SIGKILL");
+
+    const second = makeBackend(world, undefined, over);
+    await second.backend.deliver("conv1", "m2", "Reply with exactly the word pong and nothing else.");
+    await until(() => second.activity.some((a) => a.turnCompletedAt), 240_000, "turn end");
+    expect(fs.readFileSync(dirs, "utf8").trim().split("\n")).toEqual(["/profiles/claude-go", "/profiles/claude-go"]);
+    expect(asked).toEqual([{ id: "claude-go", model: "glm-5.4" }, { id: "claude-go", model: "glm-5.4" }]);
   }, T);
 
   test("a start whose host never comes up leaves no binding behind", async () => {

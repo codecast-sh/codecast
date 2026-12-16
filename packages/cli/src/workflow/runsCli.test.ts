@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { fetchRuns, formatRunDetail, gateAnswers, restartHint, runByRef, slimRun, stopWords, type RunListRow } from "./runsCli.js";
+import { leasePlaceWords } from "@codecast/shared/contracts/leasePlace";
 
 const SITE = "https://x.test";
 const deps = { getCliEndpoint: () => ({ siteUrl: SITE, apiToken: "t" }), detectCurrentSessionId: () => null } as any;
@@ -83,6 +84,38 @@ test("the detail names each station with its label, time, outcome and session, a
   // Local CI still red after the session's turn on it carried on to the PR: no check mark (polish round 6 M1).
   const carried = { ...run, node_statuses: [{ node_id: "local_ci", status: "completed", outcome: "carried", started_at: 0, completed_at: 60_000 }] };
   expect(formatRunDetail(carried, new Map([["local_ci", "Local CI"]]), now)).toMatch(/~ local_ci \(Local CI\)\s+completed, 1m, ended red, carried on$/m);
+});
+
+// ct-111694: Merge waited in line from 12:13, its wait ran out twice and it was asked again in place; the row keeps the
+// first ask's start, so the station reads as three hours in line rather than a fresh hour after a two-hour gap.
+test("a station asked again in place reads its time from the first ask and says how often it asked", () => {
+  const HOUR = 3_600_000;
+  const run: RunListRow = { _id: "r1", status: "running", current_node_id: "land__merge", created_at: 0, updated_at: 1, node_statuses: [
+    { node_id: "land__read", status: "completed", outcome: "success", started_at: 0, completed_at: 1_000 },
+    { node_id: "land__merge", status: "running", started_at: 2_000, visits: 1, asks: 3 },
+  ] };
+  expect(formatRunDetail(run, new Map([["land__merge", "Merge"]]), 3 * HOUR)).toMatch(/land__merge \(Merge\)\s+running, 3.0h so far, asked 3 times <$/m);
+});
+
+// ct-111806: Merge read "running, 29m so far" while it stood 6th of 34 with its 13:24 join kept; its owner read that as a
+// lost place. The station waiting in the lease line says where it stands, in local time.
+test("the station in the repository's lease line says its place, or that it holds the lease", () => {
+  const at = (h: number, m: number) => new Date(2026, 11, 15, h, m).getTime();
+  const now = at(13, 53);
+  const run: RunListRow = { _id: "r1", status: "running", current_node_id: "land__merge", created_at: at(12, 0), updated_at: now, node_statuses: [
+    { node_id: "land__read", status: "completed", outcome: "success", started_at: at(12, 0), completed_at: at(12, 10) },
+    { node_id: "land__merge", status: "running", started_at: at(13, 24), visits: 1, asks: 4 },
+  ] };
+  const labels = new Map([["land__merge", "Merge"]]);
+  const waiting = formatRunDetail(run, labels, now, new Map(), { holds: false, position: 6, of: 34, since: at(13, 24) });
+  expect(waiting).toMatch(/land__merge \(Merge\)\s+running, 29m so far, asked 4 times, 6th of 34 in line since 13:24 <$/m);
+  expect(waiting).not.toMatch(/land__read.*in line/);
+  expect(formatRunDetail(run, labels, now, new Map(), { holds: true, since: at(13, 40) })).toMatch(/asked 4 times, holds the lease since 13:40 <$/m);
+  // A run with no place (in no line, or an older backend) prints what it printed before.
+  expect(formatRunDetail(run, labels, now)).toMatch(/running, 29m so far, asked 4 times <$/m);
+  expect(formatRunDetail(run, labels, now, new Map(), null)).not.toContain("in line");
+  // A join from another day names the day.
+  expect(leasePlaceWords({ holds: false, position: 2, of: 2, since: new Date(2026, 11, 14, 9, 5).getTime() }, now)).toBe("2nd of 2 in line since Dec 14 09:05");
 });
 
 // Polish round 5: ct-102514 read "brief running, 11.7h so far" while its session had asked a person; the run page said so.

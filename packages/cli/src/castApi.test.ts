@@ -32,4 +32,14 @@ describe("parseApiAnswer", () => {
     expect(parseApiAnswer("/cli/x", { ok: false, status: 502 }, "")).toHaveProperty("failure");
     expect((parseApiAnswer("/cli/x", { ok: true, status: 200 }, "<html>") as { failure: string }).failure).toContain("API error (200)");
   });
+  test("a backend refusal with Convex's code and no error field is a failure, never an answer", () => {
+    const shed = '{"code":"TooManyConcurrentRequests","message":"Too many concurrent requests"}';
+    const parsed = parseApiAnswer("/cli/read/ask", { ok: false, status: 503 }, shed) as { failure: string };
+    expect(parsed.failure).toBe("API error (503) on /cli/read/ask: Too many concurrent requests");
+    expect(parseApiAnswer("/cli/x", { ok: false, status: 500 }, "{}")).toEqual({ failure: "API error (500) on /cli/x" });
+  });
+  test("a refusal that carries an error field stays the caller's to explain", () => {
+    expect(parseApiAnswer("/cli/x", { ok: false, status: 401 }, '{"code":"UNAUTHENTICATED","error":"Unauthorized"}'))
+      .toEqual({ result: { code: "UNAUTHENTICATED", error: "Unauthorized" } });
+  });
 });

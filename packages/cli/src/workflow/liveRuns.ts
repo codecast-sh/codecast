@@ -10,7 +10,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { liveRunnerPid, runnerPidFile } from "./runResume.js";
 
-export type LiveRunsOnDevice = { runs?: Array<{ run_id: string; status: string; current_node_id: string | null; updated_at: number; restart_at?: number | null }>; failed?: string[] };
+export type LiveRunsOnDevice = { runs?: Array<{ run_id: string; status: string; current_node_id: string | null; updated_at: number; restart_at?: number | null; attempt?: number }>; failed?: string[] };
 
 // The server answers at most this many runs of a status (workflow_runs.liveRunsForDevice).
 export const LIVE_RUNS_PAGE = 100;

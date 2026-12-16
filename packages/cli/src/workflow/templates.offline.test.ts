@@ -152,7 +152,7 @@ describe("line.cast offline run through the session path", () => {
     // The presenting station reads the line's own prompt, then codecast's base presenter.
     expect(s[5].prompt).toContain(PRESENTER_BASE);
     expect(gate.stack).toBeUndefined();
-    expect(gate.doc_md).toBe("Y.");
+    expect(gate.doc_md).toBeUndefined();
     expect(gate.choices.map((c: any) => [c.key, c.target])).toEqual([["S", "rebase"], ["R", "reopen"], ["D", "drop"]]);
     const ran = calls.filter((c) => c.route === "/cli/workflow-runs/progress" && c.body.node_status === "completed").map((c) => c.body.node_id);
     // Offline there is no worktree to rebase: the station says it could not, and ship decides.

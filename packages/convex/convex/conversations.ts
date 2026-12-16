@@ -1,6 +1,8 @@
 import { refuseSeatKill } from "./lib/seatKill";
 import { hasDeliverableMessage } from "./lib/closeAside";
-import { snoozedNow } from "./lib/decisionRing";
+import { scheduleClearOnSettle } from "./lib/prClearSettle";
+import { rowAsks } from "./lib/rowAsks";
+import { parkedNow } from "./lib/decisionRing";
 import { sanitizeConvexObjectKeys } from "./lib/convexFieldNames";
 import { noteWriteCause } from "./lifecycleEvents";
 import { isClaudeSubagentSessionId } from "@codecast/shared/contracts/claudeSubagentSession";
@@ -22,6 +24,8 @@ import { cloudPlacementFor,
   titleLine,
 } from "@codecast/shared/contracts";
 import { enqueueCloudSpawn } from "./cloudPlacement";
+import { SHARE_HIDDEN_CONVERSATION_FIELDS } from "./lib/shareHiddenFields";
+import { claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, claudeProfileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";
 import { isConversationSafetyBlocked, safetyBlockPatch } from "./conversationSafety";
 import { onFreshApiErrorPark } from "./accountSwitch";
 import { callerFirst, findConversationBySessionReference, resolveConversationRefRanked, findConversationByAnyRefWhere, findConversationByAnyRef, otherShortIdMatches, distinctShortRef, withDistinctShortIds } from "./conversationSessionLookup";
@@ -60,7 +64,6 @@ import {
   isAssignedAwayFromViewer,
   underOwnersModel,
   isInboxMember,
-  agentAnswersRow,
   ownerToldThisEpisode,
   escalatedToViewer,
   escalatedAsks,
@@ -1134,8 +1137,8 @@ export function conversationForAccess<T extends Record<string, any>>(
     return summary as T;
   }
   if (access === "team") {
-    if (!("peer_transfer" in conversation)) return conversation;
-    const { peer_transfer: _ownerOnly, ...teamConversation } = conversation;
+    // Owner-only: the transfer row, and the provider profile named on the owner's machine.
+    const { peer_transfer: _transfer, claude_profile: _profile, claude_profile_model: _profileModel, ...teamConversation } = conversation;
     return teamConversation as T;
   }
   const publicConversation: Record<string, any> = { ...conversation };
@@ -1145,35 +1148,6 @@ export function conversationForAccess<T extends Record<string, any>>(
   }
   return publicConversation as T;
 }
-
-/**
- * Conversation fields a share-link viewer never gets: the owner's machine,
- * accounts, team, unsent draft, launch flags and host paths. The read-only
- * share view draws none of them; they only describe the owner's setup.
- */
-const SHARE_HIDDEN_CONVERSATION_FIELDS = [
-  "stable_context",
-  "team_id",
-  "owner_device_id",
-  "subagent_slot_device",
-  "cc_account",
-  "cc_account_auto",
-  "cc_account_model_pin",
-  "codex_account",
-  "cli_flags",
-  "draft_message",
-  "fork_daemon_args",
-  "local_mirror",
-  "migration",
-  "cloud_placement_token",
-  "cloud_seed",
-  "cloud_checkout_path",
-  "worktree_path",
-  "needs_input_notified_key",
-  "hand_wake_notified_key",
-  "title_embedding",
-  "peer_transfer",
-] as const;
 
 /**
  * A session its viewer's team sees as a summary: what it was about (title,
@@ -2308,9 +2282,11 @@ export const getProjectInfo = query({
       // switched in-session has no transcript echo to re-pin from; the
       // conversation row is the only durable record.
       effort: conv.effort ?? null,
-      // Same for the per-session Claude account: a resume must re-source that
-      // account's token file or the session hops to the keychain login.
+      // Same for the Claude account: a resume re-sources its token file, else it hops to the keychain.
       cc_account: conv.cc_account ?? null,
+      // The owner's machine-local profile: a teammate who can read the session never gets it.
+      ...(conv.user_id === userId ? { claude_profile: conv.claude_profile, claude_profile_model: conv.claude_profile_model } : {}),
+      cc_account_auto: conv.cc_account_auto === true, // the machine's pin, not a person's: yields when spent (chooseLaunchAccount)
       // Lets the daemon refuse a legacy start_session that was enqueued before
       // this conversation crossed onto the fenced execution rail.
       execution_protocol_state: conv.execution_protocol_state ?? null,
@@ -2737,6 +2713,9 @@ export const getConversationWithMeta = query({
       git_behind: (conversationLight as any).git_behind ?? null,
       git_dirty: (conversationLight as any).git_dirty ?? null,
       peer_transfer: isOwner ? (conversationLight as any).peer_transfer ?? null : null,
+      // Explicit null for the owner too: a profile cleared on the server (a blank
+      // session set back to Default) must clear it in an open tab's merged row.
+      ...(isOwner ? { claude_profile: conversation.claude_profile ?? null, claude_profile_model: conversation.claude_profile_model ?? null } : {}),
       is_own: !!isOwner,
       // A share-link viewer reads but may not fork or steer: forkFromMessage
       // admits owners and team members only, so the web hides those actions.
@@ -3591,43 +3570,46 @@ export const unpinFromProfile = mutation({
 // carrying the token — and rotating the token invalidates the redemption,
 // because access requires the stored token to still match. Anonymous guests
 // don't redeem; they present the token on each query instead.
+export async function redeemShareTokenFor(ctx: Pick<MutationCtx, "db">, userId: Id<"users">, shareToken: string) {
+  const conversation = await ctx.db
+    .query("conversations")
+    .withIndex("by_share_token", (q) => q.eq("share_token", shareToken))
+    .first();
+  if (!conversation) return null;
+  const existing = await ctx.db
+    .query("share_redemptions")
+    .withIndex("by_conversation_user", (q) =>
+      q.eq("conversation_id", conversation._id).eq("user_id", userId)
+    )
+    .first();
+  if (existing) {
+    if (existing.token !== shareToken) {
+      await ctx.db.patch(existing._id, { token: shareToken, created_at: Date.now() });
+    }
+  } else {
+    await ctx.db.insert("share_redemptions", {
+      conversation_id: conversation._id,
+      user_id: userId,
+      token: shareToken,
+      created_at: Date.now(),
+    });
+  }
+  await recordAuthorityEvent(ctx, {
+    kind: "share_link_redeemed",
+    actor_user_id: userId,
+    conversation,
+    share_table: "conversations",
+    share_token: shareToken,
+    detail: { after: { redeemer: userId, renewed: !!existing } },
+  });
+  return { conversation_id: conversation._id };
+}
+
 export const redeemShareToken = mutation({
   args: { share_token: v.string() },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
-    if (!userId) return null;
-    const conversation = await ctx.db
-      .query("conversations")
-      .withIndex("by_share_token", (q) => q.eq("share_token", args.share_token))
-      .first();
-    if (!conversation) return null;
-    const existing = await ctx.db
-      .query("share_redemptions")
-      .withIndex("by_conversation_user", (q) =>
-        q.eq("conversation_id", conversation._id).eq("user_id", userId)
-      )
-      .first();
-    if (existing) {
-      if (existing.token !== args.share_token) {
-        await ctx.db.patch(existing._id, { token: args.share_token, created_at: Date.now() });
-      }
-    } else {
-      await ctx.db.insert("share_redemptions", {
-        conversation_id: conversation._id,
-        user_id: userId,
-        token: args.share_token,
-        created_at: Date.now(),
-      });
-    }
-    await recordAuthorityEvent(ctx, {
-      kind: "share_link_redeemed",
-      actor_user_id: userId,
-      conversation,
-      share_table: "conversations",
-      share_token: args.share_token,
-      detail: { after: { redeemer: userId, renewed: !!existing } },
-    });
-    return { conversation_id: conversation._id };
+    return userId ? await redeemShareTokenFor(ctx, userId, args.share_token) : null;
   },
 });
 
@@ -6081,6 +6063,7 @@ export const forkConversation = mutation({
       project_hash: original.project_hash,
       project_path: original.project_path,
       model: original.model,
+      ...claudeProfileCarry(original, authUserId, original.agent_type),
       started_at: now,
       updated_at: now,
       message_count: 0,
@@ -6374,7 +6357,9 @@ export const forkFromMessage = mutation({
     // The fork lives where the parent's transcript lives: route daemon commands
     // to the parent's owner device (it has the JSONL and the checkout). Falls
     // back to project-root routing when the parent has no live owner.
-    const ownerTarget = args.cloud_device_id ?? await resolveOwnerDevice(ctx, userId, {
+    // A fork under the source's provider profile stays on the source's machine, or is refused here.
+    const profileTarget = await claudeProfileForkTarget(ctx, userId, original, daemonAgentType, args.cloud_device_id);
+    const ownerTarget = profileTarget ?? args.cloud_device_id ?? await resolveOwnerDevice(ctx, userId, {
       projectPath: original.project_path,
       gitRoot: original.git_root,
       ownerDeviceId: original.owner_device_id ?? null,
@@ -6416,6 +6401,7 @@ export const forkFromMessage = mutation({
       project_hash: original.project_hash,
       project_path: forkProjectPath,
       model: isAgentSwitch ? undefined : original.model,
+      ...claudeProfileCarry(original, userId, daemonAgentType),
       started_at: now,
       updated_at: now,
       message_count: 0,
@@ -8659,6 +8645,8 @@ export async function stampInboxViewerFields(
     row.author_email = author?.email ?? null;
   }
   row.owned_by_me = !!myOwnerRow;
+  // The profile is the runner's machine setup: only their row carries it (INBOX_OWNER_ROW_FIELDS), and a session with none keeps the row it always had.
+  if (conv.claude_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { claude_profile: conv.claude_profile, claude_profile_model: conv.claude_profile_model ?? null });
   // A team session (the team owns it): this viewer's own triage replaces the
   // row's stamps, and the row says so.
   row.team_session = !!myOwnerRow?.team_id;
@@ -9828,9 +9816,9 @@ export async function scanInboxConversations(
     }
   }
 
-  // Hydrate explicitly-requested conversations the windows above missed.
-  // Own or owned-by-me sessions only (the inbox is "mine"); cap mirrors the
-  // window size.
+  // Hydrate explicitly-requested conversations the windows above missed: own
+  // or owned-by-me sessions (the inbox is "mine"), and under namedOnly any the
+  // caller may open; cap mirrors the window size.
   const extraIds = new Set(opts.extraConvIds ?? []);
   let extraBudget = 200;
   for (const idStr of extraIds) {
@@ -9838,8 +9826,8 @@ export async function scanInboxConversations(
     let conv: any = null;
     try { conv = await ctx.db.get(idStr as Id<"conversations">); } catch { conv = null; }
     if (!conv) continue;
-    // Not the runner: admit only if they're an owner (ownerRowFor records it).
-    if (conv.user_id.toString() !== userId.toString() && !(await ownerRowFor(conv))) continue;
+    // Not the runner: admit an owner (ownerRowFor records it), or, named alone (cast sessions <id>), one the caller may open.
+    if (conv.user_id.toString() !== userId.toString() && !(await ownerRowFor(conv)) && !(opts.namedOnly && await canAccessConversation(ctx, userId, conv))) continue;
     if (conv.status !== "active" && conv.status !== "completed") continue;
     byId.set(idStr, conv);
     extraBudget--;
@@ -10567,7 +10555,7 @@ export async function loadPendingDecisionConvIds(ctx: any, userId: Id<"users">):
   const now = Date.now();
   for (const r of inbox) {
     // A decision the person snoozed lifts nothing until it wakes.
-    if (snoozedNow(r, now)) continue;
+    if (parkedNow(r, now)) continue;
     const d = await ctx.db.get(r.decision_id);
     if (!d || !liftsAskingSession(d)) continue;
     if (d.asked_user_ids !== undefined && !d.asked_user_ids.some((id: any) => String(id) === uid)) continue;
@@ -10619,7 +10607,7 @@ export async function buildAskingParents(
   childrenByParent: Map<string, any[]>,
   maps: Pick<InboxSessionMaps, "liveConvIds" | "agentStatusMap" | "openTasksMap"> & Partial<Pick<InboxSessionMaps, "lastHeartbeatMap">>,
   now: number,
-  alreadyAsking?: ReadonlySet<string>,
+  alreadyAsking?: Pick<ReadonlySet<string>, "has">,
   // Whether a child is still in the pool at instant t (default: always). A
   // child the scan did not return joins the pool only while it is live
   // (hydrateLivePool), so its ask leaves with its heartbeat.
@@ -10712,16 +10700,6 @@ export async function buildAskingParents(
 // is blocked on plumbing, and files needs_input through the pendingApiError
 // arm — the same exception the web decision queue applies
 // (lib/decisionQueue sessionHasOpenQuestion), so both sides share one rule.
-// Whether a row asks the viewer: its own open prompt, a pending decision in
-// their queue, or a child's ask. Under the owners model a child's ask is its
-// parent session's to answer, and a row an agent owner answers asks the viewer
-// only through a decision that reached them (the agent passed it up). The
-// replica's twin is the store's deriveInboxAsking.
-export function rowAsks(conv: any, own: boolean, decision: boolean, child: boolean): boolean {
-  if (!underOwnersModel(conv)) return own || decision || child;
-  return decision || (own && !agentAnswersRow(conv));
-}
-
 export function ownAsk(
   lv: { awaiting_input?: boolean | null; agent_status?: string | null },
   conv?: { pending_api_error_kind?: string | null; agent_type?: string | null } & OwnersModelRow,
@@ -10995,13 +10973,14 @@ export async function classifyNamedWorkState(
   ctx: any,
   conv: any,
   now: number,
-): Promise<{ state: WorkState; since: number; agentStatus: string | null }> {
+  decisionIds?: ReadonlyArray<Pick<ReadonlySet<string>, "has">>, // one set of pending decisions per person whose queue counts: `asks` answers per person
+): Promise<{ state: WorkState; since: number; agentStatus: string | null; asks: boolean[] }> {
   const { maps, children } = await buildNamedSessionMaps(ctx, conv.user_id, [conv], now);
   const reads = await readLivenessRowInputs(ctx, conv, maps, now);
   const cid = conv._id.toString();
-  const producingUntil = producingUntilOf(groupPoolChildren(children).get(cid) ?? [], maps);
-  const { lv, placement } = placeLivenessRowAt(conv, maps, reads, producingUntil, (lv) => ownAsk(lv, conv), now);
-  return { state: placement.work_state, since: maps.agentStatusUpdatedAtMap.get(cid) ?? conv.updated_at, agentStatus: placementStatusOf(conv, lv, now) };
+  const kids = groupPoolChildren(children), producingUntil = producingUntilOf(kids.get(cid) ?? [], maps);
+  const { lv, asking, placement } = placeLivenessRowAt(conv, maps, reads, producingUntil, (lv) => ownAsk(lv, conv), now);
+  return { state: placement.work_state, since: maps.agentStatusUpdatedAtMap.get(cid) ?? conv.updated_at, agentStatus: placementStatusOf(conv, lv, now), asks: await Promise.all((decisionIds ?? []).map(async (ids) => rowAsks(conv, asking, ids.has(cid), (await buildAskingParents(ctx, kids, maps, now, ids)).asking.has(cid)))) };
 }
 
 // The reads for one row: the un-backfilled last-role fallback and the AUQ
@@ -11318,8 +11297,8 @@ export const inboxForCLI = query({
     label: v.optional(v.string()),
     project_path: v.optional(v.string()),
     // Explicit session refs from `cast sessions <id> …` (short id, session UUID,
-    // or conversation id). Resolved own-only; the rows are hydrated past the
-    // recency window and a subagent row among them is listed instead of hidden.
+    // or conversation id). Own first, else one the caller may open (cast read's rule); hydrated
+    // past the recency window, and a subagent row among them is listed instead of hidden.
     session_ids: v.optional(v.array(v.string())),
     // With session_ids alone: list those rows even when killed (computeInboxSessions includeKilled).
     include_killed: v.optional(v.boolean()),
@@ -11330,7 +11309,7 @@ export const inboxForCLI = query({
 
     const requestedIds = new Set<string>();
     for (const ref of args.session_ids ?? []) {
-      const conv = await findConversationByAnyRef(ctx, ref, userId);
+      const conv = (await findConversationByAnyRef(ctx, ref, userId)) ?? await resolveConversationRefRanked(ctx, ref, userId, (c) => canAccessConversation(ctx, userId, c as any));
       if (conv) requestedIds.add(conv._id.toString());
     }
 
@@ -12541,6 +12520,7 @@ export async function performSetThreadState(
   const back = pinHideFields(conv, status, returnsOnDone);
   if (back) await ctx.db.patch(conv._id, back);
   const viewersBack = !conv.inbox_killed_at && await resurfaceViewerTriageOnPin(ctx, conv, status, returnsOnDone);
+  if (status === "done") await scheduleClearOnSettle(ctx, conv._id);
   const resurfaced = !!back || viewersBack;
   // The pin is the strip's title, and a blocked / done declaration can move
   // the row between Lock Screen statuses: those refresh at once, a reworded
@@ -13008,6 +12988,9 @@ export const reconfigureSession = mutation({
     // through this mutation with the latest values before its first message.
     stable_mode: v.optional(v.string()),
     stable_exclude: v.optional(v.array(v.string())),
+    // The new-session picker's Claude provider profile (null = the default
+    // account). With one, `model` is the profile's own model id.
+    claude_profile: v.optional(v.union(v.string(), v.null())),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -13022,6 +13005,10 @@ export const reconfigureSession = mutation({
     // What the row said BEFORE this call's patch — the placed-row rule below
     // compares the requested folder against it.
     const priorProjectPath = conv.project_path;
+    // The provider profile is the runner's credential choice, like the cloud move below.
+    if (args.claude_profile !== undefined && userId !== conv.user_id) {
+      throw new Error("Only the session's runner can pick its Claude profile");
+    }
     if (args.cloud_device_id) {
       if (userId !== conv.user_id) throw new Error("Only the session's runner can move it to the cloud");
       await resolveCloudDevice(ctx, conv.user_id, args.cloud_device_id);
@@ -13064,9 +13051,13 @@ export const reconfigureSession = mutation({
     }
     const reconfAgent = args.agent_type || conv.agent_type || "claude_code";
     const launchCfg = AGENT_MODEL_CONFIG[modelAgentKey(reconfAgent)];
-    const launchModelOpt = args.model ? findModelOption(reconfAgent, args.model) : undefined;
-    if (args.model !== undefined) {
+    // A profile pick (or leaving one) carries its own model: the provider's id, checked against the machine below.
+    const profilePick = claudeProfileReconfigure(reconfAgent, args);
+    Object.assign(patch, profilePick?.patch);
+    const launchModelOpt = args.model && !profilePick?.providerModel ? findModelOption(reconfAgent, args.model) : undefined;
+    if (args.model !== undefined && !profilePick?.providerModel) {
       if (!launchModelOpt) throw new Error(`Unknown model: ${args.model}`);
+      Object.assign(patch, claudeProfileModelPatch(profilePick ? {} : conv, reconfAgent, args.model));
       patch.model = launchModelOpt.cliAlias
         ? (modelAgentKey(reconfAgent) === "claude" ? `claude-${launchModelOpt.key}` : launchModelOpt.key)
         : undefined;
@@ -13107,6 +13098,8 @@ export const reconfigureSession = mutation({
       if (unparkToHost) Object.assign(patch, CLOUD_UNPARK_PATCH, { session_error: undefined });
     }
 
+    // A machine that can't start the session's provider profile refuses before the row changes.
+    await requireClaudeProfileRestart(ctx, { ...conv, ...patch, owner_device_id: conv.owner_device_id }, args.cloud_device_id ?? args.target_device_id ?? conv.owner_device_id, !!profilePick && (args.claude_profile ?? undefined) !== conv.claude_profile);
     await ctx.db.patch(args.conversation_id, patch);
     // A project-path change re-resolves team/privacy; if the access inputs
     // actually moved, advance the comment view head (matrix SRV-02). Guarded

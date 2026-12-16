@@ -4,6 +4,7 @@
 // blocked until the reset the banner prints.
 import type { Id, Doc } from "../_generated/dataModel";
 import { isBannerTurn } from "../inboxFilters";
+import { runsOnClaudeProfile } from "../sessionLaunch";
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
@@ -111,7 +112,8 @@ export async function spendCapsOf(ctx: { db: any }, userId: Id<"users">, now: nu
     if (until !== undefined && until > now && !caps.includes(until)) caps.push(until);
   };
   for (const conv of parked) {
-    if (conv.pending_api_error_kind !== "limit") continue;
+    // A provider profile's reset is its provider's, not a Claude account's.
+    if (conv.pending_api_error_kind !== "limit" || runsOnClaudeProfile(conv)) continue;
     if (Array.isArray(conv.limit_resets)) {
       for (const until of conv.limit_resets) keep(until);
       continue;

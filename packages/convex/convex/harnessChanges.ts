@@ -130,7 +130,8 @@ export const reportClaudeProfiles = mutation({
       .withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.device_id))
       .first();
     if (!report || !device) return { recorded: false };
-    const hash = (await hashToken(JSON.stringify(report.profiles))).slice(0, 16);
+    // can_launch and live_profile are stored state too: an upgraded daemon reporting the same profiles must still write them.
+    const hash = (await hashToken(JSON.stringify(report.can_launch ? [report.can_launch, report.live_profile === true, report.profiles] : report.profiles))).slice(0, 16);
     if (device.claude_profiles?.hash === hash) return { recorded: false };
     await ctx.db.patch(device._id, { claude_profiles: { hash, ...report } });
     return { recorded: true };

@@ -10,11 +10,11 @@ import { policyWorkspaceOf, requireTeamPolicyAllows } from "./lib/teamPolicyGuar
 import { inheritedChildPrivacy, resolveCreationPrivacy } from "./privacy";
 import { admitSubagent, startSpawnedSession, type QueuedStart } from "./subagentFleet";
 import { startQueuePlace } from "./workQueue";
-import { checkoutInUseMessage, deviceDisplayName, fireAndForgetBirthFields, fromConvexAgentType, isHostedAgentType, isReservedDevice, normalizeSubagentCaps, resolveAgentLaunch, toConvexAgentType, worktreeOfPath, type AgentDefinitionSpec, type CloudWorkspaceMode, type SubagentCaps } from "@codecast/shared/contracts";
+import { checkoutInUseMessage, fireAndForgetBirthFields, fromConvexAgentType, isHostedAgentType, isReservedDevice, normalizeSubagentCaps, resolveAgentLaunch, spawnedCaps, toConvexAgentType, worktreeOfPath, type AgentDefinitionSpec, type CloudWorkspaceMode, type SubagentCaps } from "@codecast/shared/contracts";
 import { resolveDefinitionFor } from "./agentDefinitions";
 import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant, resolveCloudDevice } from "./cloudPlacement";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
-import { listTeamMachines, retainSessionCreator, sessionLaunchRunner } from "./sessionLaunch";
+import { listTeamMachines, refuseClaudeProfileHandoff, retainSessionCreator, sessionLaunchRunner } from "./sessionLaunch";
 import { listSessionOwnerIds, ownersModelOn, ownPeerByItsSpawnersHuman } from "./sessionOwners";
 import { actsForRole } from "@codecast/shared/contracts/sessionOwners";
 import { roleOfConversation } from "./lib/actor";
@@ -27,6 +27,7 @@ import { defaultDeviceFor } from "./newSessionDefaults";
 import { applyFireAndForget } from "@codecast/shared/contracts/fireAndForget";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { provisionalTitle } from "./lib/provisionalTitle";
+import { resolveDeviceSelector, type DeviceSelectorRow } from "./lib/deviceSelector";
 
 async function getAuthenticatedUserId(
   ctx: { db: any },
@@ -48,81 +49,6 @@ async function spawnsFromReservedDevice(ctx: { db: any }, userId: Id<"users">, d
     .withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", deviceId))
     .first();
   return !!device && isReservedDevice(device);
-}
-
-/**
- * Resolve a `cast spawn --device <value>` selector against the user's devices
- * (and, for id/label only, the team agent boxes they may target). The value is
- * whatever the human typed: a device_id, the stored label, a name a person
- * set, or the name the UI shows (deviceDisplayName — "Cloud Linux" for the
- * host whose stored label is "Linux - ip-172-31-40-243"), matched
- * case-insensitively. device_id wins outright, then the stored label, then
- * the chosen name — a display name that happens to equal another machine's
- * label must not shadow it. Last comes a device_id prefix of at least the
- * eight characters the CLI prints for a device (cast devices ls), which
- * `cast migrate --to` and `cast trigger add --device` already take; anything
- * shorter stays unknown, so a typo cannot land on a machine.
- *
- * Display names are matched against the user's OWN devices only: a teammate's
- * agent box (is_remote + linux) also displays as "Cloud Linux", and a user
- * without a host of their own must not land on it by name. A display name is
- * not unique either (two remote Linux boxes), so more than one match throws
- * rather than picking whichever came first.
- *
- * Throws on an unknown value rather than falling back to auto-routing: a typo'd
- * `--device` silently starting the session on the laptop is exactly the failure
- * the flag exists to prevent.
- */
-type DeviceSelectorRow = {
-  device_id: string;
-  label?: string;
-  platform?: string;
-  is_remote?: boolean;
-  display_name?: string | null;
-  cloud_host?: { name?: string | null } | null;
-};
-
-/** How much of a device id the CLI prints (`device_id.slice(0, 8)`). */
-const PRINTED_DEVICE_ID_CHARS = 8;
-
-export function resolveDeviceSelector(
-  devices: DeviceSelectorRow[],
-  value: string,
-  boxes: DeviceSelectorRow[] = [],
-): string {
-  const wanted = value.trim();
-  const all = [...devices, ...boxes];
-  const byId = all.find((d) => d.device_id === wanted);
-  if (byId) return byId.device_id;
-  const byLabel = all.find((d) => (d.label ?? "").toLowerCase() === wanted.toLowerCase());
-  if (byLabel) return byLabel.device_id;
-  const wantedName = wanted.toLowerCase();
-  const byChosen = all.filter((d) => (d.display_name ?? "").trim().toLowerCase() === wantedName);
-  if (byChosen.length > 1) {
-    throw new Error(`"${wanted}" names ${byChosen.length} of your devices — use the device id: ${byChosen.map((d) => d.device_id).join(", ")}`);
-  }
-  if (byChosen.length === 1) return byChosen[0].device_id;
-  const byDisplayName = devices.filter((d) =>
-    deviceDisplayName({
-      label: d.label ?? d.device_id,
-      platform: d.platform ?? "",
-      is_remote: d.is_remote,
-      display_name: d.display_name,
-      cloud_host: d.cloud_host,
-    }).toLowerCase() === wantedName);
-  if (byDisplayName.length > 1) {
-    throw new Error(`"${wanted}" names ${byDisplayName.length} of your devices — use the device id: ${byDisplayName.map((d) => d.device_id).join(", ")}`);
-  }
-  if (byDisplayName.length === 1) return byDisplayName[0].device_id;
-  if (wanted.length >= PRINTED_DEVICE_ID_CHARS) {
-    const byIdPrefix = all.filter((d) => d.device_id.toLowerCase().startsWith(wantedName));
-    if (byIdPrefix.length > 1) {
-      throw new Error(`"${wanted}" names ${byIdPrefix.length} of your devices — use the device id: ${byIdPrefix.map((d) => d.device_id).join(", ")}`);
-    }
-    if (byIdPrefix.length === 1) return byIdPrefix[0].device_id;
-  }
-  const known = all.map((d) => d.label || d.device_id).join(", ") || "(none registered)";
-  throw new Error(`Unknown device "${wanted}". Your devices: ${known}`);
 }
 
 export async function resolveTaskSpawnDevice(
@@ -231,6 +157,8 @@ export async function spawnSessionCore(
     // Who may read it, decided by the caller rather than the folder (a priority
     // session: its owner's alone, routed to its priority's team).
     privacy?: { team_id: Id<"teams"> | undefined; is_private: boolean; team_visibility?: "private"; auto_shared: undefined };
+    // Needs no checkout (a priority session): a remote machine starts it in its home folder (QueuedStart homeOk).
+    homeOk?: boolean;
     // A role starts it: under the session_owners feature, read on the NEW row
     // (it may land in another team than its spawner's), the account that
     // asked is the role's seat, not a person who wants it, so it gets no owner row.
@@ -334,6 +262,7 @@ export async function spawnSessionCore(
     createdAt: now,
     targetDeviceId: opts.targetDeviceId ?? null,
     definition: opts.definition,
+    ...(opts.homeOk ? { homeOk: true } : {}),
     // The cloud upgrade fires only when the spawner runs its own session
     // (runnerUserId === userId); a team agent box target keeps a plain start.
     callerUserId: String(userId),
@@ -347,7 +276,7 @@ export async function spawnSessionCore(
   if (opts.fleet && opts.subagentFields) {
     const { queued } = await admitSubagent(ctx, conversationId, runnerUserId, {
       device: opts.targetDeviceId ?? opts.fleet.device,
-      caps: opts.fleet.caps,
+      caps: spawnedCaps(opts.fleet.caps, { device: opts.targetDeviceId ?? opts.fleet.device, spawnDevice: opts.fleet.device }),
       start: { ...start, queueable },
     });
     return { conversationId, shortId, queued, startQueuePlace: await startQueuePlace(ctx, conversationId) };
@@ -506,6 +435,7 @@ export const createSessionFromCli = mutation({
       prompt: args.prompt,
       isolated: args.isolated,
     });
+    refuseClaudeProfileHandoff(handoffFrom, asDef.agentType ?? args.agent_type);
 
     let targetDeviceId: string | null = null;
     let targetIsDefault = false;
@@ -626,6 +556,11 @@ export const createSessionFromCli = mutation({
     if (review) {
       await ctx.db.patch(conversationId, { review_of_task_id: review.task._id });
       if (review.role) await countHand(ctx, review.role, conversationId);
+    }
+    // A peer (a plain `cast spawn`) takes its spawner's priority as a first guess (lib/priorityLinks inheritLink).
+    if (spawner && !subagentFields && !handoffFrom && !review) {
+      const row = await ctx.db.get(conversationId);
+      if (row) await inheritLink(ctx, conversationId, spawner._id, row.user_id, { peer: true });
     }
 
     return {

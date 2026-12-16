@@ -416,11 +416,40 @@ export const deployTables = {
     holder_user_id: v.id("users"),
     acquired_at: v.number(),
     expires_at: v.number(),
-    // Who asked while it was held, in the order they asked (repoLeases.ts): each gets it in turn.
-    waiters: v.optional(v.array(v.object({ token: v.string(), holder: v.string(), since: v.number(), seen_at: v.number() }))),
+    // The flow run that holds it, when a station took it: `cast workflow show` reads its place (repoLeases.runPlace).
+    holder_run_id: v.optional(v.string()),
+    // What the holder said it is doing (`cast repo lease --note`), for whoever reads the line (cast repo leases).
+    note: v.optional(v.string()),
+    // Who asked while it was held, in the order they asked (repoLeases.ts), a fix for red main (`urgent`) ahead of the
+    // rest: each gets it in turn, each with its note, `run_id` naming a station's run.
+    waiters: v.optional(v.array(v.object({ token: v.string(), holder: v.string(), since: v.number(), seen_at: v.number(), urgent: v.optional(v.boolean()), run_id: v.optional(v.string()), note: v.optional(v.string()) }))),
+    // When the holder last proved progress, by its own renewals, and what it was doing (repoLeases.ts STALL_MS).
+    progress_at: v.optional(v.number()),
+    doing: v.optional(v.string()),
   })
     .index("by_repository", ["repository"])
     .index("by_workspace_repository", ["workspace", "repository"]),
+
+  // One row per grant of a repository's lease (repoLeases.ts): who held it, for which run, how long it waited in line
+  // and how long it held. repo_leases keeps only the holder now and its line, so throughput was rebuilt from station
+  // timings while 35 runs waited at Merge (ct-111299). `token` finds the open grant at its release and is never shown.
+  repo_lease_grants: defineTable({
+    workspace: v.string(),
+    team_id: v.optional(v.id("teams")),
+    repository: v.string(),
+    token: v.string(),
+    holder: v.string(),
+    holder_user_id: v.id("users"),
+    run_id: v.optional(v.string()),
+    asked_at: v.number(),
+    granted_at: v.number(),
+    ended_at: v.optional(v.number()),
+    // released: its holder gave it back; lapsed: it went unrenewed past its expiry and the next taker got it.
+    end: v.optional(v.union(v.literal("released"), v.literal("lapsed"))),
+  })
+    .index("by_repository_granted", ["repository", "granted_at"])
+    .index("by_repository_token", ["repository", "token"])
+    .index("by_workspace_granted", ["workspace", "granted_at"]),
 
   // A repository's drawn face in one workspace (repoIcons.ts): the role icon
   // language, drawn from the repository's name the first time a face asks.

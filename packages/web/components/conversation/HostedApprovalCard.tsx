@@ -7,7 +7,7 @@
 // decision sheet (SessionDecisionCard) keeps those, and the Approvals page
 // keeps the queue. The body (plan, what Yes does, the answers) is
 // HostedApprovalBody, which the Approvals page draws for the same asks.
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState } from "react";
 import { Button } from "../ui/button";
 import { Check } from "lucide-react";
 import { MenuKeyCaps } from "../KeyboardShortcutsHelp";
@@ -77,7 +77,7 @@ export function HostedApprovalBody({
   keys = false,
   clampPlan = true,
   later,
-  yesIcon,
+  held,
 }: {
   question?: string;
   contextMd?: string;
@@ -89,8 +89,8 @@ export function HostedApprovalBody({
   clampPlan?: boolean;
   /** A quiet way to put the ask aside unanswered (the Approvals page). */
   later?: { label: string; title?: string; onClick: () => void };
-  /** Drawn before Yes: a permission ask's fingerprint, since its Yes confirms with Touch ID. */
-  yesIcon?: ReactNode;
+  /** Why an option is held in this tab (lib/agentTabGuard): its button stays disabled, saying who presses it. */
+  held?: (index: number) => string | undefined;
 }) {
   const yes = options.find((o) => o.label === APPROVAL_ANSWERS.approve) ?? options[0];
   const always = options.find((o) => o.label === APPROVAL_ANSWERS.always);
@@ -122,8 +122,8 @@ export function HostedApprovalBody({
       {yes?.description && isRoutineYes(yes.description) && !answered && <RoutineNotifyLine className="mt-1.5" />}
       <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-2">
         {yes && (
-          <Button type="button" variant="amber" size="sm" data-option={yes.index} disabled={answered} onClick={() => onPick(yes.index)} className={APPROVAL_RADIUS}>
-            {yesIcon}{approvalButtonLabel(yes.label)}
+          <Button type="button" variant="amber" size="sm" data-option={yes.index} disabled={answered || !!held?.(yes.index)} title={held?.(yes.index)} onClick={() => onPick(yes.index)} className={APPROVAL_RADIUS}>
+            {approvalButtonLabel(yes.label)}
           </Button>
         )}
         {no && (
@@ -162,12 +162,12 @@ export function HostedApprovalBody({
 
 
 export function HostedApprovalCard({ item, keys = false }: { item: QueueItem; keys?: boolean }) {
-  const { question, options, answer } = useDecisionAnswer(item);
+  const { question, options, answer, held } = useDecisionAnswer(item);
   const { answered, refused, pick } = useOneAnswer(answer);
   return (
     <div className="w-full pt-4" data-session-decision={item.conversationId} data-hosted-approval>
       <div className="group/approval rounded-[var(--radius,8px)] border border-sol-border bg-sol-card px-4 py-3.5">
-        <HostedApprovalBody question={question} contextMd={item.contextMd} options={options} onPick={pick} answered={answered} refused={refused} keys={keys} />
+        <HostedApprovalBody question={question} contextMd={item.contextMd} options={options} onPick={pick} answered={answered} refused={refused} keys={keys} held={held} />
       </div>
     </div>
   );

@@ -25,11 +25,10 @@ import { useDecisionView } from "../../hooks/useDecisionView";
 import { useDecisionRows } from "../../hooks/useDecisionRows";
 import { useSyncTeamDecisions, useSyncTeamLineDecisions } from "../../hooks/useSyncSessionDecisions";
 import { isFlowDecision } from "../../lib/decisions/decisionRows";
+import { DECISION_SET_PARAM, decisionSetHref, parseDecisionSet, setPosition } from "../../lib/decisions/decisionSet";
 import type { SessionDecisionItem } from "../../store/inboxStore";
 import type { QueueItem } from "../../lib/decisionQueue";
 import { modernButton } from "../ui/modernLook";
-
-const routeOf = (d: SessionDecisionItem) => `/decisions/${d.short_id ?? d._id}`;
 
 /** How passing, escalating, areas and the thread work, as people meet them (a published page). */
 const GUIDE_URL = "https://codecast.sh/a/uwp726v59XIX";
@@ -57,6 +56,12 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
   const state = useDecisionView();
   const rows = useDecisionRows();
   useDecisionFeeds(rows.workspaceKey);
+  // A row inside the set the address names opens with that set, so Next keeps walking it; any other row leaves it.
+  const named = parseDecisionSet(params?.get(DECISION_SET_PARAM));
+  const routeOf = (d: SessionDecisionItem) => {
+    const ref = d.short_id ?? d._id;
+    return setPosition(named, [d.short_id, d._id]) ? decisionSetHref(ref, named) : `/decisions/${ref}`;
+  };
   // Mine reads as a list unless the cards are asked for; Answered reads as a feed unless the list is.
   const mode = params?.get("mode");
   const cards = state.view.tab === "mine" && mode === "cards";

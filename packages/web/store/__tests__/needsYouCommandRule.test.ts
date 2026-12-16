@@ -79,6 +79,32 @@ describe("Needs You follows the command rule", () => {
   });
 });
 
+// On 2026-12-15 Jason opened a session he runs but does not own (a decision
+// card meant for its owner, Samvit): the open row is kept in scope however
+// foreign, and it sat under his Needs You until he navigated away.
+describe("a row kept in scope only because it is open", () => {
+  const SAMVIT = "s".repeat(32);
+  const notMine = () => waiting(THEIRS, { user_id: ME, owner_user_id: SAMVIT, owners_model: true, owned_by_me: false } as Partial<InboxSession>);
+
+  it("stays visible in mine scope but never files under Needs You", () => {
+    const placed = placeInboxRows(state({ [THEIRS]: notMine() }, "mine"), { scope: "mine", focusedId: THEIRS, now: NOW });
+    expect(placed.needsInput).toEqual([]);
+    expect(placed.dormant.map((r) => r._id)).toEqual([THEIRS]);
+  });
+
+  it("stays visible in team scope but never files under Needs You", () => {
+    const st = { ...state({ [THEIRS]: waiting(THEIRS, { user_id: ME }) }, "team"), teamInboxIds: new Set([MINE]) } as PlaceInboxState;
+    const placed = placeInboxRows(st, { scope: "team", focusedId: THEIRS, now: NOW });
+    expect(placed.needsInput).toEqual([]);
+    expect(placed.dormant.map((r) => r._id)).toEqual([THEIRS]);
+  });
+
+  it("a member row the viewer opens still files under Needs You", () => {
+    const placed = placeInboxRows(state({ [MINE]: waiting(MINE, { user_id: ME }) }, "mine"), { scope: "mine", focusedId: MINE, now: NOW });
+    expect(placed.needsInput.map((r) => r._id)).toEqual([MINE]);
+  });
+});
+
 describe("viewerCommandsSession", () => {
   it("agrees with the server rule: runner or second-party owner", () => {
     expect(viewerCommandsSession({ user_id: ME }, ME)).toBe(true);

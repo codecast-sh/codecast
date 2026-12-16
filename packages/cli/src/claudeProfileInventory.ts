@@ -17,7 +17,7 @@ import {
   type ClaudeProviderProfile,
   type DeviceClaudeProfileInventory,
 } from "@codecast/shared/contracts/modelOptions";
-import { claudeConfigDirsAsync, defaultClaudeConfigDir } from "./claudeConfigDirs.js";
+import { claudeConfigDirsAsync, defaultClaudeConfigDir, rememberClaudeProfileDir } from "./claudeConfigDirs.js";
 
 // Only a few small JSON files are read, so a new profile shows up in minutes.
 const REFRESH_MS = 5 * 60 * 1000;
@@ -101,22 +101,28 @@ async function realDir(dir: string): Promise<string> {
   }
 }
 
-/** Read every provider profile found through the existing config-dir discovery. */
-export async function collectClaudeProviderProfiles(home?: string): Promise<ClaudeProviderProfile[]> {
+/** Every provider profile found through the existing config-dir discovery, each
+ *  with its dir. The dir is for launching on this machine and is never reported. */
+export async function collectClaudeProviderProfileDirs(home?: string, opts?: { fresh?: boolean }): Promise<{ profile: ClaudeProviderProfile; dir: string }[]> {
   const defaultDir = await realDir(defaultClaudeConfigDir(home));
-  const profiles: ClaudeProviderProfile[] = [];
+  const found: { profile: ClaudeProviderProfile; dir: string }[] = [];
   const seen = new Set<string>();
   // An id is a basename, so two dirs can share one (CLAUDE_CONFIG_DIR outside
   // $HOME): the first in sorted path order wins.
-  for (const dir of await claudeConfigDirsAsync(home)) {
+  for (const dir of await claudeConfigDirsAsync(home, opts)) {
     if ((await realDir(dir)) === defaultDir) continue;
     const profile = await readProfile(dir);
     if (!profile || seen.has(profile.id)) continue;
     seen.add(profile.id);
-    profiles.push(profile);
-    if (profiles.length >= MAX_CLAUDE_PROVIDER_PROFILES) break;
+    found.push({ profile, dir });
+    rememberClaudeProfileDir(dir, profile.id);
+    if (found.length >= MAX_CLAUDE_PROVIDER_PROFILES) break;
   }
-  return profiles;
+  return found;
+}
+
+export async function collectClaudeProviderProfiles(home?: string): Promise<ClaudeProviderProfile[]> {
+  return (await collectClaudeProviderProfileDirs(home)).map((p) => p.profile);
 }
 
 export function hashClaudeProviderProfiles(profiles: ClaudeProviderProfile[]): string {
@@ -126,7 +132,9 @@ export function hashClaudeProviderProfiles(profiles: ClaudeProviderProfile[]): s
 /** An empty report is meaningful: it clears profiles removed since the last beat. */
 export async function collectClaudeProfileInventory(home?: string): Promise<DeviceClaudeProfileInventory> {
   const profiles = await collectClaudeProviderProfiles(home);
-  return { hash: hashClaudeProviderProfiles(profiles), collected_at: Date.now(), profiles };
+  // can_launch: this daemon starts sessions under these profiles (claudeProfileLaunch.ts).
+  // live_profile: it reads the session's profile from the server at every launch.
+  return { hash: hashClaudeProviderProfiles(profiles), collected_at: Date.now(), profiles, can_launch: true, live_profile: true };
 }
 
 let cached: DeviceClaudeProfileInventory | null = null;

@@ -22,6 +22,7 @@ import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { enqueueStartSession } from "./devices";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { releasePreviousOwner } from "./sessionRelease";
+import { requireClaudeProfileOn } from "./sessionLaunch";
 import { checkoutInUseMessage, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_ACTIONS, isCloudHostSize, CLOUD_LEAVE_OUT_MAX, CLOUD_PLACEMENT_LINE_CHARS, CLOUD_PLACEMENT_LINES_MAX, CLOUD_PLACEMENT_STEPS, fromConvexAgentType, isHttpOrigin, LOCAL_MIRROR_MODES, LOCAL_MIRROR_STATUSES, mirrorLaptops, parseOwnerRepo, type CloudHostAction, type CloudWorkspaceMode, type LocalMirrorMode, type MirrorResolve } from "@codecast/shared/contracts";
 import { resolveConversationRefRanked } from "./conversationSessionLookup";
 import { cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorFields } from "./lib/cloudHostValidators";
@@ -98,6 +99,7 @@ export const placeConversation = mutation({
       .first();
     if (!device) throw new Error(`Unknown device ${args.device_id}`);
     await requireTeamPolicyAllows(ctx, { workspace: policyWorkspaceOf("conversations", conv), apiToken: args.api_token }, "cloud_hosts_disabled");
+    requireClaudeProfileOn(conv, device);
 
     const fence = placementFence(conv, args.expect_token);
     if (fence) return { placed: false as const, reason: fence, command_id: null, owner_device_id: conv.owner_device_id ?? null };
@@ -201,6 +203,7 @@ export const claimSharedCheckout = mutation({
     if (fence) return { claimed: false as const, reason: fence };
     const occupant = await findSharedCheckoutOccupant(ctx, userId, args.device_id, { projectPath: args.project_path, excludeId: args.conversation_id.toString() });
     if (occupant) throw new Error(checkoutInUseMessage(args.project_path, occupant));
+    requireClaudeProfileOn(conv, device);
     await ctx.db.patch(args.conversation_id, {
       cloud_workspace: "shared" as const,
       cloud_checkout_path: args.project_path,
@@ -667,22 +670,24 @@ export type HostGitInstallationAnswer = {
 };
 
 /**
- * Does GitHub say the owner of `token` may push to `repository`? A repository
+ * Does GitHub say the owner of `token` may push to `repository`? One repository
  * read with the person's own OAuth token answers it: `permissions.push` is
- * what GitHub grants THEM, whatever the installation covers. null when the
- * question could not be asked (no token, GitHub unreachable), which the caller
- * treats as a refusal.
+ * what GitHub grants THEM, whatever the installation covers. "expired" when
+ * GitHub refuses the token itself (401: revoked, or replaced by a newer sign-in),
+ * null when the question could not be asked (no token, GitHub unreachable).
+ * The caller treats both as a refusal.
  */
 export async function viewerCanPush(
   repository: string,
   token: string | null,
   fetchImpl: typeof fetch = fetch,
-): Promise<boolean | null> {
+): Promise<boolean | "expired" | null> {
   if (!token) return null;
   try {
     const r = await fetchImpl(`https://api.github.com/repos/${repository}`, {
       headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
     });
+    if (r.status === 401) return "expired";
     if (!r.ok) return r.status === 403 || r.status === 404 ? false : null;
     const body: any = await r.json();
     return body?.permissions?.push === true;
@@ -742,7 +747,9 @@ export const hostGitCredential = action({
         return {
           reason: allowed === false
             ? `your GitHub account${who} cannot push to ${resolved.repository}, so the ${resolved.account_login} installation will not push for you`
-            : `the ${resolved.account_login} installation covers ${resolved.repository}, but GitHub could not confirm that you may push there — link your GitHub account in codecast settings and retry`,
+            : allowed === "expired"
+            ? `GitHub no longer accepts the sign-in codecast holds for you${who}, so it cannot confirm you may push to ${resolved.repository}. Press Reconfigure next to GitHub in codecast Settings, Accounts, then retry`
+            : `the ${resolved.account_login} installation covers ${resolved.repository}, but GitHub could not confirm that you may push there. Link your GitHub account in codecast settings and retry`,
         };
       }
     }

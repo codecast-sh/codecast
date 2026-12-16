@@ -7,7 +7,8 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { connectMessages, defaultSocketPath, ServiceUnavailable } from "@platform/imsg/service";
+import { ServiceUnavailable } from "@platform/imsg/service";
+import { connectOurMessages, messagesSocketPath, PeerRefused, type OurMessagesOptions } from "./socket.js";
 import type { MessagesBackend } from "@platform/imsg/messages";
 import { apiPost, type PublishDeps } from "../castApi.js";
 import { codecastPath } from "../codecastDir.js";
@@ -66,13 +67,14 @@ export function fileLedger(dir = codecastPath("imsg-sent"), now = Date.now): Sen
 }
 
 /** The Messages service on this Mac, or the refusal that says how to turn it on. */
-export async function localMessages(socketPath = defaultSocketPath()): Promise<MessagesBackend & { close(): void }> {
+export async function localMessages(socketPath = messagesSocketPath(), peer: Pick<OurMessagesOptions, "verifyPeer" | "peerPid"> = {}): Promise<MessagesBackend & { close(): void }> {
   if (process.platform !== "darwin") throw new ImsgRefusal("Messages lives on a Mac; this machine is not one", "NOT_MAC");
   if (!messagesEnabled()) throw new ImsgRefusal("Messages is off on this Mac. Your person turns it on here with: cast imsg enable", "NOT_ENABLED");
   try {
     const writeToken = readImsgWriteToken();
-    return await connectMessages(socketPath, { requestTimeoutMs: 30_000, ...(writeToken ? { writeToken } : {}) });
+    return await connectOurMessages({ socketPath, requestTimeoutMs: 30_000, ...peer, ...(writeToken ? { writeToken } : {}) });
   } catch (err) {
+    if (err instanceof PeerRefused) throw new ImsgRefusal(err.message, "NOT_OUR_SERVICE");
     if (err instanceof ServiceUnavailable) {
       throw new ImsgRefusal("The Messages service is not running on this Mac. The codecast daemon starts it; check `cast imsg enable` shows every grant on, then retry.", "NO_SERVICE");
     }
@@ -81,14 +83,14 @@ export async function localMessages(socketPath = defaultSocketPath()): Promise<M
 }
 
 /** Run one verb on this Mac for a calling session. */
-export async function runLocal(verb: ImsgVerb, args: ImsgArgs, o: { endpoint: Endpoint; session: string | null; socketPath?: string; ledger?: SentLedger }): Promise<any> {
+export async function runLocal(verb: ImsgVerb, args: ImsgArgs, o: { endpoint: Endpoint; session: string | null; socketPath?: string; ledger?: SentLedger } & Pick<OurMessagesOptions, "verifyPeer" | "peerPid">): Promise<any> {
   // The server refuses a call naming no session too; this says it without the round trip.
   if (!o.session) throw new ImsgRefusal("cast imsg runs only inside a codecast session nobody but you can read, and this shell is in none", "NEEDS_SESSION");
   const opened: Array<MessagesBackend & { close(): void }> = [];
   try {
     return await runImsgVerb(verb, args, {
       backend: async () => {
-        const b = await localMessages(o.socketPath);
+        const b = await localMessages(o.socketPath, { verifyPeer: o.verifyPeer, peerPid: o.peerPid });
         opened.push(b);
         return b;
       },

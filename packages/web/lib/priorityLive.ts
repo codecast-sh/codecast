@@ -1,13 +1,15 @@
 // A priority as the store's task rows say it stands now. The server sends each
-// row its items and its critical path as last settled (convex
+// row its items, its critical tasks and its work path as last settled (convex
 // lib/priorityLinks settleStatus, a scheduled mutation after a task write),
 // while a task closed here paints first in the store's own task row. So every
 // reader lays the store's task rows over the row at read time, in
 // lib/liveEntities style: each task item's status, priority and title, a
-// session's stand-in task, and the critical path and the status it gives
-// (shared/contracts/priorities isCriticalTask, pathStatus). Nothing is
-// stored. Both apps read it, so it imports by relative path only.
-import { isCriticalTask, pathStatus, type PriorityItem, type PriorityItemState, type PriorityRow } from "@codecast/shared/contracts/priorities";
+// session's stand-in task, the critical counts, and the work path and the
+// status it gives (shared/contracts/priorities isCriticalTask, taskInFlight,
+// pathStatus): done, or for a session-run priority evaluating, as its work
+// stops, and back to active as work goes back in flight. Nothing is stored.
+// Both apps read it, so it imports by relative path only.
+import { isCriticalTask, pathStatus, taskInFlight, type PriorityItem, type PriorityItemState, type PriorityRow } from "@codecast/shared/contracts/priorities";
 import { makeCollectionSig } from "@platform/engine";
 import { lookup } from "./liveEntities";
 
@@ -64,13 +66,15 @@ const laid = new WeakMap<PriorityRow, { sig: string; row: PriorityRow }>();
 
 /**
  * The row with the store's task rows laid on (and its plans' statuses), or the
- * row itself when none of the tasks or plans its items name says anything new. The critical path moves by the
+ * row itself when none of the tasks or plans its items name says anything new. The counts move by the
  * difference each changed task makes against what the server counted (its
  * item's status and priority), so a row whose items leave some tasks out
- * (items_partial, items_cut) still counts right. The status follows
- * (pathStatus): done when the last critical task closes, active again when
- * one reopens, the person's own and a set aside standing. The same object
- * while the tasks it reads are unchanged.
+ * (items_partial, items_cut) still counts right; a session's stand-in task
+ * moves only the critical counts, since the work path counts the session
+ * itself. The status follows (pathStatus): its work stopping finishes it, or
+ * moves a session-run one to evaluating, and work back in flight makes it
+ * active, the person's own and a set aside standing. The same object while
+ * the tasks it reads are unchanged.
  */
 export function withLiveTasks(row: PriorityRow, tasks: Tasks, plans?: Plans): PriorityRow {
   const items = row.items ?? NO_ITEMS;
@@ -88,6 +92,8 @@ export function withLiveTasks(row: PriorityRow, tasks: Tasks, plans?: Plans): Pr
 
   let done = row.counts.critical_done;
   let total = row.counts.critical_total;
+  let finished = row.counts.finished ?? 0;
+  let inFlight = row.counts.in_flight ?? 0;
   let closedAt = 0;
   const next = items.map((i): PriorityItem => {
     const p = livePlan(i, plans);
@@ -99,13 +105,20 @@ export function withLiveTasks(row: PriorityRow, tasks: Tasks, plans?: Plans): Pr
     const now = { priority: t.priority, status: t.status };
     total += Number(isCriticalTask(now)) - Number(isCriticalTask(was));
     done += Number(isCriticalTask(now) && now.status === "done") - Number(isCriticalTask(was) && was.status === "done");
-    if (isCriticalTask(now) && now.status === "done") closedAt = Math.max(closedAt, t.closed_at ?? t.updated_at ?? Date.now());
+    if (i.kind === "task") {
+      finished += Number(now.status === "done") - Number(was.status === "done");
+      inFlight += Number(taskInFlight(now.status)) - Number(taskInFlight(was.status));
+      if (now.status === "done") closedAt = Math.max(closedAt, t.closed_at ?? t.updated_at ?? Date.now());
+    }
     if (i.kind === "task") return { ...i, status: t.status, priority: t.priority, title: t.title || i.title, critical: isCriticalTask(now), state: taskItemState(t.status), closed_at: t.closed_at ?? i.closed_at };
     return { ...i, task_status: t.status, task_priority: t.priority } as PriorityItem;
   });
-  const counts = { ...row.counts, critical_done: Math.max(0, done), critical_total: Math.max(0, total) };
+  // A row the server has not settled under the work path (no finished/in_flight: its baseline is unknown) moves only its critical counts and keeps its status.
+  const settled = row.counts.finished != null && row.counts.in_flight != null;
+  const work = settled ? { finished: Math.max(0, finished), in_flight: Math.max(0, inFlight) } : {};
+  const counts = { ...row.counts, critical_done: Math.max(0, done), critical_total: Math.max(0, total), ...work };
   // Against the counts the server settled at, as it judges a reopen.
-  const status = pathStatus({ ...row, ...row.counts }, { done: counts.critical_done, total: counts.critical_total }, { sessionRun: !!row.session_run });
+  const status = settled ? pathStatus({ ...row, ...row.counts }, { finished: Math.max(0, finished), in_flight: Math.max(0, inFlight) }, { sessionRun: !!row.session_run, asleep: (row.snoozed_until ?? 0) > Date.now() }) : null;
   const out: PriorityRow = { ...row, items: next, counts };
   if (status === "done") {
     out.status = "done";
@@ -115,6 +128,8 @@ export function withLiveTasks(row: PriorityRow, tasks: Tasks, plans?: Plans): Pr
   } else if (status === "active") {
     out.status = "active";
     out.done_at = null;
+  } else if (status === "evaluating") {
+    out.status = "evaluating";
   }
   laid.set(row, { sig, row: out });
   return out;

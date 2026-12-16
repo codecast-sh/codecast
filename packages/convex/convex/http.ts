@@ -2,21 +2,29 @@ import { httpRouter } from "convex/server";
 import { ConvexError } from "convex/values";
 import { unsubscribeResponse } from "@platform/email";
 import { httpAction } from "./_generated/server";
-import { CAST_MODEL_PROXY_PATH, castModelProxy } from "./castMachineProxy";
-import { CAST_ENV_PATH, envMachineRoute } from "./castCloudEnv";
+// Handlers whose modules reach the app's import graph load on the request that
+// needs them (lib/lazyHttp.ts): every request runs this file, so everything it
+// imports statically is paid for by every heartbeat and every 404.
+import { lazyHttp, registerLazyRoutes } from "./lib/lazyHttp";
+import { LAZY_ROUTE_GROUPS } from "./lib/httpLazyGroups";
+import {
+  CAST_ENV_PATH,
+  CAST_MODEL_PROXY_PATH,
+  CONNECTOR_CALLBACK_PATH,
+  GOOGLE_CALLBACK_PATH,
+  INGEST_PREFIXES,
+  REPLAY_CHUNK_PATH,
+  REPLAY_SIGN_PREFIXES,
+  SHARED_CALL_AUDIO_PATH,
+  SHARED_CALL_VIDEO_PATH,
+  STRIPE_WEBHOOK_PATH,
+  VAULT_BODY_UPLOAD_PATH,
+} from "./lib/httpPaths";
+import { REPLAY_FRAME_ADMIT_PATH, REPLAY_PLAYER_MANIFEST_PATH } from "@codecast/shared/contracts/replayPlayer";
 import { sha256Hex } from "./lib/awsSigV4";
 import { BRAND } from "./emails/render";
-import { auth } from "./auth";
 import { internal, api } from "./_generated/api";
-import { callback as googleOAuthCallback, GOOGLE_CALLBACK_PATH } from "./googleOAuth";
-import { callback as connectorCallback, CONNECTOR_CALLBACK_PATH } from "./oauthConnectors";
-import { installCallbackHandler } from "./lib/githubInstallCallback";
-import { verifyLinearSignature, linearDeliveryId } from "./linearWebhooks";
-import { readConversationRange } from "./lib/conversationRead";
 import { intentVerifyRoute, originatorRoute } from "./lib/intentHttp";
-import { SHARED_CALL_VIDEO_PATH, signForCli } from "./callRecordings";
-import { SHARED_CALL_AUDIO_PATH, sharedCallAudio, sharedCallVideo } from "./lib/sharedCallMedia";
-import { VAULT_BODY_UPLOAD_PATH, uploadBody as vaultUploadBody } from "./vaultMirror";
 import { ipRateLimited } from "./lib/httpRateLimit";
 import { cliAuthRequest } from "./cliAuthHttp";
 import { registerCliPreflight, registerCliRoute, type CliRouteOptions } from "./lib/cliRoute";
@@ -25,28 +33,18 @@ import { registerDeployPauseRoutes } from "./lib/deployPauseRoutes";
 import { registerAgentTaskRoutes } from "./lib/agentTaskRoutes";
 import { registerCiRoutes } from "./lib/ciRoutes";
 import { registerDecisionReaderRoutes } from "./lib/decisionReaderRoutes";
-import { registerPushRelayRoutes } from "./lib/pushRelayRoutes";
 import { registerSessionOwnerRoutes } from "./lib/sessionOwnerRoutes";
-import { registerPersonalRoutes } from "./lib/personalRoutes";
-import { INGEST_PREFIXES, ingestPreflight, ingestServe } from "./ingestHttp";
 import { publishedKeys } from "./lib/codecastSigning";
 import { CODECAST_KEYS_PATH } from "@codecast/shared/contracts/codecastSignature";
 import { ENROLL_PATH, enrollHttp } from "./lib/enrollHttp";
 import { TEAM_SESSIONS_PATH, teamSessionsHttp } from "./lib/teamReadKeyHttp";
-import { REPLAY_CHUNK_PATH, REPLAY_FRAME_ADMIT_PATH, REPLAY_PLAYER_MANIFEST_PATH, REPLAY_SIGN_PREFIXES, replayChunk, replayChunkPreflight, replayFrameAdmit, replayPlayerManifest, replayPlayerManifestPreflight, replaySign } from "./replaysHttp";
-import { signReplayChunks } from "./lib/replayChunks";
-import { hmacSha256Hex, timingSafeEqualHex } from "./lib/hmac";
-import { handleFaceRequest } from "./callFace";
-import { sentryWebhook, setEventGroupStatus } from "./lib/sentryHttp";
+import { verifyGithubSignature } from "./lib/hmac";
 import { slackWebhook } from "./lib/slackHttp";
-import { STRIPE_WEBHOOK_PATH, stripeWebhook } from "./billing";
 import { realtimeWebhook as recallRealtimeWebhook, statusWebhook as recallStatusWebhook } from "./meetingBotsHttp";
 import { RECALL_REALTIME_PATH, RECALL_STATUS_PATH } from "./lib/recall";
 import { claimFrontier } from "./lib/claimFrontier";
 import { withChatMessageIds } from "./chatMessageIds";
-import { vendorRefusalFor } from "./lib/vendorGuard";
 import { heartbeatTailnetArg } from "./lib/heartbeatTailnet";
-import { waitingOutLiveEdits } from "./lib/docBody";
 import {
   serve as repoPublicServe,
   preflight as repoPublicPreflight,
@@ -59,7 +57,7 @@ const http = httpRouter();
 const decisionImpactOf = (body: any) => ({ impact: typeof body.impact === "number" ? body.impact : undefined, impact_reason: typeof body.impact_reason === "string" ? body.impact_reason : undefined });
 const cliRoute = (path: string, handler: (ctx: any, body: any) => Promise<any>, opts?: CliRouteOptions) => registerCliRoute(http, path, handler, opts);
 
-auth.addHttpRoutes(http);
+registerLazyRoutes(http, LAZY_ROUTE_GROUPS.auth.routes, LAZY_ROUTE_GROUPS.auth.load);
 
 // IP-keyed rate limit for an unauthenticated HTTP route. Returns a 429 Response to
 // short-circuit the handler when the caller's IP exceeds the window, else null.
@@ -72,14 +70,14 @@ auth.addHttpRoutes(http);
 http.route({
   path: GOOGLE_CALLBACK_PATH,
   method: "GET",
-  handler: googleOAuthCallback,
+  handler: lazyHttp(async () => (await import("./googleOAuth")).callback),
 });
 // Linear, Notion, and any provider added to oauthConnectors.PROVIDERS share
 // one callback: the signed state carries the provider.
 http.route({
   path: CONNECTOR_CALLBACK_PATH,
   method: "GET",
-  handler: connectorCallback,
+  handler: lazyHttp(async () => (await import("./oauthConnectors")).callback),
 });
 
 http.route({
@@ -144,8 +142,8 @@ http.route({
 registerCliPreflight(http, "/cli/exchange-token");
 
 // pi on a cast machine reaches the model through here, with its machine's key.
-http.route({ pathPrefix: CAST_MODEL_PROXY_PATH + "/", method: "POST", handler: castModelProxy });
-http.route({ path: CAST_ENV_PATH, method: "POST", handler: envMachineRoute });
+http.route({ pathPrefix: CAST_MODEL_PROXY_PATH + "/", method: "POST", handler: lazyHttp(async () => (await import("./castMachineProxy")).castModelProxy) });
+http.route({ path: CAST_ENV_PATH, method: "POST", handler: lazyHttp(async () => (await import("./castCloudEnv")).envMachineRoute) });
 
 // `cast auth` registers its sign-in request (cliAuthHttp.cliAuthRequest).
 http.route({ path: "/cli/auth-request", method: "POST", handler: cliAuthRequest });
@@ -211,7 +209,7 @@ http.route({ path: TEAM_SESSIONS_PATH, method: "GET", handler: teamSessionsHttp 
 http.route({
   path: "/api/github-app/callback",
   method: "GET",
-  handler: httpAction(installCallbackHandler),
+  handler: httpAction(async (ctx, request) => (await import("./lib/githubInstallCallback")).installCallbackHandler(ctx, request)),
 });
 
 http.route({
@@ -235,27 +233,16 @@ http.route({
     // Fail CLOSED. The old `if (webhookSecret && signature)` skipped verification
     // entirely when the secret was unconfigured or the signature header absent —
     // i.e. it processed unsigned payloads. A missing secret or signature must reject.
-    if (!webhookSecret) {
-      console.error("[github-app webhook] GITHUB_APP_WEBHOOK_SECRET not configured; refusing webhook");
-      return new Response(JSON.stringify({ error: "Webhook not configured" }), {
-        status: 500,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-    if (!signature) {
-      return new Response(JSON.stringify({ error: "Missing signature" }), {
-        status: 401,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    const expectedSignature = "sha256=" + (await hmacSha256Hex(webhookSecret, body));
-
-    if (!timingSafeEqualHex(signature, expectedSignature)) {
-      return new Response(JSON.stringify({ error: "Invalid signature" }), {
-        status: 401,
-        headers: { "Content-Type": "application/json" },
-      });
+    const verdict = await verifyGithubSignature(webhookSecret, body, signature);
+    if (verdict === "no_secret") console.error("[github-app webhook] GITHUB_APP_WEBHOOK_SECRET not configured; refusing webhook");
+    if (verdict !== "ok") {
+      const [status, error] =
+        verdict === "no_secret"
+          ? [500, "Webhook not configured"]
+          : verdict === "no_signature"
+            ? [401, "Missing signature"]
+            : [401, "Invalid signature"];
+      return new Response(JSON.stringify({ error }), { status, headers: { "Content-Type": "application/json" } });
     }
 
     const payload = JSON.parse(body);
@@ -352,9 +339,9 @@ http.route({
 // Sentry issue and alert hooks (external-data.md X2, X7): verified, deduped by
 // Request-ID and scheduled in sources/sentry.ts, so a test drives the real
 // handler.
-http.route({ path: "/api/webhooks/sentry", method: "POST", handler: sentryWebhook });
+http.route({ path: "/api/webhooks/sentry", method: "POST", handler: lazyHttp(async () => (await import("./lib/sentryHttp")).sentryWebhook) });
 // Stripe: plans, top-ups and renewals onto the wallet (billing.ts).
-http.route({ path: STRIPE_WEBHOOK_PATH, method: "POST", handler: stripeWebhook });
+http.route({ path: STRIPE_WEBHOOK_PATH, method: "POST", handler: lazyHttp(async () => (await import("./billing")).stripeWebhook) });
 // Recall.ai meeting bots: status changes on the account webhook, transcript
 // lines on each bot's real-time endpoint. Both verified in meetingBots.ts.
 http.route({ path: RECALL_STATUS_PATH, method: "POST", handler: recallStatusWebhook });
@@ -371,7 +358,7 @@ http.route({
   method: "POST",
   // Read at call time: callFace sits in a cycle with transcripts, so its
   // binding is not ready while this module loads.
-  handler: httpAction((ctx, request) => handleFaceRequest(ctx, request)),
+  handler: httpAction(async (ctx, request) => (await import("./callFace")).handleFaceRequest(ctx, request)),
 });
 
 http.route({
@@ -379,46 +366,23 @@ http.route({
   method: "POST",
   handler: httpAction(async (ctx, request) => {
     const rawBody = await request.text();
-    const secret = process.env.LINEAR_WEBHOOK_SECRET;
-
-    // Missing secret is OUR misconfiguration, not a bad caller: 500 asks Linear
-    // to retry once it is set, where a 401 would tell it to give up for good.
-    if (!secret) {
-      console.error("[linear webhook] LINEAR_WEBHOOK_SECRET not configured; refusing webhook");
-      return new Response(JSON.stringify({ error: "Webhook not configured" }), {
-        status: 500,
+    // Each provider verifies its own deliveries (lib/issueProviders, S12).
+    const { linearAdapter } = await import("./lib/issueProviders/linear");
+    const verdict = await linearAdapter.verifyWebhook({
+      rawBody,
+      header: (name) => request.headers.get(name),
+      secret: process.env.LINEAR_WEBHOOK_SECRET,
+    });
+    if (!verdict.ok) {
+      if (verdict.status === 500) console.error("[linear webhook] LINEAR_WEBHOOK_SECRET not configured; refusing webhook");
+      return new Response(JSON.stringify({ error: verdict.error }), {
+        status: verdict.status,
         headers: { "Content-Type": "application/json" },
       });
     }
-    if (!(await verifyLinearSignature(rawBody, request.headers.get("linear-signature"), secret))) {
-      return new Response(JSON.stringify({ error: "Invalid signature" }), {
-        status: 401,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
+    const payload = verdict.payload;
 
-    let payload: any;
-    try {
-      payload = JSON.parse(rawBody);
-    } catch {
-      return new Response(JSON.stringify({ error: "Invalid JSON" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    // Replay window. The signature alone would let a captured delivery be
-    // replayed forever; Linear signs the timestamp INTO the body, so a stale
-    // one cannot be rewritten without breaking the HMAC.
-    const ts = Number(payload?.webhookTimestamp);
-    if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > 60_000) {
-      return new Response(JSON.stringify({ error: "Stale timestamp" }), {
-        status: 401,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    const deliveryId = linearDeliveryId(payload);
+    const deliveryId = (await import("./linearWebhooks")).linearDeliveryId(payload);
     const result = await ctx.runMutation(internal.linearWebhooks.storeWebhookEvent, {
       delivery_id: deliveryId,
       event_type: String(payload.type ?? "unknown"),
@@ -452,17 +416,16 @@ http.route({
       const body = await request.text();
       const webhookSecret = process.env.GITHUB_WEBHOOK_SECRET;
 
-      if (!webhookSecret) {
+      const verdict = await verifyGithubSignature(webhookSecret, body, signature);
+      if (verdict === "no_secret") {
         console.error("GITHUB_WEBHOOK_SECRET not configured");
         return new Response(JSON.stringify({ error: "Server configuration error" }), {
           status: 500,
           headers: { "Content-Type": "application/json" },
         });
       }
-
-      const expectedSignature = "sha256=" + (await hmacSha256Hex(webhookSecret, body));
-
-      if (!signature || !timingSafeEqualHex(signature, expectedSignature)) {
+      if (verdict !== "ok") {
+        // This route answers a missing signature at the header check above, so here it is a mismatch.
         return new Response(JSON.stringify({ error: "Invalid signature" }), {
           status: 401,
           headers: { "Content-Type": "application/json" },
@@ -656,7 +619,7 @@ http.route({
         });
       }
 
-      const result = await readConversationRange(
+      const result = await (await import("./lib/conversationRead")).readConversationRange(
         {
           scan: (stepArgs) => ctx.runQuery(internal.conversations.scanConversationLines, stepArgs),
           fetch: (stepArgs) => ctx.runQuery(internal.conversations.readConversationLines, stepArgs),
@@ -678,7 +641,7 @@ http.route({
       // A page read with `after` carries no conversation block; the request's own id serves when it is a full id.
       const fullId = (result as { conversation?: { id?: string } }).conversation?.id ?? (String(conversation_id).length >= 32 ? String(conversation_id) : undefined);
       const vendorRefusal = body.vendor === "anthropic"
-        ? (fullId ? await vendorRefusalFor(ctx, { conversationId: fullId, apiToken: api_token }, "anthropic") : "The conversation could not be placed, so its text is not sent to a model.")
+        ? (fullId ? await (await import("./lib/vendorGuard")).vendorRefusalFor(ctx, { conversationId: fullId, apiToken: api_token }, "anthropic") : "The conversation could not be placed, so its text is not sent to a model.")
         : undefined;
 
       return new Response(JSON.stringify(vendorRefusal === undefined ? result : { ...result, vendor_refusal: vendorRefusal }), {
@@ -1487,6 +1450,10 @@ cliRoute("/cli/decide/comment", (ctx, body) =>
 );
 cliRoute("/cli/decide/show", (ctx, body) =>
   ctx.runQuery(api.sessionDecisions.showForCli, { api_token: body.api_token, decision_id: body.decision_id }),
+);
+// `cast decide stale`: one window of a person's stale cards (staleCards.ts).
+cliRoute("/cli/decide/stale", (ctx, body) =>
+  ctx.runQuery(api.staleCards.forCli, { api_token: body.api_token, user: body.user, from: body.from, to: body.to, pending: body.pending }),
 );
 // Stacks (D5): create | ls | show | add | remove | reorder | policy. Delegation
 // rides create and policy (`delegate: "@handle"`).
@@ -3008,7 +2975,7 @@ cliRoute("/cli/line/merge/check", async (ctx, body) => ctx.runQuery(api.orgLineM
 cliRoute("/cli/line/merge/record", async (ctx, body) => ctx.runMutation(api.orgLineMerge.record, body));
 // The Merge station: the run's own graph cleared it to land with no card, on the proof the server recorded.
 cliRoute("/cli/workflow-runs/clear", async (ctx, body) => ctx.runMutation(api.orgLineMerge.clearForMerge, body));
-for (const [route, fn, write] of [["workflow-runs/ci-verdict", api.orgLineMerge.recordCiVerdict, true], ["workflow-runs/review-verdict", api.orgLineMerge.recordReviewVerdict, true], ["workflow-runs/rebase", api.orgLineMerge.recordStationRebase, true], ["workflow-runs/pr", api.orgLineMerge.recordRunPr, true], ["workflow-runs/landing", api.orgLineMerge.recordRunLanding, true], ["workflow-runs/merge-proof", api.orgLineMerge.mergeProof, false], ["repo-lease", api.repoLeases.lease, true], ["main-red/open", api.mainRed.open, false]] as const) cliRoute(`/cli/${route}`, async (ctx, body) => write ? ctx.runMutation(fn as any, body) : ctx.runQuery(fn as any, body));
+for (const [route, fn, write] of [["workflow-runs/ci-verdict", api.orgLineMerge.recordCiVerdict, true], ["workflow-runs/review-verdict", api.orgLineMerge.recordReviewVerdict, true], ["workflow-runs/rebase", api.orgLineMerge.recordStationRebase, true], ["workflow-runs/pr", api.orgLineMerge.recordRunPr, true], ["workflow-runs/landing", api.orgLineMerge.recordRunLanding, true], ["workflow-runs/merge-proof", api.orgLineMerge.mergeProof, false], ["repo-lease", api.repoLeases.lease, true], ["repo-lease/place", api.repoLeases.runPlace, false], ["repo-lease/history", api.repoLeases.history, false], ["main-red/open", api.mainRed.open, false]] as const) cliRoute(`/cli/${route}`, async (ctx, body) => write ? ctx.runMutation(fn as any, body) : ctx.runQuery(fn as any, body));
 cliRoute("/cli/line/requeue", async (ctx, body) => ctx.runMutation(api.orgLine.requeueFromCli, body));
 // `cast flow show|on|off` on a team's live flow (liveFlows.ts). on and off are a person's, on the web: the CLI's are refused with that reason.
 cliRoute("/cli/flow/live/show", async (ctx, body) => ctx.runQuery(api.liveFlows.showFromCli, body));
@@ -3040,7 +3007,7 @@ cliRoute("/cli/pipelines", async (ctx, body) => ctx.runQuery(api.pipelines.forTe
 cliRoute("/cli/checkouts/report", async (ctx, body) => ctx.runMutation(api.checkouts.report, body), { forwardDeviceId: true });
 cliRoute("/cli/checkouts", async (ctx, body) => ctx.runQuery(api.checkouts.forTeam, body));
 cliRoute("/cli/deploys/target/request", async (ctx, body) => ctx.runMutation(api.deployTargets.request, body));
-registerDeployPauseRoutes(http); registerCiRoutes(http); registerDecisionReaderRoutes(http); registerPushRelayRoutes(http); // self-hosted pushes through codecast.sh (lib/pushRelayRoutes.ts)
+registerDeployPauseRoutes(http); registerCiRoutes(http); registerDecisionReaderRoutes(http); registerLazyRoutes(http, LAZY_ROUTE_GROUPS.pushRelay.routes, LAZY_ROUTE_GROUPS.pushRelay.load); // self-hosted pushes and Live Activities (lib/pushRelayRoutes.ts)
 cliRoute("/cli/deploys/target/for-deploy", async (ctx, body) => ctx.runQuery(api.deployTargets.forDeploy, body));
 cliRoute("/cli/deploys/main-commits", async (ctx, body) => ctx.runMutation(api.deployTargets.reportMainCommits, body));
 cliRoute("/cli/deploys/ship-pass", async (ctx, body) => ctx.runMutation(api.deployTargets.recordShipPass, body), { forwardDeviceId: true });
@@ -3060,7 +3027,7 @@ cliRoute("/cli/brief/get", async (ctx, { from_session, ...body }) => {
   if (brief && from_session) await ctx.runMutation(internal.orgRoles.markBriefRead, { role_id: brief.role._id, session: from_session });
   return brief;
 });
-cliRoute("/cli/brief/edit", async (ctx, body) => waitingOutLiveEdits(body, (args) => ctx.runMutation(api.orgRoles.briefEdit, args)));
+cliRoute("/cli/brief/edit", async (ctx, body) => (await import("./lib/docBody")).waitingOutLiveEdits(body, (args) => ctx.runMutation(api.orgRoles.briefEdit, args)));
 // Scopes and the scope feed (docs/architecture/scopes-and-feed.md F1, F2).
 cliRoute("/cli/org/scope", async (ctx, body) => {
   return await ctx.runMutation(api.orgRoles.setScope, body);
@@ -3410,7 +3377,7 @@ cliRoute("/cli/calls/recordings", async (ctx, body) => {
   const res = await ctx.runQuery(internal.callRecordings.cliCallRecordings, { api_token: body.api_token, call: body.call });
   if (!res) return null;
   await ctx.runMutation(internal.accessLog.recordCliCallRecording, { api_token: body.api_token, call: String(body.call ?? "") });
-  return await signForCli(res);
+  return await (await import("./callRecordings")).signForCli(res);
 });
 // A screen recording sent from this machine (`cast send --recording`): a
 // presigned PUT for the file, then word that it is there (screenRecordings.ts).
@@ -3593,7 +3560,7 @@ cliRoute("/cli/plans/list", async (ctx, body) => {
 });
 cliRoute("/cli/plans/get", (ctx, body) => ctx.runQuery(api.plans.get, body));
 cliRoute("/cli/plans/telemetry", (ctx, body) => ctx.runQuery(api.planLog.telemetry, { api_token: body.api_token, short_id: body.short_id }));
-cliRoute("/cli/plans/update", async (ctx, body) => waitingOutLiveEdits(body, (args) => ctx.runMutation(api.plans.update, args)));
+cliRoute("/cli/plans/update", async (ctx, body) => (await import("./lib/docBody")).waitingOutLiveEdits(body, (args) => ctx.runMutation(api.plans.update, args)));
 cliRoute("/cli/plans/bind", async (ctx, body) => {
   return await ctx.runMutation(api.plans.bindSession, body);
 });
@@ -3696,7 +3663,7 @@ cliRoute("/cli/docs/create", async (ctx, body) => await ctx.runMutation(api.docs
 cliRoute("/cli/docs/list", async (ctx, body) => await ctx.runQuery(api.docs.list, body));
 cliRoute("/cli/docs/get", async (ctx, body) => await ctx.runQuery(api.docs.get, body));
 // Both write the collab snapshot themselves, in the same transaction.
-cliRoute("/cli/docs/update", async (ctx, body) => waitingOutLiveEdits(body, (args) => ctx.runMutation(api.docs.update, args)));
+cliRoute("/cli/docs/update", async (ctx, body) => (await import("./lib/docBody")).waitingOutLiveEdits(body, (args) => ctx.runMutation(api.docs.update, args)));
 // Live artifacts: `cast board|sheet|data` (liveArtifacts.ts). Each acts as
 // the session named by session_id, so its cursor shows on the open page.
 cliRoute("/cli/live/elements", async (ctx, body) => await ctx.runQuery(api.liveArtifacts.elementsSince, body));
@@ -3738,12 +3705,13 @@ cliRoute("/cli/docs/delete", async (ctx, body) => await ctx.runMutation(api.docs
 // `cast doc lab`: a Lab tool (alternatives, trim, flag, typos) run on the
 // stored doc, its result written in as drafting markup (docLab.runOnDoc).
 cliRoute("/cli/docs/lab", async (ctx, body) => ctx.runAction((api as any).docLab.runOnDoc, body));
-cliRoute("/cli/docs/patch", async (ctx, body) => waitingOutLiveEdits(body, (args) => ctx.runMutation(api.docs.patch, args)));
+cliRoute("/cli/docs/patch", async (ctx, body) => (await import("./lib/docBody")).waitingOutLiveEdits(body, (args) => ctx.runMutation(api.docs.patch, args)));
 
 // Workflows
 cliRoute("/cli/workflows/upsert", async (ctx, body) => ctx.runMutation(api.workflows.upsert, body));
 // `cast flow versions|restore|pin` (flowVersions.ts, ct-70169).
 cliRoute("/cli/flows/versions", async (ctx, body) => ctx.runMutation((api as any).flowVersions.fromCli, body));
+cliRoute("/cli/flows/retire", async (ctx, body) => ctx.runMutation((api as any).workflows.setRetiredForCli, body));
 cliRoute("/cli/workflows/line-version", async (ctx, body) => ctx.runQuery(api.workflows.lineVersionForCli, body));
 cliRoute("/cli/workflows/list", async (ctx, body) => {
   return await ctx.runMutation(api.workflows.list, body);
@@ -3865,6 +3833,9 @@ cliRoute("/cli/read/ask", async (ctx, body) => ctx.runAction(internal.sessionAsk
 // Inbox visibility (cast dismiss / undismiss / dim / kill): one mutation, the
 // action pinned per route so the URLs stay self-documenting. body: { api_token, session }.
 for (const action of ["dismiss", "undismiss", "dim", "kill"] as const) cliRoute(`/cli/sessions/${action}`, async (ctx, body) => ctx.runMutation(api.conversations.cliSetSessionVisibility, { ...body, action }));
+// Handoff to Device (cast phone): the caller's phone opens this session the next time it comes to the front.
+// body: { api_token, session }.
+cliRoute("/cli/sessions/phone-handoff", async (ctx, body) => ctx.runMutation(api.phoneHandoff.cliHandOff, body));
 // Retire (a flow run's subject once its change is live, flows.md FL4): a kill that refuses when anything would be
 // lost. body: { api_token, session, expected_message_count }.
 cliRoute("/cli/sessions/retire", async (ctx, body) => ctx.runMutation(api.conversations.cliRetireSession, body));
@@ -4037,7 +4008,7 @@ cliRoute("/cli/changes/mark-deploy", async (ctx, body) => ctx.runMutation((api a
 // Which deploy put each name (a function, route, index or table) on a surface: who to ask before dropping it.
 cliRoute("/cli/deploys/added-by", async (ctx, body) => ctx.runQuery((api as any).changesDeploy.addedBy, body));
 
-registerSessionOwnerRoutes(http); registerPersonalRoutes(http); // the person's own mail and texts (lib/personalRoutes.ts)
+registerSessionOwnerRoutes(http); registerLazyRoutes(http, LAZY_ROUTE_GROUPS.personal.routes, LAZY_ROUTE_GROUPS.personal.load); // the person's own mail and texts (lib/personalRoutes.ts)
 
 // Cross-user device reparent (cast pull): pull a session you run or own — or a
 // team-visible one (see findPullableConversation) — onto the
@@ -4081,52 +4052,35 @@ cliRoute("/cli/accounts/recovery-status", async (ctx, body) => ctx.runQuery(api.
 // artifacts.ts. Every POST here is callable from the sandboxed artifact pages
 // (opaque origin), so each registers a CORS preflight too.
 
-import {
-  publish as artifactPublish,
-  upload as artifactUpload,
-  serve as artifactServe,
-  unlock as artifactUnlock,
-  emailUnlock as artifactEmailUnlock,
-  manage as artifactManage,
-  rollback as artifactRollback,
-  edit as artifactEdit,
-  comment as artifactComment,
-  identity as artifactIdentity,
-  view as artifactView,
-  corsPreflight as artifactCors,
-  mediaSign as artifactMediaSign,
-  playerJs as artifactPlayerJs,
-  dataJs as artifactDataJs,
-  motionJs as artifactMotionJs,
-} from "./artifactsHttp";
+const artifactHandler = (name: keyof typeof import("./artifactsHttp")) => lazyHttp(async () => (await import("./artifactsHttp"))[name]);
 
-const artifactPost = (path: string, handler: typeof artifactPublish) => {
+const artifactPost = (path: string, handler: ReturnType<typeof lazyHttp>) => {
   http.route({ path, method: "POST", handler });
-  http.route({ path, method: "OPTIONS", handler: artifactCors });
+  http.route({ path, method: "OPTIONS", handler: artifactHandler("corsPreflight") });
 };
 
-artifactPost("/cli/artifacts/publish", artifactPublish);
-artifactPost("/cli/artifacts/upload", artifactUpload);
-artifactPost("/cli/artifacts/unlock", artifactUnlock);
-artifactPost("/cli/artifacts/email-unlock", artifactEmailUnlock);
-artifactPost("/cli/artifacts/manage", artifactManage);
-artifactPost("/cli/artifacts/rollback", artifactRollback);
-artifactPost("/cli/artifacts/edit", artifactEdit);
-artifactPost("/cli/artifacts/comment", artifactComment);
-artifactPost("/cli/artifacts/identity", artifactIdentity);
-artifactPost("/cli/artifacts/view", artifactView);
+artifactPost("/cli/artifacts/publish", artifactHandler("publish"));
+artifactPost("/cli/artifacts/upload", artifactHandler("upload"));
+artifactPost("/cli/artifacts/unlock", artifactHandler("unlock"));
+artifactPost("/cli/artifacts/email-unlock", artifactHandler("emailUnlock"));
+artifactPost("/cli/artifacts/manage", artifactHandler("manage"));
+artifactPost("/cli/artifacts/rollback", artifactHandler("rollback"));
+artifactPost("/cli/artifacts/edit", artifactHandler("edit"));
+artifactPost("/cli/artifacts/comment", artifactHandler("comment"));
+artifactPost("/cli/artifacts/identity", artifactHandler("identity"));
+artifactPost("/cli/artifacts/view", artifactHandler("view"));
 // Video and audio for published pages: presigned R2 uploads, and the player
 // script every page using <cast-player> loads (see lib/castPlayer.ts).
-artifactPost("/cli/media/sign", artifactMediaSign);
-http.route({ path: "/cli/player.js", method: "GET", handler: artifactPlayerJs });
+artifactPost("/cli/media/sign", artifactHandler("mediaSign"));
+http.route({ path: "/cli/player.js", method: "GET", handler: artifactHandler("playerJs") });
 // Live data on published pages: the runtime pages with <cast-chart>/<cast-stat>
 // load (lib/castData.ts), and the owner's view behind `cast publish data`.
 // The data itself is served under the page (/cli/a/<slug>/_data), past its gates.
-http.route({ path: "/cli/data.js", method: "GET", handler: artifactDataJs });
+http.route({ path: "/cli/data.js", method: "GET", handler: artifactHandler("dataJs") });
 cliRoute("/cli/artifacts/data", async (ctx, body) => ctx.runAction(api.pageData.forCli, body));
 cliRoute("/cli/artifacts/state", async (ctx, body) => ctx.runAction(api.pageState.forCli, body));
 // The motion player HyperFrames composition pages load (see lib/castMotion.ts).
-http.route({ path: "/cli/motion.js", method: "GET", handler: artifactMotionJs });
+http.route({ path: "/cli/motion.js", method: "GET", handler: artifactHandler("motionJs") });
 
 // Vault remote mirror — the daemon's push channel (packages/cli/src/vault/
 // vaultMirror.ts). Mirroring is opt-in per vault; a vault nobody turned on
@@ -4139,7 +4093,7 @@ cliRoute("/cli/vault/upsert", async (ctx, body) => ctx.runMutation(api.vaultMirr
 // The body upload URL points at our own route, which records who uploaded the
 // blob (vaultMirror.uploadBody); cliUpsertNotes refuses a body without that.
 cliRoute("/cli/vault/upload-url", async (ctx, body) => ctx.runMutation(api.vaultMirror.cliBodyUploadUrl, body));
-http.route({ path: VAULT_BODY_UPLOAD_PATH, method: "POST", handler: vaultUploadBody });
+http.route({ path: VAULT_BODY_UPLOAD_PATH, method: "POST", handler: lazyHttp(async () => (await import("./vaultMirror")).uploadBody) });
 
 // Remote pane watching — the daemon's frame push (packages/cli/src/terminal/
 // paneStream.ts). Only reached while a viewer holds a lease on the pane; the
@@ -4167,7 +4121,7 @@ cliRoute("/cli/replays/list", async (ctx, body) => ({ replays: await ctx.runQuer
 cliRoute("/cli/replays/search", async (ctx, body) => ctx.runQuery(api.replaysSearch.search, body));
 cliRoute("/cli/replays/import-status", async (ctx, body) => ctx.runQuery(api.replaysSearch.importStatus, body));
 cliRoute("/cli/replays/resolve", async (ctx, body) => ctx.runAction(api.sources.replayResolve.resolve, body));
-cliRoute("/cli/replays/get", async (ctx, body) => signReplayChunks(await ctx.runQuery(internal.replays.cliGet, body)));
+cliRoute("/cli/replays/get", async (ctx, body) => (await import("./lib/replayChunks")).signReplayChunks(await ctx.runQuery(internal.replays.cliGet, body)));
 cliRoute("/cli/replays/recordings", async (ctx, body) => ctx.runAction(api.sources.posthog.listRecordings, body));
 cliRoute("/cli/replays/import", async (ctx, body) => ctx.runAction(api.sources.posthog.importRecording, body));
 // A replay row that mirrors a vendor recording (a Sentry replay linked to an
@@ -4197,7 +4151,7 @@ cliRoute("/cli/events/group", async (ctx, body) => ctx.runQuery(api.ingest.getGr
 cliRoute("/cli/events/issue", async (ctx, body) => ctx.runAction(api.sources.sentry.issueDetail, body));
 // A group mirrored from Sentry is resolved or ignored in Sentry, and the
 // mirror follows what Sentry answers; any other group changes here.
-cliRoute("/cli/events/set-status", async (ctx, body) => setEventGroupStatus(ctx, body));
+cliRoute("/cli/events/set-status", async (ctx, body) => (await import("./lib/sentryHttp")).setEventGroupStatus(ctx, body));
 cliRoute("/cli/metrics/list", async (ctx, body) => ctx.runQuery(api.metrics.listWatches, body));
 cliRoute("/cli/metrics/get", async (ctx, body) => ctx.runQuery(api.metrics.getWatch, body));
 cliRoute("/cli/metrics/create", async (ctx, body) => ctx.runMutation(api.metrics.createWatch, body));
@@ -4229,12 +4183,12 @@ cliRoute("/cli/work/evidence", async (ctx, body) => ctx.runQuery(api.taskEvidenc
 //
 // CSP `sandbox` makes the document an opaque origin even when opened directly:
 // scripts run, but the page can never touch convex.codecast.sh state.
-http.route({ pathPrefix: "/cli/a/", method: "GET", handler: artifactServe });
+http.route({ pathPrefix: "/cli/a/", method: "GET", handler: artifactHandler("serve") });
 
-http.route({ path: SHARED_CALL_VIDEO_PATH, method: "GET", handler: sharedCallVideo });
+http.route({ path: SHARED_CALL_VIDEO_PATH, method: "GET", handler: lazyHttp(async () => (await import("./lib/sharedCallMedia")).sharedCallVideo) });
 // A shared call's audio, re-checked against the link on every request the
 // same way (lib/sharedCallMedia.sharedCallAudio).
-http.route({ path: SHARED_CALL_AUDIO_PATH, method: "GET", handler: sharedCallAudio });
+http.route({ path: SHARED_CALL_AUDIO_PATH, method: "GET", handler: lazyHttp(async () => (await import("./lib/sharedCallMedia")).sharedCallAudio) });
 
 // Reading a public repository with no account at all — the standalone /r/ shell
 // runs on this. The handler is repoPublicHttp.ts; see the file header for why a
@@ -4253,8 +4207,8 @@ for (const prefix of repoPublicPrefixes) {
 // The ingest door (external-data.md X2), on both prefixes for the same reason
 // as the public repo routes above. The handler is ingestHttp.ts.
 for (const prefix of INGEST_PREFIXES) {
-  http.route({ pathPrefix: prefix, method: "POST", handler: ingestServe });
-  http.route({ pathPrefix: prefix, method: "OPTIONS", handler: ingestPreflight });
+  http.route({ pathPrefix: prefix, method: "POST", handler: lazyHttp(async () => (await import("./ingestHttp")).ingestServe) });
+  http.route({ pathPrefix: prefix, method: "OPTIONS", handler: lazyHttp(async () => (await import("./ingestHttp")).ingestPreflight) });
 }
 
 // Codecast's public signing keys (external-data.md X8, signed requests): an
@@ -4277,17 +4231,17 @@ http.route({
 // here and everything else under /cli/ingest/ to the door. Preflight is the
 // door's, so the SDK sees one CORS answer. Handlers are replaysHttp.ts.
 for (const prefix of REPLAY_SIGN_PREFIXES) {
-  http.route({ pathPrefix: prefix, method: "POST", handler: replaySign });
-  http.route({ pathPrefix: prefix, method: "OPTIONS", handler: ingestPreflight });
+  http.route({ pathPrefix: prefix, method: "POST", handler: lazyHttp(async () => (await import("./replaysHttp")).replaySign) });
+  http.route({ pathPrefix: prefix, method: "OPTIONS", handler: lazyHttp(async () => (await import("./ingestHttp")).ingestPreflight) });
 }
 // One chunk of a replay the reader may see: a 302 to a URL signed now.
-http.route({ path: REPLAY_CHUNK_PATH, method: "GET", handler: replayChunk });
-http.route({ path: REPLAY_CHUNK_PATH, method: "OPTIONS", handler: replayChunkPreflight });
+http.route({ path: REPLAY_CHUNK_PATH, method: "GET", handler: lazyHttp(async () => (await import("./replaysHttp")).replayChunk) });
+http.route({ path: REPLAY_CHUNK_PATH, method: "OPTIONS", handler: lazyHttp(async () => (await import("./replaysHttp")).replayChunkPreflight) });
 // The player page (replay.codecast.sh) trades its capability for the DOM capture's signed URLs.
-http.route({ path: REPLAY_PLAYER_MANIFEST_PATH, method: "GET", handler: replayPlayerManifest });
-http.route({ path: REPLAY_PLAYER_MANIFEST_PATH, method: "OPTIONS", handler: replayPlayerManifestPreflight });
+http.route({ path: REPLAY_PLAYER_MANIFEST_PATH, method: "GET", handler: lazyHttp(async () => (await import("./replaysHttp")).replayPlayerManifest) });
+http.route({ path: REPLAY_PLAYER_MANIFEST_PATH, method: "OPTIONS", handler: lazyHttp(async () => (await import("./replaysHttp")).replayPlayerManifestPreflight) });
 // The player worker asks before each frame request starts a browser: the capability opens and its budget has room.
-http.route({ path: REPLAY_FRAME_ADMIT_PATH, method: "POST", handler: replayFrameAdmit });
+http.route({ path: REPLAY_FRAME_ADMIT_PATH, method: "POST", handler: lazyHttp(async () => (await import("./replaysHttp")).replayFrameAdmit) });
 
 // One-click unsubscribe for the notification digest (emails/digest.ts). Lives
 // under /cli/ because Caddy forwards only that prefix to HTTP actions. GET
@@ -4319,21 +4273,15 @@ cliRoute("/cli/suggestion-profile", async (ctx, body) =>
 // --- Codecast for outside agents: the MCP server and its OAuth (mcpHttp.ts,
 // docs/architecture/agent-mcp.md). Each answers at its backend path
 // (MCP_ROUTES); codecast.sh forwards the public path agents see. ---
-import {
-  mcp as mcpServer,
-  protectedResourceMetadata as mcpResourceMetadata,
-  authorizationServerMetadata as mcpAuthServerMetadata,
-  register as mcpRegister,
-  token as mcpToken,
-} from "./mcpHttp";
+const mcpHandler = (name: keyof typeof import("./mcpHttp")) => lazyHttp(async () => (await import("./mcpHttp"))[name]);
 import { MCP_ROUTES } from "@codecast/shared/contracts/agentAccess";
-for (const method of ["POST", "GET", "OPTIONS"] as const) http.route({ path: MCP_ROUTES["/mcp"], method, handler: mcpServer });
-http.route({ path: MCP_ROUTES["/.well-known/oauth-protected-resource"], method: "GET", handler: mcpResourceMetadata });
-http.route({ path: MCP_ROUTES["/.well-known/oauth-protected-resource/mcp"], method: "GET", handler: mcpResourceMetadata });
-http.route({ path: MCP_ROUTES["/.well-known/oauth-authorization-server"], method: "GET", handler: mcpAuthServerMetadata });
+for (const method of ["POST", "GET", "OPTIONS"] as const) http.route({ path: MCP_ROUTES["/mcp"], method, handler: mcpHandler("mcp") });
+http.route({ path: MCP_ROUTES["/.well-known/oauth-protected-resource"], method: "GET", handler: mcpHandler("protectedResourceMetadata") });
+http.route({ path: MCP_ROUTES["/.well-known/oauth-protected-resource/mcp"], method: "GET", handler: mcpHandler("protectedResourceMetadata") });
+http.route({ path: MCP_ROUTES["/.well-known/oauth-authorization-server"], method: "GET", handler: mcpHandler("authorizationServerMetadata") });
 for (const method of ["POST", "OPTIONS"] as const) {
-  http.route({ path: MCP_ROUTES["/oauth/register"], method, handler: mcpRegister });
-  http.route({ path: MCP_ROUTES["/oauth/token"], method, handler: mcpToken });
+  http.route({ path: MCP_ROUTES["/oauth/register"], method, handler: mcpHandler("register") });
+  http.route({ path: MCP_ROUTES["/oauth/token"], method, handler: mcpHandler("token") });
 }
 
 export default http;

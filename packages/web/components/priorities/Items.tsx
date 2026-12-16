@@ -39,7 +39,8 @@ import { priorityHref } from "../../lib/priorities";
 import { cn } from "../../lib/utils";
 import { useNowWhen } from "../../hooks/useCoarseNow";
 import { useInboxStore, type InboxSession } from "../../store/inboxStore";
-import { KB_FOCUS } from "./glance";
+import { useSidebarFocusIn } from "../../hooks/useSidebarFocusId";
+import { KB_FOCUS, ON_STAGE } from "./glance";
 import { ItemActions } from "./ItemActions";
 import { ITEM_ACTIONS } from "./hoverActions";
 
@@ -77,8 +78,10 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
   const holds = (list: readonly ItemLine[]) => !!focusSession && list.some((d) => d.id === focusSession || d.short_id === focusSession);
   const [doneOpen, setDoneOpen] = useState(() => holds(done));
   const [lowOpen, setLowOpen] = useState(() => holds(low));
+  // The session open on the stage, lit as the sidebar lights it, when it is one of these lines.
+  const lit = useSidebarFocusIn((id) => [open, low, done].some((list) => list.some((d) => d.kind === "session" && d.id === id)));
   const line = (item: ItemLine, dim?: boolean, dated?: boolean) => (
-    <ItemRow key={`${item.kind}:${item.id}`} item={item} now={now} owner={row.mine} quiet={quiet || dim || (item.kind === "session" && !onCriticalPath(item))} dated={dated} kbFocus={kbFocus === itemFocusKey(row.short_id, item.short_id) ? kbFocus : undefined} focused={!!focusSession && (item.id === focusSession || item.short_id === focusSession)} />
+    <ItemRow key={`${item.kind}:${item.id}`} item={item} now={now} owner={row.mine} quiet={quiet || dim || (item.kind === "session" && !onCriticalPath(item))} dated={dated} lit={item.kind === "session" && item.id === lit} kbFocus={kbFocus === itemFocusKey(row.short_id, item.short_id) ? kbFocus : undefined} focused={!!focusSession && (item.id === focusSession || item.short_id === focusSession)} />
   );
   const quietLine = (item: ItemLine) => line(item, true);
   const cut = !!(row.items_cut || row.items_partial);
@@ -132,7 +135,7 @@ function DoneTimeline({ done, line }: { done: readonly ItemLine[]; line: (item: 
   const t = useMemo(() => itemsTimeline(done, now), [done, now]);
   const newest = t.days[0]?.entries[0]?.item;
   return (
-    <section data-items-done-list data-items-timeline aria-label="Completed" className="mt-5">
+    <section data-items-done-list data-items-timeline aria-label="History" className="mt-5">
       <TimelineHeader timeline={t} layout="wide" />
       <div className="relative pt-3">
         <TimelineSpine layout="wide" />
@@ -157,13 +160,15 @@ function DoneTimeline({ done, line }: { done: readonly ItemLine[]; line: (item: 
 }
 
 /** One item: its mark, its title and what it says of itself, the whole line opening it, its hover card the reference's. */
-const ItemRow = memo(function ItemRow({ item, now, owner, kbFocus, focused, quiet, dated }: {
+const ItemRow = memo(function ItemRow({ item, now, owner, kbFocus, focused, lit, quiet, dated }: {
   item: ItemLine;
   now: number;
   /** The priority is the viewer's: its tasks and plans take their actions. */
   owner: boolean;
   kbFocus?: string;
   focused?: boolean;
+  /** The session open on the stage: lit as the sidebar lights its row. */
+  lit?: boolean;
   /** A low-priority line: its title dim, its icon at full strength. */
   quiet?: boolean;
   /** Under a timeline's day heading, which says when: no age of its own (a plan keeps its progress). */
@@ -183,7 +188,8 @@ const ItemRow = memo(function ItemRow({ item, now, owner, kbFocus, focused, quie
       data-quiet={quiet || undefined}
       data-kb-focus={kbFocus}
       data-focus={focused ? "" : undefined}
-      className={cn(ROW, kbFocus && KB_FOCUS, focused && "scroll-mt-16 bg-sol-yellow/15 ring-1 ring-inset ring-sol-yellow/60")}
+      data-active={lit || undefined}
+      className={cn(ROW, kbFocus && KB_FOCUS, lit && ON_STAGE, focused && "scroll-mt-16 bg-sol-yellow/15 ring-1 ring-inset ring-sol-yellow/60")}
     >
       <ItemHover item={item}>
         {/* Wraps only for a shipping change's line, which takes a line of its own under the title (no wrapper per row: a list draws hundreds). */}

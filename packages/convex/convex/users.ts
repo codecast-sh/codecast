@@ -38,6 +38,7 @@ import { DAEMON_COMMAND_TTL_MS, WORK_STARTING_DAEMON_COMMANDS, isReservedDevice,
 import { activeTeamMembershipFor, canAccessTask, canAccessDoc, workspaceGrantsAccess } from "./lib/access";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { canReleaseCommandClaim, commandVisibleToClaimer, decideCommandClaim, usesDeviceClaim } from "./lib/daemonCommandClaim";
+import { stampDeployClaim } from "./lib/deployClaim";
 import { claimBroadcastCommand, heldByOtherDaemons } from "./lib/daemonCommandDeviceClaims";
 import { fetchUserSendDays, isProgramLaunched } from "./lib/userSend";
 import { bucketActivityDays, loadUserActivity } from "./lib/profileActivity";
@@ -63,6 +64,7 @@ import { scheduleRecoveryOnNewAccount, scheduleSwitchAhead } from "./lib/hostRec
 import { ensurePersonalShares } from "./accountPool";
 import { releaseDeadParentChildrenLater } from "./lib/agentOwnerWaits";
 import { provisionalTitle } from "./lib/provisionalTitle";
+import { deviceBeatChanged } from "./lib/deviceBeat";
 import {
   CURRENT_USER_GRANT_KEY,
   CURRENT_USER_VIEW_CONTRACT_ID,
@@ -380,44 +382,6 @@ export function deviceLabelWrite(input: {
 }): { label: string } | Record<never, never> {
   if (input.deviceLabel) return { label: input.deviceLabel };
   return input.isNew ? { label: input.platform } : {};
-}
-
-/**
- * Did a heartbeat field actually change? A device row carries small arrays and
- * records (settings, cc_accounts, local_project_roots, git_plane), so identity
- * alone reports a change on every beat; compare their content instead.
- */
-export function sameHeartbeatValue(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
-// last_input_at is `now` minus the idle time the daemon measured a moment
-// earlier, so it drifts by a second or so on every beat even when nobody has
-// touched the machine. Compared exactly it would report a change on every beat
-// and the throttle below would never fire. Input since the last beat moves it by
-// seconds at least, because beats are 30s apart.
-const INPUT_AT_TOLERANCE_MS = 5 * 1000;
-
-/**
- * Does this beat say anything the stored device row does not already say?
- * Ignores the two timestamps the server derives from `now`: last_seen is the
- * value being throttled, and last_input_at is compared with a tolerance that
- * absorbs measurement drift but not real input.
- */
-export function deviceBeatChanged(
-  existing: Record<string, any>,
-  patch: Record<string, unknown>,
-): boolean {
-  return Object.entries(patch).some(([k, val]) => {
-    if (k === "last_seen") return false;
-    if (k === "last_input_at") {
-      const prev = existing.last_input_at;
-      return typeof prev !== "number" || Math.abs((val as number) - prev) >= INPUT_AT_TOLERANCE_MS;
-    }
-    return !sameHeartbeatValue(existing[k], val);
-  });
 }
 
 export const daemonHeartbeat = mutation({
@@ -761,6 +725,8 @@ export const daemonHeartbeat = mutation({
       }
       // Every machine's return, cloud hosts included, re-sends the kills that expired while it was away (reissueMissedKills).
       if (cameOnline && existingDevice) await ctx.scheduler.runAfter(0, internal.users.catchUpMissedKills, { user_id: auth.userId, device_id: args.device_id, away_since: existingDevice.last_seen, at: now });
+      // A machine's worker limit changed (or it reported one for the first time): its waiting workers are judged again.
+      if (args.settings && args.settings.subagents_per_machine !== (existingDevice as any)?.settings?.subagents_per_machine) await ctx.scheduler.runAfter(0, internal.subagentFleet.drainAfterLimitChange, { user_id: auth.userId });
     }
 
     const updateRequest = updateRequestFor(deviceRow);
@@ -947,6 +913,8 @@ export const claimDaemonCommand = mutation({
       claimed_at: now,
       claimed_device: args.device_id,
     });
+    // A line deploy names the machine that took it from here on (ct-112105).
+    await stampDeployClaim(ctx, command, args.device_id, now);
     return { claimed: true };
   },
 });

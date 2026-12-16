@@ -35,6 +35,9 @@ export type MachineCandidate = {
   cloud_host?: CloudHostReport | null;
   /** Kept for one job (devices.reserved_for): never a default, only a hand pick. */
   reserved_for?: string | null;
+  /** Claude provider profiles the machine reports, and the looks a person gave them (new-session picker). */
+  claude_profiles?: import("@codecast/shared/contracts/modelOptions").DeviceClaudeProfileInventory;
+  claude_profile_looks?: import("@codecast/shared/contracts/claudeProfileLook").ClaudeProfileLooks;
 };
 
 /**

@@ -15,7 +15,84 @@ const ACTIVE_POLL_MS = 5_000;
 // the frame pool, a second embed of it) paints the chip at once and waits out
 // the poll interval instead of asking the origin again.
 const lastRead = new Map<string, { agent: PageAgent | null; at: number }>();
+// The ?meta=1 read on the wire per page, so every embed of it that ticks
+// meanwhile waits on that one answer instead of sending its own request.
+// Resolves to the new state, or undefined when the read failed.
+const reading = new Map<string, Promise<PageAgent | null | undefined>>();
+function readPageAgent(slug: string): Promise<PageAgent | null | undefined> {
+  let pending = reading.get(slug);
+  if (pending) return pending;
+  pending = (async () => {
+    try {
+      const res = await fetch(pageMetaUrl(slug), { cache: "no-store" });
+      const meta = res.ok ? ((await res.json()) as { agent?: Omit<PageAgent, "session"> | null; session?: PageSession | null }) : null;
+      const next = meta?.agent ? { ...meta.agent, session: meta.session ?? null } : null;
+      lastRead.set(slug, { agent: next, at: Date.now() });
+      return next;
+    } catch {
+      return undefined; /* enrichment only: keep the last state */
+    } finally {
+      reading.delete(slug);
+    }
+  })();
+  reading.set(slug, pending);
+  return pending;
+}
 const pollMs = (agent: PageAgent | null) => (agent && agent.chip !== "idle" ? ACTIVE_POLL_MS : IDLE_POLL_MS);
+
+// One poller per page, however many embeds of it are mounted: they share its
+// timer and each answer, so two embeds poll at the page's interval, not twice it.
+type Poller = { subs: Set<(agent: PageAgent | null) => void>; timer: ReturnType<typeof setTimeout> | null; onVisible: () => void };
+const pollers = new Map<string, Poller>();
+
+function arm(slug: string, p: Poller, wait: number): void {
+  if (p.timer) clearTimeout(p.timer);
+  p.timer = setTimeout(() => void tick(slug, p), Math.max(0, wait));
+}
+
+// The first read happens even in a hidden window, so the chip is there when
+// the reader looks; the repeats wait for a visible one.
+async function tick(slug: string, p: Poller): Promise<void> {
+  p.timer = null;
+  if (!lastRead.has(slug) || document.visibilityState === "visible") {
+    const next = await readPageAgent(slug);
+    if (next !== undefined) p.subs.forEach((fn) => fn(next));
+  }
+  if (pollers.get(slug) === p && !p.timer) arm(slug, p, pollMs(lastRead.get(slug)?.agent ?? null));
+}
+
+function subscribePageAgent(slug: string, fn: (agent: PageAgent | null) => void): () => void {
+  let p = pollers.get(slug);
+  if (!p) {
+    const poller: Poller = {
+      subs: new Set(),
+      timer: null,
+      onVisible: () => {
+        if (document.visibilityState === "visible" && poller.timer) {
+          clearTimeout(poller.timer);
+          void tick(slug, poller);
+        }
+      },
+    };
+    p = poller;
+    pollers.set(slug, p);
+    document.addEventListener("visibilitychange", p.onVisible);
+    // A recent answer stands until its interval runs out.
+    const cached = lastRead.get(slug);
+    const wait = cached ? cached.at + pollMs(cached.agent) - Date.now() : 0;
+    if (wait > 0) arm(slug, p, wait);
+    else void tick(slug, p);
+  }
+  const poller = p;
+  poller.subs.add(fn);
+  return () => {
+    poller.subs.delete(fn);
+    if (poller.subs.size) return;
+    if (poller.timer) clearTimeout(poller.timer);
+    document.removeEventListener("visibilitychange", poller.onVisible);
+    pollers.delete(slug);
+  };
+}
 
 /** The publishing session of a published page, as the page's own bar shows
  *  it: read from the page's ?meta=1. Polled over HTTP while the embed is
@@ -33,47 +110,9 @@ export function usePageAgent(slug: string, enabled: boolean): PageAgent | null {
   const [agent, setAgent] = useState<PageAgent | null>(() => lastRead.get(slug)?.agent ?? null);
   useWatchEffect(() => {
     if (!enabled) return;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const cached = lastRead.get(slug);
-    let active = !!cached?.agent && cached.agent.chip !== "idle";
-    let first = !cached;
-    // The first read happens even in a hidden window, so the chip is there
-    // when the reader looks; the repeats wait for a visible one.
-    const tick = async () => {
-      timer = null;
-      if (first || document.visibilityState === "visible") {
-        first = false;
-        try {
-          const res = await fetch(pageMetaUrl(slug), { cache: "no-store" });
-          const meta = res.ok ? ((await res.json()) as { agent?: Omit<PageAgent, "session"> | null; session?: PageSession | null }) : null;
-          if (stopped) return;
-          const next = meta?.agent ? { ...meta.agent, session: meta.session ?? null } : null;
-          lastRead.set(slug, { agent: next, at: Date.now() });
-          active = !!next && next.chip !== "idle";
-          setAgent((prev) => (prev && next && prev.chip === next.chip && prev.since === next.since && sessionName(prev) === sessionName(next) ? prev : next));
-        } catch {
-          /* enrichment only: keep the last state */
-        }
-      }
-      if (!stopped) timer = setTimeout(tick, active ? ACTIVE_POLL_MS : IDLE_POLL_MS);
-    };
-    const onVisible = () => {
-      if (document.visibilityState === "visible" && timer) {
-        clearTimeout(timer);
-        void tick();
-      }
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    // A recent answer stands until its interval runs out.
-    const wait = cached ? cached.at + pollMs(cached.agent) - Date.now() : 0;
-    if (wait > 0) timer = setTimeout(tick, wait);
-    else void tick();
-    return () => {
-      stopped = true;
-      if (timer) clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
+    return subscribePageAgent(slug, (next) =>
+      setAgent((prev) => (prev && next && prev.chip === next.chip && prev.since === next.since && sessionName(prev) === sessionName(next) ? prev : next)),
+    );
   }, [slug, enabled]);
   return agent;
 }

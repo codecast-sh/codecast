@@ -28,6 +28,7 @@ import { enqueueKillAndResume, launchModelKeyOf, performSetThreadState } from ".
 import { briefingFor } from "./anchors";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { enqueueStartSession } from "./devices";
+import { claudeProfileRestartRefusal } from "./sessionLaunch";
 import { isBannerTurn } from "./inboxFilters";
 import { callModel, CHEAP_MODEL, type SurfaceRequest } from "./lib/anthropic";
 import type { VendorGate } from "./lib/vendorGuard";
@@ -582,6 +583,13 @@ export const applyContextRecovery = internalMutation({
       console.log(`[context recovery] ${args.conversation_id}: not applied, ${stale}`);
       return { recovered: false };
     }
+    // A profile this machine cannot start would leave the park lifted and a prompt queued for nothing.
+    const profileRefusal = await claudeProfileRestartRefusal(ctx, conv);
+    if (profileRefusal) {
+      await ctx.db.patch(conv._id, { session_error: profileRefusal, updated_at: now });
+      console.log(`[context recovery] ${args.conversation_id}: not applied, ${profileRefusal}`);
+      return { recovered: false };
+    }
     await ctx.db.patch(conv._id, {
       context_recovered_at: now,
       context_recovery_mode: mode,
@@ -609,7 +617,7 @@ export const applyContextRecovery = internalMutation({
       gitRoot: conv.git_root,
       ...(model ? { model } : {}),
       ...(conv.effort ? { effort: conv.effort } : {}),
-      ...(conv.cc_account ? { ccAccount: conv.cc_account } : {}),
+      ...(conv.cc_account ? { ccAccount: conv.cc_account, ccAccountAuto: conv.cc_account_auto === true } : {}),
     });
     console.log(`[context recovery] ${args.conversation_id}: restarted in a fresh context`);
     return { recovered: true, mode };

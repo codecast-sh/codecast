@@ -32,7 +32,7 @@
 //     a different axis; it stays on that page as process facts, not a status.
 
 import { DEAD_AGENT_STATUSES, deriveLiveAt, isExitAfterDone, personStateOf, type InboxBucket, type ThreadStateStatus, type WorkState } from "@codecast/shared/contracts";
-import { rowPinPredatesTurn, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
+import { rowPinStale, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
 import { producingByOutput } from "@codecast/shared/contracts/subagentProducing";
 import type { PlanState } from "@codecast/shared/tasks";
 import { agentStatusAt, liveFactsOf } from "./liveness";
@@ -163,6 +163,9 @@ export type StatusRow = {
   last_turn_at?: number | null;
   /** The pin rule's fallback with no last_turn_at, answered by the server (pinPredatesUserMessage). */
   pin_predates_user_message?: boolean | null;
+  /** Who opened the latest turn, and the settle verdict the server ships only while current: a machine's turn keeps the pin unless that verdict asks (rowPinCarried). */
+  last_turn_origin?: "person" | "machine" | null;
+  settle_verdict?: string | null;
   // The wake facts the shared pin rules read (rowWakeInputs).
   armed_trigger_kind?: string | null;
   parked_wake_kind?: string | null;
@@ -264,8 +267,8 @@ export function statusFailure(row: StatusRow, now: number, live: StatusLive = {}
   const status = agentStatusAt(row, now);
   if (
     status && DEAD_AGENT_STATUSES.has(status) && (row.message_count ?? 0) > 0 &&
-    (row.thread_state_status !== "dormant" || rowPinPredatesTurn(row)) &&
-    !isExitAfterDone({ agentStatus: status, declaredStatus: row.thread_state_status ?? null, hasPending: !!row.has_pending, isUnresponsive: !!row.is_unresponsive, pinPredatesTurn: rowPinPredatesTurn(row) })
+    (row.thread_state_status !== "dormant" || rowPinStale(row)) &&
+    !isExitAfterDone({ agentStatus: status, declaredStatus: row.thread_state_status ?? null, hasPending: !!row.has_pending, isUnresponsive: !!row.is_unresponsive, pinPredatesTurn: rowPinStale(row) })
   ) return { label: "Agent stopped" };
   return null;
 }

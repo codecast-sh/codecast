@@ -175,6 +175,10 @@ export interface WorkflowGraph {
   // open, a blocker comment saying why) instead of queueing a decision, so
   // the graph's own gates are the only questions it puts to a person.
   on_failure?: "stop";
+  // Who answers for the flow's own machinery (`machine_owner="@release"`): a machine stop (a stop exit marked
+  // machine=true) files a task for that role, or comments on the open one for the same stop, and blocks the run's
+  // problem on it, so plumbing reaches the people who fix plumbing and never a person's decision card.
+  machine_owner?: string;
   // The finding sources whose problems this line version runs (`serves`, one
   // graph per scenario): a line run started for a problem takes the version
   // that serves the source of its oldest finding (workflows.lineRouteFor).

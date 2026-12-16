@@ -4,12 +4,12 @@
 // Not Society Library") with one × that clears it all; its menu lists each
 // facet with its faceted count (lib/priorityFilters). Group and Sort are menus of their own;
 // on the right, Search opens a field across the row, and View options holds
-// one line per priority, Show completed, Expand recently completed, Expand completed and Collapse all. Every control is the rail's size at
+// one line per priority, Show history, Expand recent history, Expand history and Collapse all. Every control is the rail's size at
 // any width, 44px only under a coarse pointer.
 // The filters ride the address (hooks/usePriorities usePriorityFiltersState);
 // Group and View options ride clientState.ui.priorities_view.
 import { memo, useState, type ReactNode } from "react";
-import { ArrowUpDown, Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, CircleCheck, CircleDashed, Flag, History, Layers, ListFilter, ListTree, Map as MapIcon, Rows3, Search, SlidersHorizontal, User, X } from "lucide-react";
+import { ArrowUpDown, Check, ChevronsDownUp, ChevronsUpDown, CircleCheck, CircleDashed, History, Layers, ListFilter, ListTree, Rows3, Search, SlidersHorizontal, User, X } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { workspaceMarkOf } from "../../store/priorityOrder";
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from "../../lib/prioritySections";
@@ -21,7 +21,6 @@ import { viewOffDefault } from "../../lib/priorityGlance";
 import { CLEAR_ALL_FILTERS, type PrioritiesViewPatch, type PrioritiesViewPrefs, type PriorityFiltersState } from "../../hooks/usePriorities";
 import { COARSE_TALL, TOUCH_AREA } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
-import { Mark } from "../Mark";
 import { TeamIcon } from "../TeamIcon";
 import { SessionStatusMark } from "../inbox/SessionStatusMark";
 import { Face } from "./PrioritySections";
@@ -65,7 +64,7 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   const terms = filterTerms({ q: filtering.text, filters, people, off, workspaces: controls.workspaces, own: filtering.own });
   const clear = () => set(ownOnly(filters, filtering.own) ? { ...CLEAR_ALL_FILTERS, people: filters.people } : CLEAR_ALL_FILTERS);
   return (
-    <div data-priorities-toolbar className="flex min-w-0 items-center gap-1 py-2">
+    <div data-priorities-toolbar className="flex min-w-0 items-center gap-0.5 py-2">
       {searching ? (
         <SearchBox text={filtering.text} set={set} onDone={() => setSearching(false)} />
       ) : (
@@ -94,17 +93,24 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   );
 }
 
-/** "121 hidden by filters · 3 need you": what the filters keep off an empty page, the ones that need the viewer first among it. */
-export function HiddenByFiltersText({ count, needsYou }: { count: number; needsYou: number }) {
+/** "121 hidden by filters · 3 need you": what the filters keep off an empty page, the ones that need the viewer first among it, a press away. */
+export function HiddenByFiltersText({ count, needsYou, onNeedsYou }: { count: number; needsYou: number; onNeedsYou: () => void }) {
   return (
     <span data-hidden-by-filters className="inline-flex flex-wrap items-center gap-x-1.5">
       <span>{count} hidden by filters</span>
       {needsYou > 0 && (
-        <span data-hidden-need-you className="inline-flex items-center gap-1 font-semibold text-sol-text">
+        <>
           <span aria-hidden className="text-sol-text-dim">·</span>
-          <SessionStatusMark status="needs_you" size={12} />
-          {needsYou} {needsYou === 1 ? "needs" : "need"} you
-        </span>
+          <button
+            type="button"
+            data-hidden-need-you
+            onClick={onNeedsYou}
+            className={cn(TOUCH_AREA, "inline-flex items-center gap-1 rounded font-semibold text-sol-text underline-offset-2 hover:underline")}
+          >
+            <SessionStatusMark status="needs_you" size={12} />
+            {needsYou} {needsYou === 1 ? "needs" : "need"} you
+          </button>
+        </>
       )}
     </span>
   );
@@ -163,9 +169,9 @@ const SearchBox = memo(function SearchBox({ text, set, onDone }: { text: string;
   );
 });
 
-/** A menu's face (Group, Sort): its icon, the choice's short name, ⌄, as the rail's Group and Sort faces are drawn (components/InboxArrangeMenus). */
+/** A menu's face (Group, Sort): its icon and the choice's short name, no chevron; with the name hidden, a square like the panel's icon buttons (24px on a mouse, 44px under a coarse pointer). */
 const FACE = cn(
-  "flex shrink-0 items-center gap-1 h-6 px-2 rounded-control text-meta font-medium text-sol-text-secondary transition-colors hover:bg-sol-text/[0.06] hover:text-sol-text data-[state=open]:bg-sol-text/[0.06]",
+  "flex shrink-0 items-center justify-center gap-1 h-6 px-1.5 [@media(pointer:coarse)]:min-w-11 rounded-control text-meta font-medium text-sol-text-secondary transition-colors hover:bg-sol-text/[0.06] hover:text-sol-text data-[state=open]:bg-sol-text/[0.06]",
   COARSE_TALL,
 );
 
@@ -241,14 +247,13 @@ function FilterMenu({ filtering, terms, onClear, counts, people, workspaces, sho
             aria-label={filtered ? `Filter: ${terms.join(", ")}` : "Filter"}
             title={filtered ? terms.join(", ") : undefined}
             className={cn(
-              "flex min-w-0 items-center gap-1 h-6 px-2 rounded-control text-meta font-medium transition-colors data-[state=open]:bg-sol-text/[0.06]",
+              "flex min-w-0 items-center gap-1 h-6 px-1.5 rounded-control text-meta font-medium transition-colors data-[state=open]:bg-sol-text/[0.06]",
               COARSE_TALL,
               filtered ? "rounded-r-none bg-sol-text/[0.06] text-sol-text hover:bg-sol-text/[0.09]" : "text-sol-text-secondary hover:bg-sol-text/[0.06] hover:text-sol-text",
             )}
           >
             <ListFilter className="size-3 shrink-0" aria-hidden />
             <span data-filter-face-text className="truncate">{filtered ? terms.join(", ") : "Filter"}</span>
-            {!filtered && <ChevronDown className="size-2.5 shrink-0 opacity-60" aria-hidden />}
           </button>
         </DropdownMenuTrigger>
         {filtered && (
@@ -284,16 +289,12 @@ function FilterMenu({ filtering, terms, onClear, counts, people, workspaces, sho
           </Option>
         ))}
         <DropdownMenuSeparator />
-        <DropdownMenuLabel className={SECTION_LABEL}>Items</DropdownMenuLabel>
+        <DropdownMenuLabel className={SECTION_LABEL}>Has 1+ items with status</DropdownMenuLabel>
         {ITEM_FACETS.map((m) => (
           <Option key={m} id={`item:${m}`} checked={filters.items.includes(m)} count={counts.items[m]} onToggle={() => set({ items: toggled(filters.items, m) })} mark={<MarkBox>{ITEM_MARK[m]}</MarkBox>}>
             {ITEM_LABEL[m]}
           </Option>
         ))}
-        <DropdownMenuSeparator />
-        <DropdownMenuLabel className={SECTION_LABEL}>More</DropdownMenuLabel>
-        <Option id="critical" checked={filters.critical} count={counts.critical} onToggle={() => set({ critical: !filters.critical })} mark={<MarkBox><Flag className="size-3 text-sol-orange" aria-hidden /></MarkBox>}>Open critical tasks</Option>
-        <Option id="plan" checked={filters.plan} count={counts.plan} onToggle={() => set({ plan: !filters.plan })} mark={<MarkBox><Mark id="entity.plan" labeled><MapIcon className="size-3 text-sol-violet" aria-hidden /></Mark></MarkBox>}>Has a plan</Option>
         {listedPeople.length > 0 && (
           <>
             <DropdownMenuSeparator />
@@ -335,7 +336,6 @@ function GroupMenu({ value, options, onChange }: { value: GroupBy; options: Grou
         <button type="button" data-group-by-picker aria-label={`Group by: ${GROUP_BY_LABEL[value]}`} title={`Group by: ${GROUP_BY_LABEL[value]}`} className={FACE}>
           <Layers className="size-3 shrink-0" aria-hidden />
           <span data-face-words="group" className="whitespace-nowrap">{GROUP_SHORT[value]}</span>
-          <ChevronDown className="size-2.5 shrink-0 opacity-60" aria-hidden />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="min-w-48">
@@ -354,7 +354,6 @@ function SortMenu({ value, onChange }: { value: PrioritySort; onChange: (s: Prio
         <button type="button" data-sort-picker aria-label={`Sort: ${SORT_LABEL[value]}`} title={`Sort: ${SORT_LABEL[value]}`} className={FACE}>
           <ArrowUpDown className="size-3 shrink-0" aria-hidden />
           <span data-face-words="sort" className="whitespace-nowrap">{SORT_SHORT[value]}</span>
-          <ChevronDown className="size-2.5 shrink-0 opacity-60" aria-hidden />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="min-w-48">
@@ -383,18 +382,18 @@ function ViewOptions({ view, onChange, folds }: { view: PrioritiesViewPrefs; onC
         </DropdownMenuCheckboxItem>
         <DropdownMenuCheckboxItem data-show-completed checked={view.showCompleted} onSelect={(e) => e.preventDefault()} onCheckedChange={(on) => onChange({ show_completed: !!on })} className={OPTION}>
           <CircleCheck className="size-3.5 shrink-0 text-sol-text-dim" aria-hidden />
-          <span className="flex-1">Show completed</span>
+          <span className="flex-1">Show history</span>
         </DropdownMenuCheckboxItem>
         {view.showCompleted && (
           <DropdownMenuCheckboxItem data-expand-recent checked={view.recentOpen} onSelect={(e) => e.preventDefault()} onCheckedChange={(on) => onChange({ recent_open: !!on })} className={OPTION}>
             <History className="size-3.5 shrink-0 text-sol-text-dim" aria-hidden />
-            <span className="flex-1">Expand recently completed</span>
+            <span className="flex-1">Expand recent history</span>
           </DropdownMenuCheckboxItem>
         )}
         {view.showCompleted && (
           <DropdownMenuCheckboxItem data-expand-completed checked={view.completedOpen} onSelect={(e) => e.preventDefault()} onCheckedChange={(on) => onChange({ completed_open: !!on })} className={OPTION}>
             <ListTree className="size-3.5 shrink-0 text-sol-text-dim" aria-hidden />
-            <span className="flex-1">Expand completed</span>
+            <span className="flex-1">Expand history</span>
           </DropdownMenuCheckboxItem>
         )}
         {folds && (

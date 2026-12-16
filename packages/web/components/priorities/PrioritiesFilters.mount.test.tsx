@@ -2,8 +2,7 @@
 // usePriorityFiltersState, components/priorities/PrioritiesToolbar), mounted
 // in jsdom over list fixtures in two workspaces with two teammates. Proves:
 // the Filter menu narrows by person, status, item state (from the live
-// models), open critical tasks, a plan, a workspace and text, each option
-// with its faceted count; the Filter face names every term (the search, each
+// models), a workspace and text, each option with its faceted count; the Filter face names every term (the search, each
 // filter, the workspaces shown) and its × clears them all; the search opens across the row and closes on
 // Enter, keeping its text; the two empty states; the address is the truth (a
 // link opens its slice and writes no pref, a change rewrites the address and
@@ -209,18 +208,79 @@ test("item state comes from the live models", async () => {
   }
 }, 60_000);
 
-test("open critical tasks and a plan", async () => {
-  const p = await page();
+test("Needs you with nothing listed is a win: All clear when nothing needs the viewer anywhere, with the way to what is working", async () => {
+  const p = await page("/priorities?item=needs_you");
   const c = p.container;
   try {
-    await openMenu(c, "[data-filter-menu]");
-    expect([countOf("critical"), countOf("plan")]).toEqual(["4", "1"]);
-    await press(option("critical")!);
-    expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
-    await press(option("plan")!);
+    expect(c.querySelector("[data-cleared]")?.getAttribute("data-cleared")).toBe("all");
+    expect(c.textContent).toContain("All clear");
+    expect(c.textContent).toContain("Nothing needs you · 1 working");
+    expect(c.textContent).not.toContain("No priorities match");
+    // Opened already clear: no burst.
+    expect(c.querySelector("[data-cleared-burst]")).toBeNull();
+    await press(c.querySelector("[data-cleared-working]")!);
+    expect(params()).toEqual({ item: "working" });
     expect(order(c)).toEqual(["pri-3"]);
-    expect(params()).toEqual({ critical: "1", plan: "1" });
-    expect(face(c)).toBe("Open critical, Has a plan");
+  } finally {
+    await p.unmount();
+  }
+}, 60_000);
+
+test("clear in one workspace while the viewer is needed in another: a scoped win whose press opens the rest", async () => {
+  const unseed = seedNeedsYou("ask1");
+  const p = await page(`/priorities?item=needs_you&hide=${encodeURIComponent(`${TEAM},${GAMMA}`)}`);
+  const c = p.container;
+  try {
+    expect(c.querySelector("[data-cleared]")?.getAttribute("data-cleared")).toBe("here");
+    expect(c.textContent).toContain("Aardvark is clear");
+    await press(c.querySelector("[data-cleared-elsewhere]")!);
+    expect(c.querySelector("[data-cleared]")).toBeNull();
+    expect(order(c)).toEqual(["pri-1"]);
+    expect(params()).toEqual({ item: "needs_you", person: VIEWER_ID });
+  } finally {
+    await p.unmount();
+    unseed();
+  }
+}, 60_000);
+
+test("answering the last thing that needs the viewer bursts once; a search that finds nothing is no win, and its need-you count opens them", async () => {
+  const unseed = seedNeedsYou("ask1");
+  const p = await page("/priorities?item=needs_you");
+  const c = p.container;
+  try {
+    expect(order(c)).toEqual(["pri-1"]);
+    await act(async () => { unseed(); });
+    expect(c.querySelector("[data-cleared]")?.getAttribute("data-cleared")).toBe("all");
+    expect(c.querySelector("[data-cleared-burst]")).not.toBeNull();
+  } finally {
+    await p.unmount();
+    unseed();
+  }
+  const reseed = seedNeedsYou("ask1");
+  const q = await page("/priorities?q=kubernetes");
+  try {
+    expect(q.container.querySelector("[data-cleared]")).toBeNull();
+    expect(q.container.textContent).toContain("No priorities match");
+    // Sam's are hidden too, but only the viewer's own count as needing them.
+    expect(q.container.querySelector("[data-hidden-need-you]")?.textContent).toBe("1 needs you");
+    await press(q.container.querySelector("[data-hidden-need-you]")!);
+    expect(order(q.container)).toEqual(["pri-1"]);
+  } finally {
+    await q.unmount();
+    reseed();
+  }
+}, 60_000);
+
+test("the menu's sections are Workspace, Status, the items' states and Person; an old critical or plan address narrows nothing", async () => {
+  const p = await page("/priorities?critical=1&plan=1");
+  const c = p.container;
+  try {
+    expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
+    expect(face(c)).toBe("Filter");
+    await openMenu(c, "[data-filter-menu]");
+    const labels = [...document.querySelectorAll("[role=menu] > div:not([role])")].map((e) => e.textContent);
+    expect(labels).toEqual(["Workspace", "Status", "Has 1+ items with status", "Person"]);
+    expect([option("critical"), option("plan")]).toEqual([null, null]);
   } finally {
     await p.unmount();
   }
@@ -253,34 +313,34 @@ test("search: titles and item titles; the address follows after a pause, the pre
 }, 60_000);
 
 test("on the viewer's own, the face names only what narrows it further, and its × keeps the viewer's own", async () => {
-  setPref({ filters: { people: [VIEWER_ID], critical: true } });
+  setPref({ filters: { people: [VIEWER_ID], items: ["unstarted"] } });
   const p = await page();
   const c = p.container;
   try {
-    expect(face(c)).toBe("Open critical");
+    expect(face(c)).toBe("Not started");
     await press(c.querySelector("[data-clear-filters]")!);
     expect(face(c)).toBe("Filter");
     expect(c.querySelector("[data-clear-filters]")).toBeNull();
     expect(order(c)).toEqual(["pri-1", "pri-2", "pri-3"]);
-    expect(pref()).toMatchObject({ filters: { people: [VIEWER_ID], critical: false } });
+    expect(pref()).toMatchObject({ filters: { people: [VIEWER_ID], items: [] } });
   } finally {
     await p.unmount();
   }
 });
 
 test("the Filter face's × clears every facet, the text and the hidden workspaces, and keeps the sort", async () => {
-  const p = await page(`/priorities?person=user-sam&hide=${encodeURIComponent(AARD)}&q=engine&sort=recent&critical=1`);
+  const p = await page(`/priorities?person=user-sam&hide=${encodeURIComponent(AARD)}&q=engine&sort=recent&item=unstarted`);
   const c = p.container;
   try {
     expect(order(c)).toEqual(["pri-5"]);
-    expect(face(c)).toBe("‘engine’, Sam Teammate, Open critical, Degrade Co");
+    expect(face(c)).toBe("‘engine’, Sam Teammate, Not started, Degrade Co");
     await press(c.querySelector("[data-clear-filters]")!);
     expect(params()).toEqual({ sort: "recent" });
     expect(face(c)).toBe("Filter");
     // Recent activity within each group: Degrade Co (the viewer's, then Sam's), then Aardvark.
     expect(order(c)).toEqual(["pri-2", "pri-1", "pri-5", "pri-3"]);
     expect(c.querySelector("[data-clear-filters]")).toBeNull();
-    expect(pref()).toEqual({ filters: { people: [], statuses: [], items: [], critical: false, plan: false }, sort: "recent", hidden: [] });
+    expect(pref()).toEqual({ filters: { people: [], statuses: [], items: [] }, sort: "recent", hidden: [] });
     expect(counted).toBeNull();
   } finally {
     await p.unmount();
@@ -373,7 +433,7 @@ test("a change rewrites the address and the pref; the link's other params ride a
 }, 60_000);
 
 test("a bare address opens the remembered view and is rewritten to name it", async () => {
-  setPref({ hidden: [AARD], sort: "recent", filters: { people: [VIEWER_ID], statuses: [], items: [], critical: false, plan: false } });
+  setPref({ hidden: [AARD], sort: "recent", filters: { people: [VIEWER_ID], statuses: [], items: [] } });
   const p = await page();
   try {
     expect(order(p.container)).toEqual(["pri-2", "pri-1"]);
@@ -480,19 +540,19 @@ test("the Filter face names the search, each filter and the workspaces shown; it
     await openMenu(c, "[data-filter-menu]");
     await press(option("person:user-sam")!);
     await press(option(`ws:${AARD}`)!);
-    await press(option("critical")!);
+    await press(option("item:unstarted")!);
     const box = await openSearch(c);
     await typeInto(box, "engine");
     // Enter closes the field; its text stays, named first on the face.
     await act(async () => { box.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
     expect(c.querySelector("[data-priorities-search]")).toBeNull();
-    expect(face(c)).toBe("‘engine’, Sam Teammate, Open critical, Degrade Co");
+    expect(face(c)).toBe("‘engine’, Sam Teammate, Not started, Degrade Co");
     expect(c.querySelector("[data-filter-menu]")!.hasAttribute("data-active")).toBe(true);
     expect(order(c)).toEqual(["pri-5"]);
     await press(c.querySelector("[data-clear-filters]")!);
     expect(face(c)).toBe("Filter");
     expect(c.querySelector("[data-clear-filters]")).toBeNull();
-    expect(pref()).toMatchObject({ filters: { people: [], critical: false }, hidden: [] });
+    expect(pref()).toMatchObject({ filters: { people: [], items: [] }, hidden: [] });
     expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
   } finally {
     await p.unmount();

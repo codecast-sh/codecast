@@ -44,7 +44,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { attributePlans, type PlanFacts } from "@codecast/shared/contracts/priorityDerive";
 import { pathStatus, personHeld, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
-import { criticalPathOf, movedDoneAt, settleStatus } from "./lib/priorityLinks";
+import { movedDoneAt, pathsOf, settleStatus } from "./lib/priorityLinks";
 import { sessionRun } from "./lib/prioritySessionGate";
 import { stepTaskRefs } from "./lib/priorityRefs";
 import { moveSessionCount } from "./lib/prioritySessionCount";
@@ -156,18 +156,20 @@ export const run = internalMutation({
           await moveSessionCount(ctx, undefined, p._id);
         }
       }
-      const tally = (next: "done" | "active" | null) => {
+      const tally = (next: "done" | "active" | "evaluating" | null) => {
         if (next === "done") counts.finishes++;
         if (next === "active") counts.would_reopen++;
       };
       // A real run's settle reads the path itself and says what it did.
       if (dryRun) {
         if (p.status === "merged") continue;
-        const path = await criticalPathOf(ctx, { refs, workspace: p.workspace });
+        const { work } = await pathsOf(ctx, { ...p, refs }, Date.now());
         const run = await sessionRun(ctx, p);
-        const next = pathStatus(p, path, { sessionRun: run });
+        const now = Date.now();
+        const reopened_total = p.finished == null && p.reopened_total != null ? work.finished : p.reopened_total;
+        const next = pathStatus({ ...p, reopened_total }, work, { sessionRun: run, asleep: (p.snoozed_until ?? 0) > now });
         tally(next);
-        if (next === null && movedDoneAt(p, path, { sessionRun: run }) != null) counts.done_at_moved++;
+        if (next === null && movedDoneAt(p, work, { sessionRun: run }) != null) counts.done_at_moved++;
         continue;
       }
       await ctx.db.patch(p._id, { refs, steps: undefined, step_key_max: undefined });

@@ -5,13 +5,12 @@
 import { verifyApiToken } from "./apiTokens";
 import { accessStampFor, authorizedFor } from "./lib/accessKeys";
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
-import { rankSourceOf } from "@codecast/shared/contracts/priorities";
+import { isOpenPriority, rankSourceOf } from "@codecast/shared/contracts/priorities";
 import { FEATURE, REF_JUDGE_BUDGET, TEAMMATE_SESSIONS, featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 import { activeGroup, positionOf, positionsOf } from "./lib/priorityGroup";
 import { sessionRun } from "./lib/prioritySessionGate";
 import { passTiming } from "./priorityPassSweep";
-import { rowPinPredatesTurn } from "@codecast/shared/contracts/inboxPlacement";
-import { isSettleVerdictCurrent } from "@codecast/shared/contracts";
+import { linkedSessionState } from "./lib/prioritySessionState";
 import { itemStateOfSession, orderItems } from "@codecast/shared/contracts/priorityDerive";
 import { isCriticalTask, type PriorityCorrection, type PriorityDetail, type PriorityItem, type PriorityItemState, type PriorityLinkRef, type PriorityList, type PriorityRow, type PrioritySession, type PrioritySessionItem, type PrioritySessionState, type PriorityStatus } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -104,13 +103,15 @@ export function cliWorkspace(viewer: Id<"users">, args: { team_id?: Id<"teams">;
   return undefined;
 }
 
-export const STATUS_ORDER: Record<PriorityStatus, number> = { active: 0, done: 1, quiet: 2, set_aside: 3, merged: 4 };
+export const STATUS_ORDER: Record<PriorityStatus, number> = { active: 0, evaluating: 1, done: 2, quiet: 3, set_aside: 4, merged: 5 };
 /** What a list shows without a status: everything but merged, read status by status so merged rows are never read. */
-const LISTED_STATUSES: PriorityStatus[] = ["active", "done", "quiet", "set_aside"];
+const LISTED_STATUSES: PriorityStatus[] = ["active", "evaluating", "done", "quiet", "set_aside"];
+/** The open statuses (shared isOpenPriority): what `cast priorities ls` lists by default, ranked active then evaluating. */
+export const OPEN_STATUSES: PriorityStatus[] = ["active", "evaluating"];
 /** The statuses the page folds under Stashed. */
 const STASHED: PriorityStatus[] = ["quiet", "set_aside"];
 
-/** Its critical path as settleStatus last wrote it (lib/priorityLinks). */
+/** Its critical tasks as settleStatus last wrote them (lib/priorityLinks). */
 export function criticalCounts(p: Priority): { critical_done: number; critical_total: number } {
   return { critical_done: p.critical_done ?? 0, critical_total: p.critical_total ?? 0 };
 }
@@ -210,7 +211,8 @@ function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number
     status_set_by: p.status_set_by ?? "pass",
     serves: p.serves ?? null,
     items,
-    counts: { ...criticalCounts(p), ...(p.reopened_total != null ? { reopened_total: p.reopened_total } : {}) },
+    // Its work path only once a settle stored it: a client lays no status over a row whose baseline it cannot know.
+    counts: { ...criticalCounts(p), ...(p.finished != null && p.in_flight != null ? { finished: p.finished, in_flight: p.in_flight } : {}), ...(p.reopened_total != null ? { reopened_total: p.reopened_total } : {}) },
     workspace: p.workspace,
     user_id: p.user_id,
     owner: owner.name,
@@ -224,32 +226,19 @@ function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number
     ...(p.archived ? { archived: true } : {}),
     // Its session judges done (lib/prioritySessionGate sessionRun): a live view never finishes it off its path. Anyone who reads
     // the row reads that and its done condition; only its owner is sent the session's id (the list's title opens it).
-    ...(run ? { session_run: true, ...(p.done_when ? { done_when: p.done_when } : {}), ...(isOwner(viewer, p) && p.session_id ? { session_id: String(p.session_id) } : {}) } : {}),
+    // Its goal brief goes wherever its done condition does; an evaluating one says when its next check is.
+    ...(run ? { session_run: true, ...(p.done_when ? { done_when: p.done_when } : {}), ...(p.goal_brief ? { goal_brief: p.goal_brief } : {}), ...(isOwner(viewer, p) && p.session_id ? { session_id: String(p.session_id) } : {}) } : {}),
+    ...(p.status === "evaluating" ? { check_at: p.check_at ?? null } : {}),
     session_count: count,
     session_count_more: more,
     sessions: mapped.filter((c): c is PrioritySession => c !== null).slice(0, limit),
     correction_pending: pending,
     ...(p.from_call ? { from_call: String(p.from_call) } : {}),
     ...(p.call_items?.length ? { call_items: p.call_items.map((c) => ({ call: String(c.call), item: c.item })) } : {}),
+    ...(p.client_key && isOwner(viewer, p) ? { client_key: p.client_key } : {}),
     // pl-1199 deploy window: binaries built while priorities had milestones read `steps` unguarded.
     steps: [],
   };
-}
-
-/**
- * A session's state read off its conversation alone, conservatively: a client
- * holding its inbox row lays the inbox's live verdict over this. Without
- * liveness nothing can say "working", and a settled row with no verdict is
- * idle here, never "needs you" (only an explicit ask or failure is).
- */
-export function linkedSessionState(c: Doc<"conversations">, now: number): PrioritySessionState {
-  if (c.inbox_killed_at || c.inbox_dismissed_at) return "killed";
-  const pin = rowPinPredatesTurn(c as any) ? undefined : c.thread_state_status;
-  if (pin === "blocked" || c.pending_api_error || c.session_error) return "needs_you";
-  if (pin === "dormant" || (c.inbox_snoozed_until ?? 0) > now || c.parked_wake_kind || c.armed_trigger_kind) return "dormant";
-  // A settle verdict holds only while no activity followed it (a session settled done that started working again is live).
-  if (pin === "done" || (c.settle_verdict === "done" && isSettleVerdictCurrent(c))) return "done";
-  return "idle";
 }
 
 /** A plan as items read it, and the session it is bound to now. */
@@ -451,7 +440,8 @@ function fairShare(all: Priority[][], total: number): Priority[] {
  * across every workspace together, so no cap multiplies past the read cap.
  * `teammates_truncated` says when any were left out.
  */
-export async function visiblePriorities(ctx: Ctx, r: Reader, workspace: string | undefined, status: PriorityStatus | undefined, all: boolean): Promise<{ rows: Priority[]; own_truncated: boolean; teammates_truncated: boolean }> {
+export async function visiblePriorities(ctx: Ctx, r: Reader, workspace: string | undefined, statuses: PriorityStatus[] | undefined, all: boolean): Promise<{ rows: Priority[]; own_truncated: boolean; teammates_truncated: boolean }> {
+  const status = statuses?.length ? statuses : undefined;
   const since = Date.now() - FINISHED_WINDOW_DAYS * DAY;
   const windowed = (st: PriorityStatus) => !status && !all && (st === "done" || st === "quiet");
   const cap = status || all ? TEAMMATE_ALL_CAP : TEAMMATE_PRIORITIES_CAP;
@@ -478,7 +468,7 @@ export async function visiblePriorities(ctx: Ctx, r: Reader, workspace: string |
       .take(OWN_SCAN_READ + 1);
     if (scan.length > OWN_SCAN_READ) ownTruncated = true;
     const theirs: Priority[] = [];
-    for (const st of status ? [status] : LISTED_STATUSES) {
+    for (const st of status ?? LISTED_STATUSES) {
       const ofStatus = scan.slice(0, OWN_SCAN_READ).filter((p) => p.status === st && (!windowed(st) || p.last_active_at >= since));
       if (ofStatus.length > OWN_PRIORITIES_READ) ownTruncated = true;
       const mine = ofStatus.slice(0, OWN_PRIORITIES_READ);
@@ -508,9 +498,9 @@ export async function visiblePriorities(ctx: Ctx, r: Reader, workspace: string |
  * The viewer's own first, then each teammate's; within a person, active
  * before done, quiet and set aside, each in rank order.
  */
-export async function listFor(ctx: Ctx, viewer: Id<"users">, args: { workspace?: string; status?: PriorityStatus; all?: boolean }): Promise<PriorityList> {
+export async function listFor(ctx: Ctx, viewer: Id<"users">, args: { workspace?: string; status?: PriorityStatus; statuses?: PriorityStatus[]; all?: boolean }): Promise<PriorityList> {
   const r = await readerFor(ctx, viewer, { refBudget: REF_JUDGE_BUDGET });
-  const { rows, own_truncated, teammates_truncated } = await visiblePriorities(ctx, r, args.workspace, args.status, !!args.all);
+  const { rows, own_truncated, teammates_truncated } = await visiblePriorities(ctx, r, args.workspace, args.statuses ?? (args.status ? [args.status] : undefined), !!args.all);
   const people = await owners(ctx, rows);
   // The viewer's own positions come from their whole group, as positionOf, the pin line and a move read them. A teammate's are numbered 1..n in the owner's order over the rows this list judged readable for that owner and workspace, so numbering reads nothing more (positionOf says when a page's number differs).
   const positions = new Map<string, number>();
@@ -529,7 +519,8 @@ export async function listFor(ctx: Ctx, viewer: Id<"users">, args: { workspace?:
     || at(a) - at(b)
     || b.last_active_at - a.last_active_at);
   const byRank = (a: Priority, b: Priority) => at(a) - at(b) || a.workspace.localeCompare(b.workspace) || String(a.user_id).localeCompare(String(b.user_id));
-  const linkedOf = (own: boolean, most: number) => rows.filter((p) => isOwner(viewer, p) === own && p.status === "active").sort(byRank).slice(0, most).map((p) => String(p._id));
+  // Open ones (active, then evaluating: byRank puts the unranked last) show their work.
+  const linkedOf = (own: boolean, most: number) => rows.filter((p) => isOwner(viewer, p) === own && isOpenPriority(p)).sort(byRank).slice(0, most).map((p) => String(p._id));
   const newestOf = (own: boolean, statuses: PriorityStatus[], most: number, at: (p: Priority) => number) => rows.filter((p) => isOwner(viewer, p) === own && statuses.includes(p.status)).sort((a, b) => at(b) - at(a)).slice(0, most).map((p) => String(p._id));
   const doneAt = (p: Priority) => p.done_at ?? p.last_active_at;
   const activeAt = (p: Priority) => p.last_active_at;
@@ -539,7 +530,7 @@ export async function listFor(ctx: Ctx, viewer: Id<"users">, args: { workspace?:
     ...newestOf(true, ["done"], OWN_DONE_LINKED, doneAt), ...newestOf(false, ["done"], TEAMMATE_DONE_LINKED, doneAt),
   ]);
   // Links judged in rank order (active, then stashed, then done; within each every #1, then each #2), so the ref budget (REF_JUDGE_BUDGET) runs out on the lowest-ranked teammates' priorities. refsFor spends the budget as each call starts, so starting them in that order and awaiting them together keeps it.
-  const judgeOrder = (p: Priority) => (p.status === "active" ? 0 : p.status === "done" ? 2 : 1);
+  const judgeOrder = (p: Priority) => (isOpenPriority(p) ? 0 : p.status === "done" ? 2 : 1);
   const refsOf = new Map<string, Promise<PriorityLinkRef[]>>();
   for (const p of [...rows].sort((a, b) => judgeOrder(a) - judgeOrder(b) || byRank(a, b))) if (fullLinks.has(String(p._id))) refsOf.set(String(p._id), r.refsFor(p));
   const reads = linkReads(ctx, r);

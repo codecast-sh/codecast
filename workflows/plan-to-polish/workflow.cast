@@ -19,7 +19,8 @@ digraph PlanToPolish {
         prompt="Iterate with the user to define the goal, scope, and approach. Ask clarifying questions until you have a clear, complete picture. Cover edge cases, dependencies, and risks. Write a detailed plan to plan.md with: goal summary, scope, implementation steps, acceptance criteria, and any open questions resolved."
     ]
 
-    approve [shape=hexagon, label="Approve Plan"]
+    // The planner presents its plan (asker=): the gate adopts the decision it posts.
+    approve [shape=hexagon, label="Approve Plan", asker=plan]
 
     // ── Phase 2: Decompose ─────────────────────────────────────────────────
     decompose [

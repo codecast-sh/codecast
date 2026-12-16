@@ -1,17 +1,30 @@
-// A segment (flows.md FL2): one question to the person who answers for the
-// change, on the decision rail every gate uses (the-line.md L4).
+// A segment (flows.md FL2): one decision for the person who answers for the
+// change, on the decision rail every gate uses (the-line.md L4). A session
+// presents it (codecast's base presenter plus decide/present.md): it decides
+// first whether a person is needed at all, builds the page, posts the card as
+// its own and stays as the session the person talks it over with. The gate
+// adopts that card (asker=present) and asks nothing of its own. A presenter
+// that finds nothing here a person must decide posts nothing and the run stops
+// for the flow's machine owner (machine_owner=), who corrects why the flow asks:
+// the change does not go on unasked, since the flow that composed this segment
+// asks on purpose (a CI edit merges only on a person's Ship).
 digraph decide {
-  // `question`: what the card asks, when the composing flow knows why it asks (the change flow: it edits CI); else the reviewer's.
-  graph [kind="segment", label="Decide", description="The person who answers for the change says ship, revise or drop", takes="task", params="question=$review_question"]
+  // `why`: why the composing flow asks (the change flow: it edits CI), handed to the presenter as a lead, never as the card's words.
+  graph [kind="segment", label="Decide", description="A presenter puts the change to the person who answers for it: ship, revise or drop", takes="task", params="why=$review_question"]
   start [shape=Mdiamond]
-  decide [label="Decide", shape=hexagon, category=review,
-    prompt="$question",
-    doc="$review_body"]
+  present [label="Present", shape=tab, backend=session, agent=claude, max_visits=3, prompt="@decide/present.md"]
+  decide [label="Decide", shape=hexagon, category=review, asker=present,
+    prompt="$present.json.question"]
   ship    [shape=Msquare, label="Approved"]
   revise  [shape=Msquare, label="Revise", stop="Sent back for revision. $human_message"]
   dropped [shape=Msquare, label="Dropped", stop="Dropped at the gate. $human_message"]
-  start -> decide
-  decide -> ship    [label="[S] Approve merge :: Merges it; it goes live with the next deploy"]
+  unpresented [shape=Msquare, label="Not presented", machine=true, stop="The presenter ended without a decision standing for this gate, so nobody was asked: $last_error"]
+  stood_down  [shape=Msquare, label="No person needed", machine=true, stop="The presenter found nothing here a person must decide, so nobody was asked: $present.json.why"]
+  start -> present
+  present -> stood_down  [condition="outcome = success and present.json.card = false", label="no person needed"]
+  present -> decide      [condition="outcome = success and present.json.card != false"]
+  present -> unpresented [condition="outcome = failure"]
+  decide -> ship    [label="[S] Ship :: Merges it; it goes live with the next deploy"]
   decide -> revise  [label="[R] Revise :: Your note goes to the session that made it; the change comes back through review"]
   decide -> dropped [label="[D] Drop :: Closes it without merging; the session hears your reason"]
 }

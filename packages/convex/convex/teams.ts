@@ -145,6 +145,7 @@ export const getUserTeams = query({
           task_statuses: team.task_statuses,
           features: team.features,
           default_flow: team.default_flow,
+          retired_flows: team.retired_flows,
           // Installed apps policy (setAppsPolicy).
           apps_install: team.apps_install,
           apps_full_access: team.apps_full_access,

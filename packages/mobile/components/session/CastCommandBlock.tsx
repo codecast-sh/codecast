@@ -29,6 +29,7 @@ import { flowCommandTarget, pipelineCommandRepo } from '@codecast/web/lib/line/f
 import { editFromOutput } from '@codecast/web/lib/line/flowEditFence';
 import { FlowCard, FlowEditCard, FlowPipelineCard, FlowRunCard } from './FlowCard';
 import { stripAnsiCodes } from '@codecast/web/lib/ansi';
+import { sendFailureReason, useResendFailedSend } from '@codecast/web/lib/failedSend';
 import { THREAD_STATE_STATUS_META } from '@codecast/web/lib/threadState';
 import { parseThreadStateStatus } from '@codecast/shared/contracts';
 
@@ -84,7 +85,11 @@ function firstArgOf(args: string): string {
   return m && m[1] !== '-' ? m[1] : '';
 }
 
-export function CastCommandBlock({ cast, output, isError, image }: {
+export function CastCommandBlock({ callId, conversationId, cast, output, isError, image }: {
+  /** The tool call's id: what a failed send's "Resent" is kept under. */
+  callId: string;
+  /** The session the command ran in: a resent message names it as the writer. */
+  conversationId?: string;
   cast: ParsedCastCommand;
   output: string;
   isError?: boolean;
@@ -148,6 +153,16 @@ export function CastCommandBlock({ cast, output, isError, image }: {
           <RNView style={{ flex: 1 }} />
           {status ?? <RNText style={[styles.small, { color: Theme.green }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>sent</RNText>}
         </TouchableOpacity>
+        {isError ? (
+          // Why it failed, the whole output a tap away, and the person's Resend
+          // when the transcript holds the message as it would have gone out.
+          <RNView style={styles.failedLine}>
+            <TouchableOpacity activeOpacity={0.6} onPress={() => setOpen((o) => !o)} style={{ flex: 1 }}>
+              <RNText style={[styles.small, { color: Theme.red }]} numberOfLines={2}>{sendFailureReason(output) || 'Not delivered'}</RNText>
+            </TouchableOpacity>
+            {sent.kind !== 'dynamic' ? <ResendButton callId={callId} target={subcommand} body={sent.body} output={output} fromConversationId={conversationId} /> : null}
+          </RNView>
+        ) : null}
         {sent.kind === 'dynamic' ? (
           // The shell filled in the real message ($(…), $VAR, a pipe); the
           // transcript holds only the recipe, so it is shown as typed.
@@ -301,6 +316,17 @@ export function CastCommandBlock({ cast, output, isError, image }: {
   );
 }
 
+function ResendButton(props: { callId: string; target: string; body: string; output: string; fromConversationId?: string }) {
+  const Theme = useTheme();
+  const { send, resent } = useResendFailedSend(props);
+  if (!send && !resent) return null;
+  return (
+    <TouchableOpacity activeOpacity={0.6} disabled={resent} onPress={() => send?.()} style={styles.resend} accessibilityRole="button">
+      <RNText style={[styles.small, { color: resent ? Theme.green : Theme.text }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{resent ? 'Resent' : 'Resend'}</RNText>
+    </TouchableOpacity>
+  );
+}
+
 const styles = themedStyles((Theme) => StyleSheet.create({
   row: {
     paddingVertical: 2,
@@ -382,6 +408,19 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     lineHeight: 16,
     color: Theme.textSecondary,
     padding: 8,
+  },
+  failedLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 6,
+  },
+  resend: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: Theme.border,
   },
   rail: {
     marginVertical: 6,

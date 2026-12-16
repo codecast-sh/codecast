@@ -4,18 +4,17 @@
 // the renderers to these kinds; this half stays free of components so the
 // rules are testable without the React tree behind them.
 
-import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 import type { LucideIcon } from "lucide-react";
 import { CircleHelp, GitCommitHorizontal, Globe, Hash, ListChecks, MessageSquare, Terminal, Users } from "lucide-react";
 import { parseCodeThreadRootKey } from "@codecast/shared/comments";
 import type { ThreadInboxRow, ThreadKind, ThreadLastReply } from "../store/threadTypes";
 import type { ChatRailChannel } from "../store/chatSlice";
-import type { InboxSession, SessionDecisionItem } from "../store/inboxStore";
+import type { InboxSession } from "../store/inboxStore";
 
-export type ThreadCardKind = ThreadKind | "dm" | "session" | "question";
+export type ThreadCardKind = ThreadKind | "dm" | "session";
 
 /** The single-select chips. `all` is the default view and carries no ?type=. */
-export type ChipKey = "all" | "chat" | "dm" | "comment" | "code" | "task" | "page" | "question";
+export type ChipKey = "all" | "chat" | "dm" | "comment" | "code" | "task" | "page";
 
 export const CHIPS: Array<{ key: ChipKey; label: string }> = [
   { key: "all", label: "All" },
@@ -25,7 +24,6 @@ export const CHIPS: Array<{ key: ChipKey; label: string }> = [
   { key: "code", label: "Code" },
   { key: "task", label: "Tasks" },
   { key: "page", label: "Pages" },
-  { key: "question", label: "Questions" },
 ];
 
 /** Chips that exist only when the team has chat on. */
@@ -72,9 +70,9 @@ export type ThreadCardModel = {
   forYou?: boolean;
   /** Open-in-place link. */
   href: string;
-  /** Kind-specific source: row | rail channel | session row | decision row.
+  /** Kind-specific source: row | rail channel | session row.
    *  Renderers narrow on kind. */
-  source: ThreadInboxRow | ChatRailChannel | InboxSession | SessionDecisionItem;
+  source: ThreadInboxRow | ChatRailChannel | InboxSession;
   teamId?: string;
 };
 
@@ -161,29 +159,26 @@ export const THREAD_KIND_META: Record<ThreadCardKind, ThreadKindMeta> = {
     countsTowardBadge: true,
     emptyCopy: "Comments on pages you published land here.",
   },
-  // A decision's team thread (convex decisionThread.ts). It files under
-  // Questions: a decision with a thread is one card, never two.
+  // A settled decision's team thread (convex decisionThread.ts) that holds
+  // people's words; it files under Comments. Open decisions are the Decisions
+  // sidebar's, never a card here (decisionThreadOnThreads).
   decision: {
     key: "decision",
-    label: "Questions",
+    label: "Comments",
     icon: CircleHelp,
     tone: "red",
-    chip: "question",
+    chip: "comment",
     countsTowardBadge: true,
-    emptyCopy: "When an agent queues a decision for you, it lands here.",
-  },
-  question: {
-    key: "question",
-    label: "Questions",
-    icon: CircleHelp,
-    tone: "red",
-    chip: "question",
-    // Pending questions already badge the sidebar's Questions row; counting
-    // them here too would say the same thing twice.
-    countsTowardBadge: false,
-    emptyCopy: "When an agent queues a decision for you, it lands here.",
+    emptyCopy: "Comments on sessions you own or have replied in land here.",
   },
 };
+
+/** A decision's thread is a Threads card only once the decision is settled
+ *  and someone wrote in it. A row without the facts (a cache from before the
+ *  server sent them) stays off. */
+export function decisionThreadOnThreads(row: ThreadInboxRow): boolean {
+  return row.decision_open === false && row.has_talk === true;
+}
 
 /** The default view's empty copy: the ways a thread reaches this page. */
 export const ALL_EMPTY_COPY = "Chat replies, session comments, code comments, task comments and page comments land here when they have something new for you.";
@@ -233,6 +228,7 @@ export function serverCards(
 ): ThreadCardModel[] {
   const out: ThreadCardModel[] = [];
   for (const row of rows) {
+    if (row.kind === "decision" && !decisionThreadOnThreads(row)) continue;
     // A kind this bundle does not know (a newer server, or a rollback) is
     // skipped, never a crash: one unknown row must not take down the page.
     const meta = THREAD_KIND_META[row.kind] as ThreadKindMeta | undefined;
@@ -276,11 +272,13 @@ export function serverCards(
  *  shows no unread, the same rule the rail applies. Rank keys to the
  *  counterpart's last message, so the viewer's own reply never moves a room.
  *  A room with nothing inbound since the viewer last spoke has nothing
- *  awaiting them: any count it still carries is stale. */
+ *  awaiting them: any count it still carries is stale. A room the server
+ *  attests has no message to show (never written in, every line deleted) is
+ *  no thread at all: it gets no card and counts nothing. */
 export function dmCards(rail: ChatRailChannel[]): ThreadCardModel[] {
   const out: ThreadCardModel[] = [];
   for (const c of rail) {
-    if (c.kind !== "dm") continue;
+    if (c.kind !== "dm" || c.knownEmpty) continue;
     const awaiting = c.lastInboundAt !== undefined && c.sortAt <= c.lastInboundAt;
     out.push({
       id: `dm:${c.id}`,
@@ -313,29 +311,6 @@ export function sessionCards(sessions: InboxSession[]): ThreadCardModel[] {
     source: s,
     teamId: (s as { team_id?: string | null }).team_id ?? undefined,
   }));
-}
-
-/** Pending decisions (cast decide / AskUserQuestion) as cards. Answered and
- *  dismissed rows drop off — their history stays on the Questions page. The
- *  status IS the read mark, so a pending card always shows as unread. */
-export function questionCards(decisions: SessionDecisionItem[]): ThreadCardModel[] {
-  const out: ThreadCardModel[] = [];
-  for (const d of decisions) {
-    if (d.status !== "pending" || d.in_queue === false) continue;
-    // A priority card is answered only on its card, never as a session's question thread.
-    if (isPriorityCard(d)) continue;
-    out.push({
-      id: `question:${d._id}`,
-      kind: "question",
-      chip: "question",
-      activityAt: d.created_at,
-      unread: 1,
-      href: `/questions`,
-      source: d,
-      teamId: undefined,
-    });
-  }
-  return out;
 }
 
 // ── Views ───────────────────────────────────────────────────────────────────
@@ -382,7 +357,7 @@ export function newVisit(): ThreadsVisit {
 /** The unread boundary of a card as it stands now. */
 export function frozenReadAtOf(card: ThreadCardModel): number {
   if (card.kind === "dm") return (card.source as ChatRailChannel).lastReadAt ?? 0;
-  if (card.kind === "session" || card.kind === "question") return 0;
+  if (card.kind === "session") return 0;
   return (card.source as ThreadInboxRow).last_read_at ?? 0;
 }
 
@@ -437,12 +412,6 @@ export function readerFold(times: number[], newSince: number | undefined): { hid
   return { hidden, firstNew };
 }
 
-/** Question cards minus the decisions a team thread already shows (kind decision): one card per decision. */
-export function withoutThreadedQuestions(questions: ThreadCardModel[], rows: ThreadInboxRow[]): ThreadCardModel[] {
-  const threaded = new Set(rows.filter((r) => r.kind === "decision").map((r) => String(r.decision_id)));
-  return threaded.size ? questions.filter((c) => !threaded.has(String((c.source as SessionDecisionItem)._id))) : questions;
-}
-
 /** Newest activity first. One merge sort across every source. */
 export function sortCards(cards: ThreadCardModel[]): ThreadCardModel[] {
   return [...cards].sort((a, b) => b.activityAt - a.activityAt);
@@ -459,7 +428,7 @@ export function forYouFirst(cards: ThreadCardModel[]): ThreadCardModel[] {
  *  wait on the viewer (forYou). Sessions never count: `all` equals the
  *  sidebar badge. */
 export function unreadByChip(cards: ThreadCardModel[]): Record<ChipKey, number> {
-  const out: Record<ChipKey, number> = { all: 0, chat: 0, dm: 0, comment: 0, code: 0, task: 0, page: 0, question: 0 };
+  const out: Record<ChipKey, number> = { all: 0, chat: 0, dm: 0, comment: 0, code: 0, task: 0, page: 0 };
   for (const c of cards) {
     const meta = THREAD_KIND_META[c.kind] as ThreadKindMeta | undefined;
     if (!meta) continue;
@@ -474,7 +443,7 @@ export function unreadByChip(cards: ThreadCardModel[]): Record<ChipKey, number> 
 }
 
 /** "Done" archives the follow: only the thread_reads-backed kinds have a row
- *  to archive. DM, session and question cards are projections of other state
+ *  to archive. DM and session cards are projections of other state
  *  with their own lifecycles. */
 export function isDismissible(card: ThreadCardModel): boolean {
   return card.kind === "chat" || card.kind === "comment" || card.kind === "code" || card.kind === "task" || card.kind === "page" || card.kind === "decision";

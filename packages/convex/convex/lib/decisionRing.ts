@@ -1,6 +1,7 @@
 // What a decision card's phone push says, and whether it still should. A leaf
 // (no pushRouter import), so the push flush can re-check a staged card push
 // without closing a cycle through lib/decisionPush.ts.
+import { parkedNow, type ParkFields } from "@codecast/shared/contracts/decisionPark";
 import type { Id } from "../_generated/dataModel";
 import { CARD_GATE_NODE_ID } from "@codecast/shared/contracts/changeCard";
 import { decisionPushOn } from "@codecast/shared/contracts";
@@ -11,14 +12,12 @@ export const DECISION_PUSH_TYPE = "decision_waiting";
 
 type Card = { _id: any; question: string; short_id?: string; status: string; blocking: boolean; silent?: boolean; trial?: boolean };
 
-/** Whether a person snoozed their queue row and it has not woken yet. */
-export function snoozedNow(row: { snoozed_until?: number }, now: number = Date.now()): boolean {
-  return (row.snoozed_until ?? 0) > now;
-}
+/** Whether a person parked their queue row (snoozed to a time, or on a thing) and it has not come back yet. */
+export { parkedNow };
 
 /** Whether a decision's queue row waits on this person now: theirs, pending, and not snoozed. */
-export function queueRowWaits(row: { user_id: unknown; status: string; snoozed_until?: number }, userId: unknown, now: number = Date.now()): boolean {
-  return String(row.user_id) === String(userId) && row.status === "pending" && !snoozedNow(row, now);
+export function queueRowWaits(row: { user_id: unknown; status: string } & ParkFields, userId: unknown, now: number = Date.now()): boolean {
+  return String(row.user_id) === String(userId) && row.status === "pending" && !parkedNow(row, now);
 }
 
 /** A card that rings a phone: open, parking its session, a person's to answer (not a pointer card, not a trial's). */

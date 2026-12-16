@@ -28,7 +28,7 @@ import { sessionVisibility, type SessionVisibility } from "./lib/prioritySession
 import { passOn, personTyped } from "./lib/priorityPassSchedule";
 import { inRollout } from "./lib/prioritySessionGate";
 import { askRerun } from "./lib/priorityClassifierHook";
-import { addRefs, refsOf, settleStatus } from "./lib/priorityLinks";
+import { addRefs, refsOf, settleLater } from "./lib/priorityLinks";
 import { appendCallItems, callIdOf, type StoredCallItem } from "./lib/priorityCallItems";
 import { PRIORITY_PASS_CAPS, PRIORITY_PASS_MODEL, mergePriorities, priorityPassRequest, unfiledGist, type MergePlan, type PriorityPassInput, type PriorityWrite } from "./lib/priorityPass";
 import { moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
@@ -36,6 +36,7 @@ import { heldElsewhere, writeLinks } from "./priorityPassLinkWrite";
 import { parsePriorityPassOutput } from "./lib/priorityPassParse";
 import { personHeld } from "@codecast/shared/contracts/priorities";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { followPriorityRename } from "./lib/prioritySessionTitle";
 import { DAY, LATE_MARGIN_MS, MINUTE, RESERVATION_TTL_MS, cursorFor, filedAcrossFrom, firstAfter, inWorkspace, strayFrom, recentRuns, type PassInputs } from "./priorityPassInputs";
 
 /** Runs one pass chains for work that did not fit, the first included: the rest waits for the next pass. */
@@ -487,7 +488,7 @@ export async function writePlan(
         delete patch.done_at;
         if (row.status !== "active") delete patch.ai_rank;
       }
-      // Only its critical tasks finish it (settleStatus, below): a plan's done never lands on a priority not done already.
+      // Only its work path finishes it (settleLater, below): a plan's done never lands on a priority not done already.
       if (patch.status === "done" && row.status !== "done") {
         delete patch.status;
         delete patch.done_at;
@@ -495,9 +496,10 @@ export async function writePlan(
       // A rewrite the priority needed is done: its title and summary are this pass's.
       const rewrote = plan.rewritten.includes(row.short_id) ? { needs_rewrite: undefined } : {};
       await ctx.db.patch(row._id, { ...(rowFields(patch) as any), ...rewrote, updated_at: now });
+      if (patch.title) await followPriorityRename(ctx as any, row, row.title, patch.title);
       counts.updated++;
-      // Its linked tasks decide the status, not the plan's guess at them (lib/priorityLinks).
-      await settleStatus(ctx, row._id);
+      // Its linked work decides the status, not the plan's guess at it (lib/priorityLinks), each in a settle of its own.
+      await settleLater(ctx, row._id);
     }
 
     const mergedInto = new Map<Id<"priorities">, { into: Id<"priorities"> }>();
@@ -508,7 +510,7 @@ export async function writePlan(
       if (!row || !into || !intoRow || personHeld(row) || row.status === "merged" || row.status_set_by === "person" || row.title_set_by === "person" || (row.snoozed_until ?? 0) > now || intoRow.status === "merged" || personHeld(intoRow) || (intoRow.snoozed_until ?? 0) > now) continue;
       await ctx.db.patch(row._id, { status: "merged", merged_into: into, ai_rank: undefined, updated_at: now });
       // Its tasks and plans join the survivor, as a person's merge carries them (priorityWrite doMerge).
-      await addRefs(ctx, into, refsOf(row));
+      await addRefs(ctx, into, refsOf(row), { later: true });
       mergedInto.set(row._id, { into });
       counts.merged++;
       // Every one of its corrections follows it.
@@ -572,7 +574,7 @@ export async function writePlan(
       const kept = refs.filter((r) => !(r.kind === u.kind && r.id === u.id && r.by === "pass"));
       if (kept.length === refs.length) continue;
       await ctx.db.patch(row._id, { refs: kept, updated_at: now });
-      await settleStatus(ctx, row._id);
+      await settleLater(ctx, row._id);
     }
     const held = plan.links?.length ? await heldElsewhere(ctx, args.user_id, args.workspace) : new Map<string, Id<"priorities">>();
     for (const l of plan.links ?? []) {

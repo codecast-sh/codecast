@@ -3,7 +3,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { buildFixture } from "@platform/imsg/messages/fixture";
-import { disableMessages, enableMessages, ensureMessagesService, formatMessagesStatus, readServiceState } from "./service.js";
+import { disableMessages, enableMessages, ensureMessagesService, formatMessagesStatus, readGrants, readServiceState } from "./service.js";
+import { serveMessages } from "@platform/imsg/service";
+import { localBackend } from "@platform/imsg/messages";
 import { readImsgSettings } from "./settings.js";
 import { isPidAlive } from "../workspace/chrome.js";
 import { setupWindowArgs, HELPER_TCC_SERVICES } from "../computer/permissions.js";
@@ -27,7 +29,7 @@ describe("the Messages service", () => {
     process.env.IMSG_TCC_DB = path.join(root, "no-tcc.db");
     process.env.IMSG_ADDRESSBOOK_DIR = path.join(root, "AddressBook");
     // sun_path is 104 bytes; $TMPDIR on a Mac is long.
-    process.env.IMSG_SOCKET = path.join("/tmp", `imsg-svc-${process.pid}.sock`);
+    process.env.CODECAST_IMSG_SOCKET = path.join("/tmp", `imsg-svc-${process.pid}.sock`);
     settingsFile = path.join(root, "codecast", "imsg.json");
 
     // A helper bundle whose executable is the fake service.
@@ -58,10 +60,10 @@ describe("the Messages service", () => {
   test.skipIf(process.platform !== "darwin")("enable writes the setting, starts the service, opens setup and reports the grants from the service", async () => {
     const lines: string[] = [];
     const opened: string[] = [];
-    const status = await enableMessages({ settingsFile, helper, imsg, route: "direct", version: "1.0.0", print: (l) => lines.push(l), openWindow: (p) => void opened.push(p) });
+    const status = await enableMessages({ settingsFile, helper, imsg, route: "direct", version: "1.0.0", print: (l) => lines.push(l), openWindow: (p) => void opened.push(p), peer: { verifyPeer: () => null } });
 
     expect(readImsgSettings(settingsFile).enabled).toBe(true);
-    expect(status.service).toMatchObject({ ok: true, started: true, socketPath: process.env.IMSG_SOCKET });
+    expect(status.service).toMatchObject({ ok: true, started: true, socketPath: process.env.CODECAST_IMSG_SOCKET });
     // The fixture archive is readable, so the service reports the archive grant;
     // Automation reads a TCC database that is not there.
     expect(status.fullDiskAccess).toBe("granted");
@@ -124,9 +126,48 @@ describe("the helper's setup window and reset", () => {
     expect([...HELPER_TCC_SERVICES]).toEqual(["Accessibility", "ScreenCapture", "SystemPolicyAllFiles", "AppleEvents"]);
   });
 
-  test("names a socket another program answers", () => {
-    const lines = formatMessagesStatus({ enabled: true, service: { ok: true, socketPath: "/s", pid: 1, started: false }, fullDiskAccess: "granted", automation: "ask", servedBy: "sh.averil.app", setupOpened: false });
+  test("names a socket another program answers, and says its grants are not codecast computer's", () => {
+    const lines = formatMessagesStatus({ enabled: true, service: { ok: true, socketPath: "/s", pid: 1, started: false }, fullDiskAccess: "unknown", automation: "unknown", servedBy: "sh.averil.app", setupOpened: false });
     expect(lines.join("\n")).toContain("answered by sh.averil.app");
-    expect(lines.join("\n")).toContain("Automation for Messages (send): not asked yet");
+    expect(lines.join("\n")).toContain("Full Disk Access (read your messages): unknown while sh.averil.app answers");
+    expect(lines.join("\n")).toContain("Turn on codecast computer under System Settings");
+  });
+});
+
+describe("reading the grants through the socket", () => {
+  // The peer check is socket.test.ts's; here any in-process server passes it.
+  const anyPeer = { peerPid: () => ({ pid: process.pid }), verifyPeer: () => null };
+  // Another app's imsg can read the archive with its own Full Disk Access: that must never read as codecast computer's grant.
+  const serveAs = (client: string, archiveOk: boolean) => {
+    const socketPath = path.join("/tmp", `imsg-grants-${process.pid}-${client.length}-${archiveOk}.sock`);
+    const backend = localBackend();
+    const service = serveMessages({ socketPath, backend: { ...backend, async health() {
+      return { ...(await backend.health()), client, archive: archiveOk ? { ok: true as const, chats: 1, messages: 1, lastAt: null, accounts: [] } : { ok: false as const, reason: "EPERM" }, automation: "granted" as const };
+    } } });
+    return { socketPath, stop: service.stop };
+  };
+
+  test("another app answering reports codecast computer's grants as unknown, naming the app", async () => {
+    const s = serveAs("com.eaiden.desktop", true);
+    try {
+      expect(await readGrants(s.socketPath, 2_000, anyPeer)).toEqual({ fullDiskAccess: "unknown", automation: "unknown", servedBy: "com.eaiden.desktop" });
+    } finally {
+      s.stop();
+    }
+  });
+
+  test("codecast computer answering reports its own grants", async () => {
+    const granted = serveAs("sh.codecast.computer", true);
+    const off = serveAs("sh.codecast.computer", false);
+    try {
+      expect(await readGrants(granted.socketPath, 2_000, anyPeer)).toEqual({ fullDiskAccess: "granted", automation: "granted" });
+      expect((await readGrants(off.socketPath, 2_000, anyPeer)).fullDiskAccess).toBe("off");
+      const refused = await readGrants(granted.socketPath, 2_000, { peerPid: () => ({ pid: 4242 }), verifyPeer: () => "pid 4242 is not codecast's signed imsg" });
+      expect(refused).toMatchObject({ fullDiskAccess: "unknown", automation: "unknown" });
+      expect(refused.peerProblem).toContain("pid 4242 is not codecast's signed imsg");
+    } finally {
+      granted.stop();
+      off.stop();
+    }
   });
 });

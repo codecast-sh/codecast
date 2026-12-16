@@ -119,6 +119,16 @@ export const INBOX_ROW_FIELDS = [
   "owned_by_me", "team_session", "author_name", "author_email", "assigned_ping", "owner_name", "owner_email",
 ] as const;
 
+// The fields only the session's OWNER's row carries (stampInboxViewerFields):
+// the Claude provider profile and its model are the owner's machine-local
+// setup, so a teammate's row for the same session has neither. They are not
+// INBOX_ROW_FIELDS on purpose: sync-log cargo fans a raw column change out to
+// everyone who can see the session, and would land them on a teammate's row.
+// The server strips both from a non-owner's cargo (syncLog.projectAction), and
+// the client is a second layer: a change to either refetches the row instead
+// (planSessions), which is viewer-aware.
+export const INBOX_OWNER_ROW_FIELDS = ["claude_profile", "claude_profile_model"] as const;
+
 // The row fields only a row under the owners model carries (underOwnersModel),
 // so an un-flagged row has exactly the shape it had before the model: the
 // list omits them off the model, and cargo never lands them there. A missing

@@ -24,6 +24,8 @@ import { requireUserOrToken } from "./lib/auth";
 import { resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
 import { nextShortId } from "./counters";
 import { enqueueConfigCommand } from "./users";
+import { stopRunOfClosed } from "./deploySendHold";
+import { exitReportArgs, reportExit } from "./lib/deployExitReport";
 import { normalizeRepository } from "./lib/gitRefs";
 import { personName, readableProjectFor } from "./lib/deployProjects";
 import { deployIsLive } from "@codecast/shared/contracts/causeHistory";
@@ -38,6 +40,7 @@ import { fillDeployRange } from "./deployTargets";
 import { performRequestRepoIcon } from "./repoIcons";
 import { afterFor, shapeView } from "./deploysView";
 import { devPushedOver } from "./deployTargetsState";
+import { kickAutoDeploy } from "./deployTargetsCi";
 import { DEPLOY_FAILED_EVENT, DEPLOY_LIVE_EVENT } from "@codecast/shared/contracts";
 import {
   carriesForMarker,
@@ -384,6 +387,7 @@ export async function onDeployStatus(ctx: any, id: Id<"deploys">, quiet?: true):
     // Sessions whose change it takes live everywhere it goes, however they shipped it, are retired (retireOnLive.ts).
     await ctx.scheduler.runAfter(0, internal.retireOnLive.retireSessionsOnLive, { deploy: id });
   }
+  if (d.repository) await kickAutoDeploy(ctx, d.repository);
   if (quiet) return;
   const sha = d.sha ? ` at ${d.sha.slice(0, 7)}` : d.version ? ` ${d.version}` : "";
   const title = d.status === "live" ? `${d.short_id} live on ${d.target}${sha}` : `${d.short_id} to ${d.target}${sha} failed`;
@@ -620,12 +624,14 @@ export const request = mutation({
   },
 });
 
-/** The deploy path's report: started (running, with its run's url), done (live, with the sha it put out) or failed. */
+/** The deploy path's report: started (running, with its run's url), done (live, with the sha it put out) or failed.
+ *  With no status, the runner's exit (lib/deployExitReport.ts); every older CLI sends a status. */
 export const report = mutation({
   args: {
     api_token: v.optional(v.string()),
     deploy: v.string(),
-    status: v.union(v.literal("running"), v.literal("live"), v.literal("failed"), v.literal("cancelled")),
+    status: v.optional(v.union(v.literal("running"), v.literal("live"), v.literal("failed"), v.literal("cancelled"))),
+    ...exitReportArgs,
     sha: v.optional(v.string()),
     previous_sha: v.optional(v.string()),
     url: v.optional(v.string()),
@@ -642,6 +648,7 @@ export const report = mutation({
     const userId = await requireUserOrToken(ctx, args.api_token);
     const d = await deployByRef(ctx, args.deploy);
     if (!d || !(await workspaceGrantsAccess(ctx, userId, d.workspace))) throw new Error(`No deploy ${args.deploy} you can read`);
+    if (args.status === undefined) return await reportExit(ctx, d, args, { onStatus: onDeployStatus, stopRun: stopRunOfClosed, noteMax: NOTE_MAX });
     const now = Date.now();
     const patch: Partial<Doc<"deploys">> = { updated_at: now };
     // A run another deploy already carries (its own marker recorded it at the sha it shipped) stays that deploy's.
@@ -667,6 +674,7 @@ export const report = mutation({
     }
     await ctx.db.patch(d._id, patch);
     if (patch.status && patch.status !== d.status) await onDeployStatus(ctx, d._id);
+    if ((patch.status === "failed" || patch.status === "cancelled") && patch.status !== d.status) await stopRunOfClosed(ctx, { ...d, ...patch }, now);
     if (args.status === "live" && args.watch_days && (patch.status ?? d.status) === "live") {
       const live = patch.live_at ?? d.live_at ?? now;
       await watchFromLive(ctx, d, live, live + args.watch_days * DAY);
@@ -744,6 +752,7 @@ export const get = query({
       : undefined;
     return {
       ...(await shapeView(ctx, d)),
+      ...(d.output_tail ? { output_tail: d.output_tail } : {}),
       after: after.get(String(d._id)) ?? null,
       replaced_by: replacer ? { short_id: replacer.short_id, sha: replacer.sha ?? null, at: replacer.live_at ?? replacer.created_at, rollback: replacer.action === "rollback" } : null,
       events,

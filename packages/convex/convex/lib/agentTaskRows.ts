@@ -356,3 +356,28 @@ export async function syncProjectTriggers(ctx: TaskCtx, projectId: Id<"projects"
   }
   return moved;
 }
+
+/** The run record of a firing its --precheck gate refused: no agent ran, so
+ *  the skip row is the run. `fields` re-arm the trigger as a finished run
+ *  would (nextArmingAfterRun) and carry whatever else this skip sets. */
+export async function recordPrecheckSkip(
+  ctx: TaskCtx,
+  task: Doc<"agent_tasks">,
+  skip: { command: string; exit_code?: number; timed_out: boolean; duration_ms: number; output?: string; reason: string; source: string },
+  fields: Record<string, unknown>,
+): Promise<void> {
+  const now = Date.now();
+  await ctx.db.insert("agent_task_precheck_skips", { task_id: task._id, user_id: task.user_id, ...skip, created_at: now });
+  await patchTask(ctx, task, {
+    last_precheck_skip_at: now,
+    last_precheck_skip_reason: skip.reason,
+    // A firing that recorded its skip worked: retries count failures in a row,
+    // never across healthy firings. A skip ran no agent, so it says nothing
+    // about the last real run: failed_slots and last_run_failed stand until a
+    // clean run or a re-arm (ct-95585).
+    retry_count: 0,
+    lease_holder: undefined,
+    lease_expires_at: undefined,
+    ...fields,
+  });
+}

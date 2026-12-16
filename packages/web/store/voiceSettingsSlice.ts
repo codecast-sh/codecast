@@ -1,8 +1,9 @@
-// Settings › Voice writes. Both switches live on currentUser (localFirst) and
+// Settings › Voice writes, and the clear-on-pr switch (convex prSessionClear.ts), which
+// shares the slice because the main store file is at its line cap. Both voice switches live on currentUser (localFirst) and
 // the sample counts in the myVoiceprint singleton (localFirst); each action
 // paints the draft in the same tick and rides `dispatch` to the side effect of
 // the same name (convex/dispatch.ts).
-import { asyncAction } from "./mutativeMiddleware";
+import { action, asyncAction } from "./mutativeMiddleware";
 
 /** voiceprints.myVoiceprint, as the store holds it. */
 export type MyVoiceprint = { count: number; seconds: number; last_added_at: number | null };
@@ -20,6 +21,8 @@ export type VoiceSettingsSliceActions = {
   /** `currentUser.dictation_enabled` (dictation.setDictationEnabled): the
    *  composer mic shows only while it is on. */
   setDictationEnabled: (enabled: boolean) => Promise<unknown>;
+  /** `currentUser.clear_sessions_on_pr` (dispatch setClearSessionsOnPr), null turns it off. */
+  setClearSessionsOnPr: (mode: "merged" | "merged_or_closed" | null) => void;
 };
 
 type VoiceSettingsDraft = {
@@ -47,5 +50,8 @@ export function createVoiceSettingsSlice(): VoiceSettingsSliceActions {
       if (this.currentUser) this.currentUser.dictation_enabled = enabled;
       return { enabled };
     }) as unknown as VoiceSettingsSliceActions["setDictationEnabled"],
+    setClearSessionsOnPr: action(function (this: VoiceSettingsDraft, mode: "merged" | "merged_or_closed" | null) {
+      if (this.currentUser) this.currentUser.clear_sessions_on_pr = mode ?? undefined;
+    }) as unknown as VoiceSettingsSliceActions["setClearSessionsOnPr"],
   };
 }

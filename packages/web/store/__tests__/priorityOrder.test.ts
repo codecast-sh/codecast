@@ -155,16 +155,16 @@ describe("sortByPriority", () => {
     expect(placeOf(session("x", link("pTheirs")))).toBeNull();
     expect(placeOf(session("x", link("pAside")))).toBeNull();
     expect(readerOf(priorities, elsewhere, null)(session("x", link("pA")))).toBeNull();
-    expect(placeOf(session("x", link("pB")))).toEqual({ rank: 2, workspace: null, shortId: "pri-pB", title: "pB title" });
+    expect(placeOf(session("x", link("pB")))).toEqual({ rank: 2, workspace: null, shortId: "pri-pB", title: "pB title", own: false });
     // A priority whose rank is not loaded anywhere has no chip, not a placeholder.
     expect(rankLabelOf(placeOf(session("x", link("pOtherWorkspace"))))).toBeNull();
   });
 
   it("reads another workspace's rank and title off priorityRanks, labelled with that workspace", () => {
     const placeOf = readerOf(priorities, elsewhere);
-    expect(placeOf(session("x", link("pOtherWorkspace")))).toEqual({ rank: 1, workspace: PERSONAL, shortId: "pri-9", title: "Personal goal" });
-    expect(rankLabelOf(placeOf(session("x", link("pOtherWorkspace"))))).toEqual({ rank: 1, workspace: PERSONAL, shortId: "pri-9", title: "Personal goal" });
-    expect(rankLabelOf(placeOf(session("x", link("pB"))))).toEqual({ rank: 2, workspace: null, shortId: "pri-pB", title: "pB title" });
+    expect(placeOf(session("x", link("pOtherWorkspace")))).toEqual({ rank: 1, workspace: PERSONAL, shortId: "pri-9", title: "Personal goal", own: false });
+    expect(rankLabelOf(placeOf(session("x", link("pOtherWorkspace"))))).toEqual({ rank: 1, workspace: PERSONAL, shortId: "pri-9", title: "Personal goal", own: false });
+    expect(rankLabelOf(placeOf(session("x", link("pB"))))).toEqual({ rank: 2, workspace: null, shortId: "pri-pB", title: "pB title", own: false });
     // One label object per rank, workspace and priority, so a card's prop keeps its identity.
     expect(rankLabelOf(placeOf(session("y", link("pB"))))).toBe(rankLabelOf(placeOf(session("x", link("pB")))));
     // A renamed priority is a new label, so its chips redraw.
@@ -175,10 +175,21 @@ describe("sortByPriority", () => {
   it("reads the active workspace's rank off its loaded rows, and marks a loaded row of another workspace with that workspace", () => {
     // priorities.list's push has not come yet: the active workspace's rank is in priorityRanks and draws with no mark.
     const cold = readerOf({}, { pB: { _id: "pB", workspace: `team:${PRIORITIES_TEAM._id}`, rank: 2, short_id: "pri-pB", title: "pB title" } });
-    expect(cold(session("x", link("pB")))).toEqual({ rank: 2, workspace: null, shortId: "pri-pB", title: "pB title" });
+    expect(cold(session("x", link("pB")))).toEqual({ rank: 2, workspace: null, shortId: "pri-pB", title: "pB title", own: false });
     // A row loaded from the personal workspace is not this workspace's rank: it is numbered among its own workspace's rows.
     const lingering = { ...priorities, pOtherWorkspace: { ...priority("pOtherWorkspace", 5), workspace: PERSONAL } };
-    expect(readerOf(lingering, elsewhere)(session("x", link("pOtherWorkspace")))).toEqual({ rank: 1, workspace: PERSONAL, shortId: "pri-9", title: "Personal goal" });
+    expect(readerOf(lingering, elsewhere)(session("x", link("pOtherWorkspace")))).toEqual({ rank: 1, workspace: PERSONAL, shortId: "pri-9", title: "Personal goal", own: false });
+  });
+
+  it("marks the session that runs the priority as its own, from a loaded row or from priorityRanks", () => {
+    const runs = session("runs", link("pB"));
+    const loaded = readerOf({ ...priorities, pB: { ...priorities.pB, session_id: runs._id } }, elsewhere);
+    expect(loaded(runs)?.own).toBe(true);
+    expect(loaded(session("worker", link("pB")))?.own).toBe(false);
+    const cold = readerOf({}, { pB: { _id: "pB", workspace: `team:${PRIORITIES_TEAM._id}`, rank: 2, short_id: "pri-pB", title: "pB title", session_id: runs._id } });
+    expect(cold(runs)?.own).toBe(true);
+    // Its own session is a different label from a worker's, so the chip redraws.
+    expect(rankLabelOf(loaded(runs))).not.toBe(rankLabelOf(loaded(session("worker", link("pB")))));
   });
 });
 
@@ -213,6 +224,13 @@ describe("ranks count open priorities only, as /priorities numbers them (withLiv
     // The phone outside its Priorities view does not trust cached rows: the server's number.
     const cold = priorityPlaceReader({ priorities: w as any, priorityRanks: server, currentUser: { _id: ME }, clientState: { ui: { active_team_id: PRIORITIES_TEAM._id } } }, { activeRowsLive: false });
     expect(cold(session("x", link("o3")))?.rank).toBe(3);
+  });
+
+  it("an evaluating priority has no chip and holds no rank: the open ones after it renumber", () => {
+    const w = { ...world(), c2: { ...world().c2, status: "evaluating" } };
+    expect(pageRanks(w)).toEqual({ o1: 1, c2: null, o3: 2 });
+    expect(readerOf(w)(session("x", link("c2")))).toBeNull();
+    expect(readerOf(w)(session("x", link("o3")))?.rank).toBe(2);
   });
 
   it("a priority completing wakes the order", () => {

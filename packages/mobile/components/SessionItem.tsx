@@ -15,7 +15,7 @@ import FontAwesome from '@expo/vector-icons/FontAwesome';
 import Feather from '@expo/vector-icons/Feather';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { MOBILE_PULSE, MOBILE_SESSION_STYLE } from '@codecast/shared/render/mobileSessionStyle';
-import { AgentLogoSvg } from '@/components/AgentLogo';
+import { SessionAgentBadge } from '@/components/SessionAgentBadge';
 import { ImageViewer } from '@/components/chat/ImageViewer';
 import { IdentityPrefsOverride, useIdentityPrefs } from '@codecast/web/hooks/useIdentityPrefs';
 import { MobileIdentityFace, MobileSessionIdentityLine, useSessionIdentityRow } from '@/components/identity';
@@ -282,7 +282,7 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
             row={identityRow}
             size={18}
             style={styles.identityFace}
-            badge={session.agent_type ? <AgentLogoSvg agentType={session.agent_type} size={8} /> : undefined}
+            badge={session.agent_type ? <SessionAgentBadge row={session} size={8} /> : undefined}
           />
           <MobileSessionIdentityLine
             row={identityRow}

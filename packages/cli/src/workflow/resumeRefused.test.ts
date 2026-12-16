@@ -19,9 +19,11 @@ describe("a resume this machine refuses", () => {
   const posts: Array<{ url: string; body: Record<string, unknown> }> = [];
   const graph = () => parseWorkflowSource(`digraph line {
     start [shape=Mdiamond]
-    decide [label="Decide", shape=hexagon]
+    present [label="Present"]
+    decide [label="Decide", shape=hexagon, asker=present]
     exit [shape=Msquare]
-    start -> decide
+    start -> present
+    present -> decide
     decide -> exit [label="[S] Ship"]
   }`);
   const resumeAt = (runner_device: string) => runWorkflow(graph(), {

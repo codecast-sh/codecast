@@ -37,7 +37,7 @@
 // chat.sendMessage dedupes on — so a message that actually landed can never
 // double-post, however many times the user presses retry.
 
-import { threadRowId, type PageCommentRow, type PageThreadRow, type ThreadInboxRow, type ThreadKind } from "./threadTypes";
+import { threadRowId, threadRowInWorkspace, type PageCommentRow, type PageThreadRow, type ThreadInboxRow, type ThreadKind } from "./threadTypes";
 import { dmKeyFor, endRound, recordOutcome, withThreadMuted, type ChatMentionRef, type ChatRound, type ChatVoiceStatus } from "@codecast/shared/chat";
 import { normalizeChannelName } from "@codecast/convex/convex/chatText";
 import { humanizeConvexError } from "@codecast/shared/contracts";
@@ -1238,8 +1238,7 @@ export function createChatSlice(set: any, get: any): ChatSliceImpl {
       const onScreen = String(this.clientState?.ui?.active_team_id ?? "") === String(teamId ?? "");
       for (const id in this.threadInbox) {
         const row = this.threadInbox[id];
-        // Page rows follow the owner into every workspace (threadRowInWorkspace).
-        if (row.kind !== "page" && String(row.team_id ?? "") !== String(teamId ?? "")) continue;
+        if (!threadRowInWorkspace(row, teamId ?? undefined)) continue;
         if (scope && row.kind !== scope) continue;
         if (onScreen && row.for_you && row.unread > 0 && this.threadUnread > 0) this.threadUnread -= 1;
         row.for_you = false;

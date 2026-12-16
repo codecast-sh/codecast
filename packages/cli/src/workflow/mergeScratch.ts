@@ -13,10 +13,13 @@
 // of these trees too, at that commit (deployAtCommit.ts).
 
 import type { ChildProcess } from "../proc.js";
+import { watchSteps } from "../land/stepProgress.js";
+export type { StepTiming } from "../land/stepProgress.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { defaultExec, sleepSync, type Wait } from "../lineMerge.js";
+import { NoRoomToMake } from "../workspace/materializeSlot.js";
 
 /** A checkout the station rebases and runs the before-merge steps in. `setup` installs what the steps need (the
  *  workspace's env files and dependencies); a merge with no step to run never pays for it, and `again` runs it anew
@@ -133,11 +136,16 @@ export function trackStep(child: ChildProcess): void {
   child.once("close", () => running.delete(child));
 }
 
-/** Stop every running step's whole process group with SIGTERM (deploy.sh's launchd job boots itself out on it) and
- *  wait until each group is gone. False when one is still running after the grace: its tree must stay. */
-export async function stopSteps(graceMs = STOP_GRACE_MS): Promise<boolean> {
+/** Stop every running step's whole process group with SIGTERM (deploy.sh's launchd job boots itself out on it), or
+ *  `signal`, and wait until each group is gone. False when one is still running after the grace: its tree must stay. */
+/** A station's watch over its steps under the lease: a step's progress rides the lease's renewals, and one stalled past
+ *  the bound is stopped (killed if it ignores SIGTERM) before the lease goes to the line (a deploy.sh sat 48 minutes
+ *  idle on 2026-12-14); a lease lost any other way stops the running step too. */
+export const watchStationSteps = (dir: string) => watchSteps(dir, trackStep, () => stopSteps().then((ok) => ok || stopSteps(undefined, "SIGKILL")));
+
+export async function stopSteps(graceMs = STOP_GRACE_MS, signal: NodeJS.Signals = "SIGTERM"): Promise<boolean> {
   const live = [...running].filter((c) => c.exitCode === null && c.signalCode === null && c.pid);
-  for (const c of live) { try { process.kill(-c.pid!, "SIGTERM"); } catch {} }
+  for (const c of live) { try { process.kill(-c.pid!, signal); } catch {} }
   const until = Date.now() + graceMs;
   const ended = await Promise.all(live.map((c) => new Promise<boolean>((resolve) => {
     if (c.exitCode !== null || c.signalCode !== null) return resolve(true);
@@ -191,6 +199,8 @@ export async function treeWithRetries(make: () => Promise<ScratchTree>, why: str
       return await make();
     } catch (err) {
       const said = err instanceof Error ? err.message : String(err);
+      // Out of the wait its caller gave it (makingWithin): another try would only fail the same way.
+      if (err instanceof NoRoomToMake) return { error: said };
       if (attempt >= TREE_ATTEMPTS) return { error: `could not make a worktree ${why} after ${TREE_ATTEMPTS} tries: ${said}` };
       log(`could not make a worktree ${why} (try ${attempt} of ${TREE_ATTEMPTS}): ${said}; trying again in ${TREE_RETRY_MS / 1000}s`);
       wait(TREE_RETRY_MS);

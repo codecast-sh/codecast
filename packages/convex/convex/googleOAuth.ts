@@ -65,6 +65,7 @@ import {
   PROVIDER_KEY_GCM_IV_BYTES,
   PROVIDER_KEY_HKDF_HASH,
 } from "@codecast/shared/contracts";
+import { GOOGLE_CALLBACK_PATH } from "./lib/httpPaths";
 
 // googleOAuth enters the generated api/dataModel typings only after the
 // schema.ts splice + codegen land (both handoffs); the casts keep this module
@@ -179,11 +180,6 @@ export const GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke";
 // users.getProfile — readable with gmail.readonly; gives the connected
 // account's email address, which keys the stored row.
 export const GMAIL_PROFILE_URL = "https://gmail.googleapis.com/gmail/v1/users/me/profile";
-
-// Under /api/webhooks/ because that prefix already reaches the HTTP-actions
-// port through the convex proxy (Caddyfile); a new top-level path would need an
-// infra change on every deployment.
-export const GOOGLE_CALLBACK_PATH = "/api/webhooks/google-oauth/callback";
 
 // The in-app pages a connect may come back to. Each one must run the confirm
 // step (parseConnectorReturn, then confirmConnection) itself. A fixed list, not

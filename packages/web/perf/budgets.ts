@@ -247,8 +247,9 @@ await test("priorities-load", "/priorities mounts 112 active priorities with one
       storeWrites: 0,
       // priorities.list, priorities.timing and priorities.history: one
       // history answer over every workspace serves the strips (was 7: a
-      // history read per workspace besides).
-      convexSubscribes: 3, convexQueries: 0, convexMutations: 0,
+      // history read per workspace besides). ct-111490: priorities.callLine,
+      // the live line for the viewer's newest call (was 3).
+      convexSubscribes: 4, convexQueries: 0, convexMutations: 0,
       priorities: 112,
       // wave 1: about 100 nodes per expanded priority, nothing windowed.
       // One flat list (was 11,481: a section, a group and a list per group).
@@ -270,7 +271,8 @@ await test("priorities-load", "/priorities mounts 112 active priorities with one
       // ct-110204: Completed entries start folded, what they left open unmounted until the chevron; no Closed pill (was 12,165).
       // ct-111166: the last week's Completed entries start open, drawing what they left open (was 12,015).
       // ct-110988: the open rows' hover actions are New session, Mark done and Close; a goal line replaces the card and done lines (was 12,207).
-      domNodes: 11679,
+      // ct-112439: the toolbar's Filter, Group and Sort faces draw no chevron (was 11,799).
+      domNodes: 11793,
       // Radix roots mounted: the toolbar's four (Filter, Sort and Group by
       // are three; was two before Filter and Sort). Every strip shares one
       // day card (parts DayCardHost) and each ⋯, its Correct… and the
@@ -303,7 +305,8 @@ await test("priorities-chip", "turning one workspace chip off re-renders none of
       // ct-110204: Completed entries start folded; no Closed pill (was 8,771).
       // ct-111166: the last week's Completed entries start open (was 8,665).
       // ct-110988: the open rows' hover actions are New session, Mark done and Close; a goal line replaces the card and done lines (was 8,801).
-      priorities: 80, domNodes: 8361,
+      // ct-112439: the toolbar's faces draw no chevron (was 8,441).
+      priorities: 80, domNodes: 8437,
       // The 80 rows still shown keep every prop (was 80 renders: the link
       // lookups changed whenever the set of shown sessions did). The list
       // renders for the pref write and again for the address (the hidden
@@ -332,7 +335,8 @@ await test("priorities-groupby", "switching Group by to person moves every prior
       // ct-110204: Completed entries start folded; no Closed pill (was 12,199).
       // ct-111166: the last week's Completed entries start open (was 12,049).
       // ct-110988: the open rows' hover actions are New session, Mark done and Close; a goal line replaces the card and done lines (was 12,241).
-      priorities: 112, domNodes: 11713,
+      // ct-112439: the toolbar's faces draw no chevron (was 11,833).
+      priorities: 112, domNodes: 11827,
       // The sections are one flat keyed list (PrioritySections), so each
       // block keeps its identity and only moves; only headings mount (was
       // 112 PriorityBlock, 299 MilestoneRow and 112 DayStrip mounts).
@@ -368,7 +372,8 @@ for (const [workload, what] of [["priorities-compact", "Compact hides every prio
         // ct-110205: Compact draws each active row's days (was 11,974 compact).
         // ct-111166: the last week's Completed entries start open; compact keeps what they left open mounted, hidden (was 12,086 and 12,015).
         // ct-110988: the open rows' hover actions are New session, Mark done and Close; a goal line replaces the card and done lines (was 12,278 and 12,207).
-        priorities: 112, domNodes: workload === "priorities-compact" ? 11750 : 11679,
+        // ct-112439: the toolbar's faces draw no chevron (was 11,870 and 11,799).
+        priorities: 112, domNodes: workload === "priorities-compact" ? 11864 : 11793,
         // Every block's shape changes; its items and strip are memoized and keep (was 112 DayStrip).
         rendered: { PrioritiesView: 1, PriorityBlock: 112, ItemRow: 0, DayStrip: 0 },
         mounted: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
@@ -457,7 +462,8 @@ await test("priorities-filter", "picking a person in the Filter menu renders and
       // "Where your messages went" and the Completed header's counts are gone (was 1,184).
       // ct-110204: Mate 1's Completed entry starts folded (was 949).
       // ct-111166: it completed in the last week, so it starts open again (was 939).
-      priorities: 8, domNodes: 952,
+      // ct-112439: Group and Sort draw no chevron; a picked Filter never drew one (was 952).
+      priorities: 8, domNodes: 948,
       // The list renders for the pref and again for the address (as for a
       // chip); the eight rows that stay keep every prop.
       rendered: { PrioritiesView: 2, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
@@ -484,7 +490,8 @@ await test("priorities-sort", "a sort change moves every priority without mounti
       // ct-110204: Completed entries start folded; no Closed pill (was 12,165).
       // ct-111166: the last week's Completed entries start open (was 12,015).
       // ct-110988: the open rows' hover actions are New session, Mark done and Close; a goal line replaces the card and done lines (was 12,207).
-      priorities: 112, domNodes: 11679,
+      // ct-112439: the toolbar's faces draw no chevron (was 11,799).
+      priorities: 112, domNodes: 11793,
       // Only the viewer's 48 active rows render: their rank stops being a
       // drag handle (drag needs rank order). Their item lines are memoized
       // and keep (was 128 MilestoneRow renders, 14.6 ms of React).
@@ -512,7 +519,7 @@ await test("priorities-type", "typing a search writes nothing to the store and r
       // "Where your messages went" and the Completed header's counts are gone (was 3,290).
       // ct-110213: New session joins the owner's open rows' hover actions (was 3,056).
       // ct-110988: the open rows' hover actions are New session, Mark done and Close; a goal line replaces the card and done lines (was 3,104).
-      priorities: 28, domNodes: 2972,
+      priorities: 28, domNodes: 3002,
       // Each key renders the list twice (the box's text, then the deferred
       // filter); no row that stays renders or mounts.
       rendered: { PrioritiesView: 20, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },

@@ -14,17 +14,26 @@ import { acquireFileLock } from "./lockFile.js";
 import { EXIT_BUSY } from "./infraExit.js";
 import { checkHome, listWatchers, removeOwnState, stopWatcher, watcherIdentity, WATCHER_PID_TRUST_MS, checkProject, lastLogLine, logPath, classifyWatchLine, filesNotAsChecked, unlistedChanges, buildInfoPath, IDLE_EXIT_MS, STUCK_PASS_MS, watcherExit, tscBinary, tscInTree, nearestTsconfig, outputPath, readCheckConfig, readWatchState, resolveProjects, slugOf, watchDir, watchReducer, writeWatchState, type WatchState } from "./check.js";
 import { tscFileVersion } from "./tscFileVersion.js";
+import { machineMemoryProbe } from "./watcherMemory.js";
 
 let isolation: IsolatedCodecastDir;
 const realIdentity = watcherIdentity.matches;
+const realMemory = machineMemoryProbe.read;
+const realTotal = machineMemoryProbe.totalBytes;
 beforeEach(() => {
   isolation = isolateCodecastDir("cast-check-test-");
   // These tests stand in for a watcher with their own pid.
   watcherIdentity.matches = (command, pid) => pid === process.pid || realIdentity(command, pid);
+  // A machine with room, so admission starts the watchers these tests start whatever the host has free
+  // (check.admissionFloor.test.ts covers a machine without it).
+  machineMemoryProbe.read = () => ({ availableBytes: 64 * 2 ** 30, swapUsedBytes: 0, swapTotalBytes: 0 });
+  machineMemoryProbe.totalBytes = () => 128 * 2 ** 30;
 });
 afterEach(() => {
   isolation.restore();
   watcherIdentity.matches = realIdentity;
+  machineMemoryProbe.read = realMemory;
+  machineMemoryProbe.totalBytes = realTotal;
 });
 
 describe("classifyWatchLine", () => {

@@ -76,6 +76,11 @@ export const oauthConnectorTables = {
      *  Sentry org slug, a PostHog host, an app's base url (external-data.md
      *  X1). Secrets stay in access_token_enc. */
     config: v.optional(v.record(v.string(), v.string())),
+    /** A self-hosted tracker's own address: an optional base URL and extra
+     *  request headers, one encrypted JSON blob under the token key (issue-sync.md
+     *  S11). Secret by treatment: no query returns it, and a reconnect
+     *  replaces it with the credential. Absent means the provider's default. */
+    endpoint_enc: v.optional(v.string()),
     created_at: v.number(),
     updated_at: v.number(),
   })

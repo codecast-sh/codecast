@@ -339,8 +339,8 @@ export function readMachineMemory(now = Date.now()): MachineMemory | null {
   return value;
 }
 
-/** The measuring admission calls, replaceable in tests. */
-export const machineMemoryProbe = { read: (): MachineMemory | null => readMachineMemory() };
+/** The measuring admission calls, and the platform that says how to read it (the admission floor is Linux only); replaceable in tests. */
+export const machineMemoryProbe: { read: () => MachineMemory | null; platform: NodeJS.Platform; totalBytes: () => number } = { read: (): MachineMemory | null => readMachineMemory(), platform: process.platform, totalBytes: () => os.totalmem() };
 
 /** What admission leaves free for everything else to grow into: 2 GB or a twentieth of the machine, whichever is more. */
 export function memoryMarginBytes(total: number): number {
@@ -385,6 +385,48 @@ export function fitsBudget(holds: number[], need: number, budget: number): boole
 }
 
 export const fmtGb = (bytes: number): string => `${(bytes / GiB).toFixed(1)} GB`;
+
+// ---------------------------------------------------------------------------
+// The floor: whether this machine can hold a project's watcher at all
+// ---------------------------------------------------------------------------
+
+/** What `floorBytes` read a project's need from. */
+export type FloorBasis = "p95" | "cold" | "killed";
+
+/**
+ * What a project is known to need at the least: its p95 once warm, else the
+ * cold estimate, and never less than what it reached when memory last killed
+ * it. A reservation asks the whole ceiling after a death by memory, which is a
+ * guess; the size it died at was measured. Admission caps a reservation at the
+ * budget so one oversized project cannot hold the queue forever; this figure
+ * is never capped, so a machine that cannot hold the project is told so.
+ */
+export function floorBytes(peaks: Peak[], cold: number): { bytes: number; basis: FloorBasis } {
+  const usable = usablePeaks(peaks);
+  if (usable.length >= MIN_SAMPLES) return { bytes: percentile(usable, 95), basis: "p95" };
+  const died = peaks.filter((p) => p.outcome === "oom").at(-1)?.bytes ?? 0;
+  return died > cold ? { bytes: died, basis: "killed" } : { bytes: cold, basis: "cold" };
+}
+
+/** The most one watcher could ever have on this machine: all of its memory but the margin admission always keeps free. */
+export function wholeBytes(total: number): number {
+  return Math.max(0, total - memoryMarginBytes(total));
+}
+
+/** The smallest machine whose whole (`wholeBytes`) holds `need`. */
+export function machineFor(need: number): number {
+  return Math.max(need + 2 * GiB, Math.ceil(need / 0.95));
+}
+
+/**
+ * What a new watcher could have now if every live one were stopped: memory
+ * available beyond the margin, plus what the live watchers hold. Pressure does
+ * not shrink it: pressure decides how many watchers share the machine, this
+ * decides whether one can live on it at all.
+ */
+export function roomBytes(memory: MachineMemory, total: number, watcherBytes: number): number {
+  return Math.max(0, memory.availableBytes - memoryMarginBytes(total) + watcherBytes);
+}
 
 // ---------------------------------------------------------------------------
 // What the machine has learned, for `cast check-status`

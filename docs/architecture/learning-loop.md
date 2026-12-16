@@ -18,6 +18,16 @@ runs on. A node is one of three kinds:
 - **a model call**, one prompt and one answer, cheap enough to run thousands of times a day;
 - **a script**.
 
+A step that decides a change (reviews it, judges whether it holds, writes or
+answers what a person is asked) is an agent session, never a model call: it
+has to read past one prompt, check its own claims and be argued with. Model
+calls stay only as instruments, measured many times and read by a session
+before anything acts on them: eval clause judges, judge trials, replay
+grading, and the moment and visitor judges whose findings a session re-reads.
+A person is reached only through a presenting session, for the judgment that
+is theirs (`packages/cli/src/workflow/presenter.md`); a review that will not
+converge, a cap, a failed proof or a failed tool is settled inside the loop.
+
 A step can also be **supplied by the product**: the product does that step
 itself and hands codecast its result. Codecast treats a supplied step and its
 own step the same way. They're measured and shown on the map, with their

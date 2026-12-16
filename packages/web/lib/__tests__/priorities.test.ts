@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import type { PriorityItem, PrioritySessionState } from "@codecast/shared/contracts/priorities";
 import { itemStateOfSession } from "@codecast/shared/contracts/priorityDerive";
 import {
-  behindLabel, listMeta, listRows, passDue, nextPassLabel, ownerGroups, paintArchive, paintMerge, paintPriorityDone, paintSnooze, priorDoneOf, wakesLabel, paintMove, paintSessionMove, paintSessionNotThis, paintStatus, pastBadge, prioritySig,
+  behindLabel, listMeta, listRows, passDue, nextPassLabel, ownerGroups, paintArchive, paintMerge, paintPriorityDone, paintSnooze, priorDoneOf, wakesLabel, paintMove, paintSessionMove, paintSessionNotThis, paintStatus, paintTaskMove, pastBadge, prioritySig,
   withLiveRanks, writeOrRestore,
   type PriorityRow,
 } from "../priorities";
@@ -161,6 +161,29 @@ describe("a session's move, \"not this\" and a merge", () => {
     expect(w.one.session_count).toBe(2);
   });
 
+  test("a session on no priority moves onto one by its _id (the inbox menu): linked, and listed as the person's", () => {
+    const w = world();
+    w.s.sessions["jx7thre0000"] = { _id: "jx7thre0000", priority_id: null, title: "third" };
+    paintSessionMove(w.s as any, "jx7thre0000", undefined, w.one);
+    expect(w.s.sessions["jx7thre0000"]).toMatchObject({ priority_id: w.one._id });
+    expect(w.one.sessions[0]).toEqual({ short_id: "jx7thre", title: "third", set_by_person: true });
+    expect(w.one.session_count).toBe(2);
+  });
+
+  test("a task's move takes it off the priority it shows on and lists it first on the new one as the person's", () => {
+    const w = world();
+    w.s.tasks["t-ct-8"] = { _id: "t-ct-8", short_id: "ct-8", title: "Eight", status: "open", priority: "high", created_at: 5, updated_at: 6 };
+    paintTaskMove(w.s as any, "ct-8", w.two, w.one);
+    expect(shorts(w.two)).toEqual(["jx7c-two"]);
+    expect(shorts(w.one)).toEqual(["ct-8", "jx7c-one", "ct-1"]);
+    expect(w.one.items[0]).toMatchObject({ kind: "task", id: "t-ct-8", title: "Eight", status: "open", priority: "high", critical: true, by: "person" });
+    // From no priority, a task the store holds joins too; one it does not hold paints nothing.
+    paintTaskMove(w.s as any, "ct-7", undefined, w.one);
+    expect(shorts(w.one)[0]).toBe("ct-7");
+    paintTaskMove(w.s as any, "ct-404", undefined, w.one);
+    expect(shorts(w.one)).not.toContain("ct-404");
+  });
+
   test("a move to the priority it is on changes nothing", () => {
     const w = world();
     const before = JSON.stringify(w.two);
@@ -199,11 +222,11 @@ describe("a session's move, \"not this\" and a merge", () => {
     const w = world();
     const shared = taskItem("ct-1");
     w.two.items = [...w.two.items, shared];
-    w.one.counts = { critical_done: 0, critical_total: 1 };
-    w.two.counts = { critical_done: 1, critical_total: 3 };
+    w.one.counts = { critical_done: 0, critical_total: 1, finished: 1, in_flight: 2 };
+    w.two.counts = { critical_done: 1, critical_total: 3, finished: 2, in_flight: 0 };
     paintMerge(w.s as any, w.two, w.one);
     expect(shorts(w.one)).toEqual(["jx7c-one", "ct-1", "jx7c-two", "ct-8"]);
-    expect(w.one.counts).toEqual({ critical_done: 1, critical_total: 4 });
+    expect(w.one.counts).toEqual({ critical_done: 1, critical_total: 4, finished: 3, in_flight: 2 });
     expect(w.one.session_count).toBe(2);
     expect(w.two).toMatchObject({ status: "merged", status_set_by: "person", person_pos: null, ai_rank: null });
     expect(w.s.sessions["c-two"]).toMatchObject({ priority_id: w.one._id });

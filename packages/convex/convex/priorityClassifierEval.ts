@@ -5,9 +5,10 @@
 // priorities it is handed (the golden set's, seeded), writing nothing. It
 // reads the window's sessions through passInputs, oldest first, and does for
 // each what live would have done, as live would have seen it then:
-//   - a fork or handoff whose parent the replay placed takes its parent's
-//     placement, with no call (lib/priorityLinks inheritLink); a worker or a
-//     workflow's session takes nothing;
+//   - a fork, a handoff or a peer (a plain `cast spawn`) whose parent the
+//     replay placed takes its parent's placement, with no call
+//     (lib/priorityLinks inheritLink); a worker or a workflow's session takes
+//     nothing;
 //   - else the classifier is asked at each of the person's typed messages and
 //     each pin in the window from their first typed message on (live asks
 //     only once they typed there: personTyped), in order, until an answer files the session
@@ -20,10 +21,12 @@
 // they would live. Calls go on codecast's own key. Internal, so staff run it
 // (packages/convex/run.sh).
 
+import { isOpenPriority } from "@codecast/shared/contracts/priorities";
 import { v } from "convex/values";
 import { internalAction, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
+import { nestParentIdOf } from "./ccAccountsShared";
 import { classifierPriorities, type ClassifierChoice, type ClassifierSession, type ClassifierTask } from "./lib/priorityClassifier";
 import { ASKS_PER_SESSION, classifierReads } from "./lib/priorityClassifierHook";
 import type { PassPriority } from "./lib/priorityPass";
@@ -71,14 +74,19 @@ export type ClassifierEvalResult = {
 /**
  * The session a child took its placement from when live created it
  * (lib/priorityLinks inheritLink's callers): a fork (forkConversation, or the
- * daemon's parent message) or a handoff. A worker (a `cast spawn` subagent, a
- * ship session, a Task-tool subagent) and a workflow's session get none.
+ * daemon's parent message), a handoff, or a peer (a plain `cast spawn`, its
+ * spawner's, as spawn createSessionFromCli gives it). A worker (a `cast spawn`
+ * subagent, a ship session, a review hand, a Task-tool subagent) and a
+ * workflow's session get none.
  */
 function inheritsFrom(conv: Doc<"conversations">): string | null {
   if (conv.is_subagent || conv.workflow_run_id || conv.is_workflow_sub || conv.is_workflow_primary) return null;
   if (conv.forked_from) return String(conv.forked_from);
   if (conv.handed_off_from_conversation_id) return String(conv.handed_off_from_conversation_id);
   if (conv.parent_conversation_id && conv.parent_message_uuid) return String(conv.parent_conversation_id);
+  // A peer takes its spawner's placement as a first guess. A session that nests under another (nestParentIdOf: a
+  // subagent, an agent-team teammate) is no peer, nor is a ship session or review hand that names a spawner without nesting.
+  if (conv.spawned_by_conversation_id && !nestParentIdOf(conv) && !conv.ship_target_key && !conv.review_of_task_id && classifierReads(conv)) return String(conv.spawned_by_conversation_id);
   return null;
 }
 
@@ -200,7 +208,7 @@ export const evalClassify = internalAction({
         if (!inherited) {
           for (const ask of s.asks) {
             if (asks.length && choice !== "new") break;
-            const priorities = classifierPriorities(state.priorities.filter((p) => p.status === "active"), tasks);
+            const priorities = classifierPriorities(state.priorities.filter(isOpenPriority), tasks);
             const reply = await classifyOnce(ctx, { person: read.input.person, priorities, session: ask.session }, args.workspace, false, args.model);
             result.cost_usd += reply.cost_usd;
             choice = reply.choice;

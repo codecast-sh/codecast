@@ -10,7 +10,7 @@ import { relateCore } from "./taskLinks";
 import { normalizeCharacterFields } from "@codecast/shared/contracts/sessionCharacter";
 import type { CodeAnchorText } from "@codecast/shared/comments";
 import { answerRefusal, guardClientResolution, personMayResolve, reopenCore, settleClientResolution, userMayRead } from "./sessionDecisions";
-import { snoozeCore } from "./decisionSnooze";
+import { snoozeCore, type ParkWire } from "./decisionSnooze";
 import { writeWaitingOn } from "./lib/waitingOn";
 import { escalateCore, passCore, type PassTarget, unassignCore } from "./decisionHandoff";
 import { applyAreasCore } from "./decisionAreas";
@@ -27,6 +27,7 @@ import { ConvexError, v } from "convex/values";
 import { createFireAndForget, resolveSpawnDefinition } from "./spawn";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { performSetDeviceDirectLinks } from "./peerLinks";
+import { performSetClaudeProfileLook } from "./claudeProfileLooks";
 import { performSetDeviceAppearance, type DeviceAppearanceChange } from "./deviceAppearance";
 import { performSetDeviceReservation } from "./deviceReservation";
 import { enqueueStartSession, performRemoveDevices, performSetDeviceShares, performSetDeviceSnippet, performRequestDeviceUpdate, performSetProviderKey } from "./devices";
@@ -49,7 +50,7 @@ import { resolveWorkerParentConversation, resolveTaskGitContext } from "./lib/ta
 import { api, internal } from "./_generated/api";
 import { SETTINGS_SIDE_EFFECTS } from "./dispatchSettings";
 import { sentryStatusFor } from "./sources/sentry";
-import { AGENT_MODEL_CONFIG, findModelOption, modelAgentKey, fromConvexAgentType, type ConvexAgentType,
+import { fromConvexAgentType, type ConvexAgentType,
   isHostedAgentType,
   checkoutInUseMessage,
   normalizeCloudWorkspace,
@@ -60,7 +61,7 @@ import { AGENT_MODEL_CONFIG, findModelOption, modelAgentKey, fromConvexAgentType
 import { applyHideTransition, closeAdoptionHolds, GROUP_SCAN_COST, hideBudgetLeft, noteGestureRows, spendHideBudget } from "./cleanup";
 import { closeSetsAsideOnServer } from "./lib/closeAside";
 import { isClosePatch } from "@codecast/shared/contracts";
-import { stampBrowserPaneOfferHandled, writeShareLink } from "./conversations";
+import { redeemShareTokenFor, stampBrowserPaneOfferHandled, writeShareLink } from "./conversations";
 import { performCancelPeerTransfer, performDismissPeerTransfer } from "./peerTransfers";
 import { writeObjectShareLink } from "./publicShare";
 import { setWeeklyCardEnabledFor, setWeeklyCardOptionsFor } from "./weeklyCards";
@@ -81,7 +82,7 @@ import type { CloudHostAction, LocalMirrorMode, MirrorResolve } from "@codecast/
 import { effectiveStartFrom, parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
 import { findSharedCheckoutOccupant } from "./cloudPlacement";
 import { findConversationBySessionReference } from "./conversationSessionLookup";
-import { findAgentBoxSessionCreatedBy, retainSessionCreator, sessionLaunchRunner } from "./sessionLaunch";
+import { claudeProfileCreate, findAgentBoxSessionCreatedBy, refuseHostedClaudeProfile, retainSessionCreator, sessionLaunchRunner, stampLaunchModel } from "./sessionLaunch";
 import {
   BUCKETS_VIEW_CONTRACT_ID,
   BUCKETS_VIEW_KEY,
@@ -194,7 +195,7 @@ const PATCH_ONLY_ACTIONS = new Set([
   "adoptSession", "patchConversation", "pinSession", "renameSession", "requestNavigate",
   "saveCurrentTabState", "selectPanelSession", "setActiveBucketFilter",
   "setActiveProjectFilter", "setCloudSessionMode", "setCloudSharedCheckout", "setConversationAgent",
-  "setConversationAgentDefinition", "setConversationModel", "setCurrentConversation", "setCurrentSession",
+  "setConversationAgentDefinition", "setConversationClaudeProfile", "setConversationModel", "setCurrentConversation", "setCurrentSession",
   "setIsolatedWorktreeMode", "setNavCollapsed", "setPagination", "setRecentProjects",
   "setSessionCharacter", "setSessionCharacters", "setSessionRest", "setViewingDismissedId",
   "snoozeSession", "stageCloseLeaf", "stageExpandLeaf", "stageFocusLeaf",
@@ -719,7 +720,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   passDecision: async (ctx, userId, [decisionId, to, note]: [string, PassTarget, string | undefined]) => refuseLoudly(await passCore(ctx, userId, decisionId, to, note)),
   // A person sends it up to the owner's manager, else the admins, with a required note.
   escalateDecision: async (ctx, userId, [decisionId, note]: [string, string]) => refuseLoudly(await escalateCore(ctx, userId, decisionId, note)),
-  snoozeDecision: async (ctx, userId, [decisionId, until]: [string, number | null]) => refuseLoudly(await snoozeCore(ctx, userId, decisionId, until)), // until null wakes it
+  snoozeDecision: async (ctx, userId, [decisionId, until, park]: [string, number | null, ParkWire | undefined]) => refuseLoudly(await snoozeCore(ctx, userId, decisionId, until, park)), // until null and no thing brings it back
   // A person takes a pass or an escalation back: the decision is routed as its session would route it now.
   unassignDecision: async (ctx, userId, [decisionId]: [string]) => refuseLoudly(await unassignCore(ctx, userId, decisionId)),
   // Who decides for which areas, from the map "Change areas" previewed; and Share out's previewed moves (decisionAreas.ts, decisionShareOut.ts).
@@ -747,10 +748,10 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // store paints first; a refusal throws, so the write rolls back whole and
   // the client's permanent-refusal path takes the paint back and says why.
   setSessionGoal: async (ctx, userId, [conversationId, objective, clientKey]: [string, string, string]) =>
-    performSetGoal(ctx as any, userId, conversationId, objective, true, clientKey),
-  pauseSessionGoal: async (ctx, userId, [conversationId]: [string]) => performGoalControl(ctx as any, userId, conversationId, "pause", true),
-  resumeSessionGoal: async (ctx, userId, [conversationId]: [string]) => performGoalControl(ctx as any, userId, conversationId, "resume", true),
-  clearSessionGoal: async (ctx, userId, [conversationId]: [string]) => performGoalControl(ctx as any, userId, conversationId, "clear", true),
+    performSetGoal(ctx as any, userId, conversationId, objective, clientKey),
+  pauseSessionGoal: async (ctx, userId, [conversationId]: [string]) => performGoalControl(ctx as any, userId, conversationId, "pause"),
+  resumeSessionGoal: async (ctx, userId, [conversationId]: [string]) => performGoalControl(ctx as any, userId, conversationId, "resume"),
+  clearSessionGoal: async (ctx, userId, [conversationId]: [string]) => performGoalControl(ctx as any, userId, conversationId, "clear"),
   reorderStack: async (ctx, userId, [stackId, decisionIds]: [string, string[]]) =>
     reorderStackCore(ctx, userId, stackId, decisionIds as Id<"session_decisions">[]),
   removeFromStack: async (ctx, userId, [stackId, decisionId]: [string, string]) => removeFromStackCore(ctx, userId, stackId, decisionId),
@@ -1195,7 +1196,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     });
   },
 
-  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: string; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string }; priority?: string; /** Ignored: a tab from before milestones went still sends them (pl-1199). */ priority_step?: string; plan?: string; fire_and_forget?: boolean; first_message_images?: string[] }]) => {
+  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; claude_profile?: string; private?: boolean; team?: boolean; team_visibility?: string; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string }; priority?: string; /** Ignored: a tab from before milestones went still sends them (pl-1199). */ priority_step?: string; plan?: string; fire_and_forget?: boolean; first_message_images?: string[] }]) => {
     // Fire and forget: this same create, out of sight, with the request as its first turn (spawn.ts).
     if (opts.fire_and_forget && !isHostedAgentType(opts.agent_type)) return await createFireAndForget(ctx, userId, opts, (rest) => SIDE_EFFECTS.createSession(ctx, userId, [rest]));
     // A hosted conversation (the simple lane's assistant) runs in this
@@ -1207,6 +1208,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     const onCastMachine = isHostedAgentType(opts.agent_type) && castMachinesEnabledFor(userId);
     if (onCastMachine) opts = { ...opts, agent_type: "pi", target_device_id: undefined, cloud_device_id: undefined };
     if (handThread && isHostedAgentType(opts.agent_type)) throw new Error("A thread can only be handed to an agent on a machine");
+    refuseHostedClaudeProfile(opts);
     if (isHostedAgentType(opts.agent_type)) {
       const started = await startHostedConversationFor(ctx as any, userId, {
         session_id: opts.session_id,
@@ -1287,6 +1289,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     // agent box (runner ≠ caller) or a foreign/laptop device id is refused
     // before any row exists.
     if (opts.cloud_device_id) await resolveCloudDevice(ctx, runnerUserId, opts.cloud_device_id);
+    // A Claude provider profile is refused here, before any row exists, or pins the create to its machine.
+    const profiled = await claudeProfileCreate(ctx, runnerUserId, fromConvexAgentType(agentType), opts);
+    opts = profiled.opts;
 
     const mappings = await ctx.db
       .query("directory_team_mappings")
@@ -1334,7 +1339,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       (opts.linked_object?.type === "plan" && opts.linked_object.id
         ? (opts.linked_object.id as Id<"plans">)
         : undefined);
-    const parentConversationId = await resolveWorkerParentConversation(ctx, userId, workerPlanId);
+    const parentConversationId = await resolveWorkerParentConversation(ctx, userId, workerPlanId, { task: linkedTask });
 
     // Born in the project its composer named (session-projects.md SP1). A
     // team project routes the session to its team when the folder names none;
@@ -1399,6 +1404,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       ...(runnerUserId !== userId ? { author_user_id: userId } : {}),
       team_id: resolvedTeamId,
       ...(projectId ? { project_id: projectId } : {}),
+      ...profiled.fields,
       agent_type: agentType,
       session_id: sessionId,
       project_path: resolvedProjectPath,
@@ -1460,18 +1466,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     await linkStartedSession(ctx, userId, conversationId, opts);
 
     const daemonType = fromConvexAgentType(agentType);
-    // Per-session model/effort (validated against the shared contract; "default"
-    // = omit). Stamped on the conversation so the badge is right from t=0 — the
-    // rollup confirms/corrects from the first turn's switch echo or model field.
-    const modelOpt = opts.model ? findModelOption(agentType, opts.model) : undefined;
-    const effortOk = opts.effort && AGENT_MODEL_CONFIG[modelAgentKey(agentType)]?.efforts.includes(opts.effort);
-    const requestedModel = modelOpt?.cliAlias ? modelOpt.key : undefined;
-    if (requestedModel || effortOk) {
-      await ctx.db.patch(conversationId, {
-        ...(requestedModel ? { model: daemonType === "claude" ? `claude-${requestedModel}` : requestedModel } : {}),
-        ...(effortOk ? { effort: opts.effort } : {}),
-      });
-    }
+    // Per-session model/effort, stamped on the row and passed to the start.
+    const launch = await stampLaunchModel(ctx, conversationId, agentType, opts);
     // A cloud session starts nowhere yet: the browser cannot SSH, so an online
     // local daemon prepares the host (wake, refresh the checkout, acquire a
     // worktree) and then places the row, and placement is what enqueues the
@@ -1535,8 +1531,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       // surfaces, e.g. mobile). target_picked false is the picker's untouched default, which the work queue does not
       // pin to; an older tab sends none, a pin as before.
       ...(opts.target_device_id ? { targetDeviceId: opts.target_device_id, ...(opts.target_picked === false ? { targetIsDefault: true } : {}) } : {}),
-      ...(requestedModel ? { model: requestedModel } : {}),
-      ...(effortOk ? { effort: opts.effort } : {}),
+      ...launch,
       ...(opts.stable_mode ? { stableMode: opts.stable_mode } : {}),
       ...(opts.stable_exclude?.length ? { stableExclude: opts.stable_exclude } : {}),
       ...(asDef.definition ? { definition: asDef.definition } : {}),
@@ -1711,6 +1706,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // agent box's settings row); the device row is the server home.
   setDeviceAppearance: async (ctx, userId, [deviceId, change, ownerUserId]: [string, DeviceAppearanceChange, string | undefined]) =>
     performSetDeviceAppearance(ctx as any, userId, deviceId, change, ownerUserId as Id<"users"> | undefined),
+  // Settings > Devices' per-profile name, icon and color: same shape, same owner rule.
+  setClaudeProfileLook: async (ctx, userId, [deviceId, profileId, change]: [string, string, { name?: string; icon?: string; color?: string }]) =>
+    performSetClaudeProfileLook(ctx as any, userId, deviceId, profileId, change),
 
   linkConversation: async (ctx, userId, [objectType, objectId, conversationId]: [string, string, string]) => {
     await linkConversationToObject(
@@ -1794,6 +1792,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   setShareLink: async (ctx, userId, [convId, token]: [string, string | null]) => {
     await writeShareLink(ctx, userId, convId, token ?? null);
   },
+  // A signed-in viewer trades a presented share token for a durable redemption.
+  redeemShareToken: async (ctx, userId, [token]: [string]) => redeemShareTokenFor(ctx, userId, token),
 
   // Guest suggestions on a shared session (guestSuggestions.ts), owner only.
   // The client already shows the switch flipped and the decided card gone.
@@ -1847,18 +1847,18 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   closePriority: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.close, { short_id: shortId }),
   snoozePriority: async (ctx, _userId, [shortId, until]: [string, number | null]) => ctx.runMutation!((api as any).priorities.snooze, { short_id: shortId, until }),
   archivePriority: async (ctx, _userId, [shortId, archived]: [string, boolean]) => ctx.runMutation!((api as any).priorities.archive, { short_id: shortId, archived }),
-  renamePriorityTitle: async (ctx, _userId, [shortId, title]: [string, string]) =>
-    ctx.runMutation!((api as any).priorities.renameTitle, { short_id: shortId, title }),
+  renamePriorityTitle: async (ctx, _userId, [shortId, title]: [string, string]) => ctx.runMutation!((api as any).priorities.renameTitle, { short_id: shortId, title }),
   markPriorityDone: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.markDone, { short_id: shortId }),
   // The undo of the person's own done (web lib/priorityWrites records it, on web and the phone): the state the press replaced comes back.
-  undoPriorityDone: async (ctx, _userId, [shortId, prior]: [string, Record<string, unknown>]) =>
-    ctx.runMutation!((api as any).priorities.undoDone, { short_id: shortId, prior }),
+  undoPriorityDone: async (ctx, _userId, [shortId, prior]: [string, Record<string, unknown>]) => ctx.runMutation!((api as any).priorities.undoDone, { short_id: shortId, prior }),
   mergePriority: async (ctx, _userId, [shortId, into]: [string, string]) => ctx.runMutation!((api as any).priorities.merge, { short_id: shortId, into }),
+  passPriority: async (ctx, _userId, [shortId, to]: [string, { id: string }]) => ctx.runMutation!((api as any).priorities.pass, { short_id: shortId, to: to.id }),
   // The second argument is the priority the web painted the session off; the mutation reads the session's own. The
   // fourth, a milestone key, is ignored: a running tab still sends it (pl-1199 follow-up: drop it once none does).
-  movePrioritySession: async (ctx, _userId, [session, _from, shortId]: [string, string, string, string | null]) =>
-    ctx.runMutation!((api as any).priorities.moveSession, { session, short_id: shortId }),
+  movePrioritySession: async (ctx, _userId, [session, _from, shortId]: [string, string, string, string | null]) => ctx.runMutation!((api as any).priorities.moveSession, { session, short_id: shortId }),
+  movePriorityTask: async (ctx, _userId, [task, _from, shortId]: [string, string, string]) => ctx.runMutation!((api as any).priorities.moveTask, { task, short_id: shortId }),
   prioritySessionNotThis: async (ctx, _userId, [session]: [string, string]) => ctx.runMutation!((api as any).priorities.sessionNotThis, { session }),
+  createPriority: async (ctx, _userId, [client_key, { from: _from, ...init }]: [string, { workspace: string; title: string; task?: string; from_call?: string; call_item?: string; from?: string }]) => ctx.runMutation!((api as any).priorities.create, { client_key, ...init }),
   // Must-deliver on the web (its outbox re-drives it until acknowledged): the client key stores it once.
   // Web sends [shortId, text, clientKey]; a tab from before pl-1199 sends a milestone key third and the client key fourth
   // (pl-1199 follow-up: drop the four-argument form once none does).
@@ -3293,13 +3293,13 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   },
   // Two arg shapes: the legacy [rootId] (old bundles and persisted outbox
   // entries, always a chat thread) and [kind, rootKey]. A comment key is
-  // `${conversation_id}:${anchor}`, so only its conversation half is an id.
+  // `${conversation_id}:${anchor}` and a decision's `decision:${id}`: the id is part of it.
   markThreadRead: async (ctx, _userId, args: [string] | [ThreadKind, string]) => {
     const [kind, rootKey] = args.length >= 2
       ? [args[0] as ThreadKind, String(args[1])]
       : ["chat" as ThreadKind, String(args[0])];
-    if (!["chat", "comment", "task", "page"].includes(kind)) return;
-    const idPart = kind === "comment" ? rootKey.split(":")[0] : rootKey;
+    if (!["chat", "comment", "task", "page", "decision"].includes(kind)) return;
+    const idPart = kind === "comment" ? rootKey.split(":")[0] : rootKey.replace(/^decision:/, "");
     if (!isServerId(idPart)) return;
     return await ctx.runMutation!(api.threads.markRead, { kind, root_key: rootKey });
   },
@@ -3307,8 +3307,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // deletes their thread_reads row). Same key rules as markThreadRead.
   dismissThread: async (ctx, _userId, args: [ThreadKind, string]) => {
     const [kind, rootKey] = [args[0] as ThreadKind, String(args[1])];
-    if (!["chat", "comment", "task", "page"].includes(kind)) return;
-    const idPart = kind === "comment" ? rootKey.split(":")[0] : rootKey;
+    if (!["chat", "comment", "task", "page", "decision"].includes(kind)) return;
+    const idPart = kind === "comment" ? rootKey.split(":")[0] : rootKey.replace(/^decision:/, "");
     if (!isServerId(idPart)) return;
     return await ctx.runMutation!(api.threads.dismiss, { kind, root_key: rootKey });
   },
@@ -3450,11 +3450,6 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // currentUser.pinned_agents).
   setPinnedAgents: async (ctx, _userId, [agents]: [string[]]) => {
     return await ctx.runMutation!(api.users.setPinnedAgents, { agents });
-  },
-  // The viewer's own settings on the users row (store actions paint
-  // currentUser first).
-  updateNotificationSettings: async (ctx, _userId, [patch]: [Record<string, any>]) => {
-    return await ctx.runMutation!(api.users.updateNotificationPreferences, patch as any);
   },
   // "Only my top priorities" (store setPriorityFocus paints currentUser.priority_focus first).
   setPriorityFocus: async (ctx, _userId, [workspace, top]: [string, number | null]) => {

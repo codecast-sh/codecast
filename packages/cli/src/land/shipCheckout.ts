@@ -21,6 +21,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { execFileAsync, spawn, type ChildProcess } from "../proc.js";
 import { SESSION_TRAILER_KEY, sessionTrailerValue } from "@codecast/shared/blame";
+import { notifySwept } from "./guardNotify.js";
 import { isCredentialFilePath, liveVendorToken, PRIVATE_KEY_RE } from "../secretPatterns.js";
 import type { SessionLinkIO } from "../sessionTrailer.js";
 import { git, gitTry } from "../wipSnapshot.js";
@@ -362,6 +363,8 @@ export interface RunOptions {
   /** The repository's lease (land/repoLease.ts), held from the first before-push deploy through the push, so a Merge
    *  station's deploy and merge, on any machine, never land between them; returns its release. */
   lease?: (log: Log) => Promise<() => Promise<void>>;
+  /** The CLI's authenticated call: with it, the roles [[ship.notify]] names hear about each landed commit on their paths. */
+  post?: (route: string, body: Record<string, unknown>) => Promise<any>;
 }
 
 /** What a deploy step's push did to its target, as the step reports it (packages/convex/deploy.sh writes it). */
@@ -503,7 +506,7 @@ export function errorsOutsideShip(output: string, unshipped: Set<string>): { our
   return { ours, theirs };
 }
 
-function globMatch(pattern: string, file: string): boolean {
+export function globMatch(pattern: string, file: string): boolean {
   const BunGlob = (globalThis as any).Bun?.Glob;
   if (BunGlob) return new BunGlob(pattern).match(file);
   const re = new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/?/g, "\u0000").replace(/\*/g, "[^/]*").replace(/\u0000/g, ".*").replace(/\?/g, "[^/]")}$`);
@@ -627,7 +630,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
       if (gaps.length) { out.import_gaps = gaps; return fail("check", `the shipped commits import files held back:\n${gaps.join("\n")}`); }
     }
 
-    if (spec.mode === "pr") return await shipAsPullRequest(root, plan, tip, upstream, out, log);
+    if (spec.mode === "pr") return await notifySwept({ root, plan, out: await shipAsPullRequest(root, plan, tip, upstream, out, log), from: upstreamSha, tip, upstream, post: opts.post, log });
 
     // 4. Level the checkout onto the tip: the check below reads these files.
     out.stage = "level";
@@ -679,6 +682,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
     // 7. Push; when upstream moved, replay onto it and level again.
     out.stage = "push";
     const [remote, branch] = [upstream.split("/")[0], upstream.split("/").slice(1).join("/")];
+    let landedFrom = upstreamSha;  // what this push lands is landedFrom..tip; a push moves the tracking ref, so not read after
     for (let attempt = 0; ; attempt++) {
       const pushed = await gitPush(root, remote, `${tip}:refs/heads/${branch}`);
       if (pushed.ok) break;
@@ -690,6 +694,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
       const again = await replayOnto(root, before, tip, upstream);
       if (!again.ok) return fail("push", `upstream moved and conflicts: ${again.reason}`);
       tip = again.tip;
+      landedFrom = now;
       const lv2 = await levelCheckout(root, tip, { rewritten: true });  // the checkout already sits on the shipped content
       if (!lv2.ok) return fail("level", `upstream moved; ${lv2.reason}`);
       log(`upstream moved; replayed onto ${now.slice(0, 9)}`);
@@ -701,6 +706,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
     log(`pushed ${tip.slice(0, 9)} to ${upstream}`);
     await leased?.();
     leased = null;
+    await notifySwept({ root, plan, out, from: landedFrom, tip, upstream, post: opts.post, log });
 
     // 8. The rest of the deploys.
     for (const step of steps.filter((s) => s.stage === "after_push")) {

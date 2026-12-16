@@ -168,6 +168,9 @@ describe("a change placed on another machine", () => {
     const change: FrozenChange = { source: "branch", base: "x", tip: "x", branch: "main", worktree: "no-room", paths: [], shared: [], held: [], pushed: true };
     const refuse: CastRun = async (args) => (args[1] === "acquire" ? { code: 1, out: "", err: "disk full\n" } : { code: 0, out: "", err: "" });
     await expect(preparePlacedChange(box, path.join(sandbox, "rd2"), change, refuse)).rejects.toThrow(/Could not make the worktree for the change: disk full/);
+    // An acquire that ran out of its wait (acquireWithin) fails the run with what it was doing (ct-112040).
+    const stuck: CastRun = async (args) => (args[1] === "acquire" ? { code: 1, out: "", err: "", stopped: { afterMs: 20 * 60_000, doing: "acquire: running setup install `bun install`" } } : { code: 0, out: "", err: "" });
+    await expect(preparePlacedChange(box, path.join(sandbox, "rd3"), change, stuck)).rejects.toThrow('cast ws acquire was still at "running setup install `bun install`" after 20 minutes');
   });
 
   test("a branch origin does not have, and a checkout not on this machine, fail with why", async () => {

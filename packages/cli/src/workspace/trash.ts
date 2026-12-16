@@ -70,9 +70,29 @@ function spawnDetached(file: string, args: string[], onMissing: () => void): voi
   // A missing binary fails after spawn returns, as an error event.
   child.on("error", (err) => {
     if (isMissing(err)) onMissing();
-    /* any other failure: the claim is taken again after SWEEP_RETRY_MS */
+    /* any other failure: a later sweep deletes it (a claim once SWEEP_RETRY_MS has passed) */
   });
   child.unref();
+}
+
+/** Delete `paths` whole in a detached rm at background IO priority (lowPriorityRemove). Without the priority tool
+ *  (Windows, a Linux with no util-linux) they go in this process instead: never let trash pile up. */
+function removeDetached(paths: readonly string[], run: SpawnDetached, platform: NodeJS.Platform): void {
+  if (!paths.length) return;
+  const removePlain = () => {
+    for (const p of paths) void fs.promises.rm(p, { recursive: true, force: true }).catch(() => {});
+  };
+  const [cmd, args] = lowPriorityRemove(paths, platform);
+  try {
+    run(cmd, args, removePlain);
+  } catch (err) {
+    if (isMissing(err)) removePlain();
+  }
+}
+
+/** Delete a trashed tree off this process's loop, detached and at background IO priority; the workspace trash sweep catches what this misses. */
+export function deleteInBackground(dir: string, run: SpawnDetached = spawnDetached, platform = process.platform): void {
+  removeDetached([dir], run, platform);
 }
 
 /**
@@ -98,39 +118,42 @@ export function sweepTrashDetached(dir: string, run: SpawnDetached = spawnDetach
     }
     claimed.push(claim);
   }
-  if (!claimed.length) return claimed;
-  // Without the priority tool (Windows, a Linux with no util-linux), delete in
-  // this process instead, as sweepTrashAtLowPriority does: never let trash pile up.
-  const removePlain = () => {
-    for (const claim of claimed) void fs.promises.rm(claim, { recursive: true, force: true }).catch(() => {});
-  };
-  const [cmd, args] = lowPriorityRemove(claimed);
-  try {
-    run(cmd, args, removePlain);
-  } catch (err) {
-    if (isMissing(err)) removePlain();
-  }
+  removeDetached(claimed, run, process.platform);
   return claimed;
 }
 
 type Run = (file: string, args: string[], opts: { timeout: number }) => Promise<unknown>;
 
+/**
+ * The command that deletes `dirs` at background IO priority, so a node_modules
+ * delete cannot starve the daemon's own writes: `ionice -c3` (idle class; `-t`
+ * runs rm even where the class cannot be set) on Linux, `taskpolicy -b` on
+ * macOS. Linux honours the class only under an IO scheduler that reads it (bfq,
+ * mq-deadline); `none`, common on NVMe, ignores it.
+ */
 export function lowPriorityRemove(dirs: readonly string[], platform = process.platform): [string, string[]] {
   return platform === "darwin"
     ? ["taskpolicy", ["-b", "rm", "-rf", "--", ...dirs]]
-    : ["ionice", ["-c", "2", "-n", "7", "nice", "-n", "19", "rm", "-rf", "--", ...dirs]];
+    : ["ionice", ["-c3", "-t", "rm", "-rf", "--", ...dirs]];
 }
 
-export async function sweepTrashAtLowPriority(dir: string, run: Run = (file, args, opts) => execFileAsync(file, args, opts)): Promise<{ swept: string[]; young: string[] }> {
-  const { due, young } = trashIn(dir);
-  if (!due.length) return { swept: [], young };
-  const [cmd, args] = lowPriorityRemove(due);
+const runFile: Run = (file, args, opts) => execFileAsync(file, args, opts);
+
+/** Delete `dirs` whole at background IO priority (lowPriorityRemove) and wait for it, or in this process when the priority tool is missing. */
+export async function removeAtLowPriority(dirs: readonly string[], run: Run = runFile, platform = process.platform): Promise<void> {
+  if (!dirs.length) return;
+  const [cmd, args] = lowPriorityRemove(dirs, platform);
   try {
     await run(cmd, args, { timeout: 60 * 60_000 });
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-      for (const full of due) await fs.promises.rm(full, { recursive: true, force: true }).catch(() => {});
-    }
+    if (!isMissing(err)) return; // a partial delete is retried by the next sweep
+    for (const full of dirs) await fs.promises.rm(full, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+/** Delete trash siblings in `dir` older than the grace period, at background IO priority, and wait for it. */
+export async function sweepTrashAtLowPriority(dir: string, run: Run = runFile, platform = process.platform): Promise<{ swept: string[]; young: string[] }> {
+  const { due, young } = trashIn(dir);
+  await removeAtLowPriority(due, run, platform);
   return { swept: due.filter((full) => !fs.existsSync(full)), young };
 }

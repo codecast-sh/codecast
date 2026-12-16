@@ -8,13 +8,12 @@
 import { RUN_OPTION, approvesCommandRun, clipRunOutput, commandLine, runResultText, type CommandRun } from "@codecast/shared/contracts/commandRun";
 import { decisionAnswerClientId, parseDecisionAnswer } from "@codecast/shared/contracts/decisionAnswers";
 import type { Doc, Id } from "../_generated/dataModel";
-import { consumePresence, presenceRefusal } from "./presence";
 import { isSessionOwner } from "../sessionOwners";
 
 type Ctx = { db: any };
 type Row = { _id: Id<"session_decisions">; conversation_id: Id<"conversations">; options: Array<{ label: string }>; run?: CommandRun };
 type Verdict = { status: string; answer_index?: number };
-type By = { kind: string; user_id?: Id<"users">; signed_in?: boolean; presence?: string };
+type By = { kind: string; user_id?: Id<"users">; signed_in?: boolean };
 /** Delivers the answer into the asking session, with the run's result after the tag. */
 export type DeliverRunAnswer = (detail: string) => Promise<void>;
 
@@ -29,19 +28,25 @@ async function mayRun(ctx: Ctx, conversation: Doc<"conversations"> | null, userI
 /**
  * Why `by` may not resolve this run decision, or null. Run executes a command
  * in the person's name, so it is the asking session's person's, signed in to
- * the app (never an api token, which the asking agent holds too), and it
- * takes Touch ID, since an agent may drive the person's signed-in browser.
- * Don't run and a dismissal stay one press. With no verdict the answer is
+ * the app (never an api token, which the asking agent holds too). A tab an
+ * agent drives holds the press on every surface that answers it
+ * (web hooks/useDecisionAnswer, lib/agentTabGuard). Every answer is one press. With no verdict the answer is
  * taken to run.
  */
 export async function commandRunRefusal(ctx: Ctx, row: Row, by: By, verdict?: Verdict): Promise<string | null> {
   if (!row.run || (verdict && !approves(row, verdict))) return null;
   if (by.kind !== "user" || !by.signed_in) return `${RUN_OPTION} runs a command in your name: press it on the web or the phone, where you are signed in`;
   if (!(await mayRun(ctx, await ctx.db.get(row.conversation_id), by.user_id))) return `Only the person whose session asked can press ${RUN_OPTION}`;
-  return await presenceRefusal(ctx, by.user_id!, "approve", String(row._id), by.presence);
+  return null;
 }
 
-/** What Touch ID confirms for pressing Run on `row`: the command itself, when the run still waits and `userId` may press it; else null. */
+/**
+ * What an older client's Touch ID confirmation for Run names: the command,
+ * when the run still waits and `userId` may press it; else null. Run takes no
+ * Touch ID now, but a phone or tab from before still asks for one before it
+ * answers, so the challenge opens and the answer ignores its grant. Removed
+ * once the phone update has gone out and old tabs have reloaded (ct-111135).
+ */
 export async function runPresenceLabel(ctx: Ctx, row: Row, userId: Id<"users">): Promise<string | null> {
   if (row.run?.state !== "waiting") return null;
   return (await mayRun(ctx, await ctx.db.get(row.conversation_id), userId)) ? commandLine(row.run.argv) : null;
@@ -64,7 +69,6 @@ export async function settleCommandRun(ctx: Ctx, row: Row, verdict: Verdict, by:
   }
   const conversation: Doc<"conversations"> | null = await ctx.db.get(row.conversation_id);
   if (by.kind !== "user" || !by.signed_in || !(await mayRun(ctx, conversation, by.user_id))) return false;
-  if (await consumePresence(ctx, by.user_id!, "approve", String(row._id), by.presence)) return false;
   const device_id = run.device_id ?? conversation?.owner_device_id;
   if (!conversation || !device_id) {
     const failed: CommandRun = { ...run, state: "failed", output: "No machine runs this session, so the command did not run.", at: now };
@@ -126,5 +130,5 @@ export async function clientRunAnswerRefusal(ctx: Ctx, content: string, clientId
   if (clientId === decisionAnswerClientId(answer.id)) return null;
   const id = ctx.db.normalizeId?.("session_decisions", answer.id);
   const row = id ? await ctx.db.get(id) : null;
-  return row?.run ? "This app is out of date: Run on this card needs the current version, which confirms with Touch ID and returns the command's output" : null;
+  return row?.run ? "This app is out of date: Run on this card needs the current version, which returns the command's output" : null;
 }

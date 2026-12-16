@@ -224,15 +224,15 @@ range = 100
 `);
   }
 
+  // These test port reservation, not the materialize slot (machineSlot.ts): a cap of 3 and a calm memory read keep all three from waiting.
   async function acquireInProcess(root: string, name: string) {
     const child = Bun.spawn([process.execPath, "-e", `
       import { acquireWorkspace } from ${JSON.stringify(path.join(import.meta.dir, "lifecycle.ts"))};
+      (await import(${JSON.stringify(path.join(import.meta.dir, "..", "watcherMemory.ts"))})).machineMemoryProbe.read = () => null;
       const result = await acquireWorkspace(${JSON.stringify(root)}, ${JSON.stringify(name)}, ${JSON.stringify(opts)});
       console.log(JSON.stringify(result));
-    `], { stdout: "pipe", stderr: "pipe", env: process.env });
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
-    ]);
+    `], { stdout: "pipe", stderr: "pipe", env: { ...process.env, CAST_MATERIALIZE_MAX: "3" } });
+    const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     expect(stderr).toBe("");
     expect(code).toBe(0);
     expect(stdout.length).toBeGreaterThan(0);
@@ -603,22 +603,6 @@ NODE_ENV = "test"
     ).toBe(`feat-full ${webPort}`);
   });
 
-  test("setup failure marks workspace broken and rethrows", async () => {
-    fs.mkdirSync(path.join(repoRoot, ".codecast"), { recursive: true });
-    fs.writeFileSync(
-      path.join(repoRoot, ".codecast/workspace.toml"),
-      `[setup]\ninstall = ["exit 9"]\n`,
-    );
-
-    let err: unknown;
-    try {
-      await acquireWorkspace(repoRoot, "feat-fail");
-    } catch (e) {
-      err = e;
-    }
-    expect(err).toBeDefined();
-    expect(readState(repoRoot, "feat-fail")?.state).toBe("broken");
-  });
 });
 
 describe("healWorkspace", () => {

@@ -53,15 +53,15 @@ import type { ShipDeployStep } from "../workspace/types.js";
 import { keepEnds } from "./keepEnds";
 import { readFrozenChange } from "./flowChangeFile";
 import { handedWords, mergeOffRole } from "@codecast/shared/contracts/mergeOff";
-import { LEASE_LINE_MS, LeaseLineWait, holdRepoLease, leaseAccessRefused, leaseHolder, leaseRouteMissing, type RepoLease } from "../land/repoLease.js";
-import { acquiredTree, holdExit, landedAs, mainCheckout, noteLanded, treeOwnsExit, noteRestoring, stopSteps, sweepScratchTrees, takeMergeLock, trackStep, treeWithRetries, type ScratchTree } from "./mergeScratch";
+import { LEASE_LINE_MS, LeaseLineWait, holdRepoLease, keepPlaceIn, leaseAccessRefused, leaseHolder, leaseRouteMissing, takeKeptPlace, type RepoLease } from "../land/repoLease.js";
+import { acquiredTree, holdExit, landedAs, mainCheckout, noteLanded, treeOwnsExit, noteRestoring, stopSteps, sweepScratchTrees, takeMergeLock, trackStep, treeWithRetries, type ScratchTree, watchStationSteps, type StepTiming } from "./mergeScratch";
 import { chainBetween, recordRebase, verifyRebaseChain, type RebaseLink, type RegeneratedRebase } from "./rebaseRecord";
 import { pushDefaultBranch } from "./landPush";
 import { GENERATED_FILE, generatorsFor, readGenerators, writtenBy, type Generator } from "./generatedFiles";
 
 export type MergeStationResult = { code: 0 | 1 | 2 | 3 | 4 | 5; line: string };
 
-export type MergeStationArgs = {
+export type MergeStationArgs = StepTiming & {
   /** The run's checkout: the repository the scratch tree is made from. */
   cwd: string;
   /** The pull request that merges; null lands `head` straight onto `into` with no pull request. */
@@ -121,11 +121,15 @@ function readJson(file: string): any {
  *  on an uncaught error, which would brief the change's session to resolve a conflict that is not there. */
 export async function runMergeStation(args: MergeStationArgs): Promise<MergeStationResult> {
   noteLanded(null);
+  const afterLease: Array<() => Promise<void>> = [];
   try {
-    return await mergeStation(args);
+    return await mergeStation(args, afterLease);
   } catch (err) {
     const first = (err instanceof Error ? `${err.name}: ${err.message}` : String(err)).split("\n")[0];
     return { code: 2, line: `station crashed: ${first}` };
+  } finally {
+    // What a landing leaves for later (the guarded-path notices) runs once the station let the repository lease go.
+    for (const run of afterLease) await run().catch(() => {});
   }
 }
 
@@ -148,7 +152,7 @@ function mainSteps(exec: Exec, at: string, onto: string): { steps: ShipDeploySte
   }
 }
 
-async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult> {
+async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Promise<void>>): Promise<MergeStationResult> {
   const exec = args.exec ?? defaultExec;
   const log = args.log ?? (() => {});
   const { pr, branch, into, runDir } = args;
@@ -188,10 +192,8 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
   // station granted the lease late in the middle of its deploy. The graph runs it again with the place this one kept.
   // The change flow's Merge timeout is this budget plus the hour the merge itself had.
   const tokenFile = path.join(runDir, LINE_TOKEN_FILE);
-  let kept = "";
-  try { kept = fs.readFileSync(tokenFile, "utf-8").trim(); } catch { /* no place kept: a first visit */ }
-  fs.rmSync(tokenFile, { force: true });
-  const stopping = new AbortController();
+  const kept = takeKeptPlace(tokenFile);
+  const stopping = new AbortController(), stepWatch = watchStationSteps(runDir);
   let holding: Promise<RepoLease> | null = null;
   const offSignals = stopOnSignal(args, stopping, async () => { await holding?.then((l) => l.release(), () => {}); });
   let lease: RepoLease = { assertHeld: async () => true, retake: async () => true, release: async () => {} };
@@ -202,12 +204,12 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
   let unleased: string | null = null;
   if (!args.repository) unleased = "no GitHub repository is named for this checkout's origin";
   else {
-    holding = holdRepoLease(args.post, { repository: args.repository, holder: leaseHolder(`${pr === null ? `the landing of ${short(head)}` : `the merge of PR #${pr}`} (run ${args.runId})`), runId: args.runId, log, signal: stopping.signal, waitMs: args.leaseLineMs ?? LEASE_LINE_MS, keepPlace: true, ...(kept ? { token: kept } : {}) });
+    holding = holdRepoLease(args.post, { repository: args.repository, holder: leaseHolder(`${pr === null ? `the landing of ${short(head)}` : `the merge of PR #${pr}`} (run ${args.runId})`), runId: args.runId, log, signal: stopping.signal, waitMs: args.leaseLineMs ?? LEASE_LINE_MS, keepPlace: true, ...(kept ? { token: kept } : {}), progress: stepWatch.progress, onStalled: stepWatch.onStalled, onLost: stepWatch.onLost, ...(args.stallMs ? { stallMs: args.stallMs } : {}), ...(args.renewMs ? { renewMs: args.renewMs } : {}) });
     try { lease = await holding; }
     catch (err) {
       if (err instanceof LeaseLineWait) {
         offSignals();
-        fs.writeFileSync(tokenFile, err.token);
+        keepPlaceIn(tokenFile, err);
         return { code: 4, line: `${err.message}; nothing was done, and the run asks again in the same place` };
       }
       if (!leaseAccessRefused(err, args.repository) && !leaseRouteMissing(err)) {
@@ -226,7 +228,7 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
   const deployed = new Map<string, { step: ShipDeployStep; tip: string }>();
   let tree: ScratchTree | null = null;
   const leaseHeld = () => lease.assertHeld();
-  const lostLease = (before: string) => `the lease on ${args.repository}'s deploys was lost before ${before}`;
+  const lostLease = (before: string, during = false) => stepWatch.lostLine(args.repository, before, during);
   try {
     if (!args.scratch) await sweepScratchTrees(repo);
     const made = await treeWithRetries(() => (args.scratch ?? acquiredTree)(repo, already ?? head), "to rebase in", log, args.wait);
@@ -251,7 +253,7 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
       const outcomes: Outcome[] = [];
       for (const step of steps) {
         log(`${step.name} from ${into} at ${short(fresh)}: ${step.run}`);
-        const r = await runStep(step.run, at, log, { CAST_SHIP_BASE: from, CAST_SHIP_TIP: fresh }, trackStep);
+        const r = await stepWatch.run(step.name, (env, onChild) => runStep(step.run, at, log, { CAST_SHIP_BASE: from, CAST_SHIP_TIP: fresh, ...env }, onChild));
         outcomes.push({ step, ok: r.code === 0, sha: fresh, ...(r.code ? { output: r.output } : {}) });
       }
       return { sha: fresh, outcomes };
@@ -290,17 +292,28 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
       if (steps.length && unleased) return refuse(`merged as ${short(already)}, but ${needsLease(steps)}`);
       if (steps.length) {
         const sent = await sendFromMain(steps, already);
-        return await recordLanded(args, url, already, sent.outcomes);
+        return await recordLanded(args, afterLease, url, already, sent.outcomes, { from: `${already}^` });
       }
-      return await recordLanded(args, url, already, []);
+      return await recordLanded(args, afterLease, url, already, [], { from: `${already}^` });
     }
 
     let tip = head;
     let pushedDirect = "";
+    let landedOnto = "";
     rounds: for (let round = 1; ; round++) {
       if (round > ROUNDS) return await fail(2, `${into} kept moving under the before-merge steps for ${ROUNDS} rounds`);
       const onto = latest();
       if (!onto) return await fail(2, `git fetch origin ${into} failed`);
+      // A before-merge step of an earlier round may have rewritten tracked files it never commits (a deploy's
+      // codegen): the change is its committed tip, and this tree is the station's own, so they are put back before
+      // the rebase, which refuses a tree with unstaged changes.
+      if (round > 1) {
+        const left = lines(git(at, "diff", "--name-only", "HEAD").stdout);
+        if (left.length) {
+          log(`put back what the last round's steps left changed (${left.slice(0, 5).join(", ")}${left.length > 5 ? ", …" : ""}) before going onto ${into} again`);
+          git(at, "reset", "-q", "--hard", "HEAD");
+        }
+      }
       const generated = readGenerators(exec, at, onto);
       if (generated.error) log(`${generated.error}: a conflict in generated files goes to the change's session`);
       const rebased = rebaseOnto(exec, at, repo, onto, generated.generators);
@@ -395,7 +408,8 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
         if (!(await leaseHeld())) return await fail(2, lostLease(step.name));
         if (latest() !== onto) { log(`${into} moved before ${step.name}; onto it again`); continue rounds; }
         log(`before the merge, ${step.name}: ${step.run}`);
-        const r = await runStep(step.run, at, log, { CAST_SHIP_BASE: onto, CAST_SHIP_TIP: tip }, trackStep);
+        const r = await stepWatch.run(step.name, (env, onChild) => runStep(step.run, at, log, { CAST_SHIP_BASE: onto, CAST_SHIP_TIP: tip, ...env }, onChild));
+        if (stepWatch.stalled() || stepWatch.cut()) return await fail(2, lostLease(step.name, true));
         if (r.code !== 0) {
           if (latest() !== onto) { log(`${into} moved while ${step.name} ran (${tail(r.output)}); onto it again`); continue rounds; }
           return await fail(2, `before-merge step ${step.name} failed (exit ${r.code}): ${tail(r.output) || "no output"}`);
@@ -421,6 +435,7 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
           return await fail(2, `git push origin ${short(tip)}:${into} failed: ${said}`);
         }
         pushedDirect = tip;
+        landedOnto = onto;
       }
       break;
     }
@@ -447,7 +462,7 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
       for (const o of sent.outcomes) if (!o.ok) log(`merged, but ${o.step.name} failed again from ${short(o.sha)}: production runs it at ${short(again[0].tip)} (${tail(o.output ?? "")})`);
       outcomes.push(...sent.outcomes);
     }
-    return await recordLanded(args, landedUrl, landed.sha, outcomes);
+    return await recordLanded(args, afterLease, landedUrl, landed.sha, outcomes, { from: pr === null ? landedOnto : `${landed.sha}^` });
   } finally {
     await lease.release();
     offSignals();
@@ -694,8 +709,10 @@ async function recordDeploys(args: MergeStationArgs, url: string, steps: Outcome
 
 /** Record the merge as `cast line merge` does, and the deploys that went with it. A landing with no pull request is
  *  cleared by its graph, which the server cannot see (clearDirect), so it records where the change landed as observed:
- *  as a merge it would be refused for want of a role, a stamp or a person's Ship. */
-async function recordLanded(args: MergeStationArgs, url: string, sha: string, steps: Outcome[]): Promise<MergeStationResult> {
+ *  as a merge it would be refused for want of a role, a stamp or a person's Ship. `landed.from..sha` is what this
+ *  landing put on the default branch; the roles guarding its paths hear about it once the lease is released
+ *  (afterLease), read from the checkout the change came from, since the station's own tree is gone by then. */
+async function recordLanded(args: MergeStationArgs, afterLease: Array<() => Promise<void>>, url: string, sha: string, steps: Outcome[], landed: { from: string }): Promise<MergeStationResult> {
   const log = args.log ?? (() => {});
   try {
     await args.post("/cli/line/merge/record", { run_id: args.runId, sha, branch: args.branch, into: args.into, pr_url: url, ...(args.pr === null ? { observed: true } : {}) });
@@ -703,6 +720,8 @@ async function recordLanded(args: MergeStationArgs, url: string, sha: string, st
     log(`merged, but the merge could not be recorded on the run: ${message(err)}`);
   }
   await recordDeploys(args, url, steps, log);
+  afterLease.push(async () => (await import("../land/guardNotify.js")).notifyLanded({ from: landed.from, at: mainCheckout(args.cwd), sha, change: readFrozenChange(args.runDir), exec: args.exec ?? defaultExec,
+    post: args.post, log, repository: args.repository ?? null, runId: args.runId, into: args.into }));
   // The checkout the change came from moves onto what landed now, its copies of the change replaced by it.
   const { levelAfterLand } = await import("../land/levelSweep.js");
   const levelled = await levelAfterLand(mainCheckout(args.cwd), readFrozenChange(args.runDir), sha).catch((err) => `the checkout was not levelled: ${message(err)}`);

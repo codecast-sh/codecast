@@ -1,6 +1,29 @@
 // How words reach a session fed from a call (transcripts.deliverRoutes): the
 // pacing rule, pure, with the clocks it reads.
 import { addressesAgent, callParticipantKind } from "@codecast/shared/contracts";
+import type { Id } from "../_generated/dataModel";
+
+/** A transcript's route as delivery reads it (schema transcripts.routes). */
+export type Route = {
+  kind: "session" | "doc" | "slack";
+  target: string;
+  mode: "live" | "after";
+  sent_seq: number;
+  added_by?: Id<"users">;
+  face?: boolean;
+  hold_until?: number;
+  briefed_chunks?: number;
+  context_at?: number;
+  frames_at?: number;
+  role?: "scribe";
+};
+
+/** The pending-message client_id of one chunk to one session: the same words
+ *  (and screen events) to the same route carry the same id, so a repeat is
+ *  deduped at insert. */
+export function deliveryClientId(transcriptId: string, target: string, maxSeq: number, framesAt?: number): string {
+  return `${transcriptId}:${target}:${maxSeq}${framesAt === undefined ? "" : `:f${framesAt}`}`;
+}
 
 // Why deliverRoutes is running (its DELIVER_REASON validator).
 export type DeliverReason = "flush" | "settle" | "hold_expired" | "route_added";

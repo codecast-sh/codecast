@@ -41,7 +41,7 @@ export type FollowCall = {
   items: FollowItem[];
   sweepDocs: any[];
   counts: Record<FollowStage, number>;
-  /** The people on the call whose priorities pass has not read it yet. */
+  /** The people on the call whose priorities it has not reached yet (stillAllocating). */
   allocating: string[];
 };
 
@@ -137,21 +137,16 @@ export function tookUp(p: CallPriorityRow, callId: string, item: Pick<FollowItem
   return citedFrom(p, callId).some((cited) => (item.raw ? itemKey(cited) === itemKey(item.raw) : !!item.task && !!taskForItem(cited, [item.task])));
 }
 
-/** When a call's summary landed: what a person's priorities pass must read past before the call is on their list. */
-export const summaryLanded = (call: any): number | null => (call.summary_status === "done" ? call.summary_at ?? call.ended_at ?? null : null);
+/** Which people each call is still on its way to, by call id: each one's user id and until when (priorities.callsWaiting). */
+export type CallsWaiting = Record<string, Record<string, number>>;
 
 /**
- * Whether a person's list is still taking in the call: its summary is still
- * being written, or it landed past how far their pass has read (`readTo`, by
- * user id; nobody absent from it has a pass here). A summary with nothing in
- * it gives the pass nothing to read.
+ * Whether a person's list is still taking in the call at `now`: the server
+ * said it is on its way to them (summary being written, their listener run
+ * not settled, or their pass not read past it), and its clock has not run out.
  */
-export function stillAllocating(call: any, userId: string, readTo: Record<string, number>): boolean {
-  const cursor = readTo[userId];
-  if (cursor === undefined) return false;
-  if (call.summary_status === "pending") return true;
-  const landed = summaryLanded(call);
-  return landed !== null && landed > cursor && !!(call.summary?.trim() || call.action_items?.length);
+export function stillAllocating(call: any, userId: string, waiting: CallsWaiting, now: number): boolean {
+  return (waiting[String(call._id)]?.[userId] ?? 0) > now;
 }
 
 /** One ask's standing (FollowStanding). */
@@ -163,7 +158,7 @@ export function standingOf(item: Pick<FollowItem, "priorities" | "task" | "asked
   return { owner: priority?.owner ?? item.task?.assignee_info?.name ?? item.askedOf, priority, others };
 }
 
-/** Why a priority holds no rank, by statusOf: an active one with no rank is snoozed (sleeping); one whose critical path finished is done (the server marks it). */
+/** Why a priority holds no rank, by statusOf: an active one with no rank is snoozed (sleeping); one whose work stopped is done (the server marks it). */
 const STATUS_WORDS: Record<string, string> = { completed: "done", quiet: "idle", set_aside: "stashed", active: "sleeping" };
 const statusWord = (p: CallPriorityRow) => {
   const s = statusOf(p) ?? p.status;
@@ -206,7 +201,8 @@ export function buildFollowThrough(
   decisions: any[],
   docs: any[],
   priorities: CallPriorityRow[] = [],
-  readTo: Record<string, number> = {},
+  waiting: CallsWaiting = {},
+  now = 0,
 ): FollowCall[] {
   const live = priorities.filter((p) => p.status !== "merged");
   const tasksByCall = new Map<string, any[]>();
@@ -253,7 +249,7 @@ export function buildFollowThrough(
     const counts = Object.fromEntries([...FOLLOW_STAGES, "dropped"].map((s) => [s, 0])) as Record<FollowStage, number>;
     for (const it of items) counts[it.stage]++;
     const num = Number(/^cl-(\d+)$/.exec(call.short_id ?? "")?.[1]);
-    const allocating = (call.participants ?? []).filter((p: any) => p?.id && stillAllocating(call, String(p.id), readTo)).map((p: any) => String(p.name ?? ""));
+    const allocating = (call.participants ?? []).filter((p: any) => p?.id && stillAllocating(call, String(p.id), waiting, now)).map((p: any) => String(p.name ?? ""));
     return { call, items: rankedFirst(items), sweepDocs: Number.isFinite(num) ? docsByCall.get(num) ?? [] : [], counts, allocating };
   });
 }

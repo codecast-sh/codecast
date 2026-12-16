@@ -1,4 +1,5 @@
 import { resourceOffloadStubs, cancelResourceBatch, requeueMigrationBatch } from "./resourceOffloadActions";
+import { UNPARKED, type ParkFields } from "@codecast/shared/contracts/decisionPark";
 import { setFocusTop, type PriorityFocus } from "@codecast/shared/contracts/priorityFocus";
 import { movedQueueOrder, queueOrder, renumberQueue } from "../lib/workQueue";
 import { planSyncChange } from "@codecast/shared/team/syncPlan";
@@ -110,7 +111,7 @@ import {
   placeProjectableRow,
   rowArmedHomes,
   rowVerifiedWake,
-  rowPinPredatesTurn,
+  rowPinStale,
   type QueueRow,
 } from "@codecast/shared/contracts/inboxPlacement";
 import { agentStatusAt, liveFactsOf } from "../lib/liveness";
@@ -323,9 +324,10 @@ function newProjectFor(s: { drafts: Record<string, any>; pendingMessages: Record
   return { title: promptTitle(text) || "New project", client_key: newProjectKeyOf(stubId), ...(description ? { description } : {}), ...(team ? { team_id: team } : {}) };
 }
 
+// The title the server stores at create (convex lib/provisionalTitle), so the
+// stub and the row that supersedes it carry one name.
 function stubTitle(agentType: string, firstMessage?: string): string {
-  if (!isHostedAgentType(agentType)) return "New session";
-  return promptTitle(firstMessage) || "New conversation";
+  return promptTitle(firstMessage) || (isHostedAgentType(agentType) ? "New conversation" : "New session");
 }
 import { defaultAgentType } from "../lib/defaultAgent";
 import { retryHostedStart } from "../lib/startHostedConversation";
@@ -336,7 +338,7 @@ import { keepsArrangementToItself, withoutSharedArrangement } from "./agentTabAr
 import { healTabPaths, isNonTabRoute, shellTabPath } from "../lib/tabRoutes";
 import { tabSafePath, tabSafeTitle } from "../lib/tabSafePath";
 import {
-  countLeaves, followSessionPane,
+  countLeaves, followSessionPane, openInFocusedSessionPane, rekeyTabSession, returnStubPanes,
   findLeaf as findStageLeaf,
   insertLeaf as insertStageLeaf,
   seedLeafId as stageSeedLeafId,
@@ -369,7 +371,8 @@ import type { AgentChainSpec, AgentDefinitionSpec } from "@codecast/shared/contr
 import type { PendingComment } from "../lib/quoteFormat";
 import { isRecordedQuote, mirrorQuoteBatch, type QuoteDraftWire } from "../lib/quoteDraftWire";
 import type { Comment as CommentRow } from "../lib/commentThread";
-import { pushInboxViewHistory, isApplyingViewHistory, sameInboxView, type InboxViewSnapshot } from "../lib/inboxViewHistory";
+import { pushInboxViewHistory, sameInboxView, type InboxViewSnapshot } from "../lib/inboxViewHistory";
+import { recordVisitInDraft, type RecentVisit } from "./recentVisitsList";
 import { sessionFocusKind, type SessionFocusKind } from "../lib/inboxRouting";
 // Team chat lives in its own slice: four delta-synced collections plus the
 // optimistic writers over them. Spread into the config below, and its state
@@ -398,6 +401,10 @@ import { createLiveArtifactsSlice, type LiveArtifactsSliceActions } from "./live
 import { createMeetingBotsSlice, type MeetingBotsSliceActions } from "./meetingBotsSlice";
 import { createHuddleSlice, type HuddleClientUI, type HuddleSliceActions } from "./huddleSlice";
 import { createSessionOwnersSlice, type SessionOwnersSliceActions } from "./sessionOwnersSlice";
+import { putBackCreatedProfile } from "../lib/launchProfileRefusal";
+import { launchClaudeProfilePick, launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
+import { createClaudeProfileSlice, type ClaudeProfileSliceActions } from "./claudeProfileSlice";
+import { createShareLinkSlice, type ShareLinkSliceActions } from "./shareLinkSlice";
 import { createAgentConnectionsSlice, type AgentConnectionsSliceActions } from "./agentConnectionsSlice";
 import { createComposeSlice, composeDraftContent, type ComposeInstance, type ComposeSliceState, type SessionStart } from "./composeSlice";
 // Re-exported so chat surfaces import their selectors from the store, like every
@@ -713,6 +720,8 @@ export type InboxSession = ToolBlockerRow & {
   stable_mode?: string;
   /** Blank session: the agent definition it launches as (compose "as" pill). */
   agent_definition?: string;
+  /** A Claude provider profile id and the id of its model (store/claudeProfileSlice). */
+  claude_profile?: string; claude_profile_model?: string;
   stable_exclude?: string[];
   message_count: number;
   idle_summary?: string;
@@ -954,9 +963,8 @@ export type InboxSession = ToolBlockerRow & {
   // placeProjectableRow (rowParkedWakeLive). Absent reads as "none".
   parked_wake_kind?: string | null;
   waiting_on?: WaitingOn | null; // What the dormant pin waits on (`cast state --on`, contracts/waitingOn).
-  // When the latest turn of any origin opened (conversations.last_turn_at). A
-  // pin older than it parks nothing (rowPinPredatesTurn).
-  last_turn_at?: number | null;
+  last_turn_at?: number | null; // When the latest turn opened: a pin older than it parks nothing unless carried (rowPinStale).
+  last_turn_origin?: "person" | "machine" | null; // Who opened the latest turn: a machine's keeps the pin unless its verdict asks (rowPinCarried).
   // That rule's fallback with no last_turn_at, answered by the server
   // (pinPredatesUserMessage): a bit, not the churning timestamp.
   pin_predates_user_message?: boolean | null;
@@ -1635,7 +1643,6 @@ export type SessionDecisionItem = {
   /** Whether it sits in the viewer's own queue (convex decisionRowsForViewer). A row the team's line decisions
    *  brought in that is not the viewer's says false; the queue surfaces read inViewerQueue. */
   in_queue?: boolean;
-  snoozed_until?: number | null; // when the viewer's snooze ends (convex decisionSnooze): out of their queue until then
   /** The workspace the team's line decisions read it from (sessionDecisions.listOpenForLines); that feed prunes by it. */
   line_workspace?: string;
   /** A line decision's problem: the worst finding's severity, 1 to 10, when a judge scored one. */
@@ -1656,7 +1663,7 @@ export type SessionDecisionItem = {
   // Who asked, as a snapshot (see schema); the live session row wins at render.
   session_title?: string;
   project_path?: string;
-} & DecisionRowStamps;
+} & DecisionRowStamps & ParkFields; // and the viewer's park (convex decisionSnooze, shared decisionPark)
 
 // What the stack page hands setStackPolicy: the mutation's own argument names.
 export type StackPolicyPatch = {
@@ -1972,7 +1979,7 @@ export type DocDetail = DocItem & {
 
 import type { KeyBindingOverride } from "@codecast/shared/contracts/keyBindings";
 export type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, ClientLayouts, ClientDismissed, ClientTips } from "./clientPrefsTypes";
-import type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, DecisionViewPrefs, DecisionRowStamps, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, ClientLayouts, ClientDismissed, ClientTips } from "./clientPrefsTypes";
+import type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, DecisionViewPrefs, DecisionRowStamps, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, ClientLayouts, ClientDismissed, ClientTips, LocaleClientUI } from "./clientPrefsTypes";
 import { watchRailFilter } from "./railFilterPersist";
 import { arrangeOfMode, arrangeRows, groupsOfModes, modeOfArrange, nextInboxGroup, resolveInboxArrange, resolveInboxOldestFirst, storedInboxArrange, resolveInboxViewMode, type InboxArrange } from "./inboxArrange";
 import { showsModern } from "../lib/modernStyle";
@@ -1980,7 +1987,7 @@ import { showsModern } from "../lib/modernStyle";
 /** What the header slide-over shows (components/anchor/AnchorPanel). */
 export type AnchorPanelTarget = { kind: "anchor"; id: string } | { kind: "session"; id: string };
 
-export type ClientUI = HuddleClientUI & import("../lib/sessionStarts").StartsClientUI & {
+export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionStarts").StartsClientUI & {
   theme?: "light" | "dark";
   // Sessions whose canvas is on (lib/sessionCanvas): conversation id → the
   // page the person pinned, null for "the latest page". Absent is off.
@@ -2026,6 +2033,7 @@ export type ClientUI = HuddleClientUI & import("../lib/sessionStarts").StartsCli
   // otherwise, so it outlives the route — and the reload. Unstamped: the
   // sidebar's shape is a per-device layout preference like the rest.
   nav_sections?: Record<string, boolean>;
+  layout_order?: string[]; // the rail's saved layouts as dragged, by client key or id; unlisted ones go last (lib/workbenchSwitch.ts)
   /** Teammates' shared mods this person runs (lib/mods/host): mod ids. Their own mods run by their own switch. */
   mods_installed?: string[];
   zen_mode?: boolean;
@@ -2580,7 +2588,7 @@ function passDecisionDraft(draft: Draft, decisionId: string, to: { kind: "user" 
   const me = String(draft.currentUser?._id ?? "");
   row.passed_to = { by: me, id: to.id, kind: to.kind, ...(said ? { note: said } : {}) };
   row.escalated = null;
-  row.snoozed_until = null; // a snooze sits on the viewer's queue row, which the pass replaces
+  Object.assign(row, UNPARKED); // a park sits on the viewer's queue row, which the pass replaces
   // Given to a person, it leaves every other queue and enters theirs.
   if (to.kind === "user") row.in_queue = to.id === me;
   row.holder = { kind: to.kind, id: to.id };
@@ -2908,6 +2916,10 @@ export function filterInboxScope(
   return value;
 }
 
+// In scope on its own facts; a row in only because it is open never claims Needs You.
+const inScopeUnfocused = (s: InboxSession, scope: "mine" | "team", meId: string | null | undefined, teamInboxIds: ReadonlySet<string>) =>
+  scope === "team" && teamInboxIds.size > 0 ? teamInboxIds.has(s._id) || !isConvexId(s._id) : !isForeignRow(s, meId);
+
 function computeInboxScope(
   sessions: Record<string, InboxSession>,
   scope: "mine" | "team",
@@ -2924,7 +2936,7 @@ function computeInboxScope(
       // A child its session owns rides that card (ownedChildrenOf), never a
       // card of its own, while that card is on the board to carry it.
       if (id !== focusedId && ownedIds.has(id) && (teamInboxIds.has(String(s.owner_session_id)) || String(s.owner_session_id) === focusedId)) continue;
-      if (teamInboxIds.has(id) || id === focusedId || !isConvexId(id)) out[id] = s;
+      if (id === focusedId || inScopeUnfocused(s, scope, meId, teamInboxIds)) out[id] = s;
     }
     return out;
   }
@@ -2933,14 +2945,14 @@ function computeInboxScope(
   for (const id in sessions) {
     if (!Object.hasOwn(sessions, id)) continue;
     const s = sessions[id];
-    if (s._id !== focusedId && isForeignRow(s, meId)) { anyForeign = true; break; }
+    if (s._id !== focusedId && !inScopeUnfocused(s, "mine", meId, teamInboxIds)) { anyForeign = true; break; }
   }
   if (!anyForeign) return sessions; // referentially stable when nothing to drop
   const out: Record<string, InboxSession> = {};
   for (const id in sessions) {
     if (!Object.hasOwn(sessions, id)) continue;
     const s = sessions[id];
-    if (id === focusedId || !isForeignRow(s, meId)) out[id] = s;
+    if (id === focusedId || inScopeUnfocused(s, "mine", meId, teamInboxIds)) out[id] = s;
   }
   return out;
 }
@@ -3457,7 +3469,7 @@ export function isSessionEffectivelyIdle(session: InboxSession): boolean {
 // attention. No pinned exemption: placement of pinned rows is the caller's
 // concern (they never leave the Pinned group).
 export function isSessionHardBlocked(
-  session: AgentStatusFacts & Pick<InboxSession, "_id" | "message_count" | "awaiting_input" | "is_unresponsive" | "pending_api_error" | "inbox_killed_at" | "thread_state_status" | "thread_state_at" | "last_turn_at" | "pin_predates_user_message" | "parked_wake_kind" | "producing_until" | "armed_trigger_kind" | "loop_state" | "agent_type" | "last_user_message" | "last_turn_allows_park">,
+  session: AgentStatusFacts & Pick<InboxSession, "_id" | "message_count" | "awaiting_input" | "is_unresponsive" | "pending_api_error" | "inbox_killed_at" | "thread_state_status" | "thread_state_at" | "last_turn_at" | "last_turn_origin" | "settle_verdict" | "pin_predates_user_message" | "parked_wake_kind" | "producing_until" | "armed_trigger_kind" | "loop_state" | "agent_type" | "last_user_message" | "last_turn_allows_park">,
   sessionsWithQueuedMessages?: Set<string>,
   now = Date.now(),
 ): boolean {
@@ -3483,7 +3495,7 @@ export function isSessionHardBlocked(
       open_tasks_at: session.open_tasks_at ?? null,
       last_heartbeat: session.last_heartbeat ?? null,
     }, now),
-    pinPredatesTurn: rowPinPredatesTurn(session),
+    pinPredatesTurn: rowPinStale(session),
     ...rowArmedHomes({
       armed_trigger_kind: session.armed_trigger_kind ?? null,
       loop_state: session.loop_state ?? null,
@@ -3725,8 +3737,8 @@ export function sessionStructuralSig(s: InboxSession): string {
     // settled idle. Bits, not the stamps: each flips at most once per turn,
     // never on heartbeats. The fresh bit flips when last_turn_at first lands.
     s.parked_wake_kind || "",
-    rowPinPredatesTurn(s) ? 1 : 0,
-    s.last_turn_at != null && !rowPinPredatesTurn(s) ? 1 : 0,
+    rowPinStale(s) ? 1 : 0,
+    s.last_turn_at != null && !rowPinStale(s) ? 1 : 0,
     // The PR chip on the card: its state is what the reader acts on, so a
     // change of state must wake the card. The rest of pr_status cannot change
     // without it (a new PR carries a new number and a new state).
@@ -3738,7 +3750,7 @@ export function sessionStructuralSig(s: InboxSession): string {
     s.git_remote_url || "",
     s.git_branch || "",
     s.worktree_branch || "",
-    s.owner_device_id || "",
+    s.owner_device_id || "", s.claude_profile ? `${s.claude_profile}:${s.claude_profile_model ?? ""}` : "", // the card's profile icon and model name
     // The workspace chip filters on it; it moves only on "Move to workspace" or a share.
     workspaceChipKeyOf(s) || "",
     s.cloud_placement || "",
@@ -3991,6 +4003,7 @@ function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow
     armed_trigger_kind: s.armed_trigger_kind ?? null,
     parked_wake_kind: s.parked_wake_kind ?? null,
     last_turn_at: s.last_turn_at ?? null,
+    last_turn_origin: s.last_turn_origin ?? null, // a machine's turn carries the pin (rowPinCarried)
     pin_predates_user_message: s.pin_predates_user_message ?? null,
     thread_state_at: s.thread_state_at ?? null,
     loop_state: s.loop_state ?? null,
@@ -4926,7 +4939,7 @@ export function placeInboxRows(
         if (isEngagedBlank(s)) newSessions.push(s);
         break;
       case "needs_input":
-        if (waitsOnViewer(s, meId)) needsInput.push(s);
+        if (waitsOnViewer(s, meId) && (s._id !== focusedId || inScopeUnfocused(s, scope, meId, teamInboxIds))) needsInput.push(s);
         else dormant.push(s);
         break;
       case "done": done.push(s); break;
@@ -6535,7 +6548,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, ClaudeProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -6908,10 +6921,6 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   setPrivacy: (id: string, isPrivate: boolean) => void;
   /** "Move to workspace": share the session with exactly this team, or make it Personal (null). Owner only. */
   moveSessionToWorkspace: (id: string, teamId: string | null) => void;
-  /** "Anyone with the link" on (a freshly minted token) or off (null). */
-  setShareLink: (id: string, token: string | null) => void;
-  /** Let anonymous viewers of the share link suggest messages for this session. */
-  setGuestSuggestions: (id: string, enabled: boolean) => void;
   /** Send a guest's suggestion into the session (optionally as edited); the card leaves at once. */
   sendGuestSuggestion: (suggestionId: string, body?: string) => Promise<unknown>;
   dismissGuestSuggestion: (suggestionId: string) => void;
@@ -7002,7 +7011,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   confirmSessionCommand: (requestId: string) => void;
   dismissSessionCommand: (requestId: string) => void;
   convCommand: (convId: string, command: string, extraArgs?: Record<string, any>, optimistic?: Record<string, any>) => Promise<any>;
-  createSession: (opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] }) => Promise<any>;
+  createSession: (opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; claude_profile?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] }) => Promise<any>;
   // Create the server session for a DEFERRED stub, sourcing project + agent from
   // the LIVE stub row (the new-session pickers write it via updateSessionProject /
   // setConversationAgent) rather than a begin-time closure. This is what makes a
@@ -7027,7 +7036,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // `resumeStubId` picks an existing never-created stub (a kept compose draft)
   // back up instead of seeding a new one; its row already carries the project,
   // agent and draft.
-  beginOptimisticSession: (opts: { agentType: string; projectPath?: string; gitRoot?: string; reuse?: boolean; deferCreate?: boolean; landing?: boolean; resumeStubId?: string; create: (stubId: string) => Promise<string> }) => { stubId: string; ready: Promise<string>; materialize: () => Promise<string> };
+  beginOptimisticSession: (opts: { agentType: string; projectPath?: string; gitRoot?: string; reuse?: boolean; deferCreate?: boolean; landing?: boolean; resumeStubId?: string; background?: boolean; create: (stubId: string) => Promise<string> }) => { stubId: string; ready: Promise<string>; materialize: () => Promise<string> };
   // Ghost removal: hard-drop cached session rows nothing will re-deliver
   // (orphaned optimistic stubs). Plants the exclude pending entries that
   // authorize the IDB row delete and block re-adds.
@@ -7160,7 +7169,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   setComposerPrefill: (req: { convId: string; fill: string; add: string } | null) => void;
   setViewingDismissedId: (id: string | null) => void;
   getCurrentSession: () => InboxSession | null;
-  injectSession: (session: InboxSession) => void;
+  injectSession: (session: InboxSession, opts?: { inPlace?: boolean }) => void;
   seedSession: (session: InboxSession) => void;
   preloadForkSessions: (forks: ForkChild[], forkedFrom?: string) => void;
   updateSessionProject: (id: string, projectPath: string) => void;
@@ -7595,6 +7604,9 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
    *  live in the plain wrappers so a no-op never reaches the outbox. */
   writeSessionAck: (conversationId: string, stamp: number) => void;
   writeSessionUnread: (conversationId: string) => void;
+  /** Handoff to Device: the viewer's phone opens this session the next time it
+   *  comes to the front. Nothing changes here; resolves once the server has it. */
+  handOffToPhone: (conversationId: string) => Promise<unknown>;
   createBucket: (opts: { name: string; color?: string }, continuation?: DurableCreateContinuation) => Promise<{ bucketId: string }>;
   /** Local-first team create: a stub team row and the active team switch land
    *  in the same tick; resolves the REAL team id once the server answers, and
@@ -8251,37 +8263,6 @@ function recordSessionView(draft: any, id: string, prevId?: string | null) {
   recordVisitInDraft(draft, { kind: "session", key: id, label: title || undefined });
 }
 
-// One ordered list behind every "recently visited" surface, whose head is the
-// place on screen (marked current; Ctrl+Tab starts below it). Entries hold ids
-// + a label snapshot; display text resolves live at render (lib/recentVisits).
-//   kind "session" — key is the conversation id
-//   kind "view"    — key "label:<bucketId>" or "project:<name>" (chip filters)
-//   kind "page"    — key "page:<path>" (in-shell tab navigation)
-export type RecentVisit = {
-  kind: "session" | "view" | "page";
-  key: string;
-  ts: number;
-  label?: string;
-  path?: string;
-};
-
-const RECENT_VISITS_CAP = 30;
-
-function recordVisitInDraft(draft: any, visit: Omit<RecentVisit, "ts">, opts?: { belowCurrent?: boolean }) {
-  // History traversal re-applies view filters through the same setters that
-  // record visits — replaying the past must not rewrite the recents order.
-  if (isApplyingViewHistory()) return;
-  const list: RecentVisit[] = draft.recentVisits ?? [];
-  // A page is one place whatever its query says (a search's terms, a
-  // canonicalized deep link): the newest spelling replaces the older.
-  const pageOf = (v: Omit<RecentVisit, "ts">) => (v.kind === "page" ? (v.path ?? v.key.slice(5)).split(/[?#]/)[0] : null);
-  const page = pageOf(visit);
-  const next = list.filter((v) => v.key !== visit.key && (page === null || pageOf(v) !== page));
-  next.splice(opts?.belowCurrent && next.length ? 1 : 0, 0, { ...visit, ts: Date.now() }); // belowCurrent: not on screen yet (a session started unopened)
-  if (next.length > RECENT_VISITS_CAP) next.length = RECENT_VISITS_CAP;
-  draft.recentVisits = next;
-}
-
 // The store's current view settings as a history snapshot (lib/inboxViewHistory).
 // Terms copy to plain objects: the snapshot lands in history.pushState, which
 // structured-clones, so it must never hold live draft proxies.
@@ -8903,6 +8884,7 @@ type SessionLaunchSnapshot = {
   git_root?: string;
   model?: string | null;
   effort?: string | null;
+  claude_profile?: string;
   stable_mode?: string;
   stable_exclude?: string[];
 };
@@ -8914,6 +8896,7 @@ function launchSnapshotFromRow(row: any): SessionLaunchSnapshot {
     git_root: row?.git_root,
     model: row?.model,
     effort: row?.effort,
+    claude_profile: row?.agent_type === "claude_code" ? row.claude_profile : undefined,
     stable_mode: row?.stable_mode,
     stable_exclude: Array.isArray(row?.stable_exclude) ? [...row.stable_exclude] : undefined,
   };
@@ -8925,6 +8908,7 @@ function launchSnapshotsEqual(a: SessionLaunchSnapshot, b: SessionLaunchSnapshot
     && a.git_root === b.git_root
     && a.model === b.model
     && a.effort === b.effort
+    && a.claude_profile === b.claude_profile
     && a.stable_mode === b.stable_mode
     && JSON.stringify(a.stable_exclude ?? []) === JSON.stringify(b.stable_exclude ?? []);
 }
@@ -8933,11 +8917,16 @@ function pendingLaunchReconfigure(row: any): Record<string, any> | null {
   const requested = row?._launchSnapshot as SessionLaunchSnapshot | undefined;
   if (!requested) return null;
   const latest = launchSnapshotFromRow(row);
+  // The profile counts only on a machine that can start it (what the picker shows); the server refuses the whole reconcile otherwise.
+  const leftProfile = !!latest.claude_profile && !launchClaudeProfilePick(useInboxStore.getState().machineRoster.find((d: any) => d.device_id === launchDeviceId(row)) as any, latest.claude_profile, row.claude_profile_model).profile;
+  if (leftProfile) { latest.claude_profile = undefined; latest.model = undefined; }
   if (launchSnapshotsEqual(requested, latest)) return null;
   const agentType = latest.agent_type || requested.agent_type || "claude_code";
-  const model = modelOptionKey(latest.model ?? undefined, agentType);
+  // A profile's model is the provider's id; leaving a profile sends null so the server drops it.
+  const model = latest.claude_profile ? (latest.model ?? "default") : modelOptionKey(latest.model ?? undefined, agentType);
   return {
     agent_type: agentType,
+    ...(latest.claude_profile || requested.claude_profile || leftProfile ? { claude_profile: latest.claude_profile ?? null } : {}),
     ...(latest.project_path !== undefined ? { project_path: latest.project_path } : {}),
     ...(latest.git_root !== undefined ? { git_root: latest.git_root } : {}),
     // Explicit defaults clear a launch pin that was selected when the parked
@@ -9156,6 +9145,7 @@ function resumePostCreateBucketIntentFor(
 function scheduleResolvedSessionContinuations(
   convexId: string,
   launchReconfigure: Record<string, any> | null,
+  created?: { _launchSnapshot?: SessionLaunchSnapshot } | null,
 ): void {
   const prepare = new Promise<void>((resolve) => {
     setTimeout(() => {
@@ -9164,15 +9154,15 @@ function scheduleResolvedSessionContinuations(
         // parked, its frozen outbox args are stale. Reconfigure the still-blank
         // real session before releasing any first-message waiter.
         if (launchReconfigure) {
+          // A profile left behind because the machine lacks it is cleared on the row too.
+          if (launchReconfigure.claude_profile === null) useInboxStore.getState().setConversationClaudeProfile(convexId, null);
           try {
-            await useInboxStore.getState().convCommand(
-              convexId,
-              "reconfigureSession",
-              launchReconfigure,
-            );
+            await useInboxStore.getState().convCommand(convexId, "reconfigureSession", launchReconfigure);
           } catch (error) {
             if (!isParkedDispatchError(error)) {
               console.error("[sync] failed to reconcile parked session launch preferences", error);
+              // A refusal (not a retry in flight): the server holds what the create carried.
+              if (isRefusedDispatchError(error)) putBackCreatedProfile(convexId, created?._launchSnapshot, launchReconfigure);
             }
           }
         }
@@ -9351,15 +9341,13 @@ function rekeyId(draft: any, oldId: string, newId: string) {
   // that no longer exists — the same param/currentSession drift, just born from a
   // create instead of an in-pane click.
   for (const t of draft.tabs) {
-    if (t.sessionId === oldId) t.sessionId = newId;
-    if (t.path === `/inbox?s=${oldId}`) t.path = `/inbox?s=${newId}`;
-    else if (t.path === `/conversation/${oldId}`) t.path = `/conversation/${newId}`;
+    rekeyTabSession(t, oldId, newId);
     // A newly created channel is navigated to by its stub id, because the rail
     // can select it before the server has answered. The tab path is the app's
     // real router (TabContent), and TabPane re-stamps window.location from it,
     // so rewriting it here is what stops the reader sitting on a dead
     // /chat/chatstub-… while their channel lives beside it under its real id.
-    else if (t.path === `/chat/${oldId}` || t.path.startsWith(`/chat/${oldId}?`)) {
+    if (t.path === `/chat/${oldId}` || t.path.startsWith(`/chat/${oldId}?`)) {
       t.path = `/chat/${newId}${t.path.slice(`/chat/${oldId}`.length)}`;
     }
   }
@@ -11722,6 +11710,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (findSessionReadInDraft(get(), conversationId)?.manual_unread) return;
     get().writeSessionUnread(conversationId);
   },
+  handOffToPhone: asyncAction(function (this: Draft, _conversationId: string) {}),
   writeSessionUnread: action(function (this: Draft, conversationId: string) {
     const now = Date.now();
     const existing = findSessionReadInDraft(this, conversationId);
@@ -12494,22 +12483,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
     });
   }),
 
-  // The token is minted by the caller, not here, so the value the server
-  // stores (dispatch setShareLink) is the one the draft already holds. Off
-  // also clears the profile pin, which that token serves.
-  setShareLink: action(function (this: Draft, id: string, token: string | null) {
-    patchConversationRows(this, id, (c) => {
-      c.share_token = token ?? null;
-      if (!token) c.profile_pinned_at = undefined;
-    });
-  }),
-
-  setGuestSuggestions: action(function (this: Draft, id: string, enabled: boolean) {
-    patchConversationRows(this, id, (c) => {
-      c.guest_suggestions = enabled;
-    });
-  }),
-
   // `guestSuggestions` is localFirst, so removing the row plants an exclude
   // that holds over pushes racing the write. The side effects run
   // guestSuggestions.sendGuestSuggestionFor / dismissGuestSuggestionFor.
@@ -13014,7 +12987,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // first_message/first_message_client_id ride the dispatch only: a hosted
   // conversation's start queues its first message server side, matched to
   // the optimistic bubble by its client id.
-  createSession: asyncAction(function (this: Draft, opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] } & SessionStart) {
+  createSession: asyncAction(function (this: Draft, opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; claude_profile?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] } & SessionStart) {
     const sessionId = opts.session_id || (Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2));
     if (!opts.session_id) opts.session_id = sessionId;
     const existing = this.sessions[sessionId];
@@ -13025,7 +12998,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     // row so the badge keeps the launch picker's choice through the create —
     // opts.model is the contract option key ("opus"), the row wants the full id.
     const normalizedModel = opts.model
-      ? (opts.agent_type === "claude_code" ? `claude-${opts.model}` : opts.model)
+      ? (opts.agent_type === "claude_code" && !opts.claude_profile ? `claude-${opts.model}` : opts.model)
       : existing?.model;
     const nextSession = {
       ...existing,
@@ -13128,7 +13101,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // for normal sessions, the createQuickSession mutation when isolated/worktree
   // options are needed). The stub uses the same Math.random id scheme as
   // createSession — never 32 chars, so isConvexId() correctly treats it as local.
-  beginOptimisticSession: (opts: { agentType: string; projectPath?: string; gitRoot?: string; reuse?: boolean; deferCreate?: boolean; landing?: boolean; resumeStubId?: string; create: (stubId: string) => Promise<string> }) => {
+  beginOptimisticSession: (opts: { agentType: string; projectPath?: string; gitRoot?: string; reuse?: boolean; deferCreate?: boolean; landing?: boolean; resumeStubId?: string; background?: boolean; create: (stubId: string) => Promise<string> }) => {
     const store = get();
     // Only an INCLUDE label chip files new sessions — excluding a label means
     // "hide it", never "file new work there".
@@ -13217,6 +13190,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
         }
         return convexId;
       });
+      // A person's start joins recents now, opened or not, under the place on screen (the rekey carries it to
+      // the real id); a background one (a Scribe working out of sight) does not take that first Ctrl+Tab stop.
+      if (!opts.background) store.recordRecentVisit({ kind: "session", key: stubId }, { belowCurrent: true });
       store.trackSessionCreate(stubId, ready);
       // Callers attach their own handling; swallow here so an unobserved create
       // failure doesn't surface as an unhandled rejection.
@@ -13645,7 +13621,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
             // sync() commits after this recipe returns. A timer makes the
             // continuation observe the rekeyed store and keeps dispatch out of
             // the incoming-data transaction itself.
-            scheduleResolvedSessionContinuations(match._id, launchReconfigure);
+            scheduleResolvedSessionContinuations(match._id, launchReconfigure, old);
           }
           if (field === "chatChannels" && isConvexId(match._id)) {
             scheduleResolvedChatChannelSends(match._id);
@@ -13977,7 +13953,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     return sessions[currentSessionId] ?? null;
   },
 
-  injectSession: action(function (this: Draft, session: InboxSession) {
+  injectSession: action(function (this: Draft, session: InboxSession, opts?: { inPlace?: boolean }) {
     // Dismiss/stash are absolute — never altered by viewing. If the injected
     // session arrived hidden, surface it through viewingDismissedId so the user
     // can read it without resurrecting it into the active inbox.
@@ -13988,6 +13964,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       declareViewNav("gesture");
       commitCurrentSession(this, session._id);
     }
+    this.tabs = opts?.inPlace ? openInFocusedSessionPane(this.tabs, this.activeTabId, session._id) : followSessionPane(this.tabs, this.activeTabId, session._id, true);
   }),
 
   // Put one fetched row in the store without moving the view: a pane showing a
@@ -14584,11 +14561,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   resolveSessionId: (sessionId: string, convexId: string) => {
-    const launchReconfigure = pendingLaunchReconfigure(
-      get().sessions[sessionId] || get().conversations[sessionId],
-    );
+    const stub = get().sessions[sessionId] || get().conversations[sessionId], launchReconfigure = pendingLaunchReconfigure(stub);
     (get() as any)._rekeySession(sessionId, convexId);
-    scheduleResolvedSessionContinuations(convexId, launchReconfigure);
+    scheduleResolvedSessionContinuations(convexId, launchReconfigure, stub);
   },
 
   getConvexId: (id: string) => {
@@ -14857,6 +14832,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       if (row.conversation_id === stubId) delete this.bucketAssignments[key];
     }
     this.optimisticForkChildren = this.optimisticForkChildren.filter((f: ForkChild) => f._id !== stubId);
+    if (parentId) this.tabs = returnStubPanes(this.tabs, stubId, parentId);
     if (this.currentSessionId === stubId) {
       // Follow the discarded stub to its parent; with no parent the view goes
       // EMPTY (null), never to some other session — the inbox's adopt fallback
@@ -16925,6 +16901,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
   ...createAgentConnectionsSlice(),
   // Session owners under the session_owners model (store/sessionOwnersSlice.ts).
   ...createSessionOwnersSlice(),
+  ...createClaudeProfileSlice(),
+  ...createShareLinkSlice(patchConversationRows),
 
 });
 
@@ -17155,6 +17133,7 @@ export function createOptionsFromStub(s: InboxStoreState, stubId: string, fallba
     && (!projectPath || cloudPlacementFor({ target: stamped, locals, paths: [gitRoot || projectPath] }) !== "native")
     ? stamped
     : undefined;
+  const claudePick = launchClaudeProfilePick(agentType === "claude_code" ? stamped : null, cur?.claude_profile, cur?.claude_profile_model);
   return {
     agent_type: agentType,
     project_path: projectPath,
@@ -17175,7 +17154,10 @@ export function createOptionsFromStub(s: InboxStoreState, stubId: string, fallba
     // whether it is the project's own composer (its canonical session).
     ...(cur?.project_id ? { project_id: cur.project_id, ...(cur._projectDefault ? { project_default: true } : {}) } : {}),
     ...(cur?._newProject && !cur?.project_id ? { new_project: newProjectFor(s, stubId, fallback?.firstMessage?.content) } : {}),
-    ...(modelKey !== "default" ? { model: modelKey } : {}),
+    // A profile the machine can start (a machine without it starts the default account, as the picker shows).
+    ...(claudePick.profile
+      ? { claude_profile: claudePick.profile, ...(claudePick.model ? { model: claudePick.model } : {}) }
+      : modelKey !== "default" ? { model: modelKey } : {}),
     ...(cur?.effort ? { effort: cur.effort } : {}),
     // A cloud session's worktree is made on the HOST, by the daemon that
     // prepares it — so `isolated` (which asks a local daemon to make one

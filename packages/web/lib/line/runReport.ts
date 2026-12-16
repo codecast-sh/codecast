@@ -11,6 +11,7 @@ import { choiceWords, closedAtStep, isLiveRun, runEnd } from "@codecast/shared/c
 import { LINE_PHASES, phaseOfStation, type LinePhaseKey } from "@codecast/shared/contracts/linePhases";
 import { HAND_KILLED } from "@codecast/shared/contracts/lineWords";
 import { optionIsShip } from "@codecast/shared/contracts/shipAnswer";
+import type { LeasePlace } from "@codecast/shared/contracts/leasePlace";
 import { runNodeLine, runNodeRows, scriptLine, type RunNodeRow } from "../workflowRun";
 import { SHIPPED_LINE } from "./shippedLine.generated";
 import { lineRefHref } from "./lineWorkspaceUrl";
@@ -506,8 +507,10 @@ export const ROUTE_WORDS = "Route taken";
 /** Every step is named by its station; `note` says why when the result
  *  needs it (a merge left to a person); `href` is where the result leads:
  *  the session that did the step, or the task when a person finished it. */
-/** `visits`: how many times the run entered the station, when more than once. */
-export type ReportStep = { id: string; label: string; state: StepState; result: string; note?: string; href?: string; hrefTitle?: string; at?: number; visits?: number };
+/** `visits`: how many times the run entered the station, when more than once. `asks`: how many times this stay asked it,
+ *  when the run asked it again in place (a wait that ran out), its time counting from the first ask. `lease`: where the
+ *  run stands in its repository's lease line, on the station running now. */
+export type ReportStep = { id: string; label: string; state: StepState; result: string; note?: string; href?: string; hrefTitle?: string; at?: number; visits?: number; asks?: number; lease?: LeasePlace };
 
 /** `answeredBy` names who answered the run's last gate ("Ashot Petrosian"). */
 export type PathOpts = { answeredBy?: string | null };
@@ -635,7 +638,7 @@ export function runPath(run: ReportRun, workflow?: { nodes?: Array<{ id: string;
   const rows = runNodeRows(run, workflow ?? (line ? SHIPPED_LINE : null)).filter((r) => !isHidden(r));
   if (!line) {
     const own = personalPath(workflow as RunGraph | null, run);
-    const visited = (r: RunNodeRow, s: ReportStep): ReportStep => ((r.visits ?? 0) > 1 ? { ...s, visits: r.visits } : s);
+    const visited = (r: RunNodeRow, s: ReportStep): ReportStep => ({ ...s, ...((r.visits ?? 0) > 1 ? { visits: r.visits } : {}), ...((r.asks ?? 0) > 1 ? { asks: r.asks } : {}), ...(r.lease ? { lease: r.lease } : {}) });
     const steps = foldLanding(rows.filter((r) => reached(r) || !!own?.shows(r)).map((r) => visited(r, own ? own.step(stepOf(r, run, task, opts), r) : stepOf(r, run, task, opts))), labelOf(run, "ship"));
     return [{ key: "steps", label: "Steps", steps, routine: [], folded: rows.filter((r) => !reached(r)).map((r) => ({ id: r.id, label: r.label })), state: phaseState(steps) }];
   }
@@ -646,7 +649,7 @@ export function runPath(run: ReportRun, workflow?: { nodes?: Array<{ id: string;
   }
   return LINE_PHASES.map((p) => {
     const own = byPhase.get(p.key) ?? [];
-    const all = foldLanding(own.filter(reached).sort((a, b) => (a.started_at ?? Infinity) - (b.started_at ?? Infinity)).map((r) => stepOf(r, run, task, opts)), labelOf(run, "ship"));
+    const all = foldLanding(own.filter(reached).sort((a, b) => (a.started_at ?? Infinity) - (b.started_at ?? Infinity)).map((r) => ({ ...stepOf(r, run, task, opts), ...(r.lease ? { lease: r.lease } : {}) })), labelOf(run, "ship"));
     const isRoutine = (s: ReportStep) => ROUTINE.has(s.id) && s.state === "done";
     const steps = all.filter((s) => !isRoutine(s));
     return { key: p.key, label: p.label, steps, routine: all.filter(isRoutine), folded: own.filter((r) => !reached(r)).map((r) => ({ id: r.id, label: r.label })), state: all.length ? phaseState(all) : "skipped" };
@@ -673,7 +676,7 @@ export function landingStep(steps: ReadonlyArray<ReportStep>, label: string): Re
   const failed = steps.find((s) => s.state === "failed");
   if (failed) return { ...base, state: "failed", result: NOT_LANDED.test(failed.result) ? failed.result : `Not merged: ${lowerFirst(failed.result)}`, ...(failed.note ? { note: failed.note } : {}), ...link(failed) };
   const live = steps.find((s) => s.state === "live" || s.state === "waiting");
-  if (live) return { ...base, state: live.state, result: live.state === "live" ? "Merging" : live.result, ...link(live) };
+  if (live) return { ...base, state: live.state, result: live.state === "live" ? "Merging" : live.result, ...link(live), ...(live.lease ? { lease: live.lease } : {}) };
   const merge = by("merge");
   // A merge someone made by hand or outside the run: the landing is done, whichever landing step carries the words.
   const mergedBy = steps.find((s) => s.state === "noted" && /^Merged (by hand|outside the run)/.test(s.result));

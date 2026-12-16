@@ -1,5 +1,7 @@
-// On a session row filed under one of the viewer's priorities: its rank
-// (the title is in its label), then that workspace's mark when it is not
+// On a session row filed under one of the viewer's priorities: a target when
+// the row is the session that runs the priority, its rank
+// (the title is in its label), the handicap its workspace carries this hour,
+// which a mod publishes ("#2 +1"), then that workspace's mark when it is not
 // the active one (web's PriorityRankChip). A tap opens the priority's screen;
 // the nested Pressable wins the touch over the row's own.
 import { Pressable, StyleSheet } from 'react-native';
@@ -8,7 +10,7 @@ import Feather from '@expo/vector-icons/Feather';
 import { Text } from '@/components/Themed';
 import { themedStyles, useTheme } from '@/constants/Theme';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
-import { rankTitle, workspaceMarkOf, type PriorityRankLabel } from '@codecast/web/store/priorityOrder';
+import { handicapText, rankTitle, workspaceMarkOf, type PriorityRankLabel } from '@codecast/web/store/priorityOrder';
 import { TEAM_ICON_EMOJI } from '@/lib/teamIconEmoji';
 
 /** `neutral`: grey, on a row that asks nothing of the eye (Shipping,
@@ -27,9 +29,13 @@ export function PriorityRankTag({ rank, neutral = false, workspaceMark = true }:
       accessibilityRole="link"
       accessibilityLabel={rankTitle(rank, mark)}
     >
+      {rank.own && <Feather name="target" size={9} color={neutral ? Theme.textMuted : Theme.cyan} />}
       <Text style={[styles.text, neutral && { color: Theme.textMuted }]} numberOfLines={1}>
         #{rank.rank}
       </Text>
+      {!!rank.handicap && (
+        <Text style={[styles.text, styles.handicap]} numberOfLines={1} testID="priority-rank-handicap">{handicapText(rank.handicap)}</Text>
+      )}
       {mark && workspaceMark && (mark.personal
         ? <Feather name="user" size={9} color={Theme.textMuted0} />
         : mark.icon && TEAM_ICON_EMOJI[mark.icon]
@@ -57,6 +63,10 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     fontSize: 10,
     fontWeight: '600',
     color: Theme.cyan,
+  },
+  handicap: {
+    fontWeight: '400',
+    color: Theme.textMuted,
   },
   emoji: {
     fontSize: 8,

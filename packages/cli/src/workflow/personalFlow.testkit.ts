@@ -43,11 +43,10 @@ case "$1 $2" in
     bun -e 'import { runLanded } from "${landed}"; const a = process.argv.slice(2); const o = {}; for (let i = 0; i < a.length; i += 2) o[a[i].replace(/^--/, "")] = a[i + 1]; delete o.run; process.exit(await runLanded(process.cwd(), o))' args "$@"; exit $? ;;
   "land level")
     want=--to; to=$(arg "$@"); want=--checkout; co=$(arg "$@")
-    last=""; for a in "$@"; do [ "$a" = --ref-last ] && last=1; done
     # A slow catch-up.
     [ -e "$FAKE_STATE/level-slow" ] && sleep 65
     # The checkout Land names, else this directory, as the real command levels it, and in its words.
-    bun -e 'import { levelCheckout } from "${level}"; const [to, co, last] = process.argv.slice(1); const r = await levelCheckout(co || process.cwd(), to, last ? { refLast: true } : {}); const counts = r.written.length + " written, " + r.deleted.length + " deleted, " + r.merged.length + " merged, " + r.absorbed.length + " absorbed"; if (r.from === r.to) console.log("Already level with " + to + " (" + r.to.slice(0, 9) + ")"); else console.log((r.ok ? "Levelled " : "Did not level ") + r.from.slice(0, 9) + " -> " + r.to.slice(0, 9) + " (" + to + "): " + counts); if (!r.ok) { console.log(r.reason); for (const c of r.conflicts) console.log("  " + c); } process.exit(r.ok ? 0 : 1)' "$to" "$co" "$last"; exit $? ;;
+    bun -e 'import { levelCheckout } from "${level}"; const [to, co] = process.argv.slice(1); const r = await levelCheckout(co || process.cwd(), to); const counts = r.written.length + " written, " + r.deleted.length + " deleted, " + r.merged.length + " merged, " + r.absorbed.length + " absorbed"; if (r.from === r.to) console.log("Already level with " + to + " (" + r.to.slice(0, 9) + ")"); else console.log((r.ok ? "Levelled " : "Did not level ") + r.from.slice(0, 9) + " -> " + r.to.slice(0, 9) + " (" + to + "): " + counts); if (!r.ok) { console.log(r.reason); for (const c of r.conflicts) console.log("  " + c); } process.exit(r.ok ? 0 : 1)' "$to" "$co"; exit $? ;;
 esac
 exit 0
 `;

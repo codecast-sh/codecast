@@ -1,12 +1,12 @@
 // New session on a priority, on web: the docked new-session composer,
-// prefilled with lib/priorityNewSession's prompt and filed under the priority
+// prefilled with shared/contracts/priorityNewSession's prompt and filed under the priority
 // at creation, so the page stays usable beside it. It opens in a folder whose
 // rule keeps the session in the priority's team, as a compose link to the
 // priority does (lib/priorityStartFolder). The phone opens its own composer
 // with the same prompt and start.
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 import { useInboxStore } from "../store/inboxStore";
-import { newSessionPrompt } from "./priorityNewSession";
+import { newSessionPrompt } from "@codecast/shared/contracts/priorityNewSession";
 import { startFolderInStore } from "./priorityStartFolder";
 
 export function openPrioritySession(row: Pick<PriorityRow, "short_id">) {

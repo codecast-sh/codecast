@@ -1,6 +1,6 @@
 import { useInboxStore, type SavedViewRow } from "../store/inboxStore";
 import { surfaceForPath, type SurfaceKind } from "../store/workspace";
-import { ADDRESS_VIEW_PAGES, pathOnly, type WorkbenchSnapshot } from "../store/workbench";
+import { ADDRESS_VIEW_PAGES, pathOnly, captureStage, type WorkbenchSnapshot } from "../store/workbench";
 import { countLeaves, leavesOf } from "../store/stageSplit";
 import { isInboxRoute } from "./inboxRouting";
 import { stageRepointLeaves, stageRestore } from "./stage";
@@ -14,19 +14,62 @@ function sameSurface(a: SurfaceKind, b: SurfaceKind): boolean {
   return conv(a) && conv(b);
 }
 
+/** A layout's place in the viewer's order. The client key outlives the swap
+ *  from the optimistic stub to the server row, so a layout dragged before its
+ *  save comes back keeps its place. */
+export function workbenchOrderKey(v: SavedViewRow): string {
+  return v.client_key ?? v._id;
+}
+
+/** Every saved workbench this viewer can see, across all their teams, in their
+ *  order: the order they dragged (ui.layout_order), then any layout not in it
+ *  (a new one, or one a teammate just shared) by when it was made, so a new
+ *  layout lands at the end. */
+function orderedWorkbenches(
+  savedViews: Record<string, SavedViewRow>,
+  order: string[] | undefined,
+): SavedViewRow[] {
+  const place = new Map((order ?? []).map((k, i) => [k, i]));
+  const rank = (v: SavedViewRow) => place.get(workbenchOrderKey(v)) ?? Infinity;
+  return (Object.values(savedViews ?? {}) as SavedViewRow[])
+    .filter((v) => v.page === "workspace")
+    .sort((a, b) => rank(a) - rank(b) || (a.created_at ?? 0) - (b.created_at ?? 0));
+}
+
 /**
- * The saved workbenches, in rail order: yours first, then teammates' shared
- * ones, alphabetical within each. ⌥1–⌥4 index into this same order, so the
- * key you learn from the rail's hint is the key that works.
+ * The saved workbenches, in rail order: the viewer's own order (see
+ * orderedWorkbenches), limited to the active team's and personal ones.
+ * ⌥1–⌥9 index into this same order, so the key you learn from the rail's
+ * hint is the key that works.
  */
 export function sortedWorkbenches(s: {
   savedViews: Record<string, SavedViewRow>;
-  clientState: { ui?: { active_team_id?: string } };
+  clientState: { ui?: { active_team_id?: string; layout_order?: string[] } };
 }): SavedViewRow[] {
   const teamId = s.clientState.ui?.active_team_id;
-  return (Object.values(s.savedViews ?? {}) as SavedViewRow[])
-    .filter((v) => v.page === "workspace" && (!v.team_id || v.team_id === teamId))
-    .sort((a, b) => Number(!!b.is_mine) - Number(!!a.is_mine) || (a.name || "").localeCompare(b.name || ""));
+  return orderedWorkbenches(s.savedViews, s.clientState.ui?.layout_order)
+    .filter((v) => !v.team_id || v.team_id === teamId);
+}
+
+/** The viewer's order after dropping one layout just before or after another.
+ *  Built over every workbench they can see, so moving one in this team's rail
+ *  keeps another team's layouts where they were, and a deleted layout drops
+ *  out of the stored order. Null when the drop changes nothing. */
+export function reorderedWorkbenchKeys(
+  savedViews: Record<string, SavedViewRow>,
+  order: string[] | undefined,
+  draggedId: string,
+  targetId: string,
+  after: boolean,
+): string[] | null {
+  const keys = orderedWorkbenches(savedViews, order).map(workbenchOrderKey);
+  const dragged = savedViews[draggedId];
+  const target = savedViews[targetId];
+  if (!dragged || !target || draggedId === targetId) return null;
+  const rest = keys.filter((k) => k !== workbenchOrderKey(dragged));
+  const at = rest.indexOf(workbenchOrderKey(target)) + (after ? 1 : 0);
+  const next = [...rest.slice(0, at), workbenchOrderKey(dragged), ...rest.slice(at)];
+  return next.every((k, i) => k === keys[i]) ? null : next;
 }
 
 /**
@@ -47,6 +90,15 @@ export function switchToWorkbench(
     const s = useInboxStore.getState();
     const tab = s.tabs.find((t) => t.id === s.activeTabId);
     if (tab) pathname = pathOnly(tab.path);
+  } else if (id) {
+    // A layout saved before layouts recorded panes leaves them as they are, so
+    // the split on screen is the one it has been showing: it takes that split
+    // as its own, and the next switch brings it back after a pane was closed
+    // or expanded.
+    const s = useInboxStore.getState();
+    const row = s.savedViews[id];
+    const stage = captureStage(s.tabs.find((t) => t.id === s.activeTabId)?.layout);
+    if (row?.is_mine && stage) s.updateSavedView(id, { prefs: { ...row.prefs, stage } });
   }
   const st = useInboxStore.getState();
   // On a split stage (a pinned Priorities beside the inbox) the layout

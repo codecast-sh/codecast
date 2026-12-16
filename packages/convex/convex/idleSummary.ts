@@ -4,7 +4,9 @@ import { internalMutation, internalAction, internalQuery } from "./functions";
 import { routeUpWaitingSession } from "./agentTasks";
 import { agentOwnerFor, escalateWait, routeWaitToAgentOwner } from "./lib/agentOwnerWaits";
 import { deriveConversationVerdict } from "./notifications";
+import { declaredBlocked } from "@codecast/shared/contracts/inboxPlacement";
 import { v } from "convex/values";
+import { scheduleClearOnSettle } from "./lib/prClearSettle";
 import { internal } from "./_generated/api";
 import { isLowSignalPrompt } from "./titleGeneration";
 import { callModel, CHEAP_MODEL, type SurfaceRequest } from "./lib/anthropic";
@@ -127,6 +129,8 @@ export async function performSetIdleSummary(ctx: any, args: { conversation_id: a
       patch.settle_verdict_at = Date.now();
     }
     if (Object.keys(patch).length) await ctx.db.patch(args.conversation_id, patch);
+    // A session its pull request already ended for, now read as finished, may leave the inbox (prSessionClear.ts).
+    if (args.settle_verdict === "done") await scheduleClearOnSettle(ctx, args.conversation_id);
     // A session under a role that ended a turn asking something in prose tells
     // its role now that the verdict says so (org-staffing.md S28); stalls and
     // declared blocks were routed at settle time (notifications).
@@ -148,7 +152,7 @@ export async function performSetIdleSummary(ctx: any, args: { conversation_id: a
       // the wait to its people.
       const model = conv ? await agentOwnerFor(ctx, conv) : null;
       if (conv && model) {
-        if (model.agent && !model.reachedPeople && conv.thread_state_status !== "blocked") {
+        if (model.agent && !model.reachedPeople && !declaredBlocked(conv)) {
           const routed = await routeWaitToAgentOwner(ctx, conv, model.agent, { why: "waiting", since: conv.updated_at ?? Date.now() });
           // Found unreachable only now (it heard at settle time): the wait
           // goes to its people, and the needs-input check rings them.
@@ -157,7 +161,7 @@ export async function performSetIdleSummary(ctx: any, args: { conversation_id: a
             await ctx.scheduler.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: conv._id });
           }
         }
-      } else if (conv && (conv.org_role_id || conv.standing_role_id) && conv.thread_state_status !== "blocked") {
+      } else if (conv && (conv.org_role_id || conv.standing_role_id) && !declaredBlocked(conv)) {
         await routeUpWaitingSession(ctx, conv, { why: "waiting", since: conv.updated_at ?? Date.now() });
       }
       // A done claim this verdict refutes had no push check at its settle

@@ -8,6 +8,7 @@ import { useRouter } from "next/navigation";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useInboxStore } from "../store/inboxStore";
 import { useCollectionRows } from "../hooks/useCollectionRows";
+import { useT } from "../hooks/useI18n";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { TopbarButton } from "./TopbarButton";
 import { notificationHref, notificationRoute } from "../lib/notificationTypes";
@@ -29,12 +30,13 @@ export const NotificationBellButton = forwardRef<
   HTMLButtonElement,
   ButtonHTMLAttributes<HTMLButtonElement> & { active: boolean; unreadCount?: number }
 >(function NotificationBellButton({ active, unreadCount, ...props }, ref) {
+  const t = useT();
   return (
       <TopbarButton
         ref={ref}
         {...props}
         active={active}
-        aria-label="Notifications"
+        aria-label={t("Notifications")}
       >
         <Bell />
         {unreadCount !== undefined && unreadCount > 0 && (
@@ -47,6 +49,7 @@ export const NotificationBellButton = forwardRef<
 });
 
 export function NotificationBell() {
+  const t = useT();
   const router = useRouter();
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -137,7 +140,7 @@ export function NotificationBell() {
 
   return (
     <div className="relative" ref={dropdownRef}>
-      <ShortcutTooltip label="Notifications">
+      <ShortcutTooltip label={t("Notifications")}>
       <NotificationBellButton onClick={() => setIsOpen(!isOpen)} active={isOpen} unreadCount={unreadCount} />
       </ShortcutTooltip>
 
@@ -163,7 +166,7 @@ export function NotificationBell() {
               icon={ArrowUpRight}
               onSelect={() => handleNotificationClick(n._id, n.conversation_id, n.entity_type, n.entity_id, n.link, n.chat_message_id)}
             >
-              Open
+              {t("Open")}
             </CtxItem>
             <CtxItem
               icon={ExternalLink}
@@ -173,16 +176,16 @@ export function NotificationBell() {
                 setIsOpen(false);
               }}
             >
-              Open in new tab
+              {t("Open in new tab")}
             </CtxItem>
             <CtxSeparator />
             {!n.read && (
               <CtxItem icon={Check} onSelect={() => markAsRead(n._id)}>
-                Mark as read
+                {t("Mark as read")}
               </CtxItem>
             )}
             <CtxItem icon={CheckCheck} onSelect={() => markAllAsRead()}>
-              Mark all as read
+              {t("Mark all as read")}
             </CtxItem>
           </>
         )}

@@ -27,7 +27,7 @@ const callTaskSig = (row: any) => `${row.from_call ?? ""}|${row.status}|${row.ti
 /** Where a call's tasks live: a private call's in the viewer's Personal
  *  workspace (its team would show them to people the call is closed to),
  *  any other call's in the team it routes to. */
-function callTaskWorkspace(call: CallRef, viewerId: string): WorkspaceKey | null {
+export function callTaskWorkspace(call: CallRef, viewerId: string): WorkspaceKey | null {
   if (viewerId && callIsPrivate(call, viewerId)) return `user:${viewerId}`;
   return call.team_id ? `team:${call.team_id}` : null;
 }

@@ -1,6 +1,6 @@
 /**
  * The Messages service on this Mac: the computer helper in `--messages-service`
- * mode, which runs the downloaded imsg (fetch.ts) as `imsg serve` on ~/.imsg/service.sock with
+ * mode, which runs the downloaded imsg (fetch.ts) as `imsg serve` on codecast's own socket (socket.ts, never imsg's shared ~/.imsg/service.sock) with
  * the helper's Full Disk Access and Automation grants (ct-105992,
  * docs/proposals/personal-integrations-imsg-spike.md).
  *
@@ -20,7 +20,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { connectMessages, defaultSocketPath } from "@platform/imsg/service";
+import { connectOurMessages, messagesSocketPath, MESSAGES_SOCKET_ENV, PeerRefused, type OurMessagesOptions } from "./socket.js";
 import { atomicWriteFile } from "../atomicWrite.js";
 import { resolveCastInvocation } from "../castInvocation.js";
 import { getVersion } from "../cliVersion.js";
@@ -84,7 +84,8 @@ export function readServiceState(file = messagesServiceStatePath()): MessagesSer
       pid: raw.pid,
       version: raw.version,
       appPath: typeof raw.appPath === "string" ? raw.appPath : "",
-      socketPath: typeof raw.socketPath === "string" ? raw.socketPath : defaultSocketPath(),
+      // Older casts recorded imsg's shared socket; codecast only ever talks to its own.
+      socketPath: messagesSocketPath(),
       startedAt: typeof raw.startedAt === "number" ? raw.startedAt : 0,
     };
   } catch {
@@ -176,7 +177,7 @@ export async function ensureMessagesService(deps: ServiceDeps = {}): Promise<Ens
       return { ok: false, reason: `the computer helper is not available: ${(error as Error).message}` };
     }
 
-    const socketPath = defaultSocketPath();
+    const socketPath = messagesSocketPath();
     const logFile = messagesServiceLogPath();
     fs.mkdirSync(computerHome(), { recursive: true, mode: 0o700 });
     trimLog(logFile);
@@ -187,7 +188,7 @@ export async function ensureMessagesService(deps: ServiceDeps = {}): Promise<Ens
     const tokenFile = imsgWriteTokenPath();
     let pid: number | null = null;
     if (route === "open") {
-      runOpen(["--env", `IMSG_WRITE_TOKEN_FILE=${tokenFile}`, "-n", helper.appPath, "--args", MESSAGES_SERVICE_FLAG], "start the Messages service");
+      runOpen(["--env", `IMSG_WRITE_TOKEN_FILE=${tokenFile}`, "--env", `${MESSAGES_SOCKET_ENV}=${socketPath}`, "-n", helper.appPath, "--args", MESSAGES_SERVICE_FLAG], "start the Messages service");
       // `open` hands the bundle to LaunchServices and exits; find the helper it started.
       const deadline = Date.now() + 5_000;
       while (pid === null && Date.now() < deadline) {
@@ -200,7 +201,7 @@ export async function ensureMessagesService(deps: ServiceDeps = {}): Promise<Ens
         route === "direct"
           ? [helper.executablePath, [MESSAGES_SERVICE_FLAG]]
           : [cast.cmd, [...cast.prefixArgs, "_disclaimed", "--", helper.executablePath, MESSAGES_SERVICE_FLAG]];
-      const launch = spawnObserved(cmd, args, logFile, { IMSG_WRITE_TOKEN_FILE: tokenFile });
+      const launch = spawnObserved(cmd, args, logFile, { IMSG_WRITE_TOKEN_FILE: tokenFile, [MESSAGES_SOCKET_ENV]: socketPath });
       // The helper exits at once when its lock is held; a
       // second is long enough to tell that from a service that runs.
       await new Promise((r) => setTimeout(r, 1_000));
@@ -273,28 +274,34 @@ export type GrantState = "granted" | "off" | "ask" | "unknown";
 export interface MessagesStatus {
   enabled: boolean;
   service: EnsureResult;
-  /** Read from the service's health(); unknown while it does not answer. */
+  /** Read from the service's health(); unknown while it does not answer, or while another app's imsg answers instead. */
   fullDiskAccess: GrantState;
   automation: GrantState;
   /** Who answered on the socket, when it was not this helper (Averil's imsg, say). */
   servedBy?: string;
+  /** Why codecast refused what answers its socket (not codecast's signed imsg). */
+  peerProblem?: string;
   setupOpened: boolean;
 }
 
 /** The helper's own view of its grants, through the service. Waits a little for a service that just started. */
-export async function readGrants(socketPath: string, waitMs = 5_000): Promise<Pick<MessagesStatus, "fullDiskAccess" | "automation" | "servedBy">> {
+export async function readGrants(socketPath: string, waitMs = 5_000, peer: Pick<OurMessagesOptions, "verifyPeer" | "peerPid"> = {}): Promise<Pick<MessagesStatus, "fullDiskAccess" | "automation" | "servedBy" | "peerProblem">> {
   const deadline = Date.now() + waitMs;
   for (;;) {
     try {
-      const client = await connectMessages(socketPath, { timeoutMs: 1_000, requestTimeoutMs: 10_000 });
+      const client = await connectOurMessages({ socketPath, timeoutMs: 1_000, requestTimeoutMs: 10_000, ...peer });
       try {
         const health = await client.health();
         const servedBy = health.client && health.client !== MESSAGES_SERVICE_CLIENT ? health.client : undefined;
-        return { fullDiskAccess: health.archive.ok ? "granted" : "off", automation: health.automation, ...(servedBy ? { servedBy } : {}) };
+        // Another app's imsg on the socket answers with that app's grants, never codecast computer's: report ours as unknown.
+        if (servedBy) return { fullDiskAccess: "unknown", automation: "unknown", servedBy };
+        return { fullDiskAccess: health.archive.ok ? "granted" : "off", automation: health.automation };
       } finally {
         client.close();
       }
-    } catch {
+    } catch (error) {
+      // Something other than codecast's imsg on our socket: its grants are not ours, and nothing is read through it.
+      if (error instanceof PeerRefused) return { fullDiskAccess: "unknown", automation: "unknown", peerProblem: error.message };
       if (Date.now() >= deadline) return { fullDiskAccess: "unknown", automation: "unknown" };
       await new Promise((r) => setTimeout(r, 250));
     }
@@ -316,9 +323,11 @@ export function formatMessagesStatus(status: MessagesStatus): string[] {
     return lines;
   }
   lines.push(`Service: ${status.service.socketPath}${status.service.pid ? ` (pid ${status.service.pid})` : ""}`);
+  if (status.peerProblem) lines.push(status.peerProblem);
   if (status.servedBy) lines.push(`That socket is answered by ${status.servedBy}, not codecast computer; codecast's service waits until it stops.`);
-  lines.push(`Full Disk Access (read your messages): ${GRANT_WORDS[status.fullDiskAccess]}`);
-  lines.push(`Automation for Messages (send): ${GRANT_WORDS[status.automation]}`);
+  const word = (g: GrantState) => (status.servedBy && g === "unknown" ? `unknown while ${status.servedBy} answers` : GRANT_WORDS[g]);
+  lines.push(`Full Disk Access (read your messages): ${word(status.fullDiskAccess)}`);
+  lines.push(`Automation for Messages (send): ${word(status.automation)}`);
   if (status.fullDiskAccess !== "granted") lines.push("Turn on codecast computer under System Settings > Privacy & Security > Full Disk Access.");
   if (status.automation !== "granted") lines.push("Press Allow in the codecast computer setup window to let it send through Messages.");
   if (status.setupOpened) lines.push("The codecast computer setup window is open with both rows.");
@@ -332,6 +341,8 @@ export interface EnableOptions extends ServiceDeps {
   /** Opens the window; the default goes through LaunchServices like `cast computer permissions --open-settings`. */
   openWindow?: (appPath: string) => Promise<void> | void;
   grantWaitMs?: number;
+  /** The peer check on codecast's socket (socket.ts); tests stand in for codesign. */
+  peer?: Pick<OurMessagesOptions, "verifyPeer" | "peerPid">;
 }
 
 async function defaultOpenWindow(appPath: string): Promise<void> {
@@ -346,7 +357,7 @@ export async function enableMessages(opts: EnableOptions = {}): Promise<Messages
   const prior = readImsgSettings(settingsFile);
   writeImsgSettings({ enabled: true, enabledAt: prior.enabled && prior.enabledAt ? prior.enabledAt : Date.now() }, settingsFile);
   const service = await ensureMessagesService(opts);
-  const grants = service.ok ? await readGrants(service.socketPath, opts.grantWaitMs) : { fullDiskAccess: "unknown" as const, automation: "unknown" as const };
+  const grants = service.ok ? await readGrants(service.socketPath, opts.grantWaitMs, opts.peer) : { fullDiskAccess: "unknown" as const, automation: "unknown" as const };
   let setupOpened = false;
   if (service.ok && opts.openSetup !== false && (grants.fullDiskAccess !== "granted" || grants.automation !== "granted")) {
     const appPath = readServiceState()?.appPath;

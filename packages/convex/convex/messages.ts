@@ -30,7 +30,8 @@ import { computeWorkspaceKey } from "./lib/access";
 import { redactSecrets } from "./redact";
 import { storeHostedReplay } from "./hostedReplay";
 import { canSendProductMessage, markPendingDelivered } from "./pendingMessages";
-import { personTurnAnswersPinPatch, personTurnStampPatch, pinTurnKind, scheduleUserSend, sendQueuedBy, turnOpener, turnOpenerPatch, type TurnOpener } from "./lib/userSend";
+import { answersAsk, askIdsOf, openAskIds } from "./lib/askAnswer";
+import { personTurnAnswersPinPatch, personTurnStampPatch, isPersonCommand, pinTurnKind, scheduleUserSend, sendQueuedBy, turnOpener, turnOpenerPatch, type TurnOpener } from "./lib/userSend";
 import { recordUsageDays, type UsageTurn } from "./lib/usageDaily";
 import { validateCommandId } from "./localFirstCommands";
 import {
@@ -1192,6 +1193,7 @@ export const addMessage = mutation({
       if (images && images.length === 0) images = undefined;
     }
 
+    const answeredAsk = args.role === "user" && !!args.tool_results?.length && answersAsk(args, await openAskIds(ctx, args.conversation_id));
     const messageId = await ctx.db.insert("messages", {
       conversation_id: args.conversation_id,
       from_user_id: fromUserIdToStore,
@@ -1306,7 +1308,7 @@ export const addMessage = mutation({
     const turnKind = pinTurnKind(sendMsg);
     Object.assign(convPatch, turnOpenerPatch(conversation, opener, turnKind ? msgTimestamp : null));
     Object.assign(convPatch, personTurnAnswersPinPatch(conversation, turnKind === "person" ? msgTimestamp : null));
-    Object.assign(convPatch, personTurnStampPatch(conversation, turnKind === "person" ? msgTimestamp : null));
+    Object.assign(convPatch, personTurnStampPatch(conversation, turnKind === "person" || answeredAsk || isPersonCommand(sendMsg) ? msgTimestamp : null));
     if (args.role === "user" && contentToStore?.trim() && !isCompactionSummaryMessage(contentToStore)) {
       convPatch.last_message_preview = redactSecrets(contentToStore).replace(/\u001b\[\d+m/g, "").replace(/\[Image[:\s][^\]]*\]/gi, "").trim().slice(0, 200);
       convPatch.last_user_message_at = msgTimestamp;
@@ -1746,6 +1748,10 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
   let lastTurnOpener: TurnOpener | null = null;
   let lastTurnAt: number | null = null;
   let lastPersonTurnAt: number | null = null;
+  // The newest answer a person gave the agent's own question (lib/askAnswer), or command they invoked (isPersonCommand): it stamps last_person_turn_at and moves nothing else.
+  let lastAskAnswerAt = 0;
+  const askedBefore = args.messages.some((m) => m.role === "user" && m.tool_results?.length) ? await openAskIds(ctx, args.conversation_id) : new Set<string>();
+  const askedInBatch = askIdsOf(args.messages);
   // Batch positions this call inserted (vs patched an existing uuid), for
   // the usage rollup: a resync must never count a turn twice.
   const insertedIndexes = new Set<number>();
@@ -1937,6 +1943,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     const turnKind = pinTurnKind(sendMsg);
     if (turnKind) lastTurnAt = Math.max(lastTurnAt ?? 0, msgTimestamp);
     if (turnKind === "person") lastPersonTurnAt = Math.max(lastPersonTurnAt ?? 0, msgTimestamp);
+    if (answersAsk(msg, askedBefore) || answersAsk(msg, askedInBatch) || isPersonCommand(sendMsg)) lastAskAnswerAt = Math.max(lastAskAnswerAt, msgTimestamp);
     await materializeFileChanges(ctx, args.conversation_id, messageId, msgTimestamp, safeToolCalls, safeToolResults);
     await bumpSessionTallies(ctx, conversation, undefined, { tool_results: safeToolResults });
     await materializeConversationImages(ctx, args.conversation_id, messageId, msgTimestamp, contentToStore, images);
@@ -2050,7 +2057,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     if (safetyPatch) Object.assign(convPatch, safetyPatch);
     Object.assign(convPatch, turnOpenerPatch(conversation, lastTurnOpener, lastTurnAt));
     Object.assign(convPatch, personTurnAnswersPinPatch(conversation, lastPersonTurnAt));
-    Object.assign(convPatch, personTurnStampPatch(conversation, lastPersonTurnAt));
+    Object.assign(convPatch, personTurnStampPatch(conversation, Math.max(lastPersonTurnAt ?? 0, lastAskAnswerAt) || null));
     const userMsgs = args.messages.filter((m) => m.role === "user");
     if (userMsgs.length > 0) {
       // A compaction's summary is no one's message: the card keeps the last

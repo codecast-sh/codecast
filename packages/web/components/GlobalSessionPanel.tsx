@@ -105,6 +105,7 @@ import { Mark } from "./Mark";
 import { machineIdOfChipKey, workspaceRefOfChipKey } from "../store/workProjects";
 import { RailFilterMenu } from "./RailFilterMenu";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
+import { useT } from "../hooks/useI18n";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
 import { useRailHead } from "../hooks/useRailHead";
 import { useMountEffect } from "../hooks/useMountEffect";
@@ -1709,6 +1710,7 @@ function SessionListPanelImpl({
   onSessionSelect?: (id: string) => void;
   activeSessionId?: string | null;
 }) {
+  const t = useT();
   const s = useTrackedStore([
     // Every ui pref but another page's own view controls (a /priorities press re-renders /priorities alone).
     s => shellUiSig(s.clientState.ui),
@@ -2926,6 +2928,11 @@ function SessionListPanelImpl({
     );
   };
 
+  // A section heading is either one the rail always shows (Needs You, Stashed),
+  // translated where it is written, or a name a person typed (a project, a
+  // label bucket, a plan, a device, a role), which is passed as it is. The one
+  // exception is "other": the project tier's heading for sessions with none.
+  const projectHeading = (name: string) => (name === "other" ? t("other") : name);
   const renderSection = (
     label: string,
     items: InboxSession[],
@@ -3340,10 +3347,10 @@ function SessionListPanelImpl({
         {favoritesView ? (
           favoriteGroups && favoriteGroups.count > 0 ? (
             <>
-              {renderSection("Pinned", favoriteGroups.pinned, "text-sol-magenta", undefined, undefined, { key: "favpinned" })}
+              {renderSection(t("Pinned"), favoriteGroups.pinned, "text-sol-magenta", undefined, undefined, { key: "favpinned" })}
               {favoriteGroups.projectGroups.map(({ name, items }) => (
                 <div key={`fav-${name}`}>
-                  {renderSection(name, items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `favproj_${name}` })}
+                  {renderSection(projectHeading(name), items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `favproj_${name}` })}
                 </div>
               ))}
             </>
@@ -3429,13 +3436,13 @@ function SessionListPanelImpl({
                 long it has sat; pin a card to hold it out of the sweep. */}
             {staleListOpen && (
               <div className="border-t border-sol-yellow/20">
-                {renderSection("Would be dismissed", staleSessions, "text-sol-yellow", undefined, true, { key: "stale_review" })}
+                {renderSection(t("Would be dismissed"), staleSessions, "text-sol-yellow", undefined, true, { key: "stale_review" })}
               </div>
             )}
           </div>
         )}
         {flatView ? (
-          renderSection("All", flatShown, "text-sol-cyan", undefined, true, { reorderable: viewMode === "time" })
+          renderSection(t("All"), flatShown, "text-sol-cyan", undefined, true, { key: "all", reorderable: viewMode === "time" })
         ) : viewMode === "bucket" && bucketView ? (
         <>
         {bucketView.labelGroups.map(({ bucket, items }) => (
@@ -3447,7 +3454,7 @@ function SessionListPanelImpl({
             Dropping a card here strips its label (back to its own project). */}
         {bucketView.projectGroups.map(({ name, items }) => (
           <div key={`proj-${name}`}>
-            {renderSection(name, items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `bucketproj_${name}`, onDropSession: (ids) => labelSessions(ids, null) })}
+            {renderSection(projectHeading(name), items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `bucketproj_${name}`, onDropSession: (ids) => labelSessions(ids, null) })}
           </div>
         ))}
         </>
@@ -3500,12 +3507,12 @@ function SessionListPanelImpl({
             view uses for unlabeled sessions. */}
         {planView.projectGroups.map(({ name, items }) => (
           <div key={`planproj-${name}`}>
-            {renderSection(name, items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `planproj_${name}` })}
+            {renderSection(projectHeading(name), items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `planproj_${name}` })}
           </div>
         ))}
         </>
         ) : viewMode === "browser" && browserView ? (
-          renderSection("Browser", browserView, "text-sol-cyan", undefined, true, { key: "browser", icon: <Globe className="w-3 h-3 shrink-0" /> })
+          renderSection(t("Browser"), browserView, "text-sol-cyan", undefined, true, { key: "browser", icon: <Globe className="w-3 h-3 shrink-0" /> })
         ) : viewMode === "machine" && machineView ? (
         <>
         {machineView.machineGroups.map(({ deviceId, items }) => {
@@ -3525,7 +3532,7 @@ function SessionListPanelImpl({
             every lens shares. */}
         {machineView.projectGroups.map(({ name, items }) => (
           <div key={`machineproj-${name}`}>
-            {renderSection(name, items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `machineproj_${name}` })}
+            {renderSection(projectHeading(name), items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `machineproj_${name}` })}
           </div>
         ))}
         </>
@@ -3548,7 +3555,7 @@ function SessionListPanelImpl({
             every lens shares. */}
         {orgLensView.projectGroups.map(({ name, items }) => (
           <div key={`${orgLensView.mode}proj-${name}`}>
-            {renderSection(name, items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `${orgLensView.mode}proj_${name}` })}
+            {renderSection(projectHeading(name), items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `${orgLensView.mode}proj_${name}` })}
           </div>
         ))}
         </>
@@ -3620,7 +3627,7 @@ function SessionListPanelImpl({
             the label and plan views use. */}
         {arrangeGroups(triggerView.projectGroups).map(({ name, items }) => (
           <div key={`trigproj-${name}`}>
-            {renderSection(name, items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `trigproj_${name}` })}
+            {renderSection(projectHeading(name), items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `trigproj_${name}` })}
           </div>
         ))}
         </>
@@ -3642,13 +3649,13 @@ function SessionListPanelImpl({
           priorityPlaceOf={priorityPlaceOf ?? undefined}
           arrange={arranged}
         />
-        {renderSection("Pinned", statusPinned, "text-sol-magenta", undefined, undefined, { floor: true, count: countOf(statusPinned, pinned, "pinned") })}
-        {renderSection("New", statusNew, "text-sol-blue", undefined, undefined, { key: "new", floor: true, count: countOf(statusNew, newSessions, "newSessions") })}
+        {renderSection(t("Pinned"), statusPinned, "text-sol-magenta", undefined, undefined, { key: "pinned", floor: true, count: countOf(statusPinned, pinned, "pinned") })}
+        {renderSection(t("New"), statusNew, "text-sol-blue", undefined, undefined, { key: "new", floor: true, count: countOf(statusNew, newSessions, "newSessions") })}
         {/* Needs You, Done and Dormant take a dragged card: the drop is the
             user's rest verdict (setSessionRest), the same stamp the context
             menu and the dormant chord write. Working is not a target — nobody
             can file a row as "the agent is producing". */}
-        {renderSection("Needs You", statusNeedsInput, "text-sol-yellow", undefined, undefined, {
+        {renderSection(t("Needs You"), statusNeedsInput, "text-sol-yellow", undefined, undefined, {
           key: "needs_input",
           floor: true,
           // Each shared blocker card counts once, in place of its sessions.
@@ -3658,7 +3665,7 @@ function SessionListPanelImpl({
             <SharedBlockerCard key={group.key} group={group} activeSessionId={activeSessionId} onOpen={handleSelect} />
           )),
         })}
-        {renderSection(STOPPED_SECTION.label, statusStopped, "text-sol-red", undefined, undefined, {
+        {renderSection(t(STOPPED_SECTION.label), statusStopped, "text-sol-red", undefined, undefined, {
           key: "hosted_stopped",
           floor: true,
           headerAction: <RetryStoppedButton rows={filteredStopped} />,
@@ -3666,16 +3673,16 @@ function SessionListPanelImpl({
         {/* Sections read top-down as "who acts next": you (Questions, Needs
             Input, Done to review), the agent right now (Working), then a
             machine event (Dormant). Nothing below Dormant is anyone's move. */}
-        {renderSection("Done", statusDone, "text-sol-cyan", undefined, undefined, { floor: true, count: countOf(statusDone, done, "done"), onDropSession: dropSessionOnRest.done })}
-        {renderSection("Working", railWorking, "text-sol-green", "working", undefined, { floor: true, count: plus(countOf(statusWorking, working, "working"), movedWeight(dormantSplit.working)) })}
+        {renderSection(t("Done"), statusDone, "text-sol-cyan", undefined, undefined, { key: "done", floor: true, count: countOf(statusDone, done, "done"), onDropSession: dropSessionOnRest.done })}
+        {renderSection(t("Working"), railWorking, "text-sol-green", "working", undefined, { key: "working", floor: true, count: plus(countOf(statusWorking, working, "working"), movedWeight(dormantSplit.working)) })}
         <div className="inbox-compact" data-dormant-section>{/* Shipping and Sleeping: one quiet compact line per session, whatever the layout. */}
           <div data-sv-rail>
-            {renderSection("Shipping", railShipping, "text-sol-text-muted", "shipping", undefined, { key: "shipping", floor: true, count: countOf(statusDormant, dormant, "dormant") === undefined ? undefined : movedWeight(dormantSplit.shipping) })}
+            {renderSection(t("Shipping"), railShipping, "text-sol-text-muted", "shipping", undefined, { key: "shipping", floor: true, count: countOf(statusDormant, dormant, "dormant") === undefined ? undefined : movedWeight(dormantSplit.shipping) })}
           </div>
         </div>
         <div className="inbox-compact" data-dormant-section>
           <div data-sv-rail>
-            {renderSection("Sleeping", railSleeping, "text-sol-text-dim", undefined, undefined, { key: "dormant", floor: true, count: plus(countOf(statusDormant, dormant, "dormant"), snoozedWeight - movedWeight([...dormantSplit.working, ...dormantSplit.shipping])), onDropSession: dropSessionOnRest.dormant })}
+            {renderSection(t("Sleeping"), railSleeping, "text-sol-text-dim", undefined, undefined, { key: "dormant", floor: true, count: plus(countOf(statusDormant, dormant, "dormant"), snoozedWeight - movedWeight([...dormantSplit.working, ...dormantSplit.shipping])), onDropSession: dropSessionOnRest.dormant })}
           </div>
         </div>
         </>
@@ -3686,7 +3693,7 @@ function SessionListPanelImpl({
           </div>
         )}
         {renderHiddenBucket({
-          label: "Stashed",
+          label: t("Stashed"),
           items: filteredStashed,
           expanded: openBuckets.stashed,
           onToggle: () => setOpenBuckets((o) => ({ ...o, stashed: !o.stashed })),
@@ -3705,7 +3712,7 @@ function SessionListPanelImpl({
           // shouldShowInInbox filter, so a `cast kill`ed row keeps arriving
           // here. See inboxFilters.ts on why conflating the stashed and the
           // closed loses the one difference that matters operationally.
-          label: "Closed",
+          label: t("Closed"),
           items: filteredDismissed,
           expanded: openBuckets.dismissed,
           onToggle: () => setOpenBuckets((o) => ({ ...o, dismissed: !o.dismissed })),

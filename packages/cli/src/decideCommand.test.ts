@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { parseDecideOption, parseImpact, pickDecisionTarget, looksLikeDecisionId, describeResolution, formatDecisionList, formatAge, formatSpan, isStaleDecision, parseAnswerSpec, parseDecideSpec, parseOptionBodyArg, parseOptionPageArg, pageRefToSlug, attachOptionPages, parseAnsweredSince, formatAnsweredList, formatCalibration, answeredVerdict, printPreview, type DecideOption, type DecisionRow } from "./decideCommand.js";
+import { parseDecideOption, parseImpact, pickDecisionTarget, looksLikeDecisionId, describeResolution, formatDecisionList, formatAge, formatSpan, isStaleDecision, parseAnswerSpec, parseDecideSpec, parseOptionBodyArg, parseOptionPageArg, pageRefToSlug, attachOptionPages, formatAnsweredList, formatCalibration, answeredVerdict, printPreview, type DecideOption, type DecisionRow } from "./decideCommand.js";
+import { parseAnsweredSince } from "./decideStale.js";
 
 describe("cast decide option parsing", () => {
   it("keeps a bare label as a label", () => {
@@ -100,6 +101,11 @@ describe("cast decide ls formatting", () => {
     expect(text).toContain("answered: Path  (advisory)");
     expect(text).toContain("✓ 2. Path: stable across edits");
     expect(text).not.toContain("→ 1.");
+  });
+
+  it("says who parked an open decision, on what, and why, so an agent does not ask it again", () => {
+    const text = formatDecisionList([row({ parks: [{ by: "Ada", on: { kind: "task", ref: "ct-12", title: "Pricing experiment" }, note: "waiting for the pricing experiment" }] })]);
+    expect(text).toContain("parked by Ada until ct-12 finishes (Pricing experiment): waiting for the pricing experiment");
   });
 
   it("marks the default of an open advisory decision", () => {

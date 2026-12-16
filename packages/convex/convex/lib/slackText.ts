@@ -6,7 +6,7 @@
 // typed may turn into a codecast mention of somebody they did not name.
 
 import { emojiToShortcode, replaceShortcodes, shortcodeToEmoji } from "@codecast/shared/chat";
-import { parseLinkPreviewUrl } from "@codecast/shared/entities";
+import { parseEntityUrl, parseLinkPreviewUrl, parseMessageRefUrl, parsePublishedPageUrl } from "@codecast/shared/entities";
 
 export { emojiToShortcode, replaceShortcodes, shortcodeToEmoji };
 
@@ -155,6 +155,8 @@ export type SlackAttachment = {
   from_url?: string;
   original_url?: string;
   service_name?: string;
+  is_app_unfurl?: boolean;
+  app_unfurl_url?: string;
   // A shared (forwarded) Slack message or a pasted message link's unfurl.
   is_share?: boolean;
   is_msg_unfurl?: boolean;
@@ -220,14 +222,30 @@ function attachmentCardLines(a: SlackAttachment, resolve: SlackInboundResolver):
   return lines;
 }
 
+// Slack's own preview of a codecast link both apps draw richly: an object (a
+// session, task, message, or a GitHub pull request or commit, a pill with its
+// live state anywhere) or a published page alone in its paragraph (an embed;
+// the phone shows one sharing a paragraph as a bare link). Slack's card only repeats it, with
+// the site's generic description. Every other card stays: a web link's preview
+// (the phone draws none of its own), our blog and docs pages (plain links),
+// and an app's unfurl, which shows what only that app's sign-in can read.
+function isRedundantUnfurl(a: SlackAttachment, body: string): boolean {
+  const url = a.original_url || a.from_url;
+  if (!url || isSharedMessage(a) || a.is_app_unfurl || a.app_unfurl_url) return false;
+  if (parseEntityUrl(url) || parseMessageRefUrl(url)) return true;
+  const page = parsePublishedPageUrl(url)?.slug;
+  return !!page && body.split(/\n\s*\n/).some((para) => parsePublishedPageUrl(standaloneHref(para))?.slug === page);
+}
+
 export function slackAttachmentsToMarkdown(
   attachments: SlackAttachment[] | undefined,
   resolve: SlackInboundResolver,
+  body = "",
 ): string {
   if (!attachments || attachments.length === 0) return "";
   const cards: string[] = [];
   for (const a of attachments) {
-    if (!a || typeof a !== "object") continue;
+    if (!a || typeof a !== "object" || isRedundantUnfurl(a, body)) continue;
     const lines = isSharedMessage(a) ? sharedMessageMarkdown(a, resolve) : attachmentCardLines(a, resolve);
     if (lines.length === 0) continue;
     cards.push(lines.map((l) => l.split("\n").map((x) => `> ${x}`).join("\n")).join("\n>\n"));
@@ -253,11 +271,13 @@ const ENTITY_ID_RE = /(^|[^\w-])((?:ct|pl|tr)-\d+)\b/g;
  *  then, so the mirror shows the same preview and a line of object pills
  *  (which travel as codecast.sh links) does not unfurl into a stack of cards. */
 export function hasStandalonePreviewLink(md: string): boolean {
-  return md.split("\n").some((line) => {
-    const t = line.trim();
-    const href = /^<?(https?:\/\/\S+?)>?$/.exec(t)?.[1] ?? /^\[[^\]]*\]\((https?:\/\/[^)\s]+)\)$/.exec(t)?.[1];
-    return !!parseLinkPreviewUrl(href);
-  });
+  return md.split("\n").some((line) => !!parseLinkPreviewUrl(standaloneHref(line)));
+}
+
+/** The web link a line (or paragraph) holds and nothing else, bare or named. */
+function standaloneHref(line: string): string | undefined {
+  const t = line.trim();
+  return /^<?(https?:\/\/\S+?)>?$/.exec(t)?.[1] ?? /^\[[^\]]*\]\((https?:\/\/[^)\s]+)\)$/.exec(t)?.[1];
 }
 
 /** Convert codecast markdown to Slack mrkdwn. */
@@ -310,9 +330,31 @@ export function slackDisplayName(author: { name: string; isAgent?: boolean; via?
   return `${base} (agent${via})`.slice(0, 80);
 }
 
+/** The message a Slack event carries: an edit carries the new version. */
+export function slackEventMessage(payload: any): any {
+  return payload?.subtype === "message_changed" ? payload.message : payload;
+}
+
+/** Of stored events, newest first, the ones whose message is worth redrawing: the newest event for each
+ *  message, when it quotes a message or carries a link preview and holds no files (their body has file lines
+ *  the event alone cannot rebuild). An older event never redraws over a newer version. */
+export function redrawableJobs<T extends { _id: unknown; link_id: unknown; payload: unknown }>(jobs: T[]): T["_id"][] {
+  const seen = new Set<string>();
+  return jobs
+    .filter((j) => {
+      const m = slackEventMessage(j.payload);
+      const key = `${j.link_id}:${m?.ts}`;
+      if (!m?.ts || seen.has(key)) return false;
+      seen.add(key);
+      return Array.isArray(m.attachments) && m.attachments.some((a: any) => isSharedMessage(a) || a?.original_url) && !m.files?.length;
+    })
+    .map((j) => j._id);
+}
+
 // A Slack message's words as markdown: its text, then its cards and quoted messages.
 export function inboundTextParts(msg: any, resolver: SlackInboundResolver): string[] {
-  return [slackToMarkdown(String(msg.text ?? ""), resolver), slackAttachmentsToMarkdown(msg.attachments, resolver)].filter(Boolean);
+  const body = slackToMarkdown(String(msg.text ?? ""), resolver);
+  return [body, slackAttachmentsToMarkdown(msg.attachments, resolver, body)].filter(Boolean);
 }
 
 // The message subtypes that carry a line a person or app wrote; every other

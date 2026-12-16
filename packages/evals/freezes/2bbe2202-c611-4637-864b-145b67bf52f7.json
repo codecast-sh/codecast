@@ -1,0 +1,26 @@
+{
+  "name": "card-write mass-correction-asks",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:mass-correction-asks"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "card-write:mass-correction-asks",
+    "title": "card-write mass-correction-asks"
+  },
+  "asOf": "2026-12-10T12:00:00.000Z",
+  "trigger": {
+    "type": "card-write"
+  },
+  "meta": {
+    "surface": "card-write",
+    "visibility": "public",
+    "snapshot": "fixtures/card-write/mass-correction-asks.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "2bbe2202-c611-4637-864b-145b67bf52f7",
+  "createdAt": "2026-12-14T00:27:39.631Z"
+}

@@ -16,15 +16,21 @@
 // which reports back here; blocked and killed workers keep their worktree, and
 // the parent is told either way.
 import { v } from "convex/values";
-import { mutation, query } from "./functions";
+import { internalMutation, mutation, query } from "./functions";
+import { internal } from "./_generated/api";
 import { Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { enqueueStartSession } from "./devices";
 import { enqueuePendingMessage, formatSessionMessage } from "./pendingMessages";
 import { NEEDS_INPUT_IDLE_CHECK_DELAY_MS } from "./inboxFilters";
+import { titleWaitingSession } from "./lib/provisionalTitle";
 import {
   ACTIVE_AGENT_STATUSES,
+  admit,
   drainQueue,
+  machineLimitOf,
+  NO_SUBAGENT_CAP,
+  type MachineLimits,
   mergeBackNote,
   normalizeSubagentCaps,
   type AgentClientId,
@@ -48,6 +54,8 @@ export interface QueuedStart {
   ccAccount?: string;
   targetDeviceId?: string | null;
   definition?: AgentDefinitionSpec;
+  // Needs no checkout: started without a folder, it runs in the machine's home, a remote one included (a priority session).
+  homeOk?: boolean;
   callerUserId?: string;
   prompt?: string;
   // Who the brief is from, when that is not the caller: the person whose send
@@ -74,6 +82,7 @@ export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, c
     model: start.model,
     effort: start.effort,
     ccAccount: start.ccAccount,
+    homeOk: start.homeOk,
     createdAt: start.createdAt,
     targetDeviceId: start.targetDeviceId ?? null,
     definition: start.definition,
@@ -105,6 +114,17 @@ function slotRowOf(doc: any): SlotRow {
   };
 }
 
+/** Each of the user's machines that reports its own `subagents.per_machine` (device settings, on every heartbeat). */
+export async function machineLimitsOf(ctx: { db: any }, userId: Id<"users">): Promise<MachineLimits> {
+  const devices = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  const out: Record<string, number> = {};
+  for (const d of devices) {
+    const n = d.settings?.subagents_per_machine;
+    if (typeof n === "number" && Number.isInteger(n) && n >= 0) out[d.device_id] = n;
+  }
+  return out;
+}
+
 /** One user's running and queued workers. */
 export async function fleetRowsOf(ctx: { db: any }, userId: Id<"users">): Promise<any[]> {
   const read = (slot: "running" | "queued") =>
@@ -124,8 +144,20 @@ export const queueStatus = query({
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) throw new Error("Authentication required");
     const docs = await fleetRowsOf(ctx, auth.userId);
-    return docs
-      .map((doc) => ({ ...slotRowOf(doc), title: typeof doc.title === "string" ? doc.title : null }))
+    const machines = await machineLimitsOf(ctx, auth.userId);
+    const rows = docs.map(slotRowOf);
+    const running = rows.filter((r) => r.slot === "running");
+    return rows
+      .map((row, i) => {
+        // What holds a waiting row now: the limit and how many run against it.
+        const verdict = row.slot === "queued" ? admit(row, running, machines) : null;
+        return {
+          ...row,
+          machine_limit: machineLimitOf(row, machines),
+          held: verdict && !verdict.start ? { full: verdict.full, limit: verdict.limit, running: verdict.running } : null,
+          title: typeof docs[i].title === "string" ? docs[i].title : null,
+        };
+      })
       .sort((a, b) => (a.slot === b.slot ? a.at - b.at : a.slot === "running" ? -1 : 1));
   },
 });
@@ -169,7 +201,7 @@ export async function drainFleet(ctx: any, userId: Id<"users">): Promise<string[
     docs.push(doc);
   }
   const byId = new Map(docs.map((d) => [String(d._id), d]));
-  const started = drainQueue(docs.map(slotRowOf));
+  const started = drainQueue(docs.map(slotRowOf), await machineLimitsOf(ctx, userId));
   for (const id of started) {
     const doc = byId.get(id)!;
     const start = doc.subagent_queued_start as QueuedStart | undefined;
@@ -180,6 +212,48 @@ export async function drainFleet(ctx: any, userId: Id<"users">): Promise<string[
   }
   return started;
 }
+
+/** A machine reported a new limit: judge the user's queue again. */
+export const drainAfterLimitChange = internalMutation({
+  args: { user_id: v.id("users") },
+  handler: async (ctx, { user_id }) => ({ started: await drainFleet(ctx, user_id) }),
+});
+
+/**
+ * Rows filed before a cross-machine spawn dropped the spawner's machine limit
+ * carry it still. A row's machine limit is its own only when it counts against
+ * the machine its parent runs on; elsewhere it is cleared, and each user's
+ * queue is drained. Idempotent. Run after deploy.sh:
+ *   packages/convex/run.sh subagentFleet:rejudgeForeignLimits            (dry run)
+ *   packages/convex/run.sh subagentFleet:rejudgeForeignLimits '{"dryRun":false,"auto":true}'
+ */
+export const rejudgeForeignLimits = internalMutation({
+  args: { dryRun: v.optional(v.boolean()), cursor: v.optional(v.string()), numItems: v.optional(v.number()), auto: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    const dryRun = args.dryRun ?? true;
+    const numItems = args.numItems ?? 100;
+    const page = await ctx.db.query("users").paginate({ cursor: args.cursor ?? null, numItems });
+    const counts = { cleared: 0, started: 0 };
+    for (const user of page.page) {
+      const docs = await fleetRowsOf(ctx, user._id);
+      let cleared = 0;
+      for (const doc of docs) {
+        const caps = normalizeSubagentCaps(doc.subagent_caps);
+        if (caps.per_machine === NO_SUBAGENT_CAP || !doc.subagent_slot_device) continue;
+        const parent = doc.parent_conversation_id ? await ctx.db.get(doc.parent_conversation_id as Id<"conversations">) : null;
+        if (!parent?.owner_device_id || parent.owner_device_id === doc.subagent_slot_device) continue;
+        cleared++;
+        if (!dryRun) await ctx.db.patch(doc._id, { subagent_caps: { ...caps, per_machine: NO_SUBAGENT_CAP } });
+      }
+      counts.cleared += cleared;
+      if (!dryRun && docs.some((d) => d.subagent_slot === "queued")) counts.started += (await drainFleet(ctx, user._id)).length;
+    }
+    if (args.auto && !page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.subagentFleet.rejudgeForeignLimits, { dryRun, cursor: page.continueCursor, numItems, auto: true });
+    }
+    return { dryRun, ...counts, scanned: page.page.length, done: page.isDone, cursor: page.continueCursor };
+  },
+});
 
 /**
  * File a new worker in the fleet and start it if its limits allow, else leave
@@ -199,7 +273,9 @@ export async function admitSubagent(
     subagent_queued_start: opts.start,
   });
   const started = await drainFleet(ctx, runnerUserId);
-  return { queued: !started.includes(String(conversationId)) };
+  const queued = !started.includes(String(conversationId));
+  if (queued) await titleWaitingSession(ctx, await ctx.db.get(conversationId));
+  return { queued };
 }
 
 /**

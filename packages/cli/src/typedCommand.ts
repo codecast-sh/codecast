@@ -6,7 +6,7 @@
 import type { Command } from "commander";
 import type { PublishDeps } from "./castApi.js";
 import { JSON_OPTION, fail, postOrFail } from "./externalDataCli.js";
-import { parseAnsweredSince } from "./decideCommand.js";
+import { parseAnsweredSince } from "./decideStale.js";
 
 export interface TypedRow {
   at: number;

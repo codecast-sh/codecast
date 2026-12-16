@@ -5,7 +5,6 @@ import {
   dmCards,
   frozenReadAtOf,
   serverCards,
-  questionCards,
   sessionCards,
     sortCards,
   unreadByChip,
@@ -61,13 +60,13 @@ describe("chipFromSearch", () => {
   });
 
   it("hides the Chat and DMs chips when chat is off", () => {
-    expect(visibleChips(true).map((c) => c.key)).toEqual(["all", "chat", "dm", "comment", "code", "task", "page", "question"]);
-    expect(visibleChips(false).map((c) => c.key)).toEqual(["all", "comment", "code", "task", "page", "question"]);
+    expect(visibleChips(true).map((c) => c.key)).toEqual(["all", "chat", "dm", "comment", "code", "task", "page"]);
+    expect(visibleChips(false).map((c) => c.key)).toEqual(["all", "comment", "code", "task", "page"]);
   });
 
-  it("maps the page and question chips regardless of chat", () => {
+  it("maps the page chip regardless of chat; Questions is gone", () => {
     expect(chipFromSearch("page", false)).toBe("page");
-    expect(chipFromSearch("question", false)).toBe("question");
+    expect(chipFromSearch("question", true)).toBe("all");
   });
 });
 
@@ -157,12 +156,12 @@ describe("chip filtering and counts", () => {
 
   it("counts unread cards per chip; All counts only what waits on you, never sessions", () => {
     // r1 is unread activity: on its chip, not in All.
-    expect(unreadByChip(cards)).toEqual({ all: 3, chat: 1, dm: 2, comment: 0, code: 0, task: 1, page: 0, question: 0 });
+    expect(unreadByChip(cards)).toEqual({ all: 3, chat: 1, dm: 2, comment: 0, code: 0, task: 1, page: 0 });
   });
 });
 
 
-describe("page and question kinds", () => {
+describe("page and decision kinds", () => {
   it("links a page card to its published slug when cached, and skips unknown kinds", () => {
     const rows = [
       { _id: "page:a1", kind: "page", root_key: "a1", last_activity_at: 9, last_read_at: 0, updated_at: 9, unread: 1 },
@@ -175,23 +174,20 @@ describe("page and question kinds", () => {
     expect(cards[0].href).toBe("/a/my-page");
   });
 
-  it("makes cards only from pending decisions, always unread", () => {
-    const cards = questionCards([
-      { _id: "d1", conversation_id: "c1", session_id: "s1", question: "Q?", options: [], blocking: true, status: "pending", created_at: 7 },
-      { _id: "d2", conversation_id: "c1", session_id: "s1", question: "Q2?", options: [], blocking: false, status: "answered", created_at: 8 },
-      { _id: "d3", conversation_id: "c1", session_id: "s1", question: "Q3?", options: [], blocking: false, status: "dismissed", created_at: 9 },
-    ] as any);
-    expect(cards.map((c) => c.id)).toEqual(["question:d1"]);
-    expect(cards[0].unread).toBe(1);
-    expect(cards[0].chip).toBe("question");
-  });
-
-  it("questions count on their chip but never in the default view number", () => {
-    const cards = questionCards([
-      { _id: "d1", conversation_id: "c1", session_id: "s1", question: "Q?", options: [], blocking: true, status: "pending", created_at: 7 },
-    ] as any);
-    const counts = unreadByChip(cards);
-    expect(counts.question).toBe(1);
-    expect(counts.all).toBe(0);
+  it("shows a decision's thread only once it is settled and holds talk; the rest is the Decisions sidebar's", () => {
+    const decision = (id: string, facts: object) => ({ _id: `decision:${id}`, kind: "decision", root_key: `decision:${id}`, decision_id: id, last_activity_at: 9, last_read_at: 0, updated_at: 9, unread: 2, ...facts });
+    const rows = [
+      decision("open", { decision_open: true, has_talk: true }),
+      decision("records", { decision_open: false, has_talk: false }),
+      decision("stale-cache", {}),
+      decision("talk", { decision_open: false, has_talk: true }),
+      { _id: "page:a1", kind: "page", root_key: "a1", last_activity_at: 8, last_read_at: 0, updated_at: 8, unread: 1, for_you: true },
+    ] as any[];
+    const cards = serverCards(rows, () => undefined, () => undefined);
+    expect(cards.map((c) => c.id)).toEqual(["decision:talk", "page:a1"]);
+    expect(cards[0].chip).toBe("comment");
+    expect(cards[0].href).toBe("/decisions/talk");
+    // Its unread counts on Comments; only what waits on the viewer reaches All.
+    expect(unreadByChip(cards)).toMatchObject({ all: 1, comment: 1, page: 1 });
   });
 });

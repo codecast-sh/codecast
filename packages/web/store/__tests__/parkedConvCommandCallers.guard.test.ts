@@ -30,9 +30,9 @@ describe("parked convCommand caller policy", () => {
       source("../../components/GlobalSessionPanel.tsx"),
     ]);
 
-    // Only a parked failure skips putting the old path back.
+    // A parked failure skips the rollback, and only a refusal puts the old path back and says it failed (rollBackRefusedProjectSwitch).
     expect(conversationView).toMatch(
-      /if \(isParkedDispatchError\(err\)\) return;\n(?:\s*\/\/[^\n]*\n)*\s*if \(prevPath\)/,
+      /if \(isParkedDispatchError\(err\)\) return;\n(?:\s*\/\/[^\n]*\n)*\s*if \(rollBackRefusedProjectSwitch\(.*\)\) toastWriteError\(err, /,
     );
     // The sessions page kills through the shared gesture (the store's kill
     // action and its undo), never a convCommand of its own.

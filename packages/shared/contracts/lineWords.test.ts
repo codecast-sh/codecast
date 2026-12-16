@@ -49,6 +49,11 @@ describe("a run its machine killed, told from one its work stopped (ct-106765)",
     expect(machineDeathOf("hand jx7aaaa at triage could not start: tmux: no server running")).toEqual({ kind: "no_start", station: "triage" });
     expect(machineDeathOf('Critique: design principles: spawn failed: Documents read from or written to the "devices" table changed while this mutation was being run and on every subsequent retry. Another call to this mutation changed the document with ID "vs7dyp9p18tgtpehjmbewbj6jn8gt447". See https://docs.convex.dev/error#1')).toEqual({ kind: "no_start", station: null });
     expect(machineDeathOf("spawn failed")).toEqual({ kind: "no_start", station: null });
+    // ct-111637: Implement's spawn shed by the backend's load, retried by the runner and still refused.
+    expect(machineDeathOf("Implement: spawn failed: Too many concurrent requests in a short period of time. Spread out your requests out over time or throttle them to avoid errors.")).toEqual({ kind: "no_start", station: null });
+    // Every refusal the runner resends as a shed (convexErrors LOAD_SHED) is one the server resumes after.
+    expect(machineDeathOf("Implement: spawn failed: Selected isolate was not clean")).toEqual({ kind: "no_start", station: null });
+    expect(machineDeathOf('Implement: spawn failed: {"code":"TooManyConcurrentRequests","message":"Your backend is limited to 64 concurrent mutations."}')).toEqual({ kind: "no_start", station: null });
     expect(machineDeathOf("No runner started it: a machine took the run 10 minutes ago and nothing claimed it. Rerun it.")).toEqual({ kind: "no_runner", station: null });
     expect(machineDeathOf("cannot resume on this machine: its checkout /Users/ec2-user/.intern-data/worktrees/cs-mxm1bq7p-kkfl is gone")).toEqual({ kind: "checkout_gone", station: null });
   });

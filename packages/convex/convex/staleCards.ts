@@ -1,0 +1,133 @@
+// `cast decide stale` (pl-1239, ct-111802): a person's stale decision cards in a window, read-only. The rules are in
+// shared/contracts/staleCards.ts; this reads the facts they need. The CLI asks one day at a time so a call stays small.
+import { v } from "convex/values";
+import { query } from "./functions";
+import type { Doc, Id } from "./_generated/dataModel";
+import { verifyApiToken } from "./apiTokens";
+import { matchHandle } from "@codecast/shared/chat";
+import { decisionSuperseded, newLineMemo } from "./lib/superseded";
+import { userMayRead } from "./lib/decisionAccess";
+import { classifyStaleCards, type CardFacts, type StaleCard } from "@codecast/shared/contracts/staleCards";
+
+type Ctx = { db: any };
+
+/** Whom the caller may count: themselves, or a member of a team they administer. */
+async function personFor(ctx: Ctx, callerId: Id<"users">, ref: string | undefined): Promise<Doc<"users"> | { error: string }> {
+  const me: Doc<"users"> | null = await ctx.db.get(callerId);
+  if (!me) return { error: "Unauthorized" };
+  if (!ref?.trim()) return me;
+  const mine = await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", callerId)).collect();
+  const candidates: Doc<"users">[] = [me];
+  for (const m of mine.filter((m: any) => m.role === "admin")) {
+    for (const t of await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", m.team_id)).collect()) {
+      const u = await ctx.db.get(t.user_id);
+      if (u && !u.is_bot && !candidates.some((c) => c._id === u._id)) candidates.push(u);
+    }
+  }
+  const needle = ref.trim().replace(/^@/, "").toLowerCase();
+  const hit = candidates.find((u: any) => String(u._id) === ref.trim() || (u.email ?? "").toLowerCase() === needle || (u.name ?? "").toLowerCase() === needle)
+    ?? matchHandle(candidates as any[], needle)
+    ?? candidates.find((u: any) => (u.email ?? "").toLowerCase().split("@")[0] === needle);
+  return hit ? (hit as Doc<"users">) : { error: `--user ${ref}: nobody by that name, email or @handle in a team you administer` };
+}
+
+const groupOf = (d: Doc<"session_decisions">) => String(d.task_id ?? d.workflow_run_id ?? d.conversation_id);
+
+/** When the task last became done or dropped, while it still is. */
+async function closedAt(ctx: Ctx, taskId: Id<"tasks">, memo: Map<string, Promise<number | undefined>>): Promise<number | undefined> {
+  const key = String(taskId);
+  if (!memo.has(key)) memo.set(key, (async () => {
+    const task: Doc<"tasks"> | null = await ctx.db.get(taskId);
+    if (!task || (task.status !== "done" && task.status !== "dropped")) return undefined;
+    const rows = await ctx.db.query("task_history").withIndex("by_task_field", (q: any) => q.eq("task_id", taskId).eq("field", "status")).collect();
+    const close = rows.filter((r: any) => r.new_value === "done" || r.new_value === "dropped").pop();
+    return close?.created_at;
+  })());
+  return memo.get(key)!;
+}
+
+/** When a session-asked card's session went on working: its first assistant message after a new prompt that came after
+ *  the ask and before `before`. Undefined for a run's or codecast's card, whose session is not the asker. */
+async function movedOnAt(ctx: Ctx, d: Doc<"session_decisions">, before: number): Promise<number | undefined> {
+  if (d.workflow_run_id || d.approval_card) return undefined;
+  const prompt = await ctx.db.query("messages")
+    .withIndex("by_conversation_nav_prompt", (q: any) => q.eq("conversation_id", d.conversation_id).eq("nav_prompt", true).gt("timestamp", d.created_at).lt("timestamp", before))
+    .first();
+  if (!prompt) return undefined;
+  const reply = await ctx.db.query("messages")
+    .withIndex("by_conversation_role_timestamp", (q: any) => q.eq("conversation_id", d.conversation_id).eq("role", "assistant").gt("timestamp", prompt.timestamp).lt("timestamp", before))
+    .first();
+  return reply?.timestamp;
+}
+
+function factsOf(d: Doc<"session_decisions">): CardFacts {
+  const label = d.answer_index !== undefined ? d.options[d.answer_index]?.label : undefined;
+  const by = (d as any).answered_by as { kind?: string } | undefined;
+  return {
+    id: String(d._id),
+    short_id: d.short_id,
+    status: d.status,
+    question: d.question,
+    context_md: d.context_md,
+    created_at: d.created_at,
+    resolved_at: d.resolved_at,
+    group: groupOf(d),
+    answer_label: label ?? d.answer_text,
+    resolved_by_person: !!d.resolved_by && (!by?.kind || by.kind === "user"),
+  };
+}
+
+/** The person's stale cards among those that reached their queue: the ones still waiting (`pending`), or those that
+ *  left it in [from, to), each with the span it was stale over. Another person's cards count only where `readerId`
+ *  may read them (userMayRead), so an admin never sees ids from that person's other workspaces. */
+export async function staleCardsOf(ctx: Ctx, personId: Id<"users">, from: number, to: number, pending: boolean, readerId: Id<"users"> = personId): Promise<{ read: number; stale: StaleCard[]; now: number }> {
+  const now = Date.now();
+  const readable = async (d: Doc<"session_decisions">) => readerId === personId || (await userMayRead(ctx, readerId, d as any));
+  const inbox: Doc<"decision_inbox">[] = pending
+    ? await ctx.db.query("decision_inbox").withIndex("by_user_status", (q: any) => q.eq("user_id", personId).eq("status", "pending")).collect()
+    : await ctx.db.query("decision_inbox").withIndex("by_user_status_at", (q: any) => q.eq("user_id", personId).eq("status", "done").gte("status_at", from).lt("status_at", to)).collect();
+  const rows: Doc<"session_decisions">[] = [];
+  for (const i of inbox) {
+    const d: Doc<"session_decisions"> | null = await ctx.db.get(i.decision_id);
+    if (d && !d.trial && (await readable(d))) rows.push(d);
+  }
+  // The approvals a re-ask may repeat sit in the same group, often before the window.
+  const earlier = new Map<string, Doc<"session_decisions">>();
+  for (const g of new Set(rows.map(groupOf))) {
+    const d = rows.find((r) => groupOf(r) === g)!;
+    const answered: Doc<"session_decisions">[] = d.task_id
+      ? await ctx.db.query("session_decisions").withIndex("by_task", (q: any) => q.eq("task_id", d.task_id).eq("status", "answered")).collect()
+      : await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", d.conversation_id).eq("status", "answered")).collect();
+    for (const a of answered) if (groupOf(a) === g && !rows.some((r) => r._id === a._id) && (await readable(a))) earlier.set(String(a._id), a);
+  }
+  const closedMemo = new Map<string, Promise<number | undefined>>();
+  const lineMemo = newLineMemo();
+  const facts: CardFacts[] = [];
+  for (const d of rows) {
+    const f = factsOf(d);
+    if (d.task_id) f.task_closed_at = await closedAt(ctx, d.task_id, closedMemo);
+    if (d.status === "dismissed" && f.resolved_by_person && d.resolved_at) f.moved_on_at = await movedOnAt(ctx, d, d.resolved_at);
+    if (d.status === "pending" && d.workflow_run_id) {
+      const run: Doc<"workflow_runs"> | null = await ctx.db.get(d.workflow_run_id);
+      const waits = run?.status === "paused" && (!d.gate_node_id || run.gate_node_id === d.gate_node_id);
+      f.hidden_now = !!waits && !!(await decisionSuperseded(ctx, d, lineMemo));
+    }
+    facts.push(f);
+  }
+  const counted = new Set(rows.map((r) => String(r._id)));
+  const stale = classifyStaleCards([...facts, ...[...earlier.values()].map(factsOf)], now).filter((s) => counted.has(s.id));
+  return { read: rows.length, stale, now };
+}
+
+/** `cast decide stale`'s read: one window of the caller's stale cards, or (--user) a member's of a team they administer. */
+export const forCli = query({
+  args: { api_token: v.string(), user: v.optional(v.string()), from: v.number(), to: v.number(), pending: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    const auth = await verifyApiToken(ctx, args.api_token);
+    if (!auth) return { error: "Unauthorized" };
+    const person = await personFor(ctx, auth.userId, args.user);
+    if ("error" in person) return person;
+    const { read, stale, now } = await staleCardsOf(ctx, person._id, args.from, args.to, !!args.pending, auth.userId);
+    return { person: { name: person.name ?? person.email ?? null }, now, read, stale };
+  },
+});

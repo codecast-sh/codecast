@@ -1713,6 +1713,40 @@
   filter: brightness(1.1);
 }
 
+/* Someone else's screen share: one pill, the jump and its dismiss, in the
+   share's blue, since it is news about the call, not one of its controls. */
+.engagement-card .engagement-card-share {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  border-radius: 999px;
+  color: var(--sol-bg);
+  background: var(--sol-blue);
+  white-space: nowrap;
+}
+.engagement-card .engagement-card-share-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  padding: 0 4px 0 10px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+}
+.engagement-card .engagement-card-share-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0 8px 0 4px;
+  opacity: 0.75;
+}
+.engagement-card .engagement-card-share :is(button):hover {
+  opacity: 1;
+  filter: brightness(1.1);
+}
+
 /* Modern (.modern-style): cards and their lines are words, in the interface sans; count
    badges keep mono. */
 .modern-style .engagement-card :is(.walkie-stage, .ring-card-line),

@@ -9,16 +9,19 @@
 import { SquarePen } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { useIsModernStyle } from "../../hooks/useVisualStyle";
+import { useT } from "../../hooks/useI18n";
 import { ShortcutTooltip } from "../KeyboardShortcutsHelp";
 import { Button } from "../ui/button";
 
 const RING = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-cyan";
 
 export function NewSessionButton({ variant }: { variant: "row" | "icon" }) {
+  const t = useT();
   const openCompose = useInboxStore((s) => s.openCompose);
+  const label = t("New session");
   if (variant === "row") {
     return (
-      <ShortcutTooltip label="New session" action="session.compose" side="right">
+      <ShortcutTooltip label={label} action="session.compose" side="right">
         <button
           type="button"
           data-new-session="row"
@@ -26,19 +29,19 @@ export function NewSessionButton({ variant }: { variant: "row" | "icon" }) {
           className={`flex h-8 w-full items-center gap-2 rounded-control border border-sol-border bg-sol-card px-2.5 text-ui font-medium text-sol-text shadow-sm transition-colors duration-press hover:border-sol-cyan/60 hover:text-sol-cyan ${RING}`}
         >
           <SquarePen aria-hidden className="size-4 shrink-0 text-sol-cyan" />
-          <span className="min-w-0 truncate">New session</span>
+          <span className="min-w-0 truncate">{label}</span>
         </button>
       </ShortcutTooltip>
     );
   }
   return (
-    <ShortcutTooltip label="New session" action="session.compose" side="bottom">
+    <ShortcutTooltip label={label} action="session.compose" side="bottom">
       <Button
         type="button"
         variant="primary"
         size="icon-xs"
         data-new-session="icon"
-        aria-label="New session"
+        aria-label={label}
         onClick={() => openCompose()}
         className="shrink-0"
       >

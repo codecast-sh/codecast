@@ -48,9 +48,25 @@ export async function callSegments(ctx: { db: any }, t: Doc<"transcripts">, me: 
   return { segments, isMine: (s) => (voiceOf.get(s.speaker_id) ?? s.speaker_id) === me };
 }
 
-/** Whether the pass (and the listener) reads a call for the person: they were in it (spoke, were filmed, or ran the scribe), the whole team may read it, and so may they. */
+/** They were in the call: spoke, were filmed, or ran the scribe. */
+const joinedCall = (t: Doc<"transcripts">, me: string): boolean =>
+  (t.participants ?? []).some((p) => String(p.id) === me) || (t.recorded_people ?? []).some((id) => String(id) === me) || String(t.started_by) === me;
+
+/** Whether the pass reads a call for the person: they were in it, the whole team may read it, and so may they. */
 export async function passReadsCall(ctx: { db: any }, vis: SessionVisibility, userId: Id<"users">, t: Doc<"transcripts">): Promise<boolean> {
-  const me = String(userId);
-  const joined = (t.participants ?? []).some((p) => String(p.id) === me) || (t.recorded_people ?? []).some((id) => String(id) === me) || String(t.started_by) === me;
-  return joined && (await teamWideCall(ctx, vis, t)) && (await canReadCall(ctx, userId, t));
+  return joinedCall(t, String(userId)) && (await teamWideCall(ctx, vis, t)) && (await canReadCall(ctx, userId, t));
+}
+
+/**
+ * Whether the listener reads a call for the person: every call they were in
+ * and may read, private ones (a DM huddle) included (Jason, 2026-12-15). Its
+ * notes and the priority's session are private to the owner, but a priority
+ * it starts or notes into is a team priority, which teammates can read once
+ * its session writes (lib/priorityAccess), so what was said on a private call
+ * with a teammate can reach the team through it: accepted, since that is
+ * where its work belongs. One person's own huddle is the exception: what it
+ * starts goes to their personal workspace (fromCallWorkspace).
+ */
+export async function listenerReadsCall(ctx: { db: any }, userId: Id<"users">, t: Doc<"transcripts">): Promise<boolean> {
+  return joinedCall(t, String(userId)) && (await canReadCall(ctx, userId, t));
 }

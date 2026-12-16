@@ -55,8 +55,11 @@ type Pair = { user_id: Id<"users">; workspace: string };
  * When a person's pass in a workspace runs, for the list: how far its cursor
  * lags now (null before any run settled), and the next pass (now while one is
  * running, else the one a correction scheduled, else the next daily pass).
+ * Nothing for a person in the priority-sessions rollout there: no pass runs
+ * for them, so its cursor only ever falls further behind.
  */
 export async function passTiming(ctx: { db: any }, userId: Id<"users">, workspace: string, now: number): Promise<{ behind_by_ms: number | null; next_pass_at: number | null }> {
+  if (await inRollout(ctx, userId, workspace)) return { behind_by_ms: null, next_pass_at: null };
   const state = await cursorState(ctx, userId, workspace);
   const latest: Doc<"priority_pass_runs"> | null = await ctx.db
     .query("priority_pass_runs")

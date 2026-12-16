@@ -77,6 +77,7 @@ import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet } from "./lib/hostRecovery";
 import { withSafetyBlock, describeDecision, peggedWindowLabel, oauthApprovalCode, CONTEXT_RECOVERY_DELAY_MS, fleetModels } from "@codecast/shared/contracts";
 import { spendCapsOf } from "./lib/spendCaps";
+import { runsOnClaudeProfile } from "./sessionLaunch";
 import { hasUndeliveredContinue, insertSwitchCommands } from "./lib/switchCommands";
 import { pinModelLimitParks, splitModelLimitParks } from "./lib/modelLimitPins";
 
@@ -91,6 +92,13 @@ export { insertSwitchCommands };
 // CLI) passes no cap: they asked for the whole incident, and the daemon paces
 // the resumes so the provider's per-minute cap still holds.
 const MAX_REVIVE = 30;
+
+// A provider profile session runs on its provider's credentials, so its limit or
+// sign-in park says nothing about a Claude account and no account switch,
+// sign-in or notice about one concerns it. The session shows its own error.
+const onClaudeAccount = (c: Doc<"conversations">): boolean => !runsOnClaudeProfile(c);
+const raisesAccountNotice = (c: Doc<"conversations">): boolean =>
+  onClaudeAccount(c) || (c.pending_api_error_kind !== "limit" && c.pending_api_error_kind !== "auth");
 
 // Blocked conversations split by standing: subagents (workers spawned by/for
 // another session) are excluded from the default revive — their parent has
@@ -220,7 +228,7 @@ async function workerParks(
     const parentId = worker.parent_conversation_id;
     const parent = parentId ? fetched.get(parentId) ?? null : null;
     // A run's log has no agent to take a station's place.
-    if (worker.pending_api_error_kind !== "limit" || worker.agent_type === "codex" || !parentId || (parent && isWorkflowRunLog(parent))) continue;
+    if (worker.pending_api_error_kind !== "limit" || worker.agent_type === "codex" || !parentId || (parent && (isWorkflowRunLog(parent) || !onClaudeAccount(parent)))) continue;
     if (!parents.has(parentId)) {
       parents.set(parentId, parent && !runsInParentProcess(parent) && !parent.inbox_dismissed_at
         ? {
@@ -632,7 +640,7 @@ export const reviveAuthBlockedOnRemotes = mutation({
     // Only remotes that are up: an offline owner would route the restart to
     // the primary, which cannot reach the session.
     const onlineRemotes = new Set(online.filter((d) => d.is_remote === true).map((d) => d.device_id));
-    const targets = blocked.filter((c) => isRemoteAuthBlocked(c, onlineRemotes));
+    const targets = blocked.filter((c) => onClaudeAccount(c) && isRemoteAuthBlocked(c, onlineRemotes));
     // A process that read a signed-out login keeps it for its lifetime, so a
     // "continue" alone answers "Not logged in" again: the no-switch revive
     // restarts those sessions, and the resume reads the fresh credential.
@@ -699,7 +707,7 @@ export const blockedNotifyCheck = internalMutation({
     const { blocked } = await listBlockedConversations(ctx, args.user_id, false, true);
     // Top-level sessions only: a parked worker is its parent session's to
     // handle, and its park neither raises nor re-raises the push.
-    const notice = blockedIncidentNotice(blocked);
+    const notice = blockedIncidentNotice(blocked.filter(raisesAccountNotice));
     if (!notice) return { notified: false, reason: "nothing_blocked" };
     const user = await ctx.db.get(args.user_id);
     if (!user) return { notified: false, reason: "no_user" };
@@ -890,7 +898,7 @@ export const completeLoginFlow = mutation({
       const { blocked } = await listBlockedConversations(ctx, userId, false);
       const authBlocked = blocked.filter(
         (c) =>
-          c.pending_api_error_kind === "auth" &&
+          c.pending_api_error_kind === "auth" && onClaudeAccount(c) &&
           !(c.owner_device_id && remoteIds.has(c.owner_device_id)),
       );
       const res = await insertSwitchCommands(ctx, userId, {
@@ -1225,7 +1233,7 @@ export const throttleContinueCheck = internalMutation({
     // probe's fate decides whether anything else leaves this tick.
     const probe = state.limit_probe;
     if (probe && primary) {
-      const step = limitProbeStep(blocked, probe, now);
+      const step = limitProbeStep(blocked.filter(onClaudeAccount), probe, now);
       if (step.step === "reparked") {
         // The account is still spent. The account loop reads the new park
         // against the continue it already recorded (continueHasNewEvidence)
@@ -1581,7 +1589,7 @@ export const setRecoveryMode = mutation({
 // model-scoped week ("Fable") moves the fleet only when most of it runs that model.
 const RUNNING_MODELS_WINDOW_MS = 30 * 60 * 1000;
 
-async function runningClaudeModels(
+export async function runningClaudeModels(
   ctx: { db: any },
   userId: Id<"users">,
   now: number,
@@ -1594,7 +1602,10 @@ async function runningClaudeModels(
     .take(100);
   const sessions = new Map<string, Doc<"conversations">>();
   for (const c of [...recent, ...parked]) sessions.set(String(c._id), c);
-  return fleetModels([...sessions.values()].flatMap((c) => (c.agent_type !== "codex" && c.model ? [c.model] : [])));
+  // A profile session's subagents name its provider's models too.
+  const profiled = new Set([...sessions.values()].filter((c) => !onClaudeAccount(c)).map((c) => String(c._id)));
+  const counted = [...sessions.values()].filter((c) => onClaudeAccount(c) && !profiled.has(String(c.parent_conversation_id)));
+  return fleetModels(counted.flatMap((c) => (c.agent_type !== "codex" && c.model ? [c.model] : [])));
 }
 
 export const switchAheadCheck = internalMutation({
@@ -1729,7 +1740,7 @@ export const autoSwitchCheck = internalMutation({
     // for it below, and the worker stays blocked until the pass acts on it.
     const { workers, parents, stations } = await workerParks(ctx, primary, listed.skipped, listed.blocked);
     const skipped = listed.skipped.filter((c) => !workers.includes(c) && !stations.includes(c));
-    const blocked = [...listed.blocked, ...parents, ...stations];
+    const blocked = [...listed.blocked, ...parents, ...stations].filter(onClaudeAccount);
     const releaseWorkers = () => dismissSkippedWorkers(ctx, workers);
     // Before any account decision: the workers this pass will not act on leave
     // the blocked set now, whatever the pass decides about the rest.
@@ -2185,7 +2196,7 @@ export const pinForResume = mutation({
     device_id: v.string(),
     api_token: v.optional(v.string()),
   },
-  handler: async (ctx, args): Promise<{ cc_account: string | null } | null> => {
+  handler: async (ctx, args): Promise<{ cc_account: string | null; cc_account_auto: boolean } | null> => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return null;
     const conv = await ctx.db.get(args.conversation_id);
@@ -2195,17 +2206,21 @@ export const pinForResume = mutation({
       .query("devices")
       .withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", args.device_id))
       .first();
-    const pin = resumePinFor(conv, device ?? undefined, Date.now());
+    // A provider profile session has its own credentials, so no Claude account applies to it.
+    const pin = conv.claude_profile ? undefined : resumePinFor(conv, device ?? undefined, Date.now());
     // Only the session's runner corrects the stored pin: the pin names an
     // account on the runner's machines, and a teammate who can merely read the
     // session gets the answer for their own device without rewriting it.
-    if ((conv.cc_account ?? undefined) !== pin && String(conv.user_id) === String(userId)) {
+    const rewritten = (conv.cc_account ?? undefined) !== pin;
+    if (rewritten && String(conv.user_id) === String(userId)) {
       await ctx.db.patch(conv._id, { cc_account: pin, cc_account_auto: true });
       console.log(
         `pinForResume: ${conv._id} parked (${conv.pending_api_error_kind}) on pin "${conv.cc_account}" — resuming under ${pin ? `"${pin}"` : "the keychain login"}`,
       );
     }
-    return { cc_account: pin ?? null };
+    // A pin the machine chose (or one this answer rewrote) yields to an account
+    // with room when its own is spent; a person's --account does not.
+    return { cc_account: pin ?? null, cc_account_auto: rewritten || conv.cc_account_auto === true };
   },
 });
 

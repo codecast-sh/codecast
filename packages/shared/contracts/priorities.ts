@@ -25,8 +25,19 @@ export function parseServesHint(raw: string): string | null {
 /** What a milestone verb answers now that milestones are gone (convex's deploy aliases for older CLIs and open tabs). */
 export const MILESTONES_GONE = "priorities no longer have milestones: a priority is its sessions, tasks and plans, and its high and urgent tasks are its critical path";
 
-export type PriorityStatus = "active" | "done" | "quiet" | "set_aside" | "merged";
-export const PRIORITY_STATUSES: PriorityStatus[] = ["active", "done", "quiet", "set_aside", "merged"];
+/**
+ * "evaluating": a session-run priority whose critical path is complete, waiting
+ * on its session's check of its done condition (pathStatus). It is open like an
+ * active one (isOpenPriority) but out of ranking and the active list.
+ */
+export type PriorityStatus = "active" | "evaluating" | "done" | "quiet" | "set_aside" | "merged";
+export const PRIORITY_STATUSES: PriorityStatus[] = ["active", "evaluating", "done", "quiet", "set_aside", "merged"];
+
+/** Open: still being worked or judged, so it takes notes, tells, routing, filing and its session's wakes. Active or evaluating. */
+export const isOpenPriority = (p: { status: string }): boolean => p.status === "active" || p.status === "evaluating";
+
+/** The longest goal brief (`cast priorities set --goal`), in characters. */
+export const GOAL_BRIEF_MAX = 100;
 
 /** A milestone's tier, from before milestones went (pl-1199): read only by the priorityStepsToRefs backfill. */
 export type PriorityStepTier = "critical" | "polish";
@@ -49,7 +60,7 @@ export const PRIORITY_SESSIONS_EXPERIMENT = "priority_sessions";
  * priority's status, who held it, its place, and its snooze when it was
  * sleeping (convex priorities.undoDone).
  */
-export type PriorDone = { status: "active" | "quiet" | "set_aside"; status_set_by?: PrioritySetBy; person_pos?: number; ai_rank?: number; snoozed_until?: number };
+export type PriorDone = { status: "active" | "evaluating" | "quiet" | "set_aside"; status_set_by?: PrioritySetBy; person_pos?: number; ai_rank?: number; snoozed_until?: number };
 
 export type PriorityRankSource = "person" | "ai";
 
@@ -140,71 +151,128 @@ export type PriorityPinLine = {
   critical_total: number;
 };
 
-// ── The critical path: linked tasks of priority urgent or high ──
+/** How long after a call ended the /priorities live line names it. */
+export const CALL_LINE_WINDOW_MS = 12 * 3600_000;
 
-/** What the critical path reads of a linked task. */
+/**
+ * The /priorities live line: the viewer's newest ended call whose summary
+ * feeds their priorities (priorities.callLine). `until` is when it stops
+ * waiting to reach them (null: it is not waiting); `heard` is what the call
+ * listener did with it, for a person it listens for, once its run is ok.
+ */
+export type PriorityCallLine = {
+  call: { _id: string; short_id?: string; title?: string; room_key: string; started_at: number; participants?: Array<{ id: string; name: string }> };
+  ended_at: number;
+  until: number | null;
+  heard: { noted: string[]; started: string[] } | null;
+};
+
+// ── Critical tasks: linked tasks of priority urgent or high (a mark, never a status) ──
+
+/** What the critical marks and the work path read of a linked task. */
 export type PathTask = { priority: string; status: string; closed_at?: number | null; updated_at: number };
 
-/** A task on the critical path: priority urgent or high, and not dropped (canceled). */
+/** A critical task: priority urgent or high, and not dropped (canceled). The lists mark, filter and sort by it; a priority's status never reads it. */
 export const isCriticalTask = (t: Pick<PathTask, "priority" | "status">): boolean => (t.priority === "urgent" || t.priority === "high") && t.status !== "dropped";
 
 export type CriticalPath = {
   done: number;
   total: number;
-  /** When it finished: the latest done time among its critical tasks; null until every one is done. */
-  done_at: number | null;
 };
 
-/** A priority's critical path over its linked tasks (each once): how many critical tasks are done, of how many, and when the last finished. */
-export function criticalPath(tasks: readonly PathTask[]): CriticalPath {
+/** How many of a priority's linked tasks (each once) are critical, and how many of those are done: display counts. */
+export function criticalPath(tasks: readonly Pick<PathTask, "priority" | "status">[]): CriticalPath {
   const critical = tasks.filter(isCriticalTask);
-  const done = critical.filter((t) => t.status === "done");
-  const finished = critical.length > 0 && done.length === critical.length;
-  return { done: done.length, total: critical.length, done_at: finished ? Math.max(...done.map((t) => t.closed_at ?? t.updated_at)) : null };
+  return { done: critical.filter((t) => t.status === "done").length, total: critical.length };
 }
+
+// ── The work path: whether a priority's linked work has stopped ──
+
+/** A linked task in flight: started and not finished. An unstarted one is left to whoever judges the goal. */
+export const taskInFlight = (status: string): boolean => status === "in_progress" || status === "in_review";
+
+/** A linked session in flight: working, waiting on a person, or parked on a machine wake. */
+export const sessionInFlight = (state: PrioritySessionState): boolean => state === "working" || state === "needs_you" || state === "dormant";
+
+/** A linked session that finished: it declared done, or was killed. An idle one (no verdict) neither finished nor blocks. */
+export const sessionFinished = (state: PrioritySessionState): boolean => state === "done" || state === "killed";
+
+/** A linked session as the work path reads it: its state, and when it last moved. */
+export type PathSession = { state: PrioritySessionState; at: number };
+
+export type WorkPath = {
+  /** Linked tasks done and linked sessions finished. */
+  finished: number;
+  /** Linked tasks and sessions in flight. */
+  in_flight: number;
+  /** When its work stopped: the latest finish among its items; null while any is in flight or none finished. */
+  finished_at: number | null;
+};
+
+/**
+ * A priority's work path over its linked tasks (each once) and its mapped
+ * sessions (its own priority session left out by the caller): how many items
+ * finished and how many are in flight. Unstarted and dropped tasks and idle
+ * sessions count as neither. Task tiers play no part.
+ */
+export function workPath(tasks: readonly PathTask[], sessions: readonly PathSession[]): WorkPath {
+  const doneTasks = tasks.filter((t) => t.status === "done");
+  const doneSessions = sessions.filter((s) => sessionFinished(s.state));
+  const finished = doneTasks.length + doneSessions.length;
+  const in_flight = tasks.filter((t) => taskInFlight(t.status)).length + sessions.filter((s) => sessionInFlight(s.state)).length;
+  const stopped = finished > 0 && in_flight === 0;
+  const finished_at = stopped ? Math.max(...doneTasks.map((t) => t.closed_at ?? t.updated_at), ...doneSessions.map((s) => s.at)) : null;
+  return { finished, in_flight, finished_at };
+}
+
+/** Its work has stopped: at least one item finished and none in flight. */
+export const workStopped = (path: Pick<WorkPath, "finished" | "in_flight">): boolean => path.finished > 0 && path.in_flight === 0;
 
 /** A priority the person set aside, marked done or closed themselves (or its priority session marked done), or hid from the timeline once done: the pass links nothing new to it, merges nothing into it, makes no task for it and re-tiers none of its tasks. One they reopened is theirs to have worked on: not held. */
 export const personHeld = (p: { status: string; status_set_by?: string | null; archived?: boolean | null }): boolean =>
   p.status === "set_aside" || (p.status === "done" && (heldSetBy(p.status_set_by) || !!p.archived));
 
 /**
- * The status a priority's critical path gives it: done once it has a critical
- * task and every one is done; a done one active again only once its path got
- * worse than the counts it last settled at (`critical_done`, `critical_total`):
- * more of its critical tasks open than then, which a critical task linked open,
- * reopened or tiered up does. Closing, dropping, unlinking or tiering down a
- * task never reopens it. One whose counts were never stored (finished before
- * they were kept, by the milestone rules) takes the path it has now as that
- * baseline, so open work the old rules left on a finished priority never
- * reopens it. A new priority is done only with every critical task done, so
- * for it this is the plain rule. A sleeping one is done like any other once its
- * path is (the server ends its snooze). Null when the status stands: set
- * aside, merged, hidden from the timeline, or the person's own: their done or
- * close always; their reopening (a restore from done) until work linked since
- * finishes it, its path complete with more critical tasks than it had when
- * they restored it (`reopened_total`). The reopening alone never finishes it.
- * A person's active one with no `reopened_total` (a restore of a quiet or
- * pass-done priority before restores kept one) is the path's. A status its
- * priority session set stands always. `sessionRun` (its owner has priority
- * sessions and it has its session) leaves every status as stored: its session
- * judges done, and the path only counts. The server writes it (convex
- * lib/priorityLinks settleStatus).
+ * The status a priority's work path gives it. Its work stops (workStopped: at
+ * least one linked item finished, none in flight) and it leaves active: to
+ * evaluating when its priority session runs it (`sessionRun`: its owner has
+ * priority sessions and it has its session; the session is told and judges
+ * the goal), else straight to done. An evaluating one goes back to active as
+ * soon as anything is in flight again. A done one goes back to active only
+ * once more is in flight than when it last settled (`in_flight`); one that
+ * never stored it takes what it has now as that baseline, so nothing reopens
+ * on its first settle under this rule. Null when the status stands: set
+ * aside, merged, hidden from the timeline, a done or evaluating its priority
+ * session set, or the person's own: their done or close always; their
+ * reopening (a restore from done) until work since finishes it, its work
+ * stopped with more finished than when they restored it (`reopened_total`).
+ * A person's active one with no `reopened_total` (a restore before restores
+ * kept one) is the path's. An evaluating one that is no longer session-run
+ * has nobody to judge it, so it is done or active by its path. The server
+ * writes it (convex lib/priorityLinks settleStatus); the web lays it over
+ * live task rows (web lib/priorityLive).
  */
 export function pathStatus(
-  p: { status: string; status_set_by?: string | null; archived?: boolean | null; critical_done?: number | null; critical_total?: number | null; reopened_total?: number | null },
-  path: Pick<CriticalPath, "done" | "total">,
-  opts: { sessionRun?: boolean } = {},
-): "done" | "active" | null {
+  p: { status: string; status_set_by?: string | null; archived?: boolean | null; in_flight?: number | null; reopened_total?: number | null },
+  path: Pick<WorkPath, "finished" | "in_flight">,
+  opts: { sessionRun?: boolean; asleep?: boolean } = {},
+): "done" | "active" | "evaluating" | null {
   if (p.status === "set_aside" || p.status === "merged" || p.archived) return null;
-  if (opts.sessionRun || p.status_set_by === "session") return null;
-  const complete = path.total > 0 && path.done === path.total;
-  // Critical tasks open when it last settled; null when it never stored its counts.
-  const wasOpen = p.critical_total == null ? null : p.critical_total - (p.critical_done ?? 0);
+  // One the person put to sleep keeps its status until it wakes: its work stopped because they said not now.
+  if (opts.asleep && p.status === "active") return null;
+  const stopped = workStopped(path);
+  if (opts.sessionRun) {
+    if (p.status === "active" && stopped) return "evaluating";
+    if (p.status === "evaluating" && !stopped) return "active";
+    return null;
+  }
+  if (p.status === "evaluating") return stopped ? "done" : "active";
+  if (p.status_set_by === "session") return null;
   const legacyRestore = p.status === "active" && p.reopened_total == null;
-  if (p.status_set_by === "person" && !legacyRestore) return p.status === "active" && complete && path.total > (p.reopened_total ?? Infinity) ? "done" : null;
-  if (complete) return p.status === "done" ? null : "done";
-  if (p.status !== "done" || wasOpen == null) return null;
-  return path.total - path.done > wasOpen ? "active" : null;
+  if (p.status_set_by === "person" && !legacyRestore) return p.status === "active" && stopped && path.finished > (p.reopened_total ?? Infinity) ? "done" : null;
+  if (stopped) return p.status === "done" ? null : "done";
+  if (p.status !== "done" || p.in_flight == null) return null;
+  return path.in_flight > p.in_flight ? "active" : null;
 }
 
 // ── What the priorities API returns (convex/priorities.ts) ──
@@ -314,8 +382,8 @@ export type PriorityRow = {
   items_partial?: boolean;
   /** A list ran out of its ref budget (convex REF_JUDGE_BUDGET) on this teammate priority: some tasks and plans are left out here; its page shows them all. */
   items_cut?: boolean;
-  /** Its critical path (criticalPath), as last settled, and its critical total when the person last reopened it (pathStatus). */
-  counts: { critical_done: number; critical_total: number; reopened_total?: number };
+  /** Its critical tasks (criticalPath, a mark) and its work path (workPath) as last settled (absent until its first settle under that rule), and its finished count when the person last reopened it (pathStatus). */
+  counts: { critical_done: number; critical_total: number; finished?: number; in_flight?: number; reopened_total?: number };
   workspace: string;
   user_id: string;
   owner: string;
@@ -331,12 +399,16 @@ export type PriorityRow = {
   snoozed_until?: number | null;
   /** The person hid it from the Completed timeline. */
   archived?: boolean;
-  /** Its priority session judges its done (its owner has priority sessions, and it has its session): its path only counts, so a live view never marks it done (pathStatus `sessionRun`). */
+  /** Its priority session judges its done (its owner has priority sessions, and it has its session): its work stopping moves it to evaluating, never done (pathStatus `sessionRun`). */
   session_run?: boolean;
   /** With session_run, to its owner alone: its session's conversation id, which the list's title opens and reads the state and open card of. */
   session_id?: string;
   /** Its done condition: with session_run, to anyone who reads the row (done conditions are teammate-visible); in `show`, to its owner with the experiment on. */
   done_when?: string;
+  /** A one-line brief of its goal (`cast priorities set --goal`), sent wherever `done_when` is: display only, `done_when` is the goal its session judges. */
+  goal_brief?: string;
+  /** While evaluating: when its session next checks its done condition (`cast priorities check`); null when none is set. */
+  check_at?: number | null;
   /** Mapped sessions the reader can open, counted among the newest read (50 in a list, 200 in `show`). */
   session_count: number;
   /** More sessions were mapped than were read: show the count as "50+". */
@@ -349,6 +421,8 @@ export type PriorityRow = {
   from_call?: string;
   /** The call action items the pass said it takes up (transcript id and the item's words), present only when there are some: the calls page shows what each call became. */
   call_items?: PriorityCallItem[];
+  /** The web's key for a priority a person made there (convex priorities.create): its optimistic row is superseded by the real one carrying it. */
+  client_key?: string;
   /** pl-1199 deploy window: always []. Phone and CLI binaries built while priorities had milestones read it unguarded; it goes once they have updated. */
   steps: PriorityStep[];
 };
@@ -404,8 +478,14 @@ export type PriorityDetail = PriorityRow & {
   spend?: PrioritySpend;
 };
 
-/** A priority's spend line: its session with its workers in all, and all the person's priority sessions today against the daily cap, past which their wakes wait for the next day. Dollars at API list price. */
-export type PrioritySpend = { session_total_usd: number; today_usd: number; cap_usd: number };
+/**
+ * A priority's spend line: its session with its workers in all, and all the
+ * person's priority sessions today. Dollars at API list price. `cap_usd` is a
+ * deploy alias (ct-111523): there is no cap any more, but CLIs released while
+ * there was call toFixed on it, so the server still sends a placeholder until
+ * they have updated.
+ */
+export type PrioritySpend = { session_total_usd: number; today_usd: number; cap_usd?: number };
 
 /** A priority's own session as `show` tells its owner: its short id, its pinned status ("starting" before its first pin), and whether its host is offline. */
 export type PrioritySessionInfo = { short_id: string; state: string; host_offline: boolean };

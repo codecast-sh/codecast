@@ -2,6 +2,7 @@ import { useRouter } from "next/navigation";
 import { useInboxStore, isConvexId } from "../store/inboxStore";
 import { useSwitchWorkspace, workspaceSeenKey } from "../hooks/useSwitchWorkspace";
 import { useCurrentUser } from "../hooks/useCurrentUser";
+import { useT } from "../hooks/useI18n";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -33,6 +34,7 @@ export const TeamSwitcherButton = forwardRef<
     isNarrow?: boolean;
   }
 >(function TeamSwitcherButton({ team, label, elsewhereNew = 0, variant = "bar", isNarrow = false, ...props }, ref) {
+  const t = useT();
   const rail = variant === "rail";
   const crest = team ? (
     <TeamCrest icon={team.icon} color={team.icon_color} size="sm" className="w-5 h-5 rounded" />
@@ -44,7 +46,7 @@ export const TeamSwitcherButton = forwardRef<
   const dot = elsewhereNew > 0 && (
     <span
       data-cc-team-elsewhere
-      title={elsewhereNew === 1 ? "New for you in another workspace" : `New for you in ${elsewhereNew} other workspaces`}
+      title={elsewhereNew === 1 ? t("New for you in another workspace") : t("New for you in {count} other workspaces", { count: elsewhereNew })}
       className="absolute -right-0.5 -top-1 h-2 w-2 rounded-full bg-sol-red ring-2 ring-sol-bg"
     />
   );
@@ -94,6 +96,7 @@ export function TeamSwitcher({
   variant?: "bar" | "rail";
   isNarrow?: boolean;
 } = {}) {
+  const t = useT();
   const router = useRouter();
   const { user } = useCurrentUser();
   const teams = useInboxStore((s) => s.teams);
@@ -138,7 +141,7 @@ export function TeamSwitcher({
         className="flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-sol-bg-highlight transition-colors text-sm text-sol-cyan"
       >
         <Plus className="w-4 h-4" />
-        <span className="font-medium">Create Team</span>
+        <span className="font-medium">{t("Create Team")}</span>
       </button>
     );
   }
@@ -148,20 +151,20 @@ export function TeamSwitcher({
       <DropdownMenuTrigger asChild>
         <TeamSwitcherButton
           team={activeTeam}
-          label={activeTeam?.name || (teamsOnly ? "Choose a team" : "Personal")}
+          label={activeTeam?.name || (teamsOnly ? t("Choose a team") : t("Personal"))}
           elsewhereNew={teamsOnly ? 0 : elsewhereNew}
           variant={variant}
           isNarrow={isNarrow}
         />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side={variant === "rail" && isNarrow ? "right" : "bottom"} className="w-80 bg-sol-bg border-sol-border p-1">
-        <DropdownMenuLabel className="text-sol-text-muted text-xs px-2 pt-1.5 pb-1">{teamsOnly ? "Team" : "Workspace"}</DropdownMenuLabel>
+        <DropdownMenuLabel className="text-sol-text-muted text-xs px-2 pt-1.5 pb-1">{teamsOnly ? t("Team") : t("Workspace")}</DropdownMenuLabel>
         {!teamsOnly && (
           <WorkspaceRow
             selected={!shownTeamId}
             icon={<span className="flex h-6 w-6 items-center justify-center rounded bg-sol-bg-alt"><User className="w-3.5 h-3.5 text-sol-text-muted" /></span>}
-            name="Personal"
-            detail="Just you"
+            name={t("Personal")}
+            detail={t("Just you")}
             badge={shownTeamId ? badgeFor(null) : NO_BADGE}
             onClear={() => markAllThreadsRead(null, "all")}
             onSelect={(openThreads) => handleTeamChange(null, openThreads)}
@@ -176,7 +179,7 @@ export function TeamSwitcher({
               selected={shownTeamId === team._id}
               icon={<TeamCrest icon={team.icon} color={team.icon_color} size="sm" className="w-6 h-6 rounded" />}
               name={team.name}
-              detail={members ? `${members} ${members === 1 ? "member" : "members"}` : ""}
+              detail={members ? t("{count, plural, one {# member} other {# members}}", { count: members }) : ""}
               badge={shownTeamId === team._id ? NO_BADGE : badgeFor(String(team._id))}
               onClear={() => markAllThreadsRead(String(team._id), "all")}
               onSelect={(openThreads) => handleTeamChange(team._id, openThreads)}
@@ -190,14 +193,14 @@ export function TeamSwitcher({
             className="flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer text-xs text-sol-cyan hover:bg-sol-bg-highlight"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Create team</span>
+            <span>{t("Create team")}</span>
           </DropdownMenuItem>
           <DropdownMenuItem
             onClick={() => router.push("/settings/team/join")}
             className="flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer text-xs text-sol-text-muted hover:bg-sol-bg-highlight"
           >
             <LogIn className="w-3.5 h-3.5" />
-            <span>Join team</span>
+            <span>{t("Join team")}</span>
           </DropdownMenuItem>
           {canInvite && (
             <DropdownMenuItem
@@ -205,7 +208,7 @@ export function TeamSwitcher({
               className="flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer text-xs text-sol-text-muted hover:bg-sol-bg-highlight"
             >
               <UserPlus className="w-3.5 h-3.5" />
-              <span className="truncate">Invite</span>
+              <span className="truncate">{t("Invite")}</span>
             </DropdownMenuItem>
           )}
         </div>
@@ -234,6 +237,7 @@ function WorkspaceRow({ selected, icon, name, detail, badge, onClear, onSelect }
   onClear: () => void;
   onSelect: (openThreads: boolean) => void;
 }) {
+  const t = useT();
   const unread = badge.count;
   return (
     <DropdownMenuItem
@@ -250,7 +254,7 @@ function WorkspaceRow({ selected, icon, name, detail, badge, onClear, onSelect }
         <button
           type="button"
           data-cc-workspace-clear
-          title="Mark all read"
+          title={t("Mark all read")}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => { e.stopPropagation(); e.preventDefault(); onClear(); }}
           className="flex h-5 w-5 items-center justify-center rounded text-sol-text-muted opacity-0 transition-opacity hover:bg-sol-bg-highlight hover:text-sol-green focus-visible:opacity-100 group-hover/row:opacity-100 group-data-[highlighted]/row:opacity-100"
@@ -261,7 +265,7 @@ function WorkspaceRow({ selected, icon, name, detail, badge, onClear, onSelect }
       {unread > 0 && (
         <span
           data-cc-workspace-unread
-          title={`Open ${unread} ${unread === 1 ? "thread" : "threads"} waiting on you`}
+          title={t("{count, plural, one {Open # thread waiting on you} other {Open # threads waiting on you}}", { count: unread })}
           className={`min-w-[18px] rounded-full px-1.5 text-center text-meta font-semibold leading-[18px] transition-shadow hover:ring-2 ${badge.isNew
             ? "bg-sol-red text-sol-bg hover:ring-sol-red/40"
             : "bg-sol-bg-alt text-sol-text-muted hover:ring-sol-border"}`}

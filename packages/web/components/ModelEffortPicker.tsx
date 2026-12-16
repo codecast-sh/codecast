@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -28,6 +28,10 @@ import { modelOptionKey, modelFitsAgent, effortGlyph } from "../lib/modelSwitch"
 import { commitModelChange, notifyModelToast as notifyToast } from "../lib/modelSwitchWeb";
 import { stepEffort, stepEffortLevel, useEffortPulse } from "../lib/effortStep";
 import { MenuKeyCaps } from "./KeyboardShortcutsHelp";
+import { ClaudeProfileModelRows, ClaudeProfileRows, type ClaudeProfileScope } from "./ClaudeProfileRows";
+import { ClaudeProfileGlyph } from "./ClaudeProfileGlyph";
+import { claudeProfilesWithLooks, launchClaudeProfilePick, launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
+import { claudeProfileRowSig, commitClaudeProfilePick, claudeProfileScopeMode, viewerRunsSession } from "../lib/claudeProfilePick";
 
 // First-class model/effort control for the web. The commit rails live in
 // lib/modelSwitch.ts (shared with the mobile switcher); this module owns the
@@ -73,6 +77,10 @@ export interface ModelEffortRowsProps {
    *  step goes through the session's own stepping (lib/effortStep: one switch
    *  per run of presses); omitted, it is an ordinary effort pick. */
   onStepEffort?: (dir: 1 | -1) => void;
+  /** New-session picker for Claude Code on a machine that can start provider
+   *  profiles: a profile list above the model list, which then lists the
+   *  chosen profile's own models. */
+  claudeProfile?: ClaudeProfileScope;
 }
 
 /**
@@ -91,6 +99,7 @@ export function ModelEffortRows({
   keepOpen = false,
   part,
   onStepEffort,
+  claudeProfile,
 }: ModelEffortRowsProps) {
   const { dynamic, featured, all } = useDynamicModels(agentType, ownerDeviceId);
   const [search, setSearch] = useState("");
@@ -223,8 +232,13 @@ export function ModelEffortRows({
   }
   return (
     <div ref={rowsRef}>
-      <DropdownMenuLabel className="text-mark uppercase tracking-wider text-sol-text-dim">Model</DropdownMenuLabel>
-      {models.map(modelRow)}
+      {claudeProfile && !claudeProfile.locked && <ClaudeProfileRows scope={claudeProfile} keepOpen={keepOpen} />}
+      {claudeProfile?.profile ? <ClaudeProfileModelRows scope={claudeProfile} keepOpen={keepOpen} /> : (
+        <>
+          <DropdownMenuLabel className="text-mark uppercase tracking-wider text-sol-text-dim">Model</DropdownMenuLabel>
+          {models.map(modelRow)}
+        </>
+      )}
       {/* A bare catalog (agy) lists every model above; search only helps a longer inventory. */}
       {dynamic && all.length > models.filter((m) => m.key !== "default").length && (
         <>
@@ -351,19 +365,23 @@ export function useLaunchModel(conversationId: string) {
     ? modelOptionKey(live?.model, agentType)
     : "default";
   const opt = findModelOption(agentType, modelKey);
+  const claudeProfile = useLaunchClaudeProfile(conversationId, agentType, live);
   // A cloud agent launch runs at its provider's effort, whatever one was picked before.
   const cloudLaunch = !!cloudAgentProviderForLaunch(agentType, modelKey);
   const pinLabel = defaultKey ? findModelOption(agentType, defaultKey)?.label ?? defaultKey : undefined;
   // What the trigger says: the model that launches; with no pin and no pick,
   // that no default is set.
   const noDefault = modelKey === "default" && !pinLabel && opt?.label === "Default";
-  const label = modelKey === "default" && pinLabel ? pinLabel : noDefault ? "no default" : opt?.label ?? "Model";
+  const profile = claudeProfile?.profiles.find((p) => p.id === claudeProfile.profile);
+  const label = profile ? claudeProfile!.model ?? profile.name
+    : modelKey === "default" && pinLabel ? pinLabel : noDefault ? "no default" : opt?.label ?? "Model";
   const rowProps: ModelEffortRowsProps = {
     agentType,
     modelKey,
     effort: live?.effort,
     midSession: false,
     ownerDeviceId: live?.ownerDeviceId,
+    claudeProfile,
     onSelect: (sel) => {
       void commitModelChange({
         conversationId,
@@ -374,12 +392,41 @@ export function useLaunchModel(conversationId: string) {
       });
     },
   };
-  return { cfg, rowProps, label, noDefault, cloudLaunch, effort: live?.effort ?? null };
+  return {
+    cfg, rowProps, label, noDefault: noDefault && !profile, cloudLaunch, effort: live?.effort ?? null,
+    glyph: profile ? <ClaudeProfileGlyph icon={profile.icon} color={profile.color} /> : null,
+  };
+}
+
+/**
+ * The profile choice of a blank Claude Code session, when the machine it will
+ * run on can start one (its daemon says so). A profile the machine does not have
+ * reads as the default, which is what starts: the picker shows what runs.
+ */
+function useLaunchClaudeProfile(conversationId: string, agentType: string, live: ReturnType<typeof useLiveSessionMeta>): ClaudeProfileScope | undefined {
+  const deviceId = launchDeviceId(live);
+  // The roster row churns with every heartbeat (last_seen, telemetry), and this runs under
+  // every agent pill: subscribe to what the profile rows branch on, and read the row once that changes.
+  const sig = useInboxStore((s) => claudeProfileRowSig(deviceId ? s.machineRoster.find((d) => d.device_id === deviceId) : undefined));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const device = useMemo(() => (deviceId ? useInboxStore.getState().machineRoster.find((d) => d.device_id === deviceId) : undefined) as Parameters<typeof claudeProfilesWithLooks>[0], [deviceId, sig]);
+  const current = launchClaudeProfilePick(device, live?.claudeProfile, live?.claudeProfileModel);
+  // A co-owner sees no profile rows: only the runner can pick, the server refuses the rest.
+  const runner = useInboxStore((s) => viewerRunsSession((s.conversations[conversationId] ?? s.sessions[conversationId]) as any, (s as any).currentUser?._id));
+  if (agentType !== "claude_code" || !runner) return undefined;
+  const scope = claudeProfileScopeMode(conversationId, device, current.profile);
+  if (!scope) return undefined;
+  return {
+    profiles: claudeProfilesWithLooks(device),
+    ...current,
+    ...(scope === "locked" ? { locked: true } : {}),
+    onPick: (next) => { void commitClaudeProfilePick({ conversationId, prev: current, next, notify: notifyToast }); },
+  };
 }
 
 /** The launch model as a trigger shows it: "Opus", or a dim "no default". */
-export function LaunchModelLabel({ label, noDefault }: { label: string; noDefault: boolean }) {
-  return <span className={noDefault ? "text-sol-text-dim" : undefined}>{label}</span>;
+export function LaunchModelLabel({ label, noDefault, glyph }: { label: string; noDefault: boolean; glyph?: React.ReactNode }) {
+  return <span className={`${noDefault ? "text-sol-text-dim" : ""} ${glyph ? "inline-flex items-center gap-1.5" : ""}`}>{glyph}{label}</span>;
 }
 
 const Chevron = () => (
@@ -394,7 +441,7 @@ const Chevron = () => (
  * reconfigureSession (the same idempotent respawn the agent pills use).
  */
 export function LaunchModelPill({ conversationId }: { conversationId: string }) {
-  const { cfg, rowProps, label, noDefault, cloudLaunch, effort } = useLaunchModel(conversationId);
+  const { cfg, rowProps, label, noDefault, cloudLaunch, effort, glyph: profileGlyph } = useLaunchModel(conversationId);
   if (!cfg) return null;
   const glyph = cloudLaunch ? null : effortGlyph(effort);
   return (
@@ -405,7 +452,7 @@ export function LaunchModelPill({ conversationId }: { conversationId: string }) 
           className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md border whitespace-nowrap transition-all border-sol-border/30 text-sol-text-dim hover:text-sol-text hover:border-sol-border/60 font-mono"
           title="Model and effort for this session"
         >
-          <LaunchModelLabel label={label} noDefault={noDefault} />
+          <LaunchModelLabel label={label} noDefault={noDefault} glyph={profileGlyph} />
           {glyph && <span className="opacity-80">{glyph}</span>}
           <Chevron />
         </button>

@@ -52,7 +52,7 @@ export function CompletedTimeline({ timeline, models, layout, faces, workspaces,
   const newest = timeline.weeks[0].entries[0].row.short_id;
   return (
     // The same ~35px from the text above as a Stashed or Sleeping fold keeps from the list (PrioritySections PastFold).
-    <section data-completed-timeline aria-label="Completed" className="mt-5">
+    <section data-completed-timeline aria-label="History" className="mt-5">
       <TimelineHeader timeline={timeline} layout={layout} />
       <div className="relative pt-3">
         <TimelineSpine layout={layout} />
@@ -151,10 +151,10 @@ const Entry = memo(function Entry({ model, days, layout, newest, face, workspace
             {row.mine && row.status === "done" && <TimelineEntryActions row={row} />}
             <PriorityMenu row={row} />
           </span>
-          {/* At the right edge, as the items' lines end: the workspace's mark (several shown), then the days, flush right. */}
+          {/* At the right edge, as the items' lines end: the days, then the workspace's mark (several shown) last, as a list row's head. */}
           <span data-timeline-end className="ml-auto flex shrink-0 items-center gap-1 pl-3">
-            {workspace && <span data-timeline-workspace title={workspace} className="flex w-6 justify-center"><WorkspaceMark workspace={row.workspace} className="size-3.5" /></span>}
             <span data-timeline-days title={COMPLETED_ON.format(completedAt(row))} className="whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{durationLabel(days)}</span>
+            {workspace && <span data-timeline-workspace title={workspace} className="flex w-6 justify-end"><WorkspaceMark workspace={row.workspace} className="size-3.5" /></span>}
           </span>
         </div>
         {hasLeftovers && open && (

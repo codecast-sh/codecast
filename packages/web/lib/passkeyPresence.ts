@@ -14,7 +14,7 @@
 // An agent's tab may not set one up (lib/agentTabGuard).
 
 import { approveNeedsPresence } from "@codecast/shared/contracts/commandRun";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useConvex } from "convex/react";
 import type { ConvexReactClient } from "convex/react";
 import { toast } from "sonner";
@@ -122,20 +122,24 @@ function handOff(client: Client, challengeId: string, want: "granted" | "used", 
   });
 }
 
-/** Create a passkey for a pending enrollment challenge and store it: true once stored. The /confirm page runs it too. */
-export async function finishRegistration(client: Pick<Client, "action">, challengeId: string, options: any): Promise<boolean> {
+/** Create a passkey for a pending enrollment challenge and store it: true once stored. The /confirm page runs it too, keeping the server's refusal on its card (`refused`) rather than in a toast. */
+export async function finishRegistration(client: Pick<Client, "action">, challengeId: string, options: any, refused: (error: string) => void = fail): Promise<boolean> {
   const response = await runCeremony(() => startRegistration({ optionsJSON: options }));
   if (!response) return false;
   const done = await client.action(api.passkeys.registrationFinish, { challenge_id: challengeId, response, name: deviceName() });
-  return "error" in done ? fail(done.error) : true;
+  if (!("error" in done)) return true;
+  refused(done.error);
+  return false;
 }
 
-/** Assert a passkey for a pending presence challenge: true once the server granted it. The /confirm page runs it too. */
-export async function finishPresence(client: Pick<Client, "action">, challengeId: string, options: any): Promise<boolean> {
+/** Assert a passkey for a pending presence challenge: true once the server granted it. The /confirm page runs it too, as finishRegistration. */
+export async function finishPresence(client: Pick<Client, "action">, challengeId: string, options: any, refused: (error: string) => void = fail): Promise<boolean> {
   const response = await runCeremony(() => startAuthentication({ optionsJSON: options }));
   if (!response) return false;
   const done = await client.action(api.passkeys.presenceFinish, { challenge_id: challengeId, response });
-  return "error" in done ? fail(done.error) : true;
+  if (!("error" in done)) return true;
+  refused(done.error);
+  return false;
 }
 
 /** Set up a passkey, inline or through the browser; `prompt` first asks with one button, which is the gesture the ceremony needs. A second passkey spends `grant`, an add_passkey grant. */
@@ -228,18 +232,46 @@ export function usePresence(): (action: PresenceAction, target: string) => Promi
 type Answerable = { _id: string; category?: string; run?: unknown; touch_id?: boolean; options: readonly { label: string }[] };
 
 /**
- * Answering a decision where its Approve opens a Touch ID secret (or runs a
- * command): that option confirms with Touch ID before `send` dispatches it with the grant
- * string; every other option, Deny included, answers at once. `gated(i)`
+ * Answering a decision where its Approve opens a Touch ID secret: that option
+ * confirms with Touch ID before `send` dispatches it with the grant string; every other option, Deny included, answers at once. `gated(i)`
  * marks the option that asks. The answer is `send`'s own, or NOT_CONFIRMED.
+ *
+ * While Touch ID runs, `confirming` is the pressed option, so the surface
+ * shows at once that the press took, and another press joins the running
+ * check rather than sending a second answer. When the check ends without an
+ * answer (cancelled, expired, refused), `unanswered` is that option until the
+ * next press, so the surface can say the decision was not answered. Both
+ * belong to the decision they were pressed on: a surface that moves the same
+ * controls to another decision shows neither there, and its presses start
+ * their own check.
  */
 export function useApproveGate(decision: Answerable | undefined) {
   const confirm = usePresence();
+  const id = decision?._id;
+  const [pressed, setPressed] = useState<{ id: string; index: number; state: "confirming" | "unanswered" } | null>(null);
+  const running = useRef<{ id: string; run: Promise<unknown> } | null>(null);
   const gated = useCallback((index: number) => !!decision && approveNeedsPresence(decision, index), [decision]);
   const answer = useCallback(
-    <T,>(index: number, send: (presence?: PresenceGrant) => T): T | Promise<T | typeof NOT_CONFIRMED> =>
-      decision && gated(index) ? withPresence(() => confirm("approve", decision._id), send, true) : send(),
+    <T,>(index: number, send: (presence?: PresenceGrant) => T): T | Promise<T | typeof NOT_CONFIRMED> => {
+      if (!decision || !gated(index)) return send();
+      const target = decision._id;
+      if (running.current?.id === target) return running.current.run as Promise<T | typeof NOT_CONFIRMED>;
+      setPressed({ id: target, index, state: "confirming" });
+      // A send that fails after Touch ID granted is not a refused check:
+      // the surface says that send's own error, never "did not confirm".
+      const settle = (state: "unanswered" | null) => setPressed((p) =>
+        p?.id === target && p.index === index ? (state ? { ...p, state } : null) : p);
+      const run = withPresence(() => confirm("approve", target), send, true)
+        .then((result) => { settle(result === NOT_CONFIRMED ? "unanswered" : null); return result; },
+          (e) => { settle(null); throw e; })
+        .finally(() => { if (running.current?.run === run) running.current = null; });
+      running.current = { id: target, run };
+      return run;
+    },
     [decision, gated, confirm],
   );
-  return useMemo(() => ({ gated, answer }), [gated, answer]);
+  const mine = pressed && pressed.id === id ? pressed : null;
+  const confirming = mine?.state === "confirming" ? mine.index : null;
+  const unanswered = mine?.state === "unanswered" ? mine.index : null;
+  return useMemo(() => ({ gated, answer, confirming, unanswered }), [gated, answer, confirming, unanswered]);
 }

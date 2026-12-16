@@ -5,6 +5,8 @@
 import type { Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { NEEDS_INPUT_IDLE_CHECK_DELAY_MS } from "../inboxFilters";
+// A third settle: a session its pull request already ended for, done by its pin, is judged again (prSessionClear.ts).
+export { scheduleClearOnIdle } from "./prClearSettle";
 
 export type WorkerRow = {
   _id: Id<"conversations">;

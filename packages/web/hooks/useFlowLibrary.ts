@@ -1,9 +1,9 @@
 import { useMemo } from "react";
-import { usePoolFlowRows } from "./useSyncWorkflows";
+import { usePoolFlowRows, useTeamRetiredFlows } from "./useSyncWorkflows";
 import { useWorkspaceRuns } from "./useSyncRuns";
 import { useLiveFlow } from "./useLiveFlow";
 import { appPool, flowOfRun } from "../lib/line/flowPool";
-import { workspacePool } from "@codecast/shared/contracts/flowPool";
+import { unretired, workspacePool } from "@codecast/shared/contracts/flowPool";
 import { flowLibrary, libraryFlows, type LibraryRow } from "../lib/line/flowLibrary";
 
 /** A run as the Flows views read it. */
@@ -13,10 +13,13 @@ export type FlowRun = { _id: string; status: string; run_kind?: string; current_
 export function useFlowLibrary(space: string | null | undefined) {
   const rows = usePoolFlowRows(space) as LibraryRow[];
   const live = useLiveFlow(space);
-  // In the workspace's terms, as `cast flow` reads it: a team's library never offers the personal Ship (workspacePool).
-  const pool = useMemo(() => workspacePool(appPool(rows), !!space?.startsWith("user:")), [rows, space]);
+  const retired = useTeamRetiredFlows(space);
+  // In the workspace's terms, as `cast flow` reads it: a team's library never offers the personal Ship (workspacePool),
+  // nor a flow the team retired (cast flow retire).
+  const retiredSlugs = useMemo(() => retired.split(",").filter(Boolean), [retired]);
+  const pool = useMemo(() => unretired(workspacePool(appPool(rows), !!space?.startsWith("user:")), retiredSlugs), [rows, space, retiredSlugs]);
   const spine = live ? live.flow : null;
-  const lib = useMemo(() => flowLibrary(pool, rows, spine), [pool, rows, spine]);
+  const lib = useMemo(() => flowLibrary(pool, rows, spine, retiredSlugs), [pool, rows, spine, retiredSlugs]);
   const flows = useMemo(() => libraryFlows(lib), [lib]);
   // The workspace's own runs only: built-in flows share a slug in every
   // workspace, so matching by flow alone would list another team's runs.

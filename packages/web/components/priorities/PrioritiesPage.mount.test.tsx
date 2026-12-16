@@ -79,7 +79,7 @@ test("a session the server says asks, but the sidebar does not hold, reads idle,
   }
 }, 60_000);
 
-test("a task closed in the store paints at once: its line folds into done, and closing the last critical one completes the priority", async () => {
+test("a task closed in the store paints at once: its line folds into done, and a working session keeps the priority open", async () => {
   answers["priorities:history"] = HISTORY;
   answers["priorities:list"] = listOf(ROWS);
   const { act } = React as any;
@@ -93,13 +93,15 @@ test("a task closed in the store paints at once: its line folds into done, and c
     await act(async () => setTasks([{ _id: "tk302", short_id: "ct-302", title: "Grader budget", status: "done", priority: "low" }]));
     expect(Object.keys(states(b()))).toEqual(["jx7eval", "ct-301"]);
     expect(doneCount(b())).toBe("1 done");
-    // Its one critical task closes: the priority is done, in the Completed timeline.
+    // Its one critical task closes: its session is still working, so the priority stays open.
     await act(async () => setTasks([
       { _id: "tk302", short_id: "ct-302", title: "Grader budget", status: "done", priority: "low" },
       { _id: "tk301", short_id: "ct-301", title: "Deploy drops the eval job", status: "done", priority: "high" },
     ]));
-    expect(order(page.container)).not.toContain("pri-3");
-    expect(page.container.querySelector('[data-timeline-entry="pri-3"]')).not.toBeNull();
+    expect(order(page.container)).toContain("pri-3");
+    expect(page.container.querySelector('[data-timeline-entry="pri-3"]')).toBeNull();
+    expect(Object.keys(states(b()))).toEqual(["jx7eval"]);
+    expect(doneCount(b())).toBe("2 done");
   } finally {
     await page.unmount();
     useInboxStore.setState({ tasks: {} } as any);
@@ -414,7 +416,8 @@ test("a missing backend paints the cached rows, or reads as an error on a cold c
   } finally {
     await cached.unmount();
   }
-  useInboxStore.getState().syncTable("priorities", [] as any);
+  // A cold cache. Not an empty push: the fixtures' ids are not server ids, so a push keeps them as unconfirmed new rows (altKey).
+  useInboxStore.setState({ priorities: {} } as any);
   const missing = await mount(<PrioritiesPage />);
   try {
     expect(describeFailures(missing)).toBe("");

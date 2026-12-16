@@ -4,6 +4,7 @@
 // comments written before they existed through lineCommentWords, so old and new
 // say the same thing.
 import { groundedNoteWords } from "./goalsBrief";
+import { LOAD_SHED } from "./convexErrors";
 
 const stepWords = (id: string) => id.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 
@@ -50,8 +51,9 @@ export const timedOutWords = (step: string, minutes: string, quietMinutes?: stri
 export type MachineDeathKind = "signed_out" | "no_work" | "no_start" | "no_runner" | "checkout_gone";
 export type MachineDeath = { kind: MachineDeathKind; station: string | null };
 
-/** A start the backend refused for contention or transport, which a second start gets past. */
-const PASSING_START_FAILURE = /^$|Documents read from or written to the "?\w+"? table changed while this mutation was being run|fetch failed|ECONNRESET|ETIMEDOUT|ECONNREFUSED|socket hang up|timed out|\b50[234]\b|Server Error|Service Unavailable|Bad Gateway/i;
+/** A start the backend refused for contention, transport or its load (convexErrors LOAD_SHED, which the runner resends
+ *  on), which a second start gets past. */
+const PASSING_START_FAILURE = new RegExp(String.raw`^$|Documents read from or written to the "?\w+"? table changed while this mutation was being run|fetch failed|ECONNRESET|ETIMEDOUT|ECONNREFUSED|socket hang up|timed out|\b50[234]\b|Server Error|Service Unavailable|Bad Gateway|${LOAD_SHED.source}`, "i");
 
 const MACHINE_DEATHS: ReadonlyArray<readonly [MachineDeathKind, RegExp]> = [
   ["signed_out", /\bhand \S+ at ([\w-]+) stopped on an auth error before doing the work\b/],

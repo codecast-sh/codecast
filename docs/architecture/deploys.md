@@ -328,7 +328,9 @@ person sends it and the run waits. They are declared once, in the checkout:
   Deploy, the default; `auto`, it goes out by itself at the newest waiting
   commit whose deciding CI passed (a commit a push carried under a later
   head has no run of its own, so it takes that push's run and goes out at
-  that push's head, the tree the run tested), or, for a target whose command takes no
+  that push's head, the tree the run tested; a runner tests the whole tree,
+  so a runner-decided target goes at the newest main commit after its oldest
+  waiting one that passed, whatever paths it touches), or, for a target whose command takes no
   `$sha` and so sends the tree it runs in, once the newest waiting commit
   passed; `release`, it goes out with every release,
   DP15). `ci_workflow` names that deciding CI: a workflow file (`ci.yml`), or
@@ -336,7 +338,11 @@ person sends it and the run waits. They are declared once, in the checkout:
   main runs recorded in the target's workspace); with none, every GitHub run
   on the commit decides and the runner's rows say nothing. The Deploys queue,
   auto-deploy and a rollback pause's end all read it (`deployCiRows`,
-  convex/deployTargetsCi.ts). A run that ended `infra` (the runner broke)
+  convex/deployTargetsCi.ts). An `auto` target is checked the moment a run
+  its deciding CI reads finishes, main moves, or a deploy in its repository
+  goes live or fails (`kickAutoDeploy`), and every 10 minutes as the
+  backstop; the check is one mutation, so a burst of events asks for one
+  deploy. A run that ended `infra` (the runner broke)
   says nothing: never a pass, never a red. `after`,
   `ci` and `finish` give a release its order and steps, and `deadline` how
   long a change flow's Deploy stage waits for it (DP15).

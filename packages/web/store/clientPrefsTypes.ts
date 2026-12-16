@@ -139,6 +139,9 @@ export type ClientDismissed = {
   [k: `setup_nudge_${string}`]: number | undefined;
   // The sidebar's setup meter closed: hidden for a week.
   setup_meter?: number;
+  // A failed `cast send` the person resent (lib/failedSend), by the call's
+  // id: every copy of that card, on every device, reads "Resent" from here.
+  [k: `resent_send_${string}`]: number | undefined;
 };
 
 export type ClientTips = {
@@ -163,4 +166,9 @@ export type DecisionRowStamps = {
   problem_reach?: number | null;
   /** The workspace the Team view read it from (decisionTeamList.listForTeam); that feed prunes by it. */
   team_workspace?: string;
+};
+
+/** Interface language slice of ClientUI: stamped across devices and mirrored in criticalUiPrefs for zero-flash first paint. */
+export type LocaleClientUI = {
+  locale?: import("@codecast/shared/i18n").AppLocale;
 };

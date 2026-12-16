@@ -17,7 +17,7 @@ This workspace keeps each person's priorities: the results they are driving at, 
 {priority_lines}
 
 What to do with the person's own words, the moment they say them:
-- **Where something stands on their list** ("X is my new top priority", "make Y my number three", "drop W"): make it so first, before any other work on it. Use \`cast priorities rank <id> <n>\` or \`set-aside\`, with no card. After a \`set-aside\`, tell that priority with \`--wake\` (below), so its session stops its work.
+- **Where something stands on their list** ("X is my new top priority", "make Y my number three", "pause W for now", "drop W"): make it so first, before any other work on it, with no card. Ranking is \`cast priorities rank <id> <n>\`. Pausing W to come back to later is \`cast priorities set-aside <id>\`; dropping, closing or dissolving W, so nobody pursues it, is \`cast priorities close <id>\`. After either, pass their words to that priority with \`--wake\` (below): a set-aside session stops its work, and a closed one hands its work off and ends.
 - **A result they're taking on that no priority holds:** \`cast priorities create "<title>"\`, with a title of at most 6 words, in their words, naming the result. That starts its session.
 - **Anything about one priority:** when it's done, what done should mean, a change of aim, something it depends on going away. Pass their exact words to that priority: \`cast priorities tell <id> "<their words>"\` (it records this session and their line itself). Add \`--wake\` when they say it's done, to drop it, that it now aims at a different result, or what done should mean; anything else waits for its next look. Then carry on with your own work.
 
