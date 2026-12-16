@@ -128,6 +128,22 @@ describe("a deploy step", () => {
     expect(busy.posts.filter(([, b]) => b.sent)).toEqual([]);
   });
 
+  test("a sent report the server refuses is offered again, so a deploy that tried its commit is not read as never-ran", async () => {
+    const s = fakeServer({ sha: "abc1234def", status: "running", run_id: "r" });
+    let refusals = 2;
+    const sentTries: number[] = [];
+    const flaky: typeof s.post = async (p, b) => {
+      if (b.sent) { sentTries.push(sentTries.length); if (refusals-- > 0) throw new Error("load shed"); }
+      return s.post(p, b);
+    };
+    const waits: number[] = [];
+    const r = await runDeployStep({ step: "send", deploy: "dp-3", root: tmp(), profile: { command: "exit 5" }, read: s.read, post: s.post, report: flaky, log: () => {}, sleep: async (ms) => { waits.push(ms); } });
+    expect(r.code).toBe(5);
+    expect(sentTries).toHaveLength(3);
+    expect(waits).toHaveLength(2);
+    expect(s.posts.filter(([, b]) => b.sent)).toHaveLength(1);
+  });
+
   test("a step the profile leaves out passes with a note, and a red one fails with its tail", async () => {
     const s = fakeServer({ sha: "abc1234def", status: "running", run_id: "r" });
     const gate = await runDeployStep({ step: "gate", deploy: "dp-3", root: tmp(), profile: { command: "x" }, read: s.read, post: s.post, log: () => {} });

@@ -193,6 +193,9 @@ function shellExec(command: string, env: NodeJS.ProcessEnv, cwd: string, onData:
 
 export type DeployRead = (ref: string) => Promise<any>;
 
+/** The waits between offers of a send's `sent` report: it ran its command, so a failure holds its commit (deployRan). */
+const SENT_REPORT_WAITS_MS = [2_000, 8_000, 30_000];
+
 /**
  * One step of a deploy, run by its station in the line-deploy graph. The
  * first step fixes the deploy's sha (the default branch's head on origin)
@@ -216,6 +219,8 @@ export async function runDeployStep(opts: {
   checkout?: typeof stepCheckout;
   /** A post whose failure must not end the step (the send's waiting line); else `post`. */
   report?: Post;
+  /** How the send waits between offers of its `sent` report (tests pass a fake). */
+  sleep?: (ms: number) => Promise<void>;
 }): Promise<{ code: number; note: string | null }> {
   const log = opts.log ?? ((l) => process.stdout.write(l));
   const d = await opts.read(opts.deploy);
@@ -292,7 +297,14 @@ export async function runDeployStep(opts: {
   await sayUrl(runUrl(tail));
   // The command ran to its exit, so the deploy tried its commit: a failure from here holds that commit back from the
   // automatic deploys, where one that never got this far (a busy machine, a runner that died) holds nothing.
-  if (opts.step === "send") await (opts.report ?? opts.post)("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", sent: true }).catch(() => {});
+  // Lost, it would make a deploy that tried its commit read as one that never ran, so it is offered a few times.
+  if (opts.step === "send") {
+    for (const wait of [...SENT_REPORT_WAITS_MS, null]) {
+      const ok = await (opts.report ?? opts.post)("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", sent: true }).then(() => true, () => false);
+      if (ok || wait === null) break;
+      await (opts.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms))))(wait);
+    }
+  }
   if (code === 0) return { code, note: null };
   const cause = deployCauseLine(all);
   return { code, note: `exited ${code}${cause ? `: ${cause}` : ""}\n${tail.slice(-1500)}` };

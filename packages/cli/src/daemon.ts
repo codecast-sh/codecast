@@ -348,7 +348,7 @@ import {
 } from "./permissionHookWait.js";
 import { getVersion, performUpdate, ensureCastAlias, checkForUpdates, isDevMode, installChannel, updater } from "./update.js";
 import { forcedUpdateWaits, selfUpdateOutcome, watchdogUpdateReport } from "./daemonSelfUpdate.js";
-import { deploySendsRunning } from "./lineDeploySend.js";
+import { restartWaitsForSends } from "./lineDeploySend.js";
 import { compareVersions } from "@platform/cli-kit/update";
 import { isManagedInstall } from "./managedInstall.js";
 import { readInventoryAsync, toInvocableList } from "./capabilities/inventory.js";
@@ -30191,12 +30191,7 @@ async function checkForForcedUpdate(syncService: SyncService): Promise<boolean> 
       }
       // A deploy's Send running here dies with the restart and is never resumed, so its deploy fails having sent
       // nothing (dp-6075, Dec 16). Wait for it: the next check installs once no Send runs.
-      const sending = deploySendsRunning();
-      if (sending.length) {
-        if (forcedUpdateDeclinedFor !== `${minVersion}#${sending.join(",")}`) log(`[UPDATE] v${currentVersion} is below the minimum v${minVersion}; waiting for the deploy Send running here (${sending.join(", ")}) to end before updating`);
-        forcedUpdateDeclinedFor = `${minVersion}#${sending.join(",")}`;
-        return false;
-      }
+      if (restartWaitsForSends(`the update to v${minVersion}`, log)) return false;
       logLifecycle("forced_update_start", `current=${currentVersion} min=${minVersion}`);
       await flushRemoteLogs();
       const result = await performUpdate();
@@ -30295,6 +30290,7 @@ async function checkSourceChanged(): Promise<void> {
       fs.rmSync(out, { recursive: true, force: true });
     }
     try { fs.writeFileSync(SOURCE_RESTART_FILE, JSON.stringify({ lastRestartAt: Date.now(), to: observed }), { mode: 0o600 }); } catch {}
+    if (restartWaitsForSends("the restart onto changed daemon source", log)) return;
     logLifecycle("source_change_restart", `${sourceRestartState.bootId} -> ${observed}`);
     await flushRemoteLogs().catch(() => {});
     restartDaemonProcess(`daemon source changed (${sourceRestartState.bootId} -> ${observed})`);
@@ -30332,6 +30328,8 @@ async function checkDiskVersionMismatch(): Promise<void> {
         }
         return;
       }
+      // Every install (forced, the watchdog's, an auto-update) ends here: no restart under a running deploy Send.
+      if (restartWaitsForSends(`the restart onto v${diskVersion}`, log)) return;
       log(`Disk version mismatch: running=${daemonVersion} disk=${diskVersion}, restarting`);
       logLifecycle("version_mismatch_restart", `${daemonVersion} -> ${diskVersion}`);
       flushRemoteLogs()
@@ -35457,6 +35455,8 @@ export async function runWatchdog(): Promise<void> {
     && forcedUpdateWaits(version, (await updater.fetchManifest().catch(() => null))?.version ?? null)) {
     // The newest release already: a reinstall would restart into the same version (checkForForcedUpdate).
     logLine(`Binary outdated: current=${version} min=${minCliVersion}; it is the newest release, waiting for a newer one`);
+  } else if (mayUpgradeDaemon && minCliVersion && compareVersions(version, minCliVersion) < 0 && restartWaitsForSends("the watchdog's update", logLine)) {
+    // A deploy's Send runs here: the update and the restart it brings wait for it (lineDeploySend.ts).
   } else if (mayUpgradeDaemon && minCliVersion && compareVersions(version, minCliVersion) < 0) {
     logLine(`Binary outdated: current=${version} min=${minCliVersion}, updating...`);
     await sendWatchdogLog("info", `[LIFECYCLE] watchdog_update_start: current=${version} min=${minCliVersion}`);
@@ -35488,7 +35488,7 @@ export async function runWatchdog(): Promise<void> {
       const needsKill = daemonVersion
         ? compareVersions(daemonVersion, version) < 0
         : !!(minCliVersion && compareVersions(version, minCliVersion) >= 0);
-      if (needsKill) {
+      if (needsKill && !restartWaitsForSends("the watchdog's restart onto the new binary", logLine)) {
         logLine(`Daemon running v${daemonVersion || "unknown"} but binary is v${version}, killing to upgrade`);
         await sendWatchdogLog("info", `[LIFECYCLE] watchdog_version_mismatch: daemon=${daemonVersion || "unknown"} binary=${version}, killing`);
         try { process.kill(daemonPid, 15); } catch {}
