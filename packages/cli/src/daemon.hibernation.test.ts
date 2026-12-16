@@ -563,8 +563,11 @@ describe("wakeStatusAfterPark", () => {
     expect(wakeStatusAfterPark("hibernated")).toBe("connected");
   });
 
-  test("nothing stored becomes connected", () => {
-    expect(wakeStatusAfterPark(undefined)).toBe("connected");
+  // Nothing stored is a restart's recovery: the daemon never saw the status, and
+  // the server holds the one the last daemon sent. "connected" there read a
+  // recovered dormant session as Working, then Needs You (jx7ej8v).
+  test("nothing stored stays nothing", () => {
+    expect(wakeStatusAfterPark(undefined)).toBeUndefined();
   });
 
   test("a status the session earned after the park is kept", () => {
@@ -577,11 +580,11 @@ describe("wakeStatusAfterPark", () => {
 // The park mark is daemon memory, and two things go wrong when it is trusted
 // alone: a restart empties it, and a teardown leaves it behind.
 describe("the park mark and the server stamp", async () => {
-  const writes: Array<{ conversationId: string; status: string; hibernatedAt?: number | null }> = [];
+  const writes: Array<{ conversationId: string; status: string | undefined; hibernatedAt?: number | null }> = [];
   const sync = {
     updateSessionAgentStatus: async (
       conversationId: string,
-      status: string,
+      status: string | undefined,
       _clientTs?: number,
       _mode?: string,
       _tasks?: unknown,
@@ -669,13 +672,15 @@ describe("after a daemon restart", () => {
     expect(await f.hibernate(f.sessions[0])).toEqual({ result: "hibernated" });
   });
 
-  test("a pane recovered at boot wakes with its status on disk, not connected", async () => {
-    // Warm restart clears the park on every live pane it recovers. Waking an
-    // idle session as "connected" (an active status) filed it under Working,
-    // and the heartbeat re-sent that every 30s until the server's trust TTL.
-    const writes: Array<{ status: string; hibernatedAt?: number | null }> = [];
+  test("a pane recovered at boot asserts no status, whatever its hook file says", async () => {
+    // Warm restart clears the park on every live pane it recovers. Waking one
+    // as "connected" filed idle sessions under Working; waking it with the hook
+    // file's "idle" filed every session pinned dormant or done under Needs You,
+    // since hooks never write a declared status (jx7ej8v). The server keeps the
+    // status the last daemon sent.
+    const writes: Array<{ status: string | undefined; hibernatedAt?: number | null }> = [];
     setSyncServiceForTests({
-      updateSessionAgentStatus: async (_c: string, status: string, _t?: number, _m?: string, _o?: unknown, _p?: boolean, hibernatedAt?: number | null) => {
+      updateSessionAgentStatus: async (_c: string, status: string | undefined, _t?: number, _m?: string, _o?: unknown, _p?: boolean, hibernatedAt?: number | null) => {
         writes.push({ status, hibernatedAt });
         return true;
       },
@@ -687,8 +692,8 @@ describe("after a daemon restart", () => {
       writeStatus(id, "idle");
       clearHibernationPark(id, "conv-boot-recovered");
       await flushHibernationStamps();
-      expect(sessionParkStateForTests(id).status).toBe("idle");
-      expect(writes).toEqual([{ status: "idle", hibernatedAt: null }]);
+      expect(sessionParkStateForTests(id).status).toBeUndefined();
+      expect(writes).toEqual([{ status: undefined, hibernatedAt: null }]);
     } finally {
       setSyncServiceForTests(null);
     }

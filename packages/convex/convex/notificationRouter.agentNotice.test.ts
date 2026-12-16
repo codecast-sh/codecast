@@ -19,12 +19,21 @@ setDefaultTimeout(60_000);
 const ADA_TOKEN = "cli_ada_secret";
 const BO_TOKEN = "cli_bo_secret";
 const realFetch = globalThis.fetch;
-afterEach(() => {
+// Each test's alerts leave push flushes pending; cancel them, or they fire
+// into a later test's fetch stub and add wires it did not send.
+const worlds: ReturnType<typeof convexTest>[] = [];
+afterEach(async () => {
   globalThis.fetch = realFetch;
+  for (const t of worlds.splice(0)) {
+    await t.run(async (ctx: any) => {
+      for (const job of await ctx.db.system.query("_scheduled_functions").collect()) if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+    });
+  }
 });
 
 async function setup() {
   const t = convexTest(schema, allModules);
+  worlds.push(t);
   const ids = await t.run(async (ctx: any) => {
     const ada = await ctx.db.insert("users", { name: "Ada", push_token: "ExponentPushToken[ada]", notifications_enabled: true, machine_wide_presence: false });
     const bo = await ctx.db.insert("users", { name: "Bo", push_token: "ExponentPushToken[bo]", notifications_enabled: true, machine_wide_presence: false });

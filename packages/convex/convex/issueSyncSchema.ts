@@ -7,7 +7,7 @@
 import { defineTable } from "convex/server";
 import { v } from "convex/values";
 
-export const issueProviderValidator = v.union(v.literal("linear"), v.literal("github"));
+export const issueProviderValidator = v.union(v.literal("linear"), v.literal("github"), v.literal("kaneo"));
 
 /** S1.1 */
 export const taskExternalValidator = v.object({
@@ -26,6 +26,16 @@ export const taskExternalValidator = v.object({
   remote_updated_at: v.number(),
   synced_at: v.number(),
   field_ts: v.optional(v.record(v.string(), v.number())),
+  /** What the provider held per synced field at the last look (a provider with no update time). */
+  seen: v.optional(v.record(v.string(), v.string())),
+  /** Reads that changed each field's `seen`: a push is recorded only past no read since it began. */
+  read_n: v.optional(v.record(v.string(), v.number())),
+  /** The push running on this task: the time it began, the fields it writes, and the fields pushes that found it running want sent next (lib/pushLease). */
+  push_lease: v.optional(v.number()),
+  /** The task is no longer in the provider project we hold it under (deleted or moved out): nothing is pushed to it. */
+  gone: v.optional(v.boolean()),
+  push_fields: v.optional(v.array(v.string())),
+  push_queued: v.optional(v.array(v.string())),
   assignee_label: v.optional(v.string()),
   state_name: v.optional(v.string()),
   last_error: v.optional(v.string()),
@@ -43,6 +53,7 @@ export const issueSyncSourceKindValidator = v.union(
   v.literal("linear_project"),
   v.literal("linear_team"),
   v.literal("github_repo"),
+  v.literal("kaneo_project"),
 );
 
 export const issueSyncTables = {
@@ -60,10 +71,17 @@ export const issueSyncTables = {
     workspace: v.string(),
     status: v.union(v.literal("active"), v.literal("paused"), v.literal("error")),
     last_synced_at: v.optional(v.number()),
+    /** Pulls completed, counted by markSourceSynced: the step a provider that reads part of the source each time rotates by. */
+    comment_round: v.optional(v.number()),
     last_webhook_at: v.optional(v.number()),
     last_error: v.optional(v.string()),
     delegate_label: v.optional(v.string()),
     delegate_assignee: v.optional(v.string()),
+    /** A provider whose webhooks are signed per source (Kaneo): the signing secret, encrypted. Never sent to a client. */
+    webhook_secret_enc: v.optional(v.string()),
+    /** When and by whom the webhook's secret was last made, for tracing a webhook that stopped working. */
+    webhook_set_at: v.optional(v.number()),
+    webhook_set_by: v.optional(v.id("users")),
     auto_spawn: v.boolean(),
     spawn_isolated: v.optional(v.boolean()),
     spawn_device: v.optional(v.string()),
@@ -88,4 +106,20 @@ export const issueSyncTables = {
     created_at: v.number(),
   })
     .index("by_delivery_id", ["delivery_id"]),
+
+  /**
+   * What Kaneo deliveries of one task did in the last few seconds: a burst of
+   * them is one read and one more after it (kaneoWebhooks.claimDelivery). A row
+   * past its window means nothing and is deleted (pruneDeliveries).
+   */
+  kaneo_deliveries: defineTable({
+    source_id: v.id("issue_sync_sources"),
+    /** The kind of delivery (edit or comment) and the Kaneo task id. */
+    key: v.string(),
+    at: v.number(),
+    /** A read at the end of the window is already scheduled. */
+    trailing: v.boolean(),
+  })
+    .index("by_source_key", ["source_id", "key"])
+    .index("by_at", ["at"]),
 };
