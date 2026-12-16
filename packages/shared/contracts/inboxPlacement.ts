@@ -118,12 +118,14 @@ export function rowPinPredatesTurn(row: Pick<ProjectableInboxRow, "last_turn_at"
 // keeps that pin: it carries over that turn unless the turn's own settle
 // verdict says it asks the person. A person's message takes the pin down when
 // it lands (personTurnAnswersPinPatch), so only machine turns reach here. A
-// legacy row with no last_turn_at carries nothing.
+// legacy row with no last_turn_at carries nothing. A verdict with no stamp is
+// a replica row's, which the server ships only while current.
 export function rowPinCarried(row: Pick<ProjectableInboxRow, "last_turn_at" | "thread_state_at" | "thread_state_status"> & { last_turn_origin?: string | null; settle_verdict?: string | null; settle_verdict_at?: number | null; updated_at?: number | null }): boolean {
   if (row.last_turn_origin !== "machine" || row.last_turn_at == null) return false;
   if (row.thread_state_status !== "dormant" && row.thread_state_status !== "done") return false;
   if (!(row.last_turn_at > (row.thread_state_at ?? 0))) return false;
-  return !(row.settle_verdict === "needs_input" && isSettleVerdictCurrent({ settle_verdict_at: row.settle_verdict_at, updated_at: row.updated_at ?? 0 }));
+  const current = row.settle_verdict_at == null || isSettleVerdictCurrent({ settle_verdict_at: row.settle_verdict_at, updated_at: row.updated_at ?? 0 });
+  return !(row.settle_verdict === "needs_input" && current);
 }
 
 // The pin is not the agent's word on the latest turn: a turn opened after it
