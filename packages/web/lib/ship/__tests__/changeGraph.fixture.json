@@ -1145,7 +1145,7 @@
     {
       "from": "land__conflict",
       "to": "direct_ci_red",
-      "label": "CI red after landing",
+      "label": "CI red on the landing",
       "condition": "outcome = failure and land__conflict.json.exit = unshipped and land__ship.exit_code = 7 and change_conversation"
     },
     {
@@ -1157,7 +1157,7 @@
     {
       "from": "land__unshipped",
       "to": "direct_ci_red",
-      "label": "CI red after landing",
+      "label": "CI red on the landing",
       "condition": "outcome = failure and land__unshipped.json.exit = unshipped and land__ship.exit_code = 7 and change_conversation"
     },
     {

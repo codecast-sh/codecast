@@ -12,6 +12,8 @@ import { targetDeploys, targetRows } from "./deployTargetsState";
 import { activePauseOf } from "./deployPause";
 import { reachedRollout } from "@codecast/shared/contracts/deployPause";
 import { recordWorkflowRunDeploy } from "./deployTargetsCi";
+import { sameSha } from "./deployCarries";
+import { OPEN } from "./lib/deployRows";
 
 const GITHUB_API = "https://api.github.com";
 const MINUTE = 60_000;
@@ -103,6 +105,16 @@ async function pauseStopping(ctx: any, d: Doc<"deploys">): Promise<Doc<"deploy_p
 }
 
 /**
+ * Whether a run ships the commit of the rollback a pause waits on, while that rollback is still open: it is the
+ * rollback going out under another deploy's name, so the pause never cancels it.
+ */
+async function shipsOpenRollback(ctx: any, rollback: string | undefined, d: Doc<"deploys">): Promise<boolean> {
+  if (!rollback || !d.sha) return false;
+  const rb: Doc<"deploys"> | null = await ctx.db.query("deploys").withIndex("by_short_id", (q: any) => q.eq("short_id", rollback)).first();
+  return !!rb && OPEN.has(rb.status) && sameSha(rb.sha, d.sha);
+}
+
+/**
  * The last word before GitHub is asked to dispatch: a pause that came while the deploy was claimed cancels it, as
  * codecast's cancel, and nothing is sent.
  */
@@ -126,7 +138,7 @@ export async function cancelIfPaused(ctx: any, deployShortId: string): Promise<b
   const d: Doc<"deploys"> | null = await ctx.db.query("deploys").withIndex("by_short_id", (q: any) => q.eq("short_id", deployShortId)).first();
   if (!d || d.status !== "running" || !d.workflow_run || d.cancel) return false;
   const pause = await pauseStopping(ctx, d);
-  if (!pause) return false;
+  if (!pause || (await shipsOpenRollback(ctx, pause.rollback, d))) return false;
   await ctx.scheduler.runAfter(0, internal.deployDispatch.cancelRun, { deploy: d._id, by: pause.by.name, why: `production paused: ${pause.reason}` });
   return true;
 }
@@ -225,7 +237,7 @@ export async function cancelForPause(ctx: any, workspace: string, repository: st
       if (d.status === "requested" && d.dispatch?.state === "queued") {
         await ctx.db.patch(d._id, { status: "cancelled", cancel, finished_at: now, updated_at: now });
         out.push(d.short_id);
-      } else if (d.status === "running" && d.workflow_run && !d.cancel) {
+      } else if (d.status === "running" && d.workflow_run && !d.cancel && !(await shipsOpenRollback(ctx, keep, d))) {
         await ctx.scheduler.runAfter(0, internal.deployDispatch.cancelRun, { deploy: d._id, by, why });
         out.push(d.short_id);
       }
