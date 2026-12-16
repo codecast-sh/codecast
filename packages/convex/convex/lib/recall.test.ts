@@ -12,8 +12,14 @@ import {
   recallBotBody,
   recallSignature,
   statusFromRecallEvent,
+  statusMovesForward,
+  isOtherNotetaker,
+  announcementText,
+  recallSubCodeWords,
+  BOT_MAX_RECORDING_S,
   verifyRecallRequest,
 } from "./recall";
+import { calendarMeetingWanted } from "@codecast/shared/contracts/meetingLinks";
 
 // A workspace secret shaped like Recall's: "whsec_" + base64 key bytes.
 const SECRET = "whsec_" + btoa("test-key-0123456789abcdef-0123456789");
@@ -205,4 +211,48 @@ describe("reading a bot back", () => {
     expect(recallCallEndedAt(bot)).toBe(at("2026-11-14T11:00:00Z"));
     expect(recallCallEndedAt({ id: "b", status_changes: bot.status_changes.slice(0, 2) })).toBe(at("2026-11-14T10:01:00Z"));
   });
+});
+
+describe("guards on a bot's life", () => {
+  test("every bot has a hard limit and leaves when only other notetakers remain", () => {
+    const body: any = recallBotBody({ meetId: "m-1", meetingUrl: "https://meet.google.com/abc-defg-hij", siteUrl: "https://x.convex.site" });
+    expect(body.automatic_leave.in_call_recording_timeout).toBe(BOT_MAX_RECORDING_S);
+    expect(BOT_MAX_RECORDING_S).toBe(4 * 60 * 60);
+    expect(body.automatic_leave.bot_detection.using_participant_names.matches).toContain("fireflies");
+    expect(body.recording_config.realtime_endpoints[0].events).toContain("participant_events.join");
+  });
+
+  test("a status moves only forward, and the finals share the last place", () => {
+    expect(statusMovesForward("joining", "recording")).toBe(true);
+    expect(statusMovesForward("recording", "joining")).toBe(false);
+    expect(statusMovesForward("recording", "recording")).toBe(false);
+    expect(statusMovesForward("recording", "ended")).toBe(true);
+    expect(statusMovesForward("ended", "failed")).toBe(false);
+    expect(statusMovesForward("cancelled", "ended")).toBe(false);
+  });
+
+  test("other vendors' notetakers are named; people and codecast's own bot are not", () => {
+    for (const n of ["Otter.ai", "Fireflies.ai Notetaker", "Read.ai meeting notes", "Fathom Notetaker", "tl;dv Recorder", "Ana's Gong Recorder"]) {
+      expect(isOtherNotetaker(n)).toBe(true);
+    }
+    for (const n of ["Codecast Notetaker", "Dana Potter", "Jamie Lee", "", null]) expect(isOtherNotetaker(n)).toBe(false);
+  });
+
+  test("the limit's and the detection's ends read as words", () => {
+    expect(recallSubCodeWords("timeout_exceeded_in_call_recording")).toBe("The bot reached its four-hour limit.");
+    expect(recallSubCodeWords("timeout_exceeded_only_bots_detected_using_participant_names")).toBe("Only bots were left in the meeting.");
+  });
+});
+
+test("the recording notice names who the bot records for, and stands without a name", () => {
+  expect(announcementText("Ana Petrova")).toBe("Codecast Notetaker is recording and transcribing this meeting for Ana Petrova. It leaves if removed.");
+  expect(announcementText("  ")).toBe("Codecast Notetaker is recording and transcribing this meeting. It leaves if removed.");
+});
+
+test("join-all covers only platforms where the bot can post its notice; a hand switch covers any", () => {
+  expect(calendarMeetingWanted({ choice: null, platform: "zoom" }, true)).toBe(true);
+  expect(calendarMeetingWanted({ choice: null, platform: "webex" }, true)).toBe(false);
+  expect(calendarMeetingWanted({ choice: null, platform: "goto_meeting" }, true)).toBe(false);
+  expect(calendarMeetingWanted({ choice: "on", platform: "webex" }, false)).toBe(true);
+  expect(calendarMeetingWanted({ choice: "off", platform: "zoom" }, true)).toBe(false);
 });

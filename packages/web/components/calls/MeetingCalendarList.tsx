@@ -7,7 +7,7 @@ import { useConnectGesture } from "../../lib/integrations";
 import { useInboxStore } from "../../store/inboxStore";
 import { useCalendarMeetings, useMeetingBotSettings } from "../../hooks/useCalendarMeetings";
 import { useMeetingBots } from "../../hooks/useMeetingBots";
-import { calendarMeetingWanted, MEETING_BOT_FINAL, type CalendarMeeting, type MeetingBot } from "../../store/meetingBotsSlice";
+import { calendarMeetingWanted, joinAllCovers, MEETING_BOT_FINAL, type CalendarMeeting, type MeetingBot } from "../../store/meetingBotsSlice";
 
 // The viewer's upcoming meetings from their Google Calendar, each with a
 // switch: on, a bot joins it (scheduled a day ahead, convex
@@ -46,12 +46,21 @@ function whenOf(at: number, now = Date.now()): string {
   return `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
 }
 
-function MeetingRow({ meeting, joinAll, bot }: { meeting: CalendarMeeting; joinAll: boolean; bot: MeetingBot | null }) {
+/** The switch a press leaves on a meeting: back to following join-all when
+ *  the press lands on what join-all says for this meeting. */
+export function choiceAfterToggle(on: boolean, meeting: Pick<CalendarMeeting, "platform">, joinAll: boolean): "on" | "off" | null {
+  const byJoinAll = calendarMeetingWanted({ choice: null, platform: meeting.platform }, joinAll);
+  return on === byJoinAll ? null : on ? "on" : "off";
+}
+
+export function MeetingRow({ meeting, joinAll, bot }: { meeting: CalendarMeeting; joinAll: boolean; bot: MeetingBot | null }) {
   const setChoice = useInboxStore((s) => s.setCalendarMeetingChoice);
   const wanted = calendarMeetingWanted(meeting, joinAll);
   const live = bot && !MEETING_BOT_FINAL.has(bot.status) ? BOT_WORDS[bot.status] : null;
-  // Back to following join-all when the switch lands on what join-all says.
-  const toggle = (on: boolean) => setChoice(meeting._id, on === joinAll ? null : on ? "on" : "off");
+  // Join all is on but leaves this one out: its platform gives the bot no
+  // chat to tell outside attendees they are recorded.
+  const skipped = joinAll && !meeting.choice && !joinAllCovers(meeting.platform);
+  const toggle = (on: boolean) => setChoice(meeting._id, choiceAfterToggle(on, meeting, joinAll));
   return (
     <li className="flex items-center gap-2 text-meta" data-calendar-meeting={wanted ? "on" : "off"}>
       <div className="min-w-0 flex-1">
@@ -63,6 +72,14 @@ function MeetingRow({ meeting, joinAll, bot }: { meeting: CalendarMeeting; joinA
             <span className={`truncate ${live.tone}`}>{live.words}</span>
           ) : (
             <span className="truncate">{PLATFORM[meeting.platform] ?? meeting.platform}</span>
+          )}
+          {!live && skipped && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="truncate" data-tip="Webex and GoTo give the bot no chat to say it is recording. Switch it on to send one anyway.">
+                Off under Join all: no chat notice
+              </span>
+            </>
           )}
         </div>
       </div>

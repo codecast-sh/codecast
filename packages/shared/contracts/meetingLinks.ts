@@ -31,6 +31,35 @@ export const MEETING_BOT_COST_PER_HOUR_USD = 0.65;
 // They are also the most a bot is paid for without anyone talking to it.
 export const BOT_EVERYONE_LEFT_TIMEOUT_S = 600;
 export const BOT_NOONE_JOINED_TIMEOUT_S = 1800;
+/** The longest a bot records one meeting, whatever happens in it: a bot
+ *  that never hears everyone leave (a room left open, another bot keeping it
+ *  company) stops billing here, at about $2.60. Four hours outlasts a
+ *  workshop; a meeting longer than that loses its tail. */
+export const BOT_MAX_RECORDING_S = 4 * 60 * 60;
+
+/** How long one chat message a bot sends may be, on each platform that
+ *  gives bots a chat. Webex and GoTo give them none, so a bot there cannot
+ *  post its recording notice (convex meetingBots.announce). */
+export const MEETING_CHAT_LIMIT: Partial<Record<MeetingPlatform, number>> = {
+  zoom: 4096,
+  google_meet: 500,
+  microsoft_teams: 4096,
+};
+
+/** Whether a bot on this platform can tell the meeting's chat it records. */
+export const botHasChat = (platform: string): boolean => !!MEETING_CHAT_LIMIT[platform as MeetingPlatform];
+
+/** Whether Join all sends a bot to a meeting on this platform. Only where
+ *  the bot can post its recording notice: elsewhere outside attendees would
+ *  hear of it from nothing but its name, so the person switches those on by
+ *  hand. */
+export const joinAllCovers = (platform: string): boolean => botHasChat(platform);
+
+/** Whether a calendar meeting gets a bot: the person's own switch, else Join
+ *  all where it covers the meeting's platform. One rule for the server
+ *  (meetingCalendarCore.reconcileUser) and the app's Meetings list. */
+export const calendarMeetingWanted = (m: { choice?: "on" | "off" | null; platform: string }, joinAll: boolean): boolean =>
+  m.choice === "on" || (m.choice !== "off" && joinAll && joinAllCovers(m.platform));
 
 /** A busy person has ten or twelve meetings in a day; twenty leaves room for
  *  a resend or a bot that was turned away, and keeps one person's runaway
