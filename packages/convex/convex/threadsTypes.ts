@@ -54,9 +54,6 @@ export type ThreadInboxEntry = {
    *  Threads badge. Other unread threads are activity. */
   for_you?: boolean;
   last_reply?: ThreadLastReply | null;
-  /** Page kind: the viewer's teams whose Threads view shows this personal
-   *  page discussion (threadPageCodeKinds pageDiscussionTeams). */
-  page_teams?: string[];
 };
 
 export type CommentWithUser = ConversationComment & {

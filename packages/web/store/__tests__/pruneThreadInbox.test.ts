@@ -31,7 +31,7 @@ describe("pruneThreadInbox", () => {
   });
 
   it("clears unread on held rows below the page the server no longer names, down to its scan floor", () => {
-    useInboxStore.getState().pruneThreadInbox([threadRowId("task", "inPage")], TEAM, 300, {
+    useInboxStore.getState().pruneThreadInbox([threadRowId("task", "inPage")], 300, {
       ids: [threadRowId("task", "stillUnread")],
       floor: 100,
     });
@@ -44,7 +44,7 @@ describe("pruneThreadInbox", () => {
   });
 
   it("leaves rows below the page alone when the server sent no unread set", () => {
-    useInboxStore.getState().pruneThreadInbox([threadRowId("task", "inPage")], TEAM, 300);
+    useInboxStore.getState().pruneThreadInbox([threadRowId("task", "inPage")], 300);
     expect(held()[threadRowId("task", "readElsewhere")].unread).toBe(1);
   });
 });
