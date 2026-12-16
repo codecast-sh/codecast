@@ -156,8 +156,17 @@ describe("the Vault page is a person's", () => {
     expect(refuseNavigation("http://localhost:3200/vault", "s", "open", null)).toBeNull();
   });
 
+  test("an agent cannot open the team's groups page on any codecast host, the dev server's included", () => {
+    for (const url of ["https://codecast.sh/settings/team/groups", "codecast.sh/settings/team/groups/g1", "https://local.codecast.sh/Settings/Team/Groups?x=1", "http://localhost:3200/settings/team/groups"]) {
+      const deny = refuseNavigation(url, "s", "open", null);
+      expect(deny?.message).toContain("only a person edits the groups");
+      expect(deny?.hint).toContain("cast vault request");
+    }
+    expect(readAudit().every((r) => r.blocked)).toBe(true);
+  });
+
   test("the rest of the app, and /vault on any other site, stay open", () => {
-    for (const url of ["https://codecast.sh/inbox", "http://localhost:3200/files?f=notes.md", "http://localhost:3200/vaults", "https://example.com/vault", "http://localhost:3000/vault"]) {
+    for (const url of ["https://codecast.sh/settings/team", "https://codecast.sh/settings/team/groupsx", "https://example.com/settings/team/groups", "https://codecast.sh/inbox", "http://localhost:3200/files?f=notes.md", "http://localhost:3200/vaults", "https://example.com/vault", "http://localhost:3000/vault"]) {
       expect(refuseNavigation(url, "s", "open", null)).toBeNull();
     }
   });

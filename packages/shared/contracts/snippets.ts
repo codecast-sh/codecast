@@ -842,6 +842,7 @@ export const VAULT_SNIPPET = `
 ## Vault
 
 Credentials: \`cast guide vault\`. Never print one or put it in argv. One you lack comes from \`cast vault request\`, whose card a person fills; a new account's password is yours to generate.
+A restricted (locked) secret your task needs is asked for with \`cast vault request <name> --why\`, never worked around.
 ${VAULT_SNIPPET_END}
 `;
 
@@ -862,6 +863,8 @@ cast vault request <name> --env VAR --why "…"    # ask a person; --kind login|
 cast vault request <name> --renew --why "401 …" # one you hold stopped working: a person replaces its value in place
 cast vault save-signin <site>                    # the agent browser's sign-in, for every agent
 cast vault show <name>                           # details and recent use by session; never the value
+cast vault access <name>                         # who can use it and who manages it; only a person changes it, on the Vault page
+cast vault add|request <name> --only @ana,@raj   # only these people can use it (you keep manage)
 cast vault env [names…]                          # export lines for eval; leaves file secrets out
 cast vault add <name> --env VAR --site <host>    # value from a hidden prompt, stdin, --file or --from-env
 cast vault rotate <name> | fill <name>           # a new value, or the value a request waits for
