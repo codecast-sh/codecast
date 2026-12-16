@@ -16,11 +16,9 @@ import { mutation, query } from "./functions";
 import type { Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
 import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/accessKeys";
-import { teamFor } from "./deployTargets";
-import { findDeployTeam } from "./changesDeploy";
-import { resolveTeamForRepository } from "./githubWebhooks";
-import { repositoryArg } from "./deployTargetsState";
-import { teamKey } from "./deployTargetsCi";
+// lib/repoTeam, never the modules it was lifted from: they load the whole import cycle (~4 MB) on every call, inside
+// the transaction of an ask every waiter repeats every 5s.
+import { findDeployTeam, repositoryArg, resolveTeamForRepository, teamFor, teamKey } from "./lib/repoTeam";
 
 /** How long a lease holds without a renewal: a holder renews every minute, so a dead one frees it within this. */
 export const LEASE_MS = 10 * 60_000;
