@@ -357,9 +357,10 @@ echo ADD-USER-SELF-OK`;
  * helper, the gh wrapper. The ssh block keeps the default keys offered, so a
  * key the person already pushes with keeps working. Idempotent: the join runs
  * it once, and the member's own daemon runs it on every start (memberGit.ts),
- * which covers a member who became ready some other way.
+ * which covers a member who became ready some other way; that run keeps an
+ * identity the person set themselves (keepExistingIdentity).
  */
-export function memberGitScript(user: string, identity: { name?: string; email?: string }): string {
+export function memberGitScript(user: string, identity: { name?: string; email?: string }, opts: { keepExistingIdentity?: boolean } = {}): string {
   if (!isLinuxUserName(user)) throw new Error(`not a Linux user name: ${user}`);
   const git = hostGitScript({
     knownHostLines: knownHostLinesFor("github.com").lines,
@@ -368,6 +369,7 @@ export function memberGitScript(user: string, identity: { name?: string; email?:
     keyComment: deviceKeyComment(`team-${user}`),
     identitiesOnly: false,
     keepDefaultKeys: true,
+    keepExistingIdentity: opts.keepExistingIdentity === true,
   });
   // hostGitScript cuts its own stdin (exec </dev/null), so it cannot be read
   // from stdin as the rest of a script: it runs as one \`bash -c\` argument.

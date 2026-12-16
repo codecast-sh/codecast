@@ -250,18 +250,19 @@ export const unregister = mutation({
 });
 
 /**
- * The git identity a member's own daemon writes on a team machine
- * (cli hosts/memberGit.ts): the same name and email claimMember gives the
- * join, so a member who became ready by their daemon's beat commits under
- * their own name too, never the placeholder.
+ * The name and email a member commits under on a team machine: the join
+ * writes it on a fresh user (claimMember), and a member's own daemon writes it
+ * where their user has none (cli hosts/memberGit.ts), so either way they
+ * commit as themselves, never the placeholder.
  */
+function accountGitIdentity(user: Doc<"users"> | null): { name?: string; email?: string } {
+  const email = user?.email ?? undefined;
+  return { name: user?.name || user?.github_username || email?.split("@")[0] || undefined, email };
+}
+
 export const memberGitIdentity = query({
   args: { api_token: v.optional(v.string()) },
-  handler: async (ctx, args) => {
-    const user = await ctx.db.get(await requireUserOrToken(ctx, args.api_token));
-    const email = user?.email ?? undefined;
-    return { name: user?.name || user?.github_username || email?.split("@")[0] || undefined, email };
-  },
+  handler: async (ctx, args) => accountGitIdentity(await ctx.db.get(await requireUserOrToken(ctx, args.api_token))),
 });
 
 // ---------------------------------------------------------------------------
@@ -290,7 +291,7 @@ export const claimMember = mutation({
     const user = await ctx.db.get(member.user_id);
     const base = { linux_user: member.linux_user, user_id: member.user_id, github: user?.github_username ?? undefined, ssh_pubkey: member.ssh_pubkey };
     // Their git identity on the box, so commits made there carry their name.
-    const identity = { name: user?.name ?? undefined, email: user?.email ?? undefined };
+    const identity = accountGitIdentity(user);
     if (member.status === "removing") return { action: "remove" as const, ...base };
     if (member.status !== "joining") return { action: "done" as const };
     if (!member.voucher) return { action: "claimed" as const };

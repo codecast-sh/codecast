@@ -90,6 +90,22 @@ describe("applyMemberGit", () => {
     expect(lines()).toEqual(before);
   }, 120_000);
 
+  test("an identity the member set themselves survives; the placeholder gives way to the account's", async () => {
+    const own = tempHome();
+    git(own, own, "config", "--global", "user.name", "Ada at Work");
+    git(own, own, "config", "--global", "user.email", "ada@work.example");
+    await applyMemberGit(deps(own));
+    await applyMemberGit(deps(own));
+    expect(git(own, own, "config", "--global", "--get", "user.name")).toBe("Ada at Work");
+    expect(git(own, own, "config", "--global", "--get", "user.email")).toBe("ada@work.example");
+
+    const placeholder = tempHome();
+    git(placeholder, placeholder, "config", "--global", "user.name", "codecast");
+    git(placeholder, placeholder, "config", "--global", "user.email", "codecast@local");
+    await applyMemberGit(deps(placeholder));
+    expect(git(placeholder, placeholder, "config", "--global", "--get", "user.email")).toBe("ada@example.com");
+  }, 120_000);
+
   test("without the account's name and email it writes nothing, so no commit goes out under the placeholder", async () => {
     const home = tempHome();
     const never = async () => { throw new Error("must not run"); };
