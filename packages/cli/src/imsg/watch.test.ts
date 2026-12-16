@@ -10,7 +10,7 @@ import { Database } from "bun:sqlite";
 import { buildFixture, T0 } from "@platform/imsg/messages/fixture";
 import { localBackend } from "@platform/imsg/messages";
 import { serveMessages, type MessagesService } from "@platform/imsg/service";
-import { createImsgWatch, MISSING_CHAT_TRIES, type ImsgEnvelope, type ImsgWatch } from "./watch";
+import { createImsgWatch, MISSING_CHAT_TRIES, PEER_REFUSED_BACKOFF_MS, type ImsgEnvelope, type ImsgWatch } from "./watch";
 
 let dir: string;
 let service: MessagesService;
@@ -128,5 +128,32 @@ describe("imsg watch", () => {
     on = false;
     await w.tick();
     expect(fs.existsSync(stateFile)).toBe(false);
+  });
+
+  test("a refused peer is checked again only after a growing wait", async () => {
+    let t = 1_000_000;
+    let checks = 0;
+    const lines: string[] = [];
+    const w = createImsgWatch({
+      socketPath, stateFile, enabled: () => true, pollMs: 60_000, now: () => t,
+      peerPid: () => ({ pid: 4242 }),
+      verifyPeer: async () => (checks++, "Averil (pid 4242) answers codecast's Messages socket but is not codecast's signed imsg"),
+      post: async () => {}, log: (l) => lines.push(l),
+    });
+    watches.push(w);
+    await w.tick();
+    expect(checks).toBe(1);
+    for (let i = 0; i < 4; i++) { t += 1_000; await w.tick(); }
+    expect(checks).toBe(1);
+    t += PEER_REFUSED_BACKOFF_MS;
+    await w.tick();
+    expect(checks).toBe(2);
+    t += PEER_REFUSED_BACKOFF_MS;
+    await w.tick();
+    expect(checks).toBe(2);
+    t += PEER_REFUSED_BACKOFF_MS;
+    await w.tick();
+    expect(checks).toBe(3);
+    expect(lines.filter((l) => l.includes("Averil (pid 4242)"))).toHaveLength(1);
   });
 });
