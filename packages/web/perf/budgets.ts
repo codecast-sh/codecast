@@ -74,6 +74,22 @@ await test("switch", "a warm conversation switch fetches no history and opens th
   }
 });
 
+await test("switch", "a warm switch forces no layout in its own frame: every read finds the page already laid out", async () => {
+  // The frame is the switch's flush: the destination renders and commits, its
+  // layout and passive effects run, and whatever they set commits too, before
+  // any timer. A layout read there that finds the DOM changed since the last
+  // layout makes the browser lay the new transcript out inside script, then
+  // again for each write that follows (ct-112330: 80-200 ms of forced layout
+  // per switch, a 0.4-0.7 s frame). Measuring belongs where the browser has
+  // laid out already: a ResizeObserver callback, whose reads count as free
+  // here. The failure lists every read in the frame, so the next one to force
+  // the layout once a site is gone is in front of whoever removes it.
+  for (const r of await twice()) {
+    expect({ frameForcedLayouts: r.counts.frameForcedLayouts, at: r.detail.frameForcedLayouts, readsInFrame: r.detail.frameLayoutReads })
+      .toEqual({ frameForcedLayouts: 0, at: [], readsInFrame: r.detail.frameLayoutReads });
+  }
+});
+
 await test("append", "a message arriving in an open conversation writes the store once and asks the server for nothing", async () => {
   await setup("append");
   for (const r of await twice()) {
