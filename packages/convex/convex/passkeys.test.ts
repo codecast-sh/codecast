@@ -459,7 +459,19 @@ test("removing a passkey takes a grant for it; renaming does not", async () => {
   expect((await as(ana).query(api.passkeys.list, {})).map((p: any) => p.name)).toEqual(["MacBook Touch ID"]);
 });
 
-test("pressing Run on a run card opens a Touch ID challenge naming the command, and its grant runs it", async () => {
+test("pressing Run on a run card runs it in one press, with no Touch ID, and only for the asking session's person", async () => {
+  const { t, as, ana, ben } = await seed();
+  const asked = await t.mutation(api.sessionDecisions.ask, { api_token: ANA_TOKEN, session_id: "sess-ana-1", question: "List tasks?", options: [], run: "cast task ls -q 'Inline CLI approval'" });
+  const id = String(asked.id);
+  // Another person cannot press it.
+  await expect(as(ben).mutation(api.sessionDecisions.resolve, { decision_id: id, status: "answered", answer_index: 0 })).rejects.toThrow();
+  await as(ana).mutation(api.sessionDecisions.resolve, { decision_id: id, status: "answered", answer_index: 0 });
+  const row = await t.run((ctx: any) => ctx.db.get(id));
+  expect(row.status).toBe("answered");
+  expect(row.run.state).not.toBe("waiting");
+});
+
+test("an older client that still confirms Run with Touch ID gets its challenge, and its answer runs the command", async () => {
   const { t, as, ana, ben } = await seed();
   const auth = await softAuthenticator();
   await enroll(as(ana), auth);
@@ -475,6 +487,5 @@ test("pressing Run on a run card opens a Touch ID challenge naming the command, 
   expect(row.run.state).not.toBe("waiting");
   // Another person cannot open a challenge for it.
   await enroll(as(ben), await softAuthenticator());
-  const asked2 = await t.mutation(api.sessionDecisions.ask, { api_token: ANA_TOKEN, session_id: "sess-ana-1", question: "Again?", options: [], run: "cast task ls" });
-  expect((await as(ben).action(api.passkeys.presenceBegin, { action: "approve", target: String(asked2.id), origin: ORIGIN })).error).toMatch(/Nothing to confirm/);
+  expect((await as(ben).action(api.passkeys.presenceBegin, { action: "approve", target: id, origin: ORIGIN })).error).toMatch(/Nothing to confirm/);
 });

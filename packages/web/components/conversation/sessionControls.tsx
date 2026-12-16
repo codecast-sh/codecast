@@ -54,7 +54,9 @@ import { MachineChips } from "../MachineChips";
 import { SharedWithMark } from "../ProjectPathPicker";
 import { ModeSwitch, SessionModeToggles, SessionPlacementMenu, type SessionModeTogglesProps, type SessionPlacement } from "../SessionModeToggles";
 import { pathOnMyMachines, projectOfPath, repoName, resolveMachineSelection, initialMachinePick } from "../../lib/machinePicker";
-import { cloudHostOf, cloudParkNeeded, cloudToggleAvailable, defaultSessionMachineId, isCloudHost, machineLacksProject, machineSelectionAfterCloudToggle, machineSelectionAfterPick, projectPathOnPick, routeProjectPick, switchReconfigureArgs, type SessionMachine } from "../../lib/sessionMachines";
+import { snapshotClaudeProfile } from "../../lib/claudeProfilePick";
+import { rollBackRefusedProjectSwitch } from "../../lib/projectSwitchRollback";
+import { cloudHostOf, cloudParkNeeded, cloudToggleAvailable, defaultSessionMachineId, isCloudHost, machineLacksProject, machineSelectionAfterCloudToggle, machineSelectionAfterPick, projectPathOnPick, routeProjectPick, switchReconfigureArgs, machineSwitchDropsClaudeProfile, type SessionMachine } from "../../lib/sessionMachines";
 import { useSessionMachines } from "../../hooks/useSessionMachines";
 import { useLocalDeviceId } from "../../hooks/useLocalDeviceId";
 import type { ConversationData, NewSessionAgentControls, PickerHandle, RecentProject } from "./types";
@@ -476,7 +478,12 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     // Read at call time, not from the closure: the shared toggle (and the
     // start-from pick) set the flag and re-park in the same tick.
     const cloudShared = useInboxStore.getState().cloudSharedCheckout;
+    // A profile the target machine lacks is left, as the picker already shows: the server refuses the switch otherwise.
+    const dropClaudeProfile = machineSwitchDropsClaudeProfile(storeSession as any, cloudPark ? target : targetDeviceId ? machineChips.find((d) => d.device_id === targetDeviceId) : undefined) && !!targetDeviceId;
+    const priorClaudeProfile = dropClaudeProfile ? snapshotClaudeProfile(id) : undefined;
+    if (dropClaudeProfile) store.setConversationClaudeProfile(id, null);
     convCommand(convexId, "reconfigureSession", switchReconfigureArgs({
+      dropClaudeProfile,
       machineOnly,
       path: trimmed,
       cloudPark,
@@ -486,9 +493,9 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
       cloudStartFrom: resolveCloudStartFrom(useInboxStore.getState().clientState.ui),
     })).catch((err) => {
       if (isParkedDispatchError(err)) return;
-      // The switch failed: putting the path back is not an undoable change.
-      if (prevPath) withoutUndo(() => useInboxStore.getState().updateSessionProject(convexId!, prevPath));
-      toast.error(err instanceof Error ? err.message : "Failed to switch project");
+      // Only a refusal puts back the path and the profile the switch dropped, and says it failed: a failure left queued replays the switch
+      // (rollBackRefusedProjectSwitch), as a profile pick stays quiet on one.
+      if (rollBackRefusedProjectSwitch(err, { convexId: convexId!, id }, { path: prevPath ? { prev: prevPath, shown: trimmed } : undefined, claudeProfile: priorClaudeProfile })) toastWriteError(err, "Failed to switch project");
     });
   }, [storeSession, conversation._id, convCommand, currentPath, isolatedToggle, cloudMode, cloudHost, routedMachine, machineChips, scopedDeviceId]);
 
@@ -1106,7 +1113,7 @@ function AgentSwitcher({ conversation, showWorkflow, onToggleWorkflow, selectedW
               <AgentTypeIcon agentType={currentAgent} labeled />
               <span className="contents" title="Agent and model for this session">
                 <span className={agentAccent(currentAgent).text}>{current?.label ?? currentAgent}</span>
-                {!hosted && launch.cfg && <LaunchModelLabel label={launch.label} noDefault={launch.noDefault} />}
+                {!hosted && launch.cfg && <LaunchModelLabel label={launch.label} noDefault={launch.noDefault} glyph={launch.glyph} />}
                 <ChevronDown className="w-3 h-3 opacity-50" />
               </span>
             </button>

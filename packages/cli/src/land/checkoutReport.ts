@@ -19,6 +19,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { formatSessionMessage } from "@codecast/shared/contracts";
+import { ownerOf, type LeadRole } from "@codecast/shared/contracts/orgLead";
 import {
   CHECKOUT_IDLE_MS, CHECKOUT_PATHS_MAX, CHECKOUT_SESSIONS_MAX, checkoutHash, levelAskClientId, LEVEL_STUCK_FILE_MS,
   toldOf, type CheckoutLevel, type CheckoutReport, type CheckoutSession, type CheckoutTold,
@@ -29,7 +30,8 @@ import { getAllSyncRecords } from "../syncLedger.js";
 import { gitTry } from "../wipSnapshot.js";
 import { attributeEdits, isMidTurn, relIn, type Attribution } from "./attribute.js";
 import { heldBrief, type SendBrief } from "./levelConflicts.js";
-import { isTransientSkip, type LevelSweepOutcome } from "./levelSweep.js";
+import { checkoutLocation, directoryWorkspace } from "../directoryTeam.js";
+import { isTransientSkip, levelOne, type LevelSweepOutcome } from "./levelSweep.js";
 import { attributionSince, upstreamRef } from "./shipCheckout.js";
 
 type Post = (urlPath: string, body: Record<string, unknown>) => Promise<any>;
@@ -250,21 +252,67 @@ export function ownerBrief(root: string, upstream: string | null, files: string[
     `Other sessions work in this checkout, so never move it: no git switch, checkout, stash, reset, commit or add there. HEAD, the index and every unlisted file stay as they are.`,
     `For each listed file: if its edit is already on ${main} (a copy of work that shipped), take ${main}'s version. If the session that wrote it is still working (cast blame names it), ask it to settle its file with cast send and leave the file to it. Otherwise save the edit first, then take ${main}'s version. Save it as a patch: \`git -C ${root} diff HEAD -- <file> > "$(git -C ${root} rev-parse --path-format=absolute --git-common-dir)/codecast/saved/<file with / as ->.patch"\` (make the folder first). Take ${main}'s version by writing its content over the file: \`git -C ${root} show ${main}:<file> > ${root}/<file>\`.`,
     `Then run \`cast land level --checkout ${root}\` until it says Levelled. Never overwrite an edit you have not saved. Finish with one line per file: what you did and where any saved edit is.`,
+    `You are a worker: your result goes to the session that started you, never to a person. However this ends (levelled, nothing left to do, or stopped by something only a person can settle), your last step is \`cast state --status done "<where the checkout stands>"\`, with anything still needed named in that line and in your final reply.`,
   ].join("\n\n");
 }
 
 /**
- * Clear a level held past LEVEL_OWNER_MS: start one agent in the checkout, briefed (ownerBrief) to save every held edit
- * as a patch and take main's version, leaving a still-working writer's file to it. Nothing is lost, so no person is
- * asked. The agent nests under the session that last wrote a held file, else the newest session with work in the
- * checkout, else the newest session that worked in the checkout at all (newestSessionOnMachine), so its result reaches
- * a session and not anyone's inbox. A checkout left behind by sessions long gone is the one most in need of clearing,
- * so it is never skipped for want of a writer. Returns the agent's session, or null when no session on this machine
- * worked in the checkout to nest it under.
+ * Whether a held level still needs its clearing agent, read again just before the agent starts: the stuck state comes
+ * from the sweep's level, and the report pass reads transcripts in between, so by the start another level or a writer
+ * may have cleared it (3 of 4 clearing agents on one checkout found nothing to do, ct-112030). A fresh fetch and a dry
+ * level (levelOne): the files that still conflict, or why no agent should start.
  */
-export async function startClearer(post: Post, report: CheckoutReport, level: Extract<CheckoutLevel, { state: "stuck" }>, attribution: Pick<Attribution, "owners">, opts: { dir?: string; newestSession?: (root: string) => string | null } = {}): Promise<{ agent: string | null } | null> {
+export type Recheck = { held: string[] } | { why: string };
+
+export async function recheckHeld(root: string): Promise<Recheck> {
+  const o = await levelOne(root, Date.now(), { dryRun: true });
+  if ("skipped" in o) {
+    return { why: o.skipped === "level" ? "it is level with its upstream now" : `the level does not run there now (${o.skipped})` };
+  }
+  if (o.result.ok) return { why: `it now levels onto ${o.result.to.slice(0, 9)} cleanly, so the next sweep moves it` };
+  if (!o.result.conflicts.length) return { why: o.result.reason ?? "the level refuses for a reason no file holds" };
+  return { held: o.result.conflicts };
+}
+
+/** The standing session a clearing agent works for: who it nests under, and the role whose session that is. */
+export type StandingParent = { session: string; role: string };
+
+/**
+ * The standing session of the role that owns a checkout's upkeep, in the workspace the checkout's folder belongs to
+ * (directoryWorkspace, as session start reads it). Clearing a checkout belongs to no project or plan, and the org's
+ * rule gives such work to the whole-workspace role (ownerOf: the Head of People while it names no scope). A role's
+ * standing session stays listed, so a worker under it never stands as its own inbox row, and its settle wakes that
+ * session. Null when the workspace has no such role, it has no standing session, or another person hosts it.
+ */
+export async function standingParentFor(post: Post, root: string): Promise<StandingParent | null> {
+  const at = await directoryWorkspace({ post, session: undefined, cwd: root, active: async () => ({ kind: "personal" }), location: () => checkoutLocation(root) });
+  const org = await post("/cli/org/roles", at.ws.kind === "team" ? { team_id: at.ws.teamId } : {});
+  type Seat = LeadRole & { handle?: string; host_user_id?: string; standing?: { conversation_id?: string } | null };
+  const roles: Seat[] = Array.isArray(org?.roles) ? org.roles : [];
+  const me = Array.isArray(org?.people) ? org.people.find((p: { is_me?: boolean }) => p?.is_me)?.user_id : undefined;
+  const owner = ownerOf({}, roles);
+  const candidates = owner.kind === "owner" ? [owner.role] : owner.kind === "watchers" ? owner.roles : [];
+  // A worker nests only under a session of the person whose machine starts it (spawn.ts resolveSpawnParent), and a
+  // standing session is its role's host's.
+  const seat = candidates.find((r) => typeof r.standing?.conversation_id === "string" && !!me && String(r.host_user_id ?? "") === String(me));
+  return seat ? { session: seat.standing!.conversation_id!, role: `@${seat.handle ?? "role"}` } : null;
+}
+
+/**
+ * Clear a level held past LEVEL_OWNER_MS: start one agent in the checkout, briefed (ownerBrief) to save every held edit
+ * as a patch and take main's version, leaving a still-working writer's file to it, and to pin itself done however it
+ * ends. Nothing is lost, so no person is asked. The agent is a worker of the standing session that owns the
+ * checkout's upkeep (standingParentFor), so its result reaches a session that stays, never a person's inbox. With no
+ * such session it nests under the session that last wrote a held file, else the newest session with work in the
+ * checkout, else the newest that worked in the checkout at all (newestSessionOnMachine). Either way it starts stashed:
+ * a finished writer ages out of the inbox, and a worker whose parent is not listed stands as its own row (ct-112030).
+ * A checkout left behind by sessions long gone is the one most in need of clearing, so it is never skipped for want of
+ * a writer. Returns the agent's session and who it works for, or null when there is no session to nest it under.
+ */
+export async function startClearer(post: Post, report: CheckoutReport, level: Extract<CheckoutLevel, { state: "stuck" }>, attribution: Pick<Attribution, "owners">, opts: { dir?: string; newestSession?: (root: string) => string | null; standingParent?: (root: string) => Promise<StandingParent | null> } = {}): Promise<{ agent: string | null; parent: string } | null> {
+  const standing = await (opts.standingParent ?? ((root: string) => standingParentFor(post, root)))(report.path).catch(() => null);
   const writers = level.files.map((f) => attribution.owners.get(f)).filter((w): w is NonNullable<typeof w> => !!w).sort((a, b) => b.lastActivity - a.lastActivity);
-  const parent = writers[0]?.sessionId ?? report.uncommitted.sessions[0]?.session_id ?? (opts.newestSession ?? newestSessionOnMachine)(report.path);
+  const parent = standing?.session ?? writers[0]?.sessionId ?? report.uncommitted.sessions[0]?.session_id ?? (opts.newestSession ?? newestSessionOnMachine)(report.path);
   if (!parent) return null;
   const list = listFile(report, OWNER, opts.dir);
   fs.mkdirSync(path.dirname(list), { recursive: true });
@@ -276,9 +324,10 @@ export async function startClearer(post: Post, report: CheckoutReport, level: Ex
     git_root: report.path,
     title: `Clear the ${level.files.length === 1 ? "file" : "files"} holding ${repo} behind main`,
     parent_session: parent,
+    stashed: true,
     device: report.device_id,
   });
-  return { agent: typeof result?.short_id === "string" ? result.short_id : typeof result?.conversation_id === "string" ? result.conversation_id : null };
+  return { agent: typeof result?.short_id === "string" ? result.short_id : typeof result?.conversation_id === "string" ? result.conversation_id : null, parent: standing?.role ?? parent };
 }
 
 /**
@@ -409,7 +458,7 @@ export async function tellWriters(deps: { post: Post; sendBrief: SendBrief }, re
  * After a sweep: each root's level state moved on, a stuck episode past LEVEL_STUCK_FILE_MS filed once, and every
  * checkout whose report changed sent (checkouts.report). Roots no longer on disk are reported gone.
  */
-export async function reportCheckouts(outcomes: LevelSweepOutcome[], deps: { post: Post; sendBrief: SendBrief; deviceId: string; repositoryOf: (root: string) => string | null; now?: number; log?: (line: string) => void; stateFile?: string; host?: string; budgetMs?: number; askDir?: string; newestSession?: (root: string) => string | null }): Promise<{ sent: number; filed: number }> {
+export async function reportCheckouts(outcomes: LevelSweepOutcome[], deps: { post: Post; sendBrief: SendBrief; deviceId: string; repositoryOf: (root: string) => string | null; now?: number; log?: (line: string) => void; stateFile?: string; host?: string; budgetMs?: number; askDir?: string; newestSession?: (root: string) => string | null; standingParent?: (root: string) => Promise<StandingParent | null>; recheck?: (root: string) => Promise<Recheck> }): Promise<{ sent: number; filed: number }> {
   const now = deps.now ?? Date.now();
   const passEnds = Date.now() + (deps.budgetMs ?? REPORT_BUDGET_MS);
   const left = () => Math.max(0, passEnds - Date.now());
@@ -473,10 +522,20 @@ export async function reportCheckouts(outcomes: LevelSweepOutcome[], deps: { pos
         // A partial read still names a session to nest under, so a checkout whose transcripts never finish reading (one
         // stuck for weeks) is not skipped for it: the agent saves every held edit, whoever wrote it.
         const attribution = read.attribution ?? await attributeInSlices(o.root, level.files, now, left());
-        const started = await startClearer(deps.post, report, level, attribution, { dir: deps.askDir, newestSession: deps.newestSession });
-        if (started) {
+        // The last read before the start: the sweep's check is a pass old, and the attribution above can take minutes.
+        const recheck = await (deps.recheck ?? recheckHeld)(o.root);
+        const started = "held" in recheck
+          ? await startClearer(deps.post, report, { ...level, files: recheck.held }, attribution, { dir: deps.askDir, newestSession: deps.newestSession, standingParent: deps.standingParent })
+          : undefined;
+        if (!("held" in recheck)) {
+          // Cleared, or no longer a level an agent can clear: the next sweep ends the episode. Should it not, look again
+          // later, never every pass.
+          const n = (held.attempts?.[OWNER]?.n ?? 0) + 1;
+          next.state.stuck = { ...held, attempts: { ...(held.attempts ?? {}), [OWNER]: { n, next: now + levelSendBackoffMs(n) } } };
+          log(`[LEVEL] ${o.root}: stuck since ${new Date(level.since).toISOString()}, but ${recheck.why} when its clearing agent was due; started none`);
+        } else if (started) {
           next.state.stuck = { ...held, owner: { at: now, agent: started.agent } };
-          log(`[LEVEL] ${o.root}: stuck since ${new Date(level.since).toISOString()} on ${level.files.length} file(s); started an agent to clear it${started.agent ? ` (${started.agent})` : ""}`);
+          log(`[LEVEL] ${o.root}: stuck since ${new Date(level.since).toISOString()} on ${recheck.held.length} file(s); started an agent to clear it${started.agent ? ` (${started.agent})` : ""}, a worker of ${started.parent}`);
         } else {
           // No session on this machine worked in it yet: look again later, not every pass (each look reads transcripts).
           // Said once an episode, under its own key: the owner's backoff count also counts failed starts.

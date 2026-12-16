@@ -1,4 +1,3 @@
-import { useMutation } from "convex/react";
 import { useAuthGate } from "@platform/auth/web";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
@@ -40,16 +39,21 @@ function RedirectToInbox({
   targetMessageId,
   highlightQuery,
   seed,
+  redeemShareToken,
 }: {
   id: string;
   isOwn: boolean;
   targetMessageId?: string;
   highlightQuery?: string;
   seed?: ComposerSeed | null;
+  /** Redeem this token in the background, without holding the redirect. */
+  redeemShareToken?: string;
 }) {
   const router = useRouter();
   useMountEffect(() => {
     const store = useInboxStore.getState();
+    // Best-effort, like RedeemThenRedirect: a rotated-out token redeems nothing.
+    if (redeemShareToken) store.redeemShareToken(redeemShareToken).catch(() => {});
     // Seed is_own so the inbox picks the right UI before getConversationWithMeta resolves.
     store.syncRecord("conversations", id, { _id: id, is_own: isOwn });
     // `?prefill=` and `?compose=` ride the store, not the URL: the redirect
@@ -264,13 +268,15 @@ export default function ConversationPage() {
   // this signed-in identity, so a deep link to it goes straight into the inbox
   // — the same path a sidebar click takes — instead of holding the skeleton for
   // a full resolveConversation round trip. Access is still enforced by every
-  // id-keyed query the inbox runs. Share-link visits keep the server wait: the
-  // token must be presented and redeemed before the inbox can see anything.
+  // id-keyed query the inbox runs. A `?share=` token does not hold this up: a
+  // session already synced under this identity was readable without it, so
+  // the server only has to see the token (presented, then redeemed) when the
+  // cache misses.
   // The selector returns a primitive on purpose: useSyncExternalStore compares
   // snapshots with Object.is, and a fresh object per read never matches, which
   // re-renders on every commit until React throws "Maximum update depth".
   const cached = useInboxStore((s): "own" | "foreign" | null => {
-    if (!treatAsAuthed || shareToken) return null;
+    if (!treatAsAuthed) return null;
     const sess = s.sessions[id];
     if (!sess) return null;
     const me = s.currentUser?._id as string | undefined;
@@ -284,10 +290,16 @@ export default function ConversationPage() {
   const localStub = cached !== null && !isConvexId(id);
   if (effective === undefined || localStub) {
     if (cached) {
+      // The presented token rides along all the same: a viewer whose access
+      // came through this link passes it on (Copy link, session links), and
+      // someone else's session redeems it in the background, so a rotated
+      // link still renews their access the way RedeemThenRedirect does.
+      if (shareToken) setShareTokenScope(id, shareToken);
       return (
         <RedirectToInbox
           id={id}
           isOwn={cached === "own"}
+          redeemShareToken={cached === "foreign" ? shareToken : undefined}
           targetMessageId={targetMessageId}
           highlightQuery={highlightQuery}
           seed={seed}
@@ -372,12 +384,11 @@ function RedeemThenRedirect({
   highlightQuery?: string;
   seed?: ComposerSeed | null;
 }) {
-  const redeem = useMutation(api.conversations.redeemShareToken);
   const [redeemed, setRedeemed] = useState(false);
   useMountEffect(() => {
     // Best-effort: an invalid/rotated token redeems nothing and the inbox
     // shows denied, which is the honest outcome.
-    redeem({ share_token: shareToken }).catch(() => {}).finally(() => setRedeemed(true));
+    useInboxStore.getState().redeemShareToken(shareToken).catch(() => {}).finally(() => setRedeemed(true));
   });
   if (!redeemed) return <ConversationLoadingSkeleton id={id} />;
   return (

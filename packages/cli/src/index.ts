@@ -125,7 +125,7 @@ import {
   type Workspace,
 } from "./resolveWorkspace.js";
 import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
-import { buildAccountUsage, buildUsageReport, loadLocalUsageProfiles, renderAccountUsage, renderUsageReport } from "./usageCommand.js";
+import { buildAllProviderUsage, buildUsageReport, loadLocalUsageProfiles, renderAccountUsage, renderUsageReport, usageKeyCommand, withOtherProviders } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
 import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps, ordinal } from "@codecast/shared/contracts";
@@ -4689,7 +4689,7 @@ async function runUsageCommand(options: { json?: boolean; all?: boolean }): Prom
   const profiles = loadLocalUsageProfiles();
   if (options.all) {
     const now = Date.now();
-    const rows = buildAccountUsage(profiles, now);
+    const rows = await buildAllProviderUsage(profiles, now);
     console.log(options.json ? JSON.stringify(rows, null, 2) : renderAccountUsage(rows, now, c));
     return;
   }
@@ -4714,7 +4714,7 @@ async function runUsageCommand(options: { json?: boolean; all?: boolean }): Prom
       };
     }
   } catch {}
-  const report = buildUsageReport(profiles, Date.now(), recovery);
+  const report = await withOtherProviders(buildUsageReport(profiles, Date.now(), recovery));
   if (options.json) {
     console.log(JSON.stringify(report, null, 2));
     return;
@@ -4724,10 +4724,10 @@ async function runUsageCommand(options: { json?: boolean; all?: boolean }): Prom
 
 program
   .command("usage")
-  .description("Show the active Claude account's usage-limit windows (5h session, 7d) and what a limit hit means for sessions here; --all for every saved account")
-  .option("--all", "One row per saved account: each window's percent and reset, and whether auto-switch could land there")
+  .description("Show the active Claude account's usage-limit windows (5h session, 7d) and what a limit hit means for sessions here, plus other providers' accounts (Codex); --all for every saved account")
+  .option("--all", "One row per account, any provider: its session/weekly/monthly windows with percent and reset, or why they are unknown")
   .option("--json", "machine-readable report (with --all, one object per account)")
-  .action(runUsageCommand);
+  .action(runUsageCommand).addCommand(usageKeyCommand());
 
 accountsCmd
   .command("verify")
@@ -4782,7 +4782,7 @@ accountsCmd
 accountsCmd
   .command("usage")
   .description("Alias of `cast usage`")
-  .option("--all", "One row per saved account: each window's percent and reset, and whether auto-switch could land there")
+  .option("--all", "One row per account, any provider: its session/weekly/monthly windows with percent and reset, or why they are unknown")
   .option("--json", "machine-readable report")
   .action(runUsageCommand);
 
@@ -7462,7 +7462,7 @@ program
     const scopeLabel = teamMode
       ? (options.member ? `team: ${options.member}` : options.global ? "all teams" : namedTeam?.kind === "team" ? `team: ${workspaceLabel(namedTeam)}` : "team")
       : labelProjectPath ? `you · ${labelProjectPath.split("/").pop()}` : "you";
-    const { feedToSessions } = await import("./sessionsUntil.js");
+    const { feedToSessions, namedMisses } = await import("./sessionsUntil.js");
 
     const fetchSnapshot = async () => {
       let result: any;
@@ -7532,7 +7532,7 @@ program
         console.error(`Error: ${cliErrorMessage(first.error)}`);
         process.exit(1);
       }
-      const missing = ids.filter((x) => !(first.sessions ?? []).some((r: any) => r.id === x || String(r.id ?? "").startsWith(x) || r.session_id === x));
+      const missing = namedMisses(ids, first.sessions ?? []);
       if (missing.length > 0) {
         console.error(notFoundLine("session", missing.join(", "), SESSION_ID_HINT));
         process.exit(1);
@@ -7583,7 +7583,7 @@ program
         // state, and team mode filters ids within the --limit window, so those
         // report the miss and exit 0 with what matched.
         if (ids.length > 0 && Array.isArray(result.sessions)) {
-          const missing = ids.filter((x) => !result.sessions.some((s: any) => s.id === x || (s.id || "").startsWith(x) || s.session_id === x));
+          const missing = namedMisses(ids, result.sessions);
           const narrowed = [options.state && `--state ${options.state}`, options.label && `--label ${options.label}`].filter(Boolean);
           if (missing.length === ids.length && !teamMode && narrowed.length === 0) {
             console.error(notFoundLine("session", missing.join(", "), SESSION_ID_HINT));
@@ -8470,10 +8470,11 @@ async function convertAndLaunch(
     }
 
     const { jsonl, sessionId } = generateClaudeCodeJsonl(data, { tailMessages });
-    writeClaudeCodeSession(jsonl, sessionId, projectPath || undefined);
+    const profile = await (await import("./claudeProfileCli.js")).foregroundClaudeProfile(config, sessionId, conversationId);
+    writeClaudeCodeSession(jsonl, sessionId, projectPath || undefined, profile?.projectsDir);
     console.log(`  Written Claude Code session: ${sessionId}`);
     const resolvedArgs = extraArgs ?? getAgentArgs(config, "claude");
-    launchClaude(sessionId, resolvedArgs, showArgsHint, projectPath);
+    launchClaude(sessionId, resolvedArgs, showArgsHint, projectPath, profile);
   }
 }
 
@@ -8482,9 +8483,9 @@ interface ReconstitutionContext {
   config: Config;
 }
 
-function claudeSessionPath(sessionId: string, projectPath?: string | null): string {
+function claudeSessionPath(sessionId: string, projectPath?: string | null, projectsDir = path.join(os.homedir(), ".claude", "projects")): string {
   const projectSlug = claudeProjectDirName(projectPath || process.cwd());
-  const projectDir = path.join(os.homedir(), ".claude", "projects", projectSlug);
+  const projectDir = path.join(projectsDir, projectSlug);
   return path.join(projectDir, `${sessionId}.jsonl`);
 }
 
@@ -8513,11 +8514,11 @@ function linkSessionToConversation(sessionId: string, conversationId: string): v
 async function ensureLocalSession(
   sessionId: string,
   projectPath: string | null | undefined,
-  reconCtx?: ReconstitutionContext,
+  reconCtx?: ReconstitutionContext, projectsDir?: string,
 ): Promise<string> {
   if (!CLAUDE_UUID_RE.test(sessionId)) return sessionId;
 
-  const filePath = claudeSessionPath(sessionId, projectPath);
+  const filePath = claudeSessionPath(sessionId, projectPath, projectsDir);
   if (fs.existsSync(filePath)) {
     // The original JSONL still exists. The daemon already has a mapping for
     // this sessionId; nothing to reconstitute or re-link.
@@ -8549,7 +8550,7 @@ async function ensureLocalSession(
   // Write the daemon cache mapping BEFORE writeClaudeCodeSession so it's on
   // disk when the daemon's JSONL watcher fires.
   linkSessionToConversation(newSessionId, reconCtx.conversationId);
-  const result = writeClaudeCodeSession(jsonl, newSessionId, projectPath || undefined);
+  const result = writeClaudeCodeSession(jsonl, newSessionId, projectPath || undefined, projectsDir);
   console.log(`  Reconstituted as: ${newSessionId} (${result.filePath})`);
   return newSessionId;
 }
@@ -8562,9 +8563,10 @@ async function launchSession(sessionId: string, agentType?: string, extraArgs?: 
     return;
   }
   if (client === "claude") {
-    const resolvedId = await ensureLocalSession(sessionId, projectPath, reconCtx);
+    const profile = await (await import("./claudeProfileCli.js")).foregroundClaudeProfile(readConfig(), sessionId, reconCtx?.conversationId);
+    const resolvedId = await ensureLocalSession(sessionId, projectPath, reconCtx, profile?.projectsDir);
     if (reconCtx) await (await import("./resumeOwnership.js")).adoptForForegroundResume(reconCtx.conversationId, projectPath);
-    launchClaude(resolvedId, extraArgs, showArgsHint, projectPath);
+    launchClaude(resolvedId, extraArgs, showArgsHint, projectPath, profile);
     return;
   }
   // cursor/gemini/opencode/pi have no local foreground launcher: cursor is an IDE,
@@ -8674,12 +8676,10 @@ function openInNewTab(cmd: string, cwd?: string | null): void {
   }
 }
 
-function launchClaude(sessionId: string, extraArgs?: string, showArgsHint?: boolean, projectPath?: string | null): void {
+function launchClaude(sessionId: string, extraArgs?: string, showArgsHint?: boolean, projectPath?: string | null, profile?: import("./claudeProfileCli.js").ForegroundClaudeProfile | null): void {
   let resumeId = sessionId;
   if (!CLAUDE_UUID_RE.test(sessionId)) {
-    const projectSlug = claudeProjectDirName(projectPath || process.cwd());
-    const projectDir = path.join(os.homedir(), ".claude", "projects", projectSlug);
-    const oldPath = path.join(projectDir, `${sessionId}.jsonl`);
+    const oldPath = claudeSessionPath(sessionId, projectPath, profile?.projectsDir);
     const rewrite = rewriteSubagentJsonlToUuid(sessionId, oldPath);
     if (rewrite.rewrote) {
       console.log(`Converted subagent session ${sessionId} -> ${rewrite.resumeId}`);
@@ -8706,13 +8706,14 @@ function launchClaude(sessionId: string, extraArgs?: string, showArgsHint?: bool
 
   // Override the recorded model with its live short alias so the resume never
   // lands on a retired pinned snapshot (see resumeModelFlagFromFile).
-  const modelFlag = resumeModelFlagFromFile(claudeSessionPath(resumeId, projectPath), combined || "");
+  const transcript = claudeSessionPath(resumeId, projectPath, profile?.projectsDir);
+  const modelFlag = profile ? profile.modelFlag(transcript, combined || "") : resumeModelFlagFromFile(transcript, combined || "");
   if (modelFlag) {
     args.push(...modelFlag.trim().split(/\s+/));
   }
   // Effort twin: re-pin a session-scoped /effort (or picker) switch on resume —
   // without the flag the resumed session falls back to the global default.
-  const effortFlag = resumeEffortFlagFromFile(claudeSessionPath(resumeId, projectPath), combined || "");
+  const effortFlag = resumeEffortFlagFromFile(transcript, combined || "");
   if (effortFlag) {
     args.push(...effortFlag.trim().split(/\s+/));
   }
@@ -8736,7 +8737,7 @@ function launchClaude(sessionId: string, extraArgs?: string, showArgsHint?: bool
 
   console.log("");
 
-  const claude = spawn("claude", args, {
+  const claude = spawn(`${profile?.prefix ?? ""}claude`, args, {
     stdio: "inherit",
     shell: true,
     cwd,
@@ -12542,9 +12543,12 @@ program
           }
 
           const { jsonl, sessionId } = generateClaudeCodeJsonl(data, { tailMessages });
-          writeClaudeCodeSession(jsonl, sessionId, launchCwd.path);
+          const profile = await (await import("./claudeProfileCli.js")).foregroundClaudeProfile(config, sessionId, result.conversation_id);
+          if (profile) linkSessionToConversation(sessionId, result.conversation_id);
+          const written = writeClaudeCodeSession(jsonl, sessionId, launchCwd.path, profile?.projectsDir);
           const resolvedArgs = options.claudeArgs ?? getAgentArgs(config, "claude") ?? "";
-          const launchCmd = `claude --resume ${sessionId}${resumeModelFlag(jsonl, resolvedArgs)}${resumeEffortFlag(jsonl, resolvedArgs)}${resolvedArgs ? " " + resolvedArgs : ""}`;
+          const modelFlag = profile ? profile.modelFlag(written.filePath, resolvedArgs) : resumeModelFlag(jsonl, resolvedArgs);
+          const launchCmd = `${profile?.prefix ?? ""}claude --resume ${sessionId}${modelFlag}${resumeEffortFlag(jsonl, resolvedArgs)}${resolvedArgs ? " " + resolvedArgs : ""}`;
           console.log(`\nResume command:\n  cast resume ${sessionId}`);
           openInNewTab(launchCmd, launchCwd.path);
         }
@@ -12785,8 +12789,8 @@ program
     }
 
     const roster: { short_id: string; conversation_id: string; prompt: string; parent_short_id?: string; worktree?: string; workspace?: "isolated" | "shared"; branch?: string; ports?: Record<string, number>; seed?: Record<string, unknown>; queued?: boolean; start_queue_place?: number }[] = [];
-    // A worker counts against this machine's fleet limits (cast config
-    // subagents.per_session / per_machine); past them it waits in a queue.
+    // A worker counts against this session's subagents.per_session and the
+    // per_machine of the machine it runs on (that machine's own); past either it waits.
     const fleetCaps = normalizeSubagentCaps(config.subagents);
     const { deviceId: localDeviceId } = await import("./remote/device.js");
     const fleetDevice = localDeviceId();
@@ -12999,7 +13003,7 @@ program
     }
     const waiting = roster.filter((s) => s.queued).length;
     if (waiting) {
-      console.log(`  ${c.dim}${waiting} waiting for a slot (${fleetCaps.per_session} per session, ${fleetCaps.per_machine} per machine): each starts when a running worker ends done, blocked or killed. cast queue shows the queue; cast config subagents.per_session <n> changes the limit${c.reset}`);
+      console.log(`  ${c.dim}${waiting} waiting for a slot: each starts when a running worker ends done, blocked or killed. cast queue shows the limit holding each one (this session's subagents.per_session, or subagents.per_machine on the machine it runs on)${c.reset}`);
     }
     if (labelResult?.failures) {
       console.log(`  ${c.yellow}!${c.reset} ${c.dim}${labelResult.failures} session${labelResult.failures === 1 ? "" : "s"} not filed: retry with cast label set ${options.label} <id>${c.reset}`);
@@ -17343,12 +17347,12 @@ async function resolveChatChannelId(ref: string, teamId?: string): Promise<strin
   return String(match._id);
 }
 
-// `throwOnError` hands a failure back as an Error with the same message
-// instead of printing it and exiting, for a command that must report every
+// `throwOnError` hands a failure back as an Error with the same message (and
+// the answer's HTTP `status`) instead of printing it and exiting, for one that must report every
 // failure its own way (`cast call snap --json` answers in JSON).
 async function cliPost(urlPath: string, body: Record<string, any>, opts?: { timeoutMs?: number; throwOnError?: boolean }): Promise<any> {
-  const fail = (message: string, label = "Error: "): never => {
-    if (opts?.throwOnError) throw new Error(message);
+  const fail = (message: string, label = "Error: ", status?: number): never => {
+    if (opts?.throwOnError) throw Object.assign(new Error(message), status === undefined ? {} : { status });
     console.error(`${label}${message}`);
     process.exit(1);
   };
@@ -17368,9 +17372,9 @@ async function cliPost(urlPath: string, body: Record<string, any>, opts?: { time
   }, opts);
   const { parseApiAnswer } = await import("./castApi.js");
   const parsed = parseApiAnswer(urlPath, response, await response.text());
-  if ("failure" in parsed) return fail(parsed.failure, "");
+  if ("failure" in parsed) return fail(parsed.failure, "", response.status);
   const result = parsed.result;
-  if (result?.error) fail(cliErrorMessage(result.error));
+  if (result?.error) fail(cliErrorMessage(result.error), undefined, response.status);
   return result;
 }
 
@@ -22799,7 +22803,8 @@ workflow
 workflow
   .command("run-daemon <run_id>")
   .description("Execute a workflow run from the daemon (internal)")
-  .action(async (runId: string) => {
+  .option("--automatic", "The daemon's resume of a runner that died, which nobody asked for")
+  .action(async (runId: string, cmdOpts: { automatic?: boolean }) => {
     const config = readConfig();
     if (!config?.auth_token || !config?.convex_url) {
       console.error("Not authenticated. Run: cast login");
@@ -22823,7 +22828,7 @@ workflow
     // A row a runner already took past its start continues where it stands
     // (runResume.ts): its runner died, and starting over would re-ask gates
     // a person has answered.
-    const { isMidRun, handOffRun } = await import("./workflow/runResume.js");
+    const { isMidRun, handOffRun, runAttempt } = await import("./workflow/runResume.js");
     const resume = isMidRun(run);
     const { daemonRunGraph, publishDaemonGraph } = await import("./workflow/daemonGraph.js");
     const { graph, file: graphFile } = daemonRunGraph(run, wf, projectPath, deviceId(), resume);
@@ -22852,12 +22857,9 @@ workflow
     if (!resume && run.placed_change) {
       const { preparePlacedChange } = await import("./workflow/placedChange.js");
       const { lineRunDir } = await import("./workflow/runner.js");
-      const castRun = async (args: string[], cwd: string) => {
-        const { resolveCastInvocation } = await import("./castInvocation.js");
-        const { cmd, prefixArgs } = resolveCastInvocation();
-        const r = spawnSync(cmd, [...prefixArgs, ...args], { cwd, encoding: "utf-8", env: process.env });
-        return { code: r.status ?? 1, out: r.stdout ?? "", err: r.stderr ?? "" };
-      };
+      // Bounded like `cast flow run`'s: a worktree acquire that never returns stops with what it was doing (ct-112040).
+      const { acquireWithin } = await import("./flowAcquire.js");
+      const castRun = (args: string[], cwd: string) => acquireWithin(args, cwd);
       try {
         const { runHandsVia } = await import("./lineTrialBranch.js");
         const hands = runHandsVia((route, body) => cliPost(route, body, { throwOnError: true }));
@@ -22908,7 +22910,9 @@ workflow
       spawnerSession: run.spawner_conversation_id || undefined,
       runSession: run.primary_conversation_id || undefined,
       flowSlug: wf?.slug || undefined,
-      ...(resume ? { resume: run } : {}),
+      ...(resume ? { resume: run, automaticResume: !!cmdOpts.automatic } : {}),
+      // Named in the runner's claim, so a daemon starting the run's next attempt can tell this runner is left over (runResume.ts leftoverClaim).
+      attempt: runAttempt(run),
       // A run re-pinned onto newer flow versions starts its next station in a fresh runner on them (runner.ts pinnedElsewhere).
       loadedFlowVersions: flowVersionsKey(run.flow_versions),
       pinnedFlowVersions: async () => {

@@ -2,8 +2,8 @@
 // phone's Metro bundle reads this file: relative imports only). A filter is
 // AND across facets and OR within one: person, workspace (the page's chips,
 // kept as the negative `hidden` list so a new workspace starts on), status,
-// item state, an open critical task, a plan, and search text over titles. Each option's count is faceted: the rows it would list given every
-// other facet. The address encodes them (parseFilterParams / filterParams);
+// item state, and search text over titles. Each option's count is faceted:
+// the rows it would list given every other facet. The address encodes them (parseFilterParams / filterParams);
 // lib/prioritySections lays the filtered rows out and sorts them, and
 // lib/priorityTimeline draws the completed ones (isCompleted) below them.
 import type { PriorityItemState } from "@codecast/shared/contracts/priorities";
@@ -24,7 +24,7 @@ export type ItemFacet = Exclude<PriorityItemState, "done" | "delivered">;
 export const ITEM_FACETS: readonly ItemFacet[] = ["needs_you", "working", "idle", "unstarted"];
 export const ITEM_LABEL: Record<ItemFacet, string> = { needs_you: "Needs you", working: "Working", idle: "Idle", unstarted: "Not started" };
 
-/** Active is open (its critical path not finished); Completed is done (isCompleted). */
+/** Active is open (its work not stopped); Completed is done (isCompleted). */
 export type StatusFacet = "active" | "completed" | "set_aside" | "quiet";
 export const STATUS_FACETS: readonly StatusFacet[] = ["active", "completed", "set_aside", "quiet"];
 export const STATUS_LABEL: Record<StatusFacet, string> = { active: "Active", completed: "Completed", set_aside: "Stashed", quiet: "Idle" };
@@ -36,15 +36,11 @@ export type PriorityFilters = {
   statuses: StatusFacet[];
   /** Has an open item in one of these states. */
   items: ItemFacet[];
-  /** Has an open critical task. */
-  critical: boolean;
-  /** Has a plan among its items. */
-  plan: boolean;
   /** Search text, never remembered. */
   q: string;
 };
 
-export const DEFAULT_FILTERS: PriorityFilters = Object.freeze({ people: [], statuses: [], items: [], critical: false, plan: false, q: "" }) as PriorityFilters;
+export const DEFAULT_FILTERS: PriorityFilters = Object.freeze({ people: [], statuses: [], items: [], q: "" }) as PriorityFilters;
 
 /**
  * A row's open items counted by state, from the live models (the inbox's
@@ -57,7 +53,7 @@ export const noKinds: KindsOf = () => NO_KINDS;
 
 /** Any facet narrows the rows (the workspace chips aside). */
 export const hasFilters = (f: PriorityFilters): boolean =>
-  f.people.length > 0 || f.statuses.length > 0 || f.items.length > 0 || f.critical || f.plan || f.q.trim() !== "";
+  f.people.length > 0 || f.statuses.length > 0 || f.items.length > 0 || f.q.trim() !== "";
 
 /** Open critical tasks, off the row's counts (read live from the store's task rows, lib/priorityLive, so a task closed here moves them at once). */
 export const openCritical = (row: Pick<PriorityRow, "counts">): number => Math.max(0, row.counts.critical_total - row.counts.critical_done);
@@ -66,9 +62,9 @@ type CompletionRow = Pick<PriorityRow, "status" | "snoozed_until">;
 
 /**
  * Finished: done. The row's status is read live (lib/priorityLive lays the
- * store's task rows over it and takes the status its critical path gives), so
- * closing the last critical task moves the priority into the timeline, and
- * reopening one back into its ranked list, on the same paint.
+ * store's task rows over it and takes the status its work path gives), so
+ * closing the last task in flight moves the priority into the timeline, and
+ * starting one again back into its ranked list, on the same paint.
  */
 export const isCompleted = (row: CompletionRow): boolean => row.status === "done";
 
@@ -89,6 +85,8 @@ export const isOpen = (row: CompletionRow): boolean => row.status === "active" &
 export function statusOf(row: CompletionRow): StatusFacet | null {
   if (row.status === "merged") return null;
   if (isCompleted(row)) return "completed";
+  // Evaluating is still open work: the Active filter keeps it.
+  if (row.status === "evaluating") return "active";
   return row.status === "done" ? "completed" : row.status;
 }
 
@@ -115,10 +113,8 @@ export function effectiveHidden(rows: readonly PriorityRow[], hidden: readonly s
 /** One empty list, so a memo that takes effectiveHidden holds on a one-workspace page. */
 const NO_HIDDEN: readonly string[] = [];
 
-type Facet = "person" | "workspace" | "status" | "item" | "critical" | "plan" | "q";
+type Facet = "person" | "workspace" | "status" | "item" | "q";
 
-/** It carries a plan: a plan item, or a session standing for one. */
-const hasPlan = (r: PriorityRow) => (r.items ?? []).some((i) => i.kind === "plan" || (i.kind === "session" && !!i.plan));
 type Test = (row: PriorityRow) => boolean;
 
 /** One predicate per facet that narrows, so a count can leave its own facet out. Status here is "listed": open unless a status filter names others. */
@@ -129,8 +125,6 @@ function facetTests(rows: readonly PriorityRow[], f: PriorityFilters, hidden: re
   if (f.people.length) tests.push(["person", (r) => f.people.includes(String(r.user_id))]);
   tests.push(["status", f.statuses.length ? (r) => { const s = statusOf(r); return s != null && f.statuses.includes(s); } : isOpen]);
   if (f.items.length) tests.push(["item", (r) => { const k = kindsOf(r); return f.items.some((m) => (k.get(m) ?? 0) > 0); }]);
-  if (f.critical) tests.push(["critical", (r) => openCritical(r) > 0]);
-  if (f.plan) tests.push(["plan", hasPlan]);
   const terms = termsOf(f.q);
   if (terms.length) tests.push(["q", (r) => { const h = haystackOf(r); return terms.every((t) => h.includes(t)); }]);
   return tests;
@@ -157,6 +151,19 @@ export function completedRows(rows: readonly PriorityRow[], f: PriorityFilters, 
   return pageRows(rows).filter((r) => isCompleted(r) && tests.every((t) => t(r)));
 }
 
+/**
+ * The rows the Evaluating section draws: evaluating ones passing every facet
+ * but status, shown with no status filter or one that names Active (statusOf),
+ * the soonest check first, those with none set last.
+ */
+export function evaluatingRows(rows: readonly PriorityRow[], f: PriorityFilters, hidden: readonly string[], kindsOf: KindsOf = noKinds): PriorityRow[] {
+  if (f.statuses.length && !f.statuses.includes("active")) return [];
+  const tests = facetTests(rows, f, hidden, kindsOf).filter(([k]) => k !== "status").map(([, t]) => t);
+  return pageRows(rows)
+    .filter((r) => r.status === "evaluating" && tests.every((t) => t(r)))
+    .sort((a, b) => (a.check_at ?? Infinity) - (b.check_at ?? Infinity) || a.title.localeCompare(b.title));
+}
+
 export type FacetCounts = {
   /** By user id. */
   people: Record<string, number>;
@@ -164,8 +171,6 @@ export type FacetCounts = {
   workspaces: Record<string, number>;
   statuses: Record<StatusFacet, number>;
   items: Record<ItemFacet, number>;
-  critical: number;
-  plan: number;
   /** The rows listed now: open ones, or with a status filter the statuses it names (the header's n). */
   listed: number;
   /** The rows of the listed statuses with nothing else narrowing them (the header's m). */
@@ -187,14 +192,12 @@ export function facetCounts(rows: readonly PriorityRow[], f: PriorityFilters, hi
     return all.filter((r) => ts.every((t) => t(r)));
   };
   const listedStatus = tests.find(([k]) => k === "status")![1];
-  const out: FacetCounts = { people: {}, workspaces: {}, statuses: countBy(STATUS_FACETS), items: countBy(ITEM_FACETS), critical: 0, plan: 0, listed: 0, total: 0 };
+  const out: FacetCounts = { people: {}, workspaces: {}, statuses: countBy(STATUS_FACETS), items: countBy(ITEM_FACETS), listed: 0, total: 0 };
   for (const r of passing("person")) out.people[String(r.user_id)] = (out.people[String(r.user_id)] ?? 0) + 1;
   for (const r of all) out.workspaces[r.workspace] ??= 0;
   for (const r of passing("workspace")) out.workspaces[r.workspace]++;
   for (const r of passing("status")) { const s = statusOf(r); if (s) out.statuses[s]++; }
   for (const r of passing("item")) { const k = kindsOf(r); for (const m of ITEM_FACETS) if ((k.get(m) ?? 0) > 0) out.items[m]++; }
-  for (const r of passing("critical")) if (openCritical(r) > 0) out.critical++;
-  for (const r of passing("plan")) if (hasPlan(r)) out.plan++;
   out.listed = all.filter((r) => tests.every(([, t]) => t(r))).length;
   out.total = all.filter(listedStatus).length;
   return out;
@@ -231,7 +234,8 @@ export function peopleOf(rows: readonly PriorityRow[]): FilterPerson[] {
 /**
  * What the filters hide: the rows of the listed statuses (open ones, or a
  * status filter's) that some other facet or a hidden workspace keeps off the
- * page, and how many of them have an open item that needs the viewer.
+ * page, and how many of the viewer's own among them have an open item that
+ * needs the viewer (a teammate's Needs you asks that teammate, not the viewer).
  */
 export function hiddenByFilters(rows: readonly PriorityRow[], f: PriorityFilters, hidden: readonly string[], kindsOf: KindsOf = noKinds): { count: number; needsYou: number } {
   const tests = facetTests(rows, f, hidden, kindsOf);
@@ -241,9 +245,21 @@ export function hiddenByFilters(rows: readonly PriorityRow[], f: PriorityFilters
   for (const r of pageRows(rows)) {
     if (!listedStatus(r) || tests.every(([, t]) => t(r))) continue;
     count++;
-    if ((kindsOf(r).get("needs_you") ?? 0) > 0) needsYou++;
+    if (r.mine && (kindsOf(r).get("needs_you") ?? 0) > 0) needsYou++;
   }
   return { count, needsYou };
+}
+
+/**
+ * An empty list here is a win, not a dead end: the filters ask only what
+ * waits on the viewer (Needs you alone, no search), among the open ones
+ * (status unset or naming Active), for the viewer or everyone. Nothing
+ * listed then means nothing in that scope waits on them.
+ */
+export function emptyIsWin(f: PriorityFilters, viewer: string | undefined): boolean {
+  return f.items.length === 1 && f.items[0] === "needs_you" && !f.q.trim()
+    && (f.statuses.length === 0 || f.statuses.includes("active"))
+    && (f.people.length === 0 || (!!viewer && f.people.includes(viewer)));
 }
 
 /** A filter that is on, as a removable pill: its label, and the change that takes it off. */
@@ -255,8 +271,6 @@ export function filterPills(f: PriorityFilters, people: readonly FilterPerson[])
   for (const uid of f.people) out.push({ key: `person:${uid}`, label: people.find((p) => p.user_id === uid)?.name ?? uid, remove: { people: f.people.filter((x) => x !== uid) } });
   for (const s of f.statuses) out.push({ key: `status:${s}`, label: STATUS_LABEL[s], remove: { statuses: f.statuses.filter((x) => x !== s) } });
   for (const m of f.items) out.push({ key: `item:${m}`, label: ITEM_LABEL[m], remove: { items: f.items.filter((x) => x !== m) } });
-  if (f.critical) out.push({ key: "critical", label: "Open critical", remove: { critical: false } });
-  if (f.plan) out.push({ key: "plan", label: "Has a plan", remove: { plan: false } });
   return out;
 }
 
@@ -324,7 +338,7 @@ export function sortRows<T extends PriorityRow>(list: T[], sort: PrioritySort, k
 // ── Address ──────────────────────────────────────────────────────────────
 
 /** Every param the filters own; an address naming none of them opens the remembered view. */
-export const FILTER_PARAMS = ["person", "hide", "status", "item", "critical", "plan", "q", "sort"] as const;
+export const FILTER_PARAMS = ["person", "hide", "status", "item", "q", "sort"] as const;
 
 export type FilterState = { filters: PriorityFilters; sort: PrioritySort; hidden: string[] };
 
@@ -349,8 +363,6 @@ export function parseFilterParams(search: Params): FilterState {
       people: [...new Set(list(search.get("person")))],
       statuses: knownStatuses(list(search.get("status"))),
       items: known(list(search.get("item")), ITEM_FACETS),
-      critical: search.get("critical") === "1",
-      plan: search.get("plan") === "1",
       q: search.get("q") ?? "",
     },
     sort,
@@ -365,8 +377,6 @@ export function filterParams(f: PriorityFilters, sort: PrioritySort, hidden: rea
   if (hidden.length) out.set("hide", hidden.join(","));
   if (f.statuses.length) out.set("status", f.statuses.join(","));
   if (f.items.length) out.set("item", f.items.join(","));
-  if (f.critical) out.set("critical", "1");
-  if (f.plan) out.set("plan", "1");
   if (f.q.trim()) out.set("q", f.q);
   if (sort !== DEFAULT_SORT) out.set("sort", sort);
   return out;
@@ -392,8 +402,6 @@ export function storedFilters(stored: unknown, own?: string): PriorityFilters {
     people: chosen || !own ? strings(s.people) : [own],
     statuses: knownStatuses(strings(s.statuses)),
     items: known(strings(s.items), ITEM_FACETS),
-    critical: s.critical === true,
-    plan: s.plan === true,
     q: "",
   };
 }

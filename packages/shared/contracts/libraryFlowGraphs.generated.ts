@@ -13,7 +13,7 @@ export const LIBRARY_FLOW_GRAPHS: Record<string, Record<string, string>> = {
   "judge": {"kind":"segment","label":"Judge","description":"A model scores the change's risk from its diff and the repository's guidelines, blind to who made it","takes":"branch","params":"above=50"},
   "intent": {"kind":"segment","label":"Intent","description":"Whether the person who started the run already said to ship this change, in their own words, checked against the record","takes":"task,branch"},
   "eval": {"kind":"segment","label":"Eval","description":"The project's evals on the base and on the change","takes":"branch"},
-  "decide": {"kind":"segment","label":"Decide","description":"The person who answers for the change says ship, revise or drop","takes":"task","params":"question=$review_question"},
+  "decide": {"kind":"segment","label":"Decide","description":"A presenter puts the change to the person who answers for it: ship, revise or drop","takes":"task","params":"why=$review_question"},
   "ship": {"kind":"segment","label":"Land","description":"Rebase on the default branch, check, and land the change","takes":"task,branch"},
   "deploy": {"kind":"segment","label":"Deploy","description":"Send the merged change's release targets, and wait until it is live on every target it touches","takes":"branch","params":"except send=release"},
   "prove-implement": {"kind":"segment","label":"Prove, then implement","description":"Show the miss failing, build the fix, show it passing","takes":"task"},

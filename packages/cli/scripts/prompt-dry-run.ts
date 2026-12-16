@@ -393,18 +393,25 @@ function bakeGuard(): void {
     if (/['\n]/.test(v)) refuse(`a path the guard is baked with holds a quote or a line break: ${v}`);
     return `'${v}'`;
   };
-  fs.mkdirSync(agentGuardDir, { recursive: true });
-  for (const f of fs.readdirSync(guardDir)) {
-    const from = path.join(guardDir, f);
-    if (!fs.statSync(from).isFile()) continue;
-    let text = fs.readFileSync(from, "utf8");
-    if (f === "cast") {
-      const line = 'BAKED_BROKER=""; BAKED_SERVE=""; BAKED_FAKE=""';
-      // A launcher's own guard (--guard) without the line runs as it is: it never reaches the broker.
-      text = text.replace(line, `BAKED_BROKER=${quote(env.DRY_RUN_BROKER!)}; BAKED_SERVE=${quote(serveDir ?? "")}; BAKED_FAKE=${quote(fakeBin ? "1" : "")}`);
+  const bake = (fromDir: string, toDir: string, only?: string) => {
+    fs.mkdirSync(toDir, { recursive: true });
+    for (const f of fs.readdirSync(fromDir)) {
+      const from = path.join(fromDir, f);
+      if ((only && f !== only) || !fs.statSync(from).isFile()) continue;
+      let text = fs.readFileSync(from, "utf8");
+      if (f === "cast") {
+        const line = 'BAKED_BROKER=""; BAKED_SERVE=""; BAKED_FAKE=""';
+        // A launcher's own guard (--guard) without the line runs as it is: it never reaches the broker.
+        text = text.replace(line, `BAKED_BROKER=${quote(env.DRY_RUN_BROKER!)}; BAKED_SERVE=${quote(serveDir ?? "")}; BAKED_FAKE=${quote(fakeBin ? "1" : "")}`);
+      }
+      fs.writeFileSync(path.join(toDir, f), text, { mode: 0o755 });
     }
-    fs.writeFileSync(path.join(agentGuardDir, f), text, { mode: 0o755 });
-  }
+  };
+  bake(guardDir, agentGuardDir);
+  // A launcher's own guard that hands calls to the dry run's (line-present-replay-bin) finds it, baked, at std/cast
+  // inside its copy: the sandbox lets the agent run only what sits under the guard dir.
+  const stdDir = path.join(import.meta.dir, "prompt-dry-run-bin");
+  if (path.resolve(guardDir) !== stdDir) bake(stdDir, path.join(agentGuardDir, "std"), "cast");
 }
 if (!call) bakeGuard();
 const portOf = (url: string | undefined) => (url ? Number(new URL(url).port) : 0);

@@ -36,19 +36,19 @@ import { conversationOfSessionRef } from "./conversationSessionLookup";
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, projectLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
-import { findDecision, isAskingSession, ownedDecision, resolvedSummary, userMayRead } from "./lib/decisionAccess";
+import { approvalOutsideOwners, findDecision, isAskingSession, ownedDecision, resolvedSummary, userMayRead } from "./lib/decisionAccess";
 import { gateMirror, gateResponseOf, optionMoves } from "./lib/gateChoices";
 import { ciEditStamp } from "./lib/ciApproval";
 import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
 import { pendingQueueDecisions, syncDecisionInbox, viewerPark } from "./lib/decisionInbox";
 import { withParks } from "./lib/decisionParkView";
+import { cliRowShape } from "./lib/decisionCliRow";
 import { settleDecisionWaiting } from "./lib/decisionRing";
 import { answerLabel, normalizeVerdict, verdictOfRow, type Verdict } from "./lib/decisionVerdict";
 import { areaHandoff, noticeAreaOwner, ownPersonAnswers, routeByArea } from "./decisionRouting";
 import { settleAreasCard } from "./decisionAreas";
 import { settleFolderMoveCard } from "./lib/folderMove";
 export { syncDecisionInbox };
-import { artifactUrl } from "./lib/artifactRules";
 import { humanStarterUser, listSessionOwnerIds, listSessionPartyIds, sessionOwnerRow } from "./sessionOwners";
 import { overlayViewerTriage } from "./lib/viewerTriage";
 import { buildLadder, workspaceAdmins, type Hop } from "./lib/roleLadder";
@@ -66,12 +66,13 @@ import { RUN_OPTION, RUN_OPTIONS, parseRunCommand, type CommandRun } from "@code
 import { proposalAnswersError } from "@codecast/shared/contracts/expectations";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
 import { invalidImpact } from "@codecast/shared/contracts/decisionImpact";
+import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { reopenTaskWaits, scheduleDecisionSettle } from "./taskWaits";
 import { settlePersonWaitCard } from "./lib/personWait";
 import { currentDecisions, decisionSuperseded, newLineMemo, type LineMemo } from "./lib/superseded";
 import { endRunFields } from "./lib/runEnd";
 import { escalateIfWaitedOn } from "./lib/cardWaiters";
-import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, readState, rereadOnEdit } from "./lib/cardReaders";
+import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, rereadOnEdit } from "./lib/cardReaders";
 import { deliverCard } from "./decisionReaders";
 import { CARD_GATE_NODE_ID, validateChangeCard, type ChangeCard } from "@codecast/shared/contracts/changeCard";
 import { approvalCardRefusal, approvalStampFor, settleCardApproval } from "./lib/changeApprovalRows";
@@ -140,6 +141,12 @@ async function findTask(ctx: Ctx, ref: string): Promise<any | null> {
   }
   const id = ctx.db.normalizeId("tasks", ref);
   return id ? await ctx.db.get(id) : null;
+}
+
+/** A session's card on a done or dropped task would wait on finished work (pl-1239), so its ask or edit is refused. */
+async function closedTaskRefusal(ctx: Ctx, ref: string | undefined): Promise<string | null> {
+  const task = ref ? await findTask(ctx, ref) : null;
+  return task && isTerminalTaskStatus(task.status) ? `${task.short_id} is ${task.status}, so a card on it would wait on finished work: ask it on the live task it belongs to (--task <ct-N>), or with --no-task` : null;
 }
 
 export async function findStack(ctx: Ctx, ref: string): Promise<Doc<"decision_stacks"> | null> {
@@ -530,13 +537,7 @@ export function grantIsLive(g: Doc<"decision_grants">, now: number): boolean {
 }
 
 // The first live grant among these roles for (category, one of the scopes).
-export async function activeGrantFor(
-  ctx: Ctx,
-  roleIds: Id<"org_roles">[],
-  category: string,
-  scopeKeys: string[],
-  now: number,
-): Promise<Doc<"decision_grants"> | null> {
+export async function activeGrantFor(ctx: Ctx, roleIds: Id<"org_roles">[], category: string, scopeKeys: string[], now: number): Promise<Doc<"decision_grants"> | null> {
   for (const roleId of roleIds) {
     const rows: Doc<"decision_grants">[] = await ctx.db
       .query("decision_grants")
@@ -843,7 +844,7 @@ async function deliverAnswer(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: P
 // Returns true when the run consumed the answer (it was paused on this
 // decision); a decision on a run that is past it, or failed, is not consumed
 // and is delivered to its asker like any other.
-async function settleGateRun(ctx: Ctx, row: DecisionRow, verdict: Verdict, now: number): Promise<boolean> {
+async function settleGateRun(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: AnsweredBy, now: number): Promise<boolean> {
   if (!row.workflow_run_id) return false;
   const run = await ctx.db.get(row.workflow_run_id);
   if (!run || run.status !== "paused") return false;
@@ -852,7 +853,14 @@ async function settleGateRun(ctx: Ctx, row: DecisionRow, verdict: Verdict, now: 
     await ctx.db.patch(run._id, { ...endRunFields(run, "failed", now), fail_reason: "gate dismissed", updated_at: now });
     return true;
   }
-  // A run paused here on CI's word that the change edits CI: the answer records the CI files a Ship approves (lib/ciApproval.ts).
+  // A merge yes from outside the card's owner set answers nothing: the run goes back to its presenter, who asks the
+  // right people again, as for a card taken back (runner.ts pollGate).
+  if (approvalOutsideOwners(row, verdict, by)) {
+    await ctx.db.patch(run._id, { ...endRunFields(run, "failed", now), fail_reason: GATE_PRESENT_AGAIN, updated_at: now });
+    return true;
+  }
+  // A run paused here on CI's word that the change edits CI: an answer from the owner set records the CI files a Ship
+  // approves (lib/ciApproval.ts); an outside yes, bounced above, records none.
   const ciEdit = ciEditStamp(run);
   if (ciEdit) await ctx.db.patch(row._id, { ci_edit: ciEdit });
   const key: string | undefined = verdict.answer_index !== undefined ? run.gate_choices?.[verdict.answer_index]?.key : undefined;
@@ -904,7 +912,7 @@ async function settleResolution(ctx: Ctx, row: DecisionRow, verdict: Verdict, by
   }
   // A Run (`cast decide --run`) goes to the session's machine; its answer is delivered with the result (lib/commandRuns.ts).
   const ran = await settleCommandRun(ctx, row as any, verdict, by, now, (detail) => deliverAnswer(ctx, row, verdict, by, detail));
-  return (await settleGateRun(ctx, row, verdict, now)) || ran;
+  return (await settleGateRun(ctx, row, verdict, by, now)) || ran;
 }
 
 // What the asking session reads when its Run ends: the Run answer, with the
@@ -1466,6 +1474,7 @@ export const ask = mutation({
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) return { error: "Unauthorized" };
     const pageless = pagelessCardRefusal(args); if (pageless) return { error: pageless };
+    const closed = args.workflow_run_id ? null : await closedTaskRefusal(ctx, args.task); if (closed) return { error: closed };
     const { api_token: _t, proposal: proposalRef, ...rest } = args;
     const target = proposalRef ? await proposalToAsk(ctx, auth.userId, proposalRef, rest.options) : null;
     if (target && "error" in target) return target;
@@ -1526,6 +1535,7 @@ export const edit = mutation({
     if (await pendingApproval(ctx, row._id)) return { error: "An Ask first decision is filed by the Vault and cannot be edited" };
     // The person approves exactly the command on the card, so a run request is withdrawn and asked again, never rewritten.
     if (row.run) return { error: "A --run decision cannot be edited: cancel it and ask again with the new command" };
+    const closed = row.workflow_run_id ? null : await closedTaskRefusal(ctx, args.task); if (closed) return { error: closed };
     const now = Date.now();
 
     const question = args.question ?? row.question;
@@ -1683,6 +1693,27 @@ export async function withdrawClosedProblemAsks(ctx: Ctx, task: { _id: Id<"tasks
 }
 
 /**
+ * A task that closes (done or dropped) takes back the cards its sessions still
+ * have pending on it, so none waits in a person's queue on finished work
+ * (pl-1239), and tells each asking session that is still reachable, which
+ * asks again on live work if the question still stands. A run's card stays
+ * with its run (hiddenCards.ts tells the run's session); codecast's approval
+ * and priority cards follow their own rules. Called from tasks.afterStatusMove.
+ */
+export async function withdrawClosedTaskAsks(ctx: Ctx, task: { _id: Id<"tasks">; short_id: string }, status: string, now: number): Promise<string[]> {
+  const pending = (await openDecisions(ctx, "by_task", "task_id", task._id)).filter((r: DecisionRow) => !r.workflow_run_id && !r.approval_card && !isPriorityCard(r));
+  for (const row of pending) {
+    const handle = row.short_id ?? String(row._id);
+    await withdrawWithCard(ctx, row, `its task ${task.short_id} is ${status}`, now);
+    const session = await ctx.db.get(row.conversation_id);
+    if (!session || session.inbox_killed_at || session.ended_at) continue;
+    const line = `Decision ${handle} ("${row.question}") was withdrawn: its task ${task.short_id} is ${status}. If it still needs an answer, ask it again on the live task it belongs to (\`cast decide … --task <ct-N>\`), or with \`--no-task\`.`;
+    await enqueuePendingMessage(ctx, session, session.user_id, { content: formatSessionMessage("codecast", line), client_id: `card-task-closed:${row._id}` }).catch(() => {});
+  }
+  return pending.map((r: DecisionRow) => r.short_id ?? String(r._id));
+}
+
+/**
  * Withdraw one question with its reason, and close what still waits on it: its
  * trial card, and an open expectations proposal it asked about, since nobody
  * will be asked about that proposal now. Eight of Union's fix runs each left
@@ -1716,48 +1747,6 @@ export const withdrawNamed = internalMutation({
     return out;
   },
 });
-
-// The CLI's row shape for `cast decide ls` and the ladder listings.
-function cliRowShape(r: DecisionRow, conversation?: any) {
-  return {
-    id: r._id,
-    short_id: r.short_id,
-    question: r.question,
-    kind: r.kind ?? "single",
-    category: r.category,
-    // An option page (the-line.md L6) prints as a url; the slug stays for edits.
-    options: r.options.map((o) => (o.page_slug ? { ...o, page_url: artifactUrl(o.page_slug) } : o)),
-    form: r.form,
-    blocking: r.blocking,
-    default_option: r.default_option,
-    impact: r.impact,
-    impact_reason: r.impact_reason,
-    task_id: r.task_id,
-    station: r.station,
-    // The run whose gate posted the card, which a resume does not clear (the run's own gate_decision_id it does):
-    // a flow reads a task's own gate cards by it, as Land's personAuthorized does.
-    workflow_run_id: r.workflow_run_id,
-    stack_id: r.stack_id,
-    // The card's page, which `cast decide show` prints (sd-5588's was invisible there).
-    report_slug: r.report_slug,
-    report_url: r.report_slug ? artifactUrl(r.report_slug) : undefined,
-    read: readState(r),
-    holder: r.holder,
-    hops: r.hops,
-    answered_by: r.answered_by,
-    answer_json: r.answer_json,
-    created_at: r.created_at,
-    updated_at: r.updated_at,
-    resolved_at: r.resolved_at,
-    // How far the session has run past an open ask — the staleness signal
-    // the CLI prints so the poster can cancel questions the work outgrew.
-    messages_since:
-      conversation && r.status === "pending" && r.asked_message_count !== undefined
-        ? Math.max(0, conversation.message_count - r.asked_message_count)
-        : undefined,
-    ...resolvedSummary(r),
-  };
-}
 
 // `cast decide ls`: what this session has asked, newest first, so an agent can
 // find the id to edit or cancel and read how an earlier ask was answered.
@@ -2435,7 +2424,7 @@ async function userSummary(ctx: Ctx, userId: Id<"users">) {
 // Everything the document page renders around the row: the doc body, the
 // task, the stack, the ladder with role names, the people, the holder role,
 // and (on an answered row) whether the card may offer a grant.
-async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">) {
+async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, agreementMemo = new Map<string, Promise<AgreementMap>>()) {
   const doc = row.doc_id ? await ctx.db.get(row.doc_id) : null;
   const task = row.task_id ? await ctx.db.get(row.task_id) : null;
   const stack = row.stack_id ? await ctx.db.get(row.stack_id) : null;
@@ -2458,8 +2447,8 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
   if (row.status === "answered" && row.answered_by?.kind === "user" && row.category && !isHumanOnlyCategory(row.category)) {
     const scopeKeys: string[] = (row as any).scope_keys ?? [];
     const now = Date.now();
-    // One category read for the whole card, whatever the hop and scope count.
-    const history = await agreementHistoryForCategory(ctx, row.category, now);
+    // Memoized per call: a prefetch of many answered cards in one category read its 90-day history once per card (17k rows, 40 MB, past the time limit).
+    const history = await (agreementMemo.get(row.category) ?? agreementMemo.set(row.category, agreementHistoryForCategory(ctx, row.category, now)).get(row.category)!);
     for (const hop of row.hops ?? []) {
       if (hop.recommendation === undefined || hop.recommendation !== row.answer_index) continue;
       for (const scopeKey of scopeKeys) {
@@ -2495,9 +2484,9 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
 // One decision's page payload: the row with its live session, its context,
 // and what replaced it. Unfiltered: a superseded decision's own page opens,
 // and says what replaced it (line-versions.md LV3).
-async function decisionDetail(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, memo?: LineMemo) {
+async function decisionDetail(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, memo?: LineMemo, agreementMemo?: Map<string, Promise<AgreementMap>>) {
   const [live] = await withLiveSession(ctx, [row]);
-  return { decision: live, ...(await decisionContext(ctx, row, viewerId)), superseded: await decisionSuperseded(ctx, row, memo) };
+  return { decision: live, ...(await decisionContext(ctx, row, viewerId, agreementMemo)), superseded: await decisionSuperseded(ctx, row, memo) };
 }
 
 // The document page (D4): the decision, its doc body, task title, stack,
@@ -2524,13 +2513,13 @@ export const getWithDocMany = query({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
-    const memo = newLineMemo();
+    const memo = newLineMemo(), agreementMemo = new Map<string, Promise<AgreementMap>>();
     const out = [];
     for (const id of [...new Set(args.decision_ids)].slice(0, DETAIL_PREFETCH_CAP)) {
       const docId = ctx.db.normalizeId("session_decisions", id);
       const row: DecisionRow | null = docId ? await ctx.db.get(docId) : null;
       if (!row || !(await userMayRead(ctx, userId, row))) continue;
-      out.push(await decisionDetail(ctx, row, userId, memo));
+      out.push(await decisionDetail(ctx, row, userId, memo, agreementMemo));
     }
     return out;
   },

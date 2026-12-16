@@ -25,7 +25,7 @@ export function useTimelineGreen(): string {
 }
 
 /**
- * "Completed" and, with `bars`, a bar per day for the last seven (today
+ * "History" and, with `bars`, a bar per day for the last seven (today
  * last). The bars show where a day strip does: on a priority's screen, never
  * in the list, whose rows draw none (app/priorities.tsx).
  */
@@ -35,7 +35,7 @@ export function TimelineHeader({ timeline, green, bars, testID = 'priorities-com
   return (
     <RNView style={styles.header} accessibilityRole="header">
       <RNView style={styles.rankColumn}><Feather name="check" size={14} color={mixColor(green, 70, 'transparent')} /></RNView>
-      <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.headerTitle}>Completed</RNText>
+      <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.headerTitle}>History</RNText>
       {bars && <RNView style={styles.bars} accessible accessibilityLabel={`Completed per day, the last seven days: ${timeline.last7.join(', ')}`} testID={`${testID}-bars`}>
         {timeline.last7.map((n, i) => {
           const bar = completedBar(n, peak);

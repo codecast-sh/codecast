@@ -68,7 +68,7 @@ import { resolveTeamForPath } from "./privacy";
 import { watchUntilFor } from "./lib/lineWatch";
 import { isLineRun } from "@codecast/shared/contracts/changeCard";
 import { cancelCore } from "./workflow_runs";
-import { withdrawClosedProblemAsks } from "./sessionDecisions";
+import { withdrawClosedProblemAsks, withdrawClosedTaskAsks } from "./sessionDecisions";
 import { webBaseUrl } from "./lib/slackOAuth";
 import { resolveTaskGitContext, resolveWorkerParentConversation, worktreeNameFor } from "./lib/taskLaunch";
 // Owner-or-team access check for a task. Moved to lib/access.ts (Wave-1
@@ -473,9 +473,9 @@ export async function afterStatusMove(
   if (task.plan_id) await recalcPlanProgress(ctx, task.plan_id, task._id, next);
   await notifyTaskStatus(ctx, actorUserId, task, next, conversationId);
   await afterStatusEdges(ctx, task, next, { actorUserId, conversationId });
-  if (task.cause && isTerminalTaskStatus(next)) {
-    const closed = await ctx.db.get(task._id);
-    await withdrawClosedProblemAsks(ctx, task, closed?.cause?.dissolved?.note ?? `the problem was ${next === "done" ? "closed as done" : next}`, Date.now());
+  if (isTerminalTaskStatus(next)) {
+    const closed = task.cause ? await ctx.db.get(task._id) : null; // a plain task's close takes back its sessions' cards (pl-1239)
+    await (task.cause ? withdrawClosedProblemAsks(ctx, task, closed?.cause?.dissolved?.note ?? `the problem was ${next === "done" ? "closed as done" : next}`, Date.now()) : withdrawClosedTaskAsks(ctx, task, next, Date.now()));
   }
   if (!conversationId && isTerminalTaskStatus(next)) {
     const run = await liveLineRun(ctx, task);
@@ -586,7 +586,7 @@ async function handoffTaskThread(
 // hands work to a role wants to hear how it went.
 async function announceAssignment(
   ctx: any,
-  o: { task: { _id: Id<"tasks">; short_id: string; title: string; team_id?: Id<"teams"> }; assignee: string | undefined; actorUserId: Id<"users">; actorName?: string; via: SubscriptionVia; fromConversationId?: Id<"conversations">; note?: string },
+  o: { task: { _id: Id<"tasks">; short_id: string; title: string; team_id?: Id<"teams"> }; assignee: string | undefined; actorUserId: Id<"users">; actorName?: string; via: SubscriptionVia; fromConversationId?: Id<"conversations">; note?: string; quiet?: boolean },
 ): Promise<void> {
   if (!o.assignee) return;
   const role = await roleAssigneeOf(ctx, o.assignee);
@@ -605,7 +605,7 @@ async function announceAssignment(
   await subscribeUser(ctx, assigneeId, o.task._id, "assignee", o.via);
   if (o.via === "human") await handoffTaskThread(ctx, o.task._id, o.actorUserId, assigneeId);
   // Ephemeral bookkeeping rings nobody (TG9), and must not touch a fold row either.
-  if (await isEphemeralTask(ctx, "task", String(o.task._id))) return;
+  if (o.quiet || await isEphemeralTask(ctx, "task", String(o.task._id))) return;
   if (await foldMachineAssignment(ctx, assigneeId, o)) return;
   await ctx.runMutation(internal.notificationRouter.emit, {
     event_type: "task_assigned",
@@ -679,10 +679,10 @@ export async function handOpenTasksUpChain(ctx: any, role: any, actorUserId: Id<
  *  row, the patch, and the assignment told the way any assignment is. A
  *  retire's hand back and a takeover's hand over (orgInit.takeOverSessions)
  *  both go through here. */
-export async function handTask(ctx: any, task: any, to: string, actorUserId: Id<"users">, actorName: string, now = Date.now()): Promise<void> {
+export async function handTask(ctx: any, task: any, to: string, actorUserId: Id<"users">, actorName: string, now = Date.now(), opts: { quiet?: boolean } = {}): Promise<void> {
   await recordTaskChange(ctx, task._id, byUser(actorUserId), [["assignee", task.assignee, to]], now);
   await patchTask(ctx, task, { assignee: to, updated_at: now });
-  await announceAssignment(ctx, { task, assignee: to, actorUserId, actorName, via: "human" });
+  await announceAssignment(ctx, { task, assignee: to, actorUserId, actorName, via: "human", quiet: opts.quiet });
 }
 
 export async function recalcPlanProgress(ctx: any, planId: Id<"plans">, updatedTaskId: Id<"tasks">, newStatus: string) {
@@ -4013,9 +4013,9 @@ export async function spawnSessionForTask(
     target_device_id?: string;
     definition?: string;
     caller_user_id?: Id<"users">;
-    // The launcher typed initial_message themselves (the palette's Start), so
-    // its echo is their send (lib/userSend counts the lead, not the brief).
-    lead_typed?: boolean;
+    // A person pressed Start (assignToAgent): a lead they typed is their send (lib/userSend counts
+    // the lead, not the brief), and the session is theirs, not a worker (resolveWorkerParentConversation).
+    person_start?: boolean;
   } = {},
 ): Promise<{ conversationId: Id<"conversations">; sessionId: string }> {
   const initial_message = opts.initial_message;
@@ -4047,7 +4047,7 @@ export async function spawnSessionForTask(
       workerPlanId = plan._id;
     }
   }
-  const parentConversationId = await resolveWorkerParentConversation(ctx, userId, workerPlanId);
+  const parentConversationId = await resolveWorkerParentConversation(ctx, userId, workerPlanId, opts.person_start ? { task } : undefined);
 
   // Without a project_path the daemon has nowhere to launch the session, so the
   // run silently never starts. Resolve it (and git_root/remote) from the task
@@ -4119,7 +4119,7 @@ export async function spawnSessionForTask(
   // Single canonical writer: stamps owner_user_id for the daemon's delivery poll and flips
   // has_pending_messages. The task session is the launcher's own, so owner == sender.
   const taskConversation = await ctx.db.get(conversationId);
-  await enqueuePendingMessage(ctx, taskConversation, userId, { content, human: (opts.lead_typed && isTypedTaskLead(initial_message)) || undefined });
+  await enqueuePendingMessage(ctx, taskConversation, userId, { content, human: (opts.person_start && isTypedTaskLead(initial_message)) || undefined });
 
   await enqueueStartSession(ctx, userId, {
     conversationId,
@@ -4176,7 +4176,7 @@ export const assignToAgent = mutation({
     if (!task) throw new Error("Task not found");
     if (!(await canLaunchTaskSession(ctx, userId, task))) throw new Error("Unauthorized");
 
-    return await spawnSessionForTask(ctx, userId, task, { agent_type, initial_message, lead_typed: true });
+    return await spawnSessionForTask(ctx, userId, task, { agent_type, initial_message, person_start: true });
   },
 });
 

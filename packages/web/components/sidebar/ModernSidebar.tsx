@@ -11,6 +11,7 @@
 import { memo, Suspense, useRef, type ReactNode, type Ref } from "react";
 import { PhoneCall, Plus } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
+import { useT } from "../../hooks/useI18n";
 import { useAnyWorkspaceFeature, useCallsAvailable, useTeamFeature, useWorkspaceFeature, useWorkspaceFeatureState } from "../../lib/teamFeatures";
 import { FOLDERS_HEADING, type NavGates } from "../../lib/navRegistry";
 import { placeSection, RAIL_MORE_EVENT } from "../../lib/navPlace";
@@ -75,6 +76,7 @@ const ThreadsRow = memo(function ThreadsRow({ isActive, isNarrow, onMobileClose 
  *  animation), and Start huddle on hover or keyboard focus. In the Chat
  *  window while there is one. */
 const CallsRow = memo(function CallsRow({ isActive, isNarrow, onMobileClose }: RowProps) {
+  const t = useT();
   const live = useLiveRoomCount();
   const openCreateModal = useInboxStore((s) => s.openCreateModal);
   return (
@@ -84,13 +86,13 @@ const CallsRow = memo(function CallsRow({ isActive, isNarrow, onMobileClose }: R
       isNarrow={isNarrow}
       onMobileClose={onMobileClose}
       popped="chat"
-      badge={live > 0 ? <span className="block w-2 h-2 mx-1.5 rounded-full bg-sol-green" aria-label="Live huddle" /> : undefined}
+      badge={live > 0 ? <span className="block w-2 h-2 mx-1.5 rounded-full bg-sol-green" aria-label={t("Live huddle")} /> : undefined}
       headerAction={
         <button
           onClick={() => openCreateModal("huddle")}
           className="p-1 rounded text-sol-text-dim opacity-0 group-hover/nav:opacity-100 focus-visible:opacity-100 hover:text-sol-green transition-opacity"
-          title="Start huddle"
-          aria-label="Start huddle"
+          title={t("Start huddle")}
+          aria-label={t("Start huddle")}
         >
           <PhoneCall className="w-3.5 h-3.5" />
         </button>
@@ -156,6 +158,7 @@ export function ModernSidebar({
 }) {
   // Every page lights its section, an object page reached by link included
   // (a session lights Inbox, a teammate Org): lib/navPlace.
+  const t = useT();
   const activeId = placeSection(pathname);
   const isChat = pathname === "/chat" || !!pathname?.startsWith("/chat/");
   const isTasks = pathname === "/tasks" || !!pathname?.startsWith("/tasks/");
@@ -275,14 +278,14 @@ export function ModernSidebar({
       <SidebarDrillStack
         level={drill.level}
         shown={drill.shown}
-        label={drill.shown === "tasks" ? "Tasks" : drill.shown === "more" ? "More" : "Chat"}
+        label={drill.shown === "tasks" ? t("Tasks") : drill.shown === "more" ? t("More") : t("Chat")}
         peek={<NeedsYouPeek />}
         onBack={drill.back}
         pane={drill.shown === "chat" ? (
           <ChatDrillList pathname={pathname} onMobileClose={onMobileClose} />
         ) : drill.shown === "tasks" ? (
           <>
-            <RailHeading label="Saved views" isNarrow={false} />
+            <RailHeading label={t("Saved views")} isNarrow={false} />
             {taskViewItems.map((view) => <SectionRow key={view.id} row={view} />)}
           </>
         ) : drill.shown === "more" ? (
@@ -305,7 +308,7 @@ export function ModernSidebar({
             <>
               {!isNarrow && counts.bookmarks > 0 && (
                 <div data-rail-group="bookmarks" className="mt-3">
-                  <RailFoldHeading label="Bookmarks" open={bookmarksOpen} onToggle={() => toggleSection("bookmarks", false)} count={counts.bookmarks} />
+                  <RailFoldHeading label={t("Bookmarks")} open={bookmarksOpen} onToggle={() => toggleSection("bookmarks", false)} count={counts.bookmarks} />
                   {bookmarksOpen && bookmarkRows}
                 </div>
               )}
@@ -314,7 +317,7 @@ export function ModernSidebar({
               {!isNarrow && counts.folders > 0 && (
                 <div data-rail-group="folders" className="mt-3">
                   <RailFoldHeading
-                    label={FOLDERS_HEADING.label}
+                    label={t(FOLDERS_HEADING.label)}
                     open={foldersOpen}
                     onToggle={() => toggleSection("folders", false)}
                     count={Math.min(counts.folders, 8)}
@@ -322,8 +325,8 @@ export function ModernSidebar({
                       <button
                         onClick={() => openCompose()}
                         className="p-0.5 rounded text-sol-text-dim hover:text-sol-text transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sol-cyan/60"
-                        title="New session"
-                        aria-label="New session"
+                        title={t("New session")}
+                        aria-label={t("New session")}
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>

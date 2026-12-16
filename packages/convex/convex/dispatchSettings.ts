@@ -1,11 +1,12 @@
 // The person's own settings writes behind dispatch (convex/dispatch.ts spreads
-// these into SIDE_EFFECTS): Settings › Voice, the dictation switch and
-// Settings › Phone. Each store action paints the draft first; these are the
+// these into SIDE_EFFECTS): Settings › Voice, the dictation switch,
+// Settings › Phone and Handoff to Device. Each store action paints the draft first; these are the
 // server writes it reconciles against. No Convex functions here, so dispatch
 // can import it without a cycle.
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { dismissObserverSuggestionCore, setAskObserverFor } from "./lib/askObserver";
+import { setClearSessionsOnPrFor } from "./prSessionClear";
 
 type Ctx = { db: any; scheduler?: any; runMutation?: (fn: any, args: any) => Promise<any> };
 type PhoneKinds = { text_decisions?: boolean; text_blocked?: boolean; text_deploy_failed?: boolean };
@@ -31,4 +32,10 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
       api.channels.linqInbound.updateTextSettings,
       Object.fromEntries(PHONE_KINDS.filter((k) => typeof kinds?.[k] === "boolean").map((k) => [k, kinds[k]])),
     ),
+  // The viewer's own settings on the users row (store actions paint
+  // currentUser first): notifications, and clearing sessions when their pull request ends.
+  updateNotificationSettings: async (ctx, _userId, [patch]: [Record<string, any>]) => ctx.runMutation!(api.users.updateNotificationPreferences, patch as any),
+  setClearSessionsOnPr: async (ctx, userId, [mode]: [string | null]) => setClearSessionsOnPrFor(ctx, userId as Id<"users">, mode as any),
+  // Handoff to Device (store handOffToPhone): the person's phone opens this session the next time it comes to the front.
+  handOffToPhone: async (ctx, _userId, [conversationId]: [string]) => ctx.runMutation!(api.phoneHandoff.handOff, { conversation_id: String(conversationId) }),
 };

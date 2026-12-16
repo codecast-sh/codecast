@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "../proc.js";
 import type { UnpushedCommit } from "./unpushedCommits.js";
+import { lineRunsRoot } from "./runDirs.js";
 
 export type FrozenChange = {
   source: "session" | "branch" | "task" | "pr" | "checkout";
@@ -106,6 +107,31 @@ export function readFrozenChange(runDir: string | undefined): FrozenChange | nul
   } catch {
     return null;
   }
+}
+
+/**
+ * The files other live runs of the same session froze from this checkout (their change.json beside `runDir` in the
+ * checkout's run dirs, runDirs.ts). A run is live while its worktree is on disk: the daemon's worktree sweep removes a
+ * run's tree once the server lists no live run working in it (worktreeGc.ts), so this needs no server call, and a run
+ * that just ended keeps its files for the few minutes until the sweep. Each file maps to the run that froze it (its
+ * run dir's name), so a refreeze that leaves one out can say where it went.
+ */
+export async function claimedByOtherRuns(root: string, runDir: string, change: Pick<FrozenChange, "session" | "conversation" | "branch">): Promise<Map<string, string>> {
+  const { runWorktreePath } = await import("./subjectStation.js");
+  const runs = lineRunsRoot(root);
+  const claimed = new Map<string, string>();
+  let dirs: string[];
+  try { dirs = fs.readdirSync(runs); } catch { return claimed; }
+  for (const d of dirs) {
+    const dir = path.join(runs, d);
+    if (path.resolve(dir) === path.resolve(runDir)) continue;
+    const other = readFrozenChange(dir);
+    if (!other || other.source !== "session" || other.pushed || other.branch === change.branch) continue;
+    const same = change.conversation ? other.conversation === change.conversation : !!change.session && other.session === change.session;
+    if (!same || !(await runWorktreePath(root, other.worktree))) continue;
+    for (const p of [...other.paths, ...(other.carried ?? [])]) claimed.set(p, d);
+  }
+  return claimed;
 }
 
 /** Where the asking machine keeps a change it placed on another machine (placedChange.ts), apart from change.json, which a run here reads as its own. */

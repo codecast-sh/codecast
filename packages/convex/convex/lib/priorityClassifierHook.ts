@@ -6,7 +6,9 @@
 // reading on after a filing breaks as many answers as it fixes; the pass, not
 // the classifier, revises a filing). Again over the pair's sessions it left
 // unassigned once a new priority appears. Only behind the
-// priority_classifier feature, which needs priorities on as well.
+// priority_classifier feature, or for a person in the priority-sessions
+// rollout there (that rollout stops their daily pass, so the classifier is
+// what files their sessions); either needs priorities on as well.
 //
 // Every ask writes a pending priority_classifications row holding the call's
 // worst case; a pair's rows of the last day, settled at their cost and
@@ -26,6 +28,7 @@ import { workspaceHasFeature } from "./teamFeatureGuard";
 import { worstCaseCost } from "./teamBudget";
 import { CLASSIFIER_CAPS, PRIORITY_CLASSIFIER_MODEL, PRIORITY_CLASSIFIER_SYSTEM } from "./priorityClassifier";
 import { notMaterial } from "./priorityFixSessions";
+import { inRollout } from "./prioritySessionGate";
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -56,12 +59,12 @@ export const CLASSIFY_HOLD_USD = worstCaseCost(PRIORITY_CLASSIFIER_MODEL, CLASSI
  */
 export const classifierReads = (conv: Doc<"conversations">): boolean => !machineSession(conv);
 
-/** Whether the classifier may run where it would write: the priorities feature on there (passOn) and the classifier's own flag, by the same rule. */
+/** Whether the classifier may run where it would write: the priorities feature on there (passOn) and the classifier's own flag, by the same rule, or the person in the priority-sessions rollout there (inRollout), which has no pass to file their sessions. */
 export async function classifierOn(ctx: { db: any }, userId: Id<"users">, workspace: string): Promise<boolean> {
   const ws = parseWorkspaceKey(workspace);
   // The priorities flag first (one read for a team), then the classifier's, then membership.
   if (!ws || !(await prioritiesOn(ctx, workspace))) return false;
-  const flag = await workspaceHasFeature(ctx, ws.type === "team" ? { team_id: ws.teamId } : { user_id: userId }, "priority_classifier");
+  const flag = (await workspaceHasFeature(ctx, ws.type === "team" ? { team_id: ws.teamId } : { user_id: userId }, "priority_classifier")) || (await inRollout(ctx, userId, workspace));
   return flag && (await passOn(ctx, userId, workspace));
 }
 
@@ -118,8 +121,8 @@ export function asksNow(asks: Array<Pick<Doc<"priority_classifications">, "statu
  */
 export async function askClassifier(ctx: { db: any; scheduler?: any }, conv: Doc<"conversations">, trigger: "message" | "title" | "pin"): Promise<boolean> {
   if (!ctx.scheduler || conv.priority_id || !classifierReads(conv) || !(await prioritiesPossibleFor(ctx, conv))) return false;
-  // Only where the session's own workspace has the classifier on: a team that never turned it on has its sessions read
-  // by no model on its behalf. It files only onto that workspace's priorities (priorityClassifier candidatesFor).
+  // Only where the session's own workspace has the classifier on for its owner (classifierOn: the team's flag, or the owner
+  // in the priority-sessions rollout there). It files only onto that workspace's priorities (priorityClassifier candidatesFor).
   const workspace = await sessionVisibility(ctx).workspaceOf(conv);
   if (!(await classifierOn(ctx, conv.user_id, workspace)) || (await notMaterial(ctx)(conv))) return false;
   const asks = await ctx.db.query("priority_classifications").withIndex("by_conversation_at", (q: any) => q.eq("conversation_id", conv._id)).take(ASKS_PER_SESSION);

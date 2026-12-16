@@ -95,7 +95,10 @@ import { vendorRefusalFromDb } from "./lib/vendorGuard";
 import { SEGMENT_WRITE_BATCH, parseTranscriptionSegments, transcribeAudio } from "./lib/recordingTranscription";
 export { parseTranscriptionSegments };
 import { HUDDLE_GRACE_MS, quietSince, withinHuddleGrace } from "./lib/huddleGrace";
-import { CATCH_UP_QUIET_MS, CONTEXT_MIN_GAP_MS, sessionDeliveryVerdict, type DeliverReason } from "./lib/sessionDelivery";
+import { CATCH_UP_QUIET_MS, CONTEXT_MIN_GAP_MS, deliveryClientId, sessionDeliveryVerdict, type DeliverReason, type Route } from "./lib/sessionDelivery";
+export { deliveryClientId, type Route };
+import { routeScreen } from "./lib/shareFrames";
+import { unsentScreenEvents } from "./lib/shareFrameRows";
 import { callSpeakerValidator, lineSpeakerNames } from "./lib/callSpeakers";
 import { callFilmed, callTasks, canReadCall, getCallCore, listCallsCore, listPersonalCallsCore, resolveCallRef, routeView, shapeCallRow } from "./callReads";
 import { campplusEngine, runSpeechPipeline, scribeWordsSource } from "./lib/speechPipeline";
@@ -126,19 +129,6 @@ const ROUTE_VALIDATOR = v.object({
 
 // canReadCall and callFilmed are read across convex/ from here.
 export { callFilmed, canReadCall };
-
-export type Route = {
-  kind: "session" | "doc" | "slack";
-  target: string;
-  mode: "live" | "after";
-  sent_seq: number;
-  added_by?: Id<"users">;
-  face?: boolean;
-  hold_until?: number;
-  briefed_chunks?: number;
-  context_at?: number;
-  role?: "scribe";
-};
 
 // Why deliverRoutes is running. A flush is the scribe's lull; the other three
 // are clocks, and a clock-driven delivery to a session waits for the room to
@@ -2654,6 +2644,8 @@ export const readUnsent = internalQuery({
     return {
       now,
       dead,
+      // The shared screen's events the fed agents are owed (callShareFeed).
+      screen: await unsentScreenEvents(ctx, t),
       transcript: {
         _id: t._id,
         room_key: t.room_key,
@@ -2695,6 +2687,8 @@ export const markRouteSent = internalMutation({
     addressed_at: v.optional(v.number()),
     // Scribe's end of call went out (callChat.foldScribe).
     scribe_end: v.optional(v.boolean()),
+    // The newest screen event the chunk carried (callShareFeed).
+    frames_at: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const t = await ctx.db.get(args.transcript_id);
@@ -2708,6 +2702,7 @@ export const markRouteSent = internalMutation({
               ...r,
               sent_seq: Math.max(r.sent_seq, args.sent_seq),
               ...(args.context_at ? { context_at: args.context_at } : {}),
+              ...(args.frames_at !== undefined ? { frames_at: Math.max(r.frames_at ?? 0, args.frames_at) } : {}),
               ...(args.full_brief === undefined
                 ? {}
                 : { briefed_chunks: args.full_brief ? 1 : (r.briefed_chunks ?? 0) + 1 }),
@@ -2831,7 +2826,7 @@ export const deliverRoutes = internalAction({
       transcript_id: args.transcript_id,
     });
     if (!data) return;
-    const { transcript, segments, pacing, now, dead } = data;
+    const { transcript, segments, pacing, now, dead, screen } = data;
     const reason: DeliverReason = args.reason ?? "flush";
     const attempt = args.attempt ?? 0;
     let failed = false;
@@ -2849,11 +2844,12 @@ export const deliverRoutes = internalAction({
         continue;
       }
       const unsent = segments.filter((s: { seq: number }) => s.seq > route.sent_seq);
+      const placed = routeScreen(route, unsent, screen, transcript);
       // Scribe's final pass waits for word that the call is over, so the
       // stop sends it one last message even when no words are left.
       const scribeEnd = args.ended === true && route.kind === "session" && route.role === "scribe";
-      if (unsent.length === 0 && !scribeEnd) continue;
-      const chunk = unsent.length ? formatChunk(unsent) : "";
+      if (unsent.length === 0 && placed.seen.length === 0 && !scribeEnd) continue;
+      const chunk = placed.text;
       const maxSeq = unsent.length ? unsent[unsent.length - 1].seq : route.sent_seq;
       // Delivery acts as whoever pointed the route at the call — a
       // participant feeding an agent speaks as themselves. Routes from before
@@ -2870,7 +2866,7 @@ export const deliverRoutes = internalAction({
           // the call and bypasses the pacing: a busy agent still gets the end.
           const verdict = args.include_after_routes
             ? ({ deliver: true, lane: "context", held: false } as const)
-            : sessionDeliveryVerdict({ reason, now, route, pacing: target, unsent });
+            : sessionDeliveryVerdict({ reason, now, route, pacing: target, unsent: placed.paced });
           // The watermark stays put: the words wait for the turn's end, the
           // hold's end or the next lull, whichever delivers them.
           if (!verdict.deliver) {
@@ -2903,7 +2899,8 @@ export const deliverRoutes = internalAction({
                 as_user: asUser,
                 to: route.target,
                 body: `${header}\n\n${chunk}`,
-                client_id: deliveryClientId(transcript._id, route.target, maxSeq),
+                ...(placed.images.length ? { image_storage_ids: placed.images as Id<"_storage">[] } : {}),
+                client_id: deliveryClientId(transcript._id, route.target, maxSeq, placed.framesAt),
               })
             : { fresh: false };
           // Only a stop that queued the end owes Scribe its fold: a retry
@@ -2945,6 +2942,7 @@ export const deliverRoutes = internalAction({
           kind: route.kind,
           target: route.target,
           sent_seq: maxSeq,
+          ...(placed.framesAt !== undefined ? { frames_at: placed.framesAt } : {}),
           full_brief: fullBrief,
           ...(contextLane ? { context_at: now } : {}),
           ...(askLane ? { addressed_at: now } : {}),
@@ -2988,9 +2986,3 @@ export const deliverRoutes = internalAction({
     });
   },
 });
-
-/** The pending-message client_id of one chunk to one session: the same words
- *  to the same route carry the same id, so a repeat is deduped at insert. */
-export function deliveryClientId(transcriptId: string, target: string, maxSeq: number): string {
-  return `${transcriptId}:${target}:${maxSeq}`;
-}

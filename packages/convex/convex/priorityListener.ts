@@ -18,10 +18,10 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { PriorityCardGroup, PriorityChange } from "@codecast/shared/contracts/priorityCard";
 import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
 import { runModelCall } from "./modelCalls";
-import { activeGroup } from "./lib/priorityGroup";
+import { activeGroup, openGroup } from "./lib/priorityGroup";
 import { inRollout } from "./lib/prioritySessionGate";
 import { passOn } from "./lib/priorityPassSchedule";
-import { sessionVisibility } from "./lib/prioritySessionVisibility";
+import type { SessionVisibility } from "./lib/prioritySessionVisibility";
 import { lineSpeakerNames } from "./lib/callSpeakers";
 import { dropDeclined, type CardDraft } from "./lib/priorityCardPass";
 import {
@@ -29,12 +29,13 @@ import {
   listenerPriorities, listenerPrompt, parseListenerOutput, passagesOf, proposeRanks,
   type ListenerInput, type ListenerOutput,
 } from "./lib/priorityListener";
-import { cursorFor } from "./priorityPassInputs";
-import { callSegments, passReadsCall } from "./priorityCallReads";
+import { RESERVATION_TTL_MS, cursorFor, cursorState } from "./priorityPassInputs";
+import { callSegments, listenerReadsCall, passReadsCall } from "./priorityCallReads";
 import { PASS_TIMEOUT_MS, PRIORITY_PASS_DAILY_USD, callScope, runsOfDay } from "./priorityPassRun";
 import { declinedMergesFor, openCards, postPriorityCard } from "./priorityCardPost";
 import { tellPriority } from "./prioritySessions";
 import { doCreate } from "./priorityCreate";
+import { fromCallWorkspace } from "./callReads";
 import { doMove } from "./priorityWrite";
 
 // Codegen catches up on the next push.
@@ -54,10 +55,65 @@ type ListenGate =
   | { on: true; workspace: string; cursor_at: number; budgeted: boolean; input: ListenerInput };
 
 /**
+ * The listener's rule for one person and one call: "off" when it is not on
+ * for them in the call's team (not in the rollout there, or not a member, or
+ * an agent account), else whether it reads the call (listenerReadsCall). The one
+ * rule listenInputs and callWait share.
+ */
+export async function listenerReads(ctx: { db: any }, userId: Id<"users">, t: Doc<"transcripts">): Promise<"off" | "reads" | "skips"> {
+  const workspace = `team:${t.team_id}`;
+  if (!(await inRollout(ctx, userId, workspace)) || !(await passOn(ctx, userId, workspace))) return "off";
+  return (await listenerReadsCall(ctx, userId, t)) ? "reads" : "skips";
+}
+
+/** A listener run that has not shown up this long after the call's summary landed is not coming: the job failed or skipped. */
+export const LISTEN_GRACE_MS = 30 * 60_000;
+/** A wait with no clock on it: it ends when a row changes (the summary lands, the run settles, a pass reads past the call). */
+export const WAIT_OPEN = Number.MAX_SAFE_INTEGER;
+
+/** When a call's final summary landed, and whether it holds anything to read (setSummary schedules the listener and the pass only then). */
+const landedWithContent = (t: Doc<"transcripts">): number | null =>
+  t.summary_status === "done" && (t.summary?.trim() || t.action_items?.length) ? t.summary_at ?? t.ended_at ?? t.started_at : null;
+
+/**
+ * Until when a call is still on its way to a person's priorities, or null when
+ * it is not: the calls board's spinner and the /priorities live line. For a
+ * person the listener is on for: a call it reads, while the summary is being
+ * written, or once it landed while their listener run for the call is
+ * running (until RESERVATION_TTL_MS after it started), or missing and the summary landed under LISTEN_GRACE_MS ago. For
+ * everyone else: a call their pass reads, while the summary is being written
+ * or once it landed past their pass's cursor. `run` is their listener run row
+ * for the call, when the caller has read it.
+ */
+export async function callWait(ctx: { db: any }, vis: SessionVisibility, userId: Id<"users">, t: Doc<"transcripts">, run?: Doc<"priority_pass_runs"> | null): Promise<number | null> {
+  if (t.summary_status !== "pending" && t.summary_status !== "done") return null;
+  const landed = landedWithContent(t);
+  if (t.summary_status === "done" && landed === null) return null;
+  const listener = await listenerReads(ctx, userId, t);
+  if (listener === "skips") return null;
+  if (listener === "reads") {
+    // Its run settles it for good: the listener runs once per call and person, however often the summary lands again.
+    const row = run !== undefined ? run : await listenerRun(ctx, userId, t._id);
+    // A run still "running" past the reservation TTL died partway through: nothing settles the row (the listener has no abandon sweep), so it stops waiting then.
+    if (row) return row.status === "running" ? row.started_at + RESERVATION_TTL_MS : null;
+    return t.summary_status === "pending" ? WAIT_OPEN : landed! + LISTEN_GRACE_MS;
+  }
+  const workspace = `team:${t.team_id}`;
+  if (!(await passOn(ctx, userId, workspace)) || !(await passReadsCall(ctx, vis, userId, t))) return null;
+  const state = await cursorState(ctx, userId, workspace);
+  if (!state) return null;
+  return t.summary_status === "pending" || landed! > state.cursor_at ? WAIT_OPEN : null;
+}
+
+/** The person's listener run for a call, if it ran (one per call and person). */
+export const listenerRun = (ctx: { db: any }, userId: Id<"users">, transcriptId: Id<"transcripts">): Promise<Doc<"priority_pass_runs"> | null> =>
+  ctx.db.query("priority_pass_runs").withIndex("by_transcript_user", (q: any) => q.eq("transcript_id", transcriptId).eq("user_id", userId)).first();
+
+/**
  * What the listener reads for one person and one call, or why it does not
  * run: the person in the rollout in the call's team (and a member there, not
- * an agent account), the call one the pass would read for them
- * (passReadsCall), and a transcript with lines.
+ * an agent account), the call one it reads for them (listenerReads), and a
+ * transcript with lines.
  */
 export const listenInputs = internalQuery({
   args: { user_id: v.id("users"), transcript_id: v.id("transcripts") },
@@ -65,8 +121,9 @@ export const listenInputs = internalQuery({
     const t: Doc<"transcripts"> | null = await ctx.db.get(args.transcript_id);
     if (!t?.team_id) return { on: false, reason: "no such team call" };
     const workspace = `team:${t.team_id}`;
-    if (!(await inRollout(ctx, args.user_id, workspace)) || !(await passOn(ctx, args.user_id, workspace))) return { on: false, reason: "the listener is not on for this person here" };
-    if (!(await passReadsCall(ctx, sessionVisibility(ctx), args.user_id, t))) return { on: false, reason: "the call is not one the listener reads for this person" };
+    const gate = await listenerReads(ctx, args.user_id, t);
+    if (gate === "off") return { on: false, reason: "the listener is not on for this person here" };
+    if (gate === "skips") return { on: false, reason: "the call is not one the listener reads for this person" };
     const me = String(args.user_id);
     const { segments, isMine } = await callSegments(ctx, t, me);
     const nameOf = await lineSpeakerNames(ctx, t);
@@ -76,7 +133,8 @@ export const listenInputs = internalQuery({
       .slice(0, LISTENER_LINES)
       .map((s) => ({ id: `${callId}:${s.seq}`, speaker: nameOf(s) || "Someone", mine: isMine(s), text: s.text.trim() }));
     if (!lines.length) return { on: false, reason: "the call has no lines" };
-    const group = await activeGroup(ctx, args.user_id, workspace);
+    // Routing reads every open priority: an evaluating one still takes what a call says about it, unranked.
+    const group = await openGroup(ctx, args.user_id, workspace);
     const standing = new Map<string, string | undefined>();
     for (const p of group) {
       const conv: Doc<"conversations"> | null = p.session_id ? await ctx.db.get(p.session_id) : null;
@@ -108,8 +166,7 @@ export const listenInputs = internalQuery({
 export const reserveListen = internalMutation({
   args: { user_id: v.id("users"), workspace: v.string(), started_at: v.number(), cursor_at: v.number(), model: v.string(), transcript_id: v.id("transcripts") },
   handler: async (ctx, args): Promise<{ run_id: Id<"priority_pass_runs"> } | { refused: string }> => {
-    const ran = await ctx.db.query("priority_pass_runs").withIndex("by_transcript_user", (q: any) => q.eq("transcript_id", args.transcript_id).eq("user_id", args.user_id)).first();
-    if (ran) return { refused: "the listener already ran on this call for this person" };
+    if (await listenerRun(ctx, args.user_id, args.transcript_id)) return { refused: "the listener already ran on this call for this person" };
     const spent = (await runsOfDay(ctx, args.user_id, args.workspace, args.started_at)).filter((r) => !r.catch_up).reduce((sum, r) => sum + (r.cost_usd ?? 0), 0);
     if (spent >= PRIORITY_PASS_DAILY_USD) {
       await ctx.db.insert("priority_pass_runs", { ...args, finished_at: args.started_at, status: "skipped", error: "daily ceiling", counts: NO_COUNTS });
@@ -162,6 +219,7 @@ export const applyListen = internalMutation({
       return { counts: NO_COUNTS, dropped };
     }
     const counts: Counts = { ...NO_COUNTS };
+    const noted = new Set<string>();
     const header = `From the call ${input.call.id}, "${input.call.title}":`;
 
     for (const r of output.route) {
@@ -169,12 +227,14 @@ export const applyListen = internalMutation({
       if (!p) { dropped.push(`route ${r.priority}: no longer one of theirs`); continue; }
       const res = await tellPriority(ctx, p, { text: `${header}\n\n${passagesOf(r.lines, input)}`, wake: r.wake, source: { kind: "listener", call_line: callLineOf(r.lines), transcript_id: args.transcript_id }, now });
       if ("error" in res) dropped.push(`route ${r.priority}: ${res.error}`);
-      else counts.updated++;
+      else { counts.updated++; noted.add(p.short_id); }
     }
 
     const started = new Map<string, string>();
+    // A priority pulled from one person's own huddle is theirs (fromCallWorkspace), as a typed create from it is.
+    const startIn = (await fromCallWorkspace(ctx, user_id, input.call.id)) === "personal" ? `user:${user_id}` : workspace;
     for (const s of output.start) {
-      const res = await doCreate(ctx, user_id, { workspace, title: s.title, from_call: input.call.id, passages: `${header}\n\n${passagesOf(s.lines, input)}` });
+      const res = await doCreate(ctx, user_id, { workspace: startIn, title: s.title, from_call: input.call.id, passages: `${header}\n\n${passagesOf(s.lines, input)}` });
       if ("error" in res) { dropped.push(`start "${s.title}": ${res.error}`); continue; }
       started.set(s.title.toLowerCase(), res.short_id);
       counts.created++;
@@ -198,6 +258,7 @@ export const applyListen = internalMutation({
     }
 
     await settle("ok", counts);
+    await ctx.db.patch(args.run_id, { listened: { noted: [...noted], started: [...started.values()] } });
     if (output.merge.length) {
       const draft = await mergeDraft(ctx, user_id, workspace, output.merge, input, dropped);
       if (draft.changes.length) {

@@ -345,7 +345,7 @@ async function applyLogPage(
     if (!existing) { byIds.push(a); continue; }
     // A full cargo WITH a base merges like any patch (review): overlaying it
     // wholesale would drop the row's enrichment and churn fields.
-    const plan = planCargoApply(coll, a, existing);
+    const plan = planCargoApply(coll, a, existing, state.currentUser?._id);
     merges.push({ action: a, refetch: !!plan.refetch, item: { coll, id: a.entity_id, fields: plan.fields, unset: plan.unset } });
   }
   for (const [coll, rows] of seeds) {

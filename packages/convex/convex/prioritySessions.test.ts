@@ -135,6 +135,8 @@ describe("cast priorities tell", () => {
     expect(conv).toMatchObject({ user_id: w.ada, persistent: true, is_private: true, team_visibility: "private", team_id: w.acme, priority_id: w.p1, priority_set_by: "person", owner_device_id: "dev-host" });
     const start: any[] = await w.t.run((ctx: any) => ctx.db.query("daemon_commands").filter((q: any) => q.eq(q.field("command"), "start_session")).collect());
     expect(start.map((c: any) => JSON.parse(c.args ?? "{}").model)).toContain("opus");
+    // It names no folder, so it carries home_ok: a remote host (an intern box) starts it in its home instead of dropping it.
+    expect(start.map((c: any) => JSON.parse(c.args ?? "{}").home_ok)).toContain(true);
     const [brief] = await w.pendingTo(p.session_id);
     expect(brief.content.startsWith("# You are the session for Ada's priority \"Ship the beta\"")).toBe(true);
     expect(brief.content).toContain("Why it was started: Ada created it.");
@@ -205,7 +207,7 @@ describe("cast priorities done --at, set --done-when, link and unlink", () => {
     const w = await world();
     await w.seatSession();
     const at = NOW - 3 * DAY;
-    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { written_at: 1 }));
+    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { written_at: 1, status: "evaluating" }));
     await w.t.mutation(pri.cliDone, { api_token: ADA, short_id: "pri-1", at, conversation_id: "uuid-jx7pri1" });
     const p = await w.row();
     expect([p.status, p.status_set_by, p.done_at]).toEqual(["done", "session", at]);
@@ -302,12 +304,12 @@ describe("cast priorities show", () => {
 });
 
 describe("the done rule: settleStatus for a priority its session runs", () => {
-  /** pri-1 links ct-5 (Bea's) and ct-6 (Ada's), both high and open; `close` marks one done and runs the settle a task write schedules. */
+  /** pri-1 links ct-5 (Bea's) and ct-6 (Ada's), both in progress; `close` marks one done (or another status) and runs the settle a task write schedules. */
   async function pathWorld(opts: { flag?: boolean; seat?: boolean } = {}) {
     const w = await world({ flag: opts.flag });
     if (opts.seat !== false) await w.seatSession();
     const tasks = await w.t.run(async (ctx: any) => {
-      const mk = (user_id: Id<"users">, short_id: string) => ctx.db.insert("tasks", { user_id, team_id: w.acme, workspace: w.ws, short_id, title: short_id, task_type: "task", priority: "high", source: "human", status: "open", created_at: 1, updated_at: 1 } as any);
+      const mk = (user_id: Id<"users">, short_id: string) => ctx.db.insert("tasks", { user_id, team_id: w.acme, workspace: w.ws, short_id, title: short_id, task_type: "task", priority: "high", source: "human", status: "in_progress", created_at: 1, updated_at: 1 } as any);
       const t5 = await mk(w.bea, "ct-5");
       const t6 = await mk(w.ada, "ct-6");
       await ctx.db.patch(w.p1, { refs: [{ kind: "task", id: "ct-5", by: "person" }, { kind: "task", id: "ct-6", by: "person" }], critical_done: 0, critical_total: 2 });
@@ -321,28 +323,56 @@ describe("the done rule: settleStatus for a priority its session runs", () => {
     return { ...w, ...tasks, close, tells };
   }
 
-  test("a teammate closing the last critical task of a rollout owner's priority moves only the counts, and wakes its session once", async () => {
+  test("a teammate closing the last task in flight on a rollout owner's priority moves it to evaluating, never done, and wakes its session once", async () => {
     const w = await pathWorld();
     await w.close(w.t6);
     expect(await w.tells()).toEqual([]);
+    expect((await w.row()).status).toBe("active");
     // Bea, outside the rollout, closes the last one: the owner's flag decides.
     await w.close(w.t5);
     const p = await w.row();
-    expect([p.status, p.done_at, p.critical_done, p.critical_total]).toEqual(["active", undefined, 2, 2]);
+    expect([p.status, p.done_at, p.critical_done, p.critical_total]).toEqual(["evaluating", undefined, 2, 2]);
+    // It keeps its place, so it comes back to active where it was.
+    expect(p.ai_rank).toBe(1);
     const [job] = await w.tells();
     expect(job.args[0]).toMatchObject({ priority_id: w.p1, wake: true, source_kind: "settle" });
     await w.t.mutation((internal as any).prioritySessions.tellFromServer, job.args[0]);
     const [m] = await w.pendingTo(p.session_id);
-    expect(m.content).toContain("Its critical path is complete");
-    // Later settles of a path still complete tell nothing more.
+    expect(m.content).toContain("Its work has stopped");
+    expect(m.content).toContain("cast priorities check");
+    // Later settles of work still stopped tell nothing more.
     await w.t.mutation((internal as any).priorityTaskSettle.settleLinkedTask, { taskId: w.t5, planIds: [] });
     await w.t.run((ctx: any) => settleStatus(ctx, w.p1));
     expect(await w.tells()).toHaveLength(1);
-    // Reopened and completed again: a new completion, a new wake.
-    await w.close(w.t5, "open");
+    // Back in flight: active again, its check cleared; stopped again: evaluating, a new wake.
+    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { check_at: NOW + DAY }));
+    await w.close(w.t5, "in_progress");
+    expect(((r) => [r.status, r.check_at, r.ai_rank])(await w.row())).toEqual(["active", undefined, 1]);
     await w.close(w.t5);
     expect(await w.tells()).toHaveLength(2);
+    expect((await w.row()).status).toBe("evaluating");
+  });
+
+  test("a task in flight linked to an evaluating priority sends it back to active; one with nothing finished never moves", async () => {
+    const w = await pathWorld();
+    await w.close(w.t6);
+    await w.close(w.t5);
+    expect((await w.row()).status).toBe("evaluating");
+    await w.t.run((ctx: any) => ctx.db.insert("tasks", { user_id: w.ada, team_id: w.acme, workspace: w.ws, short_id: "ct-9", title: "the missing piece", task_type: "task", priority: "high", source: "human", status: "in_progress", created_at: 1, updated_at: 1 } as any));
+    expect((await w.t.mutation(pri.cliLink, { api_token: ADA, short_id: "pri-1", ref: "ct-9" })).error).toBeUndefined();
+    expect(((r) => [r.status, r.critical_done, r.critical_total])(await w.row())).toEqual(["active", 2, 3]);
+    // Nothing linked, so nothing finished: it stays active.
+    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { refs: [], critical_done: 0, critical_total: 0 }));
+    await w.t.run((ctx: any) => settleStatus(ctx, w.p1));
     expect((await w.row()).status).toBe("active");
+  });
+
+  test("a critical task done but not yet closed counts as done", async () => {
+    const w = await pathWorld();
+    await w.close(w.t6);
+    await w.t.run((ctx: any) => ctx.db.patch(w.t5, { status: "done", closed_at: undefined, updated_at: NOW }));
+    await w.t.mutation((internal as any).priorityTaskSettle.settleLinkedTask, { taskId: w.t5, planIds: [] });
+    expect((await w.row()).status).toBe("evaluating");
   });
 
   test("an owner outside the rollout: the path still finishes it exactly as before, and nothing is told", async () => {
@@ -408,7 +438,8 @@ describe("every write by a priority session bumps written_at", () => {
         const w = await world();
         await w.seatSession();
         await w.t.run(async (ctx: any) => {
-          await ctx.db.patch(w.p1, { written_at: 1 });
+          // Its session marks done only from evaluating.
+          await ctx.db.patch(w.p1, { written_at: 1, ...(verb === "done" ? { status: "evaluating" } : {}) });
           await ctx.db.insert("conversations", { user_id: w.ada, team_id: w.acme, agent_type: "claude_code", session_id: "uuid-jx7oth1", short_id: "jx7oth1", title: "other", started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active" });
           await ctx.db.insert("tasks", { user_id: w.ada, team_id: w.acme, workspace: w.ws, short_id: "ct-5", title: "invite flow", task_type: "task", priority: "high", source: "human", status: "open", created_at: 1, updated_at: 1 } as any);
         });
@@ -557,5 +588,133 @@ describe("adoptPrioritySession", () => {
     expect((await adopt(off, { apply: true })).error).toContain("not on");
     expect((await off.row()).session_id).toBeUndefined();
     expect((await w.row()).session_id).not.toBe(w.adaConv);
+  });
+});
+
+describe("evaluating: the check and the done", () => {
+  /** pri-1 run by its session, evaluating; a worker jx7wrk1 nested under the session. */
+  async function evalWorld() {
+    const w = await world();
+    const session = await w.seatSession();
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.patch(w.p1, { status: "evaluating" });
+      await ctx.db.insert("conversations", {
+        user_id: w.ada, team_id: w.acme, agent_type: "claude_code", session_id: "uuid-jx7wrk1", short_id: "jx7wrk1", title: "worker",
+        started_at: NOW, updated_at: NOW, message_count: 1, is_private: true, team_visibility: "private", status: "active", parent_conversation_id: session, is_subagent: true,
+      });
+    });
+    const checks = (): Promise<any[]> => w.t.run(async (ctx: any) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((j: any) => j.name.includes("wakeForCheck")));
+    const check = (at: number, from = "uuid-jx7pri1") => w.t.mutation(pri.cliCheck, { api_token: ADA, short_id: "pri-1", at, conversation_id: from });
+    const fire = (job: any) => w.t.mutation((internal as any).prioritySessions.wakeForCheck, job.args[0]);
+    return { ...w, session, checks, check, fire };
+  }
+
+  test("check sets check_at, schedules the session's wake then, and a reschedule makes the earlier one a no-op", async () => {
+    const w = await evalWorld();
+    const first = NOW + 2 * DAY;
+    const res = await w.check(first);
+    expect(res.error).toBeUndefined();
+    expect(res.check_at).toBe(first);
+    const [job] = await w.checks();
+    expect([job.scheduledTime, job.args[0].check_at]).toEqual([first, first]);
+    await w.check(NOW + 3 * DAY);
+    expect((await w.row()).check_at).toBe(NOW + 3 * DAY);
+    expect(await w.fire(job)).toEqual({ woke: false });
+    const [, later] = await w.checks();
+    expect(await w.fire(later)).toEqual({ woke: true });
+    const [m] = (await w.pendingTo(w.session)).filter((r) => r.content.includes("time to check"));
+    expect(m.content).toContain("It is time to check whether its done condition is met");
+  });
+
+  test("a done or a return to active since makes a pending check a no-op; check is refused off evaluating and in the past", async () => {
+    for (const leave of [{ status: "done" }, { status: "active", check_at: undefined }]) {
+      const w = await evalWorld();
+      await w.check(NOW + DAY);
+      const [job] = await w.checks();
+      await w.t.run((ctx: any) => ctx.db.patch(w.p1, leave));
+      expect(await w.fire(job)).toEqual({ woke: false });
+      expect((await w.check(NOW + 2 * DAY)).error).toContain("only an evaluating priority");
+    }
+    const w = await evalWorld();
+    expect((await w.check(NOW - DAY)).error).toContain("in the future");
+  });
+
+  test("done clears check_at", async () => {
+    const w = await evalWorld();
+    await w.check(NOW + DAY);
+    await w.t.mutation(pri.cliDone, { api_token: ADA, short_id: "pri-1", conversation_id: "uuid-jx7pri1" });
+    expect(((r) => [r.status, r.status_set_by, r.check_at])(await w.row())).toEqual(["done", "session", undefined]);
+  });
+
+  test("its own session and a worker under it are refused done off evaluating; the person, and the session from evaluating, are not", async () => {
+    for (const from of ["uuid-jx7pri1", "uuid-jx7wrk1"]) {
+      const w = await evalWorld();
+      await w.t.run((ctx: any) => ctx.db.patch(w.p1, { status: "active" }));
+      const res = await w.t.mutation(pri.cliDone, { api_token: ADA, short_id: "pri-1", conversation_id: from });
+      expect(res.error).toBe("pri-1 isn't evaluating yet: its work is still in flight, or none of it has finished. A priority's session marks it done only from evaluating.");
+      expect((await w.row()).status).toBe("active");
+      // done --at goes the same way.
+      expect((await w.t.mutation(pri.cliDone, { api_token: ADA, short_id: "pri-1", at: NOW - DAY, conversation_id: from })).error).toContain("isn't evaluating yet");
+    }
+    // The person: from another session of theirs, from no session, and from the web, at any time.
+    for (const done of [
+      (w: any) => w.t.mutation(pri.cliDone, { api_token: ADA, short_id: "pri-1", conversation_id: "uuid-jx7ada1" }),
+      (w: any) => w.t.mutation(pri.cliDone, { api_token: ADA, short_id: "pri-1" }),
+      (w: any) => w.t.withIdentity({ subject: w.ada }).mutation(pri.markDone, { short_id: "pri-1" }),
+    ]) {
+      const w = await evalWorld();
+      await w.t.run((ctx: any) => ctx.db.patch(w.p1, { status: "active" }));
+      await done(w);
+      expect(((r) => [r.status, r.status_set_by])(await w.row())).toEqual(["done", "person"]);
+    }
+    // The person typing "it's done" in the priority's own session: that turn is theirs.
+    {
+      const w = await evalWorld();
+      await w.t.run(async (ctx: any) => {
+        await ctx.db.patch(w.p1, { status: "active" });
+        const conv = await ctx.db.query("conversations").filter((q: any) => q.eq(q.field("session_id"), "uuid-jx7pri1")).first();
+        await ctx.db.patch(conv._id, { last_turn_origin: "person" });
+      });
+      expect((await w.t.mutation(pri.cliDone, { api_token: ADA, short_id: "pri-1", conversation_id: "uuid-jx7pri1" })).error).toBeUndefined();
+      expect((await w.row()).status).toBe("done");
+    }
+    // Evaluating: its session may.
+    const w = await evalWorld();
+    expect((await w.t.mutation(pri.cliDone, { api_token: ADA, short_id: "pri-1", conversation_id: "uuid-jx7wrk1" })).error).toBeUndefined();
+    expect((await w.row()).status).toBe("done");
+  });
+
+  test("an evaluating priority is open: a note wakes its session, and restore says it is already open", async () => {
+    const w = await evalWorld();
+    expect((await w.tell(ADA, { wake: true })).delivered).toBe(true);
+    expect((await w.t.mutation(pri.cliRestore, { api_token: ADA, short_id: "pri-1" })).error).toBe("pri-1 is already evaluating");
+  });
+
+  test("lists return it with its check, out of the ranking; cast priorities ls's open list includes it", async () => {
+    const w = await evalWorld();
+    await w.check(NOW + DAY);
+    for (const args of [{ open: true }, {}]) {
+      const row = (await w.t.query(pri.cliList, { api_token: ADA, team_id: w.acme, ...args })).priorities.find((r: any) => r.short_id === "pri-1");
+      expect([row.status, row.rank, row.check_at]).toEqual(["evaluating", null, NOW + DAY]);
+    }
+    expect((await w.t.query(pri.cliList, { api_token: ADA, team_id: w.acme, status: "active" })).priorities.map((r: any) => r.short_id)).toEqual([]);
+  });
+});
+
+describe("cast priorities set --goal", () => {
+  test("stores the brief beside the done condition, refuses one over 100 characters, clears on empty, and the row carries it", async () => {
+    const w = await world();
+    await w.seatSession();
+    const set = (args: Record<string, unknown>) => w.t.mutation(pri.cliSet, { api_token: ADA, short_id: "pri-1", conversation_id: "uuid-jx7pri1", ...args });
+    expect(await set({ goal_brief: "  Ten teams use the beta weekly  ", done_when: "ten teams use the beta weekly for a month" })).toEqual({ short_id: "pri-1", goal_brief: "Ten teams use the beta weekly", done_when: "ten teams use the beta weekly for a month" });
+    expect((await set({ goal_brief: "x".repeat(101) })).error).toContain("at most 100 characters");
+    expect((await w.row()).goal_brief).toBe("Ten teams use the beta weekly");
+    for (const token of [ADA, BEA]) expect((await w.t.query(pri.cliShow, { api_token: token, short_id: "pri-1" })).goal_brief).toBe("Ten teams use the beta weekly");
+    const own = (await w.t.query(pri.cliList, { api_token: ADA, team_id: w.acme })).priorities.find((r: any) => r.short_id === "pri-1");
+    expect([own.goal_brief, own.done_when]).toEqual(["Ten teams use the beta weekly", "ten teams use the beta weekly for a month"]);
+    // Only the brief: the done condition stays.
+    expect(await set({ goal_brief: "" })).toEqual({ short_id: "pri-1", goal_brief: null });
+    expect(((r) => [r.goal_brief, r.done_when])(await w.row())).toEqual([undefined, "ten teams use the beta weekly for a month"]);
+    expect((await set({})).error).toContain("nothing to set");
   });
 });

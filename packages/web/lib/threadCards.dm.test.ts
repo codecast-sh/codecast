@@ -63,6 +63,30 @@ describe("activity", () => {
   });
 });
 
+describe("empty rooms", () => {
+  // The audit's title-only cards: DM rooms created (an agent role's DM, a
+  // research room) and never written in, so the card had no line to show.
+  // The rail attests the emptiness (knownEmpty, from a null last_message);
+  // selectChatRail's own test covers that half.
+  test("a room with no message to show gets no card and counts nothing", () => {
+    const cards = dmCards([
+      room("never-written", { sortAt: T0 + 9000, knownEmpty: true }),
+      // Even a stale count on an empty room must not tick a badge.
+      room("stale-empty", { knownEmpty: true, unreadCount: 2, lastInboundAt: T0 }),
+      room("live", { lastInboundAt: T0, unreadCount: 1 }),
+    ]);
+    expect(cardsForChip(cards, "all", false).map((c) => c.id)).toEqual(["dm:live"]);
+    const counts = unreadByChip(cards);
+    expect(counts.all).toBe(1);
+    expect(counts.dm).toBe(1);
+  });
+
+  test("a room the rail has not attested empty keeps its card", () => {
+    // No rail row yet (knownEmpty false): it may hold messages, so it stays.
+    expect(dmCards([room("unsynced", { knownEmpty: false })]).map((c) => c.id)).toEqual(["dm:unsynced"]);
+  });
+});
+
 describe("counts", () => {
   test("a room nothing awaits in never ticks the All badge; muting still zeroes unread", () => {
     const counts = unreadByChip(

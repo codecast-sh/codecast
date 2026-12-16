@@ -380,6 +380,15 @@ elif mountpoint -q /srv/ownci/mirror.git; then
   sudo umount /run/ownci-root
 fi
 
+# The daemon updates its own cast binary, and the CLI reads a root-owned one as an MDM install it never updates
+# (isManagedInstall): codecast-ci-od-1's was root's, so it stayed on the version it was imaged with, fell below the
+# floor and stalled the pool (2026-12-15; what made it root's is not known). Here, so every host and the next image
+# are repaired; only a binary under ubuntu's home is ubuntu's (a checkout's wrapper in /usr/local/bin stays root's).
+cast_bin=$(readlink -f /home/ubuntu/.local/bin/cast 2>/dev/null || true)
+case "$cast_bin" in
+  /home/ubuntu/*) [ ! -e "$cast_bin" ] || [ "$(stat -c %U "$cast_bin")" = ubuntu ] || { sudo chown ubuntu:ubuntu "$cast_bin"; echo "cast binary $cast_bin given back to ubuntu"; } ;;
+esac
+
 echo "git $(/opt/ownci/git/bin/git version | cut -d' ' -f3); bun $(/opt/ownci/bun/$BUN_VERSION/bin/bun --version); node $(/opt/ownci/node/22/bin/node --version); userns $(sysctl -n kernel.apparmor_restrict_unprivileged_userns); sudo -n $(sudo -n true && echo ok); slots $SLOTS; pg $(sudo -u owncipg psql -h /run/ownci-pg -p 5440 -d postgres -Atc 'show server_version' 2>&1); vector $(awk -F"'" '/default_version/{print $2}' /usr/share/postgresql/16/extension/vector.control); netns $(ip netns list | grep -c ownci-s); slice $(systemctl show -p MemoryMax --value ownci.slice) cpuweight $(systemctl show -p CPUWeight --value ownci.slice); mirror $(git -C /srv/ownci/mirror.git rev-parse --short main); nvme $(findmnt -no SOURCE /home | grep -q nvme && findmnt -no SIZE /mnt/ownci || echo none)"
 EOF
   } | on "$n"

@@ -88,7 +88,7 @@ export async function recordLevelBases(root: string, gitDir: string, frozen: str
 }
 
 /** Level a shared checkout onto `target` with its record (recordedBases), spending it once level: the sweep and `cast land level` both level through this. */
-export async function levelWithRecord(root: string, target: string, opts: { rewritten?: boolean; dryRun?: boolean; refLast?: boolean } = {}): Promise<LevelResult> {
+export async function levelWithRecord(root: string, target: string, opts: { rewritten?: boolean; dryRun?: boolean } = {}): Promise<LevelResult> {
   const rev = async (...args: string[]) => (await gitTry(root, ["rev-parse", ...args])) ?? "";
   const [gitDir, head, to] = await Promise.all([rev("--absolute-git-dir"), rev("HEAD"), rev(`${target}^{commit}`)]);
   const worktreeBase = gitDir && head && to ? await recordedBases(root, gitDir, head, to) : undefined;

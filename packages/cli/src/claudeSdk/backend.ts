@@ -33,12 +33,15 @@ export function resumeLeavesSdkFolder(bindingCwd: string | undefined, projectPat
   return real(bindingCwd) !== real(projectPath);
 }
 
+/** Who chose a session's Claude account: a person (`--account`) or the machine. */
+export type AccountPinBy = "person" | "machine";
+
 export interface ClaudeSdkBackendDeps {
   log: (line: string) => void;
   /** argv that runs cast itself (resolveCastInvocation). */
   castArgv: () => string[];
   /** The account and provider-key prefix a tmux launch line would start with. */
-  shellPrefix: (account: string | undefined, agent: "claude" | "grok") => string;
+  shellPrefix: (account: string | undefined, agent: "claude" | "grok", pinBy?: AccountPinBy, spec?: SdkLaunchSpec) => string | Promise<string>;
   /** What the status hook would have posted. */
   activity: (conversationId: string, sessionId: string, activity: SdkActivity, launchToken: string | undefined) => void;
   /**
@@ -54,8 +57,9 @@ export interface ClaudeSdkBackendDeps {
   /**
    * The account a resume runs on: the server's answer (after a usage limit it re-points a
    * conversation at the account this device continues on), else the one the session started on.
+   * `pinBy: "machine"` when the machine chose that pin, so a spent account yields to one with room.
    */
-  resumeAccount: (conversationId: string, saved: string | undefined) => Promise<string | undefined>;
+  resumeAccount: (conversationId: string, saved: string | undefined) => Promise<{ account?: string; pinBy?: AccountPinBy }>;
   /** May this conversation's session come back in a new host now (the resume gate: lifecycle, owner)? */
   mayResume: (conversationId: string, sessionId: string, userInitiated: boolean) => Promise<boolean>;
   /**
@@ -63,7 +67,7 @@ export interface ClaudeSdkBackendDeps {
    * them (a `/model` or effort change made mid-session lives there, not in the start's argv).
    * Each as `["--model", "x"]`, empty when the transcript names none.
    */
-  resumeModelEffort: (sessionId: string, cwd: string) => { model: string[]; effort: string[] };
+  resumeModelEffort: (sessionId: string, cwd: string, claudeProfile?: SdkLaunchSpec["claudeProfile"]) => { model: string[]; effort: string[] };
   /**
    * Where a new host runs when the folder the session ran in is gone: the folder the tmux resume
    * would place it in (resolveResumeCwdOrRefuse: a torn-down worktree maps to its checkout), else a
@@ -96,6 +100,8 @@ interface Binding {
   sentAt?: Record<string, number>;
   spec: SdkLaunchSpec;
   account?: string;
+  /** Who chose `account` (chooseLaunchAccount): absent is a person. */
+  accountPinBy?: AccountPinBy;
 }
 
 interface Live {
@@ -256,17 +262,17 @@ export class ClaudeSdkBackend {
   }
 
   /** Start a fresh or resumed session for a conversation, replacing any host it had. */
-  start(conversationId: string, launch: SdkLaunchSpec, account?: string): Promise<SdkHostClient> {
+  start(conversationId: string, launch: SdkLaunchSpec, account?: string, accountPinBy?: AccountPinBy): Promise<SdkHostClient> {
     this.starting.add(conversationId);
     return this.withLock(conversationId, async () => {
       await this.stopHost(conversationId);
       // A start that continues a session Claude already wrote (a switch from tmux, a start naming an
       // old session) keeps the model and effort the session last ran, as every resume does.
       const spec = launch.resume ? this.withResumeModelEffort(launch) : launch;
-      this.bindings.set(conversationId, { sessionId: spec.sessionId, hostId: spec.sessionId, spec, account, sentAt: {} });
+      this.bindings.set(conversationId, { sessionId: spec.sessionId, hostId: spec.sessionId, spec, account, ...(accountPinBy ? { accountPinBy } : {}), sentAt: {} });
       this.save();
       try {
-        return await this.launch(conversationId, spec, account);
+        return await this.launch(conversationId, spec, account, accountPinBy);
       } catch (err) {
         // A start that did not come up leaves nothing behind for a queued delivery to resume.
         this.forget(conversationId);
@@ -279,12 +285,12 @@ export class ClaudeSdkBackend {
   private withResumeModelEffort(spec: SdkLaunchSpec): SdkLaunchSpec {
     // Grok keeps its model and effort in the session it loads; only Claude's resume reads them back.
     if (spec.agent === "grok") return spec;
-    const { model, effort } = this.deps.resumeModelEffort(spec.sessionId, spec.cwd);
+    const { model, effort } = this.deps.resumeModelEffort(spec.sessionId, spec.cwd, spec.claudeProfile);
     return { ...spec, args: withFlags(withFlags(spec.args, "--model", model), "--effort", effort) };
   }
 
-  private async launch(conversationId: string, spec: SdkLaunchSpec, account?: string): Promise<SdkHostClient> {
-    const client = await launchSdkHost(spec, { castArgv: this.deps.castArgv(), shellPrefix: this.deps.shellPrefix(account, spec.agent ?? "claude"), dir: this.dir, log: this.deps.log, noLaunchd: this.launchOpts.noLaunchd, startTimeoutMs: this.launchOpts.startTimeoutMs });
+  private async launch(conversationId: string, spec: SdkLaunchSpec, account?: string, accountPinBy?: AccountPinBy): Promise<SdkHostClient> {
+    const client = await launchSdkHost(spec, { castArgv: this.deps.castArgv(), shellPrefix: await this.deps.shellPrefix(account, spec.agent ?? "claude", accountPinBy, spec), dir: this.dir, log: this.deps.log, noLaunchd: this.launchOpts.noLaunchd, startTimeoutMs: this.launchOpts.startTimeoutMs });
     this.adopt(conversationId, client);
     // Up means Claude answered initialize. A Claude that never does (a stuck MCP server, a login
     // wait) is a failed start, so the caller falls back to tmux or retries, instead of every
@@ -401,10 +407,11 @@ export class ClaudeSdkBackend {
       // The transcript and its model and effort are found under the folder the session ran in.
       const base = { ...binding.spec, sessionId: binding.sessionId, resume };
       const spec = { ...(resume ? this.withResumeModelEffort(base) : base), cwd: placed.cwd };
-      const account = await this.deps.resumeAccount(conversationId, binding.account);
-      this.bindings.set(conversationId, { ...binding, hostId: spec.sessionId, spec, account });
+      const { account, pinBy: accountPinBy } = await this.deps.resumeAccount(conversationId, binding.account);
+      const { accountPinBy: _held, ...rest } = binding;
+      this.bindings.set(conversationId, { ...rest, hostId: spec.sessionId, spec, account, ...(accountPinBy ? { accountPinBy } : {}) });
       this.save();
-      const client = await this.launch(conversationId, spec, account);
+      const client = await this.launch(conversationId, spec, account, accountPinBy);
       this.deps.resumed(conversationId, this.bindings.get(conversationId)?.sessionId ?? spec.sessionId);
       return client;
     });

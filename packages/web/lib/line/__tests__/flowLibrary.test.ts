@@ -68,4 +68,16 @@ describe("the flow library", () => {
     expect(libraryEntry(lib, "agentwatch")).toBeNull();
     expect(libraryEntry(lib, "agentwatch-system")).toBeNull();
   });
+
+  test("a variant the team retired stays off the page, though its row still comes with the pool (ct-112198)", () => {
+    // A team flow that extends the shipped change, and the live flow's spine with its variant.
+    const flaky: LibraryRow = { _id: "w5", slug: "flaky-fix", name: "flaky_fix", source: 'digraph f { graph [kind="line", extends="change.cast"] }', nodes: system.nodes, edges };
+    const rows = [spine, system, flaky];
+    const listed = (retired: string[]) => libraryFlows(flowLibrary(appPool(rows).filter((f) => !retired.includes(f.slug)), rows, { slug: "agentwatch" }, retired)).map((f) => f.slug);
+    expect(listed([])).toEqual(expect.arrayContaining(["agentwatch", "agentwatch-system", "flaky-fix"]));
+    const left = listed(["agentwatch-system", "flaky-fix"]);
+    expect(left).not.toContain("agentwatch-system");
+    expect(left).not.toContain("flaky-fix");
+    expect(left).toEqual(expect.arrayContaining(["agentwatch", "change"]));
+  });
 });

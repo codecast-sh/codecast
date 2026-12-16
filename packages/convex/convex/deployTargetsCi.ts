@@ -2,6 +2,7 @@
 // deploys (docs/architecture/deploys.md DP10, DP11). Written by the webhook drain
 // (githubWebhooks.ts) and the backfill in deployTargets.ts.
 
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { normalizeRepository } from "./lib/gitRefs";
 import { resolveTeamForRepository } from "./githubWebhooks";
@@ -10,7 +11,8 @@ import { recordDeployMarker } from "./deploys";
 import { cancelIfPaused, kickDispatch } from "./deployDispatch";
 import { ciConclusionRed, commitCiState, decidingCi, type CommitCiRun, type CommitCiState } from "@codecast/shared/contracts/deployTargets";
 
-export const teamKey = (teamId: Id<"teams">) => `team:${teamId}`;
+import { teamKey } from "./lib/repoTeam";
+export { teamKey };
 
 // ── CI on main, per commit ───────────────────────────────────────────────────
 
@@ -38,7 +40,7 @@ export type CommitCiInput = {
  * and a rerun (a newer start) takes the row over. Returns false for a repository
  * no team's installation routes, "kept" when the stored run stands over this one.
  */
-export async function recordCommitCi(ctx: any, row: CommitCiInput, teamId?: Id<"teams"> | null): Promise<false | "written" | "kept"> {
+export async function recordCommitCi(ctx: any, row: CommitCiInput, teamId?: Id<"teams"> | null, opts: { backfill?: boolean } = {}): Promise<false | "written" | "kept"> {
   const repository = normalizeRepository(row.repository);
   const team = teamId ?? (await resolveTeamForRepository(ctx, repository));
   if (!team) return false;
@@ -70,6 +72,8 @@ export async function recordCommitCi(ctx: any, row: CommitCiInput, teamId?: Id<"
   } else {
     await ctx.db.insert("commit_ci", { workspace: teamKey(team), team_id: team, repository, sha, name: row.name, kind: row.kind, ...fields });
   }
+  // A finished run a target decides on sends it now (a backfill's hundreds of old runs leave that to the cron).
+  if (row.status === "completed" && !opts.backfill) await kickAutoDeploy(ctx, repository, { ...row, workspace: teamKey(team) });
   return "written";
 }
 
@@ -132,10 +136,29 @@ export function checkSuiteCi(payload: any): CommitCiInput | null {
  */
 export async function deployCiRows(ctx: any, workspace: string, repository: string, sha: string, ciWorkflow?: string | null): Promise<Doc<"commit_ci">[]> {
   const rows: Doc<"commit_ci">[] = await ctx.db.query("commit_ci").withIndex("by_repository_sha", (q: any) => q.eq("repository", repository).eq("sha", sha.toLowerCase())).take(50);
+  return rows.filter((r) => decidesOn(workspace, ciWorkflow, r));
+}
+
+type CiRowKey = Pick<Doc<"commit_ci">, "workspace" | "kind" | "name" | "run_kind" | "path">;
+
+/** Whether a target's deciding CI reads this row: its runner's main runs in its own workspace, its workflow, or (none named) every GitHub run. */
+function decidesOn(workspace: string, ciWorkflow: string | null | undefined, r: CiRowKey): boolean {
   const deciding = decidingCi(ciWorkflow);
-  if (deciding && "runner" in deciding) return rows.filter((r) => r.kind === "runner" && r.name === deciding.runner && r.workspace === workspace && r.run_kind !== "landing");
-  if (deciding) return rows.filter((r) => r.kind === "workflow" && r.path?.split("/").pop() === deciding.workflow);
-  return rows.filter((r) => r.kind !== "runner");
+  if (deciding && "runner" in deciding) return r.kind === "runner" && r.name === deciding.runner && r.workspace === workspace && r.run_kind !== "landing";
+  if (deciding) return r.kind === "workflow" && r.path?.split("/").pop() === deciding.workflow;
+  return r.kind !== "runner";
+}
+
+/**
+ * Run a repository's auto-deploy check now (deployTargets.autoDeployTargets, for that repository alone) rather than
+ * at the 10-minute cron, which stays as the backstop: when a run one of its auto targets decides on finishes (`ci`),
+ * when main moves, and when one of their deploys ends. The check is one mutation, so a burst of kicks asks for at most
+ * one deploy: the first asks, and every later one finds it open. A run no auto target reads kicks nothing.
+ */
+export async function kickAutoDeploy(ctx: any, repository: string, ci?: CiRowKey): Promise<void> {
+  const targets: Doc<"deploy_targets">[] = await ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", repository)).take(50);
+  if (!targets.some((t) => t.policy === "auto" && !t.retired_at && (!ci || decidesOn(t.workspace, t.ci_workflow, ci)))) return;
+  await ctx.scheduler.runAfter(0, internal.deployTargets.autoDeployTargets, { repository });
 }
 
 /** Each commit's CI in a workspace, read from the rows the target's deciding CI names (none: every GitHub run). */
@@ -158,13 +181,17 @@ export async function ciOf(ctx: any, workspace: string, repository: string, sha:
  */
 export async function stampMainOrder(ctx: any, commitIds: Id<"commits">[], at: number): Promise<number> {
   let stamped = 0;
+  let repository: string | undefined;
   const head = commitIds.length ? (await ctx.db.get(commitIds[commitIds.length - 1]))?.sha : undefined;
   for (const [i, id] of commitIds.entries()) {
     const c = await ctx.db.get(id);
     if (!c || c.main_at != null) continue;
     await ctx.db.patch(id, { main_at: at + i, ...(head ? { main_push: head } : {}) });
     stamped++;
+    repository = c.repository;
   }
+  // Main moved: a commit whose CI finished before its push was read goes now.
+  if (repository) await kickAutoDeploy(ctx, repository);
   return stamped;
 }
 

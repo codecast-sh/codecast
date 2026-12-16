@@ -600,6 +600,8 @@ describe("agentBinaryFromPsRow", () => {
 
   test("names a script client through its interpreter (codex under node)", () => {
     expect(agentBinaryFromPsRow("node", "node /Users/dev/.bun/bin/codex")).toBe("codex");
+    // npm's bun package names its binary bun.exe, on macOS too.
+    expect(agentBinaryFromPsRow("bun.exe", "/tmp/bunx-501-bun@1.4.4/node_modules/bun/bin/bun.exe /tmp/x/claude --resume=abc")).toBe("claude");
   });
 
   test("falls back to comm when argv says nothing", () => {

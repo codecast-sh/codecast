@@ -49,10 +49,10 @@ describe('priorityInboxView', () => {
   });
 
   it('labels a ranked row with its rank, title and other workspace, and every other row with nothing', () => {
-    expect(view.rankOf(row('a', 'p1'))).toEqual({ rank: 1, workspace: null, shortId: 'pri-p1', title: 'p1 title' });
-    expect(view.rankOf(row('b', 'p2'))).toEqual({ rank: 2, workspace: null, shortId: 'pri-p2', title: 'p2 title' });
+    expect(view.rankOf(row('a', 'p1'))).toEqual({ rank: 1, workspace: null, shortId: 'pri-p1', title: 'p1 title', own: false });
+    expect(view.rankOf(row('b', 'p2'))).toEqual({ rank: 2, workspace: null, shortId: 'pri-p2', title: 'p2 title', own: false });
     const personal = view.rankOf(row('c', 'personal'))!;
-    expect(personal).toEqual({ rank: 1, workspace: 'user:me', shortId: 'pri-9', title: 'Personal goal' });
+    expect(personal).toEqual({ rank: 1, workspace: 'user:me', shortId: 'pri-9', title: 'Personal goal', own: false });
     expect(rankTitle(personal, workspaceMarkOf(personal.workspace!, [], 'me'))).toBe('Your priority #1: Personal goal in your personal workspace');
     expect(view.rankOf(row('d', 'not-loaded'))).toBeNull();
     expect(view.rankOf(row('e', 'theirs'))).toBeNull();
@@ -63,11 +63,11 @@ describe('priorityInboxView', () => {
     // The phone feeds `priorities` only while the Priorities view is up, so elsewhere its rows can be old.
     const live = { ...RANKS, p1: { _id: 'p1', workspace: 'team:t1', rank: 3, short_id: 'pri-p1', title: 'Renamed since' } };
     const elsewhere = priorityInboxView({ ...state(), priorityRanks: live }, false);
-    expect(elsewhere.rankOf(row('a', 'p1'))).toEqual({ rank: 3, workspace: null, shortId: 'pri-p1', title: 'Renamed since' });
+    expect(elsewhere.rankOf(row('a', 'p1'))).toEqual({ rank: 3, workspace: null, shortId: 'pri-p1', title: 'Renamed since', own: false });
     // p2 is cached but no longer among the live ranks (retired): no tag.
     expect(elsewhere.rankOf(row('b', 'p2'))).toBeNull();
     // In the Priorities view the fed rows win, so a move paints at once.
-    expect(priorityInboxView({ ...state(), priorityRanks: live }, true).rankOf(row('a', 'p1'))).toEqual({ rank: 1, workspace: null, shortId: 'pri-p1', title: 'p1 title' });
+    expect(priorityInboxView({ ...state(), priorityRanks: live }, true).rankOf(row('a', 'p1'))).toEqual({ rank: 1, workspace: null, shortId: 'pri-p1', title: 'p1 title', own: false });
   });
 
   it("names a team's workspace by the team and its icon", () => {
@@ -101,5 +101,32 @@ describe('priorityInboxView', () => {
     const rows = [row('x'), row('y', 'p1')];
     expect(anon.sort(rows).map((r) => r._id)).toEqual(['x', 'y']);
     expect(anon.rankOf(row('y', 'p1'))).toBeNull();
+  });
+});
+
+// The viewer's own enabled mod publishes workspace handicaps (web store/priorityOrder publishedHandicaps), fed on the
+// phone by the same queries as web (hooks/useSyncWorkspaceData): the tags read "#1 +3" and the sort reads rank + handicap.
+describe('priorityInboxView while a mod publishes handicaps', () => {
+  const published = (enabled: boolean) => ({
+    ...state(),
+    mods: { m1: { enabled } },
+    modState: { r1: { _id: 'r1', mod_id: 'm1', user_id: 'me', key: 'priority_handicaps', value: { 'team:t1': 1, 'user:me': 3 }, updated_at: 1 } },
+  });
+
+  it("labels each rank with its workspace's handicap, and sorts by rank + handicap", () => {
+    const view = priorityInboxView(published(true));
+    expect(view.rankOf(row('a', 'p1'))).toEqual({ rank: 1, workspace: null, shortId: 'pri-p1', title: 'p1 title', own: false, handicap: 1 });
+    expect(view.rankOf(row('c', 'personal'))?.handicap).toBe(3);
+    // Weighted: p1 2, p2 3, personal 4.
+    const rows = [row('personal', 'personal'), row('p2-s1', 'p2'), row('p1-s1', 'p1')];
+    expect(view.sort(rows).map((r) => r._id)).toEqual(['p1-s1', 'p2-s1', 'personal']);
+  });
+
+  it('reads as it always did once the mod is off', () => {
+    const view = priorityInboxView(published(false));
+    expect(view.rankOf(row('a', 'p1'))).toEqual({ rank: 1, workspace: null, shortId: 'pri-p1', title: 'p1 title', own: false });
+    const rows = [row('personal', 'personal'), row('p2-s1', 'p2'), row('p1-s1', 'p1')];
+    expect(view.sort(rows).map((r) => r._id)).toEqual(['p1-s1', 'personal', 'p2-s1']);
+    expect(priorityInboxSig(published(true))).not.toBe(priorityInboxSig(published(false)));
   });
 });

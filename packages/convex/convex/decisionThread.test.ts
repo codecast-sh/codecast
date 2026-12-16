@@ -250,6 +250,21 @@ describe("hand-offs in the thread", () => {
   });
 });
 
+describe("what Threads reads to place it", () => {
+  test("an open decision, or one whose thread holds only hand-offs, stays off Threads; a settled one with talk joins", async () => {
+    const { ctx, tables } = seed();
+    await passCore(ctx, HOST, "sd-9", { kind: "user", id: MATE }, "You own the parser now.");
+    const mateRead = () => tables.thread_reads.find((r) => r.user_id === MATE && r.kind === "decision");
+    expect((await call(myThreads, as(ctx, MATE), {}))[0]).toMatchObject({ decision_open: true, has_talk: false });
+    expect(await decisionThreadKind.facts(ctx, mateRead(), {})).toEqual({ decision_open: true, has_talk: false });
+
+    await commentCore(ctx, HOST, { decision: "sd-9", text: "Ping me when it ships", client_id: "u1" });
+    tables.session_decisions[0].status = "answered";
+    expect((await call(myThreads, as(ctx, MATE), {}))[0]).toMatchObject({ decision_open: false, has_talk: true });
+    expect(await decisionThreadKind.facts(ctx, mateRead(), {})).toEqual({ decision_open: false, has_talk: true });
+  });
+});
+
 describe("the backfill", () => {
   test("is a dry run by default, then writes discussion[] and the hand-off once", async () => {
     const { ctx, tables } = seed({

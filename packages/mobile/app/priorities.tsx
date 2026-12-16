@@ -13,8 +13,11 @@
 // and the work (components/priorities/PriorityGoalLine).
 // Each group ends in its "Sleeping n" fold (snoozed, each saying when it
 // wakes; it wakes on time, hooks/usePriorityList) and its "Stashed n" fold
-// (stashed, and quiet ones idle since a date), and under every section
-// the Completed timeline holds the priorities whose critical path is done
+// (stashed, and quiet ones idle since a date). Under every section, the
+// Evaluating section holds the priorities whose work is done and whose
+// sessions are checking their goals, unranked (web lib/priorityFilters
+// evaluatingRows, components/priorities/EvaluatingSection); under it
+// the Completed timeline holds the priorities whose work stopped
 // (web lib/priorityTimeline, components/priorities/CompletedTimeline): with
 // no status filter, or Completed picked. A heading is its mark, name, count
 // and a rule to the chevron; a tap anywhere on it folds it to that one line,
@@ -48,10 +51,12 @@ import { linkedSessionIds, usePriorityLiveStates } from '@codecast/web/hooks/use
 import { LIST_DAYS, buildModels, finishedSessions, lastDays, workModel, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { nextPassLabel } from '@codecast/web/lib/priorities';
 import { buildSections, pageControls, sectionItems, showsFaces, visibleCount, type SectionItem } from '@codecast/web/lib/prioritySections';
-import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, kindsOfModels, ownByDefault, pageRows, peopleOf } from '@codecast/web/lib/priorityFilters';
+import { effectiveHidden, evaluatingRows, facetCounts, hasFilters, hiddenByFilters, kindsOfModels, ownByDefault, pageRows, peopleOf } from '@codecast/web/lib/priorityFilters';
 import { completedTimeline } from '@codecast/web/lib/priorityTimeline';
 import { activeUnder, helpingOn, visibleItems } from '@codecast/web/lib/priorityGlance';
 import { usePriorityFolds } from '@codecast/web/hooks/usePriorityFolds';
+import { usePriorityHandicap, usePriorityHandicaps } from '@codecast/web/hooks/usePriorityHandicaps';
+import { handicapText } from '@codecast/web/store/priorityOrder';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { PriorityFiltersProvider, usePriorityFiltersState, usePriorityList, usePrioritiesView } from '@/hooks/usePriorityList';
 import { CLEAR_ALL_FILTERS, hiddenByFiltersText, priorityTitleRoute, rowBadge } from '@/lib/prioritiesList';
@@ -67,6 +72,8 @@ import { PriorityHeading } from '@/components/priorities/PriorityHeading';
 import { PriorityFold } from '@/components/priorities/PriorityFold';
 import { HelpingOn } from '@/components/priorities/HelpingOn';
 import { CompletedTimeline } from '@/components/priorities/CompletedTimeline';
+import { EvaluatingSection } from '@/components/priorities/EvaluatingSection';
+import { WorkspaceMark } from '@/components/priorities/PrioritiesToolbar';
 import { showActionSheet } from '@/lib/popups';
 import { mixColor } from '@/lib/solColor';
 
@@ -159,7 +166,9 @@ function PrioritiesView({ leading, rows, history, now }: { leading: Leading; row
   const activeWorkspace = useActiveWorkspaceKey();
   const teams = useInboxStore((s) => s.teams);
   const workspaceNames = useMemo(() => Object.fromEntries((teams ?? []).map((t: any) => [`team:${t._id}`, String(t.name ?? 'Team')])), [teams]);
-  const opts = useMemo(() => ({ activeWorkspace, hidden, workspaceNames }), [activeWorkspace, hidden, workspaceNames]);
+  // The handicaps a mod publishes: the Rank sort orders by rank + handicap across workspaces (web lib/prioritySections).
+  const handicaps = usePriorityHandicaps();
+  const opts = useMemo(() => ({ activeWorkspace, hidden, workspaceNames, handicaps }), [activeWorkspace, hidden, workspaceNames, handicaps]);
   const days = useMemo(() => lastDays(LIST_DAYS, now), [now]);
   const ids = useMemo(() => linkedSessionIds(all), [all]);
   // Needs you exactly when the phone's own inbox files a session under Needs You.
@@ -179,6 +188,8 @@ function PrioritiesView({ leading, rows, history, now }: { leading: Leading; row
   const items = useMemo(() => sectionItems(sections, { headings: controls.showSectionHeadings, people: faces }), [sections, controls.showSectionHeadings, faces]);
   // The Completed timeline under the sections: every facet but status applies, and a status filter shows it only with Completed.
   const timeline = useMemo(() => completedTimeline(rows, filters, hidden, sectionKinds, now), [rows, filters, hidden, sectionKinds, now]);
+  // The Evaluating section, between the sections and the timeline: every facet but status applies, as to the timeline.
+  const evaluating = useMemo(() => evaluatingRows(rows, filters, hidden, sectionKinds), [rows, filters, hidden, sectionKinds]);
   const folds = usePriorityFolds(view.collapsed, useCallback((collapsed: string[]) => setView({ collapsed }), [setView]), items);
   const shown = useMemo(() => visibleItems(items, folds.folded), [items, folds.folded]);
   const activeCounts = useMemo(() => activeUnder(items), [items]);
@@ -192,9 +203,9 @@ function PrioritiesView({ leading, rows, history, now }: { leading: Leading; row
   const byId = useMemo(() => new Map(models.map((m) => [m.row.short_id, m])), [models]);
   // The owner's active priorities per workspace, in order: where a move, a merge or a session can go.
   const ownOf = useCallback<OwnOf>((row) => effectivePriorityOrder(rows.filter((r) => r.mine && r.workspace === row.workspace && r.status === 'active')), [rows]);
-  const block = (r: PriorityRow, face: boolean) => {
+  const block = (r: PriorityRow, face: boolean, mark = false) => {
     const m = byId.get(r.short_id);
-    return m ? <PriorityBlock key={r.short_id} model={m} now={now} own={ownOf} compact={view.compact} face={face} /> : null;
+    return m ? <PriorityBlock key={r.short_id} model={m} now={now} own={ownOf} compact={view.compact} face={face} mark={mark} /> : null;
   };
   const toggleFold = (key: string) => setOpenFolds((s) => {
     const next = new Set(s);
@@ -250,10 +261,10 @@ function PrioritiesView({ leading, rows, history, now }: { leading: Leading; row
         <HelpingOn items={helping} />
         {allHidden ? (
           <EmptyList icon="eye-off" title="Every workspace is hidden" action="Show all" onAction={() => filtering.set({ hidden: [] })} testID="priorities-all-hidden">{hiddenLine}</EmptyList>
-        ) : !items.some((i) => i.kind !== 'heading') && !view.showCompleted && timeline.count > 0 ? (
+        ) : !items.some((i) => i.kind !== 'heading') && !evaluating.length && !view.showCompleted && timeline.count > 0 ? (
           // Only completed priorities match, and View options hides them: the way back is that option, not the filters.
-          <EmptyList icon="eye-off" title="Completed priorities are hidden" action="Show completed" onAction={() => setView({ show_completed: true })} testID="priorities-completed-hidden" />
-        ) : !items.some((i) => i.kind !== 'heading') && timeline.count === 0 ? (
+          <EmptyList icon="eye-off" title="History is hidden" action="Show history" onAction={() => setView({ show_completed: true })} testID="priorities-completed-hidden" />
+        ) : !items.some((i) => i.kind !== 'heading') && !evaluating.length && timeline.count === 0 ? (
           <EmptyList icon="search" title="No priorities match" action="Clear filters" onAction={clearAll} testID="priorities-no-match">{hiddenLine}</EmptyList>
         ) : (
           <>
@@ -266,6 +277,8 @@ function PrioritiesView({ leading, rows, history, now }: { leading: Leading; row
                 </TouchableOpacity>
               </RNView>
             )}
+            {/* Under no workspace heading, so each row names its workspace when several show. */}
+            <EvaluatingSection rows={evaluating} block={(r) => block(r, faces, controls.showSectionHeadings)} />
             {view.showCompleted && (
               <CompletedTimeline
                 timeline={timeline}
@@ -319,7 +332,7 @@ function EmptyList({ icon, title, action, onAction, testID, children }: { icon: 
 }
 
 /** Memoized: typing in the search field re-renders the list with every block's props unchanged. */
-const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, face }: {
+const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, face, mark }: {
   model: PriorityModel;
   now: number;
   own: OwnOf;
@@ -327,6 +340,8 @@ const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, fa
   compact: boolean;
   /** The owner's face after the rank (Workspace grouping). */
   face: boolean;
+  /** Its workspace's mark before its ⋯: a row under no workspace heading while several show (the Evaluating section). */
+  mark?: boolean;
 }) {
   const router = useRouter();
   const { row } = model;
@@ -334,6 +349,8 @@ const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, fa
   const badge = rowBadge(row, now);
   const past = badge != null;
   const pending = row.correction_pending;
+  // The ranks its workspace moves down this hour, which a mod publishes: "+3" beside the rank, as web's list shows it.
+  const handicap = usePriorityHandicap(row.workspace);
   const openPriority = () => router.push(`/priority/${row.short_id}` as never);
   // On its owner's row of a priority its session runs, the title opens that session; its ⋯'s Open page, the priority's screen.
   const titleRoute = priorityTitleRoute(model);
@@ -354,9 +371,13 @@ const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, fa
         </RNView>
         {face && <RNView style={styles.face}><OwnerFace row={row} /></RNView>}
         <RNView style={styles.headTitle}>
+          {row.status === 'active' && row.rank != null && !!handicap && (
+            <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.handicap} testID={`priorities-handicap-${row.short_id}`}>{handicapText(handicap)}</RNText>
+          )}
           <TouchableOpacity style={styles.titlePress} onPress={() => router.push(titleRoute as never)} accessibilityRole="link" testID={`priorities-open-${row.short_id}`}>
             <RNText style={[styles.title, past && styles.pastTitle]} numberOfLines={compact ? 1 : undefined}>{row.title}</RNText>
           </TouchableOpacity>
+          {mark && <RNView style={styles.mark} testID={`priorities-workspace-${row.short_id}`}><WorkspaceMark workspace={row.workspace} size={12} /></RNView>}
           <More label={`More for ${row.title}`} onPress={menu} testID={`priorities-menu-${row.short_id}`} />
         </RNView>
       </RNView>
@@ -395,11 +416,14 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   rankColumn: { width: 18, alignItems: 'center' },
   rankDisc: { marginTop: 13, marginHorizontal: -4, minWidth: 18, height: 18, paddingHorizontal: 3, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: mixColor(Theme.cyan, 70, Theme.text) },
   rankDigits: { fontSize: 11, lineHeight: 13, fontWeight: '600', color: Theme.bg, fontVariant: ['tabular-nums'] },
+  // On the title's first line (its 12 of padding and 20 of line), before it.
+  handicap: { marginTop: 15, marginRight: 4, fontSize: 11, lineHeight: 14, color: Theme.textDim, fontVariant: ['tabular-nums'] },
   face: { width: 28, height: 44, alignItems: 'center', justifyContent: 'center' },
   // The ⋯ sits right after the title, however long it runs.
   headTitle: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start' },
   titlePress: { flexShrink: 1, minHeight: 44, justifyContent: 'center', paddingVertical: 12 },
   title: { fontSize: 15, fontWeight: '700', color: Theme.text, lineHeight: 20 },
+  mark: { height: 44, marginLeft: 6, justifyContent: 'center' },
   pastTitle: { color: Theme.textMuted },
   badges: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingLeft: 26, marginTop: -6 },
   // The items start at the titles' edge (the rank column, 18, and its gap, 8).

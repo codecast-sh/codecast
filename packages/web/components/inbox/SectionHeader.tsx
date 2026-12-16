@@ -2,6 +2,7 @@ import type { CSSProperties, ReactNode } from "react";
 import type { WorkState } from "@codecast/shared/contracts";
 import { ORG_STATE_META } from "../org/orgMeta";
 import { useIsModernStyle } from "../../hooks/useVisualStyle";
+import { useT } from "../../hooks/useI18n";
 import { ModernSectionHeader } from "./ModernSectionHeader";
 
 // The states a group header tallies: the two a person acts on or watches.
@@ -12,6 +13,12 @@ const HEADER_STATES: WorkState[] = ["needs_input", "working"];
 // tint the divider rule with currentColor; children set their own. It sticks
 // to the top of the list while its section scrolls under it, so the reader
 // always knows which section they are in; every style must keep it opaque.
+//
+// `label` is shown as it is given. It is often a name a person typed (a
+// project, a device, a role), so it never goes through t(): a name that read
+// like a sentence would be translated, and a `{word}` in it would render
+// empty. A fixed heading (Needs You, Stashed) is translated where it is
+// written, before it is passed in.
 export function SectionHeader({
   label,
   count,
@@ -60,6 +67,7 @@ export function SectionHeader({
   hideCount?: boolean;
 }) {
   // Modern draws one quiet header for every section (ModernSectionHeader).
+  const t = useT();
   const modern = useIsModernStyle();
   if (modern && !inRow) {
     return <ModernSectionHeader label={label} count={count} color={color} sectionKey={sectionKey} collapsed={collapsed} monoLabel={monoLabel} landedColor={landedColor} onToggle={onToggle} action={action} icon={icon} states={states} facts={facts} nameLabel={nameLabel} hideCount={hideCount} />;
@@ -97,7 +105,7 @@ export function SectionHeader({
       {states && (
         <span className="ml-auto flex items-center gap-2 shrink-0 font-mono text-meta tabular-nums">
           {HEADER_STATES.map((k) => (states[k] ?? 0) > 0 && (
-            <span key={k} title={`${states[k]} ${ORG_STATE_META[k].label}`} className="flex items-center gap-1" style={{ color: ORG_STATE_META[k].color }}>
+            <span key={k} title={`${states[k]} ${t(ORG_STATE_META[k].label)}`} className="flex items-center gap-1" style={{ color: ORG_STATE_META[k].color }}>
               <span aria-hidden className="w-1.5 h-1.5 rounded-full" style={{ background: ORG_STATE_META[k].color }} />
               {states[k]}
             </span>

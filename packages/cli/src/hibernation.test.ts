@@ -297,6 +297,44 @@ describe("agentForeignDescendants", () => {
   test("an absent agent yields nothing to judge", () => {
     expect(agentForeignDescendants([shell, gmail], AGENT)).toEqual([]);
   });
+
+  describe("Claude Code's git fsmonitor daemon", () => {
+    // The shape `ps -o pid,ppid,pgid,command` showed under live agents on
+    // 2026-12-15 (173 of 214 on one Mac): a stdin-watcher shell leading its
+    // own group, the daemon, and the shell's forked stopper subshell.
+    const gitArgv = "/opt/homebrew/bin/git -c protocol.ext.allow=never -c core.alternateRefsCommand=f() { git --git-dir=\"$1\" for-each-ref --format='%(objectname)'; }; f -c submodule.recurse=false -c gc.auto=0 -c maintenance.auto=false --literal-pathspecs -c core.hooksPath=/dev/null -c core.fsmonitor= -c core.askPass= -c core.quotePath=false -c core.safecrlf=false fsmonitor--daemon run";
+    const wrapperCmd = `/bin/sh -c exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper sh ${gitArgv}`;
+    const wrapper = row(22865, AGENT, 22865, wrapperCmd);
+    const daemon = row(22868, 22865, 22865, gitArgv);
+    const stopper = row(22869, 22865, 22865, wrapperCmd);
+
+    test("is the agent's own: an agent with only it may park", () => {
+      expect(agentForeignDescendants([shell, agent, imessage, wrapper, daemon, stopper], AGENT)).toEqual([]);
+    });
+
+    test("does not hide real work beside it: a background bun test still blocks", () => {
+      const bunBash = row(1200, AGENT, 1200, "/bin/zsh -c source snapshot.sh && eval 'bun test ./src/ &'");
+      const bunTest = row(1201, 1200, 1200, "bun test ./src/");
+      expect(agentForeignDescendants([agent, wrapper, daemon, stopper, bunBash, bunTest], AGENT)).toEqual([bunBash, bunTest]);
+    });
+
+    test("anything else inside its group keeps the whole group foreign", () => {
+      const extra = row(22870, 22865, 22865, "node server.js");
+      expect(agentForeignDescendants([agent, wrapper, daemon, stopper, extra], AGENT)).toEqual([wrapper, daemon, stopper, extra]);
+      const underDaemon = row(22871, 22868, 22865, "sleep 999");
+      expect(agentForeignDescendants([agent, wrapper, daemon, underDaemon], AGENT)).toHaveLength(3);
+    });
+
+    test("is recognized by shape, not by being git", () => {
+      // The same wrapper started by a Bash tool shell is not the agent's child.
+      const viaBash = row(22865, 1154, 22865, wrapperCmd);
+      expect(agentForeignDescendants([agent, bash, viaBash, { ...daemon }], AGENT)).toHaveLength(3);
+      // A git daemon of another kind, or a bare fsmonitor without the wrapper.
+      const otherCmd = wrapperCmd.replace("fsmonitor--daemon run", "gc --auto");
+      expect(agentForeignDescendants([agent, row(22865, AGENT, 22865, otherCmd), row(22868, 22865, 22865, gitArgv.replace("fsmonitor--daemon run", "gc --auto"))], AGENT)).toHaveLength(2);
+      expect(agentForeignDescendants([agent, row(22868, AGENT, 22868, gitArgv)], AGENT)).toHaveLength(1);
+    });
+  });
 });
 
 describe("what the park kills", () => {

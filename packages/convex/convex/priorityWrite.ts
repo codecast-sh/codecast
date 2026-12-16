@@ -2,19 +2,20 @@
 // mutations: each marks its field set by the person, so the pass never
 // overrides it. No Convex functions here.
 
-import { heldSetBy, lastPriorityKey, placePriority } from "@codecast/shared/contracts/priorities";
+import { heldSetBy, isOpenPriority, lastPriorityKey, placePriority } from "@codecast/shared/contracts/priorities";
 import { readerFor } from "./lib/priorityAccess";
 import { moveCorrections } from "./priorityPassRun";
 import { moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
 import { activeGroup, positionsOf } from "./lib/priorityGroup";
 import { passActivity, passOn } from "./lib/priorityPassSchedule";
-import { addRefs, criticalPathOf, linkWork, refsOf, settleStatus, unlinkWork, workRef } from "./lib/priorityLinks";
+import { addRefs, linkWork, pathsOf, refsOf, settleStatus, unlinkWork, workRef } from "./lib/priorityLinks";
 import type { PriorDone, PriorityCorrection, PriorityRow } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
 import { type Ctx, OWN_SCAN_READ, type Priority, type Result, correctionOut, echo, owned } from "./priorityRead";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { appendCallItems } from "./lib/priorityCallItems";
 import { cancelNextLooks, mergeSessions, wakeOnRestore } from "./prioritySessions";
+import { followPriorityRename } from "./lib/prioritySessionTitle";
 import { prioritySessionsOn } from "./lib/prioritySessionGate";
 import { internal } from "./_generated/api";
 
@@ -65,11 +66,12 @@ export async function doRetitle(ctx: Ctx, viewer: Id<"users">, shortId: string, 
   const title = raw.trim();
   if (!title || title.length > MAX_TITLE) return { error: `a priority title is 1 to ${MAX_TITLE} characters` };
   if (title !== p.title || p.title_set_by !== "person") await ctx.db.patch(p._id, { title, title_set_by: "person", updated_at: Date.now() });
+  await followPriorityRename(ctx as any, p, p.title, title);
   return echo(ctx, viewer, p._id);
 }
 
-/** Leaving the ranking ends both places, the person's and the pass's. */
-const UNRANKED = { person_pos: undefined, ai_rank: undefined };
+/** Leaving the ranking ends both places, the person's and the pass's; it ends evaluating too, and with it the next check. */
+const UNRANKED = { person_pos: undefined, ai_rank: undefined, check_at: undefined };
 
 /**
  * Stash (set aside) leaves the ranking. Restore brings a stashed, quiet,
@@ -87,8 +89,8 @@ export async function doSetAside(ctx: Ctx, viewer: Id<"users">, shortId: string,
     await cancelNextLooks(ctx, p);
     return echo(ctx, viewer, p._id);
   }
-  if (p.status === "active") {
-    if (p.snoozed_until == null) return { error: `${p.short_id} is already active` };
+  if (isOpenPriority(p)) {
+    if (p.snoozed_until == null) return { error: `${p.short_id} is already ${p.status}` };
     await ctx.db.patch(p._id, { snoozed_until: undefined, updated_at: now });
     // A snooze that already ran out woke it then.
     if (p.snoozed_until > now) await wakeOnRestore(ctx, p._id, "woke from its snooze");
@@ -102,14 +104,14 @@ export async function doSetAside(ctx: Ctx, viewer: Id<"users">, shortId: string,
     await wakeOnRestore(ctx, p._id, "restored");
     return echo(ctx, viewer, p._id);
   }
-  // A done one back is the person's reopening: its path as it stands now is the baseline, and only work linked after
-  // it, once finished (shared pathStatus), makes it done again. A set-aside one back is resumed: the path's again,
+  // A done one back is the person's reopening: its work path as it stands now is the baseline, and only work that
+  // finishes after it, once its work stops again (shared pathStatus), makes it done again. A set-aside one back is resumed: the path's again,
   // so its tasks finish it, settled at once (they may have while it was set aside).
   const reopen = p.status === "done";
-  const path = reopen ? await criticalPathOf(ctx, p) : null;
+  const path = reopen ? (await pathsOf(ctx, p, now)).work : null;
   await ctx.db.patch(p._id, {
     status: "active", done_at: undefined, abandoned: undefined, archived: undefined, snoozed_until: undefined,
-    ...(path ? { status_set_by: "person" as const, critical_done: path.done, critical_total: path.total, reopened_total: path.total } : { status_set_by: undefined, reopened_total: undefined }),
+    ...(path ? { status_set_by: "person" as const, finished: path.finished, in_flight: path.in_flight, reopened_total: path.finished } : { status_set_by: undefined, reopened_total: undefined }),
     // A restore is the person's touch: the quiet clock starts again, so the next pass does not quiet it at once.
     last_active_at: Math.max(p.last_active_at, now),
     person_pos: undefined, ai_rank: lastPriorityKey(await activeGroup(ctx, viewer, p.workspace)), updated_at: now,
@@ -136,6 +138,23 @@ export async function doPriorityDone(ctx: Ctx, viewer: Id<"users">, shortId: str
       abandoned: abandon || undefined, snoozed_until: undefined, ...UNRANKED, updated_at: now,
     });
   }
+  return echo(ctx, viewer, p._id);
+}
+
+/**
+ * Its session sets when it next checks an evaluating priority's done condition
+ * (`cast priorities check <id> --at <when>`): `check_at` holds the time, and
+ * the check's wake is scheduled then (prioritySessions wakeForCheck). Setting
+ * it again replaces the time, which turns an earlier scheduled wake into a
+ * no-op, as leaving evaluating (done, back to active) does.
+ */
+export async function doCheck(ctx: Ctx & { scheduler: any }, viewer: Id<"users">, shortId: string, at: number): Promise<Result<PriorityRow>> {
+  const p = await owned(ctx, viewer, shortId);
+  if ("error" in p) return p;
+  if (p.status !== "evaluating") return { error: `${p.short_id} is ${p.status.replace("_", " ")}; only an evaluating priority has a check to set` };
+  if (!Number.isFinite(at) || at <= Date.now()) return { error: "a check is set for a time in the future" };
+  await ctx.db.patch(p._id, { check_at: at, updated_at: Date.now() });
+  await ctx.scheduler.runAt(at, internal.prioritySessions.wakeForCheck, { priority_id: p._id, check_at: at });
   return echo(ctx, viewer, p._id);
 }
 

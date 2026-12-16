@@ -201,3 +201,36 @@ describe("the Ask first switch", () => {
     unmount();
   });
 });
+
+describe("a run card in the conversation", () => {
+  // Run takes no Touch ID, so the agent-tab hold in useDecisionAnswer is all
+  // that keeps a cast-browser tab from running a command in the person's name.
+  test("in an agent's tab Yes is disabled and neither a click nor Y answers; Not now still does; a person's tab answers Yes in one press", async () => {
+    const { useInboxStore } = await import("../store/inboxStore");
+    const { PermissionAskCard } = await import("../components/conversation/PermissionAsk");
+    const answers: any[] = [];
+    const id = "sd-run-1";
+    const row = { _id: id, conversation_id: "c-1", question: "List tasks?", options: RUN_OPTIONS, run: { argv: ["task", "ls"], state: "waiting" } };
+    useInboxStore.setState({ sessionDecisions: { [id]: row }, answerDecision: async (_: string, a: any) => { answers.push(a); } } as any);
+    const item = { key: id, source: "decide", conversationId: "c-1", decisionId: id, question: "List tasks?", options: RUN_OPTIONS } as any;
+    const client = { action: async () => ({}), watchQuery: () => ({ onUpdate: () => () => {}, localQueryResult: () => undefined }) };
+    stamp();
+    let m = await mount(<ConvexProvider client={client as any}><PermissionAskCard item={item} /></ConvexProvider>);
+    const yes = () => m.container.querySelector(`[data-option="0"]`) as HTMLButtonElement;
+    expect(yes().disabled).toBe(true);
+    expect(yes().title).toBe(PERSON_ONLY.approve);
+    await act(() => { yes().click(); });
+    await act(() => { window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "y" })); });
+    expect(answers).toEqual([]);
+    await act(() => { (m.container.querySelector(`[data-option="1"]`) as HTMLButtonElement).click(); });
+    expect(answers.map((a) => a.index)).toEqual([1]);
+    await m.unmount();
+    sessionStorage.clear();
+    answers.length = 0;
+    m = await mount(<ConvexProvider client={client as any}><PermissionAskCard item={item} /></ConvexProvider>);
+    expect(yes().disabled).toBe(false);
+    await act(() => { yes().click(); });
+    expect(answers.map((a) => a.index)).toEqual([0]);
+    await m.unmount();
+  }, 60_000);
+});

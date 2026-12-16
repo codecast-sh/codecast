@@ -18,7 +18,6 @@ import { CodeExpanded, CodeLabel, CodeMeta } from "../components/threads/kinds/C
 import { TaskExpanded, TaskLabel, TaskMeta } from "../components/threads/kinds/TaskKind";
 import { SessionExpanded, SessionLabel } from "../components/threads/kinds/SessionKind";
 import { PageExpanded, PageLabel } from "../components/threads/kinds/PageKind";
-import { QuestionExpanded, QuestionLabel } from "../components/threads/kinds/QuestionKind";
 import { DecisionThreadExpanded, DecisionThreadLabel } from "../components/threads/kinds/DecisionThreadKind";
 
 // The Threads page's kind registry: one spec per card kind, each saying how a
@@ -74,10 +73,7 @@ export const THREAD_KIND_SPECS: Record<ThreadCardKind, ThreadKindSpec> = {
   task: { ...THREAD_KIND_META.task, Label: TaskLabel, Meta: TaskMeta, Expanded: TaskExpanded, markRead: markServerRead },
   session: { ...THREAD_KIND_META.session, Label: SessionLabel, Expanded: SessionExpanded, markRead: markSessionSeen },
   page: { ...THREAD_KIND_META.page, Label: PageLabel, Expanded: PageExpanded, markRead: markServerRead },
-  // A question's status IS its read mark: answering or dismissing resolves the
-  // row, so there is nothing separate to mark.
   decision: { ...THREAD_KIND_META.decision, Label: DecisionThreadLabel, Expanded: DecisionThreadExpanded, markRead: markServerRead },
-  question: { ...THREAD_KIND_META.question, Label: QuestionLabel, Expanded: QuestionExpanded, markRead: () => {} },
 };
 
 /** Mark every unread card of a view read. Server kinds go through the one
@@ -97,12 +93,7 @@ export function markViewRead(
     for (const c of cards) if (c.unread > 0 && (c.kind === "dm" || c.kind === "chat")) THREAD_KIND_SPECS[c.kind].markRead(c);
     return;
   }
-  // Questions have no separate read mark (their status is the mark); a
-  // decision's thread is marked card by card. Session cards never join a sweep.
-  if (chip === "question") {
-    for (const c of cards) if (c.unread > 0 && c.kind === "decision") THREAD_KIND_SPECS.decision.markRead(c);
-    return;
-  }
+  // Session cards never join a sweep.
   if (chip === "all") {
     // "all" is an explicit sentinel on the wire: a one-argument call is the
     // legacy chat-only sweep, and absence must not widen it.
@@ -111,4 +102,7 @@ export function markViewRead(
     return;
   }
   if (SWEEPABLE_CHIPS.has(chip)) st.markAllThreadsRead(teamId, chip);
+  // Decision threads file under Comments, but the server's comment sweep
+  // covers only the comment kind: mark the ones on screen one by one.
+  if (chip === "comment") for (const c of cards) if (c.unread > 0 && c.kind === "decision") THREAD_KIND_SPECS.decision.markRead(c);
 }

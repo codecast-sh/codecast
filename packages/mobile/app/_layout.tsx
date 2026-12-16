@@ -1,6 +1,7 @@
 import '@/lib/polyfills';
 import { ComposeHost } from '@/components/session/NewSessionSheet';
 import { useShareInbox } from '@/lib/shareInbox';
+import { usePhoneHandoff } from '@/lib/phoneHandoff';
 import { UndoBarHost } from '@/components/UndoBar';
 import { PopupHost } from '@/components/PopupHost';
 import { SelectTextHost } from '@/components/SelectTextSheet';
@@ -26,6 +27,7 @@ import { Mono, markLateFacesLoaded, uiFace, useFacesVersion, useLateFacesLoaded 
 import { resolveMobileLook } from '@/lib/mobileLook';
 import { ensureModernFaces } from '@/lib/modernFaces';
 import { followServerUiKey, useInboxStore } from '@codecast/web/store/inboxStore';
+import { normalizeLocale, setActiveLocale } from '@codecast/shared/i18n';
 import { convex } from '@/lib/convex';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { bindCloseAdviceCall } from '@codecast/web/lib/closeAdviceBar';
@@ -52,6 +54,8 @@ import { setTaskErrorReporter } from '@codecast/web/lib/taskActions';
 import { StoreSyncBridge } from '@/components/StoreSyncBridge';
 import { useServerBootRecovery, useServerHealth, useServerLinkWhileSignedIn } from '@/lib/serverSwitch';
 import { appAlert } from '@/lib/popups';
+import { getCallSnapshot, subscribeCall } from '@/lib/calls/callManager';
+import { callIsLive, createOtaApplier } from '@/lib/otaApply';
 
 // A task write the server refuses (createTaskAndAdopt drops its stub) says so,
 // as web's toast does.
@@ -181,9 +185,18 @@ function RootLayout() {
     // that yanks the user out of whatever they're typing/scrolling, and an eager
     // unconditional reload maximizes blast radius if an update is bad (see the
     // OTA dep-skew brick-on-launch history). Instead apply the fetched update the
-    // next time the app goes to the background, the standard expo-updates pattern.
-    let updatePending = false;
+    // next time the app goes to the background, and never during a live call
+    // (lib/otaApply).
     let cancelled = false;
+    const ota = createOtaApplier({
+      reload: () => {
+        Promise.resolve()
+          .then(() => (require('expo-updates') as typeof import('expo-updates')).reloadAsync())
+          .catch(() => {});
+      },
+      appState: () => AppState.currentState,
+      inCall: () => callIsLive(getCallSnapshot().phase),
+    });
 
     async function checkForUpdates() {
       if (__DEV__) return;
@@ -195,25 +208,20 @@ function RootLayout() {
         const update = await Updates.checkForUpdateAsync();
         if (cancelled || !update.isAvailable) return;
         await Updates.fetchUpdateAsync();
-        if (!cancelled) updatePending = true;
+        if (!cancelled) ota.updateReady();
       } catch (e) {
         console.log('OTA update check failed:', e);
       }
     }
 
-    const sub = AppState.addEventListener('change', (state) => {
-      if (updatePending && (state === 'background' || state === 'inactive')) {
-        updatePending = false;
-        Promise.resolve()
-          .then(() => (require('expo-updates') as typeof import('expo-updates')).reloadAsync())
-          .catch(() => {});
-      }
-    });
+    const sub = AppState.addEventListener('change', (state) => ota.appStateChanged(state));
+    const unsubCall = subscribeCall(() => ota.callChanged());
 
     checkForUpdates();
     return () => {
       cancelled = true;
       sub.remove();
+      unsubCall();
     };
   }, [loaded]);
 
@@ -305,6 +313,8 @@ function RootLayoutNav() {
   useServerBootRecovery();
   const scheme = useActiveScheme();
   const look = useActiveLook();
+  const locale = useInboxStore((s) => normalizeLocale(s.clientState?.ui?.locale));
+  useEffect(() => { setActiveLocale(locale); }, [locale]);
   const lateFaces = useLateFacesLoaded();
   const faces = useFacesVersion();
   const navTheme = useMemo(() => solarizedNavTheme(scheme, look, lateFaces), [scheme, look, lateFaces, faces]);
@@ -376,9 +386,8 @@ function RootLayoutNav() {
                       name="call"
                       options={{ presentation: 'fullScreenModal', headerShown: false, animation: 'slide_from_bottom' }}
                     />
-                    {/* The call's board, over the call screen (components/calls/CallBoardButton). */}
+                    {/* The call's board, over the call screen (opened from its "more" sheet). */}
                     <Stack.Screen name="call-board" options={{ presentation: 'fullScreenModal', headerShown: false }} />
-                    <Stack.Screen name="call-thread" options={{ presentation: 'fullScreenModal', headerShown: false }} />
                   </Stack>
                   <ComposeHost />
                   <UndoBarHost />
@@ -435,6 +444,7 @@ function RealAuthGate({ children }: { children: React.ReactNode }) {
   usePushNotifications();
   useLiveActivity();
   useShareInbox(isAuthenticated);
+  usePhoneHandoff(isAuthenticated);
   useServerHealth(isAuthenticated);
   useServerLinkWhileSignedIn(isAuthenticated, isLoading, signOut);
 

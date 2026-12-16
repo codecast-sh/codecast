@@ -11,7 +11,7 @@
  * The caller's error includes the failing phase + command for triage.
  */
 
-import { spawn } from "../proc.js";
+import { childDone, spawn } from "../proc.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { WorkspaceManifest } from "./types.js";
@@ -32,6 +32,8 @@ export interface RunSetupOptions {
    * Skip specific phases (e.g., to re-run only generate+migrate during heal).
    */
   skipPhases?: SetupPhase[];
+  /** Told each command as it starts, with the log its output goes to (AcquireOptions.onStep). */
+  onStep?: (step: string) => void;
   /** Override the log directory. Default `${worktreePath}/.codecast/logs`. */
   logDir?: string;
 }
@@ -92,6 +94,7 @@ export async function runSetup(
       }
       for (const command of commands) {
         logStream.write(`--- ${phase}: ${command} ---\n`);
+        opts.onStep?.(`running setup ${phase} \`${command}\` (its output: ${logPath})`);
         const start = Date.now();
         const { exitCode } = await execCommand(command, worktreePath, env, [
           logStream,
@@ -151,7 +154,6 @@ function execCommand(
     };
     child.stdout?.on("data", writeAll);
     child.stderr?.on("data", writeAll);
-    child.on("error", reject);
-    child.on("close", (code) => resolve({ exitCode: code }));
+    childDone(child).then((exitCode) => resolve({ exitCode }), reject);
   });
 }

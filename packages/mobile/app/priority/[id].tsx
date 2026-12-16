@@ -10,7 +10,8 @@
 // screen. The header's line, beside "‹ Priorities",
 // carries the owner's New session and the priority's ⋯ (Rename, the verbs for
 // where it stands, New session, Copy pri-N, Copy link, Share…); a sleeping one
-// says when it wakes under its title. Store-fed: priorities.show feeds priorityDetails (web
+// says when it wakes under its title, an evaluating one when its session next
+// checks its goal ("Evaluating · check in 2d"). Store-fed: priorities.show feeds priorityDetails (web
 // hooks/usePriorityDetail), which holds the full items where the list row's
 // are partial; the workspace list's row paints until the detail lands, and
 // the store's task rows are laid over it (web lib/priorityDetail). The model
@@ -29,13 +30,13 @@ import { useWorkspaceCollection } from '@codecast/web/hooks/useWorkspaceCollecti
 import { usePriorityModel } from '@codecast/web/hooks/usePriorityModels';
 import { LIST_DAYS, finishedSessions, leftoverModel, lastDays, localDayKey } from '@codecast/web/lib/priorityList';
 import { prioritySig } from '@codecast/web/lib/priorities';
-import { rowBadge } from '@/lib/prioritiesList';
+import { evaluatingBadge, rowBadge } from '@/lib/prioritiesList';
 import { usePriorityDetail, useSyncPriorityDetail } from '@codecast/web/hooks/usePriorityDetail';
 import type { PriorityView } from '@codecast/web/lib/priorityDetail';
 import { ObjectHeader, ObjectMissing, SectionLabel, objectStyles } from '@/components/objects/ObjectParts';
-import { DayStrip, PendingMark, newSession, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';
+import { DayStrip, PendingMark, newSession, priorityMenuSheet, writes, type OwnOf } from '@/components/priorities/PriorityParts';
 import { ItemList } from '@/components/priorities/Items';
-import { GoalSection, OpenSessionButton } from '@/components/priorities/PriorityGoalLine';
+import { DiscussButton, GoalSection, OpenSessionButton } from '@/components/priorities/PriorityGoalLine';
 
 const api = _api as any;
 
@@ -70,6 +71,7 @@ export default function PriorityScreen() {
 }
 
 function PriorityBody({ row }: { row: PriorityView }) {
+  const Theme = useTheme();
   const now = useCoarseNow(30_000);
   const days = useMemo(() => lastDays(LIST_DAYS, now), [now]);
   const todayIndex = days.indexOf(localDayKey(now));
@@ -87,7 +89,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
   const own = useCallback<OwnOf>((r) => effectivePriorityOrder(listed.filter((x) => x.mine && x.workspace === r.workspace && x.status === 'active')), [listed]);
   const menu = priorityMenuSheet(row, own, undefined, finishedSessions(row.status === 'done' ? leftoverModel(model) : model)).items.filter((i) => i.label !== 'Copy link');
   const pending = row.correction_pending;
-  const badge = rowBadge(row, now);
+  const badge = rowBadge(row, now) ?? evaluatingBadge(row, now);
 
   return (
     <>
@@ -110,7 +112,13 @@ function PriorityBody({ row }: { row: PriorityView }) {
 
         {row.session_run ? <GoalSection goal={row.done_when} /> : null}
 
-        {model.session ? <RNView style={styles.openSession}><OpenSessionButton session={model.session} /></RNView> : null}
+        {model.session ? (
+          <RNView style={styles.openSession}>
+            <OpenSessionButton session={model.session} />
+            {/* The owner's alone, as on web: talk the goal over with the session that runs the priority. */}
+            {row.mine && row.session_run ? <DiscussButton session={model.session} goal={!!row.done_when?.trim()} /> : null}
+          </RNView>
+        ) : null}
 
         <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={Math.max(1, ...model.counts)} page />
 
@@ -123,11 +131,25 @@ function PriorityBody({ row }: { row: PriorityView }) {
             <SectionLabel>Corrections</SectionLabel>
             <RNView style={objectStyles.list}>
               {row.corrections.map((c) => (
-                <RNView key={c._id} style={styles.correction}>
-                  <RNText style={styles.correctionText}>{c.text}</RNText>
-                  <RNText style={styles.dim} numberOfLines={1}>
-                    {c.status === 'pending' ? 'Waits for the next pass' : 'Applied'} · {shortDate(c.created_at)}
-                  </RNText>
+                <RNView key={c._id} style={[styles.correction, styles.correctionRow]}>
+                  <RNView style={styles.correctionBody}>
+                    <RNText style={styles.correctionText}>{c.text}</RNText>
+                    <RNText style={styles.dim} numberOfLines={1}>
+                      {c.status === 'pending' ? 'Waits for the next pass' : 'Applied'} · {shortDate(c.created_at)}
+                    </RNText>
+                  </RNView>
+                  {/* The owner deletes one (web PriorityPage): later passes stop reading it. One still on its way deletes by its local id. */}
+                  {row.mine ? (
+                    <TouchableOpacity
+                      style={styles.correctionDelete}
+                      onPress={() => writes.deleteCorrection(c._id)}
+                      accessibilityRole="button"
+                      accessibilityLabel="Delete this correction"
+                      testID={`priority-correction-delete-${c._id}`}
+                    >
+                      <Feather name="x" size={16} color={Theme.textDim} />
+                    </TouchableOpacity>
+                  ) : null}
                 </RNView>
               ))}
             </RNView>
@@ -147,7 +169,10 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   badges: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: -6, marginBottom: Spacing.md },
   dim: { fontSize: 12, color: Theme.textMuted, fontVariant: ['tabular-nums'] },
   items: { marginTop: Spacing.md },
-  openSession: { marginBottom: Spacing.md },
+  openSession: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: Spacing.md },
+  correctionRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  correctionBody: { flex: 1, minWidth: 0, gap: 2 },
+  correctionDelete: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginRight: -Spacing.md + 4 },
   correction: { gap: 2, paddingHorizontal: Spacing.md, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Theme.bgHighlight },
   correctionText: { fontSize: 14.5, color: Theme.text, lineHeight: 20 },
 }));

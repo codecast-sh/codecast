@@ -50,6 +50,17 @@ export async function recordPRMergedActivity(
   return true;
 }
 
+/**
+ * A pull request that just left "open" (merged or closed): ask for the sessions committed to it to be judged
+ * (prSessionClear.ts). The close webhook does the same on its own; every other writer of the state calls this, so a
+ * session held on a pull request that ended without a webhook is still picked up. A run is harmless twice: its links
+ * carry a stamp.
+ */
+export async function scheduleClearOnPrEnd(ctx: any, prId: any, previousState: string | undefined, nextState: string | undefined): Promise<void> {
+  if (previousState !== "open" || !nextState || nextState === "open") return;
+  await ctx.scheduler.runAfter(0, (internal as any).prSessionClear.clearForClosedPr, { pr: prId });
+}
+
 /** The codecast user behind a GitHub login, when they are a member of the team. */
 export async function resolveActorUserIdForTeam(
   ctx: any,
@@ -182,6 +193,7 @@ export const syncPRFromGitHub = internalMutation({
         previousState,
         args.state,
       );
+      await scheduleClearOnPrEnd(ctx, existing._id, previousState, args.state);
       return { pr_id: existing._id, created: false };
     }
 
@@ -423,6 +435,7 @@ export const updatePRFiles = internalMutation({
     }
 
     await patchPullRequest(ctx, args.pr_id, updates);
+    await scheduleClearOnPrEnd(ctx, args.pr_id, pr.state, args.state);
     return args.pr_id;
   },
 });
@@ -455,6 +468,7 @@ export const updatePRState = internalMutation({
     });
 
     await recordPRMergedActivity(ctx, pr, previousState, args.state);
+    await scheduleClearOnPrEnd(ctx, pr._id, previousState, args.state);
 
     return pr._id;
   },

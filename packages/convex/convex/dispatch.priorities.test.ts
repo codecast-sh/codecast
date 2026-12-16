@@ -73,6 +73,13 @@ describe("priority controls ride dispatch", () => {
     expect([done.status, done.status_set_by]).toEqual(["done", "person"]);
   });
 
+  test("a pass sent the way the web sends it (the teammate whole, as the row paints them) makes the priority theirs", async () => {
+    const { t, ada, bea, p1 } = await world();
+    await dispatch(t, ada, "passPriority", ["pri-1", { id: String(bea), name: "Bea", image: null }]);
+    const passed = await t.run(async (ctx: any) => ctx.db.get(p1));
+    expect(String(passed.user_id)).toBe(String(bea));
+  });
+
   test("undoing a priority's done puts back what it replaced: it keeps its place", async () => {
     const { t, ada, p2 } = await world();
     // pri-2 placed first by the person, marked done, then undone: first again, its place kept.

@@ -13,9 +13,16 @@ import { spawnSync } from "./proc.js";
 
 export type Exec = (cmd: string, args: string[], cwd: string, env?: Record<string, string>) => { status: number; stdout: string; stderr: string };
 
+const EXEC_TIMEOUT_MS = 120_000;
+
 export const defaultExec: Exec = (cmd, args, cwd, env) => {
-  const r = spawnSync(cmd, args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: 120_000, ...(env ? { env: { ...process.env, ...env } } : {}) });
-  return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+  const r = spawnSync(cmd, args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: EXEC_TIMEOUT_MS, ...(env ? { env: { ...process.env, ...env } } : {}) });
+  // A command that never exited (the time limit's kill, the OOM killer, a spawn error) leaves no stderr of its own, and a
+  // caller quoting it said nothing: Land's "git rebase failed: " on a loaded host (ct-111813, ct-112218).
+  const ended = r.status != null ? "" : (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
+    ? `${cmd} ${args[0] ?? ""} was stopped at its ${EXEC_TIMEOUT_MS / 1000}s limit`
+    : r.signal ? `${cmd} ${args[0] ?? ""} was killed by ${r.signal}` : `${cmd} ${args[0] ?? ""} did not run: ${r.error?.message ?? "no exit status"}`;
+  return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: [r.stderr ?? "", ended].filter(Boolean).join("\n") };
 };
 
 export type MergeCheck = {

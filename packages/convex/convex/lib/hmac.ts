@@ -29,6 +29,25 @@ export async function verifyHmacHex(body: string, signature: string | null | und
   return timingSafeEqual(signature.trim().toLowerCase(), await hmacSha256Hex(secret, body));
 }
 
+export type GithubSignatureVerdict = "ok" | "no_secret" | "no_signature" | "bad_signature";
+
+/**
+ * The one GitHub webhook signature check (`X-Hub-Signature-256`, "sha256=" plus
+ * the hex HMAC of the raw body): the adapter and both GitHub routes call it, so
+ * they cannot disagree. Fails closed, and judges in this order: no secret, no
+ * signature, then the compare. Each caller words its own response.
+ */
+export async function verifyGithubSignature(
+  secret: string | null | undefined,
+  rawBody: string,
+  signature: string | null | undefined,
+): Promise<GithubSignatureVerdict> {
+  if (!secret) return "no_secret";
+  if (!signature) return "no_signature";
+  const expected = "sha256=" + (await hmacSha256Hex(secret, rawBody));
+  return timingSafeEqual(signature, expected) ? "ok" : "bad_signature";
+}
+
 // ── OAuth state ─────────────────────────────────────────────────────────────
 // An install or connect `state` names who the grant binds to, so it must be
 // tamper-proof: `<base64 json>.<hex hmac>` under the app's client secret, with

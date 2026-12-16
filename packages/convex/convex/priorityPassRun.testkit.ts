@@ -3,6 +3,7 @@
 // model is a stubbed fetch; synthetic data only.
 import { navPromptField } from "./userMessagesFilter";
 import { afterEach, beforeEach } from "bun:test";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
@@ -40,6 +41,25 @@ export type ModelStub = {
 /** Every world a test made: its scheduled passes are cancelled when the test ends, so none runs into the next test's model. */
 const worlds: Array<ReturnType<typeof convexTest>> = [];
 
+/**
+ * The world whose function made a model request. Bun runs a shard's files in one process, so a job another file's
+ * convex-test world scheduled can fire during this suite and reach the stubbed fetch; only requests made inside a
+ * world of this suite count as its prompts.
+ */
+const inWorld = new AsyncLocalStorage<object>();
+const WORLD_CALLS = ["run", "query", "mutation", "action", "fetch", "finishInProgressScheduledFunctions", "finishAllScheduledFunctions", "withIdentity"];
+function ownCalls<T extends object>(t: T, tag: object): T {
+  for (const name of WORLD_CALLS) {
+    const call = (t as any)[name];
+    if (typeof call !== "function") continue;
+    (t as any)[name] = (...args: unknown[]) => {
+      const out = inWorld.run(tag, () => call.apply(t, args));
+      return name === "withIdentity" ? ownCalls(out, tag) : out;
+    };
+  }
+  return t;
+}
+
 /** Stubs the model for every test of the suite that calls it (at its top level). */
 export function stubModel(): ModelStub {
   const m: ModelStub = { prompts: [], reply: () => "", status: 200, usage: { input_tokens: 1_000, output_tokens: 200 } };
@@ -54,6 +74,9 @@ export function stubModel(): ModelStub {
     globalThis.fetch = (async (_url: unknown, init: { body: string }) => {
       const body = JSON.parse(init.body);
       const prompt = body.messages[0].content as string;
+      // A request from outside this suite's worlds gets a neutral reply, never the test's: a test's reply may record
+      // the prompt it answers, and another file's job must not overwrite what the test read.
+      if (!inWorld.getStore()) return new Response(JSON.stringify({ content: [{ type: "text", text: "" }], usage: m.usage, stop_reason: "end_turn" }));
       m.prompts.push(prompt);
       if (m.status !== 200) return new Response(JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }), { status: m.status });
       return new Response(JSON.stringify({ content: [{ type: "text", text: m.reply(prompt) }], usage: m.usage, stop_reason: "end_turn" }));
@@ -89,7 +112,24 @@ export async function typedIn(ctx: any, conversation: Id<"conversations">): Prom
  */
 export async function world() {
   const t = convexTest(schema, allModules);
+  ownCalls(t, t);
   worlds.push(t);
+  // The pass settles each priority it touched in a job of its own (lib/priorityLinks settleLater): run those, as the backend would.
+  const settles = async () => {
+    await new Promise((started) => setTimeout(started, 0));
+    await t.finishInProgressScheduledFunctions();
+  };
+  const [mutation, action] = [t.mutation.bind(t), t.action.bind(t)];
+  (t as any).mutation = async (ref: any, args: any) => {
+    const out = await mutation(ref, args);
+    if (ref === pass.applyPlan) await settles();
+    return out;
+  };
+  (t as any).action = async (ref: any, args: any) => {
+    const out = await action(ref, args);
+    if (ref === pass.runPass || ref === pass.runNow) await settles();
+    return out;
+  };
   const now = Date.now();
   const ids = await t.run(async (ctx) => {
     const user = (name: string) => ctx.db.insert("users", { name } as any);
@@ -128,7 +168,8 @@ export async function world() {
   const priorities = () => t.run((ctx) => ctx.db.query("priorities").collect());
   const conversation = (id: Id<"conversations">) => t.run((ctx) => ctx.db.get(id));
   const typed = (conversation: Id<"conversations">) => t.run((ctx) => typedIn(ctx, conversation));
-  return { t, now, ...ids, team, send, pin, typed, runs, latestRun, priorities, conversation };
+  // applyPlan without running what it scheduled, for a test that watches the scheduled work itself.
+  return { t, now, ...ids, team, send, pin, typed, runs, latestRun, priorities, conversation, applyPlanOnly: (args: any) => mutation(pass.applyPlan, args) };
 }
 
 export const proposal = (over: Record<string, unknown> = {}) => ({

@@ -237,6 +237,20 @@ describe("workflow/validateWorkflow", () => {
     const errs = validateWorkflow(g);
     expect(errs.some(e => e.includes("ghost"))).toBe(true);
   });
+
+  test("a gate is asked through a presenting station: one with no asker=, or one naming no station, is refused", () => {
+    const g = (gate: string) => parseWorkflowSource(`digraph g {
+      start [shape=Mdiamond]
+      present [label="Present"]
+      decide [shape=hexagon, ${gate}]
+      exit [shape=Msquare]
+      start -> present -> decide
+      decide -> exit [label="[S] Ship"]
+    }`);
+    expect(validateWorkflow(g(`asker=present`))).toEqual([]);
+    expect(validateWorkflow(g(`prompt="Ship it?"`))).toEqual(["gate decide names no asker=: a gate is asked through a presenting station, the session that writes and posts its card"]);
+    expect(validateWorkflow(g(`asker=nobody`))).toEqual([`decide [asker="nobody"] names no station of this flow`]);
+  });
 });
 
 describe("workflow/parser resume=", () => {

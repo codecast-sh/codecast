@@ -1,10 +1,10 @@
 // The change-flow review of priority sessions (ct-110815): a killed session
-// keeps nothing armed beside its replacement, the spend cap holds new
-// sessions, the migration chain runs only during a migration, adopt refuses
+// keeps nothing armed beside its replacement, no spend cap holds a start, a
+// new session starts hidden, the migration chain runs only during a migration, adopt refuses
 // another priority's session. Synthetic data only.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api, internal } from "./_generated/api";
-import { killConversation } from "./conversations";
+import { killConversation, performSetThreadState } from "./conversations";
 import { deleteSessionAsOwner } from "./sessionDelete";
 import { insertPriorityNote } from "./lib/priorityNotes";
 import { sessionFieldsFor } from "./prioritySessions";
@@ -85,53 +85,49 @@ describe("a killed priority session", () => {
   });
 });
 
-/** Ada's priority sessions spent $120 today (UTC: she has no timezone), past the $20 cap. */
-const overCap = (w: W) => w.t.run((ctx: any) => ctx.db.insert("user_usage_daily", {
+/** Ada's priority sessions spent $120 today (UTC: she has no timezone): the old $20 cap's worth, six times over. */
+const spent = (w: W) => w.t.run((ctx: any) => ctx.db.insert("user_usage_daily", {
   user_id: w.ada, day_start: Math.floor(Date.now() / DAY) * DAY, token_hours: [], spend_hours: Array(24).fill(5), priority_spend_hours: Array(24).fill(5), updated_at: Date.now(),
 }));
-const clearCap = (w: W) => w.t.run(async (ctx: any) => { for (const r of await ctx.db.query("user_usage_daily").collect()) await ctx.db.delete(r._id); });
 
-describe("the spend cap holds new sessions", () => {
-  test("a note over the cap writes the note, starts no session, and schedules the start for the owner's next day, once", async () => {
+describe("no spend cap holds a session start", () => {
+  test("a note after any amount of spend starts the session at once", async () => {
     const w = await world();
-    await overCap(w);
+    await spent(w);
     const res = await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "still on", wake: true, source_kind: "settle" });
-    const dayEnd = Math.floor(Date.now() / DAY) * DAY + DAY;
-    expect(res.session).toEqual({ state: "held", until: dayEnd });
-    expect((await w.get(w.p1)).session_id).toBeUndefined();
-    expect(((await w.t.run((ctx: any) => ctx.db.query("priority_notes").collect())) as any[]).map((n) => n.text)).toEqual(["still on"]);
-    const [held] = await w.scheduled("spawnCapHeld");
-    expect(held.scheduledTime).toBe(dayEnd);
-    // A second note the same day schedules another start; the first to run starts the session and the other finds it running.
-    await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "and this", wake: false, source_kind: "settle" });
-    await clearCap(w);
-    expect(await w.t.mutation(ps.spawnCapHeld, held.args[0])).toBe("spawned");
-    const first = (await w.get(w.p1)).session_id;
-    expect(await w.t.mutation(ps.spawnCapHeld, held.args[0])).toBe("running");
-    expect(String((await w.get(w.p1)).session_id)).toBe(String(first));
+    expect(res.session.state).toBe("spawned");
+    expect((await w.get(w.p1)).session_id).toBeDefined();
+    expect(await w.scheduled("spawnCapHeld")).toEqual([]);
   });
 
-  test("the start comes back held while the cap still holds", async () => {
+  test("spawnCapHeld, a deploy alias for starts the old cap scheduled, just makes sure the session runs", async () => {
     const w = await world();
-    await overCap(w);
-    await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "still on", wake: false, source_kind: "settle" });
-    const [held] = await w.scheduled("spawnCapHeld");
-    expect(await w.t.mutation(ps.spawnCapHeld, held.args[0])).toBe("held");
-    expect((await w.get(w.p1)).session_id).toBeUndefined();
+    expect(await w.t.mutation(ps.spawnCapHeld, { priority_id: w.p1 })).toBe("spawned");
+    expect(await w.t.mutation(ps.spawnCapHeld, { priority_id: w.p1 })).toBe("running");
+  });
+});
+
+describe("a priority session starts hidden", () => {
+  /** Whether Ada's inbox hides `conv`: its own stash, or her triage row on a team-owned session. */
+  const hidden = (w: W, conv: any): Promise<boolean> => w.t.run(async (ctx: any) => {
+    const c = await ctx.db.get(conv);
+    const triage = await ctx.db.query("session_viewer_triage").withIndex("by_user_conversation", (q: any) => q.eq("user_id", w.ada).eq("conversation_id", conv)).first();
+    return !!((c.inbox_stashed_at && c.inbox_stash_hidden) || (triage?.inbox_stashed_at && triage?.inbox_stash_hidden));
   });
 
-  test("a priority its owner creates by hand over the cap is held too: the cap is their own limit", async () => {
+  test("a spawned session is stashed hidden, stays so through a machine wake, and a blocked pin brings it back", async () => {
     const w = await world();
-    await overCap(w);
-    await w.t.mutation(pri.cliCreate, { api_token: ADA, title: "Launch the beta", workspace: "team", team_id: w.acme });
-    const p: any = await w.t.run((ctx: any) => ctx.db.query("priorities").filter((q: any) => q.eq(q.field("title"), "Launch the beta")).first());
-    expect(p.session_id).toBeUndefined();
-    const held = await w.scheduled("spawnCapHeld");
-    expect(held.map((j) => String(j.args[0].priority_id))).toEqual([String(p._id)]);
-    // Started at the next day with the brief it would have had.
-    await clearCap(w);
-    await w.t.mutation(ps.spawnCapHeld, held[0].args[0]);
-    expect(await w.briefOf((await w.get(p._id)).session_id)).toContain("Why it was started: Ada created it.");
+    await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "start", wake: true, source_kind: "settle" });
+    const s = (await w.get(w.p1)).session_id;
+    expect(await hidden(w, s)).toBe(true);
+    // A machine wake (a server note) leaves it hidden.
+    await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "the path moved", wake: true, source_kind: "settle" });
+    expect(await hidden(w, s)).toBe(true);
+    // A dormant pin leaves it hidden; a blocked one asks for Ada, and brings it back.
+    await w.t.run(async (ctx: any) => performSetThreadState(ctx, await ctx.db.get(s), "Waiting on the beta's week of use", "dormant"));
+    expect(await hidden(w, s)).toBe(true);
+    await w.t.run(async (ctx: any) => performSetThreadState(ctx, await ctx.db.get(s), "Which ten teams count?", "blocked"));
+    expect(await hidden(w, s)).toBe(false);
   });
 });
 
@@ -227,7 +223,7 @@ describe("show's unread notes", () => {
 });
 
 describe("a teammate's create --owner", () => {
-  test("starts the owner's session with the short first turn: the brief says a teammate created it, which the prompt reads as ask first", async () => {
+  test("starts the owner's session with the short first turn: the brief says a teammate created it, judged like any other", async () => {
     const w = await world();
     await w.t.run((ctx: any) => ctx.db.patch(w.ada, { github_username: "ada" }));
     const res: any = await w.t.run((ctx: any) => doCreate(ctx, w.bea, { workspace: w.ws, title: "Hire a designer", owner: "@ada" }));
@@ -235,7 +231,7 @@ describe("a teammate's create --owner", () => {
     const p: any = await w.t.run((ctx: any) => ctx.db.query("priorities").filter((q: any) => q.eq(q.field("title"), "Hire a designer")).first());
     const brief = await w.briefOf(p.session_id);
     expect(brief).toContain("Why it was started: Bea created it for them, so it is theirs to take on or set aside.");
-    expect(brief).toContain("**If someone or something other than Ada started it** (the origin line says who)");
+    expect(brief).toContain("one the listener started from a call, or a teammate filed, gets the same judgment");
   });
 
   test("the teammate's typed line stays out of the owner's brief", async () => {

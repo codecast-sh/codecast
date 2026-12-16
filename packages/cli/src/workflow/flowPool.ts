@@ -7,6 +7,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { defaultFlowOf, foldFlow, flowPathWords, retiredFlowLine, type PoolFlowSummary } from "@codecast/shared/contracts/flowPool";
+export { unretired } from "@codecast/shared/contracts/flowPool";
 import { graphExtends, parseWorkflowSource, stationFileRefs, validateWorkflow } from "./parser.js";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates.js";
 import { decideStart, safeStartFacts } from "./startFacts.js";
@@ -150,6 +151,16 @@ export function poolFlows(cwd: string, session?: string | null, published: Reado
     out.push({ ...describeFlow(row.slug, row.source, where, file, undefined, facts), by: row.mine ? null : row.by ?? null, runs_from: row.runs_from ?? null });
   }
   return out;
+}
+
+/** Each flow in a pool that composes one of `slugs` (runs it as a segment, or extends it), with the ones it composes;
+ *  flows named in `slugs` are left out, so a flow and the variant that extends it retire together. */
+export function composersOf(pool: ReadonlyArray<PoolFlow>, slugs: ReadonlyArray<string>): Array<{ slug: string; composes: string[] }> {
+  const named = new Set(slugs);
+  return pool
+    .filter((f) => !named.has(f.slug))
+    .map((f) => ({ slug: f.slug, composes: slugs.filter((s) => f.uses.includes(s) || f.extends === s) }))
+    .filter((c) => c.composes.length);
 }
 
 /**

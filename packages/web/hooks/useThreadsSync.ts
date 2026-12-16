@@ -28,7 +28,7 @@ import { isConvexId } from "../lib/entityLinks";
 import { commentsFromReviewOn } from "../lib/commentSource";
 import { ingestTaskDetail } from "./useSyncTasks";
 import { withPageCommentStubs } from "../store/pageCommentStubs";
-import { questionCards } from "../lib/threadCards";
+import { threadRowInWorkspace } from "../store/threadTypes";
 import { GLOBAL_THREAD_KEY, fileThreadKey, parseCommentThreadRootKey, webThreadKeyFromAnchor, type Comment } from "../lib/commentThread";
 import { useChatMembers, useChatRail, useMessageViews } from "./useChatSync";
 import { messagesSig, reactionsSig } from "../store/chatWakeSigs";
@@ -43,7 +43,7 @@ export const threadInboxSig = makeCollectionSig<ThreadInboxRow>(
   (e) =>
     `${e._id}|${e.kind}|${e.root_key}|${e.team_id ?? ""}|${e.channel_id ?? ""}` +
     `|${e.last_activity_at}|${e.last_read_at}|${e.unread}|${e.unread_capped ? 1 : 0}` +
-    `|${e.last_reply?._id ?? ""}|${e.last_reply?.preview ?? ""}`,
+    `|${e.last_reply?._id ?? ""}|${e.last_reply?.preview ?? ""}|${e.page_teams?.join(",") ?? ""}`,
 );
 
 /** The active workspace, as the server args want it: an explicit team id, or
@@ -67,17 +67,14 @@ function useThreadScope(): { teamId: string | undefined; args: { team_id?: strin
   );
 }
 
-/** A row belongs to the workspace on screen. Absence normalized on both sides:
- *  a personal row has no team_id and the personal workspace has no team.
- *  PAGE rows are the exception: a published page is personal property with no
- *  routing team, and its discussion follows the owner into every workspace
- *  (the server carries them into team-scoped reads the same way). */
-export function threadRowInWorkspace(row: { team_id?: string; kind?: string }, teamId: string | undefined): boolean {
-  if (row.kind === "page") return true;
-  return String(row.team_id ?? "") === String(teamId ?? "");
-}
-
 // ── The page feeder ─────────────────────────────────────────────────────────
+
+/** How long the page waits on its feed's first answer before showing it
+ *  timed out (useQueryNoThrow's breaker). Generous on purpose: a new
+ *  subscription waits behind the session's other updates, and on a busy
+ *  session a cold load answered 13–16 s in; the breaker is for a feed that
+ *  never answers, not a slow one. */
+const FEED_ANSWER_MS = 60_000;
 
 /** The newest page of the viewer's threads, live, plus backwards paging.
  *  Mounted by the Threads page only; the badge has its own feeder below.
@@ -96,7 +93,10 @@ export function useThreadsInboxSync(): {
   const { teamId, args } = useThreadScope();
   const syncTable = useInboxStore((s) => s.syncTable);
   const convex = useConvex();
-  const { data: result, error, retry } = useQueryNoThrow(api.threads.listMine, args);
+  // A slow backend can leave a new subscription unanswered for many seconds;
+  // past the deadline the page says so and offers Try again, never a
+  // skeleton that waits forever.
+  const { data: result, error, retry } = useQueryNoThrow(api.threads.listMine, args, { breakAfterMs: FEED_ANSWER_MS });
 
   const [olderCursor, setOlderCursor] = useState<string | null>(null);
   const [olderExhausted, setOlderExhausted] = useState(false);
@@ -314,34 +314,6 @@ export function useCommentThreadMap(rows: ThreadInboxRow[]): Map<string, Comment
     // The signature is the real dep: the raw map ref flips on every push.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [anchors, sig]);
-}
-
-/** Pending decisions as Threads cards. Woken only by the pending set. */
-export function useQuestionThreadCards(): import("../lib/threadCards").ThreadCardModel[] {
-  const s = useTrackedStore([
-    (s: any) => {
-      let sig = "";
-      for (const id in s.sessionDecisions) {
-        const d = s.sessionDecisions[id];
-        if (d?.status === "pending" && d.in_queue !== false) sig += `${d._id}|${d.created_at}|${d.updated_at ?? 0};`;
-      }
-      return sig;
-    },
-  ]);
-  const sig = (() => {
-    let out = "";
-    for (const id in (s as any).sessionDecisions) {
-      const d = (s as any).sessionDecisions[id];
-      if (d?.status === "pending" && d.in_queue !== false) out += `${d._id}|${d.created_at}|${d.updated_at ?? 0};`;
-    }
-    return out;
-  })();
-  return useMemo(
-    () => questionCards(Object.values((s as any).sessionDecisions ?? {})),
-    // The signature is the real dep: the raw map ref flips on every push.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sig],
-  );
 }
 
 export type ThreadInboxCard = {

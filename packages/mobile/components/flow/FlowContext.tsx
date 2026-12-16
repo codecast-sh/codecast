@@ -24,6 +24,7 @@ import { formatRunDuration, outputFacts, scriptLine } from '@codecast/web/lib/wo
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { runHref } from '@codecast/web/lib/decisionLinks';
+import { LeasePlaceText } from './LeasePlaceText';
 
 type FeatherName = React.ComponentProps<typeof Feather>['name'];
 type Tone = 'green' | 'red' | 'cyan' | 'orange' | 'textDim';
@@ -230,6 +231,8 @@ function StationChip({ s, here, onPress }: { s: FlowStation; here: boolean; onPr
         {s.label}
       </RNText>
       {s.visits ? <RNText style={[styles.chipText, { color: Theme.textDim, fontVariant: ['tabular-nums'] }]} maxFontSizeMultiplier={CHROME_FONT_CAP} accessibilityLabel={`ran ${s.visits} times`}>×{s.visits}</RNText> : null}
+      {s.asks ? <RNText style={[styles.chipText, { color: Theme.textDim, fontVariant: ['tabular-nums'] }]} maxFontSizeMultiplier={CHROME_FONT_CAP} accessibilityLabel={`asked ${s.asks} times`}>asked {s.asks}</RNText> : null}
+      {s.lease ? <LeasePlaceText place={s.lease} style={styles.chipText} /> : null}
     </Pressable>
   );
 }

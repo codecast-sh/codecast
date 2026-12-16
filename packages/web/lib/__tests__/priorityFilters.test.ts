@@ -9,7 +9,7 @@ import { describe, expect, test } from "bun:test";
 import { isCriticalTask, type PriorityItem, type PriorityItemState } from "@codecast/shared/contracts/priorities";
 import type { PriorityRow } from "../priorities";
 import {
-  DEFAULT_FILTERS, facetCounts, filterParams, filterTerms, filterRows, hasFilters, hiddenByFilters, namesFilters, openCritical, parseFilterParams, peopleOf, rememberedFilters, sortRows,
+  DEFAULT_FILTERS, emptyIsWin, evaluatingRows, facetCounts, filterParams, filterTerms, filterRows, hasFilters, hiddenByFilters, namesFilters, openCritical, parseFilterParams, peopleOf, rememberedFilters, sortRows,
   ownByDefault, storedFilters, storedSort, type KindsOf, type PriorityFilters,
 } from "../priorityFilters";
 
@@ -76,24 +76,10 @@ describe("matching", () => {
     expect(hasFilters(f({ items: ["working"] }))).toBe(true);
   });
 
-  test("critical: an open critical task, read off the counts", () => {
+  test("openCritical reads the counts (the Most open critical sort)", () => {
     expect(openCritical(ROWS[1])).toBe(0);
     expect(openCritical(ROWS[5])).toBe(1);
     expect(openCritical({ counts: { critical_done: 3, critical_total: 2 } })).toBe(0);
-    expect(ids(filterRows(ROWS, f({ critical: true }), []))).toEqual(["a1", "z1", "u1"]);
-  });
-
-  test("plan: a plan among its items", () => {
-    expect(ids(filterRows(ROWS, f({ plan: true }), []))).toEqual(["a1"]);
-  });
-
-  test("plan: a session standing for a plan counts as carrying one; a session with none does not", () => {
-    const session = (short_id: string, plan?: string): PriorityItem => ({
-      kind: "session", id: `s-${short_id}`, short_id, title: short_id, state: "idle", session_state: "idle", mine: true, last_active_at: 0, by: "pass", ...(plan ? { plan } : {}),
-    } as PriorityItem);
-    const rows = [row({ short_id: "s1", items: [session("jx7aaaa", "pl-9")] }), row({ short_id: "s2", items: [session("jx7bbbb")] })];
-    expect(ids(filterRows(rows, f({ plan: true }), []))).toEqual(["s1"]);
-    expect(facetCounts(rows, f(), []).plan).toBe(1);
   });
 
   test("text: every term in the title or an item's title, ignoring case", () => {
@@ -106,13 +92,32 @@ describe("matching", () => {
   });
 
   test("AND across facets, hidden workspaces off", () => {
-    expect(ids(filterRows(ROWS, f({ q: "broker", critical: true }), ["team:union"]))).toEqual(["a1"]);
+    expect(ids(filterRows(ROWS, f({ q: "broker", items: ["needs_you"] }), ["team:union"], kindsOf))).toEqual(["a1"]);
     expect(ids(filterRows(ROWS, f({ people: [ME], items: ["needs_you", "idle"] }), [], kindsOf))).toEqual(["a1", "a2", "u1"]);
   });
 
   test("a page holding one workspace never hides it", () => {
     const one = ROWS.filter((r) => r.workspace === "team:codecast");
     expect(ids(filterRows(one, f({ statuses: ["active"] }), ["team:codecast"]))).toEqual(["a1", "a2", "z1"]);
+  });
+});
+
+describe("evaluatingRows (the Evaluating section)", () => {
+  const later = row({ short_id: "pri-later", status: "evaluating", check_at: 200, title: "Later" });
+  const sooner = row({ short_id: "pri-sooner", status: "evaluating", check_at: 100, title: "Sooner" });
+  const unset = row({ short_id: "pri-unset", status: "evaluating", check_at: null, title: "Unset" });
+  const theirs = row({ short_id: "pri-theirs", status: "evaluating", check_at: 50, user_id: "u-sam" });
+  const rows = [row({ short_id: "pri-open" }), later, unset, sooner, theirs, row({ short_id: "pri-done", status: "done" })];
+
+  test("evaluating rows alone, the soonest check first and none set last; other facets narrow them", () => {
+    expect(ids(evaluatingRows(rows, f(), []))).toEqual(["pri-theirs", "pri-sooner", "pri-later", "pri-unset"]);
+    expect(ids(evaluatingRows(rows, f({ people: [ME] }), []))).toEqual(["pri-sooner", "pri-later", "pri-unset"]);
+    expect(ids(evaluatingRows(rows, f({ q: "soon" }), []))).toEqual(["pri-sooner"]);
+  });
+
+  test("a status filter shows them only when it names Active", () => {
+    expect(ids(evaluatingRows(rows, f({ statuses: ["active"] }), []))).toHaveLength(4);
+    expect(evaluatingRows(rows, f({ statuses: ["completed"] }), [])).toEqual([]);
   });
 });
 
@@ -123,15 +128,14 @@ describe("faceted counts", () => {
     expect(c.workspaces).toEqual({ "team:codecast": 3, "team:union": 1 });
     expect(c.statuses).toEqual({ active: 4, completed: 1, set_aside: 1, quiet: 0 });
     expect(c.items).toEqual({ needs_you: 2, working: 1, idle: 2, unstarted: 1 });
-    expect([c.critical, c.plan, c.listed, c.total]).toEqual([3, 1, 4, 4]);
+    expect([c.listed, c.total]).toEqual([4, 4]);
   });
 
   test("each facet counts given the others, never itself", () => {
-    const c = facetCounts(ROWS, f({ people: ["zoe"], critical: true }), [], kindsOf);
-    // People ignore the person facet: everyone's active rows with an open critical task.
-    expect(c.people).toEqual({ [ME]: 2, zoe: 1 });
+    const c = facetCounts(ROWS, f({ people: ["zoe"], items: ["needs_you"] }), [], kindsOf);
+    // People ignore the person facet: everyone's active rows with an item that needs you.
+    expect(c.people).toEqual({ [ME]: 1, zoe: 1 });
     expect(c.workspaces).toEqual({ "team:codecast": 1, "team:union": 0 });
-    expect(c.critical).toBe(1);
     expect(c.items).toEqual({ needs_you: 1, working: 0, idle: 0, unstarted: 1 });
     expect([c.listed, c.total]).toEqual([1, 4]);
   });
@@ -156,11 +160,30 @@ test("people: once each, the viewer first as You, then by name; merged rows' own
   expect(peopleOf(rows).map((p) => `${p.user_id}:${p.name}`)).toEqual([`${ME}:You`, "ann:ann", "zoe:zoe"]);
 });
 
-test("what the filters hide: listed-status rows kept off the page, and how many of them need the viewer", () => {
+test("what the filters hide: listed-status rows kept off the page, and how many of the viewer's own need them", () => {
   expect(hiddenByFilters(ROWS, f(), [], kindsOf)).toEqual({ count: 0, needsYou: 0 });
   // Zoe's z1 asks; a1 (asks), a2 and u1 are hidden by the person filter; past and completed rows never count.
   expect(hiddenByFilters(ROWS, f({ people: ["zoe"] }), [], kindsOf)).toEqual({ count: 3, needsYou: 1 });
-  expect(hiddenByFilters(ROWS, f({ q: "union" }), ["team:union"], kindsOf)).toEqual({ count: 4, needsYou: 2 });
+  // z1 is hidden and asks, but it asks Zoe: only the viewer's a1 needs them.
+  expect(hiddenByFilters(ROWS, f({ q: "union" }), ["team:union"], kindsOf)).toEqual({ count: 4, needsYou: 1 });
+  expect(hiddenByFilters(ROWS, f({ people: [ME] }), [], kindsOf)).toEqual({ count: 1, needsYou: 0 });
+});
+
+test("an empty list is a win only when the filters ask what waits on the viewer", () => {
+  const win = (over: Partial<PriorityFilters>) => emptyIsWin(f(over), ME);
+  expect(win({ items: ["needs_you"] })).toBe(true);
+  expect(win({ items: ["needs_you"], people: [ME] })).toBe(true);
+  expect(win({ items: ["needs_you"], statuses: ["active", "set_aside"] })).toBe(true);
+  // Nothing asked of the viewer, or the question was something else.
+  expect(win({})).toBe(false);
+  expect(win({ items: ["working"] })).toBe(false);
+  expect(win({ items: ["idle"] })).toBe(false);
+  expect(win({ items: ["needs_you", "working"] })).toBe(false);
+  expect(win({ items: ["needs_you"], q: "broker" })).toBe(false);
+  expect(win({ items: ["needs_you"], statuses: ["set_aside"] })).toBe(false);
+  // A teammate's Needs you asks the teammate.
+  expect(win({ items: ["needs_you"], people: ["zoe"] })).toBe(false);
+  expect(emptyIsWin(f({ items: ["needs_you"], people: [ME] }), undefined)).toBe(false);
   // With a status filter, the hidden ones are of those statuses.
   expect(hiddenByFilters(ROWS, f({ statuses: ["completed"], q: "nothing" }), [], kindsOf)).toEqual({ count: 1, needsYou: 0 });
 });
@@ -193,7 +216,7 @@ describe("address", () => {
   });
 
   test("round trip: hide carries the workspaces turned off, as the pref does", () => {
-    const filters = f({ people: ["u1", "u2"], statuses: ["completed", "quiet"], items: ["needs_you", "unstarted"], critical: true, plan: true, q: "broker fix" });
+    const filters = f({ people: ["u1", "u2"], statuses: ["completed", "quiet"], items: ["needs_you", "unstarted"], q: "broker fix" });
     const out = filterParams(filters, "recent", ["team:union", "team:gone"]);
     expect(out.get("hide")).toBe("team:union,team:gone");
     expect(out.get("item")).toBe("needs_you,unstarted");
@@ -214,7 +237,7 @@ describe("address", () => {
   });
 
   test("the remembered filters never keep q, and read back with defaults", () => {
-    expect(rememberedFilters(f({ q: "x", plan: true }))).toEqual({ people: [], statuses: [], items: [], critical: false, plan: true });
+    expect(rememberedFilters(f({ q: "x", items: ["idle"] }))).toEqual({ people: [], statuses: [], items: ["idle"] });
     // A pref from before Completed names `done`: it reads as Completed.
     expect(storedFilters({ people: ["u1", 3], statuses: ["done", "x"], items: ["idle", "bogus"], critical: "yes", q: "never" })).toEqual(f({ people: ["u1"], statuses: ["completed"], items: ["idle"] }));
     expect(storedFilters(undefined)).toEqual(DEFAULT_FILTERS);
@@ -246,8 +269,8 @@ describe("filterTerms (the toolbar's Filter face)", () => {
   });
 
   test("in order: the search in curly quotes, each filter, then the workspaces", () => {
-    expect(filterTerms({ ...base, q: " eval ", filters: f({ people: ["u-ashot"], statuses: ["active"], items: ["needs_you", "unstarted"], critical: true, plan: true }), off: ["team:b"] }))
-      .toEqual(["‘eval’", "Ashot", "Active", "Needs you", "Not started", "Open critical", "Has a plan", "Codecast"]);
+    expect(filterTerms({ ...base, q: " eval ", filters: f({ people: ["u-ashot"], statuses: ["active"], items: ["needs_you", "unstarted"] }), off: ["team:b"] }))
+      .toEqual(["‘eval’", "Ashot", "Active", "Needs you", "Not started", "Codecast"]);
   });
 
   test("workspaces by the shorter side: the ones shown, else Not each hidden one", () => {

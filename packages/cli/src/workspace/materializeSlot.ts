@@ -9,14 +9,35 @@
  * dead-pid reclaim give the place back.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { takeMachineSlot } from "../machineSlot.js";
 
+/** When every making inside a `makingWithin` must have its place by. */
+const deadline = new AsyncLocalStorage<number>();
+
+/** A making that ran out of the wait `makingWithin` gave it. Its message leads with what the machine lacked: `device
+ *  short of memory`, or `device busy` when every place was held with memory to spare. */
+export class NoRoomToMake extends Error {}
+
+/**
+ * Run `run` with every making inside it waiting at most `ms` in all, from now, then failing with NoRoomToMake. A deploy
+ * step takes this (deployAtCommit.ts): queued behind a machine short of memory it sat out its whole 90-minute Send
+ * (dp-5768, Dec 15), where failing in minutes lets its target go out from another machine. Anything else that makes a
+ * tree (cast ws acquire, a line run's tree, the warm pool) waits its turn however long, as before.
+ */
+export function makingWithin<T>(ms: number, run: () => Promise<T>): Promise<T> {
+  return deadline.run(Date.now() + ms, run);
+}
+
 export async function materializing<T>(what: string, make: () => Promise<T>): Promise<T> {
+  const until = deadline.getStore();
   const slot = await takeMachineSlot("materialize", {
     what,
     signals: false,
+    ...(until === undefined ? {} : { waitMs: Math.max(0, until - Date.now()) }),
     onWait: (why) => process.stderr.write(`waiting to make ${what}: ${why}; it starts in turn when one frees (cast slot ls lists them)\n`),
   });
+  if (!slot.release && until !== undefined) throw new NoRoomToMake(`${/short of memory/.test(slot.why) ? "device short of memory" : "device busy"}: could not make ${what} in time (${slot.why})`);
   if (!slot.release) throw new Error(`could not make ${what}: ${slot.why}`);
   try {
     return await make();

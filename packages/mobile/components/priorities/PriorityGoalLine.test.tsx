@@ -2,7 +2,9 @@
 // ct-110189, ct-110988), drawn over host stand-ins for React Native: its goal
 // line, one line led by its own flag (never the session's state), dashed with
 // "No goal agreed yet" while none is written, opening the priority's screen, for its
-// owner and a teammate alike; the priority screen's Goal section, condition
+// owner and a teammate alike, saying the goal's brief when one is written and
+// the done condition otherwise; an evaluating one's hourglass and check time;
+// the list's Evaluating section; the priority screen's Goal section, condition
 // by condition; and its Open session, only when a session runs it for the
 // reader.
 import { beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
@@ -21,9 +23,21 @@ const palette = new Proxy({}, { get: (_t, k) => `color:${String(k)}` });
 mock.module('@/constants/Theme', () => ({ CHROME_FONT_CAP: 1.2, useTheme: () => palette, themedStyles: (build: (t: unknown) => unknown) => build(palette) }));
 mock.module('@/components/marks', () => ({ SessionStatusMark: host('SessionStatusMark') }));
 mock.module('@/components/marks/WebGlyph', () => ({ SvgGlyph: host('SvgGlyph') }));
+mock.module('@expo/vector-icons/Feather', () => ({ default: host('Feather') }));
+// The composer drafts Discuss writes, keyed by session: the store's getDraft/setDraft over a plain map.
+const drafts: Record<string, Record<string, any>> = {};
+/** The drafts written as kept ones (no `seed`), which the store syncs to every device. */
+const kept: Record<string, Record<string, any>> = {};
+mock.module('@codecast/web/store/inboxStore', () => ({
+  useInboxStore: { getState: () => ({
+    getDraft: (id: string) => drafts[id],
+    setDraft: (id: string, fields: Record<string, any>, opts?: { seed?: boolean }) => { drafts[id] = fields; if (!opts?.seed) kept[id] = fields; },
+  }) },
+}));
 
 let TestRenderer: typeof import('react-test-renderer');
 let lines: typeof import('./PriorityGoalLine');
+let evaluating: typeof import('./EvaluatingSection');
 
 beforeAll(async () => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -31,10 +45,12 @@ beforeAll(async () => {
   console.error = (...args: unknown[]) => { if (!String(args[0]).includes('react-test-renderer is deprecated')) error(...args); };
   TestRenderer = await import('react-test-renderer');
   lines = await import('./PriorityGoalLine');
+  evaluating = await import('./EvaluatingSection');
 }, 120_000);
 
 const SESSION = 'conv-prises';
 const DONE_WHEN = 'Changes deploy with no one watching';
+const DAY = 86_400_000;
 beforeEach(() => { pushed.length = 0; });
 
 const own = { short_id: 'pri-1', session_run: true, done_when: DONE_WHEN };
@@ -72,8 +88,55 @@ describe('the goal line', () => {
     expect(pushed).toEqual(['/priority/pri-1']);
   });
 
+  test("says the goal's brief when its session wrote one, the full condition staying on the priority's screen", () => {
+    const r = render(<lines.PriorityGoalLine row={{ ...own, goal_brief: '  Deploys run unwatched  ' }} />);
+    expect(textOf(byId(r.root, 'priorities-goal-text')[0])).toBe('Deploys run unwatched');
+    expect(byId(r.root, 'priorities-goal')).toHaveLength(1);
+  });
+
+  test('an empty brief falls back to the done condition', () => {
+    const r = render(<lines.PriorityGoalLine row={{ ...own, goal_brief: '   ' }} />);
+    expect(textOf(byId(r.root, 'priorities-goal-text')[0])).toBe(DONE_WHEN);
+  });
+
+  test('an active priority shows no check time, even with one set', () => {
+    const r = render(<lines.PriorityGoalLine row={{ ...own, status: 'active', check_at: Date.now() + DAY }} />);
+    expect(byId(r.root, 'priorities-check-at')).toHaveLength(0);
+    expect(byId(r.root, 'priorities-evaluating')).toHaveLength(0);
+  });
+
+  test("an evaluating one wears the hourglass in the flag's place and says when its session next checks", () => {
+    const r = render(<lines.PriorityGoalLine row={{ ...own, goal_brief: 'Deploys run unwatched', status: 'evaluating', check_at: Date.now() + 2 * DAY + 60_000 }} />);
+    expect(byId(r.root, 'priorities-evaluating')).toHaveLength(1);
+    expect(byId(r.root, 'priorities-goal')).toHaveLength(0);
+    expect(textOf(byId(r.root, 'priorities-check-at')[0])).toBe('in 2d');
+    expect(textOf(byId(r.root, 'priorities-goal-text')[0])).toBe('Deploys run unwatched');
+  });
+
+  test('a check time that has passed reads "check due"; none set shows nothing at the end', () => {
+    const due = render(<lines.PriorityGoalLine row={{ ...own, status: 'evaluating', check_at: Date.now() - 1 }} />);
+    expect(textOf(byId(due.root, 'priorities-check-at')[0])).toBe('check due');
+    const unset = render(<lines.PriorityGoalLine row={{ ...own, status: 'evaluating', check_at: null }} />);
+    expect(byId(unset.root, 'priorities-evaluating')).toHaveLength(1);
+    expect(byId(unset.root, 'priorities-check-at')).toHaveLength(0);
+  });
+
   test('a priority no session runs draws nothing', () => {
     expect(render(<lines.PriorityGoalLine row={{ short_id: 'pri-2', done_when: DONE_WHEN }} />).toJSON()).toBeNull();
+  });
+});
+
+describe('the Evaluating section', () => {
+  const rows = [{ short_id: 'pri-3', title: 'Three' }, { short_id: 'pri-4', title: 'Four' }] as any[];
+  test('its header and count, then each row as the list draws it', () => {
+    const r = render(<evaluating.EvaluatingSection rows={rows} block={(row) => <React.Fragment key={row.short_id}>{React.createElement('Row' as any, { testID: `row-${row.short_id}` })}</React.Fragment>} />);
+    expect(byId(r.root, 'priorities-evaluating')).toHaveLength(1);
+    expect(textOf(byId(r.root, 'priorities-evaluating-count')[0])).toBe('2');
+    expect(r.root.findAll((n) => n.props.testID?.startsWith?.('row-') && typeof n.type === 'string').map((n) => n.props.testID)).toEqual(['row-pri-3', 'row-pri-4']);
+  });
+
+  test('is not there while none is evaluating', () => {
+    expect(render(<evaluating.EvaluatingSection rows={[]} block={() => null} />).toJSON()).toBeNull();
   });
 });
 
@@ -102,5 +165,43 @@ describe("the priority screen's Open session", () => {
 
   test('is not there when no session runs it for the reader', () => {
     expect(render(<lines.OpenSessionButton />).toJSON()).toBeNull();
+  });
+});
+
+describe("the priority screen's Discuss with orchestrator", () => {
+  beforeEach(() => { for (const map of [drafts, kept]) for (const k of Object.keys(map)) delete map[k]; });
+
+  test('opens its session with the composer started on the goal, nothing sent, as display state no other device sees', () => {
+    const r = render(<lines.DiscussButton session={session('idle')} goal />);
+    const [button] = byId(r.root, 'priority-discuss');
+    expect(textOf(button)).toBe('Discuss with orchestrator');
+    press(button);
+    expect(drafts[SESSION]?.draft_message).toBe('About the goal: ');
+    expect(kept[SESSION]).toBeUndefined();
+    expect(pushed).toEqual([`/session/${SESSION}`]);
+  });
+
+  test('a second press, back without typing, adds nothing', () => {
+    const r = render(<lines.DiscussButton session={session('idle')} goal />);
+    press(byId(r.root, 'priority-discuss')[0]);
+    press(byId(r.root, 'priority-discuss')[0]);
+    expect(drafts[SESSION]?.draft_message).toBe('About the goal: ');
+  });
+
+  test('with no goal yet, starts on agreeing one, after the draft the session already held', () => {
+    drafts[SESSION] = { draft_message: 'half a thought' };
+    press(byId(render(<lines.DiscussButton session={session('idle')} goal={false} />).root, 'priority-discuss')[0]);
+    expect(drafts[SESSION]?.draft_message).toBe("half a thought\n\nLet's agree on a goal: ");
+  });
+
+  test('writes the draft to the session the tap opens, when a live verdict moved on from the row\'s own', () => {
+    press(byId(render(<lines.DiscussButton session={{ id: SESSION, mark: 'working', href: '/conversation/conv-next' } as any} goal />).root, 'priority-discuss')[0]);
+    expect(drafts['conv-next']?.draft_message).toBe('About the goal: ');
+    expect(drafts[SESSION]).toBeUndefined();
+    expect(pushed).toEqual(['/session/conv-next']);
+  });
+
+  test('is not there when no session runs it for the reader', () => {
+    expect(render(<lines.DiscussButton goal />).toJSON()).toBeNull();
   });
 });

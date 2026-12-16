@@ -9,6 +9,7 @@
 // title (PriorityGoalLine).
 import { memo, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import Link from "next/link";
+import { isOpenPriority } from "@codecast/shared/contracts/priorities";
 import { pastBadge, priorityHref, rankProvenance, wakesLabel, type PriorityRow } from "../../lib/priorities";
 import { isSleeping } from "../../lib/priorityFilters";
 import type { ListLayout, PriorityModel } from "../../lib/priorityList";
@@ -17,6 +18,8 @@ import { durationLabel, ongoingDays } from "../../lib/priorityTimeline";
 import { cn } from "../../lib/utils";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { usePriorityWrites } from "../../hooks/usePriorities";
+import { usePriorityHandicap } from "../../hooks/usePriorityHandicaps";
+import { handicapText } from "../../store/priorityOrder";
 import { DayStrip } from "./parts";
 import { WorkspaceMark } from "./PrioritiesToolbar";
 import { ItemList } from "./Items";
@@ -25,7 +28,8 @@ import { RANK_FILL } from "../../lib/priorities";
 import { PriorityMenu, PriorityRowActions, TitleInput } from "./controls";
 import { ClearFinished } from "./ItemActions";
 import { HEAD_ACTIONS } from "./hoverActions";
-import { KB_FOCUS } from "./glance";
+import { KB_FOCUS, ON_STAGE } from "./glance";
+import { useSidebarFocusIn } from "../../hooks/useSidebarFocusId";
 import { OwnerFace } from "./PrioritySections";
 import { rowFocusKey } from "../../lib/priorityNav";
 
@@ -85,8 +89,11 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
 }) {
   const { row } = model;
   const headFocus = focus === rowFocusKey(row.short_id) ? focus : undefined;
+  // The priority's own session open on the stage: its head is lit as the sidebar lights that session's row.
+  const lit = !!useSidebarFocusIn((id) => id === model.session?.id);
   const wide = layout === "wide";
-  const past = row.status !== "active";
+  // Past: off the open list (an evaluating one is still open work, drawn as an active one with no rank).
+  const past = !isOpenPriority(row);
   const sleeping = isSleeping(row);
   const pending = !!row.correction_pending;
   const [renaming, setRenaming] = useState(false);
@@ -100,6 +107,8 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
   // full row has lives in a spacer and the items' wrap, and the size an undrawn row reserves is the one it mounted
   // with (a drawn row remembers its own height anyway).
   const [mountedCompact] = useState(compact);
+  // The ranks its workspace moves down this hour, which a mod publishes: "+3" beside the rank, as the inbox's chip shows it.
+  const handicap = usePriorityHandicap(row.workspace);
   return (
     <li
       data-priority={row.short_id}
@@ -123,13 +132,16 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
           rule toggles on this leaf, never on the row (above). */}
       <div aria-hidden data-row-spacer data-ruled={!compact || undefined} className="h-3 border-sol-border/50 [[data-priority]+[data-priority]>&[data-ruled]]:border-t" />
       {/* A phone-width list draws no day strip: its title takes the room, wrapping when it does not fit. */}
-      <div data-priority-head data-kb-focus={headFocus} className={cn("group/head relative grid items-center gap-x-2", headFocus && KB_FOCUS, face
+      <div data-priority-head data-kb-focus={headFocus} data-active={lit || undefined} className={cn("group/head relative grid items-center gap-x-2", headFocus && KB_FOCUS, lit && cn("-mx-1.5 -my-1 rounded-control px-1.5 py-1", ON_STAGE), face
         ? (wide ? "grid-cols-[20px_24px_minmax(0,1fr)_auto]" : mark ? "grid-cols-[16px_24px_minmax(0,1fr)_auto]" : "grid-cols-[16px_24px_minmax(0,1fr)]")
         : (wide ? "grid-cols-[20px_minmax(0,1fr)_auto]" : mark ? "grid-cols-[16px_minmax(0,1fr)_auto]" : "grid-cols-[16px_minmax(0,1fr)]"))}>
         <Rank row={row} drag={drag} layout={layout} />
         {face && <span data-priority-face className="flex justify-center"><OwnerFace row={row} /></span>}
         <span className="flex min-w-0 items-center gap-1">
           <span data-head-title className="flex min-w-0 flex-1 items-center gap-1">
+            {row.rank != null && !!handicap && (
+              <span data-priority-handicap={handicap} title={`${handicapText(handicap)} for the hour`} className="shrink-0 text-meta tabular-nums text-sol-text-dim">{handicapText(handicap)}</span>
+            )}
             {renaming ? (
               <PriorityTitleInput row={row} onDone={() => setRenaming(false)} className={wide ? "font-semibold sm:text-body" : "font-semibold"} />
             ) : (
@@ -146,22 +158,22 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
             {pending && <PendingMark />}
           </span>
           {/* Compact, how long an active one has run, at the head's end as a Completed entry's days (hover actions cover it). */}
-          {compact && row.status === "active" && (
+          {compact && !past && (
             <span data-priority-days className="shrink-0 whitespace-nowrap pl-3 text-meta tabular-nums text-sol-text-dim">{durationLabel(ongoingDays(row, Date.now()))}</span>
           )}
           {!renaming && (
             <span data-head-actions className={HEAD_ACTIONS}>
-              {row.mine && row.status === "active" && <ClearFinished model={model} />}
+              {row.mine && !past && <ClearFinished model={model} />}
               <PriorityRowActions row={row} />
               <PriorityMenu row={row} openPage={!!model.session} onRename={() => setRenaming(true)} />
             </span>
           )}
         </span>
         {mark ? (
-          // The strip flush right, where the items' ages end; the workspace's mark before it, the last thing a narrow row keeps.
+          // The workspace's mark last, right of the strip: the last thing a narrow row keeps.
           <span data-head-end className="flex items-center gap-1">
-            <span data-head-mark className="flex w-6 shrink-0 justify-center"><WorkspaceMark workspace={row.workspace} className="size-3.5" /></span>
             {wide && <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={peak} pending={typingPending} className="[@container(max-width:16rem)]:hidden" />}
+            <span data-head-mark className="flex w-6 shrink-0 justify-end"><WorkspaceMark workspace={row.workspace} className="size-3.5" /></span>
           </span>
         ) : wide && <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={peak} pending={typingPending} className="[@container(max-width:16rem)]:hidden" />}
       </div>

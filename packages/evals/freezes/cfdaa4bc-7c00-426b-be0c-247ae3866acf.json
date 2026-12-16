@@ -1,0 +1,26 @@
+{
+  "name": "card-write late-return-policy-asks",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:late-return-policy-asks"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "card-write:late-return-policy-asks",
+    "title": "card-write late-return-policy-asks"
+  },
+  "asOf": "2026-12-10T12:00:00.000Z",
+  "trigger": {
+    "type": "card-write"
+  },
+  "meta": {
+    "surface": "card-write",
+    "visibility": "public",
+    "snapshot": "fixtures/card-write/late-return-policy-asks.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "cfdaa4bc-7c00-426b-be0c-247ae3866acf",
+  "createdAt": "2026-12-14T00:27:39.213Z"
+}

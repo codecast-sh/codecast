@@ -222,11 +222,11 @@ describe("a session's move, \"not this\" and a merge", () => {
     const w = world();
     const shared = taskItem("ct-1");
     w.two.items = [...w.two.items, shared];
-    w.one.counts = { critical_done: 0, critical_total: 1 };
-    w.two.counts = { critical_done: 1, critical_total: 3 };
+    w.one.counts = { critical_done: 0, critical_total: 1, finished: 1, in_flight: 2 };
+    w.two.counts = { critical_done: 1, critical_total: 3, finished: 2, in_flight: 0 };
     paintMerge(w.s as any, w.two, w.one);
     expect(shorts(w.one)).toEqual(["jx7c-one", "ct-1", "jx7c-two", "ct-8"]);
-    expect(w.one.counts).toEqual({ critical_done: 1, critical_total: 4 });
+    expect(w.one.counts).toEqual({ critical_done: 1, critical_total: 4, finished: 3, in_flight: 2 });
     expect(w.one.session_count).toBe(2);
     expect(w.two).toMatchObject({ status: "merged", status_set_by: "person", person_pos: null, ai_rank: null });
     expect(w.s.sessions["c-two"]).toMatchObject({ priority_id: w.one._id });

@@ -75,7 +75,7 @@ export async function stepCheckout(
   root: string,
   sha: string,
   command: string,
-  opts: { log?: (line: string) => void; tree?: (repo: string, at: string) => Promise<ScratchTree>; wait?: Wait } = {},
+  opts: { log?: (line: string) => void; tree?: (repo: string, at: string) => Promise<ScratchTree>; wait?: Wait; makeWaitMs?: number } = {},
 ): Promise<StepCheckout | { error: string }> {
   const here: StepCheckout = { cwd: root, said: null, release: async () => {} };
   if (FOLLOWS_THE_DEPLOY.test(command)) return here;
@@ -86,15 +86,27 @@ export async function stepCheckout(
   if (at === "missing") return { ...here, said: `This checkout (at ${head}) does not hold ${short} and cannot fetch it from origin, so it runs its own copy of the command's files, which may be older.` };
   const why = at === "behind" ? `This checkout (at ${head}) is behind ${short}` : `This checkout (at ${head}) holds commits the default branch does not have`;
   const { acquiredTree, mainCheckout, sweepScratchTrees, trackStep, treeWithRetries } = await import("./workflow/mergeScratch.js");
+  const { makingWithin, NoRoomToMake } = await import("./workspace/materializeSlot.js");
   const repo = mainCheckout(root);
   await sweepScratchTrees(repo).catch(() => {});
-  const made = await treeWithRetries(() => (opts.tree ?? acquiredTree)(repo, sha), `at ${short} to run from`, (line) => opts.log?.(`${line}\n`), opts.wait);
-  if ("error" in made) return { error: `${why}, and ${made.error}` };
-  try {
-    await made.setup();
-  } catch (err) {
-    await made.release();
-    return { error: `${why}, and the worktree at ${short} could not be set up: ${err instanceof Error ? err.message : String(err)}` };
-  }
-  return { cwd: made.path, said: `${why}: running from a clean worktree at ${short}.`, onChild: trackStep, release: made.release };
+  // The tree and its setup wait for room on this machine together, for minutes at most: the deploy fails with the
+  // machine's lack as its cause (NoRoomToMake) instead of sitting out its Send's timeout.
+  return makingWithin(opts.makeWaitMs ?? DEPLOY_MAKE_WAIT_MS, async () => {
+    const made = await treeWithRetries(() => (opts.tree ?? acquiredTree)(repo, sha), `at ${short} to run from`, (line) => opts.log?.(`${line}\n`), opts.wait);
+    if ("error" in made) return { error: noRoom(made.error) ? `${made.error}. ${why}.` : `${why}, and ${made.error}` };
+    try {
+      await made.setup();
+    } catch (err) {
+      await made.release();
+      const said = err instanceof Error ? err.message : String(err);
+      return { error: err instanceof NoRoomToMake ? `${said}. ${why}.` : `${why}, and the worktree at ${short} could not be set up: ${said}` };
+    }
+    return { cwd: made.path, said: `${why}: running from a clean worktree at ${short}.`, onChild: trackStep, release: made.release };
+  });
 }
+
+/** How long a deploy step waits for room on its machine to make its tree, tree and setup together. */
+export const DEPLOY_MAKE_WAIT_MS = 3 * 60_000;
+
+/** A failure that names a machine with no room to make a tree (NoRoomToMake's message), which leads the step's error. */
+const noRoom = (said: string) => /^device (?:short of memory|busy):/.test(said);

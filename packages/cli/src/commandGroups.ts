@@ -137,10 +137,11 @@ A repo declares one in .codecast/workspace.toml: [host] data = ["~/.local/share/
   {
     token: "flow",
     description: "Flows: the team's library (ls, show, run, import, publish, validate), this repository's pipeline, its live flows (show, on, off), and a flow's profile, finders, steps, trials, deploys, judges and moments",
-    load: () => Promise.all([import("./flowCommand.js"), import("./lineCommand.js"), import("./flowVersionsCommand.js")]).then(([f, l, fv]) => (program: Command, deps: GroupDeps) => {
+    load: () => Promise.all([import("./flowCommand.js"), import("./lineCommand.js"), import("./flowVersionsCommand.js"), import("./flowRetire.js")]).then(([f, l, fv, fr]) => (program: Command, deps: GroupDeps) => {
       const flow = f.registerFlowCommands(program, deps.flow);
       l.registerLineSubcommands(flow, deps);
       fv.registerFlowVersionCommands(flow, deps.flow);
+      fr.registerFlowRetireCommand(flow, deps.flow);
     }),
   },
   {
@@ -754,7 +755,7 @@ Examples:
     load: () => import("./guide.js").then((m) => m.registerGuideCommand),
   },
   { token: "release", description: "What the Release Captain must act on now: cast release sweep [--team <t>] [--json] [--new] [--quiet] lists each exception with the command that acts, and exits 0 only when one exists (a precheck)", load: () => import("./releaseSweepCommand.js").then((m) => m.registerReleaseCommand) },
-  { token: "repo", description: "A repository's lease across machines: cast repo lease --repo <owner/name> [--holder <text>] -- <cmd...> runs cmd in its turn behind every merge that asked first", load: () => import("./land/repoLeaseCommand.js").then((m) => m.registerRepoCommand) },
+  { token: "repo", description: "A repository's lease across machines: cast repo lease --repo <owner/name> [--holder <text>] [--note <text>] -- <cmd...> runs cmd in its turn behind every merge that asked first; cast repo leases <owner/name> lists its recent grants with their waits and holds", load: () => import("./land/repoLeaseCommand.js").then((m) => m.registerRepoCommand) },
   { token: "slot", description: "Named slots on this machine: at most a few holders of one name at once, none while memory is short (cast config <name>.per_machine <n>)", load: () => import("./slotCommand.js").then((m) => m.registerSlotCommand) },
   { token: "force-update", args: ["[version]"], hasOptions: true, description: "Set the minimum CLI version machines update to: every machine (platform staff) or a team's (its admins and its Release Captain raise it, its admins lower or clear it)", load: () => import("./forceUpdate.js").then((m) => m.registerForceUpdateCommand) },
   { token: "ci", description: "codecast's own CI: cast ci run <sha> [--repo <dir>] [--landing <branch>] [--unsandboxed] | request <sha> [--landing <branch>] [--again] [--os <lane>] | record --file <dir>/verdict.json | show <sha> [--json] | log <sha> <job>", load: () => import("./ciCommand.js").then((m) => m.registerCiCommand) },

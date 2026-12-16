@@ -68,6 +68,7 @@ export const EMAIL_WORTHY = new Set([
   "chat_added",
   "task_assigned",
   "session_assigned",
+  "priority_passed",
   "team_invite",
 ]);
 
@@ -89,6 +90,7 @@ const TITLE_BY_TYPE: Record<string, string> = {
   chat_added: "added you to a channel",
   task_assigned: "assigned you a task",
   session_assigned: "assigned you a session",
+  priority_passed: "passed you a priority",
   team_invite: "invited you to a team",
 };
 
@@ -111,6 +113,7 @@ export function entityUrl(
       const m = n.chat_message_id ? `?m=${n.chat_message_id}` : "";
       return `${siteUrl}/chat/${n.entity_id}${m}`;
     }
+    if (n.entity_type === "priority") return `${siteUrl}/priorities/${encodeURIComponent(n.entity_id)}`;
   }
   if (n.conversation_id) return `${siteUrl}/conversation/${n.conversation_id}`;
   return `${siteUrl}/notifications`;

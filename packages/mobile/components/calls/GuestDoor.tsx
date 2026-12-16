@@ -15,7 +15,6 @@ import { Text } from "@/components/Themed";
 import { SolarizedLight as Theme } from "@/constants/Theme";
 import { useAuth } from "@/lib/auth";
 import { appAlert, showActionSheet } from "@/lib/popups";
-import { Ionicons } from "@expo/vector-icons";
 
 // THE DOOR, ON A PHONE: somebody from outside the team, on a guest link,
 // asking to be let in (callGuests.ts has the rules).
@@ -41,7 +40,7 @@ import { Ionicons } from "@expo/vector-icons";
 // held up by a weak signal is still on its way), and a refused removal puts
 // the guest back on this phone's faces.
 //
-// And the link itself (GuestInviteButton, in the header): the "a guest is waiting" push brings
+// And the link itself (useGuestInvite, under the call's "more"): the "a guest is waiting" push brings
 // the link's maker to this screen, so this screen is where they send it
 // again, or to somebody else, and turn it off. The phone's own share sheet
 // is the copy button.
@@ -86,15 +85,15 @@ export function useGuestRemover(roomKey: string | null): ((guestId: string, name
   };
 }
 
-/** Invite somebody from outside the team, from the phone: a small link
- *  button in the call's header whose sheet makes a link (or takes the one
+/** Invite somebody from outside the team, from the phone: the call's
+ *  "more" sheet opens this one, which makes a link (or takes the one
  *  already open) and hands it to the share sheet, or turns it off. Shown to
  *  whoever could make one here, which is the server's answer:
  *  callGuests.listGuestLinks is null for anybody else, the gate the web's
  *  invite reads. The link stays open for the default time; picking another
  *  length is the web panel's. Guests at the door show on their own cards
- *  (GuestDoor), so the button only wears a dot while a link of mine is open. */
-export function GuestInviteButton({ roomKey }: { roomKey: string | null }) {
+ *  (GuestDoor). */
+export function useGuestInvite(roomKey: string | null): { open: () => void; mine: boolean; busy: boolean; state: string } | null {
   const { links, canInvite } = useGuestLinks(roomKey);
   const create = useMutation(api.callGuests.createGuestLink);
   const revoke = useMutation(api.callGuests.revokeGuestLink);
@@ -144,19 +143,7 @@ export function GuestInviteButton({ roomKey }: { roomKey: string | null }) {
     ]);
   };
 
-  return (
-    <Pressable
-      disabled={busy}
-      onPress={open}
-      hitSlop={6}
-      style={({ pressed }) => [styles.inviteBtn, (pressed || busy) && styles.pressed]}
-      accessibilityRole="button"
-      accessibilityLabel={mine ? `Guest link: ${state}` : "Invite someone outside the team"}
-    >
-      <Ionicons name="link" size={16} color={mine ? Theme.yellow : Theme.bgAlt} />
-      {mine && <View style={styles.inviteDot} />}
-    </Pressable>
-  );
+  return { open, mine: !!mine, busy, state };
 }
 
 export function GuestDoor({ roomKey }: { roomKey: string | null }) {
@@ -262,8 +249,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "rgba(181,137,0,0.30)",
   },
-  inviteBtn: { minHeight: 44, minWidth: 32, alignItems: "center", justifyContent: "center", paddingHorizontal: 6, opacity: 0.85 },
-  inviteDot: { position: "absolute", top: 11, right: 3, width: 5, height: 5, borderRadius: 3, backgroundColor: Theme.yellow },
   body: { flex: 1, gap: 2 },
   title: { fontSize: 12.5, color: Theme.bgAlt },
   guest: { fontSize: 12.5, color: Theme.yellow },

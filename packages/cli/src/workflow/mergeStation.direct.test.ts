@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { T, setup } from "./mergeStation.testkit";
 import { landExit } from "./mergeStation";
@@ -104,6 +104,31 @@ describe("cast ship land", () => {
     } finally { s.done(); }
   }, T);
 
+  test("GitHub refuses the push because another landing locked main first: another round onto main, and it lands", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      // ct-112206: two pushes reached GitHub together, and the losing one came back "[remote rejected]", not "[rejected]".
+      let raced = false;
+      const exec: typeof s.exec = (cmd, args, cwd, env) => {
+        if (!raced && cmd === "git" && args[0] === "push" && args.at(-1)?.endsWith(":refs/heads/main")) {
+          raced = true;
+          const was = s.main();
+          const now = s.advanceMain("other.txt", "theirs\n");
+          return { status: 1, stdout: "", stderr: `To github.com:o/r.git\n ! [remote rejected]       ${head} -> main (cannot lock ref 'refs/heads/main': is at ${now} but expected ${was})\nerror: failed to push some refs to 'github.com:o/r.git'\n` };
+        }
+        return s.exec(cmd, args, cwd, env);
+      };
+      const r = await s.land(head, { exec });
+      expect(raced).toBe(true);
+      expect(r.code).toBe(0);
+      expect(s.originMain()).toBe(r.line);
+      expect(s.git(s.work, "fetch", "-q", "origin")).toBe("");
+      expect(s.git(s.work, "show", `${r.line}:other.txt`)).toBe("theirs");
+      expect(s.git(s.work, "show", `${r.line}:feature.txt`)).toBe("new");
+    } finally { s.done(); }
+  }, T);
+
   test("a failing before-merge step lands nothing (exit 2)", async () => {
     const s = setup();
     try {
@@ -141,4 +166,44 @@ describe("cast ship land", () => {
     expect(landExit({ code: 0, line: "abc" })).toEqual({ code: 0, line: "abc" });
     expect(landExit({ code: 2, line: "refused" })).toEqual({ code: 2, line: "refused" });
   });
+});
+
+describe("cast ship land tells the role that guards the files it lands", () => {
+  const notify = `[[ship.notify]]\nrole = "prompting"\npaths = ["prompts/**"]\n`;
+  const answer = (s: ReturnType<typeof setup>) => {
+    s.answers["/cli/teams/projects"] = () => ({ projects: [], mappings: [] });
+    s.answers["/cli/workflows/workspace-facts"] = () => null;
+    s.answers["/cli/org/roles"] = () => ({ roles: [{ _id: "role_prompting", handle: "prompting" }], people: [] });
+    s.answers["/cli/role/wake"] = () => ({ short_id: "jx7role" });
+  };
+
+  test("a landing that changes a guarded path sends the role one message with the landed sha and the change's session", async () => {
+    const s = setup();
+    try {
+      answer(s);
+      s.onMain({ ".codecast/workspace.toml": notify });
+      const head = s.branch("prompts/broker.njk", "v2\n");
+      writeFileSync(join(s.runDir, "change.json"), JSON.stringify({ source: "session", session: "jx7land", base: s.main(), tip: head, branch: "change", worktree: s.work, paths: ["prompts/broker.njk"], shared: [], held: [] }));
+      const r = await s.land(head);
+      expect(r.code).toBe(0);
+      const wakes = s.posts.filter((p) => p.path === "/cli/role/wake");
+      expect(wakes).toHaveLength(1);
+      expect(wakes[0].body.role_id).toBe("role_prompting");
+      expect(wakes[0].body.message).toContain(r.line);
+      expect(wakes[0].body.message).toContain("- prompts/broker.njk");
+      expect(wakes[0].body.message).toContain("Edits by: jx7land");
+    } finally { s.done(); }
+  }, T);
+
+  test("a landing that touches no guarded path sends nothing", async () => {
+    const s = setup();
+    try {
+      answer(s);
+      s.onMain({ ".codecast/workspace.toml": notify });
+      const head = s.branch("feature.txt", "new\n");
+      const r = await s.land(head);
+      expect(r.code).toBe(0);
+      expect(s.posts.filter((p) => p.path === "/cli/role/wake" || p.path === "/cli/org/roles")).toEqual([]);
+    } finally { s.done(); }
+  }, T);
 });

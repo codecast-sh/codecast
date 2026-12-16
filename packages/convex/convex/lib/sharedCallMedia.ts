@@ -5,10 +5,8 @@
 import { httpAction } from "../_generated/server";
 import { internal } from "../_generated/api";
 import { callRecordingGetUrl } from "./r2";
-
-/** Where a shared call's audio is served: under /cli/, the prefix the proxy
- *  in front of prod forwards to HTTP actions (see SHARED_CALL_VIDEO_PATH). */
-export const SHARED_CALL_AUDIO_PATH = "/cli/share/call/audio";
+import { SHARED_CALL_AUDIO_PATH } from "./httpPaths";
+export { SHARED_CALL_AUDIO_PATH };
 
 /** Largest byte span one audio response carries: an HTTP action's response
  *  stops at about 20 MB. A player reads a longer file as several ranges. */

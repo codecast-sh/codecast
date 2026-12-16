@@ -34,13 +34,13 @@ describe("detailRowOf", () => {
 describe("priorityInStore", () => {
   test("a partial list row reads the detail's full items, with the store's task rows laid over them", () => {
     // A partial row's counts are the server's whole critical path; only its items are cut short.
-    const row = listRow({ items_partial: true, counts: { critical_done: 0, critical_total: 2 } });
+    const row = listRow({ items_partial: true, counts: { critical_done: 0, critical_total: 2, finished: 0, in_flight: 0 } });
     const detail = detailRowOf(show(), row, undefined, 0);
     const tasks = { "t-ct-2": { short_id: "ct-2", title: "ct-2", status: "done", priority: "high", closed_at: 5 } };
     const view = priorityInStore({ priorities: { p9: row }, priorityDetails: { p9: detail }, tasks }, "pri-9")!;
     expect(view.items.map((i) => [i.short_id, i.state])).toEqual([["ct-1", "unstarted"], ["ct-2", "done"]]);
     expect(view.items_partial).toBe(false);
-    expect(view.counts).toEqual({ critical_done: 1, critical_total: 2 });
+    expect(view.counts).toEqual({ critical_done: 1, critical_total: 2, finished: 1, in_flight: 0 });
     expect(view.shipped_sessions).toEqual(["conv-1"]);
   });
 

@@ -8,7 +8,7 @@ import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { LINE_SLUG_RE } from "@codecast/shared/contracts/orgProposal";
-import { publishableFlowSource } from "@codecast/shared/contracts/flowPool";
+import { CHANGE_FLOW_SLUG, publishableFlowSource } from "@codecast/shared/contracts/flowPool";
 import { createDataContext } from "./data";
 import { computeWorkspaceKey, isTeamMember } from "./lib/access";
 import { gateProblems, workflowEdgeValidator, workflowNodeValidator } from "./lib/workflowGraphValidators";
@@ -273,6 +273,8 @@ export const poolForCli = query({
     const result = await verifyApiToken(ctx, args.api_token);
     if (!result) return { error: "Unauthorized" };
     const rows = await poolFlowRows(ctx, result.userId, args.team_id);
+    const member = !!args.team_id && (await isTeamMember(ctx, result.userId, args.team_id));
+    const team = member ? await ctx.db.get(args.team_id!) : null;
     const names = new Map<string, string | null>();
     for (const r of rows) {
       const id = String(r.user_id);
@@ -282,7 +284,9 @@ export const poolForCli = query({
       // Whether the workspace has the Flows feature on: session start names the pool only then.
       flows_on: await workspaceHasFeature(ctx, { team_id: args.team_id ?? null, user_id: result.userId }, "line"),
       // The flow the team set as its default (teams.default_flow): a nameless `cast flow run` resolves it with defaultFlowOf.
-      default_flow: args.team_id && (await isTeamMember(ctx, result.userId, args.team_id)) ? (await ctx.db.get(args.team_id))?.default_flow ?? null : null,
+      default_flow: member ? team?.default_flow ?? null : null,
+      // The flows the team retired (teams.retired_flows): the pool lists them no more, though a run already on one keeps running.
+      retired_flows: member ? team?.retired_flows ?? [] : [],
       flows: rows.map((r) => ({
         _id: r._id, slug: r.slug, name: r.name, source: r.source, workspace: r.workspace, updated_at: r.updated_at, runs_from: r.runs_from ?? null,
         nodes: r.nodes.map((n: any) => ({ id: n.id, ...(n.prompt ? { prompt: n.prompt } : {}), ...(n.script ? { script: n.script } : {}) })),
@@ -291,6 +295,35 @@ export const poolForCli = query({
         mine: String(r.user_id) === String(result.userId),
       })),
     };
+  },
+});
+
+/**
+ * `cast flow retire` and `cast flow restore <flow>` (ct-112198): a team's flows leave its library, or come back to it,
+ * by slug, a library flow of the team's or a built-in template alike. Retiring hides a flow and changes no run: a run
+ * already on it keeps the versions it started on. The team's default flow cannot be retired. The CLI refuses first a
+ * flow another live flow composes, since only it reads the built-in templates. A team admin's, as the default flow is.
+ */
+export const setRetiredForCli = mutation({
+  args: { api_token: v.string(), team_id: v.id("teams"), slugs: v.array(v.string()), retired: v.boolean() },
+  handler: async (ctx, args) => {
+    const auth = await verifyApiToken(ctx, args.api_token);
+    if (!auth) return { error: "Unauthorized" };
+    const membership = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", auth.userId).eq("team_id", args.team_id)).unique();
+    if (!membership) return { error: "You are not in that team" };
+    if (membership.role !== "admin") return { error: "Only a team admin retires or restores the team's flows" };
+    const team = await ctx.db.get(args.team_id);
+    if (!team) return { error: "No such team" };
+    const slugs = [...new Set(args.slugs.map((s) => s.trim().replace(/\.cast$/, "")).filter(Boolean))];
+    if (!slugs.length) return { error: "Name a flow" };
+    const had = new Set(team.retired_flows ?? []);
+    // The default a nameless `cast flow run` and Ship take: the one the team set, else the shipped change (defaultFlowOf).
+    const defaultFlow = team.default_flow || CHANGE_FLOW_SLUG;
+    if (args.retired && slugs.includes(defaultFlow)) return { error: `${defaultFlow} is ${team.name}'s default flow: set another default before retiring it` };
+    const changed = slugs.filter((s) => had.has(s) !== args.retired);
+    for (const s of changed) if (args.retired) had.add(s); else had.delete(s);
+    if (changed.length) await ctx.db.patch(args.team_id, { retired_flows: [...had].sort() });
+    return { team: team.name, changed, unchanged: slugs.filter((s) => !changed.includes(s)), retired_flows: [...had].sort() };
   },
 });
 

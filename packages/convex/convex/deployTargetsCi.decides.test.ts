@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { getFunctionName } from "convex/server";
+import { internal } from "./_generated/api";
 import { autoDeployTargetsCore, publish } from "./deployTargets";
-import { ciOf } from "./deployTargetsCi";
+import { ciOf, recordCommitCi } from "./deployTargetsCi";
 import { onDeployStatus, recordDeployMarker } from "./deploys";
 import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha, viewOf } from "./deployTargets.testkit";
 
@@ -100,6 +102,34 @@ describe("a target's deciding CI (ci_workflow)", () => {
     expect(t.deploys.find((d) => d.short_id === out[0].deploy).sha).toBe(sha(4));
   });
 
+  test("a runner target sends the newest green main commit after its oldest waiting one, though a newer waiting commit is red and it touches none of its paths", async () => {
+    const { t, ctx } = await waiting("runner:union-ci");
+    runner(t, 2, "success");
+    runner(t, 3, "failure");
+    await pushMain(t, ctx, [{ n: 4, files: ["docs/fix.md"] }], NOW - 40_000);
+    await pushMain(t, ctx, [{ n: 5, files: ["api/e.ts"] }], NOW - 30_000);
+    runner(t, 4, "success");
+    runner(t, 5, "failure");
+    const out = await autoDeployTargetsCore(ctx);
+    expect(out).toEqual([{ target: "production", deploy: expect.any(String) }]);
+    expect(t.deploys.find((d) => d.short_id === out[0].deploy).sha).toBe(sha(4));
+  });
+
+  test("a failed deploy holds a runner target only until a newer main commit passes, whether or not that commit touches its paths", async () => {
+    const { t, ctx } = await waiting("runner:union-ci");
+    runner(t, 2, "success");
+    runner(t, 3, "failure");
+    const first = (await autoDeployTargetsCore(ctx))[0].deploy!;
+    t.deploys.find((d) => d.short_id === first).status = "failed";
+    await pushMain(t, ctx, [{ n: 4, files: ["docs/fix.md"] }, { n: 5, files: ["api/e.ts"] }], NOW - 30_000);
+    runner(t, 5, "failure");
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${first} failed on ${sha(2).slice(0, 7)}` }]);
+    runner(t, 4, "success");
+    const out = await autoDeployTargetsCore(ctx);
+    expect(out).toEqual([{ target: "production", deploy: expect.any(String) }]);
+    expect(t.deploys.find((d) => d.short_id === out[0].deploy).sha).toBe(sha(4));
+  });
+
   test("GitHub CI runs only what a push touched, so a later green docs-only commit never stands in for a red waiting one", async () => {
     for (const ci_workflow of [undefined, "ci.yml"]) {
       const { t, ctx } = await waiting(ci_workflow);
@@ -190,5 +220,56 @@ describe("a target's deciding CI (ci_workflow)", () => {
     t.commit_ci.push({ _id: "gh_x", workspace: WS, team_id: TEAM, repository: REPO, sha: sha(2), name: "Lint", kind: "workflow", path: ".github/workflows/lint.yml", status: "completed", conclusion: "infra", url: "https://ci/infra", started_at: NOW, updated_at: NOW });
     t.commit_ci.push({ _id: "gh_y", workspace: WS, team_id: TEAM, repository: REPO, sha: sha(2), name: "CI", kind: "workflow", path: ".github/workflows/ci.yml", status: "completed", conclusion: "failure", url: "https://ci/gh-red", started_at: NOW + 1, updated_at: NOW });
     expect(await ciOf(ctx, WS, REPO, sha(2))).toMatchObject({ state: "failed", url: "https://ci/gh-red" });
+  });
+
+  describe("an auto target is checked the moment what decides it moves, not at the cron (kickAutoDeploy)", () => {
+    async function watched() {
+      const w = await waiting("runner:union-ci");
+      const kicks: any[] = [];
+      w.ctx.scheduler = { runAfter: async (_ms: number, ref: any, args: any) => { kicks.push({ name: getFunctionName(ref), args }); return null; } };
+      const checks = () => kicks.filter((k) => k.name === getFunctionName(internal.deployTargets.autoDeployTargets)).map((k) => k.args);
+      return { ...w, checks };
+    }
+    const verdict = (n: number, over: Record<string, unknown> = {}) => ({ repository: REPO, sha: sha(n), name: "union-ci", kind: "runner" as const, run_kind: "main" as const, host: "h", run_id: `r${n}`, status: "completed", conclusion: "success", started_at: NOW, ...over });
+
+    test("a finished main verdict of the deciding runner checks its repository; a run still going, a landing run, a run it does not read and a backfill do not", async () => {
+      const { ctx, checks } = await watched();
+      await recordCommitCi(ctx, verdict(3, { status: "in_progress", conclusion: undefined }), TEAM);
+      await recordCommitCi(ctx, verdict(3, { run_kind: "landing", run_id: "l3" }), TEAM);
+      await recordCommitCi(ctx, { repository: REPO, sha: sha(3), name: "CI", kind: "workflow", path: ".github/workflows/ci.yml", status: "completed", conclusion: "success", started_at: NOW }, TEAM);
+      await recordCommitCi(ctx, verdict(2), TEAM, { backfill: true });
+      expect(checks()).toEqual([]);
+      await recordCommitCi(ctx, verdict(3, { started_at: NOW + 1 }), TEAM);
+      expect(checks()).toEqual([{ repository: REPO }]);
+    });
+
+    test("main moving checks its repository", async () => {
+      const { t, ctx, checks } = await watched();
+      await pushMain(t, ctx, [{ n: 4, files: ["api/d.ts"] }], NOW);
+      expect(checks()).toEqual([{ repository: REPO }]);
+    });
+
+    test("a deploy in the repository that goes live, recorded by a marker or a live reader, checks it; one still running does not", async () => {
+      const { ctx, checks } = await watched();
+      await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target: "production", sha: sha(2), repository: REPO, source: "m", status: "running", at: NOW });
+      expect(checks()).toEqual([]);
+      await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target: "production", sha: sha(2), repository: REPO, source: "m", at: NOW + 1 });
+      expect(checks()).toEqual([{ repository: REPO }]);
+    });
+
+    test("a burst of checks asks for one deploy: every check after the first finds it open", async () => {
+      const { t, ctx } = await watched();
+      runner(t, 3, "success");
+      const outs = [await autoDeployTargetsCore(ctx, REPO), await autoDeployTargetsCore(ctx, REPO), await autoDeployTargetsCore(ctx)];
+      expect(outs).toEqual([[{ target: "production", deploy: expect.any(String) }], [], []]);
+      expect(t.deploys.filter((d) => d.trigger === "schedule")).toHaveLength(1);
+    });
+
+    test("a check of one repository leaves another repository's targets alone", async () => {
+      const { t, ctx } = await watched();
+      runner(t, 3, "success");
+      expect(await autoDeployTargetsCore(ctx, "acme/other")).toEqual([]);
+      expect(t.deploys.filter((d) => d.trigger === "schedule")).toHaveLength(0);
+    });
   });
 });

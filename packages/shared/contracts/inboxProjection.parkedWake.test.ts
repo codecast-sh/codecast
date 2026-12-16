@@ -8,7 +8,7 @@ import {
   inboxEpoch,
   type WorkingSetRow,
 } from "./inboxProjection";
-import { PARKED_WAKE_TTL_MS, placeProjectableRow, rowLiveDeadlines, rowPinPredatesTurn, rowWakeInputs } from "./inboxPlacement";
+import { PARKED_WAKE_TTL_MS, placeProjectableRow, rowLiveDeadlines, rowPinCarried, rowPinPredatesTurn, rowWakeInputs } from "./inboxPlacement";
 
 // The park facts a server-seen wake (parked_wake_kind) and a pin's freshness
 // (rowPinPredatesTurn) add to placeProjectableRow. The rest of the park facts
@@ -104,14 +104,15 @@ describe("placeProjectableRow — server-seen wakes and pin freshness", () => {
     expect(lead({ pending_api_error: true })).toBe("needs_input");
   });
 
-  // A pin written before the latest turn (a session message, a trigger
-  // inject, a wait's wake) is not the agent's word on that turn, which may
-  // have ended asking. Without a daemon status (hibernated, a boundary, an
-  // aged-out managed row) nothing else carries a verdict, so the stale pin
-  // must not park the row.
-  test("a daemon-less pinned dormant older than the latest turn parks nothing", () => {
+  // A pin written before a turn a person opened is not the agent's word on
+  // that turn, which may have ended asking. Without a daemon status
+  // (hibernated, a boundary, an aged-out managed row) nothing else carries a
+  // verdict, so the stale pin must not park the row. (A person's message
+  // normally takes the pin down when it lands; one inside the clock slack
+  // leaves it on the row.)
+  test("a daemon-less pinned dormant older than a person's turn parks nothing", () => {
     const stale = {
-      updated_at: EPOCH - 3 * HOUR, message_count: 40, is_idle: true, last_turn_origin: "machine", last_turn_allows_park: false,
+      updated_at: EPOCH - 3 * HOUR, message_count: 40, is_idle: true, last_turn_origin: "person", last_turn_allows_park: false,
       thread_state_status: "dormant", thread_state_at: EPOCH - 5 * HOUR, last_turn_at: EPOCH - 4 * HOUR,
     };
     const place = (extra: Record<string, any>) => placeProjectableRow(row("s", { ...stale, ...extra }), false, EPOCH).bucket;
@@ -125,9 +126,9 @@ describe("placeProjectableRow — server-seen wakes and pin freshness", () => {
     expect(place({ agent_status: "hibernated", parked_wake_kind: "blocker", last_turn_at: undefined })).toBe("dormant");
   });
 
-  test("a daemon-less pinned done older than the latest turn is not done", () => {
+  test("a daemon-less pinned done older than a person's turn is not done", () => {
     const pin = (extra: Record<string, any>) => placeProjectableRow(row("d", {
-      updated_at: EPOCH - 3 * HOUR, message_count: 40, is_idle: true, agent_status: null, last_turn_origin: "machine",
+      updated_at: EPOCH - 3 * HOUR, message_count: 40, is_idle: true, agent_status: null, last_turn_origin: "person",
       thread_state_status: "done", thread_state_at: EPOCH - 5 * HOUR, ...extra,
     }), false, EPOCH).bucket;
     expect(pin({ last_turn_at: EPOCH - 4 * HOUR })).toBe("needs_input");
@@ -299,7 +300,7 @@ describe("placeProjectableRow — server-seen wakes and pin freshness", () => {
         agent_status: "idle", is_idle: true, updated_at: EPOCH - 30_000, message_count: 20, last_heartbeat: EPOCH - 1_000,
         thread_state_at: EPOCH - 60_000, ...extra,
       }), false, EPOCH).bucket;
-    expect(settled({ thread_state_status: "done", last_turn_at: EPOCH - 57_000, last_turn_origin: "machine" })).toBe("needs_input");
+    expect(settled({ thread_state_status: "done", last_turn_at: EPOCH - 57_000, last_turn_origin: "person" })).toBe("needs_input");
     expect(settled({ thread_state_status: "dormant", last_turn_at: EPOCH - 52_000, last_turn_origin: "person" })).toBe("needs_input");
     expect(settled({ thread_state_status: "dormant", parked_wake_kind: "blocker", last_turn_at: EPOCH - 52_000, last_turn_origin: "person" })).toBe("needs_input");
   });
@@ -334,6 +335,72 @@ describe("placeProjectableRow — server-seen wakes and pin freshness", () => {
     // A person who spoke last reads the answer under Done, like every structural park.
     expect(shipped({ last_turn_allows_park: false })).toBe("done");
     expect(shipped({ last_turn_allows_park: true })).toBe("dormant");
+  });
+});
+
+// ct-112385: a worker's report, a scheduled task or another session's message
+// woke a parked session, it answered without pinning again, and it fell into
+// Needs You. A turn a machine opened keeps the pin before it, unless the
+// turn's own settle verdict says it asks the person.
+describe("placeProjectableRow — a machine-opened turn keeps the pin before it", () => {
+  const PIN_AT = EPOCH - 30 * 60_000;
+  const TURN_AT = PIN_AT + 10 * 60_000;
+  const place = (extra: Record<string, any>) => {
+    const facts = row("m", {
+      is_idle: true, message_count: 60, updated_at: TURN_AT + 60_000, last_heartbeat: EPOCH - 5_000, daemon_alive_until: EPOCH + 60_000,
+      agent_status: "idle", thread_state_at: PIN_AT, last_turn_at: TURN_AT, last_turn_origin: "machine", ...extra,
+    });
+    return placeProjectableRow({ ...facts, ...deriveLiveAt(facts, EPOCH) }, false, EPOCH).bucket;
+  };
+  const asks = { settle_verdict: "needs_input", settle_verdict_at: TURN_AT + 90_000 };
+
+  test("a daemon-reported idle after a machine turn keeps a done pin", () => {
+    expect(place({ thread_state_status: "done" })).toBe("done");
+    expect(place({ thread_state_status: "done", settle_verdict: "done", settle_verdict_at: TURN_AT + 90_000 })).toBe("done");
+  });
+
+  test("a daemon-reported idle after a machine turn keeps a dormant pin while its wake stands", () => {
+    expect(place({ thread_state_status: "dormant", parked_wake_kind: "blocker" })).toBe("dormant");
+    // A bare dormant claim still expires DORMANT_CLAIM_TTL_MS after the last activity.
+    expect(place({ thread_state_status: "dormant" })).toBe("dormant");
+    expect(place({ thread_state_status: "dormant", updated_at: EPOCH - DORMANT_CLAIM_TTL_MS })).toBe("needs_input");
+  });
+
+  test("an asking settle verdict on the machine turn lands it in Needs You", () => {
+    expect(place({ thread_state_status: "done", ...asks })).toBe("needs_input");
+    expect(place({ thread_state_status: "dormant", parked_wake_kind: "blocker", ...asks })).toBe("needs_input");
+    // A verdict from before the machine turn is not that turn's.
+    expect(place({ thread_state_status: "done", settle_verdict: "needs_input", settle_verdict_at: PIN_AT })).toBe("done");
+  });
+
+  test("an open ask files the row in Needs You whatever the pin", () => {
+    const facts = row("m", {
+      is_idle: true, message_count: 60, updated_at: TURN_AT + 60_000, agent_status: "idle",
+      thread_state_status: "done", thread_state_at: PIN_AT, last_turn_at: TURN_AT, last_turn_origin: "machine",
+    });
+    expect(placeProjectableRow(facts, true, EPOCH).bucket).toBe("questions");
+  });
+
+  test("a person's turn after the pin carries nothing", () => {
+    expect(place({ thread_state_status: "done", last_turn_origin: "person" })).toBe("needs_input");
+    expect(place({ thread_state_status: "dormant", parked_wake_kind: "blocker", last_turn_origin: "person" })).toBe("needs_input");
+  });
+
+  test("a machine turn keeps the pin with no daemon status, hibernated or stopped", () => {
+    for (const agent_status of [null, "hibernated"]) {
+      expect([agent_status, place({ agent_status, thread_state_status: "done" })]).toEqual([agent_status, "done"]);
+      expect([agent_status, place({ agent_status, thread_state_status: "dormant", parked_wake_kind: "blocker" })]).toEqual([agent_status, "dormant"]);
+      // Daemon-less, a dormant pin parks only on a verified wake.
+      expect([agent_status, place({ agent_status, thread_state_status: "dormant" })]).toEqual([agent_status, "needs_input"]);
+      expect([agent_status, place({ agent_status, thread_state_status: "done", ...asks })]).toEqual([agent_status, "needs_input"]);
+    }
+    expect(place({ agent_status: "stopped", thread_state_status: "done" })).toBe("done");
+  });
+
+  test("a blocked pin is never carried: the agent's next word clears it", () => {
+    expect(rowPinCarried({ thread_state_status: "blocked", thread_state_at: PIN_AT, last_turn_at: TURN_AT, last_turn_origin: "machine" })).toBe(false);
+    expect(rowPinCarried({ thread_state_status: "done", thread_state_at: PIN_AT, last_turn_at: null, last_turn_origin: "machine" })).toBe(false);
+    expect(rowPinCarried({ thread_state_status: "done", thread_state_at: PIN_AT, last_turn_at: PIN_AT, last_turn_origin: "machine" })).toBe(false);
   });
 });
 
@@ -385,5 +452,45 @@ describe("placeProjectableRow — a blocked pin over open background work", () =
   test("open background work still parks a row with no pin or a dormant one", () => {
     expect(waitingOnDevServer({ thread_state_status: null, thread_state_at: null })).toBe("dormant");
     expect(waitingOnDevServer({ thread_state_status: "dormant", thread_state_at: EPOCH - 3 * HOUR + 30_000 })).toBe("dormant");
+  });
+});
+
+describe("placeProjectableRow — a fleet worker the session waits on", () => {
+  // jx75tq0 (Dec 15): pinned dormant on its reviewer worker, then another
+  // session's heads-up opened a new turn (the pin predates it), and the turn
+  // ended in prose with no new pin. The reviewer sat queued for a machine, so
+  // it was not producing, and nothing the system could see would wake the
+  // session: it filed under Needs You although only the worker's report was
+  // left. A worker holding its fleet slot is that wake (parked_wake_kind "worker").
+  const settled = (extra: Record<string, any> = {}) => {
+    const at = EPOCH - 10 * 60_000;
+    const facts = row("w", {
+      agent_status: "idle", agent_status_updated_at: at, updated_at: at, last_heartbeat: EPOCH - 5_000, daemon_alive_until: EPOCH + 60_000,
+      message_count: 213, last_turn_origin: "machine", thread_state_status: "dormant", thread_state_at: at - 60_000, last_turn_at: at - 30_000,
+      settle_verdict: "machine_wait", settle_verdict_at: at,
+      ...extra,
+    });
+    return placeProjectableRow({ ...facts, ...deriveLiveAt(facts, EPOCH) }, false, EPOCH).bucket;
+  };
+
+  test("a turn that ends waiting on a queued worker files dormant, not needs_input", () => {
+    expect(rowPinPredatesTurn(row("w", { thread_state_at: 1, last_turn_at: 2 }))).toBe(true);
+    // Since v38 the dormant pin carries over that machine-opened turn
+    // (rowPinCarried), so jx75tq0 itself parks; the worker is the wake for a
+    // turn with no pin to carry.
+    expect(settled()).toBe("dormant");
+    const unpinned = { thread_state_status: null, thread_state_at: null };
+    expect(settled(unpinned)).toBe("needs_input");
+    expect(settled({ ...unpinned, parked_wake_kind: "worker" })).toBe("dormant");
+    // A turn the classifier read as finished parks behind the worker too.
+    expect(settled({ ...unpinned, parked_wake_kind: "worker", settle_verdict: "done" })).toBe("dormant");
+  });
+
+  test("a worker never hides an ask, and stops vouching after PARKED_WAKE_TTL_MS of quiet", () => {
+    expect(settled({ parked_wake_kind: "worker", settle_verdict: "needs_input" })).toBe("needs_input");
+    const quiet = (quietFor: number) =>
+      placeProjectableRow(row("w", { is_idle: true, agent_status: "dormant", updated_at: EPOCH - quietFor, parked_wake_kind: "worker" }), false, EPOCH).bucket;
+    expect(quiet(71 * HOUR)).toBe("dormant");
+    expect(quiet(73 * HOUR)).toBe("needs_input");
   });
 });

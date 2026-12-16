@@ -8,7 +8,7 @@ import { useInboxStore } from "../store/inboxStore";
 import { PrioritiesView } from "../components/priorities/PrioritiesPage";
 import { lastDays } from "../lib/priorityList";
 import { taskItemState } from "../lib/priorityLive";
-import { isCriticalTask, type PrioritySessionState } from "@codecast/shared/contracts/priorities";
+import { isCriticalTask, sessionFinished, sessionInFlight, taskInFlight, type PrioritySessionState } from "@codecast/shared/contracts/priorities";
 import { itemStateOfSession } from "@codecast/shared/contracts/priorityDerive";
 import { fixtureId, mountSurface, TEAM_ID, VIEWER_ID } from "./missingBackend";
 
@@ -35,11 +35,17 @@ export const plan = (shortId: string, title: string, done: number, total: number
 });
 export const PL_1075 = plan("pl-1075", "Every change merges green through one flow", 24, 37);
 export const base = { summary: "", person_pos: null, rank_source: "ai", serves: null, workspace: `team:${TEAM_ID}`, user_id: VIEWER_ID, owner: "Dana Viewer", owner_image: null, mine: true, first_seen_at: NOW - 3 * DAY, last_active_at: NOW, done_at: null, session_count: 0, session_count_more: false, sessions: [] as any[], status: "active", status_set_by: "pass", correction_pending: false, steps: [] as any[] };
-/** A row's critical path over its items: critical tasks, and the tasks its sessions stand for. */
+/** A row's counts over its items: its critical tasks (and the tasks its sessions stand for), and its work path (its tasks and sessions). */
 export const counts = (items: any[]) => {
   const tasks = items.flatMap((i) => (i.kind === "task" ? [{ priority: i.priority, status: i.status }] : i.kind === "session" && i.task_priority ? [{ priority: i.task_priority, status: i.task_status }] : []));
   const critical = tasks.filter(isCriticalTask);
-  return { critical_done: critical.filter((t) => t.status === "done").length, critical_total: critical.length };
+  const own = items.filter((i) => i.kind === "task");
+  const sessions = items.filter((i) => i.kind === "session");
+  return {
+    critical_done: critical.filter((t) => t.status === "done").length, critical_total: critical.length,
+    finished: own.filter((t) => t.status === "done").length + sessions.filter((s) => sessionFinished(s.session_state)).length,
+    in_flight: own.filter((t) => taskInFlight(t.status)).length + sessions.filter((s) => sessionInFlight(s.session_state)).length,
+  };
 };
 export const row = (id: number, title: string, rank: number | null, items: any[], extra: Record<string, unknown> = {}) => ({ ...base, _id: `p${id}`, short_id: `pri-${id}`, title, rank, ai_rank: rank, items, counts: counts(items), ...extra });
 

@@ -149,6 +149,20 @@ describe("status file retention", () => {
     }
   });
 
+  test("keeps a live pane's finished file: hibernation reads it after a restart", () => {
+    for (const status of ["idle", "done", undefined]) {
+      expect(statusFileExpired(status, NOW - 5 * HOUR, NOW, HOUR, true)).toBe(false);
+      expect(statusFileExpired(status, NOW - 5 * HOUR, NOW, HOUR, false)).toBe(true);
+    }
+  });
+
+  test("the cleanup spares the files of sessions whose pane is live", () => {
+    const src = fs.readFileSync(path.join(import.meta.dir, "daemon.ts"), "utf8");
+    const block = src.slice(src.indexOf("Clean up stale agent-status files"), src.indexOf("Sweep ~/.claude/projects for files whose synced position"));
+    expect(block).toContain("statusFileExpired(f.data?.status, f.mtimeMs, now, ttlMs, paneLive)");
+    expect(block).toContain("resumeSessionCache.get(f.sessionId)");
+  });
+
   test("still clears an unfinished file nobody settles", () => {
     expect(statusFileExpired("waiting", NOW - UNFINISHED_STATUS_FILE_TTL_MS - MIN, NOW, HOUR)).toBe(true);
   });

@@ -13,6 +13,7 @@ import { useFeederWorkspace } from "./useWorkspaceArgs";
 import { useWatchEffect } from "./useWatchEffect";
 import { cachedAt, pinDetailRows } from "../lib/detailRows";
 import { useWorkspaceCollection } from "./useWorkspaceCollection";
+import { leasePlaceSig } from "@codecast/shared/contracts/leasePlace";
 
 const api = _api as any;
 
@@ -67,6 +68,15 @@ export function useTeamDefaultFlowSlug(teamId?: string | null): string | null {
   return useInboxStore((s) => {
     const team = teamId === undefined ? activeTeamIdOf(s) : teamId;
     return (team && ((s.teams || []) as Array<{ _id: string; default_flow?: string }>).find((t) => String(t._id) === team)?.default_flow) || null;
+  });
+}
+
+/** The flows a team retired (teams.retired_flows, `cast flow retire`), joined by "," so the selector stays stable: none
+ *  for a personal workspace. */
+export function useTeamRetiredFlows(space: string | null | undefined): string {
+  return useInboxStore((s) => {
+    const team = space?.startsWith("team:") ? space.slice(5) : null;
+    return (team && ((s.teams || []) as Array<{ _id: string; retired_flows?: string[] }>).find((t) => String(t._id) === team)?.retired_flows?.join(",")) || "";
   });
 }
 
@@ -146,6 +156,8 @@ export function useSyncWorkflowRun(runId: string | null | undefined) {
 const runSig = (r: any) =>
   `${r.status}|${r.current_node_id ?? ""}|${r.updated_at ?? 0}|${r.total_tokens ?? 0}|${r.agent_count ?? 0}|${r.gate_prompt ?? ""}|` +
   `${r.waiting_on_session?.node_id ?? ""}:${r.waiting_on_session?.since ?? 0}|${r.merge?.sha ?? ""}|${r.gate_decision_id ?? ""}|` +
+  // The lease writes the run's place without touching updated_at (repoLeases.setRunPlace), so it is in the signature itself.
+  `${leasePlaceSig(r.lease_place)}|` +
   (r.node_statuses ?? []).map((n: any) =>
     `${n.node_id}:${n.status}:${n.session?._id ?? ""}:${n.session?.is_active ? 1 : 0}:${n.session?.title ?? ""}:${n.session?.message_count ?? 0}:` +
     `${n.completed_at ?? 0}:${n.outcome ?? ""}:${n.tokens ?? 0}:${n.activity ?? ""}:${n.result_preview ? 1 : 0}:${n.visits ?? 0}`,

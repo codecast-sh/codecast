@@ -42,6 +42,38 @@ function stripCommentEmail(c: Doc<"artifact_comments">): PageComment {
   return rest;
 }
 
+/** The viewer's teams this page's discussion involves: each team that holds
+ *  another person in it (the owner or a signed-in commenter). A page has no
+ *  routing team, so its row lives in the personal inbox and shows in these
+ *  team views too, and in no other: a personal page nobody from a team has
+ *  touched stays out of that team's Threads. */
+export async function pageDiscussionTeams(ctx: ReadCtx, userId: Id<"users">, row: ThreadRead, cache: PageCache): Promise<string[]> {
+  const artifact = await artifactFor(ctx, row, cache);
+  if (!artifact) return [];
+  const others = new Set<string>();
+  if (String(artifact.user_id) !== String(userId)) others.add(String(artifact.user_id));
+  for (const c of await pageCommentsFor(ctx, row, cache)) {
+    if (c.author_user_id && String(c.author_user_id) !== String(userId)) others.add(String(c.author_user_id));
+  }
+  if (others.size === 0) return [];
+  const teams: string[] = [];
+  for (const teamId of await teamsOf(ctx, userId, cache)) {
+    for (const other of others) {
+      if ((await teamsOf(ctx, other as Id<"users">, cache)).includes(teamId)) {
+        teams.push(teamId);
+        break;
+      }
+    }
+  }
+  return teams;
+}
+
+async function teamsOf(ctx: ReadCtx, userId: Id<"users">, cache: PageCache): Promise<string[]> {
+  return await memo(cache.userTeams, String(userId), async () =>
+    (await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect())
+      .map((m: Doc<"team_memberships">) => String(m.team_id)));
+}
+
 export const pageKind: ThreadKindResolver = {
   async access(ctx, userId, row, cache) {
     // The owner and the verified commenters. A mention alone files the row

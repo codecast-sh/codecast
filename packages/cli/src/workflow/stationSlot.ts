@@ -6,7 +6,7 @@
 // on to the pull request, where CI judges the change), and stops the run without one (runner.ts).
 import { takeMachineSlot } from "../machineSlot.js";
 import { c } from "../colors.js";
-import { recordNodeOutput } from "./commandStation";
+import { stationNotRun } from "./commandStation";
 import type { StationWatch } from "./commandStation";
 import type { NodeOutcome, WorkflowNode } from "./types";
 
@@ -39,19 +39,11 @@ export async function withStationSlot(node: WorkflowNode, context: Record<string
   }).finally(() => clearInterval(tick));
   if (ended) {
     slot.release?.();
-    const words = `${node.label} did not run: the run ended while it waited for a ${node.machine_slot} place.`;
-    console.log(`  ${c.yellow}! ${words}${c.reset}`);
-    recordNodeOutput(context, node.id, words);
-    delete context[`${node.id}.exit_code`];
     // As a station the run's end stopped mid-script: the runner stops on the end it was told of (runner.ts stopIfEnded).
-    return "failure";
+    return stationNotRun(node, context, `${node.label} did not run: the run ended while it waited for a ${node.machine_slot} place.`);
   }
   if (!slot.release) {
-    const words = `${node.label} did not run: ${slot.why} for ${span(waitMs)} (${NO_SLOT}).`;
-    console.log(`  ${c.yellow}! ${words}${c.reset}`);
-    recordNodeOutput(context, node.id, words);
-    // An exit code left by an earlier visit must not route this one.
-    delete context[`${node.id}.exit_code`];
+    stationNotRun(node, context, `${node.label} did not run: ${slot.why} for ${span(waitMs)} (${NO_SLOT}).`);
     return NO_SLOT;
   }
   try {

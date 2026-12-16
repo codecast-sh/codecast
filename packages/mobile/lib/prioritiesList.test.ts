@@ -13,7 +13,7 @@ import { completedTimeline } from '@codecast/web/lib/priorityTimeline';
 import {
   CLEAR_ALL_FILTERS, completedBar, filterSheetSections, faceWords, hiddenByFiltersText, prefAfter, sortSheet, viewOfPref,
   dayBar, dayLabel, foldCounts, groupBySheet, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, toggleHidden, viewOptionsSheet,
-  moveToItems, priorityMenu, rowBadge, sessionMenu, sessionTargets, snoozeItems, standingOf,
+  evaluatingBadge, moveToItems, priorityMenu, rowBadge, sessionMenu, sessionTargets, snoozeItems, standingOf,
   clearFinishedAlert, itemActions, sessionSnoozeItems, type ItemStore,
   priorityTitleRoute, prioritySessionRoute,
 } from './prioritiesList';
@@ -139,7 +139,7 @@ describe("a priority's items", () => {
 
   it('a closed critical task in the store repaints the line and the count at once', () => {
     const live = withLiveTasks(row(), { t1: { _id: 't1', short_id: 'ct-1', title: 'Task ct-1', status: 'done', priority: 'high', updated_at: NOW } });
-    expect(live.counts).toEqual({ critical_done: 2, critical_total: 2 });
+    expect(live.counts).toMatchObject({ critical_done: 2, critical_total: 2 });
     expect(model(live).done.map((i) => i.short_id)).toContain('ct-1');
   });
 
@@ -216,6 +216,20 @@ describe('the menus press web\'s writes', () => {
     }
   });
 
+  it('an evaluating priority is marked done or closes, and never moves (it left the ranking)', () => {
+    const { calls, writes } = recorder();
+    const evaluating = row({ status: 'evaluating', rank: null, check_at: NOW + DAY });
+    expect(standingOf(evaluating, NOW)).toBe('evaluating');
+    const { title, items } = priorityMenu(evaluating, own, writes, noUi, NOW);
+    expect(title).toBe('Priorities for Union');
+    expect(items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Mark done', 'Close', 'New session', 'Copy link']);
+    items.find((i) => i.label === 'Mark done')!.onPress();
+    items.find((i) => i.label === 'Close')!.onPress();
+    expect(calls).toEqual([['markDone', 'pri-7'], ['close', 'pri-7']]);
+    // A stale rank on the row (the live overlay moved it before the server renumbered) still offers no move.
+    expect(labels(row({ status: 'evaluating', rank: 2 }))).not.toContain('Move up');
+  });
+
   it('a done or closed priority restores or hides from the timeline; a hidden one shows again', () => {
     const { calls, writes } = recorder();
     let hidden = false;
@@ -267,6 +281,16 @@ describe('the menus press web\'s writes', () => {
     expect(rowBadge(row({ status: 'quiet', last_active_at: new Date(2026, 10, 30).getTime() }), at)).toBe('Idle since Nov 30');
     expect(rowBadge(row({ status: 'done', abandoned: true, done_at: at }), at)).toBe('✕ Closed Dec 12');
     expect(rowBadge(row({ status: 'done', done_at: at }), at)).toBe('✓ Done Dec 12');
+    // Evaluating is still open work: no past badge (never "Stashed"); its goal line says when it is checked.
+    expect(rowBadge(row({ status: 'evaluating', rank: null }), at)).toBeNull();
+  });
+
+  it("an evaluating priority's screen says when its session next checks the goal", () => {
+    expect(evaluatingBadge(row({ status: 'evaluating', check_at: NOW + 2 * DAY }), NOW)).toBe('Evaluating · check in 2d');
+    expect(evaluatingBadge(row({ status: 'evaluating', check_at: NOW + 40 * 60_000 }), NOW)).toBe('Evaluating · check in 40m');
+    expect(evaluatingBadge(row({ status: 'evaluating', check_at: NOW - 1 }), NOW)).toBe('Evaluating · check due');
+    expect(evaluatingBadge(row({ status: 'evaluating', check_at: null }), NOW)).toBe('Evaluating');
+    expect(evaluatingBadge(row(), NOW)).toBeNull();
   });
 
   it('the moves count only open priorities: a completed one has no place to move past', () => {
@@ -404,8 +428,8 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
   it('reads the pref with defaults: unknown values dropped, never a search text', () => {
     expect(viewOfPref(undefined)).toEqual({ filters: DEFAULT_FILTERS, sort: 'rank', hidden: [] });
     // A pref from before Completed names `done`: it reads as Completed.
-    expect(viewOfPref({ filters: { people: ['me', 3], statuses: ['done', 'bogus'], critical: true, q: 'stale' }, sort: 'recent', hidden: ['team:union'], compact: true }))
-      .toEqual({ filters: { ...DEFAULT_FILTERS, people: ['me'], statuses: ['completed'], critical: true }, sort: 'recent', hidden: ['team:union'] });
+    expect(viewOfPref({ filters: { people: ['me', 3], statuses: ['done', 'bogus'], critical: true, plan: true, q: 'stale' }, sort: 'recent', hidden: ['team:union'], compact: true }))
+      .toEqual({ filters: { ...DEFAULT_FILTERS, people: ['me'], statuses: ['completed'] }, sort: 'recent', hidden: ['team:union'] });
     expect(viewOfPref({ sort: 'sideways' }).sort).toBe('rank');
     // Filters never chosen show the viewer's own; a chosen everyone stays.
     expect(viewOfPref({ compact: true }, 'me').filters.people).toEqual(['me']);
@@ -413,17 +437,17 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
   });
 
   it('a change replaces only the facets it names and keeps the rest of the bag; the search text is never written', () => {
-    const current = { group_by: 'workspace', compact: true, collapsed: ['ws:team:x'], filters: { people: ['me'], statuses: [], items: [], critical: false, plan: false }, sort: 'newest', hidden: ['team:union'] };
+    const current = { group_by: 'workspace', compact: true, collapsed: ['ws:team:x'], filters: { people: ['me'], statuses: [], items: [] }, sort: 'newest', hidden: ['team:union'] };
     const opened = viewOfPref(current);
     expect(prefAfter(current, opened, { items: ['needs_you'] })).toEqual({
       ...current,
-      filters: { people: ['me'], statuses: [], items: ['needs_you'], critical: false, plan: false },
+      filters: { people: ['me'], statuses: [], items: ['needs_you'] },
     });
     expect(prefAfter(current, opened, { q: 'flag' })).toBeNull();
     const written = prefAfter(current, opened, { q: 'flag', sort: 'rank' })!;
     expect(written.sort).toBe('rank');
     expect(written.filters).not.toHaveProperty('q');
-    expect(prefAfter(current, opened, CLEAR_ALL_FILTERS)).toEqual({ ...current, filters: { people: [], statuses: [], items: [], critical: false, plan: false }, hidden: [] });
+    expect(prefAfter(current, opened, CLEAR_ALL_FILTERS)).toEqual({ ...current, filters: { people: [], statuses: [], items: [] }, hidden: [] });
   });
 
   it('the sheet lists every facet with faceted counts, no Show', () => {
@@ -433,22 +457,21 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
       Workspace: ['Codecast ✓ 3', 'Union ✓ 1'],
       Status: ['Active 4', 'Completed 1', 'Stashed 0', 'Idle 0'],
       // The viewer's own needs_you their inbox does not draw reads idle (lib/priorityList lineOf).
-      Items: ['Needs you 0', 'Working 2', 'Idle 1', 'Not started 2'],
-      More: ['Open critical tasks 2', 'Has a plan 1'],
+      'Has 1+ items with status': ['Needs you 0', 'Working 2', 'Idle 1', 'Not started 2'],
     });
   });
 
-  it('Person goes last, since its length changes with the workspaces picked; Status and More rows carry marks like Items', () => {
+  it('Person goes last, since its length changes with the workspaces picked; Status rows carry marks like the item states', () => {
     const s = sheet();
-    expect(s.map((x) => x.title)).toEqual(['Workspace', 'Status', 'Items', 'More', 'Person']);
-    for (const title of ['Status', 'More']) expect(s.find((x) => x.title === title)!.rows.every((r) => r.mark)).toBe(true);
+    expect(s.map((x) => x.title)).toEqual(['Workspace', 'Status', 'Has 1+ items with status', 'Person']);
+    expect(s.find((x) => x.title === 'Status')!.rows.every((r) => r.mark)).toBe(true);
   });
 
   it("an option's count ignores its own facet, follows the others, and a person with none is left out unless picked", () => {
-    const union = sheet({ ...DEFAULT_FILTERS, plan: true }, ['team:union']);
+    const union = sheet({ ...DEFAULT_FILTERS, statuses: ['completed'] }, ['team:union']);
     expect(said(union).Person).toEqual(['You 1']);
     expect(said(union).Workspace).toEqual(['Codecast ✓ 1', 'Union 0']);
-    expect(said(sheet({ ...DEFAULT_FILTERS, people: ['ashot'], plan: true })).Person).toEqual(['You 1', 'Ashot ✓ 0']);
+    expect(said(sheet({ ...DEFAULT_FILTERS, people: ['ashot'], statuses: ['completed'] })).Person).toEqual(['You 1', 'Ashot ✓ 0']);
   });
 
   it("a row's press is the change it names", () => {
@@ -457,12 +480,11 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
     expect(press('Status', 'Completed')).toEqual({ statuses: [] });
     expect(press('Status', 'Idle')).toEqual({ statuses: ['completed', 'quiet'] });
     expect(press('Workspace', 'Union')).toEqual({ hidden: [] });
-    expect(press('More', 'Has a plan')).toEqual({ plan: true });
   });
 
   it('an Items row filters on an open item in that state', () => {
     const s = sheet();
-    expect(s.find((x) => x.title === 'Items')!.rows.find((r) => r.label === 'Working')!.patch).toEqual({ items: ['working'] });
+    expect(s.find((x) => x.title === 'Has 1+ items with status')!.rows.find((r) => r.label === 'Working')!.patch).toEqual({ items: ['working'] });
   });
 
   it("the toolbar's faces lose Group's words first, then Sort's; Filter truncates last", () => {
@@ -476,19 +498,19 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
     expect(faceWords({ room: 183, ...faces, group: 0, groupBare: 0 }).sort).toBe(false);
   });
 
-  it('View options holds one line per priority, Show completed, Expand recently completed and Expand completed only while completed shows, and Collapse all or Expand all only with headings', () => {
+  it('View options holds one line per priority, Show history, Expand recent history and Expand history only while history shows, and Collapse all or Expand all only with headings', () => {
     const patches: object[] = [];
     let folded = 0;
     const DEFAULT = { compact: false, showCompleted: true, completedOpen: false, recentOpen: true };
     const items = viewOptionsSheet(DEFAULT, (p) => patches.push(p), { allFolded: false, onToggle: () => folded++ });
     expect(items.map((i) => [i.label, !!i.selected, i.icon])).toEqual([
-      ['One line per priority', false, 'align-justify'], ['Show completed', true, 'check-circle'], ['Expand recently completed', true, 'clock'], ['Expand completed', false, 'list'], ['Collapse all', false, 'chevrons-up'],
+      ['One line per priority', false, 'align-justify'], ['Show history', true, 'check-circle'], ['Expand recent history', true, 'clock'], ['Expand history', false, 'list'], ['Collapse all', false, 'chevrons-up'],
     ]);
     items.forEach((i) => i.onPress());
     expect([patches, folded]).toEqual([[{ compact: true }, { show_completed: false }, { recent_open: false }, { completed_open: true }], 1]);
     expect(viewOptionsSheet({ compact: true, showCompleted: true, completedOpen: true, recentOpen: false }, () => {}, { allFolded: true, onToggle: () => {} }).map((i) => [i.label, !!i.selected]))
-      .toEqual([['One line per priority', true], ['Show completed', true], ['Expand recently completed', false], ['Expand completed', true], ['Expand all', false]]);
-    expect(viewOptionsSheet({ ...DEFAULT, showCompleted: false }, () => {}).map((i) => i.label)).toEqual(['One line per priority', 'Show completed']);
+      .toEqual([['One line per priority', true], ['Show history', true], ['Expand recent history', false], ['Expand history', true], ['Expand all', false]]);
+    expect(viewOptionsSheet({ ...DEFAULT, showCompleted: false }, () => {}).map((i) => i.label)).toEqual(['One line per priority', 'Show history']);
   });
 
   it('View options ends in Pin to bottom bar, checked while the list holds the slot', () => {

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { AccountLifecycleGate } from "./accountLifecycleGate.js";
+import { claudeProfileRefused } from "./claudeProfileLaunch.js";
 import { blockAt, functionBlock } from "./test-helpers/sourceRegion.js";
 import { waitFor } from "./test-helpers/messagingHarness.js";
 
@@ -58,7 +59,7 @@ function harness() {
     claudeSdkBackend: null,
     conversationForbidsResurrection: async () => state.forbidden,
     syncServiceRef: sync, deviceId: () => "local", isRemoteDevice: () => false,
-    log: () => {}, logDelivery: () => {},
+    log: () => {}, logDelivery: () => {}, claudeProfileRefused,
     resumeInnerForTests: async (...args: Parameters<Resume>) => {
       events.push(`launch:${args[0]}:${state.account}`);
       return hooks.launch(...args);

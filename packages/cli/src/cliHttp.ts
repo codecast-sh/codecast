@@ -22,6 +22,8 @@ export interface CliFetchOptions {
   retries?: number;
   /** Notified before each retry. Used for debug output and in tests. */
   onRetry?: (info: { url: string; attempt: number; reason: string }) => void;
+  /** A read: a failed answer's message says nothing was read rather than nothing saved. */
+  read?: boolean;
 }
 
 export const DEFAULT_CLI_TIMEOUT_MS = 45_000;
@@ -32,12 +34,20 @@ const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  * A Convex write that lost an optimistic-concurrency race on every server
  * retry. Nothing was applied, so even a create can be sent again. A busy
  * account's message traffic keeps its sync head hot, and a spawn's insert
- * failed on it after six minutes of host preparation (2026-10-05).
+ * failed on it after six minutes of host preparation (2026-10-05). Convex says
+ * it two ways, and a CLI route relays either as a 500 carrying only the
+ * message: "Documents read from or written to the "<table>" table changed
+ * while this mutation was being run ..." and "Data read or written in this
+ * mutation changed while it was being run ...". The second ended `cast repo
+ * lease` at once, its place in line lost, on Dec 15.
  */
 export function isWriteConflict(err: unknown): boolean {
   const text = err instanceof Error ? err.message : String(err);
-  return /OptimisticConcurrencyControlFailure|changed while this mutation was being run/.test(text);
+  return /OptimisticConcurrencyControlFailure|changed while (?:this mutation|it) was being run/.test(text);
 }
+
+/** Convex shed the call for its load, so it never ran (shared/contracts/convexErrors.ts). */
+export { isLoadShed } from "@codecast/shared/contracts/convexErrors";
 const WRITE_CONFLICT_RETRIES = 5;
 const backoffMs = (attempt: number) => 400 * (attempt + 1);
 
@@ -69,10 +79,61 @@ export async function cliFetch(
   const waitNote = setTimeout(() => process.stderr.write(`waiting on the codecast backend (${new URL(url).pathname})…\n`), WAIT_NOTE_MS);
   waitNote.unref?.();
   try {
-    return await fetchWithRetries(url, init, timeoutMs, retries, notifyRetry);
+    const response = await fetchWithRetries(url, init, timeoutMs, retries, notifyRetry);
+    return response.ok ? response : withLegibleJson(response, new URL(url).pathname, opts.read ?? false);
   } finally {
     clearTimeout(waitNote);
   }
+}
+
+/**
+ * A failed answer's body read as JSON, or why it is not JSON. Most commands call `response.json()` on what cliFetch
+ * returns, and a gateway in front of a shedding backend answers 502 with an empty body or an HTML page: every such
+ * command printed "Unexpected end of JSON input" (cast search and cast read on Dec 15) while one that went through
+ * apiPost said the backend was not answering. A failed answer's json() now throws that same sentence.
+ */
+function withLegibleJson(response: Response, urlPath: string, read: boolean): Response {
+  response.json = async () => {
+    const text = await response.text();
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error(nonJsonError(urlPath, response.status, text, { read }));
+    }
+  };
+  return response;
+}
+
+/**
+ * A route the deployment does not have answers with an HTML page, not JSON, so
+ * a CLI newer than the server otherwise reports the page body as a parse
+ * failure. Returns the message to print, or null when the status says nothing
+ * about a missing route.
+ */
+export function missingRouteError(urlPath: string, status: number): string | null {
+  return status === 404
+    ? `this codecast server has no ${urlPath} route — it needs a newer deployment.`
+    : null;
+}
+
+/**
+ * What to print when the backend answered with something other than JSON. A
+ * 5xx here is the gateway in front of the backend speaking (an empty body or
+ * an HTML page), which used to print as a bare "API error (502):".
+ */
+export function nonJsonError(urlPath: string, status: number, text: string, opts: { read?: boolean } = {}): string {
+  const missing = missingRouteError(urlPath, status);
+  if (missing) return missing;
+  if (status === 502 || status === 503) {
+    return `The codecast backend is not answering (HTTP ${status} from its gateway): it did not take the request, so most likely nothing ${opts.read ? "was read" : "was saved"}. Retry in a minute; cast status shows the connection.`;
+  }
+  if (status === 504) {
+    return opts.read
+      ? "The codecast backend took too long to answer (HTTP 504). Retry in a minute."
+      : "The codecast backend took too long to answer (HTTP 504). The change may still have landed: read it back before sending it again.";
+  }
+  const body = text.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
+  return `API error (${status})${body ? `: ${body}` : ", with an empty answer"}${status >= 500 ? ". Retry in a minute." : ""}`;
 }
 
 /** After this long without an answer, one line on stderr says the CLI is waiting on the backend. */
@@ -131,7 +192,7 @@ export async function cliFetchRead(
   init: RequestInit,
   opts: CliFetchOptions = {},
 ): Promise<Response> {
-  return cliFetch(url, init, { retries: 1, ...opts });
+  return cliFetch(url, init, { retries: 1, read: true, ...opts });
 }
 
 /**

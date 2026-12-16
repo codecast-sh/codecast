@@ -176,10 +176,56 @@ describe("a flow in the library", () => {
     expect(await prompt()).toBe("Fix it.");
     await resume("fix", { currentFlow: true });
     expect(await prompt()).toBe("Fixed eval line.");
+    // A flow outside the library: the version its row stands at, when the same place pushed it.
     await upsert(push("plain", "eeeeeeeeeeeeeeee", "Fix it."));
     const outside = await run("plain");
     await t.run((ctx) => ctx.db.patch(outside.runId, { status: "failed", current_node_id: "fix", runner_device: "laptop" } as any));
-    await expect(t.run((ctx) => resumeFailedRunCore(ctx as any, owner, outside.runId, "fix", { currentFlow: true }))).rejects.toThrow("does not run from the library");
+    const pinned = async () => (await t.mutation(api.workflow_runs.getForDaemon, { api_token: TOKEN, run_id: outside.runId })).workflow.nodes[1].prompt;
+    await upsert(push("plain", "ffffffffffffffff", "Fix it, plainly."));
+    await t.run((ctx) => resumeFailedRunCore(ctx as any, owner, outside.runId, "fix", { currentFlow: true, check: true }));
+    expect(await pinned()).toBe("Fix it.");
+    await t.run((ctx) => resumeFailedRunCore(ctx as any, owner, outside.runId, "fix", { currentFlow: true }));
+    expect(await pinned()).toBe("Fix it, plainly.");
+    // The row stands at another checkout's push: that is another flow's graph, so the run stays.
+    await t.run((ctx) => ctx.db.patch(outside.runId, { status: "failed" } as any));
+    const other = push("plain", "abababababababab", "Another checkout's fix.");
+    await upsert({ ...other, origin: { ...other.origin, root: "/elsewhere" } });
+    await expect(t.run((ctx) => resumeFailedRunCore(ctx as any, owner, outside.runId, "fix", { currentFlow: true }))).rejects.toThrow("another place");
+    expect(await pinned()).toBe("Fix it, plainly.");
+  });
+
+  test("a waiting run of a flow outside the library moves only when named, onto the version its row stands at, and is marked for a restart", async () => {
+    // Dec 15: the Mac mini's onefix runs, pinned to a push from no file, kept Land's pull-request stations after Land
+    // dropped them, and a restarted runner rebuilt the same graph from the pin.
+    const { t, upsert, run, row } = await setup();
+    const noFile = (hash: string, text: string) => {
+      const body: Record<string, any> = push("spine", hash, text);
+      delete body.origin;
+      return body;
+    };
+    await upsert(noFile("aaaaaaaaaaaaaaaa", "Land with a pull request."));
+    const waiting = await run("spine");
+    await upsert(noFile("dddddddddddddddd", "Land without one."));
+    const flow = await row("spine");
+    await t.run((ctx) => ctx.db.patch(waiting.runId, { status: "paused", current_node_id: "fix", workspace: flow.workspace, runner_device: "dev-host" } as any));
+    const { internal } = await import("./_generated/api");
+    const repin = (extra: Record<string, any>) => t.mutation((internal as any).flowVersions.repinLiveRuns, { workflow_id: flow._id, ...extra });
+    const prompt = async () => (await t.mutation(api.workflow_runs.getForDaemon, { api_token: TOKEN, run_id: waiting.runId })).workflow.nodes[1].prompt;
+    const live = () => t.mutation(api.workflow_runs.liveRunsForDevice, { api_token: TOKEN, device: "dev-host" });
+    await expect(repin({ dry: true })).rejects.toThrow("name one of its runs");
+    const dry = await repin({ run_id: waiting.runId, dry: true });
+    expect(dry.moved).toEqual([`${String(waiting.runId)}@fix`]);
+    expect(dry.versions).toEqual([String(flow.version_id)]);
+    expect(await prompt()).toBe("Land with a pull request.");
+    expect((await live()).runs[0].restart_at).toBeNull();
+    expect((await repin({ run_id: waiting.runId })).moved).toHaveLength(1);
+    expect(await prompt()).toBe("Land without one.");
+    expect((await live()).runs[0]).toMatchObject({ status: "paused", current_node_id: "fix", restart_at: expect.any(Number) });
+    expect(await repin({ run_id: waiting.runId })).toEqual({ versions: [String(flow.version_id)], moved: [], kept: [] });
+    // A station the row's version lacks keeps the run where it stands.
+    await t.run((ctx) => ctx.db.patch(waiting.runId, { current_node_id: "gone_station", graph_version_id: waiting.got.run.graph_version_id } as any));
+    expect((await repin({ run_id: waiting.runId })).kept).toEqual([{ run: String(waiting.runId), why: "the current graph has no gone_station" }]);
+    expect(await prompt()).toBe("Land with a pull request.");
   });
 
   test("a variant runs on its base's current version, and an edit to the base reaches it", async () => {

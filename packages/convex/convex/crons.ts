@@ -42,6 +42,9 @@ crons.interval("approval status sweep", { minutes: 30 }, (internal as any).chang
 crons.interval("group findings grouping refused", { minutes: 10 }, internal.findingRegroup.groupAwaiting, {});
 // A problem under a live flow's bar that got no new finding in the bar's days closes; a new one reopens it (sd-1700).
 crons.interval("close quiet problems under a live flow bar", { hours: 6 }, internal.liveFlowQuiet.sweepAll, {});
+// A card every queue hides while its run still waits on it, or one still pending on a done or dropped task, tells the
+// session that can act on it, once per card and reason (hiddenCards.ts).
+crons.interval("tell sessions their card is hidden or its task closed", { minutes: 15 }, (internal as any).hiddenCards.tellHiddenCards, {});
 
 crons.interval("summarize long assistant conversations", { minutes: 10 }, internal.assistant.longHistory.compress, {});
 
@@ -571,6 +574,10 @@ crons.cron(
 // Each person's priorities pass runs once a day, for every pair with new work
 // (priorityPassSweep.ts; its DAILY_PASS_UTC names this time for the list's "Next pass").
 crons.cron("priorities daily pass", "50 10 * * *", (internal as any).priorityPassSweep.sweep, {});
+
+// A session's own moves reach its priority's status only here: every open
+// priority settles against its work path (priorityWorkSweep.ts).
+crons.interval("priorities work sweep", { minutes: 15 }, (internal as any).priorityWorkSweep.sweep, {});
 
 crons.interval(
   // Pin trail rows older than 30 days (prioritiesSchema.ts): the priorities

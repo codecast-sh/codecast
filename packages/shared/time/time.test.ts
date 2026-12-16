@@ -161,3 +161,28 @@ describe("parseClockTime", () => {
     expect(parseClockTime("tomorrow", now)).toBeNull();
   });
 });
+
+describe("zh-CN time formatting", () => {
+  const now = new Date(2026, 9, 16, 12, 0).getTime();
+
+  test("formats relative stamps in Simplified Chinese", () => {
+    expect(relTimeShort(now - 10_000, now, "zh-CN")).toBe("刚刚");
+    expect(relTimeShort(now - 5 * 60_000, now, "zh-CN")).toBe("5分钟");
+    expect(relTimeShort(now - 2 * 3_600_000, now, "zh-CN")).toBe("2小时");
+    expect(relTimeShort(now - 3 * 86_400_000, now, "zh-CN")).toBe("3天");
+
+    expect(formatRelative(now - 10_000, now, "zh-CN")).toBe("刚刚");
+    expect(formatRelative(now - 5 * 60_000, now, "zh-CN")).toBe("5分钟前");
+    expect(formatRelative(now - 2 * 3_600_000, now, "zh-CN")).toBe("2小时前");
+    expect(formatRelative(now - 3 * 86_400_000, now, "zh-CN")).toBe("3天前");
+  });
+
+  test("formats calendar dates and row descriptions in Simplified Chinese", () => {
+    const aug2 = new Date(2026, 7, 2, 12, 0).getTime();
+    const prevYear = new Date(2025, 7, 2, 12, 0).getTime();
+    expect(formatShortDate(aug2, now, "zh-CN")).toBe("8月2日");
+    expect(formatShortDate(prevYear, now, "zh-CN")).toBe("2025年8月2日");
+    expect(describeDates({ created_at: now - 2 * 3_600_000 }, now, "zh-CN")).toBe("创建于 2小时前");
+    expect(describeDates({ created_at: aug2, updated_at: now - 3_600_000 }, now, "zh-CN")).toBe("创建于 8月2日 · 更新于 1小时前");
+  });
+});

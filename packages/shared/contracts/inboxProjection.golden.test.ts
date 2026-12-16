@@ -141,6 +141,13 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // v36: a pinned standing session files under pinned, where the palette says
   // it is (ct-111003); anchor_quiet loses its pin and anchor_pinned carries it.
   36: "a141985bf09e904b",
+  // v37: a fleet worker still holding its slot is a server-seen wake
+  // (parked_wake_kind "worker"), so a machine_wait settle behind it files
+  // dormant (settled_machine_wait_on_worker in buckets.json). No older fixture moved.
+  37: "b8ae09b78290c5b3",
+  // v38: a machine-opened turn keeps the dormant or done pin before it unless
+  // its settle verdict asks (rowPinCarried, ct-112385); no fixture moves.
+  38: "b8ae09b78290c5b3",
 };
 
 type Expected = {

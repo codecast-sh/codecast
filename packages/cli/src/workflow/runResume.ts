@@ -12,7 +12,9 @@ import { fileURLToPath } from "url";
 import { codecastPath } from "../codecastDir.js";
 import { isPidAlive } from "../workspace/chrome.js";
 import { tookPastStart } from "@codecast/shared/contracts/runStart";
-import type { NodeOutcome, WorkflowGraph, WorkflowRunState } from "./types";
+import { LINE_DEPLOY_GRAPH } from "@codecast/shared/contracts/lineDeploy";
+import type { NodeOutcome, WorkflowGraph, WorkflowNode, WorkflowRunState } from "./types";
+import { stationNotRun } from "./commandStation";
 
 // ─── The runner's claim on a run ──────────────────────────
 
@@ -30,7 +32,8 @@ export const runPaneName = (runId: string): string => `wf-${runId.slice(-6)}`;
  * 2026-10-23, and every fleet listing asks every server, so message delivery
  * waited 40s on average.
  */
-export const runPaneLaunchLine = (cast: string[], runId: string): string => `exec ${cast.join(" ")} workflow run-daemon ${runId}`;
+// `automatic`: the daemon's resume of a runner that died, which no person asked for (automaticResumeRefusal).
+export const runPaneLaunchLine = (cast: string[], runId: string, automatic = false): string => `exec ${cast.join(" ")} workflow run-daemon ${runId}${automatic ? " --automatic" : ""}`;
 
 const SHELLS = new Set(["bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh", "csh"]);
 /** A fresh pane's runner has this long to claim the run before the pane counts as dead. */
@@ -75,14 +78,86 @@ export async function closeDeadRunPanes(tmux: (args: string[]) => Promise<string
   }
 }
 
-/** The pid driving `runId` on this machine, or null when no live process does. */
-export function liveRunnerPid(runId: string): number | null {
+/** A live runner's hold on a run here: its pid, when it took the run, and the attempt of the run it drives (runAttempt). */
+export type RunnerClaim = { pid: number; at: number; attempt?: number };
+
+/** The claim a pid file holds, or null when it names no live process. A run's runner holds one (runnerPidFile), and so does a deploy's host (lineDeployRunner.ts). */
+export function pidFileClaim(file: string): RunnerClaim | null {
   try {
-    const pid = Number(JSON.parse(fs.readFileSync(runnerPidFile(runId), "utf-8")).pid);
-    return isPidAlive(pid) ? pid : null;
+    const held = JSON.parse(fs.readFileSync(file, "utf-8"));
+    const pid = Number(held.pid);
+    if (!isPidAlive(pid)) return null;
+    return { pid, at: Number(held.at) || 0, ...(typeof held.attempt === "number" ? { attempt: held.attempt } : {}) };
   } catch {
     return null;
   }
+}
+
+/** The claim on `runId` on this machine, or null when no live process holds the run. */
+export function runnerClaim(runId: string): RunnerClaim | null {
+  return pidFileClaim(runnerPidFile(runId));
+}
+
+/** The pid driving `runId` on this machine, or null when no live process does. */
+export function liveRunnerPid(runId: string): number | null {
+  return runnerClaim(runId)?.pid ?? null;
+}
+
+/**
+ * Which attempt of its run a row is on: when the run was last sent off again as a new attempt (a stopped run resumed,
+ * workflow_runs.resumeRunAt), else when it was made. The server tells attempts apart the same way (orgLineMerge runAttempt).
+ */
+export function runAttempt(run: { visits_reset_at?: number | null; created_at?: number | null } | null | undefined): number | undefined {
+  return run?.visits_reset_at ?? run?.created_at ?? undefined;
+}
+
+/** How far a machine's clock may stand from the server's, for a claim that is judged by when it was taken. */
+export const CLAIM_CLOCK_SLACK_MS = 60_000;
+
+/**
+ * Whether a live runner holds the run for an attempt that is over. A cancel ends the run on the server while its runner
+ * may still be alive here, and the runner learns of it only at its next look (a station's command looks every 30 s, a
+ * hold never). A resume soon after starts a new attempt and turns the run back to running first, so that runner never
+ * sees the end, and it holds the run against the new attempt's own runner: ct-94073 and ct-97432 sat at Cleared for an
+ * hour behind runners still waiting in their earlier attempt's Ready to land (2026-12-15). A claim names its attempt;
+ * one written before claims did is judged by when it was taken.
+ */
+export function leftoverClaim(claim: RunnerClaim, attempt: number | undefined): boolean {
+  if (attempt === undefined) return false;
+  if (claim.attempt !== undefined) return claim.attempt < attempt;
+  return claim.at > 0 && claim.at < attempt - CLAIM_CLOCK_SLACK_MS;
+}
+
+/** The pid driving the attempt `runId` is on now here: null when no live process holds the run, or the one that does is left over from an attempt that ended. */
+export function currentRunnerPid(runId: string, attempt: number | undefined): number | null {
+  const claim = runnerClaim(runId);
+  return claim && !leftoverClaim(claim, attempt) ? claim.pid : null;
+}
+
+/**
+ * Stop this machine's runner on `runId`, if one is alive, and wait for it to exit. SIGTERM is the machine going away
+ * under the runner: it reports nothing and ends its stations' processes (runner.ts stopRunOnSignals). Returns the pid
+ * it stopped, or null when none held the run; throws when the runner did not exit.
+ */
+export async function stopRunner(runId: string, ref: string = runId, waitMs = 5_000): Promise<number | null> {
+  const pid = liveRunnerPid(runId);
+  if (!pid) return null;
+  try { process.kill(pid, "SIGTERM"); } catch { /* it went first */ }
+  for (const until = Date.now() + waitMs; liveRunnerPid(runId) && Date.now() < until;) await new Promise((r) => setTimeout(r, 100));
+  if (liveRunnerPid(runId)) throw new Error(`The runner on ${ref} (pid ${pid}) did not stop`);
+  return pid;
+}
+
+/**
+ * Clear the way on this machine for the attempt `runId` is on now (`attempt`, from the row as the server has it): a
+ * live runner driving that attempt keeps the run and is returned as `heldBy`, and one left over from an attempt that
+ * ended is stopped and returned as `stopped` (leftoverClaim). A leftover that would not stop still holds the run.
+ */
+export async function clearWayForAttempt(runId: string, attempt: number | undefined): Promise<{ heldBy?: number; stopped?: number }> {
+  const claim = runnerClaim(runId);
+  if (!claim) return {};
+  if (!leftoverClaim(claim, attempt)) return { heldBy: claim.pid };
+  return (await stopRunner(runId).then(() => true, () => false)) ? { stopped: claim.pid } : { heldBy: claim.pid };
 }
 
 /**
@@ -101,14 +176,20 @@ export function restartsForNewerFlow(run: { status: string; restart_at?: number 
  * Claim `runId` for this process: one runner per run, so a resume never
  * drives a run a live runner still holds. Returns the release, or the pid of
  * the live holder. A holder that died (SIGKILL, a reboot) leaves a pid file
- * naming no process, which the next claim takes over.
+ * naming no process, which the next claim takes over. The claim names the
+ * attempt this runner drives (runAttempt), so a daemon starting the run's
+ * next attempt can tell this runner is left over (leftoverClaim).
  */
-export function claimRun(runId: string): { release: () => void } | { heldBy: number } {
-  const held = liveRunnerPid(runId);
+export function claimRun(runId: string, attempt?: number): { release: () => void } | { heldBy: number } {
+  return claimPidFile(runnerPidFile(runId), attempt);
+}
+
+/** Claim `file` for this process (claimRun): the release, or the pid of the live process that holds it. */
+export function claimPidFile(file: string, attempt?: number): { release: () => void } | { heldBy: number } {
+  const held = pidFileClaim(file)?.pid;
   if (held && held !== process.pid) return { heldBy: held };
-  const file = runnerPidFile(runId);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: Date.now() }), { mode: 0o600 });
+  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: Date.now(), ...(attempt !== undefined ? { attempt } : {}) }), { mode: 0o600 });
   const release = () => {
     process.removeListener("exit", release);
     try {
@@ -250,6 +331,28 @@ export interface ResumeRow {
   gate_card?: string | null;
   /** When a failed run was resumed at a station as a new attempt (`cast workflow resume`): visits count again from then. */
   visits_reset_at?: number | null;
+}
+
+/** Why a resume nobody asked for fails a deploy's Send rather than running it again (automaticResumeRefusal). */
+export const SEND_NOT_RESUMED = "the runner died during Send; not resumed, so a stale sha cannot go out late";
+
+/**
+ * Why the daemon's own resume of a runner that died (`cast workflow run-daemon --automatic`) must not run `nodeId`
+ * again, or null when it resumes as any other. `flowSlug` is the run's workflow (RunOptions.flowSlug). A line-deploy's
+ * Send is the one: its runner died at Send's 90-minute timeout and the daemon started Send over, so a deploy that had
+ * already failed sat waiting for a worktree and would have sent its old sha hours late (dp-5774, Dec 15). Failing it
+ * sends the run to Returned, which reports the deploy failed, and the next automatic pass sends the target fresh. A
+ * person's `cast workflow resume --at send` still runs it.
+ */
+export function automaticResumeRefusal(flowSlug: string | undefined, nodeId: string): string | null {
+  return flowSlug === LINE_DEPLOY_GRAPH && nodeId === "send" ? SEND_NOT_RESUMED : null;
+}
+
+/** Fails, once, the station a resume nobody asked for must not run again (`resumed.refused`, automaticResumeRefusal). */
+export function refuseResumedStation(node: WorkflowNode, context: Record<string, string>, resumed: { refused?: string }): NodeOutcome {
+  const why = resumed.refused;
+  resumed.refused = undefined;
+  return stationNotRun(node, context, `${node.label} did not run: ${why}`);
 }
 
 /** A row is mid-run when it is live and a runner reported past its start. */

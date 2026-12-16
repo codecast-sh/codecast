@@ -7,6 +7,7 @@ import { useInboxStore, useTrackedStore } from "../store/inboxStore";
 import { subscribeGestures } from "../store/gestureBridge";
 import { applyBridgedGesture } from "../store/syncReplication";
 import { ThemeProvider } from "@/components/ThemeProvider";
+import { LocaleSync } from "@/components/LocaleSync";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Toaster } from "@/components/ui/sonner";
 import { DesktopProvider } from "@/components/DesktopProvider";
@@ -173,6 +174,7 @@ export function Providers({ children }: { children: ReactNode }) {
           <OpenInDesktopHandoff />
         </ErrorBoundary>
         <KeyBindingsSync />
+        <LocaleSync />
         <GestureBridge />
         <AnalyticsIdentify />
         <DispatchFailureToast />

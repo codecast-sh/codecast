@@ -14,6 +14,7 @@ import {
   INBOX_MODEL_ONLY_ROW_FIELDS,
   INBOX_PROJECTION_VERSION,
   INBOX_ROW_FIELDS,
+  INBOX_OWNER_ROW_FIELDS,
   INBOX_WINDOW_CAPS,
   digestProjection,
   inboxEpoch,
@@ -373,7 +374,7 @@ describe("the row shape is INBOX_ROW_FIELDS plus the facts", () => {
     expect(floor.page.map((r: any) => String(r._id)).sort()).toEqual(["conversations_c", "conversations_p"]);
     const written = new Set<string>();
     for (const r of [...byIds.sessions, ...floor.page]) for (const k of Object.keys(r)) written.add(k);
-    const shape = new Set<string>([...INBOX_ROW_FIELDS, ...INBOX_FACT_FIELDS]);
+    const shape = new Set<string>([...INBOX_ROW_FIELDS, ...INBOX_OWNER_ROW_FIELDS, ...INBOX_FACT_FIELDS]);
     expect([...written].filter((k) => !shape.has(k)).sort()).toEqual([]);
     // Off the owners model (this world has no flagged team) a row omits the model-only fields.
     expect([...shape].filter((k) => !written.has(k) && !INBOX_MODEL_ONLY_ROW_FIELDS.has(k)).sort()).toEqual([]);

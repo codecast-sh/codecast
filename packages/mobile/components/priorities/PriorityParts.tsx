@@ -18,7 +18,7 @@ import { openSubtasksOf } from '@codecast/web/lib/taskActions';
 import { convex } from '@/lib/convex';
 import { priorityHref } from '@codecast/web/lib/priorities';
 import { priorityWrites } from '@codecast/web/lib/priorityWrites';
-import { newSessionPrompt } from '@codecast/web/lib/priorityNewSession';
+import { newSessionPrompt } from '@codecast/shared/contracts/priorityNewSession';
 import { getUndoHistory, pushUndo, showUndoToast } from '@platform/engine';
 import { appAlert, appPrompt, showActionSheet } from '@/lib/popups';
 import { copyToClipboard } from '@/lib/clipboard';

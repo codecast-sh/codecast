@@ -28,8 +28,8 @@ import { baseOf, graphOf, printVariantChanges } from "./flowBase.js";
 import { subagentName } from "./workflow/subagents.js";
 import { fetchPool, findFlow, flowAsDefaultHasIt, poolWorkspace, readPool, shortSessionId, type FoundFlow, type PoolAt } from "./flowFind.js";
 import { flowRunSubjects, personalHandoff, personalShipOf, personalTaskRefusal, workflowRunArgs } from "./flowPersonal.js";
-import { boundOpenTask, callingSubject, changeTitleOf, spawnerArgs, taskChange } from "./flowRunSubject.js";
-import { acquireFailureLine, castResult } from "./flowAcquire.js";
+import { boundOpenTask, callingSubject, changeTitleOf, pendingStart, spawnerArgs, taskChange } from "./flowRunSubject.js";
+import { acquireFailureLine, acquireStoppedLine, acquireWithin, castResult } from "./flowAcquire.js";
 
 export interface FlowDeps {
   cliPost: (urlPath: string, body: Record<string, any>, opts?: { timeoutMs?: number; throwOnError?: boolean }) => Promise<any>;
@@ -426,6 +426,10 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       // bound to it below, so the run's messages and a second run find the same task, branch and worktree.
       const subjectRun = !task && !branch && !!preview;
       if (subjectRun) task = await boundOpenTask(preview!.agentSession, deps);
+      // The change's subject on this machine: a retry after a failed start runs on the task that start made.
+      const startSubject = opts.checkout ? "checkout" : branch ? `branch:${branch}` : preview ? `session:${preview.agentSession ?? sessionRef}` : null;
+      const startFile = !task && startSubject ? pendingStart.file(top, found.slug, startSubject) : null;
+      if (startFile) task = await pendingStart.open(startFile, deps);
       // The personal Ship never runs on a team's task: a binding the pulse read above missed stops here.
       const taskRefused = where.personal && task ? await personalTaskRefusal(deps, task) : null;
       if (taskRefused) { console.error(`✗ ${taskRefused}`); process.exit(1); }
@@ -487,6 +491,8 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         const made = await cast(["task", "create", changeTitle, "-d", `A change run through the ${found.label} flow (${found.slug}).`, "--found-during", "none"], top);
         task = (made.out + made.err).match(/\bct-\d+\b/)?.[0];
         if (!task) { console.error(`Could not make the task for this change: ${(made.err || made.out).trim()}`); process.exit(1); }
+        // Kept until a run starts on it: whatever stops this start from here on leaves it for the retry.
+        if (startFile) pendingStart.remember(startFile, task);
         // Bound only from the session itself: `task start` binds the session it runs in.
         if (subjectRun && sessionRef === asker) {
           const bound = await cast(["task", "start", task], top);
@@ -541,7 +547,9 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         const { putChangeInWorktree } = await import("./workflow/flowChange.js");
         await putChangeInWorktree(top, worktree, earlier, change, task!, async () => {
           // No port: no station of a change runs a dev server of its own, and `cast dev` takes a free one if asked (ct-101923).
-          const ws = await cast(["ws", "acquire", worktree, "--branch", change!.branch, "--skip-pool", "--no-ports", "--json"], top);
+          // Bounded: an acquire that never returns would hold the run's start with nothing said (ct-112040).
+          const ws = await acquireWithin(["ws", "acquire", worktree, "--branch", change!.branch, "--skip-pool", "--no-ports", "--json"], top);
+          if (ws.stopped) { console.error(acquireStoppedLine(worktree, ws.stopped)); process.exit(1); }
           if (ws.code !== 0) { console.error(acquireFailureLine(worktree, ws.out, ws.err)); process.exit(1); }
         }, runHandsVia((route, body) => deps.cliPost(route, body))).catch((err: Error) => { console.error(err.message); process.exit(1); });
         writeFrozenChange(runDir, change);
@@ -556,6 +564,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         const { cmd, prefixArgs } = resolveCastInvocation();
         // This process's pid holds the checkout while the run goes here. A run it leaves live (at a person's gate)
         // then holds it by its id.
+        if (startFile) pendingStart.forget(startFile);
         const r = spawnSync(cmd, [...prefixArgs, ...runArgs], { cwd: top, stdio: "inherit", env: process.env });
         if (opts.checkout) {
           const read = await deps.cliPost("/cli/workflow-runs/list", { task_id: task, limit: 1, slim: true }).catch(() => null);
@@ -569,6 +578,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       const started = await cast(runArgs, top);
       const runId = started.out.match(/"run_id"\s*:\s*"([^"]+)"/)?.[1];
       if (started.code !== 0 || !runId) { console.error((started.err || started.out).trim()); process.exit(1); }
+      if (startFile) pendingStart.forget(startFile);
       if (opts.checkout) {
         try {
           (await import("./workflow/checkoutRunHold.js")).recordCheckoutRun(checkoutGitDir, runId, task);

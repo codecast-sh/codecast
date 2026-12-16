@@ -2,6 +2,7 @@ import type { Device } from "./deviceRow";
 import { cloudHostManaged, cloudHostRetired, cloudPlacementFor, deviceDisplayName, isReservedDevice, type CloudHostReport, type CloudStartFrom } from "@codecast/shared/contracts";
 import { defaultMachineId, intendedMachineId, projectCheckoutOn, type MachineCandidate } from "./machinePicker";
 import { compactAge } from "./threadState";
+import { launchClaudeProfilePick } from "@codecast/shared/contracts/claudeProfileLook";
 
 export type SessionMachine = Device & { bot_name?: string | null; runner_name?: string | null };
 
@@ -270,8 +271,12 @@ export function switchReconfigureArgs(opts: {
   isolated: boolean;
   cloudShared: boolean;
   cloudStartFrom: CloudStartFrom;
+  /** The session's Claude provider profile is not on the target machine: leave
+   *  it, to the default account (machineSwitchDropsClaudeProfile). */
+  dropClaudeProfile?: boolean;
 }): Record<string, unknown> {
   return {
+    ...(opts.dropClaudeProfile ? { claude_profile: null, model: "default" } : {}),
     ...(opts.machineOnly ? {} : { project_path: opts.path, git_root: opts.path }),
     isolated: opts.cloudPark ? undefined : opts.isolated || undefined,
     ...(opts.cloudPark && opts.targetDeviceId
@@ -282,4 +287,18 @@ export function switchReconfigureArgs(opts: {
         }
       : opts.targetDeviceId ? { target_device_id: opts.targetDeviceId } : {}),
   };
+}
+
+/**
+ * Whether switching a blank session to `target` leaves its Claude provider
+ * profile behind: it has one and the machine cannot start it. The picker
+ * already shows Default for such a machine, so the switch says so too, or the
+ * server refuses the whole reconfigure ("This machine has no Claude provider profile").
+ */
+export function machineSwitchDropsClaudeProfile(
+  row: { agent_type?: string; claude_profile?: string | null; claude_profile_model?: string | null } | undefined,
+  target: Parameters<typeof launchClaudeProfilePick>[0],
+): boolean {
+  if (!row?.claude_profile || row.agent_type !== "claude_code") return false;
+  return launchClaudeProfilePick(target, row.claude_profile, row.claude_profile_model).profile === null;
 }

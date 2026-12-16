@@ -23,9 +23,10 @@ describe("the web's snapshot of the shipped pool", () => {
     const { texts, flows } = shippedFlowStationsSnapshot();
     expect(new Set(texts).size).toBe(texts.length);
     const graph = shippedFlowsSnapshot().find((f) => f.slug === "change")!;
-    const asker = graph.nodes.find((n) => n.segment === "decide" && n.type !== "exit" && flows.change[n.id as string]?.prompt !== undefined)!;
-    expect(asker.id).toBe("decide__decide");
-    expect(texts[flows.change[asker.id as string].prompt as number]).toBe("$ci_card.output"); // the change flow asks why a person is asked (decide.cast param `question`)
+    const present = graph.nodes.find((n) => n.segment === "decide" && n.type !== "exit" && flows.change[n.id as string]?.prompt !== undefined)!;
+    expect(present.id).toBe("decide__present");
+    // The change flow tells its presenter why a person is asked (decide.cast param `why`).
+    expect(texts[flows.change[present.id as string].prompt as number]).toContain("The flow's reason for asking: $ci_card.output");
     expect(flows.review.review.backend).toBe("session");
   });
 

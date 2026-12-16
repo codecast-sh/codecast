@@ -104,6 +104,8 @@ export type HerdTakeDeps = {
   wait(ms: number, signal: AbortSignal): Promise<void>;
   /** Why the tmux session cannot be killed without touching others, or null. */
   killRefusal(tmuxSession: string): Promise<string | null>;
+  /** A refusal that needs no live agent, asked before waiting for one to go idle (the claude profile). Throws to refuse. */
+  preflight?(sessionId: string): Promise<void>;
   /** What can be settled while the old agent still runs and the transcript is untouched: the cwd and the tab's label. Throws to refuse. */
   prepareLaunch(sessionId: string): Promise<{ cwd: string; label: string }>;
   kill(tmuxSession: string, sessionId: string): Promise<void>;
@@ -235,6 +237,7 @@ async function run(req: HerdTakeRequest, deps: HerdTakeDeps, emit: Emit, signal:
     return fail(`claude did not start on the session within ${AGENT_WAIT_MS / 1000}s; pane ${paneId} was closed and the next message resumes the session in tmux`);
   };
 
+  await deps.preflight?.(sessionId);
   emit("looking for the session's tmux copy");
   for (;;) {
     if (!req.force) {

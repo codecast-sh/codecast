@@ -28,6 +28,7 @@ import {
   cloudHostManaged,
   cloudPlacementFor,
   deviceDisplayName,
+  deviceServesPath,
   deviceWakesOnUse,
   normalizeCloudStartFrom,
   normalizeCloudWorkspace,
@@ -411,7 +412,8 @@ export async function parkOnCloudHost(
  * pending or already holding a worktree, an account with no local device
  * (nothing could prepare), or a path the host already holds / nobody claims
  * (cloudPlacementFor !== "park": native starts plainly, ambiguous is left to
- * the explicit cloud_device_id the web sends).
+ * the explicit cloud_device_id the web sends), or a folder no laptop serves
+ * (deviceServesPath), which no laptop could prepare.
  */
 export async function cloudPlacementNeeded(
   ctx: Ctx,
@@ -440,7 +442,13 @@ export async function cloudPlacementNeeded(
   if (runner?.is_bot) return null;
   const locals = devices.filter((d: any) => !d.is_remote);
   if (locals.length === 0) return null;
-  return cloudPlacementFor({ target, locals, paths: opts.paths }) === "park" ? target : null;
+  if (cloudPlacementFor({ target, locals, paths: opts.paths }) !== "park") return null;
+  // Park only when some laptop has the folder (a root covering it, or the same home) and so can prepare the host.
+  // A folder of another remote machine (cast spawn --device from a second cloud host's checkout) is on no laptop:
+  // parking sent its cloud_spawn to a laptop without the folder, which failed, and the row sat parked (Dec 15). Left
+  // alone, the host's daemon maps a foreign folder onto its own checkout.
+  const paths = opts.paths.filter((p): p is string => !!p);
+  return locals.some((d: any) => deviceServesPath(d, paths)) ? target : null;
 }
 
 /**

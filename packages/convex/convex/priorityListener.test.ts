@@ -13,6 +13,8 @@ import { LISTENER_MODEL, listenerPrompt, passagesOf, proposeRanks } from "./lib/
 import { LISTENER_REPLACES_PASS } from "./priorities";
 import { settlePriorityCard } from "./lib/priorityCardApply";
 import { H, pass, stubModel, world as passWorld } from "./priorityPassRun.testkit";
+import { passReadsCall } from "./priorityCallReads";
+import { sessionVisibility } from "./lib/prioritySessionVisibility";
 
 setDefaultTimeout(60_000);
 
@@ -141,6 +143,27 @@ describe("when a call ends", () => {
     expect(model.prompts).toHaveLength(0);
     expect((await w.latestRun())).toMatchObject({ status: "skipped", error: "daily ceiling" });
   });
+
+  test("a private huddle the person was on is listened to; the pass still skips it for everyone else", async () => {
+    const w = await world();
+    await w.t.run((ctx: any) => ctx.db.patch(w.call, { private: true, room_key: `dm:${w.ana}:${w.ben}` }));
+    w.reply({});
+    await w.land();
+    expect(model.prompts).toHaveLength(1);
+    expect(model.prompts[0]).toContain("cl-9:1 Ana (Ana, the person): The beta is done when ten people use it every day.");
+    expect((await w.runs()).map((r: any) => String(r.user_id))).toEqual([String(w.ana)]);
+    // Ben has no listener, and his pass reads only calls the whole team may read.
+    expect(await w.t.run(async (ctx: any) => passReadsCall(ctx, sessionVisibility(ctx), w.ben, await ctx.db.get(w.call)))).toBe(false);
+  });
+
+  test("a private huddle the person was not on is not listened to", async () => {
+    const w = await world();
+    await w.t.run((ctx: any) => ctx.db.patch(w.call, { private: true, room_key: `dm:${w.ben}:${w.ben}`, participants: [{ id: String(w.ben), name: "Ben" }] }));
+    w.reply({});
+    await w.land();
+    expect(model.prompts).toHaveLength(0);
+    expect(await w.runs()).toEqual([]);
+  });
 });
 
 describe("its reply", () => {
@@ -170,7 +193,8 @@ describe("its reply", () => {
     expect(await w.pendingTo(w.graderSession)).toEqual([]);
     // A route with only unknown lines, or to an unknown priority, writes nothing.
     expect(await w.notes(w.docs)).toEqual([]);
-    expect((await w.latestRun())).toMatchObject({ status: "ok", counts: { updated: 2, created: 0 } });
+    // The run says which priorities it noted the call on, for the /priorities live line.
+    expect((await w.latestRun())).toMatchObject({ status: "ok", counts: { updated: 2, created: 0 }, listened: { noted: ["pri-101", "pri-102"], started: [] } });
   });
 
   test("start: a new priority, titled in at most six words, whose session starts from the call's passages", async () => {
@@ -184,6 +208,22 @@ describe("its reply", () => {
     const [brief] = await w.pendingTo(made.session_id);
     expect(brief.content).toContain("the listener started it from a call");
     expect(brief.content).toContain("cl-9:3 Ana (Ana, the person): I'm also taking on a pricing page relaunch");
+  });
+
+  test("start: what the person's own huddle starts goes to their personal workspace; a DM with a teammate's starts in the team", async () => {
+    const w = await world();
+    const title = "Relaunch the pricing page";
+    const made = (): Promise<any> => w.t.run((ctx: any) => ctx.db.query("priorities").filter((q: any) => q.eq(q.field("title"), title)).first());
+    await w.t.run((ctx: any) => ctx.db.patch(w.call, { private: true, room_key: `dm:${w.ana}`, started_by: w.ana, participants: [{ id: String(w.ana), name: "Ana" }] }));
+    w.reply({ start: [{ title, lines: ["cl-9:3"] }] });
+    await w.land();
+    expect(await made()).toMatchObject({ user_id: w.ana, workspace: `user:${w.ana}` });
+
+    const v = await world();
+    await v.t.run((ctx: any) => ctx.db.patch(v.call, { private: true, room_key: `dm:${v.ana}:${v.ben}` }));
+    v.reply({ start: [{ title, lines: ["cl-9:3"] }] });
+    await v.land();
+    expect(await v.t.run((ctx: any) => ctx.db.query("priorities").filter((q: any) => q.eq(q.field("title"), title)).first())).toMatchObject({ workspace: v.ws });
   });
 
   test("start: at most two per reply, each citing one of the person's own lines; the rest are recorded as dropped on the run", async () => {
@@ -204,6 +244,7 @@ describe("its reply", () => {
     expect(titles).not.toContain("Grader rewrite");
     const run = await w.latestRun();
     expect(run).toMatchObject({ status: "ok", counts: { created: 2 } });
+    expect(run.listened.started).toHaveLength(2);
     expect(run.dropped).toEqual(expect.arrayContaining([`start "Ben's hiring push": cites none of the person's own lines`, `start "Grader rewrite": past 2 new priorities in one call`]));
   });
 

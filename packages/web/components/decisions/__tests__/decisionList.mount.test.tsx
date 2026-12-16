@@ -34,7 +34,7 @@ const pushed: string[] = [];
 mock.module("next/link", () => ({ default: ({ href, children, ...rest }: any) => React.createElement("a", { href, ...rest }, children) }));
 mock.module("next/navigation", () => ({
   useRouter: () => ({ push: (u: string) => pushed.push(u), replace: (u: string) => { pushed.push(u); search = new URLSearchParams(u.split("?")[1] ?? ""); } }),
-  useSearchParams: () => search, usePathname: () => "/decisions", useParams: () => ({}),
+  useSearchParams: () => search, usePathname: () => "/decisions", useShellPathname: () => "/decisions", useParams: () => ({}),
 }));
 const convexReact = await import("convex/react");
 mock.module("convex/react", () => ({ ...convexReact, useQuery: () => undefined, useQueries: () => ({}), useMutation: () => async () => undefined, useConvex: () => ({ query: async () => null, mutation: async () => null }) }));
@@ -152,5 +152,16 @@ test("Every flow narrows the page to the flows' decisions, rows and owners uncha
   expect(rows().sort()).toEqual(["sd-1@user:u2", "sd-2@none"]);
   const sd1 = host.querySelector('[data-decision-row="sd-1"]')!;
   expect([sd1.querySelector("[data-decision-reach]")?.textContent, sd1.querySelector("[data-decision-findings]")?.textContent]).toEqual(["3", "12"]);
+  await m.unmount();
+});
+
+test("a row clicked while a named set is open keeps the set, so Next still walks that set and not the whole queue", async () => {
+  // The person opened sd-1 from a message that named sd-1 and sd-3 ("Go through them"), then clicked its row in the list.
+  search = new URLSearchParams("tab=team&set=sd-1,sd-3");
+  const m = await mount(<DecisionsList activeId="sd-1" />);
+  await click(host.querySelector('[data-decision-row="sd-1"]'));
+  const to = pushed.at(-1) ?? "";
+  expect(to.split("?")[0]).toBe("/decisions/sd-1");
+  expect(new URLSearchParams(to.split("?")[1] ?? "").get("set")).toBe("sd-1,sd-3");
   await m.unmount();
 });

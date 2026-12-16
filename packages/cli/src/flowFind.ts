@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { spawnSync } from "./proc.js";
 import { notFoundLine } from "./argChecks.js";
 import { retiredFlowLine, shipFlowSlug, workspacePool } from "@codecast/shared/contracts/flowPool";
-import { describeFlow, poolFlows, workspaceDefaultFlow, type PoolFlow, type PushedPoolRow } from "./workflow/flowPool.js";
+import { describeFlow, poolFlows, unretired, workspaceDefaultFlow, type PoolFlow, type PushedPoolRow } from "./workflow/flowPool.js";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./workflow/templates.js";
 import { flowAtDefaultWords, repoFlowAtDefault } from "./workflow/repoFlowAtDefault.js";
 import type { Workspace } from "./resolveWorkspace.js";
@@ -38,25 +38,26 @@ export async function poolWorkspace(deps: FlowDeps, team?: string, subjects?: ()
 }
 
 /** The flows published to the workspace's pool (/cli/workflows/pool, flows.md FL2), and the default flow this directory takes from it. */
-export async function fetchPool(deps: FlowDeps, at: PoolAt): Promise<{ flows: PushedPoolRow[]; default_flow: string | null }> {
+export async function fetchPool(deps: FlowDeps, at: PoolAt): Promise<{ flows: PushedPoolRow[]; default_flow: string | null; retired_flows: string[] }> {
   const { ws, ownsDefault } = await at;
   const r = await deps.cliPost("/cli/workflows/pool", ws.kind === "team" ? { team_id: ws.teamId } : {}, { throwOnError: true });
-  return { flows: r?.flows ?? [], default_flow: ownsDefault ? r?.default_flow ?? null : null };
+  return { flows: r?.flows ?? [], default_flow: ownsDefault ? r?.default_flow ?? null : null, retired_flows: r?.retired_flows ?? [] };
 }
 
 /** The pool as this session sees it (the repo's, the shipped, and the workspace's published flows, in the workspace's
  *  terms: workspacePool), and the workspace's default flow in it: the one a nameless `cast flow run` runs. `failed`
  *  says why the workspace's pool could not be read: the local flows still list, but no default can be told from them. */
-export async function readPool(deps: FlowDeps, at: PoolAt): Promise<{ flows: PoolFlow[]; library: PoolFlow[]; defaultFlow: PoolFlow | null; libraryDefault: PoolFlow | null; failed: string | null }> {
+export async function readPool(deps: FlowDeps, at: PoolAt): Promise<{ flows: PoolFlow[]; library: PoolFlow[]; defaultFlow: PoolFlow | null; libraryDefault: PoolFlow | null; retired: string[]; failed: string | null }> {
   const read = await fetchPool(deps, at).then(
     (r) => ({ ...r, failed: null }),
-    (err: unknown) => ({ flows: [], default_flow: null, failed: err instanceof Error ? err.message : String(err) }),
+    (err: unknown) => ({ flows: [], default_flow: null, retired_flows: [] as string[], failed: err instanceof Error ? err.message : String(err) }),
   );
   const personal = await at.then((a) => a.personal, () => false);
   // `library` is every flow by its own name, before the workspace swaps the personal Ship in for `change` (--library).
-  const library = poolFlows(deps.realCwd(), await shortSessionId(deps.callingSession() ?? null, deps), read.flows);
+  // The flows the team retired are no longer in its library (cast flow retire).
+  const library = unretired(poolFlows(deps.realCwd(), await shortSessionId(deps.callingSession() ?? null, deps), read.flows), read.retired_flows);
   const flows = workspacePool(library, personal);
-  return { flows, library, defaultFlow: read.failed ? null : workspaceDefaultFlow(flows, read.default_flow), libraryDefault: read.failed ? null : workspaceDefaultFlow(personal ? library : workspacePool(library, false), read.default_flow), failed: read.failed };
+  return { flows, library, retired: read.retired_flows, defaultFlow: read.failed ? null : workspaceDefaultFlow(flows, read.default_flow), libraryDefault: read.failed ? null : workspaceDefaultFlow(personal ? library : workspacePool(library, false), read.default_flow), failed: read.failed };
 }
 
 export async function findFlow(slug: string, deps: FlowDeps, pool?: PoolFlow[], opts: { exact?: boolean } = {}): Promise<FoundFlow> {

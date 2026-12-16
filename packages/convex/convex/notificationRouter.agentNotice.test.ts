@@ -11,6 +11,7 @@ import { hashToken } from "./apiTokens";
 import { performPushFlush } from "./pushRouter";
 import { AGENT_NOTICE_BODY_MAX, AGENT_NOTICE_LINK_MAX, AGENT_NOTICE_PER_WINDOW, AGENT_NOTICE_TITLE_MAX, AGENT_NOTICE_USER_PER_WINDOW } from "@codecast/shared/contracts/agentNotice";
 import { agentNoticeExpoMessage } from "./notificationRouter";
+import { expoWireLimit } from "./lib/pushRelay";
 import { EXPO_PUSH_MESSAGE_MAX_BYTES, expoPushMessageBytes, utf8ByteLength } from "./lib/expoPushMessage";
 
 setDefaultTimeout(60_000);
@@ -226,6 +227,34 @@ describe("cast alert limits", () => {
 });
 
 describe("cast alert Expo byte budget", () => {
+  test("under a relay the preflight holds the message to the limit less the stamp reserve", async () => {
+    const { alert, notices, adaConv } = await setup();
+    const title = "€".repeat(AGENT_NOTICE_TITLE_MAX);
+    const body = "€".repeat(AGENT_NOTICE_BODY_MAX);
+    const base = { pushToken: "ExponentPushToken[ada]", sessionLabel: "Billing fix", title, body, conversationId: String(adaConv), project: null, strip: false };
+    const prefix = "https://example.com/";
+    const size = (link: string) => expoPushMessageBytes(agentNoticeExpoMessage({ ...base, link }));
+    let n = 0;
+    while (size(prefix + "a".repeat(n + 1)) <= EXPO_PUSH_MESSAGE_MAX_BYTES) n++;
+    const link = prefix + "a".repeat(n);
+    expect(size(link)).toBe(EXPO_PUSH_MESSAGE_MAX_BYTES);
+    const saved = [process.env.PUSH_RELAY_URL, process.env.PUSH_RELAY_TOKEN];
+    process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
+    process.env.PUSH_RELAY_TOKEN = "relay-token";
+    try {
+      const result = await alert({ title, body, link });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error).toContain(`maximum ${expoWireLimit(true)}`);
+      expect(expoWireLimit(true)).toBeLessThan(EXPO_PUSH_MESSAGE_MAX_BYTES);
+      expect(await notices()).toHaveLength(0);
+    } finally {
+      for (const [i, k] of ["PUSH_RELAY_URL", "PUSH_RELAY_TOKEN"].entries()) {
+        if (saved[i] === undefined) delete process.env[k];
+        else process.env[k] = saved[i];
+      }
+    }
+  });
+
   test("a maximum multibyte title and body accept a tuned boundary link, and the real wire fits", async () => {
     const { t, alert, ada, adaConv } = await setup();
     const title = "€".repeat(AGENT_NOTICE_TITLE_MAX);

@@ -43,6 +43,7 @@ import { useDeployReachRead } from '@codecast/web/hooks/useDeployReach';
 import { useRunFlow } from '@codecast/web/hooks/useFlowObject';
 import type { JourneyTone } from '@codecast/web/lib/ship/journeyWords';
 import { ResumeAtAction } from '@/components/session/ResumeAtAction';
+import { LeasePlaceText } from '@/components/flow/LeasePlaceText';
 import { compactAge } from '@codecast/web/lib/threadState';
 import { Text as RNText, TextInput } from '@/components/Themed';
 import { optionIsShip } from '@codecast/shared/contracts/shipAnswer';
@@ -470,8 +471,9 @@ function StepRow({ step: s, onOpen, dim }: { step: ReportStep; onOpen: (href: st
     <>
       <FontAwesome name={mark.icon} size={11} color={color} style={styles.stepIcon} />
       <RNView style={{ flex: 1, minWidth: 0 }}>
-        <RNText style={styles.stepLabel} numberOfLines={1}>{s.visits ? `${s.label} · ${s.visits} visits` : s.label}</RNText>
+        <RNText style={styles.stepLabel} numberOfLines={1}>{[s.label, s.visits ? `${s.visits} visits` : null, s.asks ? `asked ${s.asks} times` : null].filter(Boolean).join(' · ')}</RNText>
         <RNText style={[styles.stepResult, { color: resultColor }]} numberOfLines={3}>{s.result}</RNText>
+        {s.lease ? <LeasePlaceText place={s.lease} style={styles.stepNote} /> : null}
         {s.note ? <RNText style={styles.stepNote} numberOfLines={2}>{s.note}</RNText> : null}
       </RNView>
       {route ? <FontAwesome name="angle-right" size={14} color={Theme.textDim} /> : null}

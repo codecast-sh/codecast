@@ -16,7 +16,8 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { tryConnect, defaultSocketPath, type ServiceClient } from "@platform/imsg/service";
+import { ServiceUnavailable, type ServiceClient } from "@platform/imsg/service";
+import { connectOurMessages, messagesSocketPath, PeerRefused, type OurMessagesOptions } from "./socket.js";
 import { canonicalAddress, type Chat, type Message } from "@platform/imsg/messages";
 import { codecastPath } from "../codecastDir.js";
 import { messagesEnabled } from "./settings.js";
@@ -35,16 +36,28 @@ export interface ImsgWatchOptions {
   /** Posts one envelope; throws when the server did not take it (the watermark then stays). */
   post: (envelope: ImsgEnvelope) => Promise<void>;
   socketPath?: string;
+  /** The peer check (socket.ts); tests stand in for codesign. */
+  verifyPeer?: OurMessagesOptions["verifyPeer"];
+  peerPid?: OurMessagesOptions["peerPid"];
   stateFile?: string;
   /** Read each tick, so turning Messages on or off takes effect without a restart. */
   enabled?: () => boolean;
   pollMs?: number;
   log?: (line: string) => void;
+  /** The clock the refusal backoff reads (tests). */
+  now?: () => number;
 }
 
 export const IMSG_WATCH_PAGE = 100;
 /** Ticks (about a second each) a row waits for its chat before it is skipped. */
 export const MISSING_CHAT_TRIES = 10;
+/**
+ * After a refused peer the watch waits before checking again, doubling up to
+ * the cap. Each check runs codesign and ps; at the 1s tick a process that sits
+ * on the socket would otherwise keep them running nearly all the time.
+ */
+export const PEER_REFUSED_BACKOFF_MS = 5_000;
+export const PEER_REFUSED_BACKOFF_MAX_MS = 5 * 60_000;
 export const imsgWatchStatePath = (): string => codecastPath("imsg-watch.json");
 
 /** The envelope for a row, or null when the row is not a new incoming text. */
@@ -83,12 +96,15 @@ export interface ImsgWatch {
 }
 
 export function createImsgWatch(o: ImsgWatchOptions): ImsgWatch {
-  const socketPath = o.socketPath ?? defaultSocketPath();
+  const socketPath = o.socketPath ?? messagesSocketPath();
   const stateFile = o.stateFile ?? imsgWatchStatePath();
   const enabled = o.enabled ?? (() => messagesEnabled());
   const log = o.log ?? (() => {});
   let client: ServiceClient | null = null;
   let quietLogged = false;
+  const now = o.now ?? Date.now;
+  let refusedBackoffMs = 0;
+  let nextPeerCheckAt = 0;
   const chats = new Map<number, Pick<Chat, "guid" | "isGroup">>();
   const missingChat = new Map<number, number>();
 
@@ -105,9 +121,25 @@ export function createImsgWatch(o: ImsgWatchOptions): ImsgWatch {
       return;
     }
     if (!client) {
-      client = await tryConnect(socketPath).catch(() => null);
+      if (now() < nextPeerCheckAt) return;
+      let refused = "";
+      let peerRefused = false;
+      client = await connectOurMessages({ socketPath, verifyPeer: o.verifyPeer, peerPid: o.peerPid }).catch((err) => {
+        if (err instanceof PeerRefused) {
+          refused = err.message;
+          peerRefused = true;
+        } else if (!(err instanceof ServiceUnavailable)) refused = (err as Error).message;
+        return null;
+      });
+      if (peerRefused) {
+        refusedBackoffMs = Math.min(refusedBackoffMs ? refusedBackoffMs * 2 : PEER_REFUSED_BACKOFF_MS, PEER_REFUSED_BACKOFF_MAX_MS);
+        nextPeerCheckAt = now() + refusedBackoffMs;
+      } else {
+        refusedBackoffMs = 0;
+        nextPeerCheckAt = 0;
+      }
       if (!client) {
-        if (!quietLogged) log(`[IMSG] no Messages service on ${socketPath}; will keep trying`);
+        if (!quietLogged) log(`[IMSG] ${refused || `no Messages service on ${socketPath}`}; will keep trying`);
         quietLogged = true;
         return;
       }

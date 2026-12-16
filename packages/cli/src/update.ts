@@ -103,6 +103,13 @@ export function makeDarwinSignatureCheck(opts: { spawn?: SpawnSync; platform?: s
   };
 }
 
+/** How long one read of the release manifest answers `checkForUpdates`. Unless a person presses Update or the CLI
+ *  floor moves (deploys.md DP20), this read is how a machine with automatic update on learns of a release, and its
+ *  next `cast` command installs it. At the package's default of a day, line hosts sat on 1.1.426 through eight
+ *  releases (2026-12-14 to 15). At an hour, a release and any fix for it reach busy machines within the hour, and the
+ *  floor's 8 h soak still decides when machines that do not update themselves move. */
+export const RELEASE_CHECK_INTERVAL_MS = 60 * 60_000;
+
 /** The production updater, with any field overridable for a test. */
 export function createCodecastUpdater(overrides: Partial<UpdaterConfig> = {}): Updater {
   return createUpdater({
@@ -118,6 +125,7 @@ export function createCodecastUpdater(overrides: Partial<UpdaterConfig> = {}): U
     manifestSigning: RELEASE_MANIFEST_SIGNING,
     download: makeCurlDownload(),
     verifyPlatformSignature: makeDarwinSignatureCheck(),
+    checkIntervalMs: RELEASE_CHECK_INTERVAL_MS,
     ...overrides,
   });
 }

@@ -26,7 +26,7 @@ export const SECRET_FIELDS = {
   github_installation_tokens: ["token"],
   cli_auth_requests: ["token"],
   vault_upload_tickets: ["token"],
-  live_activities: ["activity_token", "push_to_start_token"],
+  live_activities: ["activity_token", "push_to_start_token", "pending_end"],
   secrets: ["value_enc"],
   secret_values: ["value_enc"],
   secret_versions: ["value_enc"],

@@ -111,7 +111,7 @@ describe("past 1,500 sessions on one priority", () => {
   const priority = (w: World, short_id: string, fields: Record<string, unknown> = {}) => w.t.run((ctx) => ctx.db.insert("priorities", {
     user_id: w.ana, workspace: w.team, short_id, title: short_id, summary: "", status: "active", ai_rank: 5, refs: [], first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1, ...fields,
   } as any));
-  const applyPlan = (w: World, plan: Record<string, unknown>) => w.t.mutation(pass.applyPlan, {
+  const applyPlan = (w: World, plan: Record<string, unknown>) => w.applyPlanOnly({
     user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
     plan: { creates: [], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [], ...plan },
   });

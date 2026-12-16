@@ -7,6 +7,7 @@ import { roleGrants } from "./orgAccess";
 import { isPriorityCard, priorityCardVisibleTo } from "./priorityCardAccess";
 import { conversationOfSessionRef } from "../conversationSessionLookup";
 import { answerLabel } from "./decisionVerdict";
+import { optionIsShip } from "@codecast/shared/contracts/shipAnswer";
 
 type DecisionRow = Doc<"session_decisions">;
 type Ctx = { db: any };
@@ -95,4 +96,20 @@ export function resolvedSummary(row: any): { status: string; answer_index?: numb
         ? answerLabel(row, { status: "answered", answer_index: row.answer_index, answer_json: row.answer_json })
         : undefined,
   };
+}
+
+/**
+ * Whether an answer to a run's gate card is a merge yes from someone outside the card's owner set (the people it
+ * asks, else its owner). Such a yes is no answer to the gate: the run goes back to its presenting station, which
+ * asks the right people again (sessionDecisions settleGateRun). A role or policy answering under a grant is the
+ * owners' own delegation, so only a person's answer is read here.
+ */
+export function approvalOutsideOwners(
+  row: Pick<DecisionRow, "user_id" | "asked_user_ids" | "options">,
+  verdict: { status: string; answer_index?: number },
+  by: { kind: string; user_id?: Id<"users"> },
+): boolean {
+  if (verdict.status !== "answered" || by.kind !== "user" || !by.user_id) return false;
+  if (!optionIsShip(row.options[verdict.answer_index ?? -1]?.label)) return false;
+  return !(row.asked_user_ids ?? [row.user_id]).some((id) => String(id) === String(by.user_id));
 }

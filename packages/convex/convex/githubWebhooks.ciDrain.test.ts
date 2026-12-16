@@ -196,6 +196,32 @@ describe("CI deliveries drain per repository", () => {
     expect(await s.unprocessed()).toHaveLength(0);
   });
 
+  test("a busy queue's passes rewrite the marker only as the claim ages, so deliveries reading it rarely conflict", async () => {
+    const s = await setup();
+    const start = Date.now();
+    const writes = () => s.t.run(async (ctx) => (await ctx.db.query("drain_markers").collect())[0]);
+    await s.checkRun(1000, HEAD, [12]);
+    expect((await s.drain()).events).toBe(1);
+    const claimed = await writes();
+    // Passes every 2s for 30s: the claim is fresh, so no pass rewrites it.
+    for (let i = 1; i <= 15; i++) {
+      setSystemTime(new Date(start + i * 2_000));
+      await s.checkRun(2000 + i, HEAD, [12]);
+      expect((await s.drain()).events).toBe(1);
+    }
+    expect((await writes()).scheduled_at).toBe(claimed.scheduled_at);
+    // Past a third of the stale window, the next pass renews it.
+    setSystemTime(new Date(start + 41_000));
+    await s.checkRun(3000, HEAD, [12]);
+    expect((await s.drain()).events).toBe(1);
+    expect((await writes()).scheduled_at).toBe(start + 41_000);
+    // A delivery while the claim is renewed schedules no extra drain.
+    const before = (await s.named(":drainCiEvents")).length;
+    setSystemTime(new Date(start + 150_000));
+    await s.checkRun(3001, HEAD, [12]);
+    expect((await s.named(":drainCiEvents")).length).toBe(before);
+  });
+
   test("a delivery that finds the queue stale schedules a fresh drain, once per window", async () => {
     const s = await setup();
     await s.checkRun(1000, HEAD, [12]);

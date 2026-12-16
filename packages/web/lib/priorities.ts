@@ -249,7 +249,7 @@ export function paintUndoPriorityDone(row: PriorityRow, prior: PriorDone): void 
 
 /** What Mark done replaces on `row`, for its undo; null for a row it cannot take back (already done). */
 export function priorDoneOf(row: Pick<PriorityRow, "status" | "status_set_by" | "person_pos" | "ai_rank" | "snoozed_until">): PriorDone | null {
-  if (row.status !== "active" && row.status !== "quiet" && row.status !== "set_aside") return null;
+  if (row.status !== "active" && row.status !== "evaluating" && row.status !== "quiet" && row.status !== "set_aside") return null;
   return {
     status: row.status,
     ...(row.status_set_by === "person" || row.status_set_by === "session" ? { status_set_by: row.status_set_by } : {}),
@@ -271,12 +271,29 @@ export function itemsHome(s: PaintState, row: PriorityRow): { items?: PriorityIt
   return detail?.items ? detail : row;
 }
 
-/** One priority merged into another of the owner's: its items join (each once), its sessions follow, its critical path adds, and it is merged. */
+/** Who a priority is passed to, as its row draws its owner. */
+export type PriorityTaker = { id: string; name: string; image: string | null };
+
+/** One of the person's priorities passed to a teammate: theirs now, out of the person's order (convex priorityHandoff doPass). */
+export function paintPass(row: PriorityRow, to: PriorityTaker): void {
+  row.user_id = to.id;
+  row.owner = to.name;
+  row.owner_image = to.image;
+  row.mine = false;
+  row.person_pos = null;
+  row.rank_source = null;
+}
+
+/** One priority merged into another of the owner's: its items join (each once), its sessions follow, its counts add, and it is merged. */
 export function paintMerge(s: PaintState, from: PriorityRow, into: PriorityRow): void {
   const home = itemsHome(s, into);
   const held = new Set((home.items ?? []).map((i) => i.id));
   home.items = [...(home.items ?? []), ...(itemsHome(s, from).items ?? []).filter((i) => !held.has(i.id))];
-  into.counts = { critical_done: into.counts.critical_done + from.counts.critical_done, critical_total: into.counts.critical_total + from.counts.critical_total };
+  const { finished: af, in_flight: ai } = into.counts;
+  const { finished: bf, in_flight: bi } = from.counts;
+  // A merged work path only when both sides were settled under it: else the server's next read says.
+  const work = af != null && ai != null && bf != null && bi != null ? { finished: af + bf, in_flight: ai + bi } : {};
+  into.counts = { critical_done: into.counts.critical_done + from.counts.critical_done, critical_total: into.counts.critical_total + from.counts.critical_total, ...work };
   into.sessions = [...from.sessions, ...into.sessions];
   into.session_count += from.session_count;
   for (const conv of Object.values(s.sessions ?? {})) if (conv?.priority_id === from._id) conv.priority_id = into._id;
@@ -372,6 +389,33 @@ export function paintSessionNotThis(s: PaintState, session: string, from: Priori
   relink(s, item?.id ?? (s.sessions?.[session] ? session : undefined), null);
 }
 
+/** What the person's New priority sends (convex priorities.create): its workspace and title, and the task or call action item it is made from. */
+export type PriorityCreate = { workspace: string; title: string; task?: string; from_call?: string; call_item?: string };
+
+/** The row a New priority paints until the real one, carrying the same client key, supersedes it (store/clientSyncRegistry altKey). */
+export const localPriorityId = (clientKey: string) => `local-priority-${clientKey}`;
+
+/**
+ * The person makes a priority of their own (convex priorityCreate
+ * doWebCreate): active, last in their order in its workspace, as the server
+ * places it among `theirs` (the person's rows in that workspace), holding the
+ * call action item it was made from. A task it is made from is the caller's
+ * to paint on (paintTaskMove). Returns the row.
+ */
+export function paintCreate(s: PaintState, clientKey: string, init: PriorityCreate, me: { _id: string; name?: string; image?: string | null }, theirs: readonly PriorityRow[]): PriorityRow {
+  const id = localPriorityId(clientKey);
+  const now = Date.now();
+  s.priorities[id] = {
+    _id: id, short_id: id, title: init.title.trim(), summary: "", status: "active", rank: null, person_pos: null, ai_rank: lastPriorityKey(theirs),
+    rank_source: "ai", status_set_by: "pass", serves: null, items: [], counts: { critical_done: 0, critical_total: 0, finished: 0, in_flight: 0 }, workspace: init.workspace,
+    user_id: me._id, owner: me.name ?? "", owner_image: me.image ?? null, mine: true, first_seen_at: now, last_active_at: now, done_at: null,
+    session_count: 0, session_count_more: false, sessions: [], correction_pending: false, client_key: clientKey, steps: [],
+    ...(init.from_call ? { from_call: init.from_call } : {}),
+    ...(init.from_call && init.call_item ? { call_items: [{ call: init.from_call, item: init.call_item }] } : {}),
+  };
+  return s.priorities[id];
+}
+
 /** A correction the person wrote: the row reads "correction pending" until a pass reads it, and the page lists it. */
 export function paintCorrection(s: PaintState, row: PriorityRow, correction: PriorityCorrection): void {
   row.correction_pending = true;
@@ -401,11 +445,11 @@ export type OwnerGroup = { user_id: string; owner: string; mine: boolean; active
 const PAST_ORDER: Partial<Record<PriorityStatus, number>> = { done: 0, quiet: 1, set_aside: 2 };
 
 
-/** One group per owner, the viewer's first, then by name: active in rank order, sleeping by when it wakes, then done, quiet and stashed. */
+/** One group per owner, the viewer's first, then by name: active in rank order, sleeping by when it wakes, then done, quiet and stashed. Evaluating ones are the page's Evaluating section's (lib/priorityFilters evaluatingRows). */
 export function ownerGroups(rows: readonly PriorityRow[]): OwnerGroup[] {
   const groups: OwnerGroup[] = [];
   for (const r of rows) {
-    if (r.status === "merged") continue;
+    if (r.status === "merged" || r.status === "evaluating") continue;
     let g = groups.find((x) => x.user_id === String(r.user_id));
     if (!g) groups.push((g = { user_id: String(r.user_id), owner: r.owner, mine: r.mine, active: [], sleeping: [], past: [] }));
     (isSleeping(r) ? g.sleeping : r.status === "active" ? g.active : g.past).push(r);
@@ -452,7 +496,7 @@ export function prioritySig(r: PriorityRow): string {
   const sessions = r.sessions.map((s) => `${s.short_id}:${s.title}`).join(",");
   const items = (r.items ?? []).map(itemSig).join(",");
   const calls = (r.call_items ?? []).map((c) => `${c.call}.${c.item}`).join(",");
-  return [r.rank, r.person_pos, r.ai_rank, r.status, r.snoozed_until, r.abandoned, r.archived, r.title, r.summary, r.serves, r.done_at, r.last_active_at, r.owner, r.owner_image, r.correction_pending, r.counts.critical_done, r.counts.critical_total, sessions, items, r.items_partial ? 1 : 0, r.items_cut ? 1 : 0, calls].join("|");
+  return [r.rank, r.person_pos, r.ai_rank, r.status, r.snoozed_until, r.abandoned, r.archived, r.title, r.summary, r.serves, r.done_at, r.last_active_at, r.owner, r.owner_image, r.correction_pending, r.counts.critical_done, r.counts.critical_total, r.counts.finished, r.counts.in_flight, r.session_run ? 1 : 0, r.done_when, r.goal_brief, r.check_at, sessions, items, r.items_partial ? 1 : 0, r.items_cut ? 1 : 0, calls].join("|");
 }
 
 /** The person's controls, as the page hands them to its rows. */
@@ -473,10 +517,14 @@ export type PriorityWrites = {
   /** The undo of the person's own done: the priority back at its prior status and place. */
   undoDone: (shortId: string, prior: PriorDone) => void;
   merge: (shortId: string, into: string) => void;
+  /** To a teammate, with the sessions and open tasks the person holds on it. */
+  pass: (shortId: string, to: PriorityTaker) => void;
   /** A session (its short id or _id) from the priority it shows on (empty: none) to another. */
   moveSession: (session: string, from: string, to: string) => void;
   /** A task (its short id) onto one of the person's priorities, off the one it shows on (empty: none). */
   moveTask: (task: string, from: string, to: string) => void;
+  /** A new priority of the person's own, made from a task (off `from`, the one of theirs it shows on) or a call's action item. */
+  create: (init: PriorityCreate & { from?: string }) => void;
   sessionNotThis: (session: string, from: string) => void;
   correct: (shortId: string, text: string) => void;
   deleteCorrection: (correctionId: string) => void;

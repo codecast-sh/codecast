@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { codesignArgs, computerHelperEntitlements, computerHelperInfoPlist, signAndVerify } from "../../scripts/build-with-native.js";
+import { COMPUTER_HELPER_ICON, codesignArgs, computerHelperEntitlements, computerHelperInfoPlist, signAndVerify } from "../../scripts/build-with-native.js";
 import { IMSG_RELEASE, missingServiceMethods, resolveImsgBinary } from "../../scripts/imsg-binary.js";
 
 const mac = process.platform === "darwin";
@@ -25,6 +25,9 @@ describe("the computer helper's Messages build", () => {
     expect(plistValue(xml, "CFBundleIdentifier")).toBe("sh.codecast.computer");
     expect(plistValue(xml, "CFBundleShortVersionString")).toBe("9.9.9");
     expect(plistValue(xml, "NSAccessibilityUsageDescription")).not.toBe("");
+    // The setup window and the System Settings lists show this icon.
+    expect(plistValue(xml, "CFBundleIconFile")).toBe("AppIcon");
+    expect(fs.existsSync(COMPUTER_HELPER_ICON)).toBe(true);
   });
 
   test.skipIf(!mac)("the entitlements carry Apple events and nothing else", () => {

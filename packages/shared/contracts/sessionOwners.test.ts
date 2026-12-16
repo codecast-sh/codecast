@@ -179,6 +179,8 @@ describe("ownersChangeRefusal", () => {
     expect(ownersChangeRefusal(f, { add: [ASHOT] }, as(ASHOT))).toBeNull();
     expect(ownersChangeRefusal(f, { add: [ASHOT, "u_c"] }, as(ASHOT))).toMatch(/Only its owners/);
     expect(ownersChangeRefusal(f, { remove: [ME] }, as(ASHOT))).toMatch(/Only its owners/);
+    // cast disown <teammate's session> by someone who never owned it (jx7d8av, Dec 16).
+    expect(ownersChangeRefusal(f, { remove: [ASHOT] }, as(ASHOT))).toBe("You do not own it, so there is nothing to leave");
     expect(ownersChangeRefusal(f, { add: ["u_c"] }, as(ME))).toBeNull();
   });
 

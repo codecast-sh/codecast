@@ -4,9 +4,11 @@
 // session's own workspace and the session itself, ask the cheap model once,
 // and link the session through lib/priorityLinks linkSession as the
 // classifier's. "new" leaves the session to the pass. The session's folder
-// decides its workspace, so a guess never files it into another one: only
-// the person does (priorityWrite doSessionMove).
+// decides its workspace, so a guess never files it into another one, save a
+// private session onto its owner's priority in the team it sits in
+// (inOwnTeamFolder); otherwise only the person does (priorityWrite doSessionMove).
 
+import { isOpenPriority } from "@codecast/shared/contracts/priorities";
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
@@ -65,14 +67,17 @@ export async function classifierTasks(ctx: { db: any }, shortIds: Iterable<strin
   return out;
 }
 
-/** The person's active priorities in the session's workspace as candidates, most recently active first, up to the cap. */
-async function candidatesFor(ctx: { db: any }, userId: Id<"users">, workspace: string) {
-  const rows: Doc<"priorities">[] = await ctx.db
-    .query("priorities")
-    .withIndex("by_user_workspace_active", (q: any) => q.eq("user_id", userId).eq("workspace", workspace))
-    .order("desc")
-    .take(4 * CLASSIFIER_CAPS.priorities);
-  const active = rows.filter((p) => p.status === "active").sort((a, b) => b.last_active_at - a.last_active_at).slice(0, CLASSIFIER_CAPS.priorities);
+/** The person's open priorities (active or evaluating) in these workspaces as candidates, most recently active first, up to the cap. */
+async function candidatesFor(ctx: { db: any }, userId: Id<"users">, workspaces: string[]) {
+  const rows: Doc<"priorities">[] = [];
+  for (const workspace of workspaces) {
+    rows.push(...(await ctx.db
+      .query("priorities")
+      .withIndex("by_user_workspace_active", (q: any) => q.eq("user_id", userId).eq("workspace", workspace))
+      .order("desc")
+      .take(4 * CLASSIFIER_CAPS.priorities)));
+  }
+  const active = rows.filter(isOpenPriority).sort((a, b) => b.last_active_at - a.last_active_at).slice(0, CLASSIFIER_CAPS.priorities);
   const withSessions = [];
   const tasks = new Map<string, ClassifierTask>();
   const vis = sessionVisibility(ctx);
@@ -146,10 +151,14 @@ export const classifierInput = internalQuery({
     if (!(await personTyped(ctx, conv))) return { skip: "nobody typed there" };
     const why = await notMaterial(ctx)(conv);
     if (why) return { skip: why === "fix" ? "fix work" : "a workflow station" };
-    // The ask's workspace is the session's (lib/priorityClassifierHook askClassifier): it pays, and only its priorities are candidates.
+    // The ask's workspace is the session's (lib/priorityClassifierHook askClassifier): it pays, and its priorities are candidates.
     if ((await sessionVisibility(ctx).workspaceOf(conv)) !== row.workspace) return { skip: "the session left its workspace since it was asked" };
     if (!(await classifierOn(ctx, row.user_id, row.workspace))) return { skip: "the classifier is off here" };
-    const priorities = await candidatesFor(ctx, row.user_id, row.workspace);
+    // A private session in a team also sees its owner's own priorities in that team, where the classifier is on there
+    // (inOwnTeamFolder): filed there across, which no teammate reads.
+    const team = conv.team_id ? `team:${conv.team_id}` : null;
+    const workspaces = team && team !== row.workspace && (await classifierOn(ctx, row.user_id, team)) ? [row.workspace, team] : [row.workspace];
+    const priorities = await candidatesFor(ctx, row.user_id, workspaces);
     if (!priorities.length) return { skip: "no active priorities" };
     const user = await ctx.db.get(row.user_id);
     const budget = await ctx.db.query("team_budgets").withIndex("by_workspace", (q: any) => q.eq("workspace", row.workspace)).first();
@@ -189,7 +198,7 @@ export const settle = internalMutation({
     const conv = await ctx.db.get(row.conversation_id);
     const { priority: shortId } = args.choice;
     const p = await ctx.db.query("priorities").withIndex("by_short_id", (q) => q.eq("short_id", shortId)).first();
-    if (!p || !conv || p.status !== "active" || String(p.user_id) !== String(row.user_id)) return done("skipped", { error: `${shortId} is not an active priority of theirs` });
+    if (!p || !conv || !isOpenPriority(p) || String(p.user_id) !== String(row.user_id)) return done("skipped", { error: `${shortId} is not an open priority of theirs` });
     if (!(await linkSession(ctx, conv, p._id, "classifier"))) return done("skipped", { error: "the link was refused" });
     return done("placed", { priority_id: p._id });
   },

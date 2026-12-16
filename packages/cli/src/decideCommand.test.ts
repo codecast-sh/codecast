@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { parseDecideOption, parseImpact, pickDecisionTarget, looksLikeDecisionId, describeResolution, formatDecisionList, formatAge, formatSpan, isStaleDecision, parseAnswerSpec, parseDecideSpec, parseOptionBodyArg, parseOptionPageArg, pageRefToSlug, attachOptionPages, parseAnsweredSince, formatAnsweredList, formatCalibration, answeredVerdict, printPreview, type DecideOption, type DecisionRow } from "./decideCommand.js";
+import { parseDecideOption, parseImpact, pickDecisionTarget, looksLikeDecisionId, describeResolution, formatDecisionList, formatAge, formatSpan, isStaleDecision, parseAnswerSpec, parseDecideSpec, parseOptionBodyArg, parseOptionPageArg, pageRefToSlug, attachOptionPages, formatAnsweredList, formatCalibration, answeredVerdict, printPreview, type DecideOption, type DecisionRow } from "./decideCommand.js";
+import { parseAnsweredSince } from "./decideStale.js";
 
 describe("cast decide option parsing", () => {
   it("keeps a bare label as a label", () => {

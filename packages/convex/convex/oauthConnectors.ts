@@ -98,7 +98,6 @@ const notion: ProviderConfig = {
 
 export const PROVIDERS: Record<ConnectorId, ProviderConfig> = { linear, notion };
 
-export const CONNECTOR_CALLBACK_PATH = "/api/webhooks/oauth-connector/callback";
 const CONFIRM_TTL_MS = 15 * 60 * 1000;
 
 function providerEnv(p: ProviderConfig): { clientId: string; clientSecret: string } | null {
@@ -231,6 +230,7 @@ async function tokenRequest(
 
 import { accessExpiresAt, needsRefresh, REFRESH_MARGIN_MS, REFRESH_LEASE_MS } from "./lib/tokenRefresh";
 import { isAppConnectionScope, type AppConnectionScope } from "@codecast/shared/contracts";
+import { CONNECTOR_CALLBACK_PATH } from "./lib/httpPaths";
 export { accessExpiresAt, needsRefresh, REFRESH_MARGIN_MS, REFRESH_LEASE_MS };
 
 /* ==========================================================================

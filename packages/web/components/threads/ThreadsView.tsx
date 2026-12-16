@@ -3,7 +3,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { LayoutList } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { useChatMembers, useChatRail } from "../../hooks/useChatSync";
-import { useCommentThreadMap, useQuestionThreadCards, useThreadInbox, useThreadInboxCards, useThreadsInboxSync } from "../../hooks/useThreadsSync";
+import { useCommentThreadMap, useThreadInbox, useThreadInboxCards, useThreadsInboxSync } from "../../hooks/useThreadsSync";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useTeamFeature } from "../../lib/teamFeatures";
 import { memberName } from "../../lib/chatViews";
@@ -18,7 +18,6 @@ import {
   markViewRead,
   newVisit,
   serverCards,
-  withoutThreadedQuestions,
   sortCards,
   unreadByChip,
   forYouFirst,
@@ -92,7 +91,6 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
   const chatCards = useMemo(() => new Map(chatCardList.map((c) => [c.entry.root_key, c])), [chatCardList]);
   const { members, byId, viewerId, handles } = useChatMembers();
   const sessionCardList = useSessionThreadCards(includeSessions && chip === "all");
-  const questionCardList = useQuestionThreadCards();
   const commentThreads = useCommentThreadMap(rows);
   // Task short ids give the canonical /tasks/<short_id> link. One string
   // signature over just the task rows on the page, not the tasks collection.
@@ -114,10 +112,10 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
     const tasks = st.tasks as Record<string, { short_id?: string }>;
     const pages = st.pageThreads as Record<string, { slug?: string }>;
     const server = serverCards(rows, (id) => railById.get(id)?.kind, (id) => tasks[id]?.short_id, (id) => pages[id]?.slug, viewerId);
-    return [...server, ...dmCards(chatOn ? rail : []), ...sessionCardList, ...withoutThreadedQuestions(questionCardList, rows)];
+    return [...server, ...dmCards(chatOn ? rail : []), ...sessionCardList];
     // taskShortSig / pageSlugSig are the wakes for the id lookups.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, rail, chatOn, sessionCardList, questionCardList, taskShortSig, pageSlugSig, viewerId]);
+  }, [rows, rail, chatOn, sessionCardList, taskShortSig, pageSlugSig, viewerId]);
   const counts = useMemo(() => unreadByChip(allCards), [allCards]);
   const chipped = useMemo(
     () => sortCards(cardsForChip(allCards, chip, includeSessions)),
@@ -282,7 +280,7 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
           </div>
 
           {showSkeleton ? (
-            <div className="ch-skeleton" role="status" aria-label="Loading threads">
+            <div className="ch-skeleton th-skeleton" role="status" aria-label="Loading threads">
               {[0, 1, 2].map((i) => (
                 <div className="ch-skel-row" key={i}>
                   <div className="ch-skel-avatar" />
@@ -316,9 +314,11 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
                   {fresh.map((card, i) => renderCard(card, i))}
                 </div>
               )}
-              <div className="th-marker" role="separator">
-                <span>You&apos;re up to date</span>
-              </div>
+              {cards.length > 0 && (
+                <div className="th-marker" role="separator">
+                  <span>You&apos;re up to date</span>
+                </div>
+              )}
               {seen.length > 0 && (
                 <div className="th-list th-list-seen" role="list" aria-label="Seen">
                   {seen.map((card, i) => renderCard(card, fresh.length + i))}

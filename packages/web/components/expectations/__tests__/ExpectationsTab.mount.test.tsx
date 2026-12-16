@@ -41,7 +41,7 @@ mock.module("../../../hooks/useSyncCollection", () => ({
 mock.module("next/link", () => ({ default: ({ href, children, ...rest }: any) => React.createElement("a", { href, ...rest }, children) }));
 mock.module("next/navigation", () => ({
   useRouter: () => ({ push() {}, replace() {} }),
-  usePathname: () => "/projects/p1",
+  usePathname: () => "/projects/p1", useShellPathname: () => "/projects/p1",
   useSearchParams: () => new URLSearchParams("tab=line"),
 }));
 mock.module("../../../hooks/useQueryNoThrow", () => ({ useQueryNoThrow: () => ({ data: null }) }));

@@ -97,7 +97,13 @@ export type ReviveLifecycle = {
 // another machine).
 export const UNFINISHED_STATUS_FILE_TTL_MS = 3 * 24 * 60 * 60 * 1000;
 
-export function statusFileExpired(status: string | undefined, mtimeMs: number, now: number, finishedTtlMs: number): boolean {
+// A session whose pane still lives keeps its file whatever it says. After a
+// daemon restart empties the in-memory statuses, that file is the only record
+// that an idle session is idle (knownAgentStatus); deleting it an hour after the
+// turn ended left every idle session "status-unknown" to hibernation after each
+// restart, and no pass parked one (2026-12-15: 228 of 287 on one Mac).
+export function statusFileExpired(status: string | undefined, mtimeMs: number, now: number, finishedTtlMs: number, paneLive = false): boolean {
+  if (paneLive) return false;
   const ttl = UNFINISHED_STATUSES.has(status ?? "") ? UNFINISHED_STATUS_FILE_TTL_MS : finishedTtlMs;
   return now - mtimeMs > ttl;
 }

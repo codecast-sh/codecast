@@ -8,8 +8,8 @@
 // filters and sort (web lib/priorityFilters) as the pref keeps them and the
 // Filter and Sort sheets offer them, and the Completed timeline's bars (web
 // lib/priorityTimeline completedTimeline holds the rest).
-import type { PriorityRow } from '@codecast/shared/contracts/priorities';
-import { ageLabel, itemActionable, itemAgeAt, itemTitle, raisableTask, sessionRowStatus, type ItemLine, type PriorityModel, type PrioritySessionLine } from '@codecast/web/lib/priorityList';
+import { isOpenPriority, type PriorityRow } from '@codecast/shared/contracts/priorities';
+import { ageLabel, checkLabel, itemActionable, itemAgeAt, itemTitle, raisableTask, sessionRowStatus, type ItemLine, type PriorityModel, type PrioritySessionLine } from '@codecast/web/lib/priorityList';
 import { pastBadge, rankProvenance, wakesLabel, type PriorityWrites } from '@codecast/web/lib/priorities';
 import { snoozeSheetItems } from './snoozePick';
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from '@codecast/web/lib/prioritySections';
@@ -146,10 +146,11 @@ export type MenuUi = {
   clearFinished?: { count: number; press: () => void };
 };
 
-/** Where a priority stands for its controls (web components/priorities/controls): open (ranked), sleeping, stashed (or quiet), done (or closed). */
-export type Standing = 'open' | 'sleeping' | 'stashed' | 'done' | null;
+/** Where a priority stands for its controls (web components/priorities/controls): open (ranked), evaluating (its work done, its goal being checked), sleeping, stashed (or quiet), done (or closed). */
+export type Standing = 'open' | 'evaluating' | 'sleeping' | 'stashed' | 'done' | null;
 export function standingOf(row: Pick<PriorityRow, 'status' | 'snoozed_until'>, now: number = Date.now()): Standing {
   if (row.status === 'active') return isSleeping(row, now) ? 'sleeping' : 'open';
+  if (row.status === 'evaluating') return 'evaluating';
   if (row.status === 'set_aside' || row.status === 'quiet') return 'stashed';
   return row.status === 'done' ? 'done' : null;
 }
@@ -157,7 +158,7 @@ export function standingOf(row: Pick<PriorityRow, 'status' | 'snoozed_until'>, n
 /**
  * The priority's ⋯ (web's PriorityMenu): who placed it, then for the owner
  * Rename and the verbs for where it stands (open: the moves, which stand in
- * for web's drag, Snooze…, Stash, Mark done, Close, Merge into…; sleeping: Wake now, Close; stashed or
+ * for web's drag, Snooze…, Stash, Mark done, Close, Merge into…; evaluating: Mark done, Close; sleeping: Wake now, Close; stashed or
  * quiet: Restore, Close; done or closed: Restore, Hide from timeline), Clear
  * finished… when `ui` offers it (never on a stashed one, as on web) and
  * New session; Open and Copy link for anyone. `own` is the owner's active
@@ -185,6 +186,8 @@ export function priorityMenu(row: PriorityRow, own: readonly PriorityRow[], writ
         close,
       );
       if (own.some((r) => r.short_id !== id)) items.push({ label: 'Merge into…', icon: 'git-merge', onPress: ui.mergeInto });
+    } else if (standing === 'evaluating') {
+      items.push({ label: 'Mark done', icon: 'check', onPress: () => writes.markDone(id) }, close);
     } else if (standing === 'done') {
       items.push(
         { label: 'Restore', icon: 'corner-up-left', onPress: () => writes.restore(id) },
@@ -221,10 +224,16 @@ export function snoozeItems(row: Pick<PriorityRow, 'short_id'>, writes: Priority
   return snoozeSheetItems(now, (until) => writes.snooze(row.short_id, until));
 }
 
-/** What a row says under its title, where a count would be: when a sleeping one wakes, else where a past one stands (Idle since, Stashed, Done, Closed); nothing for an open one. */
+/** What a row says under its title, where a count would be: when a sleeping one wakes, else where a past one stands (Idle since, Stashed, Done, Closed); nothing for an open one (active or evaluating: an evaluating row's goal line says when it is checked). */
 export function rowBadge(row: Pick<PriorityRow, 'status' | 'snoozed_until' | 'done_at' | 'last_active_at' | 'abandoned'>, now: number): string | null {
   if (isSleeping(row, now) && row.snoozed_until != null) return wakesLabel(row.snoozed_until, now);
-  return row.status === 'active' ? null : pastBadge(row);
+  return isOpenPriority(row) ? null : pastBadge(row);
+}
+
+/** A priority's screen, beside its title while it is evaluating (web PriorityPage): "Evaluating · check in 2d", "Evaluating · check due", or "Evaluating" with no check set; null otherwise. */
+export function evaluatingBadge(row: Pick<PriorityRow, 'status' | 'check_at'>, now: number): string | null {
+  if (row.status !== 'evaluating') return null;
+  return row.check_at != null ? `Evaluating · ${checkLabel(row.check_at, now).replace(/^in /, 'check in ')}` : 'Evaluating';
 }
 
 /**
@@ -359,16 +368,16 @@ export type FilterSheetRow = {
   checked: boolean;
   count: number;
   patch: PriorityFiltersPatch;
-  mark?: { person: FilterPerson } | { workspace: string } | { status: StatusFacet } | { item: ItemFacet } | { more: 'critical' | 'plan' };
+  mark?: { person: FilterPerson } | { workspace: string } | { status: StatusFacet } | { item: ItemFacet };
 };
 export type FilterSheetSection = { title: string; rows: FilterSheetRow[] };
 
 const toggled = <T,>(list: readonly T[], v: T): T[] => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
 /**
- * The Filter sheet (web's FilterMenu): Workspace, Status, Items, More and
- * Person, each option with its faceted count. A person whose count is 0 is left
- * out unless picked, so Person goes last: its length changes with the
+ * The Filter sheet (web's FilterMenu): Workspace, Status, Items and Person,
+ * each option with its faceted count. A person whose count is 0 is left out
+ * unless picked, so Person goes last: its length changes with the
  * workspaces picked. Every workspace is listed (hiding one is done here),
  * while the page holds more than one.
  */
@@ -392,15 +401,8 @@ export function filterSheetSections({ counts, filters, hidden, people, workspace
     rows: STATUS_FACETS.map((s) => ({ id: `status:${s}`, label: STATUS_LABEL[s], checked: filters.statuses.includes(s), count: counts.statuses[s], patch: { statuses: toggled(filters.statuses, s) }, mark: { status: s } })),
   });
   out.push({
-    title: 'Items',
+    title: 'Has 1+ items with status',
     rows: ITEM_FACETS.map((m) => ({ id: `item:${m}`, label: ITEM_LABEL[m], checked: filters.items.includes(m), count: counts.items[m], patch: { items: toggled(filters.items, m) }, mark: { item: m } })),
-  });
-  out.push({
-    title: 'More',
-    rows: [
-      { id: 'critical', label: 'Open critical tasks', checked: filters.critical, count: counts.critical, patch: { critical: !filters.critical }, mark: { more: 'critical' } },
-      { id: 'plan', label: 'Has a plan', checked: filters.plan, count: counts.plan, patch: { plan: !filters.plan }, mark: { more: 'plan' } },
-    ],
   });
   const listed = people.filter((p) => (counts.people[p.user_id] ?? 0) > 0 || filters.people.includes(p.user_id));
   if (listed.length) {
@@ -431,10 +433,10 @@ export function faceWords({ room, filter, group, groupBare, sort, sortBare }: {
 export function viewOptionsSheet(view: ViewOptionsState, onChange: (patch: { compact?: boolean; show_completed?: boolean; completed_open?: boolean; recent_open?: boolean }) => void, folds?: { allFolded: boolean; onToggle: () => void }, pin?: { on: boolean; onToggle: () => void }): SheetItem[] {
   return [
     { label: 'One line per priority', icon: 'align-justify', selected: view.compact, onPress: () => onChange({ compact: !view.compact }) },
-    { label: 'Show completed', icon: 'check-circle', selected: view.showCompleted, onPress: () => onChange({ show_completed: !view.showCompleted }) },
+    { label: 'Show history', icon: 'check-circle', selected: view.showCompleted, onPress: () => onChange({ show_completed: !view.showCompleted }) },
     ...(view.showCompleted ? [
-      { label: 'Expand recently completed', icon: 'clock' as const, selected: view.recentOpen, onPress: () => onChange({ recent_open: !view.recentOpen }) },
-      { label: 'Expand completed', icon: 'list' as const, selected: view.completedOpen, onPress: () => onChange({ completed_open: !view.completedOpen }) },
+      { label: 'Expand recent history', icon: 'clock' as const, selected: view.recentOpen, onPress: () => onChange({ recent_open: !view.recentOpen }) },
+      { label: 'Expand history', icon: 'list' as const, selected: view.completedOpen, onPress: () => onChange({ completed_open: !view.completedOpen }) },
     ] : []),
     ...(folds ? [{ label: folds.allFolded ? 'Expand all' : 'Collapse all', icon: folds.allFolded ? 'chevrons-down' as const : 'chevrons-up' as const, onPress: folds.onToggle }] : []),
     ...(pin ? [{ label: 'Pin to bottom bar', icon: 'map-pin' as const, selected: pin.on, onPress: pin.onToggle }] : []),

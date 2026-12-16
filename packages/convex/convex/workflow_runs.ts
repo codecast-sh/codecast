@@ -28,6 +28,7 @@ import { createDataContext } from "./data";
 import { askTrialGate, trialProjectOf } from "./lineTrial";
 import { gateMirror, gateResponseOf, standingCard } from "./lib/gateChoices";
 import { adoptedReask, gateReaskNote } from "./lib/gateReask";
+import { stationStay } from "./lib/stationStay";
 import { newLineMemo, runSuperseded, type LineMemo } from "./lib/superseded";
 import { resolveOwnerDevice } from "./devices";
 import { openRunPrice } from "./lib/trialRunPrices";
@@ -1275,6 +1276,7 @@ export const updateProgress = mutation({
     cost_usd: v.optional(v.number()),
     // How many times the run has entered the node (its limit is the graph's max_visits).
     visits: v.optional(v.number()),
+    free_visit: v.optional(v.boolean()), // a free entry (no visit spent): one asked again in place keeps its clock (stationStay)
     // The run waits on the session its change came from (flows.md FL4); null once it settled.
     waiting_on_session: v.optional(v.union(v.null(), v.object({ node_id: v.string(), conversation_id: v.string(), since: v.number(), note: v.string(), blocked: v.optional(v.boolean()) }))),
   },
@@ -1294,9 +1296,7 @@ export const updateProgress = mutation({
     const nodeStatuses = [...run.node_statuses];
     const existing = args.node_id && args.node_status ? nodeStatuses.findIndex((n) => n.node_id === args.node_id) : -1;
     const prev = existing >= 0 ? nodeStatuses[existing] : undefined;
-    // Entering the node (into running, or a new visit) starts its clock and its words; a progress line while it runs
-    // keeps both, so a wait's "since" and deadline count from entry and no earlier visit's line carries over.
-    const entering = args.node_status === "running" && (prev?.status !== "running" || (args.visits !== undefined && args.visits !== prev?.visits));
+    const { entering, asks } = stationStay(prev, args, run); // a new visit starts the clock; an ask in place keeps it
     const nodeEntry = !args.node_id || !args.node_status ? null : {
       node_id: args.node_id,
       status: args.node_status,
@@ -1304,7 +1304,7 @@ export const updateProgress = mutation({
       session_id: args.session_id ?? prev?.session_id,
       result_preview: args.result_preview ?? (entering ? undefined : prev?.result_preview),
       ...(args.cost_usd !== undefined || prev?.cost_usd !== undefined ? { cost_usd: (prev?.cost_usd ?? 0) + (args.cost_usd ?? 0) } : {}),
-      ...(args.visits !== undefined || prev?.visits !== undefined ? { visits: args.visits ?? prev?.visits } : {}),
+      ...(args.visits !== undefined || prev?.visits !== undefined ? { visits: args.visits ?? prev?.visits } : {}), ...(asks !== undefined ? { asks } : {}),
       started_at: entering ? now : (prev?.started_at ?? now),
       completed_at: args.node_status !== "running" ? now : undefined,
     };
@@ -1789,7 +1789,7 @@ export const liveRunsForDevice = mutation({
       const rows = await ctx.db.query("workflow_runs")
         .withIndex("by_runner_device_status", (q) => q.eq("runner_device", args.device).eq("status", status))
         .take(100);
-      runs.push(...rows.filter((r) => r.user_id === auth.userId).map((r) => ({ run_id: r._id, status: r.status, current_node_id: r.current_node_id ?? null, updated_at: r.updated_at, restart_at: r.restart_runner_at ?? null })));
+      runs.push(...rows.filter((r) => r.user_id === auth.userId).map((r) => ({ run_id: r._id, status: r.status, current_node_id: r.current_node_id ?? null, updated_at: r.updated_at, restart_at: r.restart_runner_at ?? null, attempt: r.visits_reset_at ?? r.created_at })));
     }
     return { runs, failed: await failStrandedPendingRuns(ctx, auth.userId, Date.now()) };
   },
@@ -2069,7 +2069,7 @@ export type RunReads = { workflows: Map<string, any>; line: LineMemo };
 export const newRunReads = (): RunReads => ({ workflows: new Map(), line: newLineMemo() });
 
 /** The graph a run executes, read once per workflow and per version a feed's runs pinned. */
-async function feedWorkflowOf(ctx: Ctx, run: any, reads: RunReads): Promise<any> {
+export async function feedWorkflowOf(ctx: Ctx, run: any, reads: RunReads): Promise<any> {
   if (!run.workflow_id) return null;
   const workflows = reads.workflows;
   const wid = String(run.workflow_id);

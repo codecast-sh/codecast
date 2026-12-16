@@ -7,7 +7,9 @@ import { Text as RNText } from '@/components/Themed';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
-import { deviceDisplayName } from '@codecast/shared/contracts';
+import { deviceDisplayName, type DeviceClaudeProfileInventory } from '@codecast/shared/contracts';
+import type { ClaudeProfileLooks } from '@codecast/shared/contracts/claudeProfileLook';
+import { ClaudeProfileLookRows } from '@/components/ClaudeProfileLookRows';
 
 /**
  * Device awareness for the phone. A session runs on exactly one device; these
@@ -26,6 +28,9 @@ export type Device = {
   is_remote: boolean;
   local_project_roots: string[];
   online: boolean;
+  /** Claude provider profiles the machine reports, and the looks a person gave them. */
+  claude_profiles?: DeviceClaudeProfileInventory;
+  claude_profile_looks?: ClaudeProfileLooks;
 };
 
 /** Naming lives in the shared contract so the phone and the web agree. */
@@ -112,6 +117,7 @@ export function DevicesSection({ showTitle = true }: { showTitle?: boolean } = {
                   </RNView>
                   <RNView style={[styles.dot, { backgroundColor: d.online ? Theme.green : Theme.textMuted0 }]} />
                 </RNView>
+                <ClaudeProfileLookRows d={d} />
               </RNView>
             );
           })

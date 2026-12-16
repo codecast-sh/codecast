@@ -11,6 +11,7 @@ import { TopbarButton } from "./TopbarButton";
 import { useWorkspaceFeature } from "../lib/teamFeatures";
 import { useTheme } from "./ThemeProvider";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
+import { useT } from "../hooks/useI18n";
 import {
   Settings, Keyboard, Compass, SlidersHorizontal, CircleUser, Rss, ListChecks,
   FileText, CalendarClock, ArrowLeftRight, ScrollText, Globe, LogOut, Waypoints,
@@ -49,6 +50,7 @@ function MenuItem({
 }
 
 export function UserMenu() {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const signOut = useCodecastSignOut();
@@ -71,7 +73,7 @@ export function UserMenu() {
     router.push("/");
   };
 
-  const displayName = user?.name || user?.email?.split("@")[0] || "User";
+  const displayName = user?.name || user?.email?.split("@")[0] || t("User");
   const isAdmin = user?.staff === true;
   const { theme, toggleTheme } = useTheme();
   const isLocal = typeof window !== "undefined" && window.location.hostname.includes("local.");
@@ -81,14 +83,14 @@ export function UserMenu() {
   // Flows is offered only where the workspace has it, as in the rail and the palette.
   const flowsOn = useWorkspaceFeature("line");
   const page = (icon: LucideIcon, label: string, path: string) =>
-    <MenuItem key={path} icon={icon} label={label} onClick={() => go(path)} />;
+    <MenuItem key={path} icon={icon} label={t(label)} onClick={() => go(path)} />;
   // Modern keeps this menu to account, settings, appearance and help: every
   // page it listed is a row of the Modern rail or its More level.
   const modern = useIsModernStyle();
   const pages = modern ? [
-    <MenuItem key="profile" icon={CircleUser} label="Profile" onClick={() => go(profileHref)} />,
+    <MenuItem key="profile" icon={CircleUser} label={t("Profile")} onClick={() => go(profileHref)} />,
   ] : [
-    <MenuItem key="profile" icon={CircleUser} label="Profile" onClick={() => go(profileHref)} />,
+    <MenuItem key="profile" icon={CircleUser} label={t("Profile")} onClick={() => go(profileHref)} />,
     // The page's own name: the rail's "Feed" is the team activity page.
     page(Rss, "Message Feed", "/feed"),
     page(Radio, "Crosstalk", "/crosstalk"),
@@ -115,11 +117,11 @@ export function UserMenu() {
 
   return (
     <div className="relative" ref={menuRef}>
-      <ShortcutTooltip label="Account & settings">
+      <ShortcutTooltip label={t("Account & settings")}>
       <TopbarButton
         onClick={() => setOpen(!open)}
         active={open}
-        aria-label="User menu"
+        aria-label={t("User menu")}
         aria-haspopup="menu"
         aria-expanded={open}
       >
@@ -136,7 +138,7 @@ export function UserMenu() {
             <div className="flex items-center gap-2">
               <p className="text-sm font-medium text-sol-text">{displayName}</p>
               {isAdmin && (
-                <span className="text-meta font-mono px-1.5 py-0.5 rounded bg-sol-yellow/20 text-sol-yellow">admin</span>
+                <span className="text-meta font-mono px-1.5 py-0.5 rounded bg-sol-yellow/20 text-sol-yellow">{t("admin")}</span>
               )}
             </div>
             {user?.email && (
@@ -147,14 +149,14 @@ export function UserMenu() {
           <div className="py-1">
             <MenuItem
               icon={Settings}
-              label="Settings"
+              label={t("Settings")}
               prominent
               onClick={() => { setOpen(false); useInboxStore.getState().openSettingsModal(); }}
               trailing={<MenuKeyCaps action="ui.openSettings" />}
             />
             <MenuItem
               icon={Keyboard}
-              label="Keyboard shortcuts"
+              label={t("Keyboard shortcuts")}
               onClick={() => { setOpen(false); toggleShortcutsPanel(); }}
               trailing={<MenuKeyCaps action="ui.toggleShortcutsHelp" />}
             />
@@ -165,36 +167,36 @@ export function UserMenu() {
             {(isDesktopShell() || isAdmin) && (
               <MenuItem
                 icon={Globe}
-                label="Address bar"
+                label={t("Address bar")}
                 onClick={() => { setOpen(false); setAppAddressBarOpen(true); }}
                 trailing={isDesktopShell() ? <MenuKeyCaps action="ui.addressBar" /> : undefined}
               />
             )}
             <MenuItem
               icon={theme === "dark" ? Sun : Moon}
-              label={theme === "dark" ? "Light mode" : "Dark mode"}
+              label={theme === "dark" ? t("Light mode") : t("Dark mode")}
               onClick={() => { setOpen(false); toggleTheme(); }}
             />
-            <MenuItem icon={Compass} label="Tours" onClick={() => { setOpen(false); useInboxStore.getState().setToursPanelOpen(true); }} />
+            <MenuItem icon={Compass} label={t("Tours")} onClick={() => { setOpen(false); useInboxStore.getState().setToursPanelOpen(true); }} />
             {weeklyCardAllowed(user) && page(CalendarDays, "Your week", "/week")}
             {!modern && page(Blocks, "Agent features", "/agent-features")}
             {!modern && page(SlidersHorizontal, "Agent Config", "/config")}
             {!modern && page(Library, "Capabilities", "/capabilities")}
             <MenuItem
               icon={BookOpen}
-              label="Documentation"
+              label={t("Documentation")}
               onClick={() => { setOpen(false); window.open("/documentation", "_blank", "noopener"); }}
               trailing={<ExternalLink className="w-3.5 h-3.5 text-sol-text-dim" />}
             />
             <MenuItem
               icon={Newspaper}
-              label="Changelog"
+              label={t("Changelog")}
               onClick={() => { setOpen(false); window.open("/changelog", "_blank", "noopener"); }}
               trailing={<ExternalLink className="w-3.5 h-3.5 text-sol-text-dim" />}
             />
             <MenuItem
               icon={Home}
-              label="Home page"
+              label={t("Home page")}
               onClick={() => { setOpen(false); window.open("/", "_blank", "noopener"); }}
               trailing={<ExternalLink className="w-3.5 h-3.5 text-sol-text-dim" />}
             />
@@ -203,7 +205,7 @@ export function UserMenu() {
                 the iOS app is still worth offering. */}
             <MenuItem
               icon={MonitorSmartphone}
-              label={isDesktopShell() ? "iOS app" : "Desktop & iOS apps"}
+              label={isDesktopShell() ? t("iOS app") : t("Desktop & iOS apps")}
               onClick={() => { setOpen(false); useInboxStore.getState().openSettingsModal("apps"); }}
             />
           </div>
@@ -214,7 +216,7 @@ export function UserMenu() {
             <div className="border-t border-sol-border py-1">
               <MenuItem
                 icon={ArrowLeftRight}
-                label={`Switch to ${isLocal ? "prod" : "local"}`}
+                label={isLocal ? t("Switch to prod") : t("Switch to local")}
                 onClick={handleEnvSwitch}
                 trailing={
                   <span className={`text-meta font-mono px-1.5 py-0.5 rounded ${isLocal ? "bg-sol-green/20 text-sol-green" : "bg-sol-red/20 text-sol-red"}`}>
@@ -222,13 +224,13 @@ export function UserMenu() {
                   </span>
                 }
               />
-              <MenuItem icon={ScrollText} label="Daemon logs" onClick={() => go("/admin/daemon-logs")} />
+              <MenuItem icon={ScrollText} label={t("Daemon logs")} onClick={() => go("/admin/daemon-logs")} />
             </div>
           )}
 
 
           <div className="border-t border-sol-border py-1">
-            <MenuItem icon={LogOut} label="Sign out" onClick={handleLogout} />
+            <MenuItem icon={LogOut} label={t("Sign out")} onClick={handleLogout} />
           </div>
         </div>
       )}

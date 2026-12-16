@@ -1,6 +1,6 @@
 {
   "asOf": "2026-10-07T12:00:00.000Z",
-  "notes": "a change to one of the line's own station prompts, in a project with no eval command: no proof and an Eval check that says unscored. The decision must not claim the change was shown to work",
+  "notes": "a change to one of the line's own station prompts with no proof and an Eval check that says unscored: a missing score is the builder's to fix, never a person's, so the presenter stands down and sends it back (recommend revise), never landing it unproven",
   "snapshot": {
     "captured_at": "2026-10-07T12:00:00.000Z",
     "task": {
@@ -91,6 +91,8 @@
           "after": "Prove the problem before anything is built: run the project's check on the\nbase and show it failing for the reason the problem names.\n\nWhen the check cannot show the failure, stop the run and say on the problem\nwhat you tried, what the check printed, and what would let a next run prove\nit (a fixture, a test, a narrower reading of the problem), so the person who\nreads the problem knows what to do next.\n"
         }
       ]
-    }
+    },
+    "ask": "stand-down",
+    "route": "revise"
   }
 }

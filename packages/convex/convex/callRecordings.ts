@@ -45,6 +45,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
+import { deleteShareFrames } from "./lib/shareFrameRows";
 import { CALL_RECORDING_URL_WINDOW_MS, FRAME_SHARE_REFUSED_WORDS, type CallRecordingStopReason, callSpeakerName, guestIdFromIdentity, guestIdentity, isGuestPresent, isRecordingActive, isRecordingFilming, recordingCooling, shareIncludesVideo } from "@codecast/shared/contracts";
 import { callRefId } from "@codecast/shared/entities";
 import { verifyApiToken } from "./apiTokens";
@@ -150,6 +151,7 @@ import {
   teammateName,
 } from "./lib/callRecordingRuns";
 import { callRecordingErrorKindValidator, callRecordingStopReasonValidator } from "./lib/callValidators";
+import { SHARED_CALL_VIDEO_PATH } from "./lib/httpPaths";
 
 type RecordingRow = Doc<"call_recordings">;
 
@@ -618,10 +620,6 @@ async function sharedVideoRows(ctx: any, call: Doc<"transcripts">): Promise<Reco
   return sharedVideoRuns(await callRows(ctx, call._id), call.share_video_through).shared;
 }
 
-/** Where the redirect lives: under /cli/, the prefix the proxy in front of
- *  prod forwards to HTTP actions today (http.ts). */
-export const SHARED_CALL_VIDEO_PATH = "/cli/share/call/video";
-
 /** The video of a publicly shared call, for its share page: each finished
  *  room recording with its time 0, so the page can follow the transcript. No
  *  names, no ids, no keys: an entry is told apart by its time 0 (stable when
@@ -695,6 +693,8 @@ export async function deleteRecordingRun(ctx: any, userId: Id<"users">, recordin
     await deleteFrameShares(ctx, r._id);
     await ctx.db.delete(r._id);
   }
+  // The frames of its screen shares that fed agents were shown.
+  await deleteShareFrames(ctx, { runId: runIdOf(row) as Id<"call_recordings"> });
   const loop = await recordingLoop(ctx, runIdOf(row) as Id<"call_recordings">);
   if (loop) await ctx.db.delete(loop._id);
   await scheduleObjectDelete(ctx, runRows, { wholeRun: true });

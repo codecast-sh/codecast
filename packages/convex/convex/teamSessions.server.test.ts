@@ -530,6 +530,19 @@ describe("owners, private locks, lookups and truncation", () => {
     expect(r.sessions.map((s: any) => String(s._id))).toContain(CONV);
   });
 
+  // `cast sessions <id>` called a teammate's session cast read opens "No session
+  // jx7a0083e that you can see" (jx7d8av, Dec 16): a named row was admitted
+  // only for its runner or an owner.
+  test("a teammate's session the caller may open is listed by name; a private one is not", async () => {
+    const w = world();
+    const named = () => computeInboxSessions({ db: w.db } as any, SAM as any, { show_all: true, projection: true, extraConvIds: [CONV], namedOnly: true });
+    expect(((await named()) as any).sessions.map((s: any) => String(s._id))).not.toContain(CONV);
+    Object.assign(w.conv(), { is_private: false, team_visibility: "full" });
+    expect(((await named()) as any).sessions.map((s: any) => String(s._id))).toContain(CONV);
+    const unnamed: any = await computeInboxSessions({ db: w.db } as any, SAM as any, { show_all: true, projection: true, extraConvIds: [CONV] });
+    expect(unnamed.sessions.map((s: any) => String(s._id))).not.toContain(CONV);
+  });
+
   test("teams past the tenth report the inbox as truncated", async () => {
     const w = world();
     await makeTeam(w);

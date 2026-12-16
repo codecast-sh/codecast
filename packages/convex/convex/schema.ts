@@ -27,7 +27,7 @@ import { workflowEdgeValidator, workflowNodeValidator, workflowSnapshotValidator
 import { cardReadFields } from "./lib/cardReaders";
 import { ccAccountsValidator, ccAutoSwitchStateValidator, ccLoginFlowValidator, ccMintFlowValidator } from "./ccAccountsShared";
 import { mcpLoginFlowValidator } from "./lib/mcpLoginFlow";
-import { claudeProfileInventoryValidator, cloudAgentBlocksValidator, cloudSessionSyncFields, deviceSettingsValidator, modelInventoryValidator } from "./deviceSettingsShared";
+import { claudeProfileInventoryValidator, claudeProfileLooksValidator, cloudAgentBlocksValidator, cloudSessionSyncFields, deviceSettingsValidator, modelInventoryValidator } from "./deviceSettingsShared";
 import { metricValidator } from "./lib/metricSeries";
 import { callSpeakerValidator } from "./lib/callSpeakers";
 import { capabilityTables, teamKitTables } from "./capabilitiesSchema";
@@ -251,6 +251,12 @@ export default defineSchema({
     // CallKit even when the app is killed; sent DIRECTLY to APNs (the Expo push
     // service has no VoIP channel). Cleared when APNs reports it unregistered.
     voip_push_token: v.optional(v.string()),
+    // Handoff to Device (phoneHandoff.ts): the session this account's phone
+    // opens the next time it comes to the front, cleared once it does.
+    phone_handoff: v.optional(v.object({
+      conversation_id: v.id("conversations"),
+      at: v.number(),
+    })),
     notifications_enabled: v.optional(v.boolean()),
     // Opt-in: widen push presence from "active in Codecast" to "active anywhere
     // on this Mac". Off, only the web/Electron client reports presence, so
@@ -264,6 +270,12 @@ export default defineSchema({
     // session reads only the DMs it was brought into (chatAccess). Never
     // extends to an anchor or role session, which answer other people.
     sessions_read_dms: v.optional(v.boolean()),
+    // Opt-in, personal: clear this person's own sessions from the inbox when
+    // their pull request merges ("merged"), or also when it closes unmerged
+    // ("merged_or_closed"). Absent is off (prSessionClear.ts).
+    clear_sessions_on_pr: v.optional(v.union(v.literal("merged"), v.literal("merged_or_closed"))),
+    // When the setting was switched on (kept while it stays on): a merge older than this is not one the person asked to clear on.
+    clear_sessions_on_pr_at: v.optional(v.number()),
     // Opt-in: after a settle with new assistant text, a cheap model may file
     // silent suggestions for asks buried under later turns. Absent is off.
     ask_observer_enabled: v.optional(v.boolean()),
@@ -497,6 +509,8 @@ export default defineSchema({
     .index("by_last_heartbeat", ["last_heartbeat"])
     // The Monday weekly card sweep reads only the people who turned it on.
     .index("by_weekly_card", ["weekly_card_enabled"])
+    // Whether anyone has clear-on-pr on at all: a pull request's end reads one row of it before anything else (prSessionClear).
+    .index("by_clear_sessions_on_pr", ["clear_sessions_on_pr"])
     // One phone, one account: storePushToken takes the token off any other user.
     .index("by_push_token", ["push_token"]),
 
@@ -563,6 +577,9 @@ export default defineSchema({
     // The library flow a session's change is offered first (flows.md FL4): a
     // flow's slug, set by an admin on /flows. Unset: the shipped `change`.
     default_flow: v.optional(v.string()),
+    // Flows the team retired (`cast flow retire`, ct-112198), by slug: a library flow of the team's or a built-in
+    // template. They leave the team's library, the Flows page and agents' flow lists; runs already started keep running.
+    retired_flows: v.optional(v.array(v.string())),
     // The team's CLI floor: members' machines below it update themselves (a device takes the highest floor that applies).
     min_cli_version: v.optional(v.string()),
     // When it was last raised: the release sweep names a machine still below it half an hour later.
@@ -916,6 +933,12 @@ export default defineSchema({
     // create; the daemon re-reads it on every resume so a restart never
     // silently falls back to the machine's keychain login.
     cc_account: v.optional(v.string()),
+    // The Claude provider profile this session launches under: an id from
+    // devices.claude_profiles, never a path, endpoint or token. The daemon
+    // resolves it on its own disk at every launch. `claude_profile_model` is
+    // the profile model picked at create, when one was.
+    claude_profile: v.optional(v.string()),
+    claude_profile_model: v.optional(v.string()),
     // True when the machine chose `cc_account` (the account its sessions ran
     // on at launch or at a switch), absent when a person named it
     // (`--account`). An automatic pin follows the machine's account on the
@@ -1266,9 +1289,10 @@ export default defineSchema({
     // (inboxPlacement rowPinPredatesTurn).
     last_turn_at: v.optional(v.number()),
     // When a person last sent the session something that starts a turn, a bare
-    // "yes" included (lib/userSend.pinTurnKind; last_turn_origin skips those).
-    // A Ship run reads it to see a person take its subject over (cli
-    // workflow/subjectPark.ts).
+    // "yes" included (lib/userSend.pinTurnKind; last_turn_origin skips those),
+    // or answers the agent's own AskUserQuestion (lib/askAnswer; a machine's close is no answer). The time is the
+    // message's own transcript time, the agent machine's clock. A Ship run reads
+    // it to see a person take its subject over (cli workflow/subjectPark.ts).
     last_person_turn_at: v.optional(v.number()),
     tool_blocker: v.optional(v.object({ tool: v.string(), at: v.number() })), // setup only a person can do, open until the next turn opens (contracts openToolBlocker)
     is_subagent: v.optional(v.boolean()),
@@ -1514,12 +1538,14 @@ export default defineSchema({
     armed_trigger_kind: v.optional(v.union(v.literal("none"), v.literal("standing"), v.literal("once"))),
     // Denormalized: the wake a parked session has that the server can see —
     // "blocker" (an open task in its active task's blocked_by), "run" (a live
-    // routine run it spawned on its own work and machine), or "wait" (only
-    // waits stand, on its active task or set on another; lib/parkedWake.ts). Kept
+    // routine run it spawned on its own work and machine), "worker" (a
+    // `cast spawn --subagent` worker it launched holds its fleet slot, queued
+    // or running), or "wait" (only waits stand, on its active task or
+    // set on another; lib/parkedWake.ts). Kept
     // true by makeParkedWakeDb beneath every wrapped mutation, so the inbox
     // projection counts it as a verified wake off the row alone. Absent =
     // "none". Semantic, so it rides the sync log.
-    parked_wake_kind: v.optional(v.union(v.literal("none"), v.literal("run"), v.literal("blocker"), v.literal("wait"))),
+    parked_wake_kind: v.optional(v.union(v.literal("none"), v.literal("run"), v.literal("blocker"), v.literal("worker"), v.literal("wait"))),
     // The tasks this session parked on by setting a wait while holding
     // another (taskWaits.addWaitCore / joinWait, `parked: true`), newest last,
     // at most PARKED_ON_CAP. A wait there that still owes this session a wake
@@ -1765,6 +1791,9 @@ export default defineSchema({
     .index("by_forked_from", ["forked_from"])
     .index("by_git_branch", ["git_branch"])
     .index("by_parent_conversation_id", ["parent_conversation_id"])
+    // A parent's workers that hold a fleet slot (lib/parkedWake.ts): exact
+    // reads, where the parent index alone scans every Agent-tool child.
+    .index("by_parent_subagent_slot", ["parent_conversation_id", "subagent_slot"])
     // A parent's adopted workers (adopted_at, a session a person dragged under
     // it): the inbox read sends every one on the parent's card, past the
     // newest-children cap. Both keys change only on an adopt or a detach.
@@ -3762,6 +3791,9 @@ export default defineSchema({
     // Claude provider ids and their allowlisted model metadata on this machine.
     // Optional and independently hash-gated; never credentials, URLs or paths.
     claude_profiles: v.optional(claudeProfileInventoryValidator),
+    // What a person named, drew and colored each of those profiles (web-set,
+    // by profile id; convex/claudeProfileLooks.ts). Never reported by a daemon.
+    claude_profile_looks: v.optional(claudeProfileLooksValidator),
     // The cast version this device's daemon runs, and a newer release it could
     // update to (absent when none), for the device page. Heartbeat-written.
     cli_version: v.optional(v.string()),
@@ -4299,9 +4331,15 @@ export default defineSchema({
     // so a reader that lists a session's pull requests skips the heavy row.
     pr_number: v.optional(v.number()),
     team_id: v.optional(v.id("teams")),
+    // The end (merged_at, else closed_at) of the pull request this link was
+    // last judged for by the clear-on-merge setting. A redelivered close, or a
+    // link examined once already, is never judged again for the same end.
+    cleared_for: v.optional(v.number()),
   })
     .index("by_pull_request", ["pull_request_id"])
-    .index("by_conversation", ["conversation_id"]),
+    .index("by_conversation", ["conversation_id"])
+    // A session's unjudged committed links, newest first, with the observed ones that could crowd them out left aside (lib/prClearSettle).
+    .index("by_conversation_tier_cleared", ["conversation_id", "tier", "cleared_for"]),
 
   reviews: defineTable({
     pull_request_id: v.id("pull_requests"),
@@ -4680,6 +4718,9 @@ export default defineSchema({
     })),
     // Why it failed, or the deploy command's last words.
     note: v.optional(v.string()),
+    // The tail of what the runner printed when `cast line deploy run` exited non-zero (deploys.report, ct-112105): at
+    // most DEPLOY_OUTPUT_TAIL_MAX characters. Only deploys.get hands it out.
+    output_tail: v.optional(v.string()),
     // What was asked (DP13): a deploy of main's head, a redeploy of an earlier
     // deploy's sha, or the target's rollback command; rollback_of names the
     // deploy (dp-N) whose sha it puts back.
@@ -4705,6 +4746,9 @@ export default defineSchema({
     // The line-deploy run that carries it through its steps (DP8): each
     // step's state is that run's station, read from the run, never copied here.
     run_id: v.optional(v.id("workflow_runs")),
+    // The machine a target's deploy was asked of (its line_deploy command's device), until its run names its own
+    // runner: a send holds only the machine it is on (deploySendHold.ts).
+    device_id: v.optional(v.string()),
     // The personal flow run whose end recorded it (lib/runDeploy.ts): one deploy per run.
     ship_run: v.optional(v.id("workflow_runs")),
     // A deploy codecast sends through its GitHub app (deploys.md DP17): queued until nothing runs or waits for the
@@ -5428,6 +5472,8 @@ export default defineSchema({
       // Someone outside a decision's people answered or dismissed it for
       // them (sessionDecisions.noticeAnsweredForPeople).
       v.literal("decision_answered_for_you"),
+      // A teammate passed the recipient one of their priorities (priorityHandoff.ts).
+      v.literal("priority_passed"),
       // A decision handed to the recipient with a note: passed by a teammate,
       // or escalated to them as the owner's manager or an admin (decisionHandoff.ts).
       v.literal("decision_passed"),
@@ -5487,7 +5533,9 @@ export default defineSchema({
       // A metric watch by its short id: opens /ops/metrics/mw-N.
       v.literal("metric_watch"),
       // A deploy by its short id: opens /deploys?deploy=dp-N.
-      v.literal("deploy")
+      v.literal("deploy"),
+      // A priority by its short id: opens /priorities/pri-N.
+      v.literal("priority")
     )),
     entity_id: v.optional(v.string()),
     // The exact chat message a chat notification points at. entity_id names the
@@ -5626,6 +5674,25 @@ export default defineSchema({
     // an unchanged derivation pushes nothing and a status change is urgent.
     last_state_key: v.optional(v.string()),
     last_status_key: v.optional(v.string()),
+    // Refused relay sends (lib/liveActivityRefresh): the digest of the start or
+    // update being retried, its attempt count, and the time before which nothing
+    // is sent. An end keeps its final picture and its own count in pending_end,
+    // because its binding has already left the running-activity fields.
+    retry_key: v.optional(v.string()),
+    retry_count: v.optional(v.number()),
+    retry_after_at: v.optional(v.number()),
+    pending_end: v.optional(v.object({
+      token: v.string(),
+      activity_id: v.string(),
+      environment: v.union(v.literal("production"), v.literal("sandbox")),
+      content_state: v.any(),
+      attempts: v.number(),
+      // When the end was handed to the push action. A lease: past it the end
+      // counts as lost and goes out again (lib/liveActivityRefresh).
+      in_flight_at: v.optional(v.number()),
+    })),
+    // The relay sends to production only; set once it has said it skips this row.
+    relay_skip_logged: v.optional(v.boolean()),
     // The status key at the moment the person swiped the activity away. No
     // start goes out for that same picture: a dismissal is an answer, and
     // only a new event (a row entering, leaving or changing status) earns
@@ -8649,6 +8716,10 @@ export default defineSchema({
         // Session routes: when the last context lane chunk went out; the next
         // waits CONTEXT_MIN_GAP_MS unless a line names the agent.
         context_at: v.optional(v.number()),
+        // Session routes: screen events (call_share_frames) at or before this
+        // have been delivered. Set by the share feed when it first has
+        // something for this agent (callShareFeed); absent, none are owed.
+        frames_at: v.optional(v.number()),
         // Session routes: "scribe" marks the call's Scribe, the silent agent
         // keeping its board (transcriptsScribe.inviteScribe). At most one per call.
         role: v.optional(v.literal("scribe")),
@@ -9122,6 +9193,9 @@ export default defineSchema({
       cost_usd: v.optional(v.number()),
       // How many times the run has entered this station; the graph's max_visits is its limit.
       visits: v.optional(v.number()),
+      // How many times this stay asked the station, when the run asked it again without leaving (a free re-ask after
+      // a wait ran out); its started_at is the first ask's (updateProgress).
+      asks: v.optional(v.number()),
     })),
     goal_override: v.optional(v.string()),
     project_path: v.optional(v.string()),
@@ -9181,6 +9255,10 @@ export default defineSchema({
     // wrote it and its words, the runner's account, and the attempt (runAttempt). Valid only in that attempt; every
     // resume, reask and land-again drops it.
     merge_cleared: v.optional(v.object({ at: v.number(), node_id: v.string(), why: v.string(), by: v.id("users"), attempt: v.number() })),
+    // Where the run stands in its repository's lease line (repoLeases.ts): holding it since `since`, or `position` in
+    // line (the holder 1st) since it joined. Written from the run's own takes only when it changes; cleared when the
+    // run leaves the line. The run page and the phone read it from the synced row, never from repoLeases.runPlace.
+    lease_place: v.optional(v.object({ holds: v.boolean(), since: v.number(), position: v.optional(v.number()) })),
     // The CI station's verdict as it reported it from its own running node (orgLineMerge.recordCiVerdict): green or
     // not on which pull-request head, in which attempt. A clearance to land needs a green one on the head it merges.
     // `ci_changed`: the pull request edits CI's own config, so a clearance also needs a person's approval that holds for

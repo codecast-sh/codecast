@@ -89,6 +89,30 @@ describe("cast flow merge: before-merge steps", () => {
     } finally { s.done(); }
   }, T);
 
+  test("a step that leaves tracked files changed in the scratch tree does not stop the next round's rebase when main moves under it", async () => {
+    const s = setup();
+    try {
+      s.profile("deploy");
+      const head = s.branch("api/route.ts", "export {}\n");
+      s.ci(head);
+      const from: string[] = [];
+      const r = await s.run({
+        runStep: async (_cmd, cwd) => {
+          from.push(s.git(cwd, "rev-parse", "HEAD"));
+          // A deploy that rewrites generated files it does not commit (convex codegen, say).
+          writeFileSync(join(cwd, "api/route.ts"), "export const generated = true\n");
+          if (from.length === 1) s.advanceMain("api/other.ts", "export const other = 1\n");
+          return { code: 0, output: "" };
+        },
+      });
+      expect(r.code).toBe(0);
+      expect(from).toHaveLength(2);
+      expect(r.line).toBe(s.originMain());
+      // What landed is the change as committed, never what the step left in the tree.
+      expect(s.git(s.work, "show", `${r.line}:api/route.ts`)).toBe("export {}");
+    } finally { s.done(); }
+  }, T);
+
   test("main moving under the step's paths between the last check and the squash: the step runs again from main as it is after the merge", async () => {
     const s = setup({ advance: { file: "api/racing.ts", text: "export const racing = 1\n" }, after: { file: "later.txt", text: "later\n" } });
     try {
@@ -334,6 +358,114 @@ describe("cast flow merge: before-merge steps", () => {
       expect(order.filter((o) => o !== "lease renew")).toEqual(["lease take", "exit 143"]);
       process.kill(-group, "SIGKILL");
       await run;
+    } finally { s.done(); }
+  }, T);
+
+  // ct-111614: deploy.sh sat 48 minutes as a bash with no child, no CPU and no output while the station renewed the
+  // lease, and every landing behind it (red main's fixes included) waited until a person cancelled the run.
+  test("a step that shows no progress loses the lease to the line and is stopped; the station refuses (exit 2) saying why, merging nothing", async () => {
+    const s = setup();
+    try {
+      s.profile("deploy");
+      const head = s.branch("api/route.ts", "export {}\n");
+      s.ci(head);
+      let group = 0;
+      // Whether the stalled step's group still lived when the lease went back: it must not, or the next in line deploys
+      // beside a step that was only starved and wakes.
+      let aliveAtRelease: boolean | null = null;
+      const alive = () => { try { process.kill(-group, 0); return true; } catch { return false; } };
+      s.answers["/cli/repo-lease"] = (body) => body.op === "release" ? (aliveAtRelease ??= group ? alive() : null, { released: true }) : { held: true, expires_at: Date.now() + 600_000 };
+      // A real step that prints once and then sits: no output, no CPU, no process starting or ending.
+      const step = async (cmd: string, cwd: string, log: (l: string) => void, env: Record<string, string> = {}, onChild?: (c: any) => void) =>
+        runShell("echo starting; exec sleep 60", cwd, log, env, (child) => { group = child.pid!; onChild?.(child); });
+      const started = Date.now();
+      const r = await s.run({ runStep: step, stallMs: 1500, renewMs: 100 });
+      expect(r.code).toBe(2);
+      expect(r.line).toContain("stopped at convex: convex showed no progress");
+      expect(r.line).toContain("the lease on o/r's deploys went to the next in line once it had stopped; nothing merged");
+      // Stopped well before the step would have ended by itself, with its whole group gone.
+      expect(Date.now() - started).toBeLessThan(30_000);
+      expect(() => process.kill(-group, 0)).toThrow();
+      expect(s.merged()).toBe(false);
+      expect(s.logged.some((l) => l.includes("giving up the lease on o/r: convex showed no progress"))).toBe(true);
+      const leases = s.posts.filter((p) => p.path === "/cli/repo-lease");
+      expect(leases.some((p) => p.body.op === "release")).toBe(true);
+      expect(aliveAtRelease as boolean | null).toBe(false);
+      // Every renewal told the server how long the step had been idle and what it was.
+      expect(leases.filter((p) => p.body.op === "renew" && p.body.idle_ms !== undefined).every((p) => p.body.doing === "convex" || p.body.doing === "")).toBe(true);
+    } finally { s.done(); }
+  }, T);
+
+  test("a lease lost while a step runs stops that step: it never deploys on under a lease the next in line may hold", async () => {
+    const s = setup();
+    try {
+      s.profile("deploy");
+      const head = s.branch("api/route.ts", "export {}\n");
+      s.ci(head);
+      let group = 0;
+      s.answers["/cli/repo-lease"] = (body) => body.op === "release" ? { released: true }
+        : body.op === "take" || !group ? { held: true, expires_at: Date.now() + 600_000 }
+        : { held: false, holder: "landing B", since: Date.now(), expires_at: Date.now() + 600_000 };
+      const step = async (cmd: string, cwd: string, log: (l: string) => void, env: Record<string, string> = {}, onChild?: (c: any) => void) =>
+        runShell("while true; do echo working; sleep 0.2; done", cwd, log, env, (child) => { group = child.pid!; onChild?.(child); });
+      const started = Date.now();
+      const r = await s.run({ runStep: step, renewMs: 100 });
+      expect(r.code).toBe(2);
+      expect(r.line).toContain("the lease on o/r's deploys was lost while convex ran, so it was stopped");
+      expect(Date.now() - started).toBeLessThan(30_000);
+      expect(() => process.kill(-group, 0)).toThrow();
+      expect(s.merged()).toBe(false);
+    } finally { s.done(); }
+  }, T);
+
+  test("a healthy long step keeps the lease: one that keeps working past the stall bound merges", async () => {
+    const s = setup();
+    try {
+      s.profile("deploy");
+      const head = s.branch("api/route.ts", "export {}\n");
+      s.ci(head);
+      s.answers["/cli/repo-lease"] = (body) => body.op === "release" ? { released: true } : { held: true, expires_at: Date.now() + 600_000 };
+      // Quiet on its output, but busy: it spends CPU for three times the stall bound, as a typecheck under load does.
+      const step = async (cmd: string, cwd: string, log: (l: string) => void, env: Record<string, string> = {}, onChild?: (c: any) => void) =>
+        runShell(`end=$(( $(date +%s) + 4 )); while [ $(date +%s) -lt $end ]; do :; done`, cwd, log, env, onChild);
+      const r = await s.run({ runStep: step, stallMs: 1500, renewMs: 100 });
+      expect(r.code).toBe(0);
+      expect(s.merged()).toBe(true);
+      expect(s.logged.some((l) => l.includes("giving up the lease"))).toBe(false);
+    } finally { s.done(); }
+  }, T);
+
+  // On a Mac deploy.sh re-runs itself as a launchd job, and the step's group holds only the relay polling it
+  // (interactiveJob.ts): busy forever, whatever the job does. Once the relay creates the step's progress file, that file
+  // alone is the step's proof.
+  const relayed = (script: string) => async (_cmd: string, cwd: string, log: (l: string) => void, env: Record<string, string> = {}, onChild?: (c: any) => void) =>
+    runShell(script, cwd, log, env, onChild);
+  test("a relayed step whose job stops moving loses the lease, however busy its relay's polling keeps the group", async () => {
+    const s = setup();
+    try {
+      s.profile("deploy");
+      const head = s.branch("api/route.ts", "export {}\n");
+      s.ci(head);
+      s.answers["/cli/repo-lease"] = (body) => body.op === "release" ? { released: true } : { held: true, expires_at: Date.now() + 600_000 };
+      // The relay: creates the file, then polls (a child every 50 ms, CPU each time) and never touches it again.
+      const r = await s.run({ runStep: relayed(`touch "$CAST_STEP_PROGRESS_FILE"; while :; do sleep 0.05; done`), stallMs: 1500, renewMs: 100 });
+      expect(r.code).toBe(2);
+      expect(r.line).toContain("stopped at convex: convex showed no progress");
+      expect(s.merged()).toBe(false);
+    } finally { s.done(); }
+  }, T);
+
+  test("a relayed step whose job keeps moving keeps the lease and merges", async () => {
+    const s = setup();
+    try {
+      s.profile("deploy");
+      const head = s.branch("api/route.ts", "export {}\n");
+      s.ci(head);
+      s.answers["/cli/repo-lease"] = (body) => body.op === "release" ? { released: true } : { held: true, expires_at: Date.now() + 600_000 };
+      // The relay touches the file as the job's processes move, for three times the stall bound, then the job ends.
+      const r = await s.run({ runStep: relayed(`for i in $(seq 1 15); do touch "$CAST_STEP_PROGRESS_FILE"; sleep 0.3; done`), stallMs: 1500, renewMs: 100 });
+      expect(r.code).toBe(0);
+      expect(s.merged()).toBe(true);
     } finally { s.done(); }
   }, T);
 

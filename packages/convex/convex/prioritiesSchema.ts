@@ -68,7 +68,8 @@ export const priorityTables = {
     /** "person" when the person renamed it: the pass never changes its title. */
     title_set_by: v.optional(setBy),
     summary: v.string(),
-    status: v.union(v.literal("active"), v.literal("done"), v.literal("quiet"), v.literal("set_aside"), v.literal("merged")),
+    /** "evaluating": a session-run priority whose work stopped (shared workStopped), waiting on its session's check of its done condition (shared pathStatus). Open like active, but out of ranking and the active list. */
+    status: v.union(v.literal("active"), v.literal("evaluating"), v.literal("done"), v.literal("quiet"), v.literal("set_aside"), v.literal("merged")),
     merged_into: v.optional(v.id("priorities")),
     /** "person" when the person marked it done or merged it, "session" when its priority session marked it done: the pass and its path never change its status. */
     status_set_by: v.optional(setBy),
@@ -84,10 +85,13 @@ export const priorityTables = {
     serves: v.optional(v.string()),
     /** The tasks and plans it links. Its sessions are conversations.priority_id. */
     refs: v.optional(v.array(priorityLinkRef)),
-    /** Its critical path (shared/contracts/priorities criticalPath), as lib/priorityLinks settleStatus last read it from its linked tasks. */
+    /** Its critical tasks (shared/contracts/priorities criticalPath), a display mark, as lib/priorityLinks settleStatus last read them from its linked tasks. */
     critical_done: v.optional(v.number()),
     critical_total: v.optional(v.number()),
-    /** Its critical total when the person last restored it (priorityWrite doRestore): only work linked after that finishes it (shared pathStatus). */
+    /** Its work path (shared workPath) as settleStatus last read it: items finished, and items in flight, the baseline a done one reopens against (shared pathStatus). Unset until its first settle under that rule. */
+    finished: v.optional(v.number()),
+    in_flight: v.optional(v.number()),
+    /** Its finished count when the person last restored it (priorityWrite doRestore): only work finished after that finishes it (shared pathStatus). */
     reopened_total: v.optional(v.number()),
     /** Unset by the priorityStepsToRefs backfill; the field goes once it has run (pl-1199). */
     steps: v.optional(v.array(priorityStep)),
@@ -112,6 +116,10 @@ export const priorityTables = {
     plan_id: v.optional(v.id("plans")),
     /** Its done condition, one line, written by its owner or its priority session (`cast priorities set --done-when`). */
     done_when: v.optional(v.string()),
+    /** A one-line brief of its goal (`cast priorities set --goal`), at most GOAL_BRIEF_MAX characters: display only; `done_when` is the goal its session judges. */
+    goal_brief: v.optional(v.string()),
+    /** While evaluating: when its session next checks its done condition (`cast priorities check`); a scheduled wake fires then (prioritySessions.wakeForCheck). Cleared on leaving evaluating. */
+    check_at: v.optional(v.number()),
     /** The newest note its priority session has read in `cast priorities show`: `show` lists the notes after it. */
     notes_seen_at: v.optional(v.number()),
     /** How many sessions it holds (conversations.priority_id), kept by the pass as it maps them. */
@@ -135,6 +143,10 @@ export const priorityTables = {
     // CALL_ITEMS_MAX (priorityPassRun writePlan). The calls page reads them to
     // show what each call became on whose list.
     call_items: v.optional(v.array(v.object({ call: v.id("transcripts"), item: v.string(), at: v.number() }))),
+    // The web's key for a priority a person made there (priorities.create): its
+    // optimistic row carries it until the real row supersedes it, and a retried
+    // create finds the row it already made.
+    client_key: v.optional(v.string()),
     created_at: v.number(),
     updated_at: v.number(),
   })
@@ -142,6 +154,7 @@ export const priorityTables = {
     // One person's active priorities in a workspace, the group every rank read orders (lib/priorityGroup).
     .index("by_user_workspace_status_active", ["user_id", "workspace", "status", "last_active_at"])
     .index("by_workspace_status", ["workspace", "status"])
+    .index("by_status", ["status", "done_at"])
     // Newest first where recency decides what is read: one person's priorities
     // (the pass, the sweep's stray probe) and a workspace's by status (lists).
     .index("by_user_workspace_active", ["user_id", "workspace", "last_active_at"])
@@ -172,6 +185,8 @@ export const priorityTables = {
     transcript_id: v.optional(v.id("transcripts")),
     /** A call listener's run: what of its reply was not written, and why (lib/priorityListener parseListenerOutput, applyListen). */
     dropped: v.optional(v.array(v.string())),
+    /** A call listener's ok run: the priorities it noted the call on and the ones it started, by short id (the /priorities live line). */
+    listened: v.optional(v.object({ noted: v.array(v.string()), started: v.array(v.string()) })),
   })
     .index("by_user_workspace_started", ["user_id", "workspace", "started_at"])
     // Whether the listener already ran on a call for a person (priorityListener reserveListen).

@@ -7,8 +7,8 @@
 // among them while the page holds more than one. Group and
 // Sort are faces of their own (an icon, the choice's short name, a chevron)
 // opening picker sheets. On the right, Search opens a field across the row,
-// and View options (a sheet) holds one line per priority, Show completed,
-// Expand completed, Collapse all and Pin to bottom bar; its dot says the view is off its default
+// and View options (a sheet) holds one line per priority, Show history,
+// Expand history, Collapse all and Pin to bottom bar; its dot says the view is off its default
 // (web lib/priorityGlance viewOffDefault). When the row runs short, Group's
 // name goes first, then Sort's, and the Filter face truncates last, measured
 // (lib/prioritiesList faceWords). Every press is 44pt. Which controls show is
@@ -337,7 +337,7 @@ function StatusMark({ status }: { status: StatusFacet }) {
 }
 
 /**
- * Filter (web's FilterMenu) as a sheet: Workspace, Status, Items, More
+ * Filter (web's FilterMenu) as a sheet: Workspace, Status, Items
  * and Person, checkbox rows with each option's count on the right
  * (lib/prioritiesList filterSheetSections). It stays up while several are
  * picked; Clear all and Done at its head.
@@ -383,7 +383,6 @@ function FilterRow({ row, onPress }: { row: FilterSheetRow; onPress: () => void 
     : 'person' in m ? <OwnerFace row={{ owner: m.person.name, owner_image: m.person.image, mine: m.person.mine }} size={18} />
     : 'workspace' in m ? <WorkspaceMark workspace={m.workspace} size={14} />
     : 'status' in m ? <StatusMark status={m.status} />
-    : 'more' in m ? <Feather name={m.more === 'plan' ? 'map' : 'flag'} size={13} color={m.more === 'plan' ? Theme.violet : Theme.orange} />
     : ITEM_MARK[m.item];
   return (
     <TouchableOpacity

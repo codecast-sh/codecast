@@ -163,6 +163,35 @@ describe("None", () => {
   });
 });
 
+describe("handicaps (a mod's, store/priorityOrder publishedHandicaps)", () => {
+  // Jason's own in Personal and Codecast, ranked per workspace, and Ashot's #1 in Union, which carries none.
+  const rows = [
+    row({ short_id: "me-p1", workspace: `user:${ME}`, rank: 1 }), row({ short_id: "me-p2", workspace: `user:${ME}`, rank: 2 }),
+    row({ short_id: "me-c1", rank: 1 }), row({ short_id: "me-c2", rank: 2 }), row({ short_id: "me-c3", rank: 3 }),
+    row({ short_id: "ash-u1", user_id: "ashot", workspace: "team:union", rank: 1 }),
+  ];
+  const handicaps = { [`user:${ME}`]: 3, "team:codecast": 1 };
+  const active = (groupBy: string, h: Record<string, number> | null) => {
+    const s = buildSections(rows, { ...opts({ groupBy }), handicaps: h });
+    if (s.groupBy !== "none" && s.groupBy !== "workspace") throw new Error(s.groupBy);
+    return s.sections.map((x) => ranked(x.active));
+  };
+
+  test("the Rank sort across workspaces orders by rank + handicap, ties by rank; each row keeps its own rank", () => {
+    // Weighted: ash-u1 1, me-c1 2, me-c2 3, me-p1 4 and me-c3 4 (rank 1 first), me-p2 5.
+    expect(active("none", handicaps)).toEqual([["ash-u1#1", "me-c1#1", "me-c2#2", "me-p1#1", "me-c3#3", "me-p2#2"]]);
+  });
+
+  test("none published: the order is the one it always was", () => {
+    expect(active("none", null)).toEqual([["me-c1#1", "me-p1#1", "ash-u1#1", "me-c2#2", "me-p2#2", "me-c3#3"]]);
+    expect(active("none", {})).toEqual(active("none", null));
+  });
+
+  test("within one workspace the order does not move", () => {
+    expect(active("workspace", handicaps)).toEqual(active("workspace", null));
+  });
+});
+
 describe("hidden workspaces", () => {
   const hidden = ["team:codecast", "team:alpha"];
 

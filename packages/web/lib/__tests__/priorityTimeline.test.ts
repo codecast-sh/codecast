@@ -24,13 +24,13 @@ function row(over: Partial<PriorityRow> & { user_id?: string }): PriorityRow {
   const user_id = over.user_id ?? ME;
   return {
     _id: `id-${short_id}`, short_id, title: short_id, summary: "", status: "active", rank: null, person_pos: null, ai_rank: null,
-    rank_source: "ai", status_set_by: "pass", serves: null, steps: [], items: [], counts: { critical_done: 0, critical_total: 0 },
+    rank_source: "ai", status_set_by: "pass", serves: null, steps: [], items: [], counts: { critical_done: 0, critical_total: 0, finished: 0, in_flight: 0 },
     workspace: "team:codecast", owner: user_id === ME ? "Jason" : user_id, owner_image: null, mine: user_id === ME, first_seen_at: 0, last_active_at: 0,
     done_at: null, session_count: 0, session_count_more: false, sessions: [], correction_pending: false, ...over, user_id,
   };
 }
 /** Its critical path: `done` of `total` critical tasks. */
-const path = (done: number, total: number) => ({ counts: { critical_done: done, critical_total: total } });
+const path = (done: number, total: number) => ({ counts: { critical_done: done, critical_total: total, finished: done, in_flight: total - done } });
 const f = (over: Partial<PriorityFilters> = {}): PriorityFilters => ({ ...DEFAULT_FILTERS, ...over });
 const ids = (rows: readonly { short_id: string }[]) => rows.map((r) => r.short_id);
 const entryIds = (t: ReturnType<typeof completedTimeline>) => t.weeks.flatMap((w) => w.entries.map((e) => e.row.short_id));
@@ -61,12 +61,12 @@ describe("isCompleted", () => {
   });
 
   test("a task closed in the store completes it on the same paint (lib/priorityLive), and reopening one opens it", () => {
-    const item: PriorityItem = { kind: "task", id: "t1", short_id: "ct-1", title: "Last one", status: "open", priority: "high", critical: true, state: "unstarted", last_active_at: 0, by: "pass" };
+    const item: PriorityItem = { kind: "task", id: "t1", short_id: "ct-1", title: "Last one", status: "in_progress", priority: "high", critical: true, state: "idle", last_active_at: 0, by: "pass" };
     const r = row({ items: [item], ...path(0, 1) });
     const closed = withLiveTasks(r, { t1: { short_id: "ct-1", title: "Last one", status: "done", priority: "high", closed_at: NOW } } as any);
     expect(isCompleted(closed)).toBe(true);
     expect(completedAt(closed)).toBe(NOW);
-    const reopened = withLiveTasks({ ...closed }, { t1: { short_id: "ct-1", title: "Last one", status: "open", priority: "high" } } as any);
+    const reopened = withLiveTasks({ ...closed }, { t1: { short_id: "ct-1", title: "Last one", status: "in_progress", priority: "high" } } as any);
     expect(isOpen(reopened)).toBe(true);
   });
 
@@ -217,13 +217,10 @@ describe("filters reach the timeline", () => {
   const kindsOf: KindsOf = (r) => new Map(Object.entries(kinds[r.short_id] ?? {}) as [PriorityItemState, number][]);
   const shown = (filters: PriorityFilters, hidden: string[] = []) => entryIds(completedTimeline(ROWS, filters, hidden, kindsOf, NOW, TZ));
 
-  test("every facet but status applies: person, hidden workspace, item state, open critical, plan, search", () => {
+  test("every facet but status applies: person, hidden workspace, item state, search", () => {
     expect(shown(f({ people: ["zoe"] }))).toEqual(["wed"]);
     expect(shown(f(), ["team:union"])).toEqual(["today-late", "today-early", "yesterday", "last-month"]);
     expect(shown(f({ items: ["needs_you"] }))).toEqual(["today-late"]);
-    // Only a priority marked done with a critical task still open answers to Open critical.
-    expect(shown(f({ critical: true }))).toEqual(["yesterday"]);
-    expect(shown(f({ plan: true }))).toEqual(["last-month"]);
     expect(shown(f({ q: "deploy" }))).toEqual(["today-late"]);
   });
 

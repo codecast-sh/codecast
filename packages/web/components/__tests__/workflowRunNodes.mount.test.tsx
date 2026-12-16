@@ -118,6 +118,19 @@ describe("WorkflowRunNodes", () => {
     }
   });
 
+  // Patch 63: a Merge waiting in its repository's lease line says where it stands, read from the run row.
+  test("the running station says the run's place in the lease line, and only that station", async () => {
+    const since = new Date(now);
+    since.setHours(13, 24, 0, 0);
+    const { container, unmount } = await mount({ run: { ...run, lease_place: { holds: false, position: 6, since: since.getTime() } }, workflow });
+    try {
+      expect(container.querySelector('[data-step="web-client"] [data-step-lease]')?.textContent).toBe("6th in line since 13:24");
+      expect(container.querySelectorAll("[data-step-lease]")).toHaveLength(1);
+    } finally {
+      unmount();
+    }
+  });
+
   test("a dynamic run groups its agents under the phases it declared", async () => {
     const dynamic = {
       _id: "kw2abcdefabcdefabcdefabcdefabcde",

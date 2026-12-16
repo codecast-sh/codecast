@@ -72,7 +72,7 @@ import { useConversationIdentityRow } from "../../../hooks/useLiveIdentityRow";
 import { AgentSpeaker } from "../../identity/AgentSpeaker";
 import { ScheduleWakeupBlock, TeammateMessageCard } from "./systemBlocks";
 import { BrowserWatchButton, SimulatorWatchButton, SendMessageBlock, SkillBlock, TaskCreateUpdateBlock, TaskListBlock, TaskToolBlock, TeamCreateBlock, TodoWriteBlock, StructuredResultBlock, ToolBlock, WorkflowToolBlock } from "./toolBlocks";
-import { isAlwaysVisibleToolCall, isSayToolCall, parseApiErrorContent, parseCastCommand, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags } from "../classify";
+import { isAlwaysVisibleToolCall, isFailedSendToolCall, isSayToolCall, parseApiErrorContent, parseCastCommand, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags } from "../classify";
 import { copyMessageLink, formatFullTimestamp, formatMessagePartsForCopy, forwardMessageToChat, safeString, useRelativeTime } from "../../../lib/conversationFormat";
 import { MessageMarkdown, ReactMarkdown } from "../markdown";
 import { linkifyMentions } from "../../../lib/conversationMarkdown";
@@ -1038,11 +1038,16 @@ const CondensedToolsGroup = memo(function CondensedToolsGroup({ entries, expande
   // A hosted receipt keeps the transcript's block gap above the answer under it.
   // A search's sources ride under its receipt, readable without opening it.
   const sourceLine = sources.length > 0 ? <HostedSources sources={sources} className={notes.length ? "mt-1.5" : "mt-1.5 mb-3"} /> : null;
+  // A send to another session that failed is a hand-off that did not happen:
+  // it stays out from under the closed receipt (ct-112275), and opening the
+  // receipt shows it in its place among the commands.
+  const failedSends = expanded ? [] : entries.flatMap((entry) => entry.tools.filter((tc) => isFailedSendToolCall(tc, resultFor(tc))).map((tc) => ({ tc, entry })));
   if (!expanded) return (
     <>
       <div data-cc-row={modernRow ? "group" : undefined} className={`not-prose mt-2 flex flex-wrap items-center gap-2 ${hostedSteps && !notes.length && !sourceLine ? "mb-3" : ""}`}>{header}{made}</div>
       {sourceLine}
       {noteCards}
+      {failedSends.map(({ tc, entry }) => <Fragment key={tc.id}>{renderTool(tc, entry)}</Fragment>)}
     </>
   );
   return (

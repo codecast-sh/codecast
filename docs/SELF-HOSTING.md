@@ -451,7 +451,7 @@ A `codecast://server?url=https://convex.yourdomain.com` link opens the same form
 
 Links the app copies or shares point at your server's web app, the `SITE_URL` it reports. If the screen says the server needs an update, deploy the current `packages/convex` to it.
 
-These need codecast.sh and don't work on a custom server: universal links, native passkey sign-in (passkey actions go through your web app instead), call rings, Live Activities and the media.codecast.sh video player.
+These need codecast.sh and don't work on a custom server: universal links, native passkey sign-in (passkey actions go through your web app instead), call rings and the media.codecast.sh video player. Live Activities need the push relay described below.
 
 To ship your own branded build instead, follow the rest of this step.
 
@@ -484,9 +484,9 @@ npx eas env:create preview --name EXPO_PUBLIC_CONVEX_URL --value "https://convex
 
 ### Push notifications on a self-hosted server
 
-Phone pushes go through Expo. A deployment that serves the official app, not one you built from Step 6, can send them through codecast.sh instead: set `PUSH_RELAY_URL` to `https://convex.codecast.sh` and `PUSH_RELAY_TOKEN` to an API token of a codecast.sh account. A relayed push names the event and the project and carries ids only, so no session text leaves your server, and the app loads the full text when it opens. `PUSH_RELAY_FULL_CONTENT=1` sends the full text instead. Live Activities and CallKit rings go to APNs directly with the `APNS_*` key, never through the relay.
+Phone pushes go through Expo, and the iOS Live Activity strip goes through APNs. A deployment that serves the official app, not one you built from Step 6, can send both through codecast.sh instead: set `PUSH_RELAY_URL` to `https://convex.codecast.sh` and `PUSH_RELAY_TOKEN` to an API token of a codecast.sh account. That account must have the push relay enabled on codecast.sh's side, and the relay answers 403 until it is, so open an issue on codecast-sh/codecast to ask for it. Relayed pushes and Live Activities default to the event, project and status, with no session words. `PUSH_RELAY_FULL_CONTENT=1` sends full session text in pushes and `PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT=1` does the same for Live Activities, each on its own and both off by default. Neither is encrypted on the way through the relay: Live Activity content-state reaches the phone as the Lock Screen shows it, so the stripped default matters. The relay accepts production Live Activity tokens only. Sandbox sends are skipped without clearing the token. Without both relay variables, pushes and Live Activities keep their existing direct delivery.
 
-The relay rejects incoming huddle, missed huddle and guest-waiting notifications in both stripped and full-content modes. iOS CallKit rings use direct APNs and require separate configuration.
+The relay rejects incoming huddle, missed huddle and guest-waiting notifications in both stripped and full-content modes. iOS CallKit rings always use direct APNs and require separate configuration. They are not relayed.
 
 ### Build
 
@@ -661,6 +661,7 @@ Each is off until its variables are set on the Convex deployment (`npx convex en
 | Calls (huddles, transcripts) | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` |
 | Slack | `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `SLACK_SIGNING_SECRET` (`SLACK_REDIRECT_BASE` defaults to `CONVEX_SITE_URL`) |
 | Linear | `LINEAR_OAUTH_CLIENT_ID`, `LINEAR_OAUTH_CLIENT_SECRET`, `LINEAR_WEBHOOK_SECRET` |
+| Issue trackers on a private network | `ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS` (unset by default: full refusal, see below) |
 | Gmail and other Google connectors | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` |
 | Token-based connections (stored API tokens) | `CONNECTION_SECRETS_KEY` (rotating it orphans every stored token) |
 | iOS push notifications | `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_AUTH_KEY`, `APNS_ENV` |
@@ -678,6 +679,25 @@ A bucket is optional. Images and the other files codecast stores live in Convex 
 2. Codecast requests the scopes `read`, `write`, `comments:create` and `app:assignable`, and installs as the app (`actor=app`). `app:assignable` lets people delegate an issue to the Codecast app. A workspace connected before it was requested gets it by reconnecting Linear in Codecast.
 3. Enable webhooks on the application with URL `https://convex.yourdomain.com/api/webhooks/linear` and resource types Issue and Comment.
 4. Set the application's client id and secret as `LINEAR_OAUTH_CLIENT_ID` and `LINEAR_OAUTH_CLIENT_SECRET`, and its webhook signing secret as `LINEAR_WEBHOOK_SECRET`.
+
+### Issue trackers on a private network
+
+A self-hosted issue tracker is reached at an address its owner typed into a connection. Your backend makes those requests, so it refuses to call anything on a private network: the address must be https, and neither it nor any address a public DNS resolver returns for its name may be loopback, private, link-local (including the cloud metadata address), carrier-grade NAT or unique-local, in IPv4 or IPv6. The check runs when the connection is saved and again before every request, and a redirect is never followed.
+
+**What the check cannot pin.** The lookup goes through public DNS over HTTPS, and the request itself is then made by the runtime, which resolves the name again with its own resolver. Convex gives a request no way to fix the address it connects to, so a name that answers publicly in one place and privately in another (a DNS rebinding name with a TTL of 0, or a split-horizon name) can pass the check and still reach a private address. On a self-hosted install, add an egress firewall that stops the backend from reaching the ranges the guard refuses: loopback (`127.0.0.0/8`, `::1`), `0.0.0.0/8`, RFC 1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), carrier-grade NAT (`100.64.0.0/10`), link-local (`169.254.0.0/16`, which holds the cloud metadata address, and `fe80::/10`) and unique-local IPv6 (`fc00::/7`, which holds the AWS IPv6 metadata address `fd00:ec2::254`), and open only the hosts you list below. The check keeps ordinary mistakes and a hostile tracker address out. The firewall is what closes this gap.
+
+If your tracker sits on the same LAN or tailnet as your backend, list it in `ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS`, a comma separated list of hostnames, IP addresses and CIDR ranges:
+
+```bash
+npx convex env set ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS "kaneo.lan,10.20.0.0/16,fd12:3456:789a::/48"
+```
+
+- **Default: unset.** Nothing private is allowed, which is the full refusal described above. codecast.sh runs it unset. Only someone who can set the backend's environment can change it. No user or team setting can widen it.
+- **A hostname** is allowed by name, so use it for a name only your own DNS answers (`kaneo.lan`, a tailnet name, a single label). **A tracker on an internal name has to be listed this way**, because the backend looks names up over public DNS (Cloudflare and Google), and public DNS never answers `.internal`, `.lan`, `.local` or single-label names. A CIDR alone cannot admit such a name. The name must match exactly, so `sub.kaneo.lan` needs its own entry. It does not have to resolve. A listed name that looks internal (`.lan`, `.internal`, `.local`, `.home.arpa`, a single label) is never sent to public DNS. A public-looking listed name is checked over public DoH and refused if an answer is a cloud credential address (see "Never allowed") or reaches the backend's own machine (loopback, `::`, `0.0.0.0/8`). The request itself is made by the runtime's own resolver, which may expand a single label with its search domains, so a short name can reach a host other than the one public DNS saw. Prefer the full name.
+- **An address or CIDR** allows a literal address inside it, and a name whose resolved addresses are all inside a listed range. A name that looks internal but has a public DNS record is judged the same way (every address it resolves to must be listed), which is rare, so list such a name by hostname. A public name that resolves to a private address is still refused unless its address or its name is listed. When no address or range is listed (unset, or only hostnames), an internal-looking name that is not listed is refused by name and is never sent to public DNS. Codecast's own hosts are refused by name, whatever they resolve to, so a listed range that holds the backend's own address would admit any name pointing at it. List the narrowest range your tracker needs, and never a block that includes the backend. A host with an empty label (`a..b`, two trailing dots) is always refused.
+- **Never allowed:** the whole IPv4 link-local block `169.254.0.0/16` (AWS metadata, ECS and EKS task credentials, Tencent), `fe80::/10`, AWS's `fd00:ec2::/32` and GCP's `fd20:ce::/32`, plus the metadata addresses outside them, `100.100.100.200` and `192.0.0.192`, in any form (including IPv4 carried in IPv6). A range that covers them still admits the rest of the range, and they stay refused, as literals and as resolved addresses. No issue tracker lives on link-local. The one exception is a listed internal-looking name (`kaneo.lan`, a single label): it is never resolved, so the guard cannot see it pointing at one of these addresses. A listed name is trusted by name.
+- **Still enforced for a listed host:** https only, no redirects, and the check on every request.
+- An entry that is not a hostname, address or CIDR is ignored. So are the names `localhost`, anything under `.localhost`, `localhost.localdomain`, the `localhost4` and `localhost6` aliases and their `.localdomain4` and `.localdomain6` forms and codecast's own hosts, and a connection to one of those hosts is refused by name before any lookup, whatever is listed. So is anything that holds loopback or `0.0.0.0/8` (`127.0.0.0/8`, `127.0.0.1`, and those addresses carried in IPv6) and anything that overlaps `::/96` (`::`, `::1`, IPv4-compatible forms like `::7f00:1`), since a tracker is not on the backend's own machine. So is a range broader than `/8` for IPv4 or `/16` for IPv6, since `/0`, or two `/1` halves, would allow every address. `10.0.0.0/8` and the carrier-grade NAT block `100.64.0.0/10` are accepted. An IPv6 range is also refused when it holds `::1`, overlaps `::/96`, or covers IPv4 carried in IPv6 (mapped `::ffff:0:0/96`, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) more broadly than the IPv4 rule allows, because such a range would let every IPv4 address back in. That means /104 or finer for mapped and NAT64, and /24 or finer for 6to4. A narrow range such as `::ffff:10.0.0.0/104` or `2002:0a00::/24` is fine. The backend logs a warning naming the entries it applies and the ones it ignored. It logs it the first time the guard runs in a process, because Convex has no startup hook, so look for `ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS` in the function logs after a connection is saved.
 
 ### Embeddings (grouping findings)
 
@@ -705,9 +725,10 @@ Without it, findings are grouped by word overlap.
 | `AUTH_GITHUB_SECRET` | For GitHub login | GitHub OAuth client secret |
 | `AUTH_APPLE_ID` | For Apple login | Apple Services ID |
 | `AUTH_APPLE_SECRET` | For Apple login | Apple JWT client secret |
-| `PUSH_RELAY_URL` | For phone push through codecast.sh | The relay's origin, `https://convex.codecast.sh` |
-| `PUSH_RELAY_TOKEN` | For phone push through codecast.sh | A codecast.sh account API token the relay checks |
-| `PUSH_RELAY_FULL_CONTENT` | No | `1` sends relayed pushes with their full text (default: event and project only) |
+| `PUSH_RELAY_URL` | For phone push and Live Activity relay | The relay's origin, `https://convex.codecast.sh` |
+| `PUSH_RELAY_TOKEN` | For phone push and Live Activity relay | A codecast.sh account API token the relay checks. The account needs the relay enabled on codecast.sh's side, or the relay answers 403 |
+| `PUSH_RELAY_FULL_CONTENT` | No | `1` sends relayed pushes with full session text, unencrypted through codecast.sh (default: event, project and status only) |
+| `PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT` | No | `1` sends relayed Live Activities with full session text, unencrypted through codecast.sh, and it shows on the Lock Screen (default: event, project and status only) |
 | `ANTHROPIC_API_KEY` | Recommended | AI summaries, title generation, insights |
 | `OPENAI_API_KEY` | Optional | Embeddings for grouping findings |
 | `ANTHROPIC_BASE_URL` | Optional | Anthropic API endpoint, for a gateway or a regional endpoint (default `https://api.anthropic.com`) |
@@ -721,6 +742,7 @@ Without it, findings are grouped by word overlap.
 | `GITHUB_APP_CLIENT_ID` | For PR integration | Verifies who completes an install |
 | `GITHUB_APP_CLIENT_SECRET` | For PR integration | Verifies who completes an install |
 | `GITHUB_WEBHOOK_SECRET` | For repository webhooks | Verifies `/api/webhooks/github` deliveries |
+| `ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS` | No | Hostnames, IPs and CIDRs of private hosts a self-hosted issue tracker may be reached at, comma separated. Unset (default) refuses every loopback, private and link-local address |
 | `R2_REGION` | Optional | Signing region for the media, call recording and replay buckets (default `auto`, which R2 expects; AWS S3 and Garage need their own region) |
 
 The integrations in Step 8 add their own variables.

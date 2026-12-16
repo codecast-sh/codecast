@@ -77,7 +77,7 @@ test("a section per workspace, the active one first, then by name; the Filter me
     expect(page.container.querySelector("[data-filter-face-text]")!.textContent).toBe("Not Aardvark");
     expect(order(page.container)).toEqual(["pri-1", "pri-2", "pri-5", "pri-6", "pri-4"]);
     // Kept as a list of the workspaces turned off, in the ui prefs that follow the viewer to every device, beside the filters and sort.
-    expect(useInboxStore.getState().clientState.ui?.priorities_view).toEqual({ hidden: [AARD], filters: { people: [], statuses: [], items: [], critical: false, plan: false }, sort: "rank" });
+    expect(useInboxStore.getState().clientState.ui?.priorities_view).toEqual({ hidden: [AARD], filters: { people: [], statuses: [], items: [] }, sort: "rank" });
     await toggleWorkspace(page.container, AARD);
     expect(order(page.container)).toContain("pri-3");
   } finally {
@@ -90,7 +90,7 @@ test("a page holding one workspace has no Workspace options and no section headi
   try {
     expect(page.container.querySelector("[data-section-heading]")).toBeNull();
     await openMenu(page.container, "[data-filter-menu]");
-    expect(document.querySelector("[data-filter-option=\"critical\"]")).not.toBeNull();
+    expect(document.querySelector("[data-filter-option=\"item:needs_you\"]")).not.toBeNull();
     expect(workspaceOptions()).toEqual([]);
     expect(page.container.querySelector("[data-group-by-picker]")).not.toBeNull();
   } finally {
@@ -172,7 +172,7 @@ test("Group by: Workspace interleaves by rank with each owner's face; Person the
 }, 60_000);
 
 test("a face only tells people apart: none on any row while one person is selected, or when every priority is the viewer's", async () => {
-  const everyone = { people: [], statuses: [], items: [], critical: false, plan: false };
+  const everyone = { people: [], statuses: [], items: [] };
   for (const [v, rows] of [
     [{ group_by: "workspace", filters: { ...everyone, people: [VIEWER_ID] } }, ROWS],
     [{ group_by: "none", filters: { ...everyone, people: ["user-sam"] } }, ROWS],

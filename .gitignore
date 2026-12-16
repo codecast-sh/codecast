@@ -7,6 +7,8 @@ node_modules/
 
 # Build outputs
 dist/
+# bun build --compile leaves these in its working directory; one in an ended run's worktree read as uncommitted work and blocked its rerun
+*.bun-build
 
 # Environment files
 .env

@@ -105,3 +105,8 @@ export function feedToSessions(feed: any): { sessions: any[]; counts: any; scope
   }
   return { sessions, counts, scope: feed.scope };
 }
+
+/** The named refs no row answers to (full id, id prefix or session UUID). */
+export function namedMisses(ids: string[], rows: any[]): string[] {
+  return ids.filter((x) => !rows.some((s: any) => s.id === x || String(s.id ?? "").startsWith(x) || s.session_id === x));
+}

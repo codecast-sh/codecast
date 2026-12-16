@@ -116,7 +116,7 @@ test("after the sections, j walks the Completed timeline: each entry, then what 
   try {
     expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
     expect(c.querySelector('[data-timeline-entry="pri-4"]')).not.toBeNull();
-    // Completed within the week, so open by default (Expand recently completed).
+    // Completed within the week, so open by default (Expand recent history).
     // Only the open low task is drawn under it, quiet: no toggle, and nothing done or critical.
     expect([...c.querySelectorAll('[data-timeline-entry="pri-4"] [data-item]')].map((e) => [e.getAttribute("data-item"), e.hasAttribute("data-quiet")])).toEqual([["ct-43", true]]);
     expect(c.querySelector("[data-timeline-critical]")).toBeNull();
@@ -146,16 +146,16 @@ test("ungrouped across workspaces, each line ends flush right in its numbers, wi
   const p = await page([...ROWS, done]);
   const c = p.container;
   try {
-    // A row's head: its mark, then its day strip last.
+    // A row's head: its day strip, then its mark last.
     const end = c.querySelector('[data-priority="pri-3"] [data-head-end]')!;
-    expect([...end.children].map((e) => e.hasAttribute("data-head-mark") ? "mark" : e.matches("[data-day-strip], :has([data-day-strip])") ? "strip" : "?")).toEqual(["mark", "strip"]);
+    expect([...end.children].map((e) => e.hasAttribute("data-head-mark") ? "mark" : e.matches("[data-day-strip], :has([data-day-strip])") ? "strip" : "?")).toEqual(["strip", "mark"]);
     // An item line: its age ends the title's line, pushed flush right.
     const meta = c.querySelector('li[data-item="jx7nap1"] [data-item-meta]')!;
     expect(meta.parentElement!.lastElementChild).toBe(meta);
     expect(meta.className).toContain("ml-auto");
-    // A completed entry: its mark, then its days last.
+    // A completed entry: its days, then its mark last.
     const tail = c.querySelector('[data-timeline-entry="pri-4"] [data-timeline-end]')!;
-    expect([...tail.children].map((e) => e.hasAttribute("data-timeline-workspace") ? "mark" : e.hasAttribute("data-timeline-days") ? "days" : "?")).toEqual(["mark", "days"]);
+    expect([...tail.children].map((e) => e.hasAttribute("data-timeline-workspace") ? "mark" : e.hasAttribute("data-timeline-days") ? "days" : "?")).toEqual(["days", "mark"]);
     expect(tail.querySelector("[data-timeline-workspace]")!.getAttribute("title")).toBe("Aardvark");
   } finally {
     await p.unmount();
@@ -313,7 +313,7 @@ test("Collapse all (in View options) folds every heading drawn; Expand all opens
   }
 }, 60_000);
 
-test("View options: the last week's Completed entries start open, Expand completed opens every one (a chevron still folds one), Show completed off drops the timeline and its stops", async () => {
+test("View options: the last week's History entries start open, Expand history opens every one (a chevron still folds one), Show history off drops the timeline and its stops", async () => {
   const done = row(4, "Fix laptop load", null, [task("ct-43", "Faster boot", "open", "low")], { status: "done", done_at: Date.now() - 3_600_000 });
   const old = row(7, "Old cleanup", null, [task("ct-71", "Sweep logs", "open", "low")], { status: "done", done_at: Date.now() - 20 * 86_400_000 });
   const p = await page([...ROWS, done, old]);
@@ -347,11 +347,11 @@ test("View options: the last week's Completed entries start open, Expand complet
     expect(document.querySelector("[data-expand-completed]")).toBeNull();
     await press("Escape");
     // Nothing else matching, the page says completed ones are hidden and offers the option back, not Clear filters.
-    setPref({ ...pref(), filters: { people: [], statuses: ["completed"], items: [], critical: false, plan: false } });
+    setPref({ ...pref(), filters: { people: [], statuses: ["completed"], items: [] } });
     await settle();
-    expect(c.textContent).toContain("Completed priorities are hidden");
+    expect(c.textContent).toContain("History is hidden");
     expect(c.textContent).not.toContain("Clear filters");
-    await click([...c.querySelectorAll("button")].find((b) => b.textContent === "Show completed") ?? null);
+    await click([...c.querySelectorAll("button")].find((b) => b.textContent === "Show history") ?? null);
     expect(pref()?.show_completed).toBe(true);
     expect(c.querySelector('[data-timeline-entry="pri-4"]')).not.toBeNull();
     await click(c.querySelector("[data-clear-filters]"));
@@ -421,7 +421,7 @@ test("the focus survives a push that removes its row, and a fold of its group mo
 }, 60_000);
 
 test("helping on stays when the filters match no priority: it reads only the hidden workspaces", async () => {
-  setPref({ filters: { people: ["user-nobody"], statuses: [], items: [], critical: false, plan: false } });
+  setPref({ filters: { people: ["user-nobody"], statuses: [], items: [] } });
   const p = await page();
   try {
     expect(order(p.container)).toEqual([]);

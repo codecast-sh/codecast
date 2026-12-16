@@ -18,6 +18,7 @@ import { outputSummary } from "../lib/ship/journeyWords";
 import { isCarriedOutcome } from "../lib/ship/stationResult";
 import { TaskSessionRow, type TaskLinkedSession } from "./tasks/TaskSessionList";
 import { RailProgress } from "./ContextRail";
+import { LeasePlaceText } from "./LeasePlaceText";
 
 const TYPE_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   agent: Bot,
@@ -67,11 +68,14 @@ function StepMeta({ row, now }: { row: RunNodeRow; now: number }) {
   const outcome = outcomeText(row);
   const tokens = wfFmtTokens(row.tokens);
   const visits = (row.visits ?? 0) > 1 ? row.visits : null;
-  if (!duration && !outcome && !tokens && !visits) return null;
+  const asks = (row.asks ?? 0) > 1 ? row.asks : null;
+  if (!duration && !outcome && !tokens && !visits && !asks && !row.lease) return null;
   return (
     <>
       {visits && <span className="tabular-nums flex-shrink-0" title="Times the run entered this step; its time is the last one's" data-step-visits={visits}>{visits} visits</span>}
+      {asks && <span className="tabular-nums flex-shrink-0" title="Times this step asked again in place after its wait ran out; its time counts from the first ask" data-step-asks={asks}>asked {asks} times</span>}
       {duration && <span className="tabular-nums flex-shrink-0">{duration}</span>}
+      {row.lease && <LeasePlaceText place={row.lease} className="tabular-nums flex-shrink-0 text-sol-cyan/80" />}
       {tokens && <span className="tabular-nums flex-shrink-0">{tokens} tok</span>}
       {outcome && <span className={`truncate ${row.status === "failed" ? "text-sol-red/80" : ""}`}>{outcome}</span>}
     </>

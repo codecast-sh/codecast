@@ -141,7 +141,14 @@ describe("a fresh pin speaks over a decayed idle on every surface", () => {
     ["pinned dormant on a blocker", { thread_state_status: "dormant", parked_wake_kind: "blocker" }, "dormant"],
     ["a pin older than the last turn", { thread_state_status: "done", turnAfterPin: HOUR }, "needs_input"],
     // Strict, as the daemon compares: a turn seconds after the pin is one it never answered.
-    ["a cast send 3s after a done pin", { thread_state_status: "done", turnAfterPin: 3_000, last_turn_origin: "machine" }, "needs_input"],
+    ["a person's message 3s after a done pin", { thread_state_status: "done", turnAfterPin: 3_000, last_turn_origin: "person" }, "needs_input"],
+    // A turn a machine opened (a cast send, a worker's report) keeps the pin
+    // unless that turn's settle verdict asks the person (ct-112385).
+    ["a cast send 3s after a done pin", { thread_state_status: "done", turnAfterPin: 3_000, last_turn_origin: "machine" }, "done"],
+    ["a cast send after a done pin, answered asking", { thread_state_status: "done", turnAfterPin: 3_000, last_turn_origin: "machine", asks: true }, "needs_input"],
+    ["the daemon reported idle after a worker's report under a done pin", { thread_state_status: "done", turnAfterPin: HOUR, last_turn_origin: "machine", daemon: "idle" }, "done"],
+    ["the daemon reported idle after a worker's report under a dormant pin on a blocker", { thread_state_status: "dormant", parked_wake_kind: "blocker", turnAfterPin: HOUR, last_turn_origin: "machine", daemon: "idle" }, "dormant"],
+    ["the daemon reported idle after a worker's report, answered asking", { thread_state_status: "dormant", parked_wake_kind: "blocker", turnAfterPin: HOUR, last_turn_origin: "machine", daemon: "idle", asks: true }, "needs_input"],
     ["a person's yes 8s after a dormant pin", { thread_state_status: "dormant", parked_wake_kind: "blocker", turnAfterPin: 8_000, last_turn_origin: "person" }, "needs_input"],
     ["no turn stamp", { thread_state_status: "done", last_turn_at: undefined }, "needs_input"],
     // An idle the daemon reported itself always wins over a fresh pin.
@@ -151,9 +158,11 @@ describe("a fresh pin speaks over a decayed idle on every surface", () => {
     const t = convexTest(schema, allModules);
     const now = Date.now();
     const pinnedAt = now - 3 * HOUR;
-    const { turnAfterPin, daemon = "working", ...rest } = extra as Record<string, any>;
+    const { turnAfterPin, daemon = "working", asks, ...rest } = extra as Record<string, any>;
     const fields: Record<string, unknown> = { thread_state_at: pinnedAt, last_turn_at: pinnedAt - 60_000, ...rest };
     if (turnAfterPin !== undefined) fields.last_turn_at = pinnedAt + turnAfterPin;
+    // The settle classifier read that turn's final words as an ask.
+    if (asks) Object.assign(fields, { settle_verdict: "needs_input", settle_verdict_at: pinnedAt + 1 });
     const out = await t.run(async (ctx: any) => {
       const user = await ctx.db.insert("users", { name: "Me" } as any);
       const id = await ctx.db.insert("conversations", {

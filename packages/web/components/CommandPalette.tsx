@@ -21,6 +21,7 @@ import { useState, useCallback, useMemo, useRef, memo, startTransition, Suspense
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useIdentityPrefs } from "../hooks/useIdentityPrefs";
+import { useT } from "../hooks/useI18n";
 import { useShortcuts, isMac, formatAcceleratorParts, type ShortcutAction } from "../shortcuts";
 import { useTheme } from "./ThemeProvider";
 import { KeyCap, MenuKeyCaps } from "./KeyboardShortcutsHelp";
@@ -547,6 +548,7 @@ export function ActionSubmenu({
   // Saved layouts, in the same rail order the ⌥N chords index into.
   const savedViews = useInboxStore((s) => s.savedViews);
   const activeTeamId = useInboxStore((s) => s.clientState.ui?.active_team_id);
+  const layoutOrder = useInboxStore((s) => s.clientState.ui?.layout_order);
   const activeWorkbenchId = useInboxStore((s) => s.activeWorkbenchId);
 
   const target = targets[0];
@@ -629,8 +631,8 @@ export function ActionSubmenu({
   }, [mode]);
 
   const layouts = useMemo(
-    () => sortedWorkbenches({ savedViews: savedViews ?? {}, clientState: { ui: { active_team_id: activeTeamId } } }),
-    [savedViews, activeTeamId],
+    () => sortedWorkbenches({ savedViews: savedViews ?? {}, clientState: { ui: { active_team_id: activeTeamId, layout_order: layoutOrder } } }),
+    [savedViews, activeTeamId, layoutOrder],
   );
   // Update / rename / delete only ever act on your OWN layouts; a teammate's
   // shared one is read-only here exactly as it is in the rail.
@@ -1638,6 +1640,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   const setQuery = useCallback((value: string) => { setQueryState(value); queryBox.current?.set(value); }, []);
   const rankQuery = query;
   const [actionSearch, setActionSearch] = useState("");
+  const t = useT();
   const [actionMode, setActionMode] = useState<ActionMode | null>(null);
   // Whether the submenu was reached by drilling down from the root palette
   // (vs deep-linked open, e.g. Ctrl+Shift+M straight into label mode).
@@ -1734,6 +1737,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   // the personal workspace, so falling back to the user's default team here
   // would make personal rows unreachable from the palette.
   const activeTeamId = useInboxStore((s) => s.clientState.ui?.active_team_id);
+  const layoutOrder = useInboxStore((s) => s.clientState.ui?.layout_order);
   const savedViewRows = useInboxStore((s) => s.savedViews);
   // Opt-in team features: an off feature has no palette entry, no channel
   // rows and no "search chat" — the same "no UI at all" rule the sidebar uses.
@@ -2532,10 +2536,10 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   const showFavorites = favorites && favorites.length > 0;
   const showBookmarks = bookmarks && bookmarks.length > 0;
   const showWorkspaces = projects.length > 0;
-  // Rail order (yours first, then teammates'), the same order ⌥1-⌥9 index into.
+  // Rail order (as the person dragged it), the same order ⌥1–⌥9 index into.
   const layouts = useMemo(
-    () => sortedWorkbenches({ savedViews: savedViewRows ?? {}, clientState: { ui: { active_team_id: activeTeamId } } }),
-    [savedViewRows, activeTeamId],
+    () => sortedWorkbenches({ savedViews: savedViewRows ?? {}, clientState: { ui: { active_team_id: activeTeamId, layout_order: layoutOrder } } }),
+    [savedViewRows, activeTeamId, layoutOrder],
   );
   const myLayouts = useMemo(() => layouts.filter((v) => v.is_mine !== false), [layouts]);
   // The layout you switched to last, if it is yours: one row updates it in
@@ -2600,7 +2604,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
     if (standalone) return paletteContent;
 
     return (
-      <div role="dialog" aria-modal="true" aria-label="Command menu" className="fixed inset-0 z-[9999]">
+      <div role="dialog" aria-modal="true" aria-label={t("Command menu")} className="fixed inset-0 z-[9999]">
         <div className="absolute inset-0 bg-black/60 backdrop-blur-[2px]" onClick={closePalette} />
         <div className="absolute inset-0 flex items-start justify-center pt-[min(20vh,160px)]">
           {paletteContent}
@@ -2873,7 +2877,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
     </CommandPrimitive.Item>
   );
   const createGroup = (
-        <CommandPrimitive.Group heading="Create" className={groupClass}>
+        <CommandPrimitive.Group heading={t("Create")} className={groupClass}>
           {/* The docked composer has no dock to open in the standalone window. */}
           {createKinds.filter((k) => !(standalone && k.variant)).map(createItem)}
         </CommandPrimitive.Group>
@@ -2881,19 +2885,20 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
 
   // The app's pages, to go to.
   const pagesGroup = (
-        <CommandPrimitive.Group heading="Pages" className={groupClass}>
+        <CommandPrimitive.Group heading={t("Pages")} className={groupClass}>
           {palettePages(featureOn, !!query.trim(), modernStyle).map(({ page, label }) => {
+            const shown = t(label);
             return (
             <CommandPrimitive.Item
               key={typeof page.path === "string" ? page.path + label : label}
-              value={palettePageValue({ page, label })}
+              value={`${palettePageValue({ page, label })}${shown !== label ? ` ${shown}` : ""}`}
               onSelect={() => navigate(typeof page.path === "function" ? page.path() : page.path)}
               className={itemClass}
             >
               <span className="text-sol-text-dim flex-shrink-0">
                 {page.navIcon ? <RailIcon name={page.navIcon} /> : <NavIcon type={page.icon} />}
               </span>
-              <span className="truncate flex-1">{label}</span>
+              <span className="truncate flex-1">{shown}</span>
               {/* An Ops page says whether anything is wrong, with the count its tab and the sidebar show. */}
               {pagePath(page).startsWith("/ops") ? <OpsPageCount path={pagePath(page)} /> : null}
               {page.action ? <MenuKeyCaps action={page.action} /> : null}
@@ -2909,7 +2914,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         {/* Async conversation search results */}
         {sessionSearchOn && pickAllows("session") && (
           <CommandPrimitive.Group
-            heading={searchData || titleData ? `Search results (${searchRows.length})` : searchError ? "Search results" : undefined}
+            heading={searchData || titleData ? t("Search results ({count})", { count: searchRows.length }) : searchError ? t("Search results") : undefined}
             className={groupClass}
           >
             {!searchData && !searchError && searchRows.length === 0 && (
@@ -2918,7 +2923,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
                 disabled
                 className="px-4 py-3 text-center text-xs text-sol-text-dim animate-pulse cursor-default"
               >
-                Searching more…
+                {t("Searching more…")}
               </CommandPrimitive.Item>
             )}
             {searchError && (
@@ -3110,7 +3115,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
       filter={paletteItemScore}
       loop
     >
-      {drilled && <div className="flex items-center gap-2 px-4 pt-3 text-xs text-sol-text-dim"><button aria-label="Back to search" className="flex items-center gap-1 hover:text-sol-text" onClick={() => { setQuery(drilled.query); setDrilled(null); }}><KeyCap size="xs">←</KeyCap> Search</button><span aria-hidden>›</span><span className="truncate">{contextLabel}</span></div>}
+      {drilled && <div className="flex items-center gap-2 px-4 pt-3 text-xs text-sol-text-dim"><button aria-label={t("Back to search")} className="flex items-center gap-1 hover:text-sol-text" onClick={() => { setQuery(drilled.query); setDrilled(null); }}><KeyCap size="xs">←</KeyCap> {t("Search")}</button><span aria-hidden>›</span><span className="truncate">{contextLabel}</span></div>}
       {pick && (
         <div className="px-4 pt-3 pb-0">
           <PalettePickHeader pick={pick} />
@@ -3121,7 +3126,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
           ref={queryBox}
           initial={query}
           onQuery={setQueryState}
-          placeholder={pick ? (pick.kinds.includes("person") ? "Search people, roles, sessions..." : "Search sessions, docs...") : hasTargets ? "Action or jump to..." : "Jump to..."}
+          placeholder={pick ? (pick.kinds.includes("person") ? t("Search people, roles, sessions...") : t("Search sessions, docs...")) : hasTargets ? t("Action or jump to...") : t("Jump to...")}
           className={paletteInputClass}
           autoFocus
           onKeyDown={(e) => {
@@ -3182,13 +3187,13 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         {editorLeads && editorGroup}
 
         {!standalone && !picking && namedCommands.length > 0 && (
-          <CommandPrimitive.Group heading="Commands" className={groupClass}>
+          <CommandPrimitive.Group heading={t("Commands")} className={groupClass}>
             {namedCommands.map(renderCommand)}
           </CommandPrimitive.Group>
         )}
 
         {meetingLink && (
-          <CommandPrimitive.Group heading="Meeting" className={groupClass}>
+          <CommandPrimitive.Group heading={t("Meeting")} className={groupClass}>
             <CommandPrimitive.Item
               data-palette-action="meeting_bot"
               value="__compose__ send a bot to this meeting"
@@ -3196,7 +3201,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
               className={itemClass}
             >
               <Bot className="w-4 h-4 flex-shrink-0 text-sol-violet" />
-              <span className="truncate flex-1">Send a bot to this {meetingLink.name} meeting</span>
+              <span className="truncate flex-1">{t("Send a bot to this {name} meeting", { name: meetingLink.name })}</span>
             </CommandPrimitive.Item>
           </CommandPrimitive.Group>
         )}
@@ -3218,7 +3223,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         {(["person", "role"] as const).map((kind) => {
           const rows = whoRows.filter((r) => r.kind === kind);
           return rows.length > 0 && (
-            <CommandPrimitive.Group key={kind} heading={kind === "person" ? "People" : "Roles"} className={groupClass}>
+            <CommandPrimitive.Group key={kind} heading={kind === "person" ? t("People") : t("Roles")} className={groupClass}>
               {rows.map((r) => (
                 <CommandPrimitive.Item
                   key={`pickwho-${r.kind}-${r.id}`}
@@ -3306,7 +3311,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
             target-bound, so it's always offered (main app only: the standalone
             Electron palette window has no session panel to filter). */}
         {!standalone && !picking && (
-          <CommandPrimitive.Group heading="View" className={groupClass}>
+          <CommandPrimitive.Group heading={t("View")} className={groupClass}>
             <CommandPrimitive.Item
               key="view-switch"
               value="switch view filter label project sessions"
@@ -3326,7 +3331,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
             Switch rows carry the ⌥N keycap, and the list is in rail order so the
             hint matches the chord. */}
         {!standalone && !picking && (
-          <CommandPrimitive.Group heading="Layouts" className={groupClass}>
+          <CommandPrimitive.Group heading={t("Layouts")} className={groupClass}>
             {layouts.map((v, i) => (
               <CommandPrimitive.Item
                 key={`wb-${v._id}`}
@@ -3398,7 +3403,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         )}
 
         {teammateRows.length > 0 && (
-          <CommandPrimitive.Group heading="Teammates" className={groupClass}>
+          <CommandPrimitive.Group heading={t("Teammates")} className={groupClass}>
             {teammateRows.map((row) => (
               <TeammateItem
                 key={`mate-${row.id}`}
@@ -3415,7 +3420,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
             fleet's: there are few of them, each one is a way into the Org
             screen, and a fuzzy match on dozens of sessions must not bury them. */}
         {goalMatches.length > 0 && (
-          <CommandPrimitive.Group heading="Goals" className={groupClass}>
+          <CommandPrimitive.Group heading={t("Goals")} className={groupClass}>
             {goalMatches.map((g: any) => (
               <CommandPrimitive.Item
                 key={`goal-${g._id}`}
@@ -3433,7 +3438,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         )}
 
         {roleMatches.length > 0 && (
-          <CommandPrimitive.Group heading="Roles" className={groupClass}>
+          <CommandPrimitive.Group heading={t("Roles")} className={groupClass}>
             {roleMatches.map((r) => (
               <CommandPrimitive.Item
                 key={`role-${r._id}`}
@@ -3451,7 +3456,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         )}
 
         {!picking && projectMatches.length > 0 && (
-          <CommandPrimitive.Group heading="Projects" className={groupClass}>
+          <CommandPrimitive.Group heading={t("Projects")} className={groupClass}>
             {projectMatches.map(project => (
               <CommandPrimitive.Item key={`project-${project._id}`} value={`${paletteNamedValue(PALETTE_ORG, project.title)}|||${project._id}`} data-palette-type="project" data-palette-id={project._id} data-palette-title={project.title} onSelect={() => navigate(paletteObjectPath("project", project))} className={itemClass}>
                 <Folder className="w-4 h-4 shrink-0 text-sol-blue" /><span className="truncate flex-1">{project.title}</span>
@@ -3512,7 +3517,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         {objectGroups(true)}
 
         {recentMatches.length > 0 && pickAllows("session") && (
-          <CommandPrimitive.Group heading={query.trim() ? "Sessions" : "Recent Sessions"} className={groupClass}>
+          <CommandPrimitive.Group heading={query.trim() ? t("Sessions") : t("Recent Sessions")} className={groupClass}>
             {recentMatches.map((conv: any) => (
               <PaletteSessionRow key={`recent-${conv._id}`} conv={conv} bucket={labelForConv(conv._id)} standing={standingOf(conv)} device={deviceOfRecent(conv)} onSelect={selectRecent(conv)} />
             ))}
@@ -3524,7 +3529,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         {objectGroups(false)}
 
         {!picking && decisionRef && (
-          <CommandPrimitive.Group heading={decisionRef.kind === "stack" ? "Decision stack" : decisionRef.kind === "proposal" ? "Staffing proposal" : "Decision"} className={groupClass}>
+          <CommandPrimitive.Group heading={decisionRef.kind === "stack" ? t("Decision stack") : decisionRef.kind === "proposal" ? t("Staffing proposal") : t("Decision")} className={groupClass}>
             <CommandPrimitive.Item
               value={`__entity__ ${decisionRef.id}|||${decisionRef.id}`}
               data-palette-type={decisionRef.kind === "stack" ? "decision_stack" : decisionRef.kind === "proposal" ? "org_proposal" : "decision"}
@@ -3543,7 +3548,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         {!picking && query.trim() && <OpsPaletteGroup query={query} navigate={navigate} />}
 
         {!picking && triggerMatches.length > 0 && (
-          <CommandPrimitive.Group heading="Triggers" className={groupClass}>
+          <CommandPrimitive.Group heading={t("Triggers")} className={groupClass}>
             {triggerMatches.map((t: any) => (
               <CommandPrimitive.Item
                 key={`trigger-${t._id}`}
@@ -3572,7 +3577,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         )}
 
         {!picking && vaultNoteMatches.length > 0 && (
-          <CommandPrimitive.Group heading="Notes" className={groupClass}>
+          <CommandPrimitive.Group heading={t("Notes")} className={groupClass}>
             {vaultNoteMatches.map((n) => (
               <CommandPrimitive.Item
                 key={`vnote-${n.path}`}
