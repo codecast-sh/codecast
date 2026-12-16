@@ -93,7 +93,30 @@ export interface RollupRow extends InboxRowIdentity {
   standing_role_id?: unknown;
   /** A nested child of this row is live (the overlay's child_live fact). */
   child_live?: boolean | null;
+  /** The stash stamp of the lead whose stash took this row down (stashRideLeadOf). */
+  inbox_stash_ride?: number | null;
+  /** Read off the LEAD's row by stashRideLeadOf: the stash the ride is keyed to. */
+  inbox_stashed_at?: number | null;
   /** The role put this session in front of the person; it stands alone again. */
+}
+
+// Riding a stashed lead. A stash of a lead takes the members of its nested
+// group that are inbox rows of their own (teammates, plan handoffs, adopted
+// children, every child under the owners model) by marking them with the
+// lead's stash stamp (inbox_stash_ride), never with a stash of their own: the
+// stash is the person's act on the lead, not on each child. While the lead is
+// still in that stash the child takes the lead's placement (settleRiders);
+// once the lead comes back by any path its stamp no longer matches, the ride
+// ends with no write, and the child files on its own facts again, nested
+// under its lead. A child carrying its own act (a pin, a stash, a dismiss)
+// keeps it (RIDE_KEEPS_OWN), and one asking the person stands on its own.
+export function stashRideLeadOf(row: RollupRow, rowOf: (id: string) => RollupRow | undefined): string | null {
+  if (row.inbox_stash_ride == null) return null;
+  const leadId = row.parent_conversation_id
+    ? String(row.parent_conversation_id)
+    : row.spawned_by_conversation_id && row.agent_team_name && row.agent_name !== "team-lead" ? String(row.spawned_by_conversation_id) : null;
+  if (!leadId) return null;
+  return rowOf(leadId)?.inbox_stashed_at === row.inbox_stash_ride ? leadId : null;
 }
 
 export function rollupParentIdOf(row: RollupRow): string | null {

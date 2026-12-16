@@ -20,6 +20,7 @@ export function inboxVisibilityFields(conv: {
   inbox_adopted_at?: number | null;
   inbox_dimmed_at?: number | null;
   fire_and_forget?: boolean | null;
+  inbox_stash_ride?: number | null;
 }) {
   return {
     inbox_dismissed_at: conv.inbox_dismissed_at ?? null,
@@ -32,6 +33,8 @@ export function inboxVisibilityFields(conv: {
     inbox_dimmed_at: conv.inbox_dimmed_at ?? null,
     // A fire-and-forget session under its birth hide is in no list (shared fireAndForget.ts).
     fire_and_forget: conv.fire_and_forget ?? null,
+    // A child riding its lead's stash (shared stashRideLeadOf).
+    inbox_stash_ride: conv.inbox_stash_ride ?? null,
   };
 }
 

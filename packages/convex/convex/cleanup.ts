@@ -464,10 +464,12 @@ export async function applyHideTransition(
 // goesDownWithLead: Task subagents and teammates) and adopts the nested ones
 // it leaves up that still hold something, so they stand as their own cards
 // while the lead is closed (closeLeavesStanding). A
-// stash stamps only the children that are inbox members of their own
-// (teammates, plan handoffs): server windows and rideLeadPlacements read their
-// stamps. A child that is never its own member (isOrphanOrSubagent: a Task
-// subagent, a workflow sub, an orphan) takes no stash stamp; every reader
+// stash stamps no child: the children that are inbox members of their own
+// (teammates, plan handoffs, every child under the owners model) are marked
+// as riding the lead's stash (inbox_stash_ride, shared stashRideLeadOf), so
+// they file with the lead while it holds that stash and come back under it
+// when it returns. A child that is never its own member (isOrphanOrSubagent: a Task
+// subagent, a workflow sub, an orphan) takes no mark; every reader
 // files it with its parent instead (placeInboxRows, the idle-pane reaper's
 // lifecycle facts), so it follows the parent back out on any restore. The web
 // store sweeps its own gesture optimistically (hideSessionInDraft); this
@@ -569,11 +571,20 @@ async function hideNestedChildren(
     const found = await ctx.db.get(id);
     if (!found) continue;
     const child = { ...found };
+    // A stash is the person's act on the lead, not on each child: the child
+    // rides the lead's stash (shared stashRideLeadOf), so the lead coming back
+    // by any path brings it back under the lead, and nothing of its own is left
+    // to file it as a Stashed card. One with its own stash keeps that.
+    if (field === "inbox_stashed_at") {
+      if (child.inbox_stashed_at || child.inbox_stash_ride === stamp) continue;
+      await ctx.db.patch(child._id, { inbox_stash_ride: stamp });
+      await applyHideTransition(ctx, child, { inbox_stashed_at: stamp }, { cascade: false, cascadeVictim: true, cause: `cascade<-${opts?.cause ?? "hide"}` });
+      continue;
+    }
     const alreadyHidden = !!child[field];
     if (alreadyHidden && !opts?.forceKill) continue;
     const childPatch = { [field]: alreadyHidden ? child[field] : stamp };
-    // A stash survives machine wakes on every row it takes down (isStashHidden).
-    if (!alreadyHidden) await ctx.db.patch(child._id, field === "inbox_stashed_at" ? { ...childPatch, inbox_stash_hidden: true } : childPatch);
+    if (!alreadyHidden) await ctx.db.patch(child._id, childPatch);
     await applyHideTransition(ctx, child, childPatch, { cascade: false, cascadeVictim: true, forceKill: opts?.forceKill, close: opts?.close, cause: `cascade<-${opts?.cause ?? "hide"}` });
   }
   let standNow = standingIds.slice(0, Math.max(0, budget - now.length));
