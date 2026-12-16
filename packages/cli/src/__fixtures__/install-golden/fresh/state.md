@@ -6,8 +6,8 @@ Pin a short state on this session saying where the work stands. The human sees i
 **End every turn by declaring who acts next** with `--status`. It decides where the session files in the human's inbox:
 
 - `blocked`: the work you were asked for is not finished and needs a human to go on (a choice, an answer, access, a step only they can take). Files under **Needs You**.
-- `done`: the work you were asked for is delivered. Follow-ups you offer or another session holds leave it done; read at leisure.
-- `dormant`: a wake the system can check resumes you (a trigger you armed, a worker or background task, another session's reply, a blocker on the task you hold: a PR, a decision, a time, or a wait you set on another task while holding yours). Only when you can **name the wake** in the text; if you can't, you are `blocked`.
+- `done`: the work you were asked for is delivered. Follow-ups or polish beyond it that you offer or suggest leave it done; read at leisure.
+- `dormant`: a machine wakes you (a trigger you armed, a background task, another session's reply, a blocker on the task you hold: a PR, a decision, a time, or a wait you set on another task while holding yours). Only when you can **name the wake** in the text; if you can't say what resumes you, you are `blocked`.
 - `working` (the default): still moving.
 
 `done` and `dormant` cover only the turn that declares them, and a message from the human takes the pin down, so declare again at the end of each turn. Never park an ask in prose and go dormant: queue it with `cast decide`, then declare dormant.
