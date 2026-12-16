@@ -21,16 +21,20 @@ export const holderOf = internalQuery({
     if (args.team_id) await requireTeamMembership(ctx, args.user_id, args.team_id);
     const workspace = workspaceKey(args.team_id ? { type: "team", teamId: args.team_id } : { type: "personal", userId: args.user_id });
     const rows = await ctx.db.query("secrets").withIndex("by_workspace", (q) => q.eq("workspace", workspace)).collect();
-    const hit = vaultRows(rows).find((r) => r.status === "ready" && r.value_digest === args.digest && String(r._id) !== args.except);
+    const hit = vaultRows(rows).find((r) => r.status === "ready" && !r.ask_first && !r.touch_id && r.value_digest === args.digest && String(r._id) !== args.except);
     return hit ? { name: hit.name, short_id: hit.short_id } : null;
   },
 });
 
-/** Whether the workspace a write would land in already holds this value under another name. Nothing is stored or recorded. */
+/**
+ * Whether the workspace a write would land in already holds this value under another name. Nothing is stored or recorded,
+ * so it answers a person's own signed-in page only (no api token: an agent cannot probe values by guessing), and never
+ * about a secret behind Ask first or Touch ID, whose value only a gated reveal may confirm.
+ */
 export const sameValue = action({
-  args: { api_token: v.optional(v.string()), kind: kindValidator, payload: v.any(), team_id: v.optional(v.id("teams")), personal: v.optional(v.boolean()), except: v.optional(v.string()) },
+  args: { kind: kindValidator, payload: v.any(), team_id: v.optional(v.id("teams")), personal: v.optional(v.boolean()), except: v.optional(v.string()) },
   handler: async (ctx, args): Promise<{ name: string; short_id: string } | null> => {
-    const userId: Id<"users"> | null = await ctx.runQuery(internal.secrets.callerOf, { api_token: args.api_token });
+    const userId: Id<"users"> | null = await ctx.runQuery(internal.secrets.callerOf, {});
     if (!userId) return null;
     const checked = validatePayload(args.kind as SecretKind, args.payload);
     if ("error" in checked) return null;

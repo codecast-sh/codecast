@@ -8,7 +8,7 @@ useVaultTestEnv();
 const internal = anyApi as any;
 
 test("a value already stored in the workspace is found by name; another value, the row itself and another team's copy are not", async () => {
-  const { t, as, ana, ben, acme, beta } = await seed();
+  const { t, as, ana, ben, cat, acme, beta } = await seed();
   const made = await as(ana).action(api.secrets.create, { name: "fly-token", kind: "key", payload: { value: "fly-same-value-123456" }, team_id: acme });
   const same = (who: string, value: string, extra: Record<string, unknown> = {}) => as(who).action(api.secretDigests.sameValue, { kind: "key", payload: { value }, team_id: acme, ...extra });
 
@@ -17,8 +17,10 @@ test("a value already stored in the workspace is found by name; another value, t
   expect(await same(ben, "fly-other-value-654321")).toBeNull();
   expect(await same(ben, "fly-same-value-123456", { except: made.id })).toBeNull();
   // Cat is in Beta only: Acme's values are not hers to probe.
-  await expect(t.action(api.secretDigests.sameValue, { api_token: CAT_TOKEN, kind: "key", payload: { value: "fly-same-value-123456" }, team_id: acme })).rejects.toThrow();
-  expect(await t.action(api.secretDigests.sameValue, { api_token: CAT_TOKEN, kind: "key", payload: { value: "fly-same-value-123456" }, team_id: beta })).toBeNull();
+  await expect(as(cat).action(api.secretDigests.sameValue, { kind: "key", payload: { value: "fly-same-value-123456" }, team_id: acme })).rejects.toThrow();
+  expect(await as(cat).action(api.secretDigests.sameValue, { kind: "key", payload: { value: "fly-same-value-123456" }, team_id: beta })).toBeNull();
+  // An agent's api token gets no answer: the probe is a person's signed-in page only.
+  await expect(t.action(api.secretDigests.sameValue, { api_token: CAT_TOKEN, kind: "key", payload: { value: "fly-same-value-123456" }, team_id: beta } as any)).rejects.toThrow();
 
   // A rotate moves the digest with the value.
   await as(ana).action(api.secrets.rotate, { ref: "fly-token", payload: { value: "fly-rotated-value-777" } });
@@ -32,6 +34,12 @@ test("a value already stored in the workspace is found by name; another value, t
   const owned = await as(ana).action(api.secrets.create, { name: "mcp-owned", kind: "key", payload: { value: "mcp-owned-value-4242" }, team_id: acme });
   await t.run(async (ctx: any) => ctx.db.patch(ctx.db.normalizeId("secrets", owned.id), { managed_by: "mcp_server" }));
   expect(await same(ben, "mcp-owned-value-4242")).toBeNull();
+  // Behind Ask first or Touch ID, a value is confirmed only by a gated reveal.
+  for (const [i, guard] of [{ ask_first: true }, { touch_id: true }].entries()) {
+    const gated = await as(ana).action(api.secrets.create, { name: `gated-${i}`, kind: "key", payload: { value: `gated-value-${i}-424242` }, team_id: acme });
+    await t.run(async (ctx: any) => ctx.db.patch(ctx.db.normalizeId("secrets", gated.id), guard));
+    expect(await same(ben, `gated-value-${i}-424242`)).toBeNull();
+  }
 });
 
 test("the backfill gives a value stored before digests one, counts in a dry run, and leaves a second run nothing to do", async () => {

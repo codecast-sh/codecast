@@ -62,6 +62,7 @@ import { NEEDS_APPROVAL_EXIT, exitForApproval, isNeedsApproval } from "./approva
 import { envFromFiles, readEnvFiles, referencedSecrets, unresolvedRefs } from "./envFile.js";
 import { envToSecret, planProjectRead, preferredWorkspace, projectVault, unfilledGaps, varsBySecret, type VaultGap, type VaultMap } from "./projectMap.js";
 import { refreshDaemonRedaction } from "./redactionSource.js";
+import { renewRequest } from "./renewRequest.js";
 import { formatSecretLine, formatShow, formatVersions, pickVersion, unmappedLines, type SecretEvent } from "./format.js";
 
 const WRITE_TEAM_OPTION = ["--team <name|id|personal>", "Where it goes (default: the repo profile's team, else your active team, else personal)"] as const;
@@ -522,13 +523,15 @@ function registerRequestVerbs(vault: Command, deps: PublishDeps): void {
     "Ask a person for a secret you do not have. They fill it from a card in this conversation or on the Vault page, never in chat; a message arrives here when it is ready",
     ". Then end your turn dormant: the fill wakes this session. A name the Vault already holds is not asked again; it says how to use it\n\n" +
       "Example: cast vault request stripe-test --env STRIPE_SECRET_KEY --why \"run the billing tests\"\n" +
-      "Example: cast vault request vercel-signin --kind signin --site vercel.com --why \"check the deploy logs\"",
+      "Example: cast vault request vercel-signin --kind signin --site vercel.com --why \"check the deploy logs\"\n" +
+      "Example: cast vault request stripe-test --renew --why \"401 from Stripe: the key was rolled\"",
   )
     .argument("<name>", "The name it should have, like stripe-test")
     .option("--kind <kind>", "key (default), login, file or signin")
     .option("--env <VAR>", "Env var it should fill (repeatable)", collect, [])
     .option("--site <host>", "Site it is for (repeatable; a login needs one: it says which account it is)", collect, [])
     .option("--why <text>", "What you need it for, shown to the person")
+    .option("--renew", "The one you hold stopped working: a person replaces its value in place (--why says what failed)")
     .option(...WRITE_TEAM_OPTION)
     .option(...PERSONAL_OPTION)
     .option(...JSON_OPTION)
@@ -721,25 +724,25 @@ function envAction(deps: PublishDeps) {
 }
 
 function requestAction(deps: PublishDeps) {
-  return async (name: string, o: { kind?: string; env: string[]; site: string[]; why?: string; team?: string; personal?: boolean; json?: boolean }, cmd: Command) => {
+  return async (name: string, o: { kind?: string; env: string[]; site: string[]; why?: string; renew?: boolean; team?: string; personal?: boolean; json?: boolean }, cmd: Command) => {
     const verbs = new Set(cmd.parent?.commands.flatMap((c) => [c.name(), ...c.aliases()]));
     if (verbs.has(name)) fail(`"${name}" is a vault verb, not a secret name: cast vault ${name} --help says what it does (cast vault show sec-N shows a request)`);
     // Sent only when given: an open request keeps the kind its first asker named.
     const kind = o.kind ? kindOf(o.kind, SECRET_KINDS) : undefined;
     const envProblem = kind && secretEnvProblem({ name, kind, env: o.env });
     if (envProblem) fail(envProblem);
-    const where = await writeWhere(deps, o.personal ? "personal" : o.team);
     // Every workspace you can read, not only the one the request would land in: a name that already works anywhere needs no ask.
-    // With a why, a ready one stopped working: the server asks a person for a new value of it.
     const before: SecretMeta[] = await apiPost(deps, "/cli/vault/list", {}, { read: true });
-    const ready = before.filter((r) => r.name === name && r.status === "ready");
-    if (ready.length && !o.why) {
+    const ready = before.filter((r) => (r.name === name || r.short_id === name) && r.status === "ready");
+    const convo = conversationOf(deps);
+    if (o.renew) return renewRequest(deps, name, o, ready, convo, scopeNamer);
+    if (ready.length) {
       const scope = await scopeNamer(deps, ready);
       const use = ready[0]!.kind === "signin" ? "cast browser open loads it" : `cast vault run ${name} -- <cmd>`;
-      const message = `${name} already exists in ${ready.map((r) => `${scope(r)} (${r.short_id})`).join(" and ")}: ${use}. If it stopped working, ask for a new value: cast vault request ${name} --why "<what failed>"`;
+      const message = `${name} already exists in ${ready.map((r) => `${scope(r)} (${r.short_id})`).join(" and ")}: ${use}. If it stopped working, ask for a new value: cast vault request ${name} --renew --why "<what failed>"`;
       return emit(o.json, { exists: true, short_id: ready[0]!.short_id, name, message }, () => message);
     }
-    const convo = conversationOf(deps);
+    const where = await writeWhere(deps, o.personal ? "personal" : o.team);
     const res = await apiPost(deps, "/cli/vault/request", {
       name,
       ...(kind ? { kind } : {}),
@@ -752,9 +755,7 @@ function requestAction(deps: PublishDeps) {
     const again = before.some((r) => r.short_id === res.short_id);
     emit(o.json, again ? { ...res, asked_again: true } : res, () => {
       if (res.exists) return res.message;
-      const lines = [res.renewal
-        ? `${fmt.warning("asked for a new value")} ${fmt.id(res.short_id)} ${res.name} in ${where.label}: the current one keeps working until a person replaces it`
-        : again
+      const lines = [again
         ? `${fmt.warning("already requested")} (${fmt.id(res.short_id)}) ${res.name} in ${where.label}, asked again`
         : `${fmt.warning("requested")} ${fmt.id(res.short_id)} ${res.name} in ${where.label}`];
       if (!convo.conversation) lines.push("No session detected, so no conversation will be told: a person fills it on the Vault page");

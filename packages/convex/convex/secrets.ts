@@ -1076,6 +1076,8 @@ export const request = mutation({
     /** Left out, a new request is a key and an open one keeps its kind. */
     kind: v.optional(kindValidator),
     why: v.optional(v.string()),
+    /** The stored value stopped working: ask a person to replace it in place, in whichever workspace holds it. */
+    renew: v.optional(v.boolean()),
     env: v.optional(v.array(v.string())),
     sites: v.optional(v.array(v.string())),
     conversation: v.optional(v.string()),
@@ -1089,17 +1091,24 @@ export const request = mutation({
     const why = args.why?.trim() || undefined;
     const problem = metaProblem({ name, env, sites, note: why });
     if (problem) return { error: problem };
-    const where = await resolveWriteKey(ctx, userId, args);
-    if ("error" in where) return where;
     const conversation = await resolveConversation(ctx, userId, args.conversation);
     const now = Date.now();
+    if (args.renew) {
+      // Only an explicit renewal replaces a value: a plain ask for a name that exists is told it exists.
+      if (!why) return { error: `Say what failed with --why, so the person knows why ${name} needs a new value` };
+      const held = await findSecret(ctx, userId, name, { status: "ready" });
+      if ("error" in held) return held;
+      if (held.status !== "ready") return { error: `${held.name} has no value yet (${held.short_id} is a request): ask without --renew` };
+      await ctx.db.patch(held._id, { renewal: renewalOf(held, userId, conversation?._id, why, now) });
+      await recordSecretEvent(ctx, held, "requested", { actor: userId, conversation_id: conversation?._id });
+      if (conversation) await notifyAsked(ctx, held, conversation, `needs a new ${held.name}: ${why}`);
+      return { id: String(held._id), short_id: held.short_id, name: held.name, workspace: held.workspace, requested: true, renewal: true };
+    }
+    const where = await resolveWriteKey(ctx, userId, args);
+    if ("error" in where) return where;
     let row = await byName(ctx, where.workspace, name);
     if (row?.status === "ready") {
-      if (!why) return { exists: true, id: String(row._id), short_id: row.short_id, name, message: `${name} already exists (${row.short_id}): read it with cast vault get ${name}. If it stopped working, ask for a new value: cast vault request ${name} --why "<what failed>"` };
-      await ctx.db.patch(row._id, { renewal: renewalOf(row, userId, conversation?._id, why, now) });
-      await recordSecretEvent(ctx, row, "requested", { actor: userId, conversation_id: conversation?._id });
-      if (conversation) await notifyAsked(ctx, row, conversation, `needs a new ${name}: ${why}`);
-      return { id: String(row._id), short_id: row.short_id, name, requested: true, renewal: true };
+      return { exists: true, id: String(row._id), short_id: row.short_id, name, message: `${name} already exists (${row.short_id}): read it with cast vault get ${name}. If it stopped working, ask for a new value: cast vault request ${name} --renew --why "<what failed>"` };
     }
     // The first asker's kind decides the form the person fills: a later ask
     // naming another kind is refused rather than turning a login into a key.

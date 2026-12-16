@@ -559,11 +559,14 @@ positional, because the root program owns `--version`).
 A stored value stops working for an agent (a 401, a revoked token). Asking
 again under a new name (`fly-electric-token` beside `fly-token`) leaves the
 dead value in place and a second name for the same thing, so the ask rides on
-the secret itself: `cast vault request <name> --why "<what failed>"` on a
-ready secret sets `renewal` (`lib/secretFields.ts`, built by
-`lib/secretRenewal.ts`: the newest why and asker, when it was first asked, and
-every session waiting on it). Without a why, the request still answers that
-the name exists, now naming this way to ask. The value stays in use meanwhile.
+the secret itself: `cast vault request <name> --renew --why "<what failed>"`
+sets `renewal` on the ready secret of that name in whichever workspace the
+caller can read holds it (`findSecret`, so no second row appears in the write
+workspace; `lib/secretFields.ts`, built by `lib/secretRenewal.ts`: the newest
+why and asker, when it was first asked, and every session waiting on it). The
+signal is the flag, never the why: a why is what every request carries, so a
+plain request for a ready name, why or not, still answers that the name exists
+and names `--renew`. A renewal needs a why. The value stays in use meanwhile.
 A renewal pins to the top of the Vault page and the phone's list like a
 request, marked "new value", and the transcript card asks for "A new value
 for". Filling it (the card, `cast vault fill`) is a rotate (`valueTarget`
@@ -582,7 +585,10 @@ secret in the workspace a write would land in already holds a value, without
 decrypting anything, and the Add dialog and every value editor show
 "Already saved as <name>" under the field once the typed value is complete
 (`hooks/useSameValue.tsx`). The value goes only to that action, which stores
-and records nothing; a restored old value clears the digest. Values stored
+and records nothing, so it answers a signed-in person's page only (it takes no
+api token, so no agent can probe values by guessing) and never names a secret
+behind Ask first or Touch ID, whose value only a gated reveal confirms; a
+restored old value clears the digest. Values stored
 before digests existed get one from `packages/convex/run.sh
 secretDigests:run '{"dry":false,"auto":true}'` (dry by default, idempotent).
 

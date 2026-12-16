@@ -17,6 +17,9 @@ describe("splitLinks", () => {
   test("file names, versions and email addresses are not links", () => {
     expect(hrefs("edit secrets.ts and bump v1.2.3")).toEqual([]);
     expect(hrefs("mail ana@example.com about it")).toEqual([]);
+    // A script is a file, not a stranger's site; a .sh host with a path or a scheme still links.
+    expect(hrefs("run deploy.sh, then setup.sh")).toEqual([]);
+    expect(hrefs("see codecast.sh/install or https://get.example.sh")).toEqual(["https://codecast.sh/install", "https://get.example.sh"]);
     expect(splitLinks("no links here")).toEqual([{ text: "no links here" }]);
   });
 });
