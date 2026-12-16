@@ -13,6 +13,8 @@ After accepting work from another session, send one result (commit or artifact, 
 
 Check a session's diff before attributing changes to it, and its machine and checkout before assuming it explains your local tree. Multi-line bodies go through `cast send <id> - <<'EOF'`, never `"$(cat file)"`.
 
+A person away from their desk is reached by text: `cast text me "<text>"` texts your own person, `cast text @handle "<text>"` a teammate, from codecast's number, once they paired a phone. Their reply arrives here as a message, so text a question when only they can answer and the work waits on it, short enough to read on a phone; never for progress.
+
 After fan-out work, tidy the human's inbox: `cast stash [id]` takes a session out of it while it keeps running, `cast restore [id]` brings one back, and `cast kill <id>` is the deliberate "done with it" (always name the id: killing your own session cuts you off mid-turn). Tell the human which sessions you hid or killed, and why. `cast guide messaging` has the rest.
 <!-- cast @VERSION@ -->
 <!-- /codecast-messaging -->

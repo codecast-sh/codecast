@@ -7,6 +7,7 @@ import { isBackgroundBashToolCall, parseTaskNotificationBlock } from "../monitor
 import { isCompactionSummaryMessage, stripMentionContext, stripPastedContent } from "@codecast/shared/contracts";
 import { jointAuthors, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 import { parseLineChat } from "@codecast/shared/contracts/lineChat";
+import { parseTextArrival } from "@codecast/shared/contracts/textArrival";
 import { parseInboundSessionMessage, isSessionMessage, isAgentMessage, parseAgentAuthoredMessage, parseUnwrappedSessionReport, parseUserMessage, parseProposalMessage, parseTaskCommentMessage, parseDecisionDiscussion, isTeammateFramingOnly, isSpawnedTaskPrompt, parseSpawnedTaskPrompt, parseChatWakePrompt, parseHuddleSummaryTag, isToolResultCarrier } from "../sessionMessage";
 import { parseCastCommandString, stripCdPrefix, isDecideCastCommand, isFlowObjectCastCommand, isVaultRequestCastCommand, sayTextOf, type ParsedCastCommand, type DecideArgs } from "../castCommand";
 import { hasRichMarkdown } from "../../lib/richMarkdown";
@@ -83,6 +84,8 @@ export function cleanStickyContent(content: string): string {
   // A person's words from a line workspace's chat: the frame, its brief, what they had open and the reply note are context for the agent.
   const lineChat = parseLineChat(content);
   if (lineChat) return lineChat.body;
+  const texted = parseTextArrival(content);
+  if (texted) return texted.body;
   return stripSystemTags(content)
     .replace(/<task-notification>[\s\S]*?<\/task-notification>/g, "")
     .replace(/<teammate-message\s+[^>]*>[\s\S]*?<\/teammate-message>/g, "")
@@ -310,7 +313,9 @@ export function directUserOf(t: string): { from: string; body: string } | null {
   // words, the brief and the reply note left out of the bubble.
   const lineChat = parseLineChat(t);
   if (lineChat) return { from: lineChat.from, body: lineChat.body };
-  return null;
+  // A person's text to codecast's number: their words under their name, the
+  // note telling the agent how to answer by text left out.
+  return parseTextArrival(t);
 }
 
 // The user rows fold mode keeps: what a person said to the agent, a chat
