@@ -11,9 +11,12 @@
 //   For the first second, before there is a window, it is the quietest frame.
 // - A turn opens on the first voiced frame and counts once it has 250 ms of
 //   voiced frames; a click or a cough shorter than that never becomes a turn.
-// - A counted turn closes after 600 ms of quiet. A turn that never counted is
-//   forgotten; its audio stays in the server's buffer and rides the next
-//   commit, so nothing said is lost.
+// - A counted turn closes after 1.2 s of quiet. gpt-live-transcribe gets words
+//   wrong on short turns: on the speech lab's ES2004a meeting, closing at
+//   600 ms made 2.7 s turns and 39.9% WER, and 1.2 s made 37.6%. A pause
+//   between clauses no longer splits a sentence into two lines. A turn that
+//   never counted is forgotten; its audio stays in the server's buffer and
+//   rides the next commit, so nothing said is lost.
 // - Nobody pauses for 15 s straight in a monologue, so past 15 s the turn is
 //   cut at the next frame that is the quietest of the last second (a gap
 //   between words), and at 20 s regardless. Speech carries on into a new turn.
@@ -36,7 +39,7 @@ const FLOOR_REFRESH_FRAMES = 5;
  *  person who starts talking as the mic opens would otherwise set the floor
  *  to their own voice, and a fixed gate would hear a noisy room as speech. */
 const FLOOR_WARMUP_FRAMES = 1_000 / FRAME_MS;
-export const ENDPOINT_SILENCE_MS = 600;
+export const ENDPOINT_SILENCE_MS = 1_200;
 export const ENDPOINT_MIN_SPEECH_MS = 250;
 export const ENDPOINT_FORCE_AFTER_MS = 15_000;
 const FORCE_HARD_MS = 20_000;
