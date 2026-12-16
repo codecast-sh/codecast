@@ -9816,9 +9816,9 @@ export async function scanInboxConversations(
     }
   }
 
-  // Hydrate explicitly-requested conversations the windows above missed.
-  // Own or owned-by-me sessions only (the inbox is "mine"); cap mirrors the
-  // window size.
+  // Hydrate explicitly-requested conversations the windows above missed: own
+  // or owned-by-me sessions (the inbox is "mine"), and under namedOnly any the
+  // caller may open; cap mirrors the window size.
   const extraIds = new Set(opts.extraConvIds ?? []);
   let extraBudget = 200;
   for (const idStr of extraIds) {
@@ -9826,8 +9826,8 @@ export async function scanInboxConversations(
     let conv: any = null;
     try { conv = await ctx.db.get(idStr as Id<"conversations">); } catch { conv = null; }
     if (!conv) continue;
-    // Not the runner: admit only if they're an owner (ownerRowFor records it).
-    if (conv.user_id.toString() !== userId.toString() && !(await ownerRowFor(conv))) continue;
+    // Not the runner: admit an owner (ownerRowFor records it), or, named alone (cast sessions <id>), one the caller may open.
+    if (conv.user_id.toString() !== userId.toString() && !(await ownerRowFor(conv)) && !(opts.namedOnly && await canAccessConversation(ctx, userId, conv))) continue;
     if (conv.status !== "active" && conv.status !== "completed") continue;
     byId.set(idStr, conv);
     extraBudget--;
@@ -11297,8 +11297,8 @@ export const inboxForCLI = query({
     label: v.optional(v.string()),
     project_path: v.optional(v.string()),
     // Explicit session refs from `cast sessions <id> …` (short id, session UUID,
-    // or conversation id). Resolved own-only; the rows are hydrated past the
-    // recency window and a subagent row among them is listed instead of hidden.
+    // or conversation id). Own first, else one the caller may open (cast read's rule); hydrated
+    // past the recency window, and a subagent row among them is listed instead of hidden.
     session_ids: v.optional(v.array(v.string())),
     // With session_ids alone: list those rows even when killed (computeInboxSessions includeKilled).
     include_killed: v.optional(v.boolean()),
@@ -11309,7 +11309,7 @@ export const inboxForCLI = query({
 
     const requestedIds = new Set<string>();
     for (const ref of args.session_ids ?? []) {
-      const conv = await findConversationByAnyRef(ctx, ref, userId);
+      const conv = (await findConversationByAnyRef(ctx, ref, userId)) ?? await resolveConversationRefRanked(ctx, ref, userId, (c) => canAccessConversation(ctx, userId, c as any));
       if (conv) requestedIds.add(conv._id.toString());
     }
 

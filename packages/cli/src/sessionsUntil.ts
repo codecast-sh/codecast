@@ -93,12 +93,8 @@ export function feedToSessions(feed: any): { sessions: any[]; counts: any; scope
     is_live: !!c.is_live, is_unresponsive: false, awaiting_input: false,
     idle_summary: null, last_user_message: null, active_plan: null, active_task: null,
   }));
-  return { sessions, counts: tallyCounts(sessions), scope: feed.scope };
-}
-
-// The tally reads the server-stamped work_state (never classifies) and
-// reports fold rows as their own figure, mirroring inboxForCLI's counts.
-function tallyCounts(sessions: any[]): any {
+  // The tally reads the server-stamped work_state (never classifies) and
+  // reports fold rows as their own figure, mirroring inboxForCLI's counts.
   const counts: any = { working: 0, needs_input: 0, done: 0, dormant: 0, idle: 0, pinned: 0, live: 0, below_fold: 0, total: 0 };
   for (const s of sessions) {
     // A person's figures: a wait its agent owner answers counts as dormant.
@@ -107,26 +103,10 @@ function tallyCounts(sessions: any[]): any {
     if (s.is_pinned) counts.pinned++; if (s.is_live) counts.live++;
     if (s.below_fold) counts.below_fold++;
   }
-  return counts;
+  return { sessions, counts, scope: feed.scope };
 }
 
 /** The named refs no row answers to (full id, id prefix or session UUID). */
 export function namedMisses(ids: string[], rows: any[]): string[] {
   return ids.filter((x) => !rows.some((s: any) => s.id === x || String(s.id ?? "").startsWith(x) || s.session_id === x));
-}
-
-// `cast sessions <id>` reads the caller's own inbox, which holds only their
-// sessions. A teammate's session the caller can open (cast read, cast send)
-// is not in it, so the named refs it missed are read through the team feed
-// before any of them is called out of reach.
-export async function withTeammateRows(ids: string[], own: any, readTeam: () => Promise<any>): Promise<any> {
-  if (!own || own.error || !Array.isArray(own.sessions)) return own;
-  const misses = namedMisses(ids, own.sessions);
-  if (misses.length === 0) return own;
-  const team = await readTeam().catch(() => null);
-  if (!team || team.error || !Array.isArray(team.sessions)) return own;
-  const found = team.sessions.filter((s: any) => namedMisses(misses, [s]).length < misses.length);
-  if (found.length === 0) return own;
-  const sessions = [...own.sessions.filter((s: any) => namedMisses(ids, [s]).length < ids.length), ...found];
-  return { ...own, sessions, counts: tallyCounts(sessions) };
 }
