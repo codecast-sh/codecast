@@ -494,6 +494,7 @@ import { compactionVerdict, noteCompactionStatus, spendCompactionVerdict } from 
 import { jsonlMessageText, transcriptTailTurnStartTs, transcriptTurnStartTs } from "./transcriptTurnStart.js";
 import { supervisedBySystemdUnit } from "./systemdDaemonUnit.js";
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
+import { ensureMemberGit } from "./hosts/memberGit.js";
 import { type Config, getAgentArgs, isCloudMirrorEnabled, isOpencodeServerEnabled, opencodeServerPort } from "./config/types.js";
 import { applyManagedPolicy, effectivePolicy, managedExcludedPaths, policySnippetAvailability, writeEffectivePolicyFile } from "./config/managedPolicy.js";
 import {
@@ -6131,6 +6132,9 @@ async function sendHeartbeat(): Promise<void> {
       }
     }
     void ensureProfileStores("heartbeat");
+    // A team machine member's git (the App credential helper, https origins),
+    // whatever path made them a member; once per process, off the beat.
+    ensureMemberGit(log);
     // Team-gated agent snippets follow the team feature flags: install when a
     // team turns chat/calls on, disable when the last team turns it off.
     // The team policy that applies to this device, mirrored like sync_mode;

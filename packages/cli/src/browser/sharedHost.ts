@@ -354,7 +354,10 @@ echo ADD-USER-SELF-OK`;
  * form when the App answers for it (cloneCheckout), and keeps its ssh origin
  * otherwise, where the device key this mints is the way in once granted. The
  * rest is the cloud host's own setup (hostGit.ts): known hosts, identity, the
- * helper, the gh wrapper.
+ * helper, the gh wrapper. The ssh block keeps the default keys offered, so a
+ * key the person already pushes with keeps working. Idempotent: the join runs
+ * it once, and the member's own daemon runs it on every start (memberGit.ts),
+ * which covers a member who became ready some other way.
  */
 export function memberGitScript(user: string, identity: { name?: string; email?: string }): string {
   if (!isLinuxUserName(user)) throw new Error(`not a Linux user name: ${user}`);
@@ -364,6 +367,7 @@ export function memberGitScript(user: string, identity: { name?: string; email?:
     identity: identity.name && identity.email ? identity : undefined,
     keyComment: deviceKeyComment(`team-${user}`),
     identitiesOnly: false,
+    keepDefaultKeys: true,
   });
   // hostGitScript cuts its own stdin (exec </dev/null), so it cannot be read
   // from stdin as the rest of a script: it runs as one \`bash -c\` argument.
