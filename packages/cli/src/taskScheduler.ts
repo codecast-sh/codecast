@@ -725,7 +725,7 @@ export class TaskScheduler {
       entry.runSessionUuid = [...liveRunTasks].find(([key, receipt]) =>
         !key.startsWith("prompt:") && receipt.taskId === taskId && receipt.at >= entry.startedAt - 5_000
       )?.[0];
-      if (entry.runSessionUuid) this.saveRuns();
+      if (entry.runSessionUuid) { markTriggerRun(entry, true); this.saveRuns(); }
     }
 
     // The session is gone only when tmux says so. A probe that timed out or failed to start says nothing
