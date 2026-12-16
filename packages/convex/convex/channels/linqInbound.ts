@@ -32,8 +32,12 @@ import {
   strangerReply,
   verifyLinqSignature,
   appOrigin,
+  agentTextWords,
+  REPLY_WINDOW_MS,
   type LinqInbound,
 } from "../lib/linqProtocol";
+import { memberHandle } from "@codecast/shared/chat";
+import { formatAnchorText, formatTextReply } from "@codecast/shared/contracts/textArrival";
 import { PERSONAL_DATA_BLOCK_WORDS, personalDataAccess, type PersonalDataBlock } from "../lib/personalData";
 import { sendTextNow } from "../lib/textRail";
 import { findExistingAnchor } from "../anchors";
@@ -247,6 +251,26 @@ async function handleInbound(ctx: any, e: LinqInbound, now: number): Promise<str
     }
   }
 
+  // A reply to an agent's text goes back to the session that sent it: an
+  // iMessage reply to that text, or the next text within the reply window
+  // with nothing said in between.
+  const thread = await replyTarget(ctx, userId, inbound, replyTo, now);
+  if (thread) {
+    const conv = await ctx.db.get(thread.conversation_id);
+    if (conv) {
+      const me = await ctx.db.get(userId);
+      const toSelf = String(thread.from_user_id ?? conv.user_id) === String(userId);
+      const pendingId = await enqueuePendingMessage(ctx, conv, userId, {
+        content: formatTextReply({ fromName: me?.name, handle: (me && memberHandle(me)) || undefined, toSelf, asked: agentTextWords(thread.body), body: e.text }),
+        client_id: `linq:${e.id}`,
+        human: true,
+      });
+      await settle({ status: "delivered_to_session", conversation_id: conv._id, pending_message_id: pendingId, ...(thread.linq_message_id ? { reply_to: thread.linq_message_id } : {}) });
+      await ctx.scheduler.runAfter(0, internal.channels.linq.tapback, { linq_message_id: e.id, type: "like" });
+      return "delivered_to_session";
+    }
+  }
+
   // A free-form text reaches the anchor (sd-5122). The line's switch can point
   // texts at the app instead, should the free-form path need to close.
   if (line && line.free_form_to_anchor === false) {
@@ -281,6 +305,36 @@ async function handleInbound(ctx: any, e: LinqInbound, now: number): Promise<str
   return "delivered";
 }
 
+/** Outbound kinds a person's reply can answer: an agent's text, or a session that went blocked. */
+const THREADED_KINDS = new Set(["text", "blocked"]);
+const THREAD_MAX_AGE_MS = 7 * 86_400_000;
+
+/**
+ * The agent text this inbound answers, if any: the one it replies to in
+ * iMessage, else the newest agent text or reply in this chat within the reply
+ * window, when nothing else was said since. A reply that already went to a
+ * session keeps the thread for the person's next line.
+ */
+export async function replyTarget(ctx: any, userId: Id<"users">, inbound: Id<"channel_messages">, replyTo: any | null, now: number): Promise<any | null> {
+  const threaded = (r: any) => r?.direction === "outbound" && THREADED_KINDS.has(r.kind) && !!r.conversation_id && String(r.user_id) === String(userId);
+  if (replyTo) return threaded(replyTo) && now - replyTo.created_at < THREAD_MAX_AGE_MS ? replyTo : null;
+  const recent = await ctx.db
+    .query("channel_messages")
+    .withIndex("by_user_created", (q: any) => q.eq("user_id", userId).gte("created_at", now - REPLY_WINDOW_MS))
+    .order("desc")
+    .take(20);
+  for (const r of recent) {
+    if (String(r._id) === String(inbound)) continue;
+    if (r.direction === "inbound") {
+      if (r.status !== "delivered_to_session" || !r.reply_to) return null;
+      const asked = await ctx.db.query("channel_messages").withIndex("by_linq_message_id", (q: any) => q.eq("linq_message_id", r.reply_to)).first();
+      return threaded(asked) ? asked : null;
+    }
+    if (threaded(r) && ["sent", "delivered", "read"].includes(r.status)) return r;
+  }
+  return null;
+}
+
 async function latestOpenDecisionText(ctx: any, userId: Id<"users">): Promise<Id<"session_decisions"> | null> {
   const recent = await ctx.db
     .query("channel_messages")
@@ -305,13 +359,8 @@ export function refusalText(reason: PersonalDataBlock | "no_anchor"): string {
 
 /** What the anchor reads: that this came by text to codecast's number, and that its reply goes back by text. */
 export function anchorMessage(opts: { name?: string; handle: string; body: string; decision?: { _id: any; short_id?: string; question: string } | null }): string {
-  const who = opts.name ? `${opts.name}'s phone` : `their phone (${opts.handle})`;
-  const lines = [
-    `[A text from ${who} to codecast's number. It came by text, so your reply goes back by text: send it with \`cast text me "<reply>"\`, short enough to read on a phone.]`,
-  ];
-  if (opts.decision) lines.push(`[It replies to the text about decision ${opts.decision.short_id ?? String(opts.decision._id)}: "${opts.decision.question}"]`);
-  lines.push("", opts.body);
-  return lines.join("\n");
+  const d = opts.decision;
+  return formatAnchorText({ ...opts, decision: d ? { short_id: d.short_id, id: String(d._id), question: d.question } : null });
 }
 
 // ── Pairing and settings (Settings > Phone) ─────────────────────────────────
@@ -367,7 +416,7 @@ export const unpair = mutation({
 });
 
 export const updateTextSettings = mutation({
-  args: { text_decisions: v.optional(v.boolean()), text_blocked: v.optional(v.boolean()), text_deploy_failed: v.optional(v.boolean()) },
+  args: { text_decisions: v.optional(v.boolean()), text_blocked: v.optional(v.boolean()), text_deploy_failed: v.optional(v.boolean()), text_from_team: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<void> => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
@@ -393,6 +442,7 @@ export type MyPhone = {
   text_decisions: boolean;
   text_blocked: boolean;
   text_deploy_failed: boolean;
+  text_from_team: boolean;
   agent_id: Id<"conversations"> | null;
   agent_block: PersonalDataBlock | "no_anchor" | null;
 };
@@ -416,6 +466,7 @@ export const myPhone = query({
       text_decisions: l?.text_decisions ?? true,
       text_blocked: l?.text_blocked ?? true,
       text_deploy_failed: l?.text_deploy_failed ?? false,
+      text_from_team: l?.text_from_team ?? true,
       agent_id: conversation?._id ?? null,
       agent_block: !conversation ? "no_anchor" : access && !access.ok ? access.reason : null,
     };

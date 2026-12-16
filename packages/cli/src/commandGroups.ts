@@ -499,15 +499,19 @@ Examples:
   },
   {
     token: "text",
-    description: `Text your own person from codecast's number, when they paired a phone
+    description: `Text a person from codecast's number: your own person, or a teammate who paired a phone
 
   cast text me "Deploy is green; nothing needs you."
+  cast text me "Which customer reported the export bug? I need a name."
+  cast text @jason "Your PR's checks are red on main; fix or revert?"
   cast text me - <<'EOF'
   ...
   EOF
 
-Only your own person's paired phone, never anyone else. Refused when they have
-not paired a phone or texted STOP.`,
+Their reply comes back into this session as a message, so a question by text
+gets its answer here. Refused when they have not paired a phone, texted STOP,
+or (for a teammate) turned off texts from teammates' agents. Keep it to one
+screen; put detail in the session and text a pointer.`,
     load: () => import("./textCommand.js").then((m) => m.registerTextCommand),
   },
   {
