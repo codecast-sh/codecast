@@ -2332,9 +2332,6 @@ export const update = mutation({
     let linkedConvId: Id<"conversations"> | undefined;
     let startedForRole: any | null = null;
     let releasedOwners: TaskOwnerRef[] = [];
-    // A start the workspace rule kept from binding the caller's session, so the
-    // CLI can say the task moved but has no session on it.
-    let unboundStart = false;
     if (args.review_verdict) {
       updates.review_verdict = {
         verdict: args.review_verdict,
@@ -2372,7 +2369,6 @@ export const update = mutation({
       // An explicit start (cast task start). A `changes` verdict also moves
       // to in_progress but must not bind the reviewer to the work it judges.
       const explicitStart = convMatchesWorkspace && nextStatus === "in_progress" && !args.review_verdict;
-      unboundStart = !convMatchesWorkspace && nextStatus === "in_progress" && !args.review_verdict;
       // A session that takes a task assigns it to the role it works for
       // (org-roles-run-work.md R5), so the board shows who owns the work. A
       // task that already names a person stays theirs: the session is
@@ -2520,8 +2516,7 @@ export const update = mutation({
     return {
       success: true,
       plan_id: planShortId,
-      // Set when this start handed the task to the caller's role, so the CLI
-      // can say so.
+      // Set when this start handed the task to the caller's role, for the CLI to say.
       assigned_role: startedForRole && updates.assignee !== task.assignee ? { handle: startedForRole.handle, name: startedForRole.name } : undefined,
       // Sessions this start released as the task's owner, so the CLI can say
       // which one lost the binding and whether it was still working.
@@ -2531,7 +2526,7 @@ export const update = mutation({
       open_blockers: nextStatus === "in_progress" ? await openBlockersOf(ctx, task) : undefined,
       // A handoff recorded on a held task, which stayed at its station (L5).
       held: heldHandoff ? { decision: heldHandoff.short_id ?? String(heldHandoff._id), station: heldHandoff.station } : undefined,
-      unbound: unboundStart ? "workspace" as const : undefined,
+      unbound: conv && !linkedConvId && nextStatus === "in_progress" && !args.review_verdict ? "workspace" as const : undefined,
     };
   },
 });
