@@ -53,6 +53,11 @@ const causeByShortId = (tasks: Record<string, CauseRow> | undefined, ref: string
  * (optimistic answers land there first) and the page context from
  * decisionDetails, which useSyncDecisionDetail feeds from getWithDoc. `id` is a
  * short id ("sd-N") or a Convex id.
+ *
+ * The caller must render the returned `feeder` (at the same place in every
+ * branch, so it never remounts): it is what asks the server for the detail,
+ * and without it `ready` never comes and the page stays loading. It is a
+ * component rather than a hook call here so that a push re-renders only it.
  */
 export function useDecisionPage(id: string | undefined) {
   // The feeder is a child of its own: each push re-renders it alone, and the page only when what it says changes.

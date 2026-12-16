@@ -15,8 +15,13 @@ const api = _api as any;
 // out into decisionThreads, decisionComments and the viewer's threadInbox
 // row) and the thread read from the store. `enabled: false` mounts nothing,
 // for a card nobody opened whose thread holds nothing.
+//
+// The feeder is only a component (DecisionThreadFeed): a component that held
+// the query's state re-rendered with everything under it on every push of the
+// thread, changed or not (an open decision page re-drew its comments and its
+// composer, ct-112120). Surfaces draw the thread from the store.
 
-export function useDecisionThreadFeed(decisionId: string, enabled = true): { ready: boolean } {
+function useDecisionThreadFeed(decisionId: string, enabled: boolean): void {
   const authSettled = useServerAuthSettled();
   const args = enabled && authSettled && isConvexId(decisionId) ? { decision_id: decisionId } : "skip";
   const { data, error } = useQueryNoThrow(api.decisionThread.thread, args);
@@ -29,7 +34,6 @@ export function useDecisionThreadFeed(decisionId: string, enabled = true): { rea
     syncTable("decisionComments", d.comments ?? [], { pruneAbsentScope: (r: DecisionCommentRow) => r.decision_id === String(d._id) && !r._id.startsWith("dcstub-") });
     if (d.read) syncTable("threadInbox", [d.read]);
   }, []));
-  return { ready: data !== undefined };
 }
 
 /** The thread's feeder as a component that draws nothing, mounted beside a page that reads the thread from the store:
@@ -70,9 +74,9 @@ export function useDecisionThreadReadAt(decisionId: string): number {
   return useInboxStore((s) => (s.threadInbox[decisionThreadRowId(decisionId)] as { last_read_at?: number } | undefined)?.last_read_at ?? 0);
 }
 
-export function useDecisionThread(decisionId: string, enabled = true) {
-  const { ready } = useDecisionThreadFeed(decisionId, enabled);
+/** Who the thread talks to and its rows, from the store; a DecisionThreadFeed beside the reader fetches them. */
+export function useDecisionThread(decisionId: string) {
   const owner = useInboxStore((s) => s.decisionThreads[decisionId]?.owner ?? null);
   const rows = useDecisionComments(decisionId);
-  return { ready, owner, rows };
+  return { owner, rows };
 }

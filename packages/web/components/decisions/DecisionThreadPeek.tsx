@@ -9,7 +9,7 @@
 // replies. A session still answering says so in place of its words.
 import { useMemo } from "react";
 import { ChevronRight, MessageSquare } from "lucide-react";
-import { useDecisionComments, useDecisionThreadFeed, useDecisionThreadUnread } from "../../hooks/useDecisionThread";
+import { DecisionThreadFeed, useDecisionComments, useDecisionThreadUnread } from "../../hooks/useDecisionThread";
 import { AGENT_REPLY_STALE_MS, messageExcerpt } from "../../lib/commentThread";
 import { useRelativeTime, useStampNow } from "../../lib/conversationFormat";
 import { handoffWords } from "../../lib/decisionThread";
@@ -22,7 +22,7 @@ export function DecisionThreadPeek({ decisionId, onOpen }: { decisionId: string;
   const rows = useDecisionComments(decisionId);
   const unread = useDecisionThreadUnread(decisionId);
   // A card whose thread holds nothing subscribes nothing, as on every other card.
-  useDecisionThreadFeed(decisionId, rows.length > 0 || unread > 0);
+  const feed = <DecisionThreadFeed decisionId={decisionId} enabled={rows.length > 0 || unread > 0} />;
   const relative = useRelativeTime();
   const now = useStampNow();
   const last = rows[rows.length - 1];
@@ -31,10 +31,11 @@ export function DecisionThreadPeek({ decisionId, onOpen }: { decisionId: string;
     if (last.decision_event) return handoffWords(last);
     return messageExcerpt(last.content, EXCERPT_CHARS, plainCommentText) ?? "";
   }, [last]);
-  if (!last) return null;
+  if (!last) return <>{feed}</>;
   const answering = last.author_kind === "agent" && (last.agent_status === "thinking" || last.agent_status === "streaming") && now - last.created_at <= AGENT_REPLY_STALE_MS;
   const count = `${rows.length} ${rows.length === 1 ? "comment" : "comments"}`;
-  return (
+  return (<>
+    {feed}
     <button
       type="button"
       onClick={onOpen}
@@ -52,5 +53,5 @@ export function DecisionThreadPeek({ decisionId, onOpen }: { decisionId: string;
       {unread > 0 && <span className="shrink-0 tabular-nums text-sol-cyan" data-decision-thread-peek-unread>{unread} new</span>}
       <ChevronRight aria-hidden className="h-4 w-4 shrink-0 text-sol-text-dim" />
     </button>
-  );
+  </>);
 }

@@ -80,7 +80,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
   useSyncTaskEvidence(a.cardTask);
   const guide = useTaskEvidenceByShortId(a.cardTask)?.change_guide ?? null;
   // The thread's feeder is drawn beside the page (DecisionThreadFeed), so its pushes re-render only itself.
-  const discussion = { rows: useDecisionComments(decision._id) };
+  const comments = useDecisionComments(decision._id);
   const [discussOpen, setDiscussOpen] = useState(false);
 
   // Once answered, "Open the session" selects the session that asked, at its ask.
@@ -169,14 +169,14 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
             onClick={() => { setDiscussOpen(true); requestAnimationFrame(() => document.getElementById("discuss")?.scrollIntoView({ block: "nearest", behavior: "smooth" })); }}
             data-decision-discuss-button
           >
-            <MessageSquare />Comment for the team{discussion.rows.length > 0 && <span className="text-sol-text-dim">{discussion.rows.length}</span>}
+            <MessageSquare />Comment for the team{comments.length > 0 && <span className="text-sol-text-dim">{comments.length}</span>}
           </Button>
         </div>}
 
         {/* ── The team thread (ct-74449): people and the session that owns the
             decision. It sits under the question and the button that opens
             it, above the evidence, so what the team said reads first. ── */}
-        {!priorityCard && (discussOpen || discussion.rows.length > 0) && (
+        {!priorityCard && (discussOpen || comments.length > 0) && (
           <section className="mt-5" id="discuss" data-decision-discuss-section>
             <h2 className="decision-kicker mb-3">Comments</h2>
             <DecisionDiscussion decisionId={decision._id} open={discussOpen} onOpenChange={setDiscussOpen} bare />
