@@ -1,8 +1,10 @@
 #!/bin/bash
-# Run a Convex function against PROD with the same env dance as deploy.sh: the
-# repo-root .env.local carries CONVEX_DEPLOYMENT=anonymous (the local dev
-# backend) and the convex CLI picks it up even from packages/convex, so a bare
-# `npx convex run` targets the wrong deployment. Usage:
+# Run a Convex function against PROD the way deploy.sh reaches it. Prod is
+# self-hosted, and an .env.local naming a CONVEX_DEPLOYMENT (the repo root's
+# `anonymous` dev pointer, or a stale cloud project in packages/convex) sends
+# the CLI elsewhere: "You don't have access to the selected project". Both are
+# moved aside for the run, and the admin key comes from the vault when the
+# shell does not carry it. Usage:
 #   packages/convex/run.sh syncLogPrune:markResyncAll
 #   packages/convex/run.sh teamScopeSweep:run '{"dry":true}'
 # Every run is a staff read through the admin key, so it is first recorded in
@@ -13,21 +15,29 @@
 set -e
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT/packages/convex"
-HOLD=""
-if [ -f "$ROOT/.env.local" ] && grep -q '^CONVEX_DEPLOYMENT=' "$ROOT/.env.local"; then
-    HOLD="$ROOT/.env.local.runhold"
-    mv "$ROOT/.env.local" "$HOLD"
-fi
-restore_env() { if [ -n "$HOLD" ] && [ -f "$HOLD" ]; then mv "$HOLD" "$ROOT/.env.local"; fi }
+HELD=()
+for f in "$ROOT/.env.local" "$PWD/.env.local"; do
+    if [ -f "$f" ] && grep -q '^CONVEX_DEPLOYMENT=' "$f"; then
+        mv "$f" "$f.runhold"
+        HELD+=("$f")
+    fi
+done
+restore_env() {
+    for f in ${HELD[@]+"${HELD[@]}"}; do [ -f "$f.runhold" ] && mv "$f.runhold" "$f"; done
+    HELD=()
+}
 trap restore_env EXIT
+export CONVEX_SELF_HOSTED_URL="${CONVEX_SELF_HOSTED_URL:-https://convex.codecast.sh}"
+WITH_KEY=()
+[ -z "${CONVEX_SELF_HOSTED_ADMIN_KEY:-}" ] && WITH_KEY=(cast vault run convex-admin-key --)
 FN="${1:-}"
 FN_ARGS="${2:-}"
 case "$FN_ARGS" in -*) FN_ARGS="" ;; esac
 if [ -n "$FN" ] && [ "${FN#-}" = "$FN" ] && [ "$FN" != "accessLog:recordStaffRun" ]; then
     ACTOR="$(git -C "$ROOT" config user.email 2>/dev/null || whoami) on $(hostname -s)"
     LOG_ARGS="$(node -e 'const [a, f, j] = process.argv.slice(1); console.log(JSON.stringify({ actor: a, fn: f, ...(j ? { args_json: j } : {}) }))' "$ACTOR" "$FN" "$FN_ARGS")"
-    if ! env -u CONVEX_DEPLOYMENT npx convex run accessLog:recordStaffRun "$LOG_ARGS" >/dev/null; then
+    if ! ${WITH_KEY[@]+"${WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex run accessLog:recordStaffRun "$LOG_ARGS" >/dev/null; then
         echo "run.sh: WARNING: this staff read was not recorded in the access log (accessLog:recordStaffRun failed)" >&2
     fi
 fi
-env -u CONVEX_DEPLOYMENT npx convex run "$@"
+${WITH_KEY[@]+"${WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex run "$@"
