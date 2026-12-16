@@ -1,5 +1,9 @@
-import { describe, expect, test } from "bun:test";
-import { autostartDisabledByEnv, daemonUnitFor, isTemplateInstance, supervisedBySystemdUnit, systemdRestartArgs, userDaemonUnit, userUnit, userUnitInCharge } from "./systemdDaemonUnit";
+import { afterAll, describe, expect, test } from "bun:test";
+import {
+  autostartDisabledByEnv, daemonUnitFor, ensureKeepSessionsDropIn, isTemplateInstance,
+  restartUserDaemonUnit, supervisedBySystemdUnit, systemdRestartArgs, userDaemonUnit,
+  userUnit, userUnitInCharge, userUnitRestarts,
+} from "./systemdDaemonUnit";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -101,11 +105,17 @@ describe("systemdRestartArgs: a bounce from inside the unit still comes back up"
 });
 
 describe("the user unit supervises the daemon, so stop, start and restart go through it", () => {
+  const homes: string[] = [];
+  afterAll(() => {
+    for (const dir of homes) fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const unitPath = (dir: string) => path.join(dir, ".config", "systemd", "user", "codecast.service");
   const home = (installed: boolean) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "user-unit-"));
+    homes.push(dir);
     if (installed) {
-      fs.mkdirSync(path.join(dir, ".config", "systemd", "user"), { recursive: true });
-      fs.writeFileSync(path.join(dir, ".config", "systemd", "user", "codecast.service"), userDaemonUnit("cast _daemon", dir));
+      fs.mkdirSync(path.dirname(unitPath(dir)), { recursive: true });
+      fs.writeFileSync(unitPath(dir), userDaemonUnit("cast _daemon", dir));
     }
     return dir;
   };
@@ -119,6 +129,90 @@ describe("the user unit supervises the daemon, so stop, start and restart go thr
     };
     return { calls, run };
   };
+
+  const restartFixture = () => ({
+    ...systemctl(true, "active"),
+    home: home(true),
+    systemUnit: () => null,
+    daemonPids: (): number[] => [],
+    mainPid: () => null,
+    kill: (pid: number) => { throw new Error(`Unexpected signal to ${pid}`); },
+  });
+
+  test.skipIf(process.platform !== "linux")("an older unit gets its drop-in reloaded before restart, preserving hand edits", () => {
+    const deps = restartFixture();
+    const service = unitPath(deps.home);
+    const original = Buffer.from("[Service]\n# KillMode=process\nExecStart=/opt/cast _daemon\nEnvironment=CUSTOM=yes\n");
+    fs.writeFileSync(service, original);
+    expect(restartUserDaemonUnit(() => true, deps)).toBe(true);
+    expect(fs.readFileSync(service)).toEqual(original);
+    expect(fs.readFileSync(`${service}.d/keep-sessions.conf`, "utf8")).toBe("[Service]\nKillMode=process\n");
+    expect(deps.calls.filter(call => !call.startsWith("is-enabled"))).toEqual(["daemon-reload", "restart codecast.service"]);
+  });
+
+  test.skipIf(process.platform !== "linux")("a second migration leaves the drop-in untouched and skips the reload", () => {
+    const dir = home(true);
+    const service = unitPath(dir);
+    fs.writeFileSync(service, "[Service]\nExecStart=cast _daemon\n");
+    const { run, calls } = systemctl(true, "active");
+    ensureKeepSessionsDropIn(dir, run);
+    const dropIn = `${service}.d/keep-sessions.conf`;
+    fs.utimesSync(dropIn, 1, 1);
+    ensureKeepSessionsDropIn(dir, run);
+    expect(fs.statSync(dropIn).mtimeMs).toBe(1000);
+    expect(calls).toEqual(["daemon-reload"]);
+  });
+
+  test("a missing or already migrated unit needs no drop-in or reload", () => {
+    const { run, calls } = systemctl(true, "active");
+    for (const dir of [home(false), home(true)]) {
+      ensureKeepSessionsDropIn(dir, run);
+      expect(fs.existsSync(`${unitPath(dir)}.d`)).toBe(false);
+    }
+    expect(calls).toEqual([]);
+  });
+
+  test.skipIf(process.platform !== "linux")("each signal spares the current main pid, including after the exit wait", () => {
+    const signals: [number, NodeJS.Signals][] = [];
+    let main = 10;
+    const deps = {
+      ...restartFixture(),
+      daemonPids: () => [11, 12, 13],
+      mainPid: () => main,
+      kill: (pid: number, signal: NodeJS.Signals) => {
+        signals.push([pid, signal]);
+        if (pid === 11) main = 12;
+      },
+    };
+    const wait = (pid: number) => {
+      if (pid === 13) main = 13;
+      return pid === 11;
+    };
+    expect(restartUserDaemonUnit(wait, deps)).toBe(true);
+    expect(signals).toEqual([[11, "SIGTERM"], [13, "SIGTERM"]]);
+  });
+
+  test.skipIf(process.platform !== "linux")("the before-command restart can queue the job while ordinary restarts wait", () => {
+    // Importing the CLI would run its command handler. Check the caller's choice here.
+    const cli = fs.readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+    const beforeCommand = cli.match(/function ensureDaemonRunning\(\)[\s\S]*?\n\}/)?.[0] ?? "";
+    const queuedRestart = /restartUserDaemonUnit\(waitForPidExit,\s*\{\s*noBlock:\s*true\s*\}\)/;
+    expect(beforeCommand).toMatch(queuedRestart);
+    expect(cli.replace(beforeCommand, "")).not.toMatch(queuedRestart);
+
+    const deps = restartFixture();
+    expect(restartUserDaemonUnit(() => true, { ...deps, noBlock: true })).toBe(true);
+    expect(deps.calls.at(-1)).toBe("--no-block restart codecast.service");
+    expect(restartUserDaemonUnit(() => true, deps)).toBe(true);
+    expect(deps.calls.at(-1)).toBe("restart codecast.service");
+  });
+
+  test("a system unit takes precedence even with an enabled user unit", () => {
+    const deps = { ...restartFixture(), systemUnit: () => "codecast-daemon.service" };
+    expect(userUnitRestarts(deps)).toBe(false);
+    expect(restartUserDaemonUnit(() => true, deps)).toBe(false);
+    expect(deps.calls).toEqual([]);
+  });
 
   test.skipIf(process.platform !== "linux")("an enabled or running unit takes the verb", () => {
     for (const [enabled, state] of [[true, "inactive"], [false, "active"], [false, "activating"]] as const) {

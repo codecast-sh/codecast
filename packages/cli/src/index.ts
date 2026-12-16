@@ -156,7 +156,7 @@ import { DAEMON_BUILD_ID } from "./daemonBuildId.js";
 import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
 import { findAgentAncestor, ownDaemonPids, snapshotProcessTable } from "./processTable.js";
-import { autostartDisabledByEnv, findSystemDaemonUnit, isTemplateInstance, retireUserDaemonService, setDaemonWanted, systemdRestartArgs, unitUsesWantedFlag, userDaemonUnit, restartUserDaemonUnit, userUnit, userUnitRestarts } from "./systemdDaemonUnit.js";
+import { autostartDisabledByEnv, ensureKeepSessionsDropIn, findSystemDaemonUnit, isTemplateInstance, retireUserDaemonService, setDaemonWanted, systemdRestartArgs, unitUsesWantedFlag, userDaemonUnit, restartUserDaemonUnit, userUnit, userUnitRestarts } from "./systemdDaemonUnit.js";
 import { expandCommandStdinDashes, readStdinBody, rejectBareDash, stdinText } from "./sendBody.js";
 import { registerDocDraftingCommands } from "./docDraftingCommand.js";
 import { briefKey, docKey, docReadBase, latestDocReadBase, noteDocRevisions, planKey } from "./docReads.js";
@@ -1073,7 +1073,7 @@ function ensureDaemonRunning(): void {
           if (daemonBuildUnchanged(readRunningBuildId(), DAEMON_BUILD_ID)) return;
           if (!ownsDaemonInstallation()) return;
           const pid = getDaemonPid();
-          if (pid && !restartUserDaemonUnit(waitForPidExit)) {
+          if (pid && !restartUserDaemonUnit(waitForPidExit, { noBlock: true })) {
             try { process.kill(pid, "SIGTERM"); } catch { return; }
             try { fs.unlinkSync(PID_FILE); } catch {}
             startDaemonQuiet();
@@ -9659,7 +9659,10 @@ function ensureAutostart(): boolean {
       const home = process.env.HOME;
       if (!home) return false;
       const servicePath = path.join(home, ".config", "systemd", "user", "codecast.service");
-      if (fs.existsSync(servicePath)) return true; // Already set up
+      if (fs.existsSync(servicePath)) {
+        ensureKeepSessionsDropIn(home);
+        return true;
+      }
 
       const systemdUserDir = path.join(home, ".config", "systemd", "user");
       if (!fs.existsSync(systemdUserDir)) {

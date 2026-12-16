@@ -86,6 +86,32 @@ type UserSystemctl = (args: string[]) => { status: number | null; stdout?: { toS
 
 const userSystemctl: UserSystemctl = (args) => spawnSync("systemctl", ["--user", ...args], { encoding: "utf-8", timeout: 60_000 });
 
+/** Give older installs the same stop behavior without replacing their service file. */
+export function ensureKeepSessionsDropIn(home = process.env.HOME, run: UserSystemctl = userSystemctl): void {
+  if (process.platform !== "linux" || !home) return;
+  try {
+    const unit = path.join(home, ".config", "systemd", "user", "codecast.service");
+    const content = fs.readFileSync(unit, "utf8");
+    let inService = false;
+    let killMode: string | undefined;
+    for (const raw of content.split("\n")) {
+      const line = raw.trim();
+      if (line.startsWith("[")) inService = line === "[Service]";
+      const setting = inService && /^KillMode\s*=\s*(.*)$/.exec(line);
+      if (setting) killMode = setting[1];
+    }
+    if (killMode === "process") return;
+
+    const dir = `${unit}.d`;
+    const dropIn = path.join(dir, "keep-sessions.conf");
+    const desired = "[Service]\nKillMode=process\n";
+    if (fs.existsSync(dropIn) && fs.readFileSync(dropIn, "utf8") === desired) return;
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(dropIn, desired);
+    run(["daemon-reload"]);
+  } catch {} // Best effort, including when there is no user unit.
+}
+
 /** This user's codecast.service supervises the daemon: installed under this
  *  HOME, and enabled or running. A daemon stopped or spawned beside it makes
  *  the unit revive its own copy, which then exits "already running" forever. */
@@ -96,14 +122,28 @@ export function userUnitInCharge(home = process.env.HOME, run: UserSystemctl = u
 }
 
 /** Run `action` on the user unit when it is in charge; false leaves the daemon to the caller. */
-export function userUnit(action: "start" | "stop" | "restart", home = process.env.HOME, run: UserSystemctl = userSystemctl): boolean {
-  return userUnitInCharge(home, run) && run([action, "codecast.service"]).status === 0;
+export function userUnit(
+  action: "start" | "stop" | "restart",
+  home = process.env.HOME,
+  run: UserSystemctl = userSystemctl,
+  { noBlock = false } = {},
+): boolean {
+  return userUnitInCharge(home, run) && run([...(noBlock ? ["--no-block"] : []), action, "codecast.service"]).status === 0;
 }
 
+type UserUnitDeps = { home?: string; run?: UserSystemctl; systemUnit?: () => string | null };
+
 /** A system unit comes first: the user unit is never restarted beside it. */
-export function userUnitRestarts(): boolean {
-  return !findSystemDaemonUnit() && userUnitInCharge();
+export function userUnitRestarts({ home, run, systemUnit = findSystemDaemonUnit }: UserUnitDeps = {}): boolean {
+  return !systemUnit() && userUnitInCharge(home, run);
 }
+
+type RestartOptions = UserUnitDeps & {
+  noBlock?: boolean;
+  daemonPids?: () => number[];
+  mainPid?: () => number | null;
+  kill?: (pid: number, signal: NodeJS.Signals) => void;
+};
 
 /**
  * Restart through this user's codecast.service when it is in charge. One
@@ -111,19 +151,28 @@ export function userUnitRestarts(): boolean {
  * unit's cgroup and dies at the stop. A daemon running beside the unit goes
  * first, or the unit's new copy exits "already running".
  */
-export function restartUserDaemonUnit(waitForExit: (pid: number, timeoutMs: number) => boolean): boolean {
-  if (!userUnitRestarts()) return false;
-  const main = userUnitMainPid();
+export function restartUserDaemonUnit(
+  waitForExit: (pid: number, timeoutMs: number) => boolean,
+  options: RestartOptions = {},
+): boolean {
+  if (!userUnitRestarts(options)) return false;
+  const {
+    home, run, noBlock,
+    daemonPids = () => ownDaemonPids(snapshotProcessTable({ timeout: 5_000 })),
+    mainPid = userUnitMainPid,
+    kill = process.kill.bind(process),
+  } = options;
+  ensureKeepSessionsDropIn(home, run);
   try {
-    for (const pid of ownDaemonPids(snapshotProcessTable({ timeout: 5_000 }))) {
-      if (pid === main) continue;
-      try { process.kill(pid, "SIGTERM"); } catch { continue; }
-      if (!waitForExit(pid, DAEMON_STOP_SIGKILL_MS)) {
-        try { process.kill(pid, "SIGKILL"); } catch {}
+    for (const pid of daemonPids()) {
+      if (pid === mainPid()) continue;
+      try { kill(pid, "SIGTERM"); } catch { continue; }
+      if (!waitForExit(pid, DAEMON_STOP_SIGKILL_MS) && pid !== mainPid()) {
+        try { kill(pid, "SIGKILL"); } catch {}
       }
     }
   } catch {}
-  return userUnit("restart");
+  return userUnit("restart", home, run, { noBlock });
 }
 
 /** The main process of this user's codecast.service, when it is running. */
