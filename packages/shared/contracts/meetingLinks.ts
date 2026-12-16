@@ -39,7 +39,7 @@ export const BOT_MAX_RECORDING_S = 4 * 60 * 60;
 
 /** How long one chat message a bot sends may be, on each platform that
  *  gives bots a chat. Webex and GoTo give them none, so a bot there cannot
- *  post its recording notice (convex meetingBots.announce). */
+ *  post its recording notice (convex meetingBotsPresence.announce). */
 export const MEETING_CHAT_LIMIT: Partial<Record<MeetingPlatform, number>> = {
   zoom: 4096,
   google_meet: 500,

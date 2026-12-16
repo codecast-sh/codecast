@@ -743,6 +743,7 @@ import type * as mcpSchema from "../mcpSchema.js";
 import type * as mcpTools from "../mcpTools.js";
 import type * as meetingBots from "../meetingBots.js";
 import type * as meetingBotsHttp from "../meetingBotsHttp.js";
+import type * as meetingBotsPresence from "../meetingBotsPresence.js";
 import type * as meetingBotsSweep from "../meetingBotsSweep.js";
 import type * as meetingCalendar from "../meetingCalendar.js";
 import type * as messageFeed from "../messageFeed.js";
@@ -1793,6 +1794,7 @@ declare const fullApi: ApiFromModules<{
   mcpTools: typeof mcpTools;
   meetingBots: typeof meetingBots;
   meetingBotsHttp: typeof meetingBotsHttp;
+  meetingBotsPresence: typeof meetingBotsPresence;
   meetingBotsSweep: typeof meetingBotsSweep;
   meetingCalendar: typeof meetingCalendar;
   messageFeed: typeof messageFeed;

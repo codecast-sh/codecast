@@ -6,7 +6,8 @@ import { mockInboxStore } from "../../__tests__/mockInboxStore";
 // to tell outside attendees they are recorded. The row says so, and its
 // switch still sends one by hand.
 mockInboxStore(() => ({ setCalendarMeetingChoice: () => {} }));
-const { MeetingRow, choiceAfterToggle } = await import("../MeetingCalendarList");
+const { MeetingRow } = await import("../MeetingCalendarList");
+const { choiceAfterToggle } = await import("../../../store/meetingBotsSlice");
 
 const meeting = (platform: string, choice: "on" | "off" | null = null) => ({
   _id: "m1", event_id: "e1", title: "Sync", starts_at: Date.now() + 3_600_000, ends_at: Date.now() + 7_200_000,

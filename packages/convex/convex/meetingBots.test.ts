@@ -3,83 +3,18 @@
 // events turn the bot's meeting into a call owned by its sender, a teammate
 // Recall matched by email reads it, a retried line is written once, an
 // unsigned request is refused, and the end of the meeting ends the call.
-import { afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { convexTest } from "convex-test";
+import { beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { anyApi } from "convex/server";
-import schema from "./schema";
-import { allModules } from "./testModules.testkit";
-import { RECALL_REALTIME_PATH, RECALL_STATUS_PATH, recallSignature } from "./lib/recall";
+import { RECALL_REALTIME_PATH, RECALL_STATUS_PATH } from "./lib/recall";
+import { BOT, MEET, SECRET, line, post, requestedRow, seed, sentBot, status } from "./meetingBots.testkit";
 import { MEETING_BOTS_PER_TEAM_PER_DAY, MEETING_BOTS_PER_USER_PER_DAY } from "@codecast/shared/contracts/meetingLinks";
 
 setDefaultTimeout(60_000);
 
 const api = anyApi as any;
-const SECRET = "whsec_" + btoa("meeting-bots-test-key-0123456789");
-const BOT = "bot_abc";
-
 beforeAll(() => {
   process.env.RECALL_VERIFICATION_SECRET = SECRET;
 });
-
-const backends: any[] = [];
-afterEach(async () => {
-  backends.splice(0);
-});
-
-async function seed() {
-  const t = convexTest(schema, allModules);
-  backends.push(t);
-  const now = Date.now();
-  const ids = await t.run(async (ctx) => {
-    const team = await ctx.db.insert("teams", { name: "T", created_at: now, invite_code: "x", features: { calls: true } } as any);
-    const other = await ctx.db.insert("teams", { name: "O", created_at: now, invite_code: "y", features: { calls: true } } as any);
-    const ana = await ctx.db.insert("users", { name: "Ana", email: "ana@acme.test", active_team_id: team } as any);
-    const ben = await ctx.db.insert("users", { name: "Ben", email: "ben@acme.test" } as any);
-    const cat = await ctx.db.insert("users", { name: "Cat", email: "cat@other.test" } as any);
-    for (const u of [ana, ben]) await ctx.db.insert("team_memberships", { user_id: u, team_id: team, role: "member", joined_at: now } as any);
-    await ctx.db.insert("team_memberships", { user_id: cat, team_id: other, role: "member", joined_at: now } as any);
-    return { team, ana, ben, cat };
-  });
-  const as = (u: string) => t.withIdentity({ subject: `${u}|test` });
-  return { t, ...ids, as };
-}
-
-let msg = 0;
-async function post(t: any, path: string, payload: unknown, opts: { sign?: boolean } = {}) {
-  const body = JSON.stringify(payload);
-  const id = `msg_${++msg}`;
-  const ts = String(Math.floor(Date.now() / 1000));
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (opts.sign !== false) {
-    headers["webhook-id"] = id;
-    headers["webhook-timestamp"] = ts;
-    headers["webhook-signature"] = `v1,${await recallSignature(SECRET, id, ts, body)}`;
-  }
-  return await t.fetch(path, { method: "POST", headers, body });
-}
-
-const status = (meetId: string, event: string, sub_code: string | null = null) => ({
-  event,
-  data: { data: { code: event.slice(4), sub_code, updated_at: new Date().toISOString() }, bot: { id: BOT, metadata: { meet_id: meetId } } },
-});
-
-const line = (meetId: string, who: { id: number; name: string; email?: string }, words: Array<[string, number]>) => ({
-  event: "transcript.data",
-  data: {
-    data: {
-      words: words.map(([text, at]) => ({ text, start_timestamp: { relative: at }, end_timestamp: { relative: at + 0.3 } })),
-      participant: { id: who.id, name: who.name, is_host: false, platform: "desktop", extra_data: null, email: who.email ?? null },
-    },
-    bot: { id: BOT, metadata: { meet_id: meetId } },
-  },
-});
-
-async function sentBot(t: any, as: any, ana: string) {
-  const row = await as(ana).mutation(api.meetingBots.send, { meeting_url: "https://meet.google.com/abc-defg-hij" });
-  // Recall's create answered: the row knows its bot.
-  await t.mutation((anyApi as any).meetingBots.recordCreate, { id: row._id, bot_id: BOT });
-  return row;
-}
 
 describe("sending a bot", () => {
   test("a link no bot can join is refused before anything is paid for", async () => {
@@ -365,8 +300,6 @@ describe("the meeting's video", () => {
 
 // ── Spend ───────────────────────────────────────────────────────────────────
 
-const MEET = "https://meet.google.com/abc-defg-hij";
-
 /** `n` bots already sent today by `user`, as rows (no create runs). */
 async function sentToday(t: any, team: any, user: any, n: number, extra: Record<string, unknown> = {}) {
   await t.run(async (ctx: any) => {
@@ -457,16 +390,6 @@ async function withRecall<T>(fetchFn: any, run: () => Promise<T>): Promise<T> {
     delete process.env.RECALL_API_KEY;
     delete process.env.CONVEX_SITE_URL;
   }
-}
-
-async function requestedRow(t: any, team: any, user: any, extra: Record<string, unknown> = {}) {
-  return await t.run(async (ctx: any) => {
-    const now = Date.now();
-    return await ctx.db.insert("meeting_bots", {
-      meet_id: "meet-1", user_id: user, team_id: team, meeting_url: MEET, platform: "google_meet",
-      status: "requested", attempts: 0, created_at: now, updated_at: now, ...extra,
-    });
-  });
 }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -720,113 +643,5 @@ describe("a late transcript line", () => {
     const segs = await t.run(async (ctx: any) => await ctx.db.query("transcript_segments").collect());
     expect(segs.length).toBe(0);
     expect((await t.run(async (ctx: any) => await ctx.db.query("transcripts").collect())).length).toBe(1);
-  });
-});
-
-describe("another notetaker in the meeting", () => {
-  const join = (meetId: string, name: string) => ({
-    event: "participant_events.join",
-    data: { data: { participant: { id: 9, name, is_host: false } }, bot: { id: BOT, metadata: { meet_id: meetId } } },
-  });
-  const removals = (t: any) => t.run(async (ctx: any) =>
-    (await ctx.db.system.query("_scheduled_functions").collect()).filter((x: any) => x.name.includes("removeBot")));
-
-  async function calendarBot() {
-    const s = await seed();
-    const id = await requestedRow(s.t, s.team, s.ana, { meet_id: "meet-cal", bot_id: BOT, status: "joining", calendar_event_id: "ev-1" });
-    const read = () => s.t.run(async (ctx: any) => await ctx.db.get(id));
-    return { ...s, id, read };
-  }
-
-  test("a calendar bot that finds another notetaker already in leaves, and its call ends", async () => {
-    const { t, read } = await calendarBot();
-    await post(t, RECALL_STATUS_PATH, status("meet-cal", "bot.in_call_recording"));
-    await post(t, RECALL_REALTIME_PATH, join("meet-cal", "Dana"));
-    expect((await read()).status).toBe("recording");
-    await post(t, RECALL_REALTIME_PATH, join("meet-cal", "Fireflies.ai Notetaker"));
-    const bot = await read();
-    expect(bot.status).toBe("ended");
-    expect(bot.status_words).toContain("Fireflies.ai Notetaker");
-    expect((await removals(t)).length).toBe(1);
-    const call = await t.run(async (ctx: any) => await ctx.db.get(bot.transcript_id));
-    expect(call.status).toBe("ended");
-    // Recall's own end after the leave keeps our reason.
-    await post(t, RECALL_STATUS_PATH, status("meet-cal", "bot.call_ended", "bot_received_leave_call"));
-    expect((await read()).status_words).toContain("another notetaker");
-  });
-
-  test("a notetaker that turns up well after the call began finds codecast taking notes, and the bot stays", async () => {
-    const { t, read } = await calendarBot();
-    await post(t, RECALL_STATUS_PATH, status("meet-cal", "bot.in_call_recording"));
-    const callId = (await read()).transcript_id;
-    await t.run(async (ctx: any) => await ctx.db.patch(callId, { started_at: Date.now() - 20 * 60_000 }));
-    await post(t, RECALL_REALTIME_PATH, join("meet-cal", "Otter.ai"));
-    expect((await read()).status).toBe("recording");
-    expect((await removals(t)).length).toBe(0);
-  });
-
-  test("a bot a person sent by hand stays with another notetaker in, and our own bot's name is no notetaker", async () => {
-    const { t, as, ana } = await seed();
-    const row = await sentBot(t, as, String(ana));
-    await post(t, RECALL_REALTIME_PATH, join(row.meet_id, "Fathom Notetaker"));
-    expect((await as(String(ana)).query(api.meetingBots.listMine, {}))[0].status).toBe("joining");
-    const cal = await calendarBot();
-    await post(cal.t, RECALL_REALTIME_PATH, join("meet-cal", "Codecast Notetaker"));
-    expect((await cal.read()).status).toBe("joining");
-  });
-});
-
-describe("telling the meeting it is recorded", () => {
-  const announces = (t: any) => t.run(async (ctx: any) =>
-    (await ctx.db.system.query("_scheduled_functions").collect()).filter((x: any) => x.name.includes("announce")));
-
-  async function withChat<T>(status: number, fn: (sent: any[]) => Promise<T>): Promise<any[]> {
-    const sent: any[] = [];
-    const realFetch = globalThis.fetch;
-    process.env.RECALL_API_KEY = "test-key";
-    globalThis.fetch = (async (url: string, init: any) => {
-      sent.push({ url: String(url), body: JSON.parse(init.body) });
-      return new Response("{}", { status });
-    }) as any;
-    try {
-      await fn(sent);
-    } finally {
-      globalThis.fetch = realFetch;
-      delete process.env.RECALL_API_KEY;
-    }
-    return sent;
-  }
-
-  test("the bot says once, on its first in-call status, that it records the meeting and for whom", async () => {
-    const { t, as, ana } = await seed();
-    const row = await sentBot(t, as, String(ana));
-    await post(t, RECALL_STATUS_PATH, status(row.meet_id, "bot.in_waiting_room"));
-    expect((await announces(t)).length).toBe(0);
-    await post(t, RECALL_STATUS_PATH, status(row.meet_id, "bot.in_call_not_recording"));
-    await post(t, RECALL_STATUS_PATH, status(row.meet_id, "bot.in_call_recording"));
-    await post(t, RECALL_STATUS_PATH, status(row.meet_id, "bot.in_call_recording"));
-    expect((await announces(t)).length).toBe(1);
-    const id = (await as(String(ana)).query(api.meetingBots.listMine, {}))[0]._id;
-    const sent = await withChat(200, () => t.action((anyApi as any).meetingBots.announce, { id }));
-    expect(sent).toEqual([{
-      url: `https://us-west-2.recall.ai/api/v1/bot/${BOT}/send_chat_message/`,
-      body: { to: "everyone", message: "Codecast Notetaker is recording and transcribing this meeting for Ana. It leaves if removed." },
-    }]);
-    // The notice coming back through the meeting's chat is the bot's own line.
-    await post(t, RECALL_REALTIME_PATH, { event: "participant_events.chat_message", data: { data: { participant: { id: 2, name: "Codecast Notetaker" }, data: { text: sent[0].body.message, to: "everyone" } }, bot: { id: BOT, metadata: { meet_id: row.meet_id } } } });
-    expect((await t.run(async (ctx: any) => await ctx.db.query("call_chat_messages").collect())).length).toBe(0);
-  });
-
-  test("a failed notice is asked again a few times; a platform with no bot chat sends nothing", async () => {
-    const { t, as, ana, team } = await seed();
-    await sentBot(t, as, String(ana));
-    const id = (await as(String(ana)).query(api.meetingBots.listMine, {}))[0]._id;
-    await withChat(500, () => t.action((anyApi as any).meetingBots.announce, { id }));
-    expect((await announces(t)).map((f: any) => f.args[0].attempt)).toEqual([1]);
-    await withChat(500, () => t.action((anyApi as any).meetingBots.announce, { id, attempt: 2 }));
-    expect((await announces(t)).length).toBe(1);
-    const webex = await requestedRow(t, team, ana, { meet_id: "meet-webex", bot_id: "bot_webex", status: "joining", platform: "webex", meeting_url: "https://acme.webex.com/meet/ana" });
-    const sent = await withChat(200, () => t.action((anyApi as any).meetingBots.announce, { id: webex }));
-    expect(sent).toEqual([]);
   });
 });

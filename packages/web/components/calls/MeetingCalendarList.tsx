@@ -7,7 +7,7 @@ import { useConnectGesture } from "../../lib/integrations";
 import { useInboxStore } from "../../store/inboxStore";
 import { useCalendarMeetings, useMeetingBotSettings } from "../../hooks/useCalendarMeetings";
 import { useMeetingBots } from "../../hooks/useMeetingBots";
-import { calendarMeetingWanted, joinAllCovers, MEETING_BOT_FINAL, type CalendarMeeting, type MeetingBot } from "../../store/meetingBotsSlice";
+import { calendarMeetingWanted, choiceAfterToggle, joinAllCovers, MEETING_BOT_FINAL, type CalendarMeeting, type MeetingBot } from "../../store/meetingBotsSlice";
 
 // The viewer's upcoming meetings from their Google Calendar, each with a
 // switch: on, a bot joins it (scheduled a day ahead, convex
@@ -44,13 +44,6 @@ function whenOf(at: number, now = Date.now()): string {
   if (days === 0) return `Today ${time}`;
   if (days === 1) return `Tomorrow ${time}`;
   return `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
-}
-
-/** The switch a press leaves on a meeting: back to following join-all when
- *  the press lands on what join-all says for this meeting. */
-export function choiceAfterToggle(on: boolean, meeting: Pick<CalendarMeeting, "platform">, joinAll: boolean): "on" | "off" | null {
-  const byJoinAll = calendarMeetingWanted({ choice: null, platform: meeting.platform }, joinAll);
-  return on === byJoinAll ? null : on ? "on" : "off";
 }
 
 export function MeetingRow({ meeting, joinAll, bot }: { meeting: CalendarMeeting; joinAll: boolean; bot: MeetingBot | null }) {
