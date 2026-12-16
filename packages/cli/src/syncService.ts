@@ -1,6 +1,5 @@
 import { ConvexHttpClient, ConvexClient } from "convex/browser";
 import { redactClaudeProfileDirs } from "./claudeConfigDirs.js";
-import { WriteBudgetBackoff, isWriteBudgetRefusal } from "./writeBudgetBackoff.js";
 import type { PermissionSource } from "./permissionHandler.js";
 import type { PermissionRuleRequest } from "@codecast/shared/contracts/permissionRules";
 // The rule engine is 25 KB the command tree never runs; the two calls that
@@ -19,6 +18,8 @@ import { deviceId } from "./remote/device.js";
 import { hashPath } from "./hash.js";
 import { isManagedExcludedPath, POLICY_EXCLUDED_SESSION } from "./config/managedPolicy.js";
 import { currentTranscriptDeadline } from "./workers/ingestDeadline.js";
+import { AuthExpiredError, WriteBudgetBackoff, isAuthError, isWriteBudgetRefusal, tokenGatedFetch, type TokenRejectionHooks } from "./syncRefusals.js";
+export { AuthExpiredError, isAuthError, type TokenRejectionHooks };
 import type { OpenTaskReport, AgentStatus, LoopState, ReplyStreamPushResult, SessionBrowserReport, TriggerFiringSource, TriggerPrecheckResult } from "@codecast/shared/contracts";
 import { argumentValidationProblem, withoutDeliveryId } from "@codecast/shared/contracts";
 import type { DeliveryEchoLedger } from "./deliveryEchoLedger.js";
@@ -145,13 +146,6 @@ export async function withTimeout<T>(promise: Promise<T>, ms: number, label: str
   }
 }
 
-export class AuthExpiredError extends Error {
-  constructor(message: string = "Authentication token expired") {
-    super(message);
-    this.name = "AuthExpiredError";
-  }
-}
-
 function truncate(str: string, maxLen: number): string {
   if (str.length <= maxLen) return str;
   return str.slice(0, maxLen) + `\n... [truncated ${str.length - maxLen} chars]`;
@@ -185,33 +179,6 @@ export function chunkMessagesBySize<T>(
   }
   if (current.length > 0) batches.push(current);
   return batches;
-}
-
-function isAuthError(error: any): boolean {
-  const message = (error?.message || String(error)).toLowerCase();
-
-  // Skip transient server errors - these are NOT auth errors
-  if (
-    message.includes("server error") ||
-    message.includes("request id:") ||
-    message.includes("optimisticconcurrencycontrolfailure") ||
-    message.includes("rate limit") ||
-    message.includes("timeout") ||
-    message.includes("network") ||
-    message.includes("econnrefused") ||
-    message.includes("econnreset")
-  ) {
-    return false;
-  }
-
-  // Only match definitive auth errors, not generic "unauthorized"
-  return (
-    message.includes("invalid token") ||
-    message.includes("token expired") ||
-    message.includes("token not found") ||
-    message.includes("authentication failed") ||
-    (message.includes("auth") && message.includes("expired"))
-  );
 }
 
 export type AgentType = "claude_code" | "codex" | "cursor" | "gemini" | "opencode" | "pi" | "grok" | "muse" | "antigravity";
@@ -421,7 +388,7 @@ export class SyncService {
   private apiToken?: string;
   private lastRequestTime = 0;
   private throttleQueue: Promise<void> = Promise.resolve();
-  // Bulk sync pauses after the deployment refuses a write for its write budget (writeBudgetBackoff.ts).
+  // Bulk sync pauses after the deployment refuses a write for its write budget (syncRefusals.ts).
   private writeBudget = new WriteBudgetBackoff();
   // Per-network-leg deadline for image uploads. A field (not the bare constant)
   // only so tests can shorten it; production always uses UPLOAD_IMAGE_TIMEOUT_MS.
@@ -465,11 +432,17 @@ export class SyncService {
 
   constructor(config: SyncConfig) {
     this.client = new ConvexHttpClient(config.convexUrl, {
-      fetch: fetchWithIngestDeadline,
+      fetch: tokenGatedFetch(fetchWithIngestDeadline, () => this.tokenRejection),
     });
     this.convexUrl = config.convexUrl;
     this.userId = config.userId;
     this.apiToken = config.authToken;
+  }
+
+  private tokenRejection: TokenRejectionHooks | null = null;
+
+  setTokenRejectionHooks(hooks: TokenRejectionHooks | null): void {
+    this.tokenRejection = hooks;
   }
 
   // Every daemon mutation must bypass ConvexHttpClient's built-in mutation

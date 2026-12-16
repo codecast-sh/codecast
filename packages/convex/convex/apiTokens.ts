@@ -9,14 +9,77 @@
 // `api.apiTokens.*` and `internal.apiTokens.*` from them, and ~50 files import
 // `hashToken` / `verifyApiToken` from here, so they must not move.
 import { mutation, query, internalMutation, internalQuery } from "./functions";
-import { makeApiTokenFunctions, type ApiTokenDefinitionParams } from "@platform/auth/convex";
+import {
+  makeApiTokenFunctions,
+  type ApiTokenDefinitionParams,
+  findTokenDoc,
+  splitPresentedToken,
+  verifyApiToken as verifyPlatformApiToken,
+} from "@platform/auth/convex";
 import type { RegisteredMutation, RegisteredQuery } from "convex/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 
 const CONVEX_URL = process.env.CONVEX_CLOUD_ORIGIN || process.env.CONVEX_CLOUD_URL || process.env.VITE_CONVEX_URL || "";
 
-export { hashToken, verifyApiToken } from "@platform/auth/convex";
+export { hashToken } from "@platform/auth/convex";
+
+/**
+ * Why a presented token was refused. The platform verifier answers only
+ * null, and a daemon whose token stopped working once ran at ~10k refused
+ * calls an hour with nothing in the logs saying whose it was or why.
+ */
+export type ApiTokenRejection = "not_found" | "expired" | "setup" | "device_mismatch";
+
+/** The same rules, in the same order, as the platform `verifyApiToken`. Pure; exported for tests. */
+export function classifyApiTokenRejection(
+  tokenDoc: { expires_at?: number; name?: string; device_id?: string } | null,
+  presentedDeviceId: string | undefined,
+  now: number,
+): ApiTokenRejection | null {
+  if (!tokenDoc) return "not_found";
+  if (tokenDoc.expires_at && tokenDoc.expires_at < now) return "expired";
+  if (tokenDoc.name?.startsWith("setup-")) return "setup";
+  if (tokenDoc.device_id && tokenDoc.device_id !== presentedDeviceId) return "device_mismatch";
+  return null;
+}
+
+/**
+ * Authenticate an api token. Every Convex function that takes `api_token`
+ * reaches this one export, so a refusal is recorded here, once, as a single
+ * log line naming the reason, the device the caller presented, and the token
+ * row's owner and device when the row exists. Never the secret or its hash.
+ * The success path costs nothing extra; a refusal costs one more index read.
+ */
+export async function verifyApiToken(
+  ctx: any,
+  token: string,
+  updateLastUsed: boolean = false,
+): Promise<{ userId: Id<"users">; tokenId: Id<"api_tokens"> } | null> {
+  const auth = await verifyPlatformApiToken(ctx, token, updateLastUsed);
+  if (!auth) await recordApiTokenRejection(ctx, token);
+  return auth as { userId: Id<"users">; tokenId: Id<"api_tokens"> } | null;
+}
+
+async function recordApiTokenRejection(ctx: any, token: string): Promise<void> {
+  try {
+    const presentedDevice = splitPresentedToken(token).deviceId;
+    const tokenDoc = await findTokenDoc(ctx, token);
+    const reason = classifyApiTokenRejection(tokenDoc, presentedDevice, Date.now()) ?? "unknown";
+    console.warn(
+      `[auth] api token rejected ${JSON.stringify({
+        reason,
+        presented_device_id: presentedDevice ?? null,
+        token_device_id: tokenDoc?.device_id ?? null,
+        user_id: tokenDoc?.user_id ?? null,
+        token_id: tokenDoc?._id ?? null,
+        token_name: tokenDoc?.name ?? null,
+      })}`,
+    );
+  } catch {
+    // Diagnostics never change the answer: the caller still gets null.
+  }
+}
 
 // NOTE: a public `createTokenForUser({ user_id, name })` mutation used to live
 // here. It authenticated nobody and minted a working plaintext token for any

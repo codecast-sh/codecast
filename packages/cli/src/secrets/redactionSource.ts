@@ -44,6 +44,8 @@ export type VaultRedactionDeps = {
   endpoint: () => { siteUrl: string; apiToken: string } | null;
   log?: (line: string) => void;
   fetch?: typeof fetch;
+  /** While true, no poll reaches the server and the held values stay (the daemon's rejected token). */
+  paused?: () => boolean;
 };
 
 export type VaultRedactionSource = {
@@ -96,6 +98,7 @@ export function vaultRedactionSource(deps: VaultRedactionDeps): VaultRedactionSo
   };
 
   const poll = async (): Promise<boolean> => {
+    if (deps.paused?.()) return false;
     const ep = deps.endpoint();
     if (!ep) return clear("not signed in");
     // Another account's version string says nothing about this one's values.
