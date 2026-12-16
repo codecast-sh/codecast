@@ -37,7 +37,8 @@ const msg = (i: number, timestamp: number) => ({ _id: `m-${i}`, conversation_id:
 
 // The server's message table, in timestamp order.
 const server: ReturnType<typeof msg>[] = [];
-for (let i = 0; i < 50; i++) server.push(msg(i, 1_000_000 + i * 5000));
+const CACHED = 200;
+for (let i = 0; i < CACHED; i++) server.push(msg(i, 1_000_000 + i * 5000));
 
 // listMessagesTail as the server answers it: every row after the anchor, up to 500.
 const TAIL_LIMIT = 500;
@@ -137,8 +138,11 @@ test("one message arriving in an open conversation ships a handful of rows, not 
   // An agent at work: a message every few seconds.
   for (let i = 1; i <= STREAMED; i++) await stream(5000);
   // Every streamed row reached the page.
-  expect(rows).toBe(50 + STREAMED);
+  expect(rows).toBe(CACHED + STREAMED);
   const perMessage = pushedRows.filter((n) => n > 0);
+  // Measured, not vacuous: every message was pushed (a module mock from another
+  // file winning would leave this empty and the bound below meaningless).
+  expect(perMessage.length).toBeGreaterThanOrEqual(STREAMED);
   const worst = Math.max(...perMessage);
   const total = perMessage.reduce((a, b) => a + b, 0);
   console.log(`[tail] ${perMessage.length} pushes for ${STREAMED} new messages; rows shipped: worst ${worst}, total ${total} (${(total / STREAMED).toFixed(1)} per message)`);
@@ -165,6 +169,7 @@ test("a burst of messages keeps every row the server may still patch in the tail
   const held = useInboxStore.getState().messages[CONV].find((m: any) => m._id === target._id);
   expect(held?.content).toBe("patched in place");
   // The cost still tracks the last two minutes of activity, not the visit.
+  expect(pushedRows.length).toBeGreaterThan(0);
   const worst = Math.max(...pushedRows);
   console.log(`[tail burst] worst push ${worst} rows at one message a second`);
   expect(worst).toBeLessThanOrEqual(121 + 20);

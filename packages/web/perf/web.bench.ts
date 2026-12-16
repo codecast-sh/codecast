@@ -30,6 +30,9 @@ const WORKLOAD: Record<string, string> = {
   "switch conversation (warm)": "switch",
   // One message arriving in an open conversation of 200, until it is drawn.
   "a message arrives in an open conversation": "append",
+  // 60 messages written into an open conversation of 200, each pushed as the
+  // live tail's whole answer (conversations.listMessagesTail).
+  "the live tail of an open conversation": "tail-push",
   // The inbox's session list mounting over 5,000 cached sessions.
   "load an inbox of 5000 sessions": "inbox-load",
   // One drawn session's heartbeat through the liveness overlay.
@@ -73,6 +76,7 @@ export default bench({
   cases: {
     "switch conversation (warm)": harnessCase(),
     "a message arrives in an open conversation": harnessCase(),
+    "the live tail of an open conversation": harnessCase(["tailPushRowsMax"]),
     "load an inbox of 5000 sessions": harnessCase(["cards"]),
     "heartbeat in an inbox of 5000 sessions": harnessCase(),
     "open a long diff": harnessCase(["diffLines"]),
