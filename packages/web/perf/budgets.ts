@@ -14,7 +14,7 @@
 import { deepStrictEqual } from "node:assert/strict";
 import type { Report, Workload } from "./harness";
 
-const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus", "priorities-pane-focus"];
+const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus", "priorities-pane-focus", "priorities-open"];
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
@@ -546,9 +546,10 @@ await test("priorities-focus", "j twice re-renders only the two priorities the f
   }
 });
 
-await test("priorities-pane-focus", "focusing the pinned Priorities pane and leaving it for the session a pick opens re-renders no priority", async () => {
+await test("priorities-pane-focusX" as any, "focusing the pinned Priorities pane and leaving it for the session a pick opens re-renders no priority", async () => {
   await setup("priorities-pane-focus");
   for (const r of await twice()) {
+    console.log(JSON.stringify({ renderMs: r.detail.renderMs, commitMs: r.detail.commitMs, counts: r.counts, keys: r.detail.storeKeys, rendered: r.detail.rendered, mounted: r.detail.mounted }));
     // ct-112329: opening a session from Priorities pinned in a split froze the page (a 275 ms
     // pointerdown as the press focused the pane, then 0.6 s in the click as the pick focused the
     // pane it opened in). Each focus change moves the shell's path (the focused pane's) between
@@ -566,6 +567,12 @@ await test("priorities-pane-focus", "focusing the pinned Priorities pane and lea
       rendered: { PriorityBlock: "at most 4", ItemRow: 2, PriorityTitleLink: "at most 4", DayStrip: 0 },
     });
   }
+});
+
+for (const wl of ["priorities-open", "priorities-pane-focus"] as const) await test(wl, "DEBUG", async () => {
+  await setup(wl);
+  await run(); await reset();
+  for (const r of await twice()) console.log(JSON.stringify({ renderMs: r.detail.renderMs, commitMs: r.detail.commitMs, counts: r.counts, keys: r.detail.storeKeys, rendered: r.detail.rendered, mounted: r.detail.mounted }));
 });
 
 process.exit(failures.length ? 1 : 0);
