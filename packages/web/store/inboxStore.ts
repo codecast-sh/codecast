@@ -338,7 +338,7 @@ import { keepsArrangementToItself, withoutSharedArrangement } from "./agentTabAr
 import { healTabPaths, isNonTabRoute, shellTabPath } from "../lib/tabRoutes";
 import { tabSafePath, tabSafeTitle } from "../lib/tabSafePath";
 import {
-  countLeaves, followSessionPane, openInFocusedSessionPane, rekeyTabSession, returnStubPanes,
+  countLeaves, focusStageLeaf, followSessionPane, openInFocusedSessionPane, rekeyTabSession, returnStubPanes,
   findLeaf as findStageLeaf,
   insertLeaf as insertStageLeaf,
   seedLeafId as stageSeedLeafId,
@@ -2466,15 +2466,6 @@ function withTabPath(tab: AppTab, raw: string): AppTab {
   // render it as a bare session pane, which cannot load a row the store lacks
   // (a teammate's session from a deep link). The inbox spelling loads it.
   return { ...tab, path: conversationTabPath(path) };
-}
-
-/** Move a split tab's focus to `leafId`, remembering the pane it left so a
- *  close can hand focus back to it (stageCloseLeaf). */
-function focusStageLeaf(tab: AppTab, leafId: string): Pick<AppTab, "focusedLeafId" | "focusTrail"> {
-  const from = tab.focusedLeafId;
-  if (!from || from === leafId) return { focusedLeafId: leafId, focusTrail: tab.focusTrail };
-  const rest = (tab.focusTrail ?? []).filter((id) => id !== from && id !== leafId);
-  return { focusedLeafId: leafId, focusTrail: [from, ...rest].slice(0, MAX_STAGE_LEAVES * 2) };
 }
 
 /** A patch applied to a tab, the one way: a path write flows into the focused

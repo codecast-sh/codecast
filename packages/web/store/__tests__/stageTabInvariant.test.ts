@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore, type AppTab } from "../inboxStore";
-import { leavesOf, findLeaf } from "../stageSplit";
+import { leavesOf, findLeaf, followSessionPane } from "../stageSplit";
 import { healTabPaths } from "../../lib/tabRoutes";
 import { declareViewNav } from "../viewNav";
 
@@ -92,6 +92,78 @@ describe("stageCloseLeaf", () => {
     expect(leavesOf(t.layout!).length).toBe(2);
     expect(t.focusedLeafId).toBe(conv);
     expect(t.path).toBe("/conversation/jx7abc00nvbf8jnk1234567890abcdef");
+  });
+
+  it("focus A, B, C: closing C returns to B, then closing B returns to A", () => {
+    useInboxStore.setState({ tabs: [tab({ path: "/priorities" })], activeTabId: "t1" } as any);
+    const b = state().stageInsertLeaf("root", "right", "/docs")!;
+    const c = state().stageInsertLeaf({ leafId: b }, "right", "/files")!;
+    state().stageCloseLeaf(c);
+    expect(activeTab().focusedLeafId).toBe(b);
+    expect(activeTab().path).toBe("/docs");
+    state().stageCloseLeaf(b);
+    expect(activeTab().layout).toBeUndefined();
+    expect(activeTab().path).toBe("/priorities");
+  });
+
+  it("four panes: focus walks back two steps, skipping the first pane in the tree", () => {
+    const b = state().stageInsertLeaf("root", "right", "/docs")!;
+    const c = state().stageInsertLeaf({ leafId: b }, "right", "/plans")!;
+    const d = state().stageInsertLeaf({ leafId: c }, "bottom", "/files")!;
+    state().stageCloseLeaf(d);
+    expect(activeTab().focusedLeafId).toBe(c);
+    state().stageCloseLeaf(c);
+    expect(activeTab().focusedLeafId).toBe(b);
+    expect(activeTab().path).toBe("/docs");
+  });
+
+  it("closing a pane you are not on leaves focus and the address where they are", () => {
+    useInboxStore.setState({ tabs: [tab({ path: "/priorities" })], activeTabId: "t1" } as any);
+    const b = state().stageInsertLeaf("root", "right", "/docs")!;
+    const c = state().stageInsertLeaf({ leafId: b }, "right", "/files")!;
+    const d = state().stageInsertLeaf({ leafId: c }, "bottom", "/plans")!;
+    state().stageCloseLeaf(b);
+    expect(activeTab().focusedLeafId).toBe(d);
+    expect(activeTab().path).toBe("/plans");
+    // B is gone, so closing D goes back past it to C.
+    state().stageCloseLeaf(d);
+    expect(activeTab().focusedLeafId).toBe(c);
+    expect(activeTab().path).toBe("/files");
+  });
+
+  it("with no remembered pane on the stage, focus falls to the first pane", () => {
+    const b = state().stageInsertLeaf("root", "right", "/docs")!;
+    const c = state().stageInsertLeaf({ leafId: b }, "right", "/files")!;
+    // A tab restored from before focus was remembered has no trail.
+    useInboxStore.setState({ tabs: state().tabs.map((t) => ({ ...t, focusTrail: undefined })) } as any);
+    state().stageCloseLeaf(c);
+    const first = leavesOf(activeTab().layout!)[0];
+    expect(activeTab().focusedLeafId).toBe(first.id);
+    expect(activeTab().path).toBe("/tasks");
+  });
+
+  it("when every remembered pane has closed, focus falls to the first pane", () => {
+    const b = state().stageInsertLeaf("root", "right", "/docs")!;
+    const c = state().stageInsertLeaf({ leafId: b }, "right", "/files")!;
+    // Trail names panes no longer on the stage (closed elsewhere, a layout swap).
+    useInboxStore.setState({ tabs: state().tabs.map((t) => ({ ...t, focusTrail: ["gone1", "gone2"] })) } as any);
+    state().stageCloseLeaf(c);
+    const first = leavesOf(activeTab().layout!)[0];
+    expect(activeTab().focusedLeafId).toBe(first.id);
+    expect(activeTab().path).toBe("/tasks");
+    expect(activeTab().focusTrail).toEqual([]);
+  });
+
+  it("a session picked from the inbox pane remembers the session pane it left", () => {
+    const A = "jx7aaaa0nvbf8jnk1234567890abcdef";
+    const Z = "jx7zzzz0nvbf8jnk1234567890abcdef";
+    const inbox = state().stageInsertLeaf("root", "right", `/inbox?s=${A}`)!;
+    const conv = state().stageInsertLeaf({ leafId: inbox }, "right", "/conversation/jx7bbbb0nvbf8jnk1234567890abcdef")!;
+    // The inbox pane takes the newly picked session and the focus with it.
+    useInboxStore.setState({ tabs: followSessionPane(state().tabs, "t1", Z, true) } as any);
+    expect(activeTab().focusedLeafId).toBe(inbox);
+    state().stageCloseLeaf(inbox);
+    expect(activeTab().focusedLeafId).toBe(conv);
   });
 
   it("a tab collapsing onto a conversation leaf lands on the /inbox?s= spelling, never the redirect route", () => {
