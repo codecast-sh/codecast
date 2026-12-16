@@ -81,5 +81,12 @@ export function whileLaidOut(work: () => void): void {
   } finally {
     depth--;
   }
-  if (depth === 0 && queue.length) drain();
+  if (depth > 0) return;
+  if (queue.length) drain();
+  else {
+    // Nothing to read yet, but what it wrote may still ask from a microtask
+    // (a MutationObserver callback): that runs before this clears.
+    justDrained = true;
+    queueMicrotask(() => { justDrained = false; });
+  }
 }

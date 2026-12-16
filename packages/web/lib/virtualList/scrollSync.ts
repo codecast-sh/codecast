@@ -73,8 +73,21 @@ export function createScrollSync(deps: ScrollSyncDeps) {
   let report: ((offset: number) => void) | null = null;
   let commitQueued = false;
   let commitsThisFrame = 0;
+  // A row's ResizeObserver is delivering: the frame's layout is done.
+  let resizing = false;
 
   return {
+    /**
+     * Call from the virtualizer's measureElement when it is handed an
+     * observer entry: the measurements that follow come from a resize
+     * callback, after the frame's layout.
+     */
+    resized() {
+      if (resizing) return;
+      resizing = true;
+      queueMicrotask(() => { resizing = false; });
+    },
+
     /** The virtualizer's observeElementOffset option. */
     observeElementOffset(instance: AnyVirtualizer, cb: OffsetCallback) {
       const mine = (offset: number) => cb(offset, instance.isScrolling);
@@ -133,13 +146,17 @@ export function createScrollSync(deps: ScrollSyncDeps) {
       // commits a frame, then the batched path takes the rest.
       if (commitsThisFrame >= 2) return;
       commitQueued = true;
+      // A measurement from a row's resize callback commits after the frame's
+      // layout, so what its rows queue to read runs right after it, before
+      // paint (lib/afterLayout). One from a row's measure ref, inside React's
+      // commit, comes before layout: its rows wait for the layout like any.
+      const laidOut = resizing;
       queueMicrotask(() => {
         commitQueued = false;
         if (!wanted()) return;
         if (commitsThisFrame++ === 0 && typeof requestAnimationFrame === "function") requestAnimationFrame(() => { commitsThisFrame = 0; });
-        // This commit follows a resize callback, after the frame's layout:
-        // what its rows queue to read then runs right after it (lib/afterLayout).
-        whileLaidOut(() => flushSync(deps.commit));
+        if (laidOut) whileLaidOut(() => flushSync(deps.commit));
+        else flushSync(deps.commit);
         measureMounted(instance);
       });
     },
