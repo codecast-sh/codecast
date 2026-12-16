@@ -20,6 +20,9 @@ crons.interval("sign-in autofill", { minutes: 10 }, (internal as any).signinAuto
 // Meeting bots from connected calendars: read each a week ahead, schedule
 // the bots people switched on (meetingCalendar.ts).
 crons.interval("meeting bot calendars", { minutes: 10 }, (internal as any).meetingCalendar.syncAll, {});
+// Meeting bots whose Recall webhooks were missed: read them back from Recall
+// and end the calls they left open (meetingBots.sweep).
+crons.interval("meeting bot recovery", { minutes: 10 }, (internal as any).meetingBots.sweep, {});
 
 // Rows that coalesce a burst of Kaneo deliveries, past their few-second window (kaneoWebhooks.ts).
 crons.interval("prune kaneo delivery rows", { minutes: 5 }, (internal as any).kaneoWebhooks.pruneDeliveries, {});

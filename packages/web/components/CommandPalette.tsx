@@ -14,7 +14,7 @@ import { DocTypeMark } from "./docs/DocTypeMark";
 import { useAnyWorkspaceFeature, useTeamFeature, useCallsAvailable, useWorkspaceFeature, workspaceHasFeatureNow } from "../lib/teamFeatures";
 import { meetingLinkIn } from "@codecast/shared/contracts/meetingLinks";
 import { DEFAULT_TASK_LEAD } from "@codecast/shared/tasks";
-import { sendBotToMeeting } from "../lib/meetingBots";
+import { meetingBotReviewHref } from "../lib/meetingBots";
 import type { TeamFeatureKey } from "@codecast/shared/contracts";
 import { pagePath, palettePages, queryNamesPage } from "../lib/navPages";
 import { useState, useCallback, useMemo, useRef, memo, startTransition, Suspense } from "react";
@@ -3197,7 +3197,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
             <CommandPrimitive.Item
               data-palette-action="meeting_bot"
               value="__compose__ send a bot to this meeting"
-              onSelect={() => { closePalette(); sendBotToMeeting(meetingLink.url); navigate("/calls"); }}
+              onSelect={() => { closePalette(); navigate(meetingBotReviewHref(meetingLink.url)); }}
               className={itemClass}
             >
               <Bot className="w-4 h-4 flex-shrink-0 text-sol-violet" />

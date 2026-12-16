@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
+  createFailureUsesUpKey,
+  createKeyFor,
+  createMayHaveMadeBot,
+  latestRecallEvent,
   lineFromTranscriptData,
+  recallCallEndedAt,
   parseMeetingUrl,
   recallBotBody,
   recallSignature,
@@ -140,5 +145,45 @@ describe("meetingOfEvent", () => {
     expect(meetingOfEvent({ ...base, ...link, status: "cancelled" })).toBeNull();
     expect(meetingOfEvent({ ...base, ...link, attendees: [{ self: true, responseStatus: "declined" }] })).toBeNull();
     expect(meetingOfEvent({ ...base, location: "Room 4" })).toBeNull();
+  });
+});
+
+describe("creating a bot once", () => {
+  test("the key is the meet_id, then gets a generation once a 500 used it up", () => {
+    expect(createKeyFor("m1", 0)).toBe("m1");
+    expect(createKeyFor("m1", 2)).toBe("m1:2");
+  });
+
+  test("only a failure that may have made a bot is looked for", () => {
+    for (const s of [0, 409, 500, 502, 503, 504]) expect(createMayHaveMadeBot(s)).toBe(true);
+    for (const s of [400, 401, 429, 507]) expect(createMayHaveMadeBot(s)).toBe(false);
+  });
+
+  test("Recall keeps a 500 as the key's answer, not a gateway error, a 507 or a rate limit", () => {
+    expect(createFailureUsesUpKey(500)).toBe(true);
+    for (const s of [0, 409, 429, 502, 503, 504, 507]) expect(createFailureUsesUpKey(s)).toBe(false);
+  });
+});
+
+describe("reading a bot back", () => {
+  const at = (iso: string) => Date.parse(iso);
+  const bot = {
+    id: "b",
+    status_changes: [
+      { code: "joining_call", sub_code: null, created_at: "2026-11-14T10:00:00Z" },
+      { code: "in_call_recording", sub_code: null, created_at: "2026-11-14T10:01:00Z" },
+      { code: "call_ended", sub_code: "call_ended_by_host", created_at: "2026-11-14T11:00:00Z" },
+      { code: "done", sub_code: null, created_at: "2026-11-14T11:02:00Z" },
+    ],
+  };
+
+  test("the latest change is the event, with the reason the call ended", () => {
+    expect(latestRecallEvent(bot)).toEqual({ event: "bot.done", sub_code: "call_ended_by_host", at: at("2026-11-14T11:02:00Z") });
+    expect(latestRecallEvent({ id: "b", status_changes: [] })).toBeNull();
+  });
+
+  test("the call ended when Recall says it did, not when media was ready", () => {
+    expect(recallCallEndedAt(bot)).toBe(at("2026-11-14T11:00:00Z"));
+    expect(recallCallEndedAt({ id: "b", status_changes: bot.status_changes.slice(0, 2) })).toBe(at("2026-11-14T10:01:00Z"));
   });
 });

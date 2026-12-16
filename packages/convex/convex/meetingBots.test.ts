@@ -9,6 +9,7 @@ import { anyApi } from "convex/server";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { RECALL_REALTIME_PATH, RECALL_STATUS_PATH, recallSignature } from "./lib/recall";
+import { MEETING_BOTS_PER_TEAM_PER_DAY, MEETING_BOTS_PER_USER_PER_DAY } from "@codecast/shared/contracts/meetingLinks";
 
 setDefaultTimeout(60_000);
 
@@ -357,5 +358,254 @@ describe("the meeting's video", () => {
     expect(botRow.video_status).toBe("saving");
     expect(botRow.video_attempts).toBe(1);
     expect(svc.parts).toEqual([]);
+  });
+});
+
+// ── Spend ───────────────────────────────────────────────────────────────────
+
+const MEET = "https://meet.google.com/abc-defg-hij";
+
+/** `n` bots already sent today by `user`, as rows (no create runs). */
+async function sentToday(t: any, team: any, user: any, n: number, extra: Record<string, unknown> = {}) {
+  await t.run(async (ctx: any) => {
+    const now = Date.now();
+    for (let i = 0; i < n; i++) {
+      await ctx.db.insert("meeting_bots", {
+        meet_id: `old-${String(user)}-${i}-${Math.random()}`, user_id: user, team_id: team,
+        meeting_url: `https://meet.google.com/old-${i}`, platform: "google_meet", status: "ended",
+        attempts: 0, created_at: now - 60_000, updated_at: now - 60_000, ...extra,
+      });
+    }
+  });
+}
+
+describe("what a bot may cost", () => {
+  test("a person past the day's bots is refused, and a bot that failed does not count", async () => {
+    const { t, as, ana, team } = await seed();
+    await sentToday(t, team, ana, MEETING_BOTS_PER_USER_PER_DAY - 1);
+    await sentToday(t, team, ana, 3, { status: "failed" });
+    // Yesterday's bots are spent and forgotten.
+    await sentToday(t, team, ana, 5, { created_at: Date.now() - 25 * 60 * 60_000 });
+    await as(String(ana)).mutation(api.meetingBots.send, { meeting_url: MEET });
+    await expect(as(String(ana)).mutation(api.meetingBots.send, { meeting_url: "https://meet.google.com/xyz-abcd-efg" }))
+      .rejects.toThrow(/20 meeting bots in the last day/);
+    // Asking again for the bot already going costs nothing and is not refused.
+    const again = await as(String(ana)).mutation(api.meetingBots.send, { meeting_url: MEET });
+    expect(again.status).toBe("requested");
+  });
+
+  test("a team past the day's bots is refused for every member", async () => {
+    const { t, as, ana, ben, team } = await seed();
+    await sentToday(t, team, ben, MEETING_BOTS_PER_TEAM_PER_DAY);
+    await expect(as(String(ana)).mutation(api.meetingBots.send, { meeting_url: MEET })).rejects.toThrow(/Your team has sent 100/);
+  });
+
+  test("a bot scheduled more than three days out is refused", async () => {
+    const { as, ana } = await seed();
+    await expect(as(String(ana)).mutation(api.meetingBots.send, { meeting_url: MEET, join_at: Date.now() + 4 * 24 * 60 * 60_000 }))
+      .rejects.toThrow(/at most 3 days ahead/);
+    const ok = await as(String(ana)).mutation(api.meetingBots.send, { meeting_url: MEET, join_at: Date.now() + 2 * 24 * 60 * 60_000 });
+    expect(ok.join_at).toBeGreaterThan(Date.now());
+  });
+
+  test("the calendar is held to the same caps: a wanted meeting past them gets no bot", async () => {
+    const { t, as, ana, team } = await seed();
+    await sentToday(t, team, ana, MEETING_BOTS_PER_USER_PER_DAY);
+    const now = Date.now();
+    const id = await t.run(async (ctx: any) => await ctx.db.insert("meeting_calendar_events", {
+      user_id: ana, event_id: "ev1", title: "Standup", starts_at: now + 60 * 60_000, ends_at: now + 90 * 60_000,
+      meeting_url: MEET, platform: "google_meet", updated_at: now,
+    }));
+    await as(String(ana)).mutation(api.meetingCalendar.setMeetingChoice, { id, choice: "on" });
+    const out = await t.run(async (ctx: any) => ({
+      event: await ctx.db.get(id),
+      live: (await ctx.db.query("meeting_bots").collect()).filter((b: any) => b.status !== "ended"),
+    }));
+    expect(out.live).toHaveLength(0);
+    expect(out.event.meet_id).toBeUndefined();
+    expect(out.event.choice).toBe("on");
+  });
+});
+
+// ── One bot per create ──────────────────────────────────────────────────────
+
+type RecallCall = { method: string; path: string; key: string | null };
+
+/** Recall's API as a list of answers by method and path prefix; every call is logged. */
+function fakeRecall(answer: (c: RecallCall) => Response) {
+  const calls: RecallCall[] = [];
+  const fetchFn = async (input: any, init: any = {}) => {
+    const u = new URL(String(input));
+    const c = { method: (init.method ?? "GET").toUpperCase(), path: u.pathname + u.search, key: init.headers?.["Idempotency-Key"] ?? null };
+    calls.push(c);
+    return answer(c);
+  };
+  return { calls, fetchFn };
+}
+
+async function withRecall<T>(fetchFn: any, run: () => Promise<T>): Promise<T> {
+  const real = globalThis.fetch;
+  process.env.RECALL_API_KEY = "k";
+  process.env.CONVEX_SITE_URL = "https://site.test";
+  globalThis.fetch = fetchFn;
+  try { return await run(); } finally {
+    globalThis.fetch = real;
+    delete process.env.RECALL_API_KEY;
+    delete process.env.CONVEX_SITE_URL;
+  }
+}
+
+async function requestedRow(t: any, team: any, user: any, extra: Record<string, unknown> = {}) {
+  return await t.run(async (ctx: any) => {
+    const now = Date.now();
+    return await ctx.db.insert("meeting_bots", {
+      meet_id: "meet-1", user_id: user, team_id: team, meeting_url: MEET, platform: "google_meet",
+      status: "requested", attempts: 0, created_at: now, updated_at: now, ...extra,
+    });
+  });
+}
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+const retries = (t: any) => t.run(async (ctx: any) =>
+  (await ctx.db.system.query("_scheduled_functions").collect()).filter((f: any) => f.name.includes("createBot") && f.state.kind === "pending"));
+
+describe("creating a bot once", () => {
+  test("a create carries the row's meet_id as its idempotency key", async () => {
+    const { t, ana, team } = await seed();
+    const id = await requestedRow(t, team, ana);
+    const r = fakeRecall(() => json({ id: "bot_1" }, 201));
+    await withRecall(r.fetchFn, () => t.action(anyApi.meetingBots.createBot, { id }));
+    expect(r.calls).toEqual([{ method: "POST", path: "/api/v1/bot/", key: "meet-1" }]);
+    const row = await t.run(async (ctx: any) => await ctx.db.get(id));
+    expect(row).toMatchObject({ bot_id: "bot_1", status: "joining" });
+  });
+
+  test("a 500 after Recall made the bot adopts that bot instead of sending a second", async () => {
+    const { t, ana, team } = await seed();
+    const id = await requestedRow(t, team, ana);
+    const r = fakeRecall((c) => c.method === "POST" ? new Response("boom", { status: 500 }) : json({ results: [{ id: "bot_made" }], next: null }));
+    await withRecall(r.fetchFn, () => t.action(anyApi.meetingBots.createBot, { id }));
+    expect(r.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["POST /api/v1/bot/", "GET /api/v1/bot/?metadata__meet_id=meet-1"]);
+    const row = await t.run(async (ctx: any) => await ctx.db.get(id));
+    expect(row).toMatchObject({ bot_id: "bot_made", status: "joining" });
+    expect(await retries(t)).toHaveLength(0);
+  });
+
+  test("a 500 that made nothing retries under a fresh key, since Recall keeps the 500 as the old key's answer", async () => {
+    const { t, ana, team } = await seed();
+    const id = await requestedRow(t, team, ana);
+    const r = fakeRecall((c) => c.method === "POST" ? new Response("boom", { status: 500 }) : json({ results: [] }));
+    await withRecall(r.fetchFn, () => t.action(anyApi.meetingBots.createBot, { id }));
+    const [next] = await retries(t);
+    expect(next.args[0]).toMatchObject({ key_gen: 1 });
+    const row = await t.run(async (ctx: any) => await ctx.db.get(id));
+    expect(row).toMatchObject({ status: "requested", attempts: 1 });
+    const r2 = fakeRecall(() => json({ id: "bot_2" }, 201));
+    await withRecall(r2.fetchFn, () => t.action(anyApi.meetingBots.createBot, { id, key_gen: 1 }));
+    expect(r2.calls[0].key).toBe("meet-1:1");
+  });
+
+  test("a gateway timeout keeps the key, so the retry gets the first request's bot; a 507 is not looked for", async () => {
+    const { t, ana, team } = await seed();
+    const id = await requestedRow(t, team, ana);
+    const r = fakeRecall((c) => c.method === "POST" ? new Response("", { status: 504 }) : json({ results: [] }));
+    await withRecall(r.fetchFn, () => t.action(anyApi.meetingBots.createBot, { id }));
+    const [next] = await retries(t);
+    expect(next.args[0].key_gen ?? 0).toBe(0);
+
+    const s2 = await seed();
+    const id2 = await requestedRow(s2.t, s2.team, s2.ana);
+    const r507 = fakeRecall(() => new Response("no warm bots", { status: 507 }));
+    await withRecall(r507.fetchFn, () => s2.t.action(anyApi.meetingBots.createBot, { id: id2 }));
+    expect(r507.calls.map((c) => c.method)).toEqual(["POST"]);
+    expect(await retries(s2.t)).toHaveLength(1);
+  });
+
+  test("a list that cannot be read keeps the key: nothing proves the 500 made no bot", async () => {
+    const { t, ana, team } = await seed();
+    const id = await requestedRow(t, team, ana);
+    const r = fakeRecall(() => new Response("down", { status: 500 }));
+    await withRecall(r.fetchFn, () => t.action(anyApi.meetingBots.createBot, { id }));
+    const [next] = await retries(t);
+    expect(next.args[0].key_gen ?? 0).toBe(0);
+  });
+});
+
+// ── Recovery after missed webhooks ─────────────────────────────────────────
+
+describe("recovery after missed webhooks", () => {
+  const HOUR = 60 * 60_000;
+
+  /** A bot whose call began, then whose webhooks stopped `quietMs` ago. */
+  async function frozenBot(quietMs: number) {
+    const s = await seed();
+    const id = await requestedRow(s.t, s.team, s.ana, { meet_id: "meet-frozen", bot_id: BOT, status: "joining" });
+    await post(s.t, RECALL_STATUS_PATH, status("meet-frozen", "bot.in_call_recording"));
+    const then = Date.now() - quietMs;
+    const transcriptId = await s.t.run(async (ctx: any) => {
+      const b = await ctx.db.get(id);
+      await ctx.db.patch(id, { updated_at: then });
+      await ctx.db.patch(b.transcript_id, { last_beat: then, started_at: then - 60 * 60_000 });
+      return b.transcript_id;
+    });
+    const read = () => s.t.run(async (ctx: any) => ({ bot: await ctx.db.get(id), call: await ctx.db.get(transcriptId) }));
+    return { ...s, id, read, then };
+  }
+
+  const changes = (...c: Array<[string, number, string?]>) => ({
+    id: BOT,
+    status_changes: c.map(([code, at, sub_code]) => ({ code, sub_code: sub_code ?? null, created_at: new Date(at).toISOString() })),
+  });
+
+  test("a bot Recall says has ended ends, and its call ends when the meeting did", async () => {
+    const f = await frozenBot(3 * HOUR);
+    const endedAt = f.then + 5 * 60_000;
+    const r = fakeRecall(() => json(changes(["in_call_recording", f.then - HOUR], ["call_ended", endedAt, "timeout_exceeded_everyone_left"], ["done", endedAt + 60_000])));
+    const out = await withRecall(r.fetchFn, () => f.t.action(anyApi.meetingBots.sweep, {}));
+    expect(out).toEqual({ read: 1 });
+    expect(r.calls[0]).toMatchObject({ method: "GET", path: `/api/v1/bot/${BOT}/` });
+    const { bot, call } = await f.read();
+    expect(bot).toMatchObject({ status: "ended", status_words: "Everyone left the meeting.", video_status: "saving" });
+    expect(call.status).toBe("ended");
+    expect(call.ended_at).toBe(endedAt);
+  });
+
+  test("a bot Recall no longer has ends at its call's last beat", async () => {
+    const f = await frozenBot(20 * 60_000);
+    const r = fakeRecall(() => new Response("not found", { status: 404 }));
+    await withRecall(r.fetchFn, () => f.t.action(anyApi.meetingBots.sweep, {}));
+    const { bot, call } = await f.read();
+    expect(bot.status).toBe("ended");
+    expect(call.status).toBe("ended");
+    expect(call.ended_at).toBe(f.then);
+  });
+
+  test("Recall unreachable: a recent call is left alone and not read again this interval; a stale one ends", async () => {
+    const fresh = await frozenBot(20 * 60_000);
+    const down = fakeRecall(() => new Response("down", { status: 502 }));
+    await withRecall(down.fetchFn, () => fresh.t.action(anyApi.meetingBots.sweep, {}));
+    expect((await fresh.read()).bot.status).toBe("recording");
+    expect((await fresh.read()).call.status).toBe("live");
+    const again = await withRecall(down.fetchFn, () => fresh.t.action(anyApi.meetingBots.sweep, {}));
+    expect(again).toEqual({ read: 0 });
+
+    const stale = await frozenBot(3 * HOUR);
+    await withRecall(down.fetchFn, () => stale.t.action(anyApi.meetingBots.sweep, {}));
+    const { bot, call } = await stale.read();
+    expect(bot.status).toBe("ended");
+    expect(call.ended_at).toBe(stale.then);
+  });
+
+  test("a bot Recall says is still recording stays, and a bot heard from recently is never read", async () => {
+    const f = await frozenBot(30 * 60_000);
+    const r = fakeRecall(() => json(changes(["joining_call", f.then], ["in_call_recording", f.then])));
+    await withRecall(r.fetchFn, () => f.t.action(anyApi.meetingBots.sweep, {}));
+    expect((await f.read()).bot.status).toBe("recording");
+    expect((await f.read()).call.status).toBe("live");
+
+    const quiet = await frozenBot(60_000);
+    const none = fakeRecall(() => json({}));
+    expect(await withRecall(none.fetchFn, () => quiet.t.action(anyApi.meetingBots.sweep, {}))).toEqual({ read: 0 });
+    expect(none.calls).toHaveLength(0);
   });
 });

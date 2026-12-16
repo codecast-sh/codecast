@@ -12,6 +12,8 @@
 //                       Recording begins the call record; the end ends it.
 //   realtime webhook    each finished line a person said, by speaker
 //   (both webhooks live in meetingBotsHttp.ts)
+//   sweep (cron)        a bot whose webhooks were missed, read back from
+//                       Recall; its call ends even if the end never arrived
 // The sender owns the call (transcripts.canReadCall); a teammate Recall
 // matched by email is filed under their codecast id and reads it too.
 import { v } from "convex/values";
@@ -20,6 +22,13 @@ import { internalAction, internalMutation, internalQuery, mutation, query } from
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { meetRoomKey, parseRoomKey } from "@codecast/shared/contracts";
+import {
+  MEETING_BOTS_PER_TEAM_PER_DAY,
+  MEETING_BOTS_PER_USER_PER_DAY,
+  MEETING_BOT_DAY_MS,
+  MEETING_BOT_MAX_JOIN_AHEAD_MS,
+  countsTowardBotCap,
+} from "@codecast/shared/contracts/meetingLinks";
 import { callsOffReason, recRoutingTeam } from "./callRooms";
 import { beginCallRecord, claimRollingSummary, endTranscript, writeSegments } from "./transcripts";
 import { verifyApiToken } from "./apiTokens";
@@ -32,16 +41,23 @@ import {
   MEETING_BOT_FINAL,
   BOT_NAME,
   MEETING_PLATFORM_NAMES,
+  createFailureUsesUpKey,
+  createKeyFor,
+  createMayHaveMadeBot,
+  latestRecallEvent,
   lineFromTranscriptData,
   meetingChatText,
   parseMeetingUrl,
   recallBotBody,
+  recallBotsForMeet,
+  recallCallEndedAt,
   recallFetch,
   recallSpeakerId,
   recallSubCodeWords,
   statusFromRecallEvent,
   type MeetingBotStatus,
   type MeetingPlatform,
+  type RecallBotSnapshot,
   type RecallParticipant,
 } from "./lib/recall";
 
@@ -98,9 +114,26 @@ async function shareCallWith(ctx: any, transcriptId: Id<"transcripts">, users: I
   if (add.length) await ctx.db.patch(t._id, { recorded_people: [...(t.recorded_people ?? []), ...add] });
 }
 
-/** One request for a bot, from the web or the CLI. Validates the link before
- *  a bot is paid for, files the call where the sender's own history finds it,
- *  and holds the calls feature gate every call path holds. */
+/** Why one more bot may not be sent today, or null. `mine` is the sender's
+ *  bots from the last day, already read. */
+async function dayCapReason(ctx: any, teamId: Id<"teams">, mine: MeetingBot[], now: number): Promise<string | null> {
+  if (mine.filter((b) => countsTowardBotCap(b, now)).length >= MEETING_BOTS_PER_USER_PER_DAY) {
+    return `You have sent ${MEETING_BOTS_PER_USER_PER_DAY} meeting bots in the last day, the most one person can.`;
+  }
+  const team: MeetingBot[] = await ctx.db
+    .query("meeting_bots")
+    .withIndex("by_team_created", (q: any) => q.eq("team_id", teamId).gte("created_at", now - MEETING_BOT_DAY_MS))
+    .collect();
+  if (team.filter((b) => countsTowardBotCap(b, now)).length >= MEETING_BOTS_PER_TEAM_PER_DAY) {
+    return `Your team has sent ${MEETING_BOTS_PER_TEAM_PER_DAY} meeting bots in the last day, the most a team can.`;
+  }
+  return null;
+}
+
+/** One request for a bot, from the web, the CLI or the calendar. Validates
+ *  the link before a bot is paid for, holds the day's caps and the furthest
+ *  a bot may be scheduled, files the call where the sender's own history
+ *  finds it, and holds the calls feature gate every call path holds. */
 export async function requestBot(
   ctx: any,
   userId: Id<"users">,
@@ -121,6 +154,9 @@ export async function requestBot(
   const off = await callsOffReason(ctx, teamId);
   if (off) throw new Error(off);
   const now = Date.now();
+  if (args.join_at && args.join_at > now + MEETING_BOT_MAX_JOIN_AHEAD_MS) {
+    throw new Error(`A bot can be scheduled at most ${Math.round(MEETING_BOT_MAX_JOIN_AHEAD_MS / MEETING_BOT_DAY_MS)} days ahead.`);
+  }
   if (args.calendar_event_id) {
     const sameMeeting: MeetingBot[] = await ctx.db
       .query("meeting_bots")
@@ -143,7 +179,7 @@ export async function requestBot(
   // The same meeting asked for twice while its bot is still going is one bot.
   const mine: MeetingBot[] = await ctx.db
     .query("meeting_bots")
-    .withIndex("by_user_created", (q: any) => q.eq("user_id", userId).gte("created_at", now - 24 * 60 * 60_000))
+    .withIndex("by_user_created", (q: any) => q.eq("user_id", userId).gte("created_at", now - MEETING_BOT_DAY_MS))
     .collect();
   // A calendar request was matched by time above: a recurring meeting reuses
   // its link, and tomorrow's occurrence is not today's bot.
@@ -159,6 +195,9 @@ export async function requestBot(
     }
     return shapeBot(open);
   }
+  // Only a new bot costs anything, so only a new bot is held to the caps.
+  const capped = await dayCapReason(ctx, teamId, mine, now);
+  if (capped) throw new Error(capped);
   const id = await ctx.db.insert("meeting_bots", {
     meet_id: crypto.randomUUID(),
     user_id: userId,
@@ -279,8 +318,11 @@ export const getForCreate = internalQuery({
   handler: async (ctx, args): Promise<MeetingBot | null> => await ctx.db.get(args.id),
 });
 
+/** Recall's create for one row, sent so that a retry never makes a second
+ *  bot (lib/recall.ts, Creating a bot once). `key_gen` counts the keys a 500
+ *  used up. */
 export const createBot = internalAction({
-  args: { id: v.id("meeting_bots") },
+  args: { id: v.id("meeting_bots"), key_gen: v.optional(v.number()) },
   handler: async (ctx, args): Promise<void> => {
     const bot: MeetingBot | null = await ctx.runQuery(internal.meetingBots.getForCreate, { id: args.id });
     if (!bot || bot.status !== "requested" || bot.bot_id) return;
@@ -294,19 +336,36 @@ export const createBot = internalAction({
       });
       return;
     }
+    const keyGen = args.key_gen ?? 0;
     const res = await recallFetch<{ id: string }>(apiKey, "/api/v1/bot/", {
       method: "POST",
       body: recallBotBody({ meetId: bot.meet_id, meetingUrl: bot.meeting_url, siteUrl: site, joinAt: bot.join_at }),
+      idempotencyKey: createKeyFor(bot.meet_id, keyGen),
     });
     if (res.ok) {
       await ctx.runMutation(internal.meetingBots.recordCreate, { id: args.id, bot_id: res.data.id });
       return;
     }
     console.warn(`[meetingBots] create failed for ${bot.meet_id}: ${res.status} ${res.error}`);
+    let nextGen = keyGen;
+    if (createMayHaveMadeBot(res.status)) {
+      const made = await recallBotsForMeet(apiKey, bot.meet_id);
+      if (made.ok && made.data.length) {
+        await ctx.runMutation(internal.meetingBots.recordCreate, { id: args.id, bot_id: made.data[0].id });
+        // Two found means an earlier attempt also made one: only one stays.
+        for (const extra of made.data.slice(1)) await ctx.runAction(internal.meetingBots.removeBot, { bot_id: extra.id });
+        return;
+      }
+      // Only a list that answered proves no bot was made; without it the key
+      // stays, so the next attempt still cannot make a second one.
+      if (made.ok && createFailureUsesUpKey(res.status)) nextGen = keyGen + 1;
+    }
     await ctx.runMutation(internal.meetingBots.recordCreate, {
       id: args.id,
       error: res.status === 400 ? "Recall refused this meeting link." : "No bot could be sent to the meeting.",
-      retry: res.retry,
+      // A 409 is this key's first request still running: ask again for its answer.
+      retry: res.retry || res.status === 409,
+      key_gen: nextGen,
     });
   },
 });
@@ -317,12 +376,20 @@ export const recordCreate = internalMutation({
     bot_id: v.optional(v.string()),
     error: v.optional(v.string()),
     retry: v.optional(v.boolean()),
+    key_gen: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const bot = await ctx.db.get(args.id);
     if (!bot) return;
     const now = Date.now();
     if (args.bot_id) {
+      // A second answer for a row that already has its bot (a list found
+      // one the create also returned): the bot it names is the same one or
+      // a stray, and a stray is taken out.
+      if (bot.bot_id) {
+        if (bot.bot_id !== args.bot_id) await ctx.scheduler.runAfter(0, internal.meetingBots.removeBot, { bot_id: args.bot_id });
+        return;
+      }
       // A cancel that landed while the create was in flight: take the bot
       // straight back out.
       if (bot.status === "cancelled") {
@@ -341,7 +408,7 @@ export const recordCreate = internalMutation({
     const attempts = (bot.attempts ?? 0) + 1;
     if (args.retry && attempts < CREATE_RETRY_LIMIT) {
       await ctx.db.patch(bot._id, { attempts, updated_at: now });
-      await ctx.scheduler.runAfter(CREATE_RETRY_MS, internal.meetingBots.createBot, { id: bot._id });
+      await ctx.scheduler.runAfter(CREATE_RETRY_MS, internal.meetingBots.createBot, { id: bot._id, ...(args.key_gen ? { key_gen: args.key_gen } : {}) });
       return;
     }
     await ctx.db.patch(bot._id, { attempts, status: "failed", status_words: args.error, updated_at: now });
@@ -397,6 +464,47 @@ async function botForEvent(ctx: any, meetId: string | undefined, botId: string |
   return botId ? await botByRecallId(ctx, botId) : null;
 }
 
+/** One Recall status event on a bot's row, from its webhook or read back by
+ *  the recovery sweep. `at` is when Recall says it happened. */
+async function applyStatusEvent(
+  ctx: any,
+  bot: MeetingBot,
+  args: { bot_id?: string; event: string; sub_code?: string; at: number },
+): Promise<void> {
+  // Done means Recall has finished with the meeting: its video is (or soon
+  // will be) ready to copy onto the call.
+  if (args.event === "bot.done" && bot.transcript_id && (args.bot_id ?? bot.bot_id) && !bot.video_status) {
+    await ctx.db.patch(bot._id, { video_status: "saving", video_attempts: 0 });
+    await ctx.scheduler.runAfter(0, internal.meetingBots.saveVideo, { id: bot._id });
+  }
+  const next = statusFromRecallEvent(args.event);
+  if (!next) return;
+  const now = Date.now();
+  // A finished bot stays finished: Recall's done follows its call_ended,
+  // and a cancel we made must not be undone by the bot's own exit.
+  if (MEETING_BOT_FINAL.has(bot.status as MeetingBotStatus)) {
+    if (bot.transcript_id) await ctx.db.patch(bot.transcript_id, { last_beat: now });
+    return;
+  }
+  const words = recallSubCodeWords(args.sub_code);
+  await ctx.db.patch(bot._id, {
+    status: next,
+    ...(words && (next === "ended" || next === "failed") ? { status_words: words } : {}),
+    ...(args.bot_id && !bot.bot_id ? { bot_id: args.bot_id } : {}),
+    updated_at: now,
+  });
+  if (next === "recording") {
+    const t = await ensureCall(ctx, bot, now);
+    if (t) await ctx.db.patch(t._id, { last_beat: now });
+    return;
+  }
+  if (next === "ended" || next === "failed") {
+    await endCallOf(ctx, bot, Math.min(args.at, now));
+    return;
+  }
+  if (bot.transcript_id) await ctx.db.patch(bot.transcript_id, { last_beat: now });
+}
+
 export const applyStatus = internalMutation({
   args: {
     meet_id: v.optional(v.string()),
@@ -408,38 +516,117 @@ export const applyStatus = internalMutation({
   handler: async (ctx, args) => {
     const bot = await botForEvent(ctx, args.meet_id, args.bot_id);
     if (!bot) return;
-    // Done means Recall has finished with the meeting: its video is (or soon
-    // will be) ready to copy onto the call.
-    if (args.event === "bot.done" && bot.transcript_id && (args.bot_id ?? bot.bot_id) && !bot.video_status) {
-      await ctx.db.patch(bot._id, { video_status: "saving", video_attempts: 0 });
-      await ctx.scheduler.runAfter(0, internal.meetingBots.saveVideo, { id: bot._id });
+    await applyStatusEvent(ctx, bot, args);
+  },
+});
+
+// ── Recovery after missed webhooks ─────────────────────────────────────────
+//
+// Recall's webhooks are the only thing that moves a bot along. When they stop
+// arriving (a deploy that removed their routes, an outage on either side) a
+// bot's row stays where it was and its call never ends: in November rows
+// froze at "recording" for weeks. The sweep reads each unfinished bot that
+// has been quiet a while back from Recall and applies what Recall says, so a
+// missed end still ends the call. Recall asks not to be polled, so a bot is
+// read at most once a sweep interval and only after it has gone quiet.
+
+/** A bot is read back only after its row has not moved for this long; a bot
+ *  whose webhooks arrive is never read. */
+export const SWEEP_QUIET_MS = 10 * 60_000;
+/** A call whose bot Recall cannot account for (gone, or unreachable) ends
+ *  once nothing has reached it for this long. Recall's own silence timeout
+ *  takes a bot out after an hour of quiet, so two hours without a beat means
+ *  the meeting is over whatever the bot's last word was. */
+export const STALE_BEAT_MS = 2 * 60 * 60_000;
+/** Bots read back in one pass; the rest wait for the next. */
+const SWEEP_BATCH = 50;
+
+const UNFINISHED: MeetingBotStatus[] = ["scheduled", "joining", "waiting_room", "in_call", "recording"];
+
+/** The unfinished bots worth reading back now: quiet since the cutoff, with
+ *  a Recall id, and not a scheduled bot whose time has not come. */
+export const sweepCandidates = internalQuery({
+  args: { now: v.number() },
+  handler: async (ctx, args): Promise<Array<{ id: Id<"meeting_bots">; bot_id: string }>> => {
+    const cutoff = args.now - SWEEP_QUIET_MS;
+    const out: Array<{ id: Id<"meeting_bots">; bot_id: string }> = [];
+    for (const status of UNFINISHED) {
+      const rows: MeetingBot[] = await ctx.db
+        .query("meeting_bots")
+        .withIndex("by_status_updated", (q: any) => q.eq("status", status).lt("updated_at", cutoff))
+        .take(SWEEP_BATCH * 2);
+      for (const b of rows) {
+        if (!b.bot_id || (b.checked_at ?? 0) >= cutoff) continue;
+        if (status === "scheduled" && (b.join_at ?? 0) > args.now) continue;
+        out.push({ id: b._id, bot_id: b.bot_id });
+      }
     }
-    const next = statusFromRecallEvent(args.event);
-    if (!next) return;
+    return out.slice(0, SWEEP_BATCH);
+  },
+});
+
+export const sweep = internalAction({
+  args: {},
+  handler: async (ctx): Promise<{ read: number }> => {
+    const apiKey = process.env.RECALL_API_KEY;
+    if (!apiKey) return { read: 0 };
     const now = Date.now();
-    // A finished bot stays finished: Recall's done follows its call_ended,
-    // and a cancel we made must not be undone by the bot's own exit.
-    if (MEETING_BOT_FINAL.has(bot.status as MeetingBotStatus)) {
-      if (bot.transcript_id) await ctx.db.patch(bot.transcript_id, { last_beat: now });
+    const rows: Array<{ id: Id<"meeting_bots">; bot_id: string }> = await ctx.runQuery(internal.meetingBots.sweepCandidates, { now });
+    for (const r of rows) {
+      const res = await recallFetch<RecallBotSnapshot>(apiKey, `/api/v1/bot/${r.bot_id}/`);
+      await ctx.runMutation(internal.meetingBots.applyReadBack, {
+        id: r.id,
+        ...(res.ok
+          ? { snapshot: { status_changes: (res.data.status_changes ?? []).map((c) => ({ code: c?.code ?? null, sub_code: c?.sub_code ?? null, created_at: c?.created_at ?? null })) } }
+          : { missing: res.status === 404 }),
+      });
+    }
+    return { read: rows.length };
+  },
+});
+
+/** What reading one bot back from Recall found: its status changes, that
+ *  Recall has no such bot, or neither (Recall did not answer). */
+export const applyReadBack = internalMutation({
+  args: {
+    id: v.id("meeting_bots"),
+    snapshot: v.optional(v.object({
+      status_changes: v.array(v.object({
+        code: v.union(v.string(), v.null()),
+        sub_code: v.union(v.string(), v.null()),
+        created_at: v.union(v.string(), v.null()),
+      })),
+    })),
+    missing: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    const bot = await ctx.db.get(args.id);
+    if (!bot || MEETING_BOT_FINAL.has(bot.status as MeetingBotStatus)) return;
+    const now = Date.now();
+    await ctx.db.patch(bot._id, { checked_at: now });
+    const latest = args.snapshot ? latestRecallEvent({ id: bot.bot_id ?? "", ...args.snapshot }) : null;
+    const next = latest ? statusFromRecallEvent(latest.event) : null;
+    if (latest && next && next !== bot.status) {
+      // An end is dated when the call ended by Recall's record, not when the
+      // sweep noticed, so a call missed for a week is a call of its length.
+      const at = next === "ended" || next === "failed"
+        ? recallCallEndedAt({ id: bot.bot_id ?? "", ...args.snapshot! }) ?? latest.at ?? now
+        : latest.at ?? now;
+      await applyStatusEvent(ctx, (await ctx.db.get(bot._id))!, { bot_id: bot.bot_id, event: latest.event, sub_code: latest.sub_code, at });
       return;
     }
-    const words = recallSubCodeWords(args.sub_code);
+    if (latest && next) return; // Recall agrees with the row: the bot is where we think.
+    // Recall cannot account for the bot. Its call ends once nothing has
+    // reached it for a while, at its last beat; the row ends with it.
+    const t = bot.transcript_id ? await ctx.db.get(bot.transcript_id) : null;
+    const lastHeard = Math.max(t?.last_beat ?? 0, bot.updated_at);
+    if (!args.missing && now - lastHeard < STALE_BEAT_MS) return;
     await ctx.db.patch(bot._id, {
-      status: next,
-      ...(words && (next === "ended" || next === "failed") ? { status_words: words } : {}),
-      ...(args.bot_id && !bot.bot_id ? { bot_id: args.bot_id } : {}),
+      status: "ended",
+      status_words: args.missing ? "Recall no longer has this bot." : "Nothing was heard from the bot for two hours.",
       updated_at: now,
     });
-    if (next === "recording") {
-      const t = await ensureCall(ctx, bot, now);
-      if (t) await ctx.db.patch(t._id, { last_beat: now });
-      return;
-    }
-    if (next === "ended" || next === "failed") {
-      await endCallOf(ctx, bot, Math.min(args.at, now));
-      return;
-    }
-    if (bot.transcript_id) await ctx.db.patch(bot.transcript_id, { last_beat: now });
+    await endCallOf(ctx, bot, lastHeard);
   },
 });
 
