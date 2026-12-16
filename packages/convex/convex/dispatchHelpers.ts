@@ -2,6 +2,8 @@
 // wire shapes, refusal handling and linking a conversation to a work item.
 
 import type { Id } from "./_generated/dataModel";
+import { codeThreadRootKey, parseCodeThreadRootKey } from "@codecast/shared/comments";
+import type { ThreadKind } from "./threadReads";
 import { MILESTONES_GONE } from "@codecast/shared/contracts/priorities";
 import { claimTaskOwnership } from "./lib/taskOwner";
 import { linkFromPlan, linkFromStart } from "./lib/priorityLinks";
@@ -32,6 +34,23 @@ export function charterWire(fields: Record<string, any>): Record<string, any> {
 
 export function isServerId(value: unknown): value is string {
   return typeof value === "string" && SERVER_ID_RE.test(value);
+}
+
+// The thread kinds the client's read marks and Done reach the server for.
+export const DISPATCHED_THREAD_KINDS: string[] = ["chat", "comment", "task", "page", "code"];
+
+// Whether a thread key names a real thread, so an optimistic stub never reaches
+// the mutation. A comment key's conversation half is an id. A code key
+// (codeThreadRootKey: `${repository}@${ref}#${anchor}`) holds no id at all, so
+// it must parse back into itself.
+export function threadKeyForwardable(kind: ThreadKind, rootKey: string): boolean {
+  if (!DISPATCHED_THREAD_KINDS.includes(kind)) return false;
+  if (kind === "code") {
+    const k = parseCodeThreadRootKey(rootKey);
+    return k.repository.includes("/")
+      && codeThreadRootKey(k.repository, k.ref, { file_path: k.filePath, line_number: k.lineNumber }) === rootKey;
+  }
+  return isServerId(kind === "comment" ? rootKey.split(":")[0] : rootKey);
 }
 
 /** The id when it names a row of `table`; null for a stub key or another table's id. */

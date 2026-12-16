@@ -116,7 +116,7 @@ import { pinCapExceeded, PIN_CAP_ERROR } from "./inboxProjection";
 import { dismissGuestSuggestionFor, sendGuestSuggestionFor, writeGuestSuggestions } from "./guestSuggestions";
 import { proposeAnswerFor, proposePermissionFor, sendMineNowFor, withdrawTeamSuggestionFor } from "./teamSuggestions";
 import { acknowledgeIfReadable, markUnreadIfReadable } from "./sessionReads";
-import { MILESTONE_VERBS, answerPresence, charterWire, deepMergeField, isServerId, linkConversationToObject, linkStartedSession, liveSecretWrite, opsRowId, startWorkspace, type HandlerCtx } from "./dispatchHelpers";
+import { DISPATCHED_THREAD_KINDS, MILESTONE_VERBS, answerPresence, charterWire, deepMergeField, isServerId, linkConversationToObject, linkStartedSession, liveSecretWrite, opsRowId, startWorkspace, threadKeyForwardable, type HandlerCtx } from "./dispatchHelpers";
 import { assertMayBind, handIsPrivate, handThreadToSession, handableThread } from "./chatHandoff";
 import { DISPATCHABLE_CONVERSATION_FIELDS, CLOUD_SESSION_SOURCES, type CloudSessionSource } from "@codecast/shared/contracts";
 import { claimProjectDefaultSession, readableProject } from "./sessionProjects";
@@ -3298,18 +3298,14 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     const [kind, rootKey] = args.length >= 2
       ? [args[0] as ThreadKind, String(args[1])]
       : ["chat" as ThreadKind, String(args[0])];
-    if (!["chat", "comment", "task", "page"].includes(kind)) return;
-    const idPart = kind === "comment" ? rootKey.split(":")[0] : rootKey;
-    if (!isServerId(idPart)) return;
+    if (!threadKeyForwardable(kind, rootKey)) return;
     return await ctx.runMutation!(api.threads.markRead, { kind, root_key: rootKey });
   },
   // One thread card's "done": archive the caller's own follow (threads.dismiss
   // deletes their thread_reads row). Same key rules as markThreadRead.
   dismissThread: async (ctx, _userId, args: [ThreadKind, string]) => {
     const [kind, rootKey] = [args[0] as ThreadKind, String(args[1])];
-    if (!["chat", "comment", "task", "page"].includes(kind)) return;
-    const idPart = kind === "comment" ? rootKey.split(":")[0] : rootKey;
-    if (!isServerId(idPart)) return;
+    if (!threadKeyForwardable(kind, rootKey)) return;
     return await ctx.runMutation!(api.threads.dismiss, { kind, root_key: rootKey });
   },
   markAllThreadsRead: async (ctx, _userId, args: [string?] | [string | null | undefined, (ThreadKind | "all")?]) => {
@@ -3320,7 +3316,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     const kind = args.length === 1 ? "chat" : args[1];
     return await ctx.runMutation!(api.threads.markAllRead, {
       ...(teamId && isServerId(teamId) ? { team_id: teamId as Id<"teams"> } : {}),
-      ...(kind && kind !== "all" && ["chat", "comment", "task", "page"].includes(kind)
+      ...(kind && kind !== "all" && DISPATCHED_THREAD_KINDS.includes(kind)
         ? { kind: kind as ThreadKind }
         : {}),
     });
