@@ -17,9 +17,10 @@ export function useSyncIssueSyncSources(enabled = true) {
 }
 
 /** The fields the sources UI renders. Anything else on the row — the import
- *  cursor, the webhook bookkeeping — must not wake it. */
+ *  cursor, the webhook bookkeeping — must not wake it. `webhook_set` does: a page
+ *  that still says "not set" would offer Set up where Rotate belongs. */
 export const issueSyncSourceSig = (s: any) =>
-  `${s.status}|${s.name}|${s.project_id ?? ""}|${s.last_synced_at ?? 0}|${s.last_webhook_at ?? 0}|${s.last_error ?? ""}|${s.delegate_label ?? ""}|${s.delegate_assignee ?? ""}|${s.auto_spawn ? 1 : 0}|${s.push_new_tasks ? 1 : 0}`;
+  `${s.status}|${s.name}|${s.project_id ?? ""}|${s.last_synced_at ?? 0}|${s.last_webhook_at ?? 0}|${s.last_error ?? ""}|${s.delegate_label ?? ""}|${s.delegate_assignee ?? ""}|${s.auto_spawn ? 1 : 0}|${s.push_new_tasks ? 1 : 0}|${s.webhook_set ? 1 : 0}|${s.webhook_set_at ?? 0}`;
 
 const newestFirst = (a: any, b: any) => (b.created_at ?? 0) - (a.created_at ?? 0);
 
@@ -29,7 +30,7 @@ const newestFirst = (a: any, b: any) => (b.created_at ?? 0) - (a.created_at ?? 0
  * workspace-scoped — the store caches rows from every workspace the user has
  * viewed, and a raw enumeration would show another team's imports.
  */
-export function useIssueSyncSources(provider?: "linear" | "github"): any[] {
+export function useIssueSyncSources(provider?: "linear" | "github" | "kaneo"): any[] {
   const rows = useWorkspaceCollection<any>("issueSyncSources", issueSyncSourceSig);
   return useMemo(
     () => rows.filter((r) => !provider || r.provider === provider).sort(newestFirst),

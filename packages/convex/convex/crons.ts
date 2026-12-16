@@ -21,6 +21,9 @@ crons.interval("sign-in autofill", { minutes: 10 }, (internal as any).signinAuto
 // the bots people switched on (meetingCalendar.ts).
 crons.interval("meeting bot calendars", { minutes: 10 }, (internal as any).meetingCalendar.syncAll, {});
 
+// Rows that coalesce a burst of Kaneo deliveries, past their few-second window (kaneoWebhooks.ts).
+crons.interval("prune kaneo delivery rows", { minutes: 5 }, (internal as any).kaneoWebhooks.pruneDeliveries, {});
+
 // The session lifecycle trail keeps 60 days (conversationEvents.ts).
 crons.interval("prune conversation events", { hours: 6 }, (internal as any).conversationEvents.prune, {});
 // Weekly card (weeklyCards.ts): once a person's local Monday begins, last

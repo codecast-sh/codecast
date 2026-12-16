@@ -81,6 +81,9 @@ export const oauthConnectorTables = {
      *  S11). Secret by treatment: no query returns it, and a reconnect
      *  replaces it with the credential. Absent means the provider's default. */
     endpoint_enc: v.optional(v.string()),
+    /** Which parts of `endpoint_enc` are set, so a card can say "set" or "not
+     *  set" without decrypting. Booleans only: no address, no header name. */
+    endpoint_has: v.optional(v.object({ base_url: v.boolean(), headers: v.boolean() })),
     created_at: v.number(),
     updated_at: v.number(),
   })

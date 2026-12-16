@@ -45,6 +45,8 @@ export type AdapterSource = {
   external_key?: string;
   team_id?: Id<"teams">;
   user_id: Id<"users">;
+  /** Completed pulls so far: a provider that reads part of the source each time rotates by it. */
+  comment_round?: number;
 };
 
 /** The `tasks.external` fields a push reads. */
@@ -54,7 +56,11 @@ export type AdapterExternal = {
   identifier: string;
   repo?: string;
   number?: number;
+  /** The task is no longer in the provider project we hold it under: nothing is pushed to it. */
+  gone?: boolean;
   team_id?: string;
+  /** The provider's container id for the issue (a Kaneo project). */
+  project_id?: string;
 };
 
 /** What `issueSync.taskPushContext` hands a push: our task, in the provider's terms. */
@@ -79,7 +85,7 @@ export type NewTaskInfo = Omit<TaskPushInfo, "external" | "assignee_cleared" | "
 
 export type PushOutcome =
   /** The write landed. `refused` lists labels the tracker would not take; the rest of the push stands. */
-  | { pushed: true; refused?: { labels: string[]; note: string } }
+  | { pushed: true; refused?: { labels: string[]; note: string }; seen?: Record<string, string> }
   /** Nothing was sent, and why (a reason code the engine returns as `skipped`). */
   | { skipped: string };
 
@@ -148,7 +154,26 @@ export interface IssueProviderAdapter {
     source: AdapterSource,
     opts: { since?: number; resume: PullResume; maxPages: number },
     apply: (issue: NormalizedIssue, comments: NormalizedComment[]) => Promise<void>,
-  ): Promise<{ next?: PullResume }>;
+  ): Promise<{ next?: PullResume; seen?: string[] }>;
+
+  /**
+   * After a pull: `seen` is every issue id the board listed when this one run
+   * listed all of it, and absent otherwise. A provider whose board does not say
+   * when an issue left it (Kaneo) checks the ones it holds that are missing.
+   */
+  afterPull?(ctx: any, conn: ProviderConn, source: AdapterSource & { _id: Id<"issue_sync_sources"> }, seen?: string[]): Promise<void>;
+
+  /**
+   * After an inbound read changed (or confirmed) a task we hold: `task` is the row as it was before,
+   * `applied` what the read wrote. Runs inside the same mutation, so it may only schedule.
+   */
+  afterUpdate?(ctx: any, task: any, issue: NormalizedIssue, applied: TaskDiff, resolved?: { assignee?: string }): Promise<void>;
+
+  /**
+   * How long to wait before pushing the same fields again after this failure, or null to leave the
+   * failure on the task. `retries` is how many retries this push has had. Absent: no push is retried.
+   */
+  pushRetry?(error: unknown, retries: number): number | null;
 
   /** The containers this connection can import (teams and projects, repos). */
   listCandidates(ctx: any, scope: Pick<ProviderScope, "teamId" | "userId">): Promise<Candidate[]>;
