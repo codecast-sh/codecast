@@ -1,0 +1,27 @@
+/* /priorities' win (Cleared.tsx): the check pops and the confetti flies once,
+   when the viewer clears the last thing waiting on them. Both run one time and
+   stop (the typing budget allows no infinite animation), and neither runs
+   for someone who asked for reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
+  .cleared-pop {
+    animation: cleared-pop 520ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  }
+  .cleared-piece {
+    animation: cleared-piece 900ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
+  }
+}
+.cleared-piece {
+  opacity: 0;
+}
+
+@keyframes cleared-pop {
+  0% { transform: scale(0.4); opacity: 0; }
+  60% { transform: scale(1.15); opacity: 1; }
+  100% { transform: scale(1); }
+}
+
+@keyframes cleared-piece {
+  0% { transform: translate(-50%, -50%) rotate(0deg); opacity: 1; }
+  70% { opacity: 1; }
+  100% { transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy) + 14px)) rotate(220deg); opacity: 0; }
+}
