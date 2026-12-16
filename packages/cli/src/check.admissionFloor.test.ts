@@ -21,6 +21,7 @@ let isolation: IsolatedCodecastDir;
 const realIdentity = watcherIdentity.matches;
 const realMemory = machineMemoryProbe.read;
 const realPlatform = machineMemoryProbe.platform;
+const realTotal = machineMemoryProbe.totalBytes;
 const realColdBuilds = process.env[COLD_BUILDS_ENV];
 beforeEach(() => {
   process.env[COLD_BUILDS_ENV] = "16";
@@ -28,12 +29,15 @@ beforeEach(() => {
   watcherIdentity.matches = (command, pid) => pid === process.pid || realIdentity(command, pid);
   machineMemoryProbe.read = () => null;
   machineMemoryProbe.platform = "linux";
+  // A 16 GB machine, so the 2 GB margin holds on any host: above 40 GB it is a twentieth of the machine.
+  machineMemoryProbe.totalBytes = () => 16 * GB;
 });
 afterEach(() => {
   isolation.restore();
   watcherIdentity.matches = realIdentity;
   machineMemoryProbe.read = realMemory;
   machineMemoryProbe.platform = realPlatform;
+  machineMemoryProbe.totalBytes = realTotal;
   if (realColdBuilds === undefined) delete process.env[COLD_BUILDS_ENV];
   else process.env[COLD_BUILDS_ENV] = realColdBuilds;
 });
