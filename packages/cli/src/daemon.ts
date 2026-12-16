@@ -490,6 +490,7 @@ import type { AgentClientId, AgentDefinitionSpec, CloudSessionSource, HeartbeatT
 import { planGatedSnippets } from "./gatedSnippets";
 import { declaredPinStatus, readThreadStateStamp } from "./threadStateStamp.js";
 import { compactionVerdict, noteCompactionStatus, spendCompactionVerdict } from "./idleCompactionVerdict.js";
+import { jsonlMessageText, transcriptTailTurnStartTs, transcriptTurnStartTs } from "./transcriptTurnStart.js";
 import { supervisedBySystemdUnit } from "./systemdDaemonUnit.js";
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { type Config, getAgentArgs, isCloudMirrorEnabled, isOpencodeServerEnabled, opencodeServerPort } from "./config/types.js";
@@ -16865,22 +16866,6 @@ export function isInterruptControlMessage(text: string | null | undefined): bool
   return t.startsWith("[Request interrupted") || t.startsWith("[Request cancelled");
 }
 
-// Leading surface text of a JSONL message's `content`, which is either a raw
-// string or an array of content blocks (text / tool_use / tool_result …).
-// Returns the first text block's text (or the string itself); "" when there is
-// no surface text. Enough to recognize the interrupt control message above.
-function jsonlMessageText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    for (const block of content) {
-      if (block && typeof block === "object" && (block as { type?: string }).type === "text") {
-        return String((block as { text?: unknown }).text ?? "");
-      }
-    }
-  }
-  return "";
-}
-
 // Classifies the most recent *real* message in a JSONL tail. `system`/meta lines
 // (and any partially-written final line that won't parse) are skipped so we land
 // on the last genuine user/assistant turn. The signal is structural:
@@ -17232,6 +17217,24 @@ export function declaredSettleVerdict(
 // next reconcile; the verdict only degrades to "idle" until then.
 // `knownTail` is the transcript tail a caller already read off the loop (the
 // hook's idle hop); undefined reads it here, null means the read failed.
+// A settle that started the wide turn-start read answered with the window's
+// stand-in, which can be an "idle" the pin should have spoken over; the server
+// files that under Needs You and checks it 50s later (jx7ej8v). Once the read
+// lands, settle again. The wait lets the caller's own send of that idle land
+// first; acting only while that idle is still the last status sent leaves a
+// turn, park or hibernation that came in meanwhile alone.
+function resettleAfterWideRead(sessionId: string, file: SessionFileInfo | null | undefined): void {
+  setTimeout(() => {
+    const sync = syncServiceRef;
+    const convId = readConversationCache()[sessionId];
+    if (!sync || !convId || lastSentAgentStatus.get(sessionId) !== "idle") return;
+    const settled = resolveTurnEndStatus(sessionId, file);
+    if (settled === "idle") return;
+    log(`[SETTLE-WIDE] ${sessionId.slice(0, 8)} idle -> ${settled}`);
+    sendAgentStatus(sync, convId, sessionId, settled);
+  }, 3_000);
+}
+
 export function resolveTurnEndStatus(sessionId: string, transcript?: SessionFileInfo | null, knownTail?: string | null): SettleVerdict {
   const file = transcript === undefined ? findSessionFile(sessionId, { staleOk: true }) : transcript;
   const claude = !!file && file.agentType === "claude";
@@ -17242,11 +17245,13 @@ export function resolveTurnEndStatus(sessionId: string, transcript?: SessionFile
   }
   // Turn start for the stamp fence: the in-memory mark while the daemon has
   // one, else the transcript's own last delivered input (restart-proof — see
-  // transcriptTailTurnStartTs). declaredSettleVerdict still falls back to the
+  // transcriptTurnStartTs). declaredSettleVerdict still falls back to the
   // boot time when neither exists: needs-input stays the safe side.
+  const stamp = readThreadStateStamp(sessionId);
+  const pinAt = stamp?.status && DECLARED_VERDICT_STATUSES.has(stamp.status) ? stamp.at : null;
   const turnStart = turnStartedAt.get(sessionId)
-    ?? (tail !== null ? transcriptTailTurnStartTs(tail, sessionId) ?? undefined : undefined);
-  const declared = declaredSettleVerdict(sessionId, Date.now(), turnStart) ?? compactionVerdict(sessionId);
+    ?? (tail !== null ? transcriptTurnStartTs(file!.path, tail, sessionId, pinAt, readFileTailAsync, () => resettleAfterWideRead(sessionId, file)) ?? undefined : undefined);
+  const declared = declaredSettleVerdict(sessionId, Date.now(), turnStart, stamp) ?? compactionVerdict(sessionId);
   const openTasks = claude ? verifiedOpenTasks(file!.path, sessionId) : [];
   // Every settle publishes what it checked — an empty list included, so the
   // server's open_tasks never outlives the tasks. Picked up by the very next
@@ -17258,51 +17263,7 @@ export function resolveTurnEndStatus(sessionId: string, transcript?: SessionFile
   return declared ?? "waiting";
 }
 
-// The newest turn-STARTING user message in a Claude JSONL tail: a user turn
-// that is not a tool_result reply (those ride inside a turn), scoped to
-// `currentSessionId` when given (a resumed file replays prior runs' history
-// verbatim). The raw-line twin of latestTurnStartTs, for callers that hold a
-// file tail rather than a parsed batch. Null when the window holds none.
-//
-// This is what lets declaredSettleVerdict survive a daemon restart: the
-// in-memory turn mark dies with the process, and the old DAEMON_BOOTED_AT
-// stand-in read every pre-boot `cast state dormant|done` stamp as untrusted —
-// so a restart's boot reconcile republished "idle" over every parked session's
-// declared verdict (17 live sessions demoted in one restart, 2026-08-31). The
-// transcript is the durable record of delivered input; a stamp newer than the
-// last user turn is the CURRENT turn's declaration, whatever the daemon's age.
-//
-// A long turn (large tool output, an image) pushes its own start out of the
-// window. Then the turn began before every line the window holds, so the
-// window's oldest timestamp is a safe stand-in: a stamp at or after it was
-// written inside the current turn, and an older stamp stays untrusted. Without
-// this a restart demoted a turn's declared `done` to idle once the turn ran
-// past 64 KB (2026-11-13, a 1.7 MB turn).
-export function transcriptTailTurnStartTs(tailContent: string, currentSessionId?: string): number | null {
-  let latest: number | null = null;
-  let oldest: number | null = null;
-  for (const rawLine of tailContent.split("\n")) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    let d: { type?: string; sessionId?: string; timestamp?: string; isCompactSummary?: boolean; message?: { role?: string; content?: unknown } };
-    try {
-      d = JSON.parse(line);
-    } catch {
-      continue; // partial/corrupt line (mid-write tail, or the cut first line) -> skip
-    }
-    if (currentSessionId && d.sessionId && d.sessionId !== currentSessionId) continue;
-    const ts = d.timestamp ? Date.parse(d.timestamp) : NaN;
-    if (isNaN(ts)) continue;
-    if (oldest === null || ts < oldest) oldest = ts;
-    if (d.type !== "user" || d.message?.role !== "user") continue;
-    const content = d.message?.content;
-    if (Array.isArray(content) && content.some((b) => (b as { type?: string })?.type === "tool_result")) continue;
-    // A compaction's summary starts no turn (latestTurnStartTs).
-    if (d.isCompactSummary || isCompactionSummaryMessage(jsonlMessageText(content))) continue;
-    if (latest === null || ts > latest) latest = ts;
-  }
-  return latest ?? oldest;
-}
+export { transcriptTailTurnStartTs }; // the turn-start readers live in transcriptTurnStart.ts
 
 // True when the newest real message in a Claude JSONL tail is the synthetic
 // "[Request interrupted ...]" control message — the user stopped the turn.
@@ -26300,18 +26261,18 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
 /**
  * The status to publish when a parked session comes back.
  *
- * The park is the last thing that wrote lastSentAgentStatus for this session,
- * so "hibernated" means the resume reported nothing of its own yet and
- * "connected" is the honest value: the pane is up and no turn is in flight.
- * Anything else is a status the session earned after the park, and re-asserting
- * it is what keeps a mid-turn row from being painted "connected".
+ * "hibernated" means the resume reported nothing of its own yet: "connected" is
+ * honest, the pane is up and no turn is in flight. Nothing stored (a restart's
+ * recovery) stays nothing: the server keeps the status the last daemon sent, and
+ * a recovered dormant read "connected" (Working) until its next turn (jx7ej8v).
+ * Any other status the session earned after the park, and is re-asserted.
  *
  * Writing "hibernated" back is the one answer that cannot be right. The
  * heartbeat re-sends the map's value every 30s, so a park that survived its own
  * wake would latch: a live pane filed as parked with nothing able to correct it.
  */
-export function wakeStatusAfterPark(stored: AgentStatus | undefined): AgentStatus {
-  return !stored || stored === "hibernated" ? "connected" : stored;
+export function wakeStatusAfterPark(stored: AgentStatus | undefined): AgentStatus | undefined {
+  return stored === "hibernated" ? "connected" : stored;
 }
 
 /**
@@ -26473,7 +26434,8 @@ export function clearHibernationPark(sessionId: string, conversationId?: string)
   const parking = hibernationInFlight.get(sessionId);
   if (parking) parking.cancel();
   const wasParked = hibernatedSessions.delete(sessionId);
-  lastSentAgentStatus.set(sessionId, wakeStatusAfterPark(knownAgentStatus(sessionId)));
+  const woke = wakeStatusAfterPark(lastSentAgentStatus.get(sessionId));
+  if (woke) lastSentAgentStatus.set(sessionId, woke);
   const convId = conversationId ?? readConversationCache()[sessionId];
   if (!wasParked && convId && hibernationStampCleared.get(sessionId) === convId) return;
   const pending = pendingHibernationStamps.get(sessionId);

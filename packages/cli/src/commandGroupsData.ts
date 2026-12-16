@@ -123,4 +123,21 @@ the same command with --approval sd-N.`,
   cast connector grant|revoke <source> <action>   (a person grants in the browser; this prints where)`,
     load: () => import("./connectorCommand.js").then((m) => m.registerConnectorCommand),
   },
+  {
+    token: "mcp",
+    description: `Shared MCP servers: one server and one key for the whole workspace
+
+  cast mcp ls | tools <name> | refresh <name>
+  cast mcp add <name> <https-url> [--header H] [--scheme S] [--team T | --personal]   (admins)
+  cast mcp key set <name>                      The first key, from a hidden prompt or stdin; only the backend ever reads it, and a person replaces it in the app
+  cast mcp disable <name> <tool...|--all> | rm <name>   (admins; rm of a server with a key is a person's, in the app)
+  cast mcp enable <name> <tool...>             Prints where a person turns tools on: the app
+
+An admin registers a remote (https, MCP streamable HTTP) server once. Its key
+is held by the backend alone, to call the server: no machine, session, member
+or log ever holds it. A tool starts off, and only a person turns one on, in the
+app, after reading what it is. A tool the server changes turns off again. The
+server's read only claim is a hint.`,
+    load: () => import("./mcpCommand.js").then((m) => m.registerMcpCommand),
+  },
 ];

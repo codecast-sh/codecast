@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { ALLOWED_PRIVATE_HOSTS_ENV, operatorPrivateHostPolicy, parseAllowedPrivateHosts } from "./privateHostAllowlist";
+import { ALLOWED_PRIVATE_HOSTS_ENV, MCP_ALLOWED_PRIVATE_HOSTS_ENV, mcpPrivateHostPolicy, operatorPrivateHostPolicy, parseAllowedPrivateHosts } from "./privateHostAllowlist";
 import { OutboundUrlError, guardedRequest, outboundUrlRefusal } from "./outboundUrlGuard";
 import type { Resolver } from "./guardedFetch";
 import { IPV4_IN_IPV6 } from "@codecast/shared/contracts/internalHost";
@@ -249,6 +249,45 @@ describe("operatorPrivateHostPolicy (the deployment variable)", () => {
     expect(operatorPrivateHostPolicy().allows("127.0.0.1")).toBe(false);
     expect(warned.join("\n")).toContain("0.0.0.0/0");
     expect(warned.join("\n")).toContain("128.0.0.0/1");
+  });
+});
+
+describe("mcpPrivateHostPolicy (its own variable)", () => {
+  const realWarn = console.warn;
+  let warned: string[] = [];
+  const saved = { mcp: process.env[MCP_ALLOWED_PRIVATE_HOSTS_ENV], issues: process.env[ALLOWED_PRIVATE_HOSTS_ENV] };
+  beforeEach(() => {
+    warned = [];
+    console.warn = (...args: unknown[]) => { warned.push(args.join(" ")); };
+  });
+  afterEach(() => {
+    console.warn = realWarn;
+    for (const [name, value] of [[MCP_ALLOWED_PRIVATE_HOSTS_ENV, saved.mcp], [ALLOWED_PRIVATE_HOSTS_ENV, saved.issues]] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  test("a host listed for issue trackers is not allowed for MCP servers, and the other way round", () => {
+    process.env[ALLOWED_PRIVATE_HOSTS_ENV] = "10.91.0.0/16";
+    delete process.env[MCP_ALLOWED_PRIVATE_HOSTS_ENV];
+    expect(operatorPrivateHostPolicy().allows("10.91.0.1")).toBe(true);
+    expect(mcpPrivateHostPolicy().allows("10.91.0.1")).toBe(false);
+    delete process.env[ALLOWED_PRIVATE_HOSTS_ENV];
+    process.env[MCP_ALLOWED_PRIVATE_HOSTS_ENV] = "10.92.0.0/16,mcp.lan-warn-test";
+    expect(mcpPrivateHostPolicy().allows("10.92.0.1")).toBe(true);
+    expect(mcpPrivateHostPolicy().allows("mcp.lan-warn-test")).toBe(true);
+    expect(operatorPrivateHostPolicy().allows("10.92.0.1")).toBe(false);
+  });
+
+  test("it parses with the same floors and logs under its own name", () => {
+    process.env[MCP_ALLOWED_PRIVATE_HOSTS_ENV] = "10.93.0.0/16,0.0.0.0/0,127.0.0.0/8";
+    expect(mcpPrivateHostPolicy().allows("10.93.0.1")).toBe(true);
+    expect(mcpPrivateHostPolicy().allows("127.0.0.1")).toBe(false);
+    expect(mcpPrivateHostPolicy().allows("8.8.8.8")).toBe(false);
+    expect(warned.join("\n")).toContain(MCP_ALLOWED_PRIVATE_HOSTS_ENV);
+    expect(warned.join("\n")).toMatch(/ignored.*0\.0\.0\.0\/0/);
+    expect(warned.join("\n")).not.toContain(`${ALLOWED_PRIVATE_HOSTS_ENV}`);
   });
 });
 

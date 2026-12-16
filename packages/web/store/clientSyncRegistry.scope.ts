@@ -105,6 +105,8 @@ export const DATA_SCOPE = {
   secretHistory: "entity",
   agentChains: "workspace",
   issueSyncSources: "workspace",
+  mcpServers: "workspace",
+  mcpServerTools: "workspace",
   agentTaskRuns: "entity",
   workflows: "workspace",
   workflowRuns: "workspace",
