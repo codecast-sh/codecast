@@ -34,6 +34,10 @@ import { parseMessageHash } from "../../../lib/messageHash";
  * getConversationWithMeta resolves. Sets deep-link state (scroll target,
  * highlight) before navigating so QueuePageClient picks it up.
  */
+// The one redemption write both redirects use: a signed-in viewer trades a
+// presented share token for a durable server-side grant (share_redemptions).
+const useRedeemShareToken = () => useMutation(api.conversations.redeemShareToken);
+
 function RedirectToInbox({
   id,
   isOwn,
@@ -51,7 +55,7 @@ function RedirectToInbox({
   redeemShareToken?: string;
 }) {
   const router = useRouter();
-  const redeem = useMutation(api.conversations.redeemShareToken);
+  const redeem = useRedeemShareToken();
   useMountEffect(() => {
     // Best-effort, like RedeemThenRedirect: a rotated-out token redeems nothing.
     if (redeemShareToken) redeem({ share_token: redeemShareToken }).catch(() => {});
@@ -386,7 +390,7 @@ function RedeemThenRedirect({
   highlightQuery?: string;
   seed?: ComposerSeed | null;
 }) {
-  const redeem = useMutation(api.conversations.redeemShareToken);
+  const redeem = useRedeemShareToken();
   const [redeemed, setRedeemed] = useState(false);
   useMountEffect(() => {
     // Best-effort: an invalid/rotated token redeems nothing and the inbox
