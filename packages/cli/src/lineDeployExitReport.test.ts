@@ -174,7 +174,7 @@ describe("startLineDeploy (the daemon's line_deploy command)", () => {
       const calls: any[] = [];
       const runCast: RunCast = async (argv, o) => { calls.push({ argv, cwd: o.cwd, env: o.env }); o.onOutput("Error: deploy.sh failed\n"); return { code: 1, stderr: "" }; };
       const root = os.tmpdir();
-      expect(startLineDeploy(JSON.stringify({ deploy: "dp-12", root }), { siteUrl, token: "t", log: () => {}, runCast })).toEqual({ accepted: "dp-12" });
+      expect(await startLineDeploy(JSON.stringify({ deploy: "dp-12", root }), { siteUrl, token: "t", log: () => {}, runCast })).toEqual({ accepted: "dp-12" });
       for (let i = 0; i < 200 && bodies.length === 0; i++) await Bun.sleep(5);
       expect(calls).toEqual([{ argv: ["line", "deploy", "run", "dp-12"], cwd: root, env: { CODECAST_CWD: root } }]);
       expect(bodies[0]).toMatchObject({ api_token: "t", deploy: "dp-12", exited: 1, output: "Error: deploy.sh failed\n" });
@@ -183,7 +183,7 @@ describe("startLineDeploy (the daemon's line_deploy command)", () => {
 
   test("a child that never started reports its spawn error as the output", async () => {
     await withStub(() => 200, async (siteUrl, bodies) => {
-      startLineDeploy(JSON.stringify({ deploy: "dp-13", root: os.tmpdir() }), { siteUrl, token: "t", log: () => {}, runCast: async () => ({ code: -1, stderr: "Error: spawn cast ENOENT" }) });
+      await startLineDeploy(JSON.stringify({ deploy: "dp-13", root: os.tmpdir() }), { siteUrl, token: "t", log: () => {}, runCast: async () => ({ code: -1, stderr: "Error: spawn cast ENOENT" }) });
       for (let i = 0; i < 200 && bodies.length === 0; i++) await Bun.sleep(5);
       expect(bodies[0]).toMatchObject({ deploy: "dp-13", exited: -1, output: "Error: spawn cast ENOENT" });
     });
@@ -192,13 +192,13 @@ describe("startLineDeploy (the daemon's line_deploy command)", () => {
   test("no checkout here: the command is refused and the deploy hears it, instead of waiting at requested", async () => {
     await withStub(() => 200, async (siteUrl, bodies) => {
       const runCast: RunCast = async () => { throw new Error("must not run"); };
-      expect(() => startLineDeploy(JSON.stringify({ deploy: "dp-14", root: "/nonexistent/ct112105" }), { siteUrl, token: "t", log: () => {}, runCast })).toThrow("No checkout at /nonexistent/ct112105 on this machine");
+      await expect(startLineDeploy(JSON.stringify({ deploy: "dp-14", root: "/nonexistent/ct112105" }), { siteUrl, token: "t", log: () => {}, runCast })).rejects.toThrow("No checkout at /nonexistent/ct112105 on this machine");
       for (let i = 0; i < 200 && bodies.length === 0; i++) await Bun.sleep(5);
       expect(bodies[0]).toMatchObject({ deploy: "dp-14", exited: 1, output: "No checkout at /nonexistent/ct112105 on this machine\n" });
     });
   });
 
-  test("a command without a deploy ref is refused and reports nothing", () => {
-    expect(() => startLineDeploy("{}", { siteUrl: "http://127.0.0.1:1", token: "t", log: () => {}, runCast: async () => ({ code: 0, stderr: "" }) })).toThrow("line_deploy needs the deploy's ref (dp-N)");
+  test("a command without a deploy ref is refused and reports nothing", async () => {
+    await expect(startLineDeploy("{}", { siteUrl: "http://127.0.0.1:1", token: "t", log: () => {}, runCast: async () => ({ code: 0, stderr: "" }) })).rejects.toThrow("line_deploy needs the deploy's ref (dp-N)");
   });
 });

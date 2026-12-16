@@ -81,16 +81,21 @@ export async function closeDeadRunPanes(tmux: (args: string[]) => Promise<string
 /** A live runner's hold on a run here: its pid, when it took the run, and the attempt of the run it drives (runAttempt). */
 export type RunnerClaim = { pid: number; at: number; attempt?: number };
 
-/** The claim on `runId` on this machine, or null when no live process holds the run. */
-export function runnerClaim(runId: string): RunnerClaim | null {
+/** The claim a pid file holds, or null when it names no live process. A run's runner holds one (runnerPidFile), and so does a deploy's host (lineDeployRunner.ts). */
+export function pidFileClaim(file: string): RunnerClaim | null {
   try {
-    const held = JSON.parse(fs.readFileSync(runnerPidFile(runId), "utf-8"));
+    const held = JSON.parse(fs.readFileSync(file, "utf-8"));
     const pid = Number(held.pid);
     if (!isPidAlive(pid)) return null;
     return { pid, at: Number(held.at) || 0, ...(typeof held.attempt === "number" ? { attempt: held.attempt } : {}) };
   } catch {
     return null;
   }
+}
+
+/** The claim on `runId` on this machine, or null when no live process holds the run. */
+export function runnerClaim(runId: string): RunnerClaim | null {
+  return pidFileClaim(runnerPidFile(runId));
 }
 
 /** The pid driving `runId` on this machine, or null when no live process does. */
@@ -176,9 +181,13 @@ export function restartsForNewerFlow(run: { status: string; restart_at?: number 
  * next attempt can tell this runner is left over (leftoverClaim).
  */
 export function claimRun(runId: string, attempt?: number): { release: () => void } | { heldBy: number } {
-  const held = liveRunnerPid(runId);
+  return claimPidFile(runnerPidFile(runId), attempt);
+}
+
+/** Claim `file` for this process (claimRun): the release, or the pid of the live process that holds it. */
+export function claimPidFile(file: string, attempt?: number): { release: () => void } | { heldBy: number } {
+  const held = pidFileClaim(file)?.pid;
   if (held && held !== process.pid) return { heldBy: held };
-  const file = runnerPidFile(runId);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: Date.now(), ...(attempt !== undefined ? { attempt } : {}) }), { mode: 0o600 });
   const release = () => {
