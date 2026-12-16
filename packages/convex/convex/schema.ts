@@ -1782,6 +1782,9 @@ export default defineSchema({
     .index("by_forked_from", ["forked_from"])
     .index("by_git_branch", ["git_branch"])
     .index("by_parent_conversation_id", ["parent_conversation_id"])
+    // A parent's workers that hold a fleet slot (lib/parkedWake.ts): exact
+    // reads, where the parent index alone scans every Agent-tool child.
+    .index("by_parent_subagent_slot", ["parent_conversation_id", "subagent_slot"])
     // A parent's adopted workers (adopted_at, a session a person dragged under
     // it): the inbox read sends every one on the parent's card, past the
     // newest-children cap. Both keys change only on an adopt or a detach.

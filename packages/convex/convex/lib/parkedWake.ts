@@ -95,14 +95,16 @@ export async function parkedWakeOf(ctx: { db: any }, conv: Conv): Promise<{ kind
 }
 
 /** A worker this session launched still holds a fleet slot, queued or running
- *  (subagentFleet.ts). Read over its own children only. */
+ *  (subagentFleet.ts). */
 async function hasHeldWorker(ctx: { db: any }, convId: Id<"conversations">): Promise<boolean> {
-  const worker = await ctx.db
-    .query("conversations")
-    .withIndex("by_parent_conversation_id", (q: any) => q.eq("parent_conversation_id", convId))
-    .filter((q: any) => q.neq(q.field("subagent_slot"), undefined))
-    .first();
-  return !!worker;
+  for (const slot of ["running", "queued"] as const) {
+    const worker = await ctx.db
+      .query("conversations")
+      .withIndex("by_parent_subagent_slot", (q: any) => q.eq("parent_conversation_id", convId).eq("subagent_slot", slot))
+      .first();
+    if (worker) return true;
+  }
+  return false;
 }
 
 /** A dormant pin's wait on a task still open or a session not yet settled
