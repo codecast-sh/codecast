@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { LOGIN_PATH_FILENAME } from "./loginShellPath.js";
-import { parsePollMessage, pollDeclineText, pollMenuSteps } from "./pollMessage.js";
+import { parsePollMessage, pollDeclineText, pollMenuSteps, selectDialogOption } from "./pollMessage.js";
 import { ClaudeSdkBackend, SdkQuestionOpenError } from "./claudeSdk/backend.js";
 import { chooseClaudeBackend, sdkBackendRefusal } from "./claudeSdk/select.js";
 import { stepTimer } from "./stepTimer.js";
@@ -19175,12 +19175,12 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
         log(`Dropped a bare Enter for the "${liveMenu.question}" dialog in ${target}: it names no option`);
         return;
       }
-      // An unnumbered select list ignores digits (see parseSelectDialog), so the
-      // digit names an option: land the highlight on it and confirm it there.
-      // selectHighlightedOption presses Enter only once the highlight provably
-      // sits on that row, so a refusal pressed nothing and the retry is safe.
       if (liveMenu.unnumbered && /^\d+$/.test(step.key)) {
-        const option = liveMenu.options[Number(step.key) - 1];
+        const option = selectDialogOption(liveMenu.options, step.key, poll.display);
+        if (!option && poll.display !== undefined) {
+          log(`Dropped poll answer for the "${liveMenu.question}" dialog in ${target}: no unique matching label`);
+          return;
+        }
         const selected = !!option && await selectHighlightedOption(
           target, (line) => selectRowHasLabel(line, option.label), `the "${liveMenu.question}" dialog`);
         if (!selected) throw new Error(`AGENT_STDIN_NOT_READY: could not select option ${step.key} of "${liveMenu.question}"`);
