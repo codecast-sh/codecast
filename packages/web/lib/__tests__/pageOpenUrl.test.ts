@@ -40,9 +40,11 @@ describe("pageOpenUrl", () => {
     expect(new URL(pageOpenUrl("abc123", "/a/abc123")).searchParams.get("back")).toBe("https://codecast.sh/a/abc123");
   });
 
-  test("the desktop app opens the page itself: its links leave for the system browser", () => {
+  test("the desktop app opens it through the relay too: a signed-out system browser falls through to the page (go=1)", () => {
     store[AUTH_JWT_STORAGE_KEY] = "jwt";
     g.window.__CODECAST_ELECTRON__ = {};
-    expect(pageOpenUrl("abc123")).toBe("https://codecast.sh/a/abc123");
+    const url = new URL(pageOpenUrl("abc123"));
+    expect(url.origin + url.pathname).toBe("https://codecast.sh/pages/auth");
+    expect(url.searchParams.get("go")).toBe("1");
   });
 });
