@@ -289,6 +289,7 @@ describe("upsertFromPublish", () => {
   });
 });
 
+// metaExtras (?meta=1) builds the same rows; its test is in artifactsMeta.test.ts.
 describe("version rows (historyBySlug / ownerPanel)", () => {
   // Multi-version artifact: current row is kind markdown; v1 predates the kind
   // column (falls back to the artifact's kind), v2 carries its own kind.

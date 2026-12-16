@@ -68,7 +68,7 @@ export const priorityTables = {
     /** "person" when the person renamed it: the pass never changes its title. */
     title_set_by: v.optional(setBy),
     summary: v.string(),
-    /** "evaluating": a session-run priority whose critical path is complete, waiting on its session's check of its done condition (shared pathStatus). Open like active, but out of ranking and the active list. */
+    /** "evaluating": a session-run priority whose work stopped (shared workStopped), waiting on its session's check of its done condition (shared pathStatus). Open like active, but out of ranking and the active list. */
     status: v.union(v.literal("active"), v.literal("evaluating"), v.literal("done"), v.literal("quiet"), v.literal("set_aside"), v.literal("merged")),
     merged_into: v.optional(v.id("priorities")),
     /** "person" when the person marked it done or merged it, "session" when its priority session marked it done: the pass and its path never change its status. */
@@ -85,10 +85,13 @@ export const priorityTables = {
     serves: v.optional(v.string()),
     /** The tasks and plans it links. Its sessions are conversations.priority_id. */
     refs: v.optional(v.array(priorityLinkRef)),
-    /** Its critical path (shared/contracts/priorities criticalPath), as lib/priorityLinks settleStatus last read it from its linked tasks. */
+    /** Its critical tasks (shared/contracts/priorities criticalPath), a display mark, as lib/priorityLinks settleStatus last read them from its linked tasks. */
     critical_done: v.optional(v.number()),
     critical_total: v.optional(v.number()),
-    /** Its critical total when the person last restored it (priorityWrite doRestore): only work linked after that finishes it (shared pathStatus). */
+    /** Its work path (shared workPath) as settleStatus last read it: items finished, and items in flight, the baseline a done one reopens against (shared pathStatus). Unset until its first settle under that rule. */
+    finished: v.optional(v.number()),
+    in_flight: v.optional(v.number()),
+    /** Its finished count when the person last restored it (priorityWrite doRestore): only work finished after that finishes it (shared pathStatus). */
     reopened_total: v.optional(v.number()),
     /** Unset by the priorityStepsToRefs backfill; the field goes once it has run (pl-1199). */
     steps: v.optional(v.array(priorityStep)),
@@ -151,6 +154,7 @@ export const priorityTables = {
     // One person's active priorities in a workspace, the group every rank read orders (lib/priorityGroup).
     .index("by_user_workspace_status_active", ["user_id", "workspace", "status", "last_active_at"])
     .index("by_workspace_status", ["workspace", "status"])
+    .index("by_status", ["status", "done_at"])
     // Newest first where recency decides what is read: one person's priorities
     // (the pass, the sweep's stray probe) and a workspace's by status (lists).
     .index("by_user_workspace_active", ["user_id", "workspace", "last_active_at"])

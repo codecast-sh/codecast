@@ -19,6 +19,7 @@ import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/accessKeys";
 // lib/repoTeam, never the modules it was lifted from: they load the whole import cycle (~4 MB) on every call, inside
 // the transaction of an ask every waiter repeats every 5s.
 import { findDeployTeam, repositoryArg, resolveTeamForRepository, teamFor, teamKey } from "./lib/repoTeam";
+import { RED_MAIN_LABEL } from "@codecast/shared/contracts/mainRed";
 
 /** How long a lease holds without a renewal: a holder renews every minute, so a dead one frees it within this. */
 export const LEASE_MS = 10 * 60_000;
@@ -34,6 +35,13 @@ export const WAITER_REFRESH_MS = 20_000;
  *  WAITER_REFRESH_MS, so every waiter counts as present for at least WAITER_STALE_MS from that ask. An absent waiter
  *  holds up nobody: the grant, positions and the front of the line count present waiters only. */
 const WAITER_DROP_MS = WAITER_STALE_MS + WAITER_REFRESH_MS;
+/** How long a holder may go without proving progress before it must give the lease up. A holder that renews says how
+ *  long its work has shown none (no output and no CPU from the step it runs, cast's land/repoLease.ts): a step stuck
+ *  with no process doing anything kept the lease renewed for 48 and 70 minutes on 2026-12-14, and the fixes for red
+ *  main behind it waited. A slow deploy under load still burns CPU, so it keeps the lease. A stalled holder's renewals
+ *  stop extending it, so it lapses within LEASE_MS even if the holder never stops its step and releases. */
+export const STALL_MS = 10 * 60_000;
+
 /** How long an absent waiter keeps its place, from its last stored refresh. A Merge that runs out its wait and runs
  *  again with its kept token, or one whose asks are refused by write conflicts for a few minutes, comes back to the
  *  place it had (2026-12-15: 67 waiters on Union's line, and every re-ask rejoined at the back after 80 s). */
@@ -46,13 +54,20 @@ const isPresent = (w: Waiter, now: number) => now - w.seen_at <= WAITER_DROP_MS;
 const presentAhead = (line: Waiter[], at: number, now: number) => line.slice(0, at).filter((w) => isPresent(w, now)).length;
 
 /** `run_id`: the flow run that asked, when a station took (absent on a waiter from before runs were kept). */
-type Waiter = { token: string; holder: string; since: number; seen_at: number; run_id?: string };
+type Waiter = { token: string; holder: string; since: number; seen_at: number; urgent?: boolean; run_id?: string };
 
 export type LeaseAnswer =
   | { held: true; expires_at: number }
   // `position`: the taker's place in line, the holder being 1st; `holder` is whoever is in front.
-  | { held: false; holder: string; since: number; expires_at: number; position?: number }
+  | { held: false; holder: string; since: number; expires_at: number; position?: number; stalled?: string }
   | { released: boolean };
+
+/** Whether the holder's last word on its progress is older than STALL_MS (a holder that never said holds by expiry alone). */
+const stalledAt = (row: { progress_at?: number } | null | undefined, now: number) => !!row && typeof row.progress_at === "number" && now - row.progress_at >= STALL_MS;
+
+/** The line in its order: fixes for red main first, then everyone in the order they first asked. */
+const order = (line: Waiter[]) => [...line].sort((a, b) => (a.urgent ? 0 : 1) - (b.urgent ? 0 : 1) || a.since - b.since);
+const stored = (waiters: Waiter[]) => (waiters.length ? order(waiters) : undefined);
 
 /**
  * The lease is granted in the order takers asked: a take while it is held (or while others wait) joins the line on
@@ -62,11 +77,11 @@ export type LeaseAnswer =
 export async function leaseCore(
   ctx: any,
   userId: Id<"users">,
-  args: { repository: string; op: "take" | "renew" | "release"; token: string; holder?: string; team_id?: Id<"teams">; run_id?: string },
+  args: { repository: string; op: "take" | "renew" | "release"; token: string; holder?: string; team_id?: Id<"teams">; run_id?: string; idle_ms?: number; doing?: string },
   now = Date.now(),
 ): Promise<LeaseAnswer> {
   const repository = repositoryArg(args.repository);
-  const { workspace, teamId } = await leaseWorkspace(ctx, userId, repository, args);
+  const { workspace, teamId, urgent } = await leaseWorkspace(ctx, userId, repository, args);
   // One lease per repository, whoever takes it: every workspace connected to it deploys the same production.
   const row = await ctx.db.query("repo_leases").withIndex("by_repository", (q: any) => q.eq("repository", repository)).first();
   const mine = !!row && !!row.token && row.token === args.token;
@@ -80,22 +95,35 @@ export async function leaseCore(
     }
     return { released: mine };
   }
+  // The holder's word on its progress: measured on its machine as a span, so the two clocks never have to agree.
+  const said = typeof args.idle_ms === "number" && Number.isFinite(args.idle_ms) ? { progress_at: now - Math.max(0, args.idle_ms), doing: (args.doing ?? "").slice(0, 200) } : null;
+  const progressed = mine && said ? { ...row, ...said } : row;
+  // A holder stalled past STALL_MS is told so on its own renewal, and that renewal does not extend the lease. The lease
+  // stays with it until it has stopped its step and released (or until the last healthy renewal lapses): handing it to
+  // the next in line while the stalled step may still be alive could run two deploys to prod at once. Only a renewal is
+  // judged so: a holder that stopped its step and lost its release takes its own token again as a fresh lease.
+  if (mine && args.op === "renew" && stalledAt(progressed, now)) {
+    const why = `${progressed.doing || "the holder"} showed no progress for ${Math.round((now - progressed.progress_at) / 60_000)}m`;
+    return { held: false, holder: row.holder, since: row.acquired_at, expires_at: row.expires_at, stalled: why };
+  }
   const live = !!row && row.expires_at > now;
   // A renewal extends only this holder's own row, lapsed or not. With no row (another holder took it, merged and
   // released it while this one slept) or another's token, the lease is gone: renewing must never take it back.
   if (args.op === "renew" && !mine) return { held: false, holder: row?.holder ?? "nobody", since: row?.acquired_at ?? now, expires_at: row?.expires_at ?? now };
   const expires_at = now + LEASE_MS;
   if (mine) {
-    await ctx.db.patch(row._id, { expires_at });
+    // A take starts the holder's progress afresh (a patch's undefined clears the stale word); a renewal updates it.
+    await ctx.db.patch(row._id, { expires_at, ...(args.op === "take" ? { progress_at: said?.progress_at, doing: said?.doing } : said ?? {}) });
     return { held: true, expires_at };
   }
   const holder = (args.holder ?? "someone").slice(0, 200);
   const placed = line.find((w) => w.token === args.token);
   // A kept token's retake keeps its first `since`; one asked from a run names the run, so its page can show its place.
   const run = args.run_id ? { run_id: args.run_id } : {};
-  const queued = placed
+  // A fix for red main goes ahead of the rest (order), from its first ask.
+  const queued = order(placed
     ? line.map((w) => (w.token === args.token ? { ...w, ...run, seen_at: now } : w))
-    : [...line, { token: args.token, holder, since: now, seen_at: now, ...run }];
+    : [...line, { token: args.token, holder, since: now, seen_at: now, ...run, ...(urgent ? { urgent: true } : {}) }]);
   const at = queued.findIndex((w) => w.token === args.token);
   // Only present waiters stand in front: an absent one keeps its place, and is next once it asks again.
   const ahead = presentAhead(queued, at, now);
@@ -108,8 +136,8 @@ export async function leaseCore(
   // Absent waiters ahead of the taker keep their places.
   const rest = queued.filter((_, i) => i !== at);
   const lease = { workspace, repository, token: args.token, holder, holder_user_id: userId, acquired_at: now, expires_at };
-  // A patch's undefined clears the field: the last holder's team and run, and a line that is now empty.
-  if (row) await ctx.db.patch(row._id, { ...lease, team_id: teamId, holder_run_id: args.run_id, waiters: rest.length ? rest : undefined });
+  // A patch's undefined clears the field: the last holder's team, run and progress, and a line that is now empty.
+  if (row) await ctx.db.patch(row._id, { ...lease, team_id: teamId, holder_run_id: args.run_id, waiters: stored(rest), progress_at: undefined, doing: undefined });
   else await ctx.db.insert("repo_leases", { ...lease, ...(teamId ? { team_id: teamId } : {}), ...(args.run_id ? { holder_run_id: args.run_id } : {}) });
   return { held: true, expires_at };
 }
@@ -154,7 +182,7 @@ export async function runPlaceCore(ctx: any, userId: Id<"users">, runId: string,
  * a run of one's own names no repository it can lease for, and a refusal (which names the holder) goes only to those
  * who may wait for it. The lease itself is keyed on the repository alone.
  */
-async function leaseWorkspace(ctx: any, userId: Id<"users">, repository: string, args: { team_id?: Id<"teams">; run_id?: string }): Promise<{ workspace: string; teamId?: Id<"teams"> }> {
+async function leaseWorkspace(ctx: any, userId: Id<"users">, repository: string, args: { team_id?: Id<"teams">; run_id?: string }): Promise<{ workspace: string; teamId?: Id<"teams">; urgent?: boolean }> {
   // The CLI's leaseAccessRefused reads the "<who> cannot lease <repository>: " of both refusals below: a Merge station
   // with no before-merge step merges without the lease on it.
   if (args.run_id) {
@@ -162,7 +190,10 @@ async function leaseWorkspace(ctx: any, userId: Id<"users">, repository: string,
     const run = id ? await ctx.db.get(id) : null;
     if (!run || !(await workspaceGrantsAccess(ctx, userId, run.workspace))) throw new Error(`No run ${args.run_id} you can lease a repository for.`);
     if (!(await worksOn(ctx, userId, repository, run))) throw new Error(`Run ${args.run_id} cannot lease ${repository}: neither its workspace nor any of your teams works on it.`);
-    return { workspace: run.workspace, ...(run.team_id ? { teamId: run.team_id } : {}) };
+    // A run whose task is labelled as the fix for red main goes ahead of the line: every deploy waits on main's green.
+    const task = run.task_id ? await ctx.db.get(run.task_id) : null;
+    const urgent = !!task?.labels?.includes(RED_MAIN_LABEL);
+    return { workspace: run.workspace, ...(run.team_id ? { teamId: run.team_id } : {}), ...(urgent ? { urgent } : {}) };
   }
   const teamId = await teamFor(ctx, userId, repository, args.team_id);
   // A named team is checked as a run's workspace is: membership alone would let anyone hold any repository's lease
@@ -204,6 +235,9 @@ export const lease = mutation({
     token: v.string(),
     holder: v.optional(v.string()),
     run_id: v.optional(v.string()),
+    // On a renewal: how long the holder's work has shown no progress, and what that work is (STALL_MS).
+    idle_ms: v.optional(v.number()),
+    doing: v.optional(v.string()),
   },
   handler: async (ctx, { api_token, ...args }) => leaseCore(ctx, await requireUserOrToken(ctx, api_token), args),
 });

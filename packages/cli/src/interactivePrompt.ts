@@ -8,7 +8,7 @@ import { isUsageLimitDialog } from "@codecast/shared/contracts";
 // `unnumbered`: the menu's rows carry no digits, so an answer must move the
 // highlight (selectHighlightedOption) rather than press a digit. `detail`: the
 // dialog's own explanatory text between its title and its options.
-export type InteractivePrompt = { question: string; options: Array<{ label: string; description?: string }>; isConfirmation?: boolean; header?: string; firstOptionIdx?: number; multiSelect?: boolean; unnumbered?: boolean; detail?: string };
+export type InteractivePrompt = { question: string; options: Array<{ label: string; description?: string }>; isConfirmation?: boolean; header?: string; firstOptionIdx?: number; multiSelect?: boolean; unnumbered?: boolean; detail?: string; askUserQuestion?: boolean };
 
 // Unicode "Box Drawing" block (┌┐└┘─│ …). An AskUserQuestion option's `preview`
 // renders as a box to the RIGHT of the options; tmux capture-pane flattens those
@@ -56,8 +56,24 @@ const SYNTHETIC_OPTION = /^(?:type something\.?|chat about this)$/i;
 // The agent's own question (AskUserQuestion), told from the terminal's dialogs
 // (a permission confirmation, the safeguards interstitial, a select list) by
 // the free-text rows only Claude Code's question menu draws.
-export function isAskUserQuestionMenu(prompt: { options: Array<{ label: string }>; isConfirmation?: boolean; unnumbered?: boolean }): boolean {
-  return !prompt.isConfirmation && !prompt.unnumbered && prompt.options.some((o) => SYNTHETIC_OPTION.test(o.label.replace(CHECKBOX_PREFIX, "").trim()));
+// A menu with side previews draws "Chat about this" below a rule, outside the
+// numbered rows, so the parse marks that menu `askUserQuestion` from its
+// dialog footer (askUserQuestionFooter).
+export function isAskUserQuestionMenu(prompt: { options: Array<{ label: string }>; isConfirmation?: boolean; unnumbered?: boolean; askUserQuestion?: boolean }): boolean {
+  if (prompt.isConfirmation || prompt.unnumbered) return false;
+  return !!prompt.askUserQuestion || prompt.options.some((o) => SYNTHETIC_OPTION.test(o.label.replace(CHECKBOX_PREFIX, "").trim()));
+}
+
+// The question menu's own rows between its options and its footer: an
+// unnumbered "Type something." / "Chat about this", or the preview's
+// "n to add notes" hint. No terminal dialog draws them.
+function askUserQuestionFooter(lines: string[], lastOptionIdx: number): boolean {
+  for (let i = lastOptionIdx + 1, cap = Math.min(lines.length, lastOptionIdx + 41); i < cap; i++) {
+    const trimmed = lines[i].trim();
+    if (SYNTHETIC_OPTION.test(trimmed.replace(/^[❯›>]\s*/, "")) || /\bn to add notes\b/i.test(lines[i])) return true;
+    if (isMenuFooterRow(lines[i])) return false;
+  }
+  return false;
 }
 
 // Key-hint rows of a real interactive dialog footer ("Enter to select · ↑/↓ to
@@ -260,7 +276,8 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
     const hasFooter = menuFooterBelowOptions(lines, lastOptionIdx, structural);
     if (hasCursorIndicator || hasFooter) {
       const { header, question } = extractPromptHeading(lines, firstOptionIdx);
-      return { question, options, firstOptionIdx, ...(header ? { header } : {}), ...(hasCheckbox ? { multiSelect: true } : {}) };
+      const auq = askUserQuestionFooter(lines, lastOptionIdx);
+      return { question, options, firstOptionIdx, ...(header ? { header } : {}), ...(hasCheckbox ? { multiSelect: true } : {}), ...(auq ? { askUserQuestion: true } : {}) };
     }
   }
 
@@ -505,4 +522,36 @@ export function autoDenyDeadline(paneText: string, now: number): number | null {
     ? (Number(m[1]) * 60 + Number(m[2])) * 1000
     : Number(m[3]) * (m[4] === "minute" ? 60_000 : 1000);
   return now + leftMs;
+}
+
+// Guard against a stale sidecar (a prior question's tool_input) being stamped onto the
+// menu now on screen: only trust it when its first question matches the scraped one.
+// Both are normalized to alphanumerics so the scrape's wrapping/glyph noise doesn't
+// defeat the match; a 24-char overlap either way is a confident same-question signal.
+export function sidecarMatchesScrape(questions: any[], scrapedQuestion: string): boolean {
+  const norm = (s: string) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const sq = norm(questions?.[0]?.question);
+  const pq = norm(scrapedQuestion);
+  if (sq.length < 8 || pq.length < 8) return false;
+  return sq.includes(pq.slice(0, 24)) || pq.includes(sq.slice(0, 24));
+}
+
+// Build the AskUserQuestion card's `questions`: the hook's real tool_input when it's for
+// THIS on-screen question (full option descriptions, header, multiSelect — all of which
+// the box-art scrape loses), otherwise the scraped prompt as a graceful fallback.
+export function resolveInteractiveQuestions(prompt: InteractivePrompt, sidecar: { questions: any[] } | null): any[] {
+  if (sidecar && sidecarMatchesScrape(sidecar.questions, prompt.question)) return sidecar.questions;
+  return [{
+    question: prompt.question,
+    ...(prompt.header ? { header: prompt.header } : {}),
+    ...(prompt.detail ? { detail: prompt.detail } : {}),
+    options: prompt.options,
+    ...(prompt.isConfirmation ? { isConfirmation: true } : {}),
+    // The terminal's own dialog (a confirmation, folder trust, an unnumbered
+    // /model list), not the agent's question menu: it takes no typed words, so
+    // no card offers a box for them (ct-112152). One test with the daemon's
+    // own refusal of typed words on a live dialog.
+    ...(!isAskUserQuestionMenu(prompt) ? { terminalDialog: true } : {}),
+    ...(prompt.multiSelect ? { multiSelect: true } : {}),
+  }];
 }

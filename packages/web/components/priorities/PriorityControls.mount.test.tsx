@@ -234,9 +234,9 @@ test("Merge into… picks one of the person's other active priorities, asks firs
     await press(confirm);
     await tick();
     expect(block("pri-3")).toBeNull();
-    // Its items join the one it merged into, and its critical path adds.
+    // Its items join the one it merged into, and its counts add.
     expect(stored("pri-2").items.map((i: any) => i.short_id)).toEqual(["ct-201", "ct-202", "ct-301"]);
-    expect(stored("pri-2").counts).toEqual({ critical_done: 0, critical_total: 2 });
+    expect(stored("pri-2").counts).toEqual({ critical_done: 0, critical_total: 2, finished: 0, in_flight: 0 });
     expect(await dispatched("mergePriority")).toEqual([["pri-3", "pri-2"]]);
   } finally {
     await page.unmount();
