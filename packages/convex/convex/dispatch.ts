@@ -3308,16 +3308,14 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     if (!threadKeyForwardable(kind, rootKey)) return;
     return await ctx.runMutation!(api.threads.dismiss, { kind, root_key: rootKey });
   },
-  // The Threads page's "Mark all read": every workspace's threads, the list
-  // the page shows, narrowed to one kind unless "all".
+  // Threads' "Mark all read": every workspace's threads, one kind unless "all".
   markEveryThreadRead: async (ctx, _userId, args: [(ThreadKind | "all")?]) => {
     const kind = args[0] ?? "all";
     // A kind this deployment does not know sweeps nothing, never everything.
     if (kind !== "all" && !(THREAD_KIND_NAMES as readonly string[]).includes(kind)) return;
     return await ctx.runMutation!(api.threads.markAllRead, { every_workspace: true, ...(kind === "all" ? {} : { kind }) });
   },
-  // One workspace's sweep, from tabs opened before Threads listed every
-  // workspace (and their queued outbox entries); delete once they reloaded.
+  // One workspace's sweep, for tabs (and outboxes) from before; delete once reloaded.
   markAllThreadsRead: async (ctx, _userId, args: [string?] | [string | null | undefined, (ThreadKind | "all")?]) => {
     const teamId = args[0] ?? undefined;
     // A one-argument call is the legacy chat-only sweep (old bundles and
