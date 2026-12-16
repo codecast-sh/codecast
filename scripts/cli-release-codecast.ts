@@ -90,7 +90,10 @@ const HOST_RUN_SCRIPT = [
   'config="$PWD/$CLI_RELEASE_CONFIG"',
   'git clone -q --no-checkout "https://github.com/$CLI_RELEASE_REPOSITORY.git" "$work/repo"',
   'mapfile -t args < <(printf \'%s\' "$CLI_RELEASE_ARGS" | base64 -d | jq -r \'.[]\')',
-  'cast "${args[@]}" --repo "$work/repo" --config "$config" --unsandboxed --out "$work/out"',
+  // The trap deletes the run's directory, so a red run prints its job logs' ends first, or its failure is lost.
+  'code=0; cast "${args[@]}" --repo "$work/repo" --config "$config" --unsandboxed --out "$work/out" || code=$?',
+  'if (( code != 0 )); then for log in "$work"/out/jobs/*.log; do [[ -f "$log" ]] && { echo "── ${log##*/} (last 80 lines)"; tail -n 80 "$log"; }; done; fi',
+  'exit "$code"',
 ].join("\n");
 
 /** `cast run`'s argv for one half on a cloud host. */
