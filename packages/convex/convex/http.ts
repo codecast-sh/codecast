@@ -1444,7 +1444,7 @@ cliRoute("/cli/decide/escalate", (ctx, body) =>
   ctx.runMutation(api.decisionHandoff.escalateForCli, { api_token: body.api_token, decision_id: body.decision_id, note: body.note }),
 );
 cliRoute("/cli/team/focus", (ctx, body) =>
-  ctx.runAction(api.decisionAreas.focusForCli, { api_token: body.api_token, team_id: body.team_id, words: body.words, dry_run: body.dry_run }),
+  ctx.runAction(api.decisionAreas.focusForCli, { api_token: body.api_token, team_id: body.team_id, words: body.words, dry_run: body.dry_run, ...(Array.isArray(body.days) ? { days: body.days.map(String) } : {}) }),
 );
 // A comment in a decision's team thread (decisionThread.ts); from the session the thread talks to, the agent's.
 cliRoute("/cli/decide/comment", (ctx, body) =>

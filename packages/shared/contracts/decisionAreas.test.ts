@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { areaPool, areasText, decisionOwnerOf, parseAreasReply, pickAreaOwner, planShareOut, proposeSplit, type AreaMember } from "./decisionAreas";
+import { areaPool, areasText, coverFor, decisionOwnerOf, isAvailable, normalizeWorkingDays, parseAreasReply, parseWorkingDays, pickAreaOwner, planShareOut, proposeSplit, workingDaysText, type AreaMember } from "./decisionAreas";
 
+const MON = Date.UTC(2026, 10, 16, 15);
+const WED = Date.UTC(2026, 10, 18, 15);
 const m = (user_id: string, project_ids: string[], over: Partial<AreaMember> = {}): AreaMember => ({ user_id, project_ids, takes_decisions: true, away: false, bot: false, open: 0, ...over });
 
 describe("decisionOwnerOf", () => {
@@ -15,9 +17,15 @@ describe("decisionOwnerOf", () => {
 
 describe("the pool and the rotation", () => {
   test("only people who take decisions, are not away and cover the project", () => {
-    const pool = areaPool([m("a", ["p"]), m("b", ["p"], { away: true }), m("c", ["p"], { bot: true }), m("d", ["p"], { takes_decisions: false }), m("e", ["q"])], ["p"]);
+    const pool = areaPool([m("a", ["p"]), m("b", ["p"], { away: true }), m("c", ["p"], { bot: true }), m("d", ["p"], { takes_decisions: false }), m("e", ["q"])], ["p"], WED);
     expect(pool.map((x) => x.user_id)).toEqual(["a"]);
-    expect(areaPool([m("a", ["p"])], [])).toEqual([]);
+    expect(areaPool([m("a", ["p"])], [], WED)).toEqual([]);
+  });
+
+  test("a member off today is skipped, and back in on their working day", () => {
+    const members = [m("jason", ["p"], { working_days: [1, 2] }), m("sam", ["p"])];
+    expect(areaPool(members, ["p"], WED).map((x) => x.user_id)).toEqual(["sam"]);
+    expect(areaPool(members, ["p"], MON).map((x) => x.user_id)).toEqual(["jason", "sam"]);
   });
 
   test("fewest open, then given one longest ago (never first), then a stable order", () => {
@@ -76,5 +84,74 @@ describe("proposeSplit", () => {
 
   test("no signals at all: everyone on every project", () => {
     expect(proposeSplit(["P1"], ["a", "b"], [])).toEqual([{ user_id: "a", project_ids: ["P1"], takes_decisions: true }, { user_id: "b", project_ids: ["P1"], takes_decisions: true }]);
+  });
+});
+
+describe("availability", () => {
+  test("away and bots never; working days read in the person's own zone; none set is every day", () => {
+    expect(isAvailable({}, WED)).toBe(true);
+    expect(isAvailable({ away: true }, MON)).toBe(false);
+    expect(isAvailable({ bot: true }, MON)).toBe(false);
+    expect(isAvailable({ working_days: [1, 2] }, WED)).toBe(false);
+    expect(isAvailable({ working_days: [1, 2] }, MON)).toBe(true);
+    expect(isAvailable({ working_days: [] }, WED)).toBe(true);
+    const tuesdayNightInLA = Date.UTC(2026, 10, 18, 5);
+    expect(isAvailable({ working_days: [2], timezone: "America/Los_Angeles" }, tuesdayNightInLA)).toBe(true);
+    expect(isAvailable({ working_days: [2] }, tuesdayNightInLA)).toBe(false);
+    expect(isAvailable({ working_days: [3], timezone: "Not/AZone" }, WED)).toBe(true);
+  });
+
+  test("days in words, stored sorted, every day stored as nothing", () => {
+    expect(parseWorkingDays("mon,tue")).toEqual([1, 2]);
+    expect(parseWorkingDays("Tuesday and Monday")).toEqual([1, 2]);
+    expect(parseWorkingDays("mon-fri")).toEqual([1, 2, 3, 4, 5]);
+    expect(parseWorkingDays("fri-mon")).toEqual([0, 1, 5, 6]);
+    expect(parseWorkingDays("every day")).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect(parseWorkingDays("someday")).toBeNull();
+    expect(parseWorkingDays("")).toBeNull();
+    expect(normalizeWorkingDays([2, 1, 1])).toEqual([1, 2]);
+    expect(normalizeWorkingDays([0, 1, 2, 3, 4, 5, 6])).toBeUndefined();
+    expect(normalizeWorkingDays([])).toBeUndefined();
+    expect(workingDaysText([1, 2])).toBe("Mon, Tue");
+    expect(workingDaysText(undefined)).toBe("Every day");
+  });
+});
+
+describe("cover", () => {
+  const team = [
+    { user_id: "jason", role: "member", working_days: [1, 2], manager_id: "ashot" },
+    { user_id: "ashot", role: "admin" },
+    { user_id: "sam", role: "admin" },
+    { user_id: "bot", role: "admin", bot: true },
+  ];
+
+  test("on a working day the card stays with the person", () => {
+    expect(coverFor(["jason"], team, MON)).toEqual({ people: ["jason"] });
+  });
+
+  test("off today: the manager covers, named as covering for them", () => {
+    expect(coverFor(["jason"], team, WED)).toEqual({ people: ["ashot", "jason"], covering_for: "jason" });
+  });
+
+  test("the manager away too: the available admins, never a bot", () => {
+    const away = team.map((t) => (t.user_id === "ashot" ? { ...t, away: true } : t));
+    expect(coverFor(["jason"], away, WED)).toEqual({ people: ["sam", "jason"], covering_for: "jason" });
+  });
+
+  test("another of its people is available: they own it for now, and he stays asked", () => {
+    expect(coverFor(["jason", "sam"], team, WED)).toEqual({ people: ["sam", "jason"], covering_for: "jason" });
+  });
+
+  test("the first person is in today: nobody moves, and someone off stays asked", () => {
+    expect(coverFor(["sam", "jason"], team, WED)).toEqual({ people: ["sam", "jason"] });
+  });
+
+  test("nobody available to cover: the card keeps its person", () => {
+    const solo = [{ user_id: "jason", role: "admin", working_days: [1] }];
+    expect(coverFor(["jason"], solo, WED)).toEqual({ people: ["jason"] });
+  });
+
+  test("someone the roster does not hold reads as available", () => {
+    expect(coverFor(["stranger"], team, WED)).toEqual({ people: ["stranger"] });
   });
 });
