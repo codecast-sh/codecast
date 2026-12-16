@@ -89,11 +89,13 @@ import { scheduleTriggerMatch } from "./lib/triggerMatch";
 import { siteUrl } from "./lib/siteUrl";
 import { slackSend } from "./lib/slackSend";
 import { CHEAP_MODEL, postMessages, replyText, type SurfaceRequest } from "./lib/anthropic";
+import { NOTES_MIN_COVERAGE, callNotesCoverage, callNotesRequest, callNotesSource, callNotesValidator, callTranscriptPreamble, parseCallNotesReply, type CallNotes, type CallSummaryKind } from "./lib/callNotes";
 import { mintRealtimeSecret, type RealtimeSession } from "./lib/realtimeMint";
 import { vendorRefusalFromDb } from "./lib/vendorGuard";
 import { SEGMENT_WRITE_BATCH, parseTranscriptionSegments, transcribeAudio } from "./lib/recordingTranscription";
 export { parseTranscriptionSegments };
 import { HUDDLE_GRACE_MS, quietSince, withinHuddleGrace } from "./lib/huddleGrace";
+import { scribeLeaseLapsed } from "./lib/scribeLease";
 import { CATCH_UP_QUIET_MS, CONTEXT_MIN_GAP_MS, sessionDeliveryVerdict, type DeliverReason } from "./lib/sessionDelivery";
 import { callSpeakerValidator, lineSpeakerNames } from "./lib/callSpeakers";
 import { callFilmed, callTasks, canReadCall, getCallCore, listCallsCore, listPersonalCallsCore, resolveCallRef, routeView, shapeCallRow } from "./callReads";
@@ -369,8 +371,9 @@ async function requireOwnLiveTranscript(
  *  scribe when it joins, and this is the arbiter. One live transcript per
  *  room; the caller either owns it ("scribe" — a fresh run, their own run
  *  resumed after a reload, or an orphaned run adopted because its scribe's
- *  seat lease died), or somebody else is running it ("observer" — open no
- *  pipes, or the room would hear every word twice), or the huddle turned
+ *  seat lease died or its scribe stopped beating, scribeLeaseLapsed), or
+ *  somebody else is running it ("observer" — open no pipes, or the room
+ *  would hear every word twice), or the huddle turned
  *  transcription off ("off", auto starts only — a manual toggle clears the
  *  flag first). Adoption reassigns `started_by`, which is what the append and
  *  flush paths authorize on: the new scribe must be able to write. */
@@ -414,15 +417,19 @@ export const start = mutation({
       // A record Record began while transcription was off, adopted now that
       // it is on (the auto start returned above while it was off).
       await ensureOwnRoute(ctx, live, userId);
-      const elapsed_ms = Math.max(0, Date.now() - live.started_at);
+      const now = Date.now();
+      const elapsed_ms = Math.max(0, now - live.started_at);
       // A record a Record press made has an owner but no scribe yet: the
       // presser may be on a phone, which never scribes, so the first client
       // that asks takes the seat, whoever pressed.
       if (live.scribe_open) {
-        await ctx.db.patch(live._id, { started_by: userId, scribe_open: undefined });
+        await ctx.db.patch(live._id, { started_by: userId, scribe_open: undefined, scribe_beat_at: now });
         return { transcript_id: live._id, existing: true, role: "scribe", elapsed_ms };
       }
+      // Every grant of the seat starts the lease fresh, so a run resumed
+      // after a reload is not read as an orphan before its first beat.
       if (String(live.started_by) === String(userId)) {
+        await ctx.db.patch(live._id, { scribe_beat_at: now });
         return { transcript_id: live._id, existing: true, role: "scribe", elapsed_ms };
       }
       // A recording never reaches here (only its creator may start on its
@@ -431,11 +438,11 @@ export const start = mutation({
         .query("call_members")
         .withIndex("by_room", (q: any) => q.eq("room_key", args.room_key))
         .collect();
-      const scribeSeated = liveMembers(seated, Date.now()).some(
+      const scribeSeated = liveMembers(seated, now).some(
         (m: any) => String(m.user_id) === String(live.started_by),
       );
-      if (scribeSeated) return { transcript_id: live._id, existing: true, role: "observer" };
-      await ctx.db.patch(live._id, { started_by: userId });
+      if (scribeSeated && !scribeLeaseLapsed(live, now)) return { transcript_id: live._id, existing: true, role: "observer" };
+      await ctx.db.patch(live._id, { started_by: userId, scribe_beat_at: now });
       return { transcript_id: live._id, existing: true, role: "scribe", elapsed_ms };
     }
     const id = await beginCallRecord(ctx, {
@@ -504,7 +511,7 @@ export async function beginCallRecord(
     last_seq: 0,
     ...(isPrivate ? { private: true } : {}),
     ...(args.ownRoute === false && !withholdOwn && ownRoomTarget(args.roomKey) ? { own_route_owed: true } : {}),
-    ...(args.scribeOpen ? { scribe_open: true } : {}),
+    ...(args.scribeOpen ? { scribe_open: true } : { scribe_beat_at: startedAt }),
   });
   // A new record has no public link, whatever the room's last one had.
   await stampRoomWordsPublic(ctx, (await ctx.db.get(id))!);
@@ -1316,7 +1323,7 @@ export const SUMMARY_MAX_CHARS = 60_000;
  * attribution out of a placeholder speaker label. The two transcripts are not
  * the same evidence and must not be described to the model as if they were.
  */
-export type CallSummaryKind = "huddle" | "recording" | "diarized";
+export type { CallSummaryKind };
 
 /** A recording whose voices a speaker engine separated (it has `speakers`)
  *  is "diarized": its lines carry a name where someone is identified and
@@ -1347,15 +1354,7 @@ export function callSummaryRequest(
   source: string,
   call: { kind: CallSummaryKind; started_at: number; ended_at?: number; rolling?: boolean },
 ): SurfaceRequest {
-  const durationMin = call.ended_at
-    ? Math.max(1, Math.round((call.ended_at - call.started_at) / 60_000))
-    : null;
-  const about = durationMin ? `, about ${durationMin} min` : "";
-  const preamble = call.kind === "recording"
-    ? `This is the transcript of a meeting recorded on ONE microphone in the room${about}. Voices are NOT separated and nobody is identified: attribute something to a person only when the words themselves name them, and otherwise write about what was said, not who said it.`
-    : call.kind === "diarized"
-      ? `This is the transcript of a meeting recorded on ONE microphone in the room${about}, with the voices separated afterwards. Each line is labeled with its voice: a person's name where they were identified, "Speaker N" where nobody has said who that voice is. Attribute to a named speaker freely; never guess a name for a "Speaker N", unless the words themselves name them.`
-      : `This is the transcript of a team huddle (voice call)${about}${call.rolling ? ", still going: summarize what has been said so far" : ""}. Speakers are exactly attributed.`;
+  const preamble = callTranscriptPreamble(call);
   return {
     model: CHEAP_MODEL,
     // A two-hour call's reply runs past 500 tokens; a cut-off reply has no
@@ -1411,7 +1410,8 @@ export const getForSummary = internalQuery({
       started_at: t.started_at,
       ended_at: t.ended_at,
       participants: t.participants ?? [],
-      lines: segs.map((s) => ({ speaker: nameOf(s), text: s.text })),
+      last_seq: t.last_seq,
+      lines: segs.map((s) => ({ seq: s.seq, speaker: nameOf(s), text: s.text })),
     };
   },
 });
@@ -1450,12 +1450,17 @@ export const setSummary = internalMutation({
     // this is what makes the digest below post once however many times the
     // summary action is retried.
     const firstVerdict = t.summary_status === "pending";
+    // The full notes follow a written summary, once per verdict: a retried
+    // summary writes them again over a call it now reads differently.
+    const notesOwed = firstVerdict && args.summary_status === "done";
     await ctx.db.patch(t._id, {
       summary_status: args.summary_status,
+      ...(notesOwed ? { notes_status: "pending" as const } : {}),
       ...(args.title && !t.title ? { title: args.title } : {}),
       ...(args.summary ? { summary: args.summary } : {}),
       ...(args.action_items ? { action_items: args.action_items } : {}),
     });
+    if (notesOwed) await ctx.scheduler.runAfter(0, internal.transcripts.generateNotes, { transcript_id: t._id });
     // A screen recording reaches its reader as the message that carries it:
     // no digest, no call_ended trigger, no "recording ready" push.
     if (t.screen_recording) return;
@@ -1651,6 +1656,82 @@ export const generateSummary = internalAction({
         rolling,
       });
     }
+  },
+});
+
+/** A call's full notes (lib/callNotes): a stronger model over the whole
+ *  transcript once the call has ended and its summary is written. A call too
+ *  short to need more than its summary is "skipped". */
+export const generateNotes = internalAction({
+  args: { transcript_id: v.id("transcripts") },
+  handler: async (ctx, args): Promise<void> => {
+    const t: { kind: CallSummaryKind; status: string; team_id: string; started_at: number; ended_at?: number; last_seq: number; lines: Array<{ seq: number; speaker: string; text: string }> } | null =
+      await ctx.runQuery(internal.transcripts.getForSummary, { transcript_id: args.transcript_id });
+    if (!t || t.status !== "ended") return;
+    const source = callNotesSource(t.lines, t.kind);
+    if (source === null) {
+      await ctx.runMutation(internal.transcripts.setNotes, { transcript_id: args.transcript_id, notes_status: "skipped" });
+      return;
+    }
+    const write = async (): Promise<CallNotes> => {
+      const response = await postMessages(callNotesRequest(source, t), { gate: { ctx, scope: { workspace: `team:${t.team_id}` } } });
+      if (!response) throw new Error("ANTHROPIC_API_KEY not configured");
+      if (!response.ok) throw new Error(`Anthropic ${response.status}: ${(await response.text()).slice(0, 300)}`);
+      const data = await response.json();
+      if (data.stop_reason === "max_tokens") throw new Error(`Notes cut off at max_tokens (${data.usage?.output_tokens} tokens)`);
+      return parseCallNotesReply(replyText(data), t.last_seq);
+    };
+    try {
+      // A reply that stopped after the opening topics gets one more try; the
+      // one reaching further into the call is kept.
+      let notes = await write();
+      if (callNotesCoverage(notes, t.last_seq) < NOTES_MIN_COVERAGE) {
+        const again = await write().catch(() => null);
+        if (again && callNotesCoverage(again, t.last_seq) > callNotesCoverage(notes, t.last_seq)) notes = again;
+      }
+      await ctx.runMutation(internal.transcripts.setNotes, { transcript_id: args.transcript_id, notes_status: "done", notes });
+    } catch (err) {
+      console.error("Call notes generation failed:", err);
+      await ctx.runMutation(internal.transcripts.setNotes, { transcript_id: args.transcript_id, notes_status: "failed" });
+    }
+  },
+});
+
+export const setNotes = internalMutation({
+  args: {
+    transcript_id: v.id("transcripts"),
+    notes_status: v.union(v.literal("done"), v.literal("failed"), v.literal("skipped")),
+    notes: v.optional(callNotesValidator),
+  },
+  handler: async (ctx, args) => {
+    const t = await ctx.db.get(args.transcript_id);
+    if (!t) return;
+    await ctx.db.patch(t._id, { notes_status: args.notes_status, ...(args.notes ? { notes: args.notes } : {}) });
+  },
+});
+
+/**
+ * Write full notes for ended calls that have a summary and no notes: one call
+ * by its short id, or every one since `since`. Dry run by default.
+ *
+ *   packages/convex/run.sh transcripts:backfillNotes '{"call":"cl-287","dryRun":false}'
+ *   packages/convex/run.sh transcripts:backfillNotes '{"since":1797000000000}'
+ */
+export const backfillNotes = internalMutation({
+  args: { call: v.optional(v.string()), since: v.optional(v.number()), dryRun: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    const rows = args.call
+      ? await ctx.db.query("transcripts").withIndex("by_short_id", (q) => q.eq("short_id", args.call!)).collect()
+      : args.since !== undefined
+        ? await ctx.db.query("transcripts").withIndex("by_status", (q) => q.eq("status", "ended").gte("_creationTime", args.since!)).collect()
+        : [];
+    const owed = rows.filter((t) => t.status === "ended" && t.summary_status === "done" && (args.call ? true : !t.notes));
+    if (args.dryRun !== false) return { dryRun: true, calls: owed.map((t) => t.short_id ?? t._id) };
+    for (const [i, t] of owed.entries()) {
+      await ctx.db.patch(t._id, { notes_status: "pending" });
+      await ctx.scheduler.runAfter(i * 2_000, internal.transcripts.generateNotes, { transcript_id: t._id });
+    }
+    return { dryRun: false, calls: owed.map((t) => t.short_id ?? t._id) };
   },
 });
 
@@ -1967,6 +2048,10 @@ export const getLive = query({
       // holding for a presser who may never scribe, and no surface says the
       // room is transcribed before anyone is.
       started_by: t.scribe_open ? null : t.started_by,
+      // The scribe's last beat. Readers age it on their own clock from when
+      // it last changed (useScribeLeaseLapsed), never against this stamp, so
+      // a skewed laptop clock cannot call a healthy scribe dead.
+      scribe_beat_at: t.scribe_beat_at ?? null,
       started_at: t.started_at,
       // The room's team, so an agent spawned into it starts in that team's repo.
       team_id: String(t.team_id),

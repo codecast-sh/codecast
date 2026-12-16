@@ -34,6 +34,7 @@ type OutboundFields = {
   body: string;
   handle?: string;
   user_id?: Id<"users">;
+  from_user_id?: Id<"users">;
   phone_link_id?: Id<"phone_links">;
   linq_chat_id?: string;
   conversation_id?: Id<"conversations">;
