@@ -274,6 +274,26 @@ describe("placeProjectableRow — server-seen wakes and pin freshness", () => {
     expect(settled({ raw_agent_status: "idle", thread_state_status: "dormant", parked_wake_kind: "blocker" })).toBe("needs_input");
   });
 
+  // A daemon restart reports every recovered pane `connected` (an active
+  // status that turns no transcript), and the trust rule decays it to idle an
+  // hour later: the fresh pin speaks over it just as over a decayed `working`
+  // (ct-112385: done and dormant pins filed Needs You after the 1.1.441 restart).
+  test("a fresh pin carries the verdict over a connected the trust rule decayed to idle", () => {
+    const settled = (extra: Record<string, any>) =>
+      placeProjectableRow(row("c", {
+        agent_status: "idle", raw_agent_status: "connected", is_idle: true, updated_at: EPOCH - HOUR, message_count: 30,
+        thread_state_at: EPOCH - HOUR, last_turn_at: EPOCH - HOUR - 60_000, ...extra,
+      }), false, EPOCH).bucket;
+    expect(settled({ thread_state_status: "done" })).toBe("done");
+    expect(settled({ thread_state_status: "dormant" })).toBe("dormant");
+    for (const raw of ["thinking", "compacting", "starting", "resuming"]) expect([raw, settled({ raw_agent_status: raw, thread_state_status: "done" })]).toEqual([raw, "done"]);
+    // Older than the latest turn: the settle's own verdict.
+    expect(settled({ thread_state_status: "done", last_turn_at: EPOCH - HOUR + 60_000 })).toBe("needs_input");
+    // A status that is not active is never decayed, so it never lends the pin a voice.
+    expect(settled({ raw_agent_status: "idle", thread_state_status: "done" })).toBe("needs_input");
+    expect(settled({ raw_agent_status: "stopped", agent_status: "idle", thread_state_status: "done" })).toBe("needs_input");
+  });
+
   // The round-5 probe: a session moved machines, the move notice opened a
   // turn the server did not count, the agent ended asking, and the daemon
   // reported idle. The old dormant pin must not speak over that idle.

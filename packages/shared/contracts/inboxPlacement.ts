@@ -12,7 +12,7 @@
 // (bench/bootGraph.guard.test.ts), and no CLI command places inbox rows.
 //
 // PURE isomorphic code, like inboxProjection.ts.
-import { AGENT_IDLE_GRACE_MS, DORMANT_CLAIM_TTL_MS, HEARTBEAT_ALIVE_MS, STATUS_TRUST_TTL_MS } from "./agentStatus";
+import { ACTIVE_AGENT_STATUSES, AGENT_IDLE_GRACE_MS, DORMANT_CLAIM_TTL_MS, HEARTBEAT_ALIVE_MS, STATUS_TRUST_TTL_MS } from "./agentStatus";
 import { isLoopFresh, LOOP_OVERDUE_GRACE_MS } from "./loopState";
 import { openTasksVouchForWaiting } from "./openTasks";
 import { isHostedAgentType } from "./agentClients";
@@ -173,7 +173,10 @@ export function rowWakeInputs(
 ): WakeInputs {
   const verifiedWake = childProducing || rowVerifiedWake(row, epoch);
   const pinPredatesTurn = rowPinPredatesTurn(row);
-  const pinSpeaks = status.trusted === "idle" && status.raw === "working" && row.last_turn_at != null && !pinPredatesTurn;
+  // Any active status the trust rule decayed, not only `working`: a daemon
+  // restart reports every recovered pane `connected` (ct-112385), and a quiet
+  // `connected` decays to the same idle. A daemon-reported idle still wins.
+  const pinSpeaks = status.trusted === "idle" && !!status.raw && ACTIVE_AGENT_STATUSES.has(status.raw) && row.last_turn_at != null && !pinPredatesTurn;
   const claim = status.trusted === "dormant" || (pinSpeaks && row.thread_state_status === "dormant");
   return {
     verifiedWake,
