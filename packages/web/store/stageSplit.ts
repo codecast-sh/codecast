@@ -135,6 +135,15 @@ export function rekeySessionLeaves(root: StageNode, oldId: string, newId: string
   return next;
 }
 
+/** A failed fork's pane goes back to the parent it showed before the fork. */
+export function returnStubPanes<T extends { path: string; layout?: StageNode }>(tabs: T[], stubId: string, parentId: string): T[] {
+  return tabs.map((t) => {
+    if (!t.layout || !leavesOf(t.layout).some((l) => l.path === `/conversation/${stubId}`)) return t;
+    const path = t.path === `/conversation/${stubId}` ? `/conversation/${parentId}` : t.path;
+    return { ...t, path, layout: rekeySessionLeaves(t.layout, stubId, parentId) };
+  });
+}
+
 /** How a leaf spells a session: the pane form for a server id the store
  *  holds, else the inbox form. Only the inbox loads a row by id, and only it
  *  draws a local stub (a fork or new session before its server id lands). */

@@ -338,7 +338,7 @@ import { keepsArrangementToItself, withoutSharedArrangement } from "./agentTabAr
 import { healTabPaths, isNonTabRoute, shellTabPath } from "../lib/tabRoutes";
 import { tabSafePath, tabSafeTitle } from "../lib/tabSafePath";
 import {
-  countLeaves, followSessionPane, openInFocusedSessionPane, rekeySessionLeaves,
+  countLeaves, followSessionPane, openInFocusedSessionPane, rekeySessionLeaves, returnStubPanes,
   findLeaf as findStageLeaf,
   insertLeaf as insertStageLeaf,
   seedLeafId as stageSeedLeafId,
@@ -14836,6 +14836,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       if (row.conversation_id === stubId) delete this.bucketAssignments[key];
     }
     this.optimisticForkChildren = this.optimisticForkChildren.filter((f: ForkChild) => f._id !== stubId);
+    if (parentId) this.tabs = returnStubPanes(this.tabs, stubId, parentId);
     if (this.currentSessionId === stubId) {
       // Follow the discarded stub to its parent; with no parent the view goes
       // EMPTY (null), never to some other session — the inbox's adopt fallback

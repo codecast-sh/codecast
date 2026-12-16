@@ -136,4 +136,22 @@ describe("a fork made in a focused session pane opens in that pane", () => {
     expect(shownInPane()).toBe(REAL);
     expect(holdsPin(paneLeaf())).toBe(true);
   });
+
+  // A fork whose create fails leaves the pane on the parent, as before it.
+  for (const [how, start] of [
+    ["a fork", () => beginLocalFork(parent, "u2", { currentUser: state().currentUser, hasMoreAbove: false })!.ready],
+    ["a move to another agent", () => forkSessionAsAgent(row(P) as any, "codex").ready],
+  ] as const) {
+    it(`${how} that fails gives the pane back to the parent`, async () => {
+      split({ path: `/inbox?s=${X}` });
+      useInboxStore.setState({ convCommand: (() => Promise.reject(new Error("boom"))) as any } as any);
+      await start().catch(() => {});
+      await settle();
+      expect(shownInPane()).toBe(P);
+      expect(paneLeaf().path).toBe(`/conversation/${P}`);
+      expect(activeTab().path).toBe(paneLeaf().path);
+      expect(state().currentSessionId).toBe(P);
+      expect(drawn("other")).toBe(X);
+    });
+  }
 });
