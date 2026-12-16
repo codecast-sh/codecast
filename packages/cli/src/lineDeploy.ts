@@ -319,7 +319,6 @@ export async function runDeployStep(opts: {
   return { code, note: `exited ${code}${cause ? `: ${cause}` : ""}\n${tail.slice(-1500)}` };
 }
 
-/** The watch station: the deploy is live, and its shipped fixes are watched from now (LE12). */
 /** How often a rollback's Send reads the deploy it waits for, and how long it waits before failing. */
 export const WAIT_FOR_DEPLOY_POLL_MS = 15_000;
 export const WAIT_FOR_DEPLOY_MAX_MS = 4 * 60 * 60 * 1000;
@@ -339,6 +338,7 @@ export async function waitForDeployEnd(opts: { deploy: string; read: DeployRead;
   }
 }
 
+/** The watch station: the deploy is live, and its shipped fixes are watched from now (LE12). */
 export async function watchDeploy(opts: { deploy: string; watchDays: number; read: DeployRead; post: Post }): Promise<string> {
   const d = await opts.read(opts.deploy);
   if (!d) throw new Error(`No deploy ${opts.deploy} you can read`);
