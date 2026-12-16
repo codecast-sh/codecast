@@ -24,7 +24,19 @@ CMD=run
 FN="${1:-}"
 FN_ARGS="${2:-}"
 case "$FN_ARGS" in -*) FN_ARGS="" ;; esac
-[ "$CMD" = data ] && { FN="data:$FN"; FN_ARGS=""; }
+if [ "$CMD" = data ]; then
+    TABLE="" SKIP=""
+    for a in "$@"; do
+        if [ -n "$SKIP" ]; then SKIP=""; continue; fi
+        case "$a" in
+            --limit|--order|--format|--component|--env-file|--deployment|--url|--admin-key) SKIP=1 ;;
+            -*) ;;
+            *) TABLE="$a"; break ;;
+        esac
+    done
+    FN="data:${TABLE:-(tables)}"
+    FN_ARGS=""
+fi
 if [ -n "$FN" ] && [ "${FN#-}" = "$FN" ] && [ "$FN" != "accessLog:recordStaffRun" ]; then
     ACTOR="$(git -C "$ROOT" config user.email 2>/dev/null || whoami) on $(hostname -s)"
     LOG_ARGS="$(node -e 'const [a, f, j] = process.argv.slice(1); console.log(JSON.stringify({ actor: a, fn: f, ...(j ? { args_json: j } : {}) }))' "$ACTOR" "$FN" "$FN_ARGS")"
