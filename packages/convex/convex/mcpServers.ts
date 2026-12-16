@@ -17,10 +17,10 @@
 // name, description, schema or hint turns the tool off again, and a tool the
 // server no longer lists is dropped and starts off if it returns.
 //
-// The gateway that calls an enabled tool for a session (and logs every call)
-// is the next piece. It reads what this module stores through `keyFor`, serves
-// the stored definition, and calls a tool only while the hash of that
-// definition equals the one a person approved (`approved_hash`).
+// The gateway (mcpGateway.ts) calls an enabled tool for a session and logs every
+// call. It reads what this module stores through `keyFor`, serves the stored
+// definition, and calls a tool only while the hash of that definition equals the
+// one a person approved (`approved_hash`).
 import { v } from "convex/values";
 import { action, internalMutation, internalQuery, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
