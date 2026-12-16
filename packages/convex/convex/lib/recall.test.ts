@@ -235,7 +235,10 @@ describe("guards on a bot's life", () => {
     for (const n of ["Otter.ai", "Fireflies.ai Notetaker", "Read.ai meeting notes", "Fathom Notetaker", "tl;dv Recorder", "Ana's Gong Recorder"]) {
       expect(isOtherNotetaker(n)).toBe(true);
     }
-    for (const n of ["Codecast Notetaker", "Dana Potter", "Jamie Lee", "", null]) expect(isOtherNotetaker(n)).toBe(false);
+    for (const n of ["Sembly AI", "Krisp AI Notetaker"]) expect(isOtherNotetaker(n)).toBe(true);
+    for (const n of ["Codecast Notetaker", "Dana Potter", "Jamie Lee", "Wei Gong", "Gong Li", "Assembly Hall", "Main Assembly Room", "", null]) {
+      expect(isOtherNotetaker(n)).toBe(false);
+    }
   });
 
   test("the limit's and the detection's ends read as words", () => {
