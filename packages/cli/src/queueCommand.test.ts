@@ -20,6 +20,7 @@ test("the report shows each queue's load against its cap, what waits, and how to
     slots: [{ name: "local_ci", cap: 2, running: [{ pid: 4, at: now - 5 * 60_000, what: "Local CI of ct-7" }], waiting: [{ pid: 5, at: now - 60_000, what: "Local CI of ct-8" }] }],
     workers: {
       device: "mac",
+      machine_limit: 2,
       rows: withQueuePositions([
         { id: "jx7run1aaa", parent: "p1", device: "mac", slot: "running", at: 0, caps, title: "a" },
         { id: "jx7que1bbb", parent: "p1", device: "mac", slot: "queued", at: now - 60_000, caps, title: "fix the thing" },
@@ -84,4 +85,31 @@ test("with the work queue off, or no answer from the server, the report has no s
   const on = () => serverStartQueue(async () => ({ on: true, rows }));
   expect(await printed(false, on)).toContain("Waiting to start  1 waiting");
   expect(JSON.parse(await printed(true, on)).start_queue).toEqual({ rows });
+});
+
+test("a waiting worker names the limit holding it, so the header's limit never hides why it waits", () => {
+  const base = { check: { cap: 6, running: [], waiting: [] }, interactive_jobs: { cap: 8, running: [], waiting: [] }, slots: [] };
+  // Spawned from a machine limited to 6 onto this one, which has no limit and runs 10.
+  const spawner = { per_session: 0, per_machine: 6 };
+  const busy = Array.from({ length: 10 }, (_, i) => ({ id: `jx7run${i}aaa`, parent: `p${i}`, device: "laptop", slot: "running" as const, at: i, caps: { per_session: 0, per_machine: 0 }, machine_limit: 0, title: `w${i}` }));
+  const report = (machine_limit: number, held: { full: "session" | "machine"; limit: number; running: number } | null): QueueReport => ({
+    ...base,
+    workers: {
+      device: "laptop",
+      machine_limit,
+      rows: withQueuePositions([...busy.map((b) => ({ ...b, machine_limit })), { id: "jx72103zzz", parent: "m2", device: "laptop", slot: "queued", at: now - 60_000, caps: { ...spawner, per_machine: 0 }, machine_limit, held, title: "Wake model retraining" }]),
+    },
+  });
+  // Target limit 0: nothing holds it (the server starts it on its next drain).
+  const free = renderQueueReport(report(0, null), now);
+  expect(free).toContain("Workers on this machine  10/no limit running, 1 waiting");
+  expect(free).toContain("jx72103  queued, next, 1m  Wake model retraining");
+  // Target limit 2: held by this machine's limit, named.
+  const held = renderQueueReport(report(2, { full: "machine", limit: 2, running: 10 }), now);
+  expect(held).toContain("Workers on this machine  10/2 running, 1 waiting");
+  expect(held).toContain("jx72103  queued, next, 1m, held by this machine's limit of 2 (10 running)  Wake model retraining");
+  // A session limit holds it: the header can say no limit, and the row says why it waits.
+  const bySession = renderQueueReport(report(0, { full: "session", limit: 6, running: 6 }), now);
+  expect(bySession).toContain("10/no limit running");
+  expect(bySession).toContain("held by its session's limit of 6 (6 running)");
 });

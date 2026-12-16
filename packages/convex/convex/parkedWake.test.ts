@@ -395,6 +395,47 @@ describe("parked_wake_kind: the blocks mirror", () => {
   });
 });
 
+describe("parked_wake_kind: fleet workers", () => {
+  const worker = (s: Awaited<ReturnType<typeof setup>>, fields: Record<string, any> = {}) =>
+    s.t.run(async (ctx: any) =>
+      makeParkedWakeDb(ctx.db, ctx.db).insert("conversations", {
+        user_id: s.user, agent_type: "claude_code", started_at: NOW, updated_at: NOW, status: "active", message_count: 0,
+        parent_conversation_id: s.conv, is_subagent: true, subagent_slot: "queued", subagent_slot_at: NOW, ...fields,
+      }),
+    );
+
+  test("a worker queued for a machine parks its parent, through running, until its slot frees", async () => {
+    const s = await setup();
+    const w = await worker(s);
+    expect(await s.kind()).toBe("worker");
+    await s.write((db) => db.patch(w, { subagent_slot: "running" }));
+    expect(await s.kind()).toBe("worker");
+    // Done, blocked, killed or settled at rest: the fleet frees the slot.
+    await s.write((db) => db.patch(w, { subagent_slot: undefined }));
+    expect(await s.kind()).toBe("none");
+  });
+
+  test("a child with no fleet slot (an Agent-tool subagent) does not park it", async () => {
+    const s = await setup();
+    await worker(s, { subagent_slot: undefined, subagent_slot_at: undefined });
+    expect(await s.kind()).toBe("none");
+  });
+
+  test("two workers keep it parked until both have ended; a run outranks them", async () => {
+    const s = await setup();
+    const a = await worker(s);
+    const b = await worker(s);
+    await s.write((db) => db.patch(a, { subagent_slot: undefined }));
+    expect(await s.kind()).toBe("worker");
+    const r = await s.run();
+    expect(await s.kind()).toBe("run");
+    await s.write((db) => db.patch(r, { status: "completed" }));
+    expect(await s.kind()).toBe("worker");
+    await s.write((db) => db.patch(b, { subagent_slot: undefined }));
+    expect(await s.kind()).toBe("none");
+  });
+});
+
 describe("parked_wake_kind: runner progress", () => {
   test("a progress report with an unchanged status writes nothing to the spawner", async () => {
     const s = await setup();
