@@ -330,6 +330,9 @@ export function deployFailureSignal(d: any, step: LineDeployStep | null, note: s
     ...(d.url ? { evidence_url: d.url } : {}),
     subject: `deploy:${d.target}:${step ?? "step"}`,
     ...(d.project_id ? { project: d.project_id } : {}),
+    // The deploy's team owns its failure. Without it the server files by the runner's folder or session, which a
+    // deploy run has neither of, and the problem lands in the runner's personal workspace (ct-112276).
+    ...(d.team_id ? { workspace: "team", team_id: d.team_id } : {}),
   };
 }
 
@@ -346,7 +349,7 @@ export async function returnDeploy(opts: { deploy: string; runId?: string; note?
   const own = note?.split("\n").map((l) => l.trim().match(/^exited \d+: (.+)$/)?.[1]).filter(Boolean).pop();
   const cause = own ?? deployCauseLine(note);
   await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "failed", note: `Stopped at ${label}${cause ? `: ${cause}` : "."}${note ? `\n${note.slice(-1500)}` : ""}` });
-  const signal = await opts.post("/cli/signal/add", { ...deployFailureSignal(d, step, note), ...(opts.scope ?? {}) });
+  const signal = await opts.post("/cli/signal/add", { ...(opts.scope ?? {}), ...deployFailureSignal(d, step, note) });
   return { step, signal };
 }
 
