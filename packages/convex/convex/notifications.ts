@@ -52,6 +52,7 @@ import { sessionLabel } from "./lib/sessionLabel";
 import { projectNameOf, pushesStrippedFor, stripPushContent, type PushContent } from "./lib/pushPrivacy";
 import { expoPushHeaders, expoWireLimit, pushRelayConfig, pushRelayHeaders } from "./lib/pushRelay";
 import { buildExpoPushMessage, EXPO_PUSH_MESSAGE_MAX_BYTES, serializeExpoPushMessage, utf8ByteLength } from "./lib/expoPushMessage";
+import { stashedAtWithRide } from "./lib/stashRide";
 
 export const sendPushNotification = internalAction({
   args: {
@@ -695,7 +696,7 @@ export async function performNeedsInputCheck(
   // push-etiquette guards (pinned, subagents, spawned fleets, schedule runs)
   // apply to the CHIME only and move below the stall block: a folded schedule
   // run stalled on a permission prompt is exactly the invisible-stall trap.
-  const hidden = !!(conv.inbox_dismissed_at || conv.inbox_stashed_at);
+  const hidden = !!(conv.inbox_dismissed_at || (await stashedAtWithRide(ctx, conv)));
 
   const session = await ctx.db
     .query("managed_sessions")

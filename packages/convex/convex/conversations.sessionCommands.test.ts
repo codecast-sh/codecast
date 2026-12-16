@@ -282,3 +282,34 @@ describe("undismiss un-kills", () => {
     expect(row.status).toBe("completed");
   });
 });
+
+// ct-112909: a child taken down by its lead's stash rides it (inbox_stash_ride)
+// rather than holding a stamp of its own. The daemon's reaper and `cast restore`
+// still see it as stashed while the lead holds that stash.
+describe("a child riding its lead's stash", () => {
+  const LEAD = "conversations_lead";
+  const MATE = "conversations_mate";
+  const tables = (leadStash: number | undefined) => ({
+    conversations: [
+      { _id: LEAD, user_id: RUNNER, short_id: "lead123", session_id: "s0", status: "active", inbox_stashed_at: leadStash },
+      { _id: MATE, user_id: RUNNER, short_id: "mate123", session_id: "s1", status: "active", message_count: 4, parent_conversation_id: LEAD, owners_model: true, inbox_stash_ride: 500 },
+    ],
+    agent_tasks: [], daemon_commands: [], messages: [], pending_messages: [],
+    managed_sessions: [], client_state: [], session_owners: [],
+  });
+  const ctxOf = (t: Record<string, any[]>) => ({ db: makeFakeDb(t), auth: { getUserIdentity: async () => ({ subject: `${RUNNER}|session` }) } });
+
+  test("the lifecycle reports the lead's stash while the lead holds it, and none once it is back", async () => {
+    const life = (t: Record<string, any[]>) => (getConversationLifecycle as any)._handler(ctxOf(t), { conversation_id: MATE });
+    expect((await life(tables(500))).inbox_stashed_at).toBe(500);
+    expect((await life(tables(undefined))).inbox_stashed_at).toBeNull();
+    expect((await life(tables(900))).inbox_stashed_at).toBeNull(); // a later stash of the lead is not this ride
+  });
+
+  test("cast undismiss on it ends the ride and reports it was hidden", async () => {
+    const t = tables(500);
+    const res = await (cliSetSessionVisibility as any)._handler(ctxOf(t), { session: "mate123", action: "undismiss" });
+    expect(res.was_hidden).toBe(true);
+    expect((t.conversations[1] as any).inbox_stash_ride).toBeUndefined();
+  });
+});

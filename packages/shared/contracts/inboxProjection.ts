@@ -905,20 +905,20 @@ export function isMachineWake(m: { origin?: string | null; quiet?: boolean | nul
   return m.origin === "scheduler" || !!m.quiet || (m.human !== true && isSessionMessage(m.content)) || isRecoveryContinueClientId(m.client_id);
 }
 
-/** The hide fields a send into a session writes (pendingMessages
- *  enqueuePendingMessage and its risk-resend twin in executionBindings). A
- *  dismissal and a kill always clear. A plain stash clears; a hidden one
- *  survives a machine wake (isMachineWake). A closed session becomes a hidden
- *  stash on such a wake, stamped with its close (isClosedHidden): the agent
- *  runs out of sight until its turn pins blocked, or done when it is an
- *  ordinary session (closeReturnsOnDone; conversations performSetThreadState). */
+/** The hide fields a send into a session writes (pendingMessages enqueuePendingMessage
+ *  and its risk-resend twin in executionBindings). A dismissal and a kill always clear.
+ *  A plain stash clears; a hidden one, and a ride on a lead's stash, survive a machine
+ *  wake (isMachineWake). A closed session becomes a hidden stash on such a wake, stamped
+ *  with its close (isClosedHidden): the agent runs out of sight until its turn pins blocked,
+ *  or done when it is an ordinary session (closeReturnsOnDone; conversations performSetThreadState). */
 export function wakeHideFields(
-  row: ClosedFields & { inbox_stashed_at?: number | null; inbox_stash_hidden?: boolean | null },
+  row: ClosedFields & { inbox_stashed_at?: number | null; inbox_stash_hidden?: boolean | null; inbox_stash_ride?: number | null },
   wake: { machine: boolean },
-): { inbox_dismissed_at?: undefined; inbox_killed_at?: undefined; inbox_stashed_at?: number | undefined; inbox_stash_hidden?: true | undefined } {
+): { inbox_dismissed_at?: undefined; inbox_killed_at?: undefined; inbox_stashed_at?: number | undefined; inbox_stash_hidden?: true | undefined; inbox_stash_ride?: undefined } {
   const out: ReturnType<typeof wakeHideFields> = {};
   if (row.inbox_dismissed_at) out.inbox_dismissed_at = undefined;
   if (row.inbox_killed_at) out.inbox_killed_at = undefined;
+  if (row.inbox_stash_ride != null && !wake.machine) out.inbox_stash_ride = undefined;
   const closed = wake.machine ? closeWakeFields(row) : null;
   if (closed) {
     out.inbox_stashed_at = closed.inbox_stashed_at;

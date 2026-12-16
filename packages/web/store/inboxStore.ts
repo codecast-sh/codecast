@@ -100,6 +100,7 @@ for (const [storeKey, cfg] of Object.entries(DISPATCH_TABLE_MAP)) {
 import { makeCollectionSig } from "./wakeSig";
 import { inboxFoldsOf, legacyInboxFoldsToAdopt, toggledInboxFolds } from "./inboxFolds";
 import { broadcastGesture, BRIDGED_FIELDS, type BridgedField, type GestureMessage } from "./gestureBridge";
+import { rideLeadStashInDraft } from "./stashRide";
 // Single source of truth for the agent-status contract, shared with the Convex
 // backend and the CLI daemon. See packages/shared/contracts/agentStatus.ts.
 import { ECHO_SKEW_MS } from "../lib/pendingBanner";
@@ -9662,12 +9663,8 @@ function hideSessionInDraft(
   const groupIds = sessionValues
     .filter((s) => s._id !== id && nestParentIdOf(s) === id)
     .map((s) => s._id);
-  // A stash stamps no child: nested ones file with their parent (placeInboxRows),
-  // members of their own ride its stash (stashRideLeadOf). A kill takes all.
-  if (mode === "stash") for (const cid of groupIds) {
-    const c = draft.sessions[cid];
-    if (c && isConvexId(cid) && !isOrphanOrSubagent(c) && !isForeignSession(c, draft.conversations[cid], draft.currentUser?._id?.toString?.()) && !c.inbox_stashed_at && c.inbox_stash_ride !== now) rideLeadStashInDraft(draft, cid, now);
-  }
+  // A stash stamps no child (store/stashRide). A kill takes every child down.
+  if (mode === "stash") rideLeadStashInDraft(draft, groupIds, now, bridgeUserId(draft));
   const childIds = mode === "stash"
     ? []
     : close
@@ -9768,13 +9765,6 @@ function hideSessionInDraft(
   }
   advanceSelection(draft, newSessionId);
   return { hidden, forgotten, writes, ts: now };
-}
-
-// Ride the lead's stash on both twins; sibling windows get the exact stamp.
-function rideLeadStashInDraft(draft: any, id: string, stamp: number | null) {
-  if (draft.sessions[id]) draft.sessions[id].inbox_stash_ride = stamp;
-  if (draft.conversations[id]) draft.conversations[id].inbox_stash_ride = stamp;
-  broadcastGesture({ kind: "fields", id, fields: { inbox_stash_ride: stamp }, ts: Date.now() }, bridgeUserId(draft));
 }
 
 // Adopt a nested row (shared isAdoptedChild) on both twins, and tell sibling

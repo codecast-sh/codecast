@@ -23,9 +23,14 @@ async function world() {
     await ctx.db.insert("conversation_events", { conversation_id: String(lead), ts: STASH + 20, kind: "lifecycle", changes: { inbox_stashed_at: [null, String(STASH)] } });
     // A lead still in its stash.
     const held = await conv({ inbox_stashed_at: STASH + 5, inbox_stash_hidden: true });
+    // A lead stashed at STASH, back, and stashed again later: the old cascade
+    // skipped its already-stamped child, which kept the first stamp.
+    const again = await conv({ inbox_stashed_at: STASH + 50, inbox_stash_hidden: true });
+    await ctx.db.insert("conversation_events", { conversation_id: String(again), ts: STASH + 10, kind: "lifecycle", changes: { inbox_stashed_at: [null, String(STASH)] } });
     return {
       lead,
       held,
+      stale: await conv({ parent_conversation_id: again, owners_model: true, inbox_stashed_at: STASH, inbox_stash_hidden: true }),
       returned: await conv({ parent_conversation_id: lead, owners_model: true, inbox_stashed_at: STASH, inbox_stash_hidden: true }),
       mate: await conv({ spawned_by_conversation_id: held, agent_team_name: "team", agent_name: "mate", inbox_stashed_at: STASH + 5, inbox_stash_hidden: true }),
       own: await conv({ parent_conversation_id: lead, owners_model: true, inbox_stashed_at: STASH + 99, inbox_stash_hidden: true }),
@@ -40,22 +45,24 @@ describe("stashRideBackfill", () => {
   test("dry run counts and writes nothing", async () => {
     const { t, ids } = await world();
     const out = await runIt(t, {});
-    expect(out).toMatchObject({ dryRun: true, converted: 2, kept_own: 2 });
+    expect(out).toMatchObject({ dryRun: true, converted: 3, kept_own: 3 });
     const row = await t.run((ctx: any) => ctx.db.get(ids.returned));
     expect(row.inbox_stashed_at).toBe(STASH);
   });
 
   test("turns cascade stamps into rides, keeps the person's own stash, and a second run changes nothing", async () => {
     const { t, ids } = await world();
-    expect(await runIt(t, { dryRun: false })).toMatchObject({ converted: 2 });
+    expect(await runIt(t, { dryRun: false })).toMatchObject({ converted: 3 });
     const get = (id: any) => t.run((ctx: any) => ctx.db.get(id));
     const returned = await get(ids.returned);
     expect(returned.inbox_stashed_at).toBeUndefined();
     expect(returned.inbox_stash_hidden).toBeUndefined();
     expect(returned.inbox_stash_ride).toBe(STASH);
     expect((await get(ids.mate)).inbox_stash_ride).toBe(STASH + 5);
+    // It rides the stash its lead holds now, not the stale one.
+    expect((await get(ids.stale)).inbox_stash_ride).toBe(STASH + 50);
     expect((await get(ids.own)).inbox_stashed_at).toBe(STASH + 99);
     expect((await get(ids.held)).inbox_stashed_at).toBe(STASH + 5);
-    expect(await runIt(t, { dryRun: false })).toMatchObject({ converted: 0, kept_own: 2 });
+    expect(await runIt(t, { dryRun: false })).toMatchObject({ converted: 0, kept_own: 3 });
   });
 });
