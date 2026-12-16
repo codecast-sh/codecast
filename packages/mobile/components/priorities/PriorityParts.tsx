@@ -35,7 +35,6 @@ export const writes = priorityWrites((message) => appAlert("Couldn't save that",
 const held = (ids: string[], write: (ids: string[]) => void) => { void holdSessions(convex, ids).then((h) => { if (h.length) write(h); }); };
 export const itemStore: ItemStore = {
   snoozeSession: (id, until) => held([id], () => useInboxStore.getState().snoozeSession(id, until)),
-  stashSession: (id) => held([id], () => useInboxStore.getState().stashSession(id)),
   closeSession: (id) => held([id], () => useInboxStore.getState().closeSession(id)),
   closeSessions: (ids) => held(ids, (h) => useInboxStore.getState().closeSessions(h)),
   updateTask: (ref, fields) => useInboxStore.getState().updateTask(ref, fields),

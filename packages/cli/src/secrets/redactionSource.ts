@@ -41,7 +41,8 @@ export async function refreshDaemonRedaction(configDir = defaultConfigDir(), tim
 }
 
 export type VaultRedactionDeps = {
-  endpoint: () => { siteUrl: string; apiToken: string } | null;
+  /** `paused`: no poll reaches the server and the held values stay (the daemon's rejected token). */
+  endpoint: () => { siteUrl: string; apiToken: string; paused?: boolean } | null;
   log?: (line: string) => void;
   fetch?: typeof fetch;
 };
@@ -98,6 +99,7 @@ export function vaultRedactionSource(deps: VaultRedactionDeps): VaultRedactionSo
   const poll = async (): Promise<boolean> => {
     const ep = deps.endpoint();
     if (!ep) return clear("not signed in");
+    if (ep.paused) return false;
     // Another account's version string says nothing about this one's values.
     if (ep.apiToken !== token) { token = ep.apiToken; version = null; }
     try {
