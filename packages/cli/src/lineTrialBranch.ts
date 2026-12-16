@@ -16,9 +16,9 @@ import type { WorkflowGraph } from "./workflow/types.js";
 
 export type FreshBranch = { slug: string; branch: string; base: string; set_aside: string | null };
 
-function git(cwd: string, args: string[]): { ok: boolean; out: string } {
+function git(cwd: string, args: string[]): { ok: boolean; out: string; err: string } {
   const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-  return { ok: r.status === 0, out: (r.stdout ?? "").trim() };
+  return { ok: r.status === 0, out: (r.stdout ?? "").trim(), err: (r.stderr ?? "").trim() };
 }
 
 /** The worktree that has `branch` checked out, if any. */
@@ -203,7 +203,8 @@ export async function freshRunBranch(cwd: string, graph: Pick<WorkflowGraph, "na
     const stamp = now.toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
     setAside = `${slug}-before-${stamp}`;
     await freeBranch(repo, slug, branch, task, hands);
-    if (!git(repo, ["branch", "-m", branch, `codecast/${setAside}`]).ok) throw new Error(`Could not set ${branch} aside as codecast/${setAside}`);
+    const moved = git(repo, ["branch", "-m", branch, `codecast/${setAside}`]);
+    if (!moved.ok) throw new Error(`Could not set ${branch} aside as codecast/${setAside}${moved.err ? `: ${moved.err}` : ""}`);
     const runDir = lineRunDir(repo, slug);
     if (fs.existsSync(runDir)) fs.renameSync(runDir, lineRunDir(repo, setAside));
   }
@@ -215,6 +216,7 @@ export async function freshRunBranch(cwd: string, graph: Pick<WorkflowGraph, "na
   }
   // Only the branch. A run can wait days at Queue before Build, and a 3.4 GB tree per waiting run filled the
   // Union line hosts' disks (Nov 20 and Nov 23): the runner makes it before the first station that uses it.
-  if (!git(repo, ["branch", "--no-track", branch, base]).ok) throw new Error(`Could not start ${branch} from ${base}`);
+  const made = git(repo, ["branch", "--no-track", branch, base]);
+  if (!made.ok) throw new Error(`Could not start ${branch} from ${base}${made.err ? `: ${made.err}` : ""}`);
   return { slug, branch, base, set_aside: setAside };
 }
