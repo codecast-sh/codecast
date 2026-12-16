@@ -387,3 +387,38 @@ describe("placeProjectableRow — a blocked pin over open background work", () =
     expect(waitingOnDevServer({ thread_state_status: "dormant", thread_state_at: EPOCH - 3 * HOUR + 30_000 })).toBe("dormant");
   });
 });
+
+describe("placeProjectableRow — a fleet worker the session waits on", () => {
+  // jx75tq0 (Dec 15): pinned dormant on its reviewer worker, then another
+  // session's heads-up opened a new turn (the pin predates it), and the turn
+  // ended in prose with no new pin. The reviewer sat queued for a machine, so
+  // it was not producing, and nothing the system could see would wake the
+  // session: it filed under Needs You although only the worker's report was
+  // left. A worker holding its fleet slot is that wake (parked_wake_kind "worker").
+  const settled = (extra: Record<string, any> = {}) => {
+    const at = EPOCH - 10 * 60_000;
+    const facts = row("w", {
+      agent_status: "idle", agent_status_updated_at: at, updated_at: at, last_heartbeat: EPOCH - 5_000, daemon_alive_until: EPOCH + 60_000,
+      message_count: 213, last_turn_origin: "machine", thread_state_status: "dormant", thread_state_at: at - 60_000, last_turn_at: at - 30_000,
+      settle_verdict: "machine_wait", settle_verdict_at: at,
+      ...extra,
+    });
+    return placeProjectableRow({ ...facts, ...deriveLiveAt(facts, EPOCH) }, false, EPOCH).bucket;
+  };
+
+  test("a turn that ends waiting on a queued worker files dormant, not needs_input", () => {
+    expect(rowPinPredatesTurn(row("w", { thread_state_at: 1, last_turn_at: 2 }))).toBe(true);
+    expect(settled()).toBe("needs_input");
+    expect(settled({ parked_wake_kind: "worker" })).toBe("dormant");
+    // A turn the classifier read as finished parks behind the worker too.
+    expect(settled({ parked_wake_kind: "worker", settle_verdict: "done" })).toBe("dormant");
+  });
+
+  test("a worker never hides an ask, and stops vouching after PARKED_WAKE_TTL_MS of quiet", () => {
+    expect(settled({ parked_wake_kind: "worker", settle_verdict: "needs_input" })).toBe("needs_input");
+    const quiet = (quietFor: number) =>
+      placeProjectableRow(row("w", { is_idle: true, agent_status: "dormant", updated_at: EPOCH - quietFor, parked_wake_kind: "worker" }), false, EPOCH).bucket;
+    expect(quiet(71 * HOUR)).toBe("dormant");
+    expect(quiet(73 * HOUR)).toBe("needs_input");
+  });
+});
