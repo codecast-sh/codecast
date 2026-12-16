@@ -6,8 +6,8 @@
 // (usePriorityFocus → router.push). Every history write is recorded.
 //
 // The field case (replay rp-39459): Priorities pinned beside a conversation.
-// The press focuses the Priorities pane, so the address becomes /priorities;
-// the row then opens beside it. The address went Priorities → the
+// The press focused the Priorities pane, so the address became /priorities;
+// the row then opened beside it (since ct-112372 the click does both, in one update). The address went Priorities → the
 // conversation the other pane showed → the target, and that middle page took
 // Priorities' place in Back. Also here: the same picks on an unpinned
 // /priorities reached by Back from a conversation, which always moved once.
@@ -90,7 +90,7 @@ async function pinned() {
   stageFocus(leaves()[1].id);
   expect(here()).toBe(A);
   page = await mount(<Pane leafId={leaves()[0].id} />, PRIORITIES);
-  // The press focuses the Priorities pane (StageSplitView's pointerdown).
+  // A click on a line first focuses the Priorities pane (StageSplitView's click capture; ct-112372).
   await act(async () => { stageFocus(leaves()[0].id); });
   expect(here()).toBe(PRIORITIES);
   writes.length = 0;
