@@ -152,7 +152,8 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // v32: a classifier machine_wait files dormant behind a verified wake, else needs_input.
 // v33: a refuted done claim needs input (doneClaimRefuted); an agent-held wait files dormant, a handed one done.
 // v34: a pinned block holds over the daemon's waiting (open background work), as over every structural park.
-export const INBOX_PROJECTION_VERSION = 36 as const; // v36: a pinned standing session files under pinned (ct-111003).
+// v36: a pinned standing session files under pinned (ct-111003).
+export const INBOX_PROJECTION_VERSION = 37 as const; // v37: a done or dormant pin speaks for a machine turn the classifier has not judged (pinCarriesMachineTurn).
 
 export type InboxProjection = {
   v: typeof INBOX_PROJECTION_VERSION;
@@ -212,7 +213,7 @@ export interface WorkStateInput {
   declaredStatus?: string | null;
   /** A wake the system can stand behind will reach the session: an armed trigger into it (any kind, whoever spoke last; not a hosted conversation's routine), a fresh /loop wakeup, a child still producing, daemon-checked open work, or a server-seen park (rowParkedWakeLive: a blocker task, a wait within PARKED_WAKE_TTL_MS, a run within it while its session's daemon reports). It keeps a live daemon's declared `dormant` from expiring, and parks a pinned `dormant` with no daemon status or a dead process. Computed by rowWakeInputs. */
   verifiedWake?: boolean;
-  /** A turn opened after the row's pin was written (rowPinPredatesTurn): the pin is not the agent's word on that turn, so it carries no verdict. */
+  /** A turn opened after the row's pin was written and the pin does not carry it (rowPinPredatesTurn): a person's turn, or a machine's the settle classifier judged. The pin is not the agent's word on that turn, so it carries no verdict. */
   pinPredatesTurn?: boolean;
   /** The pin carries the verdict over a decayed `idle` (rowWakeInputs): the daemon's RAW status is "working", the trusted status decayed it to "idle", and the pin answers the latest turn (last_turn_at set, the pin not older). That is the one case it covers: the daemon's pane reconciler wrote `working` over a declared pin. A daemon-reported "idle" always wins, since the daemon judges turns from the transcript on its own clock. */
   pinSpeaks?: boolean;
@@ -304,7 +305,9 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // (pinSpeaks), carries the pin's verdict as if the daemon had reported it:
   // the daemon's pane reconciler can overwrite a declared dormant or done with
   // `working` (jx76sve). An `idle` the daemon reported itself keeps its own
-  // verdict, and so does a settle after a turn the agent did not re-pin.
+  // verdict, and so does a settle after a turn the agent did not re-pin,
+  // unless the pin carries that turn (a machine delivered it and the settle
+  // classifier has not judged it: pinCarriesMachineTurn), when it speaks too.
   const pinSpeaks = settledStatus === "idle" && !!input.pinSpeaks && (input.declaredStatus === "dormant" || input.declaredStatus === "done");
   const verdictStatus = pinSpeaks ? input.declaredStatus! : settledStatus;
   // The daemon carries a declaration as the settle status while the session is
@@ -318,9 +321,9 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // has no one to deliver its wake, so it stays needs_input (a human must
   // look). The wake counts raw, not through the last-turn park rule: a
   // person's last turn is one the agent answered by pinning dormant. A pin
-  // older than the latest turn (a session message, a trigger inject, a wait's
-  // wake) is not the agent's word on that turn, which may have ended asking,
-  // so it parks nothing.
+  // older than the latest turn is not the agent's word on that turn, which may
+  // have ended asking, so it parks nothing, unless it carries the turn (a
+  // machine delivered it and no settle verdict judged it).
   const declaredDormant =
     (verdictStatus === "dormant" && !input.dormantClaimExpired) ||
     verdictStatus === "waiting" ||
