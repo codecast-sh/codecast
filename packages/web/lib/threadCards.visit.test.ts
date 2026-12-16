@@ -54,6 +54,16 @@ describe("arrangeVisit", () => {
     expect(ids(out)).toEqual(["x", "y", "a"]);
   });
 
+  test("an older unread page joins the bottom, newest first, while news still lands on top", () => {
+    const v = newVisit();
+    const page1 = [card("new1", { unread: 1, activityAt: T0 }), card("new2", { unread: 1, activityAt: T0 - 1000 })];
+    arrangeVisit(v, page1);
+    const older = [card("old1", { unread: 1, activityAt: T0 - 5000 }), card("old2", { unread: 1, activityAt: T0 - 9000 })];
+    expect(ids(arrangeVisit(v, [...page1, ...older]))).toEqual(["new1", "new2", "old1", "old2"]);
+    const out = arrangeVisit(v, [card("news", { unread: 1, activityAt: T0 + 1000 }), ...page1, ...older]);
+    expect(ids(out)).toEqual(["news", "new1", "new2", "old1", "old2"]);
+  });
+
   test("the opening list puts what waits on the viewer first; reading it moves nothing", () => {
     const v = newVisit();
     const opened = arrangeVisit(v, [card("activity", { unread: 3 }), card("dmA", { unread: 1, forYou: true }), card("dmB", { unread: 1, forYou: true })]);

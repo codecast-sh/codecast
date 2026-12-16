@@ -383,10 +383,13 @@ export type ThreadsVisit = {
   /** The next rank at the bottom, and the next above everything. */
   bottom: number;
   top: number;
+  /** The oldest activity among the threads the visit holds: a newcomer older
+   *  than this came in with an older page, not with news. */
+  oldest: number;
 };
 
 export function newVisit(): ThreadsVisit {
-  return { rank: new Map(), readAt: new Map(), last: new Map(), bottom: 0, top: 0 };
+  return { rank: new Map(), readAt: new Map(), last: new Map(), bottom: 0, top: 0, oldest: Infinity };
 }
 
 /** The unread boundary of a card as it stands now. */
@@ -399,7 +402,9 @@ export function frozenReadAtOf(card: ThreadCardModel): number {
 /** Fold the current cards (newest activity first) into the visit and return
  *  the visit's list in order. The opening list puts what waits on the viewer
  *  first, then activity, each newest first; that order is fixed when a card
- *  joins, so reading a card never moves it. Mutates `visit`. */
+ *  joins, so reading a card never moves it. Later, a newcomer with fresh
+ *  activity lands on top; one older than everything held came in with an
+ *  older page ("Show older unread") and joins the bottom. Mutates `visit`. */
 export function arrangeVisit(visit: ThreadsVisit, cards: ThreadCardModel[]): ThreadCardModel[] {
   const firstPass = visit.rank.size === 0;
   const joining: ThreadCardModel[] = [];
@@ -417,9 +422,14 @@ export function arrangeVisit(visit: ThreadsVisit, cards: ThreadCardModel[]): Thr
   if (firstPass) {
     for (const card of [...joining.filter((c) => c.forYou), ...joining.filter((c) => !c.forYou)]) visit.rank.set(card.id, visit.bottom++);
   } else {
+    const older = joining.filter((c) => c.activityAt < visit.oldest);
+    const arrivals = joining.filter((c) => c.activityAt >= visit.oldest);
+    // An older page joins below everything, newest first.
+    for (const card of older) visit.rank.set(card.id, visit.bottom++);
     // Arrivals keep their newest-first order among themselves, above the rest.
-    for (let i = joining.length - 1; i >= 0; i--) visit.rank.set(joining[i].id, --visit.top);
+    for (let i = arrivals.length - 1; i >= 0; i--) visit.rank.set(arrivals[i].id, --visit.top);
   }
+  for (const card of joining) visit.oldest = Math.min(visit.oldest, card.activityAt);
   return [...visit.last.values()].sort((a, b) => visit.rank.get(a.id)! - visit.rank.get(b.id)!);
 }
 
