@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { attributeProcesses, collectMachineResources, ioRates, parseLinuxIo, parseLinuxMemory, parseMacIo, parseMacMemory, summarizeProcesses } from "./systemResources";
+import { attributeProcesses, collectMachineResources, ioRates, parseLinuxIo, parseLinuxMemory, parseLinuxPowerSource, parseMacIo, parseMacMemory, parseMacPowerSource, summarizeProcesses } from "./systemResources";
 import { sustainedResourcePressure, type ResourcePoint } from "@codecast/shared/contracts";
 
 describe("machine resource attribution", () => {
@@ -119,4 +119,32 @@ test("a simulator's processes go to the session holding it in the pool", () => {
   expect(rows.find((r) => r.pid === 21)?.sessionId).toBe("s1");
   expect(rows.find((r) => r.pid === 20)?.sessionId).toBe("s1");
   expect(rows.find((r) => r.pid === 30)?.sessionId).toBeUndefined();
+});
+
+// Strain parking reads the power source (ct-107595): on battery, idle sessions park.
+describe("power source", () => {
+  test("a Mac drawing from its battery, from pmset -g batt", () => {
+    expect(parseMacPowerSource("Now drawing from 'Battery Power'\n -InternalBattery-0 (id=4653155)\t71%; discharging; 3:12 remaining present: true\n")).toBe(true);
+  });
+  test("a Mac on its charger", () => {
+    expect(parseMacPowerSource("Now drawing from 'AC Power'\n -InternalBattery-0 (id=4653155)\t100%; charged; 0:00 remaining present: true\n")).toBe(false);
+  });
+  test("a Mac on a UPS is not on its own battery", () => {
+    expect(parseMacPowerSource("Now drawing from 'UPS Power'\n")).toBe(false);
+  });
+  test("pmset text that names no source cannot say", () => {
+    expect(parseMacPowerSource("")).toBeNull();
+  });
+  test("a Linux laptop unplugged: a battery, mains offline", () => {
+    expect(parseLinuxPowerSource([{ type: "Mains\n", online: "0\n" }, { type: "Battery\n" }])).toBe(true);
+  });
+  test("a Linux laptop plugged in", () => {
+    expect(parseLinuxPowerSource([{ type: "Mains\n", online: "1\n" }, { type: "Battery\n" }])).toBe(false);
+  });
+  test("a server with no power supplies listed cannot say", () => {
+    expect(parseLinuxPowerSource([])).toBeNull();
+  });
+  test("a server with only mains listed is on mains", () => {
+    expect(parseLinuxPowerSource([{ type: "Mains", online: "1" }])).toBe(false);
+  });
 });

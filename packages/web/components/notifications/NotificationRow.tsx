@@ -24,6 +24,7 @@ import {
 } from "../../lib/notificationTypes";
 import { isHostedAgentType, summarizeIdleDigest, type IdleGrouped } from "@codecast/shared/contracts";
 import { AssistantMark } from "../simple/AssistantMark";
+import { ParkIdleSessionsAction } from "./ParkIdleSessionsAction";
 
 export function AgentIcon({ agentType, className = "w-9 h-9" }: { agentType: string; className?: string }) {
   // The hosted assistant is one disc everywhere it appears, never another
@@ -97,16 +98,21 @@ export function NotificationRow({ notification, onOpen, onContextMenu, size = "b
   const typeLabel = notificationTypeLabel(notification.type, notification.conversation?.agent_type);
   const typeColor = typeColors[notification.type] || "text-sol-text-muted";
   const av = size === "page" ? "w-10 h-10" : "w-9 h-9";
+  // An overload alert can be acted on where it is read: park the machine's idle sessions.
+  const action = notification.type === "machine_overloaded" && notification.entity_type === "machine" && notification.entity_id
+    ? <ParkIdleSessionsAction deviceId={notification.entity_id} />
+    : null;
+  const frame = `${
+    nested
+      ? "pl-11 pr-5 py-3 border-b border-sol-border/30 border-l-2 border-l-sol-green/40"
+      : "px-5 py-4 border-b border-sol-border/50"
+  } ${!notification.read ? (nested ? "bg-sol-bg-alt/20" : "bg-sol-bg-alt/40") : size === "page" ? "bg-sol-bg" : ""}`;
 
-  return (
+  const row = (
     <button
       onClick={() => onOpen(notification)}
       onContextMenu={onContextMenu ? (e) => onContextMenu(e, notification) : undefined}
-      className={`w-full text-left transition-colors hover:bg-sol-bg-alt ${
-        nested
-          ? "pl-11 pr-5 py-3 border-b border-sol-border/30 border-l-2 border-l-sol-green/40"
-          : "px-5 py-4 border-b border-sol-border/50"
-      } ${!notification.read ? (nested ? "bg-sol-bg-alt/20" : "bg-sol-bg-alt/40") : size === "page" ? "bg-sol-bg" : ""}`}
+      className={`w-full text-left transition-colors hover:bg-sol-bg-alt ${action ? "" : frame}`}
     >
       <div className="flex items-start gap-3">
         {actorSession ? (
@@ -169,6 +175,15 @@ export function NotificationRow({ notification, onOpen, onContextMenu, size = "b
         </div>
       </div>
     </button>
+  );
+  if (!action) return row;
+  // Two buttons side by side, never one inside the other: the row opens the
+  // alert, the action parks.
+  return (
+    <div className={`flex items-start gap-2 ${frame}`} data-notification-action-row>
+      <div className="flex-1 min-w-0">{row}</div>
+      <div className="flex-shrink-0 self-center">{action}</div>
+    </div>
   );
 }
 

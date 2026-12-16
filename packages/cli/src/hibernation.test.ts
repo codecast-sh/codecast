@@ -10,8 +10,13 @@ import {
   HIBERNATE_MAX_PER_PASS,
   HIBERNATE_RESUME_GRACE_MS,
   HIBERNATE_SUBAGENT_QUIET_MS,
+  MACHINE_STRAIN_FRESH_MS,
+  STRAIN_HIBERNATE_IDLE_MS,
   agentForeignDescendants,
   hibernationBlockReason,
+  hibernationPolicyFor,
+  machineStrainReason,
+  requestedParkIdleMs,
   parkTargetsBeyondAgent,
   selectHibernationCandidates,
   type HibernationCandidate,
@@ -432,3 +437,49 @@ describe("what the park kills", () => {
   });
 });
 
+
+// ct-107595: strain turns a bar on by itself, on the transcript clock.
+describe("strain parking policy", () => {
+  const NOW = 1_000_000_000_000;
+  test("elevated or critical memory pressure is strain", () => {
+    expect(machineStrainReason({ pressure: "elevated", onBattery: false, at: NOW }, NOW)).toBe("memory-pressure");
+    expect(machineStrainReason({ pressure: "critical", onBattery: null, at: NOW }, NOW)).toBe("memory-pressure");
+  });
+  test("running on battery is strain", () => {
+    expect(machineStrainReason({ pressure: "normal", onBattery: true, at: NOW }, NOW)).toBe("battery");
+  });
+  test("normal pressure on mains, or a machine that cannot say, is not", () => {
+    expect(machineStrainReason({ pressure: "normal", onBattery: false, at: NOW }, NOW)).toBeNull();
+    expect(machineStrainReason({ pressure: "unknown", onBattery: null, at: NOW }, NOW)).toBeNull();
+    expect(machineStrainReason(null, NOW)).toBeNull();
+  });
+  test("a stale reading is not strain", () => {
+    expect(machineStrainReason({ pressure: "critical", onBattery: true, at: NOW - MACHINE_STRAIN_FRESH_MS }, NOW)).toBeNull();
+  });
+  test("strain turns the bar on with no knob set, and nothing else", () => {
+    expect(hibernationPolicyFor({}, { pressure: "normal", onBattery: true, at: NOW }, NOW)).toEqual({
+      maxLive: DEFAULT_MAX_LIVE_SESSIONS, idleMs: DEFAULT_HIBERNATE_IDLE_MS, maxPerPass: HIBERNATE_MAX_PER_PASS, dryRun: false,
+      strainIdleMs: STRAIN_HIBERNATE_IDLE_MS, strainReason: "battery",
+    });
+    expect(hibernationPolicyFor({}, null, NOW).strainIdleMs).toBeUndefined();
+    expect(hibernationPolicyFor({ hibernate_strain_idle_ms: 0 }, { pressure: "critical", onBattery: true, at: NOW }, NOW).strainIdleMs).toBeUndefined();
+  });
+  test("a person's press parks at the strain bar, its default when the bar is off", () => {
+    expect(requestedParkIdleMs({})).toBe(STRAIN_HIBERNATE_IDLE_MS);
+    expect(requestedParkIdleMs({ hibernate_strain_idle_ms: 0 })).toBe(STRAIN_HIBERNATE_IDLE_MS);
+    expect(requestedParkIdleMs({ hibernate_strain_idle_ms: 2 * 3600_000 })).toBe(2 * 3600_000);
+  });
+  test("the transcript clock clears the bar where the awake clock, held by CPU, never does", () => {
+    const strained = { ...policy(), strainIdleMs: STRAIN_HIBERNATE_IDLE_MS };
+    const spinning = candidate({ sessionId: "spin", awakeIdleMs: 0, transcriptIdleMs: 4 * 86_400_000 });
+    const fresh = candidate({ sessionId: "fresh", awakeIdleMs: 0, transcriptIdleMs: 3600_000 });
+    const unknown = candidate({ sessionId: "unknown", awakeIdleMs: 0 });
+    expect(selectHibernationCandidates([fresh, spinning, unknown], strained).picked.map((c) => c.sessionId)).toEqual(["spin"]);
+    expect(selectHibernationCandidates([fresh, spinning, unknown], policy()).picked).toEqual([]);
+  });
+  test("under strain, the longest silent goes first", () => {
+    const strained = { ...policy(), strainIdleMs: STRAIN_HIBERNATE_IDLE_MS, maxPerPass: 1 };
+    const fleet3 = [5, 9, 7].map((d, i) => candidate({ sessionId: `s${i}`, transcriptIdleMs: d * 86_400_000 }));
+    expect(selectHibernationCandidates(fleet3, strained).picked.map((c) => c.sessionId)).toEqual(["s1"]);
+  });
+});

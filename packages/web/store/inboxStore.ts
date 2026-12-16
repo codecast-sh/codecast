@@ -7011,6 +7011,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   cancelResourceOffload: (batchId: string) => Promise<any>;
   retryMigrationBatch: (batchId: string) => Promise<any>;
   setSessionBackground: (deviceId: string, sessionId: string, background: boolean) => Promise<any>;
+  requestIdlePark: (deviceId: string) => Promise<any>;
   hibernateSession: (requestId: string, convId: string, sessionId: string, ownerDeviceId: string) => Promise<any>;
   /** Move a Claude conversation between tmux and the Agent SDK (lib/sessionCommands requestBackendSwitch). */
   switchClaudeBackend: (requestId: string, convId: string, backend: "sdk" | "tmux", interrupt?: boolean) => Promise<any>;
@@ -12827,6 +12828,13 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!row) return;
     const rest = (row.background_sessions ?? []).filter((id: string) => id !== sessionId);
     row.background_sessions = background ? [...rest, sessionId] : rest;
+  }),
+
+  // "Park idle sessions" on a machine's overload alert. The stamp is the
+  // request; the daemon hears it in its next report answer.
+  requestIdlePark: asyncAction(function (this: Draft, deviceId: string) {
+    const row = Object.values(this.machineResources ?? {}).find((r: any) => r.device_id === deviceId) as any;
+    if (row) row.idle_park_requested_at = Date.now();
   }),
 
   hibernateSession: asyncAction(function (this: Draft, requestId: string, convId: string, _sessionId: string, _ownerDeviceId: string) {

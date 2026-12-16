@@ -18,7 +18,7 @@ import { pendingMessageFinished, pendingMessageOutcome, prepareTmuxDelivery, rec
 import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, RESUME_BURST_SPACING_MS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, SNIPPET_CATALOG, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, findModelOption, fromConvexAgentType, modelOptionKey, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, machineSettingValues, normalizeSubagentCaps, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType } from "@codecast/shared/contracts";
 import { CLOUD_START_RUN_MS, canonicalSlashCommand, codePasteSignInUrl, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, withoutDeliveryId } from "@codecast/shared/contracts";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
-import { isClosedSession, isLoopFresh, materializeFileTags } from "@codecast/shared/contracts";
+import { IDLE_PARK_REQUEST_FRESH_MS, isClosedSession, isLoopFresh, materializeFileTags } from "@codecast/shared/contracts";
 import { downloadAttachedFile } from "./attachedFileDownload.js";
 import { mapLimit } from "@codecast/shared/async";
 import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive } from "./pendingPromptHold.js";
@@ -55,20 +55,23 @@ import { MAX_CODEX_RECOVERY_ATTEMPTS, applyPolicyInPlace, codexResumeParams, per
 import { descendantRows, findOtherDaemonRows, isAgentCommand, killProcessTree, liveTmuxServerPid, parseProcessTable, reapTargets, restoreTmuxServerSocket, sameProcess, snapshotProcessTableAsync, staleTmuxServerKillPlan, terminalOfPath, type ProcRow } from "./processTable.js";
 import { ProcessLineage } from "./processLineage.js";
 import {
-  DEFAULT_HIBERNATE_IDLE_MS,
-  DEFAULT_MAX_LIVE_SESSIONS,
   HIBERNATE_MAX_PER_PASS,
   HIBERNATE_REFUSAL_BACKOFF_MS,
   HIBERNATE_RESUME_GRACE_MS,
   HIBERNATE_SUBAGENT_QUIET_MS,
+  STRAIN_HIBERNATE_IDLE_MS,
   agentForeignDescendants,
   hibernationBlockReason,
+  hibernationPolicyFor,
+  machineStrainReason,
+  requestedParkIdleMs,
   parkTargetsBeyondAgent,
   refusedRecentlySkip,
   selectHibernationCandidates,
   subagentRecentlyActive,
   type HibernationCandidate,
   type HibernationPolicy,
+  type MachineStrain,
 } from "./hibernation.js";
 import { scanOpenBackgroundTasksInto, type OpenTaskInfo, type OpenTaskTimes, type PendingTaskCall } from "./backgroundTaskScan.js";
 import { parseWorkflowJournal, snapshotIsCurrent, workflowHostGone, workflowRunLastActivity } from "./workflowRunLive.js";
@@ -444,7 +447,7 @@ import { atomicWriteFile } from "./atomicWrite.js";
 import { writeStoredConfig } from "./config/storedConfig.js";
 import { configDirTarget, fenceAdmits, fenceTargetOf, type FenceKind } from "./configFence.js";
 import { AwakeIdleClock, captureProcessSnapshot, collectSessionResources, decodeAwakeIdleSnapshot, formatResourcesLog, restorableAwakeIdle, nextAwakeIdleMs, shouldReportMetrics, stableAgentStartedAt, type ReportedMetrics, type SessionResources } from "./resourceMonitor.js";
-import { collectMachineResources, processesStartedOutside, readHostPressure, reportMachine } from "./systemResources.js";
+import { collectMachineResources, processesStartedOutside, readHostPressure, readOnBattery, reportMachine } from "./systemResources.js";
 import { setBackgroundSessions, setGovernorBackground, holdForDelivery, isDeliveryHeld } from "./backgroundPriority.js";
 import { BOOT_LOAD_RATIO_CAUTIOUS, bootPacingAfter, planBootPacing, type BootPacingPlan, type BootPacingTier } from "./bootPacing.js";
 import { followsCredentialStore, orcaPaneKeyOf, terminalProgramOf, terminalProgramOnTty, tmuxEnvNamesSession, tmuxSessionEnvUpdates, withoutSessionIds } from "./processEnv.js";
@@ -24273,6 +24276,8 @@ export type HibernationPassIo = {
   conversationIds(): Record<string, string>;
   askSidecarMtimeMs(sessionId: string): Promise<number | null>;
   transcriptLastRealMs(sessionId: string): Promise<number | null>;
+  /** Since the session's transcript last held a real message; NaN when there is no transcript to read. */
+  transcriptIdleMs(sessionId: string): Promise<number>;
   lifecycle(conversationId: string, sessionId: string): Promise<ConversationLifecycle | null>;
   /** False when the session runs inside another session's process tree. */
   canReapPidTree(sessionId: string): boolean | Promise<boolean>;
@@ -24286,14 +24291,9 @@ export type HibernationPassIo = {
 
 const productionHibernationIo: HibernationPassIo = {
   terminal: (args) => tmuxExec(args, { timeout: 3000, killSignal: "SIGKILL" }),
-  policy: () => ({
-    // The cached config, never readConfig: that is a synchronous file read and
-    // this runs on the maintenance tick.
-    maxLive: activeConfig?.max_live_sessions ?? DEFAULT_MAX_LIVE_SESSIONS,
-    idleMs: activeConfig?.hibernate_idle_ms ?? DEFAULT_HIBERNATE_IDLE_MS,
-    maxPerPass: HIBERNATE_MAX_PER_PASS,
-    dryRun: activeConfig?.hibernate_dry_run === true,
-  }),
+  // The cached config, never readConfig: that is a synchronous file read and
+  // this runs on the maintenance tick.
+  policy: () => hibernationPolicyFor(activeConfig, machineStrain, Date.now()),
   // Its own listing rather than the reaper's rows from the same tick, for one
   // reason: REAP_LIST_FORMAT carries no session_attached, so those rows cannot
   // answer the attached client rule, which is the rule that keeps the pane a
@@ -24328,6 +24328,7 @@ const productionHibernationIo: HibernationPassIo = {
       return null;
     }
   },
+  transcriptIdleMs: (sessionId) => sessionTranscriptIdleMs(sessionId, Date.now()),
   lifecycle: async (conversationId, sessionId) =>
     syncServiceRef ? await syncServiceRef.getConversationLifecycle(conversationId).catch(() => null) : null,
   canReapPidTree: async (sessionId) => planSessionTeardown(await acquireSessionProcessOwnership(sessionId)).reapPidTree,
@@ -24535,6 +24536,21 @@ export async function hibernateSessionNow(
 const FLEET_MIGRATE_IDLE_MS = 60 * 60 * 1000;
 const FLEET_MIGRATE_PER_PASS = 3;
 
+/**
+ * Since the session's transcript last held a real message (transcriptIdleMs,
+ * the reaper's clock), or NaN when it has no transcript this machine can read.
+ * The question the prompt cache and strain parking both ask: when did this
+ * session last do anything a person or the agent wrote down.
+ */
+async function sessionTranscriptIdleMs(sessionId: string, now: number): Promise<number> {
+  const file = findSessionJsonlPath(sessionId);
+  if (!file) return NaN;
+  const mtimeMs = await fs.promises.stat(file).then((st) => st.mtimeMs, () => undefined);
+  if (mtimeMs === undefined) return NaN;
+  const tail = await readFileTailAsync(file).catch(() => "");
+  return transcriptIdleMs({ mtimeMs, lastRealTimestampMs: transcriptTailLastRealTimestamp(tail), now });
+}
+
 async function migrateLegacyPanesToFleet(io: HibernationPassIo = productionHibernationIo): Promise<number> {
   if (!fleetStoreLaunches() || !hasTmux()) return 0;
   const legacy = new Set(liveClaudeSessions().filter((s) => s.account !== FLEET_GATE_ACCOUNT).map((s) => s.id));
@@ -24552,12 +24568,8 @@ async function migrateLegacyPanesToFleet(io: HibernationPassIo = productionHiber
   const turnAgo = new Map<string, number>();
   for (const c of candidates) {
     if (!legacy.has(c.tmux)) continue;
-    const file = findSessionJsonlPath(c.sessionId);
-    if (!file) continue;
-    const mtimeMs = await fs.promises.stat(file).then((st) => st.mtimeMs, () => undefined);
-    if (mtimeMs === undefined) continue;
-    const tail = await readFileTailAsync(file).catch(() => "");
-    turnAgo.set(c.sessionId, transcriptIdleMs({ mtimeMs, lastRealTimestampMs: transcriptTailLastRealTimestamp(tail), now }));
+    const ago = await sessionTranscriptIdleMs(c.sessionId, now);
+    if (!Number.isNaN(ago)) turnAgo.set(c.sessionId, ago);
   }
   const eligible = candidates.filter((c) => {
     if (!legacy.has(c.tmux)) return false;
@@ -24621,14 +24633,38 @@ export function resetHibernationRefusalsForTests(): void {
 // the end-to-end test runs the actual tmux listing and the actual teardown.
 export async function runHibernationPass(overrides: Partial<HibernationPassIo> = {}): Promise<number> {
   const io: HibernationPassIo = { ...productionHibernationIo, ...overrides };
-  const policy = io.policy();
-  // Both knobs off is the shipping default: no tmux call, no log line, nothing.
-  if (policy.maxLive <= 0 && policy.idleMs <= 0) return 0;
+  return serialHibernation(() => hibernationPassOnce(io, io.policy()));
+}
+
+// One pass at a time. The maintenance tick and a person's request to park
+// both run passes, and two passes picking the same session at once would see
+// each other's reservation as a message in flight and back the session off
+// for an hour.
+let hibernationQueue: Promise<unknown> = Promise.resolve();
+function serialHibernation<T>(run: () => Promise<T>): Promise<T> {
+  const next = hibernationQueue.then(run, run);
+  hibernationQueue = next.catch(() => {});
+  return next;
+}
+
+async function hibernationPassOnce(io: HibernationPassIo, policy: HibernationPolicy): Promise<number> {
+  const strainBar = policy.strainIdleMs ?? 0;
+  // Every knob off and the machine at ease is the shipping default: no tmux
+  // call, no log line, nothing.
+  if (policy.maxLive <= 0 && policy.idleMs <= 0 && strainBar <= 0) return 0;
   if (!hasTmux()) return 0;
 
   const candidates = await collectHibernationCandidates(io);
   if (candidates === null) return 0; // tmux unreachable: no facts, so no kills
   if (candidates.length === 0) return 0;
+  // The strain bar's clock costs a transcript tail per session, so it is read
+  // only while the bar is on, and only for sessions the free rules leave open.
+  if (strainBar > 0) {
+    for (const c of candidates) {
+      if (!hibernationBlockReason(c)) c.transcriptIdleMs = await io.transcriptIdleMs(c.sessionId);
+    }
+  }
+  const strainNote = strainBar > 0 ? `, strain=${policy.strainReason ?? "on"}` : "";
 
   const passAt = Date.now();
   const { picked, skips } = selectHibernationCandidates(candidates, policy, liveHibernationRefusals(passAt));
@@ -24639,7 +24675,7 @@ export async function runHibernationPass(overrides: Partial<HibernationPassIo> =
       if (refusal) { skips.push(refusal); noteHibernationRefusal("hibernation DRY RUN", cand, refusal, passAt); }
       else would.push(`${cand.sessionId.slice(0, 8)}@${Math.round(cand.awakeIdleMs / 3600000)}h`);
     }
-    reaperLog(`hibernation DRY RUN: ${candidates.length} live, cap=${policy.maxLive}, would park ${would.length}${would.length ? ` (${would.join(", ")})` : ""}, skipped: ${summarizeReapSkips(skips)}`, false);
+    reaperLog(`hibernation DRY RUN: ${candidates.length} live, cap=${policy.maxLive}${strainNote}, would park ${would.length}${would.length ? ` (${would.join(", ")})` : ""}, skipped: ${summarizeReapSkips(skips)}`, false);
     return 0;
   }
   let hibernated = 0;
@@ -24649,8 +24685,44 @@ export async function runHibernationPass(overrides: Partial<HibernationPassIo> =
     else hibernated++;
   }
   // File-only, like the reaper's pass line: this fires every ~5 min.
-  reaperLog(`hibernation pass: ${candidates.length} live, cap=${policy.maxLive}, hibernated ${hibernated}, skipped: ${summarizeReapSkips(skips)}`, false);
+  reaperLog(`hibernation pass: ${candidates.length} live, cap=${policy.maxLive}${strainNote}, hibernated ${hibernated}, skipped: ${summarizeReapSkips(skips)}`, false);
   return hibernated;
+}
+
+// A request to park older than IDLE_PARK_REQUEST_FRESH_MS (shared with the
+// button) is history: the overload it answered is over or has rung again.
+// Passes one request may run back to back, each bounded by
+// HIBERNATE_MAX_PER_PASS: up to fifty sessions, the size of a loaded laptop.
+export const IDLE_PARK_REQUEST_MAX_PASSES = 10;
+let lastIdleParkRequestAt = 0;
+
+/**
+ * A person pressed "Park idle sessions" on this machine's overload alert
+ * (machineResources.requestIdlePark); the report answer carries when. Parks
+ * what strain parking would park, now and whatever the machine's reading: the
+ * strain bar on the transcript clock, behind every gate the pass applies.
+ * Passes run until one parks nothing. Each request runs once: null when it is
+ * one already handled or too old to act on, else the number parked.
+ */
+export async function parkIdleSessionsOnRequest(requestedAt: number, overrides: Partial<HibernationPassIo> = {}): Promise<number | null> {
+  if (!(requestedAt > lastIdleParkRequestAt)) return null;
+  lastIdleParkRequestAt = requestedAt;
+  if (Date.now() - requestedAt > IDLE_PARK_REQUEST_FRESH_MS) return null;
+  const io: HibernationPassIo = { ...productionHibernationIo, ...overrides };
+  const strainIdleMs = requestedParkIdleMs(activeConfig);
+  let parked = 0;
+  for (let pass = 0; pass < IDLE_PARK_REQUEST_MAX_PASSES; pass++) {
+    const n = await serialHibernation(() => hibernationPassOnce(io, { ...io.policy(), strainIdleMs, strainReason: "requested" }));
+    parked += n;
+    if (n === 0) break;
+  }
+  log(`[HIBERNATE] park request from ${new Date(requestedAt).toISOString()}: parked ${parked} idle session(s)`);
+  return parked;
+}
+
+/** Test seam: forget which park request was handled last. */
+export function resetIdleParkRequestForTests(): void {
+  lastIdleParkRequestAt = 0;
 }
 
 // Reads the last ~64KB of a file as UTF-8 without loading the whole thing --
@@ -25691,6 +25763,11 @@ export function getSessionAwakeIdleMs(sessionId: string): number {
 
 let resourceCollectionInFlight = false;
 
+// What the last resource tick read about the machine's strain: memory pressure
+// and the power source. Strain parking reads it (machineStrainReason), and a
+// reading that stops coming in goes stale and turns strain parking off.
+let machineStrain: MachineStrain | null = null;
+
 async function collectResourceSnapshot(): Promise<void> {
   if (resourceCollectionInFlight || !["darwin", "linux"].includes(process.platform)) return;
   resourceCollectionInFlight = true;
@@ -25727,6 +25804,15 @@ async function collectResourceSnapshotNow(): Promise<void> {
     const machine = await collectMachineResources(deviceId(), processSnapshot, sessionPids);
     machine.collectionDurationMs = Date.now() - collectionStartedAt;
     machine.sample.governor = governor.level;
+    const wasStrained = machineStrainReason(machineStrain, Date.now());
+    machineStrain = { pressure: machine.sample.pressure, onBattery: await readOnBattery(), at: Date.now() };
+    const strained = machineStrainReason(machineStrain, Date.now());
+    if (strained !== wasStrained) {
+      const bar = activeConfig?.hibernate_strain_idle_ms ?? STRAIN_HIBERNATE_IDLE_MS;
+      log(strained && bar > 0
+        ? `[HIBERNATE] machine under strain (${strained}): parking sessions silent for ${(bar / 3600_000).toFixed(1)}h or more`
+        : `[HIBERNATE] machine strain ${strained ? `(${strained}) ignored: hibernate_strain_idle_ms is 0` : "cleared: strain parking off"}`);
+    }
     const machineReport = syncServiceRef
       ? reportMachine(syncServiceRef, machine)
           .then(async r => {
@@ -25735,6 +25821,10 @@ async function collectResourceSnapshotNow(): Promise<void> {
               await applyGovernorBackground();
             }
             if (r?.background_sessions) await setBackgroundSessions(r.background_sessions);
+            // Not awaited: the passes take minutes and the next report must not wait on them.
+            if (typeof r?.idle_park_requested_at === "number") {
+              void parkIdleSessionsOnRequest(r.idle_park_requested_at).catch(err => log(`[HIBERNATE] park request failed: ${String(err)}`));
+            }
           })
           .catch(err => log(`[RESOURCES] Machine report failed: ${String(err)}`, "debug"))
       : Promise.resolve();
