@@ -1,6 +1,7 @@
 // A fake Kaneo for the tests: one fetch that answers DNS-over-HTTPS for the
 // guard and routes everything else to a handler, recording each call. The
 // credentials are built here at runtime and look like nothing real.
+import { clearDohCache } from "../guardedFetch";
 import { clearKaneoCache } from "./kaneoCache";
 import type { ProviderConn } from "./types";
 
@@ -25,8 +26,10 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
  * 404 so a test names the routes it expects.
  */
 export function fakeKaneo(handler: (call: KaneoCall) => KaneoAnswer | undefined, host = "kaneo.example.com") {
-  // Every world starts cold: what a connection looked like a moment ago is kept per isolate (kaneoCache).
+  // Every world starts cold: what a connection looked like a moment ago (kaneoCache) and what the
+  // host resolved to (the guard's DoH cache) are both kept per isolate.
   clearKaneoCache();
+  clearDohCache();
   const calls: KaneoCall[] = [];
   const dohQueries: string[] = [];
   const fetchImpl = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
