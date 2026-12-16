@@ -139,7 +139,7 @@ export const deployHostLogFile = (deploy: string): string => codecastPath("line-
 
 /**
  * The line typed into a deploy's pane. `exec`, so the pane's shell becomes the host and the tmux session ends with the
- * run (runPaneLaunchLine). `env` carries what the daemon's own spawn gave the run: the checkout and the agent PATH.
+ * run. `env` carries what the daemon's own spawn gave the run: the checkout and the agent PATH.
  */
 export function deployPaneLaunchLine(cast: string[], deploy: string, env: Record<string, string>): string {
   const vars = Object.entries(env).map(([k, v]) => `${k}=${shellArg(v)}`);
