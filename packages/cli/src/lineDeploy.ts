@@ -281,9 +281,9 @@ export async function runDeployStep(opts: {
   const version = opts.step === "finish" ? ((await opts.read(opts.deploy))?.version ?? d.version ?? "") : (d.version ?? "");
   if (opts.step === "finish" && /\$version\b/.test(command) && !version) return { code: 1, note: `${opts.deploy} went live with no version recorded, so "${command}" has nothing to name` };
   const env = deployEnv(process.env, { sha, id: opts.deploy, actor, ...(d.url ? { url: d.url } : {}), ...(version ? { version } : {}) });
-  // A checkout whose HEAD does not hold the deploy's commit on the default branch runs the step in a clean worktree at
-  // that commit (deployAtCommit.ts).
-  const at = await (opts.checkout ?? stepCheckout)(opts.root, sha, command, { log });
+  // A checkout whose HEAD does not hold the deploy's commit on the default branch runs the step in the target's kept
+  // worktree at that commit (deployAtCommit.ts).
+  const at = await (opts.checkout ?? stepCheckout)(opts.root, sha, command, { target: d.target, log });
   if ("error" in at) return { code: 1, note: at.error };
   if (at.said) log(`${at.said}\n`);
   let code: number;
