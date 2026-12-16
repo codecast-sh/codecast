@@ -17217,6 +17217,23 @@ export function declaredSettleVerdict(
 // next reconcile; the verdict only degrades to "idle" until then.
 // `knownTail` is the transcript tail a caller already read off the loop (the
 // hook's idle hop); undefined reads it here, null means the read failed.
+// A settle that started the wide turn-start read answered with the window's
+// stand-in, which can be an "idle" the pin should have spoken over; the server
+// files that under Needs You and checks it 50s later (jx7ej8v). Once the read
+// lands, settle again. The wait lets the caller's own send of that idle land
+// first, so the corrected verdict is never overwritten by it.
+function resettleAfterWideRead(sessionId: string, file: SessionFileInfo | null | undefined): void {
+  setTimeout(() => {
+    const sync = syncServiceRef;
+    const convId = readConversationCache()[sessionId];
+    if (!sync || !convId || lastSentAgentStatus.get(sessionId) !== "idle") return;
+    const settled = resolveTurnEndStatus(sessionId, file);
+    if (settled === "idle") return;
+    log(`[SETTLE-WIDE] ${sessionId.slice(0, 8)} idle -> ${settled}`);
+    sendAgentStatus(sync, convId, sessionId, settled);
+  }, 3_000);
+}
+
 export function resolveTurnEndStatus(sessionId: string, transcript?: SessionFileInfo | null, knownTail?: string | null): SettleVerdict {
   const file = transcript === undefined ? findSessionFile(sessionId, { staleOk: true }) : transcript;
   const claude = !!file && file.agentType === "claude";
@@ -17232,7 +17249,7 @@ export function resolveTurnEndStatus(sessionId: string, transcript?: SessionFile
   const stamp = readThreadStateStamp(sessionId);
   const pinAt = stamp?.status && DECLARED_VERDICT_STATUSES.has(stamp.status) ? stamp.at : null;
   const turnStart = turnStartedAt.get(sessionId)
-    ?? (tail !== null ? transcriptTurnStartTs(file!.path, tail, sessionId, pinAt, readFileTailAsync) ?? undefined : undefined);
+    ?? (tail !== null ? transcriptTurnStartTs(file!.path, tail, sessionId, pinAt, readFileTailAsync, () => resettleAfterWideRead(sessionId, file)) ?? undefined : undefined);
   const declared = declaredSettleVerdict(sessionId, Date.now(), turnStart, stamp) ?? compactionVerdict(sessionId);
   const openTasks = claude ? verifiedOpenTasks(file!.path, sessionId) : [];
   // Every settle publishes what it checked — an empty list included, so the

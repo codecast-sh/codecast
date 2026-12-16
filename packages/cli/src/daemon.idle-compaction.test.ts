@@ -162,25 +162,28 @@ describe("the wide turn-start read runs only when it can change the verdict", ()
     + line({ type: "attachment", sessionId: "w", timestamp: iso(T0 + 1000), attachment: { type: "hook_success" } });
   const turn = line({ type: "user", sessionId: "w", timestamp: iso(T0 - 3_600_000), message: { role: "user", content: "ship it" } });
   const counted = () => {
-    const c = { reads: 0, read: async () => { c.reads++; return turn + tail; } };
+    const c = { reads: 0, lands: 0, read: async () => { c.reads++; return turn + tail; }, landed: () => { c.lands++; } };
     return c;
   };
 
   test("no pin, or a pin the near window already covers: no wide read", async () => {
     const c = counted();
-    expect(transcriptTurnStartTs("/t/a.jsonl", tail, "w", null, c.read)).toBe(T0);
-    expect(transcriptTurnStartTs("/t/a.jsonl", tail, "w", T0 + 500, c.read)).toBe(T0);
+    expect(transcriptTurnStartTs("/t/a.jsonl", tail, "w", null, c.read, c.landed)).toBe(T0);
+    expect(transcriptTurnStartTs("/t/a.jsonl", tail, "w", T0 + 500, c.read, c.landed)).toBe(T0);
     await Promise.resolve();
     expect(c.reads).toBe(0);
+    expect(c.lands).toBe(0);
   });
 
   test("an older pin reads wide once, off the loop, until a turn starts in the window", async () => {
     const c = counted();
-    const ask = (t = tail) => transcriptTurnStartTs("/t/b.jsonl", t, "w", T0 - 1_800_000, c.read);
+    const ask = (t = tail) => transcriptTurnStartTs("/t/b.jsonl", t, "w", T0 - 1_800_000, c.read, c.landed);
     expect(ask()).toBe(T0);
     expect(ask()).toBe(T0);
     await pollUntil(() => ask() === T0 - 3_600_000, "the wide read lands");
+    // The settle that started the read is asked to run again once it lands.
     expect(c.reads).toBe(1);
+    expect(c.lands).toBe(1);
     const T1 = T0 + 60_000;
     expect(ask(tail + line({ type: "user", sessionId: "w", timestamp: iso(T1), message: { role: "user", content: "next" } }))).toBe(T1);
     expect(ask()).toBe(T0);
