@@ -50,11 +50,9 @@ CONVEX_SELF_HOSTED_URL=https://convex.codecast.sh
 CONVEX_URL=https://convex.codecast.sh
 CONVEX_SITE_URL=https://convex.codecast.sh
 EOF
-# The production admin key, from the Codecast team vault (never echo it or source this file):
-{ printf 'CONVEX_SELF_HOSTED_ADMIN_KEY='; cast vault get convex-admin-key; } >> packages/convex/.env.local
 ```
 
-> **The admin key is a production deploy key.** With it in this file, `./dev.sh` pushes every Convex change you save straight to production through the gated pusher (step 5), and `cast flow run` deploys Convex with it when your change touches the backend (step 9); a change that touches `packages/convex`, `packages/shared` or `platform` cannot land without it. Without it, the web app still runs against production data and the pusher just can't push. `cast vault get` needs you signed in to `cast` as a member of the Codecast team. To experiment without touching prod, point these values at your own deployment (see [Self-Hosting](SELF-HOSTING.md)) and set `CONVEX_FRESHNESS_REMOTE` to the remote that deployment ships from.
+> **Deploys read the admin key from the vault.** `packages/convex/deploy.sh`, which `cast flow run` runs when your change touches the backend (step 9), takes the production admin key from the Codecast team vault (`convex-admin-key`) when the shell does not carry it, so being signed in to `cast` as a Codecast team member is enough to land backend changes. Only the gated dev pusher in `./dev.sh` (step 5) reads `CONVEX_SELF_HOSTED_ADMIN_KEY` from this file, and with it there every Convex change you save goes straight to production. Leave it out until you mean that; without it the web app still runs against production data and the pusher just can't push.
 >
 > The pusher and `deploy.sh` refuse a tree behind the `codecast-sh/codecast` remote's `main`, whatever that remote is called; with no such remote they fall back to `origin`. If you cloned a fork, add it so they check the real source of truth: `git remote add upstream git@github.com:codecast-sh/codecast.git`. A fork's own `main` can sit hundreds of commits behind, and a push from that tree deletes every newer function from production.
 
@@ -166,16 +164,7 @@ The quickest route is the released binary (`curl -fsSL codecast.sh/install | sh`
 
 ### Running the daemon from your checkout
 
-To work on the daemon, run it from source. After `bun install` and `cast auth`, from the repo root:
-
-```bash
-bun run packages/cli/src/main.ts setup          # point the login service at this checkout's daemon.ts
-bun run packages/cli/src/main.ts restart --wait # start it and wait until it is connected
-```
-
-The service then runs `bun packages/cli/src/daemon.ts` from this checkout, so keep Bun and the checkout where they are. It does not reload on save: after editing daemon code, run `restart --wait` again, and `status` to confirm. A source daemon never updates itself, and a forced update (below) does not touch it; pull and restart to pick up other people's changes.
-
-To go back to the released binary, run the same two commands with it: `cast setup`, then `cast restart --wait`.
+To work on the daemon, run it from source: `bun run packages/cli/src/main.ts setup`, then `bun run packages/cli/src/main.ts restart --wait`. It does not reload on save, so run `restart --wait` again after each edit. The README's "Run the daemon from source" section has the details and how to switch back to the released binary (`cast setup`, then `cast restart --wait`). A source daemon never updates itself, and a forced update (below) does not touch it; pull and restart to pick up other people's changes.
 
 ### Building a binary
 
