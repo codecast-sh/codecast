@@ -17,11 +17,10 @@ import { v } from "convex/values";
 import { mutation, query } from "./functions";
 import { Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
-import { isTeamMember, requireTeamMembership } from "./lib/access";
+import { requireTeamMembership } from "./lib/access";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { commitUrl, normalizeRepository, shortSha } from "./lib/gitRefs";
 import { recordExternalEvent } from "./externalEvents";
-import { resolveTeamForRepository } from "./githubWebhooks";
 import { parseOwnerRepo } from "@codecast/shared/contracts";
 import { recordDeployMarker } from "./deploys";
 import { latestLiveDeploy } from "./lib/deployRows";
@@ -37,44 +36,8 @@ const SHA = /^[0-9a-f]{7,40}$/;
 const NAMES_MAX = 500;
 /** How far back through a target's deploys, and through its dev pushes, a name's adder is looked for. */
 const ADDED_BY_SCAN = 200;
-
-/**
- * The team a repository's deploy belongs to, among the caller's teams. The
- * GitHub installation's team routes the repository's commits, so it wins when
- * the caller is in it; otherwise the one team whose members publish a checkout
- * of it (repo_sources). Two such teams is a question only the caller can
- * answer, so it asks for --team rather than picking.
- */
-export async function deployTeamFor(
-  ctx: { db: any },
-  userId: Id<"users">,
-  repository: string,
-): Promise<Id<"teams">> {
-  const team = await findDeployTeam(ctx, userId, repository);
-  if (team) return team;
-  throw new Error(`None of your teams has ${repository} connected (GitHub App or a published checkout); pass --team <name|id>.`);
-}
-
-/** deployTeamFor, answering null when none of the caller's teams works on the repository. */
-export async function findDeployTeam(
-  ctx: { db: any },
-  userId: Id<"users">,
-  repository: string,
-): Promise<Id<"teams"> | null> {
-  const installed = await resolveTeamForRepository(ctx, repository);
-  if (installed && (await isTeamMember(ctx, userId, installed))) return installed;
-  const sources = await ctx.db
-    .query("repo_sources")
-    .withIndex("by_repository", (q: any) => q.eq("repository", repository))
-    .take(100);
-  const teams: Id<"teams">[] = [];
-  for (const id of new Set<Id<"teams">>(sources.map((s: any) => s.team_id))) {
-    if (await isTeamMember(ctx, userId, id)) teams.push(id);
-  }
-  if (teams.length === 1) return teams[0];
-  if (teams.length > 1) throw new Error(`More than one of your teams works on ${repository}; pass --team <name|id>.`);
-  return null;
-}
+import { deployTeamFor, findDeployTeam } from "./lib/repoTeam";
+export { deployTeamFor, findDeployTeam };
 
 /**
  * The workspace a repository's deploy records into: its team's (findDeployTeam), else the caller's own, as a
