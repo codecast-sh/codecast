@@ -146,6 +146,16 @@ describe("a command the person invokes after the end", () => {
     expect(await w.hidden(s)).toBe(false);
   });
 
+  test("a ! bash line the person types at the terminal holds it too, and its output row stamps nothing", async () => {
+    const w = await world();
+    const s = await working(w);
+    await w.sync(s, { role: "user", content: "<bash-input>git log --oneline < /dev/null</bash-input>", timestamp: TYPED });
+    await w.sync(s, { role: "user", content: "<bash-stdout>On branch main</bash-stdout><bash-stderr></bash-stderr>", timestamp: TYPED + 10 });
+    expect((await w.row(s)).last_person_turn_at).toBe(TYPED);
+    await settle(w, s);
+    expect(await w.hidden(s)).toBe(false);
+  });
+
   const nothing: [string, (w: World, s: any) => Promise<unknown>, boolean | null][] = [
     ["a command a loop or the scheduler fires (a fire row just before it)", async (w, s) => {
       await w.sync(s, { role: "system", content: "", subtype: "scheduled_task_fire", timestamp: TYPED - 100 });
@@ -160,6 +170,12 @@ describe("a command the person invokes after the end", () => {
     ["a command inside a scheduled-task frame", async (w, s) => {
       const { formatScheduledTask } = await import("@codecast/shared/contracts");
       await w.sync(s, { role: "user", content: formatScheduledTask({ title: "nightly", trigger: "tr-2", body: line("/cast-verify") }), timestamp: TYPED });
+    }, true],
+    ["a bash line's output alone", async (w, s) => {
+      await w.sync(s, { role: "user", content: "<bash-stdout>On branch main</bash-stdout><bash-stderr></bash-stderr>", timestamp: TYPED });
+    }, true],
+    ["an empty bash line", async (w, s) => {
+      await w.sync(s, { role: "user", content: "<bash-input> </bash-input>", timestamp: TYPED });
     }, true],
     ["a command's own output", async (w, s) => {
       await w.sync(s, { role: "user", content: "<local-command-stdout>Compacted</local-command-stdout>", timestamp: TYPED });

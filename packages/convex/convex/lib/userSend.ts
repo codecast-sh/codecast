@@ -282,12 +282,14 @@ export function pinTurnKind(msg: SendMessage): "person" | "machine" | null {
 // last_person_turn_at. The invocation itself is the person's word, unless a program sent it (a loop or a scheduler
 // fire, a pending row it queued: queued "program") or it sits inside a frame a machine wrote. A command that runs no
 // turn (compact, model) counts too: a person typed it at the session, and the app's own model switch and a raw
-// cast send arrive as queued "program". The line leads the row, so a frame that carries one never matches.
+// cast send arrive as queued "program". So does a `!` bash line typed at the terminal (its <bash-input> row; the
+// output row after it is the shell's). The line leads the row, so a frame that carries one never matches.
 const COMMAND_LINE_RE = /^(?:<command-message>[^<]*<\/command-message>\s*)?<command-name>\s*\/?([\w:.-]+)\s*<\/command-name>/;
+const BASH_LINE_RE = /^<bash-input>([\s\S]*?)<\/bash-input>/;
 export function isPersonCommand(msg: SendMessage): boolean {
   if (msg.role !== "user" || (msg.tool_results && msg.tool_results.length > 0) || msg.queued === "program") return false;
-  const name = COMMAND_LINE_RE.exec((msg.content ?? "").trim())?.[1];
-  return !!name;
+  const t = (msg.content ?? "").trim();
+  return !!COMMAND_LINE_RE.exec(t)?.[1] || !!BASH_LINE_RE.exec(t)?.[1].trim();
 }
 
 // The conversation fields a turn changes; empty when it changes none.
