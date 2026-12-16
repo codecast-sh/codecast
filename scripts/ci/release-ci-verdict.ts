@@ -16,7 +16,7 @@
 // Verdicts are read with `cast ci show <sha> --json` as the machine's own codecast login.
 
 import { spawnSync } from "node:child_process";
-import { RUNNER_MIRROR_WORKFLOW, runnerOrFallback } from "../../packages/shared/contracts/deployTargets";
+import { RUNNER_MIRROR_WORKFLOW, runnerOrFallback, runnerRowOnMain } from "../../packages/shared/contracts/deployTargets";
 
 export const RUNNER_NAME = "codecast-ci";
 
@@ -27,6 +27,8 @@ export type VerdictRow = {
   status?: string;
   conclusion?: string | null;
   run_kind?: string | null;
+  /** A passed landing run main took as its own verdict (convex ciLeases.ts adoptLanding). */
+  main_verdict_at?: number | null;
   run_id?: string | null;
   host?: string | null;
   path?: string | null;
@@ -41,16 +43,20 @@ export function verdictProblem(v: VerdictRow | null, source: string, holds: (anc
   const mirror = v.kind === "workflow" && v.fallback === true && (v.path ?? "").split("/").pop() === RUNNER_MIRROR_WORKFLOW;
   if (v.kind !== "runner" && !mirror) return `the verdict is a ${v.kind ?? "?"} row, not codecast's runner`;
   if (v.kind === "runner" && v.name !== name) return `the verdict is ${v.name ?? "?"}'s, not ${name}'s`;
-  if (v.run_kind && v.run_kind !== "main") return `the verdict is a ${v.run_kind} run, not a push to main`;
+  // A landing run counts only when main took it as its own (shared runnerRowOnMain), as for every deploy target.
+  if (v.run_kind && v.run_kind !== "main" && !runnerRowOnMain(v)) return `the verdict is a ${v.run_kind} run, not a push to main`;
   if (v.status !== "completed") return `codecast CI is still ${v.status ?? "running"} on ${v.sha.slice(0, 10)}`;
   if (v.conclusion !== "success") return `codecast CI ended ${v.conclusion ?? "without a conclusion"} on ${v.sha.slice(0, 10)}`;
   if (v.sha !== source && !holds(source, v.sha)) return `the verdict's commit ${v.sha.slice(0, 10)} does not hold ${source.slice(0, 10)}`;
   return null;
 }
 
-/** The newest green runner verdict among a commit's runs (`cast ci show --json`'s runs), else the newest of its rows. */
+/**
+ * The newest green runner verdict on main among a commit's runs (`cast ci show --json`'s runs: its main runs, and a
+ * landing run main took as its own), else the newest of those rows.
+ */
 export function runnerRow(show: { sha?: string | null; runs?: VerdictRow[] } | null, name = RUNNER_NAME): VerdictRow | null {
-  const rows = (show?.runs ?? []).filter((r) => r.kind === "runner" && r.name === name).map((r) => ({ ...r, sha: show?.sha ?? undefined }));
+  const rows = (show?.runs ?? []).filter((r) => r.kind === "runner" && r.name === name && runnerRowOnMain(r)).map((r) => ({ ...r, sha: show?.sha ?? undefined }));
   return rows.find((r) => r.status === "completed" && r.conclusion === "success") ?? rows.at(-1) ?? null;
 }
 
@@ -60,7 +66,7 @@ export function runnerRow(show: { sha?: string | null; runs?: VerdictRow[] } | n
  */
 export function decidingRow(show: { sha?: string | null; runs?: VerdictRow[] } | null, name = RUNNER_NAME, now = Date.now()): VerdictRow | null {
   const runs = (show?.runs ?? []).map((r) => ({ ...r, sha: show?.sha ?? undefined }));
-  const own = runs.filter((r) => r.kind === "runner" && r.name === name && r.run_kind !== "landing");
+  const own = runs.filter((r) => r.kind === "runner" && r.name === name && runnerRowOnMain(r));
   const github = runs.filter((r) => r.kind === "workflow" && (r.path ?? "").split("/").pop() === RUNNER_MIRROR_WORKFLOW);
   const asRun = (r: VerdictRow) => ({ name: r.name ?? "", status: r.status ?? "", conclusion: r.conclusion ?? null, at: r.started_at ?? 0 });
   const deciding = runnerOrFallback(own, github, now, asRun);

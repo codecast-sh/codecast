@@ -9,7 +9,7 @@ import { resolveTeamForRepository } from "./githubWebhooks";
 import { commitBySha } from "./deployTargetsState";
 import { recordDeployMarker } from "./deploys";
 import { cancelIfPaused, kickDispatch } from "./deployDispatch";
-import { ciConclusionRed, commitCiState, decidingCi, runnerOrFallback, RUNNER_FALLBACK_MS, RUNNER_MIRROR_WORKFLOW, type CommitCiRun, type CommitCiState } from "@codecast/shared/contracts/deployTargets";
+import { ciConclusionRed, commitCiState, decidingCi, runnerOrFallback, runnerRowOnMain, RUNNER_FALLBACK_MS, RUNNER_MIRROR_WORKFLOW, type CommitCiRun, type CommitCiState } from "@codecast/shared/contracts/deployTargets";
 
 import { teamKey } from "./lib/repoTeam";
 export { teamKey };
@@ -25,6 +25,8 @@ export type CommitCiInput = {
   /** Our own runner's rows only (`cast ci record`). */
   host?: string;
   run_kind?: "main" | "landing";
+  /** A landing run's: whether it ran under its sha's own runner config. */
+  same_config?: boolean;
   jobs?: NonNullable<Doc<"commit_ci">["jobs"]>;
   /** A workflow run's file (`.github/workflows/ci.yml`). */
   path?: string;
@@ -59,6 +61,7 @@ export async function recordCommitCi(ctx: any, row: CommitCiInput, teamId?: Id<"
     ...(row.url ? { url: row.url } : {}),
     ...(row.host ? { host: row.host } : {}),
     ...(row.run_kind ? { run_kind: row.run_kind } : {}),
+    ...(row.same_config !== undefined ? { same_config: row.same_config } : {}),
     ...(row.jobs ? { jobs: row.jobs } : {}),
     started_at: row.started_at,
     updated_at: now,
@@ -131,7 +134,8 @@ export function checkSuiteCi(payload: any): CommitCiInput | null {
 /**
  * A commit's CI rows that decide a deploy, rollback or red-main reading for a target whose `ci_workflow` names
  * `deciding` (shared contracts `decidingCi`). A runner (`runner:<name>`) speaks through its main runs recorded in the
- * reading workspace alone, never a landing candidate's run. A workflow file speaks through its own runs. With none,
+ * reading workspace alone, a passed landing run main took as its own among them (shared runnerRowOnMain), and never
+ * any other landing candidate's run. A workflow file speaks through its own runs. With none,
  * every GitHub run and other app's suite on the commit speaks, and our runner's rows say nothing. GitHub's rows are
  * written only by its webhook and backfill, always in the repository's routed team, so they speak for the repository
  * wherever its targets are published.
@@ -150,12 +154,12 @@ const isRunner = (ciWorkflow: string | null | undefined) => {
   return !!deciding && "runner" in deciding;
 };
 
-type CiRowKey = Pick<Doc<"commit_ci">, "workspace" | "kind" | "name" | "run_kind" | "path">;
+type CiRowKey = Pick<Doc<"commit_ci">, "workspace" | "kind" | "name" | "run_kind" | "path" | "status" | "conclusion" | "main_verdict_at">;
 
 /** Whether a target's deciding CI reads this row: its runner's main runs in its own workspace, its workflow, or (none named) every GitHub run. */
 function decidesOn(workspace: string, ciWorkflow: string | null | undefined, r: CiRowKey): boolean {
   const deciding = decidingCi(ciWorkflow);
-  if (deciding && "runner" in deciding) return r.kind === "runner" && r.name === deciding.runner && r.workspace === workspace && r.run_kind !== "landing";
+  if (deciding && "runner" in deciding) return r.kind === "runner" && r.name === deciding.runner && r.workspace === workspace && runnerRowOnMain(r);
   if (deciding) return r.kind === "workflow" && r.path?.split("/").pop() === deciding.workflow;
   return r.kind !== "runner";
 }
