@@ -167,6 +167,32 @@ export type PriorityCallLine = {
   heard: { noted: string[]; started: string[] } | null;
 };
 
+/** One run of a call's lines on a priority's page: consecutive lines by one speaker, as the listener routed them. */
+export type PriorityCallQuote = { from_seq: number; to_seq: number; speaker: string; mine: boolean; text: string };
+
+/** What a priority's session sent another session after it read a call's note: a message (`cast send`) or a session it started. */
+export type PriorityCallSend = { kind: "send" | "spawn"; session: string; title: string; text: string; at: number };
+
+/**
+ * A call that changed a priority, for its page's History (priorities.show, its
+ * owner only): the call's lines the listener routed to it, the note its
+ * session got, and what the session sent other sessions in the hours after it
+ * read the note, until the next note came. Newest first.
+ */
+export type PriorityCallEntry = {
+  /** The call's reference for links ("cl-286", or its id before short ids). */
+  call: string;
+  title: string;
+  /** When the call reached the priority. */
+  at: number;
+  /** The call started this priority, rather than adding to one that stood. */
+  started: boolean;
+  quotes: PriorityCallQuote[];
+  /** The priority's session the note went to, and whether it has read it yet. */
+  told: { session: string; read: boolean } | null;
+  then: PriorityCallSend[];
+};
+
 // ── Critical tasks: linked tasks of priority urgent or high (a mark, never a status) ──
 
 /** What the critical marks and the work path read of a linked task. */
@@ -476,6 +502,8 @@ export type PriorityDetail = PriorityRow & {
   notes_more?: number;
   /** What its session and the person's priority sessions spend (its owner only, with the experiment on). */
   spend?: PrioritySpend;
+  /** The calls that changed it, newest first (its owner only): its page's History draws them. */
+  calls?: PriorityCallEntry[];
 };
 
 /**

@@ -65,6 +65,7 @@ import { ObjectMissing, objectStyles } from '@/components/objects/ObjectParts';
 import { More, PendingMark, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';
 import { ItemList } from '@/components/priorities/Items';
 import { PriorityGoalLine } from '@/components/priorities/PriorityGoalLine';
+import { RankColumn } from '@/components/priorities/RankColumn';
 import { OwnerFace, PrioritiesToolbar } from '@/components/priorities/PrioritiesToolbar';
 import { Legend } from '@/components/priorities/Legend';
 import { ScreenHeader } from '@/components/nav/ScreenHeader';
@@ -75,7 +76,6 @@ import { CompletedTimeline } from '@/components/priorities/CompletedTimeline';
 import { EvaluatingSection } from '@/components/priorities/EvaluatingSection';
 import { WorkspaceMark } from '@/components/priorities/PrioritiesToolbar';
 import { showActionSheet } from '@/lib/popups';
-import { mixColor } from '@/lib/solColor';
 
 const api = _api as any;
 
@@ -362,13 +362,7 @@ const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, fa
   return (
     <RNView style={styles.block} testID={`priorities-row-${row.short_id}`}>
       <RNView style={styles.head}>
-        <RNView style={styles.rankColumn}>
-          {row.status === 'active' && row.rank != null && (
-            <RNView style={styles.rankDisc} testID={`priorities-rank-${row.short_id}`}>
-              <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.rankDigits}>{row.rank}</RNText>
-            </RNView>
-          )}
-        </RNView>
+        <RankColumn row={row} />
         {face && <RNView style={styles.face}><OwnerFace row={row} /></RNView>}
         <RNView style={styles.headTitle}>
           {row.status === 'active' && row.rank != null && !!handicap && (
@@ -411,11 +405,6 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   block: { paddingTop: 6, paddingBottom: 6, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Theme.borderLight },
   // The title is whole, wrapping when it does not fit (Compact keeps it to one line); the rank, face and ⋯ sit on its first line.
   head: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, minHeight: 44 },
-  // The rank in a filled cyan disc centred on the title's first line, as web's (PriorityBlock RANK_BADGE, its fill lib/priorities RANK_FILL).
-  // The column stays 18 so titles align; the negative margin lets a two-digit disc grow into the gap on either side instead of clipping.
-  rankColumn: { width: 18, alignItems: 'center' },
-  rankDisc: { marginTop: 13, marginHorizontal: -4, minWidth: 18, height: 18, paddingHorizontal: 3, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: mixColor(Theme.cyan, 70, Theme.text) },
-  rankDigits: { fontSize: 11, lineHeight: 13, fontWeight: '600', color: Theme.bg, fontVariant: ['tabular-nums'] },
   // On the title's first line (its 12 of padding and 20 of line), before it.
   handicap: { marginTop: 15, marginRight: 4, fontSize: 11, lineHeight: 14, color: Theme.textDim, fontVariant: ['tabular-nums'] },
   face: { width: 28, height: 44, alignItems: 'center', justifyContent: 'center' },
