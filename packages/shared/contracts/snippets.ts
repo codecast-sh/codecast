@@ -601,6 +601,20 @@ cast kill <session_id>         # tear down, mark completed, cancel its triggers;
 
 A plain stash returns to the inbox when a trigger fires into it or another session writes to it. \`--hide\` resurfaces it only for asks: a \`--status blocked\`, a run completing \`--needs-attention\`, or a stall (permission prompt, open question, dead process). Use it for a loop the human has reviewed and wants quiet.
 
+### Texting people
+
+\`cast text\` reaches a person who paired a phone in codecast (Settings > Phone), from codecast's one iMessage number. Each text opens with whose agent sent it and the session's title. The person's reply comes back into the session that texted as a message, whether they reply to the text itself or text again within 30 minutes; anything else they text goes to their personal agent. A teammate can turn off texts from teammates' agents, and a person gets at most 20 agent texts an hour, 6 of them from one teammate's agents. Every person shares the line's daily volume, so text what the person must see now (a question only they can answer, a blocker) and keep progress in the session, where \`cast state\` and the inbox carry it.
+
+A choice is a decision, not a text: \`cast decide\` already texts a paired person its question with numbered options and takes a reply of "2" as the answer. Text words a person must read or answer in their own words.
+
+\`\`\`bash
+cast text me "Which customer reported the export bug? I need a name to find their workspace."
+cast text @jason "Your PR's checks are red on main. Fix or revert?"
+cast text me - <<'EOF'
+…one screen at most…
+EOF
+\`\`\`
+
 ### Plans with a shared log
 
 A plan made with \`--policy shared-log\` replaces the lead's routing for its agents:
