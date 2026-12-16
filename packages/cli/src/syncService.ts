@@ -18,7 +18,7 @@ import { deviceId } from "./remote/device.js";
 import { hashPath } from "./hash.js";
 import { isManagedExcludedPath, POLICY_EXCLUDED_SESSION } from "./config/managedPolicy.js";
 import { currentTranscriptDeadline } from "./workers/ingestDeadline.js";
-import { AuthExpiredError, WriteBudgetBackoff, isAuthError, isWriteBudgetRefusal, tokenGatedFetch, type TokenRejectionHooks } from "./syncRefusals.js";
+import { AuthExpiredError, WriteBudgetBackoff, isAuthError, isWriteBudgetRefusal, gateOnTokenRejection, type TokenRejectionHooks } from "./syncRefusals.js";
 export { AuthExpiredError, isAuthError, type TokenRejectionHooks };
 import type { OpenTaskReport, AgentStatus, LoopState, ReplyStreamPushResult, SessionBrowserReport, TriggerFiringSource, TriggerPrecheckResult } from "@codecast/shared/contracts";
 import { argumentValidationProblem, withoutDeliveryId } from "@codecast/shared/contracts";
@@ -431,9 +431,7 @@ export class SyncService {
   }
 
   constructor(config: SyncConfig) {
-    this.client = new ConvexHttpClient(config.convexUrl, {
-      fetch: tokenGatedFetch(fetchWithIngestDeadline, () => this.tokenRejection),
-    });
+    this.client = gateOnTokenRejection((transport) => new ConvexHttpClient(config.convexUrl, { fetch: transport }), fetchWithIngestDeadline, () => this.tokenRejection);
     this.convexUrl = config.convexUrl;
     this.userId = config.userId;
     this.apiToken = config.authToken;
