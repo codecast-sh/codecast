@@ -367,6 +367,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   startQueuedNow: MACHINE,
   requestMoveRehearsals: MACHINE,
   setSessionBackground: MACHINE,
+  requestIdlePark: MACHINE,
   markBlockedReviveRequested: MACHINE,
   clearBlockedReviveRequested: MACHINE,
   setSessionGoal: never("machine control: the agent starts working toward the goal at once; clear it to stop"),

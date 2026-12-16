@@ -3770,6 +3770,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     const flowId = ctx.db.normalizeId("live_flows", id);
     await clearHoldCore(ctx, userId, flowId ? await ctx.db.get(flowId) : null);
   },
+  requestIdlePark: async (ctx, _userId, [device_id]: [string]) => {
+    return ctx.runMutation!(api.machineResources.requestIdlePark, { device_id });
+  },
   setSessionBackground: async (ctx, _userId, [device_id, session_id, background]: [string, string, boolean]) => {
     return ctx.runMutation!(api.machineResources.setSessionBackground, { device_id, session_id, background });
   },

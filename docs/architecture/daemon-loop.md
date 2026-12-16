@@ -186,8 +186,23 @@ Automatic parking ships off:
 { "max_live_sessions": 0, "hibernate_idle_ms": 0 }
 ```
 
-The proposed 60-session cap and two-hour idle threshold have no approval. The
-policy lives in `packages/cli/src/hibernation.ts`, the gates in `daemon.ts`, and
+The proposed 60-session cap and two-hour idle threshold have no approval.
+
+Strain parking is on without those knobs. While the latest resource tick reads
+memory pressure as elevated or critical, or the machine runs on battery
+(`pmset -g batt` on a Mac, `/sys/class/power_supply` on Linux), the pass parks
+sessions whose transcript has had no real message for three hours
+(`hibernate_strain_idle_ms`, 0 turns it off). It reads the transcript clock
+because the awake idle clock pauses on any tick at 2% CPU or more, so an agent
+that spins while idle never banks idle there. A reading older than ten minutes
+turns it off. The machine_overloaded alert carries "Park idle sessions": the
+press stamps the machine's report row (`machineResources.requestIdlePark`), the
+next report answer hands the stamp to the daemon, and the daemon runs passes at
+the same bar until one parks nothing. Only Claude sessions park: the gates
+below read a Claude transcript, and any other agent refuses as
+`not-a-claude-transcript`.
+
+The policy lives in `packages/cli/src/hibernation.ts`, the gates in `daemon.ts`, and
 the transcript scan in `hibernationWork.ts`. Manual parking (`cast hibernate`)
 goes through the same gates. A session stays awake while any of these holds:
 
