@@ -2830,7 +2830,6 @@ export default defineSchema({
     // which is mostly tool results.
     nav_prompt: v.optional(v.literal(true)),
   })
-    .index("by_conversation_id", ["conversation_id"])
     .index("by_conversation_timestamp", ["conversation_id", "timestamp"])
     .index("by_conversation_uuid", ["conversation_id", "message_uuid"])
     .index("by_conversation_client_id", ["conversation_id", "client_id"])
