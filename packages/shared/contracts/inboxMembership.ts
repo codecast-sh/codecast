@@ -118,11 +118,23 @@ export function asksOffStashRide(row: RollupRow | undefined): boolean {
 
 export function stashRideLeadOf(row: RollupRow, rowOf: (id: string) => RollupRow | undefined): string | null {
   if (row.inbox_stash_ride == null) return null;
-  const leadId = row.parent_conversation_id
-    ? String(row.parent_conversation_id)
-    : row.spawned_by_conversation_id && row.agent_team_name && row.agent_name !== "team-lead" ? String(row.spawned_by_conversation_id) : null;
-  if (!leadId) return null;
-  return rowOf(leadId)?.inbox_stashed_at === row.inbox_stash_ride ? leadId : null;
+  const leadId = stashRideLeadIdOf(row);
+  return leadId && rowOf(leadId)?.inbox_stashed_at === row.inbox_stash_ride ? leadId : null;
+}
+
+/** The lead whose stash a row can ride: its parent, or its team's lead. */
+export function stashRideLeadIdOf(row: RollupRow): string | null {
+  if (row.parent_conversation_id) return String(row.parent_conversation_id);
+  return row.spawned_by_conversation_id && row.agent_team_name && row.agent_name !== "team-lead" ? String(row.spawned_by_conversation_id) : null;
+}
+
+/** The stash a row is under: its own, or its lead's while it rides it and the
+ *  lead still holds it. Every reader asking "is this row stashed" asks this
+ *  (server lib/stashRide stashedAtWithRide loads the lead), never the row's
+ *  own inbox_stashed_at alone. */
+export function stashedAtOf(row: RollupRow, lead: { inbox_stashed_at?: number | null } | null | undefined): number | null {
+  if (row.inbox_stashed_at) return row.inbox_stashed_at;
+  return row.inbox_stash_ride != null && lead?.inbox_stashed_at === row.inbox_stash_ride ? row.inbox_stash_ride : null;
 }
 
 export function rollupParentIdOf(row: RollupRow): string | null {

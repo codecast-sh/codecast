@@ -5,8 +5,10 @@
 // stash (inbox_stash_ride, shared stashRideLeadOf). This turns each stamp the
 // cascade wrote into that mark: a child's stash is the cascade's when its nest
 // lead holds the same stash now, or recorded a stash with that exact stamp
-// (conversation_events). A stash the person made on the child itself carries
-// its own stamp and stays. A second run changes nothing.
+// (conversation_events). The child rides the stash its lead holds now, which
+// is a later one when the lead came back and was stashed again (the old
+// cascade skipped a child it had already stamped). A stash the person made on
+// the child itself carries its own stamp and stays. A second run changes nothing.
 // Run it after deploy.sh:
 //   packages/convex/run.sh stashRideBackfill:run '{}'                              (dry run, one page)
 //   packages/convex/run.sh stashRideBackfill:run '{"dryRun":false,"auto":true}'
@@ -16,7 +18,7 @@ import { v } from "convex/values";
 import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
-import { nestParentIdOf } from "./ccAccountsShared";
+import { stashRideLeadIdOf } from "@codecast/shared/contracts";
 
 /** The most stashed rows one run reads (each may read its lead and up to EVENT_PAGE events; siblings share one answer). */
 const ROW_BUDGET = 150;
@@ -24,16 +26,18 @@ const EVENT_PAGE = 20;
 /** How long after a stash its lifecycle event can have been written. */
 const EVENT_SLACK_MS = 60_000;
 
-/** The lead's stash stamped `stamp`: it holds it now, or recorded it. */
-async function leadStashedAt(ctx: { db: any }, leadId: string, stamp: number): Promise<boolean> {
+/** The stash a child stamped `stamp` by its lead's cascade rides: the one the
+ *  lead holds now, else `stamp`. Null when the lead never stashed at `stamp`. */
+async function rideFor(ctx: { db: any }, leadId: string, stamp: number): Promise<number | null> {
   const lead = await ctx.db.get(leadId);
-  if (!lead) return false;
-  if (lead.inbox_stashed_at === stamp) return true;
+  if (!lead) return null;
+  const ride = lead.inbox_stashed_at ?? stamp;
+  if (lead.inbox_stashed_at === stamp) return ride;
   const events = await ctx.db
     .query("conversation_events")
     .withIndex("by_conversation_ts", (q: any) => q.eq("conversation_id", String(leadId)).gte("ts", stamp).lte("ts", stamp + EVENT_SLACK_MS))
     .take(EVENT_PAGE);
-  return events.some((e: any) => e.changes?.inbox_stashed_at?.[1] === String(stamp));
+  return events.some((e: any) => e.changes?.inbox_stashed_at?.[1] === String(stamp)) ? ride : null;
 }
 
 const resumeArg = v.object({ user_id: v.id("users"), after: v.number() });
@@ -57,15 +61,16 @@ export const run = internalMutation({
       ctx.scheduler.runAfter(0, (internal as any).stashRideBackfill.run, { dryRun, numItems, auto: true, ...rest });
     let resume = args.resume && page.page.some((u) => u._id === args.resume!.user_id) ? args.resume : undefined;
     let budget = ROW_BUDGET;
-    const leadAnswers = new Map<string, Promise<boolean>>();
+    const leadAnswers = new Map<string, Promise<number | null>>();
     const visit = async (conv: Doc<"conversations">) => {
       const stamp = conv.inbox_stashed_at!;
-      const leadId = nestParentIdOf(conv as any);
+      const leadId = stashRideLeadIdOf(conv as any);
       const key = `${leadId}|${stamp}`;
-      if (leadId && !leadAnswers.has(key)) leadAnswers.set(key, leadStashedAt(ctx, leadId, stamp));
-      if (!leadId || !(await leadAnswers.get(key))) { counts.kept_own++; return; }
+      if (leadId && !leadAnswers.has(key)) leadAnswers.set(key, rideFor(ctx, leadId, stamp));
+      const ride = leadId ? await leadAnswers.get(key) : null;
+      if (ride == null) { counts.kept_own++; return; }
       counts.converted++;
-      if (!dryRun) await ctx.db.patch(conv._id, { inbox_stashed_at: undefined, inbox_stash_hidden: undefined, inbox_stash_ride: stamp });
+      if (!dryRun) await ctx.db.patch(conv._id, { inbox_stashed_at: undefined, inbox_stash_hidden: undefined, inbox_stash_ride: ride });
     };
     for (const user of page.page) {
       if (resume && user._id !== resume.user_id) continue;

@@ -185,6 +185,7 @@ import { focusHolds } from "./lib/priorityFocus";
 import { prioritySessionHideRefusal, schedulePrioritySessionPin } from "./prioritySessions";
 import { killRetires } from "./lib/prioritySessionRow";
 import { queuedResumeFor } from "./lib/queuedResume";
+import { stashedAtWithRide } from "./lib/stashRide";
 export { generateShareToken, isNonEmptyMessage };
 
 // Single relevance-ranked search-index lookup shared by every message-search
@@ -11965,7 +11966,8 @@ export const getConversationLifecycle = query({
     return {
       status: conv.status,
       inbox_killed_at: conv.inbox_killed_at ?? null,
-      inbox_stashed_at: conv.inbox_stashed_at ?? null,
+      // Its lead's stash it rides counts (stashedAtWithRide): the reaper files it with the lead.
+      inbox_stashed_at: await stashedAtWithRide(ctx, conv),
       inbox_dismissed_at: conv.inbox_dismissed_at ?? null,
       inbox_closed_at: conv.inbox_closed_at ?? null,
       inbox_pinned_at: conv.inbox_pinned_at ?? null,
@@ -12030,12 +12032,13 @@ async function resurfaceHiddenSession(
   conv: Doc<"conversations">,
   userId: Id<"users">,
 ): Promise<{ wasHidden: boolean; rearmed: number }> {
-  const wasHidden = !!(conv.inbox_dismissed_at || conv.inbox_stashed_at || conv.inbox_killed_at);
+  const wasHidden = !!(conv.inbox_dismissed_at || (await stashedAtWithRide(ctx, conv)) || conv.inbox_killed_at);
   if (!wasHidden) return { wasHidden: false, rearmed: 0 };
 
   await ctx.db.patch(conv._id, {
     inbox_dismissed_at: undefined,
     inbox_stashed_at: undefined,
+    inbox_stash_ride: undefined,
     inbox_killed_at: undefined,
   });
   // The un-kill mirror (same as the web restore path in dispatch): bring back
