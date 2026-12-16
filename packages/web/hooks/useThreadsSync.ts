@@ -1,4 +1,4 @@
-// The Threads inbox's sync layer: threads.listMine and threads.unreadCount in,
+// The Threads inbox's sync layer: threads.listMine and threads.unreadByWorkspace in,
 // store collections out — the same feeder/reader split as useChatSync.
 //
 // One feeder (useThreadsInboxSync), mounted app-wide by the sync host and by
@@ -117,7 +117,10 @@ export function useThreadsInboxSync(): {
   const ingest = useCallback(
     (data: any, opts?: { firstPage?: boolean }) => {
       if (!data) return;
-      syncTable("threadInbox", data.entries ?? []);
+      // The first page also names every unread row below it (older_unread),
+      // so the badge's held rows stay true past the page.
+      const olderUnread: any[] = data.older_unread?.entries ?? [];
+      syncTable("threadInbox", [...(data.entries ?? []), ...olderUnread]);
       // A fresh FIRST page is authoritative for its activity window: a local
       // row inside the window that the server no longer returns has been
       // revoked (left room, lost team) and must leave the client too.
@@ -126,7 +129,12 @@ export function useThreadsInboxSync(): {
           ? data.entries[data.entries.length - 1].last_activity_at
           : 0;
         const st = useInboxStore.getState();
-        st.pruneThreadInbox(data.entries.map((e: any) => String(e._id)), teamRef.current, floor);
+        st.pruneThreadInbox(
+          data.entries.map((e: any) => String(e._id)),
+          teamRef.current,
+          floor,
+          data.older_unread ? { ids: olderUnread.map((e: any) => String(e._id)), floor: data.older_unread.floor } : undefined,
+        );
       }
       const chat = data.payload?.chat;
       if (chat?.roots?.length) syncTable("chatMessages", chat.roots);
