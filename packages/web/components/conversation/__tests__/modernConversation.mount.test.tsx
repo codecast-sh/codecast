@@ -45,6 +45,8 @@ const { ApiErrorCard } = await import("../sessionChrome");
 const { PermissionStackView } = await import("../../PermissionCard");
 const { ModernDecisionDock } = await import("../ModernDecisionDock");
 const { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } = await import("@codecast/shared/contracts/deliveryFailed");
+const { EntityFixtureContext } = await import("../../../lib/entityDisplay");
+const { sendFailureReason } = await import("../../../lib/failedSend");
 const { imageBoxStyle, knownImageDims, rememberImageDims } = await import("../../../lib/imageDims");
 
 const client = offlineConvexClient();
@@ -385,6 +387,37 @@ describe("A failed cast send in a folded run of commands", () => {
 
   test("a send that went through still folds into the receipt", () => {
     expect(outsideGroup(receipt([others[0], sentOk, others[1]], "modern")).length).toBe(0);
+  });
+
+  // The target resolves to a session the viewer can reach, as the pill's own lookup would.
+  const withTarget = (el: ReactElement) => (
+    <EntityFixtureContext.Provider value={{ jx79znx: { type: "session", entity: { _id: "conv-target", short_id: "jx79znx", title: "Sidebar classification audit" } } }}>{el}</EntityFixtureContext.Provider>
+  );
+  const card = (c: ReturnType<typeof bash>, style: Style = "modern") =>
+    draw(withTarget(<CastCommandBlock tool={c.tool} result={c.result} />), style).querySelector('[data-cc-row="message"]')!;
+
+  for (const style of ["modern", "classic"] as const) {
+    test(`${style}: the failed card says why, and offers Resend for a message written out in full`, () => {
+      const row = card(bash('cast send jx79znx "Sidebar classification audit is yours now"', "Exit code 1\n\u001b[31mError: session jx79znx not found\u001b[0m", true), style);
+      expect(text(row.querySelector("[data-cc-failed-send-reason]"))).toBe("Error: session jx79znx not found");
+      expect(row.querySelector("[data-cc-failed-send-reason]")!.getAttribute("aria-expanded")).toBe("false");
+      expect(text(row.querySelector("[data-cc-resend]"))).toBe("Resend");
+    });
+  }
+
+  test("a failed send the shell filled in says why but offers no Resend", () => {
+    const row = card(bash('cast send jx79znx "$(cat brief.md)"', "Error: session jx79znx not found", true));
+    expect(text(row.querySelector("[data-cc-failed-send-reason]"))).toBe("Error: session jx79znx not found");
+    expect(row.querySelector("[data-cc-resend]")).toBeNull();
+  });
+
+  test("a send that went through has no failure line", () => {
+    expect(card(sentOk).querySelector("[data-cc-failed-send]")).toBeNull();
+  });
+
+  test("the reason skips the harness's exit-code line and the colour codes", () => {
+    expect(sendFailureReason("Exit code 1\n\n\u001b[31merror: unknown session\u001b[0m\nmore")).toBe("error: unknown session");
+    expect(sendFailureReason("")).toBe("");
   });
 });
 
