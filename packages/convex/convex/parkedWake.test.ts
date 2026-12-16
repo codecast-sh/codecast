@@ -494,6 +494,23 @@ describe("a run stopped on the server wakes the session parked on it", () => {
     await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: killed });
     expect(await pending(s)).toEqual([]);
   });
+
+  test("a role's run, and a run whose spawner another live run still parks, tell nothing", async () => {
+    const s = await setup();
+    await token(s);
+    const role = await s.t.run(async (ctx: any) => ctx.db.insert("org_roles", { name: "Line", created_at: NOW } as any));
+    const lineRun = await s.run({ org_role_id: role });
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: lineRun });
+    expect(await pending(s)).toEqual([]);
+    const other = await s.run();
+    const first = await s.run();
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: first });
+    expect(await pending(s)).toEqual([]);
+    expect(await s.kind()).toBe("run");
+    // The last live run stopping is the wake.
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: other });
+    expect((await pending(s)).map((m: any) => m.client_id)).toEqual([`run:${other}:end:stopped`]);
+  });
 });
 
 describe("parked_wake_kind backfill", () => {
