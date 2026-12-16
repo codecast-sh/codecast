@@ -45,7 +45,7 @@ import { liveDeployOf } from "@codecast/shared/contracts/deploys";
 import { checkSuiteCi, ciOf, deliveredCi, recordCommitCi, recordGithubDeployStatus, teamKey, workflowRunCi } from "./deployTargetsCi";
 import { COMMITS_MAX, commitBySha, deployCommitsOf, mainAtOf, mainCommitsAfter, repositoryArg, targetDeploys, targetRows, targetState, upsertMainCommits } from "./deployTargetsState";
 import { requestTargetDeployCore } from "./deployTargetRequest";
-import { lastTriedDeploy, sendOnDevice } from "./deploySendHold";
+import { lastTriedDeploy, targetSending } from "./deploySendHold";
 export { requestTargetDeployCore };
 import { activePauseOf, mayLift, pauseHolderOf, pauseViewOf } from "./deployPause";
 import type { DeployPauseView } from "@codecast/shared/contracts/deployPause";
@@ -317,8 +317,8 @@ export const forDeploy = query({
  * main's head, so it goes only once the newest waiting commit passed. CI that ended infra (the runner broke) is not a
  * pass, so that commit waits, and it is no failure either. A deploy that failed holds back the commit it failed on and
  * every older one, never a newer commit that passes after it; one that failed before it dispatched anything holds
- * nothing (lastTriedDeploy). Nothing is asked while a send on the target's machine
- * has not ended (sendOnDevice), so sends never pile up on one machine.
+ * nothing (lastTriedDeploy). Nothing is asked while the target's own last send on its machine
+ * has not ended (targetSending), so a target's sends never pile up.
  */
 export async function autoDeployTargetsCore(ctx: any, repository?: string): Promise<Array<{ target: string; deploy?: string; why?: string }>> {
   const out: Array<{ target: string; deploy?: string; why?: string }> = [];
@@ -342,7 +342,7 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
       : waiting.find((c) => c.sha === last.sha)?.at ?? (last.sha ? (await commitBySha(ctx, t.repository, last.sha))?.main_at : undefined) ?? (last.created_at >= pick.at ? pick.at : undefined);
     if (failedAt !== undefined && failedAt >= pick.at) { out.push({ target: t.name, why: `${last!.short_id} failed${last!.sha ? ` on ${last!.sha.slice(0, 7)}` : ""}` }); continue; }
     if (cooling) { out.push({ target: t.name, why: cooling }); continue; }
-    const sending = await sendOnDevice(ctx, t);
+    const sending = await targetSending(ctx, t);
     if (sending) { out.push({ target: t.name, why: `${sending.short_id} is still sending on ${t.name}'s machine` }); continue; }
     try {
       const asked = await requestTargetDeployCore(ctx, t.publisher_user_id, { team_id: t.team_id!, target: t.name, repository: t.repository, auto: true, ...(bySha ? { sha: (pick as { send?: string }).send ?? pick.sha } : {}) });
