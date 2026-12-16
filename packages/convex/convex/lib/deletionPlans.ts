@@ -99,6 +99,7 @@ function plans() {
     under("tree_snapshots", "by_conversation_taken", "conversation_id", HEAVY),
     under("conversation_events", "by_conversation_ts", "conversation_id"),
     under("session_starts", "by_conversation", "conversation_id"),
+    under("session_outside_input", "by_conversation_user", "conversation_id"),
     under("plan_log_reads", "by_conversation_plan", "conversation_id"),
     under("session_guests", "by_conversation_created", "conversation_id"),
     under("guest_suggestions", "by_conversation_status", "conversation_id"),
@@ -208,6 +209,7 @@ function plans() {
     under("secret_values", "by_secret", "secret_id"),
     under("secret_events", "by_secret_at", "secret_id"),
     under("secret_approvals", "by_secret_conversation", "secret_id"),
+    under("secret_access_asks", "by_secret_user", "secret_id"),
   ];
 
   const teamSteps: PurgeNode[] = [
@@ -319,6 +321,7 @@ function plans() {
     byTeam("team_invites", "by_team_email"),
     byTeam("team_join_requests", "by_team_status"),
     byTeam("team_memberships", "by_team_id"),
+    byTeam("team_groups", "by_team", { children: [under("team_group_members", "by_group", "group_id")] }),
     byTeam("directory_team_mappings", "by_team_id"),
     byTeam("call_members", "by_team"),
     byTeam("device_shares", "by_team"),

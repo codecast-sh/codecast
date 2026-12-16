@@ -7,6 +7,7 @@ import { APPROVE_FOR_SESSION, DENY, SECRET_APPROVAL_TTL_MS, type SecretNeedsAppr
 import type { Doc, Id } from "../_generated/dataModel";
 import { askCore } from "../sessionDecisions";
 import { ASKS_TO_USE, approvalContext, approvalSecrets, joinNames, recordSecretEvent } from "./secretApprovals";
+import { displayName } from "./displayNames";
 
 type SecretRow = Doc<"secrets">;
 
@@ -29,13 +30,15 @@ export async function askFirstGate(
   conversationId: Id<"conversations"> | undefined,
   purpose: SecretReadPurpose,
   why: string | undefined,
+  // Restricted rows this session holds input on from people without use (lib/secretReadGate.ts): gated like Ask first.
+  outsideBy: Map<string, Id<"users">[]> = new Map(),
 ): Promise<SecretNeedsApproval | { error: string } | null> {
-  const gated = rows.filter((r) => r.ask_first);
+  const gated = rows.filter((r) => r.ask_first || outsideBy.has(String(r._id)));
   if (!gated.length) return null;
   const conversation: any = conversationId ? await ctx.db.get(conversationId) : null;
   // An ended session's approval lends nothing: its id is visible to every other session of the user.
   if (!conversation || !conversation.session_id || String(conversation.user_id) !== String(userId) || conversation.status !== "active") {
-    return { error: `${gated[0].name} is Ask first: a person approves each session's use, so read it from inside your own live agent session` };
+    return { error: `${gated[0].name} ${gated[0].ask_first ? "is Ask first" : "is restricted"}: a person approves each session's use, so read it from inside your own live agent session` };
   }
   const now = Date.now();
   const approvals: { decision: string; secret: string }[] = [];
@@ -45,7 +48,9 @@ export async function askFirstGate(
       .query("secret_approvals")
       .withIndex("by_secret_conversation", (q: any) => q.eq("secret_id", row._id).eq("conversation_id", conversation._id))
       .first();
-    if (approvalHolds(existing, conversation, now)) continue;
+    // An approval covers the outside input it named: input from someone new since asks again.
+    const covered = (outsideBy.get(String(row._id)) ?? []).every((p) => existing?.outside?.some((o) => String(o) === String(p)));
+    if (approvalHolds(existing, conversation, now) && covered) continue;
     const open = existing?.status === "pending" ? await ctx.db.get(existing.decision_id) : null;
     if (open?.status === "pending") {
       // A newer why rewrites the open decision in place; a repeat without one leaves it as asked.
@@ -60,9 +65,12 @@ export async function askFirstGate(
   if (fresh.length) {
     const batch = fresh.map((f) => f.row);
     const names = joinNames(batch.map((r) => r.name));
+    // Everyone whose input made a row ask, named on the card as what is known, never as who asked.
+    const outside = [...new Set(batch.flatMap((r) => (outsideBy.get(String(r._id)) ?? []).map(String)))] as Id<"users">[];
+    const held = outside.length ? ` · holds input from ${joinNames(await Promise.all(outside.map(async (id) => displayName(await ctx.db.get(id)))))}, without access` : "";
     const asked = await askCore(ctx, { userId: conversation.user_id }, {
       session_id: conversation.session_id,
-      question: `${conversation.title || conversation.short_id || "A session"}${ASKS_TO_USE}${names}`,
+      question: `${conversation.title || conversation.short_id || "A session"}${ASKS_TO_USE}${names}${held}`,
       options: [{ label: APPROVE_FOR_SESSION }, { label: DENY }],
       context_md: approvalContext(batch, purpose, why),
       category: "access",
@@ -71,7 +79,8 @@ export async function askFirstGate(
     if (asked?.error) return { error: `Could not ask for ${names}: ${asked.error}` };
     if (batch.some((r) => r.touch_id)) await ctx.db.patch(asked.id, { touch_id: true });
     for (const { row, existing } of fresh) {
-      const fields = { decision_id: asked.id, status: "pending" as const, approved_by: undefined, at: now };
+      const rowOutside = outsideBy.get(String(row._id));
+      const fields = { decision_id: asked.id, status: "pending" as const, approved_by: undefined, at: now, via: undefined, outside: rowOutside?.length ? rowOutside : undefined };
       if (existing) await ctx.db.patch(existing._id, fields);
       else await ctx.db.insert("secret_approvals", { secret_id: row._id, workspace: row.workspace, conversation_id: conversation._id, ...fields });
       await recordSecretEvent(ctx, row, "approval_requested", { actor: userId, conversation_id: conversation._id, purpose, decision_id: asked.id });
