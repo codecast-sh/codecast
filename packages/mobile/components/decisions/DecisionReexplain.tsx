@@ -16,11 +16,15 @@ import { reexplainDecision, restoreDecisionContext, type useViewerReexplain } fr
 export function DecisionReexplain({ row, state }: { row: SessionDecisionItem; state: ReturnType<typeof useViewerReexplain> }) {
   const Theme = useTheme();
   const [refusal, setRefusal] = useState<string | null>(null);
+  const [pressed, setPressed] = useState<ReexplainStyle | null>(null);
   const { text, pending } = state;
+  // While a rewrite is coming the buttons keep their places (the options under them never move); the pressed one says so.
+  const working = pending ? (pressed ?? (row.reexplain?.status === 'pending' ? row.reexplain.style : 'again')) : null;
   const failure = refusal ?? state.failure;
   const ask = (style: ReexplainStyle) => {
     void Haptics.selectionAsync();
     setRefusal(null);
+    setPressed(style);
     void reexplainDecision(row._id, style).then(setRefusal);
   };
   return (
@@ -33,15 +37,13 @@ export function DecisionReexplain({ row, state }: { row: SessionDecisionItem; st
           </TouchableOpacity>
         </>
       ) : null}
-      {pending ? (
-        <Text style={[styles.label, { color: Theme.textMuted }]}>Rewriting the explanation for you</Text>
-      ) : (
-        REEXPLAIN_STYLES.map((s) => (
-          <TouchableOpacity key={s} onPress={() => ask(s)} hitSlop={6} accessibilityRole="button">
-            <Text style={[styles.label, { color: s === 'again' ? Theme.blue : Theme.textMuted }]}>{REEXPLAIN_LABELS[s]}</Text>
-          </TouchableOpacity>
-        ))
-      )}
+      {REEXPLAIN_STYLES.map((s) => (
+        <TouchableOpacity key={s} onPress={() => ask(s)} disabled={pending} hitSlop={6} accessibilityRole="button" accessibilityState={{ disabled: pending, busy: working === s }}>
+          <Text style={[styles.label, { color: working === s || (!pending && s === 'again') ? Theme.blue : Theme.textMuted, opacity: pending && working !== s ? 0.55 : 1 }]}>
+            {working === s ? 'Rewriting…' : REEXPLAIN_LABELS[s]}
+          </Text>
+        </TouchableOpacity>
+      ))}
       {failure && !pending ? <Text style={[styles.label, { color: Theme.red }]}>{failure}</Text> : null}
     </View>
   );
