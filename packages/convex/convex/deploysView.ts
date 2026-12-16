@@ -59,6 +59,7 @@ export async function shapeView(ctx: any, d: Doc<"deploys">): Promise<DeployView
     note: d.note ?? null,
     action: d.action ?? null,
     rollback_of: d.rollback_of ?? null,
+    waits_for: d.waits_for ?? null,
     dirty: d.dirty ?? null,
     machine: d.machine ?? null,
     pushed_via: d.pushed_via ?? null,

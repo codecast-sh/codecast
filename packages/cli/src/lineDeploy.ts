@@ -277,6 +277,15 @@ export async function runDeployStep(opts: {
       void (opts.report ?? opts.post)("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", note: line.slice(0, 400) }).catch(() => {});
     }
   };
+  // A rollback that queued behind a deploy already sending (waits_for) runs its command only once that deploy ended, so
+  // the deploy cannot go live after it.
+  if (opts.step === "send" && d.waits_for) {
+    const ended = await waitForDeployEnd({ deploy: d.waits_for, read: opts.read, sleep: opts.sleep, say: (line) => {
+      log(`${line}\n`);
+      void (opts.report ?? opts.post)("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", note: line.slice(0, 400) }).catch(() => {});
+    } });
+    if (!ended.ok) return { code: 1, note: ended.why };
+  }
   // What went out is named by the time Finish runs (a release's latest.json version); read it fresh.
   const version = opts.step === "finish" ? ((await opts.read(opts.deploy))?.version ?? d.version ?? "") : (d.version ?? "");
   if (opts.step === "finish" && /\$version\b/.test(command) && !version) return { code: 1, note: `${opts.deploy} went live with no version recorded, so "${command}" has nothing to name` };
@@ -311,6 +320,25 @@ export async function runDeployStep(opts: {
 }
 
 /** The watch station: the deploy is live, and its shipped fixes are watched from now (LE12). */
+/** How often a rollback's Send reads the deploy it waits for, and how long it waits before failing. */
+export const WAIT_FOR_DEPLOY_POLL_MS = 15_000;
+export const WAIT_FOR_DEPLOY_MAX_MS = 4 * 60 * 60 * 1000;
+
+/** Wait until a deploy is no longer requested or running (live, failed, cancelled, or gone). */
+export async function waitForDeployEnd(opts: { deploy: string; read: DeployRead; say: (line: string) => void; sleep?: (ms: number) => Promise<void>; now?: () => number }): Promise<{ ok: true } | { ok: false; why: string }> {
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = opts.now ?? Date.now;
+  const started = now();
+  let said = false;
+  for (;;) {
+    const other = await opts.read(opts.deploy).catch(() => undefined);
+    if (other === null || (other && other.status !== "requested" && other.status !== "running")) return { ok: true };
+    if (now() - started >= WAIT_FOR_DEPLOY_MAX_MS) return { ok: false, why: `${opts.deploy} was still going out after ${Math.round(WAIT_FOR_DEPLOY_MAX_MS / 3_600_000)} hours; this rollback did not run` };
+    if (!said) { opts.say(`waiting for ${opts.deploy} to finish going out before this rollback runs`); said = true; }
+    await sleep(WAIT_FOR_DEPLOY_POLL_MS);
+  }
+}
+
 export async function watchDeploy(opts: { deploy: string; watchDays: number; read: DeployRead; post: Post }): Promise<string> {
   const d = await opts.read(opts.deploy);
   if (!d) throw new Error(`No deploy ${opts.deploy} you can read`);

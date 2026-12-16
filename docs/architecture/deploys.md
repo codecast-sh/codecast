@@ -895,9 +895,11 @@ order it:
 
 1. queues the rollback (DP18) with the target's `rollback_inputs`, behind
    whatever is going out; on a machine target it asks that machine to run
-   the `rollback` command at once, even with a deploy open, and the command
-   itself waits for the deploy the machine is running (Union's
-   `deploy.sh --rollback` queues on its line host);
+   the `rollback` command even with a deploy open: the pause cancels an
+   open deploy whose Send has not begun, and a rollback queued behind one
+   already sending names it (`waits_for`), so its own Send runs only once
+   that deploy is no longer requested or running (at most 4 hours, then
+   the rollback fails without running);
 2. reads what it takes off production, the commits on main after the
    commit it puts back up to the live one, and whether any carries a
    migration (a path under `migrations/` or `drizzle/`);

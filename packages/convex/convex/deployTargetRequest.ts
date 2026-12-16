@@ -51,7 +51,8 @@ export async function requestTargetDeployCore(
   const deploys = await targetDeploys(ctx, workspace, name);
   const open = deploys.find((d) => (d.status === "requested" || d.status === "running") && (!d.repository || d.repository === t.repository));
   // A rollback queues behind what is going out instead of being refused: on GitHub's queue, or, for codecast's own
-  // rollback (paused first), on the machine, whose command waits for the deploy it is running.
+  // rollback (paused first), on the machine: the row names the open deploy (waits_for) and its Send waits until that one
+  // ends, while the pause cancels it if it has not begun sending (cancelForPause).
   if (open && !(action === "rollback" && (viaGithub || args.paused))) throw new Error(`${open.short_id} is already going out to ${name} (${open.status}); wait for it to finish`);
   // What a deploy goes on from, a rollback goes back from, and "already live" means: the deploy that went live last.
   const lives = liveDeploys(deploys, { repository: t.repository });
@@ -129,6 +130,7 @@ export async function requestTargetDeployCore(
     carries: [],
     action,
     ...(rollbackOf ? { rollback_of: rollbackOf } : {}),
+    ...(open && action === "rollback" && !viaGithub ? { waits_for: open.short_id } : {}),
     ...(dispatch ? { dispatch } : {}),
     ...(!viaGithub && !args.here && t.device_id ? { device_id: t.device_id } : {}),
     created_at: now,
