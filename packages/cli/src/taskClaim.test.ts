@@ -268,7 +268,7 @@ describe("cast task ready --claim and the execution hints (task-graph.md TG7-TG9
 describe("a start that bound no session", () => {
   test("says the task moved without this session, so the start does not read as a claim", () => {
     expect(unboundStartLine({ unbound: "workspace" }, "ct-7")).toBe(
-      "ct-7 is in progress but not bound to this session: the session is private to its owner and ct-7 belongs to a team, so the task shows no session on it",
+      "ct-7 is in progress but not bound to this session: the session and ct-7 are in different workspaces, so the task shows no session on it",
     );
   });
   test("a bound start, or an older server that sends nothing, prints no line", () => {
