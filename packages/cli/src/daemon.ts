@@ -363,6 +363,7 @@ import { TEST_SCRATCH_DIRNAME, isTestArtifactPath, isProjectAllowedToSync, launc
 import { folderOnThisMachine } from "@codecast/shared/team/folderLists";
 import { parseOrphanProcessIdentity } from "./orphanProcessIdentity.js";
 import { TaskScheduler, triggerRunTaskId, forgetTriggerRun } from "./taskScheduler.js";
+import { runningTriggerPanes } from "./triggerPane.js";
 import { hasTmux, isTmuxSessionMissingError, joinText, listCodecastPanesAsync, runTmux, runTmuxSync, tmuxRunAsync } from "./tmux.js";
 import { classifyTmuxLiveness } from "./tmuxLiveness.js";
 import { hasSessionServer, listEveryServer, sessionServerSockets, sessionSocketName, socketOfTmuxEnv, withTmuxSession } from "./tmuxRoute.js";
@@ -22012,6 +22013,12 @@ export function noteUnreachableAgent(
   return count >= PANE_REBUILD_THRESHOLD;
 }
 
+/** Why an unreadable pane must not be torn down (the message waits), or null: background work or a subagent in it dies with the tree, and a trigger run is a print-mode agent with no composer, so every inject reads unresolvable (rebuilding one killed a live run, tr-15620). */
+export function paneRebuildHold(sessionId: string, tmuxSession: string, probes = { busy: (id: string) => hasOpenBackgroundWork(id) || subagentActiveAgoMs(id) !== Infinity, triggerRun: (pane: string) => runningTriggerPanes.has(pane) }): string | null {
+  if (probes.busy(sessionId)) return "holds open background work";
+  return probes.triggerRun(tmuxSession) ? "is a running trigger run" : null;
+}
+
 /** Any successful delivery clears the streak — the pane demonstrably works. */
 export function clearUnresolvablePane(sessionId: string, store = unresolvablePanes): void {
   store.delete(sessionId);
@@ -28646,10 +28653,9 @@ async function deliverMessageIntoSession(
       }
       logDelivery(`tmux injection failed for ${injectTarget}: ${msg}`);
       if (rebuild) {
-        if (hasOpenBackgroundWork(sessionId) || subagentActiveAgoMs(sessionId) !== Infinity) {
-          // An unreadable pane is not a dead agent. Background work or a subagent
-          // running inside it dies with the tree, so the message waits instead.
-          logDelivery(`[REBUILD] ${resumeShortId(sessionId)}: ${tmuxSessionName} unresolvable ${PANE_REBUILD_THRESHOLD}x but holds open background work — not rebuilding`);
+        const hold = paneRebuildHold(sessionId, tmuxSessionName);
+        if (hold) {
+          logDelivery(`[REBUILD] ${resumeShortId(sessionId)}: ${tmuxSessionName} unresolvable ${PANE_REBUILD_THRESHOLD}x but ${hold} — not rebuilding`);
           clearUnresolvablePane(sessionId);
         } else {
           // Deferring again would just reproduce this verdict. Tear the pane down
