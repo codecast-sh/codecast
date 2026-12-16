@@ -82,11 +82,15 @@ export function rowLiveDeadlines(row: LiveFactsRow): Array<number | null> {
 // spawner's machine, whose daemon resumes its runner and tells the subject, so
 // it counts only while that session's daemon heartbeat is alive, and, since a
 // hung runner is never resumed and a runner that keeps dying runs out of
-// resumes, only for PARKED_WAKE_TTL_MS of quiet too.
+// resumes, only for PARKED_WAKE_TTL_MS of quiet too. "worker", a fleet worker
+// still holding its slot, ends by its own declaration or a drain's at-rest
+// check, and a worker whose machine died is seen only at the next drain, so it
+// counts for PARKED_WAKE_TTL_MS of quiet, as a wait does.
 export function rowParkedWakeLive(row: Pick<ProjectableInboxRow, "parked_wake_kind" | "updated_at" | "last_heartbeat">, epoch: number): boolean {
   const quiet = epoch - row.updated_at < PARKED_WAKE_TTL_MS;
   switch (row.parked_wake_kind) {
     case "blocker": return true;
+    case "worker":
     case "wait": return quiet;
     case "run": return quiet && rowHeartbeatAliveAt(row, epoch);
     default: return false;

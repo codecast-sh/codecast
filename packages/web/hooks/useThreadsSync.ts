@@ -28,6 +28,7 @@ import { isConvexId } from "../lib/entityLinks";
 import { commentsFromReviewOn } from "../lib/commentSource";
 import { ingestTaskDetail } from "./useSyncTasks";
 import { withPageCommentStubs } from "../store/pageCommentStubs";
+import { threadRowInWorkspace } from "../store/threadTypes";
 import { questionCards } from "../lib/threadCards";
 import { GLOBAL_THREAD_KEY, fileThreadKey, parseCommentThreadRootKey, webThreadKeyFromAnchor, type Comment } from "../lib/commentThread";
 import { useChatMembers, useChatRail, useMessageViews } from "./useChatSync";
@@ -43,7 +44,7 @@ export const threadInboxSig = makeCollectionSig<ThreadInboxRow>(
   (e) =>
     `${e._id}|${e.kind}|${e.root_key}|${e.team_id ?? ""}|${e.channel_id ?? ""}` +
     `|${e.last_activity_at}|${e.last_read_at}|${e.unread}|${e.unread_capped ? 1 : 0}` +
-    `|${e.last_reply?._id ?? ""}|${e.last_reply?.preview ?? ""}`,
+    `|${e.last_reply?._id ?? ""}|${e.last_reply?.preview ?? ""}|${e.page_teams?.join(",") ?? ""}`,
 );
 
 /** The active workspace, as the server args want it: an explicit team id, or
@@ -65,16 +66,6 @@ function useThreadScope(): { teamId: string | undefined; args: { team_id?: strin
     }),
     [teamId, scoped, fromReview],
   );
-}
-
-/** A row belongs to the workspace on screen. Absence normalized on both sides:
- *  a personal row has no team_id and the personal workspace has no team.
- *  PAGE rows are the exception: a published page is personal property with no
- *  routing team, and its discussion follows the owner into every workspace
- *  (the server carries them into team-scoped reads the same way). */
-export function threadRowInWorkspace(row: { team_id?: string; kind?: string }, teamId: string | undefined): boolean {
-  if (row.kind === "page") return true;
-  return String(row.team_id ?? "") === String(teamId ?? "");
 }
 
 // ── The page feeder ─────────────────────────────────────────────────────────

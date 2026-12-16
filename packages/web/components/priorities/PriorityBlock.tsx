@@ -7,7 +7,7 @@
 // of a priority a session runs, the title opens that session, which shows
 // among the work only while it needs you (workModel); its goal sits under the
 // title (PriorityGoalLine).
-import { memo, useLayoutEffect, useRef, useState, type DragEvent } from "react";
+import { memo, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { isOpenPriority } from "@codecast/shared/contracts/priorities";
 import { pastBadge, priorityHref, rankProvenance, wakesLabel, type PriorityRow } from "../../lib/priorities";
@@ -109,6 +109,11 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
   const [mountedCompact] = useState(compact);
   // The ranks its workspace moves down this hour, which a mod publishes: "+3" beside the rank, as the inbox's chip shows it.
   const handicap = usePriorityHandicap(row.workspace);
+  // Inside the title's own text, so it sits on the first line and a wrapped title runs on beneath it; inline-block keeps
+  // the link's hover underline and weight off it.
+  const handicapMark = row.rank != null && !!handicap
+    ? <span data-priority-handicap={handicap} title={`${handicapText(handicap)} for the hour`} className="mr-1 inline-block text-meta font-normal tabular-nums text-sol-text-dim">{handicapText(handicap)}</span>
+    : null;
   return (
     <li
       data-priority={row.short_id}
@@ -139,14 +144,15 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
         {face && <span data-priority-face className="flex justify-center"><OwnerFace row={row} /></span>}
         <span className="flex min-w-0 items-center gap-1">
           <span data-head-title className="flex min-w-0 flex-1 items-center gap-1">
-            {row.rank != null && !!handicap && (
-              <span data-priority-handicap={handicap} title={`${handicapText(handicap)} for the hour`} className="shrink-0 text-meta tabular-nums text-sol-text-dim">{handicapText(handicap)}</span>
-            )}
             {renaming ? (
-              <PriorityTitleInput row={row} onDone={() => setRenaming(false)} className={wide ? "font-semibold sm:text-body" : "font-semibold"} />
+              <>
+                {handicapMark}
+                <PriorityTitleInput row={row} onDone={() => setRenaming(false)} className={wide ? "font-semibold sm:text-body" : "font-semibold"} />
+              </>
             ) : (
               <PriorityTitleLink
                 row={row}
+                lead={handicapMark}
                 href={model.session?.href}
                 onRename={() => setRenaming(true)}
                 // Under a coarse pointer 13px above and below an 18px line make it a 44px target, and never less. A title is whole, wrapping when it does not fit; Compact keeps every title to one line.
@@ -245,7 +251,7 @@ const DOUBLE_CLICK_MS = 400;
  * as any link does. The deferred navigation re-clicks the link, so it routes
  * as every link click does.
  */
-function PriorityTitleLink({ row, href, onRename, className }: { row: PriorityRow; href?: string; onRename: () => void; className: string }) {
+function PriorityTitleLink({ row, href, lead, onRename, className }: { row: PriorityRow; href?: string; lead?: ReactNode; onRename: () => void; className: string }) {
   const pendingNav = useRef<ReturnType<typeof setTimeout> | null>(null);
   // The deferred click, let through to the link's own navigation.
   const passing = useRef(false);
@@ -282,6 +288,7 @@ function PriorityTitleLink({ row, href, onRename, className }: { row: PriorityRo
       onDoubleClick={row.mine ? (e) => { e.preventDefault(); cancel(); onRename(); } : undefined}
       className={className}
     >
+      {lead}
       {row.title}
     </Link>
   );
