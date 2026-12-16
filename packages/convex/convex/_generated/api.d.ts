@@ -912,6 +912,7 @@ import type * as roleFailover from "../roleFailover.js";
 import type * as roleIcons from "../roleIcons.js";
 import type * as runDeploys from "../runDeploys.js";
 import type * as runHoldRepair from "../runHoldRepair.js";
+import type * as runStopTell from "../runStopTell.js";
 import type * as runsInParentBackfill from "../runsInParentBackfill.js";
 import type * as savedViews from "../savedViews.js";
 import type * as screenRecordings from "../screenRecordings.js";
@@ -1970,6 +1971,7 @@ declare const fullApi: ApiFromModules<{
   roleIcons: typeof roleIcons;
   runDeploys: typeof runDeploys;
   runHoldRepair: typeof runHoldRepair;
+  runStopTell: typeof runStopTell;
   runsInParentBackfill: typeof runsInParentBackfill;
   savedViews: typeof savedViews;
   screenRecordings: typeof screenRecordings;

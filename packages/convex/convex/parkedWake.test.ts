@@ -461,7 +461,13 @@ describe("parked_wake_kind: runner progress", () => {
 // (ct-112910).
 describe("a run stopped on the server wakes the session parked on it", () => {
   const TOKEN = "cc_run_stop_token";
-  const pending = (s: Awaited<ReturnType<typeof setup>>) =>
+  // The tell runs after the stop commits (runStopTell.tell), so a read drains it first.
+  const pending = async (s: Awaited<ReturnType<typeof setup>>) => {
+    await new Promise((done) => setTimeout(done, 20)); // runAfter(0) fires on a real timer tick
+    await s.t.finishInProgressScheduledFunctions();
+    return pending0(s);
+  };
+  const pending0 = (s: Awaited<ReturnType<typeof setup>>) =>
     s.t.run(async (ctx: any) => ctx.db.query("pending_messages").withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", s.conv)).collect());
   const token = (s: Awaited<ReturnType<typeof setup>>) =>
     s.t.run(async (ctx: any) => ctx.db.insert("api_tokens", { user_id: s.user, token_hash: await hashToken(TOKEN), name: "cli", created_at: NOW, last_used_at: NOW } as any));
@@ -492,6 +498,33 @@ describe("a run stopped on the server wakes the session parked on it", () => {
     await s.write((db) => db.patch(s.conv, { inbox_killed_at: NOW }));
     const killed = await s.run();
     await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: killed });
+    expect(await pending(s)).toEqual([]);
+  });
+
+  // lineTrial rerunFromMainCore cancels a run and queues its replacement in one
+  // transaction: the replacement parks the session, so the stop is no wake.
+  test("a run restarted in the stop's own transaction tells nothing", async () => {
+    const s = await setup();
+    const r = await s.run();
+    await s.t.run(async (ctx: any) => {
+      const { cancelCore } = await import("./workflow_runs");
+      const db = makeParkedWakeDb(ctx.db, ctx.db);
+      const wrapped = { ...ctx, db };
+      await cancelCore(wrapped, await ctx.db.get(r), NOW, "Stopped: the problem was started again from main");
+      await db.insert("workflow_runs", { user_id: s.user, workflow_id: s.workflow, workflow_name: "flow", status: "pending", node_statuses: [], spawner_conversation_id: s.conv, run_kind: "routine", created_at: NOW, updated_at: NOW });
+    });
+    expect(await pending(s)).toEqual([]);
+    expect(await s.kind()).toBe("run");
+  });
+
+  test("a run that never parked its spawner tells nothing when it stops", async () => {
+    const s = await setup();
+    await token(s);
+    await s.write((db) => db.patch(s.conv, { owner_device_id: "laptop" }));
+    const elsewhere = await s.run({ runner_device: "cloud-host" });
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: elsewhere });
+    const waitingOnIt = await s.run({ waiting_on_session: { node_id: "fix", conversation_id: String(s.conv), since: NOW } });
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: waitingOnIt });
     expect(await pending(s)).toEqual([]);
   });
 

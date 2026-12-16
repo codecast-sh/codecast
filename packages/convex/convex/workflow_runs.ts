@@ -49,7 +49,7 @@ import { withAgentSessions } from "./lib/runAgentSessions";
 import { changeSessionOf } from "./lib/taskOwner";
 import { closeRunningStations, endRunFields } from "./lib/runEnd";
 import { closeDeployOfStoppedRun } from "./lib/deployRows";
-import { tellSpawnerRunStopped } from "./lib/runStopTell";
+import { tellSpawnerRunStopped } from "./runStopTell";
 import { graphOfVersion, pinnedVersionOf, repinToReported, rowAtVersion, runWorkflowOf, versionToPin } from "./lib/runGraph";
 import { claimPress, scheduleRunApprovalPost } from "./lib/changeApprovalRows";
 import { isPriorityCard } from "./lib/priorityCardAccess";
