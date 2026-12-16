@@ -5,6 +5,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { cancelBot, requestBot } from "../meetingBots";
 import { MEETING_BOT_FINAL, type MeetingBotStatus } from "./recall";
+import { calendarMeetingWanted } from "@codecast/shared/contracts/meetingLinks";
 
 /** How far ahead the calendar is read: the meetings a person can switch on. */
 export const CALENDAR_WINDOW_MS = 7 * 24 * 60 * 60_000;
@@ -30,12 +31,6 @@ async function prefsOf(ctx: any, userId: Id<"users">): Promise<Doc<"meeting_bot_
 async function botOf(ctx: any, meetId: string | undefined): Promise<MeetingBot | null> {
   if (!meetId) return null;
   return await ctx.db.query("meeting_bots").withIndex("by_meet_id", (q: any) => q.eq("meet_id", meetId)).first();
-}
-
-/** Whether a meeting is wanted: the person's own switch, else their
- *  join-all setting. */
-export function meetingWanted(m: Pick<CalendarMeeting, "choice">, joinAll: boolean): boolean {
-  return m.choice === "on" || (m.choice !== "off" && joinAll);
 }
 
 /** This person no longer wants the bot on a meeting: their own bot that has
@@ -67,7 +62,7 @@ export async function reconcileUser(ctx: any, userId: Id<"users">, now = Date.no
   for (const m of soon) {
     const bot = await botOf(ctx, m.meet_id);
     const live = bot && !MEETING_BOT_FINAL.has(bot.status as MeetingBotStatus) ? bot : null;
-    if (!meetingWanted(m, joinAll)) {
+    if (!calendarMeetingWanted(m, joinAll)) {
       if (live) await letGo(ctx, userId, live);
       if (m.meet_id) await ctx.db.patch(m._id, { meet_id: undefined });
       continue;

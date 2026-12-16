@@ -347,6 +347,10 @@ export const callTables = {
     // bot attends for all of them, and each can read its call (their ids go
     // onto the call's recorded_people when it begins).
     also_for: v.optional(v.array(v.id("users"))),
+    // When the bot told the meeting's chat it is recording, once per bot on
+    // its first in-call status (meetingBots.announce): outside attendees in
+    // two-party-consent states must hear they are recorded.
+    announced_at: v.optional(v.number()),
     // When the recovery sweep last read this bot back from Recall
     // (meetingBots.sweep), so a bot that is quietly in a long meeting is
     // read once a sweep interval rather than on every pass.

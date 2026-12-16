@@ -61,9 +61,7 @@ export type MeetingBotSettings = {
 
 export const MEETING_BOT_SETTINGS_ID = "meetingBotSettings";
 
-/** Whether a bot is wanted for a meeting: its own switch, else join-all. */
-export const calendarMeetingWanted = (m: Pick<CalendarMeeting, "choice">, joinAll: boolean) =>
-  m.choice === "on" || (m.choice !== "off" && joinAll);
+export { calendarMeetingWanted, joinAllCovers } from "@codecast/shared/contracts/meetingLinks";
 
 export type MeetingBotsSliceActions = {
   setCalendarMeetingChoice: (id: string, choice: "on" | "off" | null) => void;
