@@ -460,12 +460,15 @@ export function commitCiState(runs: readonly CommitCiRun[]): CommitCiState {
 
 /** How long a commit waits on our runner's verdict before GitHub's CI decides it in the runner's place. */
 export const RUNNER_FALLBACK_MS = 10 * 60_000;
+/** The GitHub workflow whose run stands in for our runner's verdict: the one the runner itself runs (`cast ci run`). */
+export const RUNNER_MIRROR_WORKFLOW = "ci.yml";
 
 /**
  * The rows that decide a commit for a target whose deciding CI is our runner. The runner's own while it has a verdict,
  * or while the commit is under RUNNER_FALLBACK_MS old by its first GitHub run. Past that, a commit the runner has not
- * judged (no row, still queued or running, or ended infra) takes GitHub's runs instead, so deploys never stall on a
- * slow or broken pool while GitHub's CI still runs. With no GitHub run (Actions off), the runner's rows stand.
+ * judged (no row, still queued or running, or ended infra) takes GitHub's runs of RUNNER_MIRROR_WORKFLOW instead, so
+ * deploys and CLI releases never stall on a slow or broken pool while GitHub's CI still runs. With no such GitHub run
+ * (Actions off), the runner's rows stand.
  */
 export function runnerOrFallback<R>(runner: R[], github: R[], now: number, asRun: (r: R) => CommitCiRun): R[] {
   const state = commitCiState(runner.map(asRun));

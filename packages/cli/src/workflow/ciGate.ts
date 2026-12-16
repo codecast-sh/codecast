@@ -5,7 +5,7 @@
 // read from codecast's own records (`cast ci show --json`): a commit GitHub never runs CI on, such as a release's
 // version bump pushed with a token that starts no workflow, still has the runner's verdict (ct-111332). GitHub's runs in
 // that record decide only a commit the runner has not judged 10 minutes after its push (runnerOrFallback).
-import { ciConclusionRed, commitCiState, decidingCi, runnerOrFallback, type CommitCiRun } from "@codecast/shared/contracts/deployTargets";
+import { ciConclusionRed, commitCiState, decidingCi, runnerOrFallback, RUNNER_MIRROR_WORKFLOW, type CommitCiRun } from "@codecast/shared/contracts/deployTargets";
 
 /**
  * The CI verdict a target's send waits on: a runner by name, the workflow its `ci` step or `ci_workflow` names, or
@@ -33,6 +33,8 @@ export type ShownRun = {
   kind?: string | null;
   name?: string | null;
   run_kind?: string | null;
+  /** A workflow run's file (`.github/workflows/ci.yml`). */
+  path?: string | null;
   status?: string | null;
   conclusion?: string | null;
   started_at?: number | null;
@@ -48,7 +50,7 @@ export function runnerVerdict(runs: readonly ShownRun[], runner: string, now = D
   const own = runs.filter((r) => r.kind === "runner" && r.name === runner && r.run_kind !== "landing");
   const asRun = (r: ShownRun): CommitCiRun => ({ name: r.kind === "runner" ? runner : r.name ?? "", status: r.status ?? "", conclusion: r.conclusion ?? null, at: r.started_at ?? 0 });
   // The server's rule (runnerOrFallback): a commit the runner has not judged 10 minutes after its push is GitHub's.
-  const github = runs.filter((r) => r.kind !== "runner");
+  const github = runs.filter((r) => r.kind === "workflow" && (r.path ?? "").split("/").pop() === RUNNER_MIRROR_WORKFLOW);
   const deciding = runnerOrFallback(own, github, now, asRun);
   const state = commitCiState(deciding.map(asRun));
   if (deciding !== own) return { state, red: state === "failed" ? deciding.filter((r) => r.status === "completed" && ciConclusionRed(r.conclusion)).map((r) => r.name ?? "GitHub CI") : [] };

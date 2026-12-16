@@ -32,6 +32,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, write
 import os from "node:os";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
+import { decidingRow } from "./ci/release-ci-verdict";
 
 const args = process.argv.slice(2);
 const flag = (name: string) => {
@@ -154,9 +155,7 @@ function pickVerdict(): { source_commit: string; verdict: unknown } | null {
 function verdictOn(sha: string): unknown {
   const r = spawnSync(cast, [...castPre, "ci", "show", sha, "--json", "--repo", "codecast-sh/codecast"], { encoding: "utf-8" });
   if (r.status !== 0) return null;
-  const show = JSON.parse(r.stdout) as { sha?: string; runs?: Array<Record<string, unknown>> };
-  const rows = (show.runs ?? []).filter((x) => x.kind === "runner" && x.name === "codecast-ci").map((x) => ({ ...x, sha: show.sha }));
-  return rows.find((x) => x.status === "completed" && x.conclusion === "success") ?? rows.at(-1) ?? null;
+  return decidingRow(JSON.parse(r.stdout));
 }
 
 // One release at a time from this machine (two on other machines collide at the tag, which finalize refuses).

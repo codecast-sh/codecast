@@ -10,7 +10,7 @@ import { decidingGate, runnerCiAt, runnerVerdict, type ShownRun } from "./ciGate
 const runner = (conclusion: string | null, extra: Partial<ShownRun> = {}): ShownRun => ({
   kind: "runner", name: "codecast-ci", run_kind: "main", status: conclusion ? "completed" : "in_progress", conclusion, started_at: 1_000, jobs: [], ...extra,
 });
-const githubCi: ShownRun = { kind: "workflow", name: "CI", run_kind: null, status: "completed", conclusion: "success", started_at: 900 };
+const githubCi: ShownRun = { kind: "workflow", name: "CI", path: ".github/workflows/ci.yml", run_kind: null, status: "completed", conclusion: "success", started_at: 900 };
 const show = (runs: ShownRun[]) => async () => ({ code: 0, out: JSON.stringify({ sha: "x", runs, requests: [] }) });
 const noGithubRuns = async (args: string[]) => ({ code: 0, out: args[0] === "workflow" ? "[]" : "[]" });
 
@@ -42,6 +42,8 @@ describe("the Deploy station's gate on a runner-decided target", () => {
       expect(runnerVerdict([githubCi, ...own], "codecast-ci", pushed + 11 * 60_000)).toEqual({ state: "passed", red: [] });
       expect(runnerVerdict([red, ...own], "codecast-ci", pushed + 11 * 60_000)).toEqual({ state: "failed", red: ["CI"] });
     }
+    // Only GitHub's run of the workflow the runner runs stands in: a release or deploy workflow's run says nothing.
+    expect(runnerVerdict([{ ...githubCi, name: "Cut signed CLI release", path: ".github/workflows/cut-cli-release.yml" }], "codecast-ci", pushed + 11 * 60_000)).toEqual({ state: "none", red: [] });
     // A runner verdict always stands, however late; with GitHub's CI off the runner is waited on forever.
     expect(runnerVerdict([githubCi, runner("failure")], "codecast-ci", pushed + 60 * 60_000)).toEqual({ state: "failed", red: ["codecast-ci"] });
     expect(runnerVerdict([runner(null)], "codecast-ci", pushed + 60 * 60_000)).toEqual({ state: "running", red: [] });

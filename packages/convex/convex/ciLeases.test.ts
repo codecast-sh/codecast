@@ -37,7 +37,8 @@ const key = { repository: REPO, sha: SHA, lane: "linux" as const };
 
 describe("coalescing queued main commits", () => {
   const s = (c: string) => c.repeat(40);
-  test("a host is offered only the newest of a queued chain, and its claim supersedes the rest and diffs from below them", async () => {
+  const leases = (t: any) => t.run(async (ctx: any) => (await ctx.db.query("ci_leases").collect()).map((r: any) => [r.sha, r.status, r.conclusion ?? null]).sort());
+  test("a host is offered only the newest of a queued chain; its run diffs from below the chain and supersedes it once it gives a verdict", async () => {
     const { t, as, host } = await setup();
     await as(host).mutation(api.ciLeases.registerPool, { repository: REPO, branch: "main", lanes: ["linux"], host: "codecast-ci-1" });
     await as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: [{ sha: s("1"), before: s("0") }, { sha: s("2"), before: s("1") }, { sha: s("3"), before: s("2") }] });
@@ -45,14 +46,29 @@ describe("coalescing queued main commits", () => {
     expect(pending.leases.map((l: any) => l.sha)).toEqual([s("3")]);
     // One run's worth of demand, so the controller wakes one host, not three.
     expect(await t.query(internal.ciLeases.demand, { repository: REPO })).toMatchObject([{ lane: "linux", waiting: 1 }]);
-    const claim = await as(host).mutation(api.ciLeases.claim, { repository: REPO, sha: s("3"), lane: "linux", host: "codecast-ci-1", run_id: "run-3" });
-    expect(claim).toMatchObject({ claimed: true, lease: { sha: s("3"), before: s("0") } });
-    const rows = await t.run((ctx) => ctx.db.query("ci_leases").collect());
-    expect(rows.map((r) => [r.sha, r.status, r.conclusion ?? null]).sort()).toEqual([
+    const run = { repository: REPO, sha: s("3"), lane: "linux" as const, host: "codecast-ci-1", run_id: "run-3" };
+    expect(await as(host).mutation(api.ciLeases.claim, run)).toMatchObject({ claimed: true, lease: { sha: s("3"), before: s("0") } });
+    // Until the run judges the commit, the ones below stay queued.
+    expect(await leases(t)).toEqual([[s("1"), "queued", null], [s("2"), "queued", null], [s("3"), "running", null]]);
+    await as(host).mutation(api.ciLeases.finish, { ...run, conclusion: "failure" });
+    expect(await leases(t)).toEqual([
       [s("1"), "done", `superseded by ${s("3").slice(0, 10)}`],
       [s("2"), "done", `superseded by ${s("3").slice(0, 10)}`],
-      [s("3"), "running", null],
+      [s("3"), "done", "failure"],
     ]);
+  });
+
+  test("a queued push that is not on main, naming a queued main commit as its before, never costs that commit its run", async () => {
+    const { t, as, host } = await setup();
+    await as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: [{ sha: s("1"), before: s("0") }] });
+    // Any member's key can enqueue: an off-main sha on top of main's queued commit.
+    await as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: [{ sha: s("9"), before: s("1") }] });
+    const off = { repository: REPO, sha: s("9"), lane: "linux" as const, host: "codecast-ci-1", run_id: "run-9" };
+    await as(host).mutation(api.ciLeases.claim, off);
+    // The host finds it is not on main and refuses it: main's commit is still queued and offered.
+    await as(host).mutation(api.ciLeases.finish, { ...off, conclusion: "refused" });
+    expect(await leases(t)).toEqual([[s("1"), "queued", null], [s("9"), "done", "refused"]]);
+    expect((await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux" })).leases.map((l: any) => l.sha)).toEqual([s("1")]);
   });
 
   test("a commit below a running one is not superseded by it, and a pull request head is never", async () => {
@@ -60,8 +76,9 @@ describe("coalescing queued main commits", () => {
     await as(host).mutation(api.ciLeases.claim, { repository: REPO, sha: s("1"), lane: "linux", host: "codecast-ci-1", run_id: "run-1", before: s("0") });
     await as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: [{ sha: s("2"), before: s("1") }] });
     await as(host).mutation(api.ciLeases.claim, { repository: REPO, sha: s("2"), lane: "linux", host: "codecast-ci-2", run_id: "run-2" });
+    await as(host).mutation(api.ciLeases.finish, { repository: REPO, sha: s("2"), lane: "linux", host: "codecast-ci-2", run_id: "run-2", conclusion: "success" });
     const rows = await t.run((ctx) => ctx.db.query("ci_leases").collect());
-    expect(rows.map((r) => [r.sha, r.status, r.before]).sort()).toEqual([[s("1"), "running", s("0")], [s("2"), "running", s("1")]]);
+    expect(rows.map((r) => [r.sha, r.status, r.before]).sort()).toEqual([[s("1"), "running", s("0")], [s("2"), "done", s("1")]]);
   });
 });
 

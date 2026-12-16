@@ -26,7 +26,10 @@
 #             the change touches it) or auto (the server sends it when CI on main is green)
 #   after     targets that must be live with the same commit first
 #   ci_workflow  the CI whose pass on main makes a commit green for this target: our own
-#             pool's verdict (runner:codecast-ci, `cast ci show`), not GitHub Actions
+#             pool's verdict (runner:codecast-ci, `cast ci show`), not GitHub Actions. While
+#             GitHub's CI still runs, a commit the pool has not judged 10 minutes after its
+#             push is decided by GitHub's ci.yml run instead, for every target and the CLI
+#             release gate alike (shared/contracts/deployTargets.ts runnerOrFallback)
 #   ci        before the send: the deploy sha's CI verdict
 #   gate      after the send: the gate's verdict on what went out
 #   rollout   after the gate: the rollout finishing (a run's jobs: cast line deploy follow --jobs <names>)

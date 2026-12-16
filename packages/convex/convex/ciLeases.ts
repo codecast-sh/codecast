@@ -5,7 +5,8 @@
 // stopped, crashed or lost its network) and the next claim takes it over. A finished lease is never run again
 // unless asked (`again`). Queued rows are the pool's demand: the pool controller wakes a host while any is waiting.
 // As GitHub runs only a push's newest commit, a claimed main commit's run stands in for the queued main commits below
-// it (supersedeBelow), and hosts are offered only the newest of a queued chain (queueHeads).
+// it once that run gives a verdict (widenBelow, supersedeJudged), and hosts are offered only the newest of a queued
+// chain (queueHeads).
 //
 // Two paths queue commits, by one rule (shared/contracts/ciQueue.ts): GitHub's push and pull_request webhooks
 // (enqueueFromWebhook, called as a delivery is stored), which work while every pool host is asleep, and the hosts'
@@ -51,26 +52,42 @@ async function leaseAt(ctx: any, team: Id<"teams">, repository: string, sha: str
 }
 
 /**
- * A main commit's run stands in for the queued main commits below it, as GitHub's run of a push's head does: walking
- * `before` from the claimed lease, each queued push lease is finished as superseded, and the claimed lease's `before`
- * moves down to the last one's, so its path-gated jobs see every change it now judges. Stops at the first commit that
- * is not queued (running, finished, or never queued).
+ * A main commit's run stands in for the queued main commits below it, as GitHub's run of a push's head does. At its
+ * claim the run's `before` moves down past every queued push lease below it, so its path-gated jobs see their changes
+ * too, and the commit's own parent is kept in `parent`. Nothing below is touched yet: the queue is not trusted (any
+ * member's key can enqueue, and the host refuses a head that is not on main only after claiming it).
  */
-async function supersedeBelow(ctx: any, team: Id<"teams">, repository: string, l: Lane, claimed: Doc<"ci_leases">): Promise<number> {
-  if (claimed.event !== "push" || claimed.landing) return 0;
-  const now = Date.now();
-  let before = claimed.before;
-  let skipped = 0;
-  for (let i = 0; before && i < 100; i++) {
-    const below = await leaseAt(ctx, team, repository, before, l, "push");
+async function widenBelow(ctx: any, team: Id<"teams">, repository: string, l: Lane, claimed: Doc<"ci_leases">): Promise<void> {
+  if (claimed.event !== "push" || claimed.landing || !claimed.before) return;
+  let base: string | undefined = claimed.before;
+  let walked = 0;
+  for (let i = 0; base && i < 100; i++) {
+    const below = await leaseAt(ctx, team, repository, base, l, "push");
     if (!below || below.status !== "queued") break;
-    await ctx.db.patch(below._id, { status: "done", conclusion: `superseded by ${claimed.sha.slice(0, 10)}`, updated_at: now });
-    await postLeaseStatus(ctx, below._id);
-    skipped++;
-    before = below.before;
+    base = below.before;
+    walked++;
   }
-  if (skipped) await ctx.db.patch(claimed._id, before ? { before } : { before: undefined });
-  return skipped;
+  if (walked) await ctx.db.patch(claimed._id, { parent: claimed.parent ?? claimed.before, before: base });
+}
+
+/**
+ * Once a widened run ends with a verdict (success or failure), the queued main commits it judged, from its commit's
+ * parent down to the `before` it ran from, are finished as superseded by it. A run that ended refused, infra or
+ * not_triggered judged nothing, so they stay queued for their own runs.
+ */
+async function supersedeJudged(ctx: any, team: Id<"teams">, repository: string, l: Lane, row: Doc<"ci_leases">, conclusion: string): Promise<void> {
+  if (!row.parent || (conclusion !== "success" && conclusion !== "failure")) return;
+  const now = Date.now();
+  let sha: string | undefined = row.parent;
+  for (let i = 0; sha && sha !== row.before && i < 100; i++) {
+    const below = await leaseAt(ctx, team, repository, sha, l, "push");
+    if (!below) break;
+    if (below.status === "queued") {
+      await ctx.db.patch(below._id, { status: "done", conclusion: `superseded by ${row.sha.slice(0, 10)}`, updated_at: now });
+      await postLeaseStatus(ctx, below._id);
+    }
+    sha = below.before;
+  }
 }
 
 /** Queue commits for a lane unless already known (any status). Returns how many were new. */
@@ -244,7 +261,7 @@ export const claim = mutation({
         ...(args.landing ? { landing: args.landing } : {}), ...(args.before ? { before: sha40(args.before) } : {}),
         ...holder, attempts: 1, queued_at: now,
       });
-      await supersedeBelow(ctx, team, repository, args.lane, (await ctx.db.get(id))!);
+      await widenBelow(ctx, team, repository, args.lane, (await ctx.db.get(id))!);
       await postLeaseStatus(ctx, id);
       return { claimed: true as const, lease: view((await ctx.db.get(id))!, now) };
     }
@@ -260,7 +277,7 @@ export const claim = mutation({
     }
     const takeover = row.status === "running" ? { taken_from: { host: row.host ?? "?", ...(row.run_id ? { run_id: row.run_id } : {}), heartbeat_at: row.heartbeat_at ?? 0 } } : {};
     await ctx.db.patch(row._id, { ...holder, ...takeover, attempts: row.attempts + 1, conclusion: undefined, ...(args.before && !row.before ? { before: sha40(args.before) } : {}) });
-    await supersedeBelow(ctx, team, repository, args.lane, (await ctx.db.get(row._id))!);
+    await widenBelow(ctx, team, repository, args.lane, (await ctx.db.get(row._id))!);
     await postLeaseStatus(ctx, row._id);
     return { claimed: true as const, lease: view((await ctx.db.get(row._id))!, now), ...(row.status === "running" ? { took_over: row.host ?? "?" } : {}) };
   },
@@ -289,6 +306,7 @@ export const finish = mutation({
     const now = Date.now();
     await ctx.db.patch(row._id, { status: "done", conclusion: args.conclusion, heartbeat_at: now, updated_at: now });
     await postLeaseStatus(ctx, row._id);
+    await supersedeJudged(ctx, team, repository, args.lane, row, args.conclusion);
     return { finished: true, holder: row.host };
   },
 });

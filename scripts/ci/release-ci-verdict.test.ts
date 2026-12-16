@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { pickSource, runnerRow, verdictProblem, type VerdictRow } from "./release-ci-verdict.ts";
+import { decidingRow, pickSource, runnerRow, verdictProblem, type VerdictRow } from "./release-ci-verdict.ts";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -53,5 +53,30 @@ describe("pickSource: which commit a release cuts", () => {
   });
   test("never a commit that lacks the deploy's commit", () => {
     expect(pickSource([{ sha: A, version: "1.0.1" }, { sha: B, version: "1.0.1" }], "1.0.1", (s) => verdicts[s]!, (s) => s === A)).toBeNull();
+  });
+});
+
+describe("decidingRow: the release gate reads a commit as the server sends deploys (runnerOrFallback)", () => {
+  const ghCi = (conclusion: string, started_at = 1_000): VerdictRow => ({ kind: "workflow", name: "CI", path: ".github/workflows/ci.yml", status: "completed", conclusion, run_id: "4973", started_at });
+  const runner = (conclusion: string | null): VerdictRow => ({ kind: "runner", name: "codecast-ci", run_kind: "main", status: conclusion ? "completed" : "in_progress", conclusion, started_at: 2_000 });
+  const at = (runs: VerdictRow[], now: number) => decidingRow({ sha: A, runs }, "codecast-ci", now);
+
+  test("the runner's verdict decides while it has one, or within 10 minutes of the push", () => {
+    expect(at([ghCi("success"), runner("failure")], 1_000 + 60 * 60_000)).toMatchObject({ kind: "runner", conclusion: "failure" });
+    expect(at([ghCi("success"), runner(null)], 1_000 + 9 * 60_000)).toMatchObject({ kind: "runner", status: "in_progress" });
+    expect(at([ghCi("success")], 1_000 + 9 * 60_000)).toBeNull();
+  });
+
+  test("past 10 minutes an unjudged commit takes GitHub's ci.yml run, which lets it publish when green", () => {
+    const v = at([ghCi("success"), runner(null)], 1_000 + 11 * 60_000);
+    expect(v).toMatchObject({ sha: A, kind: "workflow", fallback: true, conclusion: "success" });
+    expect(verdictProblem(v, A, never)).toBeNull();
+    expect(verdictProblem(at([ghCi("failure")], 1_000 + 11 * 60_000), A, never)).toContain("ended failure");
+  });
+
+  test("a GitHub row the fallback did not choose, or another workflow's run, never publishes", () => {
+    expect(verdictProblem({ ...ghCi("success"), sha: A }, A, never)).toContain("not codecast's runner");
+    expect(verdictProblem({ ...ghCi("success"), sha: A, fallback: true, path: ".github/workflows/cut-cli-release.yml" }, A, never)).toContain("not codecast's runner");
+    expect(at([{ ...ghCi("success"), path: ".github/workflows/cut-cli-release.yml" }], 1_000 + 11 * 60_000)).toBeNull();
   });
 });
