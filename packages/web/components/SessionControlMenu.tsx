@@ -60,19 +60,23 @@ function AgentMark({ type, current, size = "md" }: { type: string; current?: boo
 }
 
 /** The slide-in header every second step shares: Back, then what this step is. */
-function StepHeader({ onBack, children }: { onBack: () => void; children: ReactNode }) {
+function StepHeader({ onBack, children }: { onBack?: () => void; children: ReactNode }) {
   const t = useT();
   return (
     <div className="flex items-center gap-2 border-b border-sol-border/30 px-3 py-2">
-      <button
-        type="button"
-        onClick={onBack}
-        className="flex items-center gap-1 rounded px-1 py-0.5 text-meta text-sol-text-dim transition-colors hover:bg-sol-bg-alt hover:text-sol-text"
-      >
-        <ArrowLeft className="h-3 w-3" />
-        {t("Back")}
-      </button>
-      <span className="text-sol-text-dim/50">·</span>
+      {onBack && (
+        <>
+          <button
+            type="button"
+            onClick={onBack}
+            className="flex items-center gap-1 rounded px-1 py-0.5 text-meta text-sol-text-dim transition-colors hover:bg-sol-bg-alt hover:text-sol-text"
+          >
+            <ArrowLeft className="h-3 w-3" />
+            {t("Back")}
+          </button>
+          <span className="text-sol-text-dim/50">·</span>
+        </>
+      )}
       <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs text-sol-text">{children}</span>
     </div>
   );
@@ -123,7 +127,10 @@ function AgentPickStep({
 
 // ── Hand-off step ─────────────────────────────────────────────────────────────
 
-function HandoffStep({
+// Model, effort, direction and the brief's explainer, then submit. Rendered
+// inside a dropdown: this panel's, and a stuck decision card's Hand off
+// (CarryOverActions), which has no agent pick before it and so no Back.
+export function HandoffStep({
   conversationId,
   agent,
   ownerDeviceId,
@@ -133,7 +140,7 @@ function HandoffStep({
   conversationId: string;
   agent: ConvexAgentType;
   ownerDeviceId?: string | null;
-  onBack: () => void;
+  onBack?: () => void;
   onDone: () => void;
 }) {
   const t = useT();
