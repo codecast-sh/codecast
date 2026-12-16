@@ -79,13 +79,15 @@ describe("attributeMeasurementsByKey", () => {
 
 describe("createScrollHold", () => {
   afterEach(() => setSystemTime());
-  // onChange re-aims in a microtask (it fires inside React's commit).
+  // onChange re-aims in a microtask (it fires inside React's commit), and set()
+  // aims once the page is laid out (lib/afterLayout), here a microtask too.
   const settle = () => Promise.resolve();
 
   test("a bottom hold re-aims when rows grow after the library let go", async () => {
     const { v, el, runFrames } = setup(Array.from({ length: 50 }, (_, i) => `k${i}`));
     const hold = createScrollHold(v, () => el as any);
     hold.set("bottom", { holdMs: 1000 });
+    await settle();
     runFrames();
     expect(el.scrollHeight - el.scrollTop - el.clientHeight).toBeLessThanOrEqual(1);
     // An image in a row above loads 300ms later: the library's loop is done.
@@ -107,6 +109,7 @@ describe("createScrollHold", () => {
       const { v, el, runFrames } = setup(Array.from({ length: 50 }, (_, i) => `k${i}`));
       const hold = createScrollHold(v, () => el as any);
       hold.set("bottom", { holdMs: 1000 });
+      await settle();
       runFrames();
       // Only the hold reads scrollTop (the virtualizer hears offsets through
       // its observer), so its reads count the re-aims.
@@ -135,6 +138,7 @@ describe("createScrollHold", () => {
     const { v, el, runFrames, writes } = setup(Array.from({ length: 50 }, (_, i) => `k${i}`));
     const hold = createScrollHold(v, () => el as any);
     hold.set("bottom", { holdMs: 1000 });
+    await settle();
     runFrames();
     const n = writes.length;
     hold.onChange();
@@ -147,6 +151,7 @@ describe("createScrollHold", () => {
     const { v, el, runFrames } = setup(Array.from({ length: 50 }, (_, i) => `k${i}`));
     const hold = createScrollHold(v, () => el as any);
     hold.set("bottom", { holdMs: 1000 });
+    await settle();
     runFrames();
     hold.release();
     el.scrollTop = 2000;
@@ -163,6 +168,7 @@ describe("createScrollHold", () => {
     let scrolledUp = false;
     const hold = createScrollHold(v, () => el as any);
     hold.set("bottom", { holdMs: 1000, bail: () => scrolledUp });
+    await settle();
     runFrames();
     scrolledUp = true;
     el.scrollTop = 1000;
@@ -179,6 +185,7 @@ describe("createScrollHold", () => {
     setSystemTime(new Date(1_000_000));
     const hold = createScrollHold(v, () => el as any);
     hold.set("bottom", { holdMs: 1000 });
+    await settle();
     runFrames();
     setSystemTime(new Date(1_000_000 + 1500));
     el.scrollTop = 1000;
@@ -193,6 +200,7 @@ describe("createScrollHold", () => {
     const { v, el, runFrames } = setup(Array.from({ length: 50 }, (_, i) => `k${i}`));
     const hold = createScrollHold(v, () => el as any);
     hold.set({ index: 30, align: "start" }, { holdMs: 8000 });
+    await settle();
     runFrames();
     expect(el.scrollTop).toBe(3000);
     v.resizeItem(5, 250);
