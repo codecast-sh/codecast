@@ -171,6 +171,8 @@ export function setup(opts: { lie?: boolean; advance?: { file: string; text: str
     "/cli/workflow-runs/rebase": (body) => { proof.rebases.push({ from: body.from, to: body.to }); return { attempt: 1 }; },
     "/cli/workflow-runs/merge-proof": () => structuredClone(proof),
     "/cli/model/call": () => { throw new Error("no model in this test"); },
+    // The repository's landing gate (landingCi.ts), off unless a test switches it on.
+    "/cli/ci/gate": () => ({ on: false, name: null }),
   };
   const post = async (path: string, body: any) => { posts.push({ path, body: structuredClone(body) }); return answers[path](body); };
   const logged: string[] = [];
