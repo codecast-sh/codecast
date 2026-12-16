@@ -7,7 +7,7 @@ import type { useInboxStore } from "../store/inboxStore";
 import type { Report } from "./harness";
 import { freezeCoarseClocks, frozenTicks } from "./clocks";
 
-export const PRIORITIES_WORKLOADS = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus", "priorities-pane-focus"] as const;
+export const PRIORITIES_WORKLOADS = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus", "priorities-pane-focus", "priorities-open"] as const;
 export type PrioritiesWorkload = (typeof PRIORITIES_WORKLOADS)[number];
 type Bench = { run: () => Promise<Report>; reset: () => Promise<void> };
 
@@ -171,25 +171,33 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
     unassigned_by_workspace: Object.fromEntries(PRI_SPACES.map((ws, w) => [ws, days.map((_, d) => (w + d) % 3)])),
     sessions: {}, unassigned_today: [],
   });
-  // priorities-pane-focus: /priorities pinned in a split beside a conversation, as the stage draws it
-  // (StageCell): the pane's scope is the real one (usePaneScope), active while its leaf has focus.
+  // priorities-pane-focus and priorities-open open a session from the page the way a person does, so
+  // the page sits in a tab: -pane-focus pinned in a split beside a conversation, as the stage draws it
+  // (StageCell), its pane scope the real one (usePaneScope), active while its leaf has focus; -open as
+  // the tab's whole page.
   let page = <PrioritiesPage />;
   const pane = { pri: "", other: "" };
-  if (mode === "priorities-pane-focus") {
+  const PRI_PATH = "/priorities";
+  if (mode === "priorities-pane-focus" || mode === "priorities-open") {
+    const pinned = mode === "priorities-pane-focus";
     const { usePaneScope } = await import("../components/RoutePane");
     const { TabParamsCtx } = await import("../lib/tabParams");
     const { leavesOf } = await import("../store/stageSplit");
-    const PRI_PATH = "/priorities";
+    const { stageNavigateLeaf } = await import("../lib/stage");
     useInboxStore.setState({ tabs: [{ id: "pt1", title: "Priorities", path: PRI_PATH, createdAt: 0 }], activeTabId: "pt1", stagePick: null } as any);
-    useInboxStore.getState().stageInsertLeaf("root", "right", `/conversation/${convId(2)}`);
-    const tab = () => useInboxStore.getState().tabs.find((t: any) => t.id === "pt1") as any;
-    const [pri, other] = leavesOf(tab().layout).map((l: any) => l.id);
-    Object.assign(pane, { pri, other });
-    useInboxStore.getState().stageSetLeafPinned(pri, true);
-    useInboxStore.getState().stageFocusLeaf(other);
+    w.history.replaceState(null, "", PRI_PATH);
+    if (pinned) {
+      useInboxStore.getState().stageInsertLeaf("root", "right", `/conversation/${convId(2)}`);
+      const tab = () => useInboxStore.getState().tabs.find((t: any) => t.id === "pt1") as any;
+      const [pri, other] = leavesOf(tab().layout).map((l: any) => l.id);
+      Object.assign(pane, { pri, other });
+      useInboxStore.getState().stageSetLeafPinned(pri, true);
+      useInboxStore.getState().stageFocusLeaf(other);
+    }
+    const leafNavigate = (p: string, how: "push" | "replace") => stageNavigateLeaf(pane.pri, p, how);
     function StagePane() {
-      const focused = useInboxStore((s: any) => s.tabs.find((t: any) => t.id === s.activeTabId)?.focusedLeafId === pri);
-      const { ctxValue } = usePaneScope({ tabId: "pt1", path: PRI_PATH, isActive: focused, isVisible: true, leafId: pri });
+      const focused = useInboxStore((s: any) => !pinned || s.tabs.find((t: any) => t.id === s.activeTabId)?.focusedLeafId === pane.pri);
+      const { ctxValue } = usePaneScope({ tabId: "pt1", path: PRI_PATH, isActive: focused, isVisible: true, ...(pinned ? { leafId: pane.pri, navigate: leafNavigate } : {}) });
       return <TabParamsCtx.Provider value={ctxValue as any}><PrioritiesPage /></TabParamsCtx.Provider>;
     }
     page = <StagePane />;
@@ -355,15 +363,35 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
         reset: async () => { await key("k"); await key("k"); await until(() => focusKey() === start, "the first priority's last stop"); await settle(); },
       };
     }
-    case "priorities-pane-focus": {
-      // Opening a session from the pinned Priorities pane (ct-112329): the press focuses the pane
-      // (StageCell's pointerdown, stageFocus), and the pick focuses the pane it opens in (showInPane,
-      // stageFocusLeaf). Focus is arrangement: nothing the list draws changes.
-      const { stageFocus } = await import("../lib/stage");
-      const focus = async (leaf: string) => { await act(async () => { stageFocus(leaf); }); };
+    case "priorities-pane-focus":
+    case "priorities-open": {
+      // Opening a session from Priorities (ct-112329): a click on the first priority's first session
+      // line, through the link the page draws (next-link: openInPinnedStage, then showInPane and
+      // tabNavigate; unpinned, tabNavigate alone). Pinned, the press first focuses the Priorities pane
+      // (StageCell's pointerdown, stageFocus), and the pick focuses the pane it opens in. Reset puts
+      // the tab back where it was. The conversation's own mount is the switch workload's.
+      const { stageFocus, stageNavigateLeaf } = await import("../lib/stage");
+      const { tabNavigate } = await import("../src/compat/tabRouting");
+      const first = world.rows[0];
+      const target = `/conversation/${first.items[0].id}`;
+      const back = `/conversation/${convId(2)}`;
+      const at = () => w.location.pathname as string;
+      const link = () => host.querySelector<HTMLAnchorElement>(`li[data-priority="${first.short_id}"] li[data-item="${first.items[0].short_id}"] [data-item-link]`)!;
+      const pick = async () => { await act(async () => { link().dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })); }); };
+      if (mode === "priorities-pane-focus") {
+        return {
+          run: async () => withNodes(await measure(async () => {
+            await act(async () => { stageFocus(pane.pri); });
+            await pick();
+            await until(() => at() === target, "the session's address");
+            await settle();
+          })),
+          reset: async () => { await act(async () => { stageNavigateLeaf(pane.other, back, "replace"); }); await settle(); },
+        };
+      }
       return {
-        run: async () => withNodes(await measure(async () => { await focus(pane.pri); await focus(pane.other); await settle(); })),
-        reset: () => settle(),
+        run: async () => withNodes(await measure(async () => { await pick(); await until(() => at() === target, "the session's address"); await settle(); })),
+        reset: async () => { await act(async () => { tabNavigate(PRI_PATH, "replace"); }); await settle(); },
       };
     }
     case "priorities-push-unseen": {

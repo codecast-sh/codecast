@@ -111,13 +111,15 @@ async function unpinned() {
 
 beforeEach(() => { writes.length = 0; });
 
-test("pinned: clicking a session line pushes it once; Back returns to Priorities as it was", async () => {
+test("pinned: one click on a session line opens it beside Priorities, pushed once; Back returns to Priorities as it was", async () => {
   const el = await pinned();
   const entries = window.history.length;
   await click(line(el, "jx7crfl"));
   expect(writes).toEqual([`push ${B}`]);
   expect(window.history.length).toBe(entries + 1);
+  // Opened on that one click: the pane beside Priorities shows it and has focus (ct-112329).
   expect(leaves().map((l) => l.path)).toEqual([PRIORITIES, B]);
+  expect(tab().focusedLeafId).toBe(leaves()[1].id);
   await back();
   expect(here()).toBe(PRIORITIES);
 }, 60_000);
@@ -151,6 +153,11 @@ test("unpinned, reached by Back: a session click, a task click and Enter each pu
   let el = await unpinned();
   await click(line(el, "jx7crfl"));
   expect(writes).toEqual([`push ${B}`]);
+  // Opened on that one click: the tab shows the session (in its own spelling, the inbox on it), and the
+  // one entry pushed (it takes the place of A ahead) sits right after Priorities, so Back is Priorities (ct-112329).
+  expect(tab().path).toContain(fixtureId("crflow"));
+  await back();
+  expect(here()).toBe(PRIORITIES);
   await page!.unmount(); page = null;
 
   el = await unpinned();

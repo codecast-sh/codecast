@@ -14,7 +14,7 @@
 import { deepStrictEqual } from "node:assert/strict";
 import type { Report, Workload } from "./harness";
 
-const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus", "priorities-pane-focus"];
+const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus", "priorities-pane-focus", "priorities-open"];
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
@@ -546,24 +546,45 @@ await test("priorities-focus", "j twice re-renders only the two priorities the f
   }
 });
 
-await test("priorities-pane-focus", "focusing the pinned Priorities pane and leaving it for the session a pick opens re-renders no priority", async () => {
+// Opening a session from /priorities (ct-112329), through a click on the first priority's session
+// line: the link the page draws (next-link) opens it beside a pinned pane (openInPinnedStage,
+// showInPane) or in the tab (tabNavigate). Opening it froze the page (0.75 s and 1.2 s in the field,
+// a 275 ms pointerdown and 0.6 s of script in the click): every move of the shell's path, which each
+// pane focus and the open itself make, reached every priority through ShellPathCtx, and all 112
+// re-rendered for at most one row's light. ShellPathCtx now carries a store selector, not the path.
+// Measured React render time per pick, warm, in the harness (renderMs): pinned 99-120 ms before, 27-35
+// ms after; unpinned 31-54 ms before, 7-15 ms after. The conversation's own mount, which the click also
+// pays, is the switch workload's.
+const OPEN = ["PrioritiesView", "PriorityBlock", "PriorityTitleLink", "ItemRow", "DayStrip"];
+await test("priorities-pane-focus", "opening a session from pinned Priorities (the press, then the click on its line) re-renders only the row the light reaches", async () => {
   await setup("priorities-pane-focus");
   for (const r of await twice()) {
-    // ct-112329: opening a session from Priorities pinned in a split froze the page (a 275 ms
-    // pointerdown as the press focused the pane, then 0.6 s in the click as the pick focused the
-    // pane it opened in). Each focus change moves the shell's path (the focused pane's) between
-    // /priorities and the conversation, the page hands it to every row (ShellPathCtx, read by
-    // useSidebarFocusIn for the lit session), and every priority re-rendered for it although at
-    // most one row's light changed. Before: 224 PriorityBlock and 224 PriorityTitleLink renders per
-    // run. After (ShellPathCtx carries a store selector, not the path): 0 and 0.
-    // Allowed: the keyboard focus ring, shown only in the active pane, comes onto one line and goes
-    // (its data-kb-focus and outline class each way: that line twice), and at most two priorities
-    // once each way: the one holding that line, and the one whose session the shell's path lights.
-    const rendered = renders(r, ["PriorityBlock", "ItemRow", "PriorityTitleLink", "DayStrip"]);
-    const atMost = (n: number, max: number) => (n <= max ? `at most ${max}` : n);
-    expect({ ...pick(r, ["domMutations", "priorities"]), rendered: { ...rendered, PriorityBlock: atMost(rendered.PriorityBlock, 4), PriorityTitleLink: atMost(rendered.PriorityTitleLink, 4) } }).toEqual({
-      domMutations: 4, priorities: 112,
-      rendered: { PriorityBlock: "at most 4", ItemRow: 2, PriorityTitleLink: "at most 4", DayStrip: 0 },
+    expect({ ...pick(r, ["commits", "storeWrites", "domMutations", "convexSubscribes", "priorities"]), keys: r.detail.storeKeys, rendered: renders(r, OPEN), mounted: mounts(r, OPEN) }).toEqual({
+      // The press and the click. Writes: the press focuses the Priorities pane, the pick focuses
+      // the pane it opens in and points it at the session (tabNavigate), all on tabs.
+      commits: 2, storeWrites: 3, keys: ["tabs"], convexSubscribes: 0, priorities: 112,
+      // The keyboard focus ring, shown only in the active pane, comes onto the first priority's line
+      // and goes, and the session clicked on that priority lights.
+      domMutations: 25,
+      // The page once a focus change (its pane's scope changes). The first priority, which holds both
+      // the ring and the clicked session, once a commit; its lines the ring and the light moved.
+      // Before: 224 PriorityBlock and 224 PriorityTitleLink renders, every priority twice.
+      rendered: { PrioritiesView: 2, PriorityBlock: 2, PriorityTitleLink: 2, ItemRow: 7, DayStrip: 2 },
+      mounted: { PrioritiesView: 0, PriorityBlock: 0, PriorityTitleLink: 0, ItemRow: 0, DayStrip: 0 },
+    });
+  }
+});
+
+await test("priorities-open", "opening a session from /priorities as the tab's page re-renders no priority", async () => {
+  await setup("priorities-open");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["commits", "storeWrites", "domMutations", "convexSubscribes", "priorities"]), keys: r.detail.storeKeys, rendered: renders(r, OPEN), mounted: mounts(r, OPEN) }).toEqual({
+      // tabNavigate points the tab at the session: one write, one commit, nothing on the page moves.
+      commits: 1, storeWrites: 1, keys: ["tabs"], domMutations: 0, convexSubscribes: 0, priorities: 112,
+      // The page reads the lit session once (useSidebarFocusId); no row renders. Before: 112
+      // PriorityBlock and 112 PriorityTitleLink renders.
+      rendered: { PrioritiesView: 1, PriorityBlock: 0, PriorityTitleLink: 0, ItemRow: 0, DayStrip: 0 },
+      mounted: { PrioritiesView: 0, PriorityBlock: 0, PriorityTitleLink: 0, ItemRow: 0, DayStrip: 0 },
     });
   }
 });
