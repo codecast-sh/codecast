@@ -100,10 +100,11 @@ export const forTeam = query({
       if (await canReadRun(ctx, userId, r)) picked.push(r);
     }
     // The same rows every run feed writes (one home: workflowRuns), so an inbox card and a run card read one run.
-    const budget = { reads: 150 };
+    // Without the stations' sessions: a card reads only each node's status, and the store keeps the sessions a run's
+    // own feed attached (carryNodeSessions). Joined here they read every running station's conversation and its task's
+    // comments, so each message any station wrote re-ran this for every window of the team (12 MB a call, 3 a second).
     const reads = newRunReads();
-    const out = await Promise.all(picked.map(async (r) => enrichRun(ctx, await withAgentSessions(ctx, r, budget), reads)));
-    return out;
+    return await Promise.all(picked.map((r) => enrichRun(ctx, r, reads)));
   },
 });
 

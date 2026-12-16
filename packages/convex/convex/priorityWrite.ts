@@ -8,7 +8,7 @@ import { moveCorrections } from "./priorityPassRun";
 import { moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
 import { activeGroup, positionsOf } from "./lib/priorityGroup";
 import { passActivity, passOn } from "./lib/priorityPassSchedule";
-import { addRefs, criticalPathOf, linkWork, refsOf, settleStatus, unlinkWork, workRef } from "./lib/priorityLinks";
+import { addRefs, linkWork, pathsOf, refsOf, settleStatus, unlinkWork, workRef } from "./lib/priorityLinks";
 import type { PriorDone, PriorityCorrection, PriorityRow } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
 import { type Ctx, OWN_SCAN_READ, type Priority, type Result, correctionOut, echo, owned } from "./priorityRead";
@@ -104,14 +104,14 @@ export async function doSetAside(ctx: Ctx, viewer: Id<"users">, shortId: string,
     await wakeOnRestore(ctx, p._id, "restored");
     return echo(ctx, viewer, p._id);
   }
-  // A done one back is the person's reopening: its path as it stands now is the baseline, and only work linked after
-  // it, once finished (shared pathStatus), makes it done again. A set-aside one back is resumed: the path's again,
+  // A done one back is the person's reopening: its work path as it stands now is the baseline, and only work that
+  // finishes after it, once its work stops again (shared pathStatus), makes it done again. A set-aside one back is resumed: the path's again,
   // so its tasks finish it, settled at once (they may have while it was set aside).
   const reopen = p.status === "done";
-  const path = reopen ? await criticalPathOf(ctx, p) : null;
+  const path = reopen ? (await pathsOf(ctx, p, now)).work : null;
   await ctx.db.patch(p._id, {
     status: "active", done_at: undefined, abandoned: undefined, archived: undefined, snoozed_until: undefined,
-    ...(path ? { status_set_by: "person" as const, critical_done: path.done, critical_total: path.total, reopened_total: path.total } : { status_set_by: undefined, reopened_total: undefined }),
+    ...(path ? { status_set_by: "person" as const, finished: path.finished, in_flight: path.in_flight, reopened_total: path.finished } : { status_set_by: undefined, reopened_total: undefined }),
     // A restore is the person's touch: the quiet clock starts again, so the next pass does not quiet it at once.
     last_active_at: Math.max(p.last_active_at, now),
     person_pos: undefined, ai_rank: lastPriorityKey(await activeGroup(ctx, viewer, p.workspace)), updated_at: now,

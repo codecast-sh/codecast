@@ -15926,7 +15926,7 @@ async function findTmuxPaneForTty(tty: string, candidates: string[] = []): Promi
   return null;
 }
 
-import { autoDenyDeadline, COMPOSER_CARET_ROW, extractAssistantProseAbovePrompt, isComposerRow, isMenuFooterRow, isTitledRule, limitDialogOnPane, parseInteractivePrompt, parseSelectDialog, spendLimitDialogBanner, usageLimitMenuBanner, type InteractivePrompt } from "./interactivePrompt.js";
+import { autoDenyDeadline, COMPOSER_CARET_ROW, extractAssistantProseAbovePrompt, isAskUserQuestionMenu, isComposerRow, isMenuFooterRow, isTitledRule, limitDialogOnPane, parseInteractivePrompt, parseSelectDialog, resolveInteractiveQuestions, spendLimitDialogBanner, usageLimitMenuBanner, type InteractivePrompt } from "./interactivePrompt.js";
 export { autoDenyDeadline, extractAssistantProseAbovePrompt, limitDialogOnPane, menuFooterBelowOptions, parseInteractivePrompt, parseSelectDialog, spendLimitDialogBanner, usageLimitMenuBanner } from "./interactivePrompt.js";
 
 // A real AskUserQuestion's full tool_input (every question, header, option label AND
@@ -16001,33 +16001,6 @@ function observePaneInput(target: string, bytes: ArrayLike<number>): void {
 function observeSessionInput(sessionId: string, intent: InputIntent): void {
   void keystrokeInference.observeInput(sessionId, intent)
     .catch((err) => log(`[INFER] input observation failed for ${sessionId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`));
-}
-
-// Guard against a stale sidecar (a prior question's tool_input) being stamped onto the
-// menu now on screen: only trust it when its first question matches the scraped one.
-// Both are normalized to alphanumerics so the scrape's wrapping/glyph noise doesn't
-// defeat the match; a 24-char overlap either way is a confident same-question signal.
-export function sidecarMatchesScrape(questions: any[], scrapedQuestion: string): boolean {
-  const norm = (s: string) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-  const sq = norm(questions?.[0]?.question);
-  const pq = norm(scrapedQuestion);
-  if (sq.length < 8 || pq.length < 8) return false;
-  return sq.includes(pq.slice(0, 24)) || pq.includes(sq.slice(0, 24));
-}
-
-// Build the AskUserQuestion card's `questions`: the hook's real tool_input when it's for
-// THIS on-screen question (full option descriptions, header, multiSelect — all of which
-// the box-art scrape loses), otherwise the scraped prompt as a graceful fallback.
-export function resolveInteractiveQuestions(prompt: InteractivePrompt, sidecar: { questions: any[] } | null): any[] {
-  if (sidecar && sidecarMatchesScrape(sidecar.questions, prompt.question)) return sidecar.questions;
-  return [{
-    question: prompt.question,
-    ...(prompt.header ? { header: prompt.header } : {}),
-    ...(prompt.detail ? { detail: prompt.detail } : {}),
-    options: prompt.options,
-    ...(prompt.isConfirmation ? { isConfirmation: true } : {}),
-    ...(prompt.multiSelect ? { multiSelect: true } : {}),
-  }];
 }
 
 // `multi` marks a poll whose digit keys are multiSelect checkbox TOGGLES: the menu is
@@ -19194,6 +19167,19 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
     // A free-text answer can't be entered into Claude Code's AUQ menu — decline the whole
     // menu once (Escape) and type the answer at the prompt. See pollDeclineText for why.
     const declineText = pollDeclineText(poll);
+    // Only the agent's question menu is declined by Escape. On the terminal's
+    // own dialogs Escape is Cancel: a card's typed words, Escaped into a
+    // "This session belongs to another account" confirmation, cancelled the
+    // session the person meant to continue (ct-112152). There the words go
+    // as the composer's would: naming an option presses it, anything else is
+    // held on the dialog (typedMenuReply and the paste guard).
+    if (declineText !== null && !isAskUserQuestionMenu(liveMenu)) {
+      const words = declineText.trim();
+      if (!words) return;
+      const named = typedPollAnswer(liveMenu, words);
+      log(`Typed answer to the "${liveMenu.question}" dialog in ${target} goes as a message${named ? " that picks an option" : ""}, not a decline`);
+      return injectViaTmuxInner(target, named ?? words, agentType, opts);
+    }
     if (declineText !== null) {
       await tmuxExec(["send-keys", "-t", target, "Escape"]);
       await new Promise(resolve => setTimeout(resolve, 500));

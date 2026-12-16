@@ -13,7 +13,7 @@ import { MessageReview } from "../../MessageReview";
 import { fmtDuration } from "../../triggerCadence";
 import { monitorRowsFor, effectiveMonitorStatus, isWatchHostDead, reportSaysDead, type MonitorStatus } from "../../monitorRows";
 import { OptionPreview } from "../../tools/AskUserQuestionToolView";
-import { buildPollPayload, pollCardAnswers, pollClosedLabel, pollDeadline, pollKeyForOption, POLL_TIMED_OUT, SYNTHETIC_POLL_OPTION } from "../../../lib/pollPayload";
+import { buildPollPayload, pollCardAnswers, pollClosedLabel, pollDeadline, pollKeyForOption, pollTakesWords, POLL_TIMED_OUT, SYNTHETIC_POLL_OPTION } from "../../../lib/pollPayload";
 import { useImageGallery, useGalleryMessageId } from "../../ImageGallery";
 import { useInboxStore } from "../../../store/inboxStore";
 import { Radar, Terminal } from "lucide-react";
@@ -261,7 +261,7 @@ function PollCheckIcon({ className }: { className?: string }) {
 }
 
 type AskUserQuestionProps = { tool: ToolCall; result?: ToolResult; onSendMessage?: (content: string) => void };
-type AskUserQuestionInput = { questions?: Array<{ question: string; header?: string; detail?: string; options: Array<{ label: string; description?: string; preview?: string }>; multiSelect?: boolean; multi_select?: boolean; isConfirmation?: boolean }>; answers?: Record<string, string>; deniesAt?: number };
+type AskUserQuestionInput = { questions?: Array<{ question: string; header?: string; detail?: string; options: Array<{ label: string; description?: string; preview?: string }>; multiSelect?: boolean; multi_select?: boolean; isConfirmation?: boolean; terminalDialog?: boolean }>; answers?: Record<string, string>; deniesAt?: number };
 
 export function AskUserQuestionBlock(props: AskUserQuestionProps) {
   const proposals = useTeamProposalRole();
@@ -516,7 +516,7 @@ function AskUserQuestionCard({ tool, result, onSendMessage, parsedInput, deadlin
                   <Fragment key={j}>{node}</Fragment>
                 );
               })}
-              {isInteractive && !otherOpen[i] && (
+              {isInteractive && pollTakesWords(q) && !otherOpen[i] && (
                 hasRich ? (
                   <button
                     type="button"
@@ -569,7 +569,7 @@ function AskUserQuestionCard({ tool, result, onSendMessage, parsedInput, deadlin
                 )
               )}
             </div>
-            {isInteractive && otherOpen[i] && (
+            {isInteractive && pollTakesWords(q) && otherOpen[i] && (
               <div className="flex items-center gap-1.5">
                 <input
                   autoFocus

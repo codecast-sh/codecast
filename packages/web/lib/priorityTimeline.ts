@@ -48,7 +48,7 @@ export const startsOpen = (e: Pick<TimelineEntry, "at" | "row">, now: number, vi
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** When a priority completed: its done_at (its last critical task's close), else its last activity. */
+/** When a priority completed: its done_at (when its work stopped), else its last activity. */
 export function completedAt(row: Pick<PriorityRow, "done_at" | "last_active_at">): number {
   return row.done_at ?? row.last_active_at;
 }

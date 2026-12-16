@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import schema from "./schema";
-import { LEASE_MS, WAITER_KEEP_MS, WAITER_REFRESH_MS, WAITER_STALE_MS, leaseCore, placeRunCore, runPlaceCore } from "./repoLeases";
+import { LEASE_MS, STALL_MS, WAITER_KEEP_MS, WAITER_REFRESH_MS, WAITER_STALE_MS, leaseCore, placeRunCore, runPlaceCore } from "./repoLeases";
 
 // The lease on a repository's before-merge deploys through the landing push:
 // one holder at a time across machines, named to whoever waits, freed by
@@ -465,5 +465,119 @@ describe("repo leases", () => {
         expect(JSON.stringify(r.tables.repo_leases[0].waiters)).toBe(before);
       });
   });
+  });
+
+  // ct-111614: a Land whose deploy step sat 48 minutes doing nothing kept renewing, and the fixes for red main behind it
+  // waited until people cancelled it.
+  describe("a holder must prove progress", () => {
+    const renew = (w: ReturnType<typeof world>, user: string, token: string, at: number, idle_ms: number, doing = "convex") => {
+      return leaseCore((w as any).ctx, user as any, { repository: "codecast-sh/codecast", op: "renew", token, team_id: TEAM, idle_ms, doing }, at);
+    };
+    const stallWorld = () => {
+      const tables: Record<string, any[]> = {
+        team_memberships: [
+          { _id: "m1", user_id: ME, team_id: TEAM, role: "admin", joined_at: 1 },
+          { _id: "m2", user_id: YOU, team_id: TEAM, role: "member", joined_at: 1 },
+        ],
+        repo_sources: [{ _id: "rs1", repository: "codecast-sh/codecast", team_id: TEAM }],
+        repo_leases: [],
+      };
+      const ctx: any = { db: makeFakeDb(tables, { indexes: schemaIndexes(schema as any), strictPatch: true }) };
+      const call = (user: string, op: "take" | "renew" | "release", token: string, at = NOW, holder?: string) =>
+        leaseCore(ctx, user as any, { repository: "codecast-sh/codecast", op, token, team_id: TEAM, ...(holder ? { holder } : {}) }, at);
+      return { tables, ctx, call };
+    };
+
+    test("a holder whose step shows no progress for STALL_MS is told why on its renewal, and the next in line gets it once it releases", async () => {
+      const w = stallWorld();
+      expect(await w.call(ME, "take", "a", NOW, "landing A")).toMatchObject({ held: true });
+      expect(await w.call(YOU, "take", "b", NOW + 1000, "landing B")).toMatchObject({ held: false, holder: "landing A" });
+      // Renewals keep coming from a live station, but the step has done nothing for ten minutes.
+      expect(await renew(w as any, ME, "a", NOW + 60_000, 30_000)).toMatchObject({ held: true });
+      const answer: any = await renew(w as any, ME, "a", NOW + 120_000, STALL_MS);
+      expect(answer.held).toBe(false);
+      expect(answer.stalled).toBe("convex showed no progress for 10m");
+      // Its step may still be alive until it has stopped it: nobody else deploys meanwhile.
+      expect(await w.call(YOU, "take", "b", NOW + 121_000, "landing B")).toMatchObject({ held: false, holder: "landing A" });
+      await w.call(ME, "release", "a", NOW + 130_000);
+      expect(await w.call(YOU, "take", "b", NOW + 131_000, "landing B")).toMatchObject({ held: true });
+      expect(w.tables.repo_leases[0]).toMatchObject({ token: "b", holder: "landing B" });
+      expect(w.tables.repo_leases[0].progress_at).toBeUndefined();
+    });
+
+    test("a waiter never takes a lease from a holder that went quiet: only the holder's release or the lease's lapse frees it", async () => {
+      const w = stallWorld();
+      await w.call(ME, "take", "a", NOW, "landing A");
+      await w.call(YOU, "take", "b", NOW + 1000, "landing B");
+      // Nine idle minutes at this renewal; then the holder is heard from no more (its machine starved).
+      expect(await renew(w as any, ME, "a", NOW + 60_000, 9 * 60_000)).toMatchObject({ held: true });
+      expect(await w.call(YOU, "take", "b", NOW + 60_000 + 61_000, "landing B")).toMatchObject({ held: false, holder: "landing A" });
+      // A stalled renewal does not extend it: the lease lapses at the last healthy renewal plus LEASE_MS.
+      expect(await renew(w as any, ME, "a", NOW + 5 * 60_000, STALL_MS)).toMatchObject({ held: false, stalled: expect.any(String) });
+      expect(await w.call(YOU, "take", "b", NOW + 60_000 + LEASE_MS - 1000, "landing B")).toMatchObject({ held: false, holder: "landing A" });
+      expect(await w.call(YOU, "take", "b", NOW + 60_000 + LEASE_MS + 1000, "landing B")).toMatchObject({ held: true });
+      // The old holder's next renewal is refused: the lease is gone.
+      expect(await renew(w as any, ME, "a", NOW + 60_000 + LEASE_MS + 2000, 0)).toMatchObject({ held: false, holder: "landing B" });
+    });
+
+    test("a stalled holder whose release was lost takes its own lease again once it lapses, as a fresh lease", async () => {
+      const w = stallWorld();
+      await w.call(ME, "take", "a", NOW, "landing A");
+      expect(await renew(w as any, ME, "a", NOW + 60_000, 0)).toMatchObject({ held: true });
+      expect(await renew(w as any, ME, "a", NOW + 120_000, STALL_MS)).toMatchObject({ held: false, stalled: expect.any(String) });
+      // Its release never arrived. After the lapse (and long after), a take with the same token is an ordinary take.
+      expect(await w.call(ME, "take", "a", NOW + 60_000 + LEASE_MS + 60_000)).toMatchObject({ held: true });
+      expect(w.tables.repo_leases[0].progress_at).toBeUndefined();
+      expect(await renew(w as any, ME, "a", NOW + 60_000 + LEASE_MS + 120_000, 1000)).toMatchObject({ held: true });
+      // Taken back while still live (its step stopped, restoring main), it is held too, its old stall forgotten.
+      const v = stallWorld();
+      await v.call(ME, "take", "a", NOW, "landing A");
+      expect(await renew(v as any, ME, "a", NOW + 60_000, STALL_MS)).toMatchObject({ held: false, stalled: expect.any(String) });
+      expect(await v.call(ME, "take", "a", NOW + 90_000)).toMatchObject({ held: true });
+      expect(await renew(v as any, ME, "a", NOW + 150_000, 1000)).toMatchObject({ held: true });
+    });
+
+    test("a healthy long Land keeps the lease: an hour of renewals each showing recent progress", async () => {
+      const w = stallWorld();
+      await w.call(ME, "take", "a", NOW, "landing A");
+      for (let m = 1; m <= 60; m++) {
+        expect(await renew(w as any, ME, "a", NOW + m * 60_000, 50_000)).toMatchObject({ held: true });
+        expect(await w.call(YOU, "take", "b", NOW + m * 60_000 + 5_000, "landing B")).toMatchObject({ held: false, holder: "landing A", position: 2 });
+      }
+      // A holder that never reports progress (an older cast) holds by expiry alone, as before.
+      expect(await w.call(ME, "take", "a", NOW + 61 * 60_000)).toMatchObject({ held: true });
+    });
+
+    test("a change whose task is labelled red-main goes ahead of the line, behind the holder and earlier red-main fixes", async () => {
+      const USER3 = "users_3";
+      const tables: Record<string, any[]> = {
+        team_memberships: [ME, YOU, USER3].map((u, i) => ({ _id: `m${i}`, user_id: u, team_id: TEAM, role: "member", joined_at: 1 })),
+        repo_sources: [{ _id: "rs1", repository: "codecast-sh/codecast", team_id: TEAM }],
+        tasks: [{ _id: "tasks_fix", labels: ["red-main"] }, { _id: "tasks_fix2", labels: ["infra", "red-main"] }, { _id: "tasks_plain", labels: ["infra"] }],
+        workflow_runs: [
+          { _id: "workflow_runs_plain", workspace: `team:${TEAM}`, team_id: TEAM, user_id: YOU, task_id: "tasks_plain" },
+          { _id: "workflow_runs_fix", workspace: `team:${TEAM}`, team_id: TEAM, user_id: USER3, task_id: "tasks_fix" },
+          { _id: "workflow_runs_fix2", workspace: `team:${TEAM}`, team_id: TEAM, user_id: USER3, task_id: "tasks_fix2" },
+          { _id: "workflow_runs_notask", workspace: `team:${TEAM}`, team_id: TEAM, user_id: YOU },
+        ],
+        repo_leases: [],
+      };
+      const ctx: any = { db: makeFakeDb(tables, { indexes: schemaIndexes(schema as any), strictPatch: true }) };
+      const take = (user: string, token: string, run: string, at: number) =>
+        leaseCore(ctx, user as any, { repository: "codecast-sh/codecast", op: "take", token, holder: `landing ${token}`, run_id: run }, at);
+      expect(await take(ME, "holder", "workflow_runs_plain", NOW)).toMatchObject({ held: true });
+      expect(await take(YOU, "plain", "workflow_runs_plain", NOW + 1000)).toMatchObject({ held: false, position: 2 });
+      expect(await take(YOU, "notask", "workflow_runs_notask", NOW + 2000)).toMatchObject({ held: false, position: 3 });
+      // The fix asked last, and is next.
+      expect(await take(USER3, "fix", "workflow_runs_fix", NOW + 3000)).toMatchObject({ held: false, holder: "landing holder", position: 2 });
+      // A second fix lines up behind the first, still ahead of the rest.
+      expect(await take(USER3, "fix2", "workflow_runs_fix2", NOW + 4000)).toMatchObject({ held: false, position: 3 });
+      expect(await take(YOU, "plain", "workflow_runs_plain", NOW + 5000)).toMatchObject({ held: false, position: 4 });
+      expect(tables.repo_leases[0].waiters.map((x: any) => x.token)).toEqual(["fix", "fix2", "plain", "notask"]);
+      // The holder releases: the fix gets it, not the change that asked first.
+      await leaseCore(ctx, ME as any, { repository: "codecast-sh/codecast", op: "release", token: "holder", run_id: "workflow_runs_plain" }, NOW + 6000);
+      expect(await take(YOU, "plain", "workflow_runs_plain", NOW + 6500)).toMatchObject({ held: false });
+      expect(await take(USER3, "fix", "workflow_runs_fix", NOW + 7000)).toMatchObject({ held: true });
+    });
   });
 });
