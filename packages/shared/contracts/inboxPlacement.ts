@@ -113,6 +113,25 @@ export function rowPinPredatesTurn(row: Pick<ProjectableInboxRow, "last_turn_at"
   return row.pin_predates_user_message ?? pinPredatesUserMessage(row);
 }
 
+// A turn a machine opened after a dormant or done pin (a worker's report, a
+// scheduled task, another session's message) that ended with no new pin
+// keeps that pin: it carries over that turn unless the turn's own settle
+// verdict says it asks the person. A person's message takes the pin down when
+// it lands (personTurnAnswersPinPatch), so only machine turns reach here. A
+// legacy row with no last_turn_at carries nothing.
+export function rowPinCarried(row: Pick<ProjectableInboxRow, "last_turn_at" | "thread_state_at" | "thread_state_status"> & { last_turn_origin?: string | null; settle_verdict?: string | null; settle_verdict_at?: number | null; updated_at?: number | null }): boolean {
+  if (row.last_turn_origin !== "machine" || row.last_turn_at == null) return false;
+  if (row.thread_state_status !== "dormant" && row.thread_state_status !== "done") return false;
+  if (!(row.last_turn_at > (row.thread_state_at ?? 0))) return false;
+  return !(row.settle_verdict === "needs_input" && isSettleVerdictCurrent({ settle_verdict_at: row.settle_verdict_at, updated_at: row.updated_at ?? 0 }));
+}
+
+// The pin is not the agent's word on the latest turn: a turn opened after it
+// (rowPinPredatesTurn) and the pin did not carry over it (rowPinCarried).
+export function rowPinStale(row: Parameters<typeof rowPinPredatesTurn>[0] & Parameters<typeof rowPinCarried>[0]): boolean {
+  return rowPinPredatesTurn(row) && !rowPinCarried(row);
+}
+
 // The session declared a block on its latest turn. A blocked pin from before a
 // later turn (its owner answered, and it took that turn without pinning again)
 // is no longer its word, so the wait routes and notices do not re-send it.
@@ -170,14 +189,17 @@ export type WakeInputs = Pick<WorkStateInput, "verifiedWake" | "parkedWakeLive" 
 // with no verified wake, quiet past DORMANT_CLAIM_TTL_MS.
 export function rowWakeInputs(
   row: Parameters<typeof rowVerifiedWake>[0] & Pick<ProjectableInboxRow, "last_turn_at" | "thread_state_at" | "thread_state_status">
-    & Partial<Pick<ProjectableInboxRow, "last_turn_allows_park" | "last_message_preview" | "last_user_message">> & QueueRow,
+    & Partial<Pick<ProjectableInboxRow, "last_turn_allows_park" | "last_message_preview" | "last_user_message" | "last_turn_origin" | "settle_verdict" | "settle_verdict_at">> & QueueRow,
   status: { trusted: string | null | undefined; raw: string | null | undefined },
   epoch: number,
   childProducing = false,
 ): WakeInputs {
   const verifiedWake = childProducing || rowVerifiedWake(row, epoch);
-  const pinPredatesTurn = rowPinPredatesTurn(row);
-  const pinSpeaks = status.trusted === "idle" && status.raw === "working" && row.last_turn_at != null && !pinPredatesTurn;
+  const carried = rowPinCarried(row);
+  const pinPredatesTurn = rowPinPredatesTurn(row) && !carried;
+  // A carried pin speaks over the daemon's idle too: the daemon reports idle
+  // after any turn the agent did not re-pin, and that turn was a machine's.
+  const pinSpeaks = status.trusted === "idle" && (carried || (status.raw === "working" && row.last_turn_at != null && !pinPredatesTurn));
   const claim = status.trusted === "dormant" || (pinSpeaks && row.thread_state_status === "dormant");
   return {
     verifiedWake,
