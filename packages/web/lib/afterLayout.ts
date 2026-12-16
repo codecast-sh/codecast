@@ -9,7 +9,10 @@
 //
 // A ResizeObserver delivers after the frame's layout and before its paint, so
 // a read there finds the page laid out, and a write there still paints in the
-// same frame. Each pass re-observes the root element: a fresh observation is
+// same frame. A write there still dirties the layout for the next read, so a
+// job reads and hands back what it will write: a pass runs every job's reads
+// first, then every write, and the page is laid out once for all of them.
+// Each pass re-observes the root element: a fresh observation is
 // always delivered once, and the root is the shallowest element there is, so
 // whatever a job resizes deeper down is delivered again in the same frame
 // instead of raising a ResizeObserver loop error.
@@ -22,7 +25,9 @@
 // (`whileLaidOut`) runs as soon as that commit returns. All of them still run
 // before paint.
 
-type Job = () => void;
+/** Reads layout, and returns what it will write (a scroll, a style, a
+ *  flushSync'd state), if anything: that runs once every job has read. */
+type Job = () => void | (() => void);
 
 let queue: Job[] = [];
 let depth = 0;
@@ -33,6 +38,10 @@ let armedWith: typeof ResizeObserver | undefined;
 // callback for what they wrote): those run right after it, before paint.
 let justDrained = false;
 
+function guarded(fn: Job): ReturnType<Job> {
+  try { return fn(); } catch (err) { queueMicrotask(() => { throw err; }); }
+}
+
 function drain() {
   justDrained = true;
   depth++;
@@ -41,9 +50,12 @@ function drain() {
     while (queue.length) {
       const due = queue;
       queue = [];
+      const writes: (() => void)[] = [];
       for (const job of due) {
-        try { job(); } catch (err) { queueMicrotask(() => { throw err; }); }
+        const write = guarded(job);
+        if (typeof write === "function") writes.push(write);
       }
+      for (const write of writes) guarded(write);
     }
   } finally {
     depth--;
@@ -51,7 +63,9 @@ function drain() {
   }
 }
 
-/** Run `job` once the browser has laid the page out, before it paints. */
+/** Run `job` once the browser has laid the page out, before it paints. A job
+ *  that writes returns the write instead of making it, so no other job's read
+ *  comes after it. */
 export function afterLayout(job: Job): void {
   queue.push(job);
   // Armed already, unless the window it was armed in has been replaced (a

@@ -45,13 +45,14 @@ const heightOf = (el: Element) => ((el as HTMLElement).style?.height === "0px" ?
 const scrollHeightOf = (el: Element) => el.hasAttribute("data-sv-feed") ? Math.max(VIEWPORT, Number.parseFloat(el.querySelector<HTMLElement>('div[style*="position: relative"][style*="height"]')?.style.height || "0")) : heightOf(el);
 // Which of those reads would force the layout itself: one that finds the DOM
 // changed since the page was last laid out (a browser lays out once, at the
-// frame's end, unless script asks first). A ResizeObserver callback runs after
-// that layout, so a read inside one finds it done. Tracked only where a
-// workload turns it on (trackForcedLayouts): it watches the whole document.
+// frame's end, unless script asks first). A ResizeObserver callback starts
+// after that layout, so its first reads find it done; a read after something
+// the callback itself wrote forces it again, as it does in a browser. Tracked
+// only where a workload turns it on (trackForcedLayouts): it watches the whole
+// document.
 let forcedLayouts: string[] = [];
 let layoutWatch: MutationObserver | null = null;
 let layoutDirty = false;
-let afterLayout = 0;
 const changedSinceLayout = () => { if (layoutWatch?.takeRecords().length) layoutDirty = true; return layoutDirty; };
 function trackForcedLayouts() {
   layoutWatch ??= new w.MutationObserver(() => { layoutDirty = true; });
@@ -62,7 +63,7 @@ const laidOut = () => { changedSinceLayout(); layoutDirty = false; };
 const noteRead = (name: string) => {
   const site = readSite(name);
   layoutReads.push(site);
-  if (layoutWatch && !afterLayout && changedSinceLayout()) { forcedLayouts.push(site); layoutDirty = false; }
+  if (layoutWatch && changedSinceLayout()) { forcedLayouts.push(site); layoutDirty = false; }
 };
 const geometry = (name: string, value: (el: HTMLElement) => number) => ({ get(this: HTMLElement) { noteRead(name); return value(this); }, configurable: true });
 Object.defineProperties(w.HTMLElement.prototype, {
@@ -138,14 +139,13 @@ class SizeObserver {
     this.targets.add(el);
     queueMicrotask(() => {
       if (!this.targets.has(el) || !el.isConnected) return;
-      // Delivered after the browser's layout: its reads force nothing, and
-      // whatever waited to be laid out before it still waits after it here.
+      // Delivered after the browser's layout: it starts on a laid-out page,
+      // and whatever waited to be laid out before it still waits after it here.
       const pending = changedSinceLayout();
-      afterLayout++;
+      laidOut();
       try {
         this.callback([{ target: el, contentRect: { height: heightOf(el), width: 700 }, contentBoxSize: [{ blockSize: heightOf(el), inlineSize: 700 }], borderBoxSize: [{ blockSize: heightOf(el), inlineSize: 700 }] } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
       } finally {
-        afterLayout--;
         layoutDirty = changedSinceLayout() || pending;
       }
     });

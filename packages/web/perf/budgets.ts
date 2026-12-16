@@ -81,8 +81,8 @@ await test("switch", "a warm switch forces no layout in its own frame: every rea
   // layout makes the browser lay the new transcript out inside script, then
   // again for each write that follows (ct-112330: 80-200 ms of forced layout
   // per switch, a 0.4-0.7 s frame). Measuring belongs where the browser has
-  // laid out already: a ResizeObserver callback, whose reads count as free
-  // here. The failure lists every read in the frame, so the next one to force
+  // laid out already: a ResizeObserver callback, until the callback writes
+  // something itself. The failure lists every read in the frame, so the next one to force
   // the layout once a site is gone is in front of whoever removes it.
   for (const r of await twice()) {
     expect({ frameForcedLayouts: r.counts.frameForcedLayouts, at: r.detail.frameForcedLayouts, readsInFrame: r.detail.frameLayoutReads })
