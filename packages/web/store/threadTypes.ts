@@ -63,6 +63,9 @@ export type ThreadInboxRow = {
    *  Other unread rows are activity, shown but never counted. */
   for_you?: boolean;
   last_reply?: ThreadLastReply | null;
+  /** Page kind: the viewer's teams whose Threads view shows this personal
+   *  page discussion (see threadRowInWorkspace). */
+  page_teams?: string[];
 };
 
 /** One comment of a published page's discussion, as threads.listMine ships it
@@ -100,6 +103,18 @@ export type PageThreadRow = {
 /** The store key of a thread row. */
 export function threadRowId(kind: ThreadKind, rootKey: string): string {
   return `${kind}:${rootKey}`;
+}
+
+/** A row belongs to the workspace on screen. Absence normalized on both sides:
+ *  a personal row has no team_id and the personal workspace has no team.
+ *  PAGE rows are the exception: a published page is personal property with no
+ *  routing team, so its discussion shows in the personal workspace and in each
+ *  team whose people are in it (`page_teams`, the rule the server uses to
+ *  carry them into team-scoped reads). Shared by the page, the badge and the
+ *  mark-all sweep. */
+export function threadRowInWorkspace(row: Pick<ThreadInboxRow, "team_id" | "kind" | "page_teams">, teamId: string | undefined): boolean {
+  if (row.kind === "page" && teamId) return (row.page_teams ?? []).includes(String(teamId));
+  return String(row.team_id ?? "") === String(teamId ?? "");
 }
 
 /** The Threads page's cursor (ephemeral UI in the store, so it survives
