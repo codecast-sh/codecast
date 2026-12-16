@@ -69,6 +69,7 @@ import {
   type SigninPayload,
 } from "@codecast/shared/contracts/secrets";
 import { DAEMON_COMMAND_TTL_MS, formatVaultDeclined, formatVaultReady, isHostedAgentType } from "@codecast/shared/contracts";
+import { isManaged, vaultRows } from "./lib/managedSecret";
 
 type SecretRow = Doc<"secrets">;
 
@@ -127,14 +128,14 @@ async function resolveWriteKey(
 }
 
 async function byName(ctx: any, workspace: string, name: string): Promise<SecretRow | null> {
-  return await ctx.db.query("secrets").withIndex("by_workspace_name", (q: any) => q.eq("workspace", workspace).eq("name", name)).first();
+  return await ctx.db.query("secrets").withIndex("by_workspace_name", (q: any) => q.eq("workspace", workspace).eq("name", name)).filter((q: any) => q.eq(q.field("managed_by"), undefined)).first();
 }
 
 /** All rows across the workspaces the viewer holds a key for. */
 async function rowsFor(ctx: any, userId: Id<"users">): Promise<SecretRow[]> {
   const rows: SecretRow[] = [];
   for (const key of await heldKeysFor(ctx, userId)) {
-    rows.push(...(await ctx.db.query("secrets").withIndex("by_workspace", (q: any) => q.eq("workspace", key)).collect()));
+    rows.push(...vaultRows<SecretRow>(await ctx.db.query("secrets").withIndex("by_workspace", (q: any) => q.eq("workspace", key)).collect()));
   }
   return rows;
 }
@@ -163,6 +164,7 @@ async function findSecret(
     const id = ctx.db.normalizeId("secrets", r);
     row = id ? await ctx.db.get(id) : null;
   }
+  if (isManaged(row)) row = null;
   if (!row || !keys.has(row.workspace)) {
     const found: SecretRow[] = [];
     for (const key of keys) {

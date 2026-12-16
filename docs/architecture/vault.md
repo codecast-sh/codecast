@@ -142,6 +142,17 @@ Three more tables hang off a secret, and a delete removes all three:
 - `secret_approvals`: one row per secret and conversation, `pending`,
   `approved` or `denied`, with the decision that settles it.
 
+### Entries a registry owns
+
+A secret with `managed_by` set (today only the key of a shared MCP server,
+[shared-mcp-servers.md](shared-mcp-servers.md)) is not the Vault's to show or
+change. `findSecret` and `rowsFor` skip it, so no read, reveal, rotate, delete,
+Ask first switch or approval reaches it, for a member or an admin, and it is in
+neither the Vault list nor the redaction feed. Its registry writes the value and
+deletes the row, and holds it to this section's Ask first rule: an api token fills
+a missing value and never replaces or deletes a held one. New Vault entry points resolve secrets through those two and
+inherit this.
+
 ## Encryption and where values travel
 
 - At rest: `encryptRefreshToken` (googleOAuth.ts) under the deployment's

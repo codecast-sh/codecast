@@ -2566,6 +2566,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   projectTeammateSources: "shared",
   agentTaskRuns: "shared",
   issueSyncSources: "shared",
+  mcpServers: "shared", mcpServerTools: "shared",
   agentDefinitions: "shared",
   agentChains: "shared",
   secrets: "shared",
