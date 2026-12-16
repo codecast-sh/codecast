@@ -93,17 +93,24 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   );
 }
 
-/** "121 hidden by filters · 3 need you": what the filters keep off an empty page, the ones that need the viewer first among it. */
-export function HiddenByFiltersText({ count, needsYou }: { count: number; needsYou: number }) {
+/** "121 hidden by filters · 3 need you": what the filters keep off an empty page, the ones that need the viewer first among it, a press away. */
+export function HiddenByFiltersText({ count, needsYou, onNeedsYou }: { count: number; needsYou: number; onNeedsYou: () => void }) {
   return (
     <span data-hidden-by-filters className="inline-flex flex-wrap items-center gap-x-1.5">
       <span>{count} hidden by filters</span>
       {needsYou > 0 && (
-        <span data-hidden-need-you className="inline-flex items-center gap-1 font-semibold text-sol-text">
+        <>
           <span aria-hidden className="text-sol-text-dim">·</span>
-          <SessionStatusMark status="needs_you" size={12} />
-          {needsYou} {needsYou === 1 ? "needs" : "need"} you
-        </span>
+          <button
+            type="button"
+            data-hidden-need-you
+            onClick={onNeedsYou}
+            className={cn(TOUCH_AREA, "inline-flex items-center gap-1 rounded font-semibold text-sol-text underline-offset-2 hover:underline")}
+          >
+            <SessionStatusMark status="needs_you" size={12} />
+            {needsYou} {needsYou === 1 ? "needs" : "need"} you
+          </button>
+        </>
       )}
     </span>
   );
