@@ -2,8 +2,8 @@
 // /priorities (ct-111523), mounted in jsdom over the list's fixtures. Proves:
 // the goal line says the brief when one is written, else the done condition,
 // else "No goal agreed yet"; an evaluating priority leaves the ranked list for
-// an Evaluating section after it (no rank, no drag handle), with its work,
-// an hourglass in the goal glyph's place and "in <time>" or "check due" at the
+// an Evaluating section after it (no rank, no drag handle: an empty ring in the
+// rank's place), with its work, the goal's flag filled and "in <time>" or "check due" at the
 // line's end; the section is absent while none is evaluating; and its owner's
 // ⋯ offers Mark done and Close, never Snooze, Stash or Merge.
 // Run: cd packages/web && bun test --isolate components/priorities/PriorityEvaluating.mount.test.tsx
@@ -69,11 +69,17 @@ test("an evaluating priority leaves the ranked list for the Evaluating section a
     expect(b.getAttribute("data-status")).toBe("evaluating");
     expect(b.querySelector("[data-rank]")).toBeNull();
     expect(b.querySelector("[data-rank-handle]")).toBeNull();
+    // The rank's disc as an empty ring in its place, the evaluating mark.
+    expect(b.querySelector('[data-priority-head] [data-mark="priority.evaluating"] [data-evaluating-ring]')).not.toBeNull();
+    expect(block(page.container, "pri-1").querySelector("[data-evaluating-ring]")).toBeNull();
     expect(b.querySelector("[data-past]")).toBeNull();
     expect(itemIds(b)).toEqual(["jx7ring"]);
     const line = goalLine(page.container, "pri-2");
     expect(line.getAttribute("data-evaluating")).toBe("true");
-    expect(line.querySelector('[data-mark="priority.evaluating"] [data-goal-glyph="evaluating"]')).not.toBeNull();
+    // The goal's own flag, filled.
+    const flag = line.querySelector('[data-mark="priority.evaluating"] [data-goal-glyph="evaluating"]')!;
+    expect(flag.getAttribute("fill")).toBe("currentColor");
+    expect(flag.classList.contains("lucide-flag")).toBe(true);
     expect(line.querySelector("[data-goal-glyph='defined']")).toBeNull();
     expect(line.querySelector("[data-check-at]")!.textContent).toBe("in 2d");
     expect(goalLine(page.container, "pri-3").querySelector("[data-check-at]")!.textContent).toBe("check due");

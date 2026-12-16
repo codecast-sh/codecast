@@ -138,7 +138,6 @@ function mergeLedger(from: PriorityRow, into: PriorityRow): SwitchLedger {
 }
 
 const ITEM_ICON = "mr-2 size-3.5 shrink-0 text-sol-text-dim";
-export const StashGlyph = () => <span className="flex size-3.5 shrink-0 items-center justify-center"><SessionStatusMark status="stashed" size={12} /></span>;
 const ItemStashGlyph = () => <span className="mr-2 flex size-3.5 shrink-0 items-center justify-center text-sol-text-dim"><SessionStatusMark status="stashed" size={12} /></span>;
 
 /** Where a priority stands for its controls: open (ranked), evaluating (its work done, its goal being checked), sleeping, stashed or quiet, done (or closed). */
