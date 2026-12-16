@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { AUTH_JWT_STORAGE_KEY } from "../localAuth";
-import { pageOpenUrl } from "../publishedPageUrls";
+import { linkOpenUrl, pageOpenUrl } from "../publishedPageUrls";
 
 // A published page cannot see the app's sign-in, so "open" sends a signed-in
 // person through the comment sign-in relay and everyone else straight to the page.
@@ -38,6 +38,20 @@ describe("pageOpenUrl", () => {
   test("a relative link resolves against the app before it rides along", () => {
     store[AUTH_JWT_STORAGE_KEY] = "jwt";
     expect(new URL(pageOpenUrl("abc123", "/a/abc123")).searchParams.get("back")).toBe("https://codecast.sh/a/abc123");
+  });
+
+  test("a notification's page link opens through the relay with its selected comment kept", () => {
+    store[AUTH_JWT_STORAGE_KEY] = "jwt";
+    const url = new URL(linkOpenUrl("https://codecast.sh/a/abc123XYZ789?c=comment1"));
+    expect(url.pathname).toBe("/pages/auth");
+    expect(url.searchParams.get("slug")).toBe("abc123XYZ789");
+    expect(url.searchParams.get("back")).toBe("https://codecast.sh/a/abc123XYZ789?c=comment1");
+  });
+
+  test("a link that names no page is left as it is", () => {
+    store[AUTH_JWT_STORAGE_KEY] = "jwt";
+    expect(linkOpenUrl("https://github.com/o/r/pull/1")).toBe("https://github.com/o/r/pull/1");
+    expect(linkOpenUrl("/inbox")).toBe("/inbox");
   });
 
   test("the desktop app opens it through the relay too: a signed-out system browser falls through to the page (go=1)", () => {
