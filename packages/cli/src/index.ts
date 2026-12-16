@@ -6710,7 +6710,7 @@ program
     "Your teams, their people, and which directories share with them\n\n" +
     "Examples:\n" +
     "  cast teams                      # List your teams\n" +
-    "  cast teams members [team]       # The team's people and their @handles (message one: cast chat dm)\n  cast team focus \"<words>\"      # Who decides for which areas: \"Sam: deals, intros; Jo: desk\" (--dry-run previews)\n" +
+    "  cast teams members [team]       # The team's people and their @handles (message one: cast chat dm)\n  cast team focus \"<words>\"      # Who decides for which areas: \"Sam: deals, intros; Jo: desk\" (--dry-run previews)\n  cast team focus --days \"Jo=mon,tue\"  # The days someone works; off them, their decisions go to their cover\n" +
     "  cast teams mappings             # Show directory-to-team mappings\n" +
     "  cast teams map <path> <team>    # Share a directory with a team (asks about past sessions)\n" +
     "  cast teams map <path> <team> --new-only   # Share sessions from today on\n" +
@@ -6722,9 +6722,10 @@ program
   .argument("[team]", "Team ID or name (for map and focus)")
   .option("--include-past", "Share every session already in the directory (no prompt)")
   .option("--new-only", "Share only sessions started from now on (no prompt)").option("--dry-run", "focus: show the map the words make, change nothing")
+  .option("--days <who=days>", "focus: the weekdays a member works, e.g. \"Jason=mon,tue\" or \"Jo=every day\" (repeatable)", (v: string, all: string[] = []) => [...all, v])
   .option("--team <name|id>", "The team, as a flag the way other commands take it (members, focus, map)")
   .option("--json", "Bare: [{id, name, role, active}]. members: {team: {id, name}, people: [{handle, name, role, is_you, ...}]}. mappings: {mappings: [{path, team_name, private}]}")
-  .action(async (action, pathArg, teamArg, options: { includePast?: boolean; newOnly?: boolean; dryRun?: boolean; json?: boolean; team?: string }) => {
+  .action(async (action, pathArg, teamArg, options: { includePast?: boolean; newOnly?: boolean; dryRun?: boolean; json?: boolean; team?: string; days?: string[] }) => {
     if (options.json && action && !["members", "people", "mappings"].includes(action)) {
       console.error(`cast teams ${action} has no --json output; it prints what it changed. --json reads: cast teams, cast teams members, cast teams mappings`);
       process.exit(1);
@@ -6783,7 +6784,7 @@ program
       return;
     }
 
-    if (action === "focus") return void await (await import("./teamFocusCommand.js")).runTeamFocus(cliPost, await readWorkspace(teamArg), workspaceLabel, pathArg, !!options.dryRun);
+    if (action === "focus") return void await (await import("./teamFocusCommand.js")).runTeamFocus(cliPost, await readWorkspace(teamArg), workspaceLabel, pathArg, !!options.dryRun, options.days ?? []);
     if (action === "members" || action === "people") {
       const ws = await readWorkspace(pathArg);
       if (ws.kind !== "team") {

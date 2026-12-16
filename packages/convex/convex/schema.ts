@@ -763,6 +763,7 @@ export default defineSchema({
     labels: v.optional(v.array(v.string())),
     about: v.optional(v.string()),
     profile_updated: v.optional(v.object({ by: v.id("users"), at: v.number() })),
+    working_days: v.optional(v.array(v.number())),
   })
     .index("by_user_id", ["user_id"])
     .index("by_team_id", ["team_id"])
@@ -5975,6 +5976,7 @@ export default defineSchema({
     escalated: v.optional(v.object({ by: v.optional(v.id("users")), at: v.number(), note: v.string(), to: v.array(v.id("users")), waiting: v.optional(v.number()) })),
     // Asked of named people (`cast decide --to`): Share out leaves it with them (decisionRouting.ts).
     addressed: v.optional(v.boolean()),
+    covering_for: v.optional(v.id("users")),
     // The people it is visible to; materialized one row each in decision_inbox.
     asked_user_ids: v.optional(v.array(v.id("users"))),
     // The ladder: roles from the asker up to the first person, in order. A
