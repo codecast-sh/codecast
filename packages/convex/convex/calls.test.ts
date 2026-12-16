@@ -19,6 +19,7 @@ describe("lease constants", () => {
 // the in-mutation sweep just deleted. Exercises the handler against a tiny
 // fake db (same shape as callRooms.test.ts) with a stale own row present.
 import { CALL_MEMBER_STALE_MS as STALE } from "./callRooms";
+import { SCRIBE_LEASE_MS } from "@codecast/shared/contracts";
 import { HUDDLE_GRACE_MS } from "./transcripts";
 import { fakeCtx } from "./calls.testkit";
 describe("joinRoom rejoin after lease lapse", () => {
@@ -750,6 +751,62 @@ describe("who scribes", () => {
     expect(rows.transcripts).toHaveLength(1);
     expect(rows.transcripts[0].started_by).toBe("ub");
     expect(rows.transcripts[0].last_seq).toBe(4);
+  });
+
+  // cl-286: the scribe's user moved the call to their phone, which never
+  // scribes. The phone kept their seat live, so the room lost 19 minutes of
+  // words until they hung up.
+  test("a seated scribe that stopped beating is adopted; one that beats is not", async () => {
+    const { ctx, rows, now } = fakeCtx();
+    room(rows); seat(rows, "ua", now); seat(rows, "ub", now);
+    const live = {
+      _id: "tr1", room_key: "channel:ch1", team_id: "t1", started_by: "ua",
+      status: "live", started_at: now - 600_000, routes: [], last_seq: 9,
+    };
+    const start = await fn("./transcripts", "start");
+    as(ctx, "ub");
+
+    rows.transcripts = [{ ...live, scribe_beat_at: now - SCRIBE_LEASE_MS + 5_000 }];
+    expect(await start(ctx, { room_key: "channel:ch1", auto: true })).toMatchObject({ role: "observer" });
+    expect(rows.transcripts[0].started_by).toBe("ua");
+
+    rows.transcripts = [{ ...live, scribe_beat_at: now - SCRIBE_LEASE_MS - 1_000 }];
+    const res = await start(ctx, { room_key: "channel:ch1", auto: true });
+    expect(res).toMatchObject({ transcript_id: "tr1", existing: true, role: "scribe" });
+    expect(rows.transcripts[0].started_by).toBe("ub");
+    expect(rows.transcripts[0].last_seq).toBe(9);
+    expect(rows.transcripts[0].scribe_beat_at).toBeGreaterThanOrEqual(now);
+  });
+
+  test("a record from before the lease has no beat and keeps the seat rule", async () => {
+    const { ctx, rows, now } = fakeCtx();
+    room(rows); seat(rows, "ua", now); seat(rows, "ub", now);
+    rows.transcripts = [{
+      _id: "tr1", room_key: "channel:ch1", team_id: "t1", started_by: "ua",
+      status: "live", started_at: now - 600_000, routes: [], last_seq: 0,
+    }];
+    as(ctx, "ub");
+    const res = await (await fn("./transcripts", "start"))(ctx, { room_key: "channel:ch1", auto: true });
+    expect(res.role).toBe("observer");
+  });
+
+  test("every grant of the seat starts the lease, and only the scribe may beat", async () => {
+    const { ctx, rows, now } = fakeCtx();
+    room(rows); seat(rows, "ua", now); seat(rows, "ub", now);
+    const start = await fn("./transcripts", "start");
+    const first = await start(ctx, { room_key: "channel:ch1", auto: true });
+    expect(rows.transcripts[0].scribe_beat_at).toBeGreaterThanOrEqual(now);
+    rows.transcripts[0].scribe_beat_at = now - SCRIBE_LEASE_MS - 1_000;
+    expect((await start(ctx, { room_key: "channel:ch1", auto: true })).role).toBe("scribe");
+    expect(rows.transcripts[0].scribe_beat_at).toBeGreaterThanOrEqual(now);
+    expect(rows.transcripts[0].started_by).toBe("ua");
+
+    const scribeBeat = await fn("./transcripts", "scribeBeat");
+    rows.transcripts[0].scribe_beat_at = 1;
+    await scribeBeat(ctx, { transcript_id: first.transcript_id });
+    expect(rows.transcripts[0].scribe_beat_at).toBeGreaterThanOrEqual(now);
+    as(ctx, "ub");
+    await expect(scribeBeat(ctx, { transcript_id: first.transcript_id })).rejects.toThrow(/not found/);
   });
 
   test("the room's opt-out answers an auto start with off, and a manual start still runs", async () => {

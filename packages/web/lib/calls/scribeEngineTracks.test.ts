@@ -138,3 +138,54 @@ test("a pipe finished during its reopen wait is not reopened", async () => {
 });
 
 afterAll(() => mock.restore());
+
+// The lease: the huddle scribe beats while it has a recognizer open, so a
+// client that stops transcribing (its every pipe failed, or the call moved to
+// a device that never scribes) lets the lease lapse and somebody adopts.
+test("a leased run beats only while a recognizer is open", async () => {
+  const realSetInterval = globalThis.setInterval;
+  let tick: (() => void) | null = null;
+  (globalThis as any).setInterval = (fn: () => void) => ((tick = fn), 1);
+  const realNow = Date.now;
+  let now = 1_000_000;
+  Date.now = () => now;
+  const beats: string[] = [];
+  const leaseConvex = {
+    mutation: async (fn: unknown, args: any) => {
+      if (args.transcript_id && Object.keys(args).length === 1 && String((fn as any)?._name ?? fn).length) beats.push(args.transcript_id);
+      return { transcript_id: "t3", role: "scribe" };
+    },
+    action: async () => ({}),
+  };
+  try {
+    const engine = createScribeEngine();
+    await engine.start({ convex: leaseConvex, roomKey: "channel:ch1", lease: true });
+    const step = (ms: number) => { now += ms; tick!(); };
+
+    step(SCRIBE_BEAT_MS);
+    expect(beats).toHaveLength(0);
+
+    engine.attach("local:TR_9", { id: "m", readyState: "live" } as unknown as MediaStreamTrack, "u1", "Cam");
+    step(1_000);
+    expect(beats).toEqual(["t3"]);
+    step(SCRIBE_BEAT_MS - 1_000);
+    expect(beats).toHaveLength(1);
+    step(1_000);
+    expect(beats).toHaveLength(2);
+
+    engine.detach("local:TR_9");
+    step(SCRIBE_BEAT_MS * 3);
+    expect(beats).toHaveLength(2);
+    await engine.stop({ keepLive: true });
+
+    const unleased = createScribeEngine();
+    await unleased.start({ convex: leaseConvex, roomKey: "rec:x" });
+    unleased.attach("local:TR_8", { id: "n", readyState: "live" } as unknown as MediaStreamTrack, "u1", "Cam");
+    step(SCRIBE_BEAT_MS * 2);
+    expect(beats).toHaveLength(2);
+    await unleased.stop({ keepLive: true });
+  } finally {
+    globalThis.setInterval = realSetInterval;
+    Date.now = realNow;
+  }
+});
