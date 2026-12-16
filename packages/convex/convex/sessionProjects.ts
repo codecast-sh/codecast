@@ -7,7 +7,8 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, type MutationCtx, type QueryCtx } from "./functions";
 import { canOwnerOrTeamAccess } from "./privacy";
-import { canAccessProject } from "./lib/access";
+import { canAccessProject, isSameWorkspace } from "./lib/access";
+import type { AuthorizedWorkspace } from "./lib/accessKeys";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import {
@@ -65,6 +66,16 @@ export async function effectiveSessionProjectId(ctx: Ctx, conv: Doc<"conversatio
     planProject: (pid) => planProjects.get(pid),
   });
   return id ? ctx.db.normalizeId("projects", id) : null;
+}
+
+/** The project a task or plan created from a session files under when the
+ *  caller named none: the session's own (effectiveSessionProjectId), only when
+ *  the creator can read it and it sits in the workspace the new row is written
+ *  to, so a project from another workspace is never inherited. */
+export async function sessionDefaultProject(ctx: Ctx, userId: Id<"users">, conv: Doc<"conversations"> | null | undefined, workspace: AuthorizedWorkspace): Promise<Id<"projects"> | undefined> {
+  const projectId = conv ? await effectiveSessionProjectId(ctx, conv) : null;
+  const project = projectId ? await ctx.db.get(projectId) : null;
+  return project && isSameWorkspace(project, workspace) && (await canAccessProject(ctx, userId, project)) ? project._id : undefined;
 }
 
 /** The project a new session is born in, when its creator names one they can

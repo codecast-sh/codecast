@@ -46,6 +46,7 @@ import { cliDocWriter, docLiveState, docRevision, writeDocBody } from "./lib/doc
 import { mergePlanEntries, recalcProgress } from "./lib/planProgress";
 import { filePlanUnderProject } from "./lib/planFiling";
 import { messagingPolicyValidator } from "./lib/messagingPolicyValidator";
+import { sessionDefaultProject } from "./sessionProjects";
 export { canAccessPlan };
 
 async function canReadPlanTask(ctx: any, userId: Id<"users">, plan: any, task: any) {
@@ -93,10 +94,12 @@ export const create = mutation({
     // nothing and the directory mapping decides.
     let created_from_conversation_id: Id<"conversations"> | undefined;
     let convTeamId: Id<"teams"> | undefined;
+    let originConv: any = null;
     if (args.conversation_id) {
       // Unresolvable session ref = create the plan without the link, never
       // reject the create (see resolveSessionConversation).
       const conv = await resolveSessionConversation(ctx, auth.userId, args.conversation_id);
+      originConv = conv;
       if (conv) {
         created_from_conversation_id = conv._id;
         convTeamId = teamVisibleConvTeam(conv);
@@ -122,6 +125,8 @@ export const create = mutation({
       requireSameWorkspace(project, db.workspace, "project");
       project_id = pid;
     }
+    // A plan from a session files under the session's project when it names none.
+    if (!project_id) project_id = await sessionDefaultProject(ctx, auth.userId, originConv, db.workspace);
 
     const from_call = (await resolveFromCall(ctx, auth.userId, args.from_call)) ?? undefined;
     const short_id = await nextShortId(ctx.db, "pl");
