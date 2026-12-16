@@ -12789,8 +12789,8 @@ program
     }
 
     const roster: { short_id: string; conversation_id: string; prompt: string; parent_short_id?: string; worktree?: string; workspace?: "isolated" | "shared"; branch?: string; ports?: Record<string, number>; seed?: Record<string, unknown>; queued?: boolean; start_queue_place?: number }[] = [];
-    // A worker counts against this machine's fleet limits (cast config
-    // subagents.per_session / per_machine); past them it waits in a queue.
+    // A worker counts against this session's subagents.per_session and the
+    // per_machine of the machine it runs on (that machine's own); past either it waits.
     const fleetCaps = normalizeSubagentCaps(config.subagents);
     const { deviceId: localDeviceId } = await import("./remote/device.js");
     const fleetDevice = localDeviceId();
@@ -13003,7 +13003,7 @@ program
     }
     const waiting = roster.filter((s) => s.queued).length;
     if (waiting) {
-      console.log(`  ${c.dim}${waiting} waiting for a slot (${fleetCaps.per_session} per session, ${fleetCaps.per_machine} per machine): each starts when a running worker ends done, blocked or killed. cast queue shows the queue; cast config subagents.per_session <n> changes the limit${c.reset}`);
+      console.log(`  ${c.dim}${waiting} waiting for a slot: each starts when a running worker ends done, blocked or killed. cast queue shows the limit holding each one (this session's subagents.per_session, or subagents.per_machine on the machine it runs on)${c.reset}`);
     }
     if (labelResult?.failures) {
       console.log(`  ${c.yellow}!${c.reset} ${c.dim}${labelResult.failures} session${labelResult.failures === 1 ? "" : "s"} not filed: retry with cast label set ${options.label} <id>${c.reset}`);

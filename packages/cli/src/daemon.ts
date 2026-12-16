@@ -14,7 +14,7 @@ import { PendingDeliveryHeldError, createDeliveryAdmission } from "./pendingDeli
 import { handoffParentSessionId, linkPlanHandoffChild, planHandoffTarget } from "./planHandoff.js";
 import { createPendingDeliveryBatches } from "./pendingDeliveryBatches.js";
 import { pendingMessageFinished, pendingMessageOutcome, prepareTmuxDelivery, receiptSettled, TmuxDeliveryExhaustedError, TmuxDeliveryUncertainError, type TmuxDeliveryIdentity, type TmuxDeliveryJournal, tmuxDeliveryJournal } from "./tmuxDeliveryJournal.js";
-import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, RESUME_BURST_SPACING_MS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, SNIPPET_CATALOG, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, findModelOption, fromConvexAgentType, modelOptionKey, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, machineSettingValues, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType } from "@codecast/shared/contracts";
+import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, RESUME_BURST_SPACING_MS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, SNIPPET_CATALOG, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, findModelOption, fromConvexAgentType, modelOptionKey, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, machineSettingValues, normalizeSubagentCaps, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType } from "@codecast/shared/contracts";
 import { CLOUD_START_RUN_MS, canonicalSlashCommand, codePasteSignInUrl, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, withoutDeliveryId } from "@codecast/shared/contracts";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 import { isClosedSession, isLoopFresh, materializeFileTags } from "@codecast/shared/contracts";
@@ -5682,7 +5682,7 @@ async function maintainCcUsageSnapshotsInner(reason: string, opts: { force?: boo
 // local config, keyed by canonical slug (the web never sees the slug→config-key
 // mapping). Reported on every heartbeat so the Settings page mirrors what each
 // device actually has — and reflects a `cast install`/`--disable` within ~30s.
-function buildDeviceSettingsPayload(config: Config | null): (DeviceSnippetSettings & MachineSettingValues) | undefined {
+function buildDeviceSettingsPayload(config: Config | null): (DeviceSnippetSettings & MachineSettingValues & { subagents_per_machine: number }) | undefined {
   if (!config) return undefined;
   const snippets: Record<string, boolean> = {};
   for (const s of SNIPPET_CATALOG) {
@@ -5701,8 +5701,8 @@ function buildDeviceSettingsPayload(config: Config | null): (DeviceSnippetSettin
     // credit is even on the table (ct-49529). It only ever proposes: the redeem
     // handler re-reads the config before spending anything.
     codex_reset_credit_auto: config.codex_reset_credit_auto === true,
-    // hooks_enabled, auto_update, session_trailer: on unless turned off.
-    ...machineSettingValues(config as unknown as Record<string, unknown>),
+    ...machineSettingValues(config as unknown as Record<string, unknown>), // hooks_enabled, auto_update, session_trailer: on unless turned off
+    subagents_per_machine: normalizeSubagentCaps(config.subagents).per_machine, // judges every worker counted on this machine, whoever spawned it
   };
 }
 
@@ -26292,18 +26292,18 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
 /**
  * The status to publish when a parked session comes back.
  *
- * The park is the last thing that wrote lastSentAgentStatus for this session,
- * so "hibernated" means the resume reported nothing of its own yet and
- * "connected" is the honest value: the pane is up and no turn is in flight.
- * Anything else is a status the session earned after the park, and re-asserting
- * it is what keeps a mid-turn row from being painted "connected".
+ * "hibernated" means the resume reported nothing of its own yet: "connected" is
+ * honest, the pane is up and no turn is in flight. Nothing stored (a restart's
+ * recovery) stays nothing: the server keeps the status the last daemon sent, and
+ * a recovered dormant read "connected" (Working) until its next turn (jx7ej8v).
+ * Any other status the session earned after the park, and is re-asserted.
  *
  * Writing "hibernated" back is the one answer that cannot be right. The
  * heartbeat re-sends the map's value every 30s, so a park that survived its own
  * wake would latch: a live pane filed as parked with nothing able to correct it.
  */
-export function wakeStatusAfterPark(stored: AgentStatus | undefined): AgentStatus {
-  return !stored || stored === "hibernated" ? "connected" : stored;
+export function wakeStatusAfterPark(stored: AgentStatus | undefined): AgentStatus | undefined {
+  return stored === "hibernated" ? "connected" : stored;
 }
 
 /**
@@ -26465,7 +26465,7 @@ export function clearHibernationPark(sessionId: string, conversationId?: string)
   const parking = hibernationInFlight.get(sessionId);
   if (parking) parking.cancel();
   const wasParked = hibernatedSessions.delete(sessionId);
-  lastSentAgentStatus.set(sessionId, wakeStatusAfterPark(lastSentAgentStatus.get(sessionId)));
+  const woke = wakeStatusAfterPark(lastSentAgentStatus.get(sessionId)); if (woke) lastSentAgentStatus.set(sessionId, woke);
   const convId = conversationId ?? readConversationCache()[sessionId];
   if (!wasParked && convId && hibernationStampCleared.get(sessionId) === convId) return;
   const pending = pendingHibernationStamps.get(sessionId);
