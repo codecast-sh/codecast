@@ -4737,6 +4737,9 @@ export default defineSchema({
     // deploy (dp-N) whose sha it puts back.
     action: v.optional(v.union(v.literal("deploy"), v.literal("redeploy"), v.literal("rollback"))),
     rollback_of: v.optional(v.string()),
+    // The deploy (dp-N) a rollback on a machine queued behind because it was already sending: the rollback's Send waits
+    // until that deploy is no longer requested or running, so it cannot go live after the rollback (lineDeploy.ts).
+    waits_for: v.optional(v.string()),
     // Files under the target's sources that were uncommitted when it went out:
     // the sha names every commit up to it, and these went too.
     dirty: v.optional(v.number()),

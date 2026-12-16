@@ -5,7 +5,7 @@ import path from "node:path";
 import { parseWorkflowSource, validateWorkflow } from "./workflow/parser";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./workflow/templates";
 import { spawnSync } from "node:child_process";
-import { deployEnv, deployFailureSignal, devPushLine, expandDeployCommand, failedStep, followJobs, formatDeploy, formatTargets, jobsVerdict, LIVE_WAIT_MS, pinnedSha, returnDeploy, runDeployStep, waitForCi, watchDeploy } from "./lineDeploy";
+import { deployEnv, deployFailureSignal, devPushLine, expandDeployCommand, failedStep, followJobs, formatDeploy, formatTargets, jobsVerdict, LIVE_WAIT_MS, pinnedSha, returnDeploy, runDeployStep, waitForCi, waitForDeployEnd, WAIT_FOR_DEPLOY_POLL_MS, watchDeploy } from "./lineDeploy";
 import { askUntilRead, releaseRequest, requestShaFor } from "./deployCommand";
 import { expandScriptVars } from "./workflow/commandStation";
 
@@ -96,6 +96,30 @@ describe("a deploy step", () => {
     expect(r.note).toContain("no version recorded");
     const send = await runDeployStep({ step: "send", deploy: "dp-3", root: tmp(), profile: { command: "exit 9" }, read: s.read, post: s.post, log: () => {} });
     expect(send.code).toBe(0);
+  });
+
+  test("a rollback queued behind a deploy already sending runs its command only once that deploy ended", async () => {
+    const s = fakeServer({ sha: "abc1234def", action: "rollback", waits_for: "dp-2" });
+    const order: string[] = [];
+    let reads = 0;
+    const read = async (ref: string) => {
+      if (ref !== "dp-2") return s.read();
+      reads += 1;
+      const status = reads < 3 ? "running" : "live";
+      order.push(`dp-2 ${status}`);
+      return { short_id: "dp-2", status };
+    };
+    const exec = async () => { order.push("rollback command"); return 0; };
+    const r = await runDeployStep({ step: "send", deploy: "dp-3", root: tmp(), profile: { command: "./deploy.sh --rollback --sha $sha" }, read, post: s.post, report: s.post, log: () => {}, exec, sleep: async () => {}, checkout: async (root: string) => ({ cwd: root, said: null, release: async () => {} }) } as any);
+    expect(r.code).toBe(0);
+    expect(order).toEqual(["dp-2 running", "dp-2 running", "dp-2 live", "rollback command"]);
+    expect(s.posts.some(([, b]) => /waiting for dp-2/.test(b.note ?? ""))).toBe(true);
+  });
+
+  test("a rollback still waiting when its wait runs out fails without running its command", async () => {
+    let t = 0;
+    const r = await waitForDeployEnd({ deploy: "dp-2", read: async () => ({ status: "running" }), say: () => {}, sleep: async () => { t += WAIT_FOR_DEPLOY_POLL_MS; }, now: () => t });
+    expect(r).toEqual({ ok: false, why: "dp-2 was still going out after 4 hours; this rollback did not run" });
   });
 
   test("the first step fixes the sha and names the run; the next reads that sha back", async () => {

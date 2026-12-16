@@ -40,11 +40,22 @@ describe("rolling back a target a machine runs (DP19)", () => {
     expect(t.deploy_pauses[0]).toMatchObject({ repository: REPO, rollback: r.deploy });
   });
 
-  test("queues behind a deploy still going out instead of being refused", async () => {
+  test("queues behind a deploy already sending: the deploy goes on, and the rollback's Send waits for it", async () => {
     const { t, ctx } = await liveAtTwo();
-    t.deploys.push({ _id: "dp_open", short_id: "dp-99", workspace: WS, team_id: TEAM, target: "production", repository: REPO, status: "running", sha: sha(3), action: "deploy", created_at: NOW, updated_at: NOW, carries: [], event_ids: [] });
+    t.deploys.push({ _id: "dp_open", short_id: "dp-99", workspace: WS, team_id: TEAM, target: "production", repository: REPO, status: "running", sha: sha(3), action: "deploy", sent_at: NOW, created_at: NOW, updated_at: NOW, carries: [], event_ids: [] });
     const r = await (rollback as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, reason: "drill" });
-    expect(t.deploys.find((d: any) => d.short_id === r.deploy)).toMatchObject({ status: "requested", action: "rollback", sha: sha(1) });
+    expect(t.deploys.find((d: any) => d.short_id === r.deploy)).toMatchObject({ status: "requested", action: "rollback", sha: sha(1), waits_for: "dp-99" });
+    expect(t.deploys.find((d: any) => d.short_id === "dp-99").status).toBe("running");
+    expect(r.cancelled).toEqual([]);
+  });
+
+  test("cancels a deploy that has not begun sending, so it never goes out after the rollback", async () => {
+    const { t, ctx } = await liveAtTwo();
+    t.deploys.push({ _id: "dp_open", short_id: "dp-99", workspace: WS, team_id: TEAM, target: "production", repository: REPO, status: "requested", sha: sha(3), action: "deploy", created_at: NOW, updated_at: NOW, carries: [], event_ids: [] });
+    const r = await (rollback as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, reason: "drill" });
+    expect(r.cancelled).toEqual(["dp-99"]);
+    expect(t.deploys.find((d: any) => d.short_id === "dp-99")).toMatchObject({ status: "cancelled", cancel: { why: "rolled back: drill" } });
+    expect(t.deploys.find((d: any) => d.short_id === r.deploy).status).toBe("requested");
   });
 
   test("a target with neither a workflow nor a rollback command still cannot be rolled back", async () => {
