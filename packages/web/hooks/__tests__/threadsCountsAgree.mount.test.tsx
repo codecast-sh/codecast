@@ -1,7 +1,7 @@
 // The Threads numbers agree by construction: the sidebar badge
-// (useThreadUnread), the page head (unreadByChip(...).all) and the new section
-// (the visit's fresh cards) all read the one list useThreadsCards builds from
-// the store, so a read thread drops out of all three at once.
+// (useThreadUnread), the page head (unreadByChip(...).all) and the unread list
+// (the visit's cards) all read the one list useThreadsCards builds from the
+// store, so a read thread drops out of all three at once.
 // Run: bun test hooks/__tests__/threadsCountsAgree.mount.test.tsx
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
@@ -54,8 +54,8 @@ beforeEach(() => {
     threadInbox: {
       // Waits on the viewer.
       [threadRowId("comment", "c1:global")]: row("comment", "c1:global", { unread: 2, for_you: true, last_activity_at: 400 }),
-      // Unread activity that does not name the viewer: it sits in the new
-      // section, so it counts too.
+      // Unread activity that does not name the viewer: it is on the unread
+      // list, so it counts too.
       [threadRowId("task", "t1")]: row("task", "t1", { unread: 1, for_you: false, last_activity_at: 300 }),
       [threadRowId("code", "repo:abc:f.ts:3")]: row("code", "repo:abc:f.ts:3", { unread: 1, last_activity_at: 200 }),
       // Read.
@@ -76,20 +76,20 @@ function Probe() {
 
 /** What the page shows for the default view on a first visit. */
 function page(cards: ThreadCardModel[]) {
-  const arranged = arrangeVisit(newVisit(), sortCards(cardsForChip(cards, "all", false)));
-  return { head: unreadByChip(cards).all, fresh: arranged.fresh.length };
+  const listed = arrangeVisit(newVisit(), sortCards(cardsForChip(cards, "all", false)));
+  return { head: unreadByChip(cards).all, listed: listed.length };
 }
 
-test("the badge, the page head and the new section are one number, and a read moves all three", async () => {
+test("the badge, the page head and the unread list are one number, and a read moves all three", async () => {
   const root = createRoot(document.getElementById("root")!);
   await act(async () => root.render(React.createElement(Probe)));
 
   expect(seen.badge).toBe(3);
-  expect(page(seen.cards)).toEqual({ head: 3, fresh: 3 });
+  expect(page(seen.cards)).toEqual({ head: 3, listed: 3 });
 
   await act(async () => useInboxStore.getState().markThreadRead("task", "t1"));
   expect(seen.badge).toBe(2);
-  expect(page(seen.cards)).toEqual({ head: 2, fresh: 2 });
+  expect(page(seen.cards)).toEqual({ head: 2, listed: 2 });
 
   await act(async () => root.unmount());
 });
