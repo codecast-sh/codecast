@@ -141,19 +141,53 @@ export function readLogEnd(file: string, maxBytes = LOG_SCAN_BYTES): string {
   }
 }
 
-/**
- * Connected rows of /proc/net/tcp or tcp6, as their local ports: ESTABLISHED
- * (01), and SYN_RECV (03), where Linux keeps a connection Bun's server has
- * not accepted yet: it sets TCP_DEFER_ACCEPT, so a client that has sent
- * nothing stays there, and it is still a client.
- */
-export function parseProcNetClients(text: string): number[] {
-  const out: number[] = [];
+/** One row of /proc/net/tcp or tcp6: its local address (hex, as written), local port, state and socket inode. */
+export type ProcNetRow = { addr: string; port: number; state: string; inode: string };
+
+export function parseProcNetRows(text: string): ProcNetRow[] {
+  const out: ProcNetRow[] = [];
   for (const line of text.split("\n").slice(1)) {
     const cols = line.trim().split(/\s+/);
-    if (cols[3] === "01" || cols[3] === "03") out.push(parseInt(cols[1].split(":")[1], 16));
+    if (cols.length < 10) continue;
+    const [addr, port] = cols[1].split(":");
+    out.push({ addr, port: parseInt(port, 16), state: cols[3], inode: cols[9] });
   }
   return out;
+}
+
+/**
+ * How many clients the listening sockets `owned` (by inode) hold in one of
+ * /proc/net/tcp or tcp6. A client is ESTABLISHED (01), or SYN_RECV (03), where
+ * Linux keeps a connection Bun's server has not accepted yet: it sets
+ * TCP_DEFER_ACCEPT, so a client that has sent nothing stays there, and it is
+ * still a client. Such a row has no inode yet, so a connection is matched to a
+ * listener by its local address and port, within the listener's own file:
+ * another process may listen on the same port in the other family or on
+ * another address (a server on [::1]:P beside ours on 0.0.0.0:P), and its
+ * clients are not ours.
+ */
+export function procNetClients(rows: ProcNetRow[], owned: Set<string>): number {
+  const listeners = rows.filter((r) => r.state === "0A" && owned.has(r.inode));
+  const wildcard = (addr: string) => /^0+$/.test(addr);
+  return rows.filter((r) => (r.state === "01" || r.state === "03")
+    && listeners.some((l) => l.port === r.port && (wildcard(l.addr) || l.addr === r.addr))).length;
+}
+
+/** The socket inodes the given processes hold open; null when none can be read. */
+function socketInodes(pids: number[]): Set<string> | null {
+  const out = new Set<string>();
+  let read = false;
+  for (const pid of pids) {
+    let fds: string[];
+    try { fds = fs.readdirSync(`/proc/${pid}/fd`); read = true; } catch { continue; }
+    for (const fd of fds) {
+      try {
+        const inode = /^socket:\[(\d+)\]$/.exec(fs.readlinkSync(`/proc/${pid}/fd/${fd}`))?.[1];
+        if (inode) out.add(inode);
+      } catch { /* closed meanwhile */ }
+    }
+  }
+  return read ? out : null;
 }
 
 /** lsof -F p/g/n/T output as one row per TCP socket. */
@@ -182,11 +216,12 @@ export function clientCount(pgid: number, pids?: number[]): number | null {
   if (process.platform === "linux") {
     const listening = tcpListeners({ pgid })?.filter((l) => mine(l.pid));
     if (!listening) return null;
-    const ports = new Set(listening.map((l) => l.port));
-    if (ports.size === 0) return 0;
+    if (listening.length === 0) return 0;
+    const owned = socketInodes([...new Set(listening.map((l) => l.pid))]);
+    if (!owned) return null;
     try {
-      const connected = [...parseProcNetClients(fs.readFileSync("/proc/net/tcp", "utf-8")), ...parseProcNetClients(fs.readFileSync("/proc/net/tcp6", "utf-8"))];
-      return connected.filter((p) => ports.has(p)).length;
+      return procNetClients(parseProcNetRows(fs.readFileSync("/proc/net/tcp", "utf-8")), owned)
+        + procNetClients(parseProcNetRows(fs.readFileSync("/proc/net/tcp6", "utf-8")), owned);
     } catch {
       return null;
     }
