@@ -2932,7 +2932,7 @@ async function deleteConversationsForPathInternal(
   const MSG_BATCH = 100;
   const msgs = await ctx.db
     .query("messages")
-    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id))
+    .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id))
     .take(MSG_BATCH);
 
   for (const msg of msgs) {

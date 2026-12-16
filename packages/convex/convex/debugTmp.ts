@@ -32,7 +32,7 @@ export const inspectConversation = internalQuery({
 
     const recentMessages = await ctx.db
       .query("messages")
-      .withIndex("by_conversation_id", (q) => q.eq("conversation_id", conversation._id))
+      .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conversation._id))
       .order("desc")
       .take(5);
 

@@ -14,6 +14,7 @@ import { formatToolName, isEditTool, isWriteTool, toolPathFromInput, toolSummary
 import { CHEAP_MODEL, type SurfaceRequest } from "./anthropic";
 import { citationSpans, spanLines } from "./sessionAskCitations";
 import { clipText, wellFormedString } from "./wellFormed";
+import { comparePosition, type ScanCursor, type ScanPosition } from "./conversationRead";
 import { isCompactionMessage, isNavigableUserMessage, stripContextTags, type FilterableMessage } from "../userMessagesFilter";
 
 export type AskLineKind = "human" | "agent" | "result" | "compaction" | "context";
@@ -185,20 +186,21 @@ export function toAskLine(m: AskMessage, line: number, terms: string[]): AskLine
 /** Longest question accepted; it is embedded in three prompts. */
 export const ASK_MAX_QUESTION_CHARS = 2000;
 
-/** Where a scan step resumes: rows at `creation_time`, of which `skip` were read. */
-export type AskCursor = { creation_time: number; skip: number };
+/** Where a scan step resumes (streamMessageRows' cursor). */
+export type AskCursor = ScanCursor;
 
-export type AskScanLine = AskLine & { id: string; creation_time: number };
+/** A line with its scan position. */
+export type AskScanLine = AskLine & ScanPosition & { id: string };
 
 /**
  * One bounded step of a scan. Newest first ("desc") or oldest first ("asc");
- * an oldest-first step given `stop_after` reads no row created after it and
+ * an oldest-first step given `stop_after` reads no row past that position and
  * says `reached` when it got there.
  */
 export type AskScanStepFn = (step: {
   order: "asc" | "desc";
   after?: AskCursor;
-  stop_after?: number;
+  stop_after?: ScanPosition;
 }) => Promise<{ lines: AskScanLine[]; cursor?: AskCursor; reached?: boolean }>;
 
 export interface AskRead {
@@ -261,12 +263,12 @@ export async function readSession(
     cursor = page.cursor;
     tailDone = !page.cursor;
   }
-  const number = (ls: AskScanLine[]) => ls.map(({ creation_time: _t, ...l }, i) => ({ ...l, line: i + 1 }));
+  const number = (ls: AskScanLine[]) => ls.map(({ creation_time: _c, timestamp: _t, ...l }, i) => ({ ...l, line: i + 1 }));
   if (tailDone) return { lines: number(tail.reverse()), complete: true, headLines: 0, tailLines: 0 };
 
-  // The tail's cursor is its oldest row; rows at that instant it already read are skipped by id.
-  const boundary = cursor!.creation_time;
-  const tailIdsAtBoundary = new Set(tail.filter((l) => l.creation_time === boundary).map((l) => l.id));
+  // The tail's cursor is its oldest row; rows at that position it already read are skipped by id.
+  const boundary: ScanPosition = { timestamp: cursor!.timestamp!, creation_time: cursor!.creation_time };
+  const tailIdsAtBoundary = new Set(tail.filter((l) => comparePosition(l, boundary) === 0).map((l) => l.id));
   const head: AskScanLine[] = [];
   let after: AskCursor | undefined;
   let met = false;
@@ -291,7 +293,7 @@ export async function readSession(
  * the lines the action would have read.
  */
 export function readRows(rows: Array<AskMessage & { _id: string }>, terms: string[]): Promise<AskRead> {
-  const newestFirst = rows.map((m) => ({ id: m._id, creation_time: m.timestamp, ...toAskLine(m, 0, terms) })).reverse();
+  const newestFirst = rows.map((m, i) => ({ id: m._id, timestamp: m.timestamp, creation_time: i, ...toAskLine(m, 0, terms) })).reverse();
   return readSession(async () => ({ lines: newestFirst }), { maxSteps: 1, maxMs: Infinity });
 }
 
