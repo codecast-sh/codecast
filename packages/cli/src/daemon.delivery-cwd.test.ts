@@ -121,7 +121,7 @@ describe("delivery cwd invariants", () => {
     expect(placeIdx).toBeGreaterThan(-1);
     expect(body.indexOf("refuseResumeNoLocalCheckout(")).toBeGreaterThan(placeIdx);
     // The placement decision precedes the spawn.
-    expect(placeIdx).toBeLessThan(body.indexOf("new-session"));
+    expect(placeIdx).toBeLessThan(body.indexOf("launchBlankAgentPane("));
   });
 
   test("regenerationCwd is the resume resolver, not an existence check", () => {
