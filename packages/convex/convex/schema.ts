@@ -8963,6 +8963,11 @@ export default defineSchema({
     // transcripts.start hands the scribe seat to the first client that asks
     // and clears this. getLive reports no scribe while it is set.
     scribe_open: v.optional(v.boolean()),
+    // The scribe's last beat (transcripts.scribeBeat), stamped too whenever
+    // start hands out the seat. Past SCRIBE_LEASE_MS the scribe is an orphan
+    // even while its user is seated. Absent on records from before the lease:
+    // those fall back to the seat alone.
+    scribe_beat_at: v.optional(v.number()),
     // "cl-N" from counters.nextShortId: the handle a call is quoted by in
     // prose (`cl-42`, `cl-42:15-25` for turns 15 to 25), like ct-/pl-.
     // Optional only for rows older than the backfill.
