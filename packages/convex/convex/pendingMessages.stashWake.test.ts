@@ -38,6 +38,13 @@ describe("stash wake rules at enqueue", () => {
     expect(conv.has_pending_messages).toBe(true);
   });
 
+  test("an account switch's continue leaves a hidden stash in place", async () => {
+    const { ctx, conv } = world({ inbox_stashed_at: 100, inbox_stash_hidden: true });
+    await enqueuePendingMessage(ctx as any, conv, "u1" as any, { content: "continue", client_id: "acct-switch-cmd1-conv1" });
+    expect(conv.inbox_stashed_at).toBe(100);
+    expect(conv.has_pending_messages).toBe(true);
+  });
+
   test("a human send clears a hidden stash", async () => {
     const { ctx, conv } = world({ inbox_stashed_at: 100, inbox_stash_hidden: true });
     await enqueuePendingMessage(ctx as any, conv, "u1" as any, { content: "hey" });
