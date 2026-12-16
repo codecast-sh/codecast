@@ -17229,9 +17229,11 @@ export function resolveTurnEndStatus(sessionId: string, transcript?: SessionFile
   // one, else the transcript's own last delivered input (restart-proof — see
   // transcriptTurnStartTs). declaredSettleVerdict still falls back to the
   // boot time when neither exists: needs-input stays the safe side.
+  const stamp = readThreadStateStamp(sessionId);
+  const pinAt = stamp?.status && DECLARED_VERDICT_STATUSES.has(stamp.status) ? stamp.at : null;
   const turnStart = turnStartedAt.get(sessionId)
-    ?? (tail !== null ? transcriptTurnStartTs(file!.path, tail, sessionId, readFileTailSync) ?? undefined : undefined);
-  const declared = declaredSettleVerdict(sessionId, Date.now(), turnStart) ?? compactionVerdict(sessionId);
+    ?? (tail !== null ? transcriptTurnStartTs(file!.path, tail, sessionId, pinAt, readFileTailSync, (p) => fs.statSync(p).size) ?? undefined : undefined);
+  const declared = declaredSettleVerdict(sessionId, Date.now(), turnStart, stamp) ?? compactionVerdict(sessionId);
   const openTasks = claude ? verifiedOpenTasks(file!.path, sessionId) : [];
   // Every settle publishes what it checked — an empty list included, so the
   // server's open_tasks never outlives the tasks. Picked up by the very next
@@ -26408,7 +26410,8 @@ export function clearHibernationPark(sessionId: string, conversationId?: string)
   const parking = hibernationInFlight.get(sessionId);
   if (parking) parking.cancel();
   const wasParked = hibernatedSessions.delete(sessionId);
-  const woke = wakeStatusAfterPark(lastSentAgentStatus.get(sessionId)); if (woke) lastSentAgentStatus.set(sessionId, woke);
+  const woke = wakeStatusAfterPark(lastSentAgentStatus.get(sessionId));
+  if (woke) lastSentAgentStatus.set(sessionId, woke);
   const convId = conversationId ?? readConversationCache()[sessionId];
   if (!wasParked && convId && hibernationStampCleared.get(sessionId) === convId) return;
   const pending = pendingHibernationStamps.get(sessionId);
