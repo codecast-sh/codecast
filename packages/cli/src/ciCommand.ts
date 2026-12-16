@@ -62,7 +62,7 @@ export function showLines(r: any): string[] {
     out.push("", `${q.run_kind === "landing" ? `landing run of ${q.landing}` : "main run"} on ${q.lane}: ${q.status}${q.conclusion ? ` (${q.conclusion})` : ""}${q.host ? ` on ${q.host}` : ""}, attempt ${q.attempts}`);
   }
   for (const run of r.runs.filter((x: any) => x.kind === "runner")) {
-    out.push("", `${run.name} (${run.run_kind ?? "main"} run on ${run.host ?? "?"}, run ${run.run_id ?? "?"}): ${run.status === "completed" ? run.conclusion : run.status}`);
+    out.push("", `${run.name} (${run.run_kind ?? "main"} run${run.main_verdict_at ? " main took as its own" : ""} on ${run.host ?? "?"}, run ${run.run_id ?? "?"}): ${run.status === "completed" ? run.conclusion : run.status}`);
     for (const j of run.jobs) {
       out.push(`  ${MARK[j.conclusion] ?? j.conclusion.padEnd(4)} ${j.name}${j.counts ? "" : " (does not count)"}  ${j.seconds}s${j.has_log ? "" : "  no log"}${j.note ? `  ${j.note}` : ""}`);
       for (const f of j.failing) out.push(`       ${f.file ?? "?"}${f.line ? `:${f.line}` : ""}  ${f.test ?? ""}${f.assertion ? `: ${f.assertion}` : ""}`);

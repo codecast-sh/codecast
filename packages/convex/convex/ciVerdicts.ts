@@ -152,7 +152,7 @@ export const show = query({
       })),
       runs: rows.sort((a, b) => a.started_at - b.started_at).map((r) => ({
         name: r.name, kind: r.kind, status: r.status, conclusion: r.conclusion ?? null, url: r.url ?? null, run_id: r.run_id ?? null,
-        host: r.host ?? null, run_kind: r.run_kind ?? null, path: r.path ?? null, started_at: r.started_at, updated_at: r.updated_at,
+        host: r.host ?? null, run_kind: r.run_kind ?? null, main_verdict_at: r.main_verdict_at ?? null, path: r.path ?? null, started_at: r.started_at, updated_at: r.updated_at,
         jobs: (r.jobs ?? []).map(({ log_storage_id, ...j }) => ({ ...j, has_log: !!log_storage_id })),
       })),
     };
