@@ -172,6 +172,20 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
       } catch (err) { fail(err); }
     });
 
+  ci.command("gate")
+    .description("Whether Land pushes onto main only a commit this repository's CI pool passed as a landing run; on or off switches it, with no commit, so a dead pool never blocks turning it off")
+    .argument("[state]", "on or off (default: print it)")
+    .option("--repo <owner/name>", "Repository (default: this checkout's origin)")
+    .option("--json", "Machine-readable output")
+    .action(async (state: string | undefined, opts) => {
+      try {
+        if (state !== undefined && state !== "on" && state !== "off") throw new Error(`"${state}" is not on or off.`);
+        const r = await apiPost(deps, "/cli/ci/gate", { repository: repositoryOf(opts.repo), ...(state ? { on: state === "on" } : {}) }, { exitOnError: false });
+        const since = r.at ? `, since ${new Date(r.at).toLocaleString()} (${r.by})` : "";
+        console.log(opts.json ? JSON.stringify(r, null, 2) : `${r.repository}: ${r.on ? `lands only on a green ${r.name ?? "CI"} landing run` : "lands without waiting on CI"}${since}`);
+      } catch (err) { fail(err); }
+    });
+
   ci.command("show")
     .description("A commit's CI: the runner's jobs and failing tests, and every other run on it")
     .argument("<sha>", "The commit (7 or more hex characters)")
