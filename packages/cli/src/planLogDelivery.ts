@@ -31,8 +31,9 @@ export function commitStamp(cwd: string): string | undefined {
 }
 
 /** The commands that never carry the log: the daemon's own, auth, the hooks, and
- *  the ones that end a turn, where a delivery would move the cursor and be lost. */
-const SKIP_COMMANDS = new Set(["start", "stop", "status", "daemon", "codecast", "_daemon", "_watchdog", "auth", "login", "update", "agent-context", "stable-context", "state", "handoff", "task handoff"]);
+ *  the ones that end a turn, where a delivery would move the cursor and be lost,
+ *  and the stand-in an agent's MCP config runs (mcp connect), which never prints a log. */
+const SKIP_COMMANDS = new Set(["start", "stop", "status", "daemon", "codecast", "_daemon", "_watchdog", "auth", "login", "update", "agent-context", "stable-context", "state", "handoff", "task handoff", "mcp connect"]);
 
 /** Under the backend's wait note (cliHttp.ts WAIT_NOTE_MS): a slow backend never holds up the command. */
 export const LOG_TIMEOUT_MS = 2_500;

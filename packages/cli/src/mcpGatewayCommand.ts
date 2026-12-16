@@ -7,6 +7,7 @@
 //   cast mcp describe <server> [tool]       The stored definition a person approved
 //   cast mcp call <server> <tool> [--arg k=v ...] [--args -]
 //   cast mcp calls <server> [--limit n]     The log of calls (admins)
+//   cast mcp connect <server>               A stdio MCP server an agent config names (mcpConnect.ts)
 //
 // Routes: /cli/mcp/call | describe | calls in http.ts (convex/mcpGateway.ts). The
 // session this runs in rides along (detectCurrentSessionId), so the backend
@@ -27,8 +28,12 @@ type Helpers = {
   where: (o: { team?: string; personal?: boolean }) => Promise<Where>;
   ok: <T extends object>(res: T | { error: string }) => T;
   options: ReadonlyArray<readonly [string, string]>;
+  /** Serves `mcp connect`; the command's own, loaded when it runs. A test hands its own. */
+  serve?: (server: string, scope: Scope, session: () => string | undefined) => Promise<void>;
 };
 type Scope = { team?: string; personal?: boolean };
+/** The deps this reads: the group's, whose `flow.callingSession` names the calling session only from exact evidence. */
+export type McpDeps = PublishDeps & { flow?: { callingSession: () => string | undefined } };
 
 /**
  * Text a server, a caller or a person's display name wrote, made safe to print:
@@ -74,7 +79,7 @@ export function formatDefinition(server: string, tool: McpToolDefinition): strin
   return `${fmt.highlight(plain(`${server}.${tool.name}`))}${tool.read_only_hint ? fmt.muted("  server says read only") : ""}\n${plain(tool.description ?? "", true)}\n\n${fmt.muted("Input schema")}\n${plain(schema, true)}`;
 }
 
-export function registerMcpGatewayCommands(mcp: Command, deps: PublishDeps, h: Helpers): void {
+export function registerMcpGatewayCommands(mcp: Command, deps: McpDeps, h: Helpers): void {
   const scoped = (cmd: Command) => {
     for (const opt of h.options) cmd.option(...opt);
     return cmd.option(...JSON_OPTION);
@@ -142,5 +147,19 @@ export function registerMcpGatewayCommands(mcp: Command, deps: PublishDeps, h: H
   ).action(async (server: string, o: Scope & { limit: string; json?: boolean }) => {
     const res = h.ok<{ server: string; calls: McpCallRow[] }>(await apiPost(deps, "/cli/mcp/calls", { name: server, limit: Number(o.limit) || 20, ...(await h.where(o)) }, { read: true }));
     emit(o.json, res, () => formatCalls(res.server, res.calls));
+  });
+
+  const connect = mcp
+    .command("connect")
+    .description("Serve a shared server's tools to an agent over stdio, for an agent config to run. Holds no key and no token: calls go through this machine's sign-in")
+    .argument("<server>", "Server name");
+  for (const opt of h.options) connect.option(...opt);
+  connect.action(async (server: string, o: Scope) => {
+    // The agent's config runs this, so stdout is the protocol: nothing else may print there.
+    // The workspace is resolved on the first request, on the stand-in's own deps (h.where prints and exits on a missing sign-in).
+    const serve = h.serve ?? (await import("./mcpConnectRun.js")).runMcpConnect;
+    // Exact evidence only (env, process tree), never detectCurrentSessionId's pick of the recently active session file:
+    // the backend takes any session of the caller's, so a guess would log, limit and scope a call under another of their sessions.
+    await serve(server, o, () => deps.flow?.callingSession() || undefined);
   });
 }

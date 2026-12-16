@@ -8,7 +8,7 @@
 //   cast mcp add <name> <url> [--header H] [--scheme S] [--team T | --personal]
 //   cast mcp key set <name> [--header H] [--scheme S]
 //   cast mcp enable <name> <tool...> | disable <name> <tool...|--all> | rm <name>
-//   cast mcp describe <name> [tool] | call <name> <tool> [--arg k=v] | calls <name>   (mcpGatewayCommand.ts)
+//   cast mcp describe <name> [tool] | call <name> <tool> [--arg k=v] | calls <name> | connect <name>   (mcpGatewayCommand.ts)
 //
 // Routes: /cli/mcp/* in http.ts (convex/mcpServers.ts). Any member reads; only
 // the workspace's admins write, which the backend decides. A tool starts off,
@@ -24,7 +24,7 @@ import { JSON_OPTION, ago, emit, fail } from "./externalDataCli.js";
 import { promptHiddenSecret } from "./hiddenSecret.js";
 import { lineDefaults } from "./lineScope.js";
 import { webBaseUrl } from "./config/readLocalConfig.js";
-import { registerMcpGatewayCommands } from "./mcpGatewayCommand.js";
+import { registerMcpGatewayCommands, type McpDeps } from "./mcpGatewayCommand.js";
 import { loadWorkspaceRoster, resolveWorkspaceForWrite, workspaceLabel } from "./resolveWorkspace.js";
 import { MCP_DEFAULT_AUTH_SCHEME, authHeaderProblem, authSchemeProblem, keyValueProblem, serverNameProblem, clipWellFormed, stripUnsafeText, type McpServerRow, type McpToolRow } from "@codecast/shared/contracts/mcpServers";
 
@@ -107,7 +107,7 @@ export function formatTools(server: McpServerRow, tools: McpToolRow[]): string {
   return `${lines.join("\n")}${out ? `\n${out}` : ""}\n${fmt.muted(`${server.tools_enabled} of ${tools.length} on. A person turns tools on, in the app: ${webBaseUrl()}${MCP_SETTINGS_PATH}`)}`;
 }
 
-export function registerMcpCommand(program: Command, deps: PublishDeps, io: McpIO = terminalIO): void {
+export function registerMcpCommand(program: Command, deps: McpDeps, io: McpIO = terminalIO): void {
   const mcp = program.command("mcp").description(commandGroup("mcp").description);
 
   mcp
