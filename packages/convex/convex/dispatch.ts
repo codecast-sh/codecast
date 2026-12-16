@@ -18,7 +18,7 @@ import { shareOutCore } from "./decisionShareOut";
 import type { AreaAssignment } from "@codecast/shared/contracts/decisionAreas";
 import { createStackWithCore, removeFromStackCore, reorderStackCore } from "./decisionStacks";
 import { performGoalControl, performSetGoal } from "./sessionGoals";
-import { askCore as askDecisionCore, commentCore, deleteCore as deleteDecisionCommentCore, editCore as editDecisionCommentCore, resolveCore as resolveDecisionThreadCore } from "./decisionThread";
+import { DECISION_THREAD_SIDE_EFFECTS } from "./decisionThread";
 import { sendLineChatCore } from "./lineChat";
 import { askCore as askSideQuestionCore } from "./sideAnswers";
 import { REEXPLAIN_SIDE_EFFECTS } from "./decisionReexplain";
@@ -726,18 +726,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // Who decides for which areas, from the map "Change areas" previewed; and Share out's previewed moves (decisionAreas.ts, decisionShareOut.ts).
   applyDecisionAreas: async (ctx, userId, [teamId, map]: [string, AreaAssignment[]]) => applyAreasCore(ctx, userId, teamId as Id<"teams">, map),
   shareOutDecisions: async (ctx, userId, [teamId, moves]: [string, Array<{ decision_id: string; to: string }>]) => shareOutCore(ctx, userId, teamId as Id<"teams">, moves),
-  // A decision's team thread (decisionThread.ts): comment, ask its session, edit or delete your own, resolve.
-  // A refusal is returned, not thrown: the outbox would redrive a throw forever.
-  askDecisionSession: async (ctx, userId, [decisionId, clientId]: [string, string]) => askDecisionCore(ctx, userId, { decision: decisionId, client_id: clientId }),
+  // A decision's team thread (decisionThread.ts) and each reader's re-explain (decisionReexplain.ts).
+  ...DECISION_THREAD_SIDE_EFFECTS,
   ...REEXPLAIN_SIDE_EFFECTS,
-  editDecisionComment: async (ctx, userId, [commentId, text]: [string, string]) => editDecisionCommentCore(ctx, userId, { comment_id: commentId, text }),
-  deleteDecisionComment: async (ctx, userId, [commentId]: [string]) => deleteDecisionCommentCore(ctx, userId, { comment_id: commentId }),
-  resolveDecisionThread: async (ctx, userId, [decisionId, resolved]: [string, boolean]) => resolveDecisionThreadCore(ctx, userId, { decision: decisionId, resolved }),
-  commentOnDecision: async (ctx, userId, [decisionId, text, clientId, parentId]: [string, string, string, string | undefined]) =>
-    commentCore(ctx, userId, { decision: decisionId, text, client_id: clientId, ...(parentId ? { parent_id: parentId } : {}) }),
-  // The name bundles from before the thread send under.
-  discussDecision: async (ctx, userId, [decisionId, text, clientId]: [string, string, string]) =>
-    commentCore(ctx, userId, { decision: decisionId, text, client_id: clientId }),
   // `/btw` in a conversation's composer (sideAnswers.ts): a pending row the cheap model answers, never sent to the agent.
   askSideQuestion: async (ctx, userId, [conversationId, question, clientId]: [string, string, string]) =>
     askSideQuestionCore(ctx as any, userId, { conversation_id: conversationId, question, client_id: clientId }),
