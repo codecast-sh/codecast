@@ -49,6 +49,15 @@ export const MEETING_BOT_DAY_MS = 24 * 60 * 60_000;
 export const countsTowardBotCap = (b: { status: string; created_at: number }, now: number): boolean =>
   b.status !== "failed" && b.created_at > now - MEETING_BOT_DAY_MS;
 
+/** How many of these bots count against the day's caps. */
+export const botsCountedToday = (rows: ReadonlyArray<{ status: string; created_at: number }>, now: number): number =>
+  rows.filter((b) => countsTowardBotCap(b, now)).length;
+
+/** How many of a person's newest bots the app holds (meetingBots.listMine's
+ *  most): the day's counted bots plus 80 that failed, so the app's count of
+ *  bots left agrees with the server unless more than 80 failed in a day. */
+export const MEETING_BOTS_FEED_LIMIT = 100;
+
 export const MEETING_PLATFORM_NAMES: Record<MeetingPlatform, string> = {
   zoom: "Zoom",
   google_meet: "Google Meet",

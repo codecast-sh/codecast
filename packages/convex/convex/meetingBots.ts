@@ -27,7 +27,7 @@ import {
   MEETING_BOTS_PER_USER_PER_DAY,
   MEETING_BOT_DAY_MS,
   MEETING_BOT_MAX_JOIN_AHEAD_MS,
-  countsTowardBotCap,
+  botsCountedToday,
 } from "@codecast/shared/contracts/meetingLinks";
 import { callsOffReason, recRoutingTeam } from "./callRooms";
 import { beginCallRecord, claimRollingSummary, endTranscript, writeSegments } from "./transcripts";
@@ -115,14 +115,14 @@ async function shareCallWith(ctx: any, transcriptId: Id<"transcripts">, users: I
 /** Why one more bot may not be sent today, or null. `mine` is the sender's
  *  bots from the last day, already read. */
 async function dayCapReason(ctx: any, teamId: Id<"teams">, mine: MeetingBot[], now: number): Promise<string | null> {
-  if (mine.filter((b) => countsTowardBotCap(b, now)).length >= MEETING_BOTS_PER_USER_PER_DAY) {
+  if (botsCountedToday(mine, now) >= MEETING_BOTS_PER_USER_PER_DAY) {
     return `You have sent ${MEETING_BOTS_PER_USER_PER_DAY} meeting bots in the last day, the most one person can.`;
   }
   const team: MeetingBot[] = await ctx.db
     .query("meeting_bots")
     .withIndex("by_team_created", (q: any) => q.eq("team_id", teamId).gte("created_at", now - MEETING_BOT_DAY_MS))
     .collect();
-  if (team.filter((b) => countsTowardBotCap(b, now)).length >= MEETING_BOTS_PER_TEAM_PER_DAY) {
+  if (botsCountedToday(team, now) >= MEETING_BOTS_PER_TEAM_PER_DAY) {
     return `Your team has sent ${MEETING_BOTS_PER_TEAM_PER_DAY} meeting bots in the last day, the most a team can.`;
   }
   return null;
