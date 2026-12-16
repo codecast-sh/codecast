@@ -10,7 +10,8 @@ import { recordDeployMarker } from "./deploys";
 import { cancelIfPaused, kickDispatch } from "./deployDispatch";
 import { ciConclusionRed, commitCiState, decidingCi, type CommitCiRun, type CommitCiState } from "@codecast/shared/contracts/deployTargets";
 
-export const teamKey = (teamId: Id<"teams">) => `team:${teamId}`;
+import { teamKey } from "./lib/repoTeam";
+export { teamKey };
 
 // ── CI on main, per commit ───────────────────────────────────────────────────
 
