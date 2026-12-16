@@ -167,7 +167,9 @@ for (const [key, value] of Object.entries({
   ResizeObserver: SizeObserver, IntersectionObserver: NoopObserver, matchMedia: w.matchMedia,
   requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(performance.now()), 0),
   cancelAnimationFrame: (id: any) => clearTimeout(id),
-  requestIdleCallback: (cb: any) => setTimeout(() => cb({ didTimeout: false, timeRemaining: () => 50 }), 0),
+  // An idle callback runs once a frame has been laid out and painted: its
+  // reads find the page laid out (the transcript's size reconciler reads there).
+  requestIdleCallback: (cb: any) => setTimeout(() => { laidOut(); cb({ didTimeout: false, timeRemaining: () => 50 }); }, 0),
   cancelIdleCallback: (id: any) => clearTimeout(id),
   IS_REACT_ACT_ENVIRONMENT: true,
 })) Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });

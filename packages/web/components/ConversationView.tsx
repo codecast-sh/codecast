@@ -231,6 +231,7 @@ import { pickFeatureMoment, type MomentFeature } from "../lib/featureMoments";
 import { Button } from "./ui/button";
 import { attributeMeasurementsByKey } from "../lib/virtualList/attributeByKey";
 import { createScrollHold, type ScrollHold } from "../lib/virtualList/scrollHold";
+import { afterLayout } from "../lib/afterLayout";
 import { VLIST_LEGACY, VLIST_NO_MASK } from "../lib/virtualList/legacyFlags";
 import { useScrollSeek } from "../hooks/useScrollSeek";
 import { adjustScrollForResizeRule } from "../lib/virtualList/resizeAdjust";
@@ -2166,15 +2167,19 @@ const ConversationViewInner = (
     // Each second's pass waits for an idle moment after a frame, where the
     // page is already laid out: its reads (every row's height) then cost
     // nothing, where a timer landing after a DOM change paid a full layout.
+    // Where there is no idle callback (Safari), it waits for the next layout
+    // instead (lib/afterLayout).
     let idle: number | null = null;
+    let live = true;
     const ric = typeof requestIdleCallback === "function" ? requestIdleCallback : null;
     const id = setInterval(() => {
-      if (!ric) return tick();
+      if (!ric) return afterLayout(() => { if (live) tick(); });
       if (idle === null) idle = ric(() => { idle = null; tick(); }, { timeout: 1000 });
     }, 1000);
     const onVisible = () => { if (document.visibilityState === "visible") tick(); };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
+      live = false;
       clearInterval(id);
       if (idle !== null) cancelIdleCallback(idle);
       document.removeEventListener("visibilitychange", onVisible);
@@ -2678,12 +2683,15 @@ const ConversationViewInner = (
     };
     // Once per frame, never synchronously in the commit that changed an input:
     // these inputs move on every streamed message, and each check reads the
-    // boxes of every rendered row.
-    let frame = 0;
-    const schedule = () => { if (!ticking) { ticking = true; frame = requestAnimationFrame(check); } };
+    // boxes of every rendered row. It reads them once the frame is laid out
+    // (lib/afterLayout): from requestAnimationFrame, which runs before layout,
+    // the first check after a conversation switch laid the new transcript out
+    // inside script (ct-112330).
+    let live = true;
+    const schedule = () => { if (!ticking) { ticking = true; afterLayout(() => { if (live) check(); }); } };
     schedule();
     el.addEventListener('scroll', schedule, { passive: true });
-    return () => { el.removeEventListener('scroll', schedule); cancelAnimationFrame(frame); };
+    return () => { live = false; el.removeEventListener('scroll', schedule); };
   }, [stickyUserMsgIndices, navigatorTimelineIndices, timelineMessageIds, virtualizer, timeline, fallbackStickyContent, serverUserMessages, stickyEligibleServerIds, loadedMessageIds, headerHeight, stickyDisabled]);
 
   const scrollToMessageById = useCallback((messageId: string) => {
@@ -3133,8 +3141,9 @@ const ConversationViewInner = (
         // Held for a while rather than trusted once: height settling has a long
         // tail (late images, fonts), and the hold re-aims on each size change
         // until the reader takes the view.
+        // The hold aims once the page is laid out; the scroll event it sends
+        // brings lastScrollTopRef along (handleScroll).
         scrollToEdgeRef.current('bottom', { bailOnUserScroll: true, holdMs: 8000 });
-        lastScrollTopRef.current = sc.scrollTop;
         setTimeout(() => {
           paginationCooldownRef.current = 0;
           sc.dispatchEvent(new Event('scroll'));
