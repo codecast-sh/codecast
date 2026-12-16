@@ -60,6 +60,7 @@ import {
   shortSha,
 } from "./lib/gitRefs";
 import { committedSessionIds } from "./lib/prSessions";
+import { withPrParts } from "./lib/prParts";
 import { noticeCaptainRevertMerged, postApprovalFromAction, repostOnJudgesPush, scheduleApprovalPost } from "./lib/changeApprovalRows";
 import { anchorFromDiffHunk } from "@codecast/shared/comments";
 import { autoMergeFrom, mapReviewState, prMetadataFrom } from "./githubPrPayload";
@@ -179,7 +180,8 @@ async function prsForSha(
     const pr = await prByNumber(ctx, repository, ref.number);
     if (pr) found.push(pr);
   }
-  if (found.length) return found;
+  const withChecks = (prs: Doc<"pull_requests">[]) => Promise.all(prs.map((pr) => withPrParts(ctx, pr, ["checks"])));
+  if (found.length) return await withChecks(found);
   if (!headSha) return [];
 
   // By head, not by scanning the repository's open PRs: CI on a base branch
@@ -188,7 +190,7 @@ async function prsForSha(
     .query("pull_requests")
     .withIndex("by_repository_head", (q: any) => q.eq("repository", repository).eq("head_sha", headSha))
     .collect();
-  return atHead.filter((pr) => pr.state === "open");
+  return await withChecks(atHead.filter((pr) => pr.state === "open"));
 }
 
 /**
@@ -1939,7 +1941,6 @@ export const matchPRToConversation = internalMutation({
       head_ref: args.head_ref,
       base_ref: args.base_ref,
       head_sha: args.head_sha,
-      base_sha: args.base_sha,
       draft: args.draft,
       requested_reviewers: args.requested_reviewers,
       labels: args.labels,
@@ -1968,7 +1969,7 @@ export const matchPRToConversation = internalMutation({
       });
     }
 
-    const result = await patchPullRequest(ctx, prId, {});
+    const result = await patchPullRequest(ctx, prId, { base_sha: args.base_sha });
     const pr = result!.pr;
 
     if (pr.shepherd_conversation_id && pr.shepherd_enabled) {

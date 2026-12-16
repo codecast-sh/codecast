@@ -9,6 +9,7 @@ import type { Doc } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
 import { canAccessPullRequest, workspaceGrantsAccess } from "./lib/access";
 import { normalizeRepository } from "./lib/gitRefs";
+import { withPrParts } from "./lib/prParts";
 import { commitBySha, targetDeploys } from "./deployTargetsState";
 import { accessibleCommits } from "./commits";
 import { commitTouchesTarget } from "@codecast/shared/contracts/deployTargets";
@@ -108,7 +109,8 @@ export const get = query({
       if (!row || row.state !== "merged" || !(await canAccessPullRequest(ctx, userId, row))) return null;
       const sha = row.merge_commit_sha ?? null;
       const commit = sha ? await commitBySha(ctx, repository, sha) : null;
-      const files = row.files?.length ? row.files.map((f) => f.filename) : commit?.files?.map((f) => f.filename) ?? null;
+      const { files: prFiles } = await withPrParts(ctx, row, ["files"]);
+      const files = prFiles?.length ? prFiles.map((f) => f.filename) : commit?.files?.map((f) => f.filename) ?? null;
       const reach = await reachOf(ctx, (w) => workspaceGrantsAccess(ctx, userId, w), repository, { sha, main_at: commit?.main_at ?? null, merged_at: row.merged_at ?? null }, files);
       return reach ? { ...reach, _id: ref, ref } : null;
     }

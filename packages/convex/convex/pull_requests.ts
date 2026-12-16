@@ -6,6 +6,8 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { requireUser } from "./lib/auth";
 import { commitRecordedBy, isConversationLinkable, normalizeRepository } from "./lib/gitRefs";
 import { patchPullRequest } from "./prShepherd";
+import { moveRowPartFields, PR_LIST_PARTS, rowPartFields, withPrParts, writePrParts } from "./lib/prParts";
+import { prCommitValidator, prFileValidator } from "./lib/prPartValidators";
 import { linkPullRequestSessions, pullRequestsLinkedToConversation, syncPullRequestSessions, SESSION_CARD_MAX_SESSIONS, SESSION_CARD_PR_FIELDS } from "./lib/prSessions";
 import {
   canAccessConversation,
@@ -197,8 +199,9 @@ export const syncPRFromGitHub = internalMutation({
       return { pr_id: existing._id, created: false };
     }
 
+    const { base_sha, ...rowFields } = fields;
     const prId = await ctx.db.insert("pull_requests", {
-      ...fields,
+      ...rowFields,
       team_id: args.team_id,
       github_pr_id: args.github_pr_id,
       repository: normalizeRepository(args.repository),
@@ -207,6 +210,7 @@ export const syncPRFromGitHub = internalMutation({
       pr_comment_posted: false,
       created_at: args.created_at,
     });
+    await writePrParts(ctx, prId, { base_sha });
     return { pr_id: prId, created: true };
   },
 });
@@ -276,7 +280,7 @@ export const listPRsForTeam = query({
       prs = prs.slice(0, args.limit);
     }
 
-    return prs;
+    return await Promise.all(prs.map((pr) => withPrParts(ctx, pr, PR_LIST_PARTS)));
   },
 });
 
@@ -296,7 +300,7 @@ export const getPRByNumber = query({
   handler: async (ctx, args) => {
     const userId = await requireUser(ctx);
     const pr = await pullRequestByNumber(ctx, args.repository, args.number);
-    return pr && (await canAccessPullRequest(ctx, userId, pr)) ? pr : undefined;
+    return pr && (await canAccessPullRequest(ctx, userId, pr)) ? await withPrParts(ctx, pr) : undefined;
   },
 });
 
@@ -322,7 +326,7 @@ export const webGet = query({
         ? await pullRequestByNumber(ctx, args.repository, args.number)
         : null;
     if (!pr || !(await canAccessPullRequest(ctx, userId, pr))) return null;
-    return pr;
+    return await withPrParts(ctx, pr);
   },
 });
 
@@ -338,27 +342,21 @@ export const getPRById = query({
       .query("team_memberships")
       .withIndex("by_user_team", (q) => q.eq("user_id", userId).eq("team_id", pr.team_id))
       .first();
-    return membership ? pr : null;
+    return membership ? await withPrParts(ctx, pr, PR_LIST_PARTS) : null;
   },
 });
 
 export const updatePRCommits = internalMutation({
   args: {
     pr_id: v.id("pull_requests"),
-    commits: v.array(v.object({
-      sha: v.string(),
-      message: v.string(),
-      author_login: v.optional(v.string()),
-      author_name: v.optional(v.string()),
-      author_avatar_url: v.optional(v.string()),
-      committed_at: v.optional(v.number()),
-      url: v.optional(v.string()),
-    })),
+    commits: v.array(prCommitValidator),
   },
   handler: async (ctx, args) => {
     const pr = await ctx.db.get(args.pr_id);
     if (!pr) return;
-    await ctx.db.patch(args.pr_id, { commits: args.commits, commits_count: args.commits.length });
+    const strip = await moveRowPartFields(ctx, pr, { commits: args.commits });
+    const count = pr.commits_count !== args.commits.length ? { commits_count: args.commits.length } : {};
+    if (Object.keys(strip).length || Object.keys(count).length) await ctx.db.patch(args.pr_id, { ...strip, ...count });
     await linkCommittingSessions(ctx, args.pr_id, args.commits.map((c) => c.sha));
   },
 });
@@ -388,14 +386,7 @@ export function fitFilePatches<F extends { patch?: string }>(files: F[], rest: R
 export const updatePRFiles = internalMutation({
   args: {
     pr_id: v.id("pull_requests"),
-    files: v.array(v.object({
-      filename: v.string(),
-      status: v.string(),
-      additions: v.number(),
-      deletions: v.number(),
-      changes: v.number(),
-      patch: v.optional(v.string()),
-    })),
+    files: v.array(prFileValidator),
     additions: v.number(),
     deletions: v.number(),
     changed_files: v.number(),
@@ -491,6 +482,42 @@ export const backfillPullRequestSessions = internalMutation({
   },
 });
 
+/**
+ * Moves every row's behind_by, base_sha, checks, files and commits into
+ * pull_request_parts and strips them from the row (lib/prParts.ts), a page at
+ * a time. Paced: a moved row costs about twice its size in writes (the parts
+ * plus the slimmer row), and these rows reach 185 KB, so the defaults keep the
+ * run near 0.4 MB/s against a 4 MiB/s write limit. Idempotent; a row already
+ * moved is only read. A dry run (the default) counts one page.
+ *   packages/convex/run.sh pull_requests:movePartsOffRows '{"dryRun": false}'
+ */
+export const movePartsOffRows = internalMutation({
+  args: {
+    cursor: v.optional(v.union(v.string(), v.null())),
+    pageSize: v.optional(v.number()),
+    delayMs: v.optional(v.number()),
+    dryRun: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args): Promise<{ scanned: number; moved: number; done: boolean }> => {
+    const pageSize = args.pageSize ?? 4;
+    const dryRun = args.dryRun ?? true;
+    const page = await ctx.db.query("pull_requests").paginate({ cursor: args.cursor ?? null, numItems: pageSize });
+    let moved = 0;
+    for (const row of page.page) {
+      if (!Object.keys(rowPartFields(row)).length) continue;
+      moved++;
+      if (dryRun) continue;
+      await ctx.db.patch(row._id, await moveRowPartFields(ctx, row));
+    }
+    if (!page.isDone && !dryRun) {
+      await ctx.scheduler.runAfter(args.delayMs ?? 2000, internal.pull_requests.movePartsOffRows, {
+        cursor: page.continueCursor, pageSize, delayMs: args.delayMs, dryRun: false,
+      });
+    }
+    return { scanned: page.page.length, moved, done: page.isDone };
+  },
+});
+
 export const getPRsForConversation = query({
   args: {
     conversation_id: v.id("conversations"),
@@ -503,7 +530,7 @@ export const getPRsForConversation = query({
 
     const visible = [];
     for (const pr of await pullRequestsLinkedToConversation(ctx, args.conversation_id)) {
-      if (await canAccessPullRequest(ctx, userId, pr)) visible.push(pr);
+      if (await canAccessPullRequest(ctx, userId, pr)) visible.push(await withPrParts(ctx, pr, PR_LIST_PARTS));
     }
     return visible;
   },
@@ -649,6 +676,6 @@ export const getPRsForTimeline = query({
     const rows = [...prs.values()].sort((a, b) => b.updated_at - a.updated_at);
     // One repository's answer holds every open PR it read, past `limit` (its newest loop already stopped at `limit`):
     // the Deploys page lists each one, and drops a row it held as open that the answer lacks (it closed).
-    return repository ? rows : rows.slice(0, limit);
+    return await Promise.all((repository ? rows : rows.slice(0, limit)).map((pr) => withPrParts(ctx, pr, PR_LIST_PARTS)));
   },
 });

@@ -27,6 +27,7 @@ import { bindShepherd } from "./prShepherd";
 import { submitReviewWithNotes } from "./reviews";
 import { withoutOthersPending } from "./codeComments";
 import { foldShepherdState, normalizeRepository, prUrl, PASSING_CONCLUSIONS, type CheckEntry } from "./lib/gitRefs";
+import { withPrParts } from "./lib/prParts";
 import { parsePrRef, codecastPrUrl } from "@codecast/shared/contracts";
 import { pullRequestsLinkedToConversation } from "./lib/prSessions";
 import { canAccessConversation, canAccessTask } from "./lib/access";
@@ -237,7 +238,8 @@ const shepherdSessionFor = async (ctx: any, pr: PR) =>
  * The compact row `ls` and `watch` return. `session` is the already loaded
  * shepherd session, so `fullRow` does not read the same document twice.
  */
-async function compactRow(ctx: any, pr: PR, session?: any) {
+async function compactRow(ctx: any, row: PR, session?: any) {
+  const pr = await withPrParts(ctx, row, ["merge", "checks"]);
   const counts = countChecks(pr.checks);
   const shepherdSession = session !== undefined ? session : await shepherdSessionFor(ctx, pr);
   return {
@@ -267,7 +269,8 @@ async function compactRow(ctx: any, pr: PR, session?: any) {
 }
 
 /** Everything `show` prints, in one shape. */
-async function fullRow(ctx: any, pr: PR) {
+async function fullRow(ctx: any, row: PR) {
+  const pr = await withPrParts(ctx, row, ["merge", "checks"]);
   const shepherdSession = await shepherdSessionFor(ctx, pr);
   const compact = await compactRow(ctx, pr, shepherdSession);
   const trigger = pr.shepherd_task_id ? await ctx.db.get(pr.shepherd_task_id) : null;
