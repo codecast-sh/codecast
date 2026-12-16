@@ -2332,6 +2332,9 @@ export const update = mutation({
     let linkedConvId: Id<"conversations"> | undefined;
     let startedForRole: any | null = null;
     let releasedOwners: TaskOwnerRef[] = [];
+    // A start the workspace rule kept from binding the caller's session, so the
+    // CLI can say the task moved but has no session on it.
+    let unboundStart = false;
     if (args.review_verdict) {
       updates.review_verdict = {
         verdict: args.review_verdict,
@@ -2369,6 +2372,7 @@ export const update = mutation({
       // An explicit start (cast task start). A `changes` verdict also moves
       // to in_progress but must not bind the reviewer to the work it judges.
       const explicitStart = convMatchesWorkspace && nextStatus === "in_progress" && !args.review_verdict;
+      unboundStart = !convMatchesWorkspace && nextStatus === "in_progress" && !args.review_verdict;
       // A session that takes a task assigns it to the role it works for
       // (org-roles-run-work.md R5), so the board shows who owns the work. A
       // task that already names a person stays theirs: the session is
@@ -2527,6 +2531,7 @@ export const update = mutation({
       open_blockers: nextStatus === "in_progress" ? await openBlockersOf(ctx, task) : undefined,
       // A handoff recorded on a held task, which stayed at its station (L5).
       held: heldHandoff ? { decision: heldHandoff.short_id ?? String(heldHandoff._id), station: heldHandoff.station } : undefined,
+      unbound: unboundStart ? "workspace" as const : undefined,
     };
   },
 });

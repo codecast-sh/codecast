@@ -114,6 +114,16 @@ export function startedForRoleLine(result: { assigned_role?: { handle: string; n
   return role ? `Assigned to @${role.handle} (${role.name}), the role this session works for` : null;
 }
 
+// A start moves the task even when the workspace rule keeps it from binding
+// the caller's session (a session private to its owner on a team's task): the
+// board then shows the task in progress with no session on it, so the start
+// says so instead of reading as a claim.
+export function unboundStartLine(result: { unbound?: string | null } | null | undefined, shortId: string): string | null {
+  return result?.unbound === "workspace"
+    ? `${shortId} is in progress but not bound to this session: the session is private to its owner and ${shortId} belongs to a team, so the task shows no session on it`
+    : null;
+}
+
 // What `cast task start` prints after "Started": the role that took it, when
 // one did, and always what an assignee means (R7), because the start is the
 // moment a session reads the task's names and decides what it may do.
