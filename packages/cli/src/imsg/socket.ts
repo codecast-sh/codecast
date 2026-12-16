@@ -12,9 +12,13 @@
  * helper check). The probe is its own connection, made just before the real
  * one; a peer swapped in between is a same-user process racing the client,
  * which could equally read the write token.
+ *
+ * The check runs codesign and ps, which take up to a second, and the daemon's
+ * imsg watch calls it, so both run as async children: the daemon's loop never
+ * waits on them.
  */
 
-import { spawnSync } from "../proc.js";
+import { execFileAsync } from "../proc.js";
 import { connectMessages, ServiceUnavailable, type ServiceClient } from "@platform/imsg/service";
 import { codecastPath } from "../codecastDir.js";
 import { IMSG_REQUIREMENT } from "./pin.js";
@@ -26,23 +30,26 @@ export const messagesSocketPath = (): string => process.env.CODECAST_IMSG_SOCKET
 export const MESSAGES_SOCKET_ENV = "CODECAST_IMSG_SOCKET";
 
 /** Null when the process at `pid` may serve codecast's Messages, else why not. */
-export type PeerVerifier = (pid: number) => string | null;
+export type PeerVerifier = (pid: number) => Promise<string | null> | string | null;
 
 /** A peer that is not codecast's imsg: the message names what is there. */
 export class PeerRefused extends Error {}
 
 /** What runs as `pid`, for an error a person can act on. */
-function describePid(pid: number): string {
-  const r = spawnSync("/bin/ps", ["-o", "comm=", "-p", String(pid)], { encoding: "utf8", timeout: 5_000 });
-  const comm = r.status === 0 ? r.stdout.trim() : "";
+async function describePid(pid: number): Promise<string> {
+  const comm = await execFileAsync("/bin/ps", ["-o", "comm=", "-p", String(pid)], { encoding: "utf8", timeout: 5_000 })
+    .then((r) => String(r.stdout).trim())
+    .catch(() => "");
   return comm ? `${comm} (pid ${pid})` : `pid ${pid}`;
 }
 
 /** codesign's check of a running process against codecast's imsg requirement. */
-export function imsgPeerProblem(pid: number, requirement = IMSG_REQUIREMENT): string | null {
-  const r = spawnSync("/usr/bin/codesign", ["--verify", `-R=${requirement}`, String(pid)], { encoding: "utf8", timeout: 30_000 });
-  if (r.status === 0) return null;
-  return `${describePid(pid)} answers codecast's Messages socket but is not codecast's signed imsg`;
+export async function imsgPeerProblem(pid: number, requirement = IMSG_REQUIREMENT): Promise<string | null> {
+  const ok = await execFileAsync("/usr/bin/codesign", ["--verify", `-R=${requirement}`, String(pid)], { encoding: "utf8", timeout: 30_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (ok) return null;
+  return `${await describePid(pid)} answers codecast's Messages socket but is not codecast's signed imsg`;
 }
 
 type PeerLookup = { pid: number } | { absent: true } | { error: string };
@@ -104,7 +111,7 @@ export async function connectOurMessages(o: OurMessagesOptions = {}): Promise<Se
   const peer = (o.peerPid ?? socketPeerPid)(socketPath);
   if ("absent" in peer) throw new ServiceUnavailable(`No Messages service on ${socketPath}`);
   if ("error" in peer) throw new PeerRefused(`codecast will not use the Messages service on ${socketPath}: ${peer.error}`);
-  const problem = (o.verifyPeer ?? imsgPeerProblem)(peer.pid);
+  const problem = await (o.verifyPeer ?? imsgPeerProblem)(peer.pid);
   if (problem) throw new PeerRefused(`codecast will not use the Messages service on ${socketPath}: ${problem}`);
   return connectMessages(socketPath, { timeoutMs: o.timeoutMs, requestTimeoutMs: o.requestTimeoutMs, ...(o.writeToken ? { writeToken: o.writeToken } : {}) });
 }
