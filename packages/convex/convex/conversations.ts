@@ -8641,6 +8641,8 @@ export async function stampInboxViewerFields(
     row.author_email = author?.email ?? null;
   }
   row.owned_by_me = !!myOwnerRow;
+  // The profile is the runner's machine setup: only their row carries it (INBOX_OWNER_ROW_FIELDS), and a session with none keeps the row it always had.
+  if (conv.claude_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { claude_profile: conv.claude_profile, claude_profile_model: conv.claude_profile_model ?? null });
   // A team session (the team owns it): this viewer's own triage replaces the
   // row's stamps, and the row says so.
   row.team_session = !!myOwnerRow?.team_id;

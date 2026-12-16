@@ -4,7 +4,7 @@
 // linked session) draws this, at one of a few sizes, so a session reads the
 // same everywhere.
 import type { MouseEvent, ReactNode } from "react";
-import { AgentTypeIcon } from "../AgentTypeIcon";
+import { SessionAgentIcon } from "../SessionAgentIcon";
 import { WorkspaceTile } from "./WorkspaceTile";
 import { useIsModernStyle } from "../../hooks/useVisualStyle";
 import { SessionGlyph } from "./SessionGlyph";
@@ -21,7 +21,7 @@ const SIZES: Record<SessionTagSize, { face: number; icon: string; text: string; 
   lg: { face: 28, icon: "w-5 h-5", text: "text-sm", gap: "gap-2" },
 };
 
-type TagRow = IdentityRow & { agent_type?: string | null } & Record<string, unknown>;
+type TagRow = IdentityRow & { agent_type?: string | null; claude_profile?: string | null; claude_profile_model?: string | null; owner_device_id?: string | null; target_device_id?: string | null } & Record<string, unknown>;
 
 /** A session's one glyph with its agent brand: the face with the brand on its
  *  corner when the session is personified; else, in Modern, its workspace tile
@@ -41,12 +41,11 @@ export function SessionMark({ session, size = 16, iconClassName = "w-3.5 h-3.5",
   /** Opens the character picker: the face becomes a button with its hover card. */
   onPick?: (e: MouseEvent) => void;
 }) {
-  const agent = session.agent_type || "claude_code";
   const modern = useIsModernStyle();
-  const badge = showAgent ? <AgentTypeIcon agentType={agent} quiet={quiet} className="w-full h-full p-[1px]" /> : undefined;
+  const badge = showAgent ? <SessionAgentIcon row={session} quiet={quiet} className="w-full h-full p-[1px]" /> : undefined;
   const fallback = modern ? <WorkspaceTile row={session} size={size} showAgent={showAgent} quiet={quiet} className={className} /> : (
     <span className={`inline-flex ${className}`}>
-      <AgentTypeIcon agentType={agent} quiet={quiet} className={iconClassName} />
+      <SessionAgentIcon row={session} quiet={quiet} className={iconClassName} />
     </span>
   );
   if (onPick) return <IdentityFace row={session} size={size} className={className} badge={badge} onPick={onPick} fallback={fallback} />;

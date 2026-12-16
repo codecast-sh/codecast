@@ -85,6 +85,8 @@ export const conversationZhCN: Record<string, string> = {
   "{copied} / {total} messages": "已复制 {copied} / {total} 条消息",
   "{copied} messages copied so far": "已复制 {copied} 条消息",
   "Large forks copy in batches. Messages will appear automatically as they arrive.": "较大的分叉会分批复制，消息到达后会自动显示。",
+  // A Claude profile session names the profile it runs under: "via OpenCode Go".
+  "via {name}": "通过 {name}",
   "Link copied!": "链接已复制",
   "Failed to copy link": "复制链接失败",
 };

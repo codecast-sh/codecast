@@ -12,14 +12,18 @@ import {
   type DeviceClaudeProfileInventory,
 } from "./modelOptions";
 
-/** Icon keys a profile can wear. The first two are agent marks, the rest are
+/** Icon keys a profile can wear. The first three are brand marks, the rest are
  *  generic; each surface maps a key to its own glyph. */
-export const CLAUDE_PROFILE_ICONS = ["claude", "opencode", "plug", "cloud", "server", "globe", "zap", "star", "flame", "cpu"] as const;
+export const CLAUDE_PROFILE_ICONS = ["claude", "opencode", "kimi", "plug", "cloud", "server", "globe", "zap", "star", "flame", "cpu"] as const;
 export type ClaudeProfileIcon = (typeof CLAUDE_PROFILE_ICONS)[number];
 /** Spoken names for the icon radios. */
 export const CLAUDE_PROFILE_ICON_LABELS: Record<ClaudeProfileIcon, string> = {
-  claude: "Claude", opencode: "OpenCode", plug: "Plug", cloud: "Cloud", server: "Server", globe: "Globe", zap: "Lightning bolt", star: "Star", flame: "Flame", cpu: "Chip",
+  claude: "Claude", opencode: "OpenCode", kimi: "Kimi", plug: "Plug", cloud: "Cloud", server: "Server", globe: "Globe", zap: "Lightning bolt", star: "Star", flame: "Flame", cpu: "Chip",
 };
+/** The Kimi icon: a plain "K" monogram, filled, drawn in a 24 box. Original
+ *  artwork; web draws it as an svg path and the phone as an Svg path. */
+export const KIMI_MARK_PATH = "M5 4h3.2v6.6L15 4h4.2l-7.3 8 7.6 8h-4.3l-6.2-6.6V20H5z";
+
 /** The icon a profile wears until one is picked. */
 export const DEFAULT_CLAUDE_PROFILE_ICON: ClaudeProfileIcon = "plug";
 

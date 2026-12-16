@@ -21,7 +21,8 @@ import { ViewerFaces } from "../presence/ViewerFaces";
 import { deviceDisplayName } from "../DeviceBadge";
 import { Mark } from "../Mark";
 import { cleanUserMessage } from "../sessionMessage";
-import { AgentTypeIcon, formatAgentType } from "../AgentTypeIcon";
+import { formatAgentType } from "../AgentTypeIcon";
+import { SessionAgentIcon } from "../SessionAgentIcon";
 import { AnchorScopePill, HeadOfPeopleFace } from "../anchor/AnchorIdentity";
 import { IdentityFace, SessionIdentityLine } from "../identity";
 import { WorkspaceTile } from "../identity/WorkspaceTile";
@@ -95,6 +96,7 @@ export function ModernSessionCardView({
   coOwners = null,
   anchorIdentity,
   placeDevice,
+  claudeProfile,
   thumbSrc,
   ship = null,
   activity = null,
@@ -293,14 +295,14 @@ export function ModernSessionCardView({
       onPick={(e) => onPickCharacter?.(session, e)}
       side="bottom"
       align="start"
-      badge={chrome.showAgentIcon ? <AgentTypeIcon agentType={session.agent_type || "claude_code"} className="w-full h-full p-[1px]" /> : undefined}
+      badge={chrome.showAgentIcon ? <SessionAgentIcon row={session} profile={claudeProfile} className="w-full h-full p-[1px]" /> : undefined}
     />
   ) : session.is_anchor ? (
     <span className="flex items-center" title="The workspace's agent"><HeadOfPeopleFace size={16} /></span>
   ) : (
     // The session's mark: a tile in its workspace's colour with the agent
     // inside, so a long list of sessions sorts by eye (WorkspaceTile).
-    <WorkspaceTile row={session} size={20} showAgent={chrome.showAgentIcon} />
+    <WorkspaceTile row={session} size={20} showAgent={chrome.showAgentIcon} profile={claudeProfile} />
   );
 
   const pinnable = !isForeignSession && !isSetAside;

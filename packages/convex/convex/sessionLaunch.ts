@@ -266,7 +266,8 @@ export async function requireClaudeProfileRestart(
 ): Promise<void> {
   const device = conv.claude_profile || changesProfile ? await deviceRow(ctx, conv.user_id, deviceId) : null;
   // A profile kept on another machine than the one that launched the session asks that machine to launch with it: a move.
-  // A row no machine owns (never launched, or unparked) moves from nowhere, and its first start carries the profile anyway.
+  // A row no machine owns (never launched) moves from nowhere, and its first start carries the profile anyway.
+  // The reconfigure caller passes the owner the row had before its patch, which an unpark clears, so an unparked row still counts as owned.
   const moving = !!conv.owner_device_id && deviceId !== conv.owner_device_id;
   if (conv.claude_profile) requireClaudeProfileOn(conv, device, false);
   // An older daemon keeps what it heard at its first launch, so it cannot take a profile change to a session that already ran.

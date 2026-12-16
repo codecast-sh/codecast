@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { ANTIGRAVITY_MARK_PATH, MUSE_MARK_PATH } from "@codecast/shared/render/mobileSessionStyle";
 import { CodexIcon, GrokIcon } from "./BrandIcons";
 import { LogoMark } from "./Logo";
@@ -9,10 +10,11 @@ import { agentMarkId } from "../lib/marks/inbox";
  *  brand colour so the glyph takes the colour around it (currentColor): the
  *  session mark draws it in its workspace's ink. `labeled` when the agent's
  *  name sits beside it; `quiet` inside something whose hover already names
- *  it; `hint` adds what else the hover should say. The
+ *  it; `hint` adds what else the hover should say; `glyph` draws something
+ *  else in the agent's mark (SessionAgentIcon: a profile's icon). The
  *  caller's className sizes and places the mark's box; the glyph fills it. */
-export function AgentTypeIcon({ agentType, className = "w-3 h-3", mono = false, labeled, quiet, hint }: { agentType: string; className?: string; mono?: boolean; labeled?: boolean; quiet?: boolean; hint?: string }) {
-  const glyph = agentGlyph(agentType, mono);
+export function AgentTypeIcon({ agentType, className = "w-3 h-3", mono = false, labeled, quiet, hint, glyph: drawn }: { agentType: string; className?: string; mono?: boolean; labeled?: boolean; quiet?: boolean; hint?: string; glyph?: ReactNode }) {
+  const glyph = drawn ?? agentGlyph(agentType, mono);
   if (!glyph) return null;
   return <Mark id={agentMarkId(agentType, isHostedAgentType(agentType))} labeled={labeled} quiet={quiet} tinted={mono} hint={hint} className={className}>{glyph}</Mark>;
 }
