@@ -12,6 +12,7 @@ import {
   THREAD_KIND_SPECS,
   arrangeVisit,
   cardsForChip,
+  channelCards,
   chipFromSearch,
   dmCards,
   isDismissible,
@@ -20,7 +21,6 @@ import {
   serverCards,
   sortCards,
   unreadByChip,
-  forYouFirst,
   visibleChips,
   walkIndex,
   type ThreadCardModel,
@@ -42,15 +42,15 @@ import { ThreadsPageCtx, type ThreadsPageContextValue } from "./threadsContext";
 import "../chat/chat.css";
 import "./threads.css";
 
-// The Threads page body: every conversation the viewer takes part in (chat
-// threads, DMs, session comment threads, task comment streams, code and page
-// discussions, pending questions and, by toggle, inbox sessions) as one long
-// stable list, filtered by a single select chip. Every thread is open, its
-// body showing enough to read and answer in place, with nothing scrolling
-// inside it. Threads with something new come first; a marker follows; then
-// the threads already seen. The order holds for the visit: reading,
-// answering or finishing a thread leaves it where it is (lib/threadCards
-// arrangeVisit owns the rules). The keyboard walks it (j/k move, e is done,
+// The Threads page body, Slack's All Unread: everything the viewer has not
+// read (chat threads, DMs, new lines in unmuted channels, session comment
+// threads, task comment streams, code and page discussions and, by toggle,
+// inbox sessions) as one long stable list, filtered by a
+// single select chip. A read thread is not listed, whatever its age. Every
+// thread is open, its body showing enough to read and answer in place, with
+// nothing scrolling inside it. The order holds for the visit: reading,
+// answering or finishing a thread leaves it where it is until the next visit
+// (lib/threadCards arrangeVisit owns the rules). The keyboard walks it (j/k move, e is done,
 // r replies, o opens) and a thread on screen while the reader is here is read.
 //
 // The chips are the app's SegmentedToggle rather than GenericListView's tab
@@ -112,7 +112,8 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
     const tasks = st.tasks as Record<string, { short_id?: string }>;
     const pages = st.pageThreads as Record<string, { slug?: string }>;
     const server = serverCards(rows, (id) => railById.get(id)?.kind, (id) => tasks[id]?.short_id, (id) => pages[id]?.slug, viewerId);
-    return [...server, ...dmCards(chatOn ? rail : []), ...sessionCardList];
+    const rooms = chatOn ? rail : [];
+    return [...server, ...dmCards(rooms), ...channelCards(rooms), ...sessionCardList];
     // taskShortSig / pageSlugSig are the wakes for the id lookups.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, rail, chatOn, sessionCardList, taskShortSig, pageSlugSig, viewerId]);
@@ -136,10 +137,7 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
     visit = newVisit();
     visitsRef.current.set(visitKey, visit);
   }
-  const arranged = useMemo(() => arrangeVisit(visit!, chipped), [visit, chipped]);
-  const fresh = useMemo(() => forYouFirst(arranged.fresh), [arranged]);
-  const seen = arranged.seen;
-  const cards = useMemo(() => [...fresh, ...seen], [fresh, seen]);
+  const cards = useMemo(() => arrangeVisit(visit!, chipped), [visit, chipped]);
 
   // ── The cursor ────────────────────────────────────────────────────────────
   // The thread the keyboard is on. It lives in the store (ephemeral UI) so
@@ -309,21 +307,12 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
                   </p>
                 </div>
               )}
-              {fresh.length > 0 && (
-                <div className="th-list" role="list" aria-label="New">
-                  {fresh.map((card, i) => renderCard(card, i))}
-                </div>
-              )}
-              {cards.length > 0 && (
-                <div className="th-marker" role="separator">
-                  <span>You&apos;re up to date</span>
-                </div>
-              )}
-              {seen.length > 0 && (
-                <div className="th-list th-list-seen" role="list" aria-label="Seen">
-                  {seen.map((card, i) => renderCard(card, fresh.length + i))}
-                </div>
-              )}
+              <div className="th-list" role="list" aria-label="Unread">
+                {cards.map((card, i) => renderCard(card, i))}
+              </div>
+              <div className="th-marker" role="separator">
+                <span>You&apos;re up to date</span>
+              </div>
               {/* The feed pages the mixed list, so only All can promise older
                   items; a kind chip's list is whatever has paged in. */}
               {feed.hasMore && chip === "all" && (

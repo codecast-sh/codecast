@@ -67,7 +67,7 @@ const NOTIF_SECTIONS = [
  * (convex threadReads.ts taskCommentIsNews): a person's comment and an
  * @mention always do; the level decides the rest of an agent's. */
 const AGENT_COMMENT_LEVELS = [
-  { value: "needs_person", label: "When they need you", description: "Blockers, handoffs and verdicts, and comments that @mention you. Progress notes stay on the task." },
+  { value: "needs_person", label: "When they need you", description: "Blockers, handoffs and verdicts, and comments that @mention you. Progress notes and flow steps' reports stay on the task." },
   { value: "all", label: "Everything", description: "Every agent comment on a task you follow, progress notes included." },
   { value: "none", label: "Never", description: "Only people and @mentions reach you. The task page keeps the agent's record." },
 ];

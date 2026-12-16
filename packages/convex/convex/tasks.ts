@@ -62,7 +62,7 @@ import { taskCommentsWithSessionInfo, type CommentSessionCache } from "./lib/com
 import { bucketTs } from "./presenceState";
 import { canSendProductMessage, enqueuePendingMessage, tellRole } from "./pendingMessages";
 import { addConversationToWorkItem, linkConversationToEntityBestEffort, linkedEntityIdsForConversation } from "./conversationLinks";
-import { agentCommentLevelOf, dropThreadRead, taskCommentAuthorKind, taskCommentIsNews, taskThreadParticipants, touchThread, type TaskCommentAuthorKind } from "./threadReads";
+import { agentCommentLevelOf, dropThreadRead, postedByFlowStep, taskCommentAuthorKind, taskCommentIsNews, taskThreadParticipants, touchThread, type TaskCommentAuthorKind } from "./threadReads";
 import { extractMentionHandles } from "@codecast/shared/chat";
 import { resolveTeamForPath } from "./privacy";
 import { watchUntilFor } from "./lib/lineWatch";
@@ -2621,10 +2621,11 @@ export async function insertTaskComment(
     const participants = await taskThreadParticipants(ctx, task);
     for (const id of mentioned) if (!participants.some((p) => String(p) === String(id))) participants.push(id);
     const actor = actorId ? await ctx.db.get(actorId) : null;
+    const fromFlowStep = await postedByFlowStep(ctx, fields);
     for (const userId of participants) {
       const author: TaskCommentAuthorKind = taskCommentAuthorKind({ author_user_id: actorId }, actor, userId);
       const level = agentCommentLevelOf(await ctx.db.get(userId));
-      if (taskCommentIsNews(fields, author, level, mentionedSet.has(String(userId)))) news.push(userId);
+      if (taskCommentIsNews(fields, author, level, mentionedSet.has(String(userId)), fromFlowStep)) news.push(userId);
     }
     // Ephemeral bookkeeping stays out of the Threads inbox (TG9) unless the
     // comment calls on someone.

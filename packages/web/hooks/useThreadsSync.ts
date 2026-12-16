@@ -251,9 +251,16 @@ export function useThreadUnread(): number {
   // mark actions decrement it on the draft.
   const scalar = (s as any).threadUnread ?? 0;
   return useMemo(() => {
-    let dms = 0;
-    for (const c of rail) if (c.kind === "dm" && (c.unreadCount ?? 0) > 0 && !c.muted) dms++;
-    return scalar + dms;
+    // Rooms the page counts as waiting on the viewer: an unread DM, and a
+    // channel group with unread lines that name them (threadCards dmCards /
+    // channelCards). A mention inside a thread reply counts on the thread's
+    // own card, never on its room.
+    let rooms = 0;
+    for (const c of rail) {
+      if (c.muted || (c.unreadCount ?? 0) <= 0) continue;
+      if (c.kind === "dm" || (c.joined && (c.mentionCount ?? 0) > 0)) rooms++;
+    }
+    return scalar + rooms;
   }, [rail, scalar]);
 }
 

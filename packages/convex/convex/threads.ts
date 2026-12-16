@@ -43,6 +43,7 @@ import {
   taskCommentAuthorKind,
   taskCommentIsForYou,
   taskCommentIsNews,
+  postedByFlowStep,
   taskThreadMembership,
   threadKindValidator,
   type ThreadKind,
@@ -289,7 +290,8 @@ async function taskCommentNewsFor(
 ): Promise<boolean> {
   const author = taskCommentAuthorKind(c, await userFor(ctx, cache, c.author_user_id), userId);
   const mentioned = author === "agent" && (await namesViewer(ctx, cache, userId, c.text));
-  return taskCommentIsNews(c, author, agentCommentLevelOf(await userFor(ctx, cache, userId)), mentioned);
+  const fromFlowStep = author === "agent" && (await postedByFlowStep(ctx, c, (id) => memo(cache.conversations, String(id), () => ctx.db.get(id))));
+  return taskCommentIsNews(c, author, agentCommentLevelOf(await userFor(ctx, cache, userId)), mentioned, fromFlowStep);
 }
 
 /** The task comments past the viewer's mark, oldest first. */
