@@ -264,9 +264,10 @@ export default function ConversationPage() {
   // this signed-in identity, so a deep link to it goes straight into the inbox
   // — the same path a sidebar click takes — instead of holding the skeleton for
   // a full resolveConversation round trip. Access is still enforced by every
-  // id-keyed query the inbox runs. A `?share=` token changes nothing here: a
+  // id-keyed query the inbox runs. A `?share=` token does not hold this up: a
   // session already synced under this identity was readable without it, so
-  // the token only matters (presented, then redeemed) when the cache misses.
+  // the server only has to see the token (presented, then redeemed) when the
+  // cache misses.
   // The selector returns a primitive on purpose: useSyncExternalStore compares
   // snapshots with Object.is, and a fresh object per read never matches, which
   // re-renders on every commit until React throws "Maximum update depth".
@@ -285,6 +286,9 @@ export default function ConversationPage() {
   const localStub = cached !== null && !isConvexId(id);
   if (effective === undefined || localStub) {
     if (cached) {
+      // The presented token rides along all the same: a viewer whose access
+      // came through this link passes it on (Copy link, session links).
+      if (shareToken) setShareTokenScope(id, shareToken);
       return (
         <RedirectToInbox
           id={id}
