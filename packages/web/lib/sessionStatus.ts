@@ -164,7 +164,7 @@ export type StatusRow = {
   /** The pin rule's fallback with no last_turn_at, answered by the server (pinPredatesUserMessage). */
   pin_predates_user_message?: boolean | null;
   /** Who opened the latest turn, and the settle verdict the server ships only while current: a machine's turn keeps the pin unless that verdict asks (rowPinCarried). */
-  last_turn_origin?: string | null;
+  last_turn_origin?: "person" | "machine" | null;
   settle_verdict?: string | null;
   // The wake facts the shared pin rules read (rowWakeInputs).
   armed_trigger_kind?: string | null;
