@@ -28,7 +28,7 @@ import {
   type StageNode,
 } from "../../store/stageSplit";
 import { StageRail } from "./StageRail";
-import { stageLeafSession, stageClose, stageExpand, stageFocus, stageNavigateLeaf, startPaneDrag } from "../../lib/stage";
+import { stageLeafSession, stageClose, stageExpand, stageFocus, stageFocusOnPress, stageNavigateLeaf, startPaneDrag } from "../../lib/stage";
 import { pathLabel } from "../../lib/pathLabel";
 import { browserPathLabel, isBrowserRoutePath, subscribeBrowserTitles } from "../../lib/browserPane";
 import { isSimulatorRoutePath } from "../../lib/simulatorPane";
@@ -207,8 +207,8 @@ const StageCell = memo(function StageCell({
   const navigate = solo ? undefined : leafNavigate;
   const paneLeafId = solo ? undefined : leafId;
   const active = isTabActive && (solo || focused);
-  const handleFocus = useCallback(() => {
-    if (!focused) stageFocus(leafId);
+  const handleFocus = useCallback((e: React.PointerEvent) => {
+    if (!focused) stageFocusOnPress(leafId, e);
   }, [focused, leafId]);
   const handleClose = useCallback(() => stageClose(leafId), [leafId]);
   const handleExpand = useCallback(() => stageExpand(leafId), [leafId]);
