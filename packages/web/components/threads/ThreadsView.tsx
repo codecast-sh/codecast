@@ -280,7 +280,7 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
           </div>
 
           {showSkeleton ? (
-            <div className="ch-skeleton" role="status" aria-label="Loading threads">
+            <div className="ch-skeleton th-skeleton" role="status" aria-label="Loading threads">
               {[0, 1, 2].map((i) => (
                 <div className="ch-skel-row" key={i}>
                   <div className="ch-skel-avatar" />
@@ -314,9 +314,11 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
                   {fresh.map((card, i) => renderCard(card, i))}
                 </div>
               )}
-              <div className="th-marker" role="separator">
-                <span>You&apos;re up to date</span>
-              </div>
+              {cards.length > 0 && (
+                <div className="th-marker" role="separator">
+                  <span>You&apos;re up to date</span>
+                </div>
+              )}
               {seen.length > 0 && (
                 <div className="th-list th-list-seen" role="list" aria-label="Seen">
                   {seen.map((card, i) => renderCard(card, fresh.length + i))}
