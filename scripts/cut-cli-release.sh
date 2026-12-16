@@ -42,7 +42,18 @@ already_live() {
 green_source() {
   local version green c
   version=$(git show origin/main:packages/cli/package.json | jq -r '.version')
-  green=$(gh run list -R "$REPO" --workflow ci.yml --branch main --event push --status success -L 100 --json headSha -q '.[].headSha')
+  # A commit is green when CI's verify job passed on it, the verdict finalize
+  # waits for. A finished run carries it as its conclusion (selected here, not
+  # with `--status success`, which reads the first attempt and misses a rerun
+  # that passed). A run can stay unfinished after verify passed, while the
+  # advisory macOS job waits for a runner, so for those read verify itself.
+  local runs id
+  runs=$(gh run list -R "$REPO" --workflow ci.yml --branch main --event push -L 200 --json databaseId,headSha,status,conclusion)
+  green=$(jq -r '.[] | select(.conclusion == "success") | .headSha' <<<"$runs")
+  while read -r id c; do
+    [[ -n "$id" ]] || continue
+    [[ "$(gh run view "$id" -R "$REPO" --json jobs | jq -r '[.jobs[] | select(.name == "verify")][0].conclusion // ""')" == success ]] && green+=$'\n'"$c"
+  done < <(jq -r '.[] | select(.status != "completed") | "\(.databaseId) \(.headSha)"' <<<"$runs")
   while read -r c; do
     grep -qx "$c" <<<"$green" || continue
     [[ "$(git show "$c:packages/cli/package.json" | jq -r '.version')" == "$version" ]] || return 1
