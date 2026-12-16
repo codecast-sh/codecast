@@ -118,13 +118,16 @@ describe("channel groups", () => {
     expect(cards.every((c) => c.kind === "channel" && c.chip === "chat")).toBe(true);
   });
 
-  test("a group waits on the viewer only when it names them", () => {
-    const [quiet, named] = channelCards([
+  test("a group waits on the viewer only when one of its own lines names them", () => {
+    const [quiet, named, inThread] = channelCards([
       room("quiet", { kind: "public", unreadCount: 4 }),
-      room("named", { kind: "public", unreadCount: 2, mentionCount: 1 }),
+      room("named", { kind: "public", unreadCount: 2, mentionCount: 1, roomMentionCount: 1 }),
+      // Named in a thread reply: the thread's card counts it, not the room's.
+      room("thread", { kind: "public", unreadCount: 3, mentionCount: 1, roomMentionCount: 0 }),
     ]);
     expect(quiet.forYou).toBe(false);
     expect(named.forYou).toBe(true);
-    expect(unreadByChip([quiet, named])).toMatchObject({ all: 1, chat: 2 });
+    expect(inThread.forYou).toBe(false);
+    expect(unreadByChip([quiet, named, inThread])).toMatchObject({ all: 1, chat: 3 });
   });
 });

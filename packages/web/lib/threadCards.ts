@@ -310,7 +310,8 @@ export function dmCards(rail: ChatRailChannel[]): ThreadCardModel[] {
 
 /** The rail's channels (every room but a DM) the viewer is in and has not
  *  muted, as cards. A room's unread is its own lines; replies in its threads
- *  are chat cards. It waits on the viewer only when it names them. */
+ *  are chat cards. It waits on the viewer only when one of its own lines
+ *  names them (a mention in a thread reply waits on the thread's card). */
 export function channelCards(rail: ChatRailChannel[]): ThreadCardModel[] {
   const out: ThreadCardModel[] = [];
   for (const c of rail) {
@@ -322,7 +323,7 @@ export function channelCards(rail: ChatRailChannel[]): ThreadCardModel[] {
       activityAt: c.sortAt,
       unread: c.unreadCount ?? 0,
       unreadCapped: !!c.unreadCapped,
-      forYou: (c.mentionCount ?? 0) > 0,
+      forYou: (c.roomMentionCount ?? 0) > 0,
       href: `/chat/${c.id}`,
       source: c,
       teamId: c.teamId,

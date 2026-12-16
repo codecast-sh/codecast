@@ -90,7 +90,9 @@ export function useThreadsInboxSync(): {
   isLoadingOlder: boolean;
   loadOlder: () => void;
 } {
-  const { teamId, args } = useThreadScope();
+  const { teamId, args: scopeArgs } = useThreadScope();
+  // The page lists only what is unread, at any age, so it pages unread rows.
+  const args = useMemo(() => ({ ...scopeArgs, unread_only: true as const }), [scopeArgs]);
   const syncTable = useInboxStore((s) => s.syncTable);
   const convex = useConvex();
   // A slow backend can leave a new subscription unanswered for many seconds;
@@ -258,7 +260,7 @@ export function useThreadUnread(): number {
     let rooms = 0;
     for (const c of rail) {
       if (c.muted || (c.unreadCount ?? 0) <= 0) continue;
-      if (c.kind === "dm" || (c.joined && (c.mentionCount ?? 0) > 0)) rooms++;
+      if (c.kind === "dm" || (c.joined && (c.roomMentionCount ?? 0) > 0)) rooms++;
     }
     return scalar + rooms;
   }, [rail, scalar]);

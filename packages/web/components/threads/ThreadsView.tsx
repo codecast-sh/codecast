@@ -252,7 +252,8 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
   const showSkeleton = cards.length === 0 && feed.loading && chip !== "dm";
   // The DM chip reads the chat rail, not this feed, so its error never hides DMs.
   const feedFailed = !!feed.error && chip !== "dm";
-  const showEmpty = cards.length === 0 && !showSkeleton && !feedFailed;
+  // Never "caught up" while older unread threads are still on the server.
+  const showEmpty = cards.length === 0 && !showSkeleton && !feedFailed && !feed.hasMore;
 
   return (
     <ThreadsPageCtx.Provider value={ctx}>
@@ -310,15 +311,16 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
               <div className="th-list" role="list" aria-label="Unread">
                 {cards.map((card, i) => renderCard(card, i))}
               </div>
-              <div className="th-marker" role="separator">
-                <span>You&apos;re up to date</span>
-              </div>
-              {/* The feed pages the mixed list, so only All can promise older
-                  items; a kind chip's list is whatever has paged in. */}
-              {feed.hasMore && chip === "all" && (
+              {/* The feed pages unread threads newest first: until it runs
+                  out, older unread ones may wait on the server, under any chip. */}
+              {feed.hasMore ? (
                 <button type="button" className="th-older" onClick={feed.loadOlder} disabled={feed.isLoadingOlder}>
-                  {feed.isLoadingOlder ? "Loading…" : "Show older threads"}
+                  {feed.isLoadingOlder ? "Loading…" : "Show older unread"}
                 </button>
+              ) : (
+                <div className="th-marker" role="separator">
+                  <span>You&apos;re up to date</span>
+                </div>
               )}
             </div>
           )}

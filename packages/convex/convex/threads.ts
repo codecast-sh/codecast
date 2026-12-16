@@ -414,6 +414,10 @@ export const listMine = query({
     // Sent by web clients from Oct 24 to Nov 3 2026; every client now reads
     // the same comments, so it changes nothing.
     comments_from_review: v.optional(v.boolean()),
+    // Threads lists only what is unread, at any age: page through the rows
+    // with activity past their read mark, and leave out any whose activity
+    // is nothing this viewer counts.
+    unread_only: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const payload: ListMinePayload = {
@@ -428,7 +432,8 @@ export const listMine = query({
     if (!userId) return empty;
 
     const limit = Math.min(Math.max(args.limit ?? 30, 1), 50);
-    const page = await scopeQuery(ctx, userId, args.team_id)
+    const scoped = scopeQuery(ctx, userId, args.team_id);
+    const page = await (args.unread_only ? scoped.filter((q: any) => q.gt(q.field("last_activity_at"), q.field("last_read_at"))) : scoped)
       .paginate({ numItems: limit, cursor: args.cursor ?? null });
 
     // Personal page rows ride the FIRST team-scoped page only (they have no
@@ -441,6 +446,7 @@ export const listMine = query({
       const kind = THREAD_KINDS[row.kind];
       if (!kind || !(await kind.access(ctx, userId, row, cache))) continue;
       const { unread, unread_capped } = await kind.unread(ctx, userId, row, cache);
+      if (args.unread_only && unread === 0) continue;
       await kind.load(ctx, userId, row, cache, payload);
       entries.push({
         _id: `${row.kind}:${row.root_key}`,
