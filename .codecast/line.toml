@@ -4,6 +4,7 @@
 # `cast line profile` prints the resolved profile.
 
 [line]
+team = "Codecast"                    # workspace for writes from this repo, and whose secret a name held in several workspaces means (expo-publish-token)
 project = "Codecast: Product"        # default project for signals filed here
 principles = ["docs/line/principles.md"]  # codecast's own set; the shared docs/principles.md is always read too (LP5)
 prompting = "docs/prompting.md"
