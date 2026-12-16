@@ -4,6 +4,19 @@ export class PendingDeliveryHeldError extends Error {
   }
 }
 
+// The target conversation is retired (killed, closed, completed): nothing may
+// bring its session back on its own, so no automatic attempt can deliver. The
+// row stays "pending" with nothing written, and goes out when a person revives
+// the session (a resume or a send clears the retirement, which re-fires the
+// pending scan). Marking it "injected" first and re-pending it after the
+// resume gate refused cost two row writes per attempt, forever (ct-101300).
+export class RetiredConversationHoldError extends PendingDeliveryHeldError {
+  constructor() {
+    super();
+    this.message = "its conversation is retired and nothing may resume it on its own";
+  }
+}
+
 export async function requirePendingDeliveryAdmission(
   syncService: { claimPendingMessageForDelivery(messageId: string, conversationId?: string): Promise<unknown> },
   messageId: string,

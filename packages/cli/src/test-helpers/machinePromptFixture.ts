@@ -7,14 +7,14 @@ import { isMachineDeliveredMessage } from "../../../shared/contracts/machineMess
 import { AGENT_CLIENTS, localAgentClient } from "../../../shared/contracts/agentClients";
 import { authorizesTeardown } from "../../../shared/contracts/liveness";
 import { isClaudeAutoContinueLine, isRecoveryContinueClientId, isUsageLimitDialog } from "../../../shared/contracts/apiErrorBanner";
-import { PendingDeliveryHeldError, createDeliveryAdmission } from "../pendingDeliveryAdmission";
+import { PendingDeliveryHeldError, RetiredConversationHoldError, createDeliveryAdmission } from "../pendingDeliveryAdmission";
 import { LaunchPromptCarriedError, transcriptHasUserPrompt } from "../launchPrompt";
 import { clearPromptHolds, holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive } from "../pendingPromptHold";
 import { SdkQuestionOpenError } from "../claudeSdk/backend";
 import { deliveryRecordUuid } from "../deliveryEchoLedger";
 import { clientAcceptsBracketedPaste, deliverTextIntoPane, deliveryTimeoutMsFor, pasteAndSubmitText, prepareInjectedContent, stripComposerChrome, typedNewlineKey, PASTE_START, PASTE_END } from "../tmuxPaste";
 import { blockAt, functionBlock } from "./sourceRegion";
-import { TmuxDeliveryExhaustedError, TmuxDeliveryJournal, TmuxDeliveryUncertainError } from "../tmuxDeliveryJournal";
+import { TmuxDeliveryExhaustedError, TmuxDeliveryJournal, TmuxDeliveryUncertainError, TmuxPaneHeldError } from "../tmuxDeliveryJournal";
 import { DeliveryEchoLedger } from "../deliveryEchoLedger";
 import { canonicalSlashCommand, stampDeliveryId, withoutDeliveryId } from "@codecast/shared/contracts";
 import { parseTranscriptFor } from "../parser";
@@ -68,7 +68,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
   const captureSizes: number[] = [];
   const reaped: number[] = [];
   const killed: string[] = [];
-  const hooks = { resume: fail("resume") as (...args: unknown[]) => unknown, capture: () => {}, input: (_event: string) => {}, loaded: () => {}, exec: async (_args: string[]) => {}, prepare: async (): Promise<unknown> => null, markWrite: undefined as undefined | ((id: string) => Promise<unknown>), promote: async (_conversationId: string): Promise<void> => {} };
+  const hooks = { resume: fail("resume") as (...args: unknown[]) => unknown, capture: () => {}, input: (_event: string) => {}, loaded: () => {}, exec: async (_args: string[]) => {}, prepare: async (): Promise<unknown> => null, markWrite: undefined as undefined | ((id: string) => Promise<unknown>), live: undefined as undefined | (() => unknown), repair: fail("repair") as (...args: unknown[]) => unknown, retired: false, promote: async (_conversationId: string): Promise<void> => {} };
   const timers: Array<{ fn: () => unknown; ms: number; cancelled: boolean }> = [];
   const clock = { now: 1_000_000, steps: 0 };
   const step = (ms = 0) => {
@@ -245,7 +245,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     resumeShortId: (id: string) => id, resumeTmuxName: () => "target", syncServiceRef: undefined,
     readConfig: fail("full resume fallback"), isTmuxAgentAlive: async () => true,
     classifyClaudeResumeFatalReason: fail("fatal classification"),
-    resolveLiveTmuxTarget: async () => transport === "tmux"
+    resolveLiveTmuxTarget: async () => hooks.live ? hooks.live() : transport === "tmux"
       ? { tmuxTarget: "target:0.0", source: "started" }
       : { tmuxTarget: null, proc: { pid: 4242, tty: "ttys-test", termProgram: transport } },
     markInjectedBestEffort: (_sync: unknown, id: string) => {
@@ -289,13 +289,13 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     // No session here last ran by hand in another terminal (handHostGrace.ts).
     waitForHandHost, deadClaims: new Map(), registryRegistrationFor: () => null, MACHINE_BOOTED_AT: 0,
     resetSessionDeliveryFailures: () => {}, materializedSessions: new Set(), postDeliveryHealthCheck: async () => {},
-    autoResumeSession: (...args: unknown[]) => hooks.resume(...args), repairAndResumeSession: fail("repair"), materializeSession: fail("materialize"),
+    autoResumeSession: (...args: unknown[]) => hooks.resume(...args), repairAndResumeSession: (...args: unknown[]) => hooks.repair(...args), conversationForbidsResurrection: async () => hooks.retired, RetiredConversationHoldError, materializeSession: fail("materialize"),
     claudeProfileLaunchFor: async () => null, resolveClaudeProfile: async () => null,
     // The delivery path's resume-then-repair step (daemon.ts resumeOrRepair), minus its transfer-cancel bookkeeping.
     resumeOrRepair: async (_session: string, resume: () => Promise<boolean>, repair: () => Promise<boolean>) =>
       (await resume()) ? "resumed" : (await repair()) ? "repaired" : null,
     restoreSuspendedAgent: async () => false,
-    prepareTmuxDelivery: async () => hooks.prepare(), TmuxDeliveryUncertainError, TmuxDeliveryExhaustedError,
+    prepareTmuxDelivery: async () => hooks.prepare(), TmuxDeliveryUncertainError, TmuxPaneHeldError, TmuxDeliveryExhaustedError,
     DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice,
     // No message here carries a web-attached file tag, so nothing is fetched.
     materializeFileTags, downloadAttachedFile: fail("downloadAttachedFile"),
