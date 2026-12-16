@@ -137,6 +137,26 @@
   line-height: 1.5;
 }
 
+/* A short window (the desktop call window, a laptop with the thread open):
+ * the stage is little more than the faces, and a five-line card rising from
+ * its bottom covered all of them (cl-240:106). Two lines, closer to the
+ * edge, so the people stay in view; the thread has the rest. */
+@media (max-height: 560px) {
+  .agent-reply-lane {
+    inset: auto 12px 10px;
+  }
+  .agent-reply[data-variant="stage"] .agent-reply-head {
+    padding: 7px 40px 2px 12px;
+    font-size: 12.5px;
+  }
+  .agent-reply[data-variant="stage"] .agent-reply-text {
+    -webkit-line-clamp: 2;
+    margin: 0 14px 9px 44px;
+    font-size: 14px;
+    line-height: 1.4;
+  }
+}
+
 /* Under the call's pill: the same card, hanging from it by a notch. */
 .agent-reply[data-variant="bubble"] {
   position: fixed;

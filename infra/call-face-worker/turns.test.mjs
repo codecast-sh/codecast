@@ -45,3 +45,11 @@ test("with one person in the call every line is for the voice", () => {
 test("an empty name list matches nothing", () => {
   assert.equal(turnVerdict({ ...room, named: nameMatchers(["", " "]), transcript: "anything" }).answer, false);
 });
+
+test("a mute holds through the name and through being alone", () => {
+  // cl-240:101-111: the room could only ask the voice to be quiet, and the next mention undid it.
+  assert.deepEqual(turnVerdict({ ...room, muted: true, transcript: "Rufus, are you there?" }), { answer: false, quiet: false });
+  assert.deepEqual(turnVerdict({ ...room, muted: true, alone: true, transcript: "what now" }), { answer: false, quiet: false });
+  assert.equal(turnIsForVoice({ quiet: false, alone: true, muted: true }), false);
+  assert.equal(turnVerdict({ ...room, muted: false, transcript: "Rufus, are you there?" }).answer, true);
+});

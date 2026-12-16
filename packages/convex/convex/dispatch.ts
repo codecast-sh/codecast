@@ -3593,6 +3593,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   },
   // Settings › Voice, dictation and Phone (dispatchSettings.ts).
   ...SETTINGS_SIDE_EFFECTS,
+  setCallAgentMuted: async (ctx, _userId, [roomKey, conversationId, muted]: [string, string, boolean]) => await ctx.runMutation!(api.callFace.setAgentMuted, { room_key: roomKey, conversation_id: conversationId, muted: !!muted }),
   // A picture of the call taken off its public link (store
   // deleteCallFrameShare drops the row first). Already gone is acknowledged.
   deleteCallFrameShare: async (ctx, _userId, [shareId]: [string]) => {

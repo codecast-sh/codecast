@@ -286,13 +286,17 @@ export const callTables = {
     last_mirrored_message_id: v.optional(v.id("messages")),
     // The route's choice, copied: false seats no face or voice for this agent.
     face: v.optional(v.boolean()),
+    // Muted by someone in the call (callFace.setAgentMuted): its voice says
+    // nothing, named or not, and keeps hearing the room. Dies with the feed.
+    muted: v.optional(v.boolean()),
     // When someone last asked this agent for something (a line naming it, or
     // its voice handing it work). Only a reply to such a turn is said aloud;
     // the rest stays in the call's chat (callChat.mirrorAgentTurn).
     addressed_at: v.optional(v.number()),
   })
     .index("by_conversation", ["conversation_id"])
-    .index("by_transcript", ["transcript_id"]),
+    .index("by_transcript", ["transcript_id"])
+    .index("by_room", ["room_key"]),
 
   // A Recall.ai bot sent to a meeting on another platform (meetingBots.ts).
   // The bot's meeting becomes an ordinary call once it is in and recording:

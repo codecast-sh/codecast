@@ -388,6 +388,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   unpairPhone: never("settings: unpairing deletes the phone link; pairing again needs a new code texted from the phone"),
   setPhoneTextKinds: never("settings: the same switch in Settings › Phone turns it back"),
   deleteMyVoiceprints: DELETE,
+  setCallAgentMuted: SETTINGS,
   deleteCallFrameShare: SHARING,
   setObjectShareLink: SHARING,
   setShareLink: SHARING,
