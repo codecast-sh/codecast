@@ -269,7 +269,9 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
         </>
       )}
       {m.readOnly ? (
-        !m.teamSession && !view.mine && m.meId && (
+        // A role's own session reads as editable only to whoever may change
+        // the role's managers, so read-only there offers no Add me to refuse.
+        !m.teamSession && !view.mine && m.meId && !m.isSeat && (
           <>
             <div className={SEP} />
             <button type="button" data-owners-add-me className={`${ROW} w-full text-sol-cyan`} onClick={addMe}>

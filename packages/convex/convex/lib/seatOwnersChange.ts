@@ -4,6 +4,7 @@ import { performSetRoleManagers } from "../orgRoles";
 import { listSessionOwnerIds } from "../sessionOwners";
 import type { ReparentSessionTarget } from "../sessionOwnership";
 import { assertHumanOwner, resolveOwnerRef } from "./ownersChange";
+import { userCanAdminRole } from "./orgAccess";
 
 type Manager = { kind: "user"; user_id: Id<"users"> } | { kind: "role"; role_id: Id<"org_roles"> };
 
@@ -11,11 +12,14 @@ type Manager = { kind: "user"; user_id: Id<"users"> } | { kind: "role"; role_id:
 // Add me, the owners menu, `cast own`/`cast disown`): the role gains or loses
 // that person as a manager (org-people.md P3), and stampSeatOwners makes the
 // session's owners every person among the managers, so the chart and the inbox
-// cannot disagree. The role's drawn line stays where it was. Replacing the
+// cannot disagree. An added person joins the end of the list, so the line the
+// chart draws stays; removing the first manager moves the line to the next one
+// (performSetRoleManagers draws the role under the first). Replacing the
 // owners wholesale, moving the seat, releasing it or taking it over stays
 // refused: who the role reports to changes on the role (S28), and a seat is no
-// hand. Returns the owners the change added and removed, and the session's row
-// as it ended.
+// hand. The write is the role's, so it takes an admin of the role
+// (mayChangeSeatOwners). Returns the owners the change added and removed, and
+// the session's row as it ended.
 export async function changeSeatManagers(
   ctx: { db: any },
   authUserId: Id<"users">,
@@ -64,4 +68,13 @@ export async function changeSeatManagers(
     removed: ownersBefore.filter((id) => !ownersAfter.includes(id)) as Id<"users">[],
     row: await ctx.db.get(conversation._id),
   };
+}
+
+// Whether this person may change a role's own session's owners: the owners are
+// the role's managers, which only an admin of the role (or its host) may set.
+// The owners read reports it as can_edit, so the menu offers no Add me or
+// remove it would refuse.
+export async function mayChangeSeatOwners(ctx: { db: any }, userId: Id<"users">, conversation: any): Promise<boolean> {
+  const role = await ctx.db.get(conversation.standing_role_id);
+  return !!role && (await userCanAdminRole(ctx, userId, role));
 }

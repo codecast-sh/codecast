@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { performCreateRole } from "./orgRoles";
 import { listSessionOwnerIds, stampSeatOwners } from "./sessionOwners";
-import { performApplyOwnersChange, performRemoveSessionOwner } from "./sessionOwnership";
+import { performApplyOwnersChange, performListOwners, performRemoveSessionOwner } from "./sessionOwnership";
 
 // A role's own session is owned by whom the role reports to (S28). Adding a
 // person there from the header makes them one of the role's managers, so the
@@ -59,5 +59,12 @@ describe("owners of a role's own session", () => {
   test("moving it to a role or taking it over stays refused", async () => {
     const { db } = await seat();
     await expect(performApplyOwnersChange(ctxOf(db), ADMIN as any, { session_id: "jxseat1", take_over: true })).rejects.toThrow("own session");
+  });
+
+  test("only an admin of the role may edit its owners, so a member's menu offers nothing it would refuse", async () => {
+    const { db } = await seat();
+    expect((await performListOwners(ctxOf(db), ADMIN as any, "jxseat1") as any).can_edit).toBe(true);
+    expect((await performListOwners(ctxOf(db), LEAD as any, "jxseat1") as any).can_edit).toBe(false);
+    await expect(performApplyOwnersChange(ctxOf(db), LEAD as any, { session_id: "jxseat1", add: [ADMIN] })).rejects.toThrow();
   });
 });
