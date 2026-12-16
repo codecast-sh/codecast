@@ -711,6 +711,34 @@ export function sayTextOf(cmd: ParsedCastCommand | null): string | null {
   return text.trim() && text.trim() !== "-" ? text.trim() : null;
 }
 
+/** A `cast text <me|@handle> "<text>"` (packages/cli/src/textCommand.ts): who it went to and the words as delivered. */
+export interface TextSend {
+  to: string;
+  body: string;
+  kind: SendBody["kind"];
+}
+
+export function textSendOf(cmd: ParsedCastCommand | null): TextSend | null {
+  if (!cmd || cmd.category !== "text") return null;
+  const rest = cmd.fullCmd.replace(/^cast\s+text\b\s*/, "");
+  const who = /^(@?[\w.-]+)(?:\s+([\s\S]*))?$/.exec(rest);
+  if (!who) return null;
+  const sent = extractSendBody((who[2] ?? "").trim());
+  return { to: who[1], body: sent.body.trim(), kind: sent.kind };
+}
+
+/** Who a `cast text` went to, from the row's own words: a teammate by handle, or the session's own person. */
+export function textRecipientLabel(to: string): string {
+  return to.toLowerCase() === "me" ? "its person" : to.startsWith("@") ? to : `@${to}`;
+}
+
+/** What a `cast text` printed: it went, the server refused it (and why), or no answer yet. */
+export function textSendOutcome(output: string, isError: boolean): { state: "sent" | "refused" | "sending"; reason: string | null } {
+  const reason = /^Not sent:\s*(.+)$/m.exec(output)?.[1]?.trim() ?? null;
+  if (isError || reason) return { state: "refused", reason };
+  return { state: /^texted\b/m.test(output) ? "sent" : "sending", reason: null };
+}
+
 // ── cast browser page URLs ──────────────────────────────────────────────────
 // `cast browser` drives one stateful page per agent, but only some verbs print
 // where it is: open/snapshot/reload/back/forward emit the page URL line, and a
