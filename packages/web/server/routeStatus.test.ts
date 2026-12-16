@@ -59,4 +59,13 @@ describe("shell status", () => {
     // A lookup that failed keeps the page: a backend hiccup never 404s a real profile.
     expect(await shellStatus("/zz-nothing-here", async () => null)).toBe(200);
   });
+
+  test("a segment that can never be a handle is a 404 without asking the backend", async () => {
+    const asked: string[] = [];
+    const lookup = async (u: string) => (asked.push(u), true);
+    for (const path of ["/wp-login.php", "/.env", "/favicon.ico", "/robots.txt", "/sitemap.xml", "/ab", "/a_b", "/-x-", "/me"]) {
+      expect(await shellStatus(path, lookup), path).toBe(404);
+    }
+    expect(asked).toEqual([]);
+  });
 });

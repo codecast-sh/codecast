@@ -599,7 +599,7 @@ export const ROUTES: RouteEntry[] = [
   // -- Public profiles (anonymous, guest-viewable, at the ROOT: /<handle>) --
   // MUST stay last: React Router ranks static segments above this dynamic one, so
   // every real route wins; only unmatched single-segment paths fall through here.
-  // Claim collisions are blocked by RESERVED_USERNAMES in convex/users.ts.
+  // Claim collisions are blocked by RESERVED_USERNAMES in convex/lib/username.ts.
   { path: ":username", component: cast(PublicProfile), layout: "standalone", guestOk: true, guestKind: "public" },
 ];
 
