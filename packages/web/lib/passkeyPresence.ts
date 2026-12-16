@@ -122,20 +122,24 @@ function handOff(client: Client, challengeId: string, want: "granted" | "used", 
   });
 }
 
-/** Create a passkey for a pending enrollment challenge and store it: true once stored. The /confirm page runs it too. */
-export async function finishRegistration(client: Pick<Client, "action">, challengeId: string, options: any): Promise<boolean> {
+/** Create a passkey for a pending enrollment challenge and store it: true once stored. The /confirm page runs it too, keeping the server's refusal on its card (`refused`) rather than in a toast. */
+export async function finishRegistration(client: Pick<Client, "action">, challengeId: string, options: any, refused: (error: string) => void = fail): Promise<boolean> {
   const response = await runCeremony(() => startRegistration({ optionsJSON: options }));
   if (!response) return false;
   const done = await client.action(api.passkeys.registrationFinish, { challenge_id: challengeId, response, name: deviceName() });
-  return "error" in done ? fail(done.error) : true;
+  if (!("error" in done)) return true;
+  refused(done.error);
+  return false;
 }
 
-/** Assert a passkey for a pending presence challenge: true once the server granted it. The /confirm page runs it too. */
-export async function finishPresence(client: Pick<Client, "action">, challengeId: string, options: any): Promise<boolean> {
+/** Assert a passkey for a pending presence challenge: true once the server granted it. The /confirm page runs it too, as finishRegistration. */
+export async function finishPresence(client: Pick<Client, "action">, challengeId: string, options: any, refused: (error: string) => void = fail): Promise<boolean> {
   const response = await runCeremony(() => startAuthentication({ optionsJSON: options }));
   if (!response) return false;
   const done = await client.action(api.passkeys.presenceFinish, { challenge_id: challengeId, response });
-  return "error" in done ? fail(done.error) : true;
+  if (!("error" in done)) return true;
+  refused(done.error);
+  return false;
 }
 
 /** Set up a passkey, inline or through the browser; `prompt` first asks with one button, which is the gesture the ceremony needs. A second passkey spends `grant`, an add_passkey grant. */
