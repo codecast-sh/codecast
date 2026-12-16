@@ -6,7 +6,7 @@
 
 import { fmt } from "./colors.js";
 
-export async function runCheckCommand(projects: string[], o: { fresh?: boolean; json?: boolean; changedSince?: string; all?: boolean }): Promise<void> {
+export async function runCheckCommand(projects: string[], o: { fresh?: boolean; json?: boolean; changedSince?: string; all?: boolean; elsewhere?: boolean }): Promise<void> {
   const { logWatcherEvent, repoRoot, resolveProjects, watchDir } = await import("./check.js");
   const { askCheck } = await import("./checkBun.js");
   const { gitPaths, projectsForAsk, projectsTouching } = await import("./checkAffected.js");
@@ -78,8 +78,19 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
       else console.error(`${fmt.error("✗")} ${project}: ${failure.message}`);
     }
   }
+  // --elsewhere: what this machine's admission refused goes to a machine with room, and its verdict is the answer.
+  // JSON stays this machine's own answer: another machine's output streams as text.
+  let nowhere: { words: string; exit: number } | null = null;
+  if (o.elsewhere && !o.json) {
+    const { checkRefusedElsewhere, realDeps } = await import("./checkElsewhere.js");
+    const { learnedP95, repoOf } = await import("./checkCapacity.js");
+    const note = (line: string) => console.error(fmt.muted(`  ${line}`));
+    nowhere = await checkRefusedElsewhere(root, outcomes, realDeps(root, note), (project) => learnedP95(repoOf(root), project));
+  }
   const { exit, hint } = summarize(outcomes, phantomExamples);
   if (o.json) console.log(JSON.stringify(results, null, 2));
-  if (hint) printHint(hint);
-  process.exit(exit);
+  // No machine gave a verdict: its one hint names every machine tried, and its exit says whether asking again could help.
+  const said = nowhere?.words ?? hint;
+  if (said) printHint(said);
+  process.exit(nowhere?.exit ?? exit);
 }
