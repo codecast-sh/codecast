@@ -455,6 +455,47 @@ describe("parked_wake_kind: runner progress", () => {
   });
 });
 
+// A run stopped on the server (a person's cancel, a closed problem) ends with
+// no word from its runner, so the server tells the session parked on it: a
+// pending message its daemon delivers whenever the machine is next online
+// (ct-112910).
+describe("a run stopped on the server wakes the session parked on it", () => {
+  const TOKEN = "cc_run_stop_token";
+  const pending = (s: Awaited<ReturnType<typeof setup>>) =>
+    s.t.run(async (ctx: any) => ctx.db.query("pending_messages").withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", s.conv)).collect());
+  const token = (s: Awaited<ReturnType<typeof setup>>) =>
+    s.t.run(async (ctx: any) => ctx.db.insert("api_tokens", { user_id: s.user, token_hash: await hashToken(TOKEN), name: "cli", created_at: NOW, last_used_at: NOW } as any));
+
+  test("a cancelled run queues one machine wake for its spawner", async () => {
+    const s = await setup();
+    await token(s);
+    const r = await s.run();
+    expect(await s.kind()).toBe("run");
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: r });
+    expect(await s.kind()).toBe("none");
+    const sent = await pending(s);
+    expect(sent.map((m: any) => m.client_id)).toEqual([`run:${r}:end:stopped`]);
+    expect(sent[0].content).toContain("<session-message");
+    expect(sent[0].content).toContain("The flow run stopped: Cancelled by user. Nothing more is waiting on this session for it.");
+    // Cancelling again changes nothing: the run is already over.
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: r });
+    expect((await pending(s)).length).toBe(1);
+  });
+
+  test("a stand-in spawner, a killed one, and a run that ended on its own hear nothing", async () => {
+    const s = await setup();
+    await token(s);
+    const standIn = await s.run({ spawner_stand_in: true });
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: standIn });
+    const done = await s.run({ status: "completed" });
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: done });
+    await s.write((db) => db.patch(s.conv, { inbox_killed_at: NOW }));
+    const killed = await s.run();
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: killed });
+    expect(await pending(s)).toEqual([]);
+  });
+});
+
 describe("parked_wake_kind backfill", () => {
   test("a dry run counts and writes nothing; a real run stamps", async () => {
     const s = await setup();

@@ -92,7 +92,7 @@ export type SleepingActivity<T extends DormantTriggerRow = DormantTriggerRow> =
   | { state: "sleeping"; flavor: "stalled"; wake: Extract<DormantWake<T>, { kind: "claim" }>; hibernated: boolean }
   | { state: "sleeping"; flavor: "snoozed"; wake: Extract<DormantWake<T>, { kind: "snoozed" }>; hibernated: boolean }
   | { state: "sleeping"; flavor: "parked"; wake: Extract<DormantWake<T>, { kind: "parked" }>; hibernated: boolean }
-  | { state: "sleeping"; flavor: "unconfirmed"; wake: Extract<DormantWake<T>, { kind: "unconfirmed" | "run_unreported" }>; hibernated: boolean }
+  | { state: "sleeping"; flavor: "unconfirmed"; wake: Extract<DormantWake<T>, { kind: "unconfirmed" }>; hibernated: boolean }
   /** Waiting in the work queue for a machine with room. */
   | { state: "sleeping"; flavor: "queued"; wake: Extract<DormantWake<T>, { kind: "queued" }>; hibernated: boolean };
 export type SessionActivity<T extends DormantTriggerRow = DormantTriggerRow> = WorkingActivity | ShippingActivity | SleepingActivity<T>;
@@ -431,7 +431,6 @@ function sleepingOf<T extends DormantTriggerRow>(input: SessionActivityInput<T>,
     case "priority":
       return { state: "sleeping", flavor: "waiting", on: null, since: null, wake, hibernated };
     case "unconfirmed":
-    case "run_unreported":
       return { state: "sleeping", flavor: "unconfirmed", wake, hibernated };
     case "claim": {
       // A command that waits out a clock is a timed wake the row can see.

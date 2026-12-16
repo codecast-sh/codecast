@@ -55,9 +55,7 @@ export function sessionActivityWords<T extends DormantTriggerRow>(a: SessionActi
     case "parked":
       return "parked by you";
     case "unconfirmed":
-      return a.wake.kind === "run_unreported"
-        ? "its run's machine is not reporting"
-        : `no word on its ${a.wake.wake} for ${shortSpan(now - a.wake.since)}`;
+      return `no word on its ${a.wake.wake} for ${shortSpan(now - a.wake.since)}`;
     case "queued":
       return queuedWords(a.wake.place);
   }
