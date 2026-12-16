@@ -180,7 +180,7 @@ export function machineCapacity(root: string, project: string, maxWatchers = mac
     return peaksOf.get(key)!;
   };
   return capacityFor({
-    totalBytes: os.totalmem(),
+    totalBytes: machineMemoryProbe.totalBytes(),
     maxWatchers,
     needPeaks: () => peaks(repoOf(root), project),
     peaksOf: (w) => peaks(w.repo ?? repoOf(w.root), w.project),

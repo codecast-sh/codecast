@@ -1,0 +1,87 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const SCRIPT = new URL("./cut-desktop-release.sh", import.meta.url).pathname;
+const dirs: string[] = [];
+afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+const git = (cwd: string, ...args: string[]) => {
+  const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd });
+  if (r.exitCode !== 0) throw new Error(String(r.stderr));
+  return String(r.stdout).trim();
+};
+
+/** A main whose commits carry the given desktop versions (oldest first), one commit off main, and gh/curl/cast stubs that log what they were asked. */
+function world(versions: string[]) {
+  const root = mkdtempSync(join(tmpdir(), "cut-desktop-"));
+  dirs.push(root);
+  const repo = join(root, "repo");
+  git(root, "init", "-q", "--bare", "origin.git");
+  git(root, "clone", "-q", "origin.git", "repo");
+  git(repo, "checkout", "-q", "-b", "main");
+  mkdirSync(join(repo, "packages/electron"), { recursive: true });
+  const shas: string[] = [];
+  versions.forEach((version, i) => {
+    writeFileSync(join(repo, "packages/electron/package.json"), JSON.stringify({ name: "electron", version }));
+    writeFileSync(join(repo, "change"), String(i));
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", `c${i}`);
+    shas.push(git(repo, "rev-parse", "HEAD"));
+  });
+  git(repo, "push", "-q", "origin", "main");
+  writeFileSync(join(repo, "change"), "off main");
+  git(repo, "commit", "-qam", "off main");
+  const offMain = git(repo, "rev-parse", "HEAD");
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  const log = join(root, "log");
+  const stub = (name: string, body: string) => {
+    writeFileSync(join(bin, name), `#!/bin/bash\necho "${name} $*" >> ${log}\n${body}\n`);
+    chmodSync(join(bin, name), 0o755);
+  };
+  stub("gh", `[[ "$1 $2" == "run list" && "$*" == *url* ]] && echo https://github.com/codecast-sh/codecast/actions/runs/1\nexit 0`);
+  stub("curl", "echo '{}'");
+  stub("cast", "exit 0");
+  const run = (args: string[], env: Record<string, string> = {}) => {
+    const r = Bun.spawnSync(["bash", SCRIPT, ...args], { cwd: repo, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...env } });
+    let calls = "";
+    try { calls = readFileSync(log, "utf-8"); } catch {}
+    return { code: r.exitCode, out: String(r.stdout) + String(r.stderr), calls };
+  };
+  return { shas, offMain, run };
+}
+
+const cutOf = (calls: string) => calls.match(/gh workflow run cut-desktop-release\.yml -R \S+ -f source_commit=([0-9a-f]{40})/)?.[1] ?? null;
+
+describe("the desktop send (ct-112399)", () => {
+  test("cuts the commit it is sent, the one CI passed, though main has moved past it", () => {
+    const w = world(["1.1.0", "1.1.0", "1.1.0"]);
+    const r = w.run([w.shas[1]], { CAST_DEPLOY_SHA: w.shas[1] });
+    expect(r.code).toBe(0);
+    expect(cutOf(r.calls)).toBe(w.shas[1]);
+  });
+
+  test("a commit from before main's last version bump cuts main's head, so the release never reuses the published version", () => {
+    const w = world(["1.1.0", "1.1.0", "1.1.1"]);
+    const r = w.run([w.shas[1]], { CAST_DEPLOY_SHA: w.shas[1] });
+    expect(r.code).toBe(0);
+    expect(cutOf(r.calls)).toBe(w.shas[2]);
+  });
+
+  test("with no commit named it cuts main's head", () => {
+    const w = world(["1.1.0", "1.1.0"]);
+    const r = w.run([]);
+    expect(r.code).toBe(0);
+    expect(cutOf(r.calls)).toBe(w.shas[1]);
+  });
+
+  test("a commit that is not on main is refused", () => {
+    const w = world(["1.1.0"]);
+    const r = w.run([w.offMain]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("is not a commit of main");
+    expect(cutOf(r.calls)).toBeNull();
+  });
+});

@@ -61,7 +61,7 @@ import { fromConvexAgentType, type ConvexAgentType,
 import { applyHideTransition, closeAdoptionHolds, GROUP_SCAN_COST, hideBudgetLeft, noteGestureRows, spendHideBudget } from "./cleanup";
 import { closeSetsAsideOnServer } from "./lib/closeAside";
 import { isClosePatch } from "@codecast/shared/contracts";
-import { stampBrowserPaneOfferHandled, writeShareLink } from "./conversations";
+import { redeemShareTokenFor, stampBrowserPaneOfferHandled, writeShareLink } from "./conversations";
 import { performCancelPeerTransfer, performDismissPeerTransfer } from "./peerTransfers";
 import { writeObjectShareLink } from "./publicShare";
 import { setWeeklyCardEnabledFor, setWeeklyCardOptionsFor } from "./weeklyCards";
@@ -1792,6 +1792,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   setShareLink: async (ctx, userId, [convId, token]: [string, string | null]) => {
     await writeShareLink(ctx, userId, convId, token ?? null);
   },
+  // A signed-in viewer trades a presented share token for a durable redemption.
+  redeemShareToken: async (ctx, userId, [token]: [string]) => redeemShareTokenFor(ctx, userId, token),
 
   // Guest suggestions on a shared session (guestSuggestions.ts), owner only.
   // The client already shows the switch flipped and the decided card gone.

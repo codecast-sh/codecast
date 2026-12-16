@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import schema from "./schema";
-import { LEASE_MS, STALL_MS, WAITER_KEEP_MS, WAITER_REFRESH_MS, WAITER_STALE_MS, leaseCore, placeRunCore, runPlaceCore } from "./repoLeases";
+import { LEASE_MS, STALL_MS, WAITER_KEEP_MS, WAITER_REFRESH_MS, WAITER_STALE_MS, leaseCore, leaseHistoryCore, placeRunCore, runPlaceCore } from "./repoLeases";
 
 // The lease on a repository's before-merge deploys through the landing push:
 // one holder at a time across machines, named to whoever waits, freed by
@@ -20,11 +20,13 @@ function world() {
     ],
     repo_sources: [{ _id: "rs1", repository: "codecast-sh/codecast", team_id: TEAM }],
     repo_leases: [],
+    repo_lease_grants: [],
   };
   const ctx: any = { db: makeFakeDb(tables, { indexes: schemaIndexes(schema as any), strictPatch: true }) };
   const call = (user: string, op: "take" | "renew" | "release", token: string, at = NOW, holder?: string) =>
     leaseCore(ctx, user as any, { repository: "Codecast-sh/Codecast", op, token, team_id: TEAM, ...(holder ? { holder } : {}) }, at);
-  return { tables, call, ctx };
+  const history = (user: string, at = NOW) => leaseHistoryCore(ctx, user as any, { repository: "Codecast-sh/Codecast", team_id: TEAM }, at);
+  return { tables, call, ctx, history };
 }
 
 describe("repo leases", () => {
@@ -579,5 +581,52 @@ describe("repo leases", () => {
       expect(await take(YOU, "plain", "workflow_runs_plain", NOW + 6500)).toMatchObject({ held: false });
       expect(await take(USER3, "fix", "workflow_runs_fix", NOW + 7000)).toMatchObject({ held: true });
     });
+  });
+
+  test("every grant is kept with its wait in line and its hold, released or lapsed, and read back without its token", async () => {
+    const w = world();
+    await w.call(ME, "take", "t1", NOW, "merge A");
+    await w.call(YOU, "take", "t2", NOW + 60_000, "merge B");
+    await w.call(ME, "release", "t1", NOW + 120_000);
+    // B was in line from NOW + 60s and gets it when it asks again; then it lapses unrenewed and C takes it.
+    await w.call(YOU, "take", "t2", NOW + 125_000);
+    await w.call(ME, "take", "t3", NOW + 125_000 + LEASE_MS + 1, "merge C");
+    const h = await w.history(ME, NOW + 125_000 + LEASE_MS + 61_000);
+    expect(h.holder).toEqual({ holder: "merge C", since: NOW + 125_000 + LEASE_MS + 1 });
+    expect(h.grants.map((g: any) => [g.holder, g.waited_ms, g.held_ms, g.end])).toEqual([
+      ["merge C", 0, 61_000 - 1, null],
+      ["merge B", 65_000, LEASE_MS, "lapsed"],
+      ["merge A", 0, 120_000, "released"],
+    ]);
+    expect(JSON.stringify(h)).not.toContain("t1");
+  });
+
+  test("a holder that lost the lease and took it back with the same token has its second turn closed at release", async () => {
+    const w = world();
+    await w.call(ME, "take", "t1", NOW, "merge A");
+    await w.call(YOU, "take", "t2", NOW + LEASE_MS + 1, "merge B");
+    await w.call(YOU, "release", "t2", NOW + LEASE_MS + 2);
+    await w.call(ME, "take", "t1", NOW + LEASE_MS + 3, "merge A");
+    await w.call(ME, "release", "t1", NOW + LEASE_MS + 5);
+    const h = await w.history(ME, NOW + LEASE_MS + 10);
+    expect(h.grants.map((g: any) => [g.holder, g.held_ms, g.end])).toEqual([["merge A", 2, "released"], ["merge B", 1, "released"], ["merge A", LEASE_MS, "lapsed"]]);
+  });
+
+  test("a lease that ran out with nobody taking it after reads lapsed at its expiry, as the free header says", async () => {
+    const w = world();
+    await w.call(ME, "take", "t1", NOW, "merge A");
+    const h = await w.history(ME, NOW + LEASE_MS + 60_000);
+    expect(h.holder).toBeNull();
+    expect(h.grants.map((g: any) => [g.held_ms, g.end])).toEqual([[LEASE_MS, "lapsed"]]);
+  });
+
+  test("a holder that slept past its lease and then gives it back held it until it lapsed, before and after the release", async () => {
+    const w = world();
+    await w.call(ME, "take", "t1", NOW, "merge A");
+    const before = await w.history(ME, NOW + LEASE_MS + 60_000);
+    expect(before.grants.map((g: any) => [g.held_ms, g.end])).toEqual([[LEASE_MS, "lapsed"]]);
+    expect(await w.call(ME, "release", "t1", NOW + LEASE_MS + 300_000)).toEqual({ released: true });
+    const after = await w.history(ME, NOW + LEASE_MS + 400_000);
+    expect(after.grants.map((g: any) => [g.held_ms, g.end])).toEqual([[LEASE_MS, "lapsed"]]);
   });
 });

@@ -87,6 +87,9 @@ export async function leaseCore(
   const mine = !!row && !!row.token && row.token === args.token;
   const line = keptLine(row, now);
   if (args.op === "release") {
+    // A holder giving back a lease that already ran out (its machine slept past it) held it until it lapsed, as the
+    // history read says (leaseHistoryCore), not until it woke.
+    if (mine) await (row.expires_at <= now ? endGrant(ctx, repository, args.token, row.expires_at, "lapsed") : endGrant(ctx, repository, args.token, now, "released"));
     if (mine) await (line.length ? ctx.db.patch(row._id, { token: "", expires_at: now, waiters: line }) : ctx.db.delete(row._id));
     // A waiter that gives up leaves the line.
     else if (line.some((w) => w.token === args.token)) {
@@ -116,8 +119,9 @@ export async function leaseCore(
     await ctx.db.patch(row._id, { expires_at, ...(args.op === "take" ? { progress_at: said?.progress_at, doing: said?.doing } : said ?? {}) });
     return { held: true, expires_at };
   }
-  const holder = (args.holder ?? "someone").slice(0, 200);
   const placed = line.find((w) => w.token === args.token);
+  // A waiter asking again without its name keeps the one it joined the line with.
+  const holder = (args.holder ?? placed?.holder ?? "someone").slice(0, 200);
   // A kept token's retake keeps its first `since`; one asked from a run names the run, so its page can show its place.
   const run = args.run_id ? { run_id: args.run_id } : {};
   // A fix for red main goes ahead of the rest (order), from its first ask.
@@ -135,6 +139,12 @@ export async function leaseCore(
   }
   // Absent waiters ahead of the taker keep their places.
   const rest = queued.filter((_, i) => i !== at);
+  // A holder that went unrenewed past its expiry left its grant open: it ended when the lease lapsed.
+  if (row?.token) await endGrant(ctx, repository, row.token, row.expires_at, "lapsed");
+  await ctx.db.insert("repo_lease_grants", {
+    workspace, ...(teamId ? { team_id: teamId } : {}), repository, token: args.token, holder, holder_user_id: userId,
+    ...(args.run_id ? { run_id: args.run_id } : {}), asked_at: placed?.since ?? now, granted_at: now,
+  });
   const lease = { workspace, repository, token: args.token, holder, holder_user_id: userId, acquired_at: now, expires_at };
   // A patch's undefined clears the field: the last holder's team, run and progress, and a line that is now empty.
   if (row) await ctx.db.patch(row._id, { ...lease, team_id: teamId, holder_run_id: args.run_id, waiters: stored(rest), progress_at: undefined, doing: undefined });
@@ -225,6 +235,49 @@ async function workspaceWorksOn(ctx: any, repository: string, workspace: string)
   const declared = await ctx.db.query("deploy_targets").withIndex("by_workspace_repository", (q: any) => q.eq("workspace", workspace).eq("repository", repository)).first();
   return !!declared;
 }
+
+/** Close the open grant `token` holds on the repository, if any: it ended at `at`, given back or lapsed. A token can
+ *  hold several grants, since a Merge station that lost the lease takes it back with the same one (repoLease.ts
+ *  retake), so the open grant is found among them, never the first. */
+async function endGrant(ctx: any, repository: string, token: string, at: number, end: "released" | "lapsed"): Promise<void> {
+  const grants = await ctx.db.query("repo_lease_grants").withIndex("by_repository_token", (q: any) => q.eq("repository", repository).eq("token", token)).take(50);
+  for (const grant of grants) if (grant.ended_at === undefined) await ctx.db.patch(grant._id, { ended_at: at, end });
+}
+
+/** The most grants one history read returns, newest first. */
+export const GRANT_HISTORY_MAX = 200;
+
+/**
+ * A repository's recent lease grants, newest first, for whoever may take its lease (`cast repo leases`): each one's
+ * holder, run, wait in line and hold, and the line as it stands now. Tokens stay on the server.
+ */
+export async function leaseHistoryCore(ctx: any, userId: Id<"users">, args: { repository: string; team_id?: Id<"teams">; limit?: number }, now = Date.now()) {
+  const repository = repositoryArg(args.repository);
+  await leaseWorkspace(ctx, userId, repository, args);
+  const limit = Math.max(1, Math.min(GRANT_HISTORY_MAX, Math.floor(args.limit ?? 30)));
+  const rows = await ctx.db.query("repo_lease_grants").withIndex("by_repository_granted", (q: any) => q.eq("repository", repository)).order("desc").take(limit);
+  const lease = await ctx.db.query("repo_leases").withIndex("by_repository", (q: any) => q.eq("repository", repository)).first();
+  const waiting = (lease?.waiters ?? []).filter((w: Waiter) => isPresent(w, now));
+  return {
+    repository,
+    holder: lease?.token && lease.expires_at > now ? { holder: lease.holder, since: lease.acquired_at } : null,
+    waiting: waiting.map((w: Waiter) => ({ holder: w.holder, since: w.since })),
+    grants: rows.map((g: any) => {
+      // An open grant whose lease ran out with nobody taking it after: it lapsed when the lease did, as the header says.
+      const lapsed = g.ended_at === undefined && lease?.token === g.token && lease.expires_at <= now;
+      const ended = g.ended_at ?? (lapsed ? lease.expires_at : undefined);
+      return {
+        holder: g.holder, run_id: g.run_id ?? null, asked_at: g.asked_at, granted_at: g.granted_at,
+        waited_ms: g.granted_at - g.asked_at, held_ms: (ended ?? now) - g.granted_at, end: g.end ?? (lapsed ? "lapsed" : null),
+      };
+    }),
+  };
+}
+
+export const history = query({
+  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), repository: v.string(), limit: v.optional(v.number()) },
+  handler: async (ctx, { api_token, ...args }) => leaseHistoryCore(ctx, await requireUserOrToken(ctx, api_token), args),
+});
 
 export const lease = mutation({
   args: {

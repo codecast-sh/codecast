@@ -16,8 +16,11 @@ final class MessagesServicePolicyTests: XCTestCase {
     }
 
     func testTheSocketDefaultsToImsgsOwnAndFollowsImsgSocket() {
-        XCTAssertEqual(MessagesServicePolicy.socketPath(environment: [:], home: "/Users/a"), "/Users/a/.imsg/service.sock")
-        XCTAssertEqual(MessagesServicePolicy.socketPath(environment: ["IMSG_SOCKET": "/tmp/s.sock"], home: "/Users/a"), "/tmp/s.sock")
+        XCTAssertEqual(MessagesServicePolicy.socketPath(environment: [:], home: "/Users/a"), "/Users/a/.codecast/imsg/service.sock")
+        XCTAssertEqual(MessagesServicePolicy.socketPath(environment: ["CODECAST_DIR": "/tmp/cc"], home: "/Users/a"), "/tmp/cc/imsg/service.sock")
+        XCTAssertEqual(MessagesServicePolicy.socketPath(environment: ["CODECAST_IMSG_SOCKET": "/tmp/s.sock"], home: "/Users/a"), "/tmp/s.sock")
+        // imsg's shared default, where another app's imsg may answer, is never ours.
+        XCTAssertEqual(MessagesServicePolicy.socketPath(environment: ["IMSG_SOCKET": "/Users/a/.imsg/service.sock"], home: "/Users/a"), "/Users/a/.codecast/imsg/service.sock")
         XCTAssertEqual(MessagesServicePolicy.serveArguments(socketPath: "/tmp/s.sock"), ["serve", "--socket", "/tmp/s.sock"])
     }
 

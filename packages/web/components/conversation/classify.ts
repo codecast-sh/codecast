@@ -608,6 +608,11 @@ export function isAlwaysVisibleToolCall(tc: ToolCall, result?: { content?: strin
   return isPlanWriteToolCall(tc) || tc.name === "StructuredOutput" || isAskTool(tc.name) || tc.name === "SendUserFile" || tc.name === "Monitor" || tc.name === "monitor" || tc.name === "Workflow" || tc.name === "workflow" || tc.name === "ScheduleWakeup" || isBackgroundBashToolCall(tc) || isDecideCastCommand(parseCastCommand(tc)) || isFlowObjectCastCommand(parseCastCommand(tc)) || isVaultRequestCastCommand(parseCastCommand(tc)) || isSayToolCall(tc);
 }
 
+/** A `cast send` to another session whose command failed: the message never left. */
+export function isFailedSendToolCall(tc: ToolCall, result?: { is_error?: boolean }): boolean {
+  return !!result?.is_error && parseCastCommand(tc)?.category === "send";
+}
+
 /** A `cast say`: the agent's words to the person, carried by the command line. */
 export function isSayToolCall(tc: ToolCall): boolean {
   return sayTextOf(parseCastCommand(tc)) !== null;

@@ -1,4 +1,3 @@
-import { useMutation } from "convex/react";
 import { useAuthGate } from "@platform/auth/web";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
@@ -51,11 +50,10 @@ function RedirectToInbox({
   redeemShareToken?: string;
 }) {
   const router = useRouter();
-  const redeem = useMutation(api.conversations.redeemShareToken);
   useMountEffect(() => {
-    // Best-effort, like RedeemThenRedirect: a rotated-out token redeems nothing.
-    if (redeemShareToken) redeem({ share_token: redeemShareToken }).catch(() => {});
     const store = useInboxStore.getState();
+    // Best-effort, like RedeemThenRedirect: a rotated-out token redeems nothing.
+    if (redeemShareToken) store.redeemShareToken(redeemShareToken).catch(() => {});
     // Seed is_own so the inbox picks the right UI before getConversationWithMeta resolves.
     store.syncRecord("conversations", id, { _id: id, is_own: isOwn });
     // `?prefill=` and `?compose=` ride the store, not the URL: the redirect
@@ -386,12 +384,11 @@ function RedeemThenRedirect({
   highlightQuery?: string;
   seed?: ComposerSeed | null;
 }) {
-  const redeem = useMutation(api.conversations.redeemShareToken);
   const [redeemed, setRedeemed] = useState(false);
   useMountEffect(() => {
     // Best-effort: an invalid/rotated token redeems nothing and the inbox
     // shows denied, which is the honest outcome.
-    redeem({ share_token: shareToken }).catch(() => {}).finally(() => setRedeemed(true));
+    useInboxStore.getState().redeemShareToken(shareToken).catch(() => {}).finally(() => setRedeemed(true));
   });
   if (!redeemed) return <ConversationLoadingSkeleton id={id} />;
   return (

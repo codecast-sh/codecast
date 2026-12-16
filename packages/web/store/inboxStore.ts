@@ -404,6 +404,7 @@ import { createSessionOwnersSlice, type SessionOwnersSliceActions } from "./sess
 import { putBackCreatedProfile } from "../lib/launchProfileRefusal";
 import { launchClaudeProfilePick, launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
 import { createClaudeProfileSlice, type ClaudeProfileSliceActions } from "./claudeProfileSlice";
+import { createShareLinkSlice, type ShareLinkSliceActions } from "./shareLinkSlice";
 import { createAgentConnectionsSlice, type AgentConnectionsSliceActions } from "./agentConnectionsSlice";
 import { createComposeSlice, composeDraftContent, type ComposeInstance, type ComposeSliceState, type SessionStart } from "./composeSlice";
 // Re-exported so chat surfaces import their selectors from the store, like every
@@ -6547,7 +6548,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, ClaudeProfileSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, ClaudeProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -6920,10 +6921,6 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   setPrivacy: (id: string, isPrivate: boolean) => void;
   /** "Move to workspace": share the session with exactly this team, or make it Personal (null). Owner only. */
   moveSessionToWorkspace: (id: string, teamId: string | null) => void;
-  /** "Anyone with the link" on (a freshly minted token) or off (null). */
-  setShareLink: (id: string, token: string | null) => void;
-  /** Let anonymous viewers of the share link suggest messages for this session. */
-  setGuestSuggestions: (id: string, enabled: boolean) => void;
   /** Send a guest's suggestion into the session (optionally as edited); the card leaves at once. */
   sendGuestSuggestion: (suggestionId: string, body?: string) => Promise<unknown>;
   dismissGuestSuggestion: (suggestionId: string) => void;
@@ -12488,22 +12485,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
     });
   }),
 
-  // The token is minted by the caller, not here, so the value the server
-  // stores (dispatch setShareLink) is the one the draft already holds. Off
-  // also clears the profile pin, which that token serves.
-  setShareLink: action(function (this: Draft, id: string, token: string | null) {
-    patchConversationRows(this, id, (c) => {
-      c.share_token = token ?? null;
-      if (!token) c.profile_pinned_at = undefined;
-    });
-  }),
-
-  setGuestSuggestions: action(function (this: Draft, id: string, enabled: boolean) {
-    patchConversationRows(this, id, (c) => {
-      c.guest_suggestions = enabled;
-    });
-  }),
-
   // `guestSuggestions` is localFirst, so removing the row plants an exclude
   // that holds over pushes racing the write. The side effects run
   // guestSuggestions.sendGuestSuggestionFor / dismissGuestSuggestionFor.
@@ -16921,6 +16902,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // Session owners under the session_owners model (store/sessionOwnersSlice.ts).
   ...createSessionOwnersSlice(),
   ...createClaudeProfileSlice(),
+  ...createShareLinkSlice(patchConversationRows),
 
 });
 

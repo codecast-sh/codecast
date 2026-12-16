@@ -13,11 +13,15 @@ public enum MessagesServicePolicy {
     /// the client this names, so it must be the helper's own.
     public static let client = "sh.codecast.computer"
 
-    /// Where `imsg serve` listens: `IMSG_SOCKET` when set (tests, a second
-    /// service), else imsg's own default.
+    /// Where `imsg serve` listens: codecast's own socket, never imsg's shared
+    /// ~/.imsg/service.sock, where another app's imsg (Averil's) may answer
+    /// without the write-token check. The CLI names it in
+    /// `CODECAST_IMSG_SOCKET` when it starts the service (imsg/socket.ts);
+    /// without it, the same default under the CLI state directory.
     public static func socketPath(environment: [String: String], home: String) -> String {
-        if let socket = environment["IMSG_SOCKET"], !socket.isEmpty { return socket }
-        return (home as NSString).appendingPathComponent(".imsg/service.sock")
+        if let socket = environment["CODECAST_IMSG_SOCKET"], !socket.isEmpty { return socket }
+        let root = environment["CODECAST_DIR"].flatMap { $0.isEmpty ? nil : $0 } ?? (home as NSString).appendingPathComponent(".codecast")
+        return (root as NSString).appendingPathComponent("imsg/service.sock")
     }
 
     /// The directory only Full Disk Access may list, the same one imsg reads.

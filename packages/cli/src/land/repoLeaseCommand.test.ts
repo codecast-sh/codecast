@@ -325,3 +325,15 @@ describe("cast repo lease", () => {
     } finally { route.stop(); }
   });
 });
+
+test("cast repo leases says who holds and waits now, then each grant with its wait and hold", async () => {
+  const { leaseHistoryText } = await import("./repoLeaseCommand");
+  const now = 1_800_000_000_000;
+  const text = leaseHistoryText({ repository: "o/r", holder: { holder: "merge C on host", since: now - 120_000 }, waiting: [{ holder: "merge D", since: now - 30_000 }], grants: [
+    { holder: "merge C on host", run_id: "th1", granted_at: now - 120_000, waited_ms: 0, held_ms: 120_000, end: null },
+    { holder: "merge B", run_id: null, granted_at: now - 900_000, waited_ms: 65_000, held_ms: 600_000, end: "lapsed" },
+  ] }, now);
+  expect(text).toContain("o/r: held by merge C on host for 2m, 1 waiting");
+  expect(text).toContain("holding   merge C on host (run th1)");
+  expect(text).toContain("1 ended: mean wait 1m, mean hold 10m");
+});

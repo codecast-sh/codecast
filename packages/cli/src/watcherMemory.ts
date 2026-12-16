@@ -340,7 +340,7 @@ export function readMachineMemory(now = Date.now()): MachineMemory | null {
 }
 
 /** The measuring admission calls, and the platform that says how to read it (the admission floor is Linux only); replaceable in tests. */
-export const machineMemoryProbe: { read: () => MachineMemory | null; platform: NodeJS.Platform } = { read: (): MachineMemory | null => readMachineMemory(), platform: process.platform };
+export const machineMemoryProbe: { read: () => MachineMemory | null; platform: NodeJS.Platform; totalBytes: () => number } = { read: (): MachineMemory | null => readMachineMemory(), platform: process.platform, totalBytes: () => os.totalmem() };
 
 /** What admission leaves free for everything else to grow into: 2 GB or a twentieth of the machine, whichever is more. */
 export function memoryMarginBytes(total: number): number {

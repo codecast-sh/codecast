@@ -36,7 +36,7 @@ import * as path from "node:path";
 import { execFileAsync } from "../proc.js";
 import { git, gitTry } from "../wipSnapshot.js";
 import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, heldDir, type FrozenChange } from "./flowChangeFile.js";
-import { readRebaseChain } from "./rebaseRecord.js";
+import { frozenUnder, readRebaseChain } from "./rebaseRecord.js";
 import { originSupersedes, originTip } from "./originBranch.js";
 import { ownLinesOf } from "./ownLines.js";
 import { shippingUnpushed, unpushedCommits } from "./unpushedCommits.js";
@@ -750,12 +750,16 @@ export async function refreezeSessionChange(root: string, runDir: string, worktr
     const top = carry?.commit ?? head;
     let change: FrozenChange;
     if (rebuilt) {
-      await refuseCommittedCredentials(root, before.tip, head);
-      // The run's worktree held the change as last frozen: one reset or rebased there holds something else.
-      if (!(await isAncestor(root, before.tip, head))) throw new WorktreeMovedError(head, before.tip, before.branch);
+      // The run's worktree holds the change as last frozen, or a rebase of it this run's station recorded (Union's
+      // landing squashes it onto the default branch): one reset or rebased otherwise holds something else.
+      const under = await frozenUnder(runDir, before.tip, head, (base, at) => isAncestor(root, base, at));
+      if (!under) throw new WorktreeMovedError(head, before.tip, before.branch);
+      await refuseCommittedCredentials(root, under, head);
+      // What the worktree holds over that rebase is the session's own, carried as if made on the change as last frozen.
+      const own = under === before.tip ? top : top === under ? before.tip : await replayCarry(root, under, top, before.tip, "the change as last frozen");
       change = before.source === "checkout" ? await refreezeCheckoutChange(root, before, opts.roster, opts.since) : await refreezeOwnChange(root, runDir, before, opts.since);
       // The freeze has moved the branch: put it back where the worktree had it when the carry cannot go on top.
-      change = await carryOntoFreeze(root, before, change, top).catch(async (err) => {
+      change = await carryOntoFreeze(root, before, change, own).catch(async (err) => {
         await git(root, ["update-ref", `refs/heads/${before.branch}`, head]);
         throw err;
       });

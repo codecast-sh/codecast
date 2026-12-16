@@ -127,4 +127,42 @@ export function registerRepoCommand(program: Command, deps: PublishDeps): void {
         process.exit(LEASE_REFUSED_EXIT);
       }
     });
+  repo.command("leases")
+    .description("A repository's recent lease grants, newest first: who held it, for which run, how long each waited in line and held it, and who holds and waits now")
+    .argument("<repository>", "The repository (owner/name)")
+    .option("--team <name|id>", "The team that reads it, when more than one of yours works on the repository")
+    .option("-n, --limit <n>", "How many grants (most 200)", "30")
+    .option("--json", "Print the answer as JSON")
+    .action(async (repository: string, opts: { team?: string; limit: string; json?: boolean }) => {
+      let teamId: string | undefined;
+      if (opts.team) {
+        const roster = await loadWorkspaceRoster(() => apiPost(deps, "/cli/teams", {}, { read: true }));
+        const hit = matchTeam(roster, opts.team);
+        if (!hit) { console.error(unknownTeamMessage(roster, opts.team)); process.exit(1); }
+        teamId = hit._id;
+      }
+      const r = await apiPost(deps, "/cli/repo-lease/history", { repository, limit: Number(opts.limit) || 30, ...(teamId ? { team_id: teamId } : {}) }, { read: true });
+      if (opts.json) { console.log(JSON.stringify(r, null, 2)); return; }
+      console.log(leaseHistoryText(r));
+    });
+}
+
+const span = (ms: number) => ms < 60_000 ? `${Math.round(ms / 1000)}s` : ms < 3_600_000 ? `${Math.round(ms / 60_000)}m` : `${(ms / 3_600_000).toFixed(1)}h`;
+
+/** `cast repo leases` in words: who holds and waits now, then each grant with its wait and hold. */
+export function leaseHistoryText(r: { repository: string; holder: { holder: string; since: number } | null; waiting: Array<{ holder: string; since: number }>; grants: Array<{ holder: string; run_id: string | null; granted_at: number; waited_ms: number; held_ms: number; end: string | null }> }, now = Date.now()): string {
+  const lines = [`${r.repository}: ${r.holder ? `held by ${r.holder.holder} for ${span(now - r.holder.since)}` : "free"}, ${r.waiting.length} waiting`];
+  for (const w of r.waiting) lines.push(`  waiting ${span(now - w.since)}  ${w.holder}`);
+  if (!r.grants.length) return [...lines, "no grants recorded yet"].join("\n");
+  lines.push("", "granted (UTC)      waited  held   end       holder");
+  for (const g of r.grants) {
+    const at = new Date(g.granted_at).toISOString().slice(5, 16).replace("T", " ");
+    lines.push(`${at.padEnd(18)} ${span(g.waited_ms).padEnd(7)} ${span(g.held_ms).padEnd(6)} ${(g.end ?? "holding").padEnd(9)} ${g.holder}${g.run_id ? ` (run ${g.run_id})` : ""}`);
+  }
+  const done = r.grants.filter((g) => g.end);
+  if (done.length) {
+    const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
+    lines.push("", `${done.length} ended: mean wait ${span(mean(done.map((g) => g.waited_ms)))}, mean hold ${span(mean(done.map((g) => g.held_ms)))}`);
+  }
+  return lines.join("\n");
 }

@@ -64,6 +64,12 @@ const ROWS: Row[] = [
   { file: "herdMirror.ts", name: "openMember", kind: "function", minLines: 15, mustContain: "pane.report_metadata" },
   { file: "herdr.ts", name: "findHerdrPaneForTty", kind: "function", minLines: 10, mustContain: "await execFileAsync" },
   { file: "herdr.ts", name: "herdrSocketPaths", kind: "function", minLines: 8, mustContain: "fs.promises.readdir" },
+  // The imsg watch ticks every second in the daemon; its connect checks the
+  // socket's peer with codesign and ps.
+  { file: "imsg/watch.ts", name: "tick", kind: "function", from: "export function createImsgWatch", minLines: 40, mustContain: "await connectOurMessages" },
+  { file: "imsg/socket.ts", name: "connectOurMessages", kind: "function", minLines: 8, mustContain: "await (o.verifyPeer ?? imsgPeerProblem)" },
+  { file: "imsg/socket.ts", name: "imsgPeerProblem", kind: "function", minLines: 6, mustContain: "await execFileAsync" },
+  { file: "imsg/socket.ts", name: "describePid", kind: "function", minLines: 5, mustContain: "await execFileAsync" },
   { file: "remote/device.ts", name: "stableHostnameAsync", kind: "function", minLines: 8, mustContain: "execFileAsync" },
   { file: D, name: "collectResourceSnapshotNow", kind: "function", minLines: 30, mustContain: "classifySharedPidSessions" },
   { file: D, name: "runHeartbeatMaintenance", kind: "function", minLines: 20, mustContain: "reconcileStatusFromTranscript" },

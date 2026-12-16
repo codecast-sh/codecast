@@ -35,13 +35,8 @@ mock.module("next/navigation", () => ({
   useRouter: () => router,
   usePathname: () => `/conversation/${SESSION}`,
 }));
-// Every redeemShareToken call the page makes (the only mutation it uses).
+// Every token the page redeems, through the store's redeemShareToken action.
 let redeemed: string[] = [];
-const convexReact = await import("convex/react");
-mock.module("convex/react", () => ({
-  ...convexReact,
-  useMutation: () => async (args: { share_token: string }) => { redeemed.push(args.share_token); return null; },
-}));
 const platform = await import("@platform/auth/web");
 mock.module("@platform/auth/web", () => ({ ...platform, useAuthGate: () => "children" }));
 const nothrow = await import("../../../hooks/useQueryNoThrow");
@@ -68,6 +63,7 @@ beforeEach(() => {
   redeemed = [];
   SESSION = SOURCE;
   useInboxStore.setState({
+    redeemShareToken: async (token: string) => { redeemed.push(token); },
     currentUser: { _id: ME } as any,
     sessions: {
       ...useInboxStore.getState().sessions,
