@@ -127,7 +127,10 @@ export const MEETING_BOT_FINAL: ReadonlySet<MeetingBotStatus> = new Set(["ended"
 /** Where each status sits in a bot's life. Recall's webhooks can arrive
  *  twice or out of order (a retried joining after in_call, a recording after
  *  the read-back sweep ended the bot), so a status only ever moves forward;
- *  the final ones share the last place, and the first to land stays. */
+ *  the final ones share the last place, and the first to land stays. A host
+ *  pausing the recording (in_call_not_recording after recording) is dropped
+ *  with them: the row keeps saying recording, and the call stays open, since
+ *  a webhook delivered late looks the same and must not undo the recording. */
 const STATUS_ORDER: Record<MeetingBotStatus, number> = {
   requested: 0,
   scheduled: 1,

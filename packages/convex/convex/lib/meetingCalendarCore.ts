@@ -24,6 +24,13 @@ type MeetingBot = Doc<"meeting_bots">;
 
 const joinAtFor = (startsAt: number, now: number) => Math.max(startsAt - JOIN_LEAD_MS, now);
 
+/** Whether a bot was sent for a meeting starting at `startsAt`: it was due
+ *  between its lead before the start and the latest a late bot is sent. */
+function wasForThisStart(bot: MeetingBot, startsAt: number): boolean {
+  const at = bot.join_at ?? bot.created_at;
+  return at >= startsAt - JOIN_LEAD_MS - 60_000 && at <= startsAt + LATE_JOIN_MS;
+}
+
 async function prefsOf(ctx: any, userId: Id<"users">): Promise<Doc<"meeting_bot_prefs"> | null> {
   return await ctx.db.query("meeting_bot_prefs").withIndex("by_user", (q: any) => q.eq("user_id", userId)).first();
 }
@@ -68,6 +75,11 @@ export async function reconcileUser(ctx: any, userId: Id<"users">, now = Date.no
       continue;
     }
     const joinAt = joinAtFor(m.starts_at, now);
+    // This meeting already had its bot and it finished: it left for another
+    // notetaker, the meeting ended early, it was turned away, or the person
+    // removed it. Sending another would only repeat that, so it stays done.
+    // A meeting moved to another time is a new occurrence and gets a bot.
+    if (bot && !live && wasForThisStart(bot, m.starts_at)) continue;
     // Moved since its bot was scheduled: a bot not yet joining is taken back
     // and a new one scheduled for the new time.
     if (live && String(live.user_id) === String(userId) && live.status === "scheduled" && live.join_at && Math.abs(live.join_at - joinAt) > JOIN_LEAD_MS) {
