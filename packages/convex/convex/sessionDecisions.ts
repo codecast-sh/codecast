@@ -35,7 +35,7 @@ import { sayIntoSession } from "./lib/sessionTell";
 import { conversationOfSessionRef } from "./conversationSessionLookup";
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
-import { headOfPeopleIn, projectLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
+import { headOfPeopleIn, routingLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
 import { approvalOutsideOwners, findDecision, isAskingSession, ownedDecision, resolvedSummary, userMayRead } from "./lib/decisionAccess";
 import { gateMirror, gateResponseOf, optionMoves } from "./lib/gateChoices";
 import { ciEditStamp } from "./lib/ciApproval";
@@ -365,7 +365,7 @@ async function routeForSession(ctx: Ctx, conversation: any, now: number, task?: 
       : ladder.people);
   const hears = first && (await reachableRole(ctx, first._id)) ? first : null;
   if (people.length > 0) return { role, ladder, people, hears };
-  const lead = await projectLeadRole(ctx, task);
+  const lead = await routingLeadRole(ctx, task);
   const leadLadder = lead ? await buildLadder(ctx, lead, now) : null;
   if (lead && leadLadder?.people.length) {
     return { role, ladder: leadLadder, people: leadLadder.people, hears: (await reachableRole(ctx, lead._id)) ? lead : null };
