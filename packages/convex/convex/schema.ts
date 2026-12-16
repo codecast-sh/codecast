@@ -1,4 +1,5 @@
 import { changeApprovalRecordValidator } from "./lib/changeApprovalRecordValidator";
+import { callNotesValidator } from "./lib/callNotesValidator";
 import { permissionRemovalValidator } from "./lib/permissionRemoval";
 import { ruleRequestValidator } from "./lib/permissionRuleRequest";
 import { distributionValidator, updateStateValidator } from "./lib/deviceUpdate";
@@ -8816,6 +8817,10 @@ export default defineSchema({
     // summary_status stays untouched until the call ends.
     summary_at: v.optional(v.number()),
     summary_seq: v.optional(v.number()),
+    // The full notes under the summary (lib/callNotes), written once the call
+    // ends and its summary is done (transcripts.generateNotes).
+    notes: v.optional(callNotesValidator),
+    notes_status: v.optional(v.union(v.literal("pending"), v.literal("done"), v.literal("failed"), v.literal("skipped"))),
     routes: v.array(
       v.object({
         kind: v.union(v.literal("session"), v.literal("doc"), v.literal("slack")),
@@ -8963,6 +8968,7 @@ export default defineSchema({
     // transcripts.start hands the scribe seat to the first client that asks
     // and clears this. getLive reports no scribe while it is set.
     scribe_open: v.optional(v.boolean()),
+    scribe_beat_at: v.optional(v.number()), // the scribe's last beat: lib/scribeLease
     // "cl-N" from counters.nextShortId: the handle a call is quoted by in
     // prose (`cl-42`, `cl-42:15-25` for turns 15 to 25), like ct-/pl-.
     // Optional only for rows older than the backfill.
