@@ -4909,9 +4909,9 @@ program
   .option("--timeout <seconds>", "How long --wait polls before giving up", "45")
   .action(async (options: any) => {
     const startedAt = Date.now();
+    recordLoginShellPath(CONFIG_DIR);
     startDaemon();
-    // startDaemon only explains the refusal; a script asking for the daemon
-    // on native Windows or a messaging-only machine must see it did not start.
+    // Scripts need a failing status when startDaemon explains a platform or messaging-only refusal.
     if (!daemonSupportedOnPlatform() || messagingOnly(readConfig())) process.exit(1);
     // Ensure autostart is configured so daemon restarts on reboot/crash
     ensureAutostart();
@@ -5135,6 +5135,7 @@ program
       process.exit(1);
     }
     const startedAt = Date.now();
+    recordLoginShellPath(CONFIG_DIR);
     stopDaemon();
     const available = await checkForUpdates(true);
     if (available) {

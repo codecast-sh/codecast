@@ -17,10 +17,10 @@ import { defaultConfigDir } from "./config/configDir.js";
 export const LOGIN_PATH_FILENAME = "login-path";
 const MARK = "__CAST_LOGIN_PATH__";
 const CAPTURE_TIMEOUT_MS = 5_000;
-/** A capture this fresh is reused: the autostart pass runs on every daemon boot. */
+/** Minimum time between login shell captures, including failed attempts. */
 const REFRESH_MS = 60 * 60 * 1000;
 const SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-const LOGIN_ENV_VARS = ["HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TMPDIR", "ZDOTDIR"];
+const LOGIN_ENV_VARS = ["HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TMPDIR", "ZDOTDIR", "XDG_CONFIG_HOME"];
 
 /** The PATH between the markers, or null. Profiles print banners, so only the marked line counts. */
 export function parseCapturedPath(stdout: string): string | null {
@@ -55,21 +55,22 @@ export function captureLoginShellPath(shell = os.userInfo().shell || process.env
 /** Capture and record the login shell PATH, at most hourly. Never throws. */
 export function recordLoginShellPath(dir = defaultConfigDir(), capture = captureLoginShellPath): void {
   const file = path.join(dir, LOGIN_PATH_FILENAME);
+  const attempt = `${file}.attempt`;
   try {
-    if (Date.now() - fs.statSync(file).mtimeMs < REFRESH_MS) return;
-  } catch {}
-  try {
+    for (const recorded of [file, attempt]) {
+      const stat = fs.statSync(recorded, { throwIfNoEntry: false });
+      if (stat && Date.now() - stat.mtimeMs < REFRESH_MS) return;
+    }
     const value = capture();
-    if (!value) return;
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(file, `${value}\n`, { mode: 0o600 });
+    if (value) fs.writeFileSync(file, `${value}\n`, { mode: 0o600 });
+    else fs.writeFileSync(attempt, "", { mode: 0o600 });
   } catch {}
 }
 
 /** `env` with the login shell's PATH ahead of its own, for a daemon started by
  *  whichever process found it down. Unchanged when no login PATH is known. */
 export function withLoginShellPath(env: NodeJS.ProcessEnv, dir = defaultConfigDir()): NodeJS.ProcessEnv {
-  recordLoginShellPath(dir);
   let login = "";
   try { login = fs.readFileSync(path.join(dir, LOGIN_PATH_FILENAME), "utf8").split("\n")[0].trim(); } catch {}
   if (!login) return env;
