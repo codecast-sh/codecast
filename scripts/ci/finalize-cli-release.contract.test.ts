@@ -305,7 +305,7 @@ describe("the CI gate on the source commit", () => {
    * The gate step against a fake `gh` that answers from fixtures and a real clone whose main holds the source commit S
    * and a later commit D on top of it. `runs` are main's push runs, newest first, by commit: "S" or "D".
    */
-  async function gate(runs: Array<{ id: number; on: "S" | "D"; status: string; conclusion: string | null; verify?: [string, string | null] }>) {
+  async function gate(runs: Array<{ id: number; on: "S" | "D"; status: string; conclusion: string | null; verify?: [string, string | null] }>, opts: { flaky?: boolean } = {}) {
     const root = mkdtempSync(join(tmpdir(), "finalize-ci-gate-"));
     const git = (cwd: string, ...args: string[]) => Bun.spawnSync(["git", "-C", cwd, ...args], { env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).stdout.toString().trim();
     try {
@@ -336,11 +336,13 @@ case "$path" in
   *"/actions/runs/"*"/jobs"*) id=\${path#*/actions/runs/}; f=jobs-\${id%%/*}.json ;;
   *) exit 2 ;;
 esac
+# flaky: the first read of each endpoint answers a 502, as GitHub's API sometimes does.
+if [[ -n "\${FLAKY:-}" && ! -e "$FIXTURES/$f.failed" ]]; then touch "$FIXTURES/$f.failed"; echo "HTTP 502: Bad Gateway" >&2; exit 1; fi
 jq -r "$filter" "$FIXTURES/$f"
 `, { mode: 0o755 });
       // Three passes, no waiting between them.
       const script = (step("Wait for CI on the source commit").run as string).replace("seq 1 360", "seq 1 3").replaceAll("sleep 15", "sleep 0");
-      const child = Bun.spawn(["bash", "-c", script], { cwd: work, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FIXTURES: fixtures, SOURCE_COMMIT: S, GITHUB_REPOSITORY: "acme/app", GH_TOKEN: "x" }, stdout: "pipe", stderr: "pipe" });
+      const child = Bun.spawn(["bash", "-c", script], { cwd: work, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FIXTURES: fixtures, SOURCE_COMMIT: S, GITHUB_REPOSITORY: "acme/app", GH_TOKEN: "x", GH_RETRY_SECONDS: "0", FLAKY: opts.flaky ? "1" : "" }, stdout: "pipe", stderr: "pipe" });
       const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()]);
       return { code, out: stdout.replaceAll(S, "S").replaceAll(D, "D") };
     } finally {
@@ -356,6 +358,15 @@ jq -r "$filter" "$FIXTURES/$f"
     // Still running: no later run decides for it, and the gate keeps waiting.
     expect(await gate([{ id: 2, on: "D", status: "completed", conclusion: "success", verify: ["completed", "success"] }, { id: 1, on: "S", status: "in_progress", conclusion: null, verify: ["in_progress", null] }]))
       .toMatchObject({ code: 1, out: expect.stringContaining("reached no verdict") });
+  }, 30_000);
+
+  test("a 502 from GitHub's API is retried, not fatal", async () => {
+    // Own run listing and its jobs each fail once.
+    expect(await gate([{ id: 1, on: "S", status: "completed", conclusion: "success", verify: ["completed", "success"] }], { flaky: true }))
+      .toMatchObject({ code: 0, out: expect.stringContaining("CI verify is green on S (run 1)") });
+    // The main listing and the later run's jobs each fail once too.
+    expect(await gate([{ id: 2, on: "D", status: "completed", conclusion: "success", verify: ["completed", "success"] }, { id: 1, on: "S", status: "completed", conclusion: "cancelled" }], { flaky: true }))
+      .toMatchObject({ code: 0, out: expect.stringContaining("CI verify is green on D, which holds S (run 2") });
   }, 30_000);
 
   test("a source run replaced by a newer push, or finished with no jobs, takes a later main run's verdict", async () => {
