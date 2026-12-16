@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { extractAssistantProseAbovePrompt, sidecarMatchesScrape, resolveInteractiveQuestions, parseInteractivePrompt, jsonlHasAssistantProse } from "./daemon.js";
+import { extractAssistantProseAbovePrompt, parseInteractivePrompt, jsonlHasAssistantProse } from "./daemon.js";
+import { sidecarMatchesScrape, resolveInteractiveQuestions } from "./interactivePrompt.js";
 
 // A turn that ends in AskUserQuestion is buffered out of the JSONL until answered, so the
 // reasoning that motivates the question lives ONLY in the rendered pane while it waits.
