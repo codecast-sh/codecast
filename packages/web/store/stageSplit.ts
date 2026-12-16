@@ -135,6 +135,14 @@ export function rekeySessionLeaves(root: StageNode, oldId: string, newId: string
   return next;
 }
 
+/** A tab follows a stub to its server id: its session, its panes and its path. */
+export function rekeyTabSession(t: { sessionId?: string; path: string; layout?: StageNode }, oldId: string, newId: string): void {
+  if (t.sessionId === oldId) t.sessionId = newId;
+  if (t.layout) t.layout = rekeySessionLeaves(t.layout, oldId, newId);
+  if (t.path === `/inbox?s=${oldId}`) t.path = `/inbox?s=${newId}`;
+  else if (t.path === `/conversation/${oldId}`) t.path = `/conversation/${newId}`;
+}
+
 /** A failed fork's pane goes back to the parent it showed before the fork. */
 export function returnStubPanes<T extends { path: string; layout?: StageNode }>(tabs: T[], stubId: string, parentId: string): T[] {
   return tabs.map((t) => {

@@ -338,7 +338,7 @@ import { keepsArrangementToItself, withoutSharedArrangement } from "./agentTabAr
 import { healTabPaths, isNonTabRoute, shellTabPath } from "../lib/tabRoutes";
 import { tabSafePath, tabSafeTitle } from "../lib/tabSafePath";
 import {
-  countLeaves, followSessionPane, openInFocusedSessionPane, rekeySessionLeaves, returnStubPanes,
+  countLeaves, followSessionPane, openInFocusedSessionPane, rekeyTabSession, returnStubPanes,
   findLeaf as findStageLeaf,
   insertLeaf as insertStageLeaf,
   seedLeafId as stageSeedLeafId,
@@ -9341,16 +9341,13 @@ function rekeyId(draft: any, oldId: string, newId: string) {
   // that no longer exists — the same param/currentSession drift, just born from a
   // create instead of an in-pane click.
   for (const t of draft.tabs) {
-    if (t.sessionId === oldId) t.sessionId = newId;
-    if (t.layout) t.layout = rekeySessionLeaves(t.layout, oldId, newId);
-    if (t.path === `/inbox?s=${oldId}`) t.path = `/inbox?s=${newId}`;
-    else if (t.path === `/conversation/${oldId}`) t.path = `/conversation/${newId}`;
+    rekeyTabSession(t, oldId, newId);
     // A newly created channel is navigated to by its stub id, because the rail
     // can select it before the server has answered. The tab path is the app's
     // real router (TabContent), and TabPane re-stamps window.location from it,
     // so rewriting it here is what stops the reader sitting on a dead
     // /chat/chatstub-… while their channel lives beside it under its real id.
-    else if (t.path === `/chat/${oldId}` || t.path.startsWith(`/chat/${oldId}?`)) {
+    if (t.path === `/chat/${oldId}` || t.path.startsWith(`/chat/${oldId}?`)) {
       t.path = `/chat/${newId}${t.path.slice(`/chat/${oldId}`.length)}`;
     }
   }
@@ -13967,7 +13964,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
       declareViewNav("gesture");
       commitCurrentSession(this, session._id);
     }
-    // A focused session pane draws its own session: it follows (stageSplit).
     this.tabs = opts?.inPlace ? openInFocusedSessionPane(this.tabs, this.activeTabId, session._id) : followSessionPane(this.tabs, this.activeTabId, session._id, true);
   }),
 
