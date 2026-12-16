@@ -4,6 +4,7 @@ import { internalMutation, internalAction, internalQuery } from "./functions";
 import { routeUpWaitingSession } from "./agentTasks";
 import { agentOwnerFor, escalateWait, routeWaitToAgentOwner } from "./lib/agentOwnerWaits";
 import { deriveConversationVerdict } from "./notifications";
+import { declaredBlocked } from "@codecast/shared/contracts/inboxPlacement";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { isLowSignalPrompt } from "./titleGeneration";
@@ -148,7 +149,7 @@ export async function performSetIdleSummary(ctx: any, args: { conversation_id: a
       // the wait to its people.
       const model = conv ? await agentOwnerFor(ctx, conv) : null;
       if (conv && model) {
-        if (model.agent && !model.reachedPeople && conv.thread_state_status !== "blocked") {
+        if (model.agent && !model.reachedPeople && !declaredBlocked(conv)) {
           const routed = await routeWaitToAgentOwner(ctx, conv, model.agent, { why: "waiting", since: conv.updated_at ?? Date.now() });
           // Found unreachable only now (it heard at settle time): the wait
           // goes to its people, and the needs-input check rings them.
@@ -157,7 +158,7 @@ export async function performSetIdleSummary(ctx: any, args: { conversation_id: a
             await ctx.scheduler.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: conv._id });
           }
         }
-      } else if (conv && (conv.org_role_id || conv.standing_role_id) && conv.thread_state_status !== "blocked") {
+      } else if (conv && (conv.org_role_id || conv.standing_role_id) && !declaredBlocked(conv)) {
         await routeUpWaitingSession(ctx, conv, { why: "waiting", since: conv.updated_at ?? Date.now() });
       }
       // A done claim this verdict refutes had no push check at its settle
