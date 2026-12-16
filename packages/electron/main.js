@@ -2455,6 +2455,24 @@ function togglePalette() {
   }
 }
 
+// Whether Codecast is the app in front, as macOS reports it on every switch.
+let appIsActive = false;
+app.on("did-become-active", () => { appIsActive = true; });
+app.on("did-resign-active", () => { appIsActive = false; });
+
+// The Codecast window the person is in, or null when another app is in front.
+// The key window answers it, but Codecast can be in front with no key window
+// (back from another app without a window taking the keyboard), and that is
+// still Codecast: the window they last worked in is the one in front of them.
+// The agent dock holds the keyboard without activating Codecast, so over
+// another app it counts for nothing.
+function codecastWindowInFront(focused) {
+  if (focused && focused !== agentDockWindow) return focused;
+  if (!appIsActive) return null;
+  const shown = routedWindows().filter((w) => w !== callWindow && windowShown(w));
+  return shown.sort((a, b) => (lastFocusedAt.get(b.id) || 0) - (lastFocusedAt.get(a.id) || 0))[0] ?? null;
+}
+
 // Place the palette window (position only). Does NOT show/focus — that's
 // revealPaletteWindow, run AFTER the renderer reports the right face is painted,
 // so we never flash the previous face during the swap.
@@ -2465,10 +2483,8 @@ function placePaletteWindow() {
   // must step back into that window, not app.hide() past it to whatever app
   // sits behind. Re-summoning while the palette itself is focused (pressing
   // the shortcut again, switching face) keeps the window it first opened over.
-  // The agent dock is a panel that holds the keyboard without activating
-  // Codecast, so the app in front is still someone else's.
   const focused = BrowserWindow.getFocusedWindow();
-  if (focused !== paletteWindow) paletteSummonedOver = focused === agentDockWindow ? null : focused;
+  if (focused !== paletteWindow) paletteSummonedOver = codecastWindowInFront(focused);
   // Reposition to center of current display
   const cursor = screen.getCursorScreenPoint();
   const display = screen.getDisplayNearestPoint(cursor);
