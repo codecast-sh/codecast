@@ -180,3 +180,48 @@ test("a deploy target's kept tree stays while no deploy runs in it, so the next 
   expect(r.released).toEqual([]);
   expect(fs.existsSync(tree)).toBe(true);
 }, 60_000);
+
+test("a clean tree a process names on its command line stays, though no process sits in it: Union's Land runs line.ts from a tree of main (ct-113015, 2026-12-16)", async () => {
+  const { work } = world();
+  const repo = path.join(work, "app");
+  execFileSync("git", ["clone", "-q", path.join(work, "repo"), repo]);
+  const tree = (name: string) => {
+    const wt = path.join(repo, ".codecast", "worktrees", name);
+    git(repo, "worktree", "add", "-q", "--detach", wt);
+    return wt;
+  };
+  const pinned = tree("line-main-aaaa");
+  // Its path is the start of the named one, and nothing runs from it.
+  const prefix = tree("line-main-aa");
+  // Only the tmux server that a session started there names it.
+  const started = tree("session-tree");
+  const notTrash = (k: { path: string }) => !path.basename(k.path).startsWith(TRASH_PREFIX);
+  const r = await sweepHostDisk({
+    workDir: work, inUsePaths: [], log: () => {},
+    processCwds: async () => [path.join(work, "change-worktree")],
+    processArgs: async () => [
+      `bun ${pinned}/server/scripts/line.ts push --dir /tmp/run`,
+      `/usr/bin/tmux new-session -d -x 220 -y 50 -s cc-resume-1 -c ${started}`,
+    ],
+  });
+  expect(r.kept.filter(notTrash)).toEqual([{ path: pinned, reason: "a running process names a path in it" }]);
+  expect(r.released.sort()).toEqual([prefix, started].sort());
+  // Command lines it cannot read take nothing away on that ground.
+  const blind = await sweepHostDisk({ workDir: work, inUsePaths: [], log: () => {}, processCwds: async () => [], processArgs: async () => null });
+  expect(blind.kept.filter(notTrash)).toEqual([{ path: pinned, reason: "could not read which processes name it" }]);
+  expect(fs.readFileSync(path.join(pinned, "a.txt"), "utf-8")).toBe("a\n");
+});
+
+test("a directory under .codecast/worktrees that is not a worktree is left alone, beside a main checkout that is clean and level with origin", async () => {
+  const { work } = world();
+  const repo = path.join(work, "app");
+  execFileSync("git", ["clone", "-q", path.join(work, "repo"), repo]);
+  fs.appendFileSync(path.join(repo, ".git", "info", "exclude"), ".codecast/\n");
+  // Union's pinned main trees keep their last-use markers in one.
+  const markers = path.join(repo, ".codecast", "worktrees", ".line-main-used");
+  fs.mkdirSync(markers, { recursive: true });
+  fs.writeFileSync(path.join(markers, "line-main-aaaa"), "");
+  const r = await sweepHostDisk({ workDir: work, inUsePaths: [], log: () => {}, processCwds: async () => [], processArgs: async () => [] });
+  expect(r.released).toEqual([]);
+  expect(fs.existsSync(path.join(markers, "line-main-aaaa"))).toBe(true);
+});

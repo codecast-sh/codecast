@@ -469,6 +469,22 @@ export async function readProcessCwdEntries(): Promise<Array<{ pid: number; cwd:
   }
 }
 
+/**
+ * Every process's full command line, for a path that deletes a tree: a process
+ * can run code from a tree it does not sit in (`bun <tree>/script.ts` from
+ * another directory). Null when ps fails or prints nothing, as readProcessCwds.
+ */
+export async function readProcessArgs(): Promise<string[] | null> {
+  const { PS_ROWS_ARGS, parsePsRows } = await import("../foreignSessionWriter.js");
+  try {
+    const { stdout } = await execFileAsync("ps", PS_ROWS_ARGS, { encoding: "utf-8", timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+    const rows = parsePsRows(String(stdout));
+    return rows.length ? rows.map((r) => r.args) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Run `fn` over `items` with at most `limit` in flight, keeping order. */
 export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length);

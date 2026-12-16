@@ -18,9 +18,14 @@
  * so a worktree is also in use while a live session the workspace recorded
  * (recordWorkspaceSession) runs, or while any process works inside it: a clean
  * one went from under a live session's eval replays twice in one night
- * (jx7cs6z:998, 2026-12-10). A line run's worktree is also in use while a live
- * run works in it (`runTreesInUse`), and goes once none does, whatever it holds
- * (worktreeGc.ts).
+ * (jx7cs6z:998, 2026-12-10). A process works inside a tree when its working
+ * directory is there or its command line names a path there: Union's Land runs
+ * `bun <tree>/.../line.ts` from the change's worktree, and a clean tree of main
+ * went from under a push station that way (ct-113015, 2026-12-16). A line run's
+ * worktree is also in use while a live run works in it (`runTreesInUse`), and
+ * goes once none does, whatever it holds (worktreeGc.ts). Only worktrees are
+ * judged: in any other directory there (Union keeps its tree markers in one),
+ * git would answer for the main checkout instead.
  */
 
 import * as fs from "node:fs";
@@ -37,6 +42,21 @@ async function git(cwd: string, args: string[]): Promise<string> {
 
 const isRepo = (dir: string) => fs.existsSync(path.join(dir, ".git"));
 const inUse = (dir: string, paths: readonly string[]) => paths.some((p) => p === dir || p.startsWith(`${dir}/`));
+
+/**
+ * Whether a command line names `dir` or a path under it, as an argument or
+ * inside one (`--root=<dir>/x`). A tmux server keeps the command line of the
+ * client that started it (`new-session -c <dir>`) for as long as it lives, so
+ * it names nothing it uses; its panes count by their own working directories.
+ */
+function namesPath(cmd: string, dir: string): boolean {
+  if (/^(?:\S*\/)?tmux(?:\s|$)/.test(cmd)) return false;
+  for (let at = cmd.indexOf(dir); at >= 0; at = cmd.indexOf(dir, at + 1)) {
+    const next = cmd.charAt(at + dir.length);
+    if (next === "" || next === "/" || /[\s"']/.test(next)) return true;
+  }
+  return false;
+}
 
 /** Why a move clone must stay, or null when it may go. */
 export async function moveCloneKeepReason(dir: string): Promise<string | null> {
@@ -56,6 +76,8 @@ type SweepOpts = {
   liveSessionIds?: ReadonlySet<string>;
   /** Every process's cwd, or null when that cannot be read (then nothing goes on that ground). */
   processCwds?: () => Promise<string[] | null>;
+  /** Every process's command line, or null when that cannot be read (likewise). */
+  processArgs?: () => Promise<string[] | null>;
   runTreesInUse?: RunTreesInUse;
   log: (m: string) => void;
 };
@@ -64,8 +86,10 @@ export async function sweepHostDisk(opts: SweepOpts & { workDir: string; checkou
   const result: SweepResult = { released: [], kept: [] };
   // Read once per sweep, and only when a worktree asks.
   let cwds: Promise<string[] | null> | null = null;
+  let args: Promise<string[] | null> | null = null;
   const read = opts.processCwds ?? (async () => (await import("./land/scan.js")).readProcessCwds());
-  opts = { ...opts, processCwds: () => (cwds ??= read().catch(() => null)) };
+  const readArgs = opts.processArgs ?? (async () => (await import("./land/scan.js")).readProcessArgs());
+  opts = { ...opts, processCwds: () => (cwds ??= read().catch(() => null)), processArgs: () => (args ??= readArgs().catch(() => null)) };
   let entries: string[] = [];
   try { entries = fs.readdirSync(opts.workDir); } catch { return result; }
   for (const name of entries) {
@@ -105,6 +129,9 @@ async function workspaceUseReason(repo: string, wt: string, opts: SweepOpts): Pr
   const cwds = await opts.processCwds?.();
   if (cwds === null) return "could not read which processes sit in it";
   if (cwds && inUse(wt, cwds)) return "a running process sits in it";
+  const args = await opts.processArgs?.();
+  if (args === null) return "could not read which processes name it";
+  if (args?.some((cmd) => namesPath(cmd, wt))) return "a running process names a path in it";
   return null;
 }
 
@@ -115,7 +142,7 @@ async function sweepWorktrees(repo: string, opts: SweepOpts, result: SweepResult
   for (const name of names) {
     if (name.startsWith(TRASH_PREFIX)) continue;
     const wt = path.join(root, name);
-    if (!fs.statSync(wt).isDirectory() || inUse(wt, opts.inUsePaths)) continue;
+    if (!fs.statSync(wt).isDirectory() || !isRepo(wt) || inUse(wt, opts.inUsePaths)) continue;
     const using = await workspaceUseReason(repo, wt, opts).catch((err) => `could not tell who uses it: ${String(err).slice(0, 80)}`);
     if (using) {
       result.kept.push({ path: wt, reason: using });
