@@ -35,6 +35,7 @@ import { BrowserWatchButton, SimulatorWatchButton } from "./toolBlocks";
 import { decideOutputId, parseCastCommand } from "../classify";
 import { renderAnsi } from "../../../lib/conversationFormat";
 import { failureLine } from "../../../lib/modernRow";
+import { pageOpenUrl } from "../../../lib/publishedPageUrls";
 import { pressable } from "../../ops/parts";
 import { MessageMarkdown, ReactMarkdown } from "../markdown";
 import type { ImageData, ToolCall, ToolResult } from "../types";
@@ -568,7 +569,7 @@ function CastDecideBlock({ decide, rawCmd, output, isError, conversationId }: { 
           {!withdrawnHere && (decide.report || (!isEdit && reportSlug)) && (
             <div className="text-meta">
               {reportSlug ? (
-                <a href={`/a/${reportSlug}`} target="_blank" rel="noopener noreferrer" className="text-sol-blue hover:underline inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                <a href={pageOpenUrl(reportSlug)} target="_blank" rel="noopener noreferrer" className="text-sol-blue hover:underline inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                   <FileText className="w-3 h-3" /> report
                 </a>
               ) : (

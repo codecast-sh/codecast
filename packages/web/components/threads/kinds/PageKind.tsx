@@ -6,6 +6,7 @@ import type { PageCommentRow } from "../../../store/threadTypes";
 import { relTimeShort } from "../../../lib/utils";
 import type { ThreadCardModel } from "../../../lib/threadCards";
 import { rowOf } from "../../../lib/threadRows";
+import { pageOpenUrl } from "../../../lib/publishedPageUrls";
 import { usePageThreadRow as usePageRow } from "../../../hooks/useThreadPreviews";
 import { CommentAvatar } from "../../comments/CommentAvatar";
 import { EarlierButton } from "../readerFold";
@@ -110,7 +111,7 @@ export function PageExpanded({ card, seen, frozenReadAt, focusComposer }: { card
           <CornerDownRight className="w-3.5 h-3.5" />
         </button>
         {page && (
-          <a className="th-page-openlink" href={`/a/${page.slug}`} target="_blank" rel="noreferrer">
+          <a className="th-page-openlink" href={pageOpenUrl(page.slug)} target="_blank" rel="noreferrer">
             <ExternalLink className="w-3 h-3" /> Open page
           </a>
         )}
