@@ -1269,6 +1269,13 @@ export function isRemoteAuthBlocked(
   );
 }
 
+// The one patch that takes a conversation out of the blocked set: the
+// permanent "don't restart this" decision, whether the user made it with the
+// dismiss button (acknowledgeBlocked), by leaving workers out of a revive
+// (dismissSkippedWorkers), or the daemon made it by refusing a worker's
+// continue (cancelPendingMessage). Only a NEW banner re-flags a cleared row.
+export const BLOCKED_FLAG_CLEAR = { pending_api_error: false, pending_api_error_kind: undefined, pending_api_error_at: undefined, limit_resets: undefined } as const;
+
 // The rows a fleet revive acts on, those with a process of their own first.
 // A worker that runs inside its parent's process (runsInParentProcess) joins
 // ONLY on an explicit opt-in — never because workers are all that is
