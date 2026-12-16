@@ -60,7 +60,7 @@ import {
   namesViewer,
   waitsOnViewer,
 } from "./threadKit";
-import { codeKind, pageKind } from "./threadPageCodeKinds";
+import { codeKind, pageDiscussionTeams, pageKind } from "./threadPageCodeKinds";
 
 // ── chat ────────────────────────────────────────────────────────────────────
 
@@ -387,15 +387,20 @@ function scopeQuery(ctx: ReadCtx, userId: Id<"users">, teamId: Id<"teams"> | und
 }
 
 /** Published pages have no routing team (artifacts are personal property), so
- *  their rows live in the personal scope — but a publisher working in a team
- *  workspace still owns them. A team-scoped read therefore carries the
- *  viewer's newest personal PAGE rows along; discussions are few, so a
+ *  their rows live in the personal scope. A team-scoped read carries along
+ *  those of the viewer's newest personal PAGE rows whose discussion involves
+ *  someone from that team (pageDiscussionTeams); a page only the viewer and
+ *  anonymous readers touched stays personal. Discussions are few, so a
  *  bounded take instead of a second cursor. */
 const PERSONAL_PAGE_CARRY = 20;
-async function personalPageRows(ctx: ReadCtx, userId: Id<"users">, teamId: Id<"teams"> | undefined): Promise<ThreadRead[]> {
+async function personalPageRows(ctx: ReadCtx, userId: Id<"users">, teamId: Id<"teams"> | undefined, cache: PageCache): Promise<ThreadRead[]> {
   if (!teamId) return [];
   const personal = await scopeQuery(ctx, userId, undefined).take(THREAD_BADGE_SCAN);
-  return personal.filter((r) => r.kind === "page").slice(0, PERSONAL_PAGE_CARRY);
+  const out: ThreadRead[] = [];
+  for (const row of personal.filter((r) => r.kind === "page").slice(0, PERSONAL_PAGE_CARRY)) {
+    if ((await pageDiscussionTeams(ctx, userId, row, cache)).includes(String(teamId))) out.push(row);
+  }
+  return out;
 }
 
 export const listMine = query({
@@ -426,9 +431,9 @@ export const listMine = query({
 
     // Personal page rows ride the FIRST team-scoped page only (they have no
     // cursor of their own), newest first like everything else.
-    const carried = args.cursor ? [] : await personalPageRows(ctx, userId, args.team_id);
-
     const cache = newPageCache();
+    const carried = args.cursor ? [] : await personalPageRows(ctx, userId, args.team_id, cache);
+
     const entries: ThreadInboxEntry[] = [];
     for (const row of [...carried, ...page.page]) {
       const kind = THREAD_KINDS[row.kind];
@@ -459,6 +464,7 @@ export const listMine = query({
         unread_capped,
         for_you: unread > 0 && !!kind.forYou && (await kind.forYou(ctx, userId, row, cache)),
         last_reply: await kind.preview(ctx, userId, row, cache),
+        ...(row.kind === "page" ? { page_teams: await pageDiscussionTeams(ctx, userId, row, cache) } : {}),
       });
     }
     payload.chat.threads = await threadSummariesFor(ctx, payload.chat.roots);
@@ -489,7 +495,7 @@ export const unreadCount = query({
     const userId = await getAuthenticatedUserId(ctx as any, args.api_token);
     if (!userId) return 0;
     return (await countForYou(ctx, userId, [
-      ...(await personalPageRows(ctx, userId, args.team_id)),
+      ...(await personalPageRows(ctx, userId, args.team_id, newPageCache())),
       ...(await scopeQuery(ctx, userId, args.team_id).take(THREAD_BADGE_SCAN)),
     ])).count;
   },
@@ -548,7 +554,9 @@ export const unreadByWorkspace = query({
       if ((teamId ?? "personal") === args.active) continue;
       let rows = await scopeQuery(ctx, userId, teamId).take(THREAD_BADGE_SCAN);
       if (!teamId && args.active !== undefined && args.active !== "personal") {
-        rows = rows.filter((r) => r.kind !== "page");
+        // The page discussions the team on screen carries are counted there.
+        const onScreen = new Set((await personalPageRows(ctx, userId, args.active, newPageCache())).map((r) => String(r._id)));
+        rows = rows.filter((r) => !onScreen.has(String(r._id)));
       }
       const { count, newest_at } = await countForYou(ctx, userId, rows);
       if (count > 0) out.push({ team_id: teamId ? String(teamId) : null, count, newest_at });
@@ -598,12 +606,12 @@ export const markAllRead = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await requireCaller(ctx, args.api_token);
+    const cache = newPageCache();
     const rows = [
       // The carried personal page rows are part of the view being swept.
-      ...(!args.kind || args.kind === "page" ? await personalPageRows(ctx, userId, args.team_id) : []),
+      ...(!args.kind || args.kind === "page" ? await personalPageRows(ctx, userId, args.team_id, cache) : []),
       ...(await scopeQuery(ctx, userId, args.team_id).take(THREAD_BADGE_SCAN)),
     ];
-    const cache = newPageCache();
     const now = Date.now();
     let marked = 0;
     for (const row of rows) {

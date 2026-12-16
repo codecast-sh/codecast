@@ -1529,12 +1529,14 @@ export default defineSchema({
     armed_trigger_kind: v.optional(v.union(v.literal("none"), v.literal("standing"), v.literal("once"))),
     // Denormalized: the wake a parked session has that the server can see —
     // "blocker" (an open task in its active task's blocked_by), "run" (a live
-    // routine run it spawned on its own work and machine), or "wait" (only
-    // waits stand, on its active task or set on another; lib/parkedWake.ts). Kept
+    // routine run it spawned on its own work and machine), "worker" (a
+    // `cast spawn --subagent` worker it launched holds its fleet slot, queued
+    // or running), or "wait" (only waits stand, on its active task or
+    // set on another; lib/parkedWake.ts). Kept
     // true by makeParkedWakeDb beneath every wrapped mutation, so the inbox
     // projection counts it as a verified wake off the row alone. Absent =
     // "none". Semantic, so it rides the sync log.
-    parked_wake_kind: v.optional(v.union(v.literal("none"), v.literal("run"), v.literal("blocker"), v.literal("wait"))),
+    parked_wake_kind: v.optional(v.union(v.literal("none"), v.literal("run"), v.literal("blocker"), v.literal("worker"), v.literal("wait"))),
     // The tasks this session parked on by setting a wait while holding
     // another (taskWaits.addWaitCore / joinWait, `parked: true`), newest last,
     // at most PARKED_ON_CAP. A wait there that still owes this session a wake
@@ -1780,6 +1782,9 @@ export default defineSchema({
     .index("by_forked_from", ["forked_from"])
     .index("by_git_branch", ["git_branch"])
     .index("by_parent_conversation_id", ["parent_conversation_id"])
+    // A parent's workers that hold a fleet slot (lib/parkedWake.ts): exact
+    // reads, where the parent index alone scans every Agent-tool child.
+    .index("by_parent_subagent_slot", ["parent_conversation_id", "subagent_slot"])
     // A parent's adopted workers (adopted_at, a session a person dragged under
     // it): the inbox read sends every one on the parent's card, past the
     // newest-children cap. Both keys change only on an adopt or a detach.

@@ -208,6 +208,69 @@ test("item state comes from the live models", async () => {
   }
 }, 60_000);
 
+test("Needs you with nothing listed is a win: All clear when nothing needs the viewer anywhere, with the way to what is working", async () => {
+  const p = await page("/priorities?item=needs_you");
+  const c = p.container;
+  try {
+    expect(c.querySelector("[data-cleared]")?.getAttribute("data-cleared")).toBe("all");
+    expect(c.textContent).toContain("All clear");
+    expect(c.textContent).toContain("Nothing needs you · 1 working");
+    expect(c.textContent).not.toContain("No priorities match");
+    // Opened already clear: no burst.
+    expect(c.querySelector("[data-cleared-burst]")).toBeNull();
+    await press(c.querySelector("[data-cleared-working]")!);
+    expect(params()).toEqual({ item: "working" });
+    expect(order(c)).toEqual(["pri-3"]);
+  } finally {
+    await p.unmount();
+  }
+}, 60_000);
+
+test("clear in one workspace while the viewer is needed in another: a scoped win whose press opens the rest", async () => {
+  const unseed = seedNeedsYou("ask1");
+  const p = await page(`/priorities?item=needs_you&hide=${encodeURIComponent(`${TEAM},${GAMMA}`)}`);
+  const c = p.container;
+  try {
+    expect(c.querySelector("[data-cleared]")?.getAttribute("data-cleared")).toBe("here");
+    expect(c.textContent).toContain("Aardvark is clear");
+    await press(c.querySelector("[data-cleared-elsewhere]")!);
+    expect(c.querySelector("[data-cleared]")).toBeNull();
+    expect(order(c)).toEqual(["pri-1"]);
+    expect(params()).toEqual({ item: "needs_you", person: VIEWER_ID });
+  } finally {
+    await p.unmount();
+    unseed();
+  }
+}, 60_000);
+
+test("answering the last thing that needs the viewer bursts once; a search that finds nothing is no win, and its need-you count opens them", async () => {
+  const unseed = seedNeedsYou("ask1");
+  const p = await page("/priorities?item=needs_you");
+  const c = p.container;
+  try {
+    expect(order(c)).toEqual(["pri-1"]);
+    await act(async () => { unseed(); });
+    expect(c.querySelector("[data-cleared]")?.getAttribute("data-cleared")).toBe("all");
+    expect(c.querySelector("[data-cleared-burst]")).not.toBeNull();
+  } finally {
+    await p.unmount();
+    unseed();
+  }
+  const reseed = seedNeedsYou("ask1");
+  const q = await page("/priorities?q=kubernetes");
+  try {
+    expect(q.container.querySelector("[data-cleared]")).toBeNull();
+    expect(q.container.textContent).toContain("No priorities match");
+    // Sam's are hidden too, but only the viewer's own count as needing them.
+    expect(q.container.querySelector("[data-hidden-need-you]")?.textContent).toBe("1 needs you");
+    await press(q.container.querySelector("[data-hidden-need-you]")!);
+    expect(order(q.container)).toEqual(["pri-1"]);
+  } finally {
+    await q.unmount();
+    reseed();
+  }
+}, 60_000);
+
 test("the menu's sections are Workspace, Status, the items' states and Person; an old critical or plan address narrows nothing", async () => {
   const p = await page("/priorities?critical=1&plan=1");
   const c = p.container;
