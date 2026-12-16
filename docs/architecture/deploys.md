@@ -547,12 +547,18 @@ files (`deployAtCommit.ts`). The commit is the deploy's sha, or, for a deploy
 that names none yet (a target whose command takes no `$sha`, asked for by `cast
 deploy` or the Deploys page), origin's head, fetched, which the first step then
 fixes as its sha. The step reads the target as that commit's deploy.toml has
-it, and runs its command in a clean worktree at the commit, made and set up the
-way `cast ws acquire` makes one (the Merge station's scratch tree,
-`mergeScratch.ts`) and released when the command ends, so every file the
+it, and runs its command in the target's own worktree on that machine
+(`deploy-<target>`, `keptTree`), moved to the commit, so every file the
 command reaches is the commit's: dp-5517 ran main's deploy.sh in a checkout 287
-commits behind, which lacked the ci-verdict.sh it calls. The checkout itself is
-never touched. A tree that cannot be made fails the step after three tries. A
+commits behind, which lacked the ci-verdict.sh it calls. The tree is made and
+set up the way `cast ws acquire` makes one the first time (or when it is gone),
+then kept: each step resets it to its commit, keeping its ignored env files and
+install, and sets it up again only when a setup input (a lockfile, a package
+manifest, `.codecast/workspace.toml`) differs from the commit it was last set up
+at. One step holds it at a time. A fresh tree for every step made a checkout and
+an install each time, and ten of Union's sends failed in a day waiting for room
+to make one on a busy machine (dp-5914 to dp-6201). The checkout itself is never
+touched. A tree that cannot be made fails the step after three tries. A
 step that only follows the deploy (`cast line deploy ci`, `follow`,
 `await-live`) reads nothing from the repository and runs where it is. A commit
 the checkout lacks is fetched from origin first; one origin does not have
