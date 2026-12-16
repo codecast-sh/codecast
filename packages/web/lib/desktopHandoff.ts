@@ -100,7 +100,11 @@ export function parseDesktopDeepLinkPath(url: string): string | null {
 // The community rooms (/community) are a public page too: a link from the
 // marketing site or a search result opens them in the browser, whether or not
 // the reader owns the desktop app. So is a public profile (/:username), which
-// the rule below the list recognizes.
+// the rule below the list recognizes. The published-page relay (/pages/auth)
+// is the first hop of every page link the app opens in the browser: it signs
+// the reader in and redirects to /a/<slug> in that same browser, so handing it
+// back to the desktop app would bounce the page link straight back where it
+// came from.
 const HANDOFF_DENY = [
   /^\/$/,
   /^\/(about|features|documentation|privacy|security|support|terms|changelog|pricing|download|blog|compare|setup)(\/|$)/,
@@ -111,6 +115,7 @@ const HANDOFF_DENY = [
   /^\/share\//,
   /^\/meet\//,
   /^\/a\//,
+  /^\/pages\/auth(\/|\?|$)/,
   /^\/r(\/|$)/,
   /^\/community(\/|$)/,
   /^\/palette/,
