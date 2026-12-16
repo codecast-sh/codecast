@@ -28,7 +28,6 @@ import { isConvexId } from "../lib/entityLinks";
 import { commentsFromReviewOn } from "../lib/commentSource";
 import { ingestTaskDetail } from "./useSyncTasks";
 import { withPageCommentStubs } from "../store/pageCommentStubs";
-import { questionCards } from "../lib/threadCards";
 import { GLOBAL_THREAD_KEY, fileThreadKey, parseCommentThreadRootKey, webThreadKeyFromAnchor, type Comment } from "../lib/commentThread";
 import { useChatMembers, useChatRail, useMessageViews } from "./useChatSync";
 import { messagesSig, reactionsSig } from "../store/chatWakeSigs";
@@ -314,34 +313,6 @@ export function useCommentThreadMap(rows: ThreadInboxRow[]): Map<string, Comment
     // The signature is the real dep: the raw map ref flips on every push.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [anchors, sig]);
-}
-
-/** Pending decisions as Threads cards. Woken only by the pending set. */
-export function useQuestionThreadCards(): import("../lib/threadCards").ThreadCardModel[] {
-  const s = useTrackedStore([
-    (s: any) => {
-      let sig = "";
-      for (const id in s.sessionDecisions) {
-        const d = s.sessionDecisions[id];
-        if (d?.status === "pending" && d.in_queue !== false) sig += `${d._id}|${d.created_at}|${d.updated_at ?? 0};`;
-      }
-      return sig;
-    },
-  ]);
-  const sig = (() => {
-    let out = "";
-    for (const id in (s as any).sessionDecisions) {
-      const d = (s as any).sessionDecisions[id];
-      if (d?.status === "pending" && d.in_queue !== false) out += `${d._id}|${d.created_at}|${d.updated_at ?? 0};`;
-    }
-    return out;
-  })();
-  return useMemo(
-    () => questionCards(Object.values((s as any).sessionDecisions ?? {})),
-    // The signature is the real dep: the raw map ref flips on every push.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sig],
-  );
 }
 
 export type ThreadInboxCard = {
