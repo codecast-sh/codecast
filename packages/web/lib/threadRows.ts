@@ -3,6 +3,7 @@ import { useInboxStore } from "../store/inboxStore";
 import type { ThreadInboxRow } from "../store/threadTypes";
 import type { ThreadCardModel } from "./threadCards";
 import { webThreadKeyFromAnchor } from "./commentThread";
+import { pageOpenUrl } from "./publishedPageUrls";
 
 // The React-free readings of a Threads row that the kind renderers, the
 // preview hooks and the page share: which server row a card carries, which
@@ -51,6 +52,14 @@ export function openCardIn(card: ThreadCardModel, router: { push: (href: string)
     const st = useInboxStore.getState();
     st.requestNavigate(conversationId, { scrollToMessageId: messageId, source: "gesture" });
     if (messageId) st.openCommentThread(messageId);
+  }
+  if (card.kind === "page") {
+    // A published page is served outside the app and cannot see its sign-in:
+    // it opens in its own tab through the relay, as the card's own link does,
+    // so a reply posted there is the reader's, not an anonymous one.
+    const slug = /^\/a\/([A-Za-z0-9]+)$/.exec(card.href)?.[1];
+    if (slug) window.open(pageOpenUrl(slug), "_blank", "noopener,noreferrer");
+    return;
   }
   router.push(card.href);
 }

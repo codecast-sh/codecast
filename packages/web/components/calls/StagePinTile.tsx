@@ -21,6 +21,7 @@ import { useImageUpload } from "../../hooks/useImageUpload";
 import { ErrorBoundary } from "../ErrorBoundary";
 import type { StagePinShare } from "./stageHost";
 import { pinPath, pinTitle, StagePinContext } from "../../lib/calls/stagePins";
+import { pageOpenUrl } from "../../lib/publishedPageUrls";
 
 /** An object pin's own title (a task's, a plan's), else the pin's stored one. */
 function usePinTitle(row: StagePinRow): string {
@@ -144,7 +145,9 @@ function PinHead({ row, toolbar }: { row: StagePinRow; toolbar?: ReactNode }) {
       {path && actions && (
         <button
           type="button"
-          onClick={() => actions.openPath(path)}
+          // A published page lives outside the app: its own tab, through the
+          // sign-in relay, so the page knows who is reading it.
+          onClick={() => (row.kind === "page" && row.slug ? void window.open(pageOpenUrl(row.slug), "_blank", "noopener,noreferrer") : actions.openPath(path))}
           className="shrink-0 rounded-md p-1 text-sol-text-muted transition-colors hover:bg-sol-text/[0.06] hover:text-sol-text"
           title="Open it whole"
           aria-label="Open it whole"
