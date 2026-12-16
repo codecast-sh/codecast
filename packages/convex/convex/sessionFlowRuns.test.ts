@@ -67,3 +67,34 @@ test("every run row says whether it carries a change, whichever feed brought it"
   expect((await enrichRun(ctx, await ctx.db.get("run_own"))).takes_change).toBe(true);
   expect((await enrichRun(ctx, await ctx.db.get("run_variant"))).takes_change).toBe(true);
 });
+
+test("the team feed reads no station's session or its task's comments: each message a station wrote would re-run it for the whole team", async () => {
+  const ctx = world();
+  const STATION = "conv_station";
+  const db = ctx.db;
+  await db.insert("conversations", { _id: STATION, user_id: ME, team_id: TEAM, session_id: "sess-station", title: "station" });
+  const task = await db.insert("tasks", { title: "t", user_id: ME });
+  await db.insert("task_comments", { task_id: task, conversation_id: STATION, comment_type: "review", text: "Handoff: done\n\nok", created_at: 5 });
+  await db.patch("run_own", { task_id: task, node_statuses: [{ node_id: "check", status: "running", session_id: "sess-station" }] });
+  const tables = new Set<string>();
+  const ids = new Set<string>();
+  const watched = { ...db, query: (t: string) => (tables.add(t), db.query(t)), get: (id: string) => (ids.add(String(id)), db.get(id)) };
+  const rows = await (forTeam as any)._handler({ ...ctx, db: watched }, { team_id: TEAM });
+  expect(rows.map((r: any) => r._id)).toContain("run_own");
+  expect(rows.find((r: any) => r._id === "run_own").node_statuses[0].session).toBeUndefined();
+  expect(tables.has("task_comments")).toBe(false);
+  expect(ids.has(STATION)).toBe(false);
+  expect([...tables].filter((t) => t === "conversations")).toEqual([]);
+});
+
+test("the team feed reads each flow's row once, for picking its runs and for shaping them: a row holds the whole graph", async () => {
+  const ctx = world();
+  const db = ctx.db;
+  await db.insert("conversations", { _id: "conv_2", user_id: ME, team_id: TEAM, title: "s2" });
+  await db.insert("workflow_runs", { ...(await db.get("run_own")), _id: "run_own_2", spawner_conversation_id: "conv_2", created_at: 5, updated_at: 5 });
+  const gets = new Map<string, number>();
+  const watched = { ...db, get: (id: string) => (gets.set(String(id), (gets.get(String(id)) ?? 0) + 1), db.get(id)) };
+  const rows = await (forTeam as any)._handler({ ...ctx, db: watched }, { team_id: TEAM });
+  expect(rows.map((r: any) => r._id).sort()).toEqual(["run_own", "run_own_2"]);
+  expect(gets.get("wf_own")).toBe(1);
+});

@@ -239,6 +239,20 @@ describe("landedCommit needs main to hold the whole branch, not only its files",
     expect(await landedCommit(w, "change", "main", { since: start, known: ["a.sh"] })).toBeNull();
   }));
 
+  test("a branch that grew past $change_files lands at main's commit holding the later files", () => repo(async ({ w, o, start, commit }) => {
+    git(w, "checkout", "-q", "-b", "change");
+    write(w, "a.sh", "own\n");
+    commit(w, "the change the run started with");
+    write(w, "keep.txt", "a review round's fix\n");
+    commit(w, "a fix pushed after the run read its files");
+    write(o, "a.sh", "own\n");
+    commit(o, "replayed: the change");
+    write(o, "keep.txt", "a review round's fix\n");
+    commit(o, "replayed: the fix");
+    git(o, "push", "-q", "origin", "HEAD:main");
+    expect(await landedCommit(w, "change", "main", { since: start, known: ["a.sh"] })).toEqual({ sha: git(o, "rev-parse", "HEAD"), files: ["a.sh", "keep.txt"] });
+  }));
+
   test("a mode-only change: main's file reads the same but was never made executable", () => repo(async ({ w, o, start, commit }) => {
     git(w, "checkout", "-q", "-b", "change");
     fs.chmodSync(path.join(w, "a.sh"), 0o755);
