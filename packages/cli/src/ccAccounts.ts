@@ -2010,6 +2010,17 @@ export function accountSourcePrefix(name: string | undefined, warn?: (msg: strin
   return `${storeLaunchPrefix(info.file)}${nameExport}`;
 }
 
+/** Why a session a person asked to run on account `name` cannot, or null. The
+ *  start is refused: accountSourcePrefix would leave it on the keychain login.
+ *  A pool copy is left to the fleet store. */
+export function pinnedAccountProblem(name: string): string | null {
+  if (!VALID_PROFILE_NAME.test(name)) return `"${name}" is not a profile name; see: cast accounts ls`;
+  const profiles = readProfileIndex().profiles;
+  if (profiles[name]?.pool_share_id || accountSourcePrefix(name)) return null;
+  if (profiles[name]) return `account "${name}" has no launch credential on this machine. Sign into it again from Settings, or run: cast accounts token ${name}`;
+  return `no saved account named "${name}" on this machine (saved: ${Object.keys(profiles).sort().join(", ") || "none"}). Sign into it, then run: cast accounts save ${name}`;
+}
+
 /** Re-snapshot the ACTIVE account into whichever saved profile matches its
  * uuid. Called before every switch-away so the stored copy carries the freshest
  * (rotated) tokens. Best-effort: an active account with no saved profile is

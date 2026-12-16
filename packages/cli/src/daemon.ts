@@ -150,6 +150,7 @@ import {
 } from "./ccLiveGate.js";
 import {
   launchAccountPrefix,
+  pinnedAccountProblem,
   ACCOUNT_LAUNCH_UNSET,
   adoptPushedCredential,
   FLEET_GATE_ACCOUNT,
@@ -7515,8 +7516,8 @@ async function executeRemoteCommand(
         // Per-session Claude account: a saved profile whose credential store is
         // exported into this launch's env, so the session runs on that account
         // while the keychain login (and every other session) stays put.
-        // Validated by name shape here; a profile with no launch credential is
-        // logged and the launch falls back to the keychain (accountSourcePrefix).
+        // Validated by name shape here; a person's pin that cannot launch refuses
+        // the start below, a machine's own pin falls back to the keychain.
         // No account asked for = the launch profile when a token switch set
         // one (the fleet runs there, not on the keychain), else the keychain.
         const requestedAccount: string | undefined =
@@ -7734,6 +7735,13 @@ async function executeRemoteCommand(
 
         // Before the old backend is torn down or a worktree made, so a refused start leaves both as they were.
         if ((error = await refuseMissingAgent(agentType, "start_session", conversationId))) break;
+        const accountProblem = agentType === "claude" && typeof parsed.cc_account === "string" && parsed.cc_account_auto !== true && !requestedClaudeProfile(parsed) ? pinnedAccountProblem(parsed.cc_account) : null;
+        if (accountProblem) {
+          error = `Not started: ${accountProblem}`;
+          log(`[REMOTE] start_session refused: ${accountProblem}`);
+          if (conversationId) syncServiceRef?.setSessionError(conversationId, error).catch(logConvexFailure);
+          break;
+        }
         const claudeProfile = agentType === "claude" ? await claudeProfileLaunchFor(syncServiceRef, conversationId, requestedClaudeProfile(parsed)) : null; // throws, backend untouched, when the profile is not here
         // One backend per conversation. A cross-agent reconfigure (Codex<->Claude)
         // or a same-agent restart enqueues a fresh start_session; tear down whatever
