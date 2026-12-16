@@ -60,7 +60,7 @@ function trackForcedLayouts() {
 // The page as painted: nothing waits to be laid out.
 const laidOut = () => { changedSinceLayout(); layoutDirty = false; };
 const noteRead = (name: string) => {
-  const site = readSite(name);
+  const site = readSite(name) + (afterLayout ? " [RO]" : " [sync]");
   layoutReads.push(site);
   if (layoutWatch && !afterLayout && changedSinceLayout()) { forcedLayouts.push(site); layoutDirty = false; }
 };
