@@ -13,6 +13,12 @@ describe("serverErrorText", () => {
     );
   });
 
+  it("cuts a stack whose first frame carries an alias", () => {
+    expect(serverErrorText(new Error("Unknown dispatch action at handler [as handler] (../../convex/dispatch.ts:240:13)"))).toBe(
+      "Unknown dispatch action",
+    );
+  });
+
   it("leaves a plain message alone", () => {
     expect(serverErrorText(new Error("No GitHub App installation you can use covers a/b"))).toBe(
       "No GitHub App installation you can use covers a/b",

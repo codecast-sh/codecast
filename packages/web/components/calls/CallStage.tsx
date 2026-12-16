@@ -56,6 +56,7 @@ import { AutoStage, GridStage, SpeakerStage } from "./StageViews";
 import { STAGE_CTL, STAGE_CTL_IDLE, STAGE_VIEWS, StageHostProvider, type StageHost, type StageView } from "./stageHost";
 import { GuestInvite, GuestRemoveButton } from "./GuestDoor";
 import { StagePersonMenu, type StagePerson } from "./StagePersonMenu";
+import { AgentTileControls, StageAgentControls } from "./AgentControls";
 import { useContextMenu } from "../ui/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { useGuestLinks } from "../../hooks/useGuestLinks";
@@ -173,7 +174,12 @@ function memberStageHost(roomKey: string | null, openPersonMenu: StageHost["open
   return {
     ...MEMBER_STAGE_HOST,
     openPersonMenu,
-    personActions: ({ identity, name, variant }) => <GuestRemoveButton roomKey={roomKey} identity={identity} name={name} variant={variant} />,
+    personActions: ({ identity, name, variant, small }) => (
+      <>
+        <GuestRemoveButton roomKey={roomKey} identity={identity} name={name} variant={variant} />
+        {variant === "tile" && <AgentTileControls roomKey={roomKey} identity={identity} name={name} small={small} />}
+      </>
+    ),
   };
 }
 
@@ -1061,6 +1067,7 @@ function ControlBar({ call, live }: { call: any; live: NonNullable<ScribeLive> |
         )}
         <TranscribeControls live={transcribing} />
         {call.roomKey && call.phase === "connected" && <RecordButton roomKey={call.roomKey} />}
+        {call.roomKey && call.phase === "connected" && <StageAgentControls roomKey={call.roomKey} routes={live?.routes} />}
         <div className="mx-1.5 h-5 w-px bg-sol-text/10" />
         <HangUpButton />
       </div>
