@@ -69,20 +69,20 @@ function repo() {
   return { dir, base, head: g("rev-parse", "HEAD") };
 }
 
-const config = () => {
-  const p = parseCiConfig({ repository: "o/fixture" });
+const config = (vars?: Record<string, string>) => {
+  const p = parseCiConfig({ repository: "o/fixture", ...(vars ? { vars } : {}) });
   if ("problems" in p) throw new Error(p.problems.join("; "));
   return p.config;
 };
 
 const store = path.join(tmp, "store");
 let n = 0;
-async function run(sha: string, event: "push" | "pull_request", r: ReturnType<typeof repo>) {
+async function run(sha: string, event: "push" | "pull_request", r: ReturnType<typeof repo>, vars?: Record<string, string>) {
   const out = path.join(tmp, `out-${++n}`);
   const res = await runCommit({
     repository: "o/fixture", sha, event, ...(event === "pull_request" ? { base: r.base, headRef: "f" } : {}),
     source: path.join(r.dir, ".git"), out, id: `${sha.slice(0, 12)}-c${n}`, host: "h", lane: "linux", cache: `dir:${store}`,
-    config: config(), secrets: {}, executor: new LocalExecutor(config(), path.join(tmp, "home")), masker: new Masker(),
+    config: config(vars), secrets: {}, executor: new LocalExecutor(config(), path.join(tmp, "home")), masker: new Masker(),
   });
   if (!res.triggered) throw new Error(res.why);
   expect(res.verdict.conclusion).toBe("success");
@@ -115,6 +115,13 @@ describe("actions/cache against the host's store", () => {
     expect(pr).toContain("Cache restored from key: info-");
     expect(pr).toContain("A pull request run reads the cache and never writes it");
     expect(pr).not.toContain("Cache saved with key");
+
+    // A pool whose ci.toml lets its landing runs save (its main takes their verdicts and runs no push CI on a landed
+    // tip) saves from one, under the run's own key.
+    const landing = await run(r.head, "pull_request", r, { CI_LANDING_SAVES_CACHE: "true" });
+    expect(landing).not.toContain("never writes it");
+    expect(landing).toMatch(/Cache saved with key: info-[0-9a-f]{40}-pull_request/);
+    expect(landing).toContain("Cache saved with key: combined-pull_request");
   }, 60_000);
 });
 

@@ -30,6 +30,11 @@ export interface RunnerVerdict {
   finished_at?: number;
   status: "in_progress" | "completed";
   conclusion?: "success" | "failure" | "infra";
+  /**
+   * A landing run's: whether the runner config it ran under (ci.toml at its base, the trusted tree) is the one at its
+   * sha. Main takes a landing run's verdict as its own only when it is (convex ciLeases.ts adoptLanding).
+   */
+  same_config?: boolean;
   jobs: RunnerVerdictJob[];
 }
 
@@ -51,6 +56,7 @@ export function parseRunnerVerdict(raw: unknown): { verdict: RunnerVerdict } | {
   need(v.finished_at === undefined || v.finished_at === null || Number.isFinite(v.finished_at), "finished_at must be a number (ms)");
   need(v.status === "in_progress" || v.status === "completed", "status must be in_progress or completed");
   need(v.status !== "completed" || ["success", "failure", "infra"].includes(v.conclusion), "a completed verdict needs conclusion success, failure or infra");
+  need(v.same_config === undefined || typeof v.same_config === "boolean", "same_config must be true or false");
   need(Array.isArray(v.jobs), "jobs must be an array");
   for (const [i, j] of (Array.isArray(v.jobs) ? v.jobs : []).entries()) {
     const at = `jobs[${i}]`;
@@ -78,7 +84,7 @@ export function parseRunnerVerdict(raw: unknown): { verdict: RunnerVerdict } | {
     verdict: {
       version: 1, repository: v.repository, sha: v.sha.toLowerCase(), name: v.name, kind: v.kind, host: v.host, run_id: v.run_id,
       started_at: v.started_at, ...(Number.isFinite(v.finished_at) ? { finished_at: v.finished_at } : {}),
-      status: v.status, ...(v.conclusion ? { conclusion: v.conclusion } : {}), jobs,
+      status: v.status, ...(v.conclusion ? { conclusion: v.conclusion } : {}), ...(typeof v.same_config === "boolean" ? { same_config: v.same_config } : {}), jobs,
     },
   };
 }
