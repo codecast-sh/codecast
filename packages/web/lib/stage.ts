@@ -234,19 +234,15 @@ export function stageFocus(leafId: string) {
   syncUrl();
 }
 
-/** A press in an unfocused pane focuses it, except a primary press on a link
- *  in a pinned pane that leads off its page: the click opens that link in
- *  another pane and focuses that one, so focusing the pinned pane first only
- *  moved the address and redrew the stage between press and click (ct-112372). */
-export function stageFocusOnPress(leafId: string, e: { target: EventTarget | null; button: number }) {
-  const link = e.button === 0 && e.target instanceof Element ? e.target.closest("a[href]") : null;
-  if (link) {
-    const layout = activeTab()?.layout;
-    const leaf = layout ? findLeaf(layout, leafId) : null;
-    const to = new URL((link as HTMLAnchorElement).href, window.location.href).pathname;
-    if (leaf && holdsPin(leaf) && to !== pathnameOf(leaf.path)) return;
-  }
-  stageFocus(leafId);
+/** Whether a press or click lands on a link (a primary button on an `a[href]`).
+ *  An unfocused pane takes focus from such a press at its click, not on the
+ *  way down: the click's own navigation then focuses and moves the address in
+ *  the same update, where focusing on the press drew the whole stage once
+ *  more between press and click, up to a second on a busy page, and could
+ *  redraw the pressed line out from under the click (ct-112372). Any other
+ *  press focuses its pane as it goes down. */
+export function landsOnLink(e: { target: EventTarget | null; button: number }): boolean {
+  return e.button === 0 && e.target instanceof Element && !!e.target.closest("a[href]");
 }
 
 export function stageClose(leafId: string) {

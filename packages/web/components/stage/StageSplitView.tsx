@@ -28,7 +28,7 @@ import {
   type StageNode,
 } from "../../store/stageSplit";
 import { StageRail } from "./StageRail";
-import { stageLeafSession, stageClose, stageExpand, stageFocus, stageFocusOnPress, stageNavigateLeaf, startPaneDrag } from "../../lib/stage";
+import { stageLeafSession, stageClose, stageExpand, stageFocus, stageNavigateLeaf, landsOnLink, startPaneDrag } from "../../lib/stage";
 import { pathLabel } from "../../lib/pathLabel";
 import { browserPathLabel, isBrowserRoutePath, subscribeBrowserTitles } from "../../lib/browserPane";
 import { isSimulatorRoutePath } from "../../lib/simulatorPane";
@@ -207,8 +207,11 @@ const StageCell = memo(function StageCell({
   const navigate = solo ? undefined : leafNavigate;
   const paneLeafId = solo ? undefined : leafId;
   const active = isTabActive && (solo || focused);
-  const handleFocus = useCallback((e: React.PointerEvent) => {
-    if (!focused) stageFocusOnPress(leafId, e);
+  const handlePress = useCallback((e: React.PointerEvent) => {
+    if (!focused && !landsOnLink(e)) stageFocus(leafId);
+  }, [focused, leafId]);
+  const handleClick = useCallback((e: React.MouseEvent) => {
+    if (!focused && landsOnLink(e)) stageFocus(leafId);
   }, [focused, leafId]);
   const handleClose = useCallback(() => stageClose(leafId), [leafId]);
   const handleExpand = useCallback(() => stageExpand(leafId), [leafId]);
@@ -223,7 +226,8 @@ const StageCell = memo(function StageCell({
       data-stage-folded={rail ?? undefined}
       className={`stage-cell${!solo && focused && !rail ? " stage-cell--focused" : ""}`}
       style={{ left, top, width, height }}
-      onPointerDownCapture={solo || rail ? undefined : handleFocus}
+      onPointerDownCapture={solo || rail ? undefined : handlePress}
+      onClickCapture={solo || rail ? undefined : handleClick}
     >
       {rail && <StageRail side={rail} title={title} path={path} onRestore={restore} />}
       <div className={rail ? "hidden" : "h-full"}>

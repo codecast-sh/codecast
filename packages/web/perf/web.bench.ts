@@ -56,6 +56,9 @@ const WORKLOAD: Record<string, string> = {
   "priorities filter by a person": "priorities-filter",
   "priorities sort change": "priorities-sort",
   "priorities typing a search": "priorities-type",
+  // A session line picked in the pinned, unfocused Priorities pane beside a
+  // conversation: press, release, click, until it opens in that pane.
+  "priorities pick into the pane beside": "priorities-pick",
 };
 
 export default bench({
@@ -87,5 +90,6 @@ export default bench({
     "priorities filter by a person": harnessCase(["priorities", "domNodes"]),
     "priorities sort change": harnessCase(["priorities", "domNodes"]),
     "priorities typing a search": harnessCase(["priorities", "domNodes"]),
+    "priorities pick into the pane beside": harnessCase(["pressCommits", "pressStoreWrites"]),
   },
 });
