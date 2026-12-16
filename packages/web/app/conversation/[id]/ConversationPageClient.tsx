@@ -40,15 +40,21 @@ function RedirectToInbox({
   targetMessageId,
   highlightQuery,
   seed,
+  redeemShareToken,
 }: {
   id: string;
   isOwn: boolean;
   targetMessageId?: string;
   highlightQuery?: string;
   seed?: ComposerSeed | null;
+  /** Redeem this token in the background, without holding the redirect. */
+  redeemShareToken?: string;
 }) {
   const router = useRouter();
+  const redeem = useMutation(api.conversations.redeemShareToken);
   useMountEffect(() => {
+    // Best-effort, like RedeemThenRedirect: a rotated-out token redeems nothing.
+    if (redeemShareToken) redeem({ share_token: redeemShareToken }).catch(() => {});
     const store = useInboxStore.getState();
     // Seed is_own so the inbox picks the right UI before getConversationWithMeta resolves.
     store.syncRecord("conversations", id, { _id: id, is_own: isOwn });
@@ -287,12 +293,15 @@ export default function ConversationPage() {
   if (effective === undefined || localStub) {
     if (cached) {
       // The presented token rides along all the same: a viewer whose access
-      // came through this link passes it on (Copy link, session links).
+      // came through this link passes it on (Copy link, session links), and
+      // someone else's session redeems it in the background, so a rotated
+      // link still renews their access the way RedeemThenRedirect does.
       if (shareToken) setShareTokenScope(id, shareToken);
       return (
         <RedirectToInbox
           id={id}
           isOwn={cached === "own"}
+          redeemShareToken={cached === "foreign" ? shareToken : undefined}
           targetMessageId={targetMessageId}
           highlightQuery={highlightQuery}
           seed={seed}

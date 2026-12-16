@@ -19,6 +19,8 @@ for (const key of ["window", "document", "navigator", "HTMLElement", "Element", 
 // ("Sidebar classification audit") carrying ?share=.
 const SOURCE = "jx75tq0d94y98e14gmdekf100d8m46kr";
 const LINKED = "jx79znxgm0wvftsd7aesad1njn8kvavg";
+// A teammate's session this viewer reached through its share link.
+const THEIRS = "jx7abcdefghjkmnpqrstvwxyz0123456";
 let SESSION = SOURCE;
 const ME = "user_me";
 let search = "";
@@ -32,6 +34,13 @@ mock.module("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(search),
   useRouter: () => router,
   usePathname: () => `/conversation/${SESSION}`,
+}));
+// Every redeemShareToken call the page makes (the only mutation it uses).
+let redeemed: string[] = [];
+const convexReact = await import("convex/react");
+mock.module("convex/react", () => ({
+  ...convexReact,
+  useMutation: () => async (args: { share_token: string }) => { redeemed.push(args.share_token); return null; },
 }));
 const platform = await import("@platform/auth/web");
 mock.module("@platform/auth/web", () => ({ ...platform, useAuthGate: () => "children" }));
@@ -47,6 +56,7 @@ const { default: ConversationPage } = await import("./ConversationPageClient");
 const { useInboxStore } = await import("../../../store/inboxStore");
 const { getShareTokenScope } = await import("../../../lib/shareTokenScope");
 const { messageLink } = await import("../../../lib/conversationFormat");
+const { getNavLog } = await import("../../../store/viewNav");
 
 let root: Root;
 const render = () => act(async () => { root.render(<ConversationPage />); });
@@ -55,6 +65,7 @@ beforeEach(() => {
   document.body.innerHTML = "<div id='root'></div>";
   root = createRoot(document.getElementById("root")!);
   replaced = [];
+  redeemed = [];
   SESSION = SOURCE;
   useInboxStore.setState({
     currentUser: { _id: ME } as any,
@@ -62,6 +73,7 @@ beforeEach(() => {
       ...useInboxStore.getState().sessions,
       [SOURCE]: { _id: SOURCE, user_id: ME, title: "Day balancer popover changes" } as any,
       [LINKED]: { _id: LINKED, user_id: ME, title: "Sidebar classification audit" } as any,
+      [THEIRS]: { _id: THEIRS, user_id: "user_teammate", owner_user_id: "user_teammate", title: "Teammate's session" } as any,
     },
   } as any);
 });
@@ -80,6 +92,18 @@ describe("a cached session opened from a link", () => {
     await render();
     // On the base this holds the skeleton until the server answers, which here is never.
     expect(replaced).toEqual([`/inbox?s=${SESSION}`]);
+    // My own session: the token is not what lets me read it, so nothing is redeemed.
+    expect(redeemed).toEqual([]);
+  });
+
+  test("someone else's cached session opens from the cache and redeems the token in the background", async () => {
+    SESSION = THEIRS;
+    search = "?share=tok_rotated";
+    await render();
+    // Not held on the redemption: the redirect is on the first render.
+    expect(replaced).toEqual([`/inbox?s=${THEIRS}`]);
+    // A rotated link renews the stored redemption, as RedeemThenRedirect does uncached.
+    expect(redeemed).toEqual(["tok_rotated"]);
   });
 
   test("the presented token stays with the session, so its copied links still carry it", async () => {
@@ -100,6 +124,10 @@ describe("a cached session opened from a link", () => {
       replaced = [];
       await render();
       expect({ visit, replaced, current: useInboxStore.getState().currentSessionId }).toEqual({ visit, replaced: [`/inbox?s=${LINKED}`], current: LINKED });
+      // The nav log's last word on the visible session is LINKED, and nothing was blocked.
+      const sessionMoves = getNavLog().filter((e) => e.field === "currentSessionId");
+      expect(sessionMoves.at(-1)?.to).toBe(LINKED);
+      expect(sessionMoves.filter((e) => e.blocked)).toEqual([]);
       // Back on SOURCE before the second click, the way the person was.
       await act(async () => root.unmount());
       root = createRoot(document.getElementById("root")!);
