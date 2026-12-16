@@ -13,6 +13,7 @@
 
 import { hostReleaseScript } from "../hosts/installRelease.js";
 import { REMOTE_BUNDLE_DIR } from "./castBundle.js";
+import { bunWrapperScript } from "../bunIsolation.js";
 import { agentCliInstallScript } from "./provisionAgents.js";
 import { SHARED_HOST_MARKER } from "../remote/sharedHostGuard.js";
 import { DAEMON_WANTED_FILE } from "../systemdDaemonUnit.js";
@@ -332,7 +333,9 @@ ${ownPath}
 # otherwise the published release.
 if [ -f ${REMOTE_BUNDLE_DIR}/index.js ]; then
   mkdir -p "$HOME/.local/bin"
-  printf '#!/usr/bin/env bash\\nexec "$HOME/.bun/bin/bun" --no-env-file ${REMOTE_BUNDLE_DIR}/index.js "$@"\\n' > "$HOME/.local/bin/cast.next"
+  cat > "$HOME/.local/bin/cast.next" <<'CAST_WRAPPER'
+${bunWrapperScript('"$HOME/.bun/bin/bun"', `${REMOTE_BUNDLE_DIR}/index.js`).trimEnd()}
+CAST_WRAPPER
   chmod 755 "$HOME/.local/bin/cast.next" && mv -f "$HOME/.local/bin/cast.next" "$HOME/.local/bin/cast"
 else
 (

@@ -20,7 +20,7 @@ export function registerCapPromote(cap: Command, _deps: PublishDeps): void {
       const { runPromote } = await import("./kitPromote.js");
       const readline = await import("node:readline/promises");
       const { spawnSync } = await import("../proc.js");
-      const { selfExecInfo } = await import("../selfExec.js");
+      const { selfExecArgv } = await import("../selfExec.js");
       const { subscriptionModelCall } = await import("../subscriptionCall.js");
       if (!opts.scan && !process.stdin.isTTY) {
         console.error("cast cap promote asks about each line at a terminal. From a session, pass --scan to list the proposals and ask your person about them with cast decide.");
@@ -38,8 +38,8 @@ export function registerCapPromote(cap: Command, _deps: PublishDeps): void {
           modelId: opts.model,
           ask: (q) => rl!.question(q),
           publishInstructions: async (file, heading) => {
-            const { executablePath, args } = selfExecInfo("cap", "publish", "--instructions", `${file}#${heading}`, ...(opts.team ? ["--team", opts.team] : []));
-            return spawnSync(executablePath, args, { stdio: "inherit" }).status === 0;
+            const [command, ...args] = selfExecArgv("cap", "publish", "--instructions", `${file}#${heading}`, ...(opts.team ? ["--team", opts.team] : []));
+            return spawnSync(command!, args, { stdio: "inherit" }).status === 0;
           },
           print: (line) => console.log(line),
           scan: opts.scan,
