@@ -154,9 +154,9 @@ describe("chip filtering and counts", () => {
     ]);
   });
 
-  it("counts unread cards per chip; All counts only what waits on you, never sessions", () => {
-    // r1 is unread activity: on its chip, not in All.
-    expect(unreadByChip(cards)).toEqual({ all: 3, chat: 1, dm: 2, comment: 0, code: 0, task: 1, page: 0 });
+  it("counts unread cards per chip; All counts every unread card but sessions", () => {
+    // r1 is unread activity that does not name the viewer: it still counts.
+    expect(unreadByChip(cards)).toEqual({ all: 4, chat: 1, dm: 2, comment: 0, code: 0, task: 1, page: 0 });
   });
 });
 
@@ -187,7 +187,7 @@ describe("page and decision kinds", () => {
     expect(cards.map((c) => c.id)).toEqual(["decision:talk", "page:a1"]);
     expect(cards[0].chip).toBe("comment");
     expect(cards[0].href).toBe("/decisions/talk");
-    // Its unread counts on Comments; only what waits on the viewer reaches All.
-    expect(unreadByChip(cards)).toMatchObject({ all: 1, comment: 1, page: 1 });
+    // Its unread counts on Comments and in All, like every card's.
+    expect(unreadByChip(cards)).toMatchObject({ all: 2, comment: 1, page: 1 });
   });
 });

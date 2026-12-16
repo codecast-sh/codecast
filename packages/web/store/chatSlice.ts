@@ -451,13 +451,10 @@ export type ChatSliceData = {
   /** The Threads inbox (threads.listMine): one row per thread the viewer is
    *  in, every kind. Keyed by threadRowId. */
   threadInbox: Record<string, ThreadInboxRow>;
-  /** The server's workspace-wide count of threads waiting on the viewer
-   *  (for_you rows) — the badge for a client that has never opened the
-   *  Threads page. */
-  threadUnread: number;
-  /** The same count for every OTHER workspace the viewer is in (threads.
-   *  unreadByWorkspace), only those with any, plus the newest one's activity
-   *  stamp: the switcher's badges. `team_id` null is personal. */
+  /** Unread threads in every OTHER workspace the viewer is in (threads.
+   *  unreadByWorkspace), counted by the sidebar badge's rule, only those
+   *  with any, plus the newest one's activity stamp: the switcher's badges.
+   *  `team_id` null is personal. */
   threadUnreadByWorkspace: Array<{ team_id: string | null; count: number; newest_at?: number }>;
   /** Published pages with their newest comments (threads.listMine payload),
    *  keyed by artifact id — the page kind's root_key. */
@@ -665,7 +662,7 @@ export type ChatSliceActions = {
   /** The page owner resolving (or reopening) one comment on its discussion. */
   resolvePageComment: (artifactId: string, commentId: string, resolved: boolean) => void;
   /** Drop local rows a fresh listMine page no longer returns (revoked access). */
-  pruneThreadInbox: (keepIds: string[], teamId: string | undefined | null, floorActivityAt: number) => void;
+  pruneThreadInbox: (keepIds: string[], teamId: string | undefined | null, floorActivityAt: number, unread?: { ids: string[]; floor: number }) => void;
   setChannelNotifyLevel: (channelId: string, level: ChatNotifyLevel) => void;
   /** Silence (or restore) reply notifications for one thread. */
   setChatThreadMuted: (channelId: string, rootId: string, muted: boolean) => void;
@@ -867,7 +864,6 @@ export function createChatSlice(set: any, get: any): ChatSliceImpl {
     chatRail: [],
     chatThreadSummaries: {},
     threadInbox: {},
-    threadUnread: 0,
     threadUnreadByWorkspace: [],
     pageThreads: {},
 
@@ -1204,7 +1200,6 @@ export function createChatSlice(set: any, get: any): ChatSliceImpl {
     markThreadRead: action(function (this: ChatDraft, kind: ThreadKind, rootKey: string) {
       const row = this.threadInbox[threadRowId(kind, rootKey)];
       if (!row) return;
-      if (row.for_you && row.unread > 0 && this.threadUnread > 0) this.threadUnread -= 1;
       row.for_you = false;
       row.last_read_at = Math.max(row.last_read_at, row.last_activity_at);
       row.unread = 0;
@@ -1219,7 +1214,6 @@ export function createChatSlice(set: any, get: any): ChatSliceImpl {
       const id = threadRowId(kind, rootKey);
       const row = this.threadInbox[id];
       if (!row) return;
-      if (row.for_you && row.unread > 0 && this.threadUnread > 0) this.threadUnread -= 1;
       delete this.threadInbox[id];
       excludeRow(this, "threadInbox", id);
     }),
@@ -1233,14 +1227,10 @@ export function createChatSlice(set: any, get: any): ChatSliceImpl {
     // widen a sweep an old bundle asked for.
     markAllThreadsRead: action(function (this: ChatDraft, teamId?: string | null, kind?: ThreadKind | "all") {
       const scope: ThreadKind | undefined = kind === "all" ? undefined : (kind ?? "chat");
-      // threadUnread counts the workspace on screen; a sweep of another one
-      // (the switcher's badge) must not move it.
-      const onScreen = String(this.clientState?.ui?.active_team_id ?? "") === String(teamId ?? "");
       for (const id in this.threadInbox) {
         const row = this.threadInbox[id];
         if (!threadRowInWorkspace(row, teamId ?? undefined)) continue;
         if (scope && row.kind !== scope) continue;
-        if (onScreen && row.for_you && row.unread > 0 && this.threadUnread > 0) this.threadUnread -= 1;
         row.for_you = false;
         row.last_read_at = Math.max(row.last_read_at, row.last_activity_at);
         row.unread = 0;
@@ -1248,7 +1238,6 @@ export function createChatSlice(set: any, get: any): ChatSliceImpl {
         row.updated_at = Date.now();
       }
       if (!scope) {
-        if (onScreen) this.threadUnread = 0;
         // The same sweep clears that workspace's badge in the switcher.
         this.threadUnreadByWorkspace = (this.threadUnreadByWorkspace ?? [])
           .filter((w) => String(w.team_id ?? "") !== String(teamId ?? ""));
@@ -1259,16 +1248,32 @@ export function createChatSlice(set: any, get: any): ChatSliceImpl {
     // longer returns inside the page's activity window has been revoked
     // (left room, lost team, purged root) and must leave the client too —
     // listMine can only drop rows silently, and a delta overlay never
-    // deletes. Rows older than the page's window are untouched.
-    pruneThreadInbox: sync(function (this: ChatDraft, keepIds: string[], teamId: string | undefined | null, floorActivityAt: number) {
+    // deletes. Below the window, `unread` is the server's every unread row
+    // down to its scan's floor: a held unread row it does not name was read
+    // on another device or revoked, and must stop counting on the badge.
+    pruneThreadInbox: sync(function (
+      this: ChatDraft,
+      keepIds: string[],
+      teamId: string | undefined | null,
+      floorActivityAt: number,
+      unread?: { ids: string[]; floor: number },
+    ) {
       const keep = new Set(keepIds);
+      const stillUnread = new Set(unread?.ids ?? []);
       for (const id in this.threadInbox) {
         const row = this.threadInbox[id];
         if (String(row.team_id ?? "") !== String(teamId ?? "")) continue;
+        if (row.last_activity_at < floorActivityAt) {
+          if (unread && row.unread > 0 && row.last_activity_at >= unread.floor && !stillUnread.has(id)) {
+            row.unread = 0;
+            row.unread_capped = false;
+            row.for_you = false;
+          }
+          continue;
+        }
         // Carried personal page rows ride the first page on a bounded take,
         // so their absence is not a revocation.
         if (row.kind === "page") continue;
-        if (row.last_activity_at < floorActivityAt) continue;
         if (keep.has(id)) continue;
         delete this.threadInbox[id];
       }

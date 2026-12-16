@@ -95,7 +95,7 @@ export const navigationZhCN: Record<string, string> = {
   "Mark all read": "全部标为已读",
   "New for you in another workspace": "其他工作区有待处理消息",
   "New for you in {count} other workspaces": "另外 {count} 个工作区有待处理消息",
-  "{count, plural, one {Open # thread waiting on you} other {Open # threads waiting on you}}": "{count, plural, other {打开 # 个等待你处理的会话串}}",
+  "{count, plural, one {Open # unread thread} other {Open # unread threads}}": "{count, plural, other {打开 # 个未读会话串}}",
 
   // User menu
   "Account & settings": "账号与设置",

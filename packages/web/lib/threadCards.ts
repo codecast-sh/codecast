@@ -66,7 +66,7 @@ export type ThreadCardModel = {
   unread: number;
   unreadCapped?: boolean;
   /** The unread part waits on the viewer (row.for_you; a DM always does):
-   *  the counted kind. Other unread cards are activity. */
+   *  such cards lead the new section (forYouFirst). */
   forYou?: boolean;
   /** Open-in-place link. */
   href: string;
@@ -90,8 +90,6 @@ export type ThreadKindMeta = {
   tone: ThreadKindTone;
   /** Which chip a card of this kind belongs to by default. */
   chip: Exclude<ChipKey, "all"> | "session";
-  /** chat, dm, comment, task: true. session: false — its number is the Inbox's. */
-  countsTowardBadge: boolean;
   emptyCopy: string;
 };
 
@@ -102,7 +100,6 @@ export const THREAD_KIND_META: Record<ThreadCardKind, ThreadKindMeta> = {
     icon: Hash,
     tone: "blue",
     chip: "chat",
-    countsTowardBadge: true,
     emptyCopy: "Reply to a message, or get a reply on yours, and the thread lands here.",
   },
   dm: {
@@ -111,7 +108,6 @@ export const THREAD_KIND_META: Record<ThreadCardKind, ThreadKindMeta> = {
     icon: Users,
     tone: "violet",
     chip: "dm",
-    countsTowardBadge: true,
     emptyCopy: "Start one with New message.",
   },
   comment: {
@@ -120,7 +116,6 @@ export const THREAD_KIND_META: Record<ThreadCardKind, ThreadKindMeta> = {
     icon: MessageSquare,
     tone: "magenta",
     chip: "comment",
-    countsTowardBadge: true,
     emptyCopy: "Comments on sessions you own or have replied in land here.",
   },
   code: {
@@ -129,7 +124,6 @@ export const THREAD_KIND_META: Record<ThreadCardKind, ThreadKindMeta> = {
     icon: GitCommitHorizontal,
     tone: "green",
     chip: "code",
-    countsTowardBadge: true,
     emptyCopy: "Comments on commits and pull requests you wrote, replied in or were named in land here.",
   },
   task: {
@@ -138,7 +132,6 @@ export const THREAD_KIND_META: Record<ThreadCardKind, ThreadKindMeta> = {
     icon: ListChecks,
     tone: "orange",
     chip: "task",
-    countsTowardBadge: true,
     emptyCopy: "Comments on tasks you created or are assigned land here.",
   },
   session: {
@@ -147,7 +140,6 @@ export const THREAD_KIND_META: Record<ThreadCardKind, ThreadKindMeta> = {
     icon: Terminal,
     tone: "green",
     chip: "session",
-    countsTowardBadge: false,
     emptyCopy: "Start one from the CLI or the composer and it shows here.",
   },
   page: {
@@ -156,7 +148,6 @@ export const THREAD_KIND_META: Record<ThreadCardKind, ThreadKindMeta> = {
     icon: Globe,
     tone: "yellow",
     chip: "page",
-    countsTowardBadge: true,
     emptyCopy: "Comments on pages you published land here.",
   },
   // A settled decision's team thread (convex decisionThread.ts) that holds
@@ -168,7 +159,6 @@ export const THREAD_KIND_META: Record<ThreadCardKind, ThreadKindMeta> = {
     icon: CircleHelp,
     tone: "red",
     chip: "comment",
-    countsTowardBadge: true,
     emptyCopy: "Comments on sessions you own or have replied in land here.",
   },
 };
@@ -424,20 +414,16 @@ export function forYouFirst(cards: ThreadCardModel[]): ThreadCardModel[] {
   return waiting.length ? [...waiting, ...cards.filter((c) => !(c.forYou && c.unread > 0))] : cards;
 }
 
-/** How many cards carry unread, per chip, and for the default view how many
- *  wait on the viewer (forYou). Sessions never count: `all` equals the
- *  sidebar badge. */
+/** How many cards carry unread, per chip; `all` counts every one of them.
+ *  This is THE Threads number: the sidebar badge, the page head and the new
+ *  section all read it off the same list (useThreadsCards), so they agree by
+ *  construction. Sessions never count: their number is the Inbox's. */
 export function unreadByChip(cards: ThreadCardModel[]): Record<ChipKey, number> {
   const out: Record<ChipKey, number> = { all: 0, chat: 0, dm: 0, comment: 0, code: 0, task: 0, page: 0 };
   for (const c of cards) {
-    const meta = THREAD_KIND_META[c.kind] as ThreadKindMeta | undefined;
-    if (!meta) continue;
-    // A chip's own count includes every unread card it lists; only
-    // badge-counting kinds that wait on the viewer roll up into the default
-    // view's number (which is what the sidebar shows).
-    if (c.unread <= 0) continue;
-    if (c.chip !== "session") out[c.chip]++;
-    if (meta.countsTowardBadge && c.forYou) out.all++;
+    if (c.unread <= 0 || c.chip === "session") continue;
+    out[c.chip]++;
+    out.all++;
   }
   return out;
 }

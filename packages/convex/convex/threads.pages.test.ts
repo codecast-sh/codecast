@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { sendMessage } from "./chat";
+import { addComment as addConversationComment } from "./comments";
 import { webAddComment } from "./tasks";
 import { deleteForWeb, submitComments } from "./artifacts";
 import { backfillThreadReads } from "./threadReads";
 import { markRead, unreadByWorkspace, unreadCount } from "./threads";
-import { ALICE, BOB, CAROL, TEAM, CONVERSATION, context, call, as, rows, rowOf, inbox } from "./testThreads";
+import { ALICE, BOB, CAROL, TEAM, CHANNEL, CONVERSATION, context, call, as, rows, rowOf, inbox } from "./testThreads";
 
 // Every write stamps Date.now(); a monotonic clock keeps "after the mark"
 // honest when two writes land inside one millisecond.
@@ -161,6 +163,20 @@ describe("unreadByWorkspace", () => {
     // On the team itself, nothing: its count belongs to unreadCount.
     expect(await call(unreadByWorkspace, ctx, { active: TEAM })).toEqual([]);
     expect(await call(unreadByWorkspace, await context(null), { active: "personal" })).toEqual([]);
+  });
+
+  test("counts a workspace's unread threads the way its Threads badge does", async () => {
+    const ctx = await context(ALICE);
+    const bob = as(ctx, BOB);
+    await call(addConversationComment, bob, { conversation_id: CONVERSATION, content: "comment" });
+    await call(webAddComment, bob, { short_id: "ct-1", text: "task" });
+    const root = await call(sendMessage, ctx, { channel_id: CHANNEL, content: "root" });
+    await call(sendMessage, bob, { channel_id: CHANNEL, content: "reply", thread_root_id: root.message_id });
+    const unread = (await inbox(ctx, { team_id: TEAM })).entries.filter((e: any) => e.unread > 0).length;
+    expect(unread).toBe(3);
+    expect(await call(unreadByWorkspace, ctx, { active: "personal" })).toEqual([
+      { team_id: String(TEAM), count: unread, newest_at: expect.any(Number) },
+    ]);
   });
 
   test("a personal page thread counts under Personal, and under a team only when that team's people are in it", async () => {

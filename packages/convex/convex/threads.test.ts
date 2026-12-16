@@ -9,7 +9,7 @@ import {
   taskThreadParticipants,
   touchThread,
 } from "./threadReads";
-import { dismiss, markAllRead, markRead, unreadCount } from "./threads";
+import { dismiss, listMineRows, markAllRead, markRead, unreadCount } from "./threads";
 import { ALICE, BOB, CAROL, BOT, TEAM, CHANNEL, CONVERSATION, PERSONAL_CONVERSATION, TASK, TOKEN, users, conversation, context, call, as, rows, rowOf, inbox } from "./testThreads";
 
 // Every write stamps Date.now(); a monotonic clock keeps "after the mark"
@@ -502,6 +502,35 @@ describe("listMine and unreadCount", () => {
     expect(second.entries.map((e: any) => e.kind)).toEqual(["comment"]);
     expect(second.has_more).toBe(false);
     expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(3);
+  });
+
+  test("the first page names every unread row below it, so a held row read elsewhere can clear", async () => {
+    const ctx = await context(ALICE);
+    const bob = as(ctx, BOB);
+    await call(addConversationComment, bob, { conversation_id: CONVERSATION, content: "comment" });
+    await call(webAddComment, bob, { short_id: "ct-1", text: "task" });
+    const root = await call(sendMessage, ctx, { channel_id: CHANNEL, content: "root" });
+    await call(sendMessage, bob, { channel_id: CHANNEL, content: "reply", thread_root_id: root.message_id });
+    const first = await inbox(ctx, { team_id: TEAM, limit: 1 });
+    expect(first.entries.map((e: any) => e.kind)).toEqual(["chat"]);
+    expect(first.older_unread.entries.map((e: any) => e.kind)).toEqual(["task", "comment"]);
+    // The scan saw every row, so nothing below it is unknown.
+    expect(first.older_unread.floor).toBe(0);
+    // Read on another device: the next first page no longer names it.
+    await call(markRead, ctx, { kind: "comment", root_key: `${CONVERSATION}:global` });
+    expect((await inbox(ctx, { team_id: TEAM, limit: 1 })).older_unread.entries.map((e: any) => e.kind)).toEqual(["task"]);
+    // Only the first page reconciles; older pages carry none.
+    expect((await inbox(ctx, { team_id: TEAM, limit: 1, cursor: first.next_cursor })).older_unread).toBeUndefined();
+  });
+
+  test("listMineRows is listMine's first page and older_unread without the payload", async () => {
+    const ctx = await context(ALICE);
+    const bob = as(ctx, BOB);
+    await call(addConversationComment, bob, { conversation_id: CONVERSATION, content: "comment" });
+    await call(webAddComment, bob, { short_id: "ct-1", text: "task" });
+    const full = await inbox(ctx, { team_id: TEAM });
+    const rows = await call(listMineRows, ctx, { team_id: TEAM });
+    expect(rows).toEqual({ entries: full.entries, has_more: full.has_more, older_unread: full.older_unread });
   });
 });
 
