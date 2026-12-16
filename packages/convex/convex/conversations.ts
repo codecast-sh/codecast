@@ -3608,8 +3608,7 @@ export const redeemShareToken = mutation({
   args: { share_token: v.string() },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
-    if (!userId) return null;
-    return await redeemShareTokenFor(ctx, userId, args.share_token);
+    return userId ? await redeemShareTokenFor(ctx, userId, args.share_token) : null;
   },
 });
 
