@@ -14,14 +14,14 @@
 // workspace's, a teammate's past the list's cap) keeps its row as `base` on
 // the detail row, its only home. Imported by the phone too, so it reaches
 // nothing DOM-only.
-import type { PriorityCorrection, PriorityDetail, PriorityItem, PriorityRow } from "@codecast/shared/contracts/priorities";
+import type { PriorityCallEntry, PriorityCorrection, PriorityDetail, PriorityItem, PriorityRow } from "@codecast/shared/contracts/priorities";
 import { withLiveRanks } from "./priorities";
 import { withLiveTasks } from "./priorityLive";
 import { cachedAt } from "./detailRows";
 import { lookup } from "./liveEntities";
 
 /** The priority as one surface reads it: the list row with what only `show` has laid on. */
-export type PriorityView = PriorityRow & { corrections: PriorityCorrection[]; shipped_sessions: string[] };
+export type PriorityView = PriorityRow & { corrections: PriorityCorrection[]; shipped_sessions: string[]; calls: PriorityCallEntry[] };
 
 /** A `priorityDetails` row: keyed by the priority's _id. */
 export type PriorityDetailRow = {
@@ -30,6 +30,8 @@ export type PriorityDetailRow = {
   corrections: PriorityCorrection[];
   /** The closed linked sessions whose work reached main (show's shipped_sessions). */
   shipped_sessions: string[];
+  /** The calls that changed it (show's calls, its owner only): its page's History. */
+  calls?: PriorityCallEntry[];
   /** Every item, only for a priority whose list row carries part of them (items_partial, items_cut). */
   items?: PriorityItem[];
   /** The row itself, only for a priority the list does not hold. */
@@ -39,8 +41,8 @@ export type PriorityDetailRow = {
 
 /** How one `show` answer lands: only what the list row (if the store holds one) lacks. */
 export function detailRowOf(show: PriorityDetail, listed: PriorityRow | undefined, prev: PriorityDetailRow | undefined, now: number): PriorityDetailRow {
-  const { corrections, other_sessions: _other, shipped_sessions, ...rest } = show;
-  const row: PriorityDetailRow = { _id: String(show._id), short_id: show.short_id, corrections, shipped_sessions: shipped_sessions ?? NO_IDS, _cachedAt: cachedAt(prev, now) };
+  const { corrections, other_sessions: _other, shipped_sessions, calls, ...rest } = show;
+  const row: PriorityDetailRow = { _id: String(show._id), short_id: show.short_id, corrections, shipped_sessions: shipped_sessions ?? NO_IDS, ...(calls?.length ? { calls } : {}), _cachedAt: cachedAt(prev, now) };
   if (listed && (listed.items_partial || listed.items_cut || !listed.items)) row.items = show.items;
   // The base keeps a list row's shape. A teammate's rank is the server's (1..n over what the viewer reads), kept as the list keeps it.
   if (!listed) row.base = rest as PriorityRow;
@@ -49,6 +51,7 @@ export function detailRowOf(show: PriorityDetail, listed: PriorityRow | undefine
 
 const NONE: PriorityCorrection[] = [];
 const NO_IDS: string[] = [];
+const NO_CALLS: PriorityCallEntry[] = [];
 const views = new WeakMap<PriorityRow, Map<PriorityDetailRow | null, PriorityView>>();
 
 /** The list row (else the detail's base) with the detail laid on; the same object while neither changes. */
@@ -63,6 +66,7 @@ export function priorityView(base: PriorityRow | undefined, detail: PriorityDeta
       ...base,
       corrections: detail?.corrections ?? NONE,
       shipped_sessions: detail?.shipped_sessions ?? NO_IDS,
+      calls: detail?.calls ?? NO_CALLS,
     };
     // One view per detail row the base has met: a detail row is replaced on every push, so the old entries go.
     byDetail.clear();

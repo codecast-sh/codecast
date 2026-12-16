@@ -85,7 +85,9 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
   );
   const quietLine = (item: ItemLine) => line(item, true);
   const cut = !!(row.items_cut || row.items_partial);
-  if (!open.length && !low.length && !done.length) {
+  // A page's History also holds the calls that changed it (show's calls, in its detail row).
+  const calls = useInboxStore((s) => (page ? ((s.priorityDetails as Record<string, PriorityDetailRow> | undefined)?.[row._id]?.calls ?? NO_CALLS) : NO_CALLS));
+  if (!open.length && !low.length && !done.length && !calls.length) {
     // A row cached by a build from before items (the store's copy until the feed's first answer) says nothing rather than "Nothing linked yet".
     if (!row.items) return null;
     // The list read none of a cut row's items: its page has them. On that page they are still loading, so it draws nothing yet.
@@ -99,7 +101,7 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
       <div data-items>
         <ul data-items-open>{open.map((i) => line(i))}</ul>
         {low.length > 0 && <ul data-items-low className={open.length ? "mt-1" : undefined}>{low.map(quietLine)}</ul>}
-        {done.length > 0 && <DoneTimeline done={done} line={(i) => line(i, false, true)} />}
+        {(done.length > 0 || calls.length > 0) && <DoneTimeline done={done} calls={calls} line={(i) => line(i, false, true)} />}
       </div>
     );
   }
@@ -129,11 +131,13 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
 const closedUnfinished = (item: ItemLine) => (item.kind === "task" ? item.status === "dropped" : item.kind === "session" && sessionRowStatus(item).mark === "killed");
 
 /** A page's completed items as the Completed timeline draws them (components/priorities/timelineParts): its header, then each local day's items on the spine, newest first. */
-function DoneTimeline({ done, line }: { done: readonly ItemLine[]; line: (item: ItemLine) => ReactNode }) {
+function DoneTimeline({ done, calls, line }: { done: readonly ItemLine[]; calls: readonly PriorityCallEntry[]; line: (item: ItemLine) => ReactNode }) {
+  // Opened from the /priorities call banner: that call's entry is lit.
+  const litCall = useSearchParams()?.get("call") ?? null;
   // Its own clock, waking only when the local day turns, so Today and Yesterday move at midnight.
   const now = useNowWhen(localDayKey, 60_000);
-  const t = useMemo(() => itemsTimeline(done, now), [done, now]);
-  const newest = t.days[0]?.entries[0]?.item;
+  const t = useMemo(() => pageTimeline(done, calls, now), [done, calls, now]);
+  const newest = t.days.flatMap((d) => d.entries).find((e) => e.item)?.item;
   return (
     <section data-items-done-list data-items-timeline aria-label="History" className="mt-5">
       <TimelineHeader timeline={t} layout="wide" />
