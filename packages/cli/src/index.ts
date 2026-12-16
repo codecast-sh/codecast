@@ -19,7 +19,7 @@ import { CODECAST_HOOK_SCRIPTS, CODECAST_SKILL_NAMES, ORCH_AGENT_FILES, ORCH_MAR
 import { isOlderBackendRefusal } from "./castApi.js";
 import type { LoopFreezeState } from "./loopFreezeState.js";
 import { describeHangMarker, latestHang, noRestartReason, type HangMarker } from "./daemonMarkers.js";
-import { READY_LIST_LIMIT, buildTaskClaimBody, buildTaskStartBody, foldStaleTasks, groupTasksByAssignee, readyCountLine, startedLines, taskHintBody, unclaimedLine, underTarget } from "./taskClaim.js";
+import { READY_LIST_LIMIT, buildTaskClaimBody, buildTaskStartBody, foldStaleTasks, groupTasksByAssignee, readyCountLine, startedLines, taskHintBody, unboundStartLine, unclaimedLine, underTarget } from "./taskClaim.js";
 import { ASSIGNEE_MEANS } from "@codecast/shared/contracts/orgAssignee";
 import { usedOf } from "@codecast/shared/contracts/orgCapacity";
 import { chatSendOrigin, commentSession, sessionIdFromEnv, workOriginStamp } from "./sessionIdentity.js";
@@ -1496,7 +1496,7 @@ function waitForPidExit(pid: number, timeoutMs: number): boolean {
   return false;
 }
 
-function stopDaemon(): void {
+function stopDaemon(opts: { stderr?: boolean } = {}): void {
   let killedAny = false;
   const pidsToWait = new Set<number>();
   // The unit stops first, or Restart=always brings its daemon back mid-stop.
@@ -1575,9 +1575,9 @@ function stopDaemon(): void {
   }
 
   if (killedAny) {
-    console.log("Daemon stopped");
+    (opts.stderr ? console.error : console.log)("Daemon stopped");
   } else {
-    console.log("Daemon is not running");
+    (opts.stderr ? console.error : console.log)("Daemon is not running");
   }
 }
 
@@ -1621,8 +1621,10 @@ function bounceDaemonIfBuildChanged(daemonWasRunning: boolean): boolean {
   const unit = findSystemDaemonUnit();
   const restart = unit ? systemdRestartArgs(unit, unitUsesWantedFlag(unit)) : null;
   if (restart && spawnSync("sudo", restart, { stdio: "ignore", timeout: 60_000 }).status === 0) return true;
-  stopDaemon();
-  startDaemon({ afterStop: true });
+  // Notes go to stderr: this runs inside whatever command auto-updated, and
+  // its stdout may be captured (a brief saved with > file kept them).
+  stopDaemon({ stderr: true });
+  startDaemon({ afterStop: true, stderr: true });
   return true;
 }
 
@@ -1631,7 +1633,8 @@ function bounceDaemonIfBuildChanged(daemonWasRunning: boolean): boolean {
  * now came up after that stop (another cast command's auto-start, or launchd)
  * and is the restarted one, not the old one still running.
  */
-function startDaemon(opts: { afterStop?: boolean } = {}): void {
+function startDaemon(opts: { afterStop?: boolean; stderr?: boolean } = {}): void {
+  const say = opts.stderr ? console.error : console.log;
   if (!daemonSupportedOnPlatform()) {
     console.error(WINDOWS_DAEMON_UNSUPPORTED_MESSAGE);
     return;
@@ -1640,22 +1643,22 @@ function startDaemon(opts: { afterStop?: boolean } = {}): void {
   // relay must never both deliver one message. Every start path comes through
   // here: cast start, cast restart, and the installer re-run on a signed-in machine.
   if (messagingOnly(readConfig())) {
-    console.log(MESSAGING_ONLY_NO_DAEMON_MESSAGE);
+    say(MESSAGING_ONLY_NO_DAEMON_MESSAGE);
     return;
   }
   ensureConfigDir();
 
   if (!ensureTmux()) {
-    console.log("Session management features (attach, remote control) will be unavailable.\n");
+    say("Session management features (attach, remote control) will be unavailable.\n");
   }
 
   const existingPid = getDaemonPid();
   if (existingPid) {
-    console.log(opts.afterStop ? `Daemon restarted (PID: ${existingPid})` : `Daemon is already running (PID: ${existingPid})`);
+    say(opts.afterStop ? `Daemon restarted (PID: ${existingPid})` : `Daemon is already running (PID: ${existingPid})`);
     return;
   }
   if (systemdDaemon("start")) {
-    console.log(`Daemon started (${findSystemDaemonUnit()})`);
+    say(`Daemon started (${findSystemDaemonUnit()})`);
     return;
   }
   const unit = findSystemDaemonUnit();
@@ -1684,7 +1687,7 @@ function startDaemon(opts: { afterStop?: boolean } = {}): void {
     const deadline = Date.now() + 5000;
     while (Date.now() < deadline) {
       if (getLaunchdDaemonPid()) {
-        console.log("Daemon started");
+        say("Daemon started");
         return;
       }
       spawnSync("sleep", ["0.1"], { stdio: "ignore" });
@@ -1716,7 +1719,7 @@ function startDaemon(opts: { afterStop?: boolean } = {}): void {
 
   if (child.pid) {
     fs.writeFileSync(PID_FILE, String(child.pid), { mode: 0o600 });
-    console.log("Daemon started");
+    say("Daemon started");
   } else {
     console.error("Failed to start daemon");
     process.exit(1);
@@ -18114,9 +18117,13 @@ async function printTaskShow(t: any, options: any, line?: import("./taskShow.js"
  *  `cast task ready --claim`: the task pulse and the plan binding always, and
  *  the server's notes unless `quiet` (--json prints the result instead). */
 async function afterTaskStarted(shortId: string, sessionId: string | null, result: any, opts: { quiet?: boolean } = {}): Promise<void> {
+  // Best-effort: the task has already started, so a refused plan bind must not
+  // exit the command (recordTaskStart catches it).
   const boundPlan = await recordTaskStart(sessionId, shortId, result.plan_id, (planId, session) =>
-    cliPost("/cli/plans/bind", { short_id: planId, session_id: session }));
+    cliPost("/cli/plans/bind", { short_id: planId, session_id: session }, { throwOnError: true }));
   if (opts.quiet) return;
+  const unbound = unboundStartLine(result, shortId);
+  if (unbound) console.log(`${c.yellow}${unbound}${c.reset}`);
   const blockers = listedBlockers({ open_blockers: result.open_blockers ?? [] }, checkoutWords(getRealCwd()));
   // A session now holds a task that cannot move yet: say how to park it.
   const park = sessionId && blockers.length ? ` ${parkingLine((result.open_blockers ?? []).filter((b: unknown) => typeof b === "object"), shortId)}` : "";
