@@ -8,6 +8,7 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { LEASE_TTL_MS } from "./ciLeases";
+import { post, postLease } from "./ciStatus";
 
 setDefaultTimeout(120_000);
 
@@ -221,6 +222,57 @@ describe("queueing from GitHub's webhooks, while every pool host sleeps", () => 
 });
 
 describe("a lease's GitHub status", () => {
+  test("a landing run that fails on a sha main already passed posts beside the main verdict, never over it", async () => {
+    const { t, as, host } = await setup();
+    await t.run(async (ctx) => { for (const i of await ctx.db.query("github_app_installations").collect()) await ctx.db.patch(i._id, { repository_selection: "all" } as any); });
+    await as(host).mutation(api.ciLeases.registerPool, { repository: REPO, branch: "main", lanes: ["linux"], host: "union-line-3", name: "union-ci" });
+    // GitHub as its readers see it: the newest status under each context.
+    const github = new Map<string, { state: string; description: string }>();
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: string, init: any) => { const b = JSON.parse(init.body); github.set(b.context, { state: b.state, description: b.description }); return new Response("{}", { status: 201 }); }) as any;
+    // The real handlers over this deployment's rows; only the App's token is stood in for.
+    const actx = { runQuery: (ref: any, args: any) => t.query(ref, args), runAction: async () => ({ token: "ghs_test", permissions: { statuses: "write" } }) } as any;
+    const postAll = async () => {
+      const leases = await t.run(async (ctx) => (await ctx.db.query("ci_leases").collect()).sort((a, b) => a.updated_at - b.updated_at));
+      for (const l of leases) await (postLease as any)._handler(actx, { lease_id: l._id });
+    };
+    const record = (run_kind: "main" | "landing", conclusion: "success" | "failure", started_at: number) => as(host).mutation(api.ciVerdicts.record, {
+      repository: REPO, sha: SHA, name: "union-ci", run_kind, host: "union-line-3", run_id: `run-${run_kind}`, started_at, status: "completed", conclusion,
+      jobs: [{ name: "test", conclusion, counts: true, seconds: 1, failing: [] }],
+    });
+    try {
+      // Main passes: its lease finishes and its verdict is recorded.
+      const mk = { ...key, host: "union-line-3", run_id: "run-main" };
+      await as(host).mutation(api.ciLeases.claim, mk);
+      await as(host).mutation(api.ciLeases.finish, { ...mk, conclusion: "success" });
+      await record("main", "success", Date.now() - 60_000);
+      await postAll();
+      expect(github.get("codecast/union-ci")).toEqual({ state: "success", description: "union-ci passed" });
+      // Hours later Land asks for a landing run of the same sha, and a host refuses it.
+      await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "ana/feature" });
+      const lk = { ...key, event: "pull_request" as const, host: "union-line-4", run_id: "run-landing" };
+      await as(host).mutation(api.ciLeases.claim, lk);
+      await as(host).mutation(api.ciLeases.finish, { ...lk, conclusion: "refused" });
+      await postAll();
+      expect(github.get("codecast/union-ci-landing")).toEqual({ state: "error", description: "union-ci landing run refused to run this commit" });
+      // Asked again, the landing run fails.
+      await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "ana/feature", again: true });
+      await as(host).mutation(api.ciLeases.claim, { ...lk, run_id: "run-landing-2" });
+      await as(host).mutation(api.ciLeases.finish, { ...lk, run_id: "run-landing-2", conclusion: "failure" });
+      await record("landing", "failure", Date.now());
+      await (post as any)._handler(actx, { team_id: (await t.run(async (ctx) => (await ctx.db.query("teams").first())!._id)), user_id: host, repository: REPO, sha: SHA, name: "union-ci", run_kind: "landing" });
+      await postAll();
+      expect(github.get("codecast/union-ci-landing")).toEqual({ state: "failure", description: "union-ci landing run failed: test" });
+      // The main verdict stands, on GitHub and in codecast's own record, which codecast's deploys read.
+      expect(github.get("codecast/union-ci")).toEqual({ state: "success", description: "union-ci passed" });
+      const runs = (await as(host).query(api.ciVerdicts.show, { repository: REPO, sha: SHA })).runs.filter((r: any) => r.kind === "runner");
+      expect(runs.map((r: any) => [r.run_kind, r.conclusion]).sort()).toEqual([["landing", "failure"], ["main", "success"]]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+
   test("a pool keeps its runner's name, and a queued lease is read for posting with that name and the App's installation", async () => {
     const { t, as, host } = await setup();
     // A token is minted only from an installation that covers the repository: acme's covers all of its repositories.

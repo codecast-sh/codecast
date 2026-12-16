@@ -25,6 +25,25 @@ function scripted(answers: Record<string, { status?: number; stdout?: string; st
 
 const allowed: MergeCheck = { allowed: true, reason: null, on: true, used: 1, limit: 3, role: { handle: "growth", short_id: "or-1", name: "Growth" }, task: { short_id: "ct-7", title: "Add", pr_url: null } };
 
+describe("defaultExec", () => {
+  test("a command killed before it exits says so, so a caller quoting its stderr is never left with nothing", () => {
+    // ct-111813, ct-112218: Land stopped on "git rebase failed: " with nothing after it.
+    const r = defaultExec("sh", ["-c", "kill -TERM $$"], tmpdir());
+    expect(r.status).toBe(1);
+    expect(r.stderr).toBe("sh -c was killed by SIGTERM");
+  });
+
+  test("a command that cannot start says so (bun reports its status as undefined, not null)", () => {
+    const r = defaultExec("codecast-no-such-command", ["x"], tmpdir());
+    expect(r.status).toBe(1);
+    expect(r.stderr).toStartWith("codecast-no-such-command x did not run: ");
+  });
+
+  test("a command that exits keeps its own stderr untouched", () => {
+    expect(defaultExec("sh", ["-c", "echo nope >&2; exit 3"], tmpdir())).toEqual({ status: 3, stdout: "", stderr: "nope\n" });
+  });
+});
+
 describe("checksGreen", () => {
   test("every check must conclude well; pending or failed refuses, unknown shapes refuse", () => {
     expect(checksGreen([{ name: "ci", conclusion: "SUCCESS" }, { name: "lint", conclusion: "SKIPPED" }]).green).toBe(true);

@@ -365,7 +365,7 @@ export function useTaskComments(taskId: string | null | undefined): any[] {
 const threadsInFlight = new Map<string, number>();
 const threadsLeftOut = new Map<string, { stamp: number; at: number }>();
 const LEFT_OUT_RETRY_MS = 10 * 60 * 1000;
-// Each row carries its comments and their sessions (tasks.ts enrichTasks):
+// Each byIds row carries its comments and their sessions (tasks.ts enrichTasks):
 // 300 comment-heavy rows in one call have gone past the function read cap.
 const THREAD_CHUNK = 50;
 const THREAD_CALLS_AT_ONCE = 4;
@@ -382,9 +382,11 @@ export function resetTaskThreadReads(): void {
  * the threads the store lacks, or holds from before the task's newest
  * comment, written to `taskComments`. The answers land together, so the
  * surface recomputes once. Once a thread is held the store keeps it current
- * from every task push (inboxStore DETAIL_SPLITS); this reads again only for
- * a window that push never reaches (a follower whose host does not hold the
- * thread).
+ * from every push that carries the thread (inboxStore DETAIL_SPLITS): the
+ * sync log's webGetByIds refetch when a comment moves the row's
+ * last_comment_at, never a list row, which sends only comment_count. This
+ * reads again only for a window that refetch never reaches (a follower whose
+ * host does not hold the thread).
  *
  * It reads only as a caller the server has confirmed, like every feeder
  * (useServerAuthSettled): the line boots from cached rows before the socket

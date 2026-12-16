@@ -104,6 +104,31 @@ describe("cast ship land", () => {
     } finally { s.done(); }
   }, T);
 
+  test("GitHub refuses the push because another landing locked main first: another round onto main, and it lands", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      // ct-112206: two pushes reached GitHub together, and the losing one came back "[remote rejected]", not "[rejected]".
+      let raced = false;
+      const exec: typeof s.exec = (cmd, args, cwd, env) => {
+        if (!raced && cmd === "git" && args[0] === "push" && args.at(-1)?.endsWith(":refs/heads/main")) {
+          raced = true;
+          const was = s.main();
+          const now = s.advanceMain("other.txt", "theirs\n");
+          return { status: 1, stdout: "", stderr: `To github.com:o/r.git\n ! [remote rejected]       ${head} -> main (cannot lock ref 'refs/heads/main': is at ${now} but expected ${was})\nerror: failed to push some refs to 'github.com:o/r.git'\n` };
+        }
+        return s.exec(cmd, args, cwd, env);
+      };
+      const r = await s.land(head, { exec });
+      expect(raced).toBe(true);
+      expect(r.code).toBe(0);
+      expect(s.originMain()).toBe(r.line);
+      expect(s.git(s.work, "fetch", "-q", "origin")).toBe("");
+      expect(s.git(s.work, "show", `${r.line}:other.txt`)).toBe("theirs");
+      expect(s.git(s.work, "show", `${r.line}:feature.txt`)).toBe("new");
+    } finally { s.done(); }
+  }, T);
+
   test("a failing before-merge step lands nothing (exit 2)", async () => {
     const s = setup();
     try {

@@ -23,7 +23,6 @@ describe("markAllThreadsRead from the switcher", () => {
     useInboxStore.setState({
       clientState: { ui: { active_team_id: ACTIVE } },
       pending: {},
-      threadUnread: 3,
       threadUnreadByWorkspace: [{ team_id: OTHER, count: 2 }, { team_id: null, count: 4 }],
       threadInbox: {
         [threadRowId("chat", "a")]: row("a", ACTIVE),
@@ -40,18 +39,11 @@ describe("markAllThreadsRead from the switcher", () => {
     expect(s.threadUnreadByWorkspace).toEqual([{ team_id: null, count: 4 }]);
     expect(s.threadInbox[threadRowId("chat", "o")].unread).toBe(0);
     expect(s.threadInbox[threadRowId("chat", "a")].unread).toBe(1);
-    expect(s.threadUnread).toBe(3);
     expect(calls.map((c) => c.action)).toContain("markAllThreadsRead");
   });
 
   it("clears Personal's badge by its null team", () => {
     useInboxStore.getState().markAllThreadsRead(null, "all");
     expect((useInboxStore.getState() as any).threadUnreadByWorkspace).toEqual([{ team_id: OTHER, count: 2 }]);
-    expect((useInboxStore.getState() as any).threadUnread).toBe(3);
-  });
-
-  it("still zeroes the on-screen count when sweeping the workspace on screen", () => {
-    useInboxStore.getState().markAllThreadsRead(ACTIVE, "all");
-    expect((useInboxStore.getState() as any).threadUnread).toBe(0);
   });
 });

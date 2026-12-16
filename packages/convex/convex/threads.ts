@@ -413,77 +413,139 @@ export const listMine = query({
     // the same comments, so it changes nothing.
     comments_from_review: v.optional(v.boolean()),
   },
+  handler: async (ctx, args) => listThreads(ctx, args, true),
+});
+
+// The rows of listMine's first page and its older_unread, built by the same
+// code, without the payload the Threads page draws (on one account 431 of
+// 457 KB). The web sync host subscribes it app-wide so the sidebar badge
+// counts live rows on every page; the page itself subscribes listMine.
+export const listMineRows = query({
+  args: {
+    api_token: v.optional(v.string()),
+    team_id: v.optional(v.id("teams")),
+  },
   handler: async (ctx, args) => {
-    const payload: ListMinePayload = {
-      chat: { roots: [], threads: [], authors: [] },
-      comments: [],
-      tasks: [],
-      pages: [],
-      codeComments: [],
-    };
-    const empty = { entries: [] as ThreadInboxEntry[], payload, has_more: false, next_cursor: null as string | null };
-    const userId = await getAuthenticatedUserId(ctx as any, args.api_token);
-    if (!userId) return empty;
-
-    const limit = Math.min(Math.max(args.limit ?? 30, 1), 50);
-    const page = await scopeQuery(ctx, userId, args.team_id)
-      .paginate({ numItems: limit, cursor: args.cursor ?? null });
-
-    // Personal page rows ride the FIRST team-scoped page only (they have no
-    // cursor of their own), newest first like everything else.
-    const cache = newPageCache();
-    const carried = args.cursor ? [] : await personalPageRows(ctx, userId, args.team_id, cache);
-
-    const entries: ThreadInboxEntry[] = [];
-    for (const row of [...carried, ...page.page]) {
-      const kind = THREAD_KINDS[row.kind];
-      if (!kind || !(await kind.access(ctx, userId, row, cache))) continue;
-      const { unread, unread_capped } = await kind.unread(ctx, userId, row, cache);
-      await kind.load(ctx, userId, row, cache, payload);
-      entries.push({
-        _id: `${row.kind}:${row.root_key}`,
-        kind: row.kind,
-        root_key: row.root_key,
-        team_id: row.team_id,
-        channel_id: row.channel_id,
-        conversation_id: row.conversation_id,
-        task_id: row.task_id,
-        artifact_id: row.artifact_id,
-        message_id: row.message_id,
-        file_path: row.file_path,
-        line_number: row.line_number,
-        repository: row.repository,
-        ref: row.ref,
-        pull_request_id: row.pull_request_id,
-        decision_id: row.decision_id,
-        title: kind.title ? await kind.title(ctx, row, cache) : undefined,
-        ...(kind.facts ? await kind.facts(ctx, row, cache) : {}),
-        last_activity_at: row.last_activity_at,
-        last_read_at: row.last_read_at,
-        updated_at: row.updated_at,
-        unread,
-        unread_capped,
-        for_you: unread > 0 && !!kind.forYou && (await kind.forYou(ctx, userId, row, cache)),
-        last_reply: await kind.preview(ctx, userId, row, cache),
-        ...(row.kind === "page" ? { page_teams: await pageDiscussionTeams(ctx, userId, row, cache) } : {}),
-      });
-    }
-    payload.chat.threads = await threadSummariesFor(ctx, payload.chat.roots);
-    payload.chat.authors = await authorsFor(ctx, payload.chat.roots);
-    return {
-      entries,
-      payload,
-      has_more: !page.isDone,
-      next_cursor: page.isDone ? null : page.continueCursor,
-    };
+    const { entries, has_more, older_unread } = await listThreads(ctx, args, false);
+    return { entries, has_more, older_unread };
   },
 });
 
-// The sidebar badge: how many threads wait on the viewer (forYou). Other
-// unread threads show as activity in the list and are not counted. A bounded
-// scan of the newest-activity rows — an inbox whose unread tail is deeper
-// than the scan shows a floor, never a lie. Access is re-checked on every
-// unread row because comments and tasks have no leave event.
+async function listThreads(
+  ctx: ReadCtx,
+  args: { api_token?: string; team_id?: Id<"teams">; cursor?: string; limit?: number },
+  withPayload: boolean,
+) {
+  const payload: ListMinePayload = {
+    chat: { roots: [], threads: [], authors: [] },
+    comments: [],
+    tasks: [],
+    pages: [],
+    codeComments: [],
+  };
+  const empty = {
+    entries: [] as ThreadInboxEntry[],
+    payload,
+    has_more: false,
+    next_cursor: null as string | null,
+    older_unread: undefined as OlderUnread | undefined,
+  };
+  const userId = await getAuthenticatedUserId(ctx as any, args.api_token);
+  if (!userId) return empty;
+
+  const limit = Math.min(Math.max(args.limit ?? 30, 1), 50);
+  const page = await scopeQuery(ctx, userId, args.team_id)
+    .paginate({ numItems: limit, cursor: args.cursor ?? null });
+
+  // Personal page rows ride the FIRST team-scoped page only (they have no
+  // cursor of their own), newest first like everything else.
+  const cache = newPageCache();
+  const carried = args.cursor ? [] : await personalPageRows(ctx, userId, args.team_id, cache);
+
+  const out = withPayload ? payload : null;
+  const entries: ThreadInboxEntry[] = [];
+  for (const row of [...carried, ...page.page]) {
+    const kind = THREAD_KINDS[row.kind];
+    if (!kind || !(await kind.access(ctx, userId, row, cache))) continue;
+    entries.push(await entryFor(ctx, userId, row, kind, cache, out));
+  }
+  // The first page also carries every unread row the badge scan reaches
+  // below it. The client's badge counts the rows it holds, so a row read on
+  // another device or revoked must reach it; it clears what is not named
+  // here, down to `floor` (0 when the scan saw every row).
+  let older_unread: OlderUnread | undefined;
+  if (!args.cursor) {
+    const onPage = new Set(page.page.map((r) => String(r._id)));
+    const scan = await scopeQuery(ctx, userId, args.team_id).take(THREAD_BADGE_SCAN);
+    older_unread = { entries: [], floor: scan.length < THREAD_BADGE_SCAN ? 0 : scan[scan.length - 1].last_activity_at };
+    for (const row of scan) {
+      if (onPage.has(String(row._id)) || row.last_activity_at <= row.last_read_at) continue;
+      const kind = THREAD_KINDS[row.kind];
+      if (!kind || !(await kind.access(ctx, userId, row, cache))) continue;
+      if ((await kind.unread(ctx, userId, row, cache)).unread === 0) continue;
+      older_unread.entries.push(await entryFor(ctx, userId, row, kind, cache, out));
+    }
+  }
+  if (withPayload) {
+    payload.chat.threads = await threadSummariesFor(ctx, payload.chat.roots);
+    payload.chat.authors = await authorsFor(ctx, payload.chat.roots);
+  }
+  return {
+    entries,
+    payload,
+    has_more: !page.isDone,
+    next_cursor: page.isDone ? null : page.continueCursor,
+    older_unread,
+  };
+}
+
+type OlderUnread = { entries: ThreadInboxEntry[]; floor: number };
+
+/** One thread row as a Threads entry, with its kind's payload loaded into
+ *  `payload` unless that is null. */
+async function entryFor(
+  ctx: ReadCtx,
+  userId: Id<"users">,
+  row: ThreadRead,
+  kind: ThreadKindResolver,
+  cache: PageCache,
+  payload: ListMinePayload | null,
+): Promise<ThreadInboxEntry> {
+  const { unread, unread_capped } = await kind.unread(ctx, userId, row, cache);
+  if (payload) await kind.load(ctx, userId, row, cache, payload);
+  return {
+    _id: `${row.kind}:${row.root_key}`,
+    kind: row.kind,
+    root_key: row.root_key,
+    team_id: row.team_id,
+    channel_id: row.channel_id,
+    conversation_id: row.conversation_id,
+    task_id: row.task_id,
+    artifact_id: row.artifact_id,
+    message_id: row.message_id,
+    file_path: row.file_path,
+    line_number: row.line_number,
+    repository: row.repository,
+    ref: row.ref,
+    pull_request_id: row.pull_request_id,
+    decision_id: row.decision_id,
+    title: kind.title ? await kind.title(ctx, row, cache) : undefined,
+    ...(kind.facts ? await kind.facts(ctx, row, cache) : {}),
+    last_activity_at: row.last_activity_at,
+    last_read_at: row.last_read_at,
+    updated_at: row.updated_at,
+    unread,
+    unread_capped,
+    for_you: unread > 0 && !!kind.forYou && (await kind.forYou(ctx, userId, row, cache)),
+    last_reply: await kind.preview(ctx, userId, row, cache),
+    ...(row.kind === "page" ? { page_teams: await pageDiscussionTeams(ctx, userId, row, cache) } : {}),
+  };
+}
+
+// The old web badge, kept only for tabs opened before web counted its own
+// Threads list (useThreadUnread); delete it once those have reloaded
+// (ct-112537). It counts the threads that wait on the viewer (forYou) over a
+// bounded scan of the newest-activity rows.
 export const unreadCount = query({
   args: {
     api_token: v.optional(v.string()),
@@ -502,11 +564,16 @@ export const unreadCount = query({
   },
 });
 
-/** How many of these thread rows wait on the viewer, and the newest such
- *  row's activity stamp (the switcher's dot compares it with the viewer's last
- *  visit). Callers pass a bounded scan of the newest-activity rows, so a deep
- *  unread tail shows a floor, never a lie. */
-async function countForYou(ctx: ReadCtx, userId: Id<"users">, rows: ThreadRead[]): Promise<{ count: number; newest_at: number }> {
+/** How many of these thread rows the counted rule keeps, and the newest
+ *  such row's activity stamp (the switcher's dot compares it with the
+ *  viewer's last visit). Callers pass a bounded scan of the newest-activity
+ *  rows, so a deep unread tail shows a floor, never a lie. */
+async function countRows(
+  ctx: ReadCtx,
+  userId: Id<"users">,
+  rows: ThreadRead[],
+  counts: (kind: ThreadKindResolver, row: ThreadRead, cache: PageCache) => Promise<boolean>,
+): Promise<{ count: number; newest_at: number }> {
   const cache = newPageCache();
   let count = 0;
   let newest_at = 0;
@@ -521,18 +588,38 @@ async function countForYou(ctx: ReadCtx, userId: Id<"users">, rows: ThreadRead[]
     // the honest one — a task row moved by an agent's notes under an
     // older rule holds nothing the reader's level counts.
     if ((await kind.unread(ctx, userId, row, cache)).unread === 0) continue;
-    if (!kind.forYou || !(await kind.forYou(ctx, userId, row, cache))) continue;
+    if (!(await counts(kind, row, cache))) continue;
     count++;
     newest_at = Math.max(newest_at, row.last_activity_at);
   }
   return { count, newest_at };
 }
 
-// The workspace switcher's badges: threads waiting on the viewer in the
-// workspaces not on screen, each counted once, under the workspace it lives
-// in, with the newest one's stamp so the client can tell what arrived since
-// its last visit (clientState.ui.workspace_seen_at).
-// The active workspace is skipped (its count is unreadCount's), and so are the
+async function countForYou(ctx: ReadCtx, userId: Id<"users">, rows: ThreadRead[]) {
+  return countRows(ctx, userId, rows, async (kind, row, cache) => !!kind.forYou && (await kind.forYou(ctx, userId, row, cache)));
+}
+
+/** The web Threads badge's rule (lib/threadCards unreadByChip over
+ *  serverCards): every unread thread Threads lists, which leaves out a
+ *  decision's thread until it is settled and holds people's words
+ *  (decisionThreadOnThreads), and one whose newest reply is the viewer's own. */
+async function countUnread(ctx: ReadCtx, userId: Id<"users">, rows: ThreadRead[]) {
+  return countRows(ctx, userId, rows, async (kind, row, cache) => {
+    if (row.kind === "decision") {
+      const facts: { decision_open?: boolean; has_talk?: boolean } = kind.facts ? await kind.facts(ctx, row, cache) : {};
+      if (facts.decision_open !== false || facts.has_talk !== true) return false;
+    }
+    const last = await kind.preview(ctx, userId, row, cache);
+    return !(last && last.author_kind !== "agent" && String(last.user_id ?? "") === String(userId));
+  });
+}
+
+// The workspace switcher's badges: unread threads in the workspaces not on
+// screen, counted by the web Threads badge's rule (countUnread), each counted
+// once, under the workspace it lives in, with the newest one's stamp so the
+// client can tell what arrived since its last visit
+// (clientState.ui.workspace_seen_at).
+// The active workspace is skipped (the sidebar badge counts it), and so are the
 // personal page rows a team view carries: they are already on screen there,
 // and they belong to no team, so no team badge counts them. Only workspaces
 // with unread come back.
@@ -559,7 +646,7 @@ export const unreadByWorkspace = query({
         const onScreen = new Set((await personalPageRows(ctx, userId, args.active, newPageCache())).map((r) => String(r._id)));
         rows = rows.filter((r) => !onScreen.has(String(r._id)));
       }
-      const { count, newest_at } = await countForYou(ctx, userId, rows);
+      const { count, newest_at } = await countUnread(ctx, userId, rows);
       if (count > 0) out.push({ team_id: teamId ? String(teamId) : null, count, newest_at });
     }
     return out;
