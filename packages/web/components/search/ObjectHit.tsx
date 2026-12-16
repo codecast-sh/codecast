@@ -13,6 +13,7 @@ import { formatSearchTimestamp } from "../../lib/searchTimestamp";
 import { highlightMatch, getSnippet } from "../../lib/searchHighlight";
 import { parseQueryTerms, snippetAround, termSpans } from "@codecast/shared/search";
 import { memberAvatarUrl } from "../../lib/liveEntities";
+import { pageOpenUrl } from "../../lib/publishedPageUrls";
 import type { ObjectHit as Hit } from "../../hooks/useObjectSearch";
 
 /** A long title shows the stretch around its hit, so the words found are never
@@ -45,7 +46,8 @@ export const ObjectHit = memo(function ObjectHit({ hit, highlight, selected = fa
   const done = hit.kind === "task" && (hit.entity?.status === "done" || hit.entity?.status === "dropped");
   return (
     <Link
-      href={hit.href}
+      // A page hit's key is its slug; the page opens through the sign-in relay.
+      href={hit.kind === "page" ? pageOpenUrl(hit.key, hit.href) : hit.href}
       target={hit.external ? "_blank" : undefined}
       onMouseEnter={onHover}
       data-search-object={hit.kind}

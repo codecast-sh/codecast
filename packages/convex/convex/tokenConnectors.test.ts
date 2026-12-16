@@ -48,7 +48,8 @@ describe("provider table", () => {
   test("every token provider has a token-paste descriptor and is an app_installations app", () => {
     for (const id of Object.keys(TOKEN_PROVIDERS) as (keyof typeof TOKEN_PROVIDERS)[]) {
       expect(APP_DESCRIPTORS[id].connectKind).toBe("token-paste");
-      expect(APP_DESCRIPTORS[id].tokenConfig?.length).toBeGreaterThan(0);
+      // A self-hosted app's one setting is its endpoint (S11), not a config field.
+      if (!APP_DESCRIPTORS[id].endpoint) expect(APP_DESCRIPTORS[id].tokenConfig?.length).toBeGreaterThan(0);
       expect(APP_INSTALLATION_APPS).toContain(id);
       // Every URL key the provider normalizes is a field its descriptor declares.
       for (const key of TOKEN_PROVIDERS[id].urlKeys) {

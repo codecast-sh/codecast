@@ -4,20 +4,25 @@
 // The holder's run heartbeats every 30 seconds; a lease whose heartbeat is older than LEASE_TTL_MS is dead (its host
 // stopped, crashed or lost its network) and the next claim takes it over. A finished lease is never run again
 // unless asked (`again`). Queued rows are the pool's demand: the pool controller wakes a host while any is waiting.
+// As GitHub runs only a push's newest commit, a claimed main commit's run stands in for the queued main commits below
+// it once that run gives a verdict (widenBelow, supersedeJudged), and hosts are offered only the newest of a queued
+// chain (queueHeads).
 //
 // Two paths queue commits, by one rule (shared/contracts/ciQueue.ts): GitHub's push and pull_request webhooks
 // (enqueueFromWebhook, called as a delivery is stored), which work while every pool host is asleep, and the hosts'
-// own tick, a fallback for a missed delivery. Both go through enqueueCommits, which skips any sha already queued.
+// own tick, a fallback for a missed delivery. Both go through enqueueCommits, which skips any sha already queued. The
+// commit a push leaves main at runs no CI of its own when Land's landing run already passed it (adoptLanding).
 
 import { v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query } from "./functions";
 import { resolveTeamForRepository } from "./githubWebhooks";
 import { normalizeRepository } from "./lib/gitRefs";
-import { LEASE_TTL_MS, MAX_ATTEMPTS, pullRequestQueue, pushQueue, pushedBranch, requestStatus, type QueuedCommit } from "@codecast/shared/contracts/ciQueue";
+import { LEASE_TTL_MS, MAX_ATTEMPTS, pullRequestQueue, pushQueue, pushedBranch, queueHeads, requestStatus, type QueuedCommit } from "@codecast/shared/contracts/ciQueue";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
-import { teamKey } from "./deployTargetsCi";
-import { routedTeamFor } from "./ciVerdicts";
+import { kickAutoDeploy, teamKey } from "./deployTargetsCi";
+import { routedTeamFor, runnerMainCiRun } from "./ciVerdicts";
+import { recordCiRun } from "./ingest";
 import { internal } from "./_generated/api";
 
 export { LEASE_TTL_MS, MAX_ATTEMPTS };
@@ -48,13 +53,69 @@ async function leaseAt(ctx: any, team: Id<"teams">, repository: string, sha: str
   return rows.find((r) => r.workspace === teamKey(team) && r.event === ev) ?? null;
 }
 
-/** Queue commits for a lane unless already known (any status). Returns how many were new. */
-async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l: Lane, ev: Event, commits: QueuedCommit[], landing?: string): Promise<number> {
+/**
+ * A main commit's run stands in for the queued main commits below it, as GitHub's run of a push's head does. At its
+ * claim the run's `before` moves down past every queued push lease below it, so its path-gated jobs see their changes
+ * too, and the commit's own parent is kept in `parent`. Nothing below is touched yet: the queue is not trusted (any
+ * member's key can enqueue, and the host refuses a head that is not on main only after claiming it).
+ */
+async function widenBelow(ctx: any, team: Id<"teams">, repository: string, l: Lane, claimed: Doc<"ci_leases">): Promise<void> {
+  if (claimed.event !== "push" || claimed.landing || !claimed.before) return;
+  let base: string | undefined = claimed.before;
+  let walked = 0;
+  for (let i = 0; base && i < 100; i++) {
+    const below = await leaseAt(ctx, team, repository, base, l, "push");
+    if (!below || below.status !== "queued") break;
+    base = below.before;
+    walked++;
+  }
+  if (walked) await ctx.db.patch(claimed._id, { parent: claimed.parent ?? claimed.before, before: base });
+}
+
+/**
+ * Once a widened run ends with a verdict (success or failure), the queued main commits it judged, from its commit's
+ * parent down to the `before` it ran from, are finished as superseded by it. A run that ended refused, infra or
+ * not_triggered judged nothing, so they stay queued for their own runs.
+ */
+async function supersedeJudged(ctx: any, team: Id<"teams">, repository: string, l: Lane, row: Doc<"ci_leases">, conclusion: string): Promise<void> {
+  if (!row.parent || (conclusion !== "success" && conclusion !== "failure")) return;
+  await supersedeBelow(ctx, team, repository, l, row.sha, row.parent, row.before);
+}
+
+/** Finish the queued main commits from `from` down to (not including) `stop` as superseded by `by`'s verdict. */
+async function supersedeBelow(ctx: any, team: Id<"teams">, repository: string, l: Lane, by: string, from: string, stop: string | undefined): Promise<void> {
+  const now = Date.now();
+  let sha: string | undefined = from;
+  for (let i = 0; sha && sha !== stop && i < 100; i++) {
+    const below = await leaseAt(ctx, team, repository, sha, l, "push");
+    if (!below) break;
+    if (below.status === "queued") {
+      await ctx.db.patch(below._id, { status: "done", conclusion: `superseded by ${by.slice(0, 10)}`, updated_at: now });
+      await postLeaseStatus(ctx, below._id);
+    }
+    sha = below.before;
+  }
+}
+
+/**
+ * Queue commits for a lane unless already known (any status). Returns how many were queued. `tip` is the commit a push
+ * left main at: when it carries its `before` (main fast-forwarded to it: a forced push, or a head a watcher sees first,
+ * comes without one), its main run takes its passed landing run's verdict (adoptLanding) rather than queueing.
+ */
+async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l: Lane, ev: Event, commits: QueuedCommit[], opts: { landing?: string; tip?: string } = {}): Promise<number> {
+  const { landing } = opts;
   const now = Date.now();
   let added = 0;
   for (const c of commits) {
     const sha = sha40(c.sha);
     if (await leaseAt(ctx, team, repository, sha, l, ev)) continue;
+    if (ev === "push" && c.before && opts.tip && sha === sha40(opts.tip) && (await adoptLanding(ctx, team, repository, sha, l))) {
+      // The commits this push brought under the tip are judged with it, as a widened run's are (supersedeJudged): the
+      // landing run's base sat at or below the push's `before`, and the pool runs only main's tips.
+      const stop = commits[0]?.before;
+      await supersedeBelow(ctx, team, repository, l, sha, sha40(c.before), stop ? sha40(stop) : undefined);
+      continue;
+    }
     const id = await ctx.db.insert("ci_leases", {
       workspace: teamKey(team), team_id: team, repository, sha, lane: l, event: ev,
       ...(landing ? { landing } : {}), ...(c.before ? { before: sha40(c.before) } : {}),
@@ -64,6 +125,45 @@ async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l
     added++;
   }
   return added;
+}
+
+/**
+ * Main's run on the commit a push left main at, taken from that commit's landing run when it passed, so the pool never
+ * runs CI on a landed sha twice (ct-112402). Main only fast-forwards, and a landing run merges its commit onto main's
+ * tip as it stood when the run began (cli ciRun/run.ts checkout): a tip main later moved to holds that base, so the
+ * merge's tree is the tip's own, and a tip already on the base is refused ("nothing to land", an infra verdict). Only a
+ * tip carries that proof: a commit a push brought under its head (a merged branch's) may have been tested onto a main
+ * it never sat on. The tree is half of what made the verdict; the runner config is the other, and a landing run reads
+ * ci.toml from its base, so its verdict is main's only when the run recorded that its base's ci.toml is the tip's own
+ * (`same_config`): a tip that changes ci.toml runs main's CI under its new config. So the tip's push lease is born done
+ * and passed, naming the landing lease, and the landing row is marked as main's verdict (`main_verdict_at`), which both
+ * deploy gates read as a main run (shared runnerRowOnMain). Only a pass is taken, and only with the recorded row the
+ * gates will read: anything else (red, infra, another config, a lease without its row, a pool that names no runner to
+ * find the row by) leaves main to run its own CI.
+ */
+async function adoptLanding(ctx: any, team: Id<"teams">, repository: string, sha: string, l: Lane): Promise<boolean> {
+  const landing = await leaseAt(ctx, team, repository, sha, l, "pull_request");
+  if (landing?.status !== "done" || landing.conclusion !== "success") return false;
+  const pool = await poolOf(ctx, team, repository);
+  if (!pool?.name) return false;
+  // The verdict's name on this lane, as a run names it (cli ciRun/run.ts runCommit).
+  const name = l === "linux" ? pool.name : `${pool.name}-${l}`;
+  const rows: Doc<"commit_ci">[] = await ctx.db.query("commit_ci").withIndex("by_repository_sha", (q: any) => q.eq("repository", repository).eq("sha", sha)).take(50);
+  const row = rows.find((r) => r.workspace === teamKey(team) && r.kind === "runner" && r.name === name && r.run_kind === "landing" && r.same_config === true && r.status === "completed" && r.conclusion === "success");
+  if (!row) return false;
+  const now = Date.now();
+  const adopted = { ...row, main_verdict_at: row.main_verdict_at ?? now };
+  if (row.main_verdict_at == null) await ctx.db.patch(row._id, { main_verdict_at: now });
+  const id = await ctx.db.insert("ci_leases", {
+    workspace: teamKey(team), team_id: team, repository, sha, lane: l, event: "push", status: "done", conclusion: "success", verdict_from: landing._id,
+    ...(landing.host ? { host: landing.host } : {}), ...(landing.run_id ? { run_id: landing.run_id } : {}), attempts: 0, queued_at: now, updated_at: now,
+  });
+  await postLeaseStatus(ctx, id);
+  // Main is watched as if the pool had run it: the red-main alert hears the pass (ciVerdicts.record does this for a main run).
+  const mainRun = runnerMainCiRun({ ...row, run_kind: "main", run_id: row.run_id ?? landing.run_id ?? String(landing._id) }, repository, pool.branch, now);
+  if (mainRun) await recordCiRun(ctx, { ...mainRun, team_id: team });
+  await kickAutoDeploy(ctx, repository, adopted);
+  return true;
 }
 
 export async function poolOf(ctx: any, team: Id<"teams">, repository: string): Promise<Doc<"ci_pools"> | null> {
@@ -84,13 +184,15 @@ export async function enqueueFromWebhook(ctx: any, eventType: string, action: st
   if (eventType === "push") {
     if (pushedBranch(String(payload.ref ?? "")) !== pool.branch || payload.deleted) return { queued: 0, why: "not the pool's branch" };
     const commits = pushQueue({ before: payload.before ?? null, after: String(payload.after ?? ""), forced: !!payload.forced, chain: (payload.commits ?? []).map((c: any) => String(c.id ?? "")) });
-    for (const l of pool.lanes) queued += await enqueueCommits(ctx, team, repository, l, "push", commits);
+    // A forced push's head comes without its `before` (pushQueue), so it runs: it breaks the line of tips a landing
+    // verdict's proof stands on (adoptLanding).
+    for (const l of pool.lanes) queued += await enqueueCommits(ctx, team, repository, l, "push", commits, { tip: String(payload.after ?? "") });
     return { queued };
   }
   const pr = payload.pull_request ?? {};
   const q = pullRequestQueue({ action: action ?? "", repository, headRepository: normalizeRepository(pr.head?.repo?.full_name) ?? null, baseRef: String(pr.base?.ref ?? ""), headSha: String(pr.head?.sha ?? ""), headRef: String(pr.head?.ref ?? ""), branch: pool.branch });
   if ("skip" in q) return { queued: 0, why: q.skip };
-  for (const l of pool.lanes) queued += await enqueueCommits(ctx, team, repository, l, "pull_request", [q.commit], q.landing);
+  for (const l of pool.lanes) queued += await enqueueCommits(ctx, team, repository, l, "pull_request", [q.commit], { landing: q.landing });
   return { queued };
 }
 
@@ -113,7 +215,8 @@ const view = (r: Doc<"ci_leases">, now: number) => ({
 });
 
 /**
- * Commits a watcher saw land on main (the hosts' tick), queued for the pool unless already known. Pushes only: a pull
+ * Commits a watcher saw land on main (the hosts' tick), oldest first, the last one main's tip (shared pushQueue), queued
+ * for the pool unless already known; the tip takes its passed landing run's verdict (adoptLanding). Pushes only: a pull
  * request head is queued by GitHub's webhook alone (enqueueFromWebhook), which refuses a fork's, because a pool host
  * runs what it claims with the repository's secrets and any member's key can call this.
  */
@@ -123,7 +226,7 @@ export const enqueue = mutation({
     const { team, repository } = await teamOf(ctx, args);
     if ((args.event ?? "push") !== "push") throw new Error("Only GitHub's webhook queues a pull request head.");
     if (args.commits.length > 100) throw new Error("Enqueue at most 100 commits at once.");
-    return { added: await enqueueCommits(ctx, team, repository, args.lane, "push", args.commits) };
+    return { added: await enqueueCommits(ctx, team, repository, args.lane, "push", args.commits, { tip: args.commits.at(-1)?.sha }) };
   },
 });
 
@@ -145,7 +248,7 @@ export const request = mutation({
     const now = Date.now();
     const row = await leaseAt(ctx, team, repository, sha, l, ev);
     let requested = false;
-    if (!row) requested = (await enqueueCommits(ctx, team, repository, l, ev, [{ sha }], args.landing)) > 0;
+    if (!row) requested = (await enqueueCommits(ctx, team, repository, l, ev, [{ sha }], { landing: args.landing })) > 0;
     else if (args.again && requestStatus(row, now).status === "completed") {
       await ctx.db.patch(row._id, {
         status: "queued", attempts: 0, conclusion: undefined, host: undefined, run_id: undefined, heartbeat_at: undefined, taken_from: undefined,
@@ -156,6 +259,32 @@ export const request = mutation({
     }
     const lease = (await leaseAt(ctx, team, repository, sha, l, ev))!;
     return { requested, ...requestStatus(lease, now), lease: view(lease, now) };
+  },
+});
+
+/**
+ * Whether Land may push onto the pool's branch only a commit the pool passed as a landing run (landingCi.ts), and
+ * with `on`, switch it (`cast ci gate on|off`). A switch, not a commit, so a dead pool never blocks the change that
+ * would turn it off. Every landing asks, in every repository: one with no pool, no team or no access to it reads off.
+ */
+export const gate = mutation({
+  args: { ...auth, repository: v.string(), on: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    let found: { team: Id<"teams">; repository: string };
+    try { found = await teamOf(ctx, args); } catch (err) {
+      if (args.on !== undefined) throw err;
+      return { repository: args.repository, on: false, name: null, at: null, by: null };
+    }
+    const pool = await poolOf(ctx, found.team, found.repository);
+    if (args.on !== undefined) {
+      if (!pool) throw new Error(`${found.repository} has no CI pool, so no landing can wait on one.`);
+      const userId = await requireUserOrToken(ctx, args.api_token);
+      const user = await ctx.db.get(userId);
+      await ctx.db.patch(pool._id, { landing_gate: { on: args.on, at: Date.now(), by: String(user?.name ?? user?.email ?? userId) }, updated_at: Date.now() });
+    }
+    const row = pool ? await ctx.db.get(pool._id) : null;
+    const g = row?.landing_gate;
+    return { repository: found.repository, on: g?.on === true, name: row?.name ?? null, at: g?.at ?? null, by: g?.by ?? null };
   },
 });
 
@@ -219,6 +348,7 @@ export const claim = mutation({
         ...(args.landing ? { landing: args.landing } : {}), ...(args.before ? { before: sha40(args.before) } : {}),
         ...holder, attempts: 1, queued_at: now,
       });
+      await widenBelow(ctx, team, repository, args.lane, (await ctx.db.get(id))!);
       await postLeaseStatus(ctx, id);
       return { claimed: true as const, lease: view((await ctx.db.get(id))!, now) };
     }
@@ -234,6 +364,7 @@ export const claim = mutation({
     }
     const takeover = row.status === "running" ? { taken_from: { host: row.host ?? "?", ...(row.run_id ? { run_id: row.run_id } : {}), heartbeat_at: row.heartbeat_at ?? 0 } } : {};
     await ctx.db.patch(row._id, { ...holder, ...takeover, attempts: row.attempts + 1, conclusion: undefined, ...(args.before && !row.before ? { before: sha40(args.before) } : {}) });
+    await widenBelow(ctx, team, repository, args.lane, (await ctx.db.get(row._id))!);
     await postLeaseStatus(ctx, row._id);
     return { claimed: true as const, lease: view((await ctx.db.get(row._id))!, now), ...(row.status === "running" ? { took_over: row.host ?? "?" } : {}) };
   },
@@ -262,6 +393,7 @@ export const finish = mutation({
     const now = Date.now();
     await ctx.db.patch(row._id, { status: "done", conclusion: args.conclusion, heartbeat_at: now, updated_at: now });
     await postLeaseStatus(ctx, row._id);
+    await supersedeJudged(ctx, team, repository, args.lane, row, args.conclusion);
     return { finished: true, holder: row.host };
   },
 });
@@ -279,7 +411,55 @@ export const release = mutation({
   },
 });
 
-/** What waits for a host on a lane, oldest first: queued shas, and running ones whose holder stopped heartbeating. */
+/**
+ * The pool controller saw these hosts leave the running state (a spot reclaim, a stop): each lease one of them holds is
+ * queued again at once for another host, rather than after its heartbeat ages past LEASE_TTL_MS, or ends infra once it
+ * has died MAX_ATTEMPTS times. Their runner rows still in progress end infra, so the commit reads as unjudged rather
+ * than running forever, until the next host's verdict replaces them.
+ */
+export const requeueHostLeases = internalMutation({
+  args: { repository: v.string(), hosts: v.array(v.string()) },
+  handler: async (ctx, args) => {
+    if (!args.hosts.length) return { requeued: 0, abandoned: 0, rows: 0 };
+    const now = Date.now();
+    const gone = new Set(args.hosts);
+    let requeued = 0;
+    let abandoned = 0;
+    const shas = new Set<string>();
+    for (const l of ["linux", "darwin"] as const) {
+      const running: Doc<"ci_leases">[] = await ctx.db.query("ci_leases").withIndex("by_repository_lane_status", (q: any) => q.eq("repository", args.repository).eq("lane", l).eq("status", "running")).take(200);
+      for (const r of running) {
+        if (!r.host || !gone.has(r.host)) continue;
+        const taken_from = { host: r.host, ...(r.run_id ? { run_id: r.run_id } : {}), heartbeat_at: r.heartbeat_at ?? 0 };
+        if (r.attempts >= MAX_ATTEMPTS) {
+          await ctx.db.patch(r._id, { status: "done", conclusion: "infra", updated_at: now });
+          abandoned++;
+        } else {
+          await ctx.db.patch(r._id, { status: "queued", host: undefined, run_id: undefined, heartbeat_at: undefined, taken_from, updated_at: now });
+          requeued++;
+        }
+        await postLeaseStatus(ctx, r._id);
+        shas.add(r.sha);
+      }
+    }
+    let rows = 0;
+    for (const sha of shas) {
+      const ci: Doc<"commit_ci">[] = await ctx.db.query("commit_ci").withIndex("by_repository_sha", (q: any) => q.eq("repository", args.repository).eq("sha", sha)).take(50);
+      for (const r of ci) {
+        if (r.kind !== "runner" || r.status === "completed" || !r.host || !gone.has(r.host)) continue;
+        await ctx.db.patch(r._id, { status: "completed", conclusion: "infra", updated_at: now });
+        rows++;
+      }
+    }
+    return { requeued, abandoned, rows };
+  },
+});
+
+/**
+ * What waits for a host on a lane: queued shas, and running ones whose holder stopped heartbeating, landing runs
+ * first, each kind oldest first. A landing run holds the repository's lease while it waits (landingCi.ts), so every
+ * landing behind it waits too; each kind is read from its own index, so a long main queue cannot hide a landing.
+ */
 export const pending = query({
   args: { ...auth, repository: v.string(), lane, limit: v.optional(v.number()) },
   handler: async (ctx, args) => {
@@ -287,9 +467,15 @@ export const pending = query({
     const now = Date.now();
     const limit = Math.min(args.limit ?? 50, 200);
     const mine = (r: Doc<"ci_leases">) => r.workspace === teamKey(team);
-    const queued: Doc<"ci_leases">[] = await ctx.db.query("ci_leases").withIndex("by_repository_lane_status", (q: any) => q.eq("repository", repository).eq("lane", args.lane).eq("status", "queued")).take(limit * 2);
+    const queuedOf = (ev: Event): Promise<Doc<"ci_leases">[]> => ctx.db.query("ci_leases").withIndex("by_repository_lane_status_event", (q: any) => q.eq("repository", repository).eq("lane", args.lane).eq("status", "queued").eq("event", ev)).take(limit * 2);
     const running: Doc<"ci_leases">[] = await ctx.db.query("ci_leases").withIndex("by_repository_lane_status", (q: any) => q.eq("repository", repository).eq("lane", args.lane).eq("status", "running")).take(200);
-    const rows = [...queued.filter(mine), ...running.filter((r) => mine(r) && leaseExpired(r, now))].sort((a, b) => a.queued_at - b.queued_at).slice(0, limit);
+    const live = running.filter((r) => mine(r) && !leaseExpired(r, now));
+    const dead = running.filter((r) => mine(r) && leaseExpired(r, now));
+    const oldest = (rows: Doc<"ci_leases">[]) => rows.sort((a, b) => a.queued_at - b.queued_at);
+    const landings = oldest([...(await queuedOf("pull_request")).filter(mine), ...dead.filter((r) => r.event === "pull_request")]);
+    // A queued main commit with a newer one queued above it is left for that one's run (queueHeads).
+    const pushes = oldest([...queueHeads((await queuedOf("push")).filter(mine), live), ...dead.filter((r) => r.event !== "pull_request")]);
+    const rows = [...landings, ...pushes].slice(0, limit);
     return { repository, lane: args.lane, leases: rows.map((r) => view(r, now)), running: running.filter((r) => mine(r) && !leaseExpired(r, now)).map((r) => view(r, now)) };
   },
 });
@@ -309,8 +495,8 @@ export const demand = internalQuery({
     for (const pool of pools) {
       for (const l of pool.lanes) {
         const at = (status: "queued" | "running") => ctx.db.query("ci_leases").withIndex("by_repository_lane_status", (q: any) => q.eq("repository", pool.repository).eq("lane", l).eq("status", status));
-        const queued = (await at("queued").take(500)).filter((r) => r.workspace === pool.workspace);
         const running = (await at("running").take(500)).filter((r) => r.workspace === pool.workspace);
+        const queued = queueHeads((await at("queued").take(500)).filter((r) => r.workspace === pool.workspace), running.filter((r) => !leaseExpired(r, now)));
         const dead = running.filter((r) => leaseExpired(r, now));
         const waiting = [...queued, ...dead];
         out.push({

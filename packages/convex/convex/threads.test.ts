@@ -9,7 +9,7 @@ import {
   taskThreadParticipants,
   touchThread,
 } from "./threadReads";
-import { dismiss, markAllRead, markRead, unreadCount } from "./threads";
+import { dismiss, listMineRows, markAllRead, markRead, unreadByWorkspace, unreadCount } from "./threads";
 import { ALICE, BOB, CAROL, BOT, TEAM, CHANNEL, CONVERSATION, PERSONAL_CONVERSATION, TASK, TOKEN, users, conversation, context, call, as, rows, rowOf, inbox } from "./testThreads";
 
 // Every write stamps Date.now(); a monotonic clock keeps "after the mark"
@@ -34,6 +34,9 @@ describe("touch per kind", () => {
       team_id: TEAM,
       unread: 1,
     });
+    // The room rides on the entry: a card from a team not on screen has no
+    // rail to name it from.
+    expect(view.entries[0].room).toEqual({ name: "general", team_id: TEAM });
     expect(view.entries[0].last_reply.preview).toBe("answer");
     expect(view.entries[0].last_reply.author_name).toBe("Bob");
     expect(view.payload.chat.roots[0].content).toBe("question");
@@ -460,12 +463,58 @@ describe("listMine and unreadCount", () => {
     expect((await inbox(bob)).entries).toEqual([]);
   });
 
-  test("the personal inbox is its own scope: no team_id on the row, none in the query", async () => {
+  test("a personal thread has no team_id, and the list holds it from any workspace", async () => {
     const ctx = await context(ALICE);
     await call(addConversationComment, ctx, { conversation_id: PERSONAL_CONVERSATION, content: "note to self" });
     expect(rowOf(ctx, ALICE, "comment").team_id).toBeUndefined();
-    expect((await inbox(ctx, {})).entries.map((e: any) => e._id)).toEqual([`comment:${PERSONAL_CONVERSATION}:global`]);
-    expect((await inbox(ctx, { team_id: TEAM })).entries).toEqual([]);
+    const ids = [`comment:${PERSONAL_CONVERSATION}:global`];
+    expect((await inbox(ctx, {})).entries.map((e: any) => e._id)).toEqual(ids);
+    expect((await inbox(ctx, { team_id: TEAM })).entries.map((e: any) => e._id)).toEqual(ids);
+    expect(await call(unreadCount, ctx, {})).toBe(0);
+  });
+
+  test("one list across every workspace: personal and team threads together, counted and swept together", async () => {
+    const ctx = await context(ALICE);
+    const bob = as(ctx, BOB);
+    // A team task thread with news from Bob, and a personal session thread
+    // with news from Alice's agent.
+    await call(webAddComment, bob, { short_id: "ct-1", text: "which key?" });
+    await call(addConversationComment, ctx, { conversation_id: PERSONAL_CONVERSATION, content: "note to self" });
+    const team = rowOf(ctx, ALICE, "task");
+    const personal = rowOf(ctx, ALICE, "comment");
+    const replyAt = Date.now();
+    ctx.db._tables.review_comments.push(commentRow({
+      _id: "comment-agent-reply", conversation_id: PERSONAL_CONVERSATION, user_id: ALICE, content: "done",
+      created_at: replyAt, author_kind: "agent", agent_status: "done",
+    }));
+    personal.last_activity_at = replyAt;
+    expect(team.team_id).toBe(TEAM);
+    expect(personal.team_id).toBeUndefined();
+    // Every caller gets the same list, whatever workspace it names.
+    const expected = [`comment:${PERSONAL_CONVERSATION}:global`, `task:${TASK}`].sort();
+    for (const args of [{}, { team_id: TEAM }]) {
+      const entries = (await inbox(ctx, args)).entries;
+      expect(entries.map((e: any) => e._id).sort()).toEqual(expected);
+      // Each entry keeps its workspace, for the card's mark.
+      expect(entries.find((e: any) => e.kind === "task").team_id).toBe(TEAM);
+      expect(entries.find((e: any) => e.kind === "comment").team_id).toBeUndefined();
+    }
+    // The rows feed the sidebar badge counts is the same list, from anywhere.
+    const feed = await call(listMineRows, ctx, {});
+    expect(feed.entries.map((e: any) => e._id).sort()).toEqual(expected);
+    expect(await call(listMineRows, ctx, { team_id: TEAM })).toEqual(feed);
+    // The old server badge counts both workspaces' news, from anywhere.
+    expect(await call(unreadCount, ctx, {})).toBe(2);
+    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(2);
+    // The switcher has no workspace to send you to any more.
+    expect(await call(unreadByWorkspace, ctx, { active: "personal" })).toEqual([]);
+    // A one-workspace sweep (older clients) stays in its workspace...
+    await call(markAllRead, ctx, { team_id: TEAM });
+    expect(await call(unreadCount, ctx, {})).toBe(1);
+    expect(personal.last_read_at).toBeLessThan(personal.last_activity_at);
+    // ...and the Threads page's sweep takes every workspace.
+    await call(markAllRead, ctx, { every_workspace: true });
+    expect(personal.last_read_at).toBeGreaterThanOrEqual(personal.last_activity_at);
     expect(await call(unreadCount, ctx, {})).toBe(0);
   });
 
@@ -502,6 +551,35 @@ describe("listMine and unreadCount", () => {
     expect(second.entries.map((e: any) => e.kind)).toEqual(["comment"]);
     expect(second.has_more).toBe(false);
     expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(3);
+  });
+
+  test("the first page names every unread row below it, so a held row read elsewhere can clear", async () => {
+    const ctx = await context(ALICE);
+    const bob = as(ctx, BOB);
+    await call(addConversationComment, bob, { conversation_id: CONVERSATION, content: "comment" });
+    await call(webAddComment, bob, { short_id: "ct-1", text: "task" });
+    const root = await call(sendMessage, ctx, { channel_id: CHANNEL, content: "root" });
+    await call(sendMessage, bob, { channel_id: CHANNEL, content: "reply", thread_root_id: root.message_id });
+    const first = await inbox(ctx, { team_id: TEAM, limit: 1 });
+    expect(first.entries.map((e: any) => e.kind)).toEqual(["chat"]);
+    expect(first.older_unread.entries.map((e: any) => e.kind)).toEqual(["task", "comment"]);
+    // The scan saw every row, so nothing below it is unknown.
+    expect(first.older_unread.floor).toBe(0);
+    // Read on another device: the next first page no longer names it.
+    await call(markRead, ctx, { kind: "comment", root_key: `${CONVERSATION}:global` });
+    expect((await inbox(ctx, { team_id: TEAM, limit: 1 })).older_unread.entries.map((e: any) => e.kind)).toEqual(["task"]);
+    // Only the first page reconciles; older pages carry none.
+    expect((await inbox(ctx, { team_id: TEAM, limit: 1, cursor: first.next_cursor })).older_unread).toBeUndefined();
+  });
+
+  test("listMineRows is listMine's first page and older_unread without the payload", async () => {
+    const ctx = await context(ALICE);
+    const bob = as(ctx, BOB);
+    await call(addConversationComment, bob, { conversation_id: CONVERSATION, content: "comment" });
+    await call(webAddComment, bob, { short_id: "ct-1", text: "task" });
+    const full = await inbox(ctx, { team_id: TEAM });
+    const rows = await call(listMineRows, ctx, { team_id: TEAM });
+    expect(rows).toEqual({ entries: full.entries, has_more: full.has_more, older_unread: full.older_unread });
   });
 });
 

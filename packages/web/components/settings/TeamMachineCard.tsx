@@ -33,6 +33,7 @@ export function TeamMachineCard({ m, showTeam }: { m: TeamMachine; showTeam?: bo
         <MachineName m={m} />
         {showTeam && <span className="text-meta text-sol-text-dim">{m.team_name}</span>}
         <LoadChips m={m} />
+        {!m.admin_online && <AdminDaemonDown m={m} />}
         <span className="ml-auto flex items-center gap-2">
           <MyControl m={m} mine={mine} me={me} />
         </span>
@@ -89,6 +90,20 @@ function LoadChips({ m }: { m: TeamMachine }) {
         </span>
       )}
       <span className={`${chip} bg-sol-bg-alt text-sol-text-muted`}>{Math.round(l.mem_free_gb)}/{l.mem_total_gb} GB free</span>
+    </span>
+  );
+}
+
+/** Joins and removals run on the admin daemon: while it is down they wait, and the card says so to everyone. */
+function AdminDaemonDown({ m }: { m: TeamMachine }) {
+  const waiting = m.members.filter((r) => r.status === "joining" || r.status === "removing").length;
+  return (
+    <span
+      className="inline-flex h-5 items-center rounded bg-sol-red/15 px-1.5 text-meta text-sol-red"
+      data-team-machine-admin-down
+      data-tip={`${m.admin_name}'s daemon on the box (${m.admin_linux_user}, codecast-daemon.service) is not running, so joins and removals wait for it`}
+    >
+      Admin daemon down{waiting ? ` · ${waiting} waiting` : ""}
     </span>
   );
 }

@@ -7,6 +7,7 @@ import { verifyApiToken } from "./apiTokens";
 import { getSystemConfig } from "./systemConfig";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { isStaff } from "./lib/staff";
+import { noticeDownAdminDaemons } from "./teamHosts";
 
 const MAX_LOGS_PER_BATCH = 100;
 const MAX_MESSAGE_LENGTH = 2000;
@@ -418,6 +419,15 @@ export const checkDaemonHealth = internalMutation({
 
     return { checked: activeUsers.length, alertsCreated };
   },
+});
+
+/** A team machine's admin daemon stops alone: its person's other devices keep
+ * their user heartbeat fresh, so checkDaemonHealth never sees it, and it is
+ * read per machine (teamHosts.noticeDownAdminDaemons). Its own cron entry, so
+ * a failure in one alert never stops the other. */
+export const checkTeamHostAdminDaemons = internalMutation({
+  args: {},
+  handler: async (ctx) => ({ notified: await noticeDownAdminDaemons(ctx, Date.now()) }),
 });
 
 // ---------------------------------------------------------------------------

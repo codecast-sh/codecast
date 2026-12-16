@@ -49,7 +49,7 @@ export function useSecretsLoaded(): boolean {
 
 /** Rows re-render on the fields the list and the detail panel show. */
 export const secretSig = (s: SecretMeta) =>
-  `${s.name}|${s.status}|${s.short_id ?? ""}|${(s.env ?? []).join(",")}|${(s.sites ?? []).join(",")}|${s.note ?? ""}|${s.updated_at}|${s.value_updated_at ?? 0}|${s.last_used_at ?? 0}|${s.use_count ?? 0}|${s.kind}|${s.ask_first ? 1 : 0}|${s.version_count ?? 0}|${s.fingerprint ?? ""}|${s.signin_expires_at ?? 0}|${s.has_otp ?? ""}|${s.updated_by_name ?? ""}`;
+  `${s.name}|${s.status}|${s.short_id ?? ""}|${(s.env ?? []).join(",")}|${(s.sites ?? []).join(",")}|${s.note ?? ""}|${s.updated_at}|${s.value_updated_at ?? 0}|${s.last_used_at ?? 0}|${s.use_count ?? 0}|${s.kind}|${s.ask_first ? 1 : 0}|${s.version_count ?? 0}|${s.fingerprint ?? ""}|${s.signin_expires_at ?? 0}|${s.has_otp ?? ""}|${s.updated_by_name ?? ""}|${s.touch_id ? 1 : 0}|${s.renewal ? `${s.renewal.at}:${s.renewal.why}` : ""}`;
 
 /** Where a new secret can go: a team (the active one unless another is named) by key, id and name, and the viewer's own workspace. */
 export type VaultScope = { team: { key: string; id: string; name: string } | null; personal: string | null };

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   cardsForChip,
+  channelCards,
   dmCards,
   sortCards,
   unreadByChip,
@@ -101,5 +102,32 @@ describe("counts", () => {
     );
     expect(counts.all).toBe(1);
     expect(counts.dm).toBe(1);
+  });
+});
+
+describe("channel groups", () => {
+  test("every joined, unmuted room but a DM is a group under Chat; muted and unjoined rooms are not", () => {
+    const cards = channelCards([
+      room("general", { kind: "public", unreadCount: 3 }),
+      room("ops", { kind: "agents", unreadCount: 1 }),
+      room("deals", { kind: "public", unreadCount: 9, muted: true }),
+      room("lurk", { kind: "public", unreadCount: 2, joined: false }),
+      room("alice", { kind: "dm", unreadCount: 1 }),
+    ]);
+    expect(cards.map((c) => c.id)).toEqual(["channel:general", "channel:ops"]);
+    expect(cards.every((c) => c.kind === "channel" && c.chip === "chat")).toBe(true);
+  });
+
+  test("a group waits on the viewer only when one of its own lines names them", () => {
+    const [quiet, named, inThread] = channelCards([
+      room("quiet", { kind: "public", unreadCount: 4 }),
+      room("named", { kind: "public", unreadCount: 2, mentionCount: 1, roomMentionCount: 1 }),
+      // Named in a thread reply: the thread's card counts it, not the room's.
+      room("thread", { kind: "public", unreadCount: 3, mentionCount: 1, roomMentionCount: 0 }),
+    ]);
+    expect(quiet.forYou).toBe(false);
+    expect(named.forYou).toBe(true);
+    expect(inThread.forYou).toBe(false);
+    expect(unreadByChip([quiet, named, inThread])).toMatchObject({ all: 1, chat: 3 });
   });
 });

@@ -291,7 +291,8 @@ export function claudeTurnRunningOnPane(region: string): boolean {
 // With no ❯ in view the pane read "unknown", and a typed scheduled task that
 // had not been submitted held every message to its session for hours
 // (2026-11-17: six messages to two sessions, 2h+ each). One line each.
-export const CLAUDE_COMPOSER_SCROLLED_ABOVE = /^\s*[─━]{2,}\s+↑\s*\d+\s+more\s+[─━]{2,}\s*$/;
+// The top rule also carries a named session's title: "─── ↑ 46 more ───… name ─".
+export const CLAUDE_COMPOSER_SCROLLED_ABOVE = /^\s*[─━]{2,}\s+↑\s*\d+\s+more\s+[─━]{2,}(?:\s+[^─━\s](?:[^─━\n]*[^─━\s])?\s+[─━]+)?\s*$/;
 export const CLAUDE_COMPOSER_SCROLLED_BELOW = /^\s*[─━]{2,}\s+↓\s*\d+\s+more\s+[─━]{2,}\s*$/;
 
 // Claude Code's slash-command menu hangs under the composer's bottom rule and

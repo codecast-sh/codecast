@@ -35,6 +35,7 @@ import {
   ingestStatusLineUsage,
   CcAccountError,
   accountSourcePrefix,
+  pinnedAccountProblem, startAccountProblem,
   accountLaunchFilePath,
   accountLaunchInfo,
   profileStoreDir,
@@ -1909,6 +1910,28 @@ describe("per-profile credential stores (sandboxed $HOME, file store)", () => {
     expect(ensureProfileStore("a")).toBe("ready");
     expect(accountSourcePrefix("a", (m) => warnings.push(m))).toContain("CODECAST_CC_ACCOUNT=a");
     expect(warnings).toHaveLength(1);
+  });
+
+  it("names why a pinned account cannot launch, so the start is refused", () => {
+    login("at-a", "u-a", "a@x.com");
+    saveProfile("a");
+    login("at-b", "u-b", "b@x.com");
+    saveProfile("b");
+    expect(pinnedAccountProblem("a")).toBeNull();
+    expect(pinnedAccountProblem("b")).toBeNull();
+    deleteProfileStore("a");
+    expect(pinnedAccountProblem("a")).toContain("no launch credential");
+    expect(pinnedAccountProblem("nope")).toContain('no saved account named "nope" on this machine (saved: a, b)');
+    expect(pinnedAccountProblem("a@x.com")).toContain("not a profile name");
+  });
+
+  it("refuses a start only when the spawn requires its account", () => {
+    login("at-a", "u-a", "a@x.com");
+    saveProfile("a");
+    expect(startAccountProblem({ cc_account: "nope", cc_account_required: true })).toContain('no saved account named "nope"');
+    expect(startAccountProblem({ cc_account: "a", cc_account_required: true })).toBeNull();
+    // Context recovery restarts a pinned session: it still comes up, on this machine's login.
+    expect(startAccountProblem({ cc_account: "nope" })).toBeNull();
   });
 
   it("a login the endpoint refused has no launch credential until a person signs in again", () => {

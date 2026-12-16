@@ -25,6 +25,9 @@ export const TEAM_HOST_JOIN_STEP_LABELS: Record<TeamHostJoinStep, string> = {
 /** A join the admin daemon has not finished in this long has stalled (a dead daemon, a hung install). */
 export const TEAM_HOST_JOIN_STALE_MS = 30 * 60_000;
 
+/** An admin daemon silent this long is down, and its admin is told: joins and removals wait for it. */
+export const TEAM_HOST_ADMIN_DOWN_MS = 60 * 60_000;
+
 /** Whether `name` is safe as a Linux login and a systemd instance name. */
 export function isLinuxUserName(name: string): boolean {
   return /^[a-z][a-z0-9_-]{0,31}$/.test(name);

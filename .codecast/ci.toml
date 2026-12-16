@@ -12,6 +12,9 @@ parallel_jobs = 16
 # The pool has no job cap, so ci.yml's matrices run their wide set on a push too (ci.yml, typecheck's note).
 [vars]
 CI_WIDE = "true"
+# Main takes a passed landing run's verdict on the commit it lands, and runs no push CI there (convex ciLeases.ts
+# adoptLanding), so landing runs save the caches push runs would (ci.yml's save steps; the runner allows it, run.ts).
+CI_LANDING_SAVES_CACHE = "true"
 
 # Runner setup that needs root on GitHub's image: the pool's host image carries these tools already, and a slot user
 # has no sudo.

@@ -204,6 +204,10 @@ export type UnreadTally = {
   /** How many lines mention the viewer, wherever they live. This is the count
    *  allowed to shout. */
   mentions: number;
+  /** The mentions on lines the room's own timeline shows (a root, or a reply
+   *  also sent to the channel): what reading the room clears. A mention in a
+   *  thread reply is the thread's. */
+  roomMentions: number;
 };
 
 /** A chat row as the server stores it and every client caches it: the fields
@@ -253,15 +257,20 @@ export function tallyUnread(
   }
   let unread = 0;
   let mentions = 0;
+  let roomMentions = 0;
   for (const m of rows) {
     if (m.user_id === viewerId) continue;
     if (lastReadAt !== undefined && m.created_at <= lastReadAt) continue;
     if (m.created_at < ownAt) continue;
     if (!isUnreadNews(m)) continue;
-    if (m.thread_root_id === undefined || m.broadcast === true) unread++;
-    if (opts.isDm || m.mention_scope === "here" || mentionUserIds(m.mentions).includes(viewerId)) mentions++;
+    const onRoom = m.thread_root_id === undefined || m.broadcast === true;
+    if (onRoom) unread++;
+    if (opts.isDm || m.mention_scope === "here" || mentionUserIds(m.mentions).includes(viewerId)) {
+      mentions++;
+      if (onRoom) roomMentions++;
+    }
   }
-  return { unread, mentions };
+  return { unread, mentions, roomMentions };
 }
 
 const isPersonLine = (m: UnreadRow) => !m.author_kind || m.author_kind === "user";

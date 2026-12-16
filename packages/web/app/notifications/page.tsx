@@ -7,6 +7,7 @@ import { useState, useCallback, useMemo } from "react";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useInboxStore } from "../../store/inboxStore";
 import { inAppPath } from "../../lib/openIntent";
+import { linkOpenUrl } from "../../lib/publishedPageUrls";
 import { useConvexSync } from "../../hooks/useConvexSync";
 import { useCollectionRows } from "../../hooks/useCollectionRows";
 import {
@@ -63,7 +64,7 @@ export default function NotificationsPage() {
     if (link) {
       const path = inAppPath(link);
       if (path) router.push(path);
-      else window.open(link, "_blank", "noopener");
+      else window.open(linkOpenUrl(link), "_blank", "noopener");
       return;
     }
     const route = notificationRoute(entityType, entityId, chatMessageId);
@@ -216,7 +217,7 @@ export default function NotificationsPage() {
                   icon={ExternalLink}
                   onSelect={() => {
                     markAsRead(n._id);
-                    window.open(notificationHref(n), "_blank", "noopener");
+                    window.open(linkOpenUrl(notificationHref(n)), "_blank", "noopener");
                   }}
                 >
                   Open in new tab

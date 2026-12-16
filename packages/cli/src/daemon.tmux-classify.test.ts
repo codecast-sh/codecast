@@ -1354,6 +1354,17 @@ describe("a composer scrolled past its ❯ row", () => {
     expect(classifyTmuxLiveState(extractTmuxLiveRegion(pane(scrolledTop)))).toBe("idle");
   });
 
+  // A named session (`claude -n`, /rename) writes its title into the same rule.
+  // Captured from Claude Code 2.1.348, 100 columns.
+  test("a named session's scrolled rule reads the same", () => {
+    const named = `─── ↑ 46 more ${"─".repeat(62)} fix the build · step 2 ─`;
+    expect(classifyTmuxLiveState(extractTmuxLiveRegion(pane(named)))).toBe("idle");
+    expect(tmuxComposerText(pane(named))).toBe(draft.join("\n"));
+    expect(composerScrolledPastCaret(pane(named))).toBe(true);
+    const prose = "── ↑ 46 more ── and then some prose that ends with no rule";
+    expect(composerScrolledPastCaret(pane(prose))).toBe(false);
+  });
+
   test("a running turn above it still reads busy", () => {
     const busy = pane(scrolledTop).replace("✻ Churned for 32s · done Monday 5:29 PM", "✶ Perambulating… (50s · ↓ 161 tokens)");
     expect(classifyTmuxLiveState(extractTmuxLiveRegion(busy))).toBe("busy");

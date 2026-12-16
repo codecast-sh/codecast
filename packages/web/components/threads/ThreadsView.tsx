@@ -1,10 +1,12 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { LayoutList } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
-import { useChatMembers, useChatRail } from "../../hooks/useChatSync";
-import { useCommentThreadMap, useThreadInbox, useThreadInboxCards, useThreadsInboxSync } from "../../hooks/useThreadsSync";
+import { useChatMembers } from "../../hooks/useChatSync";
+import { useCommentThreadMap, useThreadInbox, useThreadInboxCards, useThreadsCards, useThreadsInboxSync } from "../../hooks/useThreadsSync";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
+import { useIsSyncHost } from "../../hooks/useSyncRole";
+import { isChatRailLive, subscribeChatRailLive } from "../../lib/chatLive";
 import { useTeamFeature } from "../../lib/teamFeatures";
 import { memberName } from "../../lib/chatViews";
 import {
@@ -13,14 +15,11 @@ import {
   arrangeVisit,
   cardsForChip,
   chipFromSearch,
-  dmCards,
   isDismissible,
   markViewRead,
   newVisit,
-  serverCards,
   sortCards,
   unreadByChip,
-  forYouFirst,
   visibleChips,
   walkIndex,
   type ThreadCardModel,
@@ -42,14 +41,14 @@ import { ThreadsPageCtx, type ThreadsPageContextValue } from "./threadsContext";
 import "../chat/chat.css";
 import "./threads.css";
 
-// The Threads page body: every conversation the viewer takes part in (chat
-// threads, DMs, session comment threads, task comment streams, code and page
-// discussions, pending questions and, by toggle, inbox sessions) as one long
-// stable list, filtered by a single select chip. Every thread is open, its
+// The Threads page body, Slack's All Unread: everything the viewer has not
+// read (chat threads, DMs, new lines in unmuted channels, session comment
+// threads, task comment streams, code and page discussions and, by toggle,
+// inbox sessions) as one long stable list, filtered by a single select chip.
+// A read thread is not listed, whatever its age. Every thread is open, its
 // body showing enough to read and answer in place, with nothing scrolling
-// inside it. Threads with something new come first; a marker follows; then
-// the threads already seen. The order holds for the visit: reading,
-// answering or finishing a thread leaves it where it is (lib/threadCards
+// inside it. The order holds for the visit: reading, answering or finishing
+// a thread leaves it where it is until the next visit (lib/threadCards
 // arrangeVisit owns the rules). The keyboard walks it (j/k move, e is done,
 // r replies, o opens) and a thread on screen while the reader is here is read.
 //
@@ -85,37 +84,18 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
 
   // ── Sources ───────────────────────────────────────────────────────────────
   const feed = useThreadsInboxSync();
+  // The DM rail is fed by the sync host; a follower's copy is the host's live one.
+  const railLive = useSyncExternalStore(subscribeChatRailLive, isChatRailLive, () => false);
+  const isSyncHost = useIsSyncHost();
   const rows = useThreadInbox();
-  const rail = useChatRail();
   const chatCardList = useThreadInboxCards();
   const chatCards = useMemo(() => new Map(chatCardList.map((c) => [c.entry.root_key, c])), [chatCardList]);
   const { members, byId, viewerId, handles } = useChatMembers();
   const sessionCardList = useSessionThreadCards(includeSessions && chip === "all");
   const commentThreads = useCommentThreadMap(rows);
-  // Task short ids give the canonical /tasks/<short_id> link. One string
-  // signature over just the task rows on the page, not the tasks collection.
-  const taskShortSig = useInboxStore((s) => {
-    let sig = "";
-    for (const r of rows) if (r.kind === "task") sig += `${(s.tasks[String(r.task_id ?? r.root_key)] as any)?.short_id ?? ""}|`;
-    return sig;
-  });
-  // Page slugs give the published page link; one string over just the page rows.
-  const pageSlugSig = useInboxStore((s) => {
-    let sig = "";
-    for (const r of rows) if (r.kind === "page") sig += `${(s.pageThreads[r.root_key] as any)?.slug ?? ""}|`;
-    return sig;
-  });
-
-  const allCards = useMemo(() => {
-    const railById = new Map(rail.map((c) => [c.id, c]));
-    const st = useInboxStore.getState();
-    const tasks = st.tasks as Record<string, { short_id?: string }>;
-    const pages = st.pageThreads as Record<string, { slug?: string }>;
-    const server = serverCards(rows, (id) => railById.get(id)?.kind, (id) => tasks[id]?.short_id, (id) => pages[id]?.slug, viewerId);
-    return [...server, ...dmCards(chatOn ? rail : []), ...sessionCardList];
-    // taskShortSig / pageSlugSig are the wakes for the id lookups.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, rail, chatOn, sessionCardList, taskShortSig, pageSlugSig, viewerId]);
+  // The one list: the sidebar badge counts these same cards (useThreadUnread).
+  const listCards = useThreadsCards();
+  const allCards = useMemo(() => [...listCards, ...sessionCardList], [listCards, sessionCardList]);
   const counts = useMemo(() => unreadByChip(allCards), [allCards]);
   const chipped = useMemo(
     () => sortCards(cardsForChip(allCards, chip, includeSessions)),
@@ -130,16 +110,17 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
     if (Date.now() - awaySinceRef.current > NEW_VISIT_AFTER_MS) visitsRef.current.clear();
     awaySinceRef.current = null;
   }
-  const visitKey = `${chip}|${includeSessions}`;
+  // The cache paints first, but the visit that freezes the new section starts
+  // only on live data: a thread the cache still holds as unread and the
+  // server has since read would otherwise sit under New, uncounted, all visit.
+  const live = !feed.loading && (!chatOn || railLive || !isSyncHost);
+  const visitKey = `${chip}|${includeSessions}|${live ? "live" : "cache"}`;
   let visit = visitsRef.current.get(visitKey);
   if (!visit) {
     visit = newVisit();
     visitsRef.current.set(visitKey, visit);
   }
-  const arranged = useMemo(() => arrangeVisit(visit!, chipped), [visit, chipped]);
-  const fresh = useMemo(() => forYouFirst(arranged.fresh), [arranged]);
-  const seen = arranged.seen;
-  const cards = useMemo(() => [...fresh, ...seen], [fresh, seen]);
+  const cards = useMemo(() => arrangeVisit(visit!, chipped, feed.floor), [visit, chipped, feed.floor]);
 
   // ── The cursor ────────────────────────────────────────────────────────────
   // The thread the keyboard is on. It lives in the store (ephemeral UI) so
@@ -220,7 +201,7 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
   // ── Header + chips ────────────────────────────────────────────────────────
   const viewUnread = counts[chip];
   const anyUnread = cards.some((c) => c.unread > 0);
-  const markAll = useCallback(() => markViewRead(cards, chip, teamId), [cards, chip, teamId]);
+  const markAll = useCallback(() => markViewRead(cards, chip), [cards, chip]);
   useShortcutAction("threads.markAllRead", here(() => { if (!anyUnread) return false; markAll(); return true; }));
   const chipItems = useMemo(
     () => visibleChips(chatOn).map((c) => ({
@@ -254,13 +235,17 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
   const showSkeleton = cards.length === 0 && feed.loading && chip !== "dm";
   // The DM chip reads the chat rail, not this feed, so its error never hides DMs.
   const feedFailed = !!feed.error && chip !== "dm";
-  const showEmpty = cards.length === 0 && !showSkeleton && !feedFailed;
+  // Caught up only once the feed has answered and said nothing older waits
+  // (its scan floor is known); the DM chip reads the chat rail instead.
+  const feedSettled = chip === "dm" || (feed.floor !== undefined && !feedFailed);
+  // Never "caught up" while older unread threads may still be on the server.
+  const showEmpty = cards.length === 0 && !showSkeleton && !feedFailed && !feed.hasMore;
 
   return (
     <ThreadsPageCtx.Provider value={ctx}>
       <div className="ch-shell">
         <div className="ch-main">
-          <ThreadsHeader unread={viewUnread} forYou={chip === "all"} anyUnread={anyUnread} total={cards.length} onMarkAllRead={markAll} />
+          <ThreadsHeader unread={viewUnread} anyUnread={anyUnread} total={cards.length} onMarkAllRead={markAll} />
 
           <div className="th-bar">
             <SegmentedToggle value={chip} onChange={setChip} items={chipItems} collapse />
@@ -309,27 +294,19 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
                   </p>
                 </div>
               )}
-              {fresh.length > 0 && (
-                <div className="th-list" role="list" aria-label="New">
-                  {fresh.map((card, i) => renderCard(card, i))}
-                </div>
-              )}
-              {cards.length > 0 && (
+              <div className="th-list" role="list" aria-label="Unread">
+                {cards.map((card, i) => renderCard(card, i))}
+              </div>
+              {/* Below the first answer's scan, older unread threads may wait
+                  on the server, under any chip. */}
+              {feed.hasMore ? (
+                <button type="button" className="th-older" onClick={feed.loadOlder} disabled={feed.isLoadingOlder}>
+                  {feed.isLoadingOlder ? "Loading…" : "Show older unread"}
+                </button>
+              ) : cards.length > 0 && feedSettled && (
                 <div className="th-marker" role="separator">
                   <span>You&apos;re up to date</span>
                 </div>
-              )}
-              {seen.length > 0 && (
-                <div className="th-list th-list-seen" role="list" aria-label="Seen">
-                  {seen.map((card, i) => renderCard(card, fresh.length + i))}
-                </div>
-              )}
-              {/* The feed pages the mixed list, so only All can promise older
-                  items; a kind chip's list is whatever has paged in. */}
-              {feed.hasMore && chip === "all" && (
-                <button type="button" className="th-older" onClick={feed.loadOlder} disabled={feed.isLoadingOlder}>
-                  {feed.isLoadingOlder ? "Loading…" : "Show older threads"}
-                </button>
               )}
             </div>
           )}

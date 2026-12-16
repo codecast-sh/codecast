@@ -52,6 +52,7 @@ export interface QueuedStart {
   model?: string;
   effort?: string;
   ccAccount?: string;
+  ccAccountRequired?: boolean;
   targetDeviceId?: string | null;
   definition?: AgentDefinitionSpec;
   // Needs no checkout: started without a folder, it runs in the machine's home, a remote one included (a priority session).
@@ -82,6 +83,7 @@ export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, c
     model: start.model,
     effort: start.effort,
     ccAccount: start.ccAccount,
+    ccAccountRequired: start.ccAccountRequired,
     homeOk: start.homeOk,
     createdAt: start.createdAt,
     targetDeviceId: start.targetDeviceId ?? null,

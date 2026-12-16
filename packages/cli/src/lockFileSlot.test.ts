@@ -136,3 +136,18 @@ test("a newcomer queues behind a waiter even when a place frees as it arrives", 
   (await second)();
   fs.rmSync(d, { recursive: true, force: true });
 }, 30_000);
+
+test("a ticket left by a waiter that died is not ahead even when its pid now belongs to another process", async () => {
+  // A waiter died and the OS gave its pid to an unrelated process: the pid answers as alive, but nothing refreshes
+  // the ticket, so it must not hold the queue (the materialize queue stood for hours behind one on 2026-12-16).
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "slots-ghost-"));
+  fs.mkdirSync(path.join(d, "waiting"), { recursive: true });
+  const ghost = path.join(d, "waiting", `${process.ppid}-ghost.json`);
+  const long = Date.now() - 3 * 60 * 60_000;
+  fs.writeFileSync(ghost, JSON.stringify({ pid: process.ppid, at: long, arrived: long, what: "worktree gone" }));
+  fs.utimesSync(ghost, new Date(long), new Date(long));
+  expect(listFileSlots(d).waiting).toEqual([]);
+  const release = await acquireFileSlot(d, 2, { room: () => 1, waitMs: 3_000 });
+  release();
+  fs.rmSync(d, { recursive: true, force: true });
+});
