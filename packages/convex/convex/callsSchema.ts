@@ -347,12 +347,20 @@ export const callTables = {
     // bot attends for all of them, and each can read its call (their ids go
     // onto the call's recorded_people when it begins).
     also_for: v.optional(v.array(v.id("users"))),
+    // When the recovery sweep last read this bot back from Recall
+    // (meetingBots.sweep), so a bot that is quietly in a long meeting is
+    // read once a sweep interval rather than on every pass.
+    checked_at: v.optional(v.number()),
     created_at: v.number(),
     updated_at: v.number(),
   })
     .index("by_meet_id", ["meet_id"])
     .index("by_bot_id", ["bot_id"])
     .index("by_user_created", ["user_id", "created_at"])
+    // A team's bots in the last day, for its daily cap.
+    .index("by_team_created", ["team_id", "created_at"])
+    // The bots not yet finished, for the recovery sweep.
+    .index("by_status_updated", ["status", "updated_at"])
     // A teammate's calendar asking for a meeting another bot already attends.
     .index("by_url", ["meeting_url"]),
 

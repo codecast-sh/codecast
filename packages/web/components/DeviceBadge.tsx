@@ -382,7 +382,9 @@ export function RunOnDeviceItems({
   const names = useMemo(() => distinctDeviceNames([...locals, ...remotes]), [locals, remotes]);
   // Every device of the viewer's, retired ones included, so an old install
   // never comes back as a "team machine".
-  const team = useTeamMachines(devices);
+  // Team machines out of service stay out too, as they do in the composer.
+  const teamRoster = useTeamMachines(devices);
+  const team = useMemo(() => listedMachines(teamRoster, [ownerDeviceId, moving?.to_device_id], now), [teamRoster, ownerDeviceId, moving?.to_device_id, now]);
   const fromName = ownerDeviceId && byId.get(ownerDeviceId) ? deviceDisplayName(byId.get(ownerDeviceId)!) : null;
   const teamNames = useMemo(() => teamRowNames([...locals, ...remotes], team), [locals, remotes, team]);
 

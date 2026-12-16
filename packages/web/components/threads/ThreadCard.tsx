@@ -8,6 +8,7 @@ import { THREAD_KIND_SPECS, isDismissible } from "../../lib/threadKinds";
 import type { ThreadCardModel } from "../../lib/threadCards";
 import { openCardIn } from "../../lib/threadRows";
 import { useThreadsPage } from "./threadsContext";
+import { ThreadWorkspaceMark } from "./ThreadWorkspaceMark";
 import { useMountEffect } from "../../hooks/useMountEffect";
 
 // One thread on the Threads page, whatever the kind, always open: a head
@@ -65,7 +66,7 @@ export const ThreadCard = memo(function ThreadCard({
   focusComposer: boolean;
 }) {
   const router = useRouter();
-  const { now, present, select } = useThreadsPage();
+  const { now, present, select, teamId, viewerId } = useThreadsPage();
   const spec = THREAD_KIND_SPECS[card.kind];
   const unread = card.unread > 0;
 
@@ -97,6 +98,7 @@ export const ThreadCard = memo(function ThreadCard({
         <span className="th-row-title">
           <Label card={card} />
         </span>
+        <ThreadWorkspaceMark teamId={card.teamId} activeTeamId={teamId} viewerId={viewerId} />
         {unread && (
           <span className={`th-row-badge ${card.forYou ? "" : "th-row-badge-activity"}`} aria-label={`${card.unread} new`}>
             {card.unread}{card.unreadCapped ? "+" : ""} new

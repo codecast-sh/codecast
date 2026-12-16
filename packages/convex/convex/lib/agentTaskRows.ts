@@ -6,7 +6,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { armedTriggerKindFor } from "../dormancy";
-import { runParentOf } from "@codecast/shared/contracts";
+import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts";
 import { hostedHomeStamp } from "../assistant/routines";
 import { nextCadenceRun } from "@platform/assistant/cadence";
 
@@ -371,6 +371,7 @@ export async function recordPrecheckSkip(
   await patchTask(ctx, task, {
     last_precheck_skip_at: now,
     last_precheck_skip_reason: skip.reason,
+    last_precheck_skip_errored: triggerPrecheckErrored(skip),
     // A firing that recorded its skip worked: retries count failures in a row,
     // never across healthy firings. A skip ran no agent, so it says nothing
     // about the last real run: failed_slots and last_run_failed stand until a

@@ -142,7 +142,7 @@ digraph change {
   direct_revise [label="Fix findings", backend=subject, max_visits=3, prompt="@change/direct_revise.md"]
   land [flow="ship"]
   direct_conflict [label="Resolve conflict", backend=subject, max_visits=3, prompt="@change/direct_conflict.md"]
-  // The ship command landed the change and CI on the default branch went red under it (its exit 7, line/ship.sh).
+  // CI went red on the change rebased onto the default branch, so the ship command landed nothing (its exit 7, line/ship.sh).
   direct_ci_red [label="Fix CI", backend=subject, max_visits=3, prompt="@change/direct_ci_red.md"]
   // Its own Deploy, so the pull request path's stations keep their order.
   direct_deploy [flow="deploy"]
@@ -216,7 +216,7 @@ digraph change {
   direct_revise -> direct_check
   land -> direct_deploy [condition="outcome = success"]
   land -> direct_conflict [condition="outcome = failure and land.exit = conflict and change_conversation", label="conflicts with main"]
-  land -> direct_ci_red [condition="outcome = failure and land.exit = unshipped and land__ship.exit_code = 7 and change_conversation", label="CI red after landing"]
+  land -> direct_ci_red [condition="outcome = failure and land.exit = unshipped and land__ship.exit_code = 7 and change_conversation", label="CI red on the landing"]
   direct_conflict -> direct_check
   direct_ci_red -> direct_check
   direct_deploy -> exit

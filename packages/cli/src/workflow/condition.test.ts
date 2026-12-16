@@ -455,7 +455,7 @@ describe("evalCondition: every condition the shipped workflows use", () => {
     ["outcome = failure and direct_check__verify.exit_code != 2 and line.commands.check", { outcome: "failure", "direct_check__verify.exit_code": "2", "line.commands.check": "make check" }, false],
     ["outcome = failure and direct_check__verify.exit_code = 2 and line.commands.check", { outcome: "failure", "direct_check__verify.exit_code": "2", "line.commands.check": "make check" }, true],
     ["outcome = failure and direct_check__verify.exit_code = 2 and line.commands.check", { outcome: "failure", "direct_check__verify.exit_code": "2", "line.commands.check": "" }, false],
-    // Land (the ship segment): a rebase conflict goes to the session; a ship command's exit 7 is CI red after landing.
+    // Land (the ship segment): a rebase conflict goes to the session; a ship command's exit 7 is CI red on the landing.
     ["outcome = failure and land__conflict.json.exit = conflict and change_conversation", { outcome: "failure", "land__conflict.json": '{"exit":"conflict"}', change_conversation: "conv_1" }, true],
     ["outcome = failure and land__conflict.json.exit = conflict and change_conversation", { outcome: "failure", "land__conflict.json": '{"exit":"conflict"}', change_conversation: "" }, false],
     ["outcome = failure and land__conflict.json.exit = unshipped and land__ship.exit_code = 7 and change_conversation", { outcome: "failure", "land__conflict.json": '{"exit":"conflict"}', "land__ship.exit_code": "7", change_conversation: "conv_1" }, false],

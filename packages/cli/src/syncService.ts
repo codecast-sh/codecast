@@ -2585,14 +2585,15 @@ export class SyncService {
   // whether it is a session boundary (a resume / clear / manual compact, no
   // turn behind it) and when the lead turn ended. Both are what let the server
   // tell a real completion from a lifecycle event (ct-49533).
-  async updateSessionAgentStatus(conversationId: string, status: AgentStatus, clientTs?: number, permissionMode?: string, openTasks?: OpenTaskReport[], presumed?: boolean, hibernatedAt?: number | null, settle?: { sessionBoundary?: boolean; turnCompletedAt?: number }): Promise<boolean> {
+  // status undefined: a park clear that keeps the server's status (statusForStatuslessWake).
+  async updateSessionAgentStatus(conversationId: string, status: AgentStatus | undefined, clientTs?: number, permissionMode?: string, openTasks?: OpenTaskReport[], presumed?: boolean, hibernatedAt?: number | null, settle?: { sessionBoundary?: boolean; turnCompletedAt?: number }): Promise<boolean> {
     if (!this.apiToken) return false;
     try {
       const result = await this.mutate(
         "managedSessions:updateAgentStatus" as any,
         {
           conversation_id: conversationId,
-          agent_status: status,
+          ...(status ? { agent_status: status } : {}),
           client_ts: clientTs || Date.now(),
           api_token: this.apiToken,
           ...(permissionMode ? { permission_mode: permissionMode } : {}),

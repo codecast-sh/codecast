@@ -260,6 +260,9 @@ function plans() {
     byWorkspace("agent_chains", "by_workspace"),
     byTeam("issue_sync_sources", "by_team_id"),
     byWorkspace("issue_sync_sources", "by_workspace"),
+    // A shared MCP server holds its full address; its tools hold the server's own text. The key entry goes with `secrets` below.
+    byWorkspace("mcp_servers", "by_workspace", { children: [under("mcp_server_tools", "by_server", "server_id"), under("mcp_tool_details", "by_server", "server_id")] }),
+    byWorkspace("mcp_calls", "by_workspace_status_created"),
     byTeam("org_roles", "by_team", { children: [under("org_role_history", "by_role", "role_id")] }),
     byTeam("org_proposals", "by_team", { children: [under("org_proposal_changes", "by_proposal", "proposal_id")] }),
     byWorkspace("org_change_batches", "by_workspace"),

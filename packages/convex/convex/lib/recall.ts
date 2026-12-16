@@ -16,12 +16,10 @@ export const RECALL_REALTIME_PATH = "/api/webhooks/recall/realtime";
 export { MEETING_PLATFORM_NAMES, parseMeetingUrl, type MeetingPlatform } from "@codecast/shared/contracts/meetingLinks";
 import { parseMeetingUrl, type MeetingPlatform } from "@codecast/shared/contracts/meetingLinks";
 
-// Recall's join and leave defaults are hostile to real meetings. Union's
-// production bots measured these (outreach backend spawnRecallBot.ts): the
-// 2s everyone_left default drops the bot for good when the only other person
-// blips out, and a bot sent early to an empty room must outlast a late start.
-export const BOT_EVERYONE_LEFT_TIMEOUT_S = 600;
-export const BOT_NOONE_JOINED_TIMEOUT_S = 1800;
+// How long a bot waits for the meeting and stays after it (shared, since the
+// app's Send bot review shows them).
+export { BOT_EVERYONE_LEFT_TIMEOUT_S, BOT_NOONE_JOINED_TIMEOUT_S } from "@codecast/shared/contracts/meetingLinks";
+import { BOT_EVERYONE_LEFT_TIMEOUT_S, BOT_NOONE_JOINED_TIMEOUT_S } from "@codecast/shared/contracts/meetingLinks";
 
 export const BOT_NAME = "Codecast Notetaker";
 
@@ -282,13 +280,18 @@ export type RecallResult<T> =
 export async function recallFetch<T>(
   apiKey: string,
   path: string,
-  init: { method?: string; body?: unknown } = {},
+  init: { method?: string; body?: unknown; idempotencyKey?: string } = {},
 ): Promise<RecallResult<T>> {
   let res: Response;
   try {
     res = await fetch(`${RECALL_API_BASE}${path}`, {
       method: init.method ?? "GET",
-      headers: { Authorization: `Token ${apiKey}`, "Content-Type": "application/json", Accept: "application/json" },
+      headers: {
+        Authorization: `Token ${apiKey}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...(init.idempotencyKey ? { "Idempotency-Key": init.idempotencyKey } : {}),
+      },
       ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
     });
   } catch (e) {
@@ -304,6 +307,102 @@ export async function recallFetch<T>(
   }
   const retry = res.status === 507 || res.status === 429 || res.status >= 500;
   return { ok: false, status: res.status, retry, error: text.slice(0, 500) || res.statusText };
+}
+
+// ── Creating a bot once ────────────────────────────────────────────────────
+//
+// A create that fails may still have made a bot: Recall can answer 5xx, or
+// the connection can drop, after the bot exists. Asking again would send a
+// second bot into the meeting. Two guards, after Recall's idempotency rules
+// (docs.recall.ai/reference/idempotency):
+//   - every create carries an Idempotency-Key, the row's meet_id, so a
+//     repeat Recall is still answering or already answered returns that
+//     answer and its bot instead of making another (for an hour)
+//   - after a failure that may have made a bot, the bots tagged with the
+//     row's meet_id are listed, and one found is adopted rather than retried
+// Recall keeps a 500 as the key's answer for an hour, so once the list shows
+// no bot was made, the next attempt needs a key of its own.
+
+/** The key a create attempt is sent with: the meet_id, then the meet_id and
+ *  a generation number once a 500 used one up. */
+export function createKeyFor(meetId: string, generation: number): string {
+  return generation > 0 ? `${meetId}:${generation}` : meetId;
+}
+
+/** Whether a failed create may have made a bot anyway, so the bots tagged
+ *  with its meet_id must be looked at before asking again. A 507 (no warm
+ *  bot free), 429 or 4xx was refused before anything was made. */
+export function createMayHaveMadeBot(status: number): boolean {
+  return status === 0 || status === 409 || (status >= 500 && status !== 507);
+}
+
+/** Whether Recall stored this failure as the key's answer, so the same key
+ *  would only repeat it. Gateway errors (502-504) come from in front of
+ *  Recall's API and are not stored; 507 and 429 are documented as not
+ *  stored; a 409 means the first request is still running. */
+export function createFailureUsesUpKey(status: number): boolean {
+  return status >= 500 && ![502, 503, 504, 507].includes(status);
+}
+
+type ListedBot = { id: string; metadata?: { meet_id?: string } | null };
+
+/** The bots Recall has tagged with this meet_id. Each is checked against the
+ *  meet_id itself as well as by Recall's filter: what is found may be taken
+ *  back out of its meeting, so a filter Recall ever ignored must not reach
+ *  another meeting's bot. */
+export function botsOfMeet(listed: ListedBot[] | undefined, meetId: string): Array<{ id: string }> {
+  return (listed ?? []).filter((b) => b?.id && b.metadata?.meet_id === meetId).map((b) => ({ id: b.id }));
+}
+
+export async function recallBotsForMeet(apiKey: string, meetId: string): Promise<RecallResult<Array<{ id: string }>>> {
+  const res = await recallFetch<{ results?: ListedBot[] }>(
+    apiKey,
+    `/api/v1/bot/?metadata__meet_id=${encodeURIComponent(meetId)}`,
+  );
+  return res.ok ? { ok: true, data: botsOfMeet(res.data.results, meetId) } : res;
+}
+
+/** A 409 that says the key's first request is still running, which is worth
+ *  asking again for its answer. Any other 409 is stored as the key's answer
+ *  and would only repeat. */
+export function createStillRunning(status: number, error: string): boolean {
+  return status === 409 && /another request with this idempotency-key is being processed/i.test(error);
+}
+
+// ── Reading a bot back ─────────────────────────────────────────────────────
+
+export type RecallBotEvent = { code?: string | null; sub_code?: string | null; created_at?: string | null };
+
+/** A bot as GET /bot/{id} returns it: its status changes, oldest first, are
+ *  the same events the status webhook delivers one at a time. */
+export type RecallBotSnapshot = { id: string; status_changes?: RecallBotEvent[] | null };
+
+/** The bot's latest status as the webhook event it would have been, for a
+ *  bot whose webhooks were missed. Null when Recall lists no status yet. */
+export function latestRecallEvent(bot: RecallBotSnapshot): { event: string; sub_code?: string; at?: number } | null {
+  const changes = (bot.status_changes ?? []).filter((c) => c?.code);
+  if (!changes.length) return null;
+  // `done` follows `call_ended` and says nothing new about the call, but it
+  // is what starts the video copy, so the latest change is the one applied.
+  // Its reason is the newest one given: done carries none, and the reason the
+  // call ended rides on call_ended (or fatal) before it.
+  const last = changes[changes.length - 1];
+  const at = Date.parse(last.created_at ?? "");
+  const subCode = [...changes].reverse().find((c) => c.sub_code)?.sub_code;
+  return {
+    event: `bot.${last.code}`,
+    ...(subCode ? { sub_code: subCode } : {}),
+    ...(Number.isFinite(at) ? { at } : {}),
+  };
+}
+
+/** When the call a bot attended ended, by Recall's record: its call_ended,
+ *  else its last status change. */
+export function recallCallEndedAt(bot: RecallBotSnapshot): number | undefined {
+  const changes = bot.status_changes ?? [];
+  const ended = changes.find((c) => c?.code === "call_ended") ?? changes[changes.length - 1];
+  const at = Date.parse(ended?.created_at ?? "");
+  return Number.isFinite(at) ? at : undefined;
 }
 
 // ── Calendar events ────────────────────────────────────────────────────────

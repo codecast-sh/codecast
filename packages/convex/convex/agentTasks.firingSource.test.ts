@@ -71,3 +71,20 @@ test("a focused run keeps its focus through the claim and drops it when the run 
   await applyRunNow(ctx, task);
   expect(task.requested_run_focus).toBeUndefined();
 });
+
+// A gate that timed out or could not start answered nothing; calling that a
+// skip hides a broken gate behind "no work to do".
+test("a precheck that never answered is recorded apart from one that said no", async () => {
+  const { ctx, task, args } = await fixture();
+  const skip = async (outcome: { exit_code?: number; timed_out: boolean }) => {
+    task.status = "running";
+    task.lease_holder = args.daemon_id;
+    expect(await (skipTaskRun as any)._handler(ctx, { ...args, command: "exit 1", duration_ms: 2, reason: "r", ...outcome })).toBe(true);
+    return task.last_precheck_skip_errored;
+  };
+  expect(await skip({ timed_out: true })).toBe(true);
+  expect(await skip({ exit_code: 1, timed_out: false })).toBe(false);
+  expect(await skip({ timed_out: false })).toBe(true);
+  expect(await skip({ exit_code: 126, timed_out: false })).toBe(true);
+  expect(await skip({ exit_code: 127, timed_out: false })).toBe(true);
+});

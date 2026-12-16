@@ -112,6 +112,23 @@ export function machineOutOfService<T extends RetiredProbe & { last_seen: number
   return machineGoneQuiet(d, now) || cloudHostRetired(d, roster);
 }
 
+/**
+ * The machines a picker, a move menu or a machine list shows: every one still
+ * in service, plus the ones named in `keep` (the machine a session runs on,
+ * has picked or is moving to), so their rows still say where it is. A dead VM,
+ * a laptop's old install that has not reported in a day, or a cloud host whose
+ * instance is gone stays out; Settings → Devices shows it as inactive and
+ * removes it.
+ */
+export function listedMachines<T extends RetiredProbe & { device_id: string; last_seen: number }>(
+  machines: readonly T[],
+  keep?: string | null | ReadonlyArray<string | null | undefined>,
+  now = Date.now(),
+): T[] {
+  const kept = new Set(typeof keep === "string" ? [keep] : (keep ?? []).filter((id): id is string => !!id));
+  return machines.filter((d) => kept.has(d.device_id) || !machineOutOfService(d, machines as T[], now));
+}
+
 /** True if `p` is at or below a known project root (`root` or a child of it). */
 export function pathUnderRoot(p: string, root: string): boolean {
   return p === root || p.startsWith(root.endsWith("/") ? root : root + "/");

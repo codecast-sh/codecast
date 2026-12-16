@@ -41,6 +41,7 @@ export type SettingsSectionId =
   | "desktop"
   | "apps"
   | "installed-apps"
+  | "mcp-servers"
   | "connected-agents";
 
 export const DEFAULT_SETTINGS_SECTION: SettingsSectionId = "general";
@@ -78,6 +79,7 @@ const PATH_TO_SECTION: Record<string, SettingsSectionId> = {
   "/settings/desktop": "desktop",
   "/settings/apps": "apps",
   "/settings/installed-apps": "installed-apps",
+  "/settings/mcp-servers": "mcp-servers",
   "/settings/connected-agents": "connected-agents",
 };
 

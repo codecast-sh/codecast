@@ -32,6 +32,7 @@ import { ForwardCtxItem } from "../menus/ObjectContextMenus";
 import { EntityIdPill } from "../EntityIdPill";
 import { PageThumb } from "../PageThumb";
 import { relativeTime, withEditParam } from "./artifactCardUtils";
+import { pageOpenUrl } from "../../lib/publishedPageUrls";
 import { useState } from "react";
 import { useInboxStore } from "../../store/inboxStore";
 import { SwitchReview } from "../consequential/ConsequentialSwitch";
@@ -163,6 +164,9 @@ export function ArtifactCard({
   const gated = !!a.has_password || !!a.email_gate;
   const age = relativeTime(a.updated_at);
   const expired = !!a.expires_at && a.expires_at < Date.now();
+  // Opening goes through the sign-in relay so the page knows its reader;
+  // copying hands out the plain address.
+  const openHref = pageOpenUrl(a.slug, a.url);
 
   const copyLink = async () => {
     try {
@@ -210,7 +214,7 @@ export function ArtifactCard({
   // so the two surfaces can never drift.
   const menuItems = (
     <>
-      <CtxItem icon={ExternalLink} onSelect={() => window.open(a.url, "_blank", "noopener")}>
+      <CtxItem icon={ExternalLink} onSelect={() => window.open(openHref, "_blank", "noopener")}>
         Open
       </CtxItem>
       <CtxItem icon={Copy} onSelect={copyLink}>Copy link</CtxItem>
@@ -306,7 +310,7 @@ export function ArtifactCard({
           {at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
         </span>
         <a
-          href={a.url}
+          href={openHref}
           target="_blank"
           rel="noreferrer"
           className={`block w-16 aspect-[1.91/1] flex-shrink-0 rounded overflow-hidden border border-sol-border/30 ${expired ? "opacity-50" : ""}`}
@@ -315,7 +319,7 @@ export function ArtifactCard({
           {thumb}
         </a>
         <a
-          href={a.url}
+          href={openHref}
           target="_blank"
           rel="noreferrer"
           className="flex-1 min-w-0 text-sm text-sol-text truncate hover:text-sol-cyan transition-colors"
@@ -350,7 +354,7 @@ export function ArtifactCard({
     >
       {/* Thumbnail / kind glyph */}
       <a
-        href={a.url}
+        href={openHref}
         target="_blank"
         rel="noreferrer"
         className={`block aspect-[1.91/1] w-full overflow-hidden border-b border-sol-border/30 ${expired ? "opacity-50" : ""}`}
@@ -371,7 +375,7 @@ export function ArtifactCard({
       {/* Body */}
       <div className="flex flex-col gap-1.5 p-3">
         <a
-          href={a.url}
+          href={openHref}
           target="_blank"
           rel="noreferrer"
           className="text-sm font-medium text-sol-text truncate hover:text-sol-cyan transition-colors"

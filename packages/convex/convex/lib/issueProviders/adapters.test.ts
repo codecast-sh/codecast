@@ -12,7 +12,7 @@ const SOURCE = (over: Partial<AdapterSource>): AdapterSource => ({ provider: "li
 
 describe("registry", () => {
   test("every provider the schema names has an adapter that names itself", () => {
-    expect(Object.keys(ISSUE_ADAPTERS).sort()).toEqual(["github", "linear"]);
+    expect(Object.keys(ISSUE_ADAPTERS).sort()).toEqual(["github", "kaneo", "linear"]);
     for (const [id, adapter] of Object.entries(ISSUE_ADAPTERS)) expect(adapter.id).toBe(id as any);
   });
 
@@ -21,9 +21,10 @@ describe("registry", () => {
     expect(() => adapterFor("toString")).toThrow();
   });
 
-  test("neither the OAuth nor the installation based provider takes a custom endpoint", () => {
+  test("neither the OAuth nor the installation based provider takes a custom endpoint, the self-hosted one does", () => {
     expect(adapterFor("linear").customEndpoint).toBe(false);
     expect(adapterFor("github").customEndpoint).toBe(false);
+    expect(adapterFor("kaneo").customEndpoint).toBe(true);
   });
 });
 

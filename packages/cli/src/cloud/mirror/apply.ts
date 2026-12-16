@@ -9,7 +9,7 @@ import { installAllStableHooks } from "../../stableContext.js";
 import { maskPins, readHostMcpOverrides, writeHostMcpOverrides, type HostMcpOverrides, type McpSourceServer } from "../hostMcpOverrides.js";
 import { assertMirrorFileContent, assertSafePath, sha256, type ParsedBundle, type ParsedFile } from "./bundle.js";
 import { SNIPPET_CATALOG } from "@codecast/shared/contracts";
-import { isAgentRuntimePath, isDefaultExcluded } from "./discovery.js";
+import { isAgentRuntimePath, isDefaultExcluded, isHostLinkedCommand } from "./discovery.js";
 import {
   dropCodecastHooks, filterHookItem, findAllOwnedSections, joinTomlTables, splitTomlTables, stripOwnedSections, tableFirstSegment,
   type HookGroup, type MirrorKind, type TomlTable,
@@ -935,6 +935,7 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
         result.unchanged++;
         continue;
       }
+      if (isHostLinkedCommand(home, file.path)) { result.unchanged++; continue; }
       const dest = destinationRelative(home, file.path, file.kind, projectRoots);
       const abs = path.join(home, dest);
       const current = VERBATIM_KINDS.includes(file.kind) && hashIfRegular(abs) === file.sha256 ? file.bytes : readIfRegular(abs);

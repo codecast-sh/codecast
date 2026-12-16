@@ -60,6 +60,11 @@ const DOH_TIMEOUT_MS = 5_000;
 const CACHE_MAX = 500;
 const cache = new Map<string, { addrs: string[]; until: number }>();
 
+/** Forget every resolved host, so a test that fakes DNS sees its own queries rather than an answer an earlier test cached. */
+export function clearDohCache(): void {
+  cache.clear();
+}
+
 async function dohQuery(fetchImpl: FetchLike, base: string, host: string, type: "A" | "AAAA"): Promise<{ addrs: string[]; ttl: number } | null> {
   try {
     const res = await fetchImpl(`${base}?name=${encodeURIComponent(host)}&type=${type}`, {

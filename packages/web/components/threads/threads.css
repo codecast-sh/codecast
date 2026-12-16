@@ -166,6 +166,13 @@
   white-space: nowrap;
 }
 
+/* The workspace a card from elsewhere lives in (ThreadWorkspaceMark). */
+.th-row-workspace {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+}
+
 .th-row-badge {
   flex: 0 0 auto;
   padding: 1px 7px;
@@ -227,7 +234,6 @@
   background: color-mix(in srgb, var(--sol-border) 40%, transparent);
 }
 
-.th-list-seen .th-row-title { color: var(--sol-text-secondary); }
 
 .th-card-root { padding: 8px 6px 2px; }
 

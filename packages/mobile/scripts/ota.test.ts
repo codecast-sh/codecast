@@ -1,5 +1,5 @@
 // ota.sh signs eas in the same way on every machine that sends: EXPO_TOKEN, else the Vault's
-// expo-publish-token, else the machine's own eas login, and says which machine lacked all three.
+// expo-publish-token (named by its short id), else the machine's own eas login, and says which machine lacked all three.
 // Runs the real script against a throwaway origin, with eas, cast and bun stubbed.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -47,10 +47,14 @@ case "$1" in
     echo '{"currentPage":[{"name":"production","isPaused":false},{"name":"old","isPaused":true}]}' ;;
 esac
 `);
-  // cast vault run <name> -- <cmd>: the token in the command's env when the Vault holds one.
+  // cast vault run <name> -- <cmd>: the token in the command's env when the Vault holds one. The bare
+  // name is ambiguous, as in the real Vault, where Union holds an expo-publish-token too.
   write(path.join(dir, 'bin/cast'), `#!/bin/bash
 echo "cast $*" >> "${calls}"
-if [ "$1 $2 $3 $4" = "vault run expo-publish-token --" ]; then
+if [ "$1 $2 $3" = "vault run expo-publish-token" ]; then
+  echo "Error: expo-publish-token is in 2 workspaces (sec-840 team, sec-1143 team): name the one you mean by its short id, like sec-840" >&2; exit 1
+fi
+if [ "$1 $2 $3 $4" = "vault run sec-1143 --" ]; then
   if [ -z "\${VAULT_HAS:-}" ]; then echo "Error: expo-publish-token has no value yet" >&2; exit 1; fi
   shift 4; EXPO_TOKEN=from-vault exec "$@"
 fi
@@ -96,7 +100,7 @@ describe('ota.sh signs in to Expo', () => {
   test('stops before any worktree or upload, naming the machine, when nothing signs it in', () => {
     const r = ota({ WHOAMI_EXIT: '1' });
     expect(r.code).toBe(1);
-    expect(r.stderr).toBe(`Expo sign-in required on ${spawnSync('hostname', ['-s'], { encoding: 'utf-8' }).stdout.trim()}: no EXPO_TOKEN here, the Vault's expo-publish-token could not be used (Error: expo-publish-token has no value yet), and no eas login on this machine`);
+    expect(r.stderr).toBe(`Expo sign-in required on ${spawnSync('hostname', ['-s'], { encoding: 'utf-8' }).stdout.trim()}: no EXPO_TOKEN here, the Vault's expo-publish-token (sec-1143) could not be used (Error: expo-publish-token has no value yet), and no eas login on this machine`);
     expect(r.log.filter((l) => l.startsWith('eas ')).map((l) => l.split(' ')[2])).toEqual(['whoami']);
     expect(git(clone, 'worktree', 'list').split('\n')).toHaveLength(1);
   }, SLOW_MS);

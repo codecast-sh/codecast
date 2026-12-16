@@ -1,15 +1,22 @@
 // Add to Vault takes a name spelled the way env vars are (MERCURY_API_KEY):
-// it saves under its slug, which agents type, and fills that env var.
+// it saves under its slug, which agents type, and fills that env var. A value
+// the workspace already holds under another name says so before it is saved.
 // Run: cd packages/web && bun test components/secrets/AddSecretDialog.mount.test.tsx
 import { dom } from "../__tests__/fixtures/composeDom";
 import { expect, test } from "bun:test";
 
 // The real useCreate, against a Convex client that records each action's args.
 const created: { name: string; env?: string[] }[] = [];
+const asked: { kind: string; personal?: boolean }[] = [];
+const { getFunctionName } = await import("convex/server");
 const { offlineConvexClient } = await import("../../test-helpers/offlineConvex");
 const client = offlineConvexClient("https://example.convex.cloud");
-(client as any).action = async (_ref: unknown, args: { name: string; env?: string[] }) => (created.push(args), { short_id: "sec-1" });
+(client as any).action = async (ref: any, args: any) => {
+  if (getFunctionName(ref) === "secretDigests:sameValue") return (asked.push(args), args.payload.value === VALUE ? { name: "mercury-old", short_id: "sec-7" } : null);
+  return (created.push(args), { short_id: "sec-1" });
+};
 const { ConvexProvider } = await import("convex/react");
+const { MemoryRouter } = await import("react-router");
 
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
@@ -53,5 +60,20 @@ test("a dash mid-typing is no error", async () => {
   });
   await act(async () => type(document.querySelector<HTMLInputElement>("[data-vault-name]")!, "mercury-"));
   expect(document.querySelector("[data-vault-name-state]")).toBeNull();
+  await act(async () => root.unmount());
+});
+
+test("a value already saved under another name names it, with a link, once typing rests", async () => {
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => {
+    root.render(<MemoryRouter><ConvexProvider client={client}><AddSecretDialog mode={{ kind: "key" }} onClose={() => {}} onSignin={() => {}} scope={{ team: null, personal: "user:u1" }} rows={[]} /></ConvexProvider></MemoryRouter>);
+  });
+  await act(async () => type(document.querySelector<HTMLInputElement>("[name=vault-value]")!, VALUE));
+  expect(document.querySelector("[data-vault-same-value]")).toBeNull();
+  await act(async () => new Promise((r) => setTimeout(r, 500)));
+  const line = document.querySelector("[data-vault-same-value]")!;
+  expect(line.textContent).toBe("Already saved as mercury-old");
+  expect(line.querySelector("a")!.getAttribute("href")).toBe("/vault?s=sec-7");
+  expect(asked.at(-1)).toMatchObject({ kind: "key", personal: true });
   await act(async () => root.unmount());
 });

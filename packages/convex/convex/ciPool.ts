@@ -268,6 +268,10 @@ export const tick = internalAction({
         console.warn(`ci pool: registering ${CI_POOL_REPOSITORY} failed: ${String(e)}`);
       }
     }
+    // A host that left the running state (a spot reclaim, a stop) runs nothing: its leases go to another host now.
+    const gone = hosts.filter((h) => !awake(h)).map((h) => h.name);
+    const lost = await missingOk(() => ctx.runMutation((internal as any).ciLeases.requeueHostLeases, { repository: CI_POOL_REPOSITORY, hosts: gone }));
+    if (lost && (lost.requeued || lost.abandoned)) console.log(`ci pool: ${lost.requeued} run(s) of stopped hosts queued again, ${lost.abandoned} ended infra`);
     const rows: PoolDemand = await ctx.runQuery(internal.ciPool.demand, {});
     const lanes: LeaseDemand[] | null = await missingOk(() => ctx.runQuery((internal as any).ciLeases.demand, { repository: CI_POOL_REPOSITORY }));
     const want = withLeaseDemand(rows, lanes);

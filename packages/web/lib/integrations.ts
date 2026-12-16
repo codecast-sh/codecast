@@ -15,7 +15,7 @@ import { describeConnectorError } from "./connectorReturn";
 import { useState, type ComponentType, type CSSProperties } from "react";
 import { useAction, useMutation } from "convex/react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
-import { Bug, ChartLine, GitPullRequest, ListChecks, Mail, MessagesSquare, NotebookText, Plug } from "lucide-react";
+import { Bug, ChartLine, GitPullRequest, Kanban, ListChecks, Mail, MessagesSquare, NotebookText, Plug } from "lucide-react";
 import {
   isAppInstallationApp,
   type AppConnectionScope,
@@ -40,6 +40,7 @@ export const APP_LOOK: Record<AppId, { icon: AppIcon; accent: string }> = {
   github: { icon: GitPullRequest, accent: "var(--sol-violet)" },
   gmail: { icon: Mail, accent: "var(--sol-red)" },
   linear: { icon: ListChecks, accent: "var(--sol-blue)" },
+  kaneo: { icon: Kanban, accent: "var(--sol-green)" },
   notion: { icon: NotebookText, accent: "var(--sol-yellow)" },
   sentry: { icon: Bug, accent: "var(--sol-orange)" },
   posthog: { icon: ChartLine, accent: "var(--sol-cyan)" },
@@ -47,13 +48,14 @@ export const APP_LOOK: Record<AppId, { icon: AppIcon; accent: string }> = {
 };
 
 /** Apps whose sources the issue sync UI hangs off (docs/architecture/issue-sync.md S9). */
-export const ISSUE_SYNC_APPS: readonly AppId[] = ["github", "linear"];
+export const ISSUE_SYNC_APPS: readonly AppId[] = ["github", "linear", "kaneo"];
 
 /** How a provider is named in prose. */
-export const ISSUE_PROVIDER_NAME: Record<IssueProvider, string> = {
+export const ISSUE_PROVIDER_NAME = {
   linear: "Linear",
   github: "GitHub",
-};
+  kaneo: "Kaneo",
+} as const satisfies Record<IssueProvider, string>;
 
 /** The hover title every surface puts on a task's provider identity: which
  *  provider, how fresh, and the sync error when there is one. */
@@ -66,7 +68,7 @@ export type AppConnectionActions = {
   connect: () => Promise<void>;
   /** token-paste apps: validate and store a pasted token with its settings.
    *  Resolves true when the connection was stored; a refusal lands in `error`. */
-  connectToken: (token: string, config: Record<string, string>) => Promise<boolean>;
+  connectToken: (token: string, config: Record<string, string>, endpoint?: { base_url: string; headers: Record<string, string> }) => Promise<boolean>;
   /** Runs the revoke. Confirmation belongs to the caller's UI, not here. */
   disconnect: () => Promise<void>;
   busy: boolean;
@@ -213,13 +215,13 @@ export function useAppConnection(
     }, `Couldn't reach ${descriptor.name}`);
   };
 
-  const connectToken = async (token: string, config: Record<string, string>) => {
+  const connectToken = async (token: string, config: Record<string, string>, endpoint?: { base_url: string; headers: Record<string, string> }) => {
     let stored = false;
     await attempt(async () => {
       // A team connection names its team: the workspace being looked at, read
       // from the canonical pointer at the moment of the write.
       const team = scope === "team" ? useInboxStore.getState().clientState.ui?.active_team_id ?? undefined : undefined;
-      const res = await connectWithToken({ provider: descriptor.id, token, config, scope, ...(team ? { team: String(team) } : {}) });
+      const res = await connectWithToken({ provider: descriptor.id, token, config, scope, ...(team ? { team: String(team) } : {}), ...(endpoint ? { endpoint } : {}) });
       if (res?.ok) stored = true;
       else setError(res?.error ?? `Couldn't connect ${descriptor.name}`);
     }, `Couldn't reach ${descriptor.name}`);

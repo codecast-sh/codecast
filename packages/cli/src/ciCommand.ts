@@ -47,7 +47,8 @@ export async function recordVerdict(deps: PublishDeps, file: string, log: (line:
   }
   return apiPost(deps, "/cli/ci/record", {
     repository: v.repository, sha: v.sha, name: v.name, run_kind: v.kind, host: v.host, run_id: v.run_id,
-    started_at: v.started_at, status: v.status, ...(v.conclusion ? { conclusion: v.conclusion } : {}), jobs,
+    started_at: v.started_at, status: v.status, ...(v.conclusion ? { conclusion: v.conclusion } : {}),
+    ...(v.same_config !== undefined ? { same_config: v.same_config } : {}), jobs,
   }, { exitOnError: false, retries: 2 });
 }
 
@@ -62,7 +63,7 @@ export function showLines(r: any): string[] {
     out.push("", `${q.run_kind === "landing" ? `landing run of ${q.landing}` : "main run"} on ${q.lane}: ${q.status}${q.conclusion ? ` (${q.conclusion})` : ""}${q.host ? ` on ${q.host}` : ""}, attempt ${q.attempts}`);
   }
   for (const run of r.runs.filter((x: any) => x.kind === "runner")) {
-    out.push("", `${run.name} (${run.run_kind ?? "main"} run on ${run.host ?? "?"}, run ${run.run_id ?? "?"}): ${run.status === "completed" ? run.conclusion : run.status}`);
+    out.push("", `${run.name} (${run.run_kind ?? "main"} run${run.main_verdict_at ? " main took as its own" : ""} on ${run.host ?? "?"}, run ${run.run_id ?? "?"}): ${run.status === "completed" ? run.conclusion : run.status}`);
     for (const j of run.jobs) {
       out.push(`  ${MARK[j.conclusion] ?? j.conclusion.padEnd(4)} ${j.name}${j.counts ? "" : " (does not count)"}  ${j.seconds}s${j.has_log ? "" : "  no log"}${j.note ? `  ${j.note}` : ""}`);
       for (const f of j.failing) out.push(`       ${f.file ?? "?"}${f.line ? `:${f.line}` : ""}  ${f.test ?? ""}${f.assertion ? `: ${f.assertion}` : ""}`);
@@ -169,6 +170,20 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
         }, { exitOnError: false });
         const kind = r.lease.landing ? `landing run of ${r.lease.landing}` : "main run";
         console.log(opts.json ? JSON.stringify(r, null, 2) : `${r.requested ? "Requested" : "Already asked for"}: ${kind} of ${r.lease.sha.slice(0, 12)} on ${r.lease.lane}, ${r.status}${r.conclusion ? ` (${r.conclusion})` : ""}${r.lease.host ? ` on ${r.lease.host}` : ""}`);
+      } catch (err) { fail(err); }
+    });
+
+  ci.command("gate")
+    .description("Whether Land pushes onto main only a commit this repository's CI pool passed as a landing run; on or off switches it, with no commit, so a dead pool never blocks turning it off")
+    .argument("[state]", "on or off (default: print it)")
+    .option("--repo <owner/name>", "Repository (default: this checkout's origin)")
+    .option("--json", "Machine-readable output")
+    .action(async (state: string | undefined, opts) => {
+      try {
+        if (state !== undefined && state !== "on" && state !== "off") throw new Error(`"${state}" is not on or off.`);
+        const r = await apiPost(deps, "/cli/ci/gate", { repository: repositoryOf(opts.repo), ...(state ? { on: state === "on" } : {}) }, { exitOnError: false });
+        const since = r.at ? `, since ${new Date(r.at).toLocaleString()} (${r.by})` : "";
+        console.log(opts.json ? JSON.stringify(r, null, 2) : `${r.repository}: ${r.on ? `lands only on a green ${r.name ?? "CI"} landing run` : "lands without waiting on CI"}${since}`);
       } catch (err) { fail(err); }
     });
 

@@ -4,6 +4,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { workspaceGrantsAccess } from "./lib/accessKeys";
 import { nextShortId } from "./counters";
 import { enqueueConfigCommand } from "./users";
+import { ownDevice } from "./devices";
 import { DEPLOY_SHORT_ID_PREFIX, liveDeploys } from "@codecast/shared/contracts/deploys";
 import { canRedeploySha, commitRowFiles, commitTouchesTarget, isLiveVersionBump, NOT_YOUR_MACHINE } from "@codecast/shared/contracts/deployTargets";
 import { teamKey } from "./deployTargetsCi";
@@ -42,6 +43,11 @@ export async function requestTargetDeployCore(
   if (!args.here && !viaGithub && (!t.device_id || !t.root)) throw new Error(`No machine publishes ${name}, so nothing can run it`);
   // Codecast's rollback pauses production first and names what ends it (deployRollback.rollbackCore, DP19).
   if (viaGithub && action === "rollback" && !args.paused) throw new Error(`A rollback of ${name} pauses production first: cast line deploy rollback --reason "<why>", or Roll back on the Deploys page`);
+  // The machine runs it as whoever asks, and only its owner can send it commands (enqueueConfigCommand). Refused before
+  // anything is written: a deploy written first stays "requested" with nothing to run it once an automatic send catches
+  // the throw, and refuses every send after it (codecast's cli target, 2026-12-16).
+  const notYours = (why: string) => new Error(`${name} runs on the machine that published it, ${NOT_YOUR_MACHINE}: ask its owner, or run \`cast line deploy --target ${name} --go\` there (${why})`);
+  if (!args.here && !viaGithub && !(await ownDevice(ctx, userId, t.device_id!))) throw notYours("That machine is not yours: only its owner can send it commands");
   const deploys = await targetDeploys(ctx, workspace, name);
   const open = deploys.find((d) => (d.status === "requested" || d.status === "running") && (!d.repository || d.repository === t.repository));
   // A rollback queues behind what is going out instead of being refused.
@@ -132,7 +138,7 @@ export async function requestTargetDeployCore(
     try {
       await enqueueConfigCommand(ctx, userId, "line_deploy", JSON.stringify({ deploy: shortId, root: t.root }), t.device_id, args.request_id);
     } catch (err) {
-      throw new Error(`${name} runs on the machine that published it, ${NOT_YOUR_MACHINE}: ask its owner, or run \`cast line deploy --target ${name} --go\` there (${err instanceof Error ? err.message : String(err)})`);
+      throw notYours(err instanceof Error ? err.message : String(err));
     }
   }
   return { _id: String(id), short_id: shortId, target: name, action, sha: sha ?? null, commits: commits.length };

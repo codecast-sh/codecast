@@ -16,6 +16,7 @@ import { cn } from "../../../lib/utils";
 import { Avatar } from "../../tasks/TaskCommentStream";
 import { FEED_KIND_META, type FeedKind, type FeedRow } from "./scopeTypes";
 import { FEED_NEUTRAL_TONE, feedKindsFor, feedLinkIsServerOwned, feedStateTone } from "../../../lib/scopePage";
+import { pageOpenUrl } from "../../../lib/publishedPageUrls";
 
 const KIND_ICON: Record<FeedKind, any> = {
   session: Terminal,
@@ -176,8 +177,9 @@ function FeedRowView({ row, now, index, onOpenSession }: { row: FeedRow; now: nu
       {row.kind === "session" ? (
         <button type="button" onClick={() => onOpenSession(row)} className={cls} style={style}>{inner}</button>
       ) : feedLinkIsServerOwned(row.href) ? (
-        // A published page is served outside the SPA: a full load, same tab.
-        <a href={row.href} className={cls} style={style}>{inner}</a>
+        // A published page is served outside the SPA: a full load, same tab,
+        // through the sign-in relay so the page knows who is reading it.
+        <a href={row.kind === "artifact" && row.short_id ? pageOpenUrl(row.short_id, row.href) : row.href} className={cls} style={style}>{inner}</a>
       ) : (
         <Link href={row.href} className={cls} style={style}>{inner}</Link>
       )}

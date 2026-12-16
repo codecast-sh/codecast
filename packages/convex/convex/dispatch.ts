@@ -22,7 +22,7 @@ import { askCore as askDecisionCore, commentCore, deleteCore as deleteDecisionCo
 import { sendLineChatCore } from "./lineChat";
 import { askCore as askSideQuestionCore } from "./sideAnswers";
 import { clearHoldCore, libraryFlowId, moveLiveFlowCore, setOnCore, startLiveFlowCore, type LibraryFlowRef } from "./liveFlows";
-import type { ThreadKind } from "./threadReads";
+import { THREAD_KIND_NAMES, type ThreadKind } from "./threadReads";
 import { ConvexError, v } from "convex/values";
 import { createFireAndForget, resolveSpawnDefinition } from "./spawn";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -116,7 +116,7 @@ import { pinCapExceeded, PIN_CAP_ERROR } from "./inboxProjection";
 import { dismissGuestSuggestionFor, sendGuestSuggestionFor, writeGuestSuggestions } from "./guestSuggestions";
 import { proposeAnswerFor, proposePermissionFor, sendMineNowFor, withdrawTeamSuggestionFor } from "./teamSuggestions";
 import { acknowledgeIfReadable, markUnreadIfReadable } from "./sessionReads";
-import { MILESTONE_VERBS, answerPresence, charterWire, deepMergeField, isServerId, linkConversationToObject, linkStartedSession, liveSecretWrite, opsRowId, startWorkspace, threadKeyForwardable, type HandlerCtx } from "./dispatchHelpers";
+import { MILESTONE_VERBS, answerPresence, charterWire, deepMergeField, isServerId, linkConversationToObject, linkStartedSession, liveSecretWrite, opsRowId, refuseOnError, startWorkspace, threadKeyForwardable, type HandlerCtx } from "./dispatchHelpers";
 import { assertMayBind, handIsPrivate, handThreadToSession, handableThread } from "./chatHandoff";
 import { DISPATCHABLE_CONVERSATION_FIELDS, CLOUD_SESSION_SOURCES, type CloudSessionSource } from "@codecast/shared/contracts";
 import { claimProjectDefaultSession, readableProject } from "./sessionProjects";
@@ -2376,6 +2376,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     if (!isServerId(id)) return;
     await (ctx as any).runMutation(api.issueSync.removeSource, { id });
   },
+  setMcpTool: async (ctx, userId, [id, enabled, hash]: [string, boolean, string?]) => { if (opsRowId(ctx, "mcp_server_tools", id)) refuseOnError(await (ctx as any).runMutation((api as any).mcpServers.setToolEnabled, { tool_id: id, enabled, hash })); },
+  removeMcpServer: async (ctx, userId, [id]: [string]) => { if (opsRowId(ctx, "mcp_servers", id) && await (ctx.db as any).get(id)) refuseOnError(await (ctx as any).runMutation((api as any).mcpServers.removeById, { server_id: id })); },
 
   // The Ops page (external-data.md X10, web store/opsSlice.ts). Each gesture
   // lands through the public function `cast sources|events|app` calls, which
@@ -3308,6 +3310,13 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     if (!threadKeyForwardable(kind, rootKey)) return;
     return await ctx.runMutation!(api.threads.dismiss, { kind, root_key: rootKey });
   },
+  // Threads' "Mark all read": every workspace, one kind unless "all"; a kind this deployment does not know sweeps nothing.
+  markEveryThreadRead: async (ctx, _userId, args: [(ThreadKind | "all")?]) => {
+    const kind = args[0] ?? "all";
+    if (kind !== "all" && !(THREAD_KIND_NAMES as readonly string[]).includes(kind)) return;
+    return await ctx.runMutation!(api.threads.markAllRead, { every_workspace: true, ...(kind === "all" ? {} : { kind }) });
+  },
+  // One workspace's sweep, for tabs (and outboxes) from before; delete once reloaded.
   markAllThreadsRead: async (ctx, _userId, args: [string?] | [string | null | undefined, (ThreadKind | "all")?]) => {
     const teamId = args[0] ?? undefined;
     // A one-argument call is the legacy chat-only sweep (old bundles and
