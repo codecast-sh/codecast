@@ -78,6 +78,22 @@ describe("stageCloseLeaf", () => {
     expect(t.path).toBe("/tasks");
   });
 
+  // ct-112453 (replay rp-39569): with /priorities and a conversation split,
+  // the person opened Files from the conversation, then closed it. Focus and
+  // the address went to /priorities, the first pane, instead of back to the
+  // conversation they came from.
+  it("closing the focused leaf returns focus to the pane the person came from, not the first", () => {
+    useInboxStore.setState({ tabs: [tab({ path: "/priorities" })], activeTabId: "t1" } as any);
+    const conv = state().stageInsertLeaf("root", "right", "/conversation/jx7abc00nvbf8jnk1234567890abcdef")!;
+    const files = state().stageInsertLeaf({ leafId: conv }, "right", "/files")!;
+    expect(activeTab().focusedLeafId).toBe(files);
+    state().stageCloseLeaf(files);
+    const t = activeTab();
+    expect(leavesOf(t.layout!).length).toBe(2);
+    expect(t.focusedLeafId).toBe(conv);
+    expect(t.path).toBe("/conversation/jx7abc00nvbf8jnk1234567890abcdef");
+  });
+
   it("a tab collapsing onto a conversation leaf lands on the /inbox?s= spelling, never the redirect route", () => {
     state().stageInsertLeaf("root", "right", "/conversation/jx7abc00nvbf8jnk1234567890abcdef");
     const first = leavesOf(activeTab().layout!)[0];
