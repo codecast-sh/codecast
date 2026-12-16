@@ -43,7 +43,28 @@ const isViewport = (el: Element) => el.hasAttribute("data-sv-feed") || el.hasAtt
 const heightOf = (el: Element) => ((el as HTMLElement).style?.height === "0px" ? 0 : isViewport(el) ? VIEWPORT : ROW);
 // A virtualized feed is as tall as its spacer says.
 const scrollHeightOf = (el: Element) => el.hasAttribute("data-sv-feed") ? Math.max(VIEWPORT, Number.parseFloat(el.querySelector<HTMLElement>('div[style*="position: relative"][style*="height"]')?.style.height || "0")) : heightOf(el);
-const geometry = (name: string, value: (el: HTMLElement) => number) => ({ get(this: HTMLElement) { layoutReads.push(readSite(name)); return value(this); }, configurable: true });
+// Which of those reads would force the layout itself: one that finds the DOM
+// changed since the page was last laid out (a browser lays out once, at the
+// frame's end, unless script asks first). A ResizeObserver callback runs after
+// that layout, so a read inside one finds it done. Tracked only where a
+// workload turns it on (trackForcedLayouts): it watches the whole document.
+let forcedLayouts: string[] = [];
+let layoutWatch: MutationObserver | null = null;
+let layoutDirty = false;
+let afterLayout = 0;
+const changedSinceLayout = () => { if (layoutWatch?.takeRecords().length) layoutDirty = true; return layoutDirty; };
+function trackForcedLayouts() {
+  layoutWatch ??= new w.MutationObserver(() => { layoutDirty = true; });
+  layoutWatch!.observe(w.document, { subtree: true, childList: true, attributes: true, characterData: true });
+}
+// The page as painted: nothing waits to be laid out.
+const laidOut = () => { changedSinceLayout(); layoutDirty = false; };
+const noteRead = (name: string) => {
+  const site = readSite(name);
+  layoutReads.push(site);
+  if (layoutWatch && !afterLayout && changedSinceLayout()) { forcedLayouts.push(site); layoutDirty = false; }
+};
+const geometry = (name: string, value: (el: HTMLElement) => number) => ({ get(this: HTMLElement) { noteRead(name); return value(this); }, configurable: true });
 Object.defineProperties(w.HTMLElement.prototype, {
   offsetHeight: geometry("offsetHeight", heightOf),
   offsetWidth: geometry("offsetWidth", () => 700),
@@ -65,7 +86,7 @@ Object.defineProperties(w.HTMLElement.prototype, {
   },
 });
 w.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
-  layoutReads.push(readSite("getBoundingClientRect"));
+  noteRead("getBoundingClientRect");
   const h = heightOf(this);
   return { x: 0, y: 0, top: 0, left: 0, right: 700, bottom: h, width: 700, height: h, toJSON() {} };
 };
@@ -73,7 +94,7 @@ w.HTMLElement.prototype.scrollTo = function (this: HTMLElement, x: any, y?: numb
 w.HTMLElement.prototype.scrollIntoView = () => {};
 w.HTMLCanvasElement.prototype.getContext = () => ({ font: "", measureText: (t: string) => ({ width: t.length * 7 }) });
 const realComputedStyle = w.getComputedStyle.bind(w);
-const getComputedStyle = (el: Element, pseudo?: string) => { layoutReads.push(readSite("getComputedStyle")); return realComputedStyle(el, pseudo); };
+const getComputedStyle = (el: Element, pseudo?: string) => { noteRead("getComputedStyle"); return realComputedStyle(el, pseudo); };
 w.getComputedStyle = getComputedStyle;
 // Shadow roots made during a measured action are watched from the moment they
 // exist, so a viewer that draws (or redraws) inside one is counted.
@@ -116,7 +137,17 @@ class SizeObserver {
   observe(el: Element) {
     this.targets.add(el);
     queueMicrotask(() => {
-      if (this.targets.has(el) && el.isConnected) this.callback([{ target: el, contentRect: { height: heightOf(el), width: 700 }, contentBoxSize: [{ blockSize: heightOf(el), inlineSize: 700 }], borderBoxSize: [{ blockSize: heightOf(el), inlineSize: 700 }] } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
+      if (!this.targets.has(el) || !el.isConnected) return;
+      // Delivered after the browser's layout: its reads force nothing, and
+      // whatever waited to be laid out before it still waits after it here.
+      const pending = changedSinceLayout();
+      afterLayout++;
+      try {
+        this.callback([{ target: el, contentRect: { height: heightOf(el), width: 700 }, contentBoxSize: [{ blockSize: heightOf(el), inlineSize: 700 }], borderBoxSize: [{ blockSize: heightOf(el), inlineSize: 700 }] } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
+      } finally {
+        afterLayout--;
+        layoutDirty = changedSinceLayout() || pending;
+      }
     });
   }
   unobserve(el: Element) { this.targets.delete(el); }
@@ -395,6 +426,12 @@ async function until(check: () => boolean, what: string, maxMs = 30_000) {
 // "name xN" per distinct value, most frequent first.
 const tally = (xs: string[]) => [...xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([x, n]) => `${x} x${n}`);
 
+// The one frame a workload marks as its own (a switch: the flush that renders
+// the destination, its effects and what they set, before any timer runs), with
+// the layout reads made in it and those that forced the layout.
+let frame: { forced: string[]; reads: string[] } | null = null;
+const appSite = (site: string) => site.replace(/\(\S*\/packages\/web\//, "(");
+
 // Everything one action caused: React commits, store writes, Convex asks, DOM
 // mutations and forced layouts.
 async function measure(action: () => Promise<void>): Promise<Report> {
@@ -404,6 +441,8 @@ async function measure(action: () => Promise<void>): Promise<Report> {
   rendered = new Map();
   mounted = new Map();
   layoutReads = [];
+  forcedLayouts = [];
+  frame = null;
   convexAsked = { subscribe: [], query: [], mutation: [], action: [] };
   let storeWrites = 0;
   const storeKeys = new Set<string>();
@@ -431,8 +470,10 @@ async function measure(action: () => Promise<void>): Promise<Report> {
       commits, storeWrites, domMutations: mutations, layoutReads: reads.length,
       convexSubscribes: convexAsked.subscribe.length, convexQueries: convexAsked.query.length,
       convexMutations: convexAsked.mutation.length, convexActions: convexAsked.action.length,
+      ...(frame && { frameForcedLayouts: frame.forced.length, frameLayoutReads: frame.reads.length }),
     },
-    detail: { renderMs: [renderMs.toFixed(2)], commitMs: commitMs.map((ms) => ms.toFixed(1)), layoutReads: [...new Set(reads)], layoutReadKinds: tally(reads.map((r) => r.split(" ")[0])), storeKeys: [...storeKeys], rendered: [...rendered].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} x${n}`), mounted: [...mounted].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} x${n}`), ...convexAsked },
+    detail: {
+      ...(frame && { frameForcedLayouts: tally(frame.forced.map(appSite)), frameLayoutReads: tally(frame.reads.map(appSite)) }), renderMs: [renderMs.toFixed(2)], commitMs: commitMs.map((ms) => ms.toFixed(1)), layoutReads: [...new Set(reads)], layoutReadKinds: tally(reads.map((r) => r.split(" ")[0])), storeKeys: [...storeKeys], rendered: [...rendered].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} x${n}`), mounted: [...mounted].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} x${n}`), ...convexAsked },
   };
 }
 
@@ -451,10 +492,15 @@ async function setupSwitch(): Promise<Bench> {
   const [a, b] = [convId(1), convId(2)];
   for (const id of [a, b]) useInboxStore.getState().setMessages(id, messages(id, 200), { hasMoreAbove: true, initialized: true });
   mount();
+  trackForcedLayouts();
   let current = a;
   const show = async (id: string) => {
     current = id;
+    // The switch's frame: the page was painted before the key went down.
+    laidOut();
+    const forcedFrom = forcedLayouts.length, readsFrom = layoutReads.length;
     await render(<RelativeTimeNow.Provider value={now}><InboxConversation sessionId={id} isIdle autoFocusInput={false} /></RelativeTimeNow.Provider>);
+    frame = { forced: forcedLayouts.slice(forcedFrom), reads: layoutReads.slice(readsFrom) };
     await until(() => host.textContent!.includes(`Last line of answer 199 in ${id.slice(-6)}`), `conversation ${id} to paint`);
   };
   await show(a);
