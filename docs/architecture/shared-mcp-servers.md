@@ -5,16 +5,16 @@ backend, in an entry of the Vault that only the registry can touch, and is used
 only to call the server. Every member's sessions then reach the
 server through codecast, and no machine, session or log ever holds the key.
 
-This is built in three pieces, each its own change. The registry (the part
-built so far) holds the servers, their keys and their tools. The gateway runs a
-call for a session and logs every one. The local stand-in lets an agent's own
-config point at a shared server by name.
+This is built in three pieces, each its own change. The registry holds the
+servers, their keys and their tools. The gateway (below) runs a call for a
+session and logs every one. The local stand-in lets an agent's own config point
+at a shared server by name.
 
 ## Scope of the first step
 
 - Remote servers only: https, MCP streamable HTTP transport, called from the
   backend (the Convex deployment, codecast.sh or self-hosted).
-- Tools only, and only tools a person turned on. Resources, prompts and requests
+- Tools only, and only tools a person turned on that the server marks read only. Resources, prompts and requests
   the server starts on its own (sampling, elicitation) do not pass through.
 - Stdio servers, per-machine placement and tools that change things come later.
 
@@ -60,6 +60,8 @@ with `enabled`, and the key through `keyFor` in `mcpServers.ts`.
 | Replace a key, remove a server that holds one | no | yes, signed in (a person) |
 | Turn a tool on, in the app, signed in | no | yes |
 | Turn a tool off, in the app or with a token | no | yes |
+| Call a tool that is on, from a session of the workspace | yes | yes |
+| Read the call log | no | yes |
 
 A personal server is its owner's alone. A person outside the team sees nothing:
 a server in another workspace is "not found", not "forbidden".
@@ -196,17 +198,149 @@ and no read carries a server's address, only its host (a path can hold a token,
 and `cast mcp tools --json` run by an agent would put it in a synced transcript).
 Adding a server and
 refreshing stay on the CLI, and the page says which command does it:
-`cast mcp ls | tools | add | key set | refresh | enable | disable | rm` (see
-`cast mcp --help`).
+`cast mcp ls | tools | add | key set | refresh | enable | disable | rm | describe | call | calls`
+(see `cast mcp --help`).
 
-## What the next pieces plug into
+## The gateway
 
-The gateway adds a call-log table and a `tools/call` action beside the registry's
-functions, and uses these: `mcp_servers` by `(workspace, name)`, `mcp_server_tools`
-by `(server_id, name)` where `enabled`, serving the stored definition and calling a
-tool only while the hash of that definition equals `approved_hash` (it never serves
-what the server says now, only what a person approved), scrubbing what a call
-returns the way a listing is scrubbed, `keyFor` for the endpoint and header, and
-`McpSession.request` in `lib/mcpHttpClient.ts` for the call, which already
-applies the guard on every request. The local stand-in only forwards `tools/list`
-and `tools/call` over the daemon's connection to those.
+An agent on a machine already runs `cast`, so it reaches a shared server the way it
+reaches a connector: with a command, and the backend does the work. No new
+process, port or config is added to the machine, and the key is never on it.
+
+- `cast mcp describe <name> [tool]` prints the stored definition of a tool that
+  is on (its description and input schema), or lists the tools that are.
+- `cast mcp call <name> <tool> [--arg k=v ...] [--args -]` runs one call and
+  prints the answer as text. `--arg` is read by the type the stored schema
+  declares, `--args` takes a JSON object. A tool that reports its own failure
+  prints its text and exits 1.
+- `cast mcp calls <name>` prints the log, for the workspace's admins.
+
+The CLI sends the session it runs in. The backend (`mcpGateway.call`) then does,
+in order, and each refusal is a sentence that says what to do. Every string a
+caller sends is bounded first (a server name of at most 40 characters, a tool
+name of at most 128, a session id of at most 200), and a longer one is refused
+before anything is read or stored.
+
+1. **The server and the session.** The server is found by name in the workspaces
+   the caller holds. A session that is given must be known to codecast and the
+   caller's own (a teammate can see a team visible session and still may not call
+   under it), and a session id that does not resolve is refused, never read as
+   no session. The server name, the tool name and the session id are printable
+   characters only (no spaces, no control characters), so nothing a caller types
+   can reach a row, an error or the terminal as an escape sequence. The server
+   name is read with its edges trimmed, the way the lookup reads it. A session
+   keeps to its own workspace (its team when it is team visible, else its
+   owner's), so a personal session does not spend a team's key by
+   accident. That is advisory, not a wall: the session is the client's word (`cast`
+   sends the one it runs in), and a call that names none is allowed and reaches any
+   workspace its caller belongs to. The membership check is the access rule itself,
+   and a call with no session is marked as such in the log (`no_session`), so an
+   admin can see who left it out.
+2. **The minute.** At most 30 calls a minute from one session (or, with no
+   session, one person's own), 60 from one person across all their sessions and
+   120 from one workspace, counted from the log over a rolling minute. 30 leaves a
+   busy agent room and stops a loop. 60 holds two busy sessions and bounds the log,
+   since every session a person owns has a bucket of its own. 120 is what a
+   server's own per-key limit (most allow 60 to 100 a minute) can take from a whole
+   team. The session and person counts include refused calls, so a loop of
+   refusals is held. The workspace count includes only calls that reached, or were
+   about to reach, the server, so refused calls cannot lock a team out, and it is
+   read only after the session and person rules have let the call through. A call
+   held back does not count, so a client that waits is let through, and the
+   attempts held back in one minute are counted on one row per person and server
+   (however many sessions they rotate through), so a loop cannot grow the log.
+   Each count reads one status at a time, bounded at its limit, through an index
+   on the person or the workspace, status and time. The held row is found through
+   an index on the person, the server, status and time, so rows of the person's
+   other servers never crowd it out.
+3. **The arguments.** A JSON object of at most 32 KB.
+4. **The tool.** On, with an `approved_hash` equal to the stored `definition_hash`,
+   and the stored description and schema still hashing to it. A tool a refresh
+   found changed is off with `changed_at` and the refusal says so. And read only:
+   the server marks it `readOnlyHint: true`, which is part of the approved hash.
+   Step 1 is remote servers and read only tools, so a tool the server marks as
+   writing, or leaves unmarked, is refused ("can change things, and only read-only
+   tools can be called for now") even when someone turned it on. The hint is the
+   server's own word, so a server can still mislabel a tool that writes: the
+   person who turns a tool on carries that judgment, and reads what the tool says
+   it does in the review before they do. The app and `cast mcp tools` mark a tool
+   that is not read only as "not callable yet". `describe` lists a tool only when
+   this same test passes.
+5. **The server now.** Nothing refreshes a server on a schedule, so a server may
+   change a tool, its description, its schema or its hint, after approval and
+   before anyone refreshes. The call therefore opens its session, lists the
+   server's tools, and reads the named one exactly as a refresh does (the same
+   normalizing, scrubbing and leaving out of unsafe tools), hashing it with the
+   same function. Unless that equals the `approved_hash` this call was held to, no
+   `tools/call` is sent: the row is closed `denied` ("changed on the server"), and the
+   tool turns off with `changed_at`, as a refresh would, until a person reads the
+   change. A tool the server no longer lists, or lists only in a form a refresh
+   would leave out, is the same. A person who approved a newer definition in the
+   meantime is not undone. The extra list counts inside the call's one deadline.
+
+Then the row is written (`started`) before the server is asked, so a call whose
+action dies still leaves its trace. The key is decrypted in the action
+(`keyFor`), and the call is `initialize` and one `tools/call` under one 60 second
+deadline and the outbound guard on each request, then the close, which is best
+effort on its own five second wait and so can run a little past the deadline. What
+comes back:
+
+- text parts are joined, an image, audio or resource without text is named and left
+  out (`[image left out]`), and structured content stands in when there is no text;
+- control characters (C0 and C1 but newline and tab), line and paragraph
+  separators and bidi marks, overrides and isolates are taken out of the whole
+  text first (`stripUnsafeText`), so every client gets clean text and a server
+  cannot split a secret with one to dodge the next step. `cast mcp` shows any that
+  still reach it as a visible escape;
+- the key, the header value, the address and its path (and the key as JSON, in lower and
+  upper case, as a URL and as base64 at any alignment would spell it) are taken out of the whole text, then it is cut to 50,000
+  characters without splitting a surrogate pair (`truncated` says so). Scrubbing comes first, so a cut cannot leave
+  half of a secret;
+- a tool's own error (`isError`) comes back as the tool's text, and a server's
+  JSON-RPC error comes back scrubbed and cut.
+
+An answer is the server's text, not ours: treat it as data from outside.
+
+### The log
+
+A call is logged once it names a server the caller can use, and that is the line
+between what is a row and what is not:
+
+- **A row:** a call held back by the minute (one row per minute per person and server,
+  counting the repeats), arguments that are too big, not JSON or not an object, a tool that
+  is unknown, off, not read only, changed (on the server too) or no longer the approved definition, a key that no
+  longer opens, and every call that was made, whether it worked or not. A call
+  that never reached the server is `denied`, one that did and failed is `error`.
+- **Not a row:** a caller with no sign-in, a server name that is unknown or in no
+  workspace the caller holds, a session that is not known yet or not the caller's,
+  a session and a workspace that disagree, and a server, tool or session name
+  that is too long or not printable characters. With no server there is no
+  workspace to write the row in, so the sentence goes back to the caller and
+  nothing is kept. `cast mcp describe` and a `--arg` lookup are
+  reads, not calls, and leave no row either.
+
+`mcp_calls` holds, per call: the workspace (access), the server's id and name, the tool,
+the person, whether it was a person signed in or a token, the session, when, how
+long, how many bytes the server answered and how many bytes of arguments went out,
+the outcome (`ok`, `error`, `denied`, `limited`, `started`) and, for a refusal or a
+failure, a sentence this backend wrote. It holds no argument, no answer and none of
+the server's own words: a server's error is kept as "The server answered with an
+error" because a server may quote the arguments back. Every stored string is
+bounded. Rows are kept 30 days (a billing month and the time an admin takes to
+notice a surprise, short enough that the log is not a second store of what people
+asked) and pruned every six hours in batches. A team's deletion removes them. The
+log is read by workspace and server name, not through the server row, so a removed
+server's last 30 days stay readable to the workspace's admins, and a server added
+again under its name shows both sets of rows. A call that names no session shows as
+"no session". A `started` row whose action died is never closed: it stays `started`
+(shown as "Unfinished") until retention removes it.
+
+Only the workspace's admins read it: Settings, Shared MCP servers, "Calls" on a
+server in the app, and `cast mcp calls <name>`. A member's call is theirs to make
+and not theirs to read back.
+
+## What the next piece plugs into
+
+The local stand-in only forwards `tools/list` and
+`tools/call` over the daemon's connection to `mcpGateway.definitions` and
+`mcpGateway.call`, which already apply every rule above.

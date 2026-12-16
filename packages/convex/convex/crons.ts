@@ -29,6 +29,7 @@ crons.interval("prune kaneo delivery rows", { minutes: 5 }, (internal as any).ka
 
 // The session lifecycle trail keeps 60 days (conversationEvents.ts).
 crons.interval("prune conversation events", { hours: 6 }, (internal as any).conversationEvents.prune, {});
+crons.interval("prune shared mcp call log", { hours: 6 }, (internal as any).mcpGateway.prune, {});
 // Weekly card (weeklyCards.ts): once a person's local Monday begins, last
 // week's card is built and a quiet bell row says it is ready. Reads only the
 // people who turned it on.

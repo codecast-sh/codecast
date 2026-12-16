@@ -63,6 +63,9 @@ test("an admin sees the server and its tools, and turning one on goes through th
     assert.match(q('[data-mcp-server="azure"]')!.textContent!, /mcp\.example\.com/);
     assert.equal(q("[data-mcp-key]")!.getAttribute("data-mcp-key"), "set");
     assert.match(q('[data-mcp-tool="list_groups"]')!.textContent!, /Server says read only/);
+    // Only read only tools are called for now: the others say so, so no one turns one on expecting a call.
+    assert.equal(q('[data-mcp-tool="list_groups"] [data-mcp-not-callable]'), null);
+    assert.match(q('[data-mcp-tool="delete_group"] [data-mcp-not-callable]')!.textContent!, /Not callable yet/);
     assert.ok(q('[data-mcp-tool="delete_group"] [data-mcp-changed]'), "a tool the server changed says so");
     assert.equal(q('[data-mcp-tool="show_group"] [data-mcp-off]')!.textContent, "Turn off");
 
