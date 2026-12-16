@@ -60,7 +60,7 @@ beforeEach(() => {
       [threadRowId("code", "repo:abc:f.ts:3")]: row("code", "repo:abc:f.ts:3", { unread: 1, last_activity_at: 200 }),
       // Read.
       [threadRowId("task", "t2")]: row("task", "t2", { unread: 0, last_activity_at: 150 }),
-      // Another workspace's row is not on this list, so it is not counted.
+      // Another workspace's row: Threads lists every workspace, so it counts.
       [threadRowId("task", "t3")]: row("task", "t3", { unread: 4, team_id: "k_other", last_activity_at: 500 }),
     },
   } as any);
@@ -84,12 +84,18 @@ test("the badge, the page head and the unread list are one number, and a read mo
   const root = createRoot(document.getElementById("root")!);
   await act(async () => root.render(React.createElement(Probe)));
 
+  expect(seen.badge).toBe(4);
+  expect(page(seen.cards)).toEqual({ head: 4, listed: 4 });
+  expect(seen.cards.find((c) => c.id === threadRowId("task", "t3"))?.teamId).toBe("k_other");
+
+  await act(async () => useInboxStore.getState().markThreadRead("task", "t1"));
   expect(seen.badge).toBe(3);
   expect(page(seen.cards)).toEqual({ head: 3, listed: 3 });
 
-  await act(async () => useInboxStore.getState().markThreadRead("task", "t1"));
-  expect(seen.badge).toBe(2);
-  expect(page(seen.cards)).toEqual({ head: 2, listed: 2 });
+  // Mark all read sweeps every workspace's rows, the other team's included.
+  await act(async () => useInboxStore.getState().markEveryThreadRead("all"));
+  expect(seen.badge).toBe(0);
+  expect(page(seen.cards)).toEqual({ head: 0, listed: 0 });
 
   await act(async () => root.unmount());
 });
