@@ -338,7 +338,7 @@ import { keepsArrangementToItself, withoutSharedArrangement } from "./agentTabAr
 import { healTabPaths, isNonTabRoute, shellTabPath } from "../lib/tabRoutes";
 import { tabSafePath, tabSafeTitle } from "../lib/tabSafePath";
 import {
-  countLeaves, followSessionPane,
+  countLeaves, followSessionPane, openInFocusedSessionPane, rekeySessionLeaves,
   findLeaf as findStageLeaf,
   insertLeaf as insertStageLeaf,
   seedLeafId as stageSeedLeafId,
@@ -956,10 +956,10 @@ export type InboxSession = ToolBlockerRow & {
   // the shared classifier's structural-dormancy input (placeProjectableRow),
   // read off the row instead of agent_tasks. Absent reads as "none".
   armed_trigger_kind?: string | null;
-  // Denormalized server-seen wake ("none" | "run" | "blocker" | "wait"): a
-  // live workflow run the session spawned, an open task blocker on the task it
-  // holds, or only waits (on that task, or set elsewhere). A verified wake in
-  // placeProjectableRow (rowParkedWakeLive). Absent reads as "none".
+  // Denormalized server-seen wake ("none" | "run" | "blocker" | "worker" | "wait"): a
+  // live run the session spawned, an open blocker on the task it holds, a fleet
+  // worker it launched that has not ended, or only waits (on that task, or set
+  // elsewhere). A verified wake (rowParkedWakeLive); absent reads as "none".
   parked_wake_kind?: string | null;
   waiting_on?: WaitingOn | null; // What the dormant pin waits on (`cast state --on`, contracts/waitingOn).
   // When the latest turn of any origin opened (conversations.last_turn_at). A
@@ -7172,7 +7172,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   setComposerPrefill: (req: { convId: string; fill: string; add: string } | null) => void;
   setViewingDismissedId: (id: string | null) => void;
   getCurrentSession: () => InboxSession | null;
-  injectSession: (session: InboxSession) => void;
+  injectSession: (session: InboxSession, opts?: { inPlace?: boolean }) => void;
   seedSession: (session: InboxSession) => void;
   preloadForkSessions: (forks: ForkChild[], forkedFrom?: string) => void;
   updateSessionProject: (id: string, projectPath: string) => void;
@@ -9345,6 +9345,7 @@ function rekeyId(draft: any, oldId: string, newId: string) {
   // create instead of an in-pane click.
   for (const t of draft.tabs) {
     if (t.sessionId === oldId) t.sessionId = newId;
+    if (t.layout) t.layout = rekeySessionLeaves(t.layout, oldId, newId);
     if (t.path === `/inbox?s=${oldId}`) t.path = `/inbox?s=${newId}`;
     else if (t.path === `/conversation/${oldId}`) t.path = `/conversation/${newId}`;
     // A newly created channel is navigated to by its stub id, because the rail
@@ -13974,7 +13975,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     return sessions[currentSessionId] ?? null;
   },
 
-  injectSession: action(function (this: Draft, session: InboxSession) {
+  injectSession: action(function (this: Draft, session: InboxSession, opts?: { inPlace?: boolean }) {
     // Dismiss/stash are absolute — never altered by viewing. If the injected
     // session arrived hidden, surface it through viewingDismissedId so the user
     // can read it without resurrecting it into the active inbox.
@@ -13985,6 +13986,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
       declareViewNav("gesture");
       commitCurrentSession(this, session._id);
     }
+    // A focused session pane draws its own session: it follows (stageSplit).
+    this.tabs = opts?.inPlace ? openInFocusedSessionPane(this.tabs, this.activeTabId, session._id) : followSessionPane(this.tabs, this.activeTabId, session._id, true);
   }),
 
   // Put one fetched row in the store without moving the view: a pane showing a
