@@ -17,7 +17,7 @@ import { ChatComposerBar } from '@/components/chat/ChatComposerBar';
 import type { MentionCandidate } from '@/components/chat/MentionStrip';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { windowOrgTree } from '@codecast/web/store/orgSlice';
-import { useDecisionThread, useDecisionThreadReadAt, useDecisionThreadUnread } from '@codecast/web/hooks/useDecisionThread';
+import { DecisionThreadFeed, useDecisionThread, useDecisionThreadReadAt, useDecisionThreadUnread } from '@codecast/web/hooks/useDecisionThread';
 import { useWatchEffect } from '@codecast/web/hooks/useWatchEffect';
 import { commentAuthorName, firstUnreadIndex, isOwnComment, isThreadResolved, withImages, type Comment } from '@codecast/web/lib/commentThread';
 import { decisionThreadComments, markDecisionThreadRead, newDecisionCommentId, sendDecisionComment } from '@codecast/web/lib/decisionThread';
@@ -114,6 +114,8 @@ export function DecisionThread({ decisionId, conversationId }: { decisionId: str
 
   return (
     <View style={styles.wrap}>
+      {/* The thread's feeder: useDecisionThread only reads the store. */}
+      <DecisionThreadFeed decisionId={decisionId} />
       <Text style={styles.kicker}>Comments</Text>
       {comments.map((c, i) => (
         <View key={c.client_id ?? c._id}>
