@@ -235,6 +235,9 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
   const showSkeleton = cards.length === 0 && feed.loading && chip !== "dm";
   // The DM chip reads the chat rail, not this feed, so its error never hides DMs.
   const feedFailed = !!feed.error && chip !== "dm";
+  // Caught up only once the feed has answered and said nothing older waits
+  // (its scan floor is known); the DM chip reads the chat rail instead.
+  const feedSettled = chip === "dm" || (feed.floor !== undefined && !feedFailed);
   // Never "caught up" while older unread threads may still be on the server.
   const showEmpty = cards.length === 0 && !showSkeleton && !feedFailed && !feed.hasMore;
 
@@ -300,7 +303,7 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
                 <button type="button" className="th-older" onClick={feed.loadOlder} disabled={feed.isLoadingOlder}>
                   {feed.isLoadingOlder ? "Loading…" : "Show older unread"}
                 </button>
-              ) : cards.length > 0 && (
+              ) : cards.length > 0 && feedSettled && (
                 <div className="th-marker" role="separator">
                   <span>You&apos;re up to date</span>
                 </div>
