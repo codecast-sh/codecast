@@ -24,9 +24,11 @@ import { BOT_EVERYONE_LEFT_TIMEOUT_S, BOT_MAX_RECORDING_S, BOT_NOONE_JOINED_TIME
 export const BOT_NAME = "Codecast Notetaker";
 
 /** Words in the names other vendors' notetaker bots join under (Otter.ai,
- *  Fireflies.ai Notetaker, Read.ai, Fathom Notetaker, tl;dv Recorder, Gong,
- *  ...), as Recall's bot detection matches them: case-insensitive substrings.
- *  Each is specific enough that a person's display name does not carry it. */
+ *  Fireflies.ai Notetaker, Read.ai, Fathom Notetaker, tl;dv Recorder, Gong's
+ *  recorder, ...), as Recall's bot detection matches them: case-insensitive
+ *  substrings. A word that is also a surname or part of a room's name (Gong,
+ *  Assembly Hall) makes a person read as a bot and the bot leave them
+ *  unrecorded, so a vendor is named only by what its bot alone carries. */
 export const NOTETAKER_NAME_MATCHES = [
   "notetaker",
   "note taker",
@@ -36,13 +38,11 @@ export const NOTETAKER_NAME_MATCHES = [
   "fathom",
   "tl;dv",
   "tldv",
-  "gong",
   "avoma",
-  "sembly",
+  "sembly ai",
   "meetgeek",
   "bluedot",
   "tactiq",
-  "krisp",
   "recorder",
 ];
 
