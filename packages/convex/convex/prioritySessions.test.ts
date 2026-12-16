@@ -639,6 +639,18 @@ describe("evaluating: the check and the done", () => {
     expect((await w.check(NOW - DAY)).error).toContain("in the future");
   });
 
+  test("a check ahead is its session's wake: setting it stamps a wait, and its firing after the priority left evaluating takes it off", async () => {
+    const w = await evalWorld();
+    const kind = async () => (await w.t.run((ctx: any) => ctx.db.get(w.session))).parked_wake_kind ?? "none";
+    expect(await kind()).toBe("none");
+    await w.check(NOW + 2 * DAY);
+    expect(await kind()).toBe("wait");
+    const [job] = await w.checks();
+    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { status: "active", check_at: undefined }));
+    expect(await w.fire(job)).toEqual({ woke: false });
+    expect(await kind()).toBe("none");
+  });
+
   test("done clears check_at", async () => {
     const w = await evalWorld();
     await w.check(NOW + DAY);
