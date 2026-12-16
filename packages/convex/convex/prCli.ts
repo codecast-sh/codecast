@@ -16,7 +16,7 @@
 // session binding is stricter: you may bind only a session you own, so nobody
 // can point somebody else's agent at their pull request.
 
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { action, internalQuery, mutation, query } from "./functions";
 import { Doc, Id } from "./_generated/dataModel";
 import { api, internal } from "./_generated/api";
@@ -119,10 +119,11 @@ const openFirst = (a: PR, b: PR) => {
 /**
  * Which pull request the caller meant.
  *
- * A number wins outright. Without one, the session's binding answers, and
- * failing that the branch the caller is standing on. Every branch of this
- * filters to the caller's teams before it picks, so an unresolved caller
- * matches nothing rather than everything.
+ * A number wins outright; one that several repositories share is refused with
+ * their names, because the caller may be about to write. Without one, the
+ * session's binding answers, and failing that the branch the caller is standing
+ * on. Every branch of this filters to the caller's teams before it picks, so an
+ * unresolved caller matches nothing rather than everything.
  */
 export async function resolvePullRequest(
   ctx: any,
@@ -148,8 +149,20 @@ export async function resolvePullRequest(
   }
 
   if (number != null) {
-    const matches = await pullRequestsForCaller(ctx, teams, (pr) => pr.number === number);
-    return matches.sort(openFirst)[0] ?? null;
+    const perTeam: PR[][] = await Promise.all(teams.map((team) =>
+      ctx.db
+        .query("pull_requests")
+        .withIndex("by_team_number", (q: any) => q.eq("team_id", team).eq("number", number))
+        .collect()));
+    const matches = perTeam.flat().sort(openFirst);
+    const names = [...new Set(matches.map((pr) => `${pr.repository}#${pr.number}`))];
+    if (names.length > 1) {
+      throw new ConvexError({
+        code: "INVALID",
+        message: `#${number} is a pull request in ${names.length} repositories: ${names.join(", ")}. Pass one of those, or --repo <owner/name>.`,
+      });
+    }
+    return matches[0] ?? null;
   }
 
   if (locator.session) {
