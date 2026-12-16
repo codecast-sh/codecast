@@ -26,7 +26,7 @@ import {
   type OwnerRowSnapshot,
 } from "./sessionOwners";
 import { mayEditOwners, ownersOf } from "@codecast/shared/contracts/sessionOwners";
-import { changeSeatManagers } from "./lib/seatOwnersChange";
+import { changeSeatManagers, mayChangeSeatOwners } from "./lib/seatOwnersChange";
 import { assertHumanOwner, assertRoleMayOwn, ownerCandidatesFor, ownersChangeFor, resolveOwnerRef, writeOwnersChange, type OwnerCandidate } from "./lib/ownersChange";
 import { originRead } from "./lib/ownersOrigin";
 export { OWNER_CANDIDATE_CAP, type OwnerCandidate } from "./lib/ownersChange";
@@ -955,7 +955,7 @@ async function ownersModelRead(ctx: { db: any }, authUserId: Id<"users">, conver
     implicit_starter,
     starter_id: facts.starter,
     role_started: !!facts.role_started,
-    can_edit: mayEditOwners(facts, String(authUserId)) || await isSessionOwner(ctx, conversation._id, authUserId, conversation),
+    can_edit: conversation.standing_role_id ? await mayChangeSeatOwners(ctx, authUserId, conversation) : mayEditOwners(facts, String(authUserId)) || await isSessionOwner(ctx, conversation._id, authUserId, conversation),
     owners_changed_at: conversation.owners_changed_at ?? null,
   };
 }
