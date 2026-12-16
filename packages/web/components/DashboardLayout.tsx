@@ -104,7 +104,7 @@ import { LinkMenuHost } from "./LinkMenuHost";
 import { EdgePeek } from "./EdgePeek";
 import { useSyncCore } from "../hooks/useSyncCore";
 import { useChatChannelsSync } from "../hooks/useChatSync";
-import { useThreadUnreadSync, useThreadUnreadByWorkspaceSync } from "../hooks/useThreadsSync";
+import { useThreadRowsSync, useThreadUnreadByWorkspaceSync } from "../hooks/useThreadsSync";
 import { ProfileSignInDialogHost } from "./ProfileSignInDialog";
 import { useChatToasts } from "../hooks/useChatToasts";
 import { ChatPrefetchFeeder } from "../hooks/useChatPrefetch";
@@ -426,9 +426,9 @@ function HostFeeders() {
   // the document title and the arrival toasts all read it, and a toast that only
   // fires while chat is open is a toast nobody needs.
   useChatChannelsSync();
-  // The Threads badge: one scalar, every workspace, not chat-gated — comment
-  // and task threads exist whether or not the team has chat on.
-  useThreadUnreadSync();
+  // The Threads rows, app-wide: the sidebar badge counts the same cards the
+  // page renders (useThreadsCards), so its rows must stay live off the page.
+  useThreadRowsSync();
   // The switcher's badges: unread threads in the workspaces not on screen.
   useThreadUnreadByWorkspaceSync();
   // The anchors collection feeds the header chip, the slide-over, the inbox's
