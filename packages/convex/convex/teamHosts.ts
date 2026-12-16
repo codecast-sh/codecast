@@ -361,7 +361,7 @@ export async function linkTeamHostBeat(
  * not beaten for TEAM_HOST_ADMIN_DOWN_MS tells its admin once per outage, since
  * every join and removal waits for that daemon and nothing else on the box
  * says so (union-team-armen sat 8 days with its unit failing every start).
- * Runs on daemonLogs.checkDaemonHealth's tick; the stamp on the host row is
+ * Runs on its own 5 minute cron (daemonLogs.checkTeamHostAdminDaemons); the stamp on the host row is
  * the once, cleared when the daemon beats again. Returns how many were told.
  */
 export async function noticeDownAdminDaemons(ctx: MutationCtx, now: number): Promise<number> {

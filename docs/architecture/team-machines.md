@@ -89,7 +89,7 @@ Every join and removal waits for the admin daemon. When it is down, the
 machine card says "Admin daemon down" with what waits, and once its device has
 not beaten for an hour (`TEAM_HOST_ADMIN_DOWN_MS`) the admin gets one
 `daemon_down` notification per outage (`teamHosts.noticeDownAdminDaemons`, on
-`daemonLogs.checkDaemonHealth`'s tick). The per-user heartbeat check never
+the "check team machine admin daemons" cron, `daemonLogs.checkTeamHostAdminDaemons`). The per-user heartbeat check never
 sees it, because the admin's laptops keep their user heartbeat fresh.
 
 Runbook for machines that missed a removal before this: removals made before

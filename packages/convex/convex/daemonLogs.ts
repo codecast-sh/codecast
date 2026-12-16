@@ -417,12 +417,17 @@ export const checkDaemonHealth = internalMutation({
       alertsCreated++;
     }
 
-    // A team machine's admin daemon stops alone: its person's other devices
-    // keep their user heartbeat fresh, so it is read per machine.
-    const teamHostAdminsNotified = await noticeDownAdminDaemons(ctx, now);
-
-    return { checked: activeUsers.length, alertsCreated, teamHostAdminsNotified };
+    return { checked: activeUsers.length, alertsCreated };
   },
+});
+
+/** A team machine's admin daemon stops alone: its person's other devices keep
+ * their user heartbeat fresh, so checkDaemonHealth never sees it, and it is
+ * read per machine (teamHosts.noticeDownAdminDaemons). Its own cron entry, so
+ * a failure in one alert never stops the other. */
+export const checkTeamHostAdminDaemons = internalMutation({
+  args: {},
+  handler: async (ctx) => ({ notified: await noticeDownAdminDaemons(ctx, Date.now()) }),
 });
 
 // ---------------------------------------------------------------------------

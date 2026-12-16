@@ -173,6 +173,14 @@ crons.interval(
   internal.permissions.expireOfflinePermissions
 );
 
+// A team machine's admin daemon down for an hour tells its admin. Its own
+// entry, like the two above, so a failure in one alert never stops the other.
+crons.interval(
+  "check team machine admin daemons",
+  { minutes: 5 },
+  internal.daemonLogs.checkTeamHostAdminDaemons
+);
+
 crons.interval(
   "check daemon loop freeze",
   { minutes: 5 },
