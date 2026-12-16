@@ -13,13 +13,15 @@ import { pollUntil } from "../test-helpers/pollUntil";
 
 function server(waits = 0) {
   const ops: string[] = [];
+  const notes: unknown[] = [];
   const post = async (_path: string, body: Record<string, unknown>) => {
     ops.push(String(body.op));
+    notes.push(body.note);
     if (body.op === "release") return { released: true };
     if (body.op === "take" && waits-- > 0) return { held: false, holder: "the merge of PR #9 on host-2", since: 0, position: 2 };
     return { held: true, expires_at: 0 };
   };
-  return { ops, post };
+  return { ops, notes, post };
 }
 
 describe("cast repo lease", () => {
@@ -35,6 +37,13 @@ describe("cast repo lease", () => {
       expect(s.ops).toEqual(["take", "take", "release"]);
       expect(lines.some((l) => l.startsWith("waiting for the lease on o/r: 2nd in line behind the merge of PR #9 on host-2"))).toBe(true);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("--note rides on every take, never on a renewal or the release", async () => {
+    const s = server(1);
+    expect(await runUnderLease({ post: s.post, repository: "o/r", holder: "x", note: '{"sha":"abc"}', log: () => {}, pollMs: 1, cmd: ["sh", "-c", "exit 0"] })).toBe(0);
+    expect(s.ops).toEqual(["take", "take", "release"]);
+    expect(s.notes).toEqual(['{"sha":"abc"}', '{"sha":"abc"}', undefined]);
   });
 
   test("SIGTERM passes to the command and the lease is released; a command that cannot start exits 127, released", async () => {
@@ -336,4 +345,7 @@ test("cast repo leases says who holds and waits now, then each grant with its wa
   expect(text).toContain("o/r: held by merge C on host for 2m, 1 waiting");
   expect(text).toContain("holding   merge C on host (run th1)");
   expect(text).toContain("1 ended: mean wait 1m, mean hold 10m");
+  const noted = leaseHistoryText({ repository: "o/r", holder: { holder: "landing A", since: now, note: '{"sha":"aaa"}' }, waiting: [{ holder: "landing B", since: now, note: '{"sha":"bbb"}' }], grants: [] }, now);
+  expect(noted).toContain('  {"sha":"aaa"}');
+  expect(noted).toContain('waiting 0s  landing B\n           {"sha":"bbb"}');
 });

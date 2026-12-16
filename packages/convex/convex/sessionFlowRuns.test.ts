@@ -86,3 +86,15 @@ test("the team feed reads no station's session or its task's comments: each mess
   expect(ids.has(STATION)).toBe(false);
   expect([...tables].filter((t) => t === "conversations")).toEqual([]);
 });
+
+test("the team feed reads each flow's row once, for picking its runs and for shaping them: a row holds the whole graph", async () => {
+  const ctx = world();
+  const db = ctx.db;
+  await db.insert("conversations", { _id: "conv_2", user_id: ME, team_id: TEAM, title: "s2" });
+  await db.insert("workflow_runs", { ...(await db.get("run_own")), _id: "run_own_2", spawner_conversation_id: "conv_2", created_at: 5, updated_at: 5 });
+  const gets = new Map<string, number>();
+  const watched = { ...db, get: (id: string) => (gets.set(String(id), (gets.get(String(id)) ?? 0) + 1), db.get(id)) };
+  const rows = await (forTeam as any)._handler({ ...ctx, db: watched }, { team_id: TEAM });
+  expect(rows.map((r: any) => r._id).sort()).toEqual(["run_own", "run_own_2"]);
+  expect(gets.get("wf_own")).toBe(1);
+});
