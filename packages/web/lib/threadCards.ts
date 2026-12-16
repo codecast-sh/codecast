@@ -254,11 +254,13 @@ export function serverCards(
  *  shows no unread, the same rule the rail applies. Rank keys to the
  *  counterpart's last message, so the viewer's own reply never moves a room.
  *  A room with nothing inbound since the viewer last spoke has nothing
- *  awaiting them: any count it still carries is stale. */
+ *  awaiting them: any count it still carries is stale. A room the server
+ *  attests has no message to show (never written in, every line deleted) is
+ *  no thread at all: it gets no card and counts nothing. */
 export function dmCards(rail: ChatRailChannel[]): ThreadCardModel[] {
   const out: ThreadCardModel[] = [];
   for (const c of rail) {
-    if (c.kind !== "dm") continue;
+    if (c.kind !== "dm" || c.knownEmpty) continue;
     const awaiting = c.lastInboundAt !== undefined && c.sortAt <= c.lastInboundAt;
     out.push({
       id: `dm:${c.id}`,
