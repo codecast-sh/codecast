@@ -157,7 +157,7 @@ describe("the priority screen's Open session", () => {
   test('opens its session\'s native screen, its state beside the words', () => {
     const r = render(<lines.OpenSessionButton session={session('working')} />);
     const [button] = byId(r.root, 'priority-open-session');
-    expect(textOf(button)).toBe('Open session');
+    expect(textOf(button)).toBe('Go to orchestrator session');
     expect(button.findByType('SessionStatusMark' as any).props.status).toBe('working');
     press(button);
     expect(pushed).toEqual([`/session/${SESSION}`]);

@@ -254,7 +254,6 @@ export function sessionMenu(row: Pick<PriorityRow, 'short_id' | 'mine'>, s: Pick
 /** The store actions an item's ⋯ presses (web ItemActions): the inbox's own session verbs, a task's and a plan's update. Each is undoable and paints at once. */
 export type ItemStore = {
   snoozeSession: (id: string, until: number) => void;
-  stashSession: (id: string) => void;
   closeSession: (id: string) => unknown;
   closeSessions: (ids: string[]) => unknown;
   updateTask: (shortId: string, fields: { priority?: string }) => unknown;
@@ -266,7 +265,8 @@ export type ItemStore = {
 /**
  * An item's own actions (web's hover cluster, ItemActions), for a line
  * itemActionable allows, else none: a session Snooze… (`ui.snooze` opens
- * sessionSnoozeItems), Stash (unless stashed) and Close; a task Done, Drop
+ * sessionSnoozeItems) and Close, no Stash (a session that waits sleeps by
+ * its own pin, not on a shelf); a task Done, Drop
  * and, while critical, Low priority; a plan Done and Drop. A task off the
  * critical path, or a session standing for one, adds High priority
  * (raisableTask).
@@ -279,7 +279,6 @@ export function itemActions(row: Pick<PriorityRow, 'mine'>, item: ItemLine, stor
     const id = item.id;
     return [
       { label: 'Snooze…', icon: 'clock', onPress: ui.snooze },
-      ...(sessionRowStatus(item).mark !== 'stashed' ? [{ label: 'Stash', icon: 'archive' as const, onPress: () => store.stashSession(id) }] : []),
       { label: 'Close', icon: 'x', onPress: () => { store.closeSession(id); } },
       ...high,
     ];
