@@ -169,9 +169,9 @@ const SearchBox = memo(function SearchBox({ text, set, onDone }: { text: string;
   );
 });
 
-/** A menu's face (Group, Sort): its icon and the choice's short name, no chevron; with the name hidden, a 24px square like the panel's icon buttons. */
+/** A menu's face (Group, Sort): its icon and the choice's short name, no chevron; with the name hidden, a square like the panel's icon buttons (24px on a mouse, 44px under a coarse pointer). */
 const FACE = cn(
-  "flex shrink-0 items-center gap-1 h-6 px-1.5 rounded-control text-meta font-medium text-sol-text-secondary transition-colors hover:bg-sol-text/[0.06] hover:text-sol-text data-[state=open]:bg-sol-text/[0.06]",
+  "flex shrink-0 items-center justify-center gap-1 h-6 px-1.5 [@media(pointer:coarse)]:min-w-11 rounded-control text-meta font-medium text-sol-text-secondary transition-colors hover:bg-sol-text/[0.06] hover:text-sol-text data-[state=open]:bg-sol-text/[0.06]",
   COARSE_TALL,
 );
 
