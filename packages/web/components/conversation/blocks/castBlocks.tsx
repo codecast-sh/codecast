@@ -27,6 +27,7 @@ import { DecisionCompactCard } from "../../decisions/DecisionCompactCard";
 import { useDecisionDetail, useSyncDecisionDetail } from "../../../hooks/useSyncDecisionDetail";
 import { FileText, CornerUpRight, Check, Split, Pin, Lock } from "lucide-react";
 import { ImageBlock } from "./interactiveBlocks";
+import { pageOpenUrl } from "../../../lib/publishedPageUrls";
 import { CastBrowserRowContext, ChatWakeContext } from "../../../lib/conversationBlockContexts";
 import { NestedStepList } from "./shared";
 import { ChatChannelPill } from "./systemBlocks";
@@ -489,7 +490,7 @@ function CastDecideBlock({ decide, rawCmd, output, isError, conversationId }: { 
           {!withdrawnHere && (decide.report || (!isEdit && reportSlug)) && (
             <div className="text-meta">
               {reportSlug ? (
-                <a href={`/a/${reportSlug}`} target="_blank" rel="noopener noreferrer" className="text-sol-blue hover:underline inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                <a href={pageOpenUrl(reportSlug)} target="_blank" rel="noopener noreferrer" className="text-sol-blue hover:underline inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                   <FileText className="w-3 h-3" /> report
                 </a>
               ) : (
