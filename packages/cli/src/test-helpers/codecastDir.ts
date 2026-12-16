@@ -38,21 +38,21 @@ export function realCodecastDir(): string {
 
 const RUN_PREFIX = "codecast-test-run-";
 
+export function isRunCodecastDir(dir: string): boolean {
+  return path.basename(dir).startsWith(RUN_PREFIX);
+}
+
 /** True when CODECAST_DIR names a directory a test chose, not the real one or the run's. */
 function chosen(dir: string | undefined): dir is string {
-  return !!dir && path.resolve(dir) !== realCodecastDir() && !path.basename(dir).startsWith(RUN_PREFIX);
+  return !!dir && path.resolve(dir) !== realCodecastDir() && !isRunCodecastDir(dir);
 }
 
 function running(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
-/**
- * The preload's redirect. One directory per process, named by pid: a
- * `--parallel` worker evaluates the preload again for every file with no "exit"
- * event, so each file starts it empty, and the next run removes those of
- * processes that are gone.
- */
+// Plain bun test runs the preload's afterAll after the last file. Parallel
+// workers rerun the preload and its cleanup for each file.
 export function sandboxRunCodecastDir(): void {
   if (chosen(process.env.CODECAST_DIR)) return;
   const tmp = os.tmpdir();
@@ -64,7 +64,9 @@ export function sandboxRunCodecastDir(): void {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { mode: 0o700 });
   process.env.CODECAST_DIR = dir;
-  process.once("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
+  const cleanup = () => fs.rmSync(dir, { recursive: true, force: true });
+  afterAll(cleanup);
+  process.once("exit", cleanup);
 }
 
 export function isolateCodecastDir(prefix = "cast-test-home-"): IsolatedCodecastDir {
