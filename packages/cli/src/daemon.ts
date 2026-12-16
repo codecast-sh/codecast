@@ -31774,8 +31774,6 @@ async function main(): Promise<void> {
     userId: config.user_id,
   });
   syncServiceRef = syncService;
-  // Every refusal counts, from any loop; once rejected, no call leaves this client until a heartbeat lands or `cast auth`.
-  syncService.setTokenRejectionHooks({ rejected: handleAuthFailure, blocked: tokenRejected });
   // Before any transcript is read: redactSecrets replaces this machine's real
   // secret values from here on (knownValueRedaction.ts).
   startKnownValueRedaction({
@@ -31792,9 +31790,8 @@ async function main(): Promise<void> {
       endpoint: () => {
         const siteUrl = getSiteUrl();
         const apiToken = getAuthToken();
-        return siteUrl && apiToken ? { siteUrl, apiToken } : null;
+        return siteUrl && apiToken ? { siteUrl, apiToken, paused: tokenRejected() } : null;
       },
-      paused: tokenRejected,
       log,
     }),
     log,
@@ -31812,6 +31809,8 @@ async function main(): Promise<void> {
   // Every echo this daemon uploads names the delivery it settles. Nothing
   // above has awaited since syncService was built, so no upload precedes it.
   syncService.setDeliveryEchoes(deliveryEchoLedger());
+  // Every refusal counts, from any loop; once rejected, no call leaves this client until a heartbeat lands or `cast auth`.
+  syncService.setTokenRejectionHooks({ rejected: handleAuthFailure, blocked: tokenRejected });
   // The last beat's answer, until this boot's first beat: a session resumed
   // at boot launches before it. Known and accepted: if the feature was turned
   // off while the daemon was down, the sessions launched before that first

@@ -34,7 +34,7 @@ describe("vault redaction source", () => {
   test("while paused (a rejected token) no poll reaches the server and the held values stay", async () => {
     const { calls, fetch } = backend({ version: "v1", values: [{ name: "stripe", value: "sk_vault_kept_123456" }] });
     let paused = false;
-    const src = vaultRedactionSource({ endpoint: () => ({ siteUrl: SITE, apiToken: "tok" }), fetch, paused: () => paused });
+    const src = vaultRedactionSource({ endpoint: () => ({ siteUrl: SITE, apiToken: "tok", paused }), fetch });
     expect(await src.refresh()).toBe(true);
     paused = true;
     for (let i = 0; i < 5; i++) expect(await src.refresh()).toBe(false);
