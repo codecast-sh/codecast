@@ -10,9 +10,6 @@ import {
   accessSummary,
   submitComments,
   deliverPendingComments,
-  historyBySlug,
-  metaExtras,
-  ownerPanel,
   MAX_COMMENTS_PER_MINUTE,
   MAX_VIEWS_PER_MINUTE,
   recordView,
@@ -21,94 +18,7 @@ import { kTokenFor, eTokenFor } from "./lib/artifactGates";
 import { brandArtifactHtml } from "./artifactPages";
 import { pageAgentChip, PAGE_AGENT_PICKUP_MS, PAGE_HOSTED_JS } from "@codecast/shared/contracts";
 import { normalizeAssetPath } from "./artifactsHttp";
-
-// Minimal hand-rolled ctx in the style of docs.test.ts: enough db surface for
-// the handlers under test, recording writes so assertions can inspect them.
-function makeCtx(rows: Array<Record<string, any>>, opts: { tokenUser?: string } = {}) {
-  const byId = new Map(rows.map((r) => [r._id as string, r]));
-  const patches: Array<{ id: string; patch: Record<string, any> }> = [];
-  const inserts: Array<Record<string, any>> = [];
-  // Comment rows only. submitComments also writes its rate-limit window, so an
-  // index into every insert no longer means "the comment this test posted".
-  const commentInserts: Array<Record<string, any>> = [];
-  const deletes: string[] = [];
-  const storageDeletes: string[] = [];
-  // Sub-mutations (notificationRouter.emit) recorded by args only.
-  const mutations: Array<Record<string, any>> = [];
-
-  const query = (_table: string) => {
-    let filtered = rows.filter((r) => !deletes.includes(r._id) && (!r._table || r._table === _table));
-    return {
-      withIndex(_name: string, cb: (q: any) => any) {
-        const eqs: Record<string, any> = {};
-        const q = {
-          eq(field: string, value: any) {
-            eqs[field] = value;
-            return q;
-          },
-        };
-        cb(q);
-        filtered = filtered.filter((r) => Object.entries(eqs).every(([k, v]) => r[k] === v));
-        const reads = { first: async () => filtered[0] ?? null, take: async (n: number) => filtered.slice(0, n), collect: async () => filtered };
-        return { ...reads, order: () => reads };
-      },
-    };
-  };
-
-  return {
-    ctx: {
-      db: {
-        query,
-        get: async (id: string) => byId.get(id) ?? rows.find((r) => r._id === id) ?? null,
-        patch: async (id: string, patch: Record<string, any>) => {
-          patches.push({ id, patch });
-          const row = byId.get(id) ?? rows.find((r) => r._id === id);
-          Object.assign(row!, patch);
-        },
-        insert: async (_table: string, doc: Record<string, any>) => {
-          const _id = `art_${inserts.length}`;
-          inserts.push({ _id, table: _table, ...doc });
-          if (_table === "artifact_comments") commentInserts.push({ _id, table: _table, ...doc });
-          rows.push({ _id, _table, ...doc });
-          return _id;
-        },
-        delete: async (id: string) => {
-          deletes.push(id);
-        },
-        normalizeId: (_table: string, id: string) =>
-          rows.some((r) => r._id === id && r._table === _table) ? id : null,
-      },
-      storage: {
-        delete: async (id: string) => {
-          storageDeletes.push(id);
-        },
-      },
-      runMutation: async (_fn: unknown, args: Record<string, any>) => {
-        mutations.push(args);
-      },
-    },
-    patches,
-    inserts,
-    commentInserts,
-    deletes,
-    storageDeletes,
-    mutations,
-  };
-}
-
-const existingRow = {
-  _table: "artifacts",
-  _id: "a1",
-  slug: "abcdefghijkl",
-  user_id: "u1",
-  title: "Old title",
-  source_path: "/tmp/report.html",
-  storage_id: "st_old",
-  size: 100,
-  version: 3,
-  created_at: 1000,
-  updated_at: 2000,
-};
+import { existingRow, makeCtx } from "./artifacts.testkit";
 
 describe("newSlug", () => {
   test("is 12 chars of url-safe base62", () => {
@@ -287,53 +197,6 @@ describe("upsertFromPublish", () => {
     });
     expect(result.updated).toBe(false);
     expect(inserts.length).toBe(1);
-  });
-});
-
-describe("version rows (historyBySlug / ownerPanel)", () => {
-  // Multi-version artifact: current row is kind markdown; v1 predates the kind
-  // column (falls back to the artifact's kind), v2 carries its own kind.
-  const art = { ...existingRow, kind: "markdown", owner_key: "sekrit", source_storage_id: "src_cur" };
-  const h1 = {
-    _table: "artifact_versions", _id: "v1", artifact_id: "a1", version: 1, title: "T1",
-    size: 10, published_at: 1100, storage_id: "st_v1", source_storage_id: "src_v1", edited_by: "link editor",
-  };
-  const h2 = {
-    _table: "artifact_versions", _id: "v2", artifact_id: "a1", version: 2, title: "T2",
-    size: 20, published_at: 1200, storage_id: "st_v2", kind: "html",
-  };
-
-  test("historyBySlug pins the shared row shape + storage ids + kind fallback chain", async () => {
-    const { ctx } = makeCtx([{ ...art }, { ...h1 }, { ...h2 }]);
-    const out = await (historyBySlug as any)._handler(ctx, { slug: art.slug });
-    expect(out.versions).toEqual([
-      { version: 3, title: "Old title", size: 100, published_at: 2000, edited_by: null, storage_id: "st_old", source_storage_id: "src_cur", kind: "markdown", app: null },
-      { version: 2, title: "T2", size: 20, published_at: 1200, edited_by: null, storage_id: "st_v2", source_storage_id: undefined, kind: "html", app: null },
-      { version: 1, title: "T1", size: 10, published_at: 1100, edited_by: "link editor", storage_id: "st_v1", source_storage_id: "src_v1", kind: "markdown", app: null },
-    ]);
-  });
-
-  test("metaExtras (?meta=1) reads by id and returns the 5-field rows, newest first", async () => {
-    const { ctx } = makeCtx([{ ...art }, { ...h1 }, { ...h2 }]);
-    const out = await (metaExtras as any)._handler(ctx, { artifact_id: art._id });
-    expect(out).toEqual({
-      versions: [
-        { version: 3, title: "Old title", size: 100, published_at: 2000, edited_by: null },
-        { version: 2, title: "T2", size: 20, published_at: 1200, edited_by: null },
-        { version: 1, title: "T1", size: 10, published_at: 1100, edited_by: "link editor" },
-      ],
-      agent: null,
-    });
-  });
-
-  test("ownerPanel pins the same rows with the current flag", async () => {
-    const { ctx } = makeCtx([{ ...art }, { ...h1 }, { ...h2 }]);
-    const out = await (ownerPanel as any)._handler(ctx, { slug: art.slug, owner_key: "sekrit" });
-    expect(out.versions).toEqual([
-      { version: 3, title: "Old title", size: 100, published_at: 2000, edited_by: null, current: true },
-      { version: 2, title: "T2", size: 20, published_at: 1200, edited_by: null, current: false },
-      { version: 1, title: "T1", size: 10, published_at: 1100, edited_by: "link editor", current: false },
-    ]);
   });
 });
 
