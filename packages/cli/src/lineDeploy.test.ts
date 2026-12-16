@@ -173,12 +173,21 @@ describe("watch and return", () => {
 
   test("the finding is filed in the deploy's own team, not the runner's personal workspace", async () => {
     const run = { run: { node_statuses: [{ node_id: "send", status: "failed" }] } };
-    const s = fakeServer({ sha: "abc1234def", status: "running", team_id: "team_codecast" });
+    const s = fakeServer({ sha: "abc1234def", status: "running", team_id: "team_codecast", workspace: "team:team_codecast" });
     await returnDeploy({ deploy: "dp-3", runId: "r", scope: {}, read: s.read, readRun: async () => run, post: s.post });
     expect(s.posts.find(([p]) => p === "/cli/signal/add")![1]).toMatchObject({ workspace: "team", team_id: "team_codecast" });
-    const other = fakeServer({ sha: "abc1234def", status: "running", team_id: "team_codecast" });
+    const other = fakeServer({ sha: "abc1234def", status: "running", team_id: "team_codecast", workspace: "team:team_codecast" });
     await returnDeploy({ deploy: "dp-3", runId: "r", scope: { workspace: "team", team_id: "team_default" }, read: other.read, readRun: async () => run, post: other.post });
     expect(other.posts.find(([p]) => p === "/cli/signal/add")![1]).toMatchObject({ workspace: "team", team_id: "team_codecast" });
+  });
+
+  test("a deploy private to its owner inside a team files its failure privately, never in the team", async () => {
+    const run = { run: { node_statuses: [{ node_id: "send", status: "failed" }] } };
+    const s = fakeServer({ sha: "abc1234def", status: "running", team_id: "team_codecast", workspace: "user:owner_1" });
+    await returnDeploy({ deploy: "dp-3", runId: "r", scope: { workspace: "team", team_id: "team_codecast" }, read: s.read, readRun: async () => run, post: s.post });
+    const [, signal] = s.posts.find(([p]) => p === "/cli/signal/add")!;
+    expect(signal.workspace).toBe("personal");
+    expect(signal.team_id).toBeUndefined();
   });
 
   test("a stop's headline is the step's own cause line, not the warnings around it", async () => {
