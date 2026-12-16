@@ -17,8 +17,11 @@ test("a compiled binary whose file an upgrade removed falls back to `cast` off P
 
 test("from source, bun runs the entry beside this module", () => {
   const entry = path.join(import.meta.dir, "main.ts");
-  expect(resolveCastInvocation(["/opt/bun", entry, "flow"], "/opt/bun")).toEqual({ cmd: "/opt/bun", prefixArgs: ["--no-env-file", entry] });
-  expect(resolveCastInvocation(["/Users/x/.bun/bin/bun", entry, "flow"], "/Users/x/.bun/bin/bun").prefixArgs).toEqual(["--no-env-file", entry]);
+  const { cmd, prefixArgs } = resolveCastInvocation(["/opt/bun", entry, "flow"], "/opt/bun");
+  expect(cmd).toBe("/bin/sh");
+  expect(prefixArgs.slice(-2)).toEqual(["/opt/bun", entry]);
+  expect(prefixArgs[1]).toContain('"$0" --no-env-file --cwd');
+  expect(resolveCastInvocation(["/Users/x/.bun/bin/bun", entry, "flow"], "/Users/x/.bun/bin/bun").prefixArgs.slice(-2)).toEqual(["/Users/x/.bun/bin/bun", entry]);
 });
 
 test("compiled and started with ssh's PATH (/usr/bin:/bin), a self-spawn reaches the binary (ct-98253)", () => {
@@ -55,8 +58,8 @@ test("from source, a self-spawn in a checkout never loads that checkout's .env (
     fs.writeFileSync(path.join(dir, ".env"), "CAST_ENVFILE_PROBE=leaked\n");
     const script = path.join(dir, "probe.ts");
     fs.writeFileSync(script, `console.log(process.env.CAST_ENVFILE_PROBE ?? "clean")`);
-    const { prefixArgs } = resolveCastInvocation([process.execPath, path.join(import.meta.dir, "main.ts")], process.execPath);
-    const ran = spawnSync(process.execPath, [...prefixArgs.slice(0, -1), script], { cwd: dir, encoding: "utf-8" });
+    const { cmd, prefixArgs } = resolveCastInvocation([process.execPath, path.join(import.meta.dir, "main.ts")], process.execPath);
+    const ran = spawnSync(cmd, [...prefixArgs.slice(0, -1), script], { cwd: dir, encoding: "utf-8" });
     expect(ran.stdout.trim()).toBe("clean");
     const control = spawnSync(process.execPath, [script], { cwd: dir, encoding: "utf-8" });
     expect(control.stdout.trim()).toBe("leaked");

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
 # Dev wrapper for codecast CLI - runs from source
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0" || echo "$0")")" && pwd)"
-# --no-env-file: never load the .env of the directory cast runs in (ct-102613).
-exec bun --no-env-file run "$SCRIPT_DIR/../src/main.ts" "$@"
+# --no-env-file and --cwd: never load the .env or bunfig.toml of the directory cast runs in (ct-102613, ct-95521).
+CODECAST_CALLER_CWD="$PWD" exec bun --no-env-file --cwd "$SCRIPT_DIR/../src" "$SCRIPT_DIR/../src/main.ts" "$@"

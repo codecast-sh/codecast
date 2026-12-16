@@ -50,6 +50,7 @@
  * in it, and every tab still needs its own attach.
  */
 
+import { entryArgv } from "../../bunIsolation.js";
 import { launchdJobPlistXml, startLaunchdJob } from "../../launchdJob.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -79,7 +80,6 @@ import { fetchBridge, RETIRING_HEADER } from "./retiring.js";
 import {
   consumePairingCode, hasPendingCodes, hmacHex, isProfileKey, issueProfileKey, matchPendingCode, pairingPath, profileSlug, readPairing, recordPairingFailure, xorHex, type ProfileRecord,
 } from "./pairing.js";
-import { noEnvFileArgs } from "../../castInvocation.js";
 
 // ---------------------------------------------------------------------------
 // Config and lifecycle (used by the CLI)
@@ -480,12 +480,12 @@ export const bridgeHostPlistXml = launchdJobPlistXml;
 const respawnDetached: BridgeHostStarter = (state) => {
   const base = path.basename(process.execPath).toLowerCase();
   const viaRuntime = base.includes("bun") || base.includes("node");
-  const args = viaRuntime ? [...noEnvFileArgs(), process.argv[1], "browser", "bridge-host"] : ["browser", "bridge-host"];
+  const [command, ...args] = [...(viaRuntime ? entryArgv(process.execPath, process.argv[1]!) : [process.execPath]), "browser", "bridge-host"];
   fs.mkdirSync(browserHome(), { recursive: true, mode: 0o700 });
-  if (startLaunchdJob({ label: `sh.codecast.bridge-host.${state.port}`, argv: [process.execPath, ...args], plistPath: path.join(browserHome(), "bridge-host.plist"), logPath: bridgeHostLogPath() })) return;
+  if (startLaunchdJob({ label: `sh.codecast.bridge-host.${state.port}`, argv: [command!, ...args], plistPath: path.join(browserHome(), "bridge-host.plist"), logPath: bridgeHostLogPath() })) return;
   const log = fs.openSync(bridgeHostLogPath(), "a", 0o600);
   try {
-    const child = spawn(process.execPath, args, { detached: true, stdio: ["ignore", log, log] });
+    const child = spawn(command!, args, { detached: true, stdio: ["ignore", log, log] });
     child.unref();
   } finally {
     fs.closeSync(log);

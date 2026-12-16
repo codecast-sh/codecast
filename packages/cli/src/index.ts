@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import "./bunIsolation.js";
 import { LOGIN_PATH_FILENAME, recordLoginShellPath, withLoginShellPath } from "./loginShellPath.js";
 import { DEFAULT_WEB_URL, signInUrls } from "./config/readLocalConfig.js";
 import { pickFields } from "./jsonFields.js";
@@ -26,7 +27,8 @@ import { chatSendOrigin, commentSession, sessionIdFromEnv, workOriginStamp } fro
 import { AUTONOMY_LABEL, autonomyOn, autonomySentence, lineStartsOn, switchFromStageWord } from "@codecast/shared/contracts/roleAutonomy";
 import open from "open";
 import * as fs from "fs";
-import { selfExecInfo } from "./selfExec.js";
+import { selfExecArgv, selfExecInfo } from "./selfExec.js";
+import { entryArgv } from "./bunIsolation.js";
 import * as path from "path";
 import * as os from "os";
 import { spawn, spawnSync, execSync } from "./proc.js";
@@ -248,7 +250,6 @@ import { defaultConfigDir } from "./config/configDir.js";
 import { readLocalConversationMap } from "./localConversationMap.js";
 import { clearTaskPulse, clearTaskPulseIfBound, readTaskPulseFor, recordTaskFiled, recordTaskStart, writeTaskPulse } from "./taskPulse.js";
 import type { MachineCapKey } from "./machineCaps.js";
-import { noEnvFileArgs } from "./castInvocation.js";
 
 /**
  * How a daemon started outside launchd and systemd is spawned. It runs from the filesystem root, as a launchd daemon
@@ -1106,10 +1107,10 @@ function startDaemonQuiet(): void {
   const daemonTsPath = path.join(__dirname, "daemon.ts");
   const daemonJsPath = path.join(__dirname, "daemon.js");
 
-  if (fs.existsSync(daemonTsPath)) {
-    child = spawn(process.execPath, [...noEnvFileArgs(), daemonTsPath], daemonSpawnOptions());
-  } else if (fs.existsSync(daemonJsPath)) {
-    child = spawn(process.execPath, [...noEnvFileArgs(), daemonJsPath], daemonSpawnOptions());
+  const daemonEntry = [daemonTsPath, daemonJsPath].find((p) => fs.existsSync(p));
+  if (daemonEntry) {
+    const [command, ...args] = entryArgv(process.execPath, daemonEntry);
+    child = spawn(command!, args, daemonSpawnOptions());
   } else {
     child = spawn(process.execPath, ["_daemon"], daemonSpawnOptions());
   }
@@ -1606,8 +1607,8 @@ function bounceDaemonIfBuildChanged(daemonWasRunning: boolean): boolean {
   try {
     ownsInstallation = ownsDaemonInstallation();
     if (!ownsInstallation) return false;
-    const { executablePath, args } = getExecutableInfo("_build-id");
-    const r = spawnSync(executablePath, args, {
+    const [command, ...args] = selfExecArgv("_build-id");
+    const r = spawnSync(command!, args, {
       encoding: "utf-8",
       timeout: 5000,
       env: { ...process.env, CODECAST_NO_AUTO_UPDATE: "1" },
@@ -1708,12 +1709,10 @@ function startDaemon(opts: { afterStop?: boolean } = {}): void {
   const daemonTsPath = path.join(__dirname, "daemon.ts");
   const daemonJsPath = path.join(__dirname, "daemon.js");
 
-  if (fs.existsSync(daemonTsPath)) {
-    // Dev mode: run daemon.ts with bun
-    child = spawn(process.execPath, [...noEnvFileArgs(), daemonTsPath], daemonSpawnOptions());
-  } else if (fs.existsSync(daemonJsPath)) {
-    // Built JS mode: run daemon.js
-    child = spawn(process.execPath, [...noEnvFileArgs(), daemonJsPath], daemonSpawnOptions());
+  const daemonEntry = [daemonTsPath, daemonJsPath].find((p) => fs.existsSync(p));
+  if (daemonEntry) {
+    const [command, ...args] = entryArgv(process.execPath, daemonEntry);
+    child = spawn(command!, args, daemonSpawnOptions());
   } else {
     // Binary mode: spawn self with _daemon argument
     // Use process.execPath which is the actual executable path in compiled binaries

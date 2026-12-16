@@ -1,3 +1,4 @@
+import { entryArgv } from "../../bunIsolation.js";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -14,7 +15,6 @@ import {
   dropCodecastHooks, filterHookItem, findAllOwnedSections, joinTomlTables, splitTomlTables, stripOwnedSections, tableFirstSegment,
   type HookGroup, type MirrorKind, type TomlTable,
 } from "./transform.js";
-import { noEnvFileArgs } from "../../castInvocation.js";
 
 // ---------------------------------------------------------------------------
 // Stamp + result shapes
@@ -1257,7 +1257,8 @@ export function runHostRefresh(home: string): void {
   const entry = process.argv[1];
   if (entry) {
     const sourceEntry = /\.(?:[cm]?js|ts)$/.test(entry) && !entry.startsWith("/$bunfs/") && !entry.includes("~BUN/");
-    const result = spawnSync(process.execPath, [...(sourceEntry ? [...noEnvFileArgs(), entry] : []), "snippets-refresh"], {
+    const [command, ...args] = [...(sourceEntry ? entryArgv(process.execPath, entry) : [process.execPath]), "snippets-refresh"];
+    const result = spawnSync(command!, args, {
       env: { ...process.env, HOME: home, CODECAST_NO_AUTO_UPDATE: "1" }, stdio: "ignore", timeout: 120_000,
     });
     if (result.error || result.status !== 0) throw new Error(`snippets-refresh failed (${result.status ?? result.error?.message ?? "signal"})`);

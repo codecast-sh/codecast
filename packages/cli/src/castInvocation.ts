@@ -13,6 +13,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { entryArgv } from "./bunIsolation.js";
 
 /**
  * The entry that sits beside THIS module, which is where it actually is:
@@ -54,11 +55,12 @@ export function resolveCastInvocation(argv: readonly string[] = process.argv, ex
     // IS the entry, and a wrong guess now fails loudly at the spawn rather than
     // silently.
     const entry = entryBesideThisModule(ext) ?? path.join(path.dirname(argv1), `main${ext}`);
-    // Bun loads `.env` from the working directory unless told not to, and a self-spawn runs in a checkout whose
-    // `.env` is that product's, not cast's: a stale GITHUB_TOKEN there outranked gh's own login in every deploy
-    // step (dp-5500, dp-5502). The `cast` wrapper and compiled builds already pass this; the source spawn must too.
-    // Only bun takes the flag: node never loads `.env` itself and exits 9 on `--no-env-file` (the npm dist runs on node).
-    return { cmd: argv[0], prefixArgs: [...noEnvFileArgs(argv[0]), entry] };
+    // Bun loads `.env` and `bunfig.toml` from the working directory unless told not to, and a self-spawn runs in a
+    // checkout whose `.env` is that product's, not cast's: a stale GITHUB_TOKEN there outranked gh's own login in
+    // every deploy step (dp-5500, dp-5502), and its bunfig preload ran as the user (ct-95521). entryArgv passes
+    // --no-env-file and --cwd under bun; node never loads either, and exits 9 on `--no-env-file` (the npm dist runs on node).
+    const [cmd, ...prefixArgs] = entryArgv(argv[0]!, entry);
+    return { cmd: cmd!, prefixArgs };
   }
   if (!argv1.includes("/")) return { cmd: execPath, prefixArgs: [] };
   return { cmd: "cast", prefixArgs: [] };
