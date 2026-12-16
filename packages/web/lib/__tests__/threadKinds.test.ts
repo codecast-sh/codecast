@@ -174,13 +174,20 @@ describe("page and decision kinds", () => {
     expect(cards[0].href).toBe("/a/my-page");
   });
 
-  it("makes no card for a decision's thread: decisions live in the Decisions sidebar", () => {
+  it("shows a decision's thread only once it is settled and holds talk; the rest is the Decisions sidebar's", () => {
+    const decision = (id: string, facts: object) => ({ _id: `decision:${id}`, kind: "decision", root_key: `decision:${id}`, decision_id: id, last_activity_at: 9, last_read_at: 0, updated_at: 9, unread: 2, ...facts });
     const rows = [
-      { _id: "decision:d1", kind: "decision", root_key: "decision:d1", decision_id: "d1", last_activity_at: 9, last_read_at: 0, updated_at: 9, unread: 2, for_you: true },
+      decision("open", { decision_open: true, has_talk: true }),
+      decision("records", { decision_open: false, has_talk: false }),
+      decision("stale-cache", {}),
+      decision("talk", { decision_open: false, has_talk: true }),
       { _id: "page:a1", kind: "page", root_key: "a1", last_activity_at: 8, last_read_at: 0, updated_at: 8, unread: 1, for_you: true },
     ] as any[];
     const cards = serverCards(rows, () => undefined, () => undefined);
-    expect(cards.map((c) => c.kind)).toEqual(["page"]);
-    expect(unreadByChip(cards).all).toBe(1);
+    expect(cards.map((c) => c.id)).toEqual(["decision:talk", "page:a1"]);
+    expect(cards[0].chip).toBe("comment");
+    expect(cards[0].href).toBe("/decisions/talk");
+    // Its unread counts on Comments; only what waits on the viewer reaches All.
+    expect(unreadByChip(cards)).toMatchObject({ all: 1, comment: 1, page: 1 });
   });
 });

@@ -49,6 +49,11 @@ export type ThreadInboxRow = {
   /** Decision kind: the session decision the thread hangs on, and its question. */
   decision_id?: string;
   title?: string;
+  /** Decision kind: the decision still waits on an answer. */
+  decision_open?: boolean;
+  /** Decision kind: the thread holds a person's own words, not only pass
+   *  and escalate records. */
+  has_talk?: boolean;
   last_activity_at: number;
   last_read_at: number;
   updated_at: number;

@@ -506,15 +506,25 @@ export function unreadIn(rows: Pick<CommentRow, "created_at" | "author_user_id" 
   return rows.filter((c) => c.created_at > lastReadAt && (c.author_kind === "agent" || String(c.author_user_id ?? "") !== String(userId))).length;
 }
 
+/** Whether the decision still waits, and whether its thread holds a person's
+ *  own words (a pass or escalate entry is a hand-off record, not talk). */
+export function decisionThreadFacts(row: DecisionRow, comments: CommentRow[]) {
+  return {
+    decision_open: row.status === "pending",
+    has_talk: comments.some((c) => c.author_kind !== "agent" && !c.decision_event && !!c.content?.trim()),
+  };
+}
+
 /** The viewer's thread_reads row as a Threads entry (convex threads.ts ThreadInboxEntry). */
-export function decisionInboxEntry(read: Doc<"thread_reads">, unread: number, title: string) {
+export function decisionInboxEntry(read: Doc<"thread_reads">, unread: number, row: DecisionRow, comments: CommentRow[]) {
   return {
     _id: `decision:${read.root_key}`,
     kind: "decision" as const,
     root_key: read.root_key,
     team_id: read.team_id,
     decision_id: read.decision_id,
-    title,
+    title: row.question,
+    ...decisionThreadFacts(row, comments),
     last_activity_at: read.last_activity_at,
     last_read_at: read.last_read_at,
     updated_at: read.updated_at,
@@ -547,7 +557,7 @@ export const thread = query({
         ? { conversation_id: owner.conversation._id, short_id: owner.conversation.short_id, name: await ownerName(ctx, owner.conversation), via: owner.via }
         : null,
       comments: await decisionCommentViews(ctx, rows),
-      read: read ? decisionInboxEntry(read, unreadIn(rows, userId, read.last_read_at), row.question) : null,
+      read: read ? decisionInboxEntry(read, unreadIn(rows, userId, read.last_read_at), row, rows) : null,
     };
   },
 });
@@ -573,8 +583,9 @@ export const myThreads = query({
     for (const read of reads.slice(0, MY_THREADS)) {
       const row: DecisionRow | null = read.decision_id ? await ctx.db.get(read.decision_id) : null;
       if (!row || !(await userMayRead(ctx, userId, row))) continue;
-      const unread = read.last_activity_at > read.last_read_at ? unreadIn(await decisionThreadRows(ctx, row._id), userId, read.last_read_at) : 0;
-      out.push(decisionInboxEntry(read, unread, row.question));
+      const comments = await decisionThreadRows(ctx, row._id);
+      const unread = read.last_activity_at > read.last_read_at ? unreadIn(comments, userId, read.last_read_at) : 0;
+      out.push(decisionInboxEntry(read, unread, row, comments));
     }
     return out;
   },
@@ -646,5 +657,9 @@ export const decisionThreadKind = {
   },
   async title(ctx: Ctx, read: ThreadReadRow, cache: object) {
     return (await threadOf(ctx, read, cache)).row?.question;
+  },
+  async facts(ctx: Ctx, read: ThreadReadRow, cache: object) {
+    const { row, comments } = await threadOf(ctx, read, cache);
+    return row ? decisionThreadFacts(row, comments) : {};
   },
 };
