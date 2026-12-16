@@ -179,6 +179,10 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
   const mainRef = opts.unsandboxed ? (git(source, ["rev-parse", "--verify", "-q", `refs/remotes/origin/${branch}`]).out ? `refs/remotes/origin/${branch}` : `refs/heads/${branch}`) : `refs/heads/${branch}`;
   const base = event === "pull_request" ? (opts.base ?? git(source, ["rev-parse", mainRef]).out) : undefined;
   const config = opts.config ? configFile(opts.config) : configAt(source, event === "pull_request" ? base! : sha);
+  // A landing run ran under its base's ci.toml, not its sha's: main may take its verdict only when the two are one file
+  // (ciLeases.ts adoptLanding). A ci.toml given by hand is neither.
+  const ciToml = (ref: string) => git(source, ["rev-parse", "--verify", "-q", `${ref}:.codecast/ci.toml`]).out;
+  const sameConfig = event === "pull_request" ? !opts.config && ciToml(base!) === ciToml(sha) : undefined;
   const repository = opts.repository ?? config.repository ?? deps.repositoryOf(repoDir);
   if (!repository) throw new Error("No repository: set repository in .codecast/ci.toml or run from a checkout with an origin remote.");
   setSetupTimeout(config);
@@ -237,6 +241,7 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
   const base_: Omit<RunInput, "executor" | "masker" | "secrets"> = {
     repository, sha, event, ...(opts.workflow ? { workflow: opts.workflow } : {}), ...(opts.inputs ? { inputs: opts.inputs } : {}), ...(opts.before ? { before: opts.before } : {}), ...(base ? { base } : {}), ...(opts.landing ? { headRef: opts.landing } : {}),
     source, out, id, host, lane, config, cache: cacheSpec(config, !!opts.unsandboxed), ...(only ? { only } : {}),
+    ...(sameConfig !== undefined ? { sameConfig } : {}),
   };
 
   let lastBeat = 0;

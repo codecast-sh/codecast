@@ -79,4 +79,14 @@ describe("decidingRow: the release gate reads a commit as the server sends deplo
     expect(verdictProblem({ ...ghCi("success"), sha: A, fallback: true, path: ".github/workflows/cut-cli-release.yml" }, A, never)).toContain("not codecast's runner");
     expect(at([{ ...ghCi("success"), path: ".github/workflows/cut-cli-release.yml" }], 1_000 + 11 * 60_000)).toBeNull();
   });
+
+  test("a passed landing run main took as its own (adoptLanding) is the runner's verdict, at once; no other landing run is", () => {
+    const landing = (conclusion: string, main_verdict_at?: number): VerdictRow => ({ ...runner(conclusion), run_kind: "landing", ...(main_verdict_at ? { main_verdict_at } : {}) });
+    const v = at([ghCi("failure"), landing("success", 3_000)], 1_000 + 60_000);
+    expect(v).toMatchObject({ kind: "runner", run_kind: "landing", conclusion: "success" });
+    expect(verdictProblem(v, A, never)).toBeNull();
+    // Not taken by main, or not a pass: no verdict of the runner's, so the 10-minute fallback still applies.
+    expect(at([ghCi("success"), landing("success")], 1_000 + 60_000)).toBeNull();
+    expect(at([ghCi("success"), landing("failure", 3_000)], 1_000 + 11 * 60_000)).toMatchObject({ kind: "workflow", fallback: true });
+  });
 });

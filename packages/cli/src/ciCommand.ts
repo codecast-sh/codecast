@@ -47,7 +47,8 @@ export async function recordVerdict(deps: PublishDeps, file: string, log: (line:
   }
   return apiPost(deps, "/cli/ci/record", {
     repository: v.repository, sha: v.sha, name: v.name, run_kind: v.kind, host: v.host, run_id: v.run_id,
-    started_at: v.started_at, status: v.status, ...(v.conclusion ? { conclusion: v.conclusion } : {}), jobs,
+    started_at: v.started_at, status: v.status, ...(v.conclusion ? { conclusion: v.conclusion } : {}),
+    ...(v.same_config !== undefined ? { same_config: v.same_config } : {}), jobs,
   }, { exitOnError: false, retries: 2 });
 }
 
@@ -62,7 +63,7 @@ export function showLines(r: any): string[] {
     out.push("", `${q.run_kind === "landing" ? `landing run of ${q.landing}` : "main run"} on ${q.lane}: ${q.status}${q.conclusion ? ` (${q.conclusion})` : ""}${q.host ? ` on ${q.host}` : ""}, attempt ${q.attempts}`);
   }
   for (const run of r.runs.filter((x: any) => x.kind === "runner")) {
-    out.push("", `${run.name} (${run.run_kind ?? "main"} run on ${run.host ?? "?"}, run ${run.run_id ?? "?"}): ${run.status === "completed" ? run.conclusion : run.status}`);
+    out.push("", `${run.name} (${run.run_kind ?? "main"} run${run.main_verdict_at ? " main took as its own" : ""} on ${run.host ?? "?"}, run ${run.run_id ?? "?"}): ${run.status === "completed" ? run.conclusion : run.status}`);
     for (const j of run.jobs) {
       out.push(`  ${MARK[j.conclusion] ?? j.conclusion.padEnd(4)} ${j.name}${j.counts ? "" : " (does not count)"}  ${j.seconds}s${j.has_log ? "" : "  no log"}${j.note ? `  ${j.note}` : ""}`);
       for (const f of j.failing) out.push(`       ${f.file ?? "?"}${f.line ? `:${f.line}` : ""}  ${f.test ?? ""}${f.assertion ? `: ${f.assertion}` : ""}`);

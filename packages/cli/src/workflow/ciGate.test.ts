@@ -52,6 +52,10 @@ describe("the Deploy station's gate on a runner-decided target", () => {
   test("reads only that runner's main runs, the newest speaking; an infra end or an unread answer is no verdict yet", async () => {
     expect(runnerVerdict([githubCi], "codecast-ci", 900 + 60_000)).toEqual({ state: "none", red: [] });
     expect(runnerVerdict([runner("success", { run_kind: "landing" })], "codecast-ci")).toEqual({ state: "none", red: [] });
+    // A passed landing run main took as its own (ciLeases adoptLanding) is main's verdict; a red or infra one never is.
+    expect(runnerVerdict([runner("success", { run_kind: "landing", main_verdict_at: 2_000 })], "codecast-ci")).toEqual({ state: "passed", red: [] });
+    expect(runnerVerdict([runner("failure", { run_kind: "landing", main_verdict_at: 2_000 })], "codecast-ci")).toEqual({ state: "none", red: [] });
+    expect(runnerVerdict([runner("infra", { run_kind: "landing", main_verdict_at: 2_000 })], "codecast-ci")).toEqual({ state: "none", red: [] });
     expect(runnerVerdict([runner("success", { name: "union-ci" })], "codecast-ci")).toEqual({ state: "none", red: [] });
     expect(runnerVerdict([runner(null)], "codecast-ci")).toEqual({ state: "running", red: [] });
     expect(runnerVerdict([runner("infra")], "codecast-ci")).toEqual({ state: "none", red: [] });
