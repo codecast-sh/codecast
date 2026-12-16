@@ -1,4 +1,5 @@
 import { HandoffLinkChip, HandoffSessionLink, SessionHandoffCard, SessionHandoffNotice } from "./conversation/SessionHandoff";
+import { WrongSectionItemFor } from "./menus/WrongSectionItem";
 import { ChangesProvider } from "./changes/ChangesContext";
 import { WebBranchFeed } from "./changes/WebBranchFeed";
 import { RunThroughFlow } from "./line/widgets/RunThroughFlow";
@@ -4872,6 +4873,7 @@ const ConversationViewInner = (
                         Copy ID (<span className="modern:font-mono">{conversation.short_id}</span>)
                       </DropdownMenuItem>
                     )}
+                    {!guest && isOwner && conversation?._id && <WrongSectionItemFor conversationId={String(conversation._id)} />}
                     {/* The tmux pill's copy button is the first thing the
                         header squeeze sheds (cq-sq1), so the menu repeats it. */}
                     {!guest && managedSession?.tmux_session && (
