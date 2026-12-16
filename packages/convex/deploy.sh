@@ -57,30 +57,15 @@ if ! git merge-base --is-ancestor "$BASE_REMOTE/main" HEAD; then
     exit 1
 fi
 
-# An .env.local naming a CONVEX_DEPLOYMENT (the repo root's `anonymous` dev
-# pointer, or a stale cloud project in this directory's) hijacks the CLI away
-# from self-hosted prod: "You don't have access to the selected project"
-# (2026-11-12). Move each aside for the deploy and always restore it.
-HELD=()
-for f in "$ROOT/.env.local" "$PWD/.env.local"; do
-    if [ -f "$f" ] && grep -q '^CONVEX_DEPLOYMENT=' "$f"; then
-        mv "$f" "$f.deployhold"
-        HELD+=("$f")
-    fi
-done
-restore_env() {
-    for f in ${HELD[@]+"${HELD[@]}"}; do [ -f "$f.deployhold" ] && mv "$f.deployhold" "$f"; done
-    HELD=()
-}
+# Reaching self-hosted prod: the env files that would hijack the CLI are held
+# aside for the deploy and always restored, and the admin key comes from the
+# vault when the shell does not carry it (the macOS Interactive re-exec above
+# keeps no credentials, and this session's id survives it, so the vault's Ask
+# first gate still applies). scripts/convex-prod-env.sh, shared with run.sh.
+. "$ROOT/scripts/convex-prod-env.sh"
+hold_convex_env deployhold "$ROOT/.env.local" "$PWD/.env.local"
 OWN_CHANGES=""
-trap 'restore_env; release_lock; [ -n "$OWN_CHANGES" ] && rm -f "$OWN_CHANGES"' EXIT
-
-# Prod is self-hosted. The admin key comes from the vault when the shell does
-# not carry it: the macOS Interactive re-exec above keeps no credentials, and
-# this session's id survives it, so the vault's Ask first gate still applies.
-export CONVEX_SELF_HOSTED_URL="${CONVEX_SELF_HOSTED_URL:-https://convex.codecast.sh}"
-WITH_KEY=()
-[ -z "${CONVEX_SELF_HOSTED_ADMIN_KEY:-}" ] && WITH_KEY=(cast vault run convex-admin-key --)
+trap 'restore_convex_env; release_lock; [ -n "$OWN_CHANGES" ] && rm -f "$OWN_CHANGES"' EXIT
 
 # Read before the push, since the push ships what is on disk at that moment:
 # uncommitted edits to what the backend bundles (its functions, shared code,
@@ -101,15 +86,15 @@ else
     CHANGES="$(mktemp "${TMPDIR:-/tmp}/convex-push-changes.XXXXXX" 2>/dev/null)" || CHANGES=""
     OWN_CHANGES="$CHANGES"
 fi
-if [ -z "$CHANGES" ] || ! ${WITH_KEY[@]+"${WITH_KEY[@]}"} bun scripts/prod-diff.ts --out "$CHANGES"; then
+if [ -z "$CHANGES" ] || ! ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} bun scripts/prod-diff.ts --out "$CHANGES"; then
     echo "warning: could not read what this push changes on prod; pushing without that check" >&2
     # The ship still records where the push came from; with no lists in it, nobody reads it as "dropped nothing".
     if [ -n "${CAST_PUSH_CHANGES_FILE:-}" ]; then echo '{}' > "$CAST_PUSH_CHANGES_FILE"; elif [ -n "$CHANGES" ]; then rm -f "$CHANGES"; fi
     CHANGES=""
 fi
 
-${WITH_KEY[@]+"${WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex deploy -y "$@"
-restore_env
+${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex deploy -y "$@"
+restore_convex_env
 
 # Tell the Changes page the backend now runs this commit (deploy marker,
 # docs/proposals/changes-page.md 7.3). A mark that cannot be recorded (cast
