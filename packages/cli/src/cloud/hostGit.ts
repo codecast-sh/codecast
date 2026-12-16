@@ -311,7 +311,10 @@ identity=kept
 HOST_GIT="$HOME/.codecast/git/host.gitconfig"
 touch "$HOST_GIT" && chmod 600 "$HOST_GIT"
 git config --file "$GC" --get-all include.path | grep -Fxq "$HOST_GIT" || git config --file "$GC" --add include.path "$HOST_GIT"
-have_email=$(git config --file "$GC" --get user.email 2>/dev/null)
+# Either global file counts (~/.gitconfig, else git's XDG one; read by name,
+# since some gits skip the XDG file under --global once ~/.gitconfig exists);
+# an identity is still written to ~/.gitconfig.
+have_email=$(git config --file "$GC" --get user.email 2>/dev/null || git config --file "\${XDG_CONFIG_HOME:-$HOME/.config}/git/config" --get user.email 2>/dev/null)
 if [ "$KEEP_ID" = 1 ] && [ -n "$have_email" ] && [ "$have_email" != ${shq(PLACEHOLDER_EMAIL)} ]; then
   :
 elif [ -n "$ID_NAME" ] && [ -n "$ID_EMAIL" ]; then

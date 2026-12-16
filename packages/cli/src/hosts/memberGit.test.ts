@@ -99,6 +99,15 @@ describe("applyMemberGit", () => {
     expect(git(own, own, "config", "--global", "--get", "user.name")).toBe("Ada at Work");
     expect(git(own, own, "config", "--global", "--get", "user.email")).toBe("ada@work.example");
 
+    // Set in git's XDG global file instead, which ~/.gitconfig would override.
+    const xdg = tempHome();
+    fs.mkdirSync(path.join(xdg, ".config", "git"), { recursive: true });
+    fs.writeFileSync(path.join(xdg, ".config", "git", "config"), "[user]\n\tname = Ada at Work\n\temail = ada@work.example\n");
+    await applyMemberGit(deps(xdg));
+    // Nothing in ~/.gitconfig shadows it, so git still commits as the member.
+    expect(git(xdg, xdg, "config", "--file", path.join(xdg, ".gitconfig"), "--get", "user.email")).toBe("");
+    expect(git(xdg, xdg, "config", "--file", path.join(xdg, ".config", "git", "config"), "--get", "user.email")).toBe("ada@work.example");
+
     const placeholder = tempHome();
     git(placeholder, placeholder, "config", "--global", "user.name", "codecast");
     git(placeholder, placeholder, "config", "--global", "user.email", "codecast@local");
