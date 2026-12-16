@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { parseProcessTable } from "./processTable.js";
-import { refusedTmuxServerIsLive, sessionServerPlan, startTmuxGuarded, startTmuxGuardedSync, startsTmuxServer, TmuxServerBusyError, tmuxNoStartFailure } from "./tmux.js";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { tmuxSocketDir } from "./tmuxRoute.js";
+import { ownServerEnding, refusedTmuxServerIsLive, sessionServerPlan, startTmuxGuarded, startTmuxGuardedSync, startsTmuxServer, TmuxServerBusyError, tmuxNoStartFailure } from "./tmux.js";
 
 const REFUSED = "error connecting to /private/tmp/tmux-501/default (Connection refused)\n";
 const ABSENT = "error connecting to /private/tmp/tmux-501/default (No such file or directory)\n";
@@ -83,5 +87,65 @@ describe("a session's own server starts on the PATH every other tmux call uses",
     expect(plan.argv[0].startsWith("/")).toBe(true);
     expect(plan.env.PATH!.split(":")).toContain("/opt/homebrew/bin");
     expect(plan.env.PATH!.startsWith("/usr/bin:/bin:/usr/sbin:/sbin")).toBe(true);
+  });
+});
+
+describe("a kill that ends a session's own server", () => {
+  const setup = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "own-server-end-"));
+    const env = { TMUX_TMPDIR: dir };
+    const socket = path.join(tmuxSocketDir(env), "cast-ct-claude-abc123");
+    fs.mkdirSync(path.dirname(socket), { recursive: true });
+    fs.writeFileSync(socket, "");
+    // The killed server bound its socket when it started, well before the kill.
+    const started = new Date(Date.now() - 60_000);
+    fs.utimesSync(socket, started, started);
+    return { env, socket, argv: ["-L", "cast-ct-claude-abc123", "kill-session", "-t", "ct-claude-abc123"] };
+  };
+
+  test("waits for the server to exit, then removes the socket it left", () => {
+    const { env, socket, argv } = setup();
+    let alive = true;
+    const ending = ownServerEnding(argv, env, () => "4242 1\n", { alive: () => alive });
+    expect(ending).not.toBeNull();
+    expect(ending!.pending()).toBe(true);
+    alive = false;
+    expect(ending!.pending()).toBe(false);
+    ending!.settle();
+    expect(fs.existsSync(socket)).toBe(false);
+  });
+
+  // A start of the same name in the gap binds a new socket; removing it would
+  // strand the new server's agent.
+  test("leaves a socket another server bound after the kill", () => {
+    const { env, socket, argv } = setup();
+    let alive = true;
+    const ending = ownServerEnding(argv, env, () => "4242 1", { alive: () => alive })!;
+    fs.rmSync(socket);
+    fs.writeFileSync(socket, "new server");
+    alive = false;
+    ending.settle();
+    expect(fs.readFileSync(socket, "utf-8")).toBe("new server");
+  });
+
+  test("stops waiting at its limit and keeps the socket of a server still running", () => {
+    const { env, socket, argv } = setup();
+    let t = 0;
+    const ending = ownServerEnding(argv, env, () => "4242 1", { alive: () => true, now: () => t })!;
+    expect(ending.pending()).toBe(true);
+    t = 3_001;
+    expect(ending.pending()).toBe(false);
+    ending.settle();
+    expect(fs.existsSync(socket)).toBe(true);
+  });
+
+  test("runs the kill as before when other sessions stay, the pid cannot be read, or the call ends nothing", () => {
+    const { env, argv } = setup();
+    expect(ownServerEnding(argv, env, () => "4242 2")).toBeNull();
+    expect(ownServerEnding(argv, env, () => "")).toBeNull();
+    expect(ownServerEnding(argv, env, () => { throw new Error("can't find session"); })).toBeNull();
+    expect(ownServerEnding(["-L", "cast-ct-claude-abc123", "kill-server"], env, () => "4242 2")).not.toBeNull();
+    expect(ownServerEnding(["kill-session", "-t", "ct-claude-abc123"], env, () => "4242 1")).toBeNull();
+    expect(ownServerEnding(["-L", "cast-ct-claude-abc123", "send-keys", "-t", "x"], env, () => "4242 1")).toBeNull();
   });
 });
