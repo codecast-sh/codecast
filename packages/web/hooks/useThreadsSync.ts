@@ -20,7 +20,6 @@ import {
   useInboxStore,
   useTrackedStore,
   type ChatMessageRow,
-  type ChatRailChannel,
   type ThreadInboxRow,
 } from "../store/inboxStore";
 import { makeCollectionSig } from "../store/wakeSig";
@@ -34,7 +33,8 @@ import { useTeamFeature } from "../lib/teamFeatures";
 import { GLOBAL_THREAD_KEY, fileThreadKey, parseCommentThreadRootKey, webThreadKeyFromAnchor, type Comment } from "../lib/commentThread";
 import { useChatMembers, useChatRail, useMessageViews } from "./useChatSync";
 import { messagesSig, reactionsSig } from "../store/chatWakeSigs";
-import type { ChatMessageView } from "../components/chat/chatTypes";
+import type { ChatChannelView, ChatMessageView } from "../components/chat/chatTypes";
+import { dmOtherIds } from "@codecast/shared/chat";
 
 const api = _api as any;
 
@@ -45,8 +45,21 @@ export const threadInboxSig = makeCollectionSig<ThreadInboxRow>(
   (e) =>
     `${e._id}|${e.kind}|${e.root_key}|${e.team_id ?? ""}|${e.channel_id ?? ""}` +
     `|${e.last_activity_at}|${e.last_read_at}|${e.unread}|${e.unread_capped ? 1 : 0}` +
-    `|${e.last_reply?._id ?? ""}|${e.last_reply?.preview ?? ""}`,
+    `|${e.last_reply?._id ?? ""}|${e.last_reply?.preview ?? ""}|${e.room?.name ?? ""}|${e.room?.kind ?? ""}`,
 );
+
+/** A chat entry's room as the cards read it: the rail's live view when the
+ *  room's team is on screen, else the room the server named on the entry. */
+function roomOf(entry: ThreadInboxRow, railById: Map<string, ChatChannelView>, viewerId: string | undefined): ChatChannelView | undefined {
+  const id = String(entry.channel_id ?? "");
+  const live = railById.get(id);
+  if (live || !entry.room) return live;
+  const { name, kind, team_id, dm_key } = entry.room;
+  return {
+    id, name, kind, teamId: team_id, isPrivate: kind === "private",
+    dmMemberIds: kind === "dm" && dm_key && viewerId ? dmOtherIds(dm_key, viewerId) : undefined,
+  };
+}
 
 /** The page feed's args: no workspace, since the list holds every one.
  *  Comment threads read from their review_comments twins when the person
@@ -221,7 +234,8 @@ export function useThreadsCards(): ThreadCardModel[] {
     const st = useInboxStore.getState();
     const tasks = st.tasks as Record<string, { short_id?: string }>;
     const pages = st.pageThreads as Record<string, { slug?: string }>;
-    const server = serverCards(rows, (id) => railById.get(id)?.kind, (id) => tasks[id]?.short_id, (id) => pages[id]?.slug, viewerId);
+    const roomKind = new Map(rows.filter((r) => r.kind === "chat").map((r) => [String(r.channel_id ?? ""), roomOf(r, railById, viewerId)?.kind]));
+    const server = serverCards(rows, (id) => roomKind.get(id), (id) => tasks[id]?.short_id, (id) => pages[id]?.slug, viewerId);
     return [...server, ...dmCards(chatOn ? rail : [])];
     // taskShortSig / pageSlugSig are the wakes for the id lookups.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -298,8 +312,8 @@ export type ThreadInboxCard = {
   entry: ThreadInboxRow;
   /** The root, ready to render — null while the cache is genuinely cold. */
   root: ChatMessageView | null;
-  /** The rail's view of the thread's room: display name, DM roster, team. */
-  channel: ChatRailChannel | undefined;
+  /** The thread's room: display name, DM roster, team (roomOf). */
+  channel: ChatChannelView | undefined;
 };
 
 /** The chat thread cards: entry + rendered root + room, assembled here so the
@@ -332,7 +346,7 @@ export function useThreadInboxCards(): ThreadInboxCard[] {
     return chatEntries.map((entry) => ({
       entry,
       root: viewById.get(entry.root_key) ?? null,
-      channel: railById.get(String(entry.channel_id ?? "")),
+      channel: roomOf(entry, railById, viewerId),
     }));
-  }, [chatEntries, views, rail]);
+  }, [chatEntries, views, rail, viewerId]);
 }

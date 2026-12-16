@@ -96,6 +96,14 @@ const chatKind: ThreadKindResolver = {
     const channel = await memo(cache.channels, String(channelId), () => readChannel(ctx, userId, channelId));
     return !!channel && !channel.archived_at;
   },
+  async facts(ctx, row, cache) {
+    // The room, named on the entry: Threads lists every workspace, and the
+    // client holds only the rail of the team on screen. Access loaded it.
+    const root = await chatRoot(ctx, row, cache);
+    const channel = cache.channels.get(String(row.channel_id ?? root?.channel_id));
+    if (!channel) return {};
+    return { room: { name: channel.name, kind: channel.kind, team_id: String(channel.team_id), dm_key: channel.dm_key } };
+  },
   async unread(ctx, userId, row) {
     return await threadUnreadFor(ctx, userId, chatRootId(row), row.last_read_at);
   },
