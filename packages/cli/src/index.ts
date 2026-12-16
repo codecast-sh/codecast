@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { LOGIN_PATH_FILENAME, recordLoginShellPath } from "./loginShellPath.js";
+import { LOGIN_PATH_FILENAME, recordLoginShellPath, withLoginShellPath } from "./loginShellPath.js";
 import { DEFAULT_WEB_URL, signInUrls } from "./config/readLocalConfig.js";
 import { pickFields } from "./jsonFields.js";
 import { registerSessionParkingCommands } from "./sessionParkingCommand.js";
@@ -253,10 +253,11 @@ import { noEnvFileArgs } from "./castInvocation.js";
 /**
  * How a daemon started outside launchd and systemd is spawned. It runs from the filesystem root, as a launchd daemon
  * does, never the caller's folder: the daemon respawns itself after an update or a crash with its own argv (which
- * drops bun's --no-env-file) in the folder it inherited, and bun loads that folder's .env (dp-5502).
+ * drops bun's --no-env-file) in the folder it inherited, and bun loads that folder's .env (dp-5502). It looks tools up
+ * in the login shell's order, as the launchd daemon does, never that of the agent shell that started it.
  */
 function daemonSpawnOptions() {
-  return { detached: true, stdio: "ignore" as const, env: scrubAgentEnv({ ...process.env }), cwd: path.parse(process.execPath).root };
+  return { detached: true, stdio: "ignore" as const, env: withLoginShellPath(scrubAgentEnv({ ...process.env }), CONFIG_DIR), cwd: path.parse(process.execPath).root };
 }
 
 const program = new Command();
