@@ -9,7 +9,7 @@
 // Wire formats come from their own builders where one exists, so the gallery
 // follows them when they change. Pure and free of the `@/` alias: the phone's
 // bundle and tests import it.
-
+import { formatTextReply } from "@codecast/shared/contracts/textArrival";
 import { buildThreadHandoff } from "@codecast/convex/convex/chatWakePrompts";
 import { RUN_OPTION, runResultText } from "@codecast/shared/contracts/commandRun";
 import { formatGoalMessage } from "@codecast/shared/contracts/sessionGoal";
@@ -701,6 +701,8 @@ export function renderGalleryMessages(now: number): Row[] {
   sh('cast say "The phone draws every table layout the web does now."', "shown to the person");
   sh("cast say - <<'EOF'\nWhere the funnel stands:\n\n| Stage | Now |\n|---|---|\n| Introductions | 24 a week |\nEOF", "shown to the person");
   sh('cast chat reply j17zg9kjy1sk58qwqgnzcecme58cdmsp "Deploy is green."', "replied");
+  sh('cast text me "Which customer reported the export bug? I need a name to find their workspace."', "texted your person; their reply comes back to this session");
+  user(formatTextReply({ fromName: "Ashot", toSelf: true, asked: "Which customer reported the export bug? I need a name to find their workspace.", body: "Priya at Northwind, she emailed Tuesday" }));
   sh("cast publish report.html", "https://codecast.sh/a/k3j9x2m4q8");
   sh("cast diff jx7bm3n", "2 files changed");
   sh("cast flow show change", "Change  line · shipped");

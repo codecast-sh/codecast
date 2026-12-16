@@ -492,14 +492,20 @@ describe("the huddle digest", () => {
   });
   const ctx = (rows: any[], segments: any[] = [], recordings: any[] = []) => {
     const scheduled: { name: string; args: any }[] = [];
+    // The full notes run after every written summary (generateNotes); these
+    // tests are about the digest, so the notes runs are kept apart.
+    const notes: any[] = [];
     return {
       db: makeFakeDb({ transcripts: rows, transcript_segments: segments, users: [], push_outbox: [], call_recordings: recordings }),
       scheduler: {
         async runAfter(_d: number, reference: unknown, args: any) {
-          scheduled.push({ name: getFunctionName(reference as any), args });
+          const name = getFunctionName(reference as any);
+          if (name === "transcripts:generateNotes") notes.push(args);
+          else scheduled.push({ name, args });
         },
       },
       _scheduled: scheduled,
+      _notes: notes,
     };
   };
   const call = (fn: any, c: any, args: any) => (fn as any)._handler(c, args);
@@ -523,6 +529,22 @@ describe("the huddle digest", () => {
     expect(args.content).toContain("**Auth rollout** · 12 min huddle with Alice and Bob");
     expect(args.content).toContain("agreed to ship the fix behind a flag");
     expect(args.content).toContain("- Bob: ship the fix behind a flag");
+  });
+
+  test("a written summary schedules the full notes once and marks them pending", async () => {
+    const c = ctx([huddle()]);
+    await call(setSummary, c, verdict);
+    await call(setSummary, c, verdict);
+    expect(c._notes).toEqual([{ transcript_id: "t1" }]);
+    expect((await c.db.get("t1")).notes_status).toBe("pending");
+  });
+
+  test("a failed or skipped summary owes no notes", async () => {
+    for (const summary_status of ["failed", "skipped"] as const) {
+      const c = ctx([huddle()]);
+      await call(setSummary, c, { transcript_id: "t1", summary_status });
+      expect(c._notes).toHaveLength(0);
+    }
   });
 
   test("a people room posts too — the DM is resolved from the member set later", async () => {
@@ -1186,7 +1208,7 @@ describe("the rolling recap", () => {
     await call(setSummary, c, { transcript_id: "t1", summary_status: "done", title: "Rollout", summary: "final", action_items: [] });
     const row = await c.db.get("t1");
     expect(row).toMatchObject({ summary_status: "done", title: "Rollout", summary: "final" });
-    expect(c._scheduled.map((s: any) => s.name)).toEqual(["chat:postCallDigest"]);
+    expect(c._scheduled.map((s: any) => s.name)).toEqual(["transcripts:generateNotes", "chat:postCallDigest"]);
     // And a rolling straggler after that changes nothing either.
     await call(setSummary, c, { transcript_id: "t1", summary_status: "done", rolling: true, summary: "stale partial" });
     expect((await c.db.get("t1")).summary).toBe("final");
