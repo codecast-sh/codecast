@@ -19,11 +19,15 @@ import { deepenConversation, fetchMessagesAround, fetchOlderMessages, fetchOlder
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_PENDING: Message[] = [];
 
-// The live tail's size: past TAIL_MAX_ROWS rows after its anchor, the anchor
-// moves up so the tail keeps only the newest TAIL_KEEP_ROWS (see the re-anchor
-// effect in useConversationMessages).
+// The live tail's size (see the re-anchor effect in useConversationMessages):
+// the anchor moves up once that drops at least TAIL_MAX_ROWS - TAIL_KEEP_ROWS
+// rows, and it always keeps the newest TAIL_KEEP_ROWS and every row within
+// TAIL_EDIT_MARGIN_MS of the newest. The server patches rows that recent in
+// place without bumping transcript_revision (OLD_ROW_EDIT_MARGIN_MS in
+// convex/messages.ts), so only the tail can bring those edits to the page.
 const TAIL_MAX_ROWS = 40;
 const TAIL_KEEP_ROWS = 20;
+const TAIL_EDIT_MARGIN_MS = 120_000;
 
 // The tail anchor for a fresh visit: one ms below the newest cached row, so
 // the still-streaming newest row is inside the subscribed range from the first
@@ -600,20 +604,26 @@ export function useConversationMessages(
   // anchor again, decoded in the WebSocket handler and merged in the store
   // (ct-112382: 300 full rows per message froze the page for seconds). Once
   // the tail holds TAIL_MAX_ROWS, move the anchor up to keep only the newest
-  // TAIL_KEEP_ROWS: the row still streaming and the few before it a turn may
-  // still patch in place. The arg change swaps the subscription; the store
-  // already holds everything at or before the new anchor.
+  // TAIL_KEEP_ROWS and every row the server may still patch in place without
+  // telling the watermark (TAIL_EDIT_MARGIN_MS). The arg change swaps the
+  // subscription; the store already holds everything at or before the new
+  // anchor.
   // eslint-disable-next-line no-restricted-syntax -- subscription-window management
   useEffect(() => {
     if (!useNormalMode || tailState.id !== conversationId || tailState.anchor === null) return;
     const local = storeMessages;
-    if (local.length === 0) return;
+    if (local.length <= TAIL_KEEP_ROWS) return;
     const anchor = tailState.anchor;
-    let inTail = 0;
-    for (let i = local.length - 1; i >= 0 && local[i].timestamp > anchor; i--) inTail++;
-    if (inTail > TAIL_MAX_ROWS) {
-      setTailState({ id: conversationId, anchor: local[local.length - TAIL_KEEP_ROWS].timestamp - 1 });
+    const next = Math.min(
+      local[local.length - TAIL_KEEP_ROWS].timestamp - 1,
+      local[local.length - 1].timestamp - TAIL_EDIT_MARGIN_MS - 1,
+    );
+    if (next <= anchor) return;
+    let dropped = 0;
+    for (let i = local.length - 1; i >= 0 && local[i].timestamp > anchor; i--) {
+      if (local[i].timestamp <= next) dropped++;
     }
+    if (dropped >= TAIL_MAX_ROWS - TAIL_KEEP_ROWS) setTailState({ id: conversationId, anchor: next });
   }, [useNormalMode, tailState, conversationId, storeMessages]);
 
   // =============================================
