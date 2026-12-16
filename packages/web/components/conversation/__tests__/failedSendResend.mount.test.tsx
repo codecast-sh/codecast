@@ -53,7 +53,33 @@ const { CastCommandBlock } = await import("../blocks/castBlocks");
 const TARGET = "targetconv".padEnd(32, "0");
 const BODY = "Sidebar classification audit is yours now";
 
-test("Resend puts the failed message into the target session and the card says it was resent", () => {
+const FIXTURES = { jx79znx: { type: "session" as const, entity: { _id: TARGET, short_id: "jx79znx", title: "Sidebar audit" } } };
+
+function FailedSend() {
+  return (
+    <CastCommandBlock
+      tool={{ id: "t1", name: "Bash", input: JSON.stringify({ command: `cast send jx79znx "${BODY}"` }) }}
+      result={{ tool_use_id: "t1", content: "Exit code 1\nError: session jx79znx not found", is_error: true }}
+    />
+  );
+}
+
+function mount(copies: number) {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  act(() => root.render(
+    <MemoryRouter>
+      <EntityFixtureContext.Provider value={FIXTURES}>
+        {Array.from({ length: copies }, (_, i) => <FailedSend key={i} />)}
+      </EntityFixtureContext.Provider>
+    </MemoryRouter>,
+  ));
+  const buttons = () => Array.from(host.querySelectorAll("[data-cc-resend]")) as HTMLButtonElement[];
+  return { buttons, done: () => { act(() => root.unmount()); host.remove(); } };
+}
+
+test("Resend puts the failed message into the target session once, and every copy of the card says it was resent", () => {
   // The two store writes a send makes: the bubble in the target, then the dispatch.
   const bubbles: unknown[][] = [];
   const sent: unknown[][] = [];
@@ -61,29 +87,26 @@ test("Resend puts the failed message into the target session and the card says i
     addOptimisticMessage: (...args: unknown[]) => { bubbles.push(args); return "client-1"; },
     sendMessage: (...args: unknown[]) => { sent.push(args); },
   } as any);
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  const fixtures = { jx79znx: { type: "session" as const, entity: { _id: TARGET, short_id: "jx79znx", title: "Sidebar audit" } } };
-  act(() => root.render(
-    <MemoryRouter>
-      <EntityFixtureContext.Provider value={fixtures}>
-        <CastCommandBlock
-          tool={{ id: "t1", name: "Bash", input: JSON.stringify({ command: `cast send jx79znx "${BODY}"` }) }}
-          result={{ tool_use_id: "t1", content: "Exit code 1\nError: session jx79znx not found", is_error: true }}
-        />
-      </EntityFixtureContext.Provider>
-    </MemoryRouter>,
-  ));
-  const button = host.querySelector("[data-cc-resend]") as HTMLButtonElement;
-  expect(button.textContent).toBe("Resend");
-  act(() => { button.click(); });
+
+  // The card beside the closed receipt and the one inside the opened receipt
+  // are two instances of the same failed call.
+  const both = mount(2);
+  expect(both.buttons().map((b) => b.textContent)).toEqual(["Resend", "Resend"]);
+  act(() => { both.buttons()[0].click(); });
 
   expect(bubbles).toEqual([[TARGET, BODY]]);
   expect(sent).toEqual([[TARGET, BODY, undefined, "client-1"]]);
-  const after = host.querySelector("[data-cc-resend]") as HTMLButtonElement;
-  expect(after.textContent).toBe("Resent");
-  expect(after.disabled).toBe(true);
-  act(() => root.unmount());
-  host.remove();
+  expect(both.buttons().map((b) => [b.textContent, b.disabled])).toEqual([["Resent", true], ["Resent", true]]);
+
+  // A press on the other copy, however it arrives, sends nothing more.
+  act(() => { both.buttons()[1].click(); });
+  expect(sent.length).toBe(1);
+  both.done();
+
+  // A copy drawn later (scrolled back into view, the receipt reopened, a reload
+  // from the persisted client state) still reads Resent.
+  const later = mount(1);
+  expect(later.buttons().map((b) => [b.textContent, b.disabled])).toEqual([["Resent", true]]);
+  later.done();
+  expect(sent.length).toBe(1);
 });
