@@ -36,6 +36,7 @@ export const DATA_SCOPE = {
   docs: "workspace",
   docDetails: "entity",
   orgTemplateInstances: "entity",
+  orgWaiting: "workspace",
   // Every account in the pools of every team the viewer is in, each row naming its team.
   accountPool: "viewer",
   // The viewer's queue across workspaces; the team views' rows carry

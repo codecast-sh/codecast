@@ -11775,23 +11775,33 @@ export async function collectInboxSessionsByIds(ctx: any, userId: Id<"users">, i
     const myOwnerRow = await sessionOwnerRow(ctx, conv._id, userId);
     if (conv.user_id.toString() !== userId.toString() && !myOwnerRow && !(await escalatedToCaller(ctx, conv, userId))) continue;
     if (conv.status !== "active" && conv.status !== "completed") continue;
-    // A child its parent owns comes back as the inbox read sends it, on its
-    // parent's card (nestedOnParentCard): the slim child row, not the full one,
-    // or the two feeders rewrite the row on every catch-up.
-    if (await sentOnParentCard(ctx, conv, userId, myOwnerRow)) {
-      const childRow = await buildSubagentChildRow(conv, EMPTY_INBOX_MAPS, now, conv.parent_conversation_id, getDoc);
-      Object.assign(childRow, parentOwnedChildFields(conv, conv.parent_conversation_id));
-      await stampInboxViewerFields(childRow, conv, userId, myOwnerRow, getDoc);
-      stripInboxLiveness(childRow);
-      sessions.push(childRow);
-      continue;
-    }
-    const { row } = await enrichInboxSessionRow(ctx, conv, EMPTY_INBOX_MAPS, now, false, { auq: true, adopted: true }, getDoc);
-    await stampInboxViewerFields(row, conv, userId, myOwnerRow, getDoc);
-    stripInboxLiveness(row);
-    sessions.push(row);
+    sessions.push(await viewerInboxRow(ctx, conv, userId, myOwnerRow, now, getDoc));
   }
   return { sessions };
+}
+
+export async function viewerInboxRow(
+  ctx: any,
+  conv: any,
+  viewerId: Id<"users">,
+  myOwnerRow: any | null,
+  now: number,
+  getDoc: (id: any) => Promise<any>,
+): Promise<any> {
+  // A child its parent owns comes back as the inbox read sends it, on its
+  // parent's card (nestedOnParentCard): the slim child row, not the full one,
+  // or the two feeders rewrite the row on every catch-up.
+  if (await sentOnParentCard(ctx, conv, viewerId, myOwnerRow)) {
+    const childRow = await buildSubagentChildRow(conv, EMPTY_INBOX_MAPS, now, conv.parent_conversation_id, getDoc);
+    Object.assign(childRow, parentOwnedChildFields(conv, conv.parent_conversation_id));
+    await stampInboxViewerFields(childRow, conv, viewerId, myOwnerRow, getDoc);
+    stripInboxLiveness(childRow);
+    return childRow;
+  }
+  const { row } = await enrichInboxSessionRow(ctx, conv, EMPTY_INBOX_MAPS, now, false, { auq: true, adopted: true }, getDoc);
+  await stampInboxViewerFields(row, conv, viewerId, myOwnerRow, getDoc);
+  stripInboxLiveness(row);
+  return row;
 }
 
 /**
