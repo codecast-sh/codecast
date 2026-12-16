@@ -35,6 +35,7 @@ import { BrowserWatchButton, SimulatorWatchButton } from "./toolBlocks";
 import { decideOutputId, parseCastCommand } from "../classify";
 import { renderAnsi } from "../../../lib/conversationFormat";
 import { failureLine } from "../../../lib/modernRow";
+import { sendFailureReason, useResendFailedSend } from "../../../lib/failedSend";
 import { pressable } from "../../ops/parts";
 import { MessageMarkdown, ReactMarkdown } from "../markdown";
 import type { ImageData, ToolCall, ToolResult } from "../types";
@@ -190,6 +191,40 @@ function CastEntityCard({ type, shortId, convexId }: { type: "task" | "plan" | "
   );
 }
 
+// Why a send failed, the whole output on a press, and, when the transcript
+// holds the message as it would have gone out, the person's Resend.
+function FailedSendLine({ target, body, rawCmd, output }: { target: string; body: string | null; rawCmd: string; output: string }) {
+  const [open, setOpen] = useState(false);
+  const reason = sendFailureReason(output);
+  return (
+    <div data-cc-failed-send className="px-3 pb-2">
+      <div className="flex items-center gap-2 text-meta">
+        <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} title={open ? "Hide output" : "Show output"}
+          className="min-w-0 flex-1 truncate text-left text-sol-red/90 hover:underline" data-cc-failed-send-reason>
+          {reason || "Not delivered"}
+        </button>
+        {body !== null && <ResendButton target={target} body={body} />}
+      </div>
+      {open && (
+        <pre data-cc-row-detail className="mt-1 max-h-80 overflow-auto rounded border border-sol-border/30 bg-sol-bg-inset p-2 text-xs font-mono whitespace-pre-wrap break-all text-sol-text-secondary">
+          <span className="text-sol-green">$ {rawCmd}</span>{"\n"}{output.trim() ? renderAnsi(output) : "No output"}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+function ResendButton({ target, body }: { target: string; body: string }) {
+  const { send, resent } = useResendFailedSend(target, body);
+  if (!send && !resent) return null;
+  return (
+    <button type="button" data-cc-resend disabled={resent} onClick={() => send?.()}
+      className="shrink-0 rounded border border-sol-border px-2 py-0.5 text-meta text-sol-text hover:bg-sol-bg-alt disabled:cursor-default disabled:text-sol-green/80 disabled:hover:bg-transparent">
+      {resent ? "Resent" : "Resend"}
+    </button>
+  );
+}
+
 // Dedicated rendering for the two session-addressed cast commands:
 //   cast send <id> "<body>"   → outgoing twin of the incoming SessionMessageBlock
 //   cast read <id> <range>    → compact "read" row with a clickable target pill
@@ -214,6 +249,7 @@ function CastSessionRefBlock({ cat, target, args, rawCmd, output, isError }: {
             <span data-cc-row-meta className="text-sol-green/70 text-meta ml-auto shrink-0 inline-flex items-center gap-0.5"><Check className="w-3 h-3" />sent</span>
           )}
         </div>
+        {isError && <FailedSendLine target={target} body={kind === "dynamic" ? null : body} rawCmd={rawCmd} output={output} />}
         {kind === "dynamic" ? (
           // The shell computed the real payload ($(…), $VAR, or stdin) before cast
           // ran — the transcript only holds the recipe. Don't dress it up as the
