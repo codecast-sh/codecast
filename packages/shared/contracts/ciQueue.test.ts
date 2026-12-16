@@ -50,6 +50,11 @@ describe("which queued commits a host runs", () => {
     // A run that did not widen (no parent) covers nothing below it.
     expect(queueHeads(queued, [{ before: "c", event: "push" }]).map((l) => l.sha)).toEqual(["c"]);
   });
+  test("a widened lease queued again after its host was lost still covers the commits it judges", () => {
+    // c took over b and a when first claimed (parent b, before x), then went back to the queue.
+    const queued = [q("a", "x"), q("b", "a"), { ...q("c", "x"), parent: "b" }];
+    expect(queueHeads(queued).map((l) => l.sha)).toEqual(["c"]);
+  });
   test("a commit below a running or finished one stays; pull request heads always stay", () => {
     expect(queueHeads([q("b", "a"), q("c", "b", { status: "running" })]).map((l) => l.sha)).toEqual(["b", "c"]);
     expect(queueHeads([q("b", "a"), q("c", "b", { event: "pull_request" })]).map((l) => l.sha)).toEqual(["b", "c"]);
