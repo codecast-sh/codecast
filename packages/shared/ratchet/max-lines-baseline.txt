@@ -65,7 +65,7 @@ packages/convex/convex/accountSwitch.ts 2700
 packages/convex/convex/agentTasks.ts 3500
 packages/convex/convex/anchors.ts 900
 packages/convex/convex/artifactPages.ts 2300
-packages/convex/convex/artifacts.test.ts 1100
+packages/convex/convex/artifacts.test.ts 950
 packages/convex/convex/artifacts.ts 2500
 packages/convex/convex/artifactsHttp.ts 1600
 packages/convex/convex/assistant.entry.test.ts 900
