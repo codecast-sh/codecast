@@ -17221,7 +17221,8 @@ export function declaredSettleVerdict(
 // stand-in, which can be an "idle" the pin should have spoken over; the server
 // files that under Needs You and checks it 50s later (jx7ej8v). Once the read
 // lands, settle again. The wait lets the caller's own send of that idle land
-// first, so the corrected verdict is never overwritten by it.
+// first; acting only while that idle is still the last status sent leaves a
+// turn, park or hibernation that came in meanwhile alone.
 function resettleAfterWideRead(sessionId: string, file: SessionFileInfo | null | undefined): void {
   setTimeout(() => {
     const sync = syncServiceRef;
