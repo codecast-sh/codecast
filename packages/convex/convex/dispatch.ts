@@ -8,7 +8,7 @@ import { heldKeysFor } from "./lib/accessKeys";
 import { addWaitCore, removeWaitCore, type AddWaitInput } from "./taskWaits";
 import { relateCore } from "./taskLinks";
 import { normalizeCharacterFields } from "@codecast/shared/contracts/sessionCharacter";
-import type { CodeAnchorText } from "@codecast/shared/comments";
+import { codeThreadRootKey, parseCodeThreadRootKey, type CodeAnchorText } from "@codecast/shared/comments";
 import { answerRefusal, guardClientResolution, personMayResolve, reopenCore, settleClientResolution, userMayRead } from "./sessionDecisions";
 import { snoozeCore, type ParkWire } from "./decisionSnooze";
 import { writeWaitingOn } from "./lib/waitingOn";
@@ -707,6 +707,23 @@ function ownersChangeArgs(conversationId: string, change: unknown): Record<strin
 function refuseLoudly<T extends object>(r: T | { error: string }): T {
   if ("error" in r) throw new Error(r.error);
   return r;
+}
+
+// The thread kinds the client's read marks and Done reach the server for.
+const DISPATCHED_THREAD_KINDS: string[] = ["chat", "comment", "task", "page", "code"];
+
+// Whether a thread key names a real thread, so an optimistic stub never reaches
+// the mutation. A comment key's conversation half is an id. A code key
+// (codeThreadRootKey: `${repository}@${ref}#${anchor}`) holds no id at all, so
+// it must parse back into itself.
+function threadKeyForwardable(kind: ThreadKind, rootKey: string): boolean {
+  if (!DISPATCHED_THREAD_KINDS.includes(kind)) return false;
+  if (kind === "code") {
+    const k = parseCodeThreadRootKey(rootKey);
+    return k.repository.includes("/")
+      && codeThreadRootKey(k.repository, k.ref, { file_path: k.filePath, line_number: k.lineNumber }) === rootKey;
+  }
+  return isServerId(kind === "comment" ? rootKey.split(":")[0] : rootKey);
 }
 
 const SIDE_EFFECTS: Record<string, HandlerFn> = {
@@ -3298,18 +3315,14 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     const [kind, rootKey] = args.length >= 2
       ? [args[0] as ThreadKind, String(args[1])]
       : ["chat" as ThreadKind, String(args[0])];
-    if (!["chat", "comment", "task", "page"].includes(kind)) return;
-    const idPart = kind === "comment" ? rootKey.split(":")[0] : rootKey;
-    if (!isServerId(idPart)) return;
+    if (!threadKeyForwardable(kind, rootKey)) return;
     return await ctx.runMutation!(api.threads.markRead, { kind, root_key: rootKey });
   },
   // One thread card's "done": archive the caller's own follow (threads.dismiss
   // deletes their thread_reads row). Same key rules as markThreadRead.
   dismissThread: async (ctx, _userId, args: [ThreadKind, string]) => {
     const [kind, rootKey] = [args[0] as ThreadKind, String(args[1])];
-    if (!["chat", "comment", "task", "page"].includes(kind)) return;
-    const idPart = kind === "comment" ? rootKey.split(":")[0] : rootKey;
-    if (!isServerId(idPart)) return;
+    if (!threadKeyForwardable(kind, rootKey)) return;
     return await ctx.runMutation!(api.threads.dismiss, { kind, root_key: rootKey });
   },
   markAllThreadsRead: async (ctx, _userId, args: [string?] | [string | null | undefined, (ThreadKind | "all")?]) => {
@@ -3320,7 +3333,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     const kind = args.length === 1 ? "chat" : args[1];
     return await ctx.runMutation!(api.threads.markAllRead, {
       ...(teamId && isServerId(teamId) ? { team_id: teamId as Id<"teams"> } : {}),
-      ...(kind && kind !== "all" && ["chat", "comment", "task", "page"].includes(kind)
+      ...(kind && kind !== "all" && DISPATCHED_THREAD_KINDS.includes(kind)
         ? { kind: kind as ThreadKind }
         : {}),
     });
