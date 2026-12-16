@@ -194,6 +194,8 @@ function extractPromptHeading(lines: string[], firstOptionIdx: number): { header
   return { header, question };
 }
 
+const ENTER_HINT = /(?:press\s+)?enter\s+to\s+(continue|confirm|proceed|accept)[\s.…]*/i;
+
 export function parseInteractivePrompt(text: string, structural = false): InteractivePrompt | null {
   const lines = text.split("\n");
   // '›' (U+203A) belongs here alongside '❯': codex draws its menu cursor with it.
@@ -281,10 +283,18 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
     }
   }
 
+  // A select list over an "Enter to confirm" hint: Enter takes the highlighted
+  // row, which can be Exit, so the card needs the list's own options. Read
+  // before the composer check below, which an earlier "❯ message" just above the
+  // dialog trips. A limit dialog stays a confirmation, the shape its park is
+  // recognized by.
+  const list = parseSelectDialog(withoutFooterHint(lines));
+  if (list && !isUsageLimitDialog(list.options.map((o) => o.label))) return list;
+
   // Detect confirmation prompts: "Press Enter to continue..." / "Esc to cancel"
   const tailLines = lines.slice(-15);
   const joined = tailLines.join("\n");
-  const enterMatch = joined.match(/(?:press\s+)?enter\s+to\s+(continue|confirm|proceed|accept)[\s.…]*/i);
+  const enterMatch = joined.match(ENTER_HINT);
   const escMatch = joined.match(/esc(?:ape)?\s+to\s+(cancel|exit|quit|go back)[\s.…]*/i);
   if (enterMatch && !(structural ? structuralComposerBelow(lines, -1) : tailLines.some(l => COMPOSER_BAR.test(l) || SPINNER_ROW.test(l) || COMPOSER_CARET_ROW.test(l)))) {
     // Question extraction: real interstitials (the usage-limit dialog, trust
@@ -312,7 +322,7 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
     return { question, options: confirmOptions, isConfirmation: true };
   }
 
-  return parseSelectDialog(lines);
+  return list;
 }
 
 // Claude Code raises some dialogs of its own as a plain select list: no digits
@@ -382,6 +392,12 @@ export function parseSelectDialog(lines: string[]): InteractivePrompt | null {
   if (paragraphs.length === 0) return null;
   const [question, ...body] = paragraphs;
   return { question, options, firstOptionIdx: start, unnumbered: true, ...(body.length ? { detail: body.join("\n\n") } : {}) };
+}
+
+function withoutFooterHint(lines: string[]): string[] {
+  let end = lines.length;
+  while (end > 0 && !lines[end - 1].trim()) end--;
+  return ENTER_HINT.test(lines[end - 1] ?? "") ? lines.slice(0, end - 1) : lines;
 }
 
 // Claude Code's spend-limit interstitial — "What do you want to do?" over the

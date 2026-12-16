@@ -947,6 +947,35 @@ describe("machine prompt delivery safety", () => {
     expect(f.closed).toHaveLength(1);
   });
 
+  // Claude Code's "This session belongs to another account" (real capture):
+  // the highlight starts on Exit.
+  const otherAccount = (row: number) => {
+    const lines = fs.readFileSync(path.join(import.meta.dir, "__fixtures__", "claude-panes", "resume-other-account.txt"), "utf8").split("\n");
+    const first = lines.findIndex((line) => line.includes("Exit Claude Code"));
+    return lines.map((line, i) => i < first || i > first + 2 ? line : (i === first + row ? "  ❯ " : "    ") + line.slice(4)).join("\n");
+  };
+
+  test("the other-account dialog's Copy answer presses Enter only on the Copy row", async () => {
+    const f = fixture();
+    let row = 0;
+    const entered: number[] = [];
+    f.state.menu = otherAccount(row);
+    f.hooks.input = (event: string) => {
+      if (event === "Enter") entered.push(row);
+      if (event === "Down" && f.state.menu) f.state.menu = otherAccount(row = Math.min(2, row + 1));
+    };
+    await expect(f.deliver(JSON.stringify({ __cc_poll: true, keys: ["3"], display: "Copy to your current account and continue" }), "answer")).resolves.toBe(true);
+    expect(f.events).toEqual(["Down", "Down", "Enter"]);
+    expect(entered).toEqual([2]);
+  });
+
+  test("a bare Enter from an older card presses nothing on a list whose highlight was never placed", async () => {
+    const f = fixture();
+    f.state.menu = otherAccount(0);
+    await f.deliver(JSON.stringify({ __cc_poll: true, keys: ["Enter"], display: "Continue (confirm)" }), "answer").catch(() => {});
+    expect(f.events).toEqual([]);
+  });
+
   test("historical menu above ready composer still rejects stale human poll keys", async () => {
     const f = fixture();
     f.state.menu = null;
@@ -1089,6 +1118,13 @@ describe("machine prompt delivery safety", () => {
     f.hooks.input = (event: string) => { if (event === "Escape") f.state.menu = null; };
     await f.resumeWarnings("human prose");
     expect(f.events).toEqual(["Escape"]);
+  });
+
+  test("a card answer's resume does not Escape the dialog it is about to answer", async () => {
+    const f = fixture();
+    f.state.menu = `⚠ weekly limit\n${confirmation}`;
+    await f.resumeWarnings(poll);
+    expect(f.events).toEqual([]);
   });
 
   test("started-pane machine callback precedes the trust path without altering default probes", async () => {

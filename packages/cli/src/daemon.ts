@@ -19196,6 +19196,11 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
 
     const menuSteps = pollMenuSteps(poll);
     for (const step of menuSteps) {
+      // Enter takes whatever row is highlighted, and this answer names none.
+      if (liveMenu.unnumbered && step.key === "Enter") {
+        log(`Dropped a bare Enter for the "${liveMenu.question}" dialog in ${target}: it names no option`);
+        return;
+      }
       // An unnumbered select list ignores digits (see parseSelectDialog), so the
       // digit names an option: land the highlight on it and confirm it there.
       // selectHighlightedOption presses Enter only once the highlight provably
@@ -27186,7 +27191,9 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
       try {
         const { stdout: preInjectPane } = await tmuxExec(["capture-pane", "-p", "-J", "-t", tmuxSession, "-S", "-15"]);
         const warningPatterns = /⚠|recorded with model|weekly limit|Update available|Press enter to continue/;
-        if (warningPatterns.test(preInjectPane)) {
+        // Escape is Cancel on an open dialog, and a card answer is here to answer it.
+        const answersOpenDialog = !!parsePollMessage(content) && !!parseInteractivePrompt(preInjectPane, true);
+        if (warningPatterns.test(preInjectPane) && !answersOpenDialog) {
           if (!parsePollMessage(content)) await inputGuard(async () =>
             (await tmuxExec(["capture-pane", "-p", "-J", "-t", tmuxSession, "-S", "-80"])).stdout)();
           logDelivery(`Clearing startup warnings for ${shortId} before injection`);
