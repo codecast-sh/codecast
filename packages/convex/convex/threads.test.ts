@@ -759,7 +759,7 @@ describe("unreadByWorkspace", () => {
     expect(await call(unreadByWorkspace, await context(null), { active: "personal" })).toEqual([]);
   });
 
-  test("a personal page thread counts under Personal only, never under every team", async () => {
+  test("a personal page thread counts under Personal, and under a team only when that team's people are in it", async () => {
     const SIDE = "team-side" as any;
     const ctx = await context(ALICE, pageSeed({
       teams: [
@@ -768,18 +768,39 @@ describe("unreadByWorkspace", () => {
       ],
       team_memberships: [
         { _id: "m-alice", user_id: ALICE, team_id: TEAM, role: "member" },
+        { _id: "m-bob", user_id: BOB, team_id: TEAM, role: "member" },
         { _id: "m-alice-side", user_id: ALICE, team_id: SIDE, role: "member" },
       ],
     }));
     await submitPageComment(ctx, { token: "page-token-bob", text: "chart looks off" });
-    // The team view carries the page into its own list and badge...
+    // Bob is in Main: Main's view carries the page into its own list and badge...
     expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(1);
-    // ...so from there it is on screen: no other team claims it, and Personal leaves it out.
+    expect((await inbox(ctx, { team_id: TEAM })).entries.map((e: any) => e._id)).toEqual([`page:${ARTIFACT}`]);
+    // ...so from there it is on screen, and Personal leaves it out.
     expect(await call(unreadByWorkspace, ctx, { active: TEAM })).toEqual([]);
-    // From another team's view the same: the team view carries it.
-    expect(await call(unreadByWorkspace, ctx, { active: SIDE })).toEqual([]);
+    // Nobody from Side is in it: Side neither lists nor counts it, and its
+    // switcher shows it waiting under Personal.
+    expect(await call(unreadCount, ctx, { team_id: SIDE })).toBe(0);
+    expect((await inbox(ctx, { team_id: SIDE })).entries).toEqual([]);
+    expect(await call(unreadByWorkspace, ctx, { active: SIDE })).toEqual([
+      { team_id: null, count: 1, newest_at: expect.any(Number) },
+    ]);
     // From Personal it is home, and no team badge counts it.
     expect(await call(unreadByWorkspace, ctx, { active: "personal" })).toEqual([]);
     expect(await call(unreadCount, ctx, {})).toBe(1);
+    // Every page entry names the teams whose views show it, so a cached row
+    // filters the same way the server does.
+    expect((await inbox(ctx, {})).entries[0].page_teams).toEqual([String(TEAM)]);
+  });
+
+  test("a page only anonymous readers commented on stays out of every team view", async () => {
+    const ctx = await context(ALICE, pageSeed({
+      team_memberships: [{ _id: "m-alice", user_id: ALICE, team_id: TEAM, role: "member" }],
+    }));
+    const anon = { ...ctx, auth: { async getUserIdentity() { return null; } } };
+    await submitPageComment(anon, { name: "", text: "yeah i should arrive here" });
+    expect((await inbox(ctx, {})).entries[0]).toMatchObject({ kind: "page", unread: 1, page_teams: [] });
+    expect((await inbox(ctx, { team_id: TEAM })).entries).toEqual([]);
+    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(0);
   });
 });
