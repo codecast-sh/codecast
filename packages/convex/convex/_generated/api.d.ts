@@ -158,6 +158,7 @@ import type * as debugTmp from "../debugTmp.js";
 import type * as debugTmpDiet from "../debugTmpDiet.js";
 import type * as decisionAreas from "../decisionAreas.js";
 import type * as decisionDiscussion from "../decisionDiscussion.js";
+import type * as decisionFallbackAudit from "../decisionFallbackAudit.js";
 import type * as decisionHandoff from "../decisionHandoff.js";
 import type * as decisionReaders from "../decisionReaders.js";
 import type * as decisionRouting from "../decisionRouting.js";
@@ -1212,6 +1213,7 @@ declare const fullApi: ApiFromModules<{
   debugTmpDiet: typeof debugTmpDiet;
   decisionAreas: typeof decisionAreas;
   decisionDiscussion: typeof decisionDiscussion;
+  decisionFallbackAudit: typeof decisionFallbackAudit;
   decisionHandoff: typeof decisionHandoff;
   decisionReaders: typeof decisionReaders;
   decisionRouting: typeof decisionRouting;
