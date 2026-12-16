@@ -96,7 +96,6 @@ export const DATA_SCOPE = {
   // The Threads inbox spans every workspace the viewer is in, by design.
   threadInbox: "viewer",
   threadUnread: "viewer",
-  threadUnreadByWorkspace: "viewer",
   pageThreads: "viewer",
   agentTasks: "viewer",
   foreignTriggers: "entity",

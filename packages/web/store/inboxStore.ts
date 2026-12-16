@@ -2058,10 +2058,6 @@ export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionS
   // When the person last had a pull request open, by pull request id: what
   // the timeline draws its "since you last looked" line from.
   pr_last_seen?: Record<string, number>;
-  // When the person last left or entered each workspace ("personal" or a team
-  // id): the switcher's dot lights only for threads waiting on them that
-  // moved after it (useSwitchWorkspace stamps it).
-  workspace_seen_at?: Record<string, number>;
   // When the person finished or skipped the setup flow (/start). Until it
   // is set, a first-run inbox with no team sends them there once.
   setup_done_at?: number;

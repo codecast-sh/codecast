@@ -869,15 +869,6 @@ export const CLIENT_SYNC_REGISTRY = {
     sync: { kind: "scalar" },
     feeds: ["threads.unreadCount"],
   },
-  // The switcher's badges (threads.unreadByWorkspace): unread counts for the
-  // workspaces NOT on screen, so a reply elsewhere peeks through. The whole
-  // small list each push.
-  threadUnreadByWorkspace: {
-    persistence: { kind: "meta", key: "threadUnreadByWorkspace" },
-    hydration: { phase: "deferred", merge: "fill" },
-    sync: { kind: "list" },
-    feeds: ["threads.unreadByWorkspace"],
-  },
   // A published page's Threads slice (threads.listMine payload.pages): title,
   // slug and the newest comments of each page discussion, keyed by artifact
   // id (the page kind's root_key). A delta overlay so one page of entries
@@ -2568,7 +2559,6 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   chatRail: "shared",
   threadInbox: "shared",
   threadUnread: "shared",
-  threadUnreadByWorkspace: "shared",
   pageThreads: "shared",
   agentTasks: "shared",
   foreignTriggers: "shared",

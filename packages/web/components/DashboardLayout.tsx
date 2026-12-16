@@ -104,7 +104,7 @@ import { LinkMenuHost } from "./LinkMenuHost";
 import { EdgePeek } from "./EdgePeek";
 import { useSyncCore } from "../hooks/useSyncCore";
 import { useChatChannelsSync } from "../hooks/useChatSync";
-import { useThreadUnreadSync, useThreadUnreadByWorkspaceSync } from "../hooks/useThreadsSync";
+import { useThreadUnreadSync } from "../hooks/useThreadsSync";
 import { ProfileSignInDialogHost } from "./ProfileSignInDialog";
 import { useChatToasts } from "../hooks/useChatToasts";
 import { ChatPrefetchFeeder } from "../hooks/useChatPrefetch";
@@ -429,8 +429,6 @@ function HostFeeders() {
   // The Threads badge: one scalar, every workspace, not chat-gated — comment
   // and task threads exist whether or not the team has chat on.
   useThreadUnreadSync();
-  // The switcher's badges: unread threads in the workspaces not on screen.
-  useThreadUnreadByWorkspaceSync();
   // The anchors collection feeds the header chip, the slide-over, the inbox's
   // anchor marks and chat's DM naming — one subscription for the whole shell.
   useSyncAnchors();

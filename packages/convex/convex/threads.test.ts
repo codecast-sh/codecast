@@ -9,7 +9,7 @@ import {
   taskThreadParticipants,
   touchThread,
 } from "./threadReads";
-import { dismiss, markAllRead, markRead, unreadCount } from "./threads";
+import { dismiss, markAllRead, markRead, unreadByWorkspace, unreadCount } from "./threads";
 import { ALICE, BOB, CAROL, BOT, TEAM, CHANNEL, CONVERSATION, PERSONAL_CONVERSATION, TASK, TOKEN, users, conversation, context, call, as, rows, rowOf, inbox } from "./testThreads";
 
 // Every write stamps Date.now(); a monotonic clock keeps "after the mark"
@@ -460,12 +460,54 @@ describe("listMine and unreadCount", () => {
     expect((await inbox(bob)).entries).toEqual([]);
   });
 
-  test("the personal inbox is its own scope: no team_id on the row, none in the query", async () => {
+  test("a personal thread has no team_id, and the list holds it from any workspace", async () => {
     const ctx = await context(ALICE);
     await call(addConversationComment, ctx, { conversation_id: PERSONAL_CONVERSATION, content: "note to self" });
     expect(rowOf(ctx, ALICE, "comment").team_id).toBeUndefined();
-    expect((await inbox(ctx, {})).entries.map((e: any) => e._id)).toEqual([`comment:${PERSONAL_CONVERSATION}:global`]);
-    expect((await inbox(ctx, { team_id: TEAM })).entries).toEqual([]);
+    const ids = [`comment:${PERSONAL_CONVERSATION}:global`];
+    expect((await inbox(ctx, {})).entries.map((e: any) => e._id)).toEqual(ids);
+    expect((await inbox(ctx, { team_id: TEAM })).entries.map((e: any) => e._id)).toEqual(ids);
+    expect(await call(unreadCount, ctx, {})).toBe(0);
+  });
+
+  test("one list across every workspace: personal and team threads together, counted and swept together", async () => {
+    const ctx = await context(ALICE);
+    const bob = as(ctx, BOB);
+    // A team task thread with news from Bob, and a personal session thread
+    // with news from Alice's agent.
+    await call(webAddComment, bob, { short_id: "ct-1", text: "which key?" });
+    await call(addConversationComment, ctx, { conversation_id: PERSONAL_CONVERSATION, content: "note to self" });
+    const team = rowOf(ctx, ALICE, "task");
+    const personal = rowOf(ctx, ALICE, "comment");
+    const replyAt = Date.now();
+    ctx.db._tables.review_comments.push(commentRow({
+      _id: "comment-agent-reply", conversation_id: PERSONAL_CONVERSATION, user_id: ALICE, content: "done",
+      created_at: replyAt, author_kind: "agent", agent_status: "done",
+    }));
+    personal.last_activity_at = replyAt;
+    expect(team.team_id).toBe(TEAM);
+    expect(personal.team_id).toBeUndefined();
+    // Every caller gets the same list, whatever workspace it names.
+    const expected = [`comment:${PERSONAL_CONVERSATION}:global`, `task:${TASK}`].sort();
+    for (const args of [{}, { team_id: TEAM }]) {
+      const entries = (await inbox(ctx, args)).entries;
+      expect(entries.map((e: any) => e._id).sort()).toEqual(expected);
+      // Each entry keeps its workspace, for the card's mark.
+      expect(entries.find((e: any) => e.kind === "task").team_id).toBe(TEAM);
+      expect(entries.find((e: any) => e.kind === "comment").team_id).toBeUndefined();
+    }
+    // The badge counts both workspaces' news, from anywhere.
+    expect(await call(unreadCount, ctx, {})).toBe(2);
+    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(2);
+    // The switcher has no workspace to send you to any more.
+    expect(await call(unreadByWorkspace, ctx, { active: "personal" })).toEqual([]);
+    // A one-workspace sweep (older clients) stays in its workspace...
+    await call(markAllRead, ctx, { team_id: TEAM });
+    expect(await call(unreadCount, ctx, {})).toBe(1);
+    expect(personal.last_read_at).toBeLessThan(personal.last_activity_at);
+    // ...and the Threads page's sweep takes every workspace.
+    await call(markAllRead, ctx, { every_workspace: true });
+    expect(personal.last_read_at).toBeGreaterThanOrEqual(personal.last_activity_at);
     expect(await call(unreadCount, ctx, {})).toBe(0);
   });
 

@@ -37,7 +37,7 @@
 // chat.sendMessage dedupes on — so a message that actually landed can never
 // double-post, however many times the user presses retry.
 
-import { threadRowId, threadRowInWorkspace, type PageCommentRow, type PageThreadRow, type ThreadInboxRow, type ThreadKind } from "./threadTypes";
+import { threadRowId, type PageCommentRow, type PageThreadRow, type ThreadInboxRow, type ThreadKind } from "./threadTypes";
 import { dmKeyFor, endRound, recordOutcome, withThreadMuted, type ChatMentionRef, type ChatRound, type ChatVoiceStatus } from "@codecast/shared/chat";
 import { normalizeChannelName } from "@codecast/convex/convex/chatText";
 import { humanizeConvexError } from "@codecast/shared/contracts";
@@ -451,14 +451,10 @@ export type ChatSliceData = {
   /** The Threads inbox (threads.listMine): one row per thread the viewer is
    *  in, every kind. Keyed by threadRowId. */
   threadInbox: Record<string, ThreadInboxRow>;
-  /** The server's workspace-wide count of threads waiting on the viewer
-   *  (for_you rows) — the badge for a client that has never opened the
+  /** The server's count of threads waiting on the viewer (for_you rows) in
+   *  every workspace — the badge for a client that has never opened the
    *  Threads page. */
   threadUnread: number;
-  /** The same count for every OTHER workspace the viewer is in (threads.
-   *  unreadByWorkspace), only those with any, plus the newest one's activity
-   *  stamp: the switcher's badges. `team_id` null is personal. */
-  threadUnreadByWorkspace: Array<{ team_id: string | null; count: number; newest_at?: number }>;
   /** Published pages with their newest comments (threads.listMine payload),
    *  keyed by artifact id — the page kind's root_key. */
   pageThreads: Record<string, PageThreadRow>;
@@ -655,9 +651,9 @@ export type ChatSliceActions = {
    *  inbox now (threads.dismiss deletes the server row); the next qualifying
    *  reply files a fresh one. */
   dismissThread: (kind: ThreadKind, rootKey: string) => void;
-  /** The Threads page's one sweep. Scoped to the workspace like the page
+  /** The Threads page's one sweep: every workspace's threads, like the page
    *  itself; `kind` narrows it to one chip. */
-  markAllThreadsRead: (teamId?: string | null, kind?: ThreadKind | "all") => void;
+  markEveryThreadRead: (kind: ThreadKind | "all") => void;
   /** Reply on a published page's discussion (the page kind's composer). The
    *  caller mints the client id (newPageCommentClientId) because the dispatch
    *  effect reads it from this one argument object. */
@@ -665,7 +661,7 @@ export type ChatSliceActions = {
   /** The page owner resolving (or reopening) one comment on its discussion. */
   resolvePageComment: (artifactId: string, commentId: string, resolved: boolean) => void;
   /** Drop local rows a fresh listMine page no longer returns (revoked access). */
-  pruneThreadInbox: (keepIds: string[], teamId: string | undefined | null, floorActivityAt: number) => void;
+  pruneThreadInbox: (keepIds: string[], floorActivityAt: number) => void;
   setChannelNotifyLevel: (channelId: string, level: ChatNotifyLevel) => void;
   /** Silence (or restore) reply notifications for one thread. */
   setChatThreadMuted: (channelId: string, rootId: string, muted: boolean) => void;
@@ -868,7 +864,6 @@ export function createChatSlice(set: any, get: any): ChatSliceImpl {
     chatThreadSummaries: {},
     threadInbox: {},
     threadUnread: 0,
-    threadUnreadByWorkspace: [],
     pageThreads: {},
 
     // ── Sending ─────────────────────────────────────────────────────────────
@@ -1224,35 +1219,21 @@ export function createChatSlice(set: any, get: any): ChatSliceImpl {
       excludeRow(this, "threadInbox", id);
     }),
 
-    // Workspace match is by VALUE with absence normalized: a personal row has
-    // no team_id, and the personal workspace has no active team. The same
-    // rule useThreadInbox applies when it lists the page.
-    // The wire shape is explicit: `kind` is a real kind for a scoped sweep and
-    // the literal "all" for the unscoped one. A missing kind is the LEGACY
-    // one-argument call, which always meant chat only — absence must not
-    // widen a sweep an old bundle asked for.
-    markAllThreadsRead: action(function (this: ChatDraft, teamId?: string | null, kind?: ThreadKind | "all") {
-      const scope: ThreadKind | undefined = kind === "all" ? undefined : (kind ?? "chat");
-      // threadUnread counts the workspace on screen; a sweep of another one
-      // (the switcher's badge) must not move it.
-      const onScreen = String(this.clientState?.ui?.active_team_id ?? "") === String(teamId ?? "");
+    // The wire shape is explicit: `kind` is a real kind for one chip's sweep
+    // and the literal "all" for every kind (dispatch markEveryThreadRead).
+    markEveryThreadRead: action(function (this: ChatDraft, kind: ThreadKind | "all") {
+      const scope: ThreadKind | undefined = kind === "all" ? undefined : kind;
       for (const id in this.threadInbox) {
         const row = this.threadInbox[id];
-        if (!threadRowInWorkspace(row, teamId ?? undefined)) continue;
         if (scope && row.kind !== scope) continue;
-        if (onScreen && row.for_you && row.unread > 0 && this.threadUnread > 0) this.threadUnread -= 1;
+        if (row.for_you && row.unread > 0 && this.threadUnread > 0) this.threadUnread -= 1;
         row.for_you = false;
         row.last_read_at = Math.max(row.last_read_at, row.last_activity_at);
         row.unread = 0;
         row.unread_capped = false;
         row.updated_at = Date.now();
       }
-      if (!scope) {
-        if (onScreen) this.threadUnread = 0;
-        // The same sweep clears that workspace's badge in the switcher.
-        this.threadUnreadByWorkspace = (this.threadUnreadByWorkspace ?? [])
-          .filter((w) => String(w.team_id ?? "") !== String(teamId ?? ""));
-      }
+      if (!scope) this.threadUnread = 0;
     }),
 
     // Reconciles the local rows with a fresh first page: a row the server no
@@ -1260,14 +1241,10 @@ export function createChatSlice(set: any, get: any): ChatSliceImpl {
     // (left room, lost team, purged root) and must leave the client too —
     // listMine can only drop rows silently, and a delta overlay never
     // deletes. Rows older than the page's window are untouched.
-    pruneThreadInbox: sync(function (this: ChatDraft, keepIds: string[], teamId: string | undefined | null, floorActivityAt: number) {
+    pruneThreadInbox: sync(function (this: ChatDraft, keepIds: string[], floorActivityAt: number) {
       const keep = new Set(keepIds);
       for (const id in this.threadInbox) {
         const row = this.threadInbox[id];
-        if (String(row.team_id ?? "") !== String(teamId ?? "")) continue;
-        // Carried personal page rows ride the first page on a bounded take,
-        // so their absence is not a revocation.
-        if (row.kind === "page") continue;
         if (row.last_activity_at < floorActivityAt) continue;
         if (keep.has(id)) continue;
         delete this.threadInbox[id];

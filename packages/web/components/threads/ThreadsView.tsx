@@ -220,7 +220,7 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
   // ── Header + chips ────────────────────────────────────────────────────────
   const viewUnread = counts[chip];
   const anyUnread = cards.some((c) => c.unread > 0);
-  const markAll = useCallback(() => markViewRead(cards, chip, teamId), [cards, chip, teamId]);
+  const markAll = useCallback(() => markViewRead(cards, chip), [cards, chip]);
   useShortcutAction("threads.markAllRead", here(() => { if (!anyUnread) return false; markAll(); return true; }));
   const chipItems = useMemo(
     () => visibleChips(chatOn).map((c) => ({
