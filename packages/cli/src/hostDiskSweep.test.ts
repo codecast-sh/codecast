@@ -167,3 +167,16 @@ test("a clean workspace a live session acquired, or a process works in, stays; o
   expect(r.released).toEqual([done]);
   expect([fs.existsSync(acquired), fs.existsSync(busy), fs.existsSync(done)]).toEqual([true, true, false]);
 }, 60_000);
+
+test("a deploy target's kept tree stays while no deploy runs in it, so the next send needs no checkout and install", async () => {
+  const { work } = world();
+  const repo = path.join(work, "app");
+  execFileSync("git", ["clone", "-q", path.join(work, "repo"), repo]);
+  const { acquireWorkspace } = await import("./workspace/lifecycle.js");
+  const purpose = { kind: "deploy-tree" as const, pid: 1, started_at: 0 };
+  const tree = (await acquireWorkspace(repo, "deploy-production", { branch: "codecast/deploy-production", purpose, skipPool: true, skipSetup: true, skipHooks: true, noPorts: true })).workspace.path;
+  const r = await sweepHostDisk({ workDir: work, inUsePaths: [repo], liveSessionIds: new Set(), processCwds: async () => [], log: () => {} });
+  expect(r.kept.map((k) => [path.basename(k.path), k.reason])).toContainEqual(["deploy-production", "a deploy target's kept tree"]);
+  expect(r.released).toEqual([]);
+  expect(fs.existsSync(tree)).toBe(true);
+}, 60_000);
