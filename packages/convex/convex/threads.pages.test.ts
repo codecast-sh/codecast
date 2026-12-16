@@ -4,7 +4,7 @@ import { addComment as addConversationComment } from "./comments";
 import { webAddComment } from "./tasks";
 import { deleteForWeb, submitComments } from "./artifacts";
 import { backfillThreadReads } from "./threadReads";
-import { markRead, unreadByWorkspace, unreadCount } from "./threads";
+import { markRead, unreadCount } from "./threads";
 import { ALICE, BOB, CAROL, TEAM, CHANNEL, CONVERSATION, context, call, as, rows, rowOf, inbox } from "./testThreads";
 
 // Every write stamps Date.now(); a monotonic clock keeps "after the mark"
@@ -150,77 +150,18 @@ describe("page kind", () => {
   });
 });
 
-describe("unreadByWorkspace", () => {
-  test("names the other workspaces with unread and leaves out the one on screen", async () => {
-    const ctx = await context(ALICE);
-    await call(webAddComment, as(ctx, BOB), { short_id: "ct-1", text: "which key?" });
-    const teamCount = await call(unreadCount, ctx, { team_id: TEAM });
-    expect(teamCount).toBeGreaterThan(0);
-    // From Personal, the team's unread peeks through with the badge's own count.
-    expect(await call(unreadByWorkspace, ctx, { active: "personal" })).toEqual([
-      { team_id: String(TEAM), count: teamCount, newest_at: expect.any(Number) },
-    ]);
-    // On the team itself, nothing: its count belongs to unreadCount.
-    expect(await call(unreadByWorkspace, ctx, { active: TEAM })).toEqual([]);
-    expect(await call(unreadByWorkspace, await context(null), { active: "personal" })).toEqual([]);
-  });
-
-  test("counts a workspace's unread threads the way its Threads badge does", async () => {
-    const ctx = await context(ALICE);
-    const bob = as(ctx, BOB);
-    await call(addConversationComment, bob, { conversation_id: CONVERSATION, content: "comment" });
-    await call(webAddComment, bob, { short_id: "ct-1", text: "task" });
-    const root = await call(sendMessage, ctx, { channel_id: CHANNEL, content: "root" });
-    await call(sendMessage, bob, { channel_id: CHANNEL, content: "reply", thread_root_id: root.message_id });
-    const unread = (await inbox(ctx, { team_id: TEAM })).entries.filter((e: any) => e.unread > 0).length;
-    expect(unread).toBe(3);
-    expect(await call(unreadByWorkspace, ctx, { active: "personal" })).toEqual([
-      { team_id: String(TEAM), count: unread, newest_at: expect.any(Number) },
-    ]);
-  });
-
-  test("a personal page thread counts under Personal, and under a team only when that team's people are in it", async () => {
-    const SIDE = "team-side" as any;
-    const ctx = await context(ALICE, pageSeed({
-      teams: [
-        { _id: TEAM, name: "Main", invite_code: "MAIN", created_at: 1, features: { chat: true } },
-        { _id: SIDE, name: "Side", invite_code: "SIDE", created_at: 1 },
-      ],
-      team_memberships: [
-        { _id: "m-alice", user_id: ALICE, team_id: TEAM, role: "member" },
-        { _id: "m-bob", user_id: BOB, team_id: TEAM, role: "member" },
-        { _id: "m-alice-side", user_id: ALICE, team_id: SIDE, role: "member" },
-      ],
-    }));
-    await submitPageComment(ctx, { token: "page-token-bob", text: "chart looks off" });
-    // Bob is in Main: Main's view carries the page into its own list and badge...
-    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(1);
-    expect((await inbox(ctx, { team_id: TEAM })).entries.map((e: any) => e._id)).toEqual([`page:${ARTIFACT}`]);
-    // ...so from there it is on screen, and Personal leaves it out.
-    expect(await call(unreadByWorkspace, ctx, { active: TEAM })).toEqual([]);
-    // Nobody from Side is in it: Side neither lists nor counts it, and its
-    // switcher shows it waiting under Personal.
-    expect(await call(unreadCount, ctx, { team_id: SIDE })).toBe(0);
-    expect((await inbox(ctx, { team_id: SIDE })).entries).toEqual([]);
-    expect(await call(unreadByWorkspace, ctx, { active: SIDE })).toEqual([
-      { team_id: null, count: 1, newest_at: expect.any(Number) },
-    ]);
-    // From Personal it is home, and no team badge counts it.
-    expect(await call(unreadByWorkspace, ctx, { active: "personal" })).toEqual([]);
-    expect(await call(unreadCount, ctx, {})).toBe(1);
-    // Every page entry names the teams whose views show it, so a cached row
-    // filters the same way the server does.
-    expect((await inbox(ctx, {})).entries[0].page_teams).toEqual([String(TEAM)]);
-  });
-
-  test("a page only anonymous readers commented on stays out of every team view", async () => {
+describe("page threads across workspaces", () => {
+  test("a personal page discussion is listed and counted from every workspace", async () => {
     const ctx = await context(ALICE, pageSeed({
       team_memberships: [{ _id: "m-alice", user_id: ALICE, team_id: TEAM, role: "member" }],
     }));
+    // An anonymous reader: nobody from the team is in the discussion.
     const anon = { ...ctx, auth: { async getUserIdentity() { return null; } } };
     await submitPageComment(anon, { name: "", text: "yeah i should arrive here" });
-    expect((await inbox(ctx, {})).entries[0]).toMatchObject({ kind: "page", unread: 1, page_teams: [] });
-    expect((await inbox(ctx, { team_id: TEAM })).entries).toEqual([]);
-    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(0);
+    for (const args of [{}, { team_id: TEAM }]) {
+      expect((await inbox(ctx, args)).entries.map((e: any) => e._id)).toEqual([`page:${ARTIFACT}`]);
+      expect(await call(unreadCount, ctx, args)).toBe(1);
+    }
+    expect((await inbox(ctx, {})).entries[0].team_id).toBeUndefined();
   });
 });

@@ -1195,6 +1195,17 @@ describe("thread read side effects: both arg shapes", () => {
     expect(calls).toEqual([{ name: "threads:markRead", args: { kind: "page", root_key: ART } }]);
   });
 
+  test("markEveryThreadRead sweeps every workspace, narrowed to a known kind; an unknown kind sweeps nothing", async () => {
+    const { ctx, calls } = makeCtx();
+    await run(ctx, "markEveryThreadRead", ["all"]);
+    await run(ctx, "markEveryThreadRead", ["code"]);
+    await run(ctx, "markEveryThreadRead", ["channel"]);
+    expect(calls).toEqual([
+      { name: "threads:markAllRead", args: { every_workspace: true } },
+      { name: "threads:markAllRead", args: { every_workspace: true, kind: "code" } },
+    ]);
+  });
+
   test("a code thread's read mark and Done reach the server; a key that is not a code key is dropped", async () => {
     const { ctx, calls } = makeCtx();
     const LINE = "codecast-sh/codecast@abc123#file:src/a.ts:42";

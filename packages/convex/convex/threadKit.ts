@@ -28,7 +28,6 @@ export type PageCache = {
   artifactComments: Map<string, Doc<"artifact_comments">[]>;
   codeThreads: Map<string, Doc<"review_comments">[]>;
   users: Map<string, Doc<"users"> | null>;
-  userTeams: Map<string, string[]>;
 };
 
 export function newPageCache(): PageCache {
@@ -45,7 +44,6 @@ export function newPageCache(): PageCache {
     artifactComments: new Map(),
     codeThreads: new Map(),
     users: new Map(),
-    userTeams: new Map(),
   };
 }
 

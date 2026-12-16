@@ -1,7 +1,7 @@
 import type { ComponentType } from "react";
 import { useInboxStore } from "../store/inboxStore";
 import { selectChannelReadMarker, type ChatRailChannel } from "../store/chatSlice";
-import type { ThreadInboxRow } from "../store/threadTypes";
+import type { ThreadInboxRow, ThreadKind } from "../store/threadTypes";
 import type { InboxSession } from "../store/inboxStore";
 import {
   SWEEPABLE_CHIPS,
@@ -77,14 +77,10 @@ export const THREAD_KIND_SPECS: Record<ThreadCardKind, ThreadKindSpec> = {
 };
 
 /** Mark every unread card of a view read. Server kinds go through the one
- *  scoped sweep (`markAllThreadsRead`, which also covers rows the page has not
+ *  every-workspace sweep (`markEveryThreadRead`, which also covers rows the page has not
  *  paged in); DM rooms and chat threads filed under DMs are marked one by one
  *  from the cards on screen; sessions never. */
-export function markViewRead(
-  cards: ThreadCardModel[],
-  chip: ChipKey,
-  teamId: string | undefined,
-): void {
+export function markViewRead(cards: ThreadCardModel[], chip: ChipKey): void {
   const st = useInboxStore.getState();
   // Chat and DMs mark their VISIBLE cards one by one: a chat thread can live
   // in a DM room and file under the DMs chip, so the server's kind-scoped
@@ -95,13 +91,11 @@ export function markViewRead(
   }
   // Session cards never join a sweep.
   if (chip === "all") {
-    // "all" is an explicit sentinel on the wire: a one-argument call is the
-    // legacy chat-only sweep, and absence must not widen it.
-    st.markAllThreadsRead(teamId, "all");
+    st.markEveryThreadRead("all");
     for (const c of cards) if (c.unread > 0 && c.kind === "dm") THREAD_KIND_SPECS.dm.markRead(c);
     return;
   }
-  if (SWEEPABLE_CHIPS.has(chip)) st.markAllThreadsRead(teamId, chip);
+  if (SWEEPABLE_CHIPS.has(chip)) st.markEveryThreadRead(chip as ThreadKind);
   // Decision threads file under Comments, but the server's comment sweep
   // covers only the comment kind: mark the ones on screen one by one.
   if (chip === "comment") for (const c of cards) if (c.unread > 0 && c.kind === "decision") THREAD_KIND_SPECS.decision.markRead(c);

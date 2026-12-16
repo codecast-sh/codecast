@@ -104,7 +104,7 @@ import { LinkMenuHost } from "./LinkMenuHost";
 import { EdgePeek } from "./EdgePeek";
 import { useSyncCore } from "../hooks/useSyncCore";
 import { useChatChannelsSync } from "../hooks/useChatSync";
-import { useThreadRowsSync, useThreadUnreadByWorkspaceSync } from "../hooks/useThreadsSync";
+import { useThreadRowsSync } from "../hooks/useThreadsSync";
 import { ProfileSignInDialogHost } from "./ProfileSignInDialog";
 import { useChatToasts } from "../hooks/useChatToasts";
 import { ChatPrefetchFeeder } from "../hooks/useChatPrefetch";
@@ -429,8 +429,6 @@ function HostFeeders() {
   // The Threads rows, app-wide: the sidebar badge counts the same cards the
   // page renders (useThreadsCards), so its rows must stay live off the page.
   useThreadRowsSync();
-  // The switcher's badges: unread threads in the workspaces not on screen.
-  useThreadUnreadByWorkspaceSync();
   // The anchors collection feeds the header chip, the slide-over, the inbox's
   // anchor marks and chat's DM naming — one subscription for the whole shell.
   useSyncAnchors();

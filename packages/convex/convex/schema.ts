@@ -10122,6 +10122,8 @@ export default defineSchema({
     decision_id: v.optional(v.id("session_decisions")),
   })
     .index("by_user_team_activity", ["user_id", "team_id", "last_activity_at"])
+    // The Threads inbox: one list across every workspace (threads.listMine).
+    .index("by_user_activity", ["user_id", "last_activity_at"])
     .index("by_user_kind_root", ["user_id", "kind", "root_key"])
     .index("by_kind_root", ["kind", "root_key"])
     .index("by_channel", ["channel_id"]),
