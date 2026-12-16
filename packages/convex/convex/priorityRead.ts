@@ -15,6 +15,7 @@ import { itemStateOfSession, orderItems } from "@codecast/shared/contracts/prior
 import { isCriticalTask, type PriorityCorrection, type PriorityDetail, type PriorityItem, type PriorityItemState, type PriorityLinkRef, type PriorityList, type PriorityRow, type PrioritySession, type PrioritySessionItem, type PrioritySessionState, type PriorityStatus } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
 import { personDriven } from "./lib/priorityPassSchedule";
+import { callsFor } from "./lib/priorityCallHistory";
 
 export const DAY = 86_400_000;
 /** Sessions a list shows per priority, and how many of the owner's mapped sessions it reads to count them before the pass stored a count ("50+" past that). */
@@ -575,7 +576,9 @@ export async function showFor(ctx: Ctx, viewer: Id<"users">, shortId: string): P
   // The page and the reference card draw every item, for any priority the viewer can read.
   const items = await itemsFor(r, linkReads(ctx, r), p, await r.refsFor(p), SHOW_SESSIONS, Date.now());
   const row = rowFor(viewer, p, ownerOf(await owners(ctx, [p]), p), await positionOf(ctx, r, p), items, mapped, corrections.some((c) => c.status === "pending"), await sessionRun(ctx, p));
-  return { ...row, corrections: corrections.map(correctionOut), shipped_sessions: await shippedOf(ctx, items), other_sessions: row.sessions };
+  // The calls that changed it come from its notes, which are its owner's alone.
+  const calls = String(p.user_id) === String(viewer) ? await callsFor(ctx, p) : [];
+  return { ...row, corrections: corrections.map(correctionOut), shipped_sessions: await shippedOf(ctx, items), other_sessions: row.sessions, ...(calls.length ? { calls } : {}) };
 }
 
 /** The most done sessions `show` asks shipped of. */
