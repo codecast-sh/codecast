@@ -43,7 +43,7 @@ export const threadInboxSig = makeCollectionSig<ThreadInboxRow>(
   (e) =>
     `${e._id}|${e.kind}|${e.root_key}|${e.team_id ?? ""}|${e.channel_id ?? ""}` +
     `|${e.last_activity_at}|${e.last_read_at}|${e.unread}|${e.unread_capped ? 1 : 0}` +
-    `|${e.last_reply?._id ?? ""}|${e.last_reply?.preview ?? ""}`,
+    `|${e.last_reply?._id ?? ""}|${e.last_reply?.preview ?? ""}|${e.page_teams?.join(",") ?? ""}`,
 );
 
 /** The active workspace, as the server args want it: an explicit team id, or
@@ -70,10 +70,11 @@ function useThreadScope(): { teamId: string | undefined; args: { team_id?: strin
 /** A row belongs to the workspace on screen. Absence normalized on both sides:
  *  a personal row has no team_id and the personal workspace has no team.
  *  PAGE rows are the exception: a published page is personal property with no
- *  routing team, and its discussion follows the owner into every workspace
- *  (the server carries them into team-scoped reads the same way). */
-export function threadRowInWorkspace(row: { team_id?: string; kind?: string }, teamId: string | undefined): boolean {
-  if (row.kind === "page") return true;
+ *  routing team, so its discussion shows in the personal workspace and in each
+ *  team whose people are in it (`page_teams`, the same rule the server uses to
+ *  carry them into team-scoped reads). */
+export function threadRowInWorkspace(row: { team_id?: string; kind?: string; page_teams?: string[] }, teamId: string | undefined): boolean {
+  if (row.kind === "page" && teamId) return (row.page_teams ?? []).includes(String(teamId));
   return String(row.team_id ?? "") === String(teamId ?? "");
 }
 
