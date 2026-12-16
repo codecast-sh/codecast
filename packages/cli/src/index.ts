@@ -125,7 +125,7 @@ import {
   type Workspace,
 } from "./resolveWorkspace.js";
 import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
-import { buildAccountUsage, buildUsageReport, loadLocalUsageProfiles, renderAccountUsage, renderUsageReport } from "./usageCommand.js";
+import { buildAllProviderUsage, buildUsageReport, loadLocalUsageProfiles, renderAccountUsage, renderUsageReport, withOtherProviders } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
 import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps, ordinal } from "@codecast/shared/contracts";
@@ -4689,7 +4689,7 @@ async function runUsageCommand(options: { json?: boolean; all?: boolean }): Prom
   const profiles = loadLocalUsageProfiles();
   if (options.all) {
     const now = Date.now();
-    const rows = buildAccountUsage(profiles, now);
+    const rows = await buildAllProviderUsage(profiles, now);
     console.log(options.json ? JSON.stringify(rows, null, 2) : renderAccountUsage(rows, now, c));
     return;
   }
@@ -4714,7 +4714,7 @@ async function runUsageCommand(options: { json?: boolean; all?: boolean }): Prom
       };
     }
   } catch {}
-  const report = buildUsageReport(profiles, Date.now(), recovery);
+  const report = await withOtherProviders(buildUsageReport(profiles, Date.now(), recovery));
   if (options.json) {
     console.log(JSON.stringify(report, null, 2));
     return;
@@ -4724,8 +4724,8 @@ async function runUsageCommand(options: { json?: boolean; all?: boolean }): Prom
 
 program
   .command("usage")
-  .description("Show the active Claude account's usage-limit windows (5h session, 7d) and what a limit hit means for sessions here; --all for every saved account")
-  .option("--all", "One row per saved account: each window's percent and reset, and whether auto-switch could land there")
+  .description("Show the active Claude account's usage-limit windows (5h session, 7d) and what a limit hit means for sessions here, plus other providers' accounts (Codex); --all for every saved account")
+  .option("--all", "One row per account, any provider: its session/weekly/monthly windows with percent and reset, or why they are unknown")
   .option("--json", "machine-readable report (with --all, one object per account)")
   .action(runUsageCommand);
 
@@ -4782,7 +4782,7 @@ accountsCmd
 accountsCmd
   .command("usage")
   .description("Alias of `cast usage`")
-  .option("--all", "One row per saved account: each window's percent and reset, and whether auto-switch could land there")
+  .option("--all", "One row per account, any provider: its session/weekly/monthly windows with percent and reset, or why they are unknown")
   .option("--json", "machine-readable report")
   .action(runUsageCommand);
 
