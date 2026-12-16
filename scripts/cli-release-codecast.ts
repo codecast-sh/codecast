@@ -25,6 +25,7 @@
 //
 //   bun scripts/cli-release-codecast.ts [--dry-run] [--mac <local|host>] [--linux <local|host>] [--repo <dir>]
 //                                       [--source <sha>] [--workflow-ref <sha>] [--out <dir>]
+//                                       [--deploy-sha <sha>]  (the deploy's commit; default CAST_DEPLOY_SHA)
 
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -44,7 +45,7 @@ const linux = flag("--linux") ?? process.env.CLI_RELEASE_LINUX ?? (process.platf
 // The cast to run (`bun <path>/packages/cli/src/index.ts` runs a checkout's own).
 const [cast, ...castPre] = (process.env.CAST_BIN ?? "cast").split(" ").filter(Boolean) as [string, ...string[]];
 const out = path.resolve(flag("--out") ?? path.join(os.tmpdir(), `cli-release-${Date.now().toString(36)}`));
-const deploySha = process.env.CAST_DEPLOY_SHA;
+const deploySha = flag("--deploy-sha") ?? process.env.CAST_DEPLOY_SHA;
 const waitSeconds = Number(process.env.CUT_WAIT_SECONDS ?? 4800);
 const pollSeconds = Number(process.env.CUT_POLL_SECONDS ?? 60);
 

@@ -328,7 +328,9 @@ person sends it and the run waits. They are declared once, in the checkout:
   Deploy, the default; `auto`, it goes out by itself at the newest waiting
   commit whose deciding CI passed (a commit a push carried under a later
   head has no run of its own, so it takes that push's run and goes out at
-  that push's head, the tree the run tested), or, for a target whose command takes no
+  that push's head, the tree the run tested; a runner tests the whole tree,
+  so a runner-decided target goes at the newest main commit after its oldest
+  waiting one that passed, whatever paths it touches), or, for a target whose command takes no
   `$sha` and so sends the tree it runs in, once the newest waiting commit
   passed; `release`, it goes out with every release,
   DP15). `ci_workflow` names that deciding CI: a workflow file (`ci.yml`), or

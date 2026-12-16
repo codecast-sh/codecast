@@ -318,8 +318,8 @@ export const forDeploy = query({
  * commit whose deciding CI passed (the target's `ci_workflow`: our runner, a workflow, or all of GitHub's) is asked
  * for at that exact sha, as the target's publisher; a commit with no run of its own takes the run of the push that
  * delivered it and goes out at that push's head (deliveredCi). A newer commit still running or red holds nothing back: the last
- * green one goes. When none passed and the deciding CI is a runner, a newer main commit that passed goes, though it touches
- * none of the target's paths (greenCommitHolding). A target whose command sends the tree it runs in rather than a sha (`canRedeploySha`) can only send
+ * green one goes. When the deciding CI is a runner, the newest main commit after the oldest waiting one that passed goes,
+ * though it touches none of the target's paths (greenCommitHolding). A target whose command sends the tree it runs in rather than a sha (`canRedeploySha`) can only send
  * main's head, so it goes only once the newest waiting commit passed. CI that ended infra (the runner broke) is not a
  * pass, so that commit waits, and it is no failure either. A deploy that failed holds back the commit it failed on and
  * every older one, never a newer commit that passes after it. Nothing is asked while a send on the target's machine
@@ -335,16 +335,16 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
     if (s.open || !s.queue.known || !s.queue.commits) continue;
     const waiting = await deliveredCi(ctx, t, s.queue.groups.flatMap((g) => g.commits).sort((a, b) => b.at - a.at));
     const bySha = canRedeploySha(t);
-    const pick = bySha ? waiting.find((c) => c.ci === "passed") ?? (await greenCommitHolding(ctx, t, waiting[0]?.sha)) : waiting[0]?.ci === "passed" ? waiting[0] : undefined;
+    const pick = bySha ? (await greenCommitHolding(ctx, t, waiting[waiting.length - 1]?.sha)) ?? waiting.find((c) => c.ci === "passed") : waiting[0]?.ci === "passed" ? waiting[0] : undefined;
     if (!pick) { out.push({ target: t.name, why: bySha ? `no waiting commit's CI passed (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` : `CI on ${waiting[0]?.sha.slice(0, 7)}, main's newest waiting commit, is ${waiting[0]?.ci}` }); continue; }
     const last = s.history[0];
     // The failed deploy's commit, placed on main: it holds the pick when it is the pick or newer. A commit that is not
-    // among the waiting ones (a tree-sending target records origin's head, which may touch none of its paths) or no
-    // commit at all (a send that failed before it reported) is placed by when the deploy was asked for: after the pick
-    // landed, it carried the pick or something newer.
+    // among the waiting ones (a tree-sending target records origin's head, a runner target can send a commit that
+    // touches none of its paths) is placed by its own place on main; no commit at all (a send that failed before it
+    // reported) is placed by when the deploy was asked for: after the pick landed, it carried the pick or something newer.
     const failedAt = last?.status !== "failed" ? undefined
       : last.sha === pick.sha ? pick.at
-      : waiting.find((c) => c.sha === last.sha)?.at ?? (last.created_at >= pick.at ? pick.at : undefined);
+      : waiting.find((c) => c.sha === last.sha)?.at ?? (last.sha ? (await commitBySha(ctx, t.repository, last.sha))?.main_at : undefined) ?? (last.created_at >= pick.at ? pick.at : undefined);
     if (failedAt !== undefined && failedAt >= pick.at) { out.push({ target: t.name, why: `${last!.short_id} failed${last!.sha ? ` on ${last!.sha.slice(0, 7)}` : ""}` }); continue; }
     const sending = await sendOnDevice(ctx, t);
     if (sending) { out.push({ target: t.name, why: `${sending.short_id} is still sending on ${t.name}'s machine` }); continue; }
@@ -358,20 +358,21 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
   return out;
 }
 
-/** How many main commits after the newest waiting one greenCommitHolding reads, newest first. */
-const STAND_IN_SCAN = 20;
+/** How many of main's newest commits greenCommitHolding reads, newest first. */
+const STAND_IN_SCAN = 50;
 
 /**
- * When no waiting commit passed, the newest main commit after all of them whose deciding CI passed, for a target that
- * a runner decides. A runner tests the whole tree at the commit, so its pass vouches for every waiting commit the tree
- * holds. GitHub's workflows (no `ci_workflow`, or a named workflow) run only the jobs the push's own diff reaches: a
+ * The newest main commit after the oldest waiting one whose deciding CI passed, for a target that a runner decides,
+ * whether or not it touches the target's paths. A runner tests the whole tree at the commit, so its pass vouches for
+ * every waiting commit the tree holds: cli held a failed deploy's commit for hours on 2026-12-15 while main commits
+ * after it, between red waiting ones, went green (ct-112399). GitHub's workflows (no `ci_workflow`, or a named workflow) run only the jobs the push's own diff reaches: a
  * docs-only push goes green without running the app's tests, so its pass vouches for nothing waiting, and the target
  * holds for a person (ct-107558).
  */
-async function greenCommitHolding(ctx: any, t: Doc<"deploy_targets">, newestWaiting: string | undefined): Promise<{ sha: string; at: number } | undefined> {
+async function greenCommitHolding(ctx: any, t: Doc<"deploy_targets">, oldestWaiting: string | undefined): Promise<{ sha: string; at: number } | undefined> {
   const deciding = decidingCi(t.ci_workflow);
-  if (!newestWaiting || !deciding || !("runner" in deciding)) return undefined;
-  const after = await mainCommitsAfter(ctx, t.repository, newestWaiting);
+  if (!oldestWaiting || !deciding || !("runner" in deciding)) return undefined;
+  const after = await mainCommitsAfter(ctx, t.repository, oldestWaiting);
   for (const c of after.commits.slice(-STAND_IN_SCAN).reverse()) {
     if ((await ciOf(ctx, t.workspace, t.repository, c.sha, t.ci_workflow)).state === "passed") return { sha: c.sha, at: c.main_at ?? c.timestamp };
   }

@@ -102,6 +102,34 @@ describe("a target's deciding CI (ci_workflow)", () => {
     expect(t.deploys.find((d) => d.short_id === out[0].deploy).sha).toBe(sha(4));
   });
 
+  test("a runner target sends the newest green main commit after its oldest waiting one, though a newer waiting commit is red and it touches none of its paths", async () => {
+    const { t, ctx } = await waiting("runner:union-ci");
+    runner(t, 2, "success");
+    runner(t, 3, "failure");
+    await pushMain(t, ctx, [{ n: 4, files: ["docs/fix.md"] }], NOW - 40_000);
+    await pushMain(t, ctx, [{ n: 5, files: ["api/e.ts"] }], NOW - 30_000);
+    runner(t, 4, "success");
+    runner(t, 5, "failure");
+    const out = await autoDeployTargetsCore(ctx);
+    expect(out).toEqual([{ target: "production", deploy: expect.any(String) }]);
+    expect(t.deploys.find((d) => d.short_id === out[0].deploy).sha).toBe(sha(4));
+  });
+
+  test("a failed deploy holds a runner target only until a newer main commit passes, whether or not that commit touches its paths", async () => {
+    const { t, ctx } = await waiting("runner:union-ci");
+    runner(t, 2, "success");
+    runner(t, 3, "failure");
+    const first = (await autoDeployTargetsCore(ctx))[0].deploy!;
+    t.deploys.find((d) => d.short_id === first).status = "failed";
+    await pushMain(t, ctx, [{ n: 4, files: ["docs/fix.md"] }, { n: 5, files: ["api/e.ts"] }], NOW - 30_000);
+    runner(t, 5, "failure");
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${first} failed on ${sha(2).slice(0, 7)}` }]);
+    runner(t, 4, "success");
+    const out = await autoDeployTargetsCore(ctx);
+    expect(out).toEqual([{ target: "production", deploy: expect.any(String) }]);
+    expect(t.deploys.find((d) => d.short_id === out[0].deploy).sha).toBe(sha(4));
+  });
+
   test("GitHub CI runs only what a push touched, so a later green docs-only commit never stands in for a red waiting one", async () => {
     for (const ci_workflow of [undefined, "ci.yml"]) {
       const { t, ctx } = await waiting(ci_workflow);
