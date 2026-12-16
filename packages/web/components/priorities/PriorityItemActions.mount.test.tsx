@@ -71,9 +71,9 @@ test("each kind of line offers its own actions, mounted only once a pointer or t
     await press(block("pri-1").querySelector("[data-items-low-fold]")!);
     expect(await hover("pri-1", "ct-102")).toEqual(["done", "drop", "high"]);
     expect(await hover("pri-1", "pl-7")).toEqual(["done", "drop"]);
-    expect(await hover("pri-1", IDLE.short_id)).toEqual(["snooze", "stash", "close"]);
+    expect(await hover("pri-1", IDLE.short_id)).toEqual(["snooze", "close"]);
     // A session standing for a low task raises that task.
-    expect(await hover("pri-1", SIDE.short_id)).toEqual(["snooze", "stash", "close", "high"]);
+    expect(await hover("pri-1", SIDE.short_id)).toEqual(["snooze", "close", "high"]);
     // A teammate's priority: its tasks are theirs to close.
     expect(await hover("pri-2", "ct-201")).toEqual([]);
   } finally { await page.unmount(); }
@@ -110,7 +110,7 @@ test("High priority puts a low task, or the low task a session stands for, on th
     await press(act_("pri-1", SIDE.short_id, "high"));
     // On the critical path now: no longer quiet, and no High priority left to press.
     expect(line("pri-1", SIDE.short_id)!.hasAttribute("data-quiet")).toBe(false);
-    expect(await hover("pri-1", SIDE.short_id)).toEqual(["snooze", "stash", "close"]);
+    expect(await hover("pri-1", SIDE.short_id)).toEqual(["snooze", "close"]);
     expect(await dispatched("updateTask")).toEqual([["ct-102", { priority: "high" }], ["ct-103", { priority: "high" }]]);
   } finally { await page.unmount(); }
 });
@@ -142,12 +142,10 @@ test("a plan's Done and Drop close it on the list at once", async () => {
   } finally { await page.unmount(); }
 });
 
-test("a session's Stash and Close are the inbox's own", async () => {
+test("a session offers no Stash, and its Close is the inbox's own", async () => {
   const page = await mount(<Live />);
   try {
-    await hover("pri-1", WORKING.short_id);
-    await press(act_("pri-1", WORKING.short_id, "stash"));
-    expect(await dispatched("stashSession")).toEqual([[WORKING.id]]);
+    expect(await hover("pri-1", WORKING.short_id)).not.toContain("stash");
     await hover("pri-1", IDLE.short_id);
     await press(act_("pri-1", IDLE.short_id, "close"));
     expect(await dispatched("closeSession")).toEqual([[IDLE.id]]);
