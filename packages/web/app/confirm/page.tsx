@@ -4,7 +4,7 @@
 // challenge id names the person and only their passkey verifies. The app that
 // opened it is watching the same challenge and goes on by itself once it is
 // granted. An agent's tab may not run it.
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useConvex } from "convex/react";
 import { useSearchParams } from "next/navigation";
 import { Check, CircleX, Clock, Fingerprint, Loader2, Lock } from "lucide-react";
@@ -13,6 +13,7 @@ import { PRESENCE_PHRASE } from "@codecast/shared/contracts/secrets";
 import { KeyCap } from "../../components/KeyCap";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { useEventListener } from "../../hooks/useEventListener";
+import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { PERSON_ONLY, useAgentDrivenTab } from "../../lib/agentTabGuard";
 import { finishPresence, finishRegistration } from "../../lib/passkeyPresence";
 import { Button } from "../../components/ui/button";
@@ -53,7 +54,7 @@ export default function ConfirmPage() {
   // from expires_at, against a clock that ticks once, when it passes.
   const [now, setNow] = useState(Date.now);
   const expiresAt = state?.status === "pending" ? state.expires_at : 0;
-  useEffect(() => {
+  useWatchEffect(() => {
     if (expiresAt <= now) return;
     const timer = setTimeout(() => setNow(Date.now()), expiresAt - now + 1);
     return () => clearTimeout(timer);
