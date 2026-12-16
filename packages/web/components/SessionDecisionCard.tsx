@@ -21,6 +21,7 @@ import { ChangeCardHeadline, ChangeCardVerdictBar, ChangeCardView } from "./deci
 import { DecisionDiscussion } from "./decisions/DecisionDiscussion";
 import { DecisionThreadPeek } from "./decisions/DecisionThreadPeek";
 import { OwnWordsBox } from "./decisions/OwnWordsBox";
+import { CarryOverActions } from "./decisions/CarryOverActions";
 import { revealDecisionThread } from "../lib/decisionThread";
 import { toast } from "sonner";
 import { PassDecision } from "./decisions/PassDecision";
@@ -126,7 +127,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   scrollToMessage?: (messageId: string) => void;
 }) {
   const {
-    messages, needsMessages, poll, recentText, question, options, permissions, isPermissionCard, isInfraDialog,
+    messages, needsMessages, poll, recentText, question, options, permissions, isPermissionCard, isInfraDialog, cannotGoOn,
     answer: answerItem, gated, answerFreeText: answerItemFreeText, dismiss: dismissItem,
   } = useDecisionAnswer(item);
   const answerDecision = useInboxStore((s) => s.answerDecision);
@@ -578,6 +579,9 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
     </div>
   ) : null;
 
+  // When no answer moves the session on, the way on is a new session that carries its work.
+  const carryOver = cannotGoOn && !hosted ? <CarryOverActions conversationId={item.conversationId} /> : null;
+
   // The answer surface: one row per option, its meaning under its label, the
   // row itself the answer; the digits are live whenever the sheet is open
   // (the key handler above). Pages compare above the rows; a permission
@@ -631,6 +635,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
           )}
         </div>
       )}
+      {carryOver && <div className="mt-3">{carryOver}</div>}
       <RunFallbackLine run={decisionRow?.status === "pending" ? decisionRow.run : undefined} className="mt-3" />
       {otherOpen && !gateOnly && (
         <OwnWordsBox
@@ -738,7 +743,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const excerptSource = item.contextMd || poll?.question.detail;
   if (modern) return (
     <div ref={rootRef} tabIndex={-1} data-session-decision={item.conversationId} className="decision-card decision-fold relative z-20 shrink-0 conv-col mx-auto w-full px-2 sm:px-3 md:px-4 outline-none" onWheel={(e) => { if (e.deltaY > 0 && stepper) grow(); }}>
-      <ModernDecisionDock question={question} excerpt={excerptSource ? plainParagraphs(excerptSource) : undefined} kicker={askingRole ? `@${askingRole.handle} asks` : stepper ? (session?.title || "Session") : undefined} aside={place ? `${place.position} of ${place.total}` : undefined} options={hosted || decisionRow?.run ? approvalOptionsAsShown(options) : options} recommended={item.defaultOption ?? (hosted ? undefined : options[0]?.index)} proceedingWith={item.defaultOption} proceedingLabel={defaultLabel} text={otherText} onText={setOtherText} othersOpen={allRows} onOthersOpen={onAllRows} others={stepper || !threadAsks ? undefined : threadAsks.flatMap((a, i) => (a.key === item.key ? [] : [{ key: a.key, position: i + 1, question: a.question }]))} onPick={onPick ? (key) => onPick(key, "line") : undefined} held={(i) => !!held(i)} onAnswer={answer} thread={threaded ? <DecisionThreadPeek decisionId={decideId!} onOpen={openThread} /> : undefined} onAnswerText={isPermissionCard || isInfraDialog || richControls || gateOnly ? undefined : answerFreeText} onOpen={grow} answerable={!isPermissionCard && !isInfraDialog && !richControls} collapsed={dockCollapsed} onCollapsed={(v) => useInboxStore.getState().updateClientUI({ decision_dock_folded: v ? item.key : null })} />
+      <ModernDecisionDock question={question} excerpt={excerptSource ? plainParagraphs(excerptSource) : undefined} kicker={askingRole ? `@${askingRole.handle} asks` : stepper ? (session?.title || "Session") : undefined} aside={place ? `${place.position} of ${place.total}` : undefined} options={hosted || decisionRow?.run ? approvalOptionsAsShown(options) : options} recommended={item.defaultOption ?? (hosted ? undefined : options[0]?.index)} proceedingWith={item.defaultOption} proceedingLabel={defaultLabel} text={otherText} onText={setOtherText} othersOpen={allRows} onOthersOpen={onAllRows} others={stepper || !threadAsks ? undefined : threadAsks.flatMap((a, i) => (a.key === item.key ? [] : [{ key: a.key, position: i + 1, question: a.question }]))} onPick={onPick ? (key) => onPick(key, "line") : undefined} held={(i) => !!held(i)} onAnswer={answer} thread={threaded ? <DecisionThreadPeek decisionId={decideId!} onOpen={openThread} /> : undefined} carryOver={carryOver} onAnswerText={isPermissionCard || isInfraDialog || richControls || gateOnly ? undefined : answerFreeText} onOpen={grow} answerable={!isPermissionCard && !isInfraDialog && !richControls} collapsed={dockCollapsed} onCollapsed={(v) => useInboxStore.getState().updateClientUI({ decision_dock_folded: v ? item.key : null })} />
     </div>
   );
   return (

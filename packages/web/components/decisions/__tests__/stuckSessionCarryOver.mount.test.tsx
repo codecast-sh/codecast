@@ -35,6 +35,8 @@ const restoreGlobals = replaceGlobals({
   requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(0), 0) as unknown as number,
   cancelAnimationFrame: (id: number) => clearTimeout(id),
   ResizeObserver: class { observe() {} disconnect() {} unobserve() {} },
+  MutationObserver: dom.window.MutationObserver,
+  Element: dom.window.Element, Node: dom.window.Node, Event: dom.window.Event, CustomEvent: dom.window.CustomEvent, KeyboardEvent: dom.window.KeyboardEvent, DocumentFragment: dom.window.DocumentFragment, NodeFilter: dom.window.NodeFilter,
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 const { createRoot } = await import("react-dom/client");
@@ -55,15 +57,16 @@ function askMessages(question: string, options: { label: string; description?: s
 
 const item: any = { key: "ask:c1", source: "ask", conversationId: "c1", question: "", options: [], blocking: true, createdAt: Date.now() - 60_000 };
 
-async function mount(style: "classic" | "modern", messages: any[]) {
-  useInboxStore.setState((s: any) => ({ messages: { ...s.messages, c1: messages } }));
+async function mount(style: "classic" | "modern", messages: any[], opts: { at?: any; startSize?: "full" | "line" } = {}) {
+  const at = opts.at ?? item;
+  useInboxStore.setState((s: any) => ({ messages: { ...s.messages, [at.conversationId]: messages } }));
   const pane = document.createElement("div");
   document.body.appendChild(pane);
   const root = createRoot(pane);
   await act(() => root.render(
     <MemoryRouter>
       <ThemeContext.Provider value={{ theme: "light", toggleTheme: () => {}, visualStyle: style, setVisualStyle: () => {} } as any}>
-        <SessionDecisionCard item={item} stepper={null} />
+        <SessionDecisionCard item={at} stepper={null} startSize={opts.startSize} />
       </ThemeContext.Provider>
     </MemoryRouter>,
   ));
@@ -99,5 +102,49 @@ test("an ordinary question from a working agent offers no Fork or Hand off", asy
   expect(pane.textContent).toContain("Ship the renderer");
   expect(named(pane, /\bfork\b/i)).toHaveLength(0);
   expect(named(pane, /hand\s*off/i)).toHaveLength(0);
+  unmount();
+});
+
+test("modern, folded to its dock: the stuck card still offers Fork and Hand off", async () => {
+  const { pane, unmount } = await mount("modern", stuck, { startSize: "line" });
+  expect(pane.querySelector("[data-decision-dock]")).not.toBeNull();
+  expect(named(pane, /\bfork\b/i).length).toBeGreaterThan(0);
+  expect(named(pane, /hand\s*off/i).length).toBeGreaterThan(0);
+  unmount();
+});
+
+test("Fork goes through its review, then runs the menu's fork: a new session linked to the stuck one, opened", async () => {
+  const parent = "p".repeat(32);
+  const calls: any[] = [];
+  const navigated: string[] = [];
+  const saved = useInboxStore.getState();
+  useInboxStore.setState((s: any) => ({
+    sessions: { ...s.sessions, [parent]: { _id: parent, title: "Convertibles pipeline", agent_type: "claude_code", project_path: "/work/conv" } },
+    convCommand: async (id: string, command: string, args: any) => { calls.push({ id, command, args }); return { conversation_id: "f".repeat(32) }; },
+    requestNavigate: (id: string) => { navigated.push(id); },
+  }) as any);
+  const { pane, unmount } = await mount("classic", stuck, { at: { ...item, key: `ask:${parent}`, conversationId: parent } });
+  const fork = pane.querySelector<HTMLElement>("[data-decision-fork]")!;
+  await act(async () => { fork.click(); });
+  expect(calls).toHaveLength(0);
+  const confirm = document.querySelector<HTMLElement>("[data-switch-confirm]")!;
+  expect(confirm.textContent).toContain("Fork and open");
+  await act(async () => { confirm.click(); });
+  expect(calls).toEqual([{ id: parent, command: "forkFromMessage", args: { target_agent_type: "claude_code", session_id: navigated[0] } }]);
+  const st: any = useInboxStore.getState();
+  const forkId = "f".repeat(32);
+  // The opened stub resolves to the server's row, which keeps the link to the stuck session.
+  expect(st.sessions[forkId]).toMatchObject({ forked_from: parent, title: "Convertibles pipeline", project_path: "/work/conv" });
+  unmount();
+  useInboxStore.setState({ convCommand: saved.convCommand, requestNavigate: saved.requestNavigate } as any);
+});
+
+test("an ordinary blocking question on a session that stopped responding offers Fork and Hand off", async () => {
+  const { pane, unmount } = await mount("classic", askMessages("Ship the renderer behind a flag?", [
+    { label: "Ship now" },
+    { label: "Flag it" },
+  ]), { at: { ...item, session: { _id: "c1", is_unresponsive: true } } });
+  expect(named(pane, /\bfork\b/i).length).toBeGreaterThan(0);
+  expect(named(pane, /hand\s*off/i).length).toBeGreaterThan(0);
   unmount();
 });

@@ -1,6 +1,10 @@
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { ConvexReactClient } from "convex/react";
-import { findModelOption } from "@codecast/shared/contracts";
+import { findModelOption, type ConvexAgentType } from "@codecast/shared/contracts";
+import { tActive } from "@codecast/shared/i18n";
+import { toast } from "sonner";
+import { useInboxStore } from "../store/inboxStore";
+import { forkSessionAsAgent, sessionRowFor } from "./sessionAgentActions";
 
 // Web caller for the session handoff action (`handoff.start`, the same action
 // `cast handoff --to <agent>` runs). The action summarizes the source session
@@ -55,3 +59,36 @@ export async function startHandoff(
 /** The one-line explanation every handoff surface shows above its submit. */
 export const HANDOFF_EXPLAINER =
   "The new session starts from a Haiku brief of this one, with commands to read the rest. This session is pinned as handed off.";
+
+// The two ways to carry a session's work into a new one, as every web surface
+// runs them (the session control panel, a stuck decision card): start it, open
+// it, and say so when it fails. Fork copies the whole history onto `target`;
+// hand off starts from a brief of it.
+export function forkAndOpen(conversationId: string, agentType: string | undefined, target: ConvexAgentType): void {
+  const failed = (error: unknown) => toast.error(error instanceof Error ? error.message : tActive("Failed to fork session"));
+  try {
+    const fork = forkSessionAsAgent(sessionRowFor(conversationId, agentType), target);
+    useInboxStore.getState().requestNavigate(fork.sessionId);
+    void fork.ready.catch(failed);
+  } catch (error) {
+    failed(error);
+  }
+}
+
+export async function handOffAndOpen(
+  client: Pick<ConvexReactClient, "action">,
+  conversationId: string,
+  args: Omit<StartHandoffArgs, "conversation_id">,
+  agentLabel: string,
+): Promise<StartHandoffResult> {
+  const real = useInboxStore.getState().getConvexId(conversationId) ?? conversationId;
+  try {
+    const res = await startHandoff(client, { ...args, conversation_id: real });
+    toast.success(tActive("Handed off to {shortId} on {agent}", { shortId: res.short_id, agent: agentLabel }));
+    useInboxStore.getState().requestNavigate(res.conversation_id);
+    return res;
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : tActive("Failed to hand off"));
+    throw error;
+  }
+}
