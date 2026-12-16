@@ -9,7 +9,7 @@
 // The filters ride the address (hooks/usePriorities usePriorityFiltersState);
 // Group and View options ride clientState.ui.priorities_view.
 import { memo, useState, type ReactNode } from "react";
-import { ArrowUpDown, Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, CircleCheck, CircleDashed, History, Layers, ListFilter, ListTree, Rows3, Search, SlidersHorizontal, User, X } from "lucide-react";
+import { ArrowUpDown, Check, ChevronsDownUp, ChevronsUpDown, CircleCheck, CircleDashed, History, Layers, ListFilter, ListTree, Rows3, Search, SlidersHorizontal, User, X } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { workspaceMarkOf } from "../../store/priorityOrder";
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from "../../lib/prioritySections";
@@ -64,7 +64,7 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   const terms = filterTerms({ q: filtering.text, filters, people, off, workspaces: controls.workspaces, own: filtering.own });
   const clear = () => set(ownOnly(filters, filtering.own) ? { ...CLEAR_ALL_FILTERS, people: filters.people } : CLEAR_ALL_FILTERS);
   return (
-    <div data-priorities-toolbar className="flex min-w-0 items-center gap-1 py-2">
+    <div data-priorities-toolbar className="flex min-w-0 items-center gap-0.5 py-2">
       {searching ? (
         <SearchBox text={filtering.text} set={set} onDone={() => setSearching(false)} />
       ) : (
@@ -169,9 +169,9 @@ const SearchBox = memo(function SearchBox({ text, set, onDone }: { text: string;
   );
 });
 
-/** A menu's face (Group, Sort): its icon, the choice's short name, ⌄, as the rail's Group and Sort faces are drawn (components/InboxArrangeMenus). */
+/** A menu's face (Group, Sort): its icon and the choice's short name, no chevron; with the name hidden, a 24px square like the panel's icon buttons. */
 const FACE = cn(
-  "flex shrink-0 items-center gap-1 h-6 px-2 rounded-control text-meta font-medium text-sol-text-secondary transition-colors hover:bg-sol-text/[0.06] hover:text-sol-text data-[state=open]:bg-sol-text/[0.06]",
+  "flex shrink-0 items-center gap-1 h-6 px-1.5 rounded-control text-meta font-medium text-sol-text-secondary transition-colors hover:bg-sol-text/[0.06] hover:text-sol-text data-[state=open]:bg-sol-text/[0.06]",
   COARSE_TALL,
 );
 
@@ -247,14 +247,13 @@ function FilterMenu({ filtering, terms, onClear, counts, people, workspaces, sho
             aria-label={filtered ? `Filter: ${terms.join(", ")}` : "Filter"}
             title={filtered ? terms.join(", ") : undefined}
             className={cn(
-              "flex min-w-0 items-center gap-1 h-6 px-2 rounded-control text-meta font-medium transition-colors data-[state=open]:bg-sol-text/[0.06]",
+              "flex min-w-0 items-center gap-1 h-6 px-1.5 rounded-control text-meta font-medium transition-colors data-[state=open]:bg-sol-text/[0.06]",
               COARSE_TALL,
               filtered ? "rounded-r-none bg-sol-text/[0.06] text-sol-text hover:bg-sol-text/[0.09]" : "text-sol-text-secondary hover:bg-sol-text/[0.06] hover:text-sol-text",
             )}
           >
             <ListFilter className="size-3 shrink-0" aria-hidden />
             <span data-filter-face-text className="truncate">{filtered ? terms.join(", ") : "Filter"}</span>
-            {!filtered && <ChevronDown className="size-2.5 shrink-0 opacity-60" aria-hidden />}
           </button>
         </DropdownMenuTrigger>
         {filtered && (
@@ -337,7 +336,6 @@ function GroupMenu({ value, options, onChange }: { value: GroupBy; options: Grou
         <button type="button" data-group-by-picker aria-label={`Group by: ${GROUP_BY_LABEL[value]}`} title={`Group by: ${GROUP_BY_LABEL[value]}`} className={FACE}>
           <Layers className="size-3 shrink-0" aria-hidden />
           <span data-face-words="group" className="whitespace-nowrap">{GROUP_SHORT[value]}</span>
-          <ChevronDown className="size-2.5 shrink-0 opacity-60" aria-hidden />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="min-w-48">
@@ -356,7 +354,6 @@ function SortMenu({ value, onChange }: { value: PrioritySort; onChange: (s: Prio
         <button type="button" data-sort-picker aria-label={`Sort: ${SORT_LABEL[value]}`} title={`Sort: ${SORT_LABEL[value]}`} className={FACE}>
           <ArrowUpDown className="size-3 shrink-0" aria-hidden />
           <span data-face-words="sort" className="whitespace-nowrap">{SORT_SHORT[value]}</span>
-          <ChevronDown className="size-2.5 shrink-0 opacity-60" aria-hidden />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="min-w-48">

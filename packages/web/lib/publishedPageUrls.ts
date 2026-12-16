@@ -39,10 +39,10 @@ export { pageShareUrl } from "@codecast/shared/entities";
 // who they are. The relay keeps `href`'s query, and its fragment (a manage
 // key can ride there) travels in the relay's own fragment, never a query a
 // server logs. go=1 sends anyone the relay cannot sign in (a reader the link
-// was copied to) straight to the page. A guest, and the desktop app (whose
-// links open in the system browser, signed in or not), open the page directly.
+// was copied to, or the desktop app's system browser when it is signed out)
+// straight to the page. A guest opens the page directly.
 export function pageOpenUrl(slug: string, href = pageShareUrl(slug)): string {
-  if (typeof window === "undefined" || window.__CODECAST_ELECTRON__ || !hasStoredAuthToken()) return href;
+  if (typeof window === "undefined" || !hasStoredAuthToken()) return href;
   const back = new URL(href, window.location.origin);
   const hash = back.hash;
   back.hash = "";
