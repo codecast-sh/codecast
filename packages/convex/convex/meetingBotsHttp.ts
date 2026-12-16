@@ -65,7 +65,7 @@ export const realtimeWebhook = httpAction(async (ctx, request) => {
   }
   if (event === "participant_events.join") {
     const p = data?.data?.participant ?? {};
-    await ctx.runMutation(internal.meetingBots.applyParticipantJoin, {
+    await ctx.runMutation(internal.meetingBotsPresence.applyParticipantJoin, {
       meet_id: meetId,
       bot_id: botId,
       participant: { id: p.id ?? "unknown", name: typeof p.name === "string" ? p.name : null },

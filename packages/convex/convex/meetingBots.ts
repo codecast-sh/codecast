@@ -10,10 +10,10 @@
 //   createBot           Recall's create; the row learns its bot id
 //   status webhook      joining, waiting room, in call, recording, ended
 //                       Recording begins the call record; the end ends it.
-//   realtime webhook    each finished line a person said, by speaker, and
-//                       who joined (a calendar bot leaves when another
-//                       notetaker is already in)
+//   realtime webhook    each finished line a person said, by speaker
 //   (both webhooks live in meetingBotsHttp.ts)
+//   presence            the recording notice, and leaving when another
+//                       notetaker is in (meetingBotsPresence.ts)
 //   sweep (cron)        a bot whose webhooks were missed, read back from
 //                       Recall (meetingBotsSweep.ts)
 // The sender owns the call (transcripts.canReadCall); a teammate Recall
@@ -42,13 +42,11 @@ import { syncCallVideo } from "./lib/callRecordingRuns";
 import {
   MEETING_BOT_FINAL,
   BOT_NAME,
-  announcementText,
   MEETING_PLATFORM_NAMES,
   createFailureUsesUpKey,
   createKeyFor,
   createMayHaveMadeBot,
   createStillRunning,
-  isOtherNotetaker,
   lineFromTranscriptData,
   meetingChatText,
   parseMeetingUrl,
@@ -57,6 +55,7 @@ import {
   recallFetch,
   recallSpeakerId,
   recallSubCodeWords,
+  sayAsBot,
   statusFromRecallEvent,
   statusMovesForward,
   type MeetingBotStatus,
@@ -457,7 +456,7 @@ export async function endCallOf(ctx: any, bot: MeetingBot, at: number): Promise<
 }
 
 /** A bot's row for a webhook: by our id in the metadata, else by Recall's. */
-async function botForEvent(ctx: any, meetId: string | undefined, botId: string | undefined): Promise<MeetingBot | null> {
+export async function botForEvent(ctx: any, meetId: string | undefined, botId: string | undefined): Promise<MeetingBot | null> {
   const byMeet = meetId ? await botByMeetId(ctx, meetId) : null;
   if (byMeet) return byMeet;
   return botId ? await botByRecallId(ctx, botId) : null;
@@ -479,27 +478,24 @@ export async function applyStatusEvent(
   const next = statusFromRecallEvent(args.event);
   if (!next) return;
   const now = Date.now();
-  // A status only moves forward: a repeated or late webhook (joining after
-  // in_call, recording after the end) changes nothing. A finished bot stays
-  // finished: Recall's done follows its call_ended, and a cancel or leave we
-  // made must not be undone or reworded by the bot's own exit.
+  // A status only moves forward: a repeated or late webhook changes nothing,
+  // and a finished bot stays finished (Recall's done follows its call_ended;
+  // a cancel or leave we made is not undone or reworded by the bot's exit).
   if (!statusMovesForward(bot.status, next)) {
     if (bot.transcript_id) await ctx.db.patch(bot.transcript_id, { last_beat: now });
     return;
   }
   const words = recallSubCodeWords(args.sub_code);
+  // The first sign the bot is in the meeting: it tells the chat it records, once.
+  const announce = (next === "in_call" || next === "recording") && !bot.announced_at;
   await ctx.db.patch(bot._id, {
     status: next,
+    ...(announce ? { announced_at: now } : {}),
     ...(words && (next === "ended" || next === "failed") ? { status_words: words } : {}),
     ...(args.bot_id && !bot.bot_id ? { bot_id: args.bot_id } : {}),
     updated_at: now,
   });
-  // The first sign the bot is in the meeting: it tells the meeting's chat it
-  // is recording, once, however often Recall repeats the status.
-  if ((next === "in_call" || next === "recording") && !bot.announced_at) {
-    await ctx.db.patch(bot._id, { announced_at: now });
-    await ctx.scheduler.runAfter(0, internal.meetingBots.announce, { id: bot._id });
-  }
+  if (announce) await ctx.scheduler.runAfter(0, internal.meetingBotsPresence.announce, { id: bot._id });
   if (next === "recording") {
     const t = await ensureCall(ctx, bot, now);
     if (t) await ctx.db.patch(t._id, { last_beat: now });
@@ -567,8 +563,7 @@ export const applyTranscriptLine = internalMutation({
   },
   handler: async (ctx, args): Promise<{ written: boolean }> => {
     const bot = await botForEvent(ctx, args.meet_id, args.bot_id);
-    // A line that arrives after the bot finished (a delivery retried after
-    // the end, a bot taken out mid-line) opens no call: the meeting is over.
+    // A line arriving after the bot finished opens no call: the meeting is over.
     if (!bot || MEETING_BOT_FINAL.has(bot.status as MeetingBotStatus)) return { written: false };
     const now = Date.now();
     // Lines can reach us before the status webhook that says recording
@@ -773,100 +768,12 @@ export const applyChatLine = internalMutation({
   },
 });
 
-// ── Other notetakers ───────────────────────────────────────────────────────
-
-/** How long after its call began a calendar bot still counts another
- *  notetaker as already there. Recall reports the people already in the
- *  meeting as joins the moment the bot starts recording; a notetaker that
- *  turns up later finds codecast's bot taking notes, and it stays. */
-export const NOTETAKER_ALREADY_IN_MS = 3 * 60_000;
-
-/** Someone joined the meeting, or was there when the bot came in. A bot the
- *  calendar sent leaves when another vendor's notetaker is already in: the
- *  meeting has its notes, and two bots bill twice. A bot a person sent by hand
- *  stays, since they sent it into the meeting they could see. */
-export const applyParticipantJoin = internalMutation({
-  args: {
-    meet_id: v.optional(v.string()),
-    bot_id: v.string(),
-    participant: v.object({ id: v.union(v.number(), v.string()), name: v.optional(v.union(v.string(), v.null())) }),
-  },
-  handler: async (ctx, args): Promise<{ left: boolean }> => {
-    const bot = await botForEvent(ctx, args.meet_id, args.bot_id);
-    if (!bot) return { left: false };
-    const now = Date.now();
-    const t = bot.transcript_id ? await ctx.db.get(bot.transcript_id) : null;
-    if (t?.status === "live") await ctx.db.patch(t._id, { last_beat: now });
-    if (MEETING_BOT_FINAL.has(bot.status as MeetingBotStatus) || !bot.calendar_event_id) return { left: false };
-    const name = (args.participant.name ?? "").trim();
-    if (!isOtherNotetaker(name)) return { left: false };
-    if (t && now - t.started_at > NOTETAKER_ALREADY_IN_MS) return { left: false };
-    await ctx.db.patch(bot._id, {
-      status: "ended",
-      status_words: `Left because another notetaker (${name.slice(0, 80)}) was already in the meeting.`,
-      updated_at: now,
-    });
-    await ctx.scheduler.runAfter(0, internal.meetingBots.removeBot, { bot_id: args.bot_id });
-    await endCallOf(ctx, bot, now);
-    return { left: true };
-  },
-});
-
 export const botForCall = internalQuery({
   args: { transcript_id: v.id("transcripts") },
   handler: async (ctx, args): Promise<MeetingBot | null> => {
     const t = await ctx.db.get(args.transcript_id);
     const parsed = t ? parseRoomKey(t.room_key) : null;
     return parsed?.kind === "meet" ? await botByMeetId(ctx, parsed.meetId) : null;
-  },
-});
-
-/** Post lines in the meeting's chat as the bot, on platforms that give bots
- *  a chat. Whether every line went out. */
-async function sayAsBot(apiKey: string, bot: MeetingBot, texts: string[]): Promise<boolean> {
-  let ok = true;
-  for (const raw of texts) {
-    const message = meetingChatText(raw, bot.platform);
-    if (!message || !bot.bot_id) continue;
-    const res = await recallFetch(apiKey, `/api/v1/bot/${bot.bot_id}/send_chat_message/`, {
-      method: "POST",
-      body: { to: "everyone", message },
-    });
-    if (!res.ok) {
-      ok = false;
-      console.warn(`[meetingBots] chat to ${bot.meet_id} failed: ${res.status} ${res.error}`);
-    }
-  }
-  return ok;
-}
-
-/** How many times, and how far apart, the recording notice is asked of
- *  Recall when a send fails (the bot only just came in). */
-export const ANNOUNCE_ATTEMPTS = 3;
-export const ANNOUNCE_RETRY_MS = 15_000;
-
-export const announcementFor = internalQuery({
-  args: { id: v.id("meeting_bots") },
-  handler: async (ctx, args): Promise<{ bot: MeetingBot; text: string } | null> => {
-    const bot = await ctx.db.get(args.id);
-    if (!bot) return null;
-    const sender = await ctx.db.get(bot.user_id);
-    return { bot, text: announcementText(sender?.name) };
-  },
-});
-
-/** The bot's recording notice in the meeting's chat (applyStatusEvent sends
- *  it once). Webex and GoTo give bots no chat, so there the bot's name in the
- *  participant list is the notice. */
-export const announce = internalAction({
-  args: { id: v.id("meeting_bots"), attempt: v.optional(v.number()) },
-  handler: async (ctx, args): Promise<void> => {
-    const found: { bot: MeetingBot; text: string } | null = await ctx.runQuery(internal.meetingBots.announcementFor, { id: args.id });
-    const apiKey = process.env.RECALL_API_KEY;
-    if (!found?.bot.bot_id || !apiKey || MEETING_BOT_FINAL.has(found.bot.status as MeetingBotStatus)) return;
-    if (await sayAsBot(apiKey, found.bot, [found.text])) return;
-    const attempt = (args.attempt ?? 0) + 1;
-    if (attempt < ANNOUNCE_ATTEMPTS) await ctx.scheduler.runAfter(ANNOUNCE_RETRY_MS, internal.meetingBots.announce, { id: args.id, attempt });
   },
 });
 

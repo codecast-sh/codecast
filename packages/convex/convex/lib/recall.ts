@@ -76,7 +76,7 @@ export function recallBotBody(args: {
       // Everyone left but other notetakers, which keep each other company:
       // Recall's own check leaves once every participant still in is a bot
       // by name. Another notetaker already in when the bot arrives is
-      // codecast's check (meetingBots.applyParticipantJoin), since Recall
+      // codecast's check (meetingBotsPresence.applyParticipantJoin), since Recall
       // leaves only when no person is left.
       bot_detection: {
         using_participant_names: {
@@ -232,6 +232,29 @@ export function meetingChatText(text: string, platform: string): string | null {
 export function announcementText(senderName: string | null | undefined): string {
   const who = (senderName ?? "").trim();
   return `${BOT_NAME} is recording and transcribing this meeting${who ? ` for ${who.slice(0, 80)}` : ""}. It leaves if removed.`;
+}
+
+/** Post lines in the meeting's chat as the bot, on platforms that give bots
+ *  a chat. Whether every line went out. */
+export async function sayAsBot(
+  apiKey: string,
+  bot: { bot_id?: string; platform: string; meet_id: string },
+  texts: string[],
+): Promise<boolean> {
+  let ok = true;
+  for (const raw of texts) {
+    const message = meetingChatText(raw, bot.platform);
+    if (!message || !bot.bot_id) continue;
+    const res = await recallFetch(apiKey, `/api/v1/bot/${bot.bot_id}/send_chat_message/`, {
+      method: "POST",
+      body: { to: "everyone", message },
+    });
+    if (!res.ok) {
+      ok = false;
+      console.warn(`[meetingBots] chat to ${bot.meet_id} failed: ${res.status} ${res.error}`);
+    }
+  }
+  return ok;
 }
 
 export type RecallParticipant = {
