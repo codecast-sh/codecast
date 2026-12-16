@@ -6084,6 +6084,7 @@ export default defineSchema({
     at: v.number(),
     text: v.optional(v.string()),
     error: v.optional(v.string()),
+    source: v.optional(v.string()),
   }).index("by_decision_user", ["decision_id", "user_id"]),
 
   // One row per person a decision is visible to (D2): the queue reads

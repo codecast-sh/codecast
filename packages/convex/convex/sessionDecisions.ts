@@ -2491,7 +2491,7 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
 // and says what replaced it (line-versions.md LV3).
 async function decisionDetail(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, memo?: LineMemo, agreementMemo?: Map<string, Promise<AgreementMap>>) {
   const [live] = await withLiveSession(ctx, [row]);
-  return { decision: { ...live, reexplain: row.status === "pending" ? await viewerReexplain(ctx, row._id, viewerId) : null }, ...(await decisionContext(ctx, row, viewerId, agreementMemo)), superseded: await decisionSuperseded(ctx, row, memo) };
+  return { decision: { ...live, reexplain: row.status === "pending" ? await viewerReexplain(ctx, row, viewerId) : null }, ...(await decisionContext(ctx, row, viewerId, agreementMemo)), superseded: await decisionSuperseded(ctx, row, memo) };
 }
 
 // The document page (D4): the decision, its doc body, task title, stack,
@@ -2718,7 +2718,7 @@ export async function decisionRowsForViewer(ctx: Ctx, viewerId: Id<"users">, giv
     const queued = park.snoozed_until === null && park.parked_on === null && (await inQueue(r));
     const askerGone = queued && (await askerEnded(ctx, viewerId, r, ended));
     // Re-explain (decisionReexplain.ts): the viewer's own rewrite, never another reader's.
-    const reexplain = r.status === "pending" ? await viewerReexplain(ctx, r._id, viewerId) : null;
+    const reexplain = r.status === "pending" ? await viewerReexplain(ctx, r, viewerId) : null;
     out.push({ ...r, ...extra, reexplain, passed_to: r.passed_to ? { by: r.passed_to.by, id: r.passed_to.id, kind: r.passed_to.kind, ...(r.passed_to.note ? { note: r.passed_to.note } : {}) } : null, in_queue: queued && !askerGone, ...(askerGone ? { asker_ended: true } : {}), ...park, problem_severity: worst });
   }
   return out;

@@ -10,10 +10,13 @@
 // The store's reexplainDecision action lands here (requestCore) through the
 // dispatch side effect: it checks the reader may read the card, marks their
 // row pending under the window's client id and schedules `rewrite`, which
-// always starts from the asker's words. `settle` puts the rewrite in the row;
-// restoreCore deletes it (Original). An asker that writes new words (cast
-// decide edit, a re-ask) clears every reader's row (clearReexplains), since
-// they were written against the old ones.
+// always starts from the card's words as a reader sees them (cardWords: the
+// asker's explanation and its attached document). `settle` puts the rewrite in
+// the row with a fingerprint of those words; restoreCore deletes it (Original).
+// A rewrite is shown only while the card still says what it was written from,
+// so any writer of the card's words (cast decide edit, a re-ask, a secret
+// approval refreshing its question) retires it; edit and re-ask also clear
+// every reader's row (clearReexplains).
 
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery } from "./functions";
@@ -24,6 +27,7 @@ import { findDecision, userMayRead } from "./lib/decisionAccess";
 import { bumpWindow } from "./ipRateLimit";
 import { callModel } from "./lib/anthropic";
 import { reexplainRequest } from "./lib/decisionReexplainPrompt";
+import { decisionWords } from "@codecast/shared/contracts/changeCard";
 import { isReexplainStyle, REEXPLAIN_EXPIRE_MS, type ReexplainStyle } from "@codecast/shared/contracts/decisionReexplain";
 
 /** Taps one person may spend in an hour, across every card. */
@@ -37,10 +41,29 @@ type Db = { db: { query: MutationCtx["db"]["query"] } };
 export const readerEntry = (ctx: Db, decisionId: Id<"session_decisions">, userId: Id<"users">): Promise<Entry | null> =>
   ctx.db.query("decision_reexplains").withIndex("by_decision_user", (q) => q.eq("decision_id", decisionId).eq("user_id", userId)).first();
 
-/** The viewer's own rewrite as their feed carries it on the card's row (`reexplain`), or null. */
-export async function viewerReexplain(ctx: Db, decisionId: Id<"session_decisions">, userId: Id<"users">) {
-  const mine = await readerEntry(ctx, decisionId, userId);
+type DocReader = { db: { get: (id: Id<"docs">) => Promise<Doc<"docs"> | null> } };
+
+type CardText = Pick<Doc<"session_decisions">, "_id" | "context_md" | "doc_id">;
+
+/** The card's words as a reader sees them: the asker's explanation, then its attached document. */
+export async function cardWords(ctx: DocReader, card: Pick<CardText, "context_md" | "doc_id">): Promise<string> {
+  const doc = card.doc_id ? await ctx.db.get(card.doc_id) : null;
+  return decisionWords(card.context_md, doc?.content);
+}
+
+/** A short fingerprint of the words a rewrite was written from (FNV-1a and length), kept on the reader's row. */
+export function wordsFingerprint(words: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < words.length; i++) h = Math.imul(h ^ words.charCodeAt(i), 0x01000193);
+  return `${(h >>> 0).toString(16)}:${words.length}`;
+}
+
+/** The viewer's own rewrite as their feed carries it on the card's row (`reexplain`), or null. A finished
+ *  rewrite of words the card no longer says is not shown. */
+export async function viewerReexplain(ctx: Db & DocReader, card: CardText, userId: Id<"users">) {
+  const mine = await readerEntry(ctx, card._id, userId);
   if (!mine) return null;
+  if (mine.status === "done" && mine.source !== wordsFingerprint(await cardWords(ctx, card))) return null;
   const { client_id, style, status, at, text, error } = mine;
   return { client_id, style, status, at, ...(text !== undefined ? { text } : {}), ...(error !== undefined ? { error } : {}) };
 }
@@ -76,7 +99,7 @@ export async function requestCore(
   if (mine?.status === "pending" && Date.now() - mine.at < REEXPLAIN_EXPIRE_MS) return { error: "Already rewriting this card" };
   const limited = await bumpWindow(ctx.db, `reexplain:${userId}`, REEXPLAIN_RATE.max, REEXPLAIN_RATE.window_ms);
   if (!limited.ok) return { error: "Too many rewrites this hour; try again later" };
-  const request = { client_id: args.client_id, style: args.style, status: "pending" as const, at: Date.now(), text: undefined, error: undefined };
+  const request = { client_id: args.client_id, style: args.style, status: "pending" as const, at: Date.now(), text: undefined, error: undefined, source: undefined };
   if (mine) await ctx.db.patch(mine._id, request);
   else await ctx.db.insert("decision_reexplains", { decision_id: row._id, user_id: userId, ...request });
   const ref = { id: row._id, user_id: userId, client_id: args.client_id };
@@ -102,17 +125,17 @@ export const REEXPLAIN_SIDE_EFFECTS: Record<string, (ctx: any, userId: Id<"users
 
 export const forRewrite = internalQuery({
   args: { id: v.id("session_decisions"), user_id: v.id("users") },
-  handler: async (ctx, args): Promise<{ card: Doc<"session_decisions">; entry: Entry } | null> => {
+  handler: async (ctx, args): Promise<{ card: Doc<"session_decisions">; entry: Entry; words: string } | null> => {
     const card = await ctx.db.get(args.id);
     const entry = card && (await readerEntry(ctx, card._id, args.user_id));
-    return card && entry ? { card, entry } : null;
+    return card && entry ? { card, entry, words: await cardWords(ctx, card) } : null;
   },
 });
 
 /**
  * Land a reader's rewrite, or mark their request failed. Only the request
- * still in their entry settles, and a rewrite lands only on an open card whose
- * asker has not written new words since it was read (`from`).
+ * still in their entry settles, and a rewrite lands only on an open card that
+ * still says the words it was written from (`from`).
  */
 export const settle = internalMutation({
   args: { id: v.id("session_decisions"), user_id: v.id("users"), client_id: v.string(), text: v.optional(v.string()), from: v.optional(v.string()), error: v.optional(v.string()) },
@@ -120,23 +143,22 @@ export const settle = internalMutation({
     const row = await ctx.db.get(args.id);
     const entry = row && (await readerEntry(ctx, row._id, args.user_id));
     if (!row || !entry || entry.client_id !== args.client_id || entry.status !== "pending") return;
-    const fits = args.text !== undefined && args.from === (row.context_md ?? "") && row.status === "pending";
+    const fits = args.text !== undefined && args.from !== undefined && args.from === (await cardWords(ctx, row)) && row.status === "pending";
     await ctx.db.patch(entry._id, fits
-      ? { status: "done", text: args.text }
+      ? { status: "done", text: args.text, source: wordsFingerprint(args.from!) }
       : { status: "failed", error: args.error ?? (row.status !== "pending" ? "This card is already answered" : "The card changed while it was being rewritten") });
   },
 });
 
-/** Rewrite one reader's pending request from the asker's words. */
+/** Rewrite one reader's pending request from the card's words. */
 export const rewrite = internalAction({
   args: { id: v.id("session_decisions"), user_id: v.id("users"), client_id: v.string() },
   handler: async (ctx, args): Promise<void> => {
-    const found: { card: Doc<"session_decisions">; entry: Entry } | null = await ctx.runQuery(internal.decisionReexplain.forRewrite, { id: args.id, user_id: args.user_id });
+    const found: { card: Doc<"session_decisions">; entry: Entry; words: string } | null = await ctx.runQuery(internal.decisionReexplain.forRewrite, { id: args.id, user_id: args.user_id });
     if (!found || found.entry.client_id !== args.client_id || found.entry.status !== "pending") return;
-    const { card, entry } = found;
-    const from = card.context_md ?? "";
+    const { card, entry, words: from } = found;
     const reply = await callModel({
-      ...reexplainRequest({ question: card.question, options: card.options, context_md: from }, entry.style as ReexplainStyle),
+      ...reexplainRequest({ question: card.question, options: card.options, words: from }, entry.style as ReexplainStyle),
       label: "Decision re-explain",
       timeout_ms: REEXPLAIN_TIMEOUT_MS,
       gate: { ctx, scope: { conversationId: card.conversation_id } },
