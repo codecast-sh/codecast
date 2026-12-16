@@ -563,8 +563,11 @@ describe("wakeStatusAfterPark", () => {
     expect(wakeStatusAfterPark("hibernated")).toBe("connected");
   });
 
-  test("nothing stored becomes connected", () => {
-    expect(wakeStatusAfterPark(undefined)).toBe("connected");
+  // Nothing stored is a restart's recovery: the daemon never saw the status, and
+  // the server holds the one the last daemon sent. "connected" there read a
+  // recovered dormant session as Working, then Needs You (jx7ej8v).
+  test("nothing stored stays nothing", () => {
+    expect(wakeStatusAfterPark(undefined)).toBeUndefined();
   });
 
   test("a status the session earned after the park is kept", () => {
@@ -614,6 +617,14 @@ describe("the park mark and the server stamp", async () => {
     clearHibernationPark("mark-unknown", "conv-unknown");
     await flushHibernationStamps();
     expect(writes).toEqual([{ conversationId: "conv-unknown", status: "idle", hibernatedAt: null }]);
+  });
+
+  test("a recovered session the daemon never heard sends and beats no status", async () => {
+    track("mark-recovered");
+    clearHibernationPark("mark-recovered", "conv-recovered");
+    await flushHibernationStamps();
+    expect(writes).toEqual([{ conversationId: "conv-recovered", status: undefined, hibernatedAt: null }]);
+    expect(sessionParkStateForTests("mark-recovered").status).toBeUndefined();
   });
 
   test("later wakes of the same session write nothing", async () => {
