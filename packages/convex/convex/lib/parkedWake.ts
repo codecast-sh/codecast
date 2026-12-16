@@ -11,7 +11,10 @@
 // "wait": only waits stand, a waiting wait on its active task (a failed wait
 // never clears, so it wakes nothing) or a wait it set on another task
 // (parked_on_task_ids) that still owes it a wake, or a dormant pin's wait on
-// an open task, a live session or a person's open card (waiting_on); a wait rests on a
+// an open task, a live session or a person's open card (waiting_on), or, for
+// a priority's own session, its evaluating priority's next check (check_at,
+// whose scheduled wakeForCheck wakes it; restamped where the check is set and
+// fires, restampParkedWake, since no wrapped write sees it); a wait rests on a
 // webhook or a job that can be lost, so the classifier trusts it for 72h.
 // Blocker beats run beats worker beats wait.
 // Kept true by makeParkedWakeDb, which every wrapped mutation's db passes
@@ -24,6 +27,7 @@ import { blockersHoldingBack, isTerminalTaskStatus, type TaskWait } from "@codec
 import { taskByRef, taskLookups } from "./taskGraph";
 import { holdsTask } from "./taskHolder";
 import { sessionSettledWhy } from "./sessionSettle";
+import { priorityOfOwnSession } from "./prioritySessionRow";
 
 export type ParkedWakeKind = "none" | "run" | "blocker" | "worker" | "wait";
 
@@ -32,7 +36,7 @@ export type ParkedWakeKind = "none" | "run" | "blocker" | "worker" | "wait";
 export const LIVE_RUN_STATUSES = ["pending", "running", "paused"] as const;
 const RUNS_PER_STATUS = 50;
 
-type Conv = Pick<Doc<"conversations">, "_id" | "active_task_id" | "review_of_task_id" | "parked_on_task_ids" | "owner_device_id" | "waiting_on"> & { parked_wake_kind?: ParkedWakeKind };
+type Conv = Pick<Doc<"conversations">, "_id" | "active_task_id" | "review_of_task_id" | "parked_on_task_ids" | "owner_device_id" | "waiting_on"> & { parked_wake_kind?: ParkedWakeKind; persistent?: boolean; priority_id?: Id<"priorities"> };
 
 /** How many tasks a session's waits elsewhere are remembered on, newest last. */
 export const PARKED_ON_CAP = 10;
@@ -91,7 +95,23 @@ export async function parkedWakeOf(ctx: { db: any }, conv: Conv): Promise<{ kind
     if (runs.some((r) => runParksSpawner(r, conv))) return { kind: "run", repairs: held?.repairs ?? [], parkedOn };
   }
   if (await hasHeldWorker(ctx, conv._id)) return { kind: "worker", repairs: held?.repairs ?? [], parkedOn };
-  return { kind: held || parkedOn.length || (await waitingOnOpen(ctx, conv)) ? "wait" : "none", repairs: held?.repairs ?? [], parkedOn };
+  return { kind: held || parkedOn.length || (await waitingOnOpen(ctx, conv)) || (await priorityCheckAhead(ctx, conv)) ? "wait" : "none", repairs: held?.repairs ?? [], parkedOn };
+}
+
+/** A priority's own session whose evaluating priority has its next check still
+ *  ahead: the check's scheduled wake (prioritySessions wakeForCheck) is its wake.
+ *  Only a persistent session is read, so an ordinary one costs no priority read. */
+async function priorityCheckAhead(ctx: { db: any }, conv: Conv): Promise<boolean> {
+  if (!conv.persistent) return false;
+  const p = await priorityOfOwnSession(ctx, conv);
+  return !!p && p.status === "evaluating" && (p.check_at ?? 0) > Date.now();
+}
+
+/** Recompute one session's stamp by id, for a change no wrapped write sees
+ *  (a priority's next check set or fired). */
+export async function restampParkedWake(ctx: { db: any }, convId: Id<"conversations"> | undefined): Promise<void> {
+  const conv = convId ? await ctx.db.get(convId) : null;
+  if (conv) await stampParkedWake(ctx, ctx.db, conv);
 }
 
 /** A worker this session launched still holds a fleet slot, queued or running

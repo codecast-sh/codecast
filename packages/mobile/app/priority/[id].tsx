@@ -6,7 +6,7 @@
 // owner's corrections to the pass. A priority a session runs shows its goal
 // whole under the title, condition by condition (the list's goal line holds
 // one line of it). On its owner's screen of a priority its
-// own session runs, Open session under the title opens that session's
+// own session runs, Go to orchestrator session under the goal opens that session's
 // screen. The header's line, beside "‹ Priorities",
 // carries the owner's New session and the priority's ⋯ (Rename, the verbs for
 // where it stands, New session, Copy pri-N, Copy link, Share…); a sleeping one

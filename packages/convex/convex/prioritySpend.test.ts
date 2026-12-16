@@ -2,13 +2,12 @@
 // went in ct-111523): a person's priority sessions and every session nested
 // under them, counted per day in their timezone as usage folds into their day
 // rows (priority_spend_hours). Nothing caps it: every wake goes in. `show`
-// gives the owner the spend line. releaseCapHeld stays as a deploy alias for
-// the wakes the old cap held. Synthetic data only.
+// gives the owner the spend line. Synthetic data only.
 import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
-import { api, internal } from "./_generated/api";
+import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { foldUsage, recordUsageDays } from "./lib/usageDaily";
@@ -80,17 +79,10 @@ async function world() {
     const id = await enqueuePendingMessage(ctx, await ctx.db.get(conv), ids.ada, { content: "a wake", ...fields });
     return ctx.db.get(id);
   });
-  const releases = (): Promise<any[]> => t.run(async (ctx: any) =>
-    (await ctx.db.system.query("_scheduled_functions").collect()).filter((j: any) => j.name.includes("releaseCapHeld") && j.state.kind === "pending"));
-  /** A wake the old cap held, as it parked one. */
-  const held = (conv: Id<"conversations">, content = "a held wake"): Promise<Id<"pending_messages">> => t.run((ctx: any) => ctx.db.insert("pending_messages", {
-    conversation_id: conv, from_user_id: ids.ada, owner_user_id: ids.ada, content, status: "held", created_at: NOON, retry_count: 0,
-  }));
-  const status = (id: Id<"pending_messages">): Promise<string> => t.run(async (ctx: any) => (await ctx.db.get(id)).status);
   /** Every row sent into `conv`, oldest first. */
   const rowsInto = (conv: Id<"conversations">): Promise<any[]> => t.run((ctx: any) =>
     ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv)).collect());
-  return { t, ...ids, turn, send, releases, rowsInto, held, status };
+  return { t, ...ids, turn, send, rowsInto };
 }
 
 describe("no cap holds a wake", () => {
@@ -98,41 +90,6 @@ describe("no cap holds a wake", () => {
     const w = await world();
     await w.turn(w.s, 484, NOON - HOUR / 2); // with the $16 already spent today: $500
     for (const fields of [{ origin: "scheduler" }, { from_conversation_id: w.w }]) expect((await w.send(w.s, fields)).status).toBe("pending");
-    expect(await w.releases()).toHaveLength(0);
-  });
-});
-
-describe("releaseCapHeld, the deploy alias for wakes the old cap held", () => {
-  test("releases every held wake on the session that is not queued, even when the job names none, and wakes it", async () => {
-    const w = await world();
-    await w.turn(w.s, 484, NOON - HOUR / 2);
-    const a = await w.held(w.s, "first");
-    const b = await w.held(w.s, "second");
-    const queued = await w.t.run((ctx: any) => ctx.db.insert("pending_messages", {
-      conversation_id: w.s, from_user_id: w.ada, owner_user_id: w.ada, content: "for the turn's end", status: "held", queued: true, created_at: NOON, retry_count: 0,
-    }));
-    expect(await w.t.mutation((internal as any).prioritySpendHold.releaseCapHeld, { conversation_id: w.s, message_ids: [] })).toEqual({ released: 2 });
-    expect([await w.status(a), await w.status(b), await w.status(queued)]).toEqual(["pending", "pending", "held"]);
-    expect((await w.t.run((ctx: any): Promise<any> => ctx.db.get(w.s))).has_pending_messages).toBe(true);
-    // Run again, it changes nothing.
-    expect(await w.t.mutation((internal as any).prioritySpendHold.releaseCapHeld, { conversation_id: w.s, message_ids: [a] })).toEqual({ released: 0 });
-  });
-
-  test("drops the wakes it names on a session that ended, was killed or replaced, or whose priority sleeps", async () => {
-    const gone: Array<(w: Awaited<ReturnType<typeof world>>) => Promise<unknown>> = [
-      (w) => w.t.run((ctx: any) => ctx.db.patch(w.s, { ended_at: NOON + HOUR })),
-      (w) => w.t.run((ctx: any) => ctx.db.patch(w.s, { inbox_killed_at: NOON + HOUR })),
-      (w) => w.t.run((ctx: any) => ctx.db.patch(w.p1, { session_id: w.n })),
-      (w) => w.t.run((ctx: any) => ctx.db.patch(w.p1, { status: "set_aside" })),
-      (w) => w.t.run((ctx: any) => ctx.db.patch(w.p1, { snoozed_until: NOON + 7 * 24 * HOUR })),
-    ];
-    for (const make of gone) {
-      const w = await world();
-      const a = await w.held(w.s);
-      await make(w);
-      expect(await w.t.mutation((internal as any).prioritySpendHold.releaseCapHeld, { conversation_id: w.s, message_ids: [a] })).toEqual({ released: 0, dropped: 1 });
-      expect(await w.status(a)).toBe("cancelled");
-    }
   });
 });
 

@@ -460,6 +460,52 @@ test("the page opened at a session (?session=) highlights its line; a done sessi
   }
 }, 60_000);
 
+test("History holds the calls that changed the priority, by day among its done items: the quotes, what its session got and told; the call banner's link lights its entry", async () => {
+  const DONE = sess("olddone", "Shipped the first cut", "done", 30);
+  const r1 = row(1, "Cam's eval requests flow", 1, [FEED, DONE]);
+  useInboxStore.getState().syncTable("priorities", [r1] as any, { isDelta: true });
+  const quote = (from_seq: number, to_seq: number, speaker: string, text: string) => ({ from_seq, to_seq, speaker, mine: speaker === "Ana", text });
+  const entry = {
+    call: "cl-9", title: "Weekly sync", at: NOW - 60_000, started: false,
+    quotes: [quote(1, 4, "Ana", "Eval requests should land in one place."), quote(5, 5, "Ben", "Agreed."), quote(9, 9, "Ana", "And Cam owns them.")],
+    told: { session: "jx7orch", read: true },
+    then: [{ kind: "send", session: "jx7wrkr", title: "Eval inbox", text: "Route every eval request into one inbox.", at: NOW - 30_000 }],
+  };
+  answers["priorities:show"] = DETAIL(r1, { calls: [entry] });
+  const history = (c: HTMLElement) => c.querySelector("[data-items-timeline]")!;
+  const plain = await inRouter(<PriorityPage id="pri-1" />, "/priorities/pri-1");
+  try {
+    await plain.waitFor(() => !!plain.container.querySelector("[data-call-entry]"));
+    const call = history(plain.container).querySelector('[data-call-entry="cl-9"]')!;
+    expect(call.hasAttribute("data-lit")).toBe(false);
+    expect(call.querySelector("[data-call-title]")!.getAttribute("href")).toBe("/calls/cl-9");
+    // Two quotes until Show all; each opens the call at its lines.
+    expect([...call.querySelectorAll("[data-call-quote]")].map((q) => [q.getAttribute("href"), q.textContent])).toEqual([
+      ["/calls/cl-9?turns=1-4", "AnaEval requests should land in one place."],
+      ["/calls/cl-9?turns=5-5", "BenAgreed."],
+    ]);
+    await act(async () => (call.querySelector("[data-call-quotes-toggle]") as HTMLButtonElement).click());
+    expect(call.querySelectorAll("[data-call-quote]")).toHaveLength(3);
+    expect(call.querySelector("[data-call-told]")!.textContent).toContain("Sent to its session");
+    expect(call.querySelector("[data-call-told]")!.textContent).toContain("· read");
+    expect(call.querySelector('[data-call-then="send"] [data-call-then-text]')!.textContent).toBe("“Route every eval request into one inbox.”");
+    // The newest first: the call came after the done session.
+    expect([...history(plain.container).querySelectorAll("[data-call-entry], li[data-item]")].map((n) => n.getAttribute("data-call-entry") ?? n.getAttribute("data-item"))).toEqual(["cl-9", DONE.short_id]);
+  } finally {
+    await plain.unmount();
+  }
+  const lit = await inRouter(<PriorityPage id="pri-1" />, "/priorities/pri-1?call=cl-9");
+  try {
+    await lit.waitFor(() => !!lit.container.querySelector("[data-call-entry]"));
+    const call = lit.container.querySelector('[data-call-entry="cl-9"]')!;
+    expect(call.hasAttribute("data-lit")).toBe(true);
+    // Opened in full.
+    expect(call.querySelectorAll("[data-call-quote]")).toHaveLength(3);
+  } finally {
+    await lit.unmount();
+  }
+}, 60_000);
+
 test("the page and the card of a teammate's priority show no write control", async () => {
   answers["priorities:show"] = DETAIL(rows()[3], { corrections: [], correction_pending: false });
   const page = await inRouter(<PriorityPage id="pri-4" />);

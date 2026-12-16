@@ -4,11 +4,11 @@
 // with "No goal agreed yet" while none is written; opening the priority's screen,
 // which holds the goal whole. The line says the goal's brief (`goal_brief`,
 // display only) when its session wrote one, else the done condition itself.
-// An evaluating priority's line wears an hourglass in the flag's place and, at
+// An evaluating priority's line wears the flag filled in the rank's cyan and, at
 // its end, when its session next checks the goal ("in 40m", "check due"; web
 // lib/priorityList checkLabel). It never draws the session's state: the session
 // shows among the work while it needs you (web lib/priorityList workModel).
-// And the priority screen's Goal section, Open session and Discuss with
+// And the priority screen's Goal section, Go to orchestrator session and Discuss with
 // orchestrator. Every press opens a native screen.
 import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -25,23 +25,24 @@ import { SessionStatusMark } from '@/components/marks';
 import { SvgGlyph } from '@/components/marks/WebGlyph';
 import { svgOf } from '@/lib/webSvg';
 import { prioritySessionRoute } from '@/lib/prioritiesList';
+import { mixColor } from '@/lib/solColor';
 
-/** The goal's glyph, a written goal's flag or the dashed one, drawn natively from web's. */
-function GoalMark({ defined, size, testID }: { defined: boolean; size: number; testID?: string }) {
+/** The goal's glyph, a written goal's flag or the dashed one, drawn natively from web's; filled in the rank's cyan while its session evaluates the goal. */
+function GoalMark({ defined, evaluating, size, testID }: { defined: boolean; evaluating?: boolean; size: number; testID?: string }) {
   const Theme = useTheme();
-  const svg = svgOf(GoalGlyph, { defined });
-  return <SvgGlyph viewBox={String(svg.attrs.viewBox ?? '0 0 24 24')} nodes={svg.children} root={svg.attrs} color={Theme.textDim} size={size} testID={testID} />;
+  const svg = svgOf(GoalGlyph, { defined, evaluating });
+  return <SvgGlyph viewBox={String(svg.attrs.viewBox ?? '0 0 24 24')} nodes={svg.children} root={svg.attrs} color={evaluating ? mixColor(Theme.cyan, 70, Theme.text) : Theme.textDim} size={size} testID={testID} />;
 }
 
 /**
- * Lucide's Hourglass, web's evaluating mark (PriorityGoalLine, PrioritySections), as nodes: lucide-react sits
+ * Lucide's Hourglass, the Evaluating section header's mark (web PrioritySections), as nodes: lucide-react sits
  * in web's node_modules alone, where a phone file cannot resolve it, so its four strokes are copied here.
  */
 const HOURGLASS = ['M5 22h14', 'M5 2h14', 'M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22', 'M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2']
   .map((d) => ({ tag: 'path', attrs: { d }, children: [] }));
 const STROKE = { fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' };
 
-/** The evaluating mark: its work is done, and its session checks the goal against real use. */
+/** The Evaluating section header's hourglass: the priorities whose work is done, their sessions checking each goal against real use. */
 export function HourglassMark({ size, testID }: { size: number; testID?: string }) {
   const Theme = useTheme();
   return <SvgGlyph viewBox="0 0 24 24" nodes={HOURGLASS} root={STROKE} color={Theme.textDim} size={size} testID={testID} />;
@@ -65,7 +66,7 @@ export function PriorityGoalLine({ row }: { row: Pick<PriorityRow, 'short_id' | 
     >
       <RNView style={styles.mark}>
         {evaluating
-          ? <HourglassMark size={13} testID="priorities-evaluating" />
+          ? <GoalMark defined evaluating size={13} testID="priorities-evaluating" />
           : <GoalMark defined={!!goal} size={13} testID={goal ? 'priorities-goal' : 'priorities-no-goal'} />}
       </RNView>
       <RNText style={[styles.text, { color: goal ? Theme.textMuted : Theme.textDim }]} numberOfLines={1} testID="priorities-goal-text">{goal || 'No goal agreed yet'}</RNText>
@@ -107,7 +108,7 @@ export function GoalSection({ goal }: { goal: string | undefined }) {
   );
 }
 
-/** The priority screen's Open session: its own session's screen, its state beside the words. Nothing when no session runs it for the reader. */
+/** The priority screen's Go to orchestrator session: its own session's screen, its state beside the words. Nothing when no session runs it for the reader. */
 export function OpenSessionButton({ session }: { session?: PrioritySessionLine }) {
   const Theme = useTheme();
   const router = useRouter();
@@ -116,7 +117,7 @@ export function OpenSessionButton({ session }: { session?: PrioritySessionLine }
   return (
     <TouchableOpacity style={styles.button} onPress={() => router.push(route as never)} accessibilityRole="button" testID="priority-open-session">
       <SessionStatusMark status={session.mark} size={12} />
-      <RNText style={[styles.buttonText, { color: Theme.text }]}>Open session</RNText>
+      <RNText style={[styles.buttonText, { color: Theme.text }]}>Go to orchestrator session</RNText>
     </TouchableOpacity>
   );
 }
