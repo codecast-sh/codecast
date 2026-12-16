@@ -523,3 +523,35 @@ export function autoDenyDeadline(paneText: string, now: number): number | null {
     : Number(m[3]) * (m[4] === "minute" ? 60_000 : 1000);
   return now + leftMs;
 }
+
+// Guard against a stale sidecar (a prior question's tool_input) being stamped onto the
+// menu now on screen: only trust it when its first question matches the scraped one.
+// Both are normalized to alphanumerics so the scrape's wrapping/glyph noise doesn't
+// defeat the match; a 24-char overlap either way is a confident same-question signal.
+export function sidecarMatchesScrape(questions: any[], scrapedQuestion: string): boolean {
+  const norm = (s: string) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const sq = norm(questions?.[0]?.question);
+  const pq = norm(scrapedQuestion);
+  if (sq.length < 8 || pq.length < 8) return false;
+  return sq.includes(pq.slice(0, 24)) || pq.includes(sq.slice(0, 24));
+}
+
+// Build the AskUserQuestion card's `questions`: the hook's real tool_input when it's for
+// THIS on-screen question (full option descriptions, header, multiSelect — all of which
+// the box-art scrape loses), otherwise the scraped prompt as a graceful fallback.
+export function resolveInteractiveQuestions(prompt: InteractivePrompt, sidecar: { questions: any[] } | null): any[] {
+  if (sidecar && sidecarMatchesScrape(sidecar.questions, prompt.question)) return sidecar.questions;
+  return [{
+    question: prompt.question,
+    ...(prompt.header ? { header: prompt.header } : {}),
+    ...(prompt.detail ? { detail: prompt.detail } : {}),
+    options: prompt.options,
+    ...(prompt.isConfirmation ? { isConfirmation: true } : {}),
+    // The terminal's own dialog (a confirmation, folder trust, an unnumbered
+    // /model list), not the agent's question menu: it takes no typed words, so
+    // no card offers a box for them (ct-112152). One test with the daemon's
+    // own refusal of typed words on a live dialog.
+    ...(!isAskUserQuestionMenu(prompt) ? { terminalDialog: true } : {}),
+    ...(prompt.multiSelect ? { multiSelect: true } : {}),
+  }];
+}
