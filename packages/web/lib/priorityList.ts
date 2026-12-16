@@ -217,13 +217,6 @@ export function itemSessionIds(row: Pick<PriorityRow, "items" | "session_id">): 
   return row.session_id && !ids.includes(row.session_id) ? [...ids, row.session_id] : ids;
 }
 
-const workMemo = new WeakMap<PriorityModel, PriorityModel>();
-/**
- * A list row's work (web and phone): its own session (model.session), which
- * its title opens, is listed among the work only while it needs you, as the
- * same line any session there draws; else it is left out. Its page lists it
- * always. The same object while the model is.
- */
 /** `id` when it is this row's own session or one of its session lines (what its head or an item line lights), else undefined. */
 export function sessionHeldBy(m: PriorityModel, id: string | null | undefined): string | undefined {
   if (!id) return undefined;
@@ -231,6 +224,13 @@ export function sessionHeldBy(m: PriorityModel, id: string | null | undefined): 
   return [m.open, m.low, m.done].some((list) => list.some((d) => d.kind === "session" && d.id === id)) ? id : undefined;
 }
 
+const workMemo = new WeakMap<PriorityModel, PriorityModel>();
+/**
+ * A list row's work (web and phone): its own session (model.session), which
+ * its title opens, is listed among the work only while it needs you, as the
+ * same line any session there draws; else it is left out. Its page lists it
+ * always. The same object while the model is.
+ */
 export function workModel(m: PriorityModel): PriorityModel {
   const own = m.session?.id;
   if (!own) return m;
