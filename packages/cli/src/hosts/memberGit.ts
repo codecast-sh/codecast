@@ -16,7 +16,7 @@
  * key that already reaches it, and an origin with its own pushurl is left as
  * the person set it.
  */
-import { execFile } from "node:child_process";
+import { execFile } from "../proc.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";

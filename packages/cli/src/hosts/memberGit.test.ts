@@ -7,10 +7,10 @@ import { applyMemberGit, findCheckouts, type MemberGitDeps } from "./memberGit.j
 
 // A member who became ready without the app's join (a daemon started by hand
 // under their own user, linked by its beat) had no credential helper and kept
-// ssh origins (Samvit on union-team-armen, ct-112581). Their own daemon now
+// ssh origins (ct-112581). Their own daemon now
 // applies the join's git setup to itself.
 
-const COVERED = "git@github.com:Union-AI/union-mobile.git";
+const COVERED = "git@github.com:acme-co/app.git";
 const UNCOVERED = "git@github.com:someone/private-thing.git";
 
 function tempHome(): string {
@@ -36,7 +36,7 @@ function deps(home: string, over: Partial<MemberGitDeps> = {}): MemberGitDeps {
   return {
     platform: "linux",
     marker: { key: "k1", admin: "ubuntu", team: "t1" },
-    user: "samvit",
+    user: "ada",
     home,
     // The real script, run as this test's user with HOME pointed at the temp home.
     runScript: async (script) => {
@@ -44,8 +44,8 @@ function deps(home: string, over: Partial<MemberGitDeps> = {}): MemberGitDeps {
       if (r.status !== 0) throw new Error(r.stderr);
       return r.stdout;
     },
-    appOrigin: async (remote) => (remote === COVERED ? "https://github.com/Union-AI/union-mobile.git" : undefined),
-    identity: async () => ({ name: "Samvit Ramadurgam", email: "samvit@example.com" }),
+    appOrigin: async (remote) => (remote === COVERED ? "https://github.com/acme-co/app.git" : undefined),
+    identity: async () => ({ name: "Ada Member", email: "ada@example.com" }),
     log: () => {},
     ...over,
   };
@@ -54,7 +54,7 @@ function deps(home: string, over: Partial<MemberGitDeps> = {}): MemberGitDeps {
 describe("applyMemberGit", () => {
   test("gives a hand-made member the credential helper and moves only App-covered ssh origins to https", async () => {
     const home = tempHome();
-    const covered = checkout(home, "work/union-mobile", COVERED);
+    const covered = checkout(home, "work/app", COVERED);
     fs.writeFileSync(path.join(covered, "wip.txt"), "uncommitted\n");
     const uncovered = checkout(home, "work/private-thing", UNCOVERED);
     const pinned = checkout(home, "pinned", COVERED);
@@ -65,15 +65,15 @@ describe("applyMemberGit", () => {
     const r = await applyMemberGit(deps(home));
 
     expect(r).toEqual({ applied: true, switched: [covered] });
-    expect(git(home, covered, "remote", "get-url", "origin")).toBe("https://github.com/Union-AI/union-mobile.git");
+    expect(git(home, covered, "remote", "get-url", "origin")).toBe("https://github.com/acme-co/app.git");
     expect(fs.readFileSync(path.join(covered, "wip.txt"), "utf-8")).toBe("uncommitted\n");
     expect(git(home, uncovered, "remote", "get-url", "origin")).toBe(UNCOVERED);
     expect(git(home, pinned, "config", "--get", "remote.origin.url")).toBe(COVERED);
     expect(git(home, home, "config", "--global", "--get-all", "credential.https://github.com.helper")).toMatch(/cast git-credential$/);
     expect(git(home, home, "config", "--global", "--get", "credential.https://github.com.useHttpPath")).toBe("true");
     // The account's own name, as the join writes it, never the placeholder.
-    expect(git(home, home, "config", "--global", "--get", "user.name")).toBe("Samvit Ramadurgam");
-    expect(git(home, home, "config", "--global", "--get", "user.email")).toBe("samvit@example.com");
+    expect(git(home, home, "config", "--global", "--get", "user.name")).toBe("Ada Member");
+    expect(git(home, home, "config", "--global", "--get", "user.email")).toBe("ada@example.com");
     // The person's own key stays, and ssh still offers it beside the device key.
     expect(fs.existsSync(path.join(home, ".ssh", "id_ed25519"))).toBe(true);
     expect(fs.readFileSync(path.join(home, ".ssh", "config"), "utf-8")).toContain("IdentityFile ~/.ssh/id_ed25519");
@@ -81,7 +81,7 @@ describe("applyMemberGit", () => {
 
   test("a second run changes nothing and stacks nothing", async () => {
     const home = tempHome();
-    checkout(home, "union-mobile", COVERED);
+    checkout(home, "app", COVERED);
     await applyMemberGit(deps(home));
     // Our helper is removed and re-added on each run, so its line can move; the set of lines cannot.
     const lines = () => fs.readFileSync(path.join(home, ".gitconfig"), "utf-8").split("\n").sort();
@@ -93,7 +93,7 @@ describe("applyMemberGit", () => {
   test("without the account's name and email it writes nothing, so no commit goes out under the placeholder", async () => {
     const home = tempHome();
     const never = async () => { throw new Error("must not run"); };
-    await expect(applyMemberGit(deps(home, { identity: async () => ({ email: "samvit@example.com" }), runScript: never }))).rejects.toThrow(/name and email/);
+    await expect(applyMemberGit(deps(home, { identity: async () => ({ email: "ada@example.com" }), runScript: never }))).rejects.toThrow(/name and email/);
     expect(fs.existsSync(path.join(home, ".gitconfig"))).toBe(false);
   });
 
