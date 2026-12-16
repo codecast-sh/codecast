@@ -12,7 +12,7 @@ import { useWatchEffect } from "../hooks/useWatchEffect";
 import { isMac, hasOpenModal, altChordDirection } from "../shortcuts";
 import { armJointSend, disarmJointSend, jointSendReady, takeJointSend } from "../lib/jointSend";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { compressImage } from "../lib/compressImage";
 import { seedComposer } from "../lib/composerPrefill";
 import { captureError } from "../lib/analytics";
@@ -44,6 +44,7 @@ import { ReviewBar } from "./ReviewBar";
 import { useReviewComposer } from "./reviewContext";
 import { ComposerFoot, ComposerSendButton, ComposerShell, ComposerTextarea, ComposerTextRow } from "./ComposerShell";
 import { composerColumn, FIELD_SIZING_SUPPORTED } from "./composerLayout";
+import { afterLayout } from "../lib/afterLayout";
 import { ComposerSuggestion, ComposerSuggestionHandle } from "./ComposerSuggestion";
 import { useMutation, useConvex } from "convex/react";
 import { api as _typedApi } from "@codecast/convex/convex/_generated/api";
@@ -1155,18 +1156,27 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   }, [composeMode, readControlsGeometry]);
   const controlsTucked = !fitsBesideControls;
 
+  const heightQueuedRef = useRef(false);
   const resetTextareaHeight = () => {
     if (FIELD_SIZING_SUPPORTED) return;
     const el = textareaRef.current;
     if (!el) return;
-    // Fallback (Safari): the write→measure→write dance forces two synchronous
-    // reflows of the whole page per keystroke — it was the single largest
-    // app-code frame in typing CPU profiles, so it only runs where the CSS
-    // property doesn't exist.
+    // Fallback (Safari): the box goes back to its natural height here, and is
+    // measured and fixed once the page is laid out, before it paints
+    // (lib/afterLayout). Measured here, it laid out the whole page inside
+    // script on every keystroke, and on a conversation switch the whole new
+    // transcript (ct-112330).
     el.style.height = "auto";
-    const sh = el.scrollHeight;
-    el.style.height = sh + "px";
-    setIsMultiline(sh > 36);
+    if (heightQueuedRef.current) return;
+    heightQueuedRef.current = true;
+    afterLayout(() => {
+      heightQueuedRef.current = false;
+      const box = textareaRef.current;
+      if (!box) return;
+      const sh = box.scrollHeight;
+      box.style.height = sh + "px";
+      flushSync(() => setIsMultiline(sh > 36));
+    });
   };
 
   // useLayoutEffect so the height adjusts before paint — useEffect would
