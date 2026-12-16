@@ -29,3 +29,9 @@ export function unreachableTerminalOf(reason: string | null | undefined): string
   const label = reason.slice(PREFIX.length, end);
   return label || null;
 }
+
+// A message a machine sent that waits for the person to answer the agent's open question on a Claude SDK session
+// (cli claudeSdk/backend.ts SdkQuestionOpenError). The daemon writes it as the row's hold reason, and the delivery
+// queue (convex lib/sessionQueue.ts) reads it to let the person's own reply go ahead: that reply is what closes the
+// question, so queued behind the held message it would never reach the daemon.
+export const SDK_QUESTION_HOLD_REASON = "waiting for a human answer to the agent's question";

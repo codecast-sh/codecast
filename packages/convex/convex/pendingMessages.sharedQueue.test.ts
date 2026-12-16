@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { enqueuePendingMessage, headOfEachQueue, mergeQueuedForUser, reorderQueuedForUser, performSessionSend } from "./pendingMessages";
 import { releaseQueuedRows } from "./pendingMessageWrites";
 import { byQueueOrder, queueAtBefore } from "./lib/sessionQueue";
+import { SDK_QUESTION_HOLD_REASON } from "@codecast/shared/contracts/deliveryHold";
 import { formatJointMessage, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 
 // In-memory db in the shape pendingMessages.collabGrant.test.ts uses: index
@@ -59,6 +60,38 @@ describe("queue order", () => {
     const poll = JSON.stringify({ __cc_poll: true, keys: ["1"], display: "Cap at 2 full suites" });
     const rows = [row("typed", "uAnn", "Sorry typo I meant do all your suggestions", 1), row("q", "uAnn", "?", 2), row("answer", "uAnn", poll, 3), row("again", "uAnn", poll, 4)];
     expect(headOfEachQueue(rows).map((r) => r._id)).toEqual(["answer"]);
+  });
+
+  describe("a person's reply and a machine message held for an open question", () => {
+    const held = (id: string, at: number, reason = SDK_QUESTION_HOLD_REASON) => ({ ...row(id, "uAnn", "The pull request was merged.", at), delivery_disposition_reason: reason });
+    const typed = (id: string, at: number) => ({ ...row(id, "uAnn", "do it later", at), human: true });
+
+    test("goes ahead of it, whatever order the rows are read in", () => {
+      const wake = held("wake", 1), reply = typed("reply", 2);
+      expect(headOfEachQueue([wake, reply]).map((r) => r._id)).toEqual(["reply"]);
+      expect(headOfEachQueue([reply, wake]).map((r) => r._id)).toEqual(["reply"]);
+    });
+
+    test("goes ahead of the machine messages behind the held one too", () => {
+      const rows = [held("wake", 1), row("later", "uAnn", "another wake", 2), typed("reply", 3)];
+      expect(headOfEachQueue(rows).map((r) => r._id)).toEqual(["reply"]);
+    });
+
+    test("never jumps a machine message that is not held for the question, or a hold of another kind", () => {
+      expect(headOfEachQueue([row("wake", "uAnn", "wake", 1), typed("reply", 2)]).map((r) => r._id)).toEqual(["wake"]);
+      expect(headOfEachQueue([held("dialog", 1, "waiting for a human answer in the terminal"), typed("reply", 2)]).map((r) => r._id)).toEqual(["dialog"]);
+    });
+
+    test("leaves the held message the head when the person has not written, and a poll answer still goes first", () => {
+      expect(headOfEachQueue([held("wake", 1), row("later", "uAnn", "x", 2)]).map((r) => r._id)).toEqual(["wake"]);
+      const poll = JSON.stringify({ __cc_poll: true, keys: ["1"] });
+      expect(headOfEachQueue([held("wake", 1), typed("reply", 2), row("answer", "uAnn", poll, 3)]).map((r) => r._id)).toEqual(["answer"]);
+    });
+
+    test("is per conversation", () => {
+      const other = { ...typed("other", 2), conversation_id: "c2" };
+      expect(headOfEachQueue([held("wake", 1), other]).map((r) => r._id)).toEqual(["wake", "other"]);
+    });
   });
 
   test("nothing jumps ahead of a row the session is already taking", () => {
