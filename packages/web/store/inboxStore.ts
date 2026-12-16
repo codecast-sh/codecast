@@ -2439,6 +2439,10 @@ export type AppTab = {
    */
   layout?: StageNode;
   focusedLeafId?: string;
+  /** Leaves focused before the current one, most recent first: where focus
+   *  goes back to when the focused pane closes. May hold closed leaves; a
+   *  reader skips those. */
+  focusTrail?: string[];
   /** The conversation this tab's Files pane was last opened from (a path
    *  link, a tool card, a diff's Edit: lib/filesPane openInEditor). The code
    *  editor's agent link prefers it while it is still on the stage. */
@@ -2462,6 +2466,15 @@ function withTabPath(tab: AppTab, raw: string): AppTab {
   // render it as a bare session pane, which cannot load a row the store lacks
   // (a teammate's session from a deep link). The inbox spelling loads it.
   return { ...tab, path: conversationTabPath(path) };
+}
+
+/** Move a split tab's focus to `leafId`, remembering the pane it left so a
+ *  close can hand focus back to it (stageCloseLeaf). */
+function focusStageLeaf(tab: AppTab, leafId: string): Pick<AppTab, "focusedLeafId" | "focusTrail"> {
+  const from = tab.focusedLeafId;
+  if (!from || from === leafId) return { focusedLeafId: leafId, focusTrail: tab.focusTrail };
+  const rest = (tab.focusTrail ?? []).filter((id) => id !== from && id !== leafId);
+  return { focusedLeafId: leafId, focusTrail: [from, ...rest].slice(0, MAX_STAGE_LEAVES * 2) };
 }
 
 /** A patch applied to a tab, the one way: a path write flows into the focused
@@ -16419,9 +16432,13 @@ const inboxStoreConfig = (set: any, get: any) => ({
     // `focus: false` leaves what was on stage exactly as it was: the focused
     // leaf (the seed, for a plain tab) and so `tab.path` and the URL stand.
     const focus = opts?.focus !== false;
-    const focusedLeafId = focus ? res.leafId : (tab.focusedLeafId ?? firstLeafId!);
+    const was = { ...tab, focusedLeafId: tab.focusedLeafId ?? firstLeafId! };
     this.tabs = this.tabs.map((t: AppTab) =>
-      t.id === tab.id ? (focus ? withTabPath({ ...t, layout: res.root, focusedLeafId }, path) : { ...t, layout: res.root, focusedLeafId }) : t,
+      t.id === tab.id
+        ? (focus
+          ? withTabPath({ ...t, layout: res.root, ...focusStageLeaf(was, res.leafId) }, path)
+          : { ...t, layout: res.root, focusedLeafId: was.focusedLeafId })
+        : t,
     );
     return res.leafId;
   }),
@@ -16449,7 +16466,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const leaf = findStageLeaf(tab.layout, leafId);
     if (!leaf) return;
     this.tabs = this.tabs.map((t: AppTab) =>
-      t.id === tab.id ? { ...t, focusedLeafId: leafId, path: leaf.path } : t,
+      t.id === tab.id ? { ...t, ...focusStageLeaf(tab, leafId), path: leaf.path } : t,
     );
   }),
 
@@ -16465,18 +16482,20 @@ const inboxStoreConfig = (set: any, get: any) => ({
       const survivor = next ? stageLeavesOf(next)[0] : null;
       this.tabs = this.tabs.map((t: AppTab) =>
         t.id === tab.id
-          ? { ...t, layout: undefined, focusedLeafId: undefined, ...(survivor ? { path: conversationTabPath(survivor.path) } : {}) }
+          ? { ...t, layout: undefined, focusedLeafId: undefined, focusTrail: undefined, ...(survivor ? { path: conversationTabPath(survivor.path) } : {}) }
           : t,
       );
       return;
     }
-    // Focus falls to the first remaining leaf when the focused one closed.
-    const focused = tab.focusedLeafId && findStageLeaf(next, tab.focusedLeafId)
-      ? tab.focusedLeafId
-      : stageLeavesOf(next)[0].id;
+    // When the focused leaf closed, focus goes back to the pane the person
+    // came from (the most recent one still open), not wherever the tree starts.
+    const live = (tab.focusTrail ?? []).filter((id) => findStageLeaf(next, id));
+    const kept = tab.focusedLeafId && findStageLeaf(next, tab.focusedLeafId) ? tab.focusedLeafId : null;
+    const focused = kept ?? live[0] ?? stageLeavesOf(next)[0].id;
+    const focusTrail = live.filter((id) => id !== focused);
     const path = findStageLeaf(next, focused)!.path;
     this.tabs = this.tabs.map((t: AppTab) =>
-      t.id === tab.id ? { ...t, layout: next, focusedLeafId: focused, path } : t,
+      t.id === tab.id ? { ...t, layout: next, focusedLeafId: focused, focusTrail, path } : t,
     );
   }),
 
@@ -16488,7 +16507,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     // Same rule as the collapse in stageCloseLeaf: a plain tab never sits on
     // the /conversation/<id> redirect route.
     this.tabs = this.tabs.map((t: AppTab) =>
-      t.id === tab.id ? { ...t, layout: undefined, focusedLeafId: undefined, path: conversationTabPath(leaf.path) } : t,
+      t.id === tab.id ? { ...t, layout: undefined, focusedLeafId: undefined, focusTrail: undefined, path: conversationTabPath(leaf.path) } : t,
     );
   }),
 
@@ -16503,7 +16522,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!next) return;
     const path = findStageLeaf(next, leafId)!.path;
     this.tabs = this.tabs.map((t: AppTab) =>
-      t.id === tab.id ? { ...t, layout: next, focusedLeafId: leafId, path } : t,
+      t.id === tab.id ? { ...t, layout: next, ...focusStageLeaf(tab, leafId), path } : t,
     );
   }),
 
