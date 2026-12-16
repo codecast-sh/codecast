@@ -1,7 +1,8 @@
 // The previous/next pill in a decision's header (DecisionPlace) is three
 // controls in one rounded frame: step back, open every decision, step on. A
 // click anywhere inside the frame must land on one of them; a pill whose
-// controls leave bands of bare frame between and around them swallows clicks (ct-112173: two clicks
+// controls leave bands of bare frame between and around them, or a
+// clickless border at its edge, swallows clicks (ct-112173: two clicks
 // missed before the third reached the list).
 //
 // Hit areas are layout, which jsdom does not do, so this lays the real markup
@@ -31,20 +32,16 @@ async function layOut(markup: string) {
   const probe = `
     const pill = document.querySelector("[data-decision-place]");
     const r = pill.getBoundingClientRect();
-    const cs = getComputedStyle(pill);
-    const bl = parseFloat(cs.borderLeftWidth), br = parseFloat(cs.borderRightWidth);
-    const bt = parseFloat(cs.borderTopWidth), bb = parseFloat(cs.borderBottomWidth);
     const dead = [];
-    // Every whole pixel inside the frame's border, rounded ends included. A
-    // point outside the rounded ends is not in the pill at all, and the last
-    // pixel along each curve is left out, so sub-pixel widths and the curve's
-    // anti-aliasing do not count as dead space.
-    const rad = (r.height - bt - bb) / 2;
-    for (let y = Math.ceil(r.top + bt) + 0.5; y < r.bottom - bb; y++) {
-      for (let x = Math.ceil(r.left + bl) + 0.5; x < r.right - br; x++) {
-        const cy = r.top + r.height / 2, lx = r.left + bl + rad, rx = r.right - br - rad;
-        if (x < lx && Math.hypot(x - lx, y - cy) > rad - 1) continue;
-        if (x > rx && Math.hypot(x - rx, y - cy) > rad - 1) continue;
+    // Every whole pixel of the pill's border box, its frame and the rounded
+    // ends included. A pixel centre outside the rounded ends is not in the
+    // pill at all.
+    const rad = r.height / 2, cy = r.top + rad, lx = r.left + rad, rx = r.right - rad;
+    for (let y = Math.floor(r.top) + 0.5; y < r.bottom; y++) {
+      for (let x = Math.floor(r.left) + 0.5; x < r.right; x++) {
+        if (y < r.top || x < r.left) continue;
+        if (x < lx && Math.hypot(x - lx, y - cy) >= rad) continue;
+        if (x > rx && Math.hypot(x - rx, y - cy) >= rad) continue;
         const hit = document.elementFromPoint(x, y);
         if (!hit) throw new Error("probe left the viewport at " + x + "," + y);
         // Bare frame: the pill itself, not one of its controls or its count.
@@ -53,7 +50,7 @@ async function layOut(markup: string) {
     }
     const targets = [...pill.querySelectorAll("button, a")].map(el => {
       const b = el.getBoundingClientRect();
-      return { name: el.getAttribute("aria-label") || el.innerText.trim(), height: b.height };
+      return { name: el.getAttribute("aria-label") || el.innerText.trim(), width: b.width, height: b.height };
     });
     document.body.setAttribute("data-result", JSON.stringify({ width: r.width, height: r.height, dead, targets }));
   `;
@@ -69,7 +66,7 @@ async function layOut(markup: string) {
   const m = dom.match(/data-result="([^"]*)"/);
   if (!m) throw new Error(`Chrome produced no layout: ${proc.stderr.toString().slice(-800)}`);
   return JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&")) as {
-    width: number; height: number; dead: [number, number][]; targets: { name: string; height: number }[];
+    width: number; height: number; dead: [number, number][]; targets: { name: string; width: number; height: number }[];
   };
 }
 
@@ -78,11 +75,13 @@ const noop = () => {};
 describe.skipIf(!CHROME)("DecisionPlace hit areas", () => {
   for (const [label, props] of [
     ["walking the queue", { position: 11, total: 67, queue: true, onPrev: noop, onNext: noop }],
+    ["the first decision in the queue", { position: 1, total: 67, queue: true, onNext: noop }],
+    ["the last decision in the queue", { position: 67, total: 67, queue: true, onPrev: noop }],
     ["a thread's own asks", { position: 2, total: 3, onPrev: noop, onNext: noop }],
   ] as const) {
-    test(`${label}: no point inside the pill is bare frame, and each control is at least ${MIN_TARGET}px tall`, async () => {
+    test(`${label}: no point inside the pill is bare frame, and each control is at least ${MIN_TARGET}x${MIN_TARGET}px`, async () => {
       const result = await layOut(renderToStaticMarkup(<MemoryRouter><DecisionPlace {...props} /></MemoryRouter>));
-      const short = result.targets.filter(t => t.height < MIN_TARGET);
+      const short = result.targets.filter(t => t.width < MIN_TARGET || t.height < MIN_TARGET);
       expect({ pill: `${result.width}x${result.height}`, deadPixels: result.dead.length, firstDead: result.dead.slice(0, 5), shortTargets: short })
         .toEqual({ pill: `${result.width}x${result.height}`, deadPixels: 0, firstDead: [], shortTargets: [] });
     }, 30_000);
