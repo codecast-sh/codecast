@@ -258,4 +258,43 @@ describe("startWarmLoop", () => {
       useInboxStore.setState({ sessions: {}, messages: {}, pagination: {}, clientState: {} as any });
     }
   });
+
+  // ct-112349: a pass starts only MAX_WARM_FETCHES fetches, so whatever Convex
+  // answers together stays small. The rest of the plan must still drain, one
+  // freed slot at a time, without waiting on a store change: these answers are
+  // empty and write nothing, so only the refill can start the next fetch, and
+  // it must not ask a row that just came back empty again.
+  it("drains a plan larger than its slots, never holding more than MAX_WARM_FETCHES", async () => {
+    const { startWarmLoop, MAX_WARM_FETCHES, WARM_COALESCE_MS } = await import("../inboxWarm");
+    const ids = Array.from({ length: 10 }, (_, i) => `jx7d${String(i).padStart(28, "0")}`);
+    const base = { session_id: "s", agent_type: "claude_code", message_count: 3, is_idle: true, has_pending: false, last_user_message: "hi", started_at: Date.now(), updated_at: Date.now(), title: "T" };
+    useInboxStore.setState({
+      sessions: Object.fromEntries(ids.map((id, i) => [id, { ...base, _id: id, session_id: `s${i}` }])) as any,
+      messages: {}, pagination: {},
+      clientState: { ui: { inbox_view_mode: "recent" } } as any,
+    });
+    const asked: string[] = [];
+    let out = 0;
+    let most = 0;
+    const convex = {
+      query: async (_fn: unknown, args: any) => {
+        if (!args.conversation_id) return null;
+        asked.push(String(args.conversation_id));
+        most = Math.max(most, ++out);
+        await new Promise((r) => setTimeout(r, 5));
+        out--;
+        return { page: [], isDone: true };
+      },
+    };
+    const stop = startWarmLoop(convex);
+    try {
+      await new Promise((r) => setTimeout(r, WARM_COALESCE_MS / 2));
+      expect(most).toBe(MAX_WARM_FETCHES);
+      // Every row once: an empty answer is not asked again per freed slot.
+      expect([...asked].sort()).toEqual(ids);
+    } finally {
+      stop();
+      useInboxStore.setState({ sessions: {}, messages: {}, pagination: {}, clientState: {} as any });
+    }
+  });
 });

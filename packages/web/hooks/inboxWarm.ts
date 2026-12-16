@@ -54,6 +54,14 @@ export const WARM_FEED_ROWS = 30;
 export const MAX_COLD_WARM_PER_PASS = 100;
 /** Deepen fetches started per pass. */
 export const MAX_DEEPEN_PER_PASS = 20;
+/** Warm fetches out at once, across every pass. Convex answers whatever is out
+ *  together, decoding and resolving each one inside a single socket task, so
+ *  a pass that started all it planned (100 cold pages on a fresh load, a
+ *  forward read per grown conversation after a reconnect) landed every store
+ *  write in one frame and froze the page for seconds (ct-112349). Planned work
+ *  beyond the free slots waits; each finished fetch runs a pass that fills its
+ *  slot from the newest plan. */
+export const MAX_WARM_FETCHES = 4;
 
 export type WarmAction =
   | { kind: "row"; id: string }
@@ -236,14 +244,14 @@ export function deepenConversation(convex: ConvexClient, conversationId: string,
     .finally(() => inFlight.delete(conversationId));
 }
 
-function runCold(convex: ConvexClient, action: Extract<WarmAction, { kind: "cold" }>) {
+function runCold(convex: ConvexClient, action: Extract<WarmAction, { kind: "cold" }>): Promise<void> {
   const { id, rows, serverCount } = action;
   inFlight.add(id);
   // A previously-opened session usually still sits in IDB — restore it for
   // free and only go to the network on a real miss. Awaiting the restore is
   // what keeps a relaunch from firing one listMessages per inbox row while the
   // live subscriptions are still fighting for the same server.
-  ensureHydrated(id)
+  return ensureHydrated(id)
     .then((restored) => {
       if (restored) {
         syncedCount.set(id, serverCount);
@@ -272,10 +280,10 @@ function runCold(convex: ConvexClient, action: Extract<WarmAction, { kind: "cold
     .finally(() => inFlight.delete(id));
 }
 
-function runRow(convex: ConvexClient, id: string) {
+function runRow(convex: ConvexClient, id: string): Promise<void> {
   inFlight.add(id);
   rowTried.add(id);
-  convex.query(api.conversations.getConversation, { conversation_id: id as Id<"conversations">, limit: 1 })
+  return convex.query(api.conversations.getConversation, { conversation_id: id as Id<"conversations">, limit: 1 })
     .then((data: any) => {
       if (data) useInboxStore.getState().seedSession(sessionRowFromConversation(id, data));
     })
@@ -283,18 +291,19 @@ function runRow(convex: ConvexClient, id: string) {
     .finally(() => inFlight.delete(id));
 }
 
-function runDelta(convex: ConvexClient, action: Extract<WarmAction, { kind: "delta" }>) {
+function runDelta(convex: ConvexClient, action: Extract<WarmAction, { kind: "delta" }>): Promise<void> {
   const { id, serverCount } = action;
   inFlight.add(id);
-  readForward(convex, id, action.after)
-    .then(() => syncedCount.set(id, serverCount))
+  return readForward(convex, id, action.after)
+    .then(() => { syncedCount.set(id, serverCount); })
     .catch((err: unknown) => { console.warn("[inboxWarm] delta warm failed", { id, err }); })
     .finally(() => inFlight.delete(id));
 }
 
-function runDeepen(convex: ConvexClient, action: Extract<WarmAction, { kind: "deepen" }>) {
+function runDeepen(convex: ConvexClient, action: Extract<WarmAction, { kind: "deepen" }>): Promise<void> {
   inFlight.add(action.id);
-  fetchOlderPage(convex, action.id, action.rows)
+  return fetchOlderPage(convex, action.id, action.rows)
+    .then(() => undefined)
     .catch((err: unknown) => { console.warn("[inboxWarm] deepen failed", { id: action.id, err }); })
     .finally(() => inFlight.delete(action.id));
 }
@@ -457,21 +466,40 @@ function publishProtectedIds(st: ReturnType<typeof useInboxStore.getState>, rows
   useInboxStore.setState({ warmProtectedIds: new Set(rows.map((r) => r.id)) });
 }
 
+let fetchesOut = 0;
+/** Planned work the last pass left for a free slot. */
+let backlog = false;
+/** Set while a loop runs: queue a pass in a task of its own. */
+let refill: (() => void) | null = null;
+/** Rows whose fetch finished since the last full pass. A refill pass skips
+ *  them, so a row that comes back empty or fails is asked again at the full
+ *  pass's pace, never once per freed slot. */
+const settled = new Set<string>();
+
 /** One warm pass over what is on screen. Idempotent and cheap when caught up:
  *  visualOrder is memoized on the placement inputs, and every row already at
  *  its tier depth plans to nothing. */
-export function warmVisibleSessions(convex: ConvexClient): void {
+export function warmVisibleSessions(convex: ConvexClient, opts?: { refill?: boolean }): void {
   const st = useInboxStore.getState();
   const rows = warmRowsFromState(st);
   resolveShortSessionRefs(convex);
   publishProtectedIds(st, rows);
-  const plan = planWarm(rows);
-  lastPass = { at: Date.now(), planned: plan.length, kinds: plan.map((a) => a.kind) };
-  for (const action of plan) {
-    if (action.kind === "row") runRow(convex, action.id);
-    else if (action.kind === "cold") runCold(convex, action);
-    else if (action.kind === "deepen") runDeepen(convex, action);
-    else runDelta(convex, action);
+  if (!opts?.refill) settled.clear();
+  const plan = planWarm(settled.size ? rows.map((r) => (settled.has(r.id) ? { ...r, inFlight: true } : r)) : rows);
+  const started = plan.slice(0, Math.max(0, MAX_WARM_FETCHES - fetchesOut));
+  backlog = plan.length > started.length;
+  lastPass = { at: Date.now(), planned: plan.length, started: started.length, kinds: plan.map((a) => a.kind) };
+  for (const action of started) {
+    fetchesOut++;
+    const run = action.kind === "row" ? runRow(convex, action.id)
+      : action.kind === "cold" ? runCold(convex, action)
+      : action.kind === "deepen" ? runDeepen(convex, action)
+      : runDelta(convex, action);
+    run.finally(() => {
+      fetchesOut--;
+      settled.add(action.id);
+      if (backlog) refill?.();
+    });
   }
 }
 
@@ -567,6 +595,24 @@ function runWarmLoop(convex: ConvexClient): () => void {
     schedule();
   };
   if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
+  // A freed slot takes the next planned fetch now, not after the coalesce
+  // window: in a task of its own (never the socket task that resolved the
+  // fetch), after a pause in typing.
+  let refillTimer: ReturnType<typeof setTimeout> | null = null;
+  let cancelRefillQuiet: (() => void) | null = null;
+  let refillQueued = false;
+  refill = () => {
+    if (refillQueued) return;
+    refillQueued = true;
+    refillTimer = setTimeout(() => {
+      refillTimer = null;
+      cancelRefillQuiet = whenInputQuiet(() => {
+        refillQueued = false;
+        if (hidden()) { missed = true; return; }
+        warmVisibleSessions(convex, { refill: true });
+      }, WARM_MAX_DEFER_MS);
+    }, 0);
+  };
   const unsubscribe = useInboxStore.subscribe((st, prev) => {
     if (warmInputsChanged(st, prev) || visualOrderViewSig(st) !== visualOrderViewSig(prev)) schedule();
   });
@@ -574,6 +620,9 @@ function runWarmLoop(convex: ConvexClient): () => void {
   else warmVisibleSessions(convex);
   return () => {
     unsubscribe();
+    refill = null;
+    if (refillTimer !== null) clearTimeout(refillTimer);
+    cancelRefillQuiet?.();
     if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
     if (timer !== null) clearTimeout(timer);
     cancelQuiet?.();
@@ -589,7 +638,7 @@ function runWarmLoop(convex: ConvexClient): () => void {
 // through useSyncCore, and Hermes cannot parse `import.meta`; both Vite and
 // Metro statically replace NODE_ENV.
 declare const process: { env: { NODE_ENV?: string } };
-let lastPass: { at: number; planned: number; kinds: string[] } | null = null;
+let lastPass: { at: number; planned: number; started: number; kinds: string[] } | null = null;
 if (typeof window !== "undefined" && process.env.NODE_ENV !== "production") {
   (window as any).__inboxWarm = { get lastPass() { return lastPass; }, inFlight, syncedCount };
 }
