@@ -217,6 +217,8 @@ export type DeployView = {
   client_key?: string;
   /** The team it deployed for: whose fleet a CLI release's finish forces. */
   team_id?: string | null;
+  /** Its access key (`team:<id>` or `user:<id>`): what the deploy files about itself is readable by the same people. */
+  workspace?: string;
   project_id: string | null;
   target: string;
   status: DeployStatus;
