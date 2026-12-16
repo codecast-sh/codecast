@@ -859,7 +859,7 @@ export const CLIENT_SYNC_REGISTRY = {
     sync: { isDelta: true },
     indexes: "_id, kind, team_id, channel_id, conversation_id, task_id",
     // decisionThread.myThreads: the viewer's decision threads, so a decision's row shows its unread.
-    feeds: ["threads.listMine", "decisionThread.myThreads"],
+    feeds: ["threads.listMine", "threads.listMineRows", "decisionThread.myThreads"],
   },
   // The switcher's badges (threads.unreadByWorkspace): unread counts for the
   // workspaces NOT on screen, so a reply elsewhere peeks through. The whole
