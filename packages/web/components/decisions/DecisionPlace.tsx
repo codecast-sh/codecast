@@ -6,8 +6,10 @@ import { ChevronLeft, ChevronRight, List } from "lucide-react";
 // Each control fills the frame's full height and is at least 24px tall, so
 // a click anywhere inside the pill lands on one of them (ct-112173). The
 // frame is an inset outline, not a border: an outline takes no clicks and
-// paints over the controls, so they reach the pill's very edge.
-const STEP = "flex items-center min-h-6 hover:text-sol-text hover:bg-sol-card transition-colors";
+// paints over the controls, so they reach the pill's very edge. The end
+// controls round themselves to the pill's ends rather than the frame clipping
+// them, so a keyboard focus ring, drawn outside its control, stays whole.
+const STEP = "flex items-center min-h-6 first:rounded-l-full last:rounded-r-full hover:text-sol-text hover:bg-sol-card transition-colors";
 const ARROW = `w-6 justify-center ${STEP}`;
 
 // Where the sheet's ask sits, in its header. Walking the queue, the count
@@ -31,7 +33,7 @@ export function DecisionPlace({ position, total, queue, onPrev, onNext }: {
   if (!queue && !onPrev && !onNext) return <span className="shrink-0 text-meta text-sol-text-dim tabular-nums" data-decision-place>{count}</span>;
   const where = queue ? "" : " in this thread";
   return (
-    <span className="shrink-0 flex items-stretch rounded-full overflow-hidden outline outline-1 -outline-offset-1 outline-sol-border text-meta text-sol-text-muted tabular-nums" data-decision-place>
+    <span className="shrink-0 flex items-stretch rounded-full outline outline-1 -outline-offset-1 outline-sol-border text-meta text-sol-text-muted tabular-nums" data-decision-place>
       {onPrev && (
         <button onClick={onPrev} className={ARROW} title={`Previous decision${where}`} aria-label={`Previous decision${where}`}>
           <ChevronLeft className="w-3.5 h-3.5" />
