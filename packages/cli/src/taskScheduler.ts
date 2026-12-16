@@ -8,7 +8,7 @@ import { SyncService } from "./syncService.js";
 import { hasTmux, isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
 import { deviceId, isRemoteDevice } from "./remote/device.js";
 import { spawnAgentTmux } from "./delivery/spawnAgentTmux.js";
-import { lostRunAgent, runPaneFinished, runningTriggerPanes } from "./triggerPane.js";
+import { lostRunAgent, markTriggerRun, runPaneFinished } from "./triggerPane.js";
 import { launchTokenLedger } from "./launchToken.js";
 import { launchAccountPrefix } from "./ccAccounts.js";
 import { type Config, getAgentArgs } from "./config/types.js";
@@ -322,6 +322,7 @@ export class TaskScheduler {
     }
     for (const task of this.running.values()) {
       clearInterval(task.heartbeatTimer);
+      markTriggerRun(task, false);
     }
     this.running.clear();
     this.log("Stopped");
@@ -562,13 +563,11 @@ export class TaskScheduler {
 
   private track(run: TrackedRun): void {
     const heartbeatTimer = setInterval(() => this.heartbeat(run.taskId), HEARTBEAT_INTERVAL_MS);
-
-    this.running.set(run.taskId, { ...run, heartbeatTimer }); runningTriggerPanes.add(run.tmuxSession);
-    // Link the run's conversation to the task as soon as it syncs (bounded
-    // retries — the first JSONL write usually lands within seconds). This makes
-    // the schedule strip/badge work DURING the run and folds the previous
-    // completed run of a repeating schedule out of the inbox. completeTaskRun
-    // backfills the link at run end if every attempt here loses the race.
+    this.running.set(run.taskId, { ...run, heartbeatTimer });
+    markTriggerRun(run, true);
+    // Link the run's conversation to the task as soon as it syncs (bounded retries), so the schedule strip works DURING
+    // the run and the previous completed run of a repeating schedule folds out of the inbox. completeTaskRun backfills
+    // the link at run end if every attempt here loses the race.
     if (run.runSessionUuid) {
       liveRunTasks.set(run.runSessionUuid, { taskId: run.taskId, at: Date.now() });
       this.scheduleRunLink(run.taskId, run.runSessionUuid);
@@ -785,7 +784,8 @@ export class TaskScheduler {
     const entry = this.running.get(taskId);
     if (entry) {
       clearInterval(entry.heartbeatTimer);
-      this.running.delete(taskId); runningTriggerPanes.delete(entry.tmuxSession);
+      this.running.delete(taskId);
+      markTriggerRun(entry, false);
       this.saveRuns();
     }
   }

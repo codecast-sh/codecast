@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { isTitledRule } from "./interactivePrompt.js";
-import { runningTriggerPanes } from "./triggerPane.js";
+import { runningTriggerRuns } from "./triggerPane.js";
 import { tmuxComposerHoldsPayload, tmuxComposerText, autoContinueArmedOnPane, inputGuard, classifyStartedPane, parsePermissionModeFooter, stepPermissionMode, clearUnresolvablePane, extractTmuxLiveRegion, limitDialogOnPane, noteUnresolvablePane, paneContentAfterLaunchEcho, paneRebuildHold, parseInteractivePrompt, planHighlightStep, planTrustPromptStep, selectRowHasLabel } from "./daemon.js";
 import { classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, composerScrolledPastCaret, GROK_TRUST_PANE_CAPTURE_LINES, isClaudeIdleResumeDialog, isClaudeRewindDialog, isGrokTrustDialog, isIdleResumeOptionRow } from "./tmuxPaneState.js";
 import { AGENT_CLIENTS } from "@codecast/shared/contracts";
@@ -828,13 +828,22 @@ describe("codex resume", () => {
 // injects (its print-mode pane has no composer) and the rebuild killed the run.
 describe("paneRebuildHold", () => {
   test("the pane of a trigger run the scheduler is running is never torn down", () => {
-    runningTriggerPanes.add("ct-claude-8kgpnw");
+    runningTriggerRuns.add("ct-claude-8kgpnw");
     try {
       expect(paneRebuildHold("4ab48c20-run", "ct-claude-8kgpnw")).toBe("is a running trigger run");
     } finally {
-      runningTriggerPanes.delete("ct-claude-8kgpnw");
+      runningTriggerRuns.delete("ct-claude-8kgpnw");
     }
     expect(paneRebuildHold("4ab48c20-run", "ct-claude-8kgpnw")).toBeNull();
+  });
+  test("a trigger run's process found without its pane is held by its session id", () => {
+    runningTriggerRuns.add("4ab48c20-run");
+    try {
+      expect(paneRebuildHold("4ab48c20-run", null)).toBe("is a running trigger run");
+    } finally {
+      runningTriggerRuns.delete("4ab48c20-run");
+    }
+    expect(paneRebuildHold("4ab48c20-run", null)).toBeNull();
   });
   test("background work holds the pane; an idle interactive pane may be rebuilt", () => {
     expect(paneRebuildHold("s1", "cc-claude-x", { busy: () => true, triggerRun: () => false })).toBe("holds open background work");
