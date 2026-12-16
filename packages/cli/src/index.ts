@@ -7470,18 +7470,10 @@ program
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          api_token: config.auth_token,
-          project_path: projectPath,
-          team_id: teamId,
-          member_name: options.member,
-          mine_only: options.mine || undefined,
-          state: options.state,
-          label: options.label,
-          limit,
+          api_token: config.auth_token, project_path: projectPath, team_id: teamId, member_name: options.member,
+          mine_only: options.mine || undefined, state: options.state, label: options.label, limit,
           ...(allTeams ? { all_teams: true } : {}),
-          // A worker reports to its lead and a run log to its run page:
-          // only the inbox's own cards are listed. A named id is listed
-          // whatever it is.
+          // Only inbox cards (a worker reports to its lead, a run log to its run page); a named id is listed whatever it is.
           ...(ids.length === 0 ? { inbox_cards: true } : {}),
         }),
       });
