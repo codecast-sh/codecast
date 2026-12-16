@@ -12,13 +12,15 @@ const card = (over: Partial<SessionDecisionItem> = {}): SessionDecisionItem =>
   ({ _id: "dec1", conversation_id: "c1", question: "Ship it?", context_md: "The asker's words.", options: [{ label: "Ship" }], status: "pending", created_at: 1, ...over }) as SessionDecisionItem;
 
 let held: Record<string, SessionDecisionItem> = {};
-mockInboxStore(() => ({ sessionDecisions: held, decisionDetails: {} }));
+let details: Record<string, any> = {};
+mockInboxStore(() => ({ sessionDecisions: held, decisionDetails: details }));
 const { DecisionReexplain } = await import("../DecisionReexplain");
 const draw = (row: SessionDecisionItem) => renderToStaticMarkup(<div className="decision-card"><DecisionReexplain decision={row} /></div>);
 
 describe("Re-explain row", () => {
   test("a card the store does not hold draws nothing", () => {
     held = {};
+    details = {};
     expect(draw(card())).toBe('<div class="decision-card"></div>');
   });
 
@@ -46,5 +48,16 @@ describe("Re-explain row", () => {
     const off = card({ reexplain: { client_id: "r1", style: "again", status: "done", at: 1, text: "Plain." }, reexplain_off: "r1" });
     held = { dec1: off };
     expect(draw(off)).not.toContain("Rewritten for you");
+  });
+
+  test("a card held only as an opened detail reads this window's marks from the detail", () => {
+    held = {};
+    const row = card();
+    details = { dec1: { _id: "dec1", decision: row, reexplain_req: "r3" } };
+    expect(draw(row)).toContain("Rewriting the explanation for you");
+    const done = card({ reexplain: { client_id: "r3", style: "again", status: "done", at: 1, text: "Plain." } });
+    details = { dec1: { _id: "dec1", decision: done, reexplain_req: "r3", reexplain_off: "r3" } };
+    expect(draw(done)).not.toContain("Rewritten for you");
+    details = {};
   });
 });

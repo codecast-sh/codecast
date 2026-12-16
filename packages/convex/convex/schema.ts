@@ -6072,9 +6072,6 @@ export default defineSchema({
     // One session's open suggestions, without its closed history.
     .index("by_conversation_observer_state", ["conversation_id", "observer.state"]),
 
-  // One row per person a decision is visible to (D2): the queue reads
-  // (user, pending) here and joins the decision. `done` once the decision is
-  // resolved, so "Handled without you" can list what a role answered.
   // Re-explain (decisionReexplain.ts): one reader's own rewrite of a decision
   // card's explanation. The card itself never changes, and each viewer's feed
   // joins in only their own entry (sessionDecisions decisionRowsForViewer).
@@ -6089,6 +6086,9 @@ export default defineSchema({
     error: v.optional(v.string()),
   }).index("by_decision_user", ["decision_id", "user_id"]),
 
+  // One row per person a decision is visible to (D2): the queue reads
+  // (user, pending) here and joins the decision. `done` once the decision is
+  // resolved, so "Handled without you" can list what a role answered.
   decision_inbox: defineTable({
     decision_id: v.id("session_decisions"),
     user_id: v.id("users"),
