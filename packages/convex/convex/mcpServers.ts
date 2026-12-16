@@ -55,7 +55,7 @@ import {
 // The generated api types do not know this module yet: the established way for a new one.
 const internalApi = internal as any;
 
-type Server = Doc<"mcp_servers">;
+export type Server = Doc<"mcp_servers">;
 type Ctx = { db: any };
 
 /** A workspace per server is bounded, so a read of a workspace is a bounded read. */
@@ -78,7 +78,7 @@ async function requireCaller(ctx: Ctx, apiToken?: string): Promise<Id<"users">> 
 // ── Access ───────────────────────────────────────────────────────────────────
 
 /** Whether the caller administers a workspace: the owner of a personal one, an admin member of a team. */
-async function administers(ctx: Ctx, userId: Id<"users">, workspace: string): Promise<boolean> {
+export async function administers(ctx: Ctx, userId: Id<"users">, workspace: string): Promise<boolean> {
   const ws = parseWorkspaceKey(workspace);
   if (!ws) return false;
   if (ws.type === "personal") return String(ws.userId) === String(userId);
@@ -104,7 +104,7 @@ const byName = (ctx: Ctx, workspace: string, name: string): Promise<Server | nul
  * `admin` also demands that the caller administers it; a member who is not an
  * admin is told so rather than that it does not exist.
  */
-async function findServer(ctx: Ctx, userId: Id<"users">, name: string, pick: WorkspacePick, admin: boolean): Promise<Server | { error: string }> {
+export async function findServer(ctx: Ctx, userId: Id<"users">, name: string, pick: WorkspacePick, admin: boolean): Promise<Server | { error: string }> {
   if (pick.team_id && pick.personal) return { error: "Choose one place for the server: a team or personal, not both" };
   const held = await heldKeysFor(ctx, userId);
   const keys = pick.team_id ? [workspaceKey({ type: "team", teamId: pick.team_id })] : pick.personal ? [workspaceKey({ type: "personal", userId })] : [...held];
@@ -125,7 +125,7 @@ async function findServer(ctx: Ctx, userId: Id<"users">, name: string, pick: Wor
  * against a key the caller holds, never the team it is routed to. A server the
  * caller does not hold is "not there", and `admin` demands that they administer it.
  */
-async function serverById(ctx: Ctx, userId: Id<"users">, id: Id<"mcp_servers">, admin: boolean): Promise<Server | { error: string }> {
+export async function serverById(ctx: Ctx, userId: Id<"users">, id: Id<"mcp_servers">, admin: boolean): Promise<Server | { error: string }> {
   const server: Server | null = await ctx.db.get(id);
   if (!server || !(await heldKeysFor(ctx, userId)).has(server.workspace)) return { error: "No such server" };
   if (admin && !(await administers(ctx, userId, server.workspace))) return { error: "Only a team admin changes a shared MCP server" };
@@ -145,7 +145,7 @@ const hostOf = (url: string): string => {
  * in mcp_tool_details). Called by the writes that change a tool, so the list
  * reads the counts off the server row and never the tools.
  */
-async function recount(ctx: Ctx, serverId: Id<"mcp_servers">): Promise<void> {
+export async function recount(ctx: Ctx, serverId: Id<"mcp_servers">): Promise<void> {
   const tools: Doc<"mcp_server_tools">[] = await ctx.db.query("mcp_server_tools").withIndex("by_server", (q: any) => q.eq("server_id", serverId)).take(MCP_MAX_TOOLS);
   await ctx.db.patch(serverId, { tools_total: tools.length, tools_enabled: tools.filter((t) => t.enabled).length });
 }
