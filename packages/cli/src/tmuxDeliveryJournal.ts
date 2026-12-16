@@ -219,13 +219,17 @@ export async function pendingMessageOutcome(
   }
 }
 
-async function generationFor(target: string, exec: TmuxQuery, server: string[] = []): Promise<string> {
-  const { stdout } = await exec([...server, "display-message", "-p", "-t", target, "#{pid}|#{socket_path}|#{pane_id}|#{pane_pid}|#{session_created}"]);
+// null for a dead pane: tmux 3.8 blanks #{pane_pid} once the pane's process
+// exits, so a dead pane has no generation to compare.
+async function generationFor(target: string, exec: TmuxQuery, server: string[] = []): Promise<string | null> {
+  const { stdout } = await exec([...server, "display-message", "-p", "-t", target, "#{pid}|#{socket_path}|#{pane_id}|#{pane_pid}|#{session_created}|#{pane_dead}"]);
   const parts = stdout.trim().split("|");
-  if (parts.length !== 5 || !parts.every(Boolean) || !/^%\d+$/.test(parts[2])) {
+  if (parts[5] === "1") return null;
+  const identity = parts.slice(0, 5);
+  if (parts.length !== 6 || !identity.every(Boolean) || !/^%\d+$/.test(identity[2])) {
     throw new TmuxDeliveryUncertainError("terminal identity could not be verified");
   }
-  return JSON.stringify(parts);
+  return JSON.stringify(identity);
 }
 
 export async function prepareTmuxDelivery(
@@ -254,6 +258,7 @@ async function prepareDelivery(
   submitSpent?: () => Promise<boolean>,
 ): Promise<TmuxDeliveryPreparation> {
   const generation = await generationFor(target, exec);
+  if (generation === null) throw new TmuxDeliveryUncertainError("the exited terminal must be replaced before retrying");
   const pending = journal.pending(generation);
   if (pending && pending.messageId !== identity.messageId) {
     if (await isDelivered(pending.messageId)) journal.advance(pending.messageId, "verified");
