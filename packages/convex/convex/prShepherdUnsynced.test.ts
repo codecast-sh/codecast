@@ -63,11 +63,11 @@ async function setup() {
     });
     await ctx.db.insert("github_installation_tokens", { installation_id: 42, token: "app-token", expires_at: now + 3_600_000 });
   });
-  const shepherd = async (number: number, opts: { token?: string; session?: string; action?: string } = {}) => {
+  const shepherd = async (number: number, opts: { token?: string; session?: string; action?: string; repository?: string } = {}) => {
     const response = await t.fetch("/cli/pr/shepherd", {
       method: "POST",
       body: JSON.stringify({
-        api_token: opts.token ?? TOKEN, repository: REPO, number,
+        api_token: opts.token ?? TOKEN, repository: opts.repository ?? REPO, number,
         action: opts.action ?? "on", bind_session: opts.session ?? "jx7mine",
       }),
     });
@@ -110,4 +110,10 @@ test("a caller whose teams do not have the repository gets no match, and GitHub 
   expect(await shepherd(7, { token: OUTSIDER_TOKEN, session: "jx7them" })).toEqual({ status: 200, body: { pull_request: null } });
   expect(githubCalls).toEqual([]);
   expect(await rows()).toEqual([]);
+});
+
+test("a member naming a repository outside their installation gets no match without asking GitHub", async () => {
+  const { shepherd } = await setup();
+  expect(await shepherd(7, { repository: "other/widgets" })).toEqual({ status: 200, body: { pull_request: null } });
+  expect(githubCalls).toEqual([]);
 });

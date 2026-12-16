@@ -3890,18 +3890,7 @@ cliRoute("/cli/pr/ls", async (ctx, body) => ctx.runQuery((api as any).prCli.ls, 
 cliRoute("/cli/pr/show", async (ctx, body) => ctx.runQuery((api as any).prCli.show, body));
 cliRoute("/cli/pr/events", async (ctx, body) => ctx.runQuery((api as any).prCli.events, body));
 cliRoute("/cli/pr/resolve", async (ctx, body) => ctx.runQuery((api as any).prCli.resolve, body));
-// A pull request opened a moment ago has no row until its webhook lands, so
-// `on` reads that one from GitHub and tries once more.
-cliRoute("/cli/pr/shepherd", async (ctx, body) => {
-  const result = await ctx.runMutation((api as any).prCli.shepherd, body);
-  if (result.pull_request || body.action !== "on" || !body.repository || body.number == null) return result;
-  const { api_token, repository, number } = body;
-  const fetched = await ctx.runAction(api.githubApp.fetchPull, { api_token, repository, number }).catch((error: unknown) => {
-    console.error(`Reading ${repository}#${number} for its shepherd failed:`, error);
-    return { ok: false };
-  });
-  return fetched.ok ? ctx.runMutation((api as any).prCli.shepherd, body) : result;
-});
+cliRoute("/cli/pr/shepherd", async (ctx, body) => ctx.runAction(api.prCli.shepherdOn, body));
 // Commenting reuses codeComments.create wholesale: it records the comment
 // against the session, writes the timeline event and mirrors it to GitHub. The
 // only thing prCli adds is turning the caller's reference into a pull request.
