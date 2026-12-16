@@ -19,6 +19,12 @@ import { deepenConversation, fetchMessagesAround, fetchOlderMessages, fetchOlder
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_PENDING: Message[] = [];
 
+// The live tail's size: past TAIL_MAX_ROWS rows after its anchor, the anchor
+// moves up so the tail keeps only the newest TAIL_KEEP_ROWS (see the re-anchor
+// effect in useConversationMessages).
+const TAIL_MAX_ROWS = 40;
+const TAIL_KEEP_ROWS = 20;
+
 // The tail anchor for a fresh visit: one ms below the newest cached row, so
 // the still-streaming newest row is inside the subscribed range from the first
 // frame. null = cold (no cached rows yet); the cold-open effect resolves it
@@ -589,9 +595,13 @@ export function useConversationMessages(
     [storeMessages, storePending, hosted],
   );
 
-  // Long-visit re-anchor: the tail range grows as messages land; past ~300
-  // rows every push re-ships the whole range again, so bump the anchor to just
-  // below the newest row. The arg change swaps the subscription; the store
+  // Re-anchor as the visit goes on: Convex re-sends the tail's whole answer on
+  // every change, so each message an agent writes ships every row after the
+  // anchor again, decoded in the WebSocket handler and merged in the store
+  // (ct-112382: 300 full rows per message froze the page for seconds). Once
+  // the tail holds TAIL_MAX_ROWS, move the anchor up to keep only the newest
+  // TAIL_KEEP_ROWS: the row still streaming and the few before it a turn may
+  // still patch in place. The arg change swaps the subscription; the store
   // already holds everything at or before the new anchor.
   // eslint-disable-next-line no-restricted-syntax -- subscription-window management
   useEffect(() => {
@@ -601,8 +611,8 @@ export function useConversationMessages(
     const anchor = tailState.anchor;
     let inTail = 0;
     for (let i = local.length - 1; i >= 0 && local[i].timestamp > anchor; i--) inTail++;
-    if (inTail > 300) {
-      setTailState({ id: conversationId, anchor: local[local.length - 1].timestamp - 1 });
+    if (inTail > TAIL_MAX_ROWS) {
+      setTailState({ id: conversationId, anchor: local[local.length - TAIL_KEEP_ROWS].timestamp - 1 });
     }
   }, [useNormalMode, tailState, conversationId, storeMessages]);
 
