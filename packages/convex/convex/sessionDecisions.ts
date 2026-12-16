@@ -66,6 +66,7 @@ import { RUN_OPTION, RUN_OPTIONS, parseRunCommand, type CommandRun } from "@code
 import { proposalAnswersError } from "@codecast/shared/contracts/expectations";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
 import { invalidImpact } from "@codecast/shared/contracts/decisionImpact";
+import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { reopenTaskWaits, scheduleDecisionSettle } from "./taskWaits";
 import { settlePersonWaitCard } from "./lib/personWait";
 import { currentDecisions, decisionSuperseded, newLineMemo, type LineMemo } from "./lib/superseded";
@@ -140,6 +141,12 @@ async function findTask(ctx: Ctx, ref: string): Promise<any | null> {
   }
   const id = ctx.db.normalizeId("tasks", ref);
   return id ? await ctx.db.get(id) : null;
+}
+
+/** A session's card on a done or dropped task would wait on finished work (pl-1239), so its ask or edit is refused. */
+async function closedTaskRefusal(ctx: Ctx, ref: string | undefined): Promise<string | null> {
+  const task = ref ? await findTask(ctx, ref) : null;
+  return task && isTerminalTaskStatus(task.status) ? `${task.short_id} is ${task.status}, so a card on it would wait on finished work: ask it on the live task it belongs to (--task <ct-N>), or with --no-task` : null;
 }
 
 export async function findStack(ctx: Ctx, ref: string): Promise<Doc<"decision_stacks"> | null> {
@@ -1467,6 +1474,7 @@ export const ask = mutation({
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) return { error: "Unauthorized" };
     const pageless = pagelessCardRefusal(args); if (pageless) return { error: pageless };
+    const closed = args.workflow_run_id ? null : await closedTaskRefusal(ctx, args.task); if (closed) return { error: closed };
     const { api_token: _t, proposal: proposalRef, ...rest } = args;
     const target = proposalRef ? await proposalToAsk(ctx, auth.userId, proposalRef, rest.options) : null;
     if (target && "error" in target) return target;
@@ -1527,6 +1535,7 @@ export const edit = mutation({
     if (await pendingApproval(ctx, row._id)) return { error: "An Ask first decision is filed by the Vault and cannot be edited" };
     // The person approves exactly the command on the card, so a run request is withdrawn and asked again, never rewritten.
     if (row.run) return { error: "A --run decision cannot be edited: cancel it and ask again with the new command" };
+    const closed = row.workflow_run_id ? null : await closedTaskRefusal(ctx, args.task); if (closed) return { error: closed };
     const now = Date.now();
 
     const question = args.question ?? row.question;
@@ -1681,6 +1690,27 @@ export async function withdrawClosedProblemAsks(ctx: Ctx, task: { _id: Id<"tasks
   const pending: DecisionRow[] = await openDecisions(ctx, "by_task", "task_id", task._id);
   for (const row of pending) await withdrawWithCard(ctx, row, reason, now);
   return pending.map((r) => r.short_id ?? String(r._id));
+}
+
+/**
+ * A task that closes (done or dropped) takes back the cards its sessions still
+ * have pending on it, so none waits in a person's queue on finished work
+ * (pl-1239), and tells each asking session that is still reachable, which
+ * asks again on live work if the question still stands. A run's card stays
+ * with its run (hiddenCards.ts tells the run's session); codecast's approval
+ * and priority cards follow their own rules. Called from tasks.afterStatusMove.
+ */
+export async function withdrawClosedTaskAsks(ctx: Ctx, task: { _id: Id<"tasks">; short_id: string }, status: string, now: number): Promise<string[]> {
+  const pending = (await openDecisions(ctx, "by_task", "task_id", task._id)).filter((r: DecisionRow) => !r.workflow_run_id && !r.approval_card && !isPriorityCard(r));
+  for (const row of pending) {
+    const handle = row.short_id ?? String(row._id);
+    await withdrawWithCard(ctx, row, `its task ${task.short_id} is ${status}`, now);
+    const session = await ctx.db.get(row.conversation_id);
+    if (!session || session.inbox_killed_at || session.ended_at) continue;
+    const line = `Decision ${handle} ("${row.question}") was withdrawn: its task ${task.short_id} is ${status}. If it still needs an answer, ask it again on the live task it belongs to (\`cast decide … --task <ct-N>\`), or with \`--no-task\`.`;
+    await enqueuePendingMessage(ctx, session, session.user_id, { content: formatSessionMessage("codecast", line), client_id: `card-task-closed:${row._id}` }).catch(() => {});
+  }
+  return pending.map((r: DecisionRow) => r.short_id ?? String(r._id));
 }
 
 /**
