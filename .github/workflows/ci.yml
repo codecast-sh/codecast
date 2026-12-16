@@ -315,10 +315,15 @@ jobs:
         working-directory: packages/convex
         # Each shard is one serial process, as the whole suite was: under
         # --parallel a test that depended on its neighbours' order failed.
+        # Split (CI_WIDE), a shard gives each file a fresh global (--isolate):
+        # a timer one file left behind otherwise fires inside a later file and
+        # calls its stubbed fetch, which only the split's file order exposed
+        # (ct-112575). The single GitHub process keeps one global: isolating
+        # every file there holds each one's global to the end.
         run: |
           files="$(bun ../../scripts/ci/test-shards.ts packages/convex ${{ matrix.shard }})"
           # shellcheck disable=SC2086 # one argument per file
-          bun test --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
+          bun test ${{ vars.CI_WIDE == 'true' && '--isolate' || '' }} --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
 
       - name: Upload test timings
         if: always()
