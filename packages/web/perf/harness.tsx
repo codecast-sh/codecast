@@ -19,7 +19,7 @@ import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "append" | "tail-push" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -241,7 +241,9 @@ const convex = {
           if (left > 0) openQueries.set(key, left); else openQueries.delete(key);
         };
       },
-      localQueryResult: () => server.answers.get(name), localQueryLogs: () => undefined, journal: () => undefined,
+      // An answer may be a function of the query's arguments (the live tail's
+      // rows depend on its anchor).
+      localQueryResult: () => { const a = server.answers.get(name); return typeof a === "function" ? a(args) : a; }, localQueryLogs: () => undefined, journal: () => undefined,
     };
   },
   query: (q: any) => { convexAsked.query.push(nameOf(q)); return new Promise(() => {}); },
@@ -491,6 +493,58 @@ async function setupAppend(): Promise<Bench> {
       await until(() => host.textContent!.includes(`Streamed answer ${i} has arrived.`), "the new message to paint");
       await settle();
     }),
+    reset: async () => { await settle(); },
+  };
+}
+
+// The live tail of an open conversation (ct-112382): 200 cached messages on
+// screen while an agent writes 60 more, one every 5 s, each pushed the way
+// Convex pushes conversations.listMessagesTail: the WHOLE answer again, every
+// row after the tail's anchor. A run counts the rows each push ships (what the
+// page decodes in the WebSocket handler and merges in applyTailMessages), until
+// every streamed row is in the store.
+async function setupTailPush(): Promise<Bench> {
+  const { InboxConversation } = await import("../app/inbox/QueuePageClient");
+  await seedStore(2000);
+  const a = convId(1);
+  const table = messages(a, 200);
+  useInboxStore.getState().setMessages(a, table.slice(), { hasMoreAbove: true, initialized: true });
+  let version = 0;
+  let pushedRows: number[] = [];
+  const shipped = new Map<number, { version: number; answer: unknown }>();
+  server.answers.set("conversations:listMessagesTail", (args: any) => {
+    const after = args?.after_timestamp as number | undefined;
+    if (typeof after !== "number") return undefined;
+    let s = shipped.get(after);
+    if (!s || s.version !== version) {
+      const rows = table.filter((m) => m.timestamp > after);
+      pushedRows.push(rows.length);
+      shipped.set(after, (s = { version, answer: { messages: rows, last_timestamp: rows.length ? rows[rows.length - 1].timestamp : null, has_more: false } }));
+    }
+    return s.answer;
+  });
+  mount();
+  await render(<InboxConversation sessionId={a} isIdle autoFocusInput={false} />);
+  await until(() => host.textContent!.includes(`Last line of answer 199 in ${a.slice(-6)}`), `conversation ${a} to paint`);
+  await settle();
+  const STREAMED = 60;
+  return {
+    run: async () => {
+      pushedRows = [];
+      const report = await measure(async () => {
+        for (let k = 0; k < STREAMED; k++) {
+          const i = table.length;
+          table.push({ _id: `${a.slice(0, 20)}m${String(i).padStart(11, "0")}`, conversation_id: a, role: "assistant", timestamp: now + i * 5000, content: `Streamed answer ${i} has arrived.` });
+          version++;
+          await act(async () => { for (const l of server.listeners.get("conversations:listMessagesTail") ?? []) l(); });
+          await until(() => useInboxStore.getState().messages[a]?.some((m: any) => m._id === table[i]._id), `streamed row ${i} to reach the store`);
+        }
+        await settle();
+      });
+      report.counts.tailPushRowsMax = Math.max(0, ...pushedRows);
+      report.detail.tailPushRows = pushedRows.map(String);
+      return report;
+    },
     reset: async () => { await settle(); },
   };
 }
@@ -772,6 +826,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "palette-idle": () => setupPalette("idle"),
   switch: setupSwitch,
   append: setupAppend,
+  "tail-push": setupTailPush,
   "inbox-load": () => setupInboxLoad(),
   "inbox-heartbeat": () => setupInboxHeartbeat(),
   "inbox-load-modern": () => setupInboxLoad(true),

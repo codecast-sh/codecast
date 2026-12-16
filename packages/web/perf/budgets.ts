@@ -18,7 +18,7 @@ const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "prioritie
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "append", "tail-push", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -83,6 +83,24 @@ await test("append", "a message arriving in an open conversation writes the stor
       // The transcript already holds its window: a new row opens no query
       // and fetches no history.
       convexQueries: 0, convexActions: 0, convexMutations: 0, convexSubscribes: 0, asked: [],
+    });
+  }
+});
+
+// ct-112382: Convex re-sends the live tail's whole answer on every change, so
+// each message an agent writes ships every row after the tail's anchor again.
+// The anchor used to move only past 300 rows: here 61 rows for the first run's
+// last message and 121 for the second's, climbing to 301 on a long visit.
+await test("tail-push", "each message written into an open conversation ships at most 45 rows of its live tail, however long the visit", async () => {
+  await setup("tail-push");
+  for (const r of await twice()) {
+    expect(pick(r, ["tailPushRowsMax", "convexQueries", "convexMutations", "convexActions"])).toEqual({
+      // At one message every 5 s: the newest 20 rows plus every row within
+      // two minutes of the newest (25), and the 20 that pass before the anchor
+      // moves again.
+      tailPushRowsMax: 45,
+      // Every streamed row arrives through the tail alone.
+      convexQueries: 0, convexMutations: 0, convexActions: 0,
     });
   }
 });
