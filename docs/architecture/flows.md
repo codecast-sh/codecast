@@ -533,7 +533,14 @@ checked commit onto the newest default branch, sends the change back to be
 checked again when the default branch's new changes overlap it and a model
 judges they interact (exit 3), runs the before-merge steps from the rebased
 tree, and pushes a fast forward; a push refused because the branch moved is
-another round. Once landed it levels the main checkout onto the default
+another round. With the repository's landing gate on (`cast ci gate on`, a
+switch on its CI pool, never a commit, so a dead pool cannot block turning it
+off), it first pushes the rebased tip to a landing branch and asks the pool to
+run CI on exactly that sha (`workflow/landingCi.ts`), before any before-merge
+step goes out: only a pass lands. A failure runs once more; red twice lands
+nothing and exits 7 with the brief. A run that ends without a verdict (infra,
+refused) is asked again, and a pool that does not answer within 25 minutes
+lands nothing and gives the lease to the next landing (exit 2). Once landed it levels the main checkout onto the default
 branch, the frozen edits of a change from that checkout giving way to what
 landed (`levelAfterLand`; ship-checkout.md, The level sweep). A level that
 does not go through is a line in Land's log, never a refusal: the change is
@@ -548,8 +555,8 @@ lands the change with nothing after it. Land (the `ship` segment) rebases the
 branch onto origin's default branch and runs the ship command; with none, Land
 stops and says to set one, since no pull request may land it. A rebase that
 conflicts goes to the session to resolve, and a ship command that exits 7 (CI
-red on the default branch after landing) goes to it with the command's brief.
-There is no pull request, no CI wait and no Merge.
+red on the change rebased onto the default branch, so nothing landed) goes to
+it with the command's brief. There is no pull request and no Merge.
 
 The start is decided before anything runs (`runGraph`, read by `cast
 workflow run`, the runner, `cast flow ls`, the pipeline and the Ship picker's

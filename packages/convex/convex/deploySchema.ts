@@ -149,8 +149,10 @@ export const deployTables = {
     // push: a commit on main; pull_request: a landing candidate (its branch in `landing`).
     event: v.union(v.literal("push"), v.literal("pull_request")),
     landing: v.optional(v.string()),
-    // A push's previous head, so the run diffs what GitHub's push event would.
+    // A push's previous head, so the run diffs what GitHub's push event would. A run that stands in for queued main
+    // commits below it diffs from below them, and `parent` keeps its commit's own first parent (ciLeases widenBelow).
     before: v.optional(v.string()),
+    parent: v.optional(v.string()),
     status: v.union(v.literal("queued"), v.literal("running"), v.literal("done")),
     // The holder: the host's name in verdicts (its EC2 Name tag) and the run it started.
     host: v.optional(v.string()),
