@@ -586,6 +586,7 @@ import type * as lib_seatKill from "../lib/seatKill.js";
 import type * as lib_seatPlace from "../lib/seatPlace.js";
 import type * as lib_secretApprovals from "../lib/secretApprovals.js";
 import type * as lib_secretAskFirst from "../lib/secretAskFirst.js";
+import type * as lib_secretAskNotice from "../lib/secretAskNotice.js";
 import type * as lib_secretDigest from "../lib/secretDigest.js";
 import type * as lib_secretFields from "../lib/secretFields.js";
 import type * as lib_secretRenewal from "../lib/secretRenewal.js";
@@ -1635,6 +1636,7 @@ declare const fullApi: ApiFromModules<{
   "lib/seatPlace": typeof lib_seatPlace;
   "lib/secretApprovals": typeof lib_secretApprovals;
   "lib/secretAskFirst": typeof lib_secretAskFirst;
+  "lib/secretAskNotice": typeof lib_secretAskNotice;
   "lib/secretDigest": typeof lib_secretDigest;
   "lib/secretFields": typeof lib_secretFields;
   "lib/secretRenewal": typeof lib_secretRenewal;

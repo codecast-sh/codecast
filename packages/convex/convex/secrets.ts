@@ -28,11 +28,11 @@ import { canAccessConversation, heldKeysFor, requireTeamMembership, workspaceKey
 import { decryptRefreshToken, encryptRefreshToken } from "./googleOAuth";
 import { connectionKey } from "./tokenConnectors";
 import { nextShortId } from "./counters";
-import { emitNotification } from "./notificationRouter";
-import { peopleFor, withdrawCore } from "./sessionDecisions";
+import { withdrawCore } from "./sessionDecisions";
 import { approvalHolds, askFirstGate } from "./lib/secretAskFirst";
 import { bumpRedaction, recordSecretEvent, redactionCounter, refreshApprovalDecision } from "./lib/secretApprovals";
 import { renewalOf } from "./lib/secretRenewal";
+import { notifyAsked } from "./lib/secretAskNotice";
 import { valueDigest } from "./lib/secretDigest";
 import { consumePresence } from "./lib/presence";
 import { displayName } from "./lib/displayNames";
@@ -1062,22 +1062,6 @@ export const purgeExpiredVersions = internalMutation({
     return { purged: expired.length };
   },
 });
-
-/** The people an asking session answers to hear that it waits on the Vault. */
-async function notifyAsked(ctx: any, row: SecretRow, conversation: any, message: string) {
-  await emitNotification(ctx as any, {
-    event_type: "permission_request",
-    // No actor: the asker is usually the person's own agent, and the
-    // router skips the actor, which would skip the one person to tell.
-    actor_name: conversation.title || "An agent",
-    entity_type: "conversation",
-    entity_id: String(conversation._id),
-    conversation_id: conversation._id,
-    message,
-    link: `/vault?s=${row.short_id}`,
-    recipient_ids: await peopleFor(ctx, conversation),
-  });
-}
 
 /**
  * An agent (or a person) asks for a secret that does not exist yet: a row
