@@ -62,6 +62,7 @@ import { recordingState } from '@/lib/recordingStatus';
 import { optionalNative } from '@/lib/optionalNative';
 import { LivePulse, LiveRoomAction, useCallsOn, useLiveRooms } from '@/components/calls/LiveRooms';
 import { SpeakerRow } from '@/components/calls/SpeakerRow';
+import { CallNotesBlock } from '@/components/calls/CallNotesBlock';
 import { SpeakerSheet, type SpeakerSheetTarget } from '@/components/calls/SpeakerSheet';
 import { speakerTint } from '@/components/calls/speakerTint';
 
@@ -255,6 +256,15 @@ export default function RecordingDetailScreen() {
     const { contentOffset, layoutMeasurement, contentSize } = e.nativeEvent;
     atEnd.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 80;
   };
+  // A clock in the notes: scroll to the first line it cites and mark it.
+  const [jumpSeq, setJumpSeq] = useState<number | null>(null);
+  const jumpTo = (seq: number) => {
+    const i = segments.findIndex((s: any) => s.seq >= seq);
+    if (i < 0) return;
+    setJumpSeq(segments[i].seq);
+    setMarked(true);
+    list.current?.scrollToIndex({ index: i, viewPosition: 0.3, animated: true });
+  };
   const landed = useRef(false);
   useEffect(() => {
     if (landed.current || focusIndex === null) return;
@@ -432,6 +442,10 @@ export default function RecordingDetailScreen() {
                 </RNView>
               ) : null}
 
+              {call.summary && segments.length ? (
+                <CallNotesBlock notes={call.notes ?? null} status={call.notes_status} segments={segments} onJump={jumpTo} />
+              ) : null}
+
               {segments.length ? (
                 <RNText style={[styles.blockLabel, styles.transcriptLabel]}>TRANSCRIPT</RNText>
               ) : null}
@@ -439,7 +453,7 @@ export default function RecordingDetailScreen() {
             </>
           }
           renderItem={({ item, index }: { item: any; index: number }) => {
-            const here = (position >= item.t0 && position < item.t1) || (marked && !playing && item.seq === focusSeq);
+            const here = (position >= item.t0 && position < item.t1) || (marked && !playing && item.seq === (jumpSeq ?? focusSeq));
             // A line names who said it when the speaker changes: a huddle's
             // members, and a voice note's voices once they were told apart.
             // A legacy recording is one microphone and names nobody.
