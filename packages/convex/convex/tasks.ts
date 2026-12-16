@@ -68,7 +68,7 @@ import { resolveTeamForPath } from "./privacy";
 import { watchUntilFor } from "./lib/lineWatch";
 import { isLineRun } from "@codecast/shared/contracts/changeCard";
 import { cancelCore } from "./workflow_runs";
-import { withdrawClosedProblemAsks } from "./sessionDecisions";
+import { withdrawClosedProblemAsks, withdrawClosedTaskAsks } from "./sessionDecisions";
 import { webBaseUrl } from "./lib/slackOAuth";
 import { resolveTaskGitContext, resolveWorkerParentConversation, worktreeNameFor } from "./lib/taskLaunch";
 // Owner-or-team access check for a task. Moved to lib/access.ts (Wave-1
@@ -473,9 +473,9 @@ export async function afterStatusMove(
   if (task.plan_id) await recalcPlanProgress(ctx, task.plan_id, task._id, next);
   await notifyTaskStatus(ctx, actorUserId, task, next, conversationId);
   await afterStatusEdges(ctx, task, next, { actorUserId, conversationId });
-  if (task.cause && isTerminalTaskStatus(next)) {
-    const closed = await ctx.db.get(task._id);
-    await withdrawClosedProblemAsks(ctx, task, closed?.cause?.dissolved?.note ?? `the problem was ${next === "done" ? "closed as done" : next}`, Date.now());
+  if (isTerminalTaskStatus(next)) {
+    const closed = task.cause ? await ctx.db.get(task._id) : null; // a plain task's close takes back its sessions' cards (pl-1239)
+    await (task.cause ? withdrawClosedProblemAsks(ctx, task, closed?.cause?.dissolved?.note ?? `the problem was ${next === "done" ? "closed as done" : next}`, Date.now()) : withdrawClosedTaskAsks(ctx, task, next, Date.now()));
   }
   if (!conversationId && isTerminalTaskStatus(next)) {
     const run = await liveLineRun(ctx, task);
