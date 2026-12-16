@@ -348,6 +348,7 @@ import {
 } from "./permissionHookWait.js";
 import { getVersion, performUpdate, ensureCastAlias, checkForUpdates, isDevMode, installChannel, updater } from "./update.js";
 import { forcedUpdateWaits, selfUpdateOutcome, watchdogUpdateReport } from "./daemonSelfUpdate.js";
+import { deploySendsRunning } from "./lineDeploySend.js";
 import { compareVersions } from "@platform/cli-kit/update";
 import { isManagedInstall } from "./managedInstall.js";
 import { readInventoryAsync, toInvocableList } from "./capabilities/inventory.js";
@@ -30186,6 +30187,14 @@ async function checkForForcedUpdate(syncService: SyncService): Promise<boolean> 
       if (forcedUpdateWaits(currentVersion, latest)) {
         if (forcedUpdateDeclinedFor !== `${minVersion}@${latest}`) log(`[UPDATE] v${currentVersion} is below the minimum v${minVersion}, but it is the newest release (latest.json names v${latest}); waiting for a newer one`);
         forcedUpdateDeclinedFor = `${minVersion}@${latest}`;
+        return false;
+      }
+      // A deploy's Send running here dies with the restart and is never resumed, so its deploy fails having sent
+      // nothing (dp-6075, Dec 16). Wait for it: the next check installs once no Send runs.
+      const sending = deploySendsRunning();
+      if (sending.length) {
+        if (forcedUpdateDeclinedFor !== `${minVersion}#${sending.join(",")}`) log(`[UPDATE] v${currentVersion} is below the minimum v${minVersion}; waiting for the deploy Send running here (${sending.join(", ")}) to end before updating`);
+        forcedUpdateDeclinedFor = `${minVersion}#${sending.join(",")}`;
         return false;
       }
       logLifecycle("forced_update_start", `current=${currentVersion} min=${minVersion}`);

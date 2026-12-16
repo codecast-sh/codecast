@@ -53,6 +53,21 @@ async function sending(ctx: any, d: Doc<"deploys">, device: string, now: number)
 }
 
 /**
+ * Whether a deploy ran, so its failure says something about its commit. A deploy codecast sent ran once its send
+ * dispatched what it sends: it named its deploy path's run (url, workflow_run), GitHub took its dispatch, its send's
+ * command ran to an exit (sent_at), or its Send passed and a later step (gate, rollout, Live) failed. One that failed
+ * before any of that (its runner died in Send, the machine was busy, its worktree timed out, the runner exited before
+ * its first step) never tried the commit: dp-6075 failed so on Dec 16 and held Union's green commit for 75 minutes. A
+ * deploy another path reported (a marker, a ship pass) is that path's own verdict, and ran.
+ */
+export async function deployRan(ctx: any, d: Doc<"deploys">): Promise<boolean> {
+  if (d.source !== "codecast") return true;
+  if (d.url || d.workflow_run || d.dispatch?.state === "sent" || d.sent_at) return true;
+  const run = d.run_id ? await ctx.db.get(d.run_id) : null;
+  return (run?.node_statuses ?? []).some((n: { node_id: string; status: string }) => n.node_id === "send" && n.status === "completed");
+}
+
+/**
  * A deploy closed as failed or cancelled by a report from outside its run (a person ending one stuck in Send) ends the
  * run too, through the run cancel `cast workflow cancel` uses: otherwise its Send still holds the machine
  * (sendOnDevice, above), and a runner that gets its worktree later sends a stale sha over newer deploys (dp-5774, Dec 15).

@@ -600,6 +600,8 @@ export const report = mutation({
     run_id: v.optional(v.string()),
     // The watch station's live report: the carried fixes are watched for this many days from now (DP8).
     watch_days: v.optional(v.number()),
+    // The send step's command ran to an exit: the deploy tried its commit (deploySendHold.ts deployRan).
+    sent: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserOrToken(ctx, args.api_token);
@@ -617,6 +619,7 @@ export const report = mutation({
     if (args.commits?.length && !d.commits?.length) patch.commits = args.commits.slice(0, COMMITS_MAX);
     if (args.note) patch.note = args.note.slice(-NOTE_MAX);
     if (args.dirty && !d.dirty) patch.dirty = args.dirty;
+    if (args.sent && !d.sent_at) patch.sent_at = now;
     const runId = args.run_id ? ctx.db.normalizeId("workflow_runs", args.run_id) : null;
     if (runId && !d.run_id) patch.run_id = runId;
     // A marker may have finished it already; a report never moves a deploy backwards.

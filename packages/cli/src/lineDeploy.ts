@@ -290,6 +290,9 @@ export async function runDeployStep(opts: {
   // Named by now so the steps after can follow it; a report that failed while the send ran is sent again here.
   await urlReport;
   await sayUrl(runUrl(tail));
+  // The command ran to its exit, so the deploy tried its commit: a failure from here holds that commit back from the
+  // automatic deploys, where one that never got this far (a busy machine, a runner that died) holds nothing.
+  if (opts.step === "send") await (opts.report ?? opts.post)("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", sent: true }).catch(() => {});
   if (code === 0) return { code, note: null };
   const cause = deployCauseLine(all);
   return { code, note: `exited ${code}${cause ? `: ${cause}` : ""}\n${tail.slice(-1500)}` };

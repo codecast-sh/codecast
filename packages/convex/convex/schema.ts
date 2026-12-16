@@ -4751,6 +4751,9 @@ export default defineSchema({
     // The line-deploy run that carries it through its steps (DP8): each
     // step's state is that run's station, read from the run, never copied here.
     run_id: v.optional(v.id("workflow_runs")),
+    // When its send's command ran to an exit (the send step reports it): the deploy tried its commit, so a failure holds
+    // that commit back from the automatic deploys (deploySendHold.ts deployRan).
+    sent_at: v.optional(v.number()),
     // The machine a target's deploy was asked of (its line_deploy command's device), until its run names its own
     // runner: a send holds only the machine it is on (deploySendHold.ts).
     device_id: v.optional(v.string()),

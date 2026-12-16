@@ -278,12 +278,14 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
       const read = (d: string) => apiPost(deps, "/cli/deploys/get", { ref: d }, { read: true });
       const d = await read(ref);
       const { profile, root: profileRoot } = d ? await deployProfileFor(d, root) : { profile: null, root };
+      // A Send holds this machine while it runs, so the daemon's forced update waits for it (lineDeploySend.ts).
+      const held = step === "send" ? (await import("./lineDeploySend.js")).holdDeploySend(ref) : null;
       const r = await runDeployStep({
         step: step as any, deploy: ref, root: profileRoot, profile, runId: options.run || undefined,
         read,
         post: (path, body) => apiPost(deps, path, body),
         report: (path, body) => apiPost(deps, path, body, { exitOnError: false }),
-      });
+      }).finally(() => held?.release());
       // The command's own output is the station's output already; only the exit and its cause are said again, last, where
       // the Returned station's note reads them (`exited 1: <cause>`).
       if (r.code !== 0) { console.error(r.note?.split("\n")[0] || `exited ${r.code}`); process.exit(r.code); }
