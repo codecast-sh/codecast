@@ -13,6 +13,7 @@ import { admitGuest, denyGuest } from "../lib/calls/guestDoorActions";
 import { getCallStageOpen, useCallStageOpen } from "../lib/calls/callStage";
 import { getScribeStatus, setScribeFeedTargets, stopScribe, subscribeScribe } from "../lib/calls/transcription";
 import { decideAutoScribe } from "../lib/calls/autoScribe";
+import { useScribeLeaseLapsed } from "../lib/calls/scribeLease";
 import { feedTargetsOf } from "../lib/calls/scribePacing";
 import { channelRoomKey, sessionRoomKey } from "@codecast/shared/contracts";
 import { channelRowRoomKey } from "../lib/chatViews";
@@ -132,6 +133,11 @@ export function useCallSync(): void {
   // a string compare.
   const liveStartedBy =
     liveTranscript === undefined ? undefined : liveTranscript ? (liveTranscript.started_by ? String(liveTranscript.started_by) : "") : null;
+  const liveBeatAt: number | null = (liveTranscript as any)?.scribe_beat_at ?? null;
+  const scribeLapsed = useScribeLeaseLapsed(
+    liveStartedBy && liveBeatAt !== null ? `${liveStartedBy}|${liveBeatAt}` : null,
+    !scribeActive,
+  );
   useWatchEffect(() => {
     const verdict = decideAutoScribe({
       roomKey: seatedRoomKey,
@@ -144,11 +150,12 @@ export function useCallSync(): void {
       meId,
       live: liveStartedBy === undefined ? undefined : liveStartedBy === null ? null : { startedBy: liveStartedBy || null },
       scribeActive,
+      scribeLapsed,
     });
     if (verdict === "start" && seatedRoomKey) autoScribe(seatedRoomKey);
     else if (verdict === "yield") void stopScribe({ keepLive: true });
     else if (verdict === "stop") void stopScribe();
-  }, [seatedRoomKey, transcribeOff, transcribeOffAt, scribeStartedAt, rosterSig, meId, liveStartedBy, scribeActive]);
+  }, [seatedRoomKey, transcribeOff, transcribeOffAt, scribeStartedAt, rosterSig, meId, liveStartedBy, scribeActive, scribeLapsed]);
 
   useConvexSync(seatedRoomKey ? knocks : NO_KNOCKS, useCallback((d: any) => {
     // The sound belongs to the knock ARRIVING, not to a surface being

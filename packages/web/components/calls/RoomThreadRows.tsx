@@ -18,7 +18,9 @@ import { SessionFace } from "../identity";
 import { TranscriptTurnList, type ClickedLine } from "./TranscriptTurns";
 import { useSpeakerAttribution } from "./speakerContext";
 import { CallLinkButton } from "./CallLinkButton";
-import { turnsAnchor } from "./transcriptTurnModel";
+import { turnsAnchor, type TranscriptSegment } from "./transcriptTurnModel";
+import type { CallNotes } from "@codecast/convex/convex/lib/callNotesShape";
+import { RecapDecisions, RecapFullNotes, RecapStrip, type RecapJump } from "./RecapNotes";
 import { firstName, speakerAccent, speakerColor } from "./speakers";
 import { formatCallTime, parseCallRef } from "@codecast/shared/entities";
 import { GuestTag, ParticipantTag } from "./GuestTag";
@@ -233,10 +235,21 @@ export function RecapCard({
   focus,
   taskFor,
   onMakeTask,
+  notes = null,
+  notesStatus,
+  segments = [],
+  onJump,
 }: {
   summary: string;
   items: string[];
   live: boolean;
+  /** The full notes (lib/callNotes), once the ended call has them. */
+  notes?: CallNotes | null;
+  notesStatus?: string | null;
+  /** The call's lines: who held the floor, and where each cited line falls. */
+  segments?: TranscriptSegment[];
+  /** Open a stretch of the transcript by its line numbers. */
+  onJump?: RecapJump;
   /** The task made from an action item, when there is one. */
   taskFor?: (item: string) => { short_id: string } | undefined;
   /** Make an action item a task on this call. */
@@ -269,16 +282,19 @@ export function RecapCard({
         </span>
         {/* The sentence regenerates every 90 s while the call runs; the old
             one fades out under the new so words never swap mid read. */}
-        {!open && <CrossfadeText text={firstSentence(summary)} className="rt-recap-line" />}
+        {!open && <CrossfadeText text={notes?.brief ?? firstSentence(summary)} className="rt-recap-line" />}
       </button>
       <Fold open={open}>
-        <div className="rt-recap-body">
+        <div className={`rt-recap-body${segments.length ? " rn-wide" : ""}`}>
           <p className="group" data-call-anchor="summary">
             {summary}
             {callId && (
               <CallLinkButton callId={callId} anchor={{ kind: "summary" }} title="Copy a link to the summary" className="ml-1 align-middle" />
             )}
           </p>
+          <RecapStrip segments={segments} notes={notes} onJump={onJump} />
+          <div className="rn-pair">
+          {notes && <RecapDecisions notes={notes} segments={segments} onJump={onJump} />}
           {items.length > 0 && (
             <div className="rt-recap-items">
               <div className="rt-recap-items-label">
@@ -316,6 +332,8 @@ export function RecapCard({
               </ul>
             </div>
           )}
+          </div>
+          {!live && <RecapFullNotes notes={notes} status={notesStatus} segments={segments} onJump={onJump} />}
         </div>
       </Fold>
     </section>
