@@ -41,7 +41,7 @@ describe("a resumed runner at a line-deploy's Send", () => {
     ci [shape=parallelogram, script="echo ci >> ${marks}"]
     send [label="Send", shape=parallelogram, timeout=60, script="echo send >> ${marks}"]
     finish [shape=parallelogram, script="echo finish >> ${marks}"]
-    returned [label="Returned", shape=parallelogram, script="echo returned >> ${marks}"]
+    returned [label="Returned", shape=parallelogram, script="echo returned >> ${marks}; printf %s $last_error > ${marks}.note"]
     exit [shape=Msquare]
     start -> ci
     ci -> send [condition="outcome = success"]
@@ -102,6 +102,8 @@ describe("a resumed runner at a line-deploy's Send", () => {
     const [report] = sendReport();
     expect(report?.body.node_status).toBe("failed");
     expect(report?.body.result_preview).toContain(SEND_NOT_RESUMED);
+    // Returned hands the cause on as its argument (line-deploy's `--note $last_error`); left empty, the shell drops it.
+    expect(fs.readFileSync(`${marks}.note`, "utf-8")).toContain(SEND_NOT_RESUMED);
   });
 
   test("a person's resume at Send runs it", async () => {
