@@ -501,6 +501,8 @@ import type * as lib_planDriver from "../lib/planDriver.js";
 import type * as lib_planFiling from "../lib/planFiling.js";
 import type * as lib_planProgress from "../lib/planProgress.js";
 import type * as lib_prGuidePrompt from "../lib/prGuidePrompt.js";
+import type * as lib_prPartValidators from "../lib/prPartValidators.js";
+import type * as lib_prParts from "../lib/prParts.js";
 import type * as lib_prSessions from "../lib/prSessions.js";
 import type * as lib_prWakePrompt from "../lib/prWakePrompt.js";
 import type * as lib_predictionTargets from "../lib/predictionTargets.js";
@@ -1559,6 +1561,8 @@ declare const fullApi: ApiFromModules<{
   "lib/planFiling": typeof lib_planFiling;
   "lib/planProgress": typeof lib_planProgress;
   "lib/prGuidePrompt": typeof lib_prGuidePrompt;
+  "lib/prPartValidators": typeof lib_prPartValidators;
+  "lib/prParts": typeof lib_prParts;
   "lib/prSessions": typeof lib_prSessions;
   "lib/prWakePrompt": typeof lib_prWakePrompt;
   "lib/predictionTargets": typeof lib_predictionTargets;
