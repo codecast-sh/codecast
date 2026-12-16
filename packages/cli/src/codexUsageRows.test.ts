@@ -134,7 +134,7 @@ describe("buildAllProviderUsage", () => {
       { name: "work", email: "w@x.com", active: true, usage: snap(10, 10) },
       { name: "spare", email: "s@x.com", usage: snap(0, 5) },
     ];
-    const rows = await buildAllProviderUsage(claude, now, { codex: [{ name: "cx", email: "c@x.com", active: true, usage: snap(50, 20) }] });
+    const rows = await buildAllProviderUsage(claude, now, { codex: [{ name: "cx", email: "c@x.com", active: true, usage: snap(50, 20) }], gateway: [] });
     expect(rows.map((r) => `${r.provider}:${r.name}`)).toEqual(["claude:work", "claude:spare", "codex:cx"]);
     const text = renderAccountUsage(rows, now, c);
     expect(text).toContain("1 of 2 accounts are auto-switch targets");
@@ -147,7 +147,7 @@ describe("buildAllProviderUsage", () => {
     const rows = await buildAllProviderUsage(
       [{ name: "work", email: "w@x.com", active: true, usage: snap(10, 10) }, { name: "spare", email: "s@x.com", usage: snap(0, 5) }],
       now,
-      { codex: [{ name: "cx", active: true, usage: snap(50, 20) }, { name: "cx-spare", usage: snap(1, 1) }] },
+      { codex: [{ name: "cx", active: true, usage: snap(50, 20) }, { name: "cx-spare", usage: snap(1, 1) }], gateway: [] },
     );
     const lines = renderAccountUsage(rows, now, c).split("\n");
     expect(lines[0]).toBe("Claude");
@@ -160,7 +160,7 @@ describe("buildAllProviderUsage", () => {
 
   test("a spent Claude pool is not helped by a Codex row with room: the hint never names it", async () => {
     const spent = { fetched_at: now, session: { percent: 100, resets_at: now + H }, weekly: { percent: 50, resets_at: now + 30 * H } };
-    const rows = await buildAllProviderUsage([{ name: "work", email: "w@x.com", active: true, usage: spent }], now, { codex: [{ name: "cx-free", usage: snap(0, 0) }] });
+    const rows = await buildAllProviderUsage([{ name: "work", email: "w@x.com", active: true, usage: spent }], now, { codex: [{ name: "cx-free", usage: snap(0, 0) }], gateway: [] });
     const text = renderAccountUsage(rows, now, c);
     expect(text).toContain("0 of 1 accounts are auto-switch targets");
     expect(text).not.toContain("cast accounts use");
@@ -168,7 +168,7 @@ describe("buildAllProviderUsage", () => {
   });
 
   test("an unknown row shows its reason in the human listing", async () => {
-    const rows = await buildAllProviderUsage([], now, { codex: [{ name: "fresh" }] });
+    const rows = await buildAllProviderUsage([], now, { codex: [{ name: "fresh" }], gateway: [] });
     const text = renderAccountUsage(rows, now, c);
     expect(text).toContain("fresh");
     expect(text).toContain("unknown");
@@ -188,7 +188,7 @@ describe("cast usage (active account report)", () => {
   test("withOtherProviders puts the other providers' rows under providers, and the Claude fields stay as they were", async () => {
     const report = buildUsageReport([{ name: "work", email: "w@x.com", active: true, usage: snap(10, 10) }], now, null);
     expect(report).not.toHaveProperty("providers");
-    const merged = await withOtherProviders(report, { codex: [{ name: "cx", active: true, usage: snap(50, 20) }] });
+    const merged = await withOtherProviders(report, { codex: [{ name: "cx", active: true, usage: snap(50, 20) }], gateway: [] });
     expect(merged.providers?.map((r) => `${r.provider}:${r.name}`)).toEqual(["codex:cx"]);
     expect({ ...merged, providers: undefined }).toEqual({ ...report, providers: undefined });
     const text = renderUsageReport(merged, c);
@@ -200,11 +200,11 @@ describe("cast usage (active account report)", () => {
 
   test("withOtherProviders adds no providers key when the machine has none", async () => {
     const report = buildUsageReport([{ name: "work", active: true, usage: snap(10, 10) }], now, null);
-    expect(await withOtherProviders(report, { codex: [] })).toBe(report);
+    expect(await withOtherProviders(report, { codex: [], gateway: [] })).toBe(report);
   });
 
   test("with no Claude account, the other providers are still listed", async () => {
-    const report = await withOtherProviders(buildUsageReport([], now, null), { codex: [{ name: "cx", active: true, usage: snap(50, 20) }] });
+    const report = await withOtherProviders(buildUsageReport([], now, null), { codex: [{ name: "cx", active: true, usage: snap(50, 20) }], gateway: [] });
     const text = renderUsageReport(report, c);
     expect(text).toContain("cx");
   });
