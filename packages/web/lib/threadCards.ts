@@ -233,7 +233,7 @@ export function serverCards(
       href = `/conversation/${row.conversation_id ?? row.root_key.split(":")[0]}`;
     } else if (row.kind === "page") {
       const slug = pageSlugOf(row.root_key);
-      href = slug ? `/a/${slug}` : `/a`;
+      href = slug ? `/a/${slug}` : `/pages`;
     } else if (row.kind === "code") {
       href = codeThreadHref(row);
     } else if (row.kind === "decision") {
