@@ -43,6 +43,7 @@ import { isDimmed } from "@codecast/shared/contracts";
 import { CtxItem, CtxHeader, CtxLabel, CtxMenuClose, CtxSeparator, CtxSub, CtxSubTrigger, CtxSubContent } from "../ui/context-menu";
 import { useMenuTarget } from "../../lib/hoverTarget";
 import { HandoffToDeviceItem } from "./HandoffToDeviceItem";
+import { WrongSectionItem } from "./WrongSectionItem";
 import { SessionAccountLine } from "../conversation/SessionAccountLabel";
 import {
   PRIORITY_OPTIONS,
@@ -725,6 +726,7 @@ export function SessionMenuItems({
       </CtxItem>
       <CtxItem icon={LinkIcon} shortcut="conv.copyLink" onSelect={copyLink}>Copy link</CtxItem>
       <ForwardCtxItem url={`${shareOrigin()}/conversation/${id}`} label="session" />
+      <WrongSectionItem session={session} />
       <CtxSeparator />
       {isSessionSetAside(session) ? (
         <CtxItem icon={RefreshCw} onSelect={() => { useInboxStore.getState().restoreSession(id); toast.success("Restored to inbox"); }}>
