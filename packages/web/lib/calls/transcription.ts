@@ -142,6 +142,7 @@ async function startScribeOnce(opts: {
     routes: opts.routes,
     auto: opts.auto,
     pacing,
+    lease: true,
   });
   if (!id) return false;
   room = opts.room;
