@@ -4,6 +4,7 @@ import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
 import { useOutgoingRings } from "@codecast/web/hooks/useCallRoom";
 import { getLivekit } from "@/lib/calls/livekitNative";
+import { AgentTileButtons } from "@/components/calls/AgentControls";
 import { guestIdFromIdentity } from "@codecast/shared/contracts";
 import { Track } from "livekit-client";
 import { Text } from "@/components/Themed";
@@ -88,6 +89,7 @@ export function Stage({ call, compact, onAddPeople }: { call: CallSnapshot; comp
       person={p}
       cam={cams.get(p.identity) ?? null}
       speaking={speaking.has(p.identity)}
+      roomKey={call.roomKey}
       style={style}
       size={size}
       onPress={p.isLocal ? undefined : () => onTap(p.identity)}
@@ -213,6 +215,7 @@ export function PersonTile({
   person,
   cam,
   speaking,
+  roomKey,
   style,
   size,
   onPress,
@@ -221,6 +224,7 @@ export function PersonTile({
   person: Person;
   cam: CamRef | null;
   speaking: boolean;
+  roomKey?: string | null;
   style: any;
   size: "full" | "small";
   onPress?: () => void;
@@ -255,6 +259,7 @@ export function PersonTile({
         </Text>
       </View>
       <View pointerEvents="none" style={[styles.tileRing, speaking && styles.tileRingOn]} />
+      {roomKey !== undefined && <AgentTileButtons roomKey={roomKey} identity={person.identity} name={person.name ?? ""} />}
     </Pressable>
   );
 }

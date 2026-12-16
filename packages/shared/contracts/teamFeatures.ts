@@ -10,7 +10,7 @@
 // the snippet fan-out can never disagree about which features exist or which
 // snippet belongs to which. PURE isomorphic data — no Node or DOM APIs.
 
-export type TeamFeatureKey = "chat" | "calls" | "org" | "changes" | "agent_faces" | "agent_realtime" | "ship" | "line" | "member_spend" | "team_sessions" | "reply_streaming" | "priorities" | "session_owners" | "close_advice" | "priority_classifier" | "voice_speakers" | "composer_suggestions" | "retire_on_live" | "run_incidents" | "work_queue";
+export type TeamFeatureKey = "chat" | "calls" | "org" | "changes" | "agent_faces" | "agent_realtime" | "agent_mute" | "ship" | "line" | "member_spend" | "team_sessions" | "reply_streaming" | "priorities" | "session_owners" | "close_advice" | "priority_classifier" | "voice_speakers" | "composer_suggestions" | "retire_on_live" | "run_incidents" | "work_queue";
 
 export interface TeamFeatureDescriptor {
   key: TeamFeatureKey;
@@ -103,6 +103,14 @@ export const TEAM_FEATURES: TeamFeatureDescriptor[] = [
     name: "Real-time agents in calls",
     desc: "An agent's face hears and sees the call and answers at once, handing deeper work to its session. Needs agent faces. In development.",
     short: "Agents hear the call and answer at once",
+    inDevelopment: true,
+    snippets: [],
+  },
+  {
+    key: "agent_mute",
+    name: "Mute agents in calls",
+    desc: "Anyone in a call can mute an agent's voice: it stops talking at once and keeps listening until unmuted. In development.",
+    short: "Mute an agent's voice mid-call",
     inDevelopment: true,
     snippets: [],
   },

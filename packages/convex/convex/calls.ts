@@ -1243,6 +1243,16 @@ export const getLiveRooms = query({
       // shape has the answer without a second lookup.
       const seat = await roomSeatClass(ctx, roomKey, live);
       const recordingRun = await roomRecordingState(ctx, roomKey);
+      // The agents someone in the room muted (callFace.setAgentMuted), as
+      // their conversation ids, sorted and joined: a string, so the client's
+      // localFirst lock on a press reconciles with the push by equality.
+      const agentsMuted = canJoin
+        ? (await ctx.db.query("call_agent_feeds").withIndex("by_room", (q) => q.eq("room_key", roomKey)).collect())
+            .filter((f) => f.muted)
+            .map((f) => String(f.conversation_id))
+            .sort()
+            .join(",")
+        : "";
       out.push({
         room_key: roomKey,
         team_id: live[0].team_id,
@@ -1285,6 +1295,7 @@ export const getLiveRooms = query({
         // accepted egress or its own scheduled lapse.
         recording_unavailable: recordingUnavailable,
         can_join: canJoin,
+        agents_muted: agentsMuted,
         redacted,
         title,
         seat,

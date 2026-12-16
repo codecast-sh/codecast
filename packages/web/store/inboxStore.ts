@@ -29,6 +29,7 @@ import { addWaitDraft, removeBlockerEdge, removeBlocksEdge, removeWaitDraft, rol
 import { carryRingStubs, dropSettledRings } from "../lib/calls/ringStubs";
 import { carryNodeSessions } from "../lib/workflowRun";
 import { runFilesOf } from "../lib/calls/callVideo";
+import { withAgentMuted } from "../lib/calls/agentMute";
 import { nextMembershipVisibility, type TeamVisibilityLevel, type VisibilityChangeMode } from "@codecast/convex/convex/teamVisibility";
 import { queuedMessagesFromPending } from "./pendingMessageJournal";
 import { carryReleasedQueueRows, mergeQueueRows, rehold, reorderQueueRows } from "../lib/sharedQueue";
@@ -7999,6 +8000,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   /** Move line `seq` to voice `key`, an existing one or nextSpeakerKey(speakers)
    *  for a new voice (transcripts.moveLineSpeaker). */
   moveCallLineSpeaker: (transcriptId: string, seq: number, key: string) => Promise<unknown>;
+  setCallAgentMuted: (roomKey: string, conversationId: string, muted: boolean) => Promise<unknown>;
   // Ephemeral media-plane state, written only by lib/calls/callManager. The
   // dock renders from THIS synchronously (local-first: joining paints
   // "connecting" before any server or SFU round-trip).
@@ -16842,6 +16844,11 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const row = ((this as any).callRecordingCalls as Record<string, { video_shared?: boolean }>)[transcriptId];
     if (row) row.video_shared = include;
     return { transcriptId, include };
+  }),
+  // An agent's voice muted for the whole room in this frame; dispatch runs callFace.setAgentMuted (callRooms is localFirst).
+  setCallAgentMuted: asyncAction(function (this: Draft, roomKey: string, conversationId: string, muted: boolean) {
+    const row = (this.callRooms[roomKey] ??= { _id: roomKey, locked: false, transcribe_off: false, transcribe_off_at: null });
+    row.agents_muted = withAgentMuted(row.agents_muted, conversationId, muted); return { roomKey, conversationId, muted };
   }),
   // The avatar toggle moves on the press: the call's route for the agent
   // gains or drops `face: false` on the draft, as the server writes it.
