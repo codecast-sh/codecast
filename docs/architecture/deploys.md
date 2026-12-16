@@ -383,9 +383,14 @@ line's own folder is republished by its run's Deploy station (`workflow/republis
 it checks out a clean detached worktree of the merged commit, runs `cast line
 profile --publish` there (`cast line deploy targets --publish` for a
 repository with no profile) with `CODECAST_PUBLISH_ROOT` naming the run's
-checkout, so the published root stays where the targets' deploys run, removes
-the worktree, and its last line says whether it did. The run's checkout need
-never hold the commit. A cast that does not read a key the files name would
+checkout, removes the worktree, and its last line says whether it did. The run's
+checkout need never hold the commit. Every publish names the repository's main
+checkout as the published root, whichever of its worktrees it ran in
+(`deployCheckout`): a run's worktree is destroyed once it lands, and dp-6357 was
+sent to one and failed before its first step (ct-113171). The daemon's
+`line_deploy` resolves the root the same way, and a root that is gone resolves
+through its nearest surviving directory to that repository's main checkout, so a
+target published before this still sends. A cast that does not read a key the files name would
 publish without it, so the publish runs with `--strict`: the cast that
 publishes checks the files, publishes nothing and exits 3 naming the keys, and
 the line names the cast that reads them (in codecast's own repository, the

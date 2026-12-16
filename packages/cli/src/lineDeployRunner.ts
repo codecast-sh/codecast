@@ -12,6 +12,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawn } from "./proc.js";
 import { codecastPath } from "./codecastDir.js";
+import { liveDeployCheckout } from "./deployCheckout.js";
 import { shellArg } from "./shellQuote.js";
 import { claimPidFile, paneReplaceable, pidFileClaim } from "./workflow/runResume.js";
 import { cliFetch } from "./cliHttp.js";
@@ -264,12 +265,14 @@ export async function startLineDeploy(commandArgs: string | undefined, o: { site
   const deploy: string = args.deploy;
   const report = postExitReport(o.siteUrl, o.token);
   const settle = (p: Promise<unknown>) => void p.catch((err) => o.log(`[LINE] Deploy ${deploy}: ${err instanceof Error ? err.message : String(err)}`));
-  if (typeof args.root !== "string" || !fs.existsSync(args.root)) {
+  // The repository's main checkout, never the worktree the targets were published from, which goes once its work lands.
+  const root = typeof args.root === "string" ? liveDeployCheckout(args.root) : null;
+  if (!root) {
     const refusal = `No checkout at ${args.root} on this machine`;
     settle(runClaimedDeploy({ deploy, run: async (onOutput) => { onOutput(`${refusal}\n`); return 1; }, report, log: o.log }));
     throw new Error(refusal);
   }
-  const root: string = args.root;
+  if (root !== args.root) o.log(`[LINE] Deploy ${deploy}: runs in the main checkout ${root}, not ${args.root}`);
   const host = pidFileClaim(deployHostPidFile(deploy));
   if (host) {
     o.log(`[LINE] Deploy ${deploy} is already running here (pid ${host.pid}); not starting it twice`);
