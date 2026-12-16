@@ -33,11 +33,11 @@ const React = await import("react");
 const h = React.createElement;
 
 const CONV = "k57abcdefghijklmnopqrstuvwxyz012";
-const msg = (i: number) => ({ _id: `m-${i}`, conversation_id: CONV, role: "assistant", content: `message ${i}`, timestamp: 1_000_000 + i * 1000 });
+const msg = (i: number, timestamp: number) => ({ _id: `m-${i}`, conversation_id: CONV, role: "assistant", content: `message ${i}`, timestamp });
 
 // The server's message table, in timestamp order.
 const server: ReturnType<typeof msg>[] = [];
-for (let i = 0; i < 50; i++) server.push(msg(i));
+for (let i = 0; i < 50; i++) server.push(msg(i, 1_000_000 + i * 5000));
 
 // listMessagesTail as the server answers it: every row after the anchor, up to 500.
 const TAIL_LIMIT = 500;
@@ -87,11 +87,13 @@ mock.module("../inboxWarm", () => ({
 
 const { useInboxStore } = await import("../../store/inboxStore");
 // Every row a push hands the store: what the client decoded and merged.
-const pushedRows: number[] = [];
+let pushedRows: number[] = [];
+const anchors = new Set<number>();
 const realApply = useInboxStore.getState().applyTailMessages;
 useInboxStore.setState({
   applyTailMessages: (convId: string, anchor: number, msgs: any[], last: number | null) => {
     pushedRows.push(msgs.length);
+    anchors.add(anchor);
     return realApply(convId, anchor, msgs, last);
   },
 } as any);
@@ -116,18 +118,24 @@ const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0))
 /** At most this many rows for one new message: the new row and a few the stream is still patching. */
 const ROWS_PER_NEW_MESSAGE = 50;
 
+let tick = 0;
+/** The server writes one message `gapMs` after the newest; the page renders the pushes. */
+async function stream(gapMs: number) {
+  const last = server[server.length - 1];
+  server.push(msg(server.length, last.timestamp + gapMs));
+  version++;
+  // The watermark moves with it, as getTranscriptWatermark pushes.
+  useInboxStore.getState().syncRecord("sessions", CONV, { message_count: server.length });
+  await render(++tick);
+  await flush();
+}
+
 test("one message arriving in an open conversation ships a handful of rows, not every row since the page opened", async () => {
   await render(0);
   await flush();
   const STREAMED = 400;
-  for (let i = 1; i <= STREAMED; i++) {
-    server.push(msg(50 + i));
-    version++;
-    // The watermark moves with it, as getTranscriptWatermark pushes.
-    useInboxStore.getState().syncRecord("sessions", CONV, { message_count: server.length });
-    await render(i);
-    await flush();
-  }
+  // An agent at work: a message every few seconds.
+  for (let i = 1; i <= STREAMED; i++) await stream(5000);
   // Every streamed row reached the page.
   expect(rows).toBe(50 + STREAMED);
   const perMessage = pushedRows.filter((n) => n > 0);
@@ -135,4 +143,29 @@ test("one message arriving in an open conversation ships a handful of rows, not 
   const total = perMessage.reduce((a, b) => a + b, 0);
   console.log(`[tail] ${perMessage.length} pushes for ${STREAMED} new messages; rows shipped: worst ${worst}, total ${total} (${(total / STREAMED).toFixed(1)} per message)`);
   expect(worst).toBeLessThanOrEqual(ROWS_PER_NEW_MESSAGE);
+}, 240_000);
+
+// The server patches a row in place without bumping the watermark while it is
+// within two minutes of the head (OLD_ROW_EDIT_MARGIN_MS in convex/messages.ts),
+// so only the live tail carries that edit. A burst of rows a second apart must
+// not move the anchor past a row the server may still patch.
+test("a burst of messages keeps every row the server may still patch in the tail, and the patch reaches the page", async () => {
+  pushedRows = [];
+  for (let i = 0; i < 300; i++) await stream(1000);
+  const anchorsBefore = anchors.size;
+  // Stream until the tail re-anchors, then patch a row 25 back from the newest.
+  for (let i = 0; i < 200 && anchors.size === anchorsBefore; i++) await stream(1000);
+  expect(anchors.size).toBeGreaterThan(anchorsBefore);
+  // A new object, as the wire delivers: the store must not share the server's rows.
+  const target = { ...server[server.length - 25], content: "patched in place" };
+  server[server.length - 25] = target;
+  version++;
+  await render(++tick);
+  await flush();
+  const held = useInboxStore.getState().messages[CONV].find((m: any) => m._id === target._id);
+  expect(held?.content).toBe("patched in place");
+  // The cost still tracks the last two minutes of activity, not the visit.
+  const worst = Math.max(...pushedRows);
+  console.log(`[tail burst] worst push ${worst} rows at one message a second`);
+  expect(worst).toBeLessThanOrEqual(121 + 20);
 }, 240_000);
