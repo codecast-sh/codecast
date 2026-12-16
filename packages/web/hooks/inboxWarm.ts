@@ -142,15 +142,19 @@ export function rereadAnchor(msgs: readonly { timestamp: number }[] | undefined,
  * Every row after `after`, paged forward and merged into the store. The one
  * forward read the warm delta, the open path's recovery and the hosted heal
  * share. Returns how many rows arrived, or null when the server refused
- * (no access yet, auth still loading).
+ * (no access yet, auth still loading). `pageRows` sets the page size (the
+ * server's 2,000 when omitted); the walk stops after the same 80,000 rows
+ * whatever the page size.
  */
-export async function readForward(convex: ConvexClient, conversationId: string, after: number, maxPages = 40): Promise<number | null> {
+export async function readForward(convex: ConvexClient, conversationId: string, after: number, pageRows?: number): Promise<number | null> {
   let cursor = after;
   let fetched = 0;
+  const maxPages = Math.ceil(80_000 / (pageRows ?? 2000));
   for (let i = 0; i < maxPages; i++) {
     const result = await convex.query(api.conversations.getNewMessages, {
       conversation_id: conversationId as Id<"conversations">,
       after_timestamp: cursor,
+      ...(pageRows ? { limit: pageRows } : {}),
     });
     if (result === null) return fetched > 0 ? fetched : null;
     if (!result.messages?.length) break;
@@ -294,7 +298,9 @@ function runRow(convex: ConvexClient, id: string): Promise<void> {
 function runDelta(convex: ConvexClient, action: Extract<WarmAction, { kind: "delta" }>): Promise<void> {
   const { id, serverCount } = action;
   inFlight.add(id);
-  return readForward(convex, id, action.after)
+  // Open-path-sized pages: a slot holds at most WARM_DEEP_ROWS rows, so four
+  // slots answered together stay small however far a conversation grew.
+  return readForward(convex, id, action.after, WARM_DEEP_ROWS)
     .then(() => { syncedCount.set(id, serverCount); })
     .catch((err: unknown) => { console.warn("[inboxWarm] delta warm failed", { id, err }); })
     .finally(() => inFlight.delete(id));

@@ -65,7 +65,9 @@ function heldConvex() {
 }
 
 const messageFetches = (pending: Array<{ args: any }>) => pending.filter((p) => p.args.conversation_id);
-const rowsAsked = (pending: Array<{ args: any }>) => pending.reduce((n, p) => n + (p.args.paginationOpts?.numItems ?? p.args.limit ?? 0), 0);
+// A forward read (getNewMessages) without a limit asks for the server's page
+// of 2,000.
+const rowsAsked = (pending: Array<{ args: any }>) => pending.reduce((n, p) => n + (p.args.paginationOpts?.numItems ?? p.args.limit ?? ("after_timestamp" in p.args ? 2000 : 0)), 0);
 
 let drain: (() => Promise<void>) | null = null;
 afterEach(async () => {
@@ -95,5 +97,6 @@ describe("a warm pass on a busy account keeps a few fetches in flight", () => {
     await new Promise((r) => setTimeout(r, 50));
     const out = messageFetches(held.pending);
     expect(out.length).toBeLessThanOrEqual(MAX_FETCHES_IN_FLIGHT);
+    expect(rowsAsked(out)).toBeLessThanOrEqual(MAX_ROWS_IN_FLIGHT);
   });
 });

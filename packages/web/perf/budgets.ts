@@ -18,7 +18,7 @@ const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "prioritie
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "append", "reconnect-warm", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -83,6 +83,20 @@ await test("append", "a message arriving in an open conversation writes the stor
       // The transcript already holds its window: a new row opens no query
       // and fetches no history.
       convexQueries: 0, convexActions: 0, convexMutations: 0, convexSubscribes: 0, asked: [],
+    });
+  }
+});
+
+await test("reconnect-warm", "a reconnect's catch-up lands four conversations per socket task, whatever the account holds", async () => {
+  await setup("reconnect-warm");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["convexQueries", "storeWrites"]), asked: r.detail.query }).toEqual({
+      // The warm loop's four slots (MAX_WARM_FETCHES), each a forward read of
+      // one grown conversation, and the one merge each answer writes. Before
+      // ct-112349 a pass asked for all 442 it planned and the answers wrote
+      // the store 342 times in that one task.
+      convexQueries: 4, storeWrites: 4,
+      asked: Array(4).fill("conversations:getNewMessages"),
     });
   }
 });

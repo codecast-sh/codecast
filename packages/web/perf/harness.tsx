@@ -19,7 +19,7 @@ import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "append" | "reconnect-warm" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -495,6 +495,73 @@ async function setupAppend(): Promise<Bench> {
   };
 }
 
+// The socket comes back after a drop, with a conversation of 200 messages
+// open over 2,000 cached sessions (400 of them holding a tail), every one of
+// which grew while it was down
+// (replay rp-39549 at 32:18). A run is the inbox warm loop's pass that follows
+// and the one socket task in which Convex answers everything that pass has
+// out: each forward read brings the 5 rows its conversation gained. What a
+// pass has out is what lands in that task, so its store writes and commits
+// must follow the warm loop's slots, not the account's size (ct-112349).
+async function setupReconnectWarm(): Promise<Bench> {
+  const [{ InboxConversation }, { warmVisibleSessions }] = await Promise.all([import("../app/inbox/QueuePageClient"), import("../hooks/inboxWarm")]);
+  await seedStore(2000);
+  const open = convId(1);
+  const st = useInboxStore.getState();
+  // The store holds tails for its newest MAX_IN_MEMORY_CONVERSATIONS (400);
+  // the open one goes in last, so the eviction that caps them keeps it.
+  for (let i = 0; i < 400; i++) if (convId(i) !== open) st.setMessages(convId(i), messages(convId(i), 1), { hasMoreAbove: false, initialized: true });
+  st.setMessages(open, messages(open, 200), { hasMoreAbove: true, initialized: true });
+  mount();
+  await render(<InboxConversation sessionId={open} isIdle autoFocusInput={false} />);
+  await until(() => host.textContent!.includes(`Last line of answer 199 in ${open.slice(-6)}`), `conversation ${open} to paint`);
+  await settle();
+  // Every conversation grows by 5 rows before each run, as a session row
+  // arriving on reconnect says (message_count).
+  let grown = 0;
+  const grow = () => {
+    grown += 5;
+    const rows = Object.values(sessionRows(2000)).map((r: any) => ({ ...r, message_count: r.message_count + grown }));
+    useInboxStore.getState().syncTable("sessions", rows as any);
+  };
+  // A client that holds every one-shot query, then answers them all in one
+  // socket task, as Convex does: each forward read brings 5 new rows.
+  const held: Array<{ args: any; resolve: (v: unknown) => void }> = [];
+  const socket = {
+    query: (q: any, args: any) => {
+      convexAsked.query.push(nameOf(q));
+      return new Promise((resolve) => held.push({ args, resolve }));
+    },
+  };
+  let stamp = now + 1_000;
+  const answerAll = () => act(async () => {
+    for (const { args, resolve } of held.splice(0)) {
+      const id = String(args.conversation_id);
+      const rows = Array.from({ length: 5 }, (_, k) => ({
+        _id: `${id.slice(0, 18)}r${String(stamp + k).padStart(13, "0")}`, conversation_id: id, role: k % 2 ? "assistant" : "user",
+        timestamp: stamp + k, content: `Caught up row ${k} in ${id.slice(-6)}.`,
+      }));
+      resolve({ messages: rows, has_more: false, last_timestamp: stamp + 4 });
+    }
+    stamp += 5;
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  // A first pass, untimed: it publishes the on-screen set once.
+  grow();
+  warmVisibleSessions(socket);
+  await answerAll();
+  grow();
+  await settle();
+  return {
+    run: () => measure(async () => {
+      warmVisibleSessions(socket);
+      await answerAll();
+      await settle();
+    }),
+    reset: async () => { grow(); await settle(); },
+  };
+}
+
 // The inbox's session list over a cache of 5,000 sessions, the size a busy
 // account holds. The panel caps what it draws (GLOBAL_CARD_BUDGET), so the
 // cost that grows with the cache is the walk over every row.
@@ -772,6 +839,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "palette-idle": () => setupPalette("idle"),
   switch: setupSwitch,
   append: setupAppend,
+  "reconnect-warm": setupReconnectWarm,
   "inbox-load": () => setupInboxLoad(),
   "inbox-heartbeat": () => setupInboxHeartbeat(),
   "inbox-load-modern": () => setupInboxLoad(true),
