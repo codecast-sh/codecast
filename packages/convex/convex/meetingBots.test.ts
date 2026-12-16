@@ -610,6 +610,46 @@ describe("recovery after missed webhooks", () => {
     expect(row.checked_at).toBeGreaterThan(now - 1);
   });
 
+  test("Recall unreachable when a calendar bot comes due: the bot is due, not silent, so its recording still begins the call", async () => {
+    const s = await seed();
+    const now = Date.now();
+    const id = await requestedRow(s.t, s.team, s.ana, {
+      meet_id: "meet-due", bot_id: BOT, status: "scheduled", join_at: now - 11 * 60_000, updated_at: now - 20 * HOUR,
+    });
+    const down = fakeRecall(() => new Response("bad gateway", { status: 502 }));
+    expect(await withRecall(down.fetchFn, () => s.t.action(anyApi.meetingBotsSweep.sweep, {}))).toEqual({ read: 1 });
+    expect((await s.t.run(async (ctx: any) => await ctx.db.get(id))).status).toBe("scheduled");
+    await post(s.t, RECALL_STATUS_PATH, status("meet-due", "bot.in_call_recording"));
+    const row = await s.t.run(async (ctx: any) => await ctx.db.get(id));
+    expect(row.status).toBe("recording");
+    expect(row.transcript_id).toBeDefined();
+  });
+
+  test("a bot given up on while Recall was unreachable is taken out, so it cannot bill unseen", async () => {
+    const f = await frozenBot(3 * HOUR);
+    const down = fakeRecall(() => new Response("down", { status: 502 }));
+    await withRecall(down.fetchFn, () => f.t.action(anyApi.meetingBotsSweep.sweep, {}));
+    const pending = await f.t.run(async (ctx: any) =>
+      (await ctx.db.system.query("_scheduled_functions").collect()).filter((x: any) => x.name.includes("removeBot")));
+    expect(pending.map((x: any) => x.args[0])).toEqual([{ bot_id: BOT }]);
+  });
+
+  test("bots not yet due never take the batch's places from one that is", async () => {
+    const s = await seed();
+    const now = Date.now();
+    await s.t.run(async (ctx: any) => {
+      for (let i = 0; i < 60; i++) {
+        await ctx.db.insert("meeting_bots", {
+          meet_id: `future-${i}`, user_id: s.ana, team_id: s.team, meeting_url: MEET, platform: "google_meet", bot_id: `bot_f${i}`,
+          status: "scheduled", join_at: now + HOUR, attempts: 0, created_at: now - 30 * HOUR, updated_at: now - 30 * HOUR,
+        });
+      }
+    });
+    await requestedRow(s.t, s.team, s.ana, { meet_id: "due", bot_id: "bot_due", status: "scheduled", join_at: now - 60_000, updated_at: now - 20 * HOUR });
+    const rows = await s.t.query(anyApi.meetingBotsSweep.sweepCandidates, { now });
+    expect(rows.map((r: any) => r.bot_id)).toEqual(["bot_due"]);
+  });
+
   test("a bot Recall says is still recording stays, and a bot heard from recently is never read", async () => {
     const f = await frozenBot(30 * 60_000);
     const r = fakeRecall(() => json(changes(["joining_call", f.then], ["in_call_recording", f.then])));

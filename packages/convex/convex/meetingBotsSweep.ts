@@ -48,17 +48,21 @@ export const sweepCandidates = internalQuery({
     const cutoff = args.now - SWEEP_QUIET_MS;
     const out: Array<{ id: Id<"meeting_bots">; bot_id: string }> = [];
     for (const status of UNFINISHED) {
+      // Filtered before the take, so bots not yet due or read this interval
+      // never hold the batch's places from one that is.
       const rows: MeetingBot[] = await ctx.db
         .query("meeting_bots")
         .withIndex("by_status_updated", (q: any) => q.eq("status", status).lt("updated_at", cutoff))
-        .take(SWEEP_BATCH * 2);
-      for (const b of rows) {
-        if (!b.bot_id || (b.checked_at ?? 0) >= cutoff) continue;
-        if (status === "scheduled" && (b.join_at ?? 0) > args.now) continue;
-        out.push({ id: b._id, bot_id: b.bot_id });
-      }
+        .filter((q: any) => q.and(
+          q.neq(q.field("bot_id"), undefined),
+          q.or(q.eq(q.field("checked_at"), undefined), q.lt(q.field("checked_at"), cutoff)),
+          ...(status === "scheduled" ? [q.lte(q.field("join_at"), args.now)] : []),
+        ))
+        .take(SWEEP_BATCH - out.length);
+      for (const b of rows) out.push({ id: b._id, bot_id: b.bot_id! });
+      if (out.length >= SWEEP_BATCH) break;
     }
-    return out.slice(0, SWEEP_BATCH);
+    return out;
   },
 });
 
@@ -117,9 +121,11 @@ export const applyReadBack = internalMutation({
     // breakout room). The row stays, and its webhooks carry it on.
     if (args.snapshot) return;
     // Recall has no such bot, or did not answer. Its call ends once nothing
-    // has reached it for a while, at its last beat; the row ends with it.
+    // has reached it for a while, at its last beat; the row ends with it. A
+    // bot's join time counts as heard from: a calendar bot is booked a day
+    // ahead, and one due minutes ago is not two hours silent.
     const t = bot.transcript_id ? await ctx.db.get(bot.transcript_id) : null;
-    const lastHeard = Math.max(t?.last_beat ?? 0, bot.updated_at);
+    const lastHeard = Math.max(t?.last_beat ?? 0, bot.updated_at, bot.join_at ?? 0);
     if (!args.missing && now - lastHeard < STALE_BEAT_MS) return;
     await ctx.db.patch(bot._id, {
       status: "ended",
@@ -127,5 +133,8 @@ export const applyReadBack = internalMutation({
       updated_at: now,
     });
     await endCallOf(ctx, bot, lastHeard);
+    // Recall did not answer, so the bot may still be in the meeting and
+    // billing; its webhooks now meet a finished row, so take it out.
+    if (!args.missing && bot.bot_id) await ctx.scheduler.runAfter(0, internal.meetingBots.removeBot, { bot_id: bot.bot_id });
   },
 });
