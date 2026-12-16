@@ -18,6 +18,13 @@ mock.module("../../../hooks/useQueryNoThrow", () => ({ useQueryNoThrow: () => ({
 mock.module("../../../hooks/useSyncPendingPermissions", () => ({ usePendingPermissions: () => undefined }));
 mock.module("../../../hooks/useJumpToDecisionAsk", () => ({ useJumpToDecisionAsk: () => async () => true, locateDecisionAsk: async () => null }));
 mock.module("../../PublishedPageEmbed", () => ({ PublishedPageEmbed: () => null }));
+// The hand-off step's action, recorded: what handoff.start was asked to start.
+const handoffCalls: Record<string, unknown>[] = [];
+const realConvexReact = await import("convex/react");
+mock.module("convex/react", () => ({
+  ...realConvexReact,
+  useConvex: () => ({ action: (_ref: unknown, args: Record<string, unknown>) => { handoffCalls.push(args); return Promise.resolve({ session: { conversation_id: "h".repeat(32), short_id: "jx7new1", agent_type: args.agent_type } }); } }),
+}));
 
 import { SessionDecisionCard } from "../../SessionDecisionCard";
 import { ThemeContext } from "../../ThemeProvider";
@@ -147,4 +154,35 @@ test("an ordinary blocking question on a session that stopped responding offers 
   expect(named(pane, /\bfork\b/i).length).toBeGreaterThan(0);
   expect(named(pane, /hand\s*off/i).length).toBeGreaterThan(0);
   unmount();
+});
+
+test("Hand off opens the session control menu's own hand-off step, and its submit starts the brief on the stuck session", async () => {
+  const parent = "q".repeat(32);
+  const navigated: string[] = [];
+  const saved = useInboxStore.getState();
+  useInboxStore.setState((s: any) => ({
+    sessions: { ...s.sessions, [parent]: { _id: parent, title: "Convertibles pipeline", agent_type: "claude_code", project_path: "/work/conv" } },
+    requestNavigate: (id: string) => { navigated.push(id); },
+  }) as any);
+  const { pane, unmount } = await mount("classic", stuck, { at: { ...item, key: `ask:${parent}`, conversationId: parent } });
+  const trigger = pane.querySelector<HTMLElement>("[data-decision-handoff]")!;
+  await act(async () => { trigger.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  // The menu's step, whole: the session's own agent, its models, a direction box and the brief's explainer.
+  const step = document.querySelector<HTMLElement>("[data-handoff-step]")!;
+  expect(step.getAttribute("data-handoff-step")).toBe("claude_code");
+  expect(step.textContent).toContain("Haiku brief");
+  expect(handoffCalls).toHaveLength(0);
+  const ta = step.querySelector<HTMLTextAreaElement>("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(ta, "Finish the convertibles run");
+    ta.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  await act(async () => { document.querySelector<HTMLElement>("[data-handoff-submit]")!.click(); });
+  await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  expect(handoffCalls).toEqual([{ conversation_id: parent, agent_type: "claude_code", model: undefined, effort: undefined, direction: "Finish the convertibles run" }]);
+  expect(navigated).toEqual(["h".repeat(32)]);
+  // Submitting closes the step.
+  expect(document.querySelector("[data-handoff-step]")).toBeNull();
+  unmount();
+  useInboxStore.setState({ requestNavigate: saved.requestNavigate } as any);
 });
