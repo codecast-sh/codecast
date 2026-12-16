@@ -13,6 +13,7 @@ import { PRESENCE_PHRASE } from "@codecast/shared/contracts/secrets";
 import { KeyCap } from "../../components/KeyCap";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { useEventListener } from "../../hooks/useEventListener";
+import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { PERSON_ONLY, useAgentDrivenTab } from "../../lib/agentTabGuard";
 import { finishPresence, finishRegistration } from "../../lib/passkeyPresence";
 import { Button } from "../../components/ui/button";
