@@ -86,11 +86,14 @@ const checkSteps = (json: any): CheckStep[] => Array.isArray(json?.steps) ? json
 
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text);
 const SAYS_WHY = /\b(error|errors|fail|failed|failing|failure|cannot|could not|not found|does not exist|denied|refused|TS\d{4})\b/i;
+// A count of nothing wrong ("✓ cli: 0 errors", "0 failed", "no errors"), as a passing step prints it: no reason.
+const NOTHING_WRONG = /\b(?:0|no)\s+(?:errors?|failures?|failed|failing)\b/gi;
+const saysWhy = (line: string) => SAYS_WHY.test(line.replace(NOTHING_WRONG, ""));
 
 /**
  * What a station's output comes to, in one line a person reads at a glance: the
  * steps a check (LP4 `{ steps: [{ name, ok, detail }] }`) marks failed, each
- * with the start of its detail, else the last line that says what went wrong.
+ * with the start of its detail, else the last line that says what went wrong (a count of nothing wrong never does).
  * The whole output stays on the run; this is what a stop's words carry.
  */
 export function outputSummary(text: string, json?: unknown, max = 400): string {
@@ -102,7 +105,7 @@ export function outputSummary(text: string, json?: unknown, max = 400): string {
     return clip(failed.map((s) => clip(s.detail ? `${s.name} (${String(s.detail)})` : s.name, each)).join("; "), max);
   }
   const lines = text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").split("\n").map((l) => l.trim()).filter((l) => l && !/^[{[]/.test(l));
-  return clip([...lines].reverse().find((l) => SAYS_WHY.test(l)) ?? lines[lines.length - 1] ?? "", max);
+  return clip([...lines].reverse().find(saysWhy) ?? lines[lines.length - 1] ?? "", max);
 }
 
 export function stationFailureMarkdown(context: Record<string, string>, nodeId: string): string {
