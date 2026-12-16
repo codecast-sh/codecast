@@ -5,15 +5,13 @@
 // rules are testable without the React tree behind them.
 
 import type { LucideIcon } from "lucide-react";
-import { GitCommitHorizontal, Globe, Hash, ListChecks, MessageSquare, Terminal, Users } from "lucide-react";
+import { CircleHelp, GitCommitHorizontal, Globe, Hash, ListChecks, MessageSquare, Terminal, Users } from "lucide-react";
 import { parseCodeThreadRootKey } from "@codecast/shared/comments";
 import type { ThreadInboxRow, ThreadKind, ThreadLastReply } from "../store/threadTypes";
 import type { ChatRailChannel } from "../store/chatSlice";
 import type { InboxSession } from "../store/inboxStore";
 
-/** Every Threads kind but a decision's thread: decisions, pending or
- *  discussed, live in the Decisions sidebar, never on Threads (pri-342). */
-export type ThreadCardKind = Exclude<ThreadKind, "decision"> | "dm" | "session";
+export type ThreadCardKind = ThreadKind | "dm" | "session";
 
 /** The single-select chips. `all` is the default view and carries no ?type=. */
 export type ChipKey = "all" | "chat" | "dm" | "comment" | "code" | "task" | "page";
@@ -161,7 +159,26 @@ export const THREAD_KIND_META: Record<ThreadCardKind, ThreadKindMeta> = {
     countsTowardBadge: true,
     emptyCopy: "Comments on pages you published land here.",
   },
+  // A settled decision's team thread (convex decisionThread.ts) that holds
+  // people's words; it files under Comments. Open decisions are the Decisions
+  // sidebar's, never a card here (decisionThreadOnThreads).
+  decision: {
+    key: "decision",
+    label: "Comments",
+    icon: CircleHelp,
+    tone: "red",
+    chip: "comment",
+    countsTowardBadge: true,
+    emptyCopy: "Comments on sessions you own or have replied in land here.",
+  },
 };
+
+/** A decision's thread is a Threads card only once the decision is settled
+ *  and someone wrote in it. A row without the facts (a cache from before the
+ *  server sent them) stays off. */
+export function decisionThreadOnThreads(row: ThreadInboxRow): boolean {
+  return row.decision_open === false && row.has_talk === true;
+}
 
 /** The default view's empty copy: the ways a thread reaches this page. */
 export const ALL_EMPTY_COPY = "Chat replies, session comments, code comments, task comments and page comments land here when they have something new for you.";
@@ -211,8 +228,7 @@ export function serverCards(
 ): ThreadCardModel[] {
   const out: ThreadCardModel[] = [];
   for (const row of rows) {
-    // A decision's thread belongs to the Decisions sidebar, not here.
-    if (row.kind === "decision") continue;
+    if (row.kind === "decision" && !decisionThreadOnThreads(row)) continue;
     // A kind this bundle does not know (a newer server, or a rollback) is
     // skipped, never a crash: one unknown row must not take down the page.
     const meta = THREAD_KIND_META[row.kind] as ThreadKindMeta | undefined;
@@ -230,6 +246,8 @@ export function serverCards(
       href = slug ? `/a/${slug}` : `/a`;
     } else if (row.kind === "code") {
       href = codeThreadHref(row);
+    } else if (row.kind === "decision") {
+      href = `/decisions/${row.decision_id ?? row.root_key.replace(/^decision:/, "")}`;
     } else {
       const taskId = String(row.task_id ?? row.root_key);
       href = `/tasks/${taskShortIdOf(taskId) ?? taskId}`;
