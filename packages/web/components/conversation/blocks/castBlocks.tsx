@@ -17,14 +17,14 @@ import { RelativeTimeNow } from "../../../lib/conversationFormat";
 import { THREAD_STATE_STATUS_META } from "../../../lib/threadState";
 import { entityRemarkPlugins } from "../../../lib/remarkEntityIds";
 import { MESSAGE_MD_REHYPE, MESSAGE_MD_COMPONENTS } from "../../messageMarkdown";
-import { extractSendBody, extractChatSendArgs, normalizeCastCategory, extractCastBodyParts, extractStateArgs, extractBrowserDoSteps, splitBrowserDoOutput, extractDecideArgs, extractVaultArgs, browserTabOf, type CastBodyPart, type ChatSendArgs, type DecideArgs } from "../../castCommand";
+import { extractSendBody, extractChatSendArgs, normalizeCastCategory, extractCastBodyParts, extractStateArgs, extractBrowserDoSteps, splitBrowserDoOutput, extractDecideArgs, extractVaultArgs, browserTabOf, textSendOf, textSendOutcome, textRecipientLabel, type TextSend, type CastBodyPart, type ChatSendArgs, type DecideArgs } from "../../castCommand";
 import { useInboxStore, useTrackedStore, type SessionDecisionItem } from "../../../store/inboxStore";
 import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { DocDates } from "../../DocDates";
 import { DecisionCompactCard } from "../../decisions/DecisionCompactCard";
 import { useDecisionDetail, useSyncDecisionDetail } from "../../../hooks/useSyncDecisionDetail";
-import { FileText, CornerUpRight, BookOpen, Check, Split, Pin, Lock } from "lucide-react";
+import { FileText, CornerUpRight, BookOpen, Check, Split, Pin, Lock, MessageCircle } from "lucide-react";
 import { ImageBlock } from "./interactiveBlocks";
 import { CastBrowserRowContext, ChatWakeContext } from "../../../lib/conversationBlockContexts";
 import { NestedStepList } from "./shared";
@@ -857,6 +857,12 @@ export function CastCommandBlock({ tool, result, images, globalImageMap, convers
   // `cast chat reply <id> "…"` / `cast chat send "…" --channel <id>` — the
   // agent's side of a team-chat exchange, rendered as the outgoing twin of the
   // ChatWakeBlock that asked.
+  // `cast text <me|@handle> "…"`: a text from codecast's number, shown as the
+  // text it was, with who got it and whether it went.
+  const textSend = cat === "text" ? textSendOf(cast) : null;
+  if (textSend) {
+    return <CastTextBlock send={textSend} output={stripAnsi(output)} isError={!!isError} />;
+  }
   const chatSend = cat === "chat" ? extractChatSendArgs(subcommand, args) : null;
   if (chatSend) {
     return <CastChatSendBlock send={chatSend} isReply={subcommand === "reply"} isError={!!isError} />;
@@ -1020,6 +1026,36 @@ function CastChatSendBlock({ send, isReply, isError }: { send: ChatSendArgs; isR
           >{send.body}</ReactMarkdown>
         </div>
       )}
+    </div>
+  );
+}
+
+function CastTextBlock({ send, output, isError }: { send: TextSend; output: string; isError: boolean }) {
+  const { state, reason: refusal } = textSendOutcome(output, isError);
+  const failed = state === "refused";
+  const pending = state === "sending";
+  return (
+    <div className="my-2 mx-1 rounded border-l-2 border-sol-green/60 bg-sol-green/5" data-cc-row="text" data-cc-row-tone={failed ? "error" : undefined}>
+      <div className="flex items-center gap-2 px-3 pt-2 pb-1 flex-wrap" data-cc-row-head>
+        <MessageCircle data-cc-row-icon className="w-3.5 h-3.5 text-sol-green/70 shrink-0" />
+        <span data-cc-row-verb className="text-mark font-medium tracking-wide uppercase text-sol-green/70 shrink-0">Text to</span>
+        <span className="text-meta font-mono text-sol-text">{textRecipientLabel(send.to)}</span>
+        {failed ? (
+          <span data-cc-row-meta className="text-sol-red/80 text-meta ml-auto shrink-0">not sent</span>
+        ) : pending ? (
+          <span data-cc-row-meta className="text-sol-text-dim text-meta ml-auto shrink-0">sending</span>
+        ) : (
+          <span data-cc-row-meta className="text-sol-green/70 text-meta ml-auto shrink-0 inline-flex items-center gap-0.5"><Check className="w-3 h-3 modern:hidden" />sent · reply comes here</span>
+        )}
+      </div>
+      <div className="px-3 pb-2" data-cc-row-sub>
+        {send.kind === "dynamic" ? (
+          <code className="text-xs font-mono text-sol-text-secondary break-all">{send.body}</code>
+        ) : (
+          <div className={`inline-block max-w-[34rem] rounded-2xl rounded-bl-sm px-3 py-1.5 text-sm whitespace-pre-wrap break-words ${failed ? "bg-sol-bg-alt text-sol-text-dim" : "bg-sol-green/15 text-sol-text"}`}>{send.body}</div>
+        )}
+        {refusal ? <div className="text-meta text-sol-red/80 mt-1.5">{refusal}</div> : null}
+      </div>
     </div>
   );
 }
