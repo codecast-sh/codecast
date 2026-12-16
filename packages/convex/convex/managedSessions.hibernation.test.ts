@@ -26,6 +26,24 @@ describe("hibernation status mutation ordering", () => {
     expect(f.row().hibernated_at).toBeUndefined();
   });
 
+  // A restarted daemon clears a park it may not remember making, knowing only
+  // that the pane is up. It used to send "connected", which filed every
+  // recovered dormant row as Working, then Needs You (jx7ej8v, 2026-12-15).
+  test("a wake with no status keeps a settled row's status and clears the stamp", async () => {
+    const f = fixture({ agent_status: "dormant", agent_status_updated_at: 100, agent_status_write_at: 100, hibernated_at: 50 });
+    expect(await f.write(undefined as unknown as string, 300, { hibernated_at: null })).toEqual({ applied: true });
+    expect(f.row()).toMatchObject({ agent_status: "dormant", agent_status_updated_at: 100, agent_status_write_at: 100, last_heartbeat: 100 });
+    expect(f.row().hibernated_at).toBeUndefined();
+    expect(f.scheduled).toEqual([]);
+  });
+
+  test("a wake with no status reads a parked row as connected", async () => {
+    const f = fixture({ agent_status: "hibernated", hibernated_at: 100 });
+    expect(await f.write(undefined as unknown as string, 300, { hibernated_at: null })).toEqual({ applied: true });
+    expect(f.row().agent_status).toBe("connected");
+    expect(f.row().hibernated_at).toBeUndefined();
+  });
+
   test("active reassertion advances ordering without resetting dwell time", async () => {
     const f = fixture();
     await f.write("working", 300, { presumed: true });
