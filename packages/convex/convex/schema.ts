@@ -5446,6 +5446,9 @@ export default defineSchema({
       // A laptop under sustained CPU or memory pressure, announced from the
       // sample that confirmed it (machineResources.storeResourceSnapshot).
       v.literal("machine_overloaded"),
+      // A team machine's admin daemon, which runs joins and removals, has not
+      // beaten for an hour (teamHosts.noticeDownAdminDaemons). To the admin.
+      v.literal("daemon_down"),
       // A role telling a person who reports to it that a high priority goal
       // has stalled (org-roles-run-work.md R6); one a day at most.
       v.literal("goal_stall"),

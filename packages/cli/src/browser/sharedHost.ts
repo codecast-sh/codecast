@@ -158,12 +158,44 @@ fi`;
 }
 
 /**
+ * Before the links into homes go, every system unit that starts one is
+ * pointed at the link's own target, the binary it already runs. A box
+ * provisioned as a plain host runs its daemon unit from /usr/local/bin/cast,
+ * a link into ~/.local/bin; removing the link under it left the daemon running
+ * until its next restart (a forced update, 2026-12-08), then failing every start
+ * with 203/EXEC. A unit whose binary an earlier run already removed is pointed
+ * at its user's ~/.local/bin copy, so running the setup again repairs it.
+ * Leaves the repointed unit names in $repointed. Paths are parameters for tests.
+ */
+export function unitRepointScript(dirs = { bin: "/usr/local/bin", units: "/etc/systemd/system", home: "/home" }): string {
+  return `repointed=""
+for u in ${dirs.units}/*.service; do
+  [ -f "$u" ] && [ ! -L "$u" ] || continue
+  exe=$(sed -n 's/^ExecStart=\\([^ ]*\\).*/\\1/p' "$u" | head -n 1)
+  case "$exe" in ${dirs.bin}/*) ;; *) continue;; esac
+  real=""
+  if [ -L "$exe" ]; then
+    case "$(readlink "$exe")" in ${dirs.home}/*) real=$(readlink "$exe");; esac
+  elif [ ! -e "$exe" ]; then
+    owner=$(sed -n 's/^User=//p' "$u" | head -n 1)
+    copy="${dirs.home}/$owner/.local/bin/$(basename "$exe")"
+    if [ -n "$owner" ] && sudo test -x "$copy"; then real=$copy; fi
+  fi
+  [ -n "$real" ] || continue
+  sed "s#^ExecStart=$exe#ExecStart=$real#" "$u" | sudo tee "$u.new" >/dev/null && sudo mv -f "$u.new" "$u"
+  repointed="$repointed $(basename "$u")"
+  echo "repointed $(basename "$u") at $real"
+done`;
+}
+
+/**
  * Make the host shared, as its provisioning user. Idempotent. Writes the
  * marker and the per-user units, gives the owner the same PATH line every
  * user gets, answers the owner's Claude first-run screens, and removes every
  * /usr/local/bin link into a home directory: homes are 750 on Ubuntu, so such
  * a link is "permission denied" (systemd 203/EXEC) for everyone but its
- * owner. Each user runs their own copies from their own PATH instead.
+ * owner. Each user runs their own copies from their own PATH instead, and a
+ * unit that started one of those links now starts its target (unitRepointScript).
  * Everyone already signed in gets the wanted file, so the new units keep
  * running their daemons.
  */
@@ -180,7 +212,14 @@ sudo tee /etc/systemd/system/${USER_DAEMON_UNIT}.service >/dev/null <<'UNIT'
 ${units.service}UNIT
 sudo tee /etc/systemd/system/${USER_DAEMON_UNIT}.path >/dev/null <<'UNIT'
 ${units.path}UNIT
+${unitRepointScript()}
 sudo systemctl daemon-reload
+for n in $repointed; do
+  if systemctl is-enabled --quiet "$n" && ! systemctl is-active --quiet "$n"; then
+    sudo systemctl reset-failed "$n" || true
+    sudo systemctl restart "$n" && echo "started $n"
+  fi
+done
 for l in /usr/local/bin/*; do
   [ -L "$l" ] || continue
   case "$(readlink "$l")" in /home/*) sudo rm -f "$l"; echo "unlinked $l";; esac

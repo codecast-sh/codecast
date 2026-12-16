@@ -10,7 +10,7 @@
 import { v } from "convex/values";
 import { mintSetupToken, splitPresentedToken } from "@platform/auth/convex";
 import { cpuBusy, type MachineResourceSnapshot } from "@codecast/shared/contracts";
-import { TEAM_HOST_JOIN_STALE_MS, isLinuxUserName, pickLinuxUser } from "@codecast/shared/contracts/teamHosts";
+import { TEAM_HOST_ADMIN_DOWN_MS, TEAM_HOST_JOIN_STALE_MS, isLinuxUserName, pickLinuxUser } from "@codecast/shared/contracts/teamHosts";
 import { mutation, query } from "./functions";
 import { requireUserOrToken } from "./lib/auth";
 import { verifyApiToken } from "./apiTokens";
@@ -18,6 +18,7 @@ import { isTeamAdmin, isTeamMember } from "./privacy";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { fleetAccount, profileHasSetupToken } from "./ccAccountsShared";
 import { deviceMayHold, mayDraw } from "./accountPool";
+import { emitNotification } from "./notificationRouter";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -353,6 +354,48 @@ export async function linkTeamHostBeat(
     });
   }
   return { name: host.name };
+}
+
+/**
+ * The admin daemon's half of the heartbeat: a machine whose admin device has
+ * not beaten for TEAM_HOST_ADMIN_DOWN_MS tells its admin once per outage, since
+ * every join and removal waits for that daemon and nothing else on the box
+ * says so (union-team-armen sat 8 days with its unit failing every start).
+ * Runs on daemonLogs.checkDaemonHealth's tick; the stamp on the host row is
+ * the once, cleared when the daemon beats again. Returns how many were told.
+ */
+export async function noticeDownAdminDaemons(ctx: MutationCtx, now: number): Promise<number> {
+  let notified = 0;
+  for (const host of await ctx.db.query("team_hosts").collect()) {
+    const device = await ctx.db.query("devices")
+      .withIndex("by_user_device", (q: any) => q.eq("user_id", host.admin_user_id).eq("device_id", host.admin_device_id)).first();
+    if (!device) continue;
+    if (now - device.last_seen < TEAM_HOST_ADMIN_DOWN_MS) {
+      if (host.admin_down_notified_at !== undefined) await ctx.db.patch(host._id, { admin_down_notified_at: undefined });
+      continue;
+    }
+    if (host.admin_down_notified_at !== undefined) continue;
+    // Stamped before delivering, so a racing tick cannot tell twice; a muted
+    // preference has been told as far as this outage is concerned.
+    await ctx.db.patch(host._id, { admin_down_notified_at: now });
+    const waiting = (await membersOf(ctx, host._id)).filter((m) => m.status === "joining" || m.status === "removing").length;
+    const hours = Math.floor((now - device.last_seen) / 3_600_000);
+    const since = hours >= 48 ? `${Math.floor(hours / 24)} days` : `${hours} ${hours === 1 ? "hour" : "hours"}`;
+    const queued = waiting ? `${waiting} ${waiting === 1 ? "join or removal waits" : "joins and removals wait"} for it` : "Joins and removals wait for it";
+    const res = await emitNotification(ctx, {
+      event_type: "daemon_down",
+      // The devices page lists team machines with the admin daemon's state.
+      entity_type: "device",
+      entity_id: device._id,
+      direct_recipient_id: host.admin_user_id,
+      actor_name: host.name,
+      message: `The admin daemon on ${host.name} has been down for ${since}. ${queued}. Check codecast-daemon.service on the box (${host.admin_linux_user}'s daemon).`,
+      push_subtitle: `Admin daemon down for ${since}`,
+      push_body: `${queued}.`,
+    });
+    notified += res?.notified ?? 0;
+  }
+  return notified;
 }
 
 // ---------------------------------------------------------------------------

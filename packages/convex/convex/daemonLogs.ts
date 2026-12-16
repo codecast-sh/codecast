@@ -7,6 +7,7 @@ import { verifyApiToken } from "./apiTokens";
 import { getSystemConfig } from "./systemConfig";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { isStaff } from "./lib/staff";
+import { noticeDownAdminDaemons } from "./teamHosts";
 
 const MAX_LOGS_PER_BATCH = 100;
 const MAX_MESSAGE_LENGTH = 2000;
@@ -416,7 +417,11 @@ export const checkDaemonHealth = internalMutation({
       alertsCreated++;
     }
 
-    return { checked: activeUsers.length, alertsCreated };
+    // A team machine's admin daemon stops alone: its person's other devices
+    // keep their user heartbeat fresh, so it is read per machine.
+    const teamHostAdminsNotified = await noticeDownAdminDaemons(ctx, now);
+
+    return { checked: activeUsers.length, alertsCreated, teamHostAdminsNotified };
   },
 });
 
