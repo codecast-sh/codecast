@@ -98,7 +98,7 @@ describe("a target's deciding CI (ci_workflow)", () => {
     const dp = t.deploys.find((d) => d.short_id === asked);
     expect(dp.trigger).toBe("schedule");
     expect(dp.started_by.user_id).toBeDefined();
-    Object.assign(dp, { status: "failed", note: "Stopped at Send: gh is not authenticated: gh auth login\nexited 1" });
+    Object.assign(dp, { status: "failed", sent_at: Date.now(), note: "Stopped at Send: gh is not authenticated: gh auth login\nexited 1" });
     await onDeployStatus(ctx, dp._id);
     const told = (t.notifications ?? []).filter((n: any) => n.type === "auto_deploy_failed");
     expect(told).toHaveLength(1);

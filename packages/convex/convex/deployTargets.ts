@@ -341,7 +341,7 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
     const bySha = canRedeploySha(t);
     const pick = bySha ? (await greenCommitHolding(ctx, t, waiting[waiting.length - 1]?.sha)) ?? waiting.find((c) => c.ci === "passed") : waiting[0]?.ci === "passed" ? waiting[0] : undefined;
     if (!pick) { out.push({ target: t.name, why: bySha ? `no waiting commit's CI passed (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` : `CI on ${waiting[0]?.sha.slice(0, 7)}, main's newest waiting commit, is ${waiting[0]?.ci}` }); continue; }
-    const last = await lastTriedDeploy(ctx, s.history);
+    const { last, cooling } = await lastTriedDeploy(ctx, s.history);
     // The failed deploy's commit, placed on main: it holds the pick when it is the pick or newer. A commit that is not
     // among the waiting ones (a tree-sending target records origin's head, a runner target can send a commit that
     // touches none of its paths) is placed by its own place on main; no commit at all (a send that failed before it
@@ -350,6 +350,7 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
       : last.sha === pick.sha ? pick.at
       : waiting.find((c) => c.sha === last.sha)?.at ?? (last.sha ? (await commitBySha(ctx, t.repository, last.sha))?.main_at : undefined) ?? (last.created_at >= pick.at ? pick.at : undefined);
     if (failedAt !== undefined && failedAt >= pick.at) { out.push({ target: t.name, why: `${last!.short_id} failed${last!.sha ? ` on ${last!.sha.slice(0, 7)}` : ""}` }); continue; }
+    if (cooling) { out.push({ target: t.name, why: cooling }); continue; }
     const sending = await sendOnDevice(ctx, t);
     if (sending) { out.push({ target: t.name, why: `${sending.short_id} is still sending on ${t.name}'s machine` }); continue; }
     try {
