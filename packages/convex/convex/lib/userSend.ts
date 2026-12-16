@@ -277,6 +277,19 @@ export function pinTurnKind(msg: SendMessage): "person" | "machine" | null {
   return "person";
 }
 
+// A command a person invoked (a skill, a prompt command): Claude Code writes the line of it as tagged text, which
+// pinTurnKind reads as turnless, and the expansion after it (a skill's body) as the machine's, so neither stamps
+// last_person_turn_at. The invocation itself is the person's word, unless a program sent it (a loop or a scheduler
+// fire, a pending row it queued: queued "program") or it sits inside a frame a machine wrote. A command that runs no
+// turn (compact, model) counts too: a person typed it at the session, and the app's own model switch and a raw
+// cast send arrive as queued "program". The line leads the row, so a frame that carries one never matches.
+const COMMAND_LINE_RE = /^(?:<command-message>[^<]*<\/command-message>\s*)?<command-name>\s*\/?([\w:.-]+)\s*<\/command-name>/;
+export function isPersonCommand(msg: SendMessage): boolean {
+  if (msg.role !== "user" || (msg.tool_results && msg.tool_results.length > 0) || msg.queued === "program") return false;
+  const name = COMMAND_LINE_RE.exec((msg.content ?? "").trim())?.[1];
+  return !!name;
+}
+
 // The conversation fields a turn changes; empty when it changes none.
 // `turnAt` is the newest pinTurnKind message's time: last_turn_at only moves
 // forward, so a resync of older messages leaves it alone. The origin and its

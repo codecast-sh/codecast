@@ -3451,11 +3451,6 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   setPinnedAgents: async (ctx, _userId, [agents]: [string[]]) => {
     return await ctx.runMutation!(api.users.setPinnedAgents, { agents });
   },
-  // The viewer's own settings on the users row (store actions paint
-  // currentUser first).
-  updateNotificationSettings: async (ctx, _userId, [patch]: [Record<string, any>]) => {
-    return await ctx.runMutation!(api.users.updateNotificationPreferences, patch as any);
-  },
   // "Only my top priorities" (store setPriorityFocus paints currentUser.priority_focus first).
   setPriorityFocus: async (ctx, _userId, [workspace, top]: [string, number | null]) => {
     return await ctx.runMutation!(api.priorityFocus.set, { workspace, top });

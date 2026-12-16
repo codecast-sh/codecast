@@ -6,6 +6,7 @@ import { agentOwnerFor, escalateWait, routeWaitToAgentOwner } from "./lib/agentO
 import { deriveConversationVerdict } from "./notifications";
 import { declaredBlocked } from "@codecast/shared/contracts/inboxPlacement";
 import { v } from "convex/values";
+import { scheduleClearOnSettle } from "./lib/prClearSettle";
 import { internal } from "./_generated/api";
 import { isLowSignalPrompt } from "./titleGeneration";
 import { callModel, CHEAP_MODEL, type SurfaceRequest } from "./lib/anthropic";
@@ -128,6 +129,8 @@ export async function performSetIdleSummary(ctx: any, args: { conversation_id: a
       patch.settle_verdict_at = Date.now();
     }
     if (Object.keys(patch).length) await ctx.db.patch(args.conversation_id, patch);
+    // A session its pull request already ended for, now read as finished, may leave the inbox (prSessionClear.ts).
+    if (args.settle_verdict === "done") await scheduleClearOnSettle(ctx, args.conversation_id);
     // A session under a role that ended a turn asking something in prose tells
     // its role now that the verdict says so (org-staffing.md S28); stalls and
     // declared blocks were routed at settle time (notifications).
