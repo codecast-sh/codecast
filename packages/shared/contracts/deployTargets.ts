@@ -458,6 +458,22 @@ export function commitCiState(runs: readonly CommitCiRun[]): CommitCiState {
   return "passed";
 }
 
+/** How long a commit waits on our runner's verdict before GitHub's CI decides it in the runner's place. */
+export const RUNNER_FALLBACK_MS = 10 * 60_000;
+
+/**
+ * The rows that decide a commit for a target whose deciding CI is our runner. The runner's own while it has a verdict,
+ * or while the commit is under RUNNER_FALLBACK_MS old by its first GitHub run. Past that, a commit the runner has not
+ * judged (no row, still queued or running, or ended infra) takes GitHub's runs instead, so deploys never stall on a
+ * slow or broken pool while GitHub's CI still runs. With no GitHub run (Actions off), the runner's rows stand.
+ */
+export function runnerOrFallback<R>(runner: R[], github: R[], now: number, asRun: (r: R) => CommitCiRun): R[] {
+  const state = commitCiState(runner.map(asRun));
+  if (state === "passed" || state === "failed" || !github.length) return runner;
+  const pushedAt = Math.min(...github.map((r) => asRun(r).at));
+  return now - pushedAt >= RUNNER_FALLBACK_MS ? github : runner;
+}
+
 /**
  * A targets view row's `dev_push`: uncommitted work prod runs on top of the target's live deploy, the dev watcher's
  * push saved last after that deploy went live. Null when none has since.

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { internal } from "./_generated/api";
 import { autoDeployTargetsCore, publish } from "./deployTargets";
-import { ciOf, recordCommitCi } from "./deployTargetsCi";
+import { ciOf, deployCiRows, recordCommitCi } from "./deployTargetsCi";
 import { onDeployStatus, recordDeployMarker } from "./deploys";
 import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha, viewOf } from "./deployTargets.testkit";
 
@@ -34,6 +34,24 @@ describe("a target's deciding CI (ci_workflow)", () => {
     runner(t, 2, "success", { workspace: "team:other" });
     runner(t, 3, "failure");
     expect(await queueCi(ctx)).toEqual([["02", "none"], ["03", "failed"]]);
+  });
+
+  test("a commit the runner has not judged 10 minutes after its push is decided by GitHub's CI; a runner verdict always stands", async () => {
+    const { t, ctx } = await waiting("runner:union-ci");
+    github(t, 2, "success");
+    github(t, 3, "failure");
+    runner(t, 3, "success");
+    const rows = async (n: number, now: number) => (await deployCiRows(ctx, WS, REPO, sha(n), "runner:union-ci", now)).map((r: any) => [r.kind, r.conclusion]);
+    const pushed = Math.min(...t.commit_ci.filter((r) => r.kind === "workflow").map((r) => r.started_at));
+    // Within 10 minutes of the push the runner is waited on; past it, GitHub's green run decides 02.
+    expect(await rows(2, pushed + 9 * 60_000)).toEqual([]);
+    expect(await rows(2, pushed + 11 * 60_000)).toEqual([["workflow", "success"]]);
+    // 03 has the runner's verdict: it stands over GitHub's red run however late.
+    expect(await rows(3, pushed + 60 * 60_000)).toEqual([["runner", "success"]]);
+    // The queue reads the live clock: once GitHub's runs are 20 minutes old, 02 passes on GitHub's run.
+    expect(await queueCi(ctx)).toEqual([["02", "none"], ["03", "passed"]]);
+    for (const r of t.commit_ci) if (r.kind === "workflow") r.started_at -= 20 * 60_000;
+    expect(await queueCi(ctx)).toEqual([["02", "passed"], ["03", "passed"]]);
   });
 
   test("a target that names no CI reads GitHub's runs and never the runner's", async () => {

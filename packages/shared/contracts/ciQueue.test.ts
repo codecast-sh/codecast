@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { pullRequestQueue, pushedBranch, pushQueue } from "./ciQueue";
+import { pullRequestQueue, pushedBranch, pushQueue, queueHeads } from "./ciQueue";
 
 const s = (c: string) => c.repeat(40);
 
@@ -35,5 +35,17 @@ describe("what a pull request queues", () => {
     expect(pullRequestQueue({ ...pr, headRepository: "mallory/app" })).toMatchObject({ skip: expect.stringContaining("fork") });
     expect(pullRequestQueue({ ...pr, baseRef: "release" })).toMatchObject({ skip: expect.stringContaining("release") });
     expect(pullRequestQueue({ ...pr, action: "labeled" })).toMatchObject({ skip: expect.stringContaining("labeled") });
+  });
+});
+
+describe("which queued commits a host runs", () => {
+  const q = (sha: string, before?: string, extra: Record<string, string> = {}) => ({ sha, ...(before ? { before } : {}), event: "push", status: "queued", ...extra });
+  test("only the newest of consecutive queued main commits, as GitHub runs a push's head", () => {
+    expect(queueHeads([q("b", "a"), q("c", "b"), q("d", "c")]).map((l) => l.sha)).toEqual(["d"]);
+  });
+  test("a commit below a running or finished one stays; pull request heads always stay", () => {
+    expect(queueHeads([q("b", "a"), q("c", "b", { status: "running" })]).map((l) => l.sha)).toEqual(["b", "c"]);
+    expect(queueHeads([q("b", "a"), q("c", "b", { event: "pull_request" })]).map((l) => l.sha)).toEqual(["b", "c"]);
+    expect(queueHeads([q("b", "a"), q("x", "y")]).map((l) => l.sha)).toEqual(["b", "x"]);
   });
 });

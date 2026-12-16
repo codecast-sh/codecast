@@ -9,7 +9,7 @@ import { resolveTeamForRepository } from "./githubWebhooks";
 import { commitBySha } from "./deployTargetsState";
 import { recordDeployMarker } from "./deploys";
 import { cancelIfPaused, kickDispatch } from "./deployDispatch";
-import { ciConclusionRed, commitCiState, decidingCi, type CommitCiRun, type CommitCiState } from "@codecast/shared/contracts/deployTargets";
+import { ciConclusionRed, commitCiState, decidingCi, runnerOrFallback, type CommitCiRun, type CommitCiState } from "@codecast/shared/contracts/deployTargets";
 
 import { teamKey } from "./lib/repoTeam";
 export { teamKey };
@@ -136,10 +136,19 @@ export function checkSuiteCi(payload: any): CommitCiInput | null {
  * written only by its webhook and backfill, always in the repository's routed team, so they speak for the repository
  * wherever its targets are published.
  */
-export async function deployCiRows(ctx: any, workspace: string, repository: string, sha: string, ciWorkflow?: string | null): Promise<Doc<"commit_ci">[]> {
+export async function deployCiRows(ctx: any, workspace: string, repository: string, sha: string, ciWorkflow?: string | null, now = Date.now()): Promise<Doc<"commit_ci">[]> {
   const rows: Doc<"commit_ci">[] = await ctx.db.query("commit_ci").withIndex("by_repository_sha", (q: any) => q.eq("repository", repository).eq("sha", sha.toLowerCase())).take(50);
-  return rows.filter((r) => decidesOn(workspace, ciWorkflow, r));
+  const deciding = rows.filter((r) => decidesOn(workspace, ciWorkflow, r));
+  if (!isRunner(ciWorkflow)) return deciding;
+  // A runner that has not judged the commit RUNNER_FALLBACK_MS after its push hands the decision to GitHub's CI.
+  const github = rows.filter((r) => decidesOn(workspace, null, r));
+  return runnerOrFallback(deciding, github, now, (r) => ({ name: r.name, status: r.status, conclusion: r.conclusion ?? null, at: r.started_at }));
 }
+
+const isRunner = (ciWorkflow: string | null | undefined) => {
+  const deciding = decidingCi(ciWorkflow);
+  return !!deciding && "runner" in deciding;
+};
 
 type CiRowKey = Pick<Doc<"commit_ci">, "workspace" | "kind" | "name" | "run_kind" | "path">;
 

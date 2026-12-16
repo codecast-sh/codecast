@@ -31,8 +31,24 @@ describe("the Deploy station's gate on a runner-decided target", () => {
     expect(await mainCiAt("/", "fa58bd5", { runner: "codecast-ci" }, noGithubRuns, show([githubCi, runner("failure", { jobs })]))).toEqual({ state: "failed", red: ["test-web.4-4", "verify"] });
   });
 
+  test("a commit the runner has not judged 10 minutes after its push takes GitHub's verdict, as the server's rule does", () => {
+    const pushed = githubCi.started_at!;
+    const red: ShownRun = { ...githubCi, conclusion: "failure" };
+    // Within 10 minutes the runner is waited on: missing, queued or running.
+    expect(runnerVerdict([githubCi], "codecast-ci", pushed + 9 * 60_000)).toEqual({ state: "none", red: [] });
+    expect(runnerVerdict([githubCi, runner(null)], "codecast-ci", pushed + 9 * 60_000)).toEqual({ state: "running", red: [] });
+    // Past it, a missing, still running or infra runner verdict gives way to GitHub's, green or red.
+    for (const own of [[], [runner(null)], [runner("infra")]]) {
+      expect(runnerVerdict([githubCi, ...own], "codecast-ci", pushed + 11 * 60_000)).toEqual({ state: "passed", red: [] });
+      expect(runnerVerdict([red, ...own], "codecast-ci", pushed + 11 * 60_000)).toEqual({ state: "failed", red: ["CI"] });
+    }
+    // A runner verdict always stands, however late; with GitHub's CI off the runner is waited on forever.
+    expect(runnerVerdict([githubCi, runner("failure")], "codecast-ci", pushed + 60 * 60_000)).toEqual({ state: "failed", red: ["codecast-ci"] });
+    expect(runnerVerdict([runner(null)], "codecast-ci", pushed + 60 * 60_000)).toEqual({ state: "running", red: [] });
+  });
+
   test("reads only that runner's main runs, the newest speaking; an infra end or an unread answer is no verdict yet", async () => {
-    expect(runnerVerdict([githubCi], "codecast-ci")).toEqual({ state: "none", red: [] });
+    expect(runnerVerdict([githubCi], "codecast-ci", 900 + 60_000)).toEqual({ state: "none", red: [] });
     expect(runnerVerdict([runner("success", { run_kind: "landing" })], "codecast-ci")).toEqual({ state: "none", red: [] });
     expect(runnerVerdict([runner("success", { name: "union-ci" })], "codecast-ci")).toEqual({ state: "none", red: [] });
     expect(runnerVerdict([runner(null)], "codecast-ci")).toEqual({ state: "running", red: [] });

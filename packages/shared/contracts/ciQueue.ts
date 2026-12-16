@@ -38,6 +38,18 @@ export function pushQueue(o: { before: string | null; after: string; chain: stri
   return all.slice(-(o.cap ?? QUEUE_CAP));
 }
 
+/**
+ * The queued leases a host should run, as GitHub runs only a push's newest commit and cancels the runs a newer push
+ * supersedes: a queued main commit whose newer descendant is also queued (some queued push lease names it as its
+ * `before`) is left out, and is superseded when that descendant is claimed (ciLeases.claim). Pull request heads and
+ * landing candidates are always kept.
+ */
+export function queueHeads<L extends { sha: string; before?: string | null; event?: string | null; status: string }>(leases: readonly L[]): L[] {
+  const isMainQueued = (l: L) => (l.event ?? "push") === "push" && l.status === "queued";
+  const below = new Set(leases.filter(isMainQueued).map((l) => l.before).filter((b): b is string => !!b));
+  return leases.filter((l) => !(isMainQueued(l) && below.has(l.sha)));
+}
+
 /** The branch a push moved (`refs/heads/<branch>`), or null for a tag or anything else. */
 export function pushedBranch(ref: string): string | null {
   return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : null;

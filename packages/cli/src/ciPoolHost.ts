@@ -70,6 +70,26 @@ async function run(file: string, args: string[], timeoutMs: number): Promise<{ c
 }
 const git = (dir: string, args: string[], timeoutMs = 120_000) => run("git", ["-C", dir, ...args], timeoutMs);
 
+/** Fetches the pool's branch into the mirror, under the mirror's lock (cast ci run fetches the same way). */
+async function fetchBranch(mirror: string, branch: string) {
+  // flock is util-linux's; a Mac (the macOS lane) has none and fetches unlocked.
+  const fetchArgv = ["git", "-C", mirror, "fetch", "-q", "origin", `+refs/heads/${branch}:refs/heads/${branch}`];
+  const hasFlock = (await run("sh", ["-c", "command -v flock"], 10_000)).code === 0;
+  return hasFlock ? await run("flock", [`${mirror}.lock`, ...fetchArgv], 5 * 60_000) : await run(fetchArgv[0]!, fetchArgv.slice(1), 5 * 60_000);
+}
+
+/**
+ * Whether a commit is on the pool's branch. The mirror's copy can be older than lastHead says (a spot host's mirror
+ * lives on instance storage a stop wipes and the image reseeds), so a commit the mirror lacks is checked again after a
+ * fresh fetch; null when that fetch fails and the answer is unknown.
+ */
+async function onBranch(mirror: string, branch: string, sha: string): Promise<boolean | null> {
+  const isAncestor = async () => (await git(mirror, ["merge-base", "--is-ancestor", sha, `refs/heads/${branch}`])).code === 0;
+  if (await isAncestor()) return true;
+  if ((await fetchBranch(mirror, branch)).code !== 0) return null;
+  return isAncestor();
+}
+
 /** How to start this same cast from a daemon: the compiled binary, or bun with the CLI's entry when run from source. */
 export function castArgv(execPath = process.execPath, script = process.argv[1]): string[] {
   if (path.basename(execPath).startsWith("bun") && script) {
@@ -129,14 +149,11 @@ export async function tickCiPool(o: { marker: PoolMarker; post: Post; log: (line
   };
   if (Date.now() - (state.registeredAt ?? 0) > 60 * 60_000) await register();
 
-  // Watch main through the mirror's origin; fetch under the mirror's lock (cast ci run fetches the same way).
+  // Watch main through the mirror's origin.
   const remote = await git(mirror, ["ls-remote", "origin", `refs/heads/${branch}`], 30_000);
   const head = remote.code === 0 ? remote.out.split(/\s/)[0] : "";
   if (/^[0-9a-f]{40}$/.test(head ?? "") && head !== state.lastHead) {
-    // flock is util-linux's; a Mac (the macOS lane) has none and fetches unlocked.
-    const fetchArgv = ["git", "-C", mirror, "fetch", "-q", "origin", `+refs/heads/${branch}:refs/heads/${branch}`];
-    const hasFlock = (await run("sh", ["-c", "command -v flock"], 10_000)).code === 0;
-    const fetched = hasFlock ? await run("flock", [`${mirror}.lock`, ...fetchArgv], 5 * 60_000) : await run(fetchArgv[0]!, fetchArgv.slice(1), 5 * 60_000);
+    const fetched = await fetchBranch(mirror, branch);
     if (fetched.code === 0) {
       // The same rule GitHub's push webhook queues by (shared/contracts/ciQueue.ts); enqueue is idempotent, so this
       // tick and the webhook never double a sha. Main rewritten under us (lastHead not an ancestor) is a forced push.
@@ -174,8 +191,13 @@ export async function tickCiPool(o: { marker: PoolMarker; post: Post; log: (line
     if (lanesFree.length) state.refusal = refusal;
     if (refusal) return;
     sweepAvoid();
+    // The marker's slots are the host's sandboxes; cast ci run starts only ci.toml's runs_per_host of them at once and
+    // the rest wait on the host's CI slot. A lease claimed past that waits here while another host could run it, and
+    // the pool controller, seeing nothing queued, wakes none: so a host claims only what it can start now.
+    const slots = read && "config" in read ? Math.min(marker.slots, ciSlotCount(read.config)) : marker.slots;
     for (const lane of lanesFree) {
-      let free = marker.slots - state.runs.filter((r) => r.lane === lane).length;
+      let free = slots - state.runs.filter((r) => r.lane === lane).length;
+      if (free <= 0) continue;
       const pending = await post("/cli/ci/lease/pending", { repository: marker.repo, lane, limit: 20 });
       for (const lease of pending?.leases ?? []) {
         if (free <= 0) break;
@@ -187,14 +209,22 @@ export async function tickCiPool(o: { marker: PoolMarker; post: Post; log: (line
         const leaseKey = { repository: marker.repo, sha: lease.sha, lane, event: lease.event ?? "push", host: marker.host, run_id: id };
         // A push lease runs only a commit on the pool's branch: anything else in the queue did not come from main, and
         // this host would run it with the repository's secrets. It ends as refused, so it stops waking the pool.
-        if ((lease.event ?? "push") === "push" && (await git(mirror, ["merge-base", "--is-ancestor", lease.sha, `refs/heads/${branch}`])).code !== 0) {
+        const landed = (lease.event ?? "push") === "push" ? await onBranch(mirror, branch, String(lease.sha)) : true;
+        if (landed === null) {
+          // The mirror could not be brought up to date: give the sha back rather than refuse a commit main may hold.
+          await post("/cli/ci/lease/release", leaseKey);
+          log(`ci pool: gave back ${String(lease.sha).slice(0, 10)} (${lane}): fetching ${branch} failed, so whether it is on ${branch} is unknown`);
+          continue;
+        }
+        if (!landed) {
           await post("/cli/ci/lease/finish", { ...leaseKey, conclusion: "refused" });
           log(`ci pool: refused ${String(lease.sha).slice(0, 10)} (${lane}): not on ${branch}`);
           continue;
         }
         const argv = [...castArgv(), "ci", "run", lease.sha, "--lease", id, "--attempt", String(claim.lease?.attempts ?? 1), "--os", lane, "--repository", marker.repo,
           ...(lease.event === "pull_request" ? ["--event", "pull_request", ...(lease.landing ? ["--landing", lease.landing] : [])] : []),
-          ...(lease.before ? ["--before", lease.before] : []),
+          // The claim's `before`: a run that supersedes queued commits below it diffs from below them (ciLeases.claim).
+          ...((claim.lease?.before ?? lease.before) ? ["--before", claim.lease?.before ?? lease.before] : []),
           // The macOS lane has no sandbox yet (no slot users or namespaces on macOS): its runs go unsandboxed.
           ...(lane === "darwin" ? ["--unsandboxed"] : [])];
         const logFile = path.join(home(), "ci", "runs", `${lease.sha}-${lane}.dispatch.log`);
