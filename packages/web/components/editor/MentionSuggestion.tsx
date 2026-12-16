@@ -25,6 +25,7 @@ const TYPES = {
   skill: { icon: Slash, label: "Command", color: "text-sol-orange" },
   channel: { icon: Hash, label: "Channel", color: "text-sol-cyan" },
   date: { icon: Calendar, label: "Date", color: "text-sol-orange" },
+  message: { icon: MessageSquare, label: "Message", color: "text-sol-text-dim" },
 };
 
 const STATE_DOTS: Record<string, string> = {
@@ -119,7 +120,7 @@ function useLiveMention(item: SuggestionItem) {
     : current.type === "file" ? current.label
     : undefined;
   const time = current.viewedAt || current.updatedAt;
-  const timeLabel = current.viewedAt ? "Viewed" : current.type === "channel" ? "Active" : "Updated";
+  const timeLabel = current.viewedAt ? "Viewed" : current.type === "channel" ? "Active" : current.type === "message" ? "Sent" : "Updated";
   const Icon = current.isBot ? Bot : current.type === "channel" && current.channelKind === "private" ? Lock : config.icon;
   return { current, config, Icon, persona, identityRow, status, name, meta, token, summary, time, timeLabel };
 }

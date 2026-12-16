@@ -4,6 +4,7 @@ import { Extension } from "@tiptap/core";
 import { BubbleToolbar } from "./BubbleToolbar";
 import { createBaseExtensions, createMentionExtension, type MentionQueryFn } from "./editorExtensions";
 import "./editor.css";
+import { pastedReference } from "../../lib/pastedReference";
 
 export interface ComposeEditorHandle {
   getMarkdown: () => string;
@@ -91,19 +92,26 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
         attributes: {
           class: "doc-editor-content focus:outline-none",
         },
-        handlePaste: (_view, event) => {
+        handlePaste: (view, event) => {
           const items = event.clipboardData?.items;
-          if (!items || !onImagePasteRef.current) return false;
-          for (const item of Array.from(items)) {
-            if (item.type.startsWith("image/")) {
-              const file = item.getAsFile();
-              if (!file) continue;
-              event.preventDefault();
-              onImagePasteRef.current(file);
-              return true;
+          if (items && onImagePasteRef.current) {
+            for (const item of Array.from(items)) {
+              if (item.type.startsWith("image/")) {
+                const file = item.getAsFile();
+                if (!file) continue;
+                event.preventDefault();
+                onImagePasteRef.current(file);
+                return true;
+              }
             }
           }
-          return false;
+          // A pasted codecast link to a session or a message goes in as its
+          // short reference, as in the plain composer (lib/pastedReference).
+          const ref = pastedReference(event.clipboardData?.getData("text/plain") ?? "");
+          if (!ref) return false;
+          event.preventDefault();
+          view.dispatch(view.state.tr.insertText(ref));
+          return true;
         },
         handleDrop: (_view, event) => {
           const files = event.dataTransfer?.files;

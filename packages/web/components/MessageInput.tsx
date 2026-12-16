@@ -84,9 +84,6 @@ import { AttachedImage, AttachedImageNotes, AttachedImagePinCount } from "./Imag
 import { turnIsRunning } from "../hooks/useSessionComposerControls";
 import { useStopConfirm } from "../hooks/useStopConfirm";
 
-// A session's short id as the server names it (its short_id, else the first seven characters).
-const shortIdOfSession = (id: string): string | undefined => (useInboxStore.getState().conversations[id] as { short_id?: string } | undefined)?.short_id;
-
 const api = _typedApi as any;
 const ComposeEditor = lazyNamed(() => import("./editor/ComposeEditor"), "ComposeEditor");
 
@@ -1422,7 +1419,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     // reference (lib/pastedReference), the form an agent and `cast read` read.
     const ta = textareaRef.current;
     if (hasImage || !ta || e.target !== ta) return;
-    const ref = pastedReference(e.clipboardData.getData("text/plain"), shortIdOfSession);
+    const ref = pastedReference(e.clipboardData.getData("text/plain"));
     if (!ref) return;
     e.preventDefault();
     const start = ta.selectionStart ?? ta.value.length;

@@ -213,7 +213,7 @@ export function mergeMentionSuggestions(local: MentionItem[], remote: MentionIte
 // row to both.
 const GROUP_TITLES: Record<string, string> = {
   person: "People", role: "Roles", session: "Sessions", task: "Tasks", doc: "Docs",
-  plan: "Plans", label: "Labels", file: "Files", skill: "Commands", channel: "Channels", date: "Dates",
+  plan: "Plans", label: "Labels", file: "Files", skill: "Commands", channel: "Channels", date: "Dates", message: "Messages",
 };
 
 export type MentionGroup<T> = { key: string; title: string; items: T[] };

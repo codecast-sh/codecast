@@ -45,7 +45,7 @@ import { useMessageBookmark } from "../../../hooks/useMessageBookmark";
 import { useCommentTools } from "../../../hooks/useCommentTools";
 import { BranchSelector } from "../../BranchSelector";
 import type { MainLine } from "../../../lib/cleanThread";
-import { Check, FileText, ListChecks, Map as MapIcon, Maximize2, ChevronDown, ChevronRight, ChevronUp, Split, Copy as CopyIcon, Link2, Bookmark as BookmarkIcon, Forward, MessageCircle, SquareDashedMousePointer, X, History } from "lucide-react";
+import { Check, FileText, ListChecks, Map as MapIcon, Maximize2, ChevronDown, ChevronRight, ChevronUp, Split, Copy as CopyIcon, Link2, Bookmark as BookmarkIcon, Forward, MessageCircle, SquareDashedMousePointer, X, History, AtSign } from "lucide-react";
 import { sendableText } from "../../../lib/sendableText";
 import { useTeamFeature } from "../../../lib/teamFeatures";
 import { ContextMenu, useContextMenu, CtxItem, CtxSeparator } from "../../ui/context-menu";
@@ -73,7 +73,7 @@ import { AgentSpeaker } from "../../identity/AgentSpeaker";
 import { ScheduleWakeupBlock, TeammateMessageCard } from "./systemBlocks";
 import { BrowserWatchButton, SimulatorWatchButton, SendMessageBlock, SkillBlock, TaskCreateUpdateBlock, TaskListBlock, TaskToolBlock, TeamCreateBlock, TodoWriteBlock, StructuredResultBlock, ToolBlock, WorkflowToolBlock } from "./toolBlocks";
 import { isAlwaysVisibleToolCall, isFailedSendToolCall, isSayToolCall, parseApiErrorContent, parseCastCommand, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags } from "../classify";
-import { copyMessageLink, formatFullTimestamp, formatMessagePartsForCopy, forwardMessageToChat, safeString, useRelativeTime } from "../../../lib/conversationFormat";
+import { copyMessageLink, formatFullTimestamp, formatMessagePartsForCopy, forwardMessageToChat, referenceMessageInSession, safeString, useRelativeTime } from "../../../lib/conversationFormat";
 import { MessageMarkdown, ReactMarkdown } from "../markdown";
 import { linkifyMentions } from "../../../lib/conversationMarkdown";
 import { renderAssistantBody } from "../../../lib/renderAssistantBody";
@@ -490,6 +490,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
   const handleCopyLink = () => copyMessageLink(conversationId, messageId);
   const chatOn = useTeamFeature("chat");
   const handleForwardToChat = () => forwardMessageToChat(conversationId, messageId);
+  const handleReferenceInSession = () => referenceMessageInSession(conversationId, messageId);
 
   const handleToggleExpand = () => {
     setIsExpanded(!isExpanded);
@@ -519,6 +520,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
           <>
             <CtxItem icon={CopyIcon} onSelect={handleCopy}>Copy message</CtxItem>
             <CtxItem icon={Link2} onSelect={handleCopyLink}>Copy link to message</CtxItem>
+            <CtxItem icon={AtSign} onSelect={handleReferenceInSession}>Reference in a session…</CtxItem>
             {chatOn && <CtxItem icon={Forward} onSelect={handleForwardToChat}>Send to chat…</CtxItem>}
             <CtxItem icon={BookmarkIcon} onSelect={handleToggleBookmark}>
               {isBookmarked ? "Remove bookmark" : "Bookmark message"}
@@ -564,6 +566,14 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
           </svg>
+        </button>
+        <button
+          onClick={handleReferenceInSession}
+          className={TOOLBAR_BTN}
+          title="Reference in a session"
+          aria-label="Reference in a session"
+        >
+          <AtSign className="w-4 h-4" />
         </button>
         {chatOn && (
           <button
@@ -1343,6 +1353,7 @@ function AssistantBlockImpl({
 
   const handleCopyLink = () => copyMessageLink(conversationId, messageId);
   const handleForwardToChat = () => forwardMessageToChat(conversationId, messageId);
+  const handleReferenceInSession = () => referenceMessageInSession(conversationId, messageId);
 
   // Show Claude header for first message in sequence (regardless of content type)
   const shouldShowHeader = showHeader;
@@ -1373,6 +1384,7 @@ function AssistantBlockImpl({
           <>
             <CtxItem icon={CopyIcon} onSelect={handleCopy}>Copy message</CtxItem>
             <CtxItem icon={Link2} onSelect={handleCopyLink}>Copy link to message</CtxItem>
+            <CtxItem icon={AtSign} onSelect={handleReferenceInSession}>Reference in a session…</CtxItem>
             {chatOn && <CtxItem icon={Forward} onSelect={handleForwardToChat}>Send to chat…</CtxItem>}
             <CtxItem icon={BookmarkIcon} onSelect={handleToggleBookmark}>
               {isBookmarked ? "Remove bookmark" : "Bookmark message"}
@@ -1436,6 +1448,14 @@ function AssistantBlockImpl({
               <MessageCircle className="w-4 h-4" />
             </button>
           )}
+          <button
+            onClick={handleReferenceInSession}
+            className={TOOLBAR_BTN}
+            title="Reference in a session"
+            aria-label="Reference in a session"
+          >
+            <AtSign className="w-4 h-4" />
+          </button>
           {chatOn && (
             <button
               onClick={handleForwardToChat}
