@@ -6,6 +6,14 @@ export const PAUSE_AUTHORITY_ID = "production-pause";
 export const PAUSE_AUTHORITY_KIND = "write";
 export const PAUSE_AUTHORITY_LABEL = "Pause, lift and roll back production; separate from any deploy grant";
 
+/** A role's pause grant, when it holds one that has not expired. */
+export function holdsPauseAuthority(
+  role: { status?: string; authority?: ReadonlyArray<{ id: string; kind: string; expires_at?: number }> } | null | undefined,
+  now: number,
+): boolean {
+  return !!role && role.status === "active" && (role.authority ?? []).some((a) => a.id === PAUSE_AUTHORITY_ID && a.kind === PAUSE_AUTHORITY_KIND && (a.expires_at === undefined || a.expires_at > now));
+}
+
 /** Who holds the pause: team admins and members an admin granted it, and a role holding PAUSE_AUTHORITY_ID. */
 export const PAUSE_HOLDERS = "founders, engineers and the Release Captain";
 

@@ -27,6 +27,7 @@ import { isCam } from "./changeApprovalRows";
 import { withdrawCore } from "../sessionDecisions";
 import { emitNotification } from "../notificationRouter";
 import { escalateIfWaitedOn } from "./cardWaiters";
+import { holdsPauseAuthority } from "@codecast/shared/contracts/deployPause";
 
 export type CardReason = "judged" | "mechanism" | "review" | "unreadable" | "held";
 /** `also`: others asked the same card beside the holder (a workspace's admins, when no one person owns the area). */
@@ -142,7 +143,22 @@ async function reviewWords(ctx: { db: any }, run: any | null): Promise<string | 
 const OWN_SESSION_SCAN = 50;
 
 /**
- * Where the card is asked from: the run's own log, else the pull request's session, else the team's agent's session;
+ * The team's standing session that answers for its merges: the seat of the role holding the release authority (the
+ * Release Captain), else the workspace's own anchor (no role). Never another role's seat, which does not review changes.
+ */
+async function mergeAnchorOf(ctx: { db: any }, teamId: Id<"teams">): Promise<any | null> {
+  const anchors: any[] = (await ctx.db.query("anchors").withIndex("by_team", (q: any) => q.eq("team_id", teamId)).collect())
+    .filter((a: any) => a.status === "active" && a.conversation_id);
+  const now = Date.now();
+  for (const a of anchors) {
+    if (a.org_role_id && holdsPauseAuthority(await ctx.db.get(a.org_role_id), now)) return a;
+  }
+  return anchors.find((a) => !a.org_role_id) ?? null;
+}
+
+/**
+ * Where the card is asked from: the run's own log, else the pull request's session, else the session answering for the
+ * team's merges;
  * else its person's own agent, else their newest session. A card the author must not answer (`own`: a pull request no
  * run is behind, or its hold) is asked only from its person's own, never a session the author can read.
  */
@@ -166,7 +182,7 @@ async function askingConversation(ctx: { db: any }, run: any | null, pr: any | n
     if (c) return c;
   }
   for (const anchor of [
-    teamId ? await ctx.db.query("anchors").withIndex("by_team", (q: any) => q.eq("team_id", teamId)).first() : null,
+    teamId ? await mergeAnchorOf(ctx, teamId) : null,
     await ctx.db.query("anchors").withIndex("by_scope_user", (q: any) => q.eq("scope_user_id", holder)).first(),
   ]) {
     const c = anchor?.conversation_id ? await ctx.db.get(anchor.conversation_id) : null;
