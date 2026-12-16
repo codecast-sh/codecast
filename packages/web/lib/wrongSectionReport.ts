@@ -1,16 +1,16 @@
 // Reporting a sidebar row that sits in the wrong section (ct-112381). The
 // person picks the section it belongs in; the app writes the rest of the
 // report from what it already holds: the row's short id and title, the
-// section the sidebar put it in, and the facts that placed it there, read
-// through the same placement the rail draws with (railRowPlacement →
-// placeProjectableRow). The report goes to one session the person chose once
+// section the sidebar drew it in, and the facts that placed it there, read
+// through sidebarPlacementOf, the reader the status chip uses, so the report
+// names the section the person is looking at. The report goes to one session the person chose once
 // (clientState.ui.wrong_section_destination) as an ordinary message, so the
 // person never leaves the page they were on.
 
 import { toast } from "sonner";
 import { tActive } from "@codecast/shared/i18n";
 import type { InboxBucket } from "@codecast/shared/contracts";
-import { railRowPlacement, useInboxStore, type InboxSession } from "../store/inboxStore";
+import { sidebarPlacementOf, useInboxStore, type InboxSectionKey, type InboxSession, type RailPlacement } from "../store/inboxStore";
 import { sendToSession } from "./sendToSession";
 
 /** The section names the sidebar draws, by placement bucket. */
@@ -33,9 +33,19 @@ export function sectionName(bucket: InboxBucket): string {
   return SECTION_NAME[bucket] ?? bucket;
 }
 
-/** The bucket the rail places this row in right now. */
-export function placedBucketOf(session: InboxSession, now = Date.now()): InboxBucket {
-  return railRowPlacement(session, now).bucket;
+const BUCKET_OF_SECTION: Record<InboxSectionKey, InboxBucket> = {
+  questions: "questions", pinned: "pinned", newSessions: "new", needsInput: "needs_input",
+  working: "working", dormant: "dormant", done: "done",
+};
+
+type ReadState = Parameters<typeof sidebarPlacementOf>[0];
+
+/** Where the sidebar shows this row now: the section it drew the row in, or
+ *  the row's own placement when no drawn section holds it; with the work
+ *  state of that same placement. */
+export function sitsIn(session: InboxSession, now = Date.now(), state: ReadState = useInboxStore.getState()): RailPlacement {
+  const { section, placement } = sidebarPlacementOf(state, session, now);
+  return { bucket: section ? BUCKET_OF_SECTION[section] : placement.bucket, state: placement.state };
 }
 
 function age(ms: number): string {
@@ -47,8 +57,10 @@ function age(ms: number): string {
 
 /** The report's text. Everything but the picked section and the note comes
  *  from the row and its placement. */
-export function buildWrongSectionReport(session: InboxSession, belongs: InboxBucket, note: string | undefined, now = Date.now()): string {
-  const placed = railRowPlacement(session, now);
+export function buildWrongSectionReport(
+  session: InboxSession, belongs: InboxBucket, note: string | undefined, now = Date.now(), state: ReadState = useInboxStore.getState(),
+): string {
+  const placed = sitsIn(session, now, state);
   const pin = session.thread_state_status
     ? `${session.thread_state_status}${session.thread_state_at ? `, ${age(now - session.thread_state_at)} old` : ""}${session.thread_state ? `: "${session.thread_state.split("\n")[0]}"` : ""}`
     : "none";

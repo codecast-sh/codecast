@@ -31,10 +31,10 @@ mock.module("convex/react", () => ({
 
 const React = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { useInboxStore } = await import("../../../store/inboxStore");
+const { useInboxStore, placeInboxRows, railRowPlacement } = await import("../../../store/inboxStore");
 const { SessionMenuItems } = await import("../ObjectContextMenus");
 const { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } = await import("../../ui/dropdown-menu");
-const { buildWrongSectionReport, placedBucketOf, sectionName } = await import("../../../lib/wrongSectionReport");
+const { buildWrongSectionReport, sitsIn, sectionName } = await import("../../../lib/wrongSectionReport");
 type InboxSession = import("../../../store/inboxStore").InboxSession;
 const { addOptimisticMessage, sendMessage, openPalette } = useInboxStore.getState();
 
@@ -93,7 +93,7 @@ describe("the report the app writes", () => {
 
   test("names the row, where the sidebar placed it, the pick, and the facts that placed it", () => {
     const s = misfiled();
-    const placed = placedBucketOf(s, NOW);
+    const placed = sitsIn(s, NOW).bucket;
     expect(placed).toBe("needs_input");
     const report = buildWrongSectionReport(s, "done", "pin says done", NOW);
     expect(report).toContain(`${"m".slice(0, 7)} "Flows page shows a change"`);
@@ -104,6 +104,43 @@ describe("the report the app writes", () => {
     expect(report).toMatch(/work state: \w+/);
     expect(report).toContain("settle verdict: needs_input");
     expect(report).toContain("Note: pin says done");
+  });
+});
+
+describe("where the report says the row sits", () => {
+  // An open ask files a row under Questions, past the Sleeping bucket its own
+  // placement gives it: the report and the menu name the section drawn.
+  // A real-shaped id: a short one reads as a create still in flight, which places as Working.
+  const asker = () => row("q".repeat(32), {
+    agent_type: "claude_code", status: "active", message_count: 8, has_pending: false, agent_status: "dormant",
+    thread_state: "Waiting on a reply", thread_state_status: "dormant", thread_state_at: NOW - 60_000, thread_state_msg_count: 8,
+  });
+  const withAsk = (s: InboxSession) => {
+    useInboxStore.setState({
+      sessions: { [s._id]: s }, killedShelf: { ids: [] }, sessionsWithQueuedMessages: new Set(), pendingMessages: {},
+      clientState: { ui: { inbox_scope: "mine", inbox_show_old: true } }, currentSessionId: null, sessionsProjection: {}, teamInboxIds: new Set([s._id]), pending: {},
+      sessionDecisions: { d1: { _id: "d1", conversation_id: s._id, session_id: s.session_id, question: "Which flow?", options: [{ label: "Ship" }, { label: "Wait" }], blocking: true, status: "pending", created_at: NOW - 30_000 } },
+      questionResolutions: {}, pendingSessionCreates: {}, blockedReviveRequestedAt: {},
+    } as any);
+    const placed = placeInboxRows(useInboxStore.getState(), { now: NOW });
+    expect(placed.questions.map((r) => r._id)).toEqual([s._id]);
+  };
+
+  test("names the section the sidebar drew, not the row's own bucket", () => {
+    const s = asker();
+    withAsk(s);
+    expect(railRowPlacement(s, NOW).bucket).toBe("dormant");
+    expect(sitsIn(s, NOW).bucket).toBe("questions");
+    expect(buildWrongSectionReport(s, "done", undefined, NOW)).toContain("Sits in: Questions (bucket questions)");
+  });
+
+  test("a row in a section that is not a choice shows where it sits", async () => {
+    const s = asker();
+    withAsk(s);
+    await openMenu(s);
+    await press(itemNamed("Wrong section")!);
+    await tick();
+    expect(w.document.body.textContent).toContain("Now in Questions");
   });
 });
 

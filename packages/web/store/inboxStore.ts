@@ -4109,28 +4109,38 @@ const STATUS_OF_SECTION: Partial<Record<InboxSectionKey, ThreadStateStatus>> = {
   questions: "blocked", needsInput: "blocked", done: "done", dormant: "dormant", working: "working",
 };
 
-/** The status the sidebar shows a row under: the status section it last drew
- *  the row in. A row in no status section (Pinned, New, one the sidebar does
- *  not hold) reads its own placement, and so does every row once the last
- *  placement is past the minute before `now`: a mounted sidebar places at
- *  least every minute, so an older one is a rail nobody draws (the phone
- *  layout's closed drawer). A Dormant row the rail split into Working (its
- *  own work runs, dormantSplitNav) is drawn there, so it reads working. A
- *  pin's chip shows its declared status only where it agrees with this. */
-export function sidebarStatusOf(
-  state: Pick<PlaceInboxState, "clientState" | "livenessHeldAt"> & { currentSessionId?: string | null; dormantSplitNav?: DormantSplitNav | null },
+type SidebarReadState = Pick<PlaceInboxState, "clientState" | "livenessHeldAt"> & { currentSessionId?: string | null; dormantSplitNav?: DormantSplitNav | null };
+
+/** Where the sidebar shows a row: the section it last drew the row in, and the
+ *  row's placement from that same pass. The section is null for a row the
+ *  sidebar does not hold, and for every row once the last placement is past
+ *  the minute before `now`: a mounted sidebar places at least every minute, so
+ *  an older one is a rail nobody draws (the phone layout's closed drawer); the
+ *  placement is then the row's own. A Dormant row the rail split into Working
+ *  (its own work runs, dormantSplitNav) is drawn there, so it reads working. */
+export function sidebarPlacementOf(
+  state: SidebarReadState,
   s: InboxSession,
   now: number,
-): ThreadStateStatus | null {
+): { section: InboxSectionKey | null; placement: RailPlacement } {
   // While liveness facts are held (waking from sleep, offline), the sidebar
   // places at the held instant (placeInboxRows), so this reads time there too.
   now = Math.min(now, state.livenessHeldAt ?? Infinity);
   const last = lastPlacedInbox(state, { focusedId: state.currentSessionId ?? null });
   const placed = last && last.epoch >= inboxEpoch(now) - 60_000 ? last : null;
-  const section = placed ? drawnSectionOf(placed, s._id) : null;
-  if (section === "dormant" && state.dormantSplitNav?.working.has(s._id)) return "working";
+  let section = placed ? drawnSectionOf(placed, s._id) : null;
+  if (section === "dormant" && state.dormantSplitNav?.working.has(s._id)) section = "working";
+  return { section, placement: (placed && placedRailPlacement(placed, s._id)) ?? railRowPlacement(s, now) };
+}
+
+/** The status the sidebar shows a row under: the status section it drew the
+ *  row in (sidebarPlacementOf). A row in no status section (Pinned, New, none)
+ *  reads its placement. A pin's chip shows its declared status only where it
+ *  agrees with this. */
+export function sidebarStatusOf(state: SidebarReadState, s: InboxSession, now: number): ThreadStateStatus | null {
+  const { section, placement } = sidebarPlacementOf(state, s, now);
   if (section && section in STATUS_OF_SECTION) return STATUS_OF_SECTION[section]!;
-  return declaredOfPlacement((placed && placedRailPlacement(placed, s._id)) ?? railRowPlacement(s, now));
+  return declaredOfPlacement(placement);
 }
 
 // Structural signature for the pending `cast decide` rows the questions

@@ -6,7 +6,7 @@ import type { InboxBucket } from "@codecast/shared/contracts";
 import { CtxItem, CtxLabel, CtxSeparator, CtxSub, CtxSubContent, CtxSubTrigger } from "../ui/context-menu";
 import { useT } from "../../hooks/useI18n";
 import { useInboxStore, type InboxSession } from "../../store/inboxStore";
-import { WRONG_SECTION_CHOICES, placedBucketOf, reportWrongSection, wrongSectionDestination } from "../../lib/wrongSectionReport";
+import { WRONG_SECTION_CHOICES, reportWrongSection, sectionName, sitsIn, wrongSectionDestination } from "../../lib/wrongSectionReport";
 
 function SectionRows({ current, onPick }: { current: InboxBucket; onPick: (bucket: InboxBucket) => void }) {
   return (
@@ -32,12 +32,15 @@ function SectionRows({ current, onPick }: { current: InboxBucket; onPick: (bucke
 export function WrongSectionItem({ session }: { session: InboxSession }) {
   const t = useT();
   // One-shot snapshots: the menu reads where the row sits as it opened.
-  const current = React.useMemo(() => placedBucketOf(session), [session]);
+  const current = React.useMemo(() => sitsIn(session).bucket, [session]);
+  // Questions, Pinned and New are not choices, so no row can carry the mark: name it instead.
+  const offChoices = !WRONG_SECTION_CHOICES.some((c) => c.bucket === current);
   const remembered = React.useMemo(() => wrongSectionDestination(), []);
   return (
     <CtxSub>
       <CtxSubTrigger icon={Flag}>{t("Wrong section…")}</CtxSubTrigger>
       <CtxSubContent className="min-w-[200px]">
+        {offChoices && <CtxLabel>{t("Now in {section}", { section: sectionName(current) })}</CtxLabel>}
         <CtxLabel>{t("Belongs in")}</CtxLabel>
         <SectionRows current={current} onPick={(b) => reportWrongSection(session, b)} />
         {remembered && (
