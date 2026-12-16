@@ -27,7 +27,7 @@ import { requireUserOrToken } from "./lib/auth";
 import { requireTeamMembership } from "./lib/access";
 import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/accessKeys";
 import { normalizeRepository } from "./lib/gitRefs";
-import { deployTeamFor, deployWorkspaceFor, findDeployTeam } from "./changesDeploy";
+import { deployWorkspaceFor, findDeployTeam } from "./changesDeploy";
 import { resolveTeamForRepository } from "./githubWebhooks";
 import { LIVE_READER_SOURCE, recordDeployMarker } from "./deploys";
 import { lineDeployTargets } from "./deployCarries";
@@ -89,14 +89,8 @@ export function placeTarget(declared: string | undefined, row: { machine?: strin
   return on(row?.device_id) ? { machine: pin, device_id: row!.device_id, root: row!.root } : { machine: pin };
 }
 
-/** The team a CLI call means: the one it names (a member), else the repository's (deployTeamFor). */
-export async function teamFor(ctx: any, userId: Id<"users">, repository: string, teamId?: Id<"teams">): Promise<Id<"teams">> {
-  if (teamId) {
-    await requireTeamMembership(ctx, userId, teamId);
-    return teamId;
-  }
-  return await deployTeamFor(ctx, userId, repository);
-}
+import { teamFor } from "./lib/repoTeam";
+export { teamFor };
 
 // ── publish ──────────────────────────────────────────────────────────────────
 

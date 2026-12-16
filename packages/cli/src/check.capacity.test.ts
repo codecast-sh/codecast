@@ -665,6 +665,16 @@ describe("eviction without thrash (ct-100924)", () => {
     expect(makeRoom(16, () => {}, now, new Set(), true, now - HEAD_PATIENCE_MS)?.map((w) => w.project)).toEqual(["w01"]);
   });
 
+  test("a patient head stops its own run's idle programs even when its retries asked them after it joined the line", () => {
+    const now = Date.now();
+    // The run kept its place from an hour of retries; each retry re-asked its other programs a minute ago.
+    for (const name of ["cli", "convex", "evals"]) seed(name, { askedAt: now - MIN });
+    const protect = new Set(["cli", "convex", "evals"].map((name) => watchDir("/tree", name)));
+    expect(makeRoom(3, () => {}, now, protect, true, now - 50 * MIN)?.map((w) => w.project)).toHaveLength(1);
+    // Another session's recent program is still never stopped for it.
+    expect(makeRoom(3, () => {}, now, new Set(), true, now - 50 * MIN)).toBeNull();
+  });
+
   test("16 recently asked watchers and a queued head: the head starts once it has waited, no livelock", async () => {
     for (let i = 0; i < 16; i++) seed(`w${String(i).padStart(2, "0")}`, { askedAt: Date.now() - 5 * MIN });
     // The head has been in line (across asks that gave up and asked again) for longer than its patience.
