@@ -10,8 +10,9 @@ import { EXIT_BUSY, EXIT_INFRA, EXIT_WAIT_ELAPSED } from "./infraExit.js";
 
 describe("why a watcher stopped, from the line it logged last", () => {
   test("the real memory and heap lines, a tsc that never started, anything else", () => {
-    expect(deathKind(memoryDeath({ what: "the web typecheck (tsc)", killed: true, oomBefore: undefined, oomAfter: undefined }) ?? null)).toBe("oom");
-    expect(deathKind(memoryDeath({ what: "the web typecheck (tsc)", killed: true, oomBefore: 1, oomAfter: 2 }) ?? null)).toBe("oom");
+    // Killed by memory is the machine's, not a death to retry: no-room, exit 2.
+    expect(deathKind(memoryDeath({ what: "the web typecheck (tsc)", killed: true, oomBefore: undefined, oomAfter: undefined }) ?? null)).toBe("no-room");
+    expect(deathKind(memoryDeath({ what: "the web typecheck (tsc)", killed: true, oomBefore: 1, oomAfter: 2 }) ?? null)).toBe("no-room");
     expect(deathKind(heapDeath({ project: "web", signal: "SIGABRT", fatal: "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory", nodeOptions: "--max-old-space-size=8192" }) ?? null)).toBe("heap");
     expect(deathKind("tsc did not start: this tree has no TypeScript installed (its dependencies are missing) and none is on PATH. Install them")).toBe("no-tsc");
     expect(deathKind("tsc exited (code 1)")).toBe("died");
@@ -87,7 +88,8 @@ describe("a run's exit code and hint", () => {
   });
 
   test("the most severe failure picks the code and the hint", () => {
-    expect(summarize([fail("a", "wait-elapsed"), fail("b", "oom")])).toEqual({ exit: EXIT_INFRA, hint: expect.stringContaining("free memory, then run `cast check b` again") });
+    expect(summarize([fail("a", "wait-elapsed"), fail("b", "died")])).toEqual({ exit: EXIT_INFRA, hint: expect.stringContaining("run `cast check b` again to start a new watcher") });
+    expect(summarize([fail("a", "died"), fail("b", "no-room")])).toEqual({ exit: 2, hint: expect.stringContaining("this machine could not check b, so the change has no verdict here: free memory") });
     expect(summarize([fail("a", "busy"), fail("b", "wait-elapsed")])).toEqual({ exit: EXIT_WAIT_ELAPSED, hint: expect.stringContaining("`cast check b` again: the pass keeps running") });
     expect(summarize([fail("a", "busy"), fail("b", "busy")])).toEqual({ exit: EXIT_BUSY, hint: expect.stringContaining("`cast check a b` again; `cast queue` shows which watchers hold the room") });
     expect(summarize([fail("web", "heap", { command: "NODE_OPTIONS=--max-old-space-size=16384 cast check --fresh web" })]).hint).toBe("raise tsc's heap and restart the watcher: `NODE_OPTIONS=--max-old-space-size=16384 cast check --fresh web`");

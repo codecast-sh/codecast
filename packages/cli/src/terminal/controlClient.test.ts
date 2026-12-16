@@ -104,8 +104,7 @@ describe("seed state", () => {
     // A Claude Code fullscreen pane: alt screen, any-motion SGR mouse, cursor shown at (2,8).
     const seed = buildSeed(["a", "b", "", ""], 4, parseSeedState(fields({ cursor_x: 2, cursor_y: 1, cursor_flag: 1, alternate_on: 1, mouse_any_flag: 1, mouse_sgr_flag: 1 })));
     expect(seed.startsWith("\x1b[?1049h")).toBe(true);
-    expect(seed).toContain("a\r\nb\r\n\r\n\x1b[0m"); // 2 rows + 2 pad rows = 4
-    expect(seed).toContain("\x1b[0m\r\x1b[2A\x1b[2C"); // walk from the last row to (2,1)
+    expect(seed).toContain("a\r\nb\r\n\r\n\x1b[0m\r\x1b[2A\x1b[2C"); // all 4 rows, then the walk from the last row to (2,1)
     expect(seed).toContain("\x1b[?1003h\x1b[?1006h");
     expect(seed.endsWith("\x1b[?25h")).toBe(true);
     // A plain shell pane: normal screen, no mouse, cursor hidden by a spinner.
@@ -114,6 +113,14 @@ describe("seed state", () => {
     expect(plain).not.toContain("1049");
     expect(plain).not.toContain("?100");
     expect(plain.endsWith("\x1b[?25l")).toBe(true);
+  });
+
+  it("keeps the blank rows at the bottom of a screen with history above it", () => {
+    // An agent's question menu ends a row above the pane's bottom. Trimmed,
+    // the 3-row screen was drawn a row low under the history line, and every
+    // relative redraw the agent sent after it landed on the wrong row.
+    const seed = buildSeed(["history", "rule", "menu", ""], 3, parseSeedState(fields({ cursor_x: 2, cursor_y: 1, cursor_flag: 1 })));
+    expect(seed).toStartWith("history\r\nrule\r\nmenu\r\n\x1b[0m\r\x1b[1A\x1b[2C"); // the whole screen, then the walk from its bottom row
   });
 });
 

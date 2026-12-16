@@ -2,9 +2,10 @@
 //
 // The server decides a target's deploys on the CI its deploy.toml `ci_workflow` names (deployTargetsCi.ts ciOf). The
 // station reads the same CI, so the two agree on red and green. A target that names a runner (`runner:codecast-ci`) is
-// read from codecast's own records (`cast ci show --json`), never GitHub: a commit GitHub never runs CI on, such as a
-// release's version bump pushed with a token that starts no workflow, still has the runner's verdict (ct-111332).
-import { ciConclusionRed, commitCiState, decidingCi, type CommitCiRun } from "@codecast/shared/contracts/deployTargets";
+// read from codecast's own records (`cast ci show --json`): a commit GitHub never runs CI on, such as a release's
+// version bump pushed with a token that starts no workflow, still has the runner's verdict (ct-111332). GitHub's runs in
+// that record decide only a commit the runner has not judged 10 minutes after its push (runnerOrFallback).
+import { ciConclusionRed, commitCiState, decidingCi, runnerOrFallback, runnerRowOnMain, RUNNER_MIRROR_WORKFLOW, type CommitCiRun } from "@codecast/shared/contracts/deployTargets";
 
 /**
  * The CI verdict a target's send waits on: a runner by name, the workflow its `ci` step or `ci_workflow` names, or
@@ -32,6 +33,10 @@ export type ShownRun = {
   kind?: string | null;
   name?: string | null;
   run_kind?: string | null;
+  /** A workflow run's file (`.github/workflows/ci.yml`). */
+  path?: string | null;
+  /** A landing run main took as its own verdict (ciLeases.ts adoptLanding). */
+  main_verdict_at?: number | null;
   status?: string | null;
   conclusion?: string | null;
   started_at?: number | null;
@@ -39,14 +44,18 @@ export type ShownRun = {
 };
 
 /**
- * The runner's main runs on a commit as the server reads them (deployCiRows): the runner's rows only, never a landing
- * candidate's run; the newest run speaks, and one that ended infra or cancelled says nothing. The red jobs are the
- * counted failed jobs of the newest run.
+ * The runner's main runs on a commit as the server reads them (deployCiRows): the runner's rows only, and of its landing
+ * runs only a passed one main took as its own (shared runnerRowOnMain); the newest run speaks, and one that ended
+ * infra or cancelled says nothing. The red jobs are the counted failed jobs of the newest run.
  */
-export function runnerVerdict(runs: readonly ShownRun[], runner: string): GateVerdict {
-  const own = runs.filter((r) => r.kind === "runner" && r.name === runner && r.run_kind !== "landing");
-  const rows: CommitCiRun[] = own.map((r) => ({ name: runner, status: r.status ?? "", conclusion: r.conclusion ?? null, at: r.started_at ?? 0 }));
-  const state = commitCiState(rows);
+export function runnerVerdict(runs: readonly ShownRun[], runner: string, now = Date.now()): GateVerdict {
+  const own = runs.filter((r) => r.kind === "runner" && r.name === runner && runnerRowOnMain(r));
+  const asRun = (r: ShownRun): CommitCiRun => ({ name: r.kind === "runner" ? runner : r.name ?? "", status: r.status ?? "", conclusion: r.conclusion ?? null, at: r.started_at ?? 0 });
+  // The server's rule (runnerOrFallback): a commit the runner has not judged 10 minutes after its push is GitHub's.
+  const github = runs.filter((r) => r.kind === "workflow" && (r.path ?? "").split("/").pop() === RUNNER_MIRROR_WORKFLOW);
+  const deciding = runnerOrFallback(own, github, now, asRun);
+  const state = commitCiState(deciding.map(asRun));
+  if (deciding !== own) return { state, red: state === "failed" ? deciding.filter((r) => r.status === "completed" && ciConclusionRed(r.conclusion)).map((r) => r.name ?? "GitHub CI") : [] };
   if (state !== "failed") return { state, red: [] };
   const newest = own.reduce((a, b) => ((b.started_at ?? 0) >= (a.started_at ?? 0) ? b : a));
   const red = (newest.jobs ?? []).filter((j) => j.counts !== false && ciConclusionRed(j.conclusion)).map((j) => j.name);

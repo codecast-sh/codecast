@@ -5,7 +5,9 @@ import { Bot, ChevronRight, X } from "lucide-react";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { sendBotToMeeting } from "../../lib/meetingBots";
 import { useInboxStore } from "../../store/inboxStore";
-import { useMeetingBots } from "../../hooks/useMeetingBots";
+import { useMeetingBots, useMeetingBotsSentToday } from "../../hooks/useMeetingBots";
+import { SwitchReview } from "../consequential/ConsequentialSwitch";
+import { meetingBotLedger } from "../consequential/meetingBotLedger";
 import { MeetingCalendarList } from "./MeetingCalendarList";
 import { MEETING_BOT_FINAL, type MeetingBot, type MeetingBotStatus } from "../../store/meetingBotsSlice";
 
@@ -125,18 +127,31 @@ export function MeetingBotsSection() {
   );
 }
 
-/** "Meeting link" with Send bot, and the bots it sent. */
+/** "Meeting link" with Send bot, and the bots it sent. Send bot opens the
+ *  review (a bot is paid for by the minute); its confirm sends. A link handed
+ *  over as /calls?bot=1&link=<url> (the palette, the New menu) fills the field
+ *  and opens the same review. */
 export function MeetingBotField() {
   const [link, setLink] = useState("");
+  const [reviewing, setReviewing] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const asked = useSearchParams()?.get("bot") === "1";
+  const params = useSearchParams();
+  const asked = params?.get("bot") === "1";
+  const handed = asked ? params?.get("link")?.trim() || null : null;
   useWatchEffect(() => {
-    if (asked) inputRef.current?.focus();
-  }, [asked]);
+    if (handed) {
+      setLink(handed);
+      setReviewing(handed);
+      // Read once: a reload or a return to the page does not ask again.
+      const u = new URL(window.location.href);
+      u.searchParams.delete("link");
+      window.history.replaceState(window.history.state, "", u.toString());
+    } else if (asked) inputRef.current?.focus();
+  }, [asked, handed]);
   const bots = useMeetingBots();
-  const send = () => {
-    const url = link.trim();
-    if (!url) return;
+  const sentToday = useMeetingBotsSentToday();
+  const send = (url: string) => {
+    setReviewing(null);
     setLink("");
     sendBotToMeeting(url, () => setLink((now) => now || url));
   };
@@ -146,7 +161,8 @@ export function MeetingBotField() {
         className="flex items-center gap-1.5"
         onSubmit={(e) => {
           e.preventDefault();
-          send();
+          const url = link.trim();
+          if (url) setReviewing(url);
         }}
       >
         <input
@@ -171,6 +187,9 @@ export function MeetingBotField() {
           Send bot
         </button>
       </form>
+      {reviewing && (
+        <SwitchReview ledger={meetingBotLedger({ url: reviewing, sentToday })} onClose={() => setReviewing(null)} onConfirm={() => send(reviewing)} />
+      )}
       {bots.length > 0 && (
         <ul className="mt-2 flex flex-col gap-1.5">
           {bots.map((b) => <MeetingBotRow key={b._id} bot={b} />)}

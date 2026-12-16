@@ -10,6 +10,7 @@ import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import { AGENT_STATUSES, DAEMON_COMMANDS, TEAM_FEATURE_KEYS, type TeamFeatureKey } from "@codecast/shared/contracts";
 import { SECRET_EVENT_KINDS } from "@codecast/shared/contracts/secrets";
+import { secretExtraFields } from "./lib/secretFields";
 import { cloudAutoscaleValidator, cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorValidator } from "./lib/cloudHostValidators";
 import { openTaskValidator } from "./lib/openTasksValidator";
 import { changeGuideStepValidator, changeGuideValidator } from "./lib/changeGuideValidator";
@@ -40,6 +41,7 @@ import { predictedValidator, realisedValidator } from "./lib/predictionValidator
 import { callTables } from "./callsSchema";
 import { googleOAuthTables } from "./googleOAuthSchema";
 import { mcpTables } from "./mcpSchema";
+import { mcpServerTables } from "./mcpServersSchema";
 import { pageAppValidator } from "./lib/pageAppValidator";
 import { roleIconValidator } from "./lib/roleIconValidator";
 import { deliveryTargetValidator } from "./lib/registerOnly";
@@ -161,6 +163,7 @@ export default defineSchema({
   ...managedDeviceTables,
   ...googleOAuthTables,
   ...mcpTables,
+  ...mcpServerTables,
   ...oauthConnectorTables,
   // External data: sources, groups, samples, replays, metric watches, app calls (external-data.md).
   ...ingestTables,
@@ -4263,7 +4266,9 @@ export default defineSchema({
     // A team's pull requests touched in a trailing window (page data readers).
     .index("by_team_updated", ["team_id", "updated_at"])
     // Walked one row per repository (repos.ts repositoriesForUser).
-    .index("by_team_repository", ["team_id", "repository"]),
+    .index("by_team_repository", ["team_id", "repository"])
+    // A pull request named by its number alone (prCli.resolvePullRequest).
+    .index("by_team_number", ["team_id", "number"]),
 
   // A person's approval of a change to judged paths (ct-100350, changeApprovals.ts): a Ship press in codecast that
   // listed the judged files beside the button, or a person's Ship on a run's card. Bound to the judged diff's key (its
@@ -4746,6 +4751,9 @@ export default defineSchema({
     // The line-deploy run that carries it through its steps (DP8): each
     // step's state is that run's station, read from the run, never copied here.
     run_id: v.optional(v.id("workflow_runs")),
+    // When its send's command ran to an exit (the send step reports it): the deploy tried its commit, so a failure holds
+    // that commit back from the automatic deploys (deploySendHold.ts deployRan).
+    sent_at: v.optional(v.number()),
     // The machine a target's deploy was asked of (its line_deploy command's device), until its run names its own
     // runner: a send holds only the machine it is on (deploySendHold.ts).
     device_id: v.optional(v.string()),
@@ -5442,6 +5450,9 @@ export default defineSchema({
       // A laptop under sustained CPU or memory pressure, announced from the
       // sample that confirmed it (machineResources.storeResourceSnapshot).
       v.literal("machine_overloaded"),
+      // A team machine's admin daemon, which runs joins and removals, has not
+      // beaten for an hour (teamHosts.noticeDownAdminDaemons). To the admin.
+      v.literal("daemon_down"),
       // A role telling a person who reports to it that a high priority goal
       // has stalled (org-roles-run-work.md R6); one a day at most.
       v.literal("goal_stall"),
@@ -6903,6 +6914,10 @@ export default defineSchema({
     last_used_at: v.optional(v.number()),
     last_used_by_conversation: v.optional(v.id("conversations")),
     use_count: v.optional(v.number()),
+    // A row a registry owns (the key of a shared MCP server, mcpServers.ts):
+    // the Vault never resolves, lists, redacts or lets anyone change it
+    // (lib/managedSecret.ts). Only the owner writes it, and removing the owner removes it.
+    managed_by: v.optional(v.literal("mcp_server")),
     // A request (`cast vault request`): who asked first, from which session,
     // and why. Every later session that asks for the same name is added to
     // also_requested_from, and the fill wakes them all.
@@ -6918,6 +6933,7 @@ export default defineSchema({
     touch_id: v.optional(v.boolean()),
     // How many previous values secret_versions holds for it, kept by every write that moves one.
     version_count: v.optional(v.number()),
+    ...secretExtraFields,
   })
     .index("by_workspace", ["workspace"])
     .index("by_workspace_name", ["workspace", "name"])
@@ -7662,6 +7678,7 @@ export default defineSchema({
     // The provider twin lookup: every inbound issue event resolves its task
     // through this one index. issue-sync.md S1.1.
     .index("by_external", ["external.provider", "external.id"])
+    .index("by_external_source", ["external.source_id", "external.gone"])
     // `cast task ls -q` searches one workspace's titles here (tasks.listTasksCore):
     // filtering a whole open set in memory ran out of memory on a large team.
     .searchIndex("search_tasks_v2", {
@@ -10113,6 +10130,8 @@ export default defineSchema({
     decision_id: v.optional(v.id("session_decisions")),
   })
     .index("by_user_team_activity", ["user_id", "team_id", "last_activity_at"])
+    // The Threads inbox: one list across every workspace (threads.listMine).
+    .index("by_user_activity", ["user_id", "last_activity_at"])
     .index("by_user_kind_root", ["user_id", "kind", "root_key"])
     .index("by_kind_root", ["kind", "root_key"])
     .index("by_channel", ["channel_id"]),

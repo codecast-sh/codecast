@@ -29,7 +29,7 @@ import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { isPerson } from "@codecast/shared/team/memberKind";
 import { teamMembersOf } from "../../lib/activeTeam";
 import { meetingLinkIn } from "@codecast/shared/contracts/meetingLinks";
-import { sendBotToMeeting } from "../../lib/meetingBots";
+import { meetingBotReviewHref } from "../../lib/meetingBots";
 
 // New message / new huddle.
 //
@@ -189,8 +189,7 @@ export function NewMessageModal({
     if (!cand) return;
     if (cand.type === "meeting") {
       onClose();
-      sendBotToMeeting(cand.url);
-      go("/calls");
+      go(meetingBotReviewHref(cand.url));
       return;
     }
     if (cand.type === "person") {

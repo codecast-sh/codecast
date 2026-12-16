@@ -17,6 +17,7 @@ export const sessionTypes = new Set([
   "daemon_overloaded",
   // A laptop under sustained load: every agent on it slows down.
   "machine_overloaded",
+  "daemon_down",
   // The hourly fold-up of sessions waiting for input. Naming one session, it
   // opens it; naming several, the inbox.
   "sessions_need_input",
@@ -124,6 +125,7 @@ export const typeLabels: Record<string, string> = {
   chat_post: "posted in a channel you follow",
   daemon_overloaded: "daemon under load",
   machine_overloaded: "machine overloaded",
+  daemon_down: "daemon down",
   sessions_need_input: "waiting for you",
   session_activity: "new messages",
   goal_stall: "focus stalled",
@@ -178,6 +180,7 @@ export const typeColors: Record<string, string> = {
   chat_post: "text-sol-cyan",
   daemon_overloaded: "text-sol-orange",
   machine_overloaded: "text-red-400",
+  daemon_down: "text-red-400",
   sessions_need_input: "text-sol-green",
   session_activity: "text-sol-blue",
   goal_stall: "text-sol-yellow",

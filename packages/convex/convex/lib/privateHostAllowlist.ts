@@ -10,6 +10,8 @@
 // Unset, which is the default and what codecast.sh runs, nothing private is
 // allowed. Nothing in the app reads or writes this: no user, team or connection
 // setting can widen it, and this is the only module that reads the variable.
+// Shared MCP servers have a list of their own (MCP_ALLOWED_PRIVATE_HOSTS), read
+// here with the same rules and handed to the guard by lib/mcpHttpClient.
 //
 // What an entry allows, judged on every save and every request:
 //   - a hostname: that name, case-insensitive and exact, without a lookup. An
@@ -221,7 +223,29 @@ export function parseAllowedPrivateHosts(raw: string | undefined): AllowlistPars
   return { entries, ignored, policy };
 }
 
-let current: { raw: string; policy: PrivateHostPolicy } | null = null;
+/** The variable shared MCP servers read: the same entries and rules as issue sync's, listed separately, so admitting a tracker never admits an MCP server and the other way round. */
+export const MCP_ALLOWED_PRIVATE_HOSTS_ENV = "MCP_ALLOWED_PRIVATE_HOSTS";
+
+type AllowlistSource = { env: string; label: string; noun: string };
+const ISSUE_SYNC_SOURCE: AllowlistSource = { env: ALLOWED_PRIVATE_HOSTS_ENV, label: "issue sync", noun: "self-hosted trackers" };
+const MCP_SOURCE: AllowlistSource = { env: MCP_ALLOWED_PRIVATE_HOSTS_ENV, label: "mcp servers", noun: "shared MCP servers" };
+
+const current = new Map<string, { raw: string; policy: PrivateHostPolicy }>();
+
+function policyFrom(source: AllowlistSource): PrivateHostPolicy {
+  const raw = process.env[source.env] ?? "";
+  const seen = current.get(source.env);
+  if (seen?.raw === raw) return seen.policy;
+  const parsed = parseAllowedPrivateHosts(raw);
+  current.set(source.env, { raw, policy: parsed.policy });
+  if (parsed.entries.length > 0) {
+    console.warn(`[${source.label}] ${source.env} is set: private hosts and ranges are allowed for ${source.noun}: ${parsed.entries.join(", ")}`);
+  }
+  if (parsed.ignored.length > 0) {
+    console.warn(`[${source.label}] ${source.env}: ignored entries (not a hostname, address or CIDR, broader than /8 for IPv4 or /16 for IPv6, loopback or 0.0.0.0/8, overlapping ::/96, or localhost or one of codecast's own hosts): ${parsed.ignored.join(", ")}`);
+  }
+  return parsed.policy;
+}
 
 /**
  * The policy in force: the variable as the environment holds it now. Parsed
@@ -232,15 +256,10 @@ let current: { raw: string; policy: PrivateHostPolicy } | null = null;
  * honest moment.
  */
 export function operatorPrivateHostPolicy(): PrivateHostPolicy {
-  const raw = process.env[ALLOWED_PRIVATE_HOSTS_ENV] ?? "";
-  if (current?.raw === raw) return current.policy;
-  const parsed = parseAllowedPrivateHosts(raw);
-  current = { raw, policy: parsed.policy };
-  if (parsed.entries.length > 0) {
-    console.warn(`[issue sync] ${ALLOWED_PRIVATE_HOSTS_ENV} is set: private hosts and ranges are allowed for self-hosted trackers: ${parsed.entries.join(", ")}`);
-  }
-  if (parsed.ignored.length > 0) {
-    console.warn(`[issue sync] ${ALLOWED_PRIVATE_HOSTS_ENV}: ignored entries (not a hostname, address or CIDR, broader than /8 for IPv4 or /16 for IPv6, loopback or 0.0.0.0/8, overlapping ::/96, or localhost or one of codecast's own hosts): ${parsed.ignored.join(", ")}`);
-  }
-  return parsed.policy;
+  return policyFrom(ISSUE_SYNC_SOURCE);
+}
+
+/** The same, for shared MCP servers (MCP_ALLOWED_PRIVATE_HOSTS). Handed to the guard by lib/mcpHttpClient, the one caller. */
+export function mcpPrivateHostPolicy(): PrivateHostPolicy {
+  return policyFrom(MCP_SOURCE);
 }

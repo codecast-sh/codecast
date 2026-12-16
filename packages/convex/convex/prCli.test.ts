@@ -118,6 +118,44 @@ describe("resolving a pull request", () => {
     expect(theirs.pull_request?.id).toBe("pr_other");
   });
 
+  test("a bare number reads only the pull requests with that number", async () => {
+    // A long-lived team's whole history passes the per-call read limit, so the
+    // lookup may not walk it (cast pr shepherd status 42 outside a checkout).
+    const seed = await tables();
+    const history = Array.from({ length: 300 }, (_, i) => ({
+      ...seed.pull_requests[0], _id: `pr_old_${i}`, github_pr_id: 5000 + i, number: 1000 + i, updated_at: 1000 + i,
+    }));
+    const testCtx = await ctx({ pull_requests: [...seed.pull_requests, ...history] });
+    const real = testCtx.db;
+    let read = 0;
+    const counted = (q: any): any => ({
+      ...q,
+      withIndex: (...a: any[]) => counted(q.withIndex(...a)),
+      order: (dir: string) => counted(q.order(dir)),
+      collect: async () => { const rows = await q.collect(); read += rows.length; return rows; },
+      async *[Symbol.asyncIterator]() { for await (const row of q) { read++; yield row; } },
+    });
+    testCtx.db = { ...real, query: (table: string) => (table === "pull_requests" ? counted(real.query(table)) : real.query(table)) };
+
+    const result = await call(shepherd, testCtx, { api_token: TOKEN, number: 42, action: "status" });
+    expect(result.pull_request?.id).toBe("pr_1");
+    expect(read).toBeLessThan(5);
+  });
+
+  test("a bare number two repositories share names them instead of picking one", async () => {
+    const seed = await tables();
+    const twin = { ...seed.pull_requests[0], _id: "pr_twin", github_pr_id: 902, repository: "codecast-sh/docs", updated_at: 500 };
+    const testCtx = await ctx({ pull_requests: [...seed.pull_requests, twin] });
+    const error = await call(shepherd, testCtx, { api_token: TOKEN, number: 42, action: "status" }).catch((e: any) => e);
+    expect(error.data?.code).toBe("INVALID");
+    expect(error.data?.message).toContain("codecast-sh/codecast#42");
+    expect(error.data?.message).toContain("codecast-sh/docs#42");
+    expect(error.data?.message).toContain("--repo");
+
+    const named = await call(resolve, testCtx, { api_token: TOKEN, ref: "codecast-sh/docs#42" });
+    expect(named.pull_request?.id).toBe("pr_twin");
+  });
+
   test("a reference the caller typed is parsed on the server too", async () => {
     const result = await call(resolve, await ctx(), {
       api_token: TOKEN,

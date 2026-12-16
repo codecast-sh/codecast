@@ -28,6 +28,8 @@ import { applyFireAndForget } from "@codecast/shared/contracts/fireAndForget";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { provisionalTitle } from "./lib/provisionalTitle";
 import { resolveDeviceSelector, type DeviceSelectorRow } from "./lib/deviceSelector";
+import { ownDevice } from "./devices";
+import { accountSpawnProblem } from "./ccAccountsShared";
 
 async function getAuthenticatedUserId(
   ctx: { db: any },
@@ -259,6 +261,7 @@ export async function spawnSessionCore(
     model: opts.model,
     effort: opts.effort,
     ccAccount: opts.ccAccount,
+    ...(opts.ccAccount ? { ccAccountRequired: true } : {}),
     createdAt: now,
     targetDeviceId: opts.targetDeviceId ?? null,
     definition: opts.definition,
@@ -541,6 +544,15 @@ export const createSessionFromCli = mutation({
     // row's own workspace (resolved by the core) decides alongside the device.
     if (args.cloud_device_id || args.cloud_seed) {
       await requireTeamPolicyAllows(ctx, { workspace: policyWorkspaceOf("conversations", await ctx.db.get(conversationId)), apiToken: args.api_token }, "cloud_hosts_disabled");
+    }
+    // A named account the machine cannot launch on refuses the spawn (the throw
+    // rolls the rows back) instead of running on another login.
+    if (args.cc_account && !args.cloud_device_id && !args.cloud_seed) {
+      const row = await ctx.db.get(conversationId);
+      const deviceId = row?.owner_device_id ?? targetDeviceId;
+      const device = deviceId && row?.agent_type === "claude_code" ? await ownDevice(ctx, userId, deviceId) : null;
+      const problem = device && accountSpawnProblem(device.cc_accounts, args.cc_account, Date.now());
+      if (problem) throw new Error(`Not spawned on ${device.label ?? device.device_id}: ${problem}`);
     }
     // A role's own hand takes no person owner from its run under the feature: it is the role's.
     if (subagentFields && !(roleStarted && await ownersModelOn(ctx, await ctx.db.get(conversationId)))) await inheritRunOwners(ctx, subagentFields.parent_conversation_id, conversationId);

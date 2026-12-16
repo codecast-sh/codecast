@@ -296,6 +296,8 @@ export const LOCAL_ONLY_UNDO_KEYS: Record<string, string> = {
   agentChains: "Written only by deletes, which are never undoable.",
   secrets: "Written by updateSecretMeta, whose spec carries an inverse naming the prior fields; the create stub, removeSecret, setSecretAskFirst and setSecretTouchId (their off direction goes through a confirm) are never undoable.",
   issueSyncSources: "Integration settings (add, update, remove a source); settings are never undoable.",
+  mcpServers: "Written only by removeMcpServer (a person's, through the confirm review); settings are never undoable.",
+  mcpServerTools: "A tool's switch (setMcpTool); turning one on goes through the confirm review and settings are never undoable.",
   notifications: "Read state (mark read, mark all read); never undoable.",
   callRooms: "Live call controls (lock, transcription, recording) act on a call in progress; never undoable.",
   callStagePins: "Pins on a live call's stage are the room's, put up and taken down for everyone with the stage's own controls; never undoable.",

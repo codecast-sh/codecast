@@ -13,15 +13,18 @@ SHA="${1:?usage: ota.sh <sha>}"
 # where someone ran `eas login` (dp-3801 to dp-3875 ran on a box without it). So eas signs
 # in the same way everywhere: EXPO_TOKEN from the environment, else the Vault's
 # expo-publish-token, put in eas's env alone; this machine's own login is the last resort.
+# The secret is named by its short id: Union's Vault holds another expo-publish-token (sec-840),
+# so the bare name resolves only where the checkout prefers the Codecast workspace, and every
+# other machine stopped on "is in 2 workspaces" (dp-6080 to dp-6093).
 EAS="${EAS:-npx -y eas-cli@latest}"
-EXPO_SECRET=expo-publish-token
+EXPO_SECRET=sec-1143
 if [ -z "${EXPO_TOKEN:-}" ]; then
   # Keep why the Vault read failed (no value yet, an ask-first secret, another workspace, the network): the stop says it.
   if VAULT_WHY="$(cast vault run "$EXPO_SECRET" -- true 2>&1 >/dev/null)"; then
     EAS="cast vault run $EXPO_SECRET -- $EAS"
   elif ! $EAS whoami >/dev/null 2>&1; then
     VAULT_WHY="$(printf '%s' "$VAULT_WHY" | tr '\n' ' ' | sed 's/  */ /g; s/ $//' | cut -c1-300)"
-    echo "Expo sign-in required on $(hostname -s): no EXPO_TOKEN here, the Vault's $EXPO_SECRET could not be used (${VAULT_WHY:-no reason given}), and no eas login on this machine" >&2
+    echo "Expo sign-in required on $(hostname -s): no EXPO_TOKEN here, the Vault's expo-publish-token ($EXPO_SECRET) could not be used (${VAULT_WHY:-no reason given}), and no eas login on this machine" >&2
     exit 1
   fi
 fi

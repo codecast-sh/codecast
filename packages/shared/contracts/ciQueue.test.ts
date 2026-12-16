@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { pullRequestQueue, pushedBranch, pushQueue } from "./ciQueue";
+import { pullRequestQueue, pushedBranch, pushQueue, queueHeads } from "./ciQueue";
 
 const s = (c: string) => c.repeat(40);
 
@@ -35,5 +35,29 @@ describe("what a pull request queues", () => {
     expect(pullRequestQueue({ ...pr, headRepository: "mallory/app" })).toMatchObject({ skip: expect.stringContaining("fork") });
     expect(pullRequestQueue({ ...pr, baseRef: "release" })).toMatchObject({ skip: expect.stringContaining("release") });
     expect(pullRequestQueue({ ...pr, action: "labeled" })).toMatchObject({ skip: expect.stringContaining("labeled") });
+  });
+});
+
+describe("which queued commits a host runs", () => {
+  const q = (sha: string, before?: string, extra: Record<string, string> = {}) => ({ sha, ...(before ? { before } : {}), event: "push", status: "queued", ...extra });
+  test("only the newest of consecutive queued main commits, as GitHub runs a push's head", () => {
+    expect(queueHeads([q("b", "a"), q("c", "b"), q("d", "c")]).map((l) => l.sha)).toEqual(["d"]);
+  });
+  test("a running run that widened over queued commits keeps them out until it ends", () => {
+    const queued = [q("b", "a"), q("c", "b")];
+    // d's run was claimed with c and b queued below it: parent c, before a.
+    expect(queueHeads(queued, [{ parent: "c", before: "a", event: "push" }])).toEqual([]);
+    // A run that did not widen (no parent) covers nothing below it.
+    expect(queueHeads(queued, [{ before: "c", event: "push" }]).map((l) => l.sha)).toEqual(["c"]);
+  });
+  test("a widened lease queued again after its host was lost still covers the commits it judges", () => {
+    // c took over b and a when first claimed (parent b, before x), then went back to the queue.
+    const queued = [q("a", "x"), q("b", "a"), { ...q("c", "x"), parent: "b" }];
+    expect(queueHeads(queued).map((l) => l.sha)).toEqual(["c"]);
+  });
+  test("a commit below a running or finished one stays; pull request heads always stay", () => {
+    expect(queueHeads([q("b", "a"), q("c", "b", { status: "running" })]).map((l) => l.sha)).toEqual(["b", "c"]);
+    expect(queueHeads([q("b", "a"), q("c", "b", { event: "pull_request" })]).map((l) => l.sha)).toEqual(["b", "c"]);
+    expect(queueHeads([q("b", "a"), q("x", "y")]).map((l) => l.sha)).toEqual(["b", "x"]);
   });
 });

@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { ClaudeSdkBackend, imagesFromTags, type ClaudeSdkBackendDeps } from "./backend.js";
+import { ClaudeSdkBackend, imagesFromTags, SdkQuestionOpenError, type ClaudeSdkBackendDeps } from "./backend.js";
 import { fakeWorld, until, type FakeWorld } from "./testing/harness.js";
 import { sdkHostPaths } from "./paths.js";
 import type { SdkActivity, SdkPermissionAnswer, SdkPermissionRequest } from "./protocol.js";
@@ -23,6 +23,7 @@ function makeBackend(world: FakeWorld, answer: (r: SdkPermissionRequest) => SdkP
   const permissions: SdkPermissionRequest[] = [];
   const stopped: string[] = [];
   const cards: string[] = [];
+  const closed: string[] = [];
   const deps: ClaudeSdkBackendDeps = {
     log: (l) => { if (process.env.DEBUG_SDK) console.log(`[dbg] ${l}`); },
     castArgv: () => castArgvOverride ?? castArgv,
@@ -38,6 +39,7 @@ function makeBackend(world: FakeWorld, answer: (r: SdkPermissionRequest) => SdkP
       return a ?? new Promise<SdkPermissionAnswer | null>(() => {});
     },
     turnError: () => {},
+    questionClosed: (c) => closed.push(c),
     stopped: (_c, _s, why) => stopped.push(why),
     tooOld: () => {},
     sessionChanged: () => {},
@@ -52,7 +54,7 @@ function makeBackend(world: FakeWorld, answer: (r: SdkPermissionRequest) => SdkP
   Object.assign(deps, over);
   const backend = new ClaudeSdkBackend(deps, world.hostDir, { noLaunchd: true, startTimeoutMs: castArgvOverride ? 3_000 : 240_000, initTimeoutMs: world.dir.includes("hang") ? 5_000 : 240_000 });
   backends.push(backend);
-  return { backend, activity, permissions, stopped, cards };
+  return { backend, activity, permissions, stopped, cards, closed };
 }
 
 const T = 600_000;
@@ -241,6 +243,60 @@ describe("ClaudeSdkBackend", () => {
     expect(b.permissions).toEqual([]);
     await b.backend.deliver("conv1", "m2", JSON.stringify({ __cc_poll: true, keys: ["2"], display: "Blue" }));
     await until(() => b.activity.some((a) => a.turnCompletedAt), 240_000, "turn end");
+  }, T);
+
+  // A session whose agent has asked the person something and is waiting on it.
+  async function askedQuestion() {
+    const world = fakeWorld(["ask"]);
+    worlds.push(world);
+    const b = makeBackend(world);
+    await b.backend.start("conv1", world.spec());
+    await b.backend.deliver("conv1", "m1", "ask me");
+    await until(() => b.activity.some((a) => a.status === "permission_blocked" && a.message === "AskUserQuestion"), 240_000, "question");
+    const open = async () => (await b.backend.ensure("conv1"))!.state!.pending.map((p) => p.toolName);
+    // The message after the question reaches Claude (its second user line). A turn it starts has no recording to finish, so the test stops the host itself.
+    const reached = () => until(() => world.fakeLog().filter((l) => l.startsWith("user ")).length >= 2, 240_000, "the message at Claude");
+    const finish = async () => { await reached(); await b.backend.stop("conv1", { forget: true }); };
+    return { ...b, open, finish };
+  }
+  const pick = JSON.stringify({ __cc_poll: true, keys: ["2"], display: "Blue" });
+
+  test("a message a machine sent is held while a question is open, then goes in once it is answered", async () => {
+    const b = await askedQuestion();
+    await expect(b.backend.deliver("conv1", "m2", "The pull request was merged.", undefined, { machine: true })).rejects.toBeInstanceOf(SdkQuestionOpenError);
+    // Not a deny, not an answer: the question is as the person left it.
+    expect(await b.open()).toEqual(["AskUserQuestion"]);
+    expect(b.closed).toEqual([]);
+    expect(b.activity.some((a) => a.turnCompletedAt)).toBe(false);
+    expect(await b.backend.deliver("conv1", "m3", pick, undefined, { machine: false })).toBe("answered");
+    await until(() => b.closed.length > 0, 240_000, "question closed");
+    expect(await b.open()).toEqual([]);
+    // The turn the answer let finish is over before the held message goes in.
+    await until(() => b.activity.some((a) => a.turnCompletedAt), 240_000, "turn end");
+    expect(await b.backend.deliver("conv1", "m2", "The pull request was merged.", undefined, { machine: true })).toBe("sent");
+    await b.finish();
+  }, T);
+
+  test("a message the person typed still closes the question and goes in", async () => {
+    const b = await askedQuestion();
+    expect(await b.backend.deliver("conv1", "m2", "Actually, do it later.", undefined, { machine: false })).toBe("sent");
+    expect(await b.open()).toEqual([]);
+    expect(b.closed).toEqual(["conv1"]);
+    await b.finish();
+  }, T);
+
+  test("a poll answer reaches the question even when marked as a machine's", async () => {
+    const b = await askedQuestion();
+    expect(await b.backend.deliver("conv1", "m2", pick, undefined, { machine: true })).toBe("answered");
+    expect(await b.open()).toEqual([]);
+    await until(() => b.activity.some((a) => a.turnCompletedAt), 240_000, "turn end");
+  }, T);
+
+  test("a forced message from a machine goes through and closes the question", async () => {
+    const b = await askedQuestion();
+    expect(await b.backend.deliver("conv1", "m2", "Send anyway.", undefined, { machine: true, forced: true })).toBe("sent");
+    expect(await b.open()).toEqual([]);
+    await b.finish();
   }, T);
 
   test("a restarted daemon reattaches and binds to the card already open", async () => {

@@ -5,6 +5,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { cancelBot, requestBot } from "../meetingBots";
 import { MEETING_BOT_FINAL, type MeetingBotStatus } from "./recall";
+import { calendarMeetingWanted } from "@codecast/shared/contracts/meetingLinks";
 
 /** How far ahead the calendar is read: the meetings a person can switch on. */
 export const CALENDAR_WINDOW_MS = 7 * 24 * 60 * 60_000;
@@ -23,6 +24,13 @@ type MeetingBot = Doc<"meeting_bots">;
 
 const joinAtFor = (startsAt: number, now: number) => Math.max(startsAt - JOIN_LEAD_MS, now);
 
+/** Whether a bot was sent for a meeting starting at `startsAt`: it was due
+ *  between its lead before the start and the latest a late bot is sent. */
+function wasForThisStart(bot: MeetingBot, startsAt: number): boolean {
+  const at = bot.join_at ?? bot.created_at;
+  return at >= startsAt - JOIN_LEAD_MS - 60_000 && at <= startsAt + LATE_JOIN_MS;
+}
+
 async function prefsOf(ctx: any, userId: Id<"users">): Promise<Doc<"meeting_bot_prefs"> | null> {
   return await ctx.db.query("meeting_bot_prefs").withIndex("by_user", (q: any) => q.eq("user_id", userId)).first();
 }
@@ -30,12 +38,6 @@ async function prefsOf(ctx: any, userId: Id<"users">): Promise<Doc<"meeting_bot_
 async function botOf(ctx: any, meetId: string | undefined): Promise<MeetingBot | null> {
   if (!meetId) return null;
   return await ctx.db.query("meeting_bots").withIndex("by_meet_id", (q: any) => q.eq("meet_id", meetId)).first();
-}
-
-/** Whether a meeting is wanted: the person's own switch, else their
- *  join-all setting. */
-export function meetingWanted(m: Pick<CalendarMeeting, "choice">, joinAll: boolean): boolean {
-  return m.choice === "on" || (m.choice !== "off" && joinAll);
 }
 
 /** This person no longer wants the bot on a meeting: their own bot that has
@@ -67,12 +69,17 @@ export async function reconcileUser(ctx: any, userId: Id<"users">, now = Date.no
   for (const m of soon) {
     const bot = await botOf(ctx, m.meet_id);
     const live = bot && !MEETING_BOT_FINAL.has(bot.status as MeetingBotStatus) ? bot : null;
-    if (!meetingWanted(m, joinAll)) {
+    if (!calendarMeetingWanted(m, joinAll)) {
       if (live) await letGo(ctx, userId, live);
       if (m.meet_id) await ctx.db.patch(m._id, { meet_id: undefined });
       continue;
     }
     const joinAt = joinAtFor(m.starts_at, now);
+    // This meeting already had its bot and it finished: it left for another
+    // notetaker, the meeting ended early, it was turned away, or the person
+    // removed it. Sending another would only repeat that, so it stays done.
+    // A meeting moved to another time is a new occurrence and gets a bot.
+    if (bot && !live && wasForThisStart(bot, m.starts_at)) continue;
     // Moved since its bot was scheduled: a bot not yet joining is taken back
     // and a new one scheduled for the new time.
     if (live && String(live.user_id) === String(userId) && live.status === "scheduled" && live.join_at && Math.abs(live.join_at - joinAt) > JOIN_LEAD_MS) {

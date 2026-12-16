@@ -178,6 +178,8 @@ export const agentTaskTables = {
     /** When the firing now holding the lease was claimed: a lapsed lease is judged only by a run started after it. */
     firing_claimed_at: v.optional(v.number()),
     last_precheck_skip_reason: v.optional(v.string()),
+    /** That skip's gate never answered (triggerPrecheckErrored): a broken gate, not a "no". */
+    last_precheck_skip_errored: v.optional(v.boolean()),
     run_count: v.number(),
     created_at: v.number(),
     // Haiku-generated presentation fields (agentTasks.generateDisplaySummary).

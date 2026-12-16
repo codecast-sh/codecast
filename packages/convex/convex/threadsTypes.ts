@@ -21,6 +21,14 @@ export type ThreadLastReply = {
   preview: string;
 };
 
+export type ThreadRoom = {
+  name: string;
+  kind?: "public" | "private" | "dm" | "agents" | "community";
+  team_id: string;
+  /** A DM's member set; the client names the other side from it. */
+  dm_key?: string;
+};
+
 export type ThreadInboxEntry = {
   _id: string;
   kind: ThreadKind;
@@ -39,6 +47,8 @@ export type ThreadInboxEntry = {
   decision_id?: string;
   /** The thread's subject when the kind names one: a decision's question. */
   title?: string;
+  /** A chat thread's room, for a card whose team's rail is not loaded. */
+  room?: ThreadRoom;
   /** A decision's thread: the decision still waits on an answer. */
   decision_open?: boolean;
   /** A decision's thread: someone wrote words in it, beyond pass and
@@ -54,9 +64,6 @@ export type ThreadInboxEntry = {
    *  Threads badge. Other unread threads are activity. */
   for_you?: boolean;
   last_reply?: ThreadLastReply | null;
-  /** Page kind: the viewer's teams whose Threads view shows this personal
-   *  page discussion (threadPageCodeKinds pageDiscussionTeams). */
-  page_teams?: string[];
 };
 
 export type CommentWithUser = ConversationComment & {

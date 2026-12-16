@@ -5,8 +5,9 @@
 # The pool controller (packages/convex/convex/ciPool.ts) starts and stops them; this script builds and prepares them.
 #
 #   ci-pool-hosts.sh ls                          the pool: name, id, market, type, state, address
-#   ci-pool-hosts.sh launch <name> [--on-demand] [--subnet <id>]
-#                                                one more host from the launch template (spot unless --on-demand)
+#   ci-pool-hosts.sh launch <name> [--on-demand] [--subnet <id>] [--type <instance type>]
+#                                                one more host from the launch template (spot unless --on-demand); a
+#                                                type or zone unlike the others' is a fallback when theirs has no capacity
 #   ci-pool-hosts.sh setup <name|all>            the CI layout on a running host (idempotent)
 #   ci-pool-hosts.sh register <name>             the codecast daemon on it: cast hosts add + provision --idle 0, then clean
 #   ci-pool-hosts.sh clean <name>                remove every personal login provisioning or the daemon put on it
@@ -92,15 +93,15 @@ clean() {
 }
 
 launch() {
-  local name=$1; shift; local market=spot subnet=""
-  while [ $# -gt 0 ]; do case $1 in --on-demand) market=on-demand ;; --subnet) subnet=$2; shift ;; *) echo "unknown option $1" >&2; exit 2 ;; esac; shift; done
+  local name=$1; shift; local market=spot subnet="" type=""
+  while [ $# -gt 0 ]; do case $1 in --on-demand) market=on-demand ;; --subnet) subnet=$2; shift ;; --type) type=$2; shift ;; *) echo "unknown option $1" >&2; exit 2 ;; esac; shift; done
   [ -z "$(field_of "$name" id)" ] || { echo "$name already exists: $(field_of "$name" id)" >&2; exit 1; }
   if [ -z "$subnet" ]; then subnet=${SUBNETS[$(( $(pool_json | jq length) % ${#SUBNETS[@]} ))]}; fi
   # Persistent with stop: an interruption stops the host (its disk and caches stay), and a later start asks again.
   # (bash 3.2 under set -u refuses an empty array, so the spot option is a plain word pair.)
   local spot_flag=--no-dry-run spot_value=""
   if [ "$market" = spot ]; then spot_flag=--instance-market-options; spot_value='MarketType=spot,SpotOptions={SpotInstanceType=persistent,InstanceInterruptionBehavior=stop}'; fi
-  ec2 run-instances --launch-template "LaunchTemplateName=$TEMPLATE,Version=\$Default" $spot_flag ${spot_value:+"$spot_value"} \
+  ec2 run-instances --launch-template "LaunchTemplateName=$TEMPLATE,Version=\$Default" $spot_flag ${spot_value:+"$spot_value"} ${type:+--instance-type "$type"} \
     --iam-instance-profile Name=codecast-ci-pool-host \
     --network-interfaces "DeviceIndex=0,SubnetId=$subnet,Groups=$SG,AssociatePublicIpAddress=true,DeleteOnTermination=true" \
     --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$name},{Key=codecast-role,Value=ci-pool},{Key=codecast-ci-repo,Value=$REPO},{Key=codecast-ci-market,Value=$market},{Key=managed-by,Value=codecast}]" \

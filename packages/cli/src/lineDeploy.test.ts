@@ -115,6 +115,35 @@ describe("a deploy step", () => {
     expect(s.posts.filter((p: any[]) => p[1].url).length).toBe(1);
   });
 
+  // The server holds a failed deploy's commit back only when it tried the commit (deploySendHold.ts deployRan).
+  test("a send whose command exits says the deploy tried its commit; one whose worktree never came says nothing", async () => {
+    const s = fakeServer({ sha: "abc1234def", status: "running", run_id: "r" });
+    const red = await runDeployStep({ step: "send", deploy: "dp-3", root: tmp(), profile: { command: "exit 5" }, read: s.read, post: s.post, report: s.post, log: () => {} });
+    expect(red.code).toBe(5);
+    expect(s.posts.filter(([, b]) => b.sent)).toEqual([["/cli/line/deploy/report", { deploy: "dp-3", status: "running", sent: true }]]);
+
+    const busy = fakeServer({ sha: "abc1234def", status: "running", run_id: "r" });
+    const r = await runDeployStep({ step: "send", deploy: "dp-3", root: tmp(), profile: { command: "./deploy.sh" }, read: busy.read, post: busy.post, report: busy.post, log: () => {}, checkout: async () => ({ error: "device busy: could not make worktree in time" }) } as any);
+    expect(r.code).toBe(1);
+    expect(busy.posts.filter(([, b]) => b.sent)).toEqual([]);
+  });
+
+  test("a sent report the server refuses is offered again, so a deploy that tried its commit is not read as never-ran", async () => {
+    const s = fakeServer({ sha: "abc1234def", status: "running", run_id: "r" });
+    let refusals = 2;
+    const sentTries: number[] = [];
+    const flaky: typeof s.post = async (p, b) => {
+      if (b.sent) { sentTries.push(sentTries.length); if (refusals-- > 0) throw new Error("load shed"); }
+      return s.post(p, b);
+    };
+    const waits: number[] = [];
+    const r = await runDeployStep({ step: "send", deploy: "dp-3", root: tmp(), profile: { command: "exit 5" }, read: s.read, post: s.post, report: flaky, log: () => {}, sleep: async (ms) => { waits.push(ms); } });
+    expect(r.code).toBe(5);
+    expect(sentTries).toHaveLength(3);
+    expect(waits).toHaveLength(2);
+    expect(s.posts.filter(([, b]) => b.sent)).toHaveLength(1);
+  });
+
   test("a step the profile leaves out passes with a note, and a red one fails with its tail", async () => {
     const s = fakeServer({ sha: "abc1234def", status: "running", run_id: "r" });
     const gate = await runDeployStep({ step: "gate", deploy: "dp-3", root: tmp(), profile: { command: "x" }, read: s.read, post: s.post, log: () => {} });

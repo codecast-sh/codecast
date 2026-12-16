@@ -47,6 +47,18 @@ describe("cliConnectToken", () => {
     expect(actions).toHaveLength(0);
   });
 
+  test("kaneo is refused without calling anything, and the error points at Settings since the CLI has no base URL flag", async () => {
+    const { ctx, actions } = recordingCtx();
+    const res = await (cliConnectToken as any)._handler(ctx, { api_token: "t", provider: "kaneo", token: "x" });
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/Settings/);
+    expect(res.error).not.toMatch(/cast integrations connect/);
+    expect(actions).toHaveLength(0);
+    const url = await (cliConnectUrl as any)._handler(ctx, { api_token: "t", provider: "kaneo" });
+    expect(url.error).toMatch(/Settings/);
+    expect(url.error).not.toMatch(/cast integrations connect/);
+  });
+
   test("an unknown provider names the catalog", async () => {
     const { ctx } = recordingCtx();
     const res = await (cliConnectToken as any)._handler(ctx, { api_token: "t", provider: "datadog", token: "x" });

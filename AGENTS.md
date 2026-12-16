@@ -69,10 +69,12 @@ Run any headless `claude -p` that grades a prompt through `packages/cli/scripts/
 
 ## CLI releases
 
-Codecast's own machines cut CLI releases; GitHub Actions is not in the path. The `cli` target in `.codecast/deploy.toml` sends one when main has a commit with a green `codecast-ci` verdict, through `scripts/cut-cli-release.sh --runner codecast`, which runs `scripts/cli-release-codecast.ts`. That driver runs the same two release workflows with codecast's runner (`cast ci run --workflow`):
+Codecast's own machines cut CLI releases; GitHub Actions runs none of it, and its CI's verdict counts only as the fallback below. The `cli` target in `.codecast/deploy.toml` sends one when main has a commit with a green `codecast-ci` verdict, through `scripts/cut-cli-release.sh --runner codecast`, which runs `scripts/cli-release-codecast.ts`. That driver runs the same two release workflows with codecast's runner (`cast ci run --workflow`):
 
 - **Cut, on Ashot's Main Mac.** `cut-cli-release.yml` with `.codecast/release/cut.toml` builds all five binaries, signs the darwin ones with the Developer ID identity in that Mac's login keychain, verifies them and uploads the staging objects to R2. The certificate never leaves that keychain (sd-5228), so a release waits until that laptop is on. The target's `machine` key pins the send to it.
 - **Finalize, on the codecast Linux host i-06f5c4ea313ff3584** (reached with `cast run --host`). `finalize-cli-release.yml` with `.codecast/release/finalize.toml` gates on the codecast CI verdict, then verifies hashes, writes the immutable objects, commits the version bump, tags, creates the GitHub release and publishes `latest.json`, signed with the key in the Codecast vault (`cli-release-manifest-signing-key`).
+
+The release's CI gate (`scripts/ci/release-ci-verdict.ts`) reads the commit's verdict by the rule every deploy target uses: codecast's pool verdict (`runner:codecast-ci`), or, when the pool has not judged the commit 10 minutes after its push, GitHub's run of `ci.yml` (`runnerOrFallback` in `packages/shared/contracts/deployTargets.ts`). A slow or broken pool therefore never holds a release while GitHub's CI still runs; once Actions is off, the pool's verdict is the only one.
 
 `bun scripts/cli-release-codecast.ts --dry-run --mac local --linux host:i-06f5c4ea313ff3584` builds, signs and verifies everything and publishes nothing. The browser-branding test does not run on the Main Mac, because it swaps the account's default keychain for about a minute.
 
