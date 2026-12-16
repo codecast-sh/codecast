@@ -326,7 +326,18 @@ export function deployFailureSignal(d: any, step: LineDeployStep | null, note: s
     ...(d.url ? { evidence_url: d.url } : {}),
     subject: `deploy:${d.target}:${step ?? "step"}`,
     ...(d.project_id ? { project: d.project_id } : {}),
+    // Filed where the deploy itself is readable. Without it the server files by the runner's folder or session, which
+    // a deploy run has neither of, and a team's failure lands in the runner's personal workspace (ct-112276).
+    ...deployWorkspaceScope(d.workspace),
   };
+}
+
+/** A deploy's access key as signal scope: `team:<id>` files in that team, `user:<id>` privately; anything else names nothing. */
+export function deployWorkspaceScope(key: unknown): { workspace: "team"; team_id: string } | { workspace: "personal" } | Record<string, never> {
+  if (typeof key !== "string") return {};
+  if (key.startsWith("team:") && key.length > 5) return { workspace: "team", team_id: key.slice(5) };
+  if (key.startsWith("user:")) return { workspace: "personal" };
+  return {};
 }
 
 /** The Returned station: the deploy failed at a step, and that failure comes back to the line as work. */
@@ -342,7 +353,10 @@ export async function returnDeploy(opts: { deploy: string; runId?: string; note?
   const own = note?.split("\n").map((l) => l.trim().match(/^exited \d+: (.+)$/)?.[1]).filter(Boolean).pop();
   const cause = own ?? deployCauseLine(note);
   await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "failed", note: `Stopped at ${label}${cause ? `: ${cause}` : "."}${note ? `\n${note.slice(-1500)}` : ""}` });
-  const signal = await opts.post("/cli/signal/add", { ...deployFailureSignal(d, step, note), ...(opts.scope ?? {}) });
+  const filed = deployFailureSignal(d, step, note);
+  // A deploy that names its own workspace is filed there alone: the runner's default team never rides along.
+  const { workspace: _w, team_id: _t, ...scope } = opts.scope ?? {};
+  const signal = await opts.post("/cli/signal/add", { ...("workspace" in filed ? scope : (opts.scope ?? {})), ...filed });
   return { step, signal };
 }
 
