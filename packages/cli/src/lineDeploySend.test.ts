@@ -53,7 +53,9 @@ describe("a deploy's Send held on this machine", () => {
     };
     before(bodyOf("async function checkForForcedUpdate("), "performUpdate(");
     before(bodyOf("async function checkDiskVersionMismatch("), "restartDaemonProcess(");
-    before(bodyOf("async function checkSourceChanged("), "restartDaemonProcess(");
+    // Before the daemon build and the restart stamp too: a held restart costs a directory read, not a build each tick.
+    before(bodyOf("async function checkSourceChanged("), '["build", ');
+    before(bodyOf("async function checkSourceChanged("), "SOURCE_RESTART_FILE, JSON.stringify(");
     const watchdog = bodyOf("// 3b. Check min_cli_version");
     before(watchdog, "await performUpdate()");
     before(watchdog.slice(watchdog.indexOf("// 3c.")), "process.kill(daemonPid");

@@ -30278,6 +30278,8 @@ async function checkSourceChanged(): Promise<void> {
     if (next.state.pendingId !== sourceRestartState.pendingId && next.state.pendingId) log(`[SOURCE] daemon code changed on disk (${sourceRestartState.bootId} -> ${next.state.pendingId}); restarting once it holds still`);
     sourceRestartState = next.state;
     if (!next.restart) return;
+    // Asked before the build and the stamp, so a restart held by a running deploy Send costs one directory read a tick.
+    if (restartWaitsForSends("the restart onto changed daemon source", log)) return;
     // A tree mid-edit can fail to load; never restart into code that does not build.
     const out = fs.mkdtempSync(path.join(CONFIG_DIR, "tmp-daemon-check-"));
     try {
@@ -30290,7 +30292,6 @@ async function checkSourceChanged(): Promise<void> {
       fs.rmSync(out, { recursive: true, force: true });
     }
     try { fs.writeFileSync(SOURCE_RESTART_FILE, JSON.stringify({ lastRestartAt: Date.now(), to: observed }), { mode: 0o600 }); } catch {}
-    if (restartWaitsForSends("the restart onto changed daemon source", log)) return;
     logLifecycle("source_change_restart", `${sourceRestartState.bootId} -> ${observed}`);
     await flushRemoteLogs().catch(() => {});
     restartDaemonProcess(`daemon source changed (${sourceRestartState.bootId} -> ${observed})`);
