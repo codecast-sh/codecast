@@ -28,6 +28,10 @@ test("a value already stored in the workspace is found by name; another value, t
   await as(ana).action(api.secrets.create, { name: "gh-bot", kind: "login", payload: { username: "bot", password: "pw-bot-secret-1" }, sites: ["github.com"], team_id: acme });
   expect(await as(ben).action(api.secretDigests.sameValue, { kind: "login", payload: { username: "bot", password: "pw-bot-secret-1" }, team_id: acme })).toMatchObject({ name: "gh-bot" });
   expect(await as(ben).action(api.secretDigests.sameValue, { kind: "login", payload: { username: "other", password: "pw-bot-secret-1" }, team_id: acme })).toBeNull();
+  // A key a registry owns (a shared MCP server's) is never named: the Vault does not list it.
+  const owned = await as(ana).action(api.secrets.create, { name: "mcp-owned", kind: "key", payload: { value: "mcp-owned-value-4242" }, team_id: acme });
+  await t.run(async (ctx: any) => ctx.db.patch(ctx.db.normalizeId("secrets", owned.id), { managed_by: "mcp_server" }));
+  expect(await same(ben, "mcp-owned-value-4242")).toBeNull();
 });
 
 test("the backfill gives a value stored before digests one, counts in a dry run, and leaves a second run nothing to do", async () => {

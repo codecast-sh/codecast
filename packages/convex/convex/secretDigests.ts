@@ -10,6 +10,7 @@ import type { Id } from "./_generated/dataModel";
 import { validatePayload, type SecretKind, type SecretPayload } from "@codecast/shared/contracts/secrets";
 import { requireTeamMembership, workspaceKey } from "./lib/access";
 import { decryptSecret, loadCiphertexts, secretDigestOf } from "./secrets";
+import { vaultRows } from "./lib/managedSecret";
 
 const kindValidator = v.union(v.literal("key"), v.literal("login"), v.literal("signin"), v.literal("file"));
 
@@ -20,7 +21,7 @@ export const holderOf = internalQuery({
     if (args.team_id) await requireTeamMembership(ctx, args.user_id, args.team_id);
     const workspace = workspaceKey(args.team_id ? { type: "team", teamId: args.team_id } : { type: "personal", userId: args.user_id });
     const rows = await ctx.db.query("secrets").withIndex("by_workspace", (q) => q.eq("workspace", workspace)).collect();
-    const hit = rows.find((r) => r.status === "ready" && r.value_digest === args.digest && String(r._id) !== args.except);
+    const hit = vaultRows(rows).find((r) => r.status === "ready" && r.value_digest === args.digest && String(r._id) !== args.except);
     return hit ? { name: hit.name, short_id: hit.short_id } : null;
   },
 });
@@ -46,7 +47,7 @@ export const page = internalQuery({
   args: { cursor: v.union(v.string(), v.null()) },
   handler: async (ctx, args) => {
     const got = await ctx.db.query("secrets").paginate({ cursor: args.cursor, numItems: PAGE });
-    const rows = got.page
+    const rows = vaultRows(got.page)
       .filter((r) => r.status === "ready" && r.kind !== "signin" && !r.value_digest)
       .map((r) => ({ id: r._id, workspace: r.workspace, kind: r.kind, value_id: r.value_id, value_enc: r.value_enc, version: versionOf(r) }));
     return { rows, scanned: got.page.length, cursor: got.continueCursor, done: got.isDone };

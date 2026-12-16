@@ -713,7 +713,7 @@ function VaultBody({ fit }: { fit: Fit }) {
               ref={listRef}
               className="min-h-0 flex-1 overflow-y-auto pb-6"
               onMouseMove={() => keyed && setKeyed(false)}
-              onMouseEnter={() => setPointerSaw(new Set(requests.map((r) => r._id)))}
+              onMouseEnter={() => setPointerSaw(new Set(asks.map((r) => r._id)))}
               onMouseLeave={() => setPointerSaw(null)}
             >
               {asks.length > 0 && (

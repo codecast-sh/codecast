@@ -79,7 +79,10 @@ test("an ask nobody repeated in a week folds under Older, and opens in place", a
   const fold = q("[data-vault-older]") as HTMLButtonElement;
   expect(fold.getAttribute("data-vault-older")).toBe("closed");
   expect(fold.textContent).toContain("1");
-  await act(async () => fold.click());
+  // A real click reaches the fold with the pointer over the list: entering it must keep the folded asks.
+  await act(async () => fold.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body })));
+  expect(q("[data-vault-older]")?.getAttribute("data-vault-older")).toBe("closed");
+  await act(async () => (q("[data-vault-older]") as HTMLButtonElement).click());
   expect(asked()).toContain("zz-old");
   expect(q("[data-vault-older]")?.getAttribute("data-vault-older")).toBe("open");
 });
