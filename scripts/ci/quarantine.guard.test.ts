@@ -30,7 +30,9 @@ const MARKER = "quarantined: see QUARANTINE.md";
 
 /** Files under packages/ that carry the quarantine marker, relative to the repo root. */
 // git grep, not a glob and a read of every file: a fresh checkout reads its
-// 14k files cold, which took 8s and timed the test out.
+// 14k files cold, which took 8s and timed the test out. git grep still reads
+// every file, so on a host with a cold page cache it can pass 5s too
+// (codecast-ci-3, 2026-12-16): the test that calls it gets a 60s budget.
 function markedFiles(root: string): string[] {
   try {
     const out = execFileSync("git", ["grep", "-l", "-z", "-F", MARKER, "--", ...["ts", "tsx", "js", "jsx", "mjs", "cjs"].map((ext) => `packages/*.${ext}`)], { cwd: root, encoding: "utf8" });
@@ -54,7 +56,7 @@ test("every skipped test marked as quarantined has a row, and every row names a 
   const fileOf = (row: { test: string }) => row.test.split(" > ")[0].trim();
   expect(marked.filter((file) => !rows.some((row) => fileOf(row) === file))).toEqual([]);
   expect(rows.filter((row) => !marked.includes(fileOf(row))).map((row) => row.test)).toEqual([]);
-});
+}, 60_000);
 
 test("the deadline check reads the table the way the policy describes it", () => {
   const md = "# Q\n\n## List\n\n| Test | Date | Owner | Symptom | Link |\n|------|------|-------|---------|------|\n| a.test.ts > one | 2026-11-01 | ashot | flaky | ct-1 |\n| b.test.ts > two | 2026-10-01 | ashot | flaky | ct-2 |\n| c.test.ts > three | soon | ashot | flaky | ct-3 |\n| d.test.ts > four | 2026-02-30 | ashot | flaky | ct-4 |\n| e.test.ts > five | 2099-01-01 | ashot | flaky | ct-5 |\n";
