@@ -745,6 +745,7 @@ jobs:
           src/imsg/fetch.test.ts
           src/imsg/run.test.ts
           src/imsg/service.test.ts
+          src/imsg/socket.test.ts
           src/keychainLock.test.ts
           src/remote/device.async.test.ts
           src/resourceMonitor.parseEtime.test.ts
