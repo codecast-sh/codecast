@@ -66,6 +66,8 @@ import {
 
 /** A line deploy older than this, still waiting for its marker, no longer takes one. */
 const OPEN_DEPLOY_MAX_AGE_MS = DAY;
+/** How much earlier than its send's stamp a dispatched run may start: GitHub stamps the run before it answers the dispatch. */
+const DISPATCH_SKEW_MS = 60_000;
 export const NOTE_MAX = 2000;
 /** The source a json live reader's marker carries (deployTargets.recordLiveRead): a report of what the target runs. */
 export const LIVE_READER_SOURCE = "live reader";
@@ -138,6 +140,8 @@ export type DeployMarker = {
   workflow_run?: string;
   /** The run's name named `sha`: it corrects the run's head an earlier delivery recorded before GitHub filled the name in. */
   sha_named?: true;
+  /** The run was started by a workflow_dispatch, the way codecast sends a deploy (deployDispatch.send). */
+  dispatched?: true;
   /** When what it reports began (a run's start), when that is earlier than `at`: a new deploy's created_at. */
   started_at?: number;
   note?: string;
@@ -202,6 +206,16 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
   // A workflow run's marker never lands on a deploy another run carries: two runs of one sha are two deploys.
   const ownRun = m.workflow_run ? (await deploysOfRun(ctx, m.workflow_run)).find((d) => d.workspace === m.workspace && d.target === target) : undefined;
   const runFree = (d: Doc<"deploys">) => !m.workflow_run || !d.workflow_run;
+  // A dispatched run that starts with codecast's send is the deploy it sent: the send dispatches only when no run of the
+  // workflow is going (deployDispatch.send). GitHub's first delivery can come before it fills in the run-name, naming
+  // only main's head, so a run is matched by its send, not its sha; one whose name names another commit is not it
+  // (rollback dp-6209's run became a deploy of its own and its pause cancelled it, 2026-12-16).
+  const sentRun = m.workflow_run && m.dispatched ? recent.find((d) =>
+    d.target === target && d.status === "requested" && !d.workflow_run && (d.dispatch?.state === "sending" || d.dispatch?.state === "sent")
+    && (!d.repository || !repository || d.repository === repository)
+    && (!m.sha_named || (!!m.sha && sameSha(d.sha, m.sha)))
+    && (m.started_at ?? m.at) >= d.dispatch.at - DISPATCH_SKEW_MS,
+  ) : undefined;
   // A run that went live may be the target's live deploy another path already recorded; a run still going, failed,
   // or shipping the sha of a superseded deploy (a rollback) is a deploy of its own.
   const currentLive = m.workflow_run ? liveOf(recent, target, repository) : undefined;
@@ -230,7 +244,7 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
   // A flow run's own deploy (ship_run) is one per run: two runs ending Live at one sha are two deploys, each carrying
   // its task. It never lands on another deploy (the run's end updates its own, lib/runDeploy.ts).
   const own = !!m.ship_run;
-  const same = ownNamed || ownRun || (own ? undefined : recent.find((d) =>
+  const same = ownNamed || ownRun || sentRun || (own ? undefined : recent.find((d) =>
     d.target === target && (liveMatch(d) || (OPEN.has(d.status) && !uncommitted)) && runFree(d)
     && (!d.repository || !repository || d.repository === repository)
     && ((m.sha && sameSha(d.sha, m.sha)) || (!m.sha && m.version && d.version === m.version)),

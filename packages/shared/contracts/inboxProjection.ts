@@ -7,6 +7,7 @@
 // the daemon, the browser and React Native all run the same bytes.
 import { ACTIVE_AGENT_STATUSES, AGENT_IDLE_GRACE_MS, HEARTBEAT_ALIVE_MS, trustedAgentStatus } from "./agentStatus";
 import { isMachineDeliveredMessage, isSessionMessage } from "./machineMessages";
+import { isRecoveryContinueClientId } from "./apiErrorBanner";
 import type { LoopState } from "./loopState";
 import { openTasksVouchForWaiting } from "./openTasks";
 import { isHostedAgentType } from "./agentClients";
@@ -898,11 +899,12 @@ export function isStashHidden(
 }
 
 /** A send that wakes a session without anyone looking at it: a trigger firing,
- *  a quiet handover, or another session's message (`cast send`, a codecast
- *  notice in a session wrapper) that no person typed. Every other send counts
- *  as someone acting and shows the session. */
-export function isMachineWake(m: { origin?: string | null; quiet?: boolean | null; human?: boolean | null; content?: string | null }): boolean {
-  return m.origin === "scheduler" || !!m.quiet || (m.human !== true && isSessionMessage(m.content));
+ *  a quiet handover, another session's message (`cast send`, a codecast
+ *  notice in a session wrapper) that no person typed, or the "continue"
+ *  account recovery sends after a switch. Every other send counts as someone
+ *  acting and shows the session. */
+export function isMachineWake(m: { origin?: string | null; quiet?: boolean | null; human?: boolean | null; content?: string | null; client_id?: string | null }): boolean {
+  return m.origin === "scheduler" || !!m.quiet || (m.human !== true && isSessionMessage(m.content)) || isRecoveryContinueClientId(m.client_id);
 }
 
 /** The hide fields a send into a session writes (pendingMessages
