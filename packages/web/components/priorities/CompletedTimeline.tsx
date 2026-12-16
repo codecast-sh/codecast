@@ -17,7 +17,7 @@ import { ChevronRight } from "lucide-react";
 import Link from "next/link";
 import { priorityHref } from "../../lib/priorities";
 import type { ListLayout, PriorityModel } from "../../lib/priorityList";
-import { RANK_COLUMN, leftoverModel } from "../../lib/priorityList";
+import { RANK_COLUMN, leftoverModel, sessionHeldBy } from "../../lib/priorityList";
 import { itemFocusKey, rowFocusKey } from "../../lib/priorityNav";
 import { completedAt, durationLabel, type CompletedTimeline as Timeline } from "../../lib/priorityTimeline";
 import { workspaceLabel } from "../../lib/prioritySections";
@@ -31,7 +31,7 @@ import { OwnerFace } from "./PrioritySections";
 import { WorkspaceMark } from "./PrioritiesToolbar";
 import { TimelineDayLabel, TimelineHeader, TimelineNode, TimelineSpine } from "./timelineParts";
 
-export function CompletedTimeline({ timeline, models, layout, faces, workspaces, workspaceNames, focused, compact, open, onToggle }: {
+export function CompletedTimeline({ timeline, models, layout, faces, workspaces, workspaceNames, focused, lit, compact, open, onToggle }: {
   timeline: Timeline;
   models: ReadonlyMap<string, PriorityModel>;
   layout: ListLayout;
@@ -42,6 +42,8 @@ export function CompletedTimeline({ timeline, models, layout, faces, workspaces,
   workspaceNames: Readonly<Record<string, string>>;
   /** The keyboard focus's key (usePriorityFocus). */
   focused: string | null;
+  /** The session the sidebar lights (useSidebarFocusId): an entry's leftover line lights when it is that session. */
+  lit: string | null;
   /** One line per priority: the head alone. */
   compact: boolean;
   /** The entries expanded, by short id: each draws its leftovers. */
@@ -73,6 +75,7 @@ export function CompletedTimeline({ timeline, models, layout, faces, workspaces,
                     face={faces}
                     workspace={workspaces ? workspaceLabel(e.row.workspace, workspaceNames) : undefined}
                     focus={focused && (focused === rowFocusKey(id) || focused.startsWith(itemFocusKey(id, ""))) ? focused : undefined}
+                    lit={sessionHeldBy(m, lit)}
                     compact={compact}
                     open={open.has(id)}
                     onToggle={onToggle}
@@ -95,7 +98,7 @@ const COMPLETED_ON = new Intl.DateTimeFormat(undefined, { weekday: "short", mont
  * nothing new to draw (the page keeps each row's model), so a render of the
  * page re-renders only the entries that changed.
  */
-const Entry = memo(function Entry({ model, days, layout, newest, face, workspace, focus, compact, open, onToggle }: {
+const Entry = memo(function Entry({ model, days, layout, newest, face, workspace, focus, lit, compact, open, onToggle }: {
   model: PriorityModel;
   days: number;
   layout: ListLayout;
@@ -104,6 +107,8 @@ const Entry = memo(function Entry({ model, days, layout, newest, face, workspace
   workspace?: string;
   /** The keyboard focus's key when this entry holds it (its own or one of its items'). */
   focus?: string;
+  /** The session the sidebar lights, passed only when this entry holds it. */
+  lit?: string;
   compact: boolean;
   /** Its leftovers are drawn. */
   open: boolean;
@@ -160,7 +165,7 @@ const Entry = memo(function Entry({ model, days, layout, newest, face, workspace
         {hasLeftovers && open && (
           // Compact hides them without unmounting, as a row's items (PriorityBlock data-items-wrap).
           <div data-timeline-leftovers hidden={compact || undefined} className="mt-0.5">
-            <ItemList model={leftovers} page quiet kbFocus={focus && focus !== headFocus ? focus : undefined} />
+            <ItemList model={leftovers} page quiet lit={lit} kbFocus={focus && focus !== headFocus ? focus : undefined} />
           </div>
         )}
       </div>

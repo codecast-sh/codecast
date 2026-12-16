@@ -560,24 +560,27 @@ await test("priorities-pick", "a pick from the unfocused Priorities pane does no
       // The click's focus and navigation: five writes, every one to tabs.
       storeWrites: 5, keys: ["tabs"],
       // Once for the pick. The 7 item lines are the same 7 as before (6 on the press, 1 on the click).
-      rendered: { PrioritiesView: 1, PriorityBlock: 112, ItemRow: 7, DayStrip: 2 },
+      // ct-112380: only the 3 priorities whose drawn state changes (was 112, every row reading the shell's path).
+      rendered: { PrioritiesView: 1, PriorityBlock: 3, ItemRow: 7, DayStrip: 2 },
     });
   }
 });
 
 // ct-112380 (replay rp-39554): each open from Priorities froze the page for
-// 1.0 to 1.4 s after the click. Opening a line beside the list changes what at
-// most two priorities draw (the one whose line was open and the one picked),
-// yet the click re-rendered every one of the 112, each with its title link,
-// menu, row actions and goal line. A bound, not an exact count: the click may
-// render the two rows it changed and no others.
-await test("priorities-pick", "a pick from Priorities re-renders only the priorities whose drawn state changed (at most 2 of 112)", async () => {
+// 1.0 to 1.4 s after the click: every one of the 112 rows read the shell's
+// path from a context, so the pick re-rendered each with its title link, menu,
+// row actions and goal line. Now a row is handed the lit session only when it
+// holds it. The pick changes what three priorities draw: the one whose line
+// was open (its light, and its session's mark: no longer held in place), the
+// one picked (its light), and the one whose session the inbox now places
+// where the left one stood (its error mark). A bound, not an exact count.
+await test("priorities-pick", "a pick from Priorities re-renders only the priorities whose drawn state changed (at most 3 of 112)", async () => {
   const parts = ["PriorityBlock", "PriorityTitleLink", "PriorityMenu", "PriorityRowActions", "PriorityGoalLine"];
   for (const r of await twice()) {
     const click = renders(r, parts);
-    const over = Object.fromEntries(Object.entries(click).filter(([, n]) => n > 2));
+    const over = Object.fromEntries(Object.entries(click).filter(([, n]) => n > 3));
     const pressed = r.detail.pressRendered.length;
-    expect({ priorities: r.counts.priorities, overTwo: over, pressRendered: pressed }).toEqual({ priorities: 112, overTwo: {}, pressRendered: 0 });
+    expect({ priorities: r.counts.priorities, overThree: over, pressRendered: pressed }).toEqual({ priorities: 112, overThree: {}, pressRendered: 0 });
   }
 });
 

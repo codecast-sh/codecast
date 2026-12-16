@@ -29,7 +29,6 @@ import { PriorityMenu, PriorityRowActions, TitleInput } from "./controls";
 import { ClearFinished } from "./ItemActions";
 import { HEAD_ACTIONS } from "./hoverActions";
 import { KB_FOCUS, ON_STAGE } from "./glance";
-import { useSidebarFocusIn } from "../../hooks/useSidebarFocusId";
 import { OwnerFace } from "./PrioritySections";
 import { rowFocusKey } from "../../lib/priorityNav";
 
@@ -67,7 +66,7 @@ const RANK_SIZE = { wide: "h-4 min-w-4", phone: "h-3.5 min-w-3.5" } as const;
  * (PrioritiesView keeps each row's model, the days, the lookups and the drag
  * parts), so a render of the page re-renders only the rows that changed.
  */
-export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, todayIndex, peak, typingPending, drag, compact, face, focus, mark }: {
+export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, todayIndex, peak, typingPending, drag, compact, face, focus, mark, lit }: {
   /** Rows from several workspaces share the list with no workspace heading: its workspace's mark ends the head, the last thing a narrow row keeps. */
   mark?: boolean;
   model: PriorityModel;
@@ -86,11 +85,13 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
   face?: boolean;
   /** The keyboard focus's key when this row holds it: the row's own (`row:<id>`) or one of its items' (`it:<id>/<item>`). */
   focus?: string;
+  /** The session the sidebar lights (useSidebarFocusId), passed only to the row that holds it (lib/priorityList sessionHeldBy). */
+  lit?: string;
 }) {
   const { row } = model;
   const headFocus = focus === rowFocusKey(row.short_id) ? focus : undefined;
   // The priority's own session open on the stage: its head is lit as the sidebar lights that session's row.
-  const lit = !!useSidebarFocusIn((id) => id === model.session?.id);
+  const headLit = !!lit && lit === model.session?.id;
   const wide = layout === "wide";
   // Past: off the open list (an evaluating one is still open work, drawn as an active one with no rank).
   const past = !isOpenPriority(row);
@@ -132,7 +133,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
           rule toggles on this leaf, never on the row (above). */}
       <div aria-hidden data-row-spacer data-ruled={!compact || undefined} className="h-3 border-sol-border/50 [[data-priority]+[data-priority]>&[data-ruled]]:border-t" />
       {/* A phone-width list draws no day strip: its title takes the room, wrapping when it does not fit. */}
-      <div data-priority-head data-kb-focus={headFocus} data-active={lit || undefined} className={cn("group/head relative grid items-center gap-x-2", headFocus && KB_FOCUS, lit && cn("-mx-1.5 -my-1 rounded-control px-1.5 py-1", ON_STAGE), face
+      <div data-priority-head data-kb-focus={headFocus} data-active={headLit || undefined} className={cn("group/head relative grid items-center gap-x-2", headFocus && KB_FOCUS, headLit && cn("-mx-1.5 -my-1 rounded-control px-1.5 py-1", ON_STAGE), face
         ? (wide ? "grid-cols-[20px_24px_minmax(0,1fr)_auto]" : mark ? "grid-cols-[16px_24px_minmax(0,1fr)_auto]" : "grid-cols-[16px_24px_minmax(0,1fr)]")
         : (wide ? "grid-cols-[20px_minmax(0,1fr)_auto]" : mark ? "grid-cols-[16px_minmax(0,1fr)_auto]" : "grid-cols-[16px_minmax(0,1fr)]"))}>
         <Rank row={row} drag={drag} layout={layout} />
@@ -180,7 +181,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       {drawn && (
         <div data-items-wrap hidden={compact || undefined} className={cn(wide ? "ml-[28px] mt-1 pb-1" : "ml-[24px] mt-1 pb-1", "empty:hidden")}>
           <PriorityGoalLine row={row} session={model.session?.href} />
-          <ItemList model={workModel(model)} kbFocus={headFocus ? undefined : focus} />
+          <ItemList model={workModel(model)} kbFocus={headFocus ? undefined : focus} lit={lit} />
         </div>
       )}
     </li>

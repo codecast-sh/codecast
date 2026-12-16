@@ -39,7 +39,6 @@ import { priorityHref } from "../../lib/priorities";
 import { cn } from "../../lib/utils";
 import { useNowWhen } from "../../hooks/useCoarseNow";
 import { useInboxStore, type InboxSession } from "../../store/inboxStore";
-import { useSidebarFocusIn } from "../../hooks/useSidebarFocusId";
 import { KB_FOCUS, ON_STAGE } from "./glance";
 import { ItemActions } from "./ItemActions";
 import { ITEM_ACTIONS } from "./hoverActions";
@@ -61,12 +60,14 @@ const SMALL = "inline-flex min-h-6 items-center gap-1 rounded px-1 -ml-1 text-me
  * Memoized: its model is the same object while the row has nothing new to
  * draw (hooks/usePriorityModels useRowModels).
  */
-export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, page = false, quiet = false }: {
+export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, lit, page = false, quiet = false }: {
   model: PriorityModel;
   /** The keyboard focus's key when it is on one of these items. */
   kbFocus?: string;
   /** The session a link opened the page at (`?session=`): its line is highlighted, and a fold holding it opens. */
   focusSession?: string | null;
+  /** The session open on the stage, lit as the sidebar lights it: its line, when it is one of these. */
+  lit?: string | null;
   /** A priority's own page: nothing folds; low-priority tasks follow the open items quiet, and the completed ones draw as a timeline. */
   page?: boolean;
   /** Every line quiet (a completed priority's leftovers on the Completed timeline): its titles dimmed, its marks at full strength. */
@@ -78,8 +79,6 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
   const holds = (list: readonly ItemLine[]) => !!focusSession && list.some((d) => d.id === focusSession || d.short_id === focusSession);
   const [doneOpen, setDoneOpen] = useState(() => holds(done));
   const [lowOpen, setLowOpen] = useState(() => holds(low));
-  // The session open on the stage, lit as the sidebar lights it, when it is one of these lines.
-  const lit = useSidebarFocusIn((id) => [open, low, done].some((list) => list.some((d) => d.kind === "session" && d.id === id)));
   const line = (item: ItemLine, dim?: boolean, dated?: boolean) => (
     <ItemRow key={`${item.kind}:${item.id}`} item={item} now={now} owner={row.mine} quiet={quiet || dim || (item.kind === "session" && !onCriticalPath(item))} dated={dated} lit={item.kind === "session" && item.id === lit} kbFocus={kbFocus === itemFocusKey(row.short_id, item.short_id) ? kbFocus : undefined} focused={!!focusSession && (item.id === focusSession || item.short_id === focusSession)} />
   );
