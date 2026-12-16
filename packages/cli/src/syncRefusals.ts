@@ -108,23 +108,36 @@ export interface TokenRejectionHooks {
 }
 
 /**
- * The fetch every query, mutation and action of SyncService's client goes
- * through, so this is where a rejected token stops the daemon calling the
- * server: the loops that sync transcripts, upload logs and poll pending
- * messages each keep their own retry timer and would otherwise call on,
- * refused, forever.
+ * Puts a rejected token's gate on a ConvexHttpClient, so every query, mutation
+ * and action SyncService makes passes it: the loops that sync transcripts,
+ * upload logs and poll pending messages each keep their own retry timer and
+ * would otherwise call on, refused, forever.
+ *
+ * Its fetch refuses to call while the token is blocked. Its query, mutation
+ * and action count each auth refusal they throw, before the caller (which may
+ * swallow it) sees it. The count reads the thrown error, not the response:
+ * hosted Convex answers a function that threw with HTTP 560, self-hosted prod
+ * with 200, both carrying {status: "error"}, and the client throws for both.
  */
-export function tokenGatedFetch(base: typeof fetch, hooks: () => TokenRejectionHooks | null): typeof fetch {
-  return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+export function gateOnTokenRejection<C extends { query: any; mutation: any; action: any }>(
+  makeClient: (transport: typeof fetch) => C,
+  base: typeof fetch,
+  hooks: () => TokenRejectionHooks | null,
+): C {
+  const client = makeClient((async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     if (hooks()?.blocked()) throw new AuthExpiredError("API token rejected; server calls paused until `cast auth`");
-    const response = await base(input, init);
-    // 560 is a function that threw (convex/browser STATUS_CODE_UDF_FAILED);
-    // its body names the error, which the caller may never look at.
-    const h = hooks();
-    if (response.status === 560 && h) {
-      const errorMessage = await response.clone().json().then((b: any) => b?.errorMessage, () => undefined);
-      if (typeof errorMessage === "string" && isAuthError(errorMessage)) h.rejected();
-    }
-    return response;
-  }) as typeof fetch;
+    return base(input, init);
+  }) as typeof fetch);
+  for (const method of ["query", "mutation", "action"] as const) {
+    const call = client[method].bind(client);
+    (client as any)[method] = async (...args: unknown[]) => {
+      try {
+        return await call(...args);
+      } catch (err) {
+        if (!(err instanceof AuthExpiredError) && isAuthError(err)) hooks()?.rejected();
+        throw err;
+      }
+    };
+  }
+  return client;
 }

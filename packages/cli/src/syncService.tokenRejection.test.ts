@@ -10,12 +10,15 @@ import { AuthExpiredError, SyncService, isAuthError, type TokenRejectionHooks } 
 const REFUSAL = "[Request ID: 3f9a] Server Error\nUncaught Error: Unauthorized: invalid API token\n    at handler (../convex/daemonLogs.ts:60:11)";
 const SESSION_REFUSAL = "[Request ID: 3f9a] Server Error\nUncaught Error: Authentication failed: invalid token or session";
 
-function refusingServer() {
+// What prod (self-hosted Convex) answers a function that threw: HTTP 200 with
+// the error envelope, read off convex.codecast.sh. Hosted Convex sends the same
+// body as HTTP 560 (STATUS_CODE_UDF_FAILED).
+function refusingServer(status: 200 | 560 = 200) {
   const calls: string[] = [];
   const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: any) => {
     calls.push(String(input));
     return new Response(JSON.stringify({ status: "error", errorMessage: REFUSAL, logLines: [] }), {
-      status: 560,
+      status,
       headers: { "Content-Type": "application/json" },
     });
   }) as any);
@@ -89,12 +92,22 @@ describe("a rejected token stops every loop's calls", () => {
   });
 
   it("with them the server sees the threshold's worth of calls, then none", async () => {
-    server = refusingServer();
+    server = refusingServer(200);
     const sync = makeSync();
     const { state, hooks } = daemonLikeHooks(5);
     sync.setTokenRejectionHooks(hooks);
     const attempted = await anHourOfLoops(sync);
     expect(attempted).toBe(2880);
+    expect(state.expired).toBe(true);
+    expect(server.calls.length).toBe(5);
+  });
+
+  it("the same holds when the refusal comes as hosted Convex's HTTP 560", async () => {
+    server = refusingServer(560);
+    const sync = makeSync();
+    const { state, hooks } = daemonLikeHooks(5);
+    sync.setTokenRejectionHooks(hooks);
+    expect(await anHourOfLoops(sync)).toBe(2880);
     expect(state.expired).toBe(true);
     expect(server.calls.length).toBe(5);
   });
