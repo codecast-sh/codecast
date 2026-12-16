@@ -198,7 +198,8 @@ test("a rollback's pause names its deploy and task, and a fix forward shows the 
 // The landing, against a pane like the page's: two columns that each scroll, rows placed off their column's middle.
 // jsdom lays nothing out, so each element reports the box the test gives it, and a scroll is a recorded call.
 describe("landing a link on the Deploys page", () => {
-  const tick = () => new Promise((r) => setTimeout(r, 5));
+  // landFocus centres on an animation frame; wait for a frame queued after its own, not a fixed delay a loaded host outruns.
+  const tick = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
   let scrolled: string[] = [];
   function pane() {
     document.body.innerHTML = `<div data-deploy-pane><div class="dpp-body">
