@@ -8,6 +8,7 @@ import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { action } from "./functions";
 import { internal } from "./_generated/api";
+import type { ScanCursor } from "./lib/conversationRead";
 
 /** Lines one call resolves at most; a page citing more asks again. */
 const MAX_LINES = 200;
@@ -23,7 +24,7 @@ export const resolve = action({
     if (!userId || lines.length === 0) return { conversation_id: null, ids: {} };
     const ids: Record<string, string> = {};
     let conversationId: string | null = null;
-    let after: { creation_time: number; skip: number } | undefined;
+    let after: ScanCursor | undefined;
     let nextLine: number | undefined;
     for (let step = 0; step < MAX_STEPS; step++) {
       const res: any = await ctx.runQuery(internal.conversations.scanLinesForViewer, {

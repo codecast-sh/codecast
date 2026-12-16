@@ -300,7 +300,7 @@ export const sweepFirstPrompts = internalMutation({
       if (c.first_prompt || (c.message_count ?? 0) === 0) continue;
       const opening = firstPromptOf(await ctx.db
         .query("messages")
-        .withIndex("by_conversation_id", (q) => q.eq("conversation_id", c._id))
+        .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", c._id))
         .order("asc")
         .take(12));
       if (!opening) continue;
@@ -502,7 +502,7 @@ export const getConversationForTitle = internalQuery({
 
     const latest = await ctx.db
       .query("messages")
-      .withIndex("by_conversation_id", (q) =>
+      .withIndex("by_conversation_timestamp", (q) =>
         q.eq("conversation_id", args.conversation_id)
       )
       .order("desc")
