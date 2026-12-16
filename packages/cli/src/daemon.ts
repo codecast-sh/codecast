@@ -21950,6 +21950,12 @@ const PANE_REBUILD_WINDOW_MS = 10 * 60_000;
 // gap makes five counts mean roughly a minute of genuine failure.
 const PANE_REBUILD_MIN_GAP_MS = 15_000;
 const unresolvablePanes = new Map<string, { count: number; last: number }>();
+// A rebuild cannot fix a screen the fresh pane draws again (a dialog the daemon
+// does not know, raised by the resume itself). After this many rebuilds with no
+// message landing between them the pane is left alone, and the message waits
+// with the screen on it for a person.
+const PANE_REBUILD_CAP = 3;
+const paneRebuilds = new Map<string, number>();
 
 // Errors meaning "a pane is there but we could not act on it". SESSION_EXITED is
 // deliberately absent: it already terminates in a rebuild. So are the two
@@ -28592,6 +28598,7 @@ async function deliverMessageIntoSession(
       await deliveryStep(messageId, "inject_live", () => injectViaTmux(injectTarget, content, detectedType, { delivery: { messageId, conversationId } }));
       if (live.source === "cache") syncService.setSessionError(conversationId).catch(logConvexFailure);
       clearUnresolvablePane(sessionId);
+      paneRebuilds.delete(sessionId);
       logDelivery(`Injected via tmux ${injectTarget} (source=${live.source})`);
       watchForPrompt(injectTarget, sessionId);
       return true;
@@ -28609,6 +28616,11 @@ async function deliverMessageIntoSession(
       const wrapped = err instanceof TmuxDeliveryUncertainError ? err.wrappedMessage : undefined;
       const rebuild = noteUnresolvablePane(sessionId, wrapped ?? msg);
       if (isDeliveryVerdict(err) && !rebuild) throw err;
+      const rebuilds = paneRebuilds.get(sessionId) ?? 0;
+      if (rebuild && rebuilds >= PANE_REBUILD_CAP) {
+        logDelivery(`[REBUILD] ${resumeShortId(sessionId)}: ${tmuxSessionName} still unresolvable after ${rebuilds} rebuilds — holding for a person`);
+        throw err;
+      }
       logDelivery(`tmux injection failed for ${injectTarget}: ${msg}`);
       if (rebuild) {
         if (hasOpenBackgroundWork(sessionId) || subagentActiveAgoMs(sessionId) !== Infinity) {
@@ -28624,6 +28636,7 @@ async function deliverMessageIntoSession(
           resumeSessionCache.delete(sessionId);
           sessionProcessCache.delete(sessionId);
           clearUnresolvablePane(sessionId);
+          paneRebuilds.set(sessionId, rebuilds + 1);
           agentDetectedDead = true;
         }
       }

@@ -250,7 +250,7 @@ function fixture(transport = "tmux", cached = true) {
       statuses.push({ messageId: id, status: "injected" });
       injectedMessageTs.set(id, { ts: clock.now, conversationId: "conv", confirmed: false, pasted: false });
     },
-    clearUnresolvablePane: () => {}, killTmuxSessionAndTree: async (name: string) => { killed.push(name); },
+    killTmuxSessionAndTree: async (name: string) => { killed.push(name); },
     // herdr's API answers, but no pane holds the agent's tty: the injector's
     // real failure when it cannot find the pane a person resumed the session in.
     findHerdrPaneForTty: async () => null, herdrRequest: fail("herdr request"),
@@ -322,13 +322,13 @@ function fixture(transport = "tmux", cached = true) {
       "planHighlightStep", "selectRowHasLabel", "highlightFailureCount", "trustHighlightHold", "selectHighlightedOption", "isClaudeIdleResumeDialog", "isIdleResumeOptionRow",
       "buildAppleScript", "captureAppleScriptPane", "injectViaAppleScript", "writeTerminalInjectionScript",
       "findKittyWindowId", "mapKeyForKitty", "kittySendText", "writeKittyInjectionPayload", "injectViaKitty",
-      "findWezTermPaneId", "weztermSendText", "weztermSendKeys", "injectViaWezTerm", "injectViaGhostty", "herdrKey", "injectViaHerdr", "noteUnreachableAgent", "noteUnresolvablePane", "injectThroughPane", "normalizeTty", "getTerminalLabel", "terminalLacksInjector", "injectViaTerminal",
+      "findWezTermPaneId", "weztermSendText", "weztermSendKeys", "injectViaWezTerm", "injectViaGhostty", "herdrKey", "injectViaHerdr", "noteUnreachableAgent", "noteUnresolvablePane", "clearUnresolvablePane", "injectThroughPane", "normalizeTty", "getTerminalLabel", "terminalLacksInjector", "injectViaTerminal",
       "deliverMessage", "deliverMessageIntoSession", "launchPromptCarried", "settleLaunchPrompt", "injectedMarkSettled", "rependAfterAttempt",
       "autoResumeSessionInner", "probeStartedPane", "classifyStartedPane", "paneContentAfterLaunchEcho", "heldFatal",
     ];
     const constants = [
       "RESUME_CWD_PICKER_RE", "COMPOSER_RULE", "HOLD_SCREEN_ROWS", "UNREADABLE_SCREEN_HOLD_REASON", "MID_TURN_COMMAND_HOLD_REASON", "TURN_SPINNER_OR_INTERRUPT", "DRAIN_MAX_CYCLES", "TMUX_WINDOW_WIDTH", "TMUX_WINDOW_HEIGHT", "TMUX_SIZE_ARGS", "INJECTABLE_TERMINALS", "DELIVERY_TIMEOUT_MS", "IN_FLIGHT_GRACE_MS", "TRUST_PROMPT_RE",
-      "PANE_TITLE_WORKING", "PANE_REBUILD_THRESHOLD", "PANE_REBUILD_WINDOW_MS", "PANE_REBUILD_MIN_GAP_MS", "unresolvablePanes", "UNRESOLVABLE_PANE_ERRORS", "highlightFailures", "highlightPane", "HIGHLIGHT_HOLD_AFTER_FAILURES", "HIGHLIGHT_HOLD_REASON", "SUBMIT_VERDICT_TTL_MS", "submitVerdicts", "INJECTED_MARK_SETTLE_CAP_MS",
+      "PANE_TITLE_WORKING", "PANE_REBUILD_THRESHOLD", "PANE_REBUILD_WINDOW_MS", "PANE_REBUILD_MIN_GAP_MS", "unresolvablePanes", "PANE_REBUILD_CAP", "paneRebuilds", "UNRESOLVABLE_PANE_ERRORS", "highlightFailures", "highlightPane", "HIGHLIGHT_HOLD_AFTER_FAILURES", "HIGHLIGHT_HOLD_REASON", "SUBMIT_VERDICT_TTL_MS", "submitVerdicts", "INJECTED_MARK_SETTLE_CAP_MS",
       "ANSI_ESCAPE_RE", "MACHINE_WAKE_IDLE_RESUME_CHOICE", "LAUNCH_PROMPT_CARRY_MS", "LAUNCH_PROMPT_SETTLE_MS", "LAUNCH_SCRIPTS_DIRNAME", "STARTED_FATAL_CONFIRM_MS", "fatalPaneSince",
     ].map(name => {
       const line = source.split("\n").find(l => new RegExp(`^(?:export )?\\s*const ${name} =`).test(l));
@@ -825,6 +825,37 @@ describe("machine prompt delivery safety", () => {
     await f.scan([{ _id: "held", content: "please continue" }]);
     expect(f.killed).toEqual(["target"]);
     expect(resumes).toHaveLength(1);
+  });
+
+  // A screen the daemon cannot read comes back after every rebuild, so each
+  // streak restarted the session again: the restarts stop and a person looks.
+  test("a pane that stays unreadable through its rebuilds is held, not restarted again", async () => {
+    const f = fixture();
+    f.pendingInteractivePrompts.clear();
+    const unreadable = "  a screen with no composer, no rule and no dialog footer\n  that no rule in the classifier knows";
+    f.state.menu = unreadable;
+    f.hooks.resume = () => true;
+    const attempt = async (n: number) => {
+      await f.scan([{ _id: `m${n}`, content: `please continue ${n}` }]);
+      for (const timer of f.timers.splice(0)) if (timer.ms === 5000 && !timer.cancelled) await timer.fn();
+      f.clock.now += 20_000;
+    };
+    for (let n = 1; n <= 15; n++) await attempt(n);
+    expect(f.killed).toHaveLength(3);
+    f.holds.length = 0;
+    for (let n = 16; n <= 30; n++) await attempt(n);
+    expect(f.killed).toHaveLength(3);
+    expect(f.holds).toHaveLength(15);
+    expect(f.holds.at(-1)?.holdReason).toBe("the terminal shows a screen Codecast can't read");
+    expect(f.holds.at(-1)?.holdScreen).toContain("that no rule in the classifier knows");
+
+    // A message that lands proves the pane works, so a later streak may rebuild it.
+    f.state.menu = null;
+    await attempt(31);
+    expect(f.bodies).toEqual(["please continue 31"]);
+    f.state.menu = unreadable;
+    for (let n = 32; n <= 36; n++) await attempt(n);
+    expect(f.killed).toHaveLength(4);
   });
 
   // The held screen syncs beside the message and goes to daemon.log, so a
