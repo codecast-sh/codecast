@@ -70,6 +70,7 @@ describe("Slack OAuth installation integration", () => {
     const state = await start(ctx);
     const res = await call(completeSlackInstall, ctx, { code: "slack-code", state });
     expect(res).toEqual({ ok: true, scope_type: "team", team_id: "team", return_to: "/settings/integrations" });
+    if (requests.length !== 1) console.log("EXTRA_REQ", requests.map(r => r.url));
     expect(requests).toHaveLength(1);
     expect(requests[0].url).toBe("https://slack.com/api/oauth.v2.access");
     expect(requests[0].body.get("redirect_uri")).toBe("https://codecast.sh/slack/connect");
