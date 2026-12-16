@@ -52,7 +52,10 @@ async function layOut(markup: string) {
       const b = el.getBoundingClientRect();
       return { name: el.getAttribute("aria-label") || el.innerText.trim(), width: b.width, height: b.height };
     });
-    document.body.setAttribute("data-result", JSON.stringify({ width: r.width, height: r.height, dead, targets }));
+    // A control's focus ring is drawn outside it, and every control reaches
+    // the pill's edge, so a frame that clips its overflow cuts the ring.
+    const clips = getComputedStyle(pill).overflow !== "visible";
+    document.body.setAttribute("data-result", JSON.stringify({ width: r.width, height: r.height, dead, targets, clips }));
   `;
   const html = `<!DOCTYPE html><html><head><style>${css.css}\n.decision-head-short { display: none; }</style></head>`
     + `<body style="margin:20px;font-family:monospace"><div style="display:flex">${markup}</div>`
@@ -66,7 +69,7 @@ async function layOut(markup: string) {
   const m = dom.match(/data-result="([^"]*)"/);
   if (!m) throw new Error(`Chrome produced no layout: ${proc.stderr.toString().slice(-800)}`);
   return JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&")) as {
-    width: number; height: number; dead: [number, number][]; targets: { name: string; width: number; height: number }[];
+    width: number; height: number; dead: [number, number][]; targets: { name: string; width: number; height: number }[]; clips: boolean;
   };
 }
 
@@ -79,11 +82,11 @@ describe.skipIf(!CHROME)("DecisionPlace hit areas", () => {
     ["the last decision in the queue", { position: 67, total: 67, queue: true, onPrev: noop }],
     ["a thread's own asks", { position: 2, total: 3, onPrev: noop, onNext: noop }],
   ] as const) {
-    test(`${label}: no point inside the pill is bare frame, and each control is at least ${MIN_TARGET}x${MIN_TARGET}px`, async () => {
+    test(`${label}: no point inside the pill is bare frame, each control is at least ${MIN_TARGET}x${MIN_TARGET}px, and focus rings are not clipped`, async () => {
       const result = await layOut(renderToStaticMarkup(<MemoryRouter><DecisionPlace {...props} /></MemoryRouter>));
       const short = result.targets.filter(t => t.width < MIN_TARGET || t.height < MIN_TARGET);
-      expect({ pill: `${result.width}x${result.height}`, deadPixels: result.dead.length, firstDead: result.dead.slice(0, 5), shortTargets: short })
-        .toEqual({ pill: `${result.width}x${result.height}`, deadPixels: 0, firstDead: [], shortTargets: [] });
+      expect({ deadPixels: result.dead.length, firstDead: result.dead.slice(0, 5), shortTargets: short, clipsFocusRings: result.clips })
+        .toEqual({ deadPixels: 0, firstDead: [], shortTargets: [], clipsFocusRings: false });
     }, 30_000);
   }
 });
