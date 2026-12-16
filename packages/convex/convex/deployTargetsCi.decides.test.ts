@@ -68,6 +68,13 @@ describe("a target's deciding CI (ci_workflow)", () => {
     expect(asked).toHaveLength(1);
   });
 
+  test("a runner target reads a passed landing run main took as its own, and no other landing run", async () => {
+    const { t, ctx } = await waiting("runner:union-ci");
+    runner(t, 2, "success", { run_kind: "landing", main_verdict_at: NOW });
+    runner(t, 3, "failure", { run_kind: "landing", main_verdict_at: NOW });
+    expect(await queueCi(ctx)).toEqual([["02", "passed"], ["03", "none"]]);
+  });
+
   test("a target that names no CI reads GitHub's runs and never the runner's", async () => {
     const { t, ctx } = await waiting();
     runner(t, 3, "success");
