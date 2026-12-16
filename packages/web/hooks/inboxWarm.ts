@@ -475,6 +475,16 @@ export function warmVisibleSessions(convex: ConvexClient): void {
   }
 }
 
+/** Warm one session now, cold, to its newest WARM_TAIL_ROWS: something on
+ *  screen needs its transcript (the @-mention narrowed to its messages). Does
+ *  nothing while the store holds its messages or a warm is already out. */
+export function warmConversationTail(convex: ConvexClient, conversationId: string): void {
+  const st = useInboxStore.getState();
+  if (inFlight.has(conversationId) || (st.messages[conversationId]?.length ?? 0) > 0) return;
+  const serverCount = (st.sessions[conversationId] as { message_count?: number } | undefined)?.message_count ?? 0;
+  runCold(convex, { kind: "cold", id: conversationId, rows: WARM_TAIL_ROWS, serverCount });
+}
+
 /** Store changes coalesce into one warm pass at most this often. */
 export const WARM_COALESCE_MS = 750;
 /** A pass waits for a pause in typing, but never longer than this. */

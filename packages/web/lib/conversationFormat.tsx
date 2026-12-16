@@ -4,6 +4,9 @@ import { getActiveLocale, tActive, type AppLocale } from "@codecast/shared/i18n"
 import { useLocale } from "../hooks/useI18n";
 import { copyToClipboard, shareOrigin } from "./utils";
 import { openForwardToChat } from "./forwardToChat";
+import { messageReference } from "./pastedReference";
+import { isOnThreadRoute, openSessionAtMessage } from "./openSessionAtMessage";
+import { navigateHere } from "./openIntent";
 import { formatMessageHash } from "./messageHash";
 import { getShareTokenScope } from "./shareTokenScope";
 import { useInboxStore } from "../store/inboxStore";
@@ -35,6 +38,26 @@ export function copyMessageLink(conversationId: string | undefined, messageId: s
 
 export function forwardMessageToChat(conversationId: string | undefined, messageId: string) {
   openForwardToChat({ url: messageLink(conversationId, messageId), label: "message" });
+}
+
+/** Point another session at this message without the clipboard (ct-112374):
+ *  pick the session in the palette, and it opens with its composer focused and
+ *  the message's short reference (lib/pastedReference) under any draft there. */
+export function referenceMessageInSession(conversationId: string | undefined, messageId: string) {
+  if (!conversationId) return;
+  const ref = messageReference(conversationId, messageId);
+  useInboxStore.getState().openPalette({
+    pick: {
+      title: tActive("Reference this message in…"),
+      kinds: ["session"],
+      onPick: (target) => {
+        if (target.kind !== "session") return;
+        useInboxStore.getState().setComposerPrefill({ convId: target.id, fill: "", add: ref });
+        if (isOnThreadRoute()) openSessionAtMessage(target.id);
+        else navigateHere(`/conversation/${target.id}`);
+      },
+    },
+  });
 }
 
 /** Ensure a value is a string before rendering as a React child.

@@ -23,6 +23,9 @@ import { SLASH_QUERY_RE, SLASH_TRIGGER_RE, matchSlashSkills } from "../lib/sessi
 import type { SkillItem } from "../lib/conversationProcessor";
 import { withSideQuestionCommand } from "../lib/builtinCommands";
 import { useFileSearch } from "../lib/fsBrowse";
+import { MESSAGE_MENTION_QUERY_RE, MESSAGE_MENTION_TRIGGER_RE, messageMentionItems } from "../lib/mentionMessages";
+import { findEntityInStore } from "../lib/liveEntities";
+import { warmConversationTail } from "./inboxWarm";
 
 const api = _typedApi as any;
 
@@ -53,7 +56,8 @@ const CHANNEL_QUERY_RE = /^[a-z0-9_-]*/i;
 // its meta run, its id and its age share one line.
 const CHAT_AC_WIDTH = 560;
 
-export type AutocompleteTrigger = { type: "/" | "@" | "#"; startPos: number } | null;
+/** `session` is set when an @-mention is narrowed to one session's messages (lib/mentionMessages). */
+export type AutocompleteTrigger = { type: "/" | "@" | "#"; startPos: number; session?: string } | null;
 export type AcItem = Omit<MentionItem, "id"> & { id?: string; description?: string };
 
 /** The workspace a session's composer mentions from: the given team, else the
@@ -165,6 +169,7 @@ export function useComposerAutocomplete({
   const query = useMemo(() => {
     if (!trigger) return "";
     const raw = message.slice(trigger.startPos + 1);
+    if (trigger.session) return (raw.match(MESSAGE_MENTION_QUERY_RE)?.[1] ?? "").trim().toLowerCase();
     const re = trigger.type === "@" ? MENTION_QUERY_RE : trigger.type === "#" ? CHANNEL_QUERY_RE : SLASH_QUERY_RE;
     return (raw.match(re)?.[0] ?? "").trim().toLowerCase();
   }, [trigger, message]);
@@ -175,7 +180,7 @@ export function useComposerAutocomplete({
   // membership-checked, so a conversation routed to a team the viewer isn't
   // in searches personal instead of tripping the server's membership guard.
   const { items: serverItems, loading: serverLoading } = useMentionServerSearch(
-    trigger?.type === "@" ? query : null,
+    trigger?.type === "@" && !trigger.session ? query : null,
     { teamId: mentionScope.kind === "team" ? mentionScope.teamId : undefined, types: SERVER_MENTION_TYPES },
   );
 
@@ -228,8 +233,23 @@ export function useComposerAutocomplete({
     );
   }, [trigger?.type, roles, anchors, localItems, serverItems, recentVisits, lastViews, context]);
 
+  // A mention narrowed to one session (`@jx7ej8v#`) offers that session's
+  // messages from the store; a session whose transcript the store does not
+  // hold yet gets its newest page fetched into it.
+  const narrowed = trigger?.session;
+  const narrowedId = useMemo(() => {
+    if (!narrowed) return null;
+    const hit = candidates.find((c) => c.type === "session" && c.shortId?.toLowerCase() === narrowed);
+    return hit?.id ?? (findEntityInStore(useInboxStore.getState(), "session", narrowed)?._id as string | undefined) ?? null;
+  }, [narrowed, candidates]);
+  const narrowedMessages = useInboxStore((s) => (narrowedId ? s.messages[narrowedId] : undefined));
+  useWatchEffect(() => {
+    if (narrowedId && !narrowedMessages?.length) warmConversationTail(convex, narrowedId);
+  }, [narrowedId, narrowedMessages, convex]);
+
   const items: AcItem[] = useMemo(() => {
     if (!trigger) return [];
+    if (trigger.session) return messageMentionItems(narrowedMessages, query);
     if (trigger.type === "#") {
       const channels = channelMentionItems(useInboxStore.getState(), mentionScope)
         .filter((c) => matchScore(c.label, query) !== Infinity || (!!c.sublabel && matchScore(c.sublabel, query) !== Infinity));
@@ -262,7 +282,7 @@ export function useComposerAutocomplete({
       .slice(0, 8)
       .map((p) => ({ label: p, description: undefined, type: "file" as string })));
     return orderMentionItems(out);
-  }, [trigger, query, skills, sideQuestions, candidates, chatMentionMode, context, mentionScope, fileRoot, diskFiles]);
+  }, [trigger, query, skills, sideQuestions, candidates, chatMentionMode, context, mentionScope, fileRoot, diskFiles, narrowedMessages]);
 
   const selected = items.length > 0 ? Math.min(index, items.length - 1) : 0;
 
@@ -293,6 +313,13 @@ export function useComposerAutocomplete({
     }
     if (hash) {
       setTrigger({ type: "#", startPos: caret - hash[1].length - 1 });
+      setIndex(0);
+      return;
+    }
+    const narrow = before.match(MESSAGE_MENTION_TRIGGER_RE);
+    if (narrow) {
+      deadEndRef.current = null;
+      setTrigger({ type: "@", startPos: caret - narrow[0].length, session: narrow[1].toLowerCase() });
       setIndex(0);
       return;
     }
@@ -327,7 +354,10 @@ export function useComposerAutocomplete({
       : text.slice(caret);
 
     let inserted: string;
-    if (trigger.type === "/") {
+    if (trigger.session && item.type === "message" && item.id) {
+      // One message: its short reference, the form `cast read` opens.
+      inserted = `${trigger.session}#${item.id} `;
+    } else if (trigger.type === "/") {
       inserted = `/${item.label} `;
     } else if (trigger.type === "#") {
       inserted = `#${item.label} `;
@@ -368,17 +398,38 @@ export function useComposerAutocomplete({
 
   const close = useCallback(() => setTrigger(null), []);
 
+  /** Narrow the @ list from a session row to that session's messages: the
+   *  typed mention becomes `@<short id>#`, which onTextChange reads. */
+  const narrow = useCallback((item: AcItem) => {
+    if (!trigger || trigger.type !== "@" || trigger.session || item.type !== "session" || !item.shortId) return false;
+    const text = messageRef.current;
+    const caret = textareaRef.current?.selectionStart ?? text.length;
+    const short = item.shortId.toLowerCase();
+    const head = `${text.slice(0, trigger.startPos)}@${short}#`;
+    setMessage(head + text.slice(caret));
+    setTimeout(() => {
+      if (textareaRef.current) textareaRef.current.selectionStart = textareaRef.current.selectionEnd = head.length;
+    }, 0);
+    setTrigger({ type: "@", startPos: trigger.startPos, session: short });
+    setIndex(0);
+    return true;
+  }, [trigger, setMessage, textareaRef]);
+  const canNarrow = !!trigger && trigger.type === "@" && !trigger.session && !chatMentionMode;
+
   /** The picker's keys while it is open. True when the key was the picker's. */
   const onKeyDown = (e: React.KeyboardEvent): boolean => {
     if (!trigger || items.length === 0) return false;
     if (e.key === "ArrowDown") { e.preventDefault(); setIndex((i) => Math.min(i + 1, items.length - 1)); return true; }
     if (e.key === "ArrowUp") { e.preventDefault(); setIndex((i) => Math.max(i - 1, 0)); return true; }
+    if (e.key === "ArrowRight" && canNarrow && narrow(items[selected])) { e.preventDefault(); return true; }
     if ((e.key === "Tab" && !e.shiftKey) || e.key === "Enter") { e.preventDefault(); apply(items[selected]); return true; }
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setTrigger(null); return true; }
     return false;
   };
 
-  const open = !!trigger && (items.length > 0 || (trigger.type === "@" && serverLoading && !query.includes(" ")));
+  // A narrowed list stays open while its session's messages load, and says so when it has none.
+  const narrowLoading = !!trigger?.session && !narrowedMessages?.length && !!narrowedId;
+  const open = !!trigger && (items.length > 0 || !!trigger.session || (trigger.type === "@" && serverLoading && !query.includes(" ")));
   const chatKey = open ? parseChatDraftKey(conversationId) : null;
   const menu = open && box ? createPortal(
     <div className="fixed z-[10050]" style={{ left: box.left, width: box.width, bottom: box.bottom }}>
@@ -388,9 +439,10 @@ export function useComposerAutocomplete({
         selectedIndex={selected}
         onHover={setIndex}
         onPick={(i) => apply(items[i])}
+        onNarrow={canNarrow ? (i) => { narrow(items[i]); } : undefined}
         query={query}
-        loading={trigger!.type === "@" && serverLoading}
-        heading={trigger!.type === "/" ? "Commands" : undefined}
+        loading={trigger!.session ? narrowLoading : trigger!.type === "@" && serverLoading}
+        heading={trigger!.type === "/" ? "Commands" : trigger!.session ? `Messages in ${trigger!.session}` : undefined}
         contextTitle={chatKey ? (chatKey.threadRootId ? "In this thread" : "In this channel") : "In this conversation"}
       />
     </div>,

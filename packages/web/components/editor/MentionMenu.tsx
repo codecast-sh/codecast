@@ -13,12 +13,14 @@ type MenuItem = Omit<MentionItem, "id"> & { id?: string; description?: string };
 // `items` must already be in orderMentionItems order, so a selected index
 // names the same row here as in the caller's key handler.
 export function MentionMenu({
-  items, selectedIndex, onHover, onPick, query, loading, contextTitle, heading, className, style,
+  items, selectedIndex, onHover, onPick, onNarrow, query, loading, contextTitle, heading, className, style,
 }: {
   items: MenuItem[];
   selectedIndex: number;
   onHover: (index: number) => void;
   onPick: (index: number) => void;
+  /** Narrows a session row to its messages (→); unset where the composer cannot reference one message. */
+  onNarrow?: (index: number) => void;
   query?: string;
   /** A server search is still out: the list may grow. */
   loading?: boolean;
@@ -89,6 +91,16 @@ export function MentionMenu({
       <div className="border-t border-sol-border/40 px-3 h-7 flex items-center gap-3 text-meta text-sol-text-dim">
         <span className="flex items-center gap-1"><KeyCap size="xs">↑</KeyCap><KeyCap size="xs">↓</KeyCap> move</span>
         <span className="flex items-center gap-1"><KeyCap size="xs">↵</KeyCap> insert</span>
+        {onNarrow && selected?.type === "session" && selected.shortId && (
+          <button
+            type="button"
+            data-mention-narrow
+            onMouseDown={(e) => { e.preventDefault(); onNarrow(selectedIndex); }}
+            className="flex items-center gap-1 hover:text-sol-text"
+          >
+            <KeyCap size="xs">→</KeyCap> a message
+          </button>
+        )}
         <span className="flex items-center gap-1"><KeyCap size="xs">Esc</KeyCap> close</span>
         <span className="ml-auto flex items-center gap-1.5" role="status">
           {loading ? (
