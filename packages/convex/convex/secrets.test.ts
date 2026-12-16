@@ -536,6 +536,10 @@ test("concurrent reads of one secret never write its row, and one later tally co
   // The burst's other scheduled tallies find nothing new and write nothing.
   expect(await t.mutation(api.secrets.tallyUse, { id, through: Date.now() })).toBe(0);
   expect(await t.run(async (ctx: any) => ctx.db.get(id))).toMatchObject({ use_count: 5, last_used_by_conversation: conv });
+  // The tally above ran at once, where production waits USE_TALLY_DELAY_MS for reads to commit, so a
+  // read in the same millisecond as the burst's last would sit at last_used_at and go uncounted.
+  const tallied = (await t.run(async (ctx: any) => ctx.db.get(id))).last_used_at;
+  while (Date.now() <= tallied) await new Promise((r) => setTimeout(r, 1));
   await read(t, ["plain"]);
   await tallyUses(t);
   expect((await as(ana).query(api.secrets.show, { ref: "plain" })).use_count).toBe(6);
