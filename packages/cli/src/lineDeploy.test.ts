@@ -171,6 +171,16 @@ describe("watch and return", () => {
     expect(signal.detail_md).toContain("3 cases moved");
   });
 
+  test("the finding is filed in the deploy's own team, not the runner's personal workspace", async () => {
+    const run = { run: { node_statuses: [{ node_id: "send", status: "failed" }] } };
+    const s = fakeServer({ sha: "abc1234def", status: "running", team_id: "team_codecast" });
+    await returnDeploy({ deploy: "dp-3", runId: "r", scope: {}, read: s.read, readRun: async () => run, post: s.post });
+    expect(s.posts.find(([p]) => p === "/cli/signal/add")![1]).toMatchObject({ workspace: "team", team_id: "team_codecast" });
+    const other = fakeServer({ sha: "abc1234def", status: "running", team_id: "team_codecast" });
+    await returnDeploy({ deploy: "dp-3", runId: "r", scope: { workspace: "team", team_id: "team_default" }, read: other.read, readRun: async () => run, post: other.post });
+    expect(other.posts.find(([p]) => p === "/cli/signal/add")![1]).toMatchObject({ workspace: "team", team_id: "team_codecast" });
+  });
+
   test("a stop's headline is the step's own cause line, not the warnings around it", async () => {
     const s = fakeServer({ sha: "abc1234def", status: "running" });
     const run = { run: { node_statuses: [{ node_id: "send", status: "failed" }] } };
