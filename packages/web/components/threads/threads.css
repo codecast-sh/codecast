@@ -455,86 +455,7 @@ a.th-task-meta:hover { color: var(--sol-cyan); }
 
 .th-older:disabled { opacity: 0.6; cursor: default; }
 
-/* ── Question kind ── */
-
-.th-card-question {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--sol-text);
-}
-
-/* 12px sides, not the text's 14: everything in this body is a framed control
-   (options, input), and frames sit at the same inset as every other kind's
-   composer frame. */
-.th-card-open-question {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 10px 12px 12px;
-}
-
-.th-question-context {
-  font-size: 12px;
-  color: var(--sol-text-secondary);
-  border-left: 2px solid color-mix(in srgb, var(--sol-border) 60%, transparent);
-  padding-left: 10px;
-}
-
-.th-question-options {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.th-question-option {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  text-align: left;
-  padding: 7px 10px;
-  border: 1px solid color-mix(in srgb, var(--sol-border) 45%, transparent);
-  border-radius: 8px;
-  cursor: pointer;
-  transition: border-color 100ms ease-out, background-color 100ms ease-out;
-}
-
-@media (hover: hover) {
-  .th-question-option:not(:disabled):hover {
-    border-color: color-mix(in srgb, var(--sol-blue) 50%, transparent);
-    background: color-mix(in srgb, var(--sol-blue) 8%, transparent);
-  }
-}
-
-.th-question-option:not(:disabled):active {
-  background: color-mix(in srgb, var(--sol-blue) 14%, transparent);
-}
-
-.th-question-option:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.th-question-option-label {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--sol-text);
-}
-
-.th-question-default {
-  font-weight: 500;
-  color: var(--sol-text-dim);
-}
-
-.th-question-option-desc {
-  font-size: var(--fs-meta);
-  color: var(--sol-text-muted);
-}
-
-.th-question-free {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
+/* ── Page kind reply input ── */
 
 .th-question-input {
   flex: 1 1 auto;
@@ -552,8 +473,7 @@ a.th-task-meta:hover { color: var(--sol-cyan); }
   border-color: color-mix(in srgb, var(--sol-blue) 55%, transparent);
 }
 
-.th-question-send,
-.th-question-dismiss {
+.th-question-send {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -569,8 +489,7 @@ a.th-task-meta:hover { color: var(--sol-cyan); }
 .th-question-send:disabled { opacity: 0.4; cursor: default; }
 
 @media (hover: hover) {
-  .th-question-send:not(:disabled):hover,
-  .th-question-dismiss:hover {
+  .th-question-send:not(:disabled):hover {
     background: color-mix(in srgb, var(--sol-border) 22%, transparent);
     color: var(--sol-text);
   }
