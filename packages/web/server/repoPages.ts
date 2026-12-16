@@ -140,41 +140,59 @@ export const emptyListing = (): RepoListing => ({ tree: null, treeAt: 0, commits
 
 type GetJson = (url: string) => Promise<unknown>;
 
-/**
- * Read as much more of the repository as GitHub allows: the tree when it is
- * missing or a day old, then commit pages until the list ends, the sitemap is
- * full, or a read fails. Never throws; a failure only pauses the reading.
- */
-export async function advanceListing(listing: RepoListing, getJson: GetJson, now: number): Promise<RepoListing> {
-  if (now - listing.failedAt < RETRY_MS) return listing;
-  const next = { ...listing, commits: [...listing.commits] };
-  const api = `https://api.github.com/repos/${SITEMAP_REPO}`;
+const GITHUB_REPO_API = `https://api.github.com/repos/${SITEMAP_REPO}`;
+
+/** Pause reading after a failure (a rate limit, GitHub down); nothing is asked again for RETRY_MS. */
+function noteFailure(listing: RepoListing, now: number, err: unknown): void {
+  console.error("[sitemap-r] stopped reading the repository", err instanceof Error ? err.message : err);
+  listing.failedAt = now;
+}
+
+/** Read the tree into `listing` when it is missing or a day old. Never throws. */
+export async function readTree(listing: RepoListing, getJson: GetJson, now: number): Promise<void> {
+  if (now - listing.failedAt < RETRY_MS) return;
+  if (listing.tree && now - listing.treeAt <= TREE_TTL_MS) return;
   try {
-    if (!next.tree || now - next.treeAt > TREE_TTL_MS) {
-      const body = (await getJson(`${api}/git/trees/${encodeURIComponent(SITEMAP_REF)}?recursive=1`)) as { tree?: RepoTreeEntry[] };
-      if (!Array.isArray(body.tree)) throw new Error("GitHub tree has no entries");
-      next.tree = body.tree;
-      next.treeAt = now;
-    }
-    const seen = new Set(next.commits);
-    while (next.nextPage !== null && 1 + next.tree.length + next.commits.length < SITEMAP_MAX_URLS) {
+    const body = (await getJson(`${GITHUB_REPO_API}/git/trees/${encodeURIComponent(SITEMAP_REF)}?recursive=1`)) as { tree?: RepoTreeEntry[] };
+    if (!Array.isArray(body.tree)) throw new Error("GitHub tree has no entries");
+    listing.tree = body.tree;
+    listing.treeAt = now;
+  } catch (err) {
+    noteFailure(listing, now, err);
+  }
+}
+
+/**
+ * Read commit pages into `listing`, each as it arrives, until the list ends,
+ * the sitemap is full, or a read fails. Never throws.
+ */
+export async function readCommits(listing: RepoListing, getJson: GetJson, now: number): Promise<void> {
+  if (now - listing.failedAt < RETRY_MS || !listing.tree) return;
+  const seen = new Set(listing.commits);
+  try {
+    while (listing.nextPage !== null && 1 + listing.tree.length + listing.commits.length < SITEMAP_MAX_URLS) {
       const page = (await getJson(
-        `${api}/commits?sha=${encodeURIComponent(SITEMAP_REF)}&per_page=${COMMITS_PER_PAGE}&page=${next.nextPage}`,
+        `${GITHUB_REPO_API}/commits?sha=${encodeURIComponent(SITEMAP_REF)}&per_page=${COMMITS_PER_PAGE}&page=${listing.nextPage}`,
       )) as Array<{ sha?: string }>;
       if (!Array.isArray(page)) throw new Error("GitHub commit page is no list");
       for (const { sha } of page) {
         if (sha && !seen.has(sha)) {
           seen.add(sha);
-          next.commits.push(sha);
+          listing.commits.push(sha);
         }
       }
-      next.nextPage = page.length < COMMITS_PER_PAGE ? null : next.nextPage + 1;
+      listing.nextPage = page.length < COMMITS_PER_PAGE ? null : listing.nextPage + 1;
     }
   } catch (err) {
-    console.error("[sitemap-r] stopped reading the repository", err instanceof Error ? err.message : err);
-    next.failedAt = now;
+    noteFailure(listing, now, err);
   }
-  return next;
+}
+
+/** The tree, then as many commit pages as GitHub allows, in one go. */
+export async function advanceListing(listing: RepoListing, getJson: GetJson, now: number): Promise<RepoListing> {
+  await readTree(listing, getJson, now);
+  await readCommits(listing, getJson, now);
+  return listing;
 }
 
 async function githubJson(url: string): Promise<unknown> {
@@ -190,21 +208,25 @@ async function githubJson(url: string): Promise<unknown> {
   return res.json();
 }
 
-let listing = emptyListing();
-let reading: Promise<void> | null = null;
-
-/** The sitemap from what has been read, after one more read when none is running. */
-async function repoSitemap(): Promise<string | null> {
-  if (!reading) {
-    reading = advanceListing(listing, githubJson, Date.now()).then((next) => {
-      listing = next;
-      reading = null;
-    });
-  }
-  // The first request waits for the tree; later ones answer at once while the commit pages are read.
-  if (!listing.tree) await reading;
-  return listing.tree ? repoSitemapXml(SITEMAP_REPO, SITEMAP_REF, listing.tree, listing.commits) : null;
+/**
+ * The sitemap from what has been read so far. Only a request that finds no
+ * tree yet waits, and only for the tree: commit pages are read behind it and
+ * join the sitemap as they arrive, so a crawler is never kept waiting on them.
+ */
+export function createRepoSitemap(getJson: GetJson, clock: () => number = Date.now): () => Promise<string | null> {
+  const listing = emptyListing();
+  let treeRead: Promise<void> | null = null;
+  let commitsRead: Promise<void> | null = null;
+  return async () => {
+    if (!treeRead) treeRead = readTree(listing, getJson, clock()).finally(() => { treeRead = null; });
+    if (!listing.tree) await treeRead;
+    if (!listing.tree) return null;
+    if (!commitsRead) commitsRead = readCommits(listing, getJson, clock()).finally(() => { commitsRead = null; });
+    return repoSitemapXml(SITEMAP_REPO, SITEMAP_REF, listing.tree, listing.commits);
+  };
 }
+
+const repoSitemap = createRepoSitemap(githubJson);
 
 // --- Routes -------------------------------------------------------------------
 
