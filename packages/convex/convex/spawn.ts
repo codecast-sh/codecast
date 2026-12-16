@@ -261,6 +261,7 @@ export async function spawnSessionCore(
     model: opts.model,
     effort: opts.effort,
     ccAccount: opts.ccAccount,
+    ...(opts.ccAccount ? { ccAccountRequired: true } : {}),
     createdAt: now,
     targetDeviceId: opts.targetDeviceId ?? null,
     definition: opts.definition,

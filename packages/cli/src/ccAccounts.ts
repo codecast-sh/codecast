@@ -2021,6 +2021,12 @@ export function pinnedAccountProblem(name: string): string | null {
   return `no saved account named "${name}" on this machine (saved: ${Object.keys(profiles).sort().join(", ") || "none"}). Sign into it, then run: cast accounts save ${name}`;
 }
 
+/** The daemon's refusal of a start_session. Only a new spawn marks its account
+ *  required: a session restarted later still falls back and comes up. */
+export function startAccountProblem(args: Record<string, unknown>): string | null {
+  return args.cc_account_required === true && typeof args.cc_account === "string" ? pinnedAccountProblem(args.cc_account) : null;
+}
+
 /** Re-snapshot the ACTIVE account into whichever saved profile matches its
  * uuid. Called before every switch-away so the stored copy carries the freshest
  * (rotated) tokens. Best-effort: an active account with no saved profile is

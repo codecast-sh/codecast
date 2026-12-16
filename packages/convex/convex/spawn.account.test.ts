@@ -30,7 +30,8 @@ async function setup() {
   });
   const spawn = (cc_account: string) => t.mutation((api as any).spawn.createSessionFromCli, { api_token: TOKEN, agent_type: "claude_code", project_path: "/repo", git_root: "/repo", device: BOX, prompt: "go", cc_account });
   const written = () => t.run(async (ctx) => (await ctx.db.query("conversations").collect()).length + (await ctx.db.query("daemon_commands").collect()).length);
-  return { spawn, written };
+  const startArgs = () => t.run(async (ctx) => JSON.parse((await ctx.db.query("daemon_commands").collect()).find((c: any) => c.command === "start_session")!.args!));
+  return { spawn, written, startArgs };
 }
 
 describe("cast spawn --account", () => {
@@ -45,8 +46,10 @@ describe("cast spawn --account", () => {
   });
 
   test.each(["main", "work"])("starts on %s", async (account) => {
-    const { spawn, written } = await setup();
+    const { spawn, written, startArgs } = await setup();
     await spawn(account);
     expect(await written()).toBeGreaterThan(0);
+    // The daemon checks again: the inventory read here can be out of date.
+    expect(await startArgs()).toMatchObject({ cc_account: account, cc_account_required: true });
   });
 });

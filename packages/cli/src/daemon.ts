@@ -150,7 +150,7 @@ import {
 } from "./ccLiveGate.js";
 import {
   launchAccountPrefix,
-  pinnedAccountProblem,
+  startAccountProblem,
   ACCOUNT_LAUNCH_UNSET,
   adoptPushedCredential,
   FLEET_GATE_ACCOUNT,
@@ -7735,7 +7735,7 @@ async function executeRemoteCommand(
 
         // Before the old backend is torn down or a worktree made, so a refused start leaves both as they were.
         if ((error = await refuseMissingAgent(agentType, "start_session", conversationId))) break;
-        const accountProblem = agentType === "claude" && typeof parsed.cc_account === "string" && parsed.cc_account_auto !== true && !requestedClaudeProfile(parsed) ? pinnedAccountProblem(parsed.cc_account) : null;
+        const accountProblem = startAccountProblem(parsed);
         if (accountProblem) {
           error = `Not started: ${accountProblem}`;
           log(`[REMOTE] start_session refused: ${accountProblem}`);
