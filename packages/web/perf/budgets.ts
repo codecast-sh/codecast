@@ -545,15 +545,17 @@ await test("priorities-focus", "j twice re-renders only the two priorities the f
 // 250-550 ms on server pushes, about ten times in seven minutes on a busy
 // account). A push that changes nothing the page draws may write the store and
 // commit its feeders, but renders none of the page: not the page, the
-// document, its body, or a list row.
-const DECISION_PAGE = ["DecisionsPage", "DecisionDocument", "DocumentBody", "DecisionListRow"];
+// document, its body, a list row, or the team's thread and its comment box
+// (a push must not re-render a composer the person may be typing in).
+const DECISION_PAGE = ["DecisionsPage", "DecisionDocument", "DocumentBody", "DecisionListRow", "DecisionDiscussion", "CommentThread", "MessageInput"];
+const NONE_DRAWN = Object.fromEntries(DECISION_PAGE.map((name) => [name, 0]));
 
 await test("decision-idle-session", "a session the decision page does not draw finishing its turn renders none of the page", async () => {
   await setup("decision-idle-session");
   for (const r of await twice()) {
     expect({ ...pick(r, ["storeWrites", "domMutations"]), keys: r.detail.storeKeys, rendered: renders(r, DECISION_PAGE) }).toEqual({
       storeWrites: 1, keys: ["sessions"], domMutations: 0,
-      rendered: { DecisionsPage: 0, DecisionDocument: 0, DocumentBody: 0, DecisionListRow: 0 },
+      rendered: NONE_DRAWN,
     });
   }
 });
@@ -561,9 +563,10 @@ await test("decision-idle-session", "a session the decision page does not draw f
 await test("decision-idle-unrelated", "an edit to a decision the page does not draw renders none of the page", async () => {
   await setup("decision-idle-unrelated");
   for (const r of await twice()) {
-    expect({ domMutations: r.counts.domMutations, rendered: renders(r, DECISION_PAGE) }).toEqual({
-      domMutations: 0,
-      rendered: { DecisionsPage: 0, DecisionDocument: 0, DocumentBody: 0, DecisionListRow: 0 },
+    expect({ ...pick(r, ["storeWrites", "domMutations"]), keys: r.detail.storeKeys, rendered: renders(r, DECISION_PAGE) }).toEqual({
+      // The feeds' one transition lands as one write: the team's rows and the open decision's detail.
+      storeWrites: 1, keys: ["sessionDecisions", "decisionDetails"], domMutations: 0,
+      rendered: NONE_DRAWN,
     });
   }
 });

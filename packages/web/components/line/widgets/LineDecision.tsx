@@ -28,7 +28,7 @@ import type { DecisionDetailItem, InboxSession, SessionDecisionItem } from "../.
 import { useInboxStore } from "../../../store/inboxStore";
 import { useDecisionDetail, useSyncDecisionDetail } from "../../../hooks/useSyncDecisionDetail";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
-import { useDecisionThread } from "../../../hooks/useDecisionThread";
+import { DecisionThreadFeed, useDecisionThread } from "../../../hooks/useDecisionThread";
 import { useTrialCards, useTrialHref, useTrialProjects } from "../../../hooks/useSyncTrial";
 import { bareVerbAnswers, recommendedOption, trialWords } from "../../../lib/line/fixDecision";
 import { cardAsRead, cardProse, proposalAsRead } from "../../../lib/trialEvidence";
@@ -179,7 +179,8 @@ export function LineDecisionBody({ decision, detail, answerable, source, onProbl
   const askingSession = useInboxStore((s) => s.sessions[decision.conversation_id] as InboxSession | undefined);
   const talkable = !((decision.status === "withdrawn" || decision.status === "dismissed") && (!askingSession || !!askingSession.inbox_killed_at || askingSession.status === "completed"));
   // The chat stays folded to one line until it holds a message or the person opens it: an empty column is noise beside the decision.
-  const { rows: talkThread } = useDecisionThread(decision._id, talkable);
+  // Its feeder is drawn beside the body (DecisionThreadFeed), so a push of the thread re-renders only the feeder.
+  const { rows: talkThread } = useDecisionThread(decision._id);
   const [talkOpen, setTalkOpen] = useState(false);
   // Closed by its own Esc, a chat that holds messages stays closed until it is asked for again.
   const [talkClosed, setTalkClosed] = useState(false);
@@ -289,7 +290,8 @@ export function LineDecisionBody({ decision, detail, answerable, source, onProbl
   const folded = shown ? band : null;
   const hasFull = !!card || !!fullDoc || !!folded;
 
-  return (
+  return (<>
+    <DecisionThreadFeed decisionId={decision._id} enabled={talkable} />
     <article ref={scope} className={`ld decision-doc ${inline ? "ld-inline" : ""} ${className}`} data-line-decision={decision.short_id ?? decision._id} data-trial={trial ? "" : undefined} tabIndex={-1}>
       {head && <>
       <header className="ld-head">
@@ -344,7 +346,7 @@ export function LineDecisionBody({ decision, detail, answerable, source, onProbl
       </div>
       {(docked || stale) && !withTalk && <footer className="ld-dock" data-line-decision-dock>{answers}</footer>}
     </article>
-  );
+  </>);
 }
 
 /** The asking session in the header: by what it is on a fix decision (its title is a pipeline step's name), else by its own name. */
@@ -366,6 +368,7 @@ function Asker({ decision, label }: { decision: SessionDecisionItem; label?: str
  * session that asked, so nobody mistakes one for the other.
  */
 function Talk({ decision, label, onClose }: { decision: SessionDecisionItem; label?: string; onClose: () => void }) {
+  // Read from the store: the body's DecisionThreadFeed and the discussion's own feed it.
   const { owner, rows: thread } = useDecisionThread(decision._id);
   const elsewhere = !!owner && owner.via !== "asker";
   // The session the words go to: its messages are the transcript above the box.

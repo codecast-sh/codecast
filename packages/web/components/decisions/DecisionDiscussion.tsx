@@ -11,7 +11,7 @@ import { Suspense, useMemo, useRef, useState, type ComponentType } from "react";
 import { MessageSquare } from "lucide-react";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useInboxStore } from "../../store/inboxStore";
-import { useDecisionComments, useDecisionThreadFeed, useDecisionThreadReadAt, useDecisionThreadUnread } from "../../hooks/useDecisionThread";
+import { DecisionThreadFeed, useDecisionComments, useDecisionThreadReadAt, useDecisionThreadUnread } from "../../hooks/useDecisionThread";
 import { askDecisionSession, decisionThreadComments, discussDecision, markDecisionThreadRead, newDecisionCommentId, sendDecisionComment } from "../../lib/decisionThread";
 import { isThreadResolved, type CommentThread as ThreadModel } from "../../lib/commentThread";
 import { cn } from "../../lib/utils";
@@ -45,7 +45,7 @@ export function DecisionDiscussion({ decisionId, compact = false, className, ope
   const unread = useDecisionThreadUnread(decisionId);
   const rows = useDecisionComments(decisionId);
   // A card whose thread holds nothing subscribes nothing until it is opened.
-  useDecisionThreadFeed(decisionId, open || rows.length > 0 || unread > 0 || !compact);
+  const feed = <DecisionThreadFeed decisionId={decisionId} enabled={open || rows.length > 0 || unread > 0 || !compact} />;
   const owner = useInboxStore((s) => s.decisionThreads[decisionId]?.owner ?? null);
   const askingConversation = useInboxStore((s) => (s.sessionDecisions[decisionId] as { conversation_id?: string } | undefined)?.conversation_id);
   const sessionId = owner?.conversation_id ?? askingConversation ?? "";
@@ -73,17 +73,19 @@ export function DecisionDiscussion({ decisionId, compact = false, className, ope
   const shown = open || comments.length > 0;
   const Thread = (LoadedThread ?? LazyThread) as ThreadComponent;
   if (!shown) {
-    if (bare) return null;
-    return (
+    if (bare) return <>{feed}</>;
+    return (<>
+      {feed}
       <div className={cn("flex flex-wrap items-center gap-2", className)} data-decision-discussion onClick={(e) => e.stopPropagation()}>
         <button type="button" onClick={() => setOpen(true)} className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12.5px] text-sol-text-muted hover:bg-sol-bg-alt hover:text-sol-text transition-colors" data-discuss-button>
           <MessageSquare className="h-3.5 w-3.5" />Comment
         </button>
       </div>
-    );
+    </>);
   }
 
-  return (
+  return (<>
+    {feed}
     <section className={cn("decision-discussion", className)} data-decision-discussion data-decision-thread onClick={(e) => e.stopPropagation()}>
       <Suspense fallback={null}>
         <Thread
@@ -115,6 +117,6 @@ export function DecisionDiscussion({ decisionId, compact = false, className, ope
         </button>
       )}
     </section>
-  );
+  </>);
 }
 
