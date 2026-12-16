@@ -8703,9 +8703,9 @@ const STORE_SYNC_OPTS: Record<string, SyncOpts> = {
     // channels (webList, webListPaginated, webGetByIds) never carry them.
     // Preserve them across list deltas so a fetched task's detail renders
     // instantly from cache on the next open instead of reloading async.
-    // Comments never land on the row: every list channel carries them (one
-    // row builder, tasks.ts enrichTasks) and DETAIL_SPLITS below takes them
-    // off on the way in, leaving their count. The count is preserved so a row
+    // Comments never land on the row: the lists send only comment_count, and
+    // webGetByIds sends the thread, which DETAIL_SPLITS below takes off on the
+    // way in, leaving its count. The count is preserved so a row
     // that arrives without the thread (the create stub's rekey) keeps it.
     preserveFields: ["comment_count", "history", "linked_conversations", "related_docs", "source_insight", "graph_missing", "graph_status"],
   },
