@@ -11,7 +11,7 @@
 // snapshot request; the host sends each chunk after a setTimeout(0), which the
 // realm turns into a timer delivery, so a live write can land between chunks.
 // A synced follower offers its own action writes through the production
-// follower tee (syncReplication.followerActionTee), as startSyncReplication
+// follower tee (the engine follower's mutTee), as startSyncReplication
 // wires it. Promotion runs syncReplication.promoteToHost, the elected path's
 // own order.
 //
@@ -26,7 +26,7 @@
 
 import type { ReplicationChannel, ReplicationFollower, ReplicationHost, ReplicationMessage } from "@platform/engine";
 import { setGestureChannelFactory } from "../../gestureBridge";
-import { followerActionTee, promoteToHost, replicationFollowerFor, replicationHostFor, setFollowerTee } from "../../syncReplication";
+import { promoteToHost, replicationFollowerFor, replicationHostFor, setFollowerTee } from "../../syncReplication";
 import { activeWindow, type RealmWindow } from "./realm";
 import { SimWindow, type BootScope, type SimPrincipal, type SimWindowWorld } from "./window";
 
@@ -166,12 +166,10 @@ export class SimDevice {
 
   private startFollowerRuntime(w: SimWindow): void {
     const channel = this.port(w);
-    this.followerRuntimes.set(
-      w,
-      replicationFollowerFor(w.name, channel, (synced) => {
-        if (synced) setFollowerTee(w.store.getState(), followerActionTee(channel, w.name));
-      }),
-    );
+    const runtime = replicationFollowerFor(w.name, channel, (synced) => {
+      if (synced) setFollowerTee(w.store.getState(), runtime.mutTee);
+    });
+    this.followerRuntimes.set(w, runtime);
   }
 
   /** True once the follower holds a synced stream from the host. */
