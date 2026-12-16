@@ -14,7 +14,7 @@
  * which could equally read the write token.
  */
 
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "../proc.js";
 import { connectMessages, ServiceUnavailable, type ServiceClient } from "@platform/imsg/service";
 import { codecastPath } from "../codecastDir.js";
 import { IMSG_REQUIREMENT } from "./pin.js";
