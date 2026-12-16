@@ -373,29 +373,33 @@ describe("a shared checkout's pass is one flow change", () => {
 // The session that ran `cast flow run --checkout`: the run's subject, which hears findings that name no file of the change.
 const CALLER = "jx7cccccccccccccccccccccccccccc3";
 
-/** The change flow with a check that reads the frozen branch and prints `$1` for each file that is not good yet. */
-function changeFlow(check: string) {
+/** The change flow with a check that reads the frozen branch and prints `$1` for each file that is not good yet; a
+ *  `land` script runs before each check, the first and every one after a fix. */
+function changeFlow(check: string, land?: string) {
   const dir = fs.mkdtempSync(path.join(sandbox, "flows-"));
+  const quote = (script: string) => script.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
   fs.writeFileSync(path.join(dir, "tcheck.cast"), `digraph tcheck {
     graph [kind="segment", label="Check"]
     start [shape=Mdiamond]
-    verify [label="Verify", shape=parallelogram, script="${check.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"]
+    verify [label="Verify", shape=parallelogram, script="${quote(check)}"]
     passed [shape=Msquare, label="Passed"]
     failed [shape=Msquare, label="Checks failed", stop="The project's check failed on the change: $verify.output"]
     start -> verify
     verify -> passed [condition="outcome = success"]
     verify -> failed [condition="outcome = failure"]
   }`);
+  const first = land ? "land" : "check";
   return parseWorkflowSource(`digraph change {
     graph [label="Change", on_failure=stop]
     start [shape=Mdiamond]
+    ${land ? `land [label="Land", shape=parallelogram, script="${quote(land)}"]\n    land -> check` : ""}
     check [flow="tcheck"]
     fix_check [label="Fix check", backend=subject, max_visits=3, prompt="Check failed on $task_id.\\n\\n$stop_reason"]
     exit [shape=Msquare, label="Done"]
-    start -> check
+    start -> ${first}
     check -> exit
     check -> fix_check [condition="outcome = failure"]
-    fix_check -> check
+    fix_check -> ${first}
   }`, dir);
 }
 // Each file of the change whose content on the frozen branch does not say good is an error naming it.
@@ -543,6 +547,46 @@ describe("a worktree a writer reset off the checkout's change", () => {
     expect(restartHint({ task_short_id: "ct-9", workflow_slug: "change", takes_change: true, current_node_id: "fix_check", fail_reason: fail })).toBe("to ship the run's worktree as it stands now, run it again: cast flow run change --task ct-9 --branch codecast/change-ct-9");
     const end = s.calls.filter((c) => c.route === "/cli/messages/send" && c.body.to === CALLER).at(-1)!.body.body as string;
     expect(end).toBe(`The Change run on ct-9 stopped at Fix check: ${fail}`);
+  }, 1_200_000);
+});
+
+// ct-112390: Union's landing station squashes the change onto main in the run's worktree and records the rebase
+// (`cast flow record-rebase` keeps it in $run_dir/rebase.json). The refreeze after each fix took the squash for a
+// writer's reset, so the fix never went in and the stop named the squashed branch as the restart.
+describe("a worktree the run's own landing station squashed onto main", () => {
+  test("is frozen again from the writer's fix in the checkout, landed again, and passes", async () => {
+    const { root, edit } = checkoutWorld();
+    edit(B, "src/b.ts", "export const b = 'good';\n");
+    const tree = path.join(root, ".codecast", "worktrees", "change-ct-9");
+    const squashes = path.join(root, "..", "squashes.txt");
+    const land = `cd ${tree} && sq_from=$(git rev-parse HEAD) && sq_to=$(git commit-tree "HEAD^{tree}" -p origin/main -m Squashed) && git reset -q --keep $sq_to && printf '{"from":"%s","to":"%s"}' $sq_from $sq_to > $run_dir/rebase.json && echo $sq_to >> ${squashes}`;
+    const graph = changeFlow(GOOD_CHECK, land);
+    const s = sessions({ [A]: () => edit(A, "src/a.ts", "export const a = 'good';\n") });
+    const runDir = lineRunDir(root, runSlug(graph, { task_id: "ct-9" }, "run"));
+    const change = await freezeCheckoutChange(root, { branch: "codecast/change-ct-9", worktree: "change-ct-9", roster });
+    writeFrozenChange(runDir, { ...change, session: CALLER.slice(0, 7), conversation: CALLER });
+    git(root, "worktree", "add", "-q", tree, "codecast/change-ct-9");
+    console.log = process.env.SHOW_RUN ? origLog : () => {};
+    let outcome: string;
+    try {
+      outcome = await runWorkflow(graph, { cwd: root, taskId: "ct-9", runId: "run-9", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, subjectParkMs: 1 });
+    } finally {
+      console.log = origLog;
+    }
+    const failed = s.calls.find((c) => c.route === "/cli/workflow-runs/progress" && c.body.run_status === "failed");
+    expect(failed?.body.fail_reason).toBeUndefined();
+    expect(outcome).toBe("completed");
+    expect(s.briefs().map((b) => b.to)).toEqual([A]);
+    // Landed twice: the squash before the fix, then the change frozen again with it, squashed anew.
+    const [before, after, ...more] = fs.readFileSync(squashes, "utf-8").trim().split("\n");
+    expect(more).toEqual([]);
+    expect(git(root, "show", `${before}:src/a.ts`)).toBe("export const a = 'still bad';");
+    expect(git(root, "show", `${after}:src/a.ts`)).toBe("export const a = 'good';");
+    expect(git(root, "rev-parse", "codecast/change-ct-9")).toBe(after);
+    // The second squash is the change as frozen again, the writer's fix included.
+    const frozenTip = readFrozenChange(runDir)!.tip;
+    expect(git(root, "show", `${frozenTip}:src/a.ts`)).toBe("export const a = 'good';");
+    expect(git(root, "rev-parse", `${after}^{tree}`)).toBe(git(root, "rev-parse", `${frozenTip}^{tree}`));
   }, 1_200_000);
 });
 
