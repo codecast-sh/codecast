@@ -10,10 +10,10 @@ import type { SdkPermissionAnswer } from "./claudeSdk/protocol.js";
 import { DeliveryEchoLedger, deliveryEchoLedger, deliveryRecordUuid, echoCandidatesOf, transcriptRecordsSend } from "./deliveryEchoLedger.js";
 import { VersionedObservationSet } from "./versionedObservationSet.js";
 import { ProcessCwdCache } from "./processCwdCache.js";
-import { PendingDeliveryHeldError, createDeliveryAdmission } from "./pendingDeliveryAdmission.js";
+import { PendingDeliveryHeldError, RetiredConversationHoldError, createDeliveryAdmission } from "./pendingDeliveryAdmission.js";
 import { handoffParentSessionId, linkPlanHandoffChild, planHandoffTarget } from "./planHandoff.js";
 import { createPendingDeliveryBatches } from "./pendingDeliveryBatches.js";
-import { pendingMessageFinished, pendingMessageOutcome, prepareTmuxDelivery, receiptSettled, TmuxDeliveryExhaustedError, TmuxDeliveryUncertainError, type TmuxDeliveryIdentity, type TmuxDeliveryJournal, tmuxDeliveryJournal } from "./tmuxDeliveryJournal.js";
+import { pendingMessageFinished, pendingMessageOutcome, prepareTmuxDelivery, receiptSettled, TmuxDeliveryExhaustedError, TmuxDeliveryUncertainError, TmuxPaneHeldError, type TmuxDeliveryIdentity, type TmuxDeliveryJournal, tmuxDeliveryJournal } from "./tmuxDeliveryJournal.js";
 import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, RESUME_BURST_SPACING_MS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, SNIPPET_CATALOG, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, findModelOption, fromConvexAgentType, modelOptionKey, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, machineSettingValues, normalizeSubagentCaps, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType } from "@codecast/shared/contracts";
 import { CLOUD_START_RUN_MS, canonicalSlashCommand, codePasteSignInUrl, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, withoutDeliveryId } from "@codecast/shared/contracts";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
@@ -19410,7 +19410,7 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
     // it, so only an idle agent proves it is gone.
     const settled = receiptSettled(prior, opts?.receiptSettleMs);
     if (settled && prior.phase !== "paste" && liveState !== "idle") {
-      throw new TmuxDeliveryUncertainError("an unacknowledged submit waits for the agent to go idle");
+      throw new TmuxPaneHeldError("an unacknowledged submit waits for the agent to go idle");
     }
     if (prior.phase === "paste" || settled) {
       try {
@@ -28330,6 +28330,7 @@ async function deliverMessageIntoSession(
     // Bringing a dead host back is a resume and passes the resume gate inside the backend
     // (a killed or completed conversation stays down). Refused, the message waits and retries, as on tmux.
     deliverySteps.mark("to_sdk");
+    if (!claudeSdkBackend.isRunning(conversationId) && await conversationForbidsResurrection(conversationId, claudeSdkBackend.sessionFor(conversationId) ?? conversationId, "DELIVERY", { trustStatusFallback: false })) throw new RetiredConversationHoldError();
     await deliveryStep(messageId, "admit_sdk", admit);
     deliverySteps.mark("admit_sdk");
     // Marked before the send for the reason the started-pane path marks first:
@@ -28800,6 +28801,7 @@ async function deliverMessageIntoSession(
     return false;
   }
 
+  if (await conversationForbidsResurrection(conversationId, sessionId, "DELIVERY", { trustStatusFallback: false })) throw new RetiredConversationHoldError();
   // Last resort: auto-resume in a new tmux session
   const tmuxAvailable = hasTmux();
   logDelivery(`Attempting auto-resume: session=${sessionId.slice(0, 8)} tmux=${tmuxAvailable}`);
@@ -34474,7 +34476,7 @@ async function main(): Promise<void> {
         // On the SDK backend a person's typed message is what answers the question, so it is never held.
         const holdMs = parsePollMessage(msg.content) || forced || (msg.human === true && claudeSdkBackend?.owns(msg.conversation_id)) ? 0 : promptHoldRemainingMs(msg.conversation_id);
         if (holdMs > 0) {
-          logDelivery(`Skipping msg=${msg._id.slice(0, 8)} - conv=${msg.conversation_id.slice(0, 12)} is waiting for a human answer (next try in ${Math.ceil(holdMs / 1000)}s)`);
+          logDelivery(`Skipping msg=${msg._id.slice(0, 8)} - conv=${msg.conversation_id.slice(0, 12)} is held (next try in ${Math.ceil(holdMs / 1000)}s)`);
           continue;
         }
         const inFlight = messagesInFlight.get(msg._id);
@@ -34733,17 +34735,17 @@ async function main(): Promise<void> {
           const errMsg = err instanceof Error ? err.message : String(err);
           injectedMessageTs.delete(msg._id);
           if (err instanceof PendingDeliveryHeldError) {
-            logDelivery(`HELD: msg=${msg._id.slice(0, 8)} no longer admitted; preserving it without retry`);
-          } else if (err instanceof InputBlockedError || err instanceof SdkQuestionOpenError || /terminal is waiting for a human answer/.test(errMsg)) {
-            // Not a failed attempt: the pane shows a menu or confirmation a
-            // human must answer, and a paste would answer it. Re-pend without
-            // spending the retry budget, skip the conversation for a short
-            // hold, and re-drive when the prompt closes.
+            logDelivery(`HELD: msg=${msg._id.slice(0, 8)} ${err instanceof RetiredConversationHoldError ? err.message : "no longer admitted"}; preserving it without retry`);
+          } else if (err instanceof InputBlockedError || err instanceof SdkQuestionOpenError || err instanceof TmuxPaneHeldError || /terminal is waiting for a human answer/.test(errMsg)) {
+            // Not a failed attempt: the pane shows a menu a human must answer (a paste would
+            // answer it), or an earlier write still owns it, which refuses every message alike
+            // (ct-101300). Re-pend without spending the retry budget, hold the conversation so
+            // the scan skips its other messages, and re-drive when the prompt closes or the turn settles.
             const hold = err instanceof SdkQuestionOpenError
               ? { holdReason: err.holdReason }
               : err instanceof InputBlockedError
               ? { holdReason: err.holdReason, holdScreen: err.screen }
-              : { holdReason: "waiting for a human answer in the terminal" };
+              : { holdReason: err instanceof TmuxPaneHeldError ? "waiting for terminal input confirmation" : "waiting for a human answer in the terminal" };
             logDelivery(`HELD: msg=${msg._id.slice(0, 8)} ${hold.holdReason} in conv=${msg.conversation_id.slice(0, 12)}; retrying when the screen changes`);
             holdConversationForPrompt(msg.conversation_id);
             rependAfterAttempt(syncService, msg._id, hold).catch(logConvexFailure);
