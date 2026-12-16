@@ -964,6 +964,7 @@ export type InboxSession = ToolBlockerRow & {
   parked_wake_kind?: string | null;
   waiting_on?: WaitingOn | null; // What the dormant pin waits on (`cast state --on`, contracts/waitingOn).
   last_turn_at?: number | null; // When the latest turn opened: a pin older than it parks nothing unless carried (rowPinStale).
+  last_turn_origin?: "person" | "machine" | null; // Who opened the latest turn: a machine's keeps the pin unless its verdict asks (rowPinCarried).
   // That rule's fallback with no last_turn_at, answered by the server
   // (pinPredatesUserMessage): a bit, not the churning timestamp.
   pin_predates_user_message?: boolean | null;
