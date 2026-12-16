@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { arrangeVisit, newVisit, readerFold, READER_TAIL, type ThreadCardModel } from "./threadCards";
 
-// The Threads page is one stable list per visit: new threads on top, then the
-// seen ones under a marker, and nothing the reader does moves a thread.
+// The Threads page is one stable list per visit of what the reader has not
+// read, and nothing the reader does moves a thread.
 
 const T0 = 1_700_000_000_000;
 
@@ -22,11 +22,10 @@ function card(id: string, over: Partial<ThreadCardModel> = {}, readAt = T0): Thr
 const ids = (cs: ThreadCardModel[]) => cs.map((c) => c.id);
 
 describe("arrangeVisit", () => {
-  test("first pass: unread threads above the marker, read ones below, each newest first", () => {
+  test("first pass: only unread threads are listed, newest first; read ones of any age are not", () => {
     const v = newVisit();
-    const out = arrangeVisit(v, [card("a", { unread: 1 }), card("b"), card("c", { unread: 2 }), card("d")]);
-    expect(ids(out.fresh)).toEqual(["a", "c"]);
-    expect(ids(out.seen)).toEqual(["b", "d"]);
+    const out = arrangeVisit(v, [card("a", { unread: 1 }), card("b"), card("c", { unread: 2, activityAt: T0 - 30 * 86_400_000 }), card("d")]);
+    expect(ids(out)).toEqual(["a", "c"]);
   });
 
   test("reading or answering a thread moves nothing, even as its activity jumps", () => {
@@ -34,37 +33,35 @@ describe("arrangeVisit", () => {
     arrangeVisit(v, [card("a", { unread: 1 }), card("b", { unread: 1 }), card("c")]);
     // b is read and answered: unread 0, newest activity, sorted first by the source.
     const out = arrangeVisit(v, [card("b", { activityAt: T0 + 5000 }), card("a"), card("c")]);
-    expect(ids(out.fresh)).toEqual(["a", "b"]);
-    expect(ids(out.seen)).toEqual(["c"]);
+    expect(ids(out)).toEqual(["a", "b"]);
+  });
+
+  test("a read thread leaves on the next visit", () => {
+    arrangeVisit(newVisit(), [card("a", { unread: 1 }), card("b", { unread: 1 })]);
+    expect(ids(arrangeVisit(newVisit(), [card("a"), card("b", { unread: 1 })]))).toEqual(["b"]);
   });
 
   test("a thread that leaves the source mid visit keeps its place", () => {
     const v = newVisit();
     arrangeVisit(v, [card("a", { unread: 1 }), card("b", { unread: 1 })]);
-    const out = arrangeVisit(v, [card("b")]);
-    expect(ids(out.fresh)).toEqual(["a", "b"]);
+    expect(ids(arrangeVisit(v, [card("b")]))).toEqual(["a", "b"]);
   });
 
-  test("an unread arrival lands on top of the new section", () => {
+  test("an unread arrival lands on top; a read one never joins", () => {
     const v = newVisit();
     arrangeVisit(v, [card("a", { unread: 1 }), card("b")]);
-    const out = arrangeVisit(v, [card("x", { unread: 1 }), card("y", { unread: 1 }), card("a", { unread: 1 }), card("b")]);
-    expect(ids(out.fresh)).toEqual(["x", "y", "a"]);
+    const out = arrangeVisit(v, [card("x", { unread: 1 }), card("y", { unread: 1 }), card("a", { unread: 1 }), card("b"), card("old")]);
+    expect(ids(out)).toEqual(["x", "y", "a"]);
   });
 
-  test("an older page loading in joins the bottom of the seen section", () => {
+  test("the opening list puts what waits on the viewer first; reading it moves nothing", () => {
     const v = newVisit();
-    arrangeVisit(v, [card("a", { unread: 1 }), card("b")]);
-    const out = arrangeVisit(v, [card("a"), card("b"), card("old1"), card("old2")]);
-    expect(ids(out.seen)).toEqual(["b", "old1", "old2"]);
-  });
-
-  test("news on a seen thread moves it up into the new section", () => {
-    const v = newVisit();
-    arrangeVisit(v, [card("a", { unread: 1 }), card("b"), card("c")]);
-    const out = arrangeVisit(v, [card("c", { unread: 1 }), card("a"), card("b")]);
-    expect(ids(out.fresh)).toEqual(["c", "a"]);
-    expect(ids(out.seen)).toEqual(["b"]);
+    const opened = arrangeVisit(v, [card("activity", { unread: 3 }), card("dmA", { unread: 1, forYou: true }), card("dmB", { unread: 1, forYou: true })]);
+    expect(ids(opened)).toEqual(["dmA", "dmB", "activity"]);
+    const afterReadingA = arrangeVisit(v, [card("activity", { unread: 3 }), card("dmA", { forYou: true }), card("dmB", { unread: 1, forYou: true })]);
+    expect(ids(afterReadingA)).toEqual(["dmA", "dmB", "activity"]);
+    // An arrival that only shows activity still lands on top.
+    expect(ids(arrangeVisit(v, [card("new", { unread: 1 }), card("dmB", { unread: 1, forYou: true })]))[0]).toBe("new");
   });
 
   test("the unread boundary is the one the visit first saw", () => {

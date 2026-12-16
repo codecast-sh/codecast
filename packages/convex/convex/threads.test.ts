@@ -219,6 +219,39 @@ describe("touch per kind", () => {
       expect((await inbox(ctx)).entries[0].last_reply).toMatchObject({ author_kind: "agent", preview: "trying the first" });
     });
 
+    test("a flow step's review is the task's record, not news, unless it names you or you take every agent comment", async () => {
+      const ctx = await context(ALICE);
+      // A station carries no run stamp: it hangs under the run's log.
+      ctx.db._tables.conversations.push(
+        conversation("conversation-runlog", { team_id: undefined, session_id: "wf-run-1", workflow_run_id: "run-1", is_workflow_primary: true }),
+        conversation("conversation-station", { team_id: undefined, session_id: "sess-station", parent_conversation_id: "conversation-runlog" }),
+      );
+      const stationPost = (text: string, comment_type?: string) =>
+        call(cliAddTaskComment, ctx, { api_token: TOKEN, short_id: "ct-1", text, comment_type, conversation_id: "sess-station" });
+      await stationPost("Critique: two findings", "review");
+      expect(rows(ctx).filter((r) => r.kind === "task")).toHaveLength(0);
+      // A teammate's question files the thread; the station's verdicts after it never add to the count.
+      await call(webAddComment, as(ctx, BOB), { short_id: "ct-1", text: "which key?" });
+      await stationPost("Review: approved", "review");
+      expect((await inbox(ctx)).entries[0].unread).toBe(1);
+      await stationPost("@alice the build needs a key", "blocker");
+      expect((await inbox(ctx)).entries[0]).toMatchObject({ unread: 2, for_you: true });
+      // Every agent comment, the first critique included.
+      setLevel(ctx, ALICE, "all");
+      expect((await inbox(ctx)).entries[0].unread).toBe(4);
+    });
+
+    test("the run's own voice is not a step: a blocker from the run's log, or from a session that once ran a flow, is still news", async () => {
+      const ctx = await context(ALICE);
+      ctx.db._tables.conversations.push(
+        conversation("conversation-runlog", { team_id: undefined, session_id: "wf-run-1", workflow_run_id: "run-1", is_workflow_primary: true }),
+        conversation("conversation-ranflow", { team_id: undefined, session_id: "sess-ranflow", workflow_run_id: "run-2" }),
+      );
+      await call(cliAddTaskComment, ctx, { api_token: TOKEN, short_id: "ct-1", text: "stays stopped", comment_type: "blocker", conversation_id: "wf-run-1" });
+      await call(cliAddTaskComment, ctx, { api_token: TOKEN, short_id: "ct-1", text: "need a key", comment_type: "blocker", conversation_id: "sess-ranflow" });
+      expect((await inbox(ctx)).entries[0].unread).toBe(2);
+    });
+
     test("an agent's notes are activity until one names you; a person's comment always counts", async () => {
       const ctx = await context(ALICE);
       setLevel(ctx, ALICE, "all");

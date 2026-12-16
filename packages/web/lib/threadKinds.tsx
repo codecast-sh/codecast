@@ -13,6 +13,7 @@ import {
 } from "./threadCards";
 import { ChatExpanded, ChatGlyph, ChatLabel, ChatMeta } from "../components/threads/kinds/ChatThreadKind";
 import { DmExpanded, DmGlyph, DmLabel } from "../components/threads/kinds/DmKind";
+import { ChannelExpanded, ChannelGlyph, ChannelLabel } from "../components/threads/kinds/ChannelKind";
 import { CommentExpanded, CommentLabel, CommentMeta } from "../components/threads/kinds/CommentKind";
 import { CodeExpanded, CodeLabel, CodeMeta } from "../components/threads/kinds/CodeKind";
 import { TaskExpanded, TaskLabel, TaskMeta } from "../components/threads/kinds/TaskKind";
@@ -53,7 +54,8 @@ function markServerRead(card: ThreadCardModel): void {
   useInboxStore.getState().markThreadRead(row.kind, row.root_key);
 }
 
-function markDmRead(card: ThreadCardModel): void {
+/** A room's read mark (a DM or a channel group): up to its newest held line. */
+function markRoomRead(card: ThreadCardModel): void {
   const channel = card.source as ChatRailChannel;
   const state = useInboxStore.getState();
   const marker = selectChannelReadMarker(state as any, channel.id);
@@ -66,7 +68,8 @@ function markSessionSeen(card: ThreadCardModel): void {
 
 export const THREAD_KIND_SPECS: Record<ThreadCardKind, ThreadKindSpec> = {
   chat: { ...THREAD_KIND_META.chat, Glyph: ChatGlyph, Label: ChatLabel, Meta: ChatMeta, Expanded: ChatExpanded, markRead: markServerRead },
-  dm: { ...THREAD_KIND_META.dm, Glyph: DmGlyph, Label: DmLabel, Expanded: DmExpanded, markRead: markDmRead },
+  dm: { ...THREAD_KIND_META.dm, Glyph: DmGlyph, Label: DmLabel, Expanded: DmExpanded, markRead: markRoomRead },
+  channel: { ...THREAD_KIND_META.channel, Glyph: ChannelGlyph, Label: ChannelLabel, Expanded: ChannelExpanded, markRead: markRoomRead },
   comment: { ...THREAD_KIND_META.comment, Label: CommentLabel, Meta: CommentMeta, Expanded: CommentExpanded, markRead: markServerRead },
   code: { ...THREAD_KIND_META.code, Label: CodeLabel, Meta: CodeMeta, Expanded: CodeExpanded, markRead: markServerRead },
   task: { ...THREAD_KIND_META.task, Label: TaskLabel, Meta: TaskMeta, Expanded: TaskExpanded, markRead: markServerRead },
@@ -76,8 +79,8 @@ export const THREAD_KIND_SPECS: Record<ThreadCardKind, ThreadKindSpec> = {
 
 /** Mark every unread card of a view read. Server kinds go through the one
  *  scoped sweep (`markAllThreadsRead`, which also covers rows the page has not
- *  paged in); DM rooms and chat threads filed under DMs are marked one by one
- *  from the cards on screen; sessions never. */
+ *  paged in); rooms (DMs and channel groups) and chat threads under the chat
+ *  chips are marked one by one from the cards on screen; sessions never. */
 export function markViewRead(
   cards: ThreadCardModel[],
   chip: ChipKey,
@@ -88,7 +91,7 @@ export function markViewRead(
   // in a DM room and file under the DMs chip, so the server's kind-scoped
   // sweep would erase threads the reader never saw.
   if (chip === "dm" || chip === "chat") {
-    for (const c of cards) if (c.unread > 0 && (c.kind === "dm" || c.kind === "chat")) THREAD_KIND_SPECS[c.kind].markRead(c);
+    for (const c of cards) if (c.unread > 0 && (c.kind === "dm" || c.kind === "chat" || c.kind === "channel")) THREAD_KIND_SPECS[c.kind].markRead(c);
     return;
   }
   // Session cards never join a sweep.
@@ -96,7 +99,7 @@ export function markViewRead(
     // "all" is an explicit sentinel on the wire: a one-argument call is the
     // legacy chat-only sweep, and absence must not widen it.
     st.markAllThreadsRead(teamId, "all");
-    for (const c of cards) if (c.unread > 0 && c.kind === "dm") THREAD_KIND_SPECS.dm.markRead(c);
+    for (const c of cards) if (c.unread > 0 && (c.kind === "dm" || c.kind === "channel")) THREAD_KIND_SPECS[c.kind].markRead(c);
     return;
   }
   if (SWEEPABLE_CHIPS.has(chip)) st.markAllThreadsRead(teamId, chip);

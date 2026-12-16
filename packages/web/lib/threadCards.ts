@@ -13,7 +13,7 @@ import type { InboxSession } from "../store/inboxStore";
 
 /** Every Threads kind but a decision's thread: decisions, pending or
  *  discussed, live in the Decisions sidebar, never on Threads (pri-342). */
-export type ThreadCardKind = Exclude<ThreadKind, "decision"> | "dm" | "session";
+export type ThreadCardKind = Exclude<ThreadKind, "decision"> | "dm" | "channel" | "session";
 
 /** The single-select chips. `all` is the default view and carries no ?type=. */
 export type ChipKey = "all" | "chat" | "dm" | "comment" | "code" | "task" | "page";
@@ -54,7 +54,8 @@ export function visibleChips(chatOn: boolean): Array<{ key: ChipKey; label: stri
 
 /** One card model, whatever the source. */
 export type ThreadCardModel = {
-  /** Server kinds: row._id. dm: `dm:${channelId}`. session: `session:${sessionId}`. */
+  /** Server kinds: row._id. dm: `dm:${channelId}`. channel: `channel:${channelId}`.
+   *  session: `session:${sessionId}`. */
   id: string;
   kind: ThreadCardKind;
   /** Which chip lists the card. A chat thread in a DM room files under DMs so
@@ -106,6 +107,17 @@ export const THREAD_KIND_META: Record<ThreadCardKind, ThreadKindMeta> = {
     chip: "chat",
     countsTowardBadge: true,
     emptyCopy: "Reply to a message, or get a reply on yours, and the thread lands here.",
+  },
+  // A room's own new lines (not its threads, which are chat cards): one
+  // group per unmuted channel with something unread, filed under Chat.
+  channel: {
+    key: "channel",
+    label: "Channel",
+    icon: Hash,
+    tone: "blue",
+    chip: "chat",
+    countsTowardBadge: true,
+    emptyCopy: "New lines in channels you have not muted land here.",
   },
   dm: {
     key: "dm",
@@ -276,6 +288,29 @@ export function dmCards(rail: ChatRailChannel[]): ThreadCardModel[] {
   return out;
 }
 
+/** The rail's channels (every room but a DM) the viewer is in and has not
+ *  muted, as cards. A room's unread is its own lines; replies in its threads
+ *  are chat cards. It waits on the viewer only when it names them. */
+export function channelCards(rail: ChatRailChannel[]): ThreadCardModel[] {
+  const out: ThreadCardModel[] = [];
+  for (const c of rail) {
+    if (c.kind === "dm" || c.muted || !c.joined) continue;
+    out.push({
+      id: `channel:${c.id}`,
+      kind: "channel",
+      chip: "chat",
+      activityAt: c.sortAt,
+      unread: c.unreadCount ?? 0,
+      unreadCapped: !!c.unreadCapped,
+      forYou: (c.mentionCount ?? 0) > 0,
+      href: `/chat/${c.id}`,
+      source: c,
+      teamId: c.teamId,
+    });
+  }
+  return out;
+}
+
 /** Sessions waiting on the viewer as cards. The caller hands in the Inbox's
  *  own needs-input bucket (placeInboxRows forced to "mine"), never the raw
  *  cache. Each one is waiting on the viewer, so each is new: it sits above the
@@ -306,19 +341,18 @@ export function cardsForChip(cards: ThreadCardModel[], chip: ChipKey, includeSes
 
 // ── The visit ───────────────────────────────────────────────────────────────
 //
-// The page is one stable list for as long as the reader stays: threads with
-// something new on top, then a marker, then the threads already seen. Where
-// a thread stands is decided the first time the visit sees it, and nothing
-// the reader does moves it: reading it, answering it, or marking it done
-// leaves it exactly where it was. Only news moves a thread: an unread thread
-// the visit had not seen yet lands at the top of the new section, and a seen
-// thread that gets new activity from someone else moves up to join it.
+// The page lists what the reader has not read, as one stable list for as long
+// as they stay. A thread joins the visit only while it has something unread;
+// one that is already read never shows (no age cutoff: an unread thread from
+// any day does). Where a thread stands is decided the first time the visit
+// sees it, and nothing the reader does moves it: reading it, answering it, or
+// marking it done leaves it exactly where it was, so the page never shifts
+// under the reader. It is gone on the next visit. An unread thread that
+// arrives mid visit lands on top.
 
 export type ThreadsVisit = {
   /** Rank of each thread in the visit; lower sorts first. */
   rank: Map<string, number>;
-  /** Threads in the new section. */
-  fresh: Set<string>;
   /** Each thread's unread boundary as the visit first saw it, so the "new"
    *  divider inside a body survives the thread being marked read. */
   readAt: Map<string, number>;
@@ -331,48 +365,41 @@ export type ThreadsVisit = {
 };
 
 export function newVisit(): ThreadsVisit {
-  return { rank: new Map(), fresh: new Set(), readAt: new Map(), last: new Map(), bottom: 0, top: 0 };
+  return { rank: new Map(), readAt: new Map(), last: new Map(), bottom: 0, top: 0 };
 }
 
 /** The unread boundary of a card as it stands now. */
 export function frozenReadAtOf(card: ThreadCardModel): number {
-  if (card.kind === "dm") return (card.source as ChatRailChannel).lastReadAt ?? 0;
+  if (card.kind === "dm" || card.kind === "channel") return (card.source as ChatRailChannel).lastReadAt ?? 0;
   if (card.kind === "session") return 0;
   return (card.source as ThreadInboxRow).last_read_at ?? 0;
 }
 
 /** Fold the current cards (newest activity first) into the visit and return
- *  its two sections in visit order. Mutates `visit`. */
-export function arrangeVisit(
-  visit: ThreadsVisit,
-  cards: ThreadCardModel[],
-): { fresh: ThreadCardModel[]; seen: ThreadCardModel[] } {
+ *  the visit's list in order. The opening list puts what waits on the viewer
+ *  first, then activity, each newest first; that order is fixed when a card
+ *  joins, so reading a card never moves it. Mutates `visit`. */
+export function arrangeVisit(visit: ThreadsVisit, cards: ThreadCardModel[]): ThreadCardModel[] {
   const firstPass = visit.rank.size === 0;
-  const arrivals: ThreadCardModel[] = [];
+  const joining: ThreadCardModel[] = [];
   for (const card of cards) {
-    const known = visit.rank.has(card.id);
-    visit.last.set(card.id, card);
-    if (!known) {
-      // After the first pass, an unread arrival is news and lands on top; a
-      // read one (an older page loading in) joins the bottom.
-      if (!firstPass && card.unread > 0) arrivals.push(card);
-      else visit.rank.set(card.id, visit.bottom++);
-      if (card.unread > 0) visit.fresh.add(card.id);
-      visit.readAt.set(card.id, frozenReadAtOf(card));
-    } else if (card.unread > 0 && !visit.fresh.has(card.id)) {
-      // A seen thread with news from someone else: up into the new section.
-      visit.fresh.add(card.id);
-      visit.readAt.set(card.id, frozenReadAtOf(card));
-      visit.rank.set(card.id, --visit.top);
+    if (visit.rank.has(card.id)) {
+      visit.last.set(card.id, card);
+      continue;
     }
+    // Read and not yet shown: not on this visit's list.
+    if (card.unread <= 0) continue;
+    visit.last.set(card.id, card);
+    visit.readAt.set(card.id, frozenReadAtOf(card));
+    joining.push(card);
   }
-  // Arrivals keep their newest-first order among themselves, above the rest.
-  for (let i = arrivals.length - 1; i >= 0; i--) visit.rank.set(arrivals[i].id, --visit.top);
-  const all = [...visit.last.values()].sort((a, b) => visit.rank.get(a.id)! - visit.rank.get(b.id)!);
-  return {
-    fresh: all.filter((c) => visit.fresh.has(c.id)),
-    seen: all.filter((c) => !visit.fresh.has(c.id)),
-  };
+  if (firstPass) {
+    for (const card of [...joining.filter((c) => c.forYou), ...joining.filter((c) => !c.forYou)]) visit.rank.set(card.id, visit.bottom++);
+  } else {
+    // Arrivals keep their newest-first order among themselves, above the rest.
+    for (let i = joining.length - 1; i >= 0; i--) visit.rank.set(joining[i].id, --visit.top);
+  }
+  return [...visit.last.values()].sort((a, b) => visit.rank.get(a.id)! - visit.rank.get(b.id)!);
 }
 
 // ── What a body shows ───────────────────────────────────────────────────────
@@ -395,13 +422,6 @@ export function readerFold(times: number[], newSince: number | undefined): { hid
 /** Newest activity first. One merge sort across every source. */
 export function sortCards(cards: ThreadCardModel[]): ThreadCardModel[] {
   return [...cards].sort((a, b) => b.activityAt - a.activityAt);
-}
-
-/** The new section's order: what waits on the viewer first, then activity,
- *  each keeping the visit's own order. */
-export function forYouFirst(cards: ThreadCardModel[]): ThreadCardModel[] {
-  const waiting = cards.filter((c) => c.forYou && c.unread > 0);
-  return waiting.length ? [...waiting, ...cards.filter((c) => !(c.forYou && c.unread > 0))] : cards;
 }
 
 /** How many cards carry unread, per chip, and for the default view how many
