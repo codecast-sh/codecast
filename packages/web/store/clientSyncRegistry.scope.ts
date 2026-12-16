@@ -95,7 +95,6 @@ export const DATA_SCOPE = {
   chatRail: "viewer",
   // The Threads inbox spans every workspace the viewer is in, by design.
   threadInbox: "viewer",
-  threadUnreadByWorkspace: "viewer",
   pageThreads: "viewer",
   agentTasks: "viewer",
   foreignTriggers: "entity",
