@@ -187,7 +187,7 @@ describe("page and decision kinds", () => {
     expect(cards.map((c) => c.id)).toEqual(["decision:talk", "page:a1"]);
     expect(cards[0].chip).toBe("comment");
     expect(cards[0].href).toBe("/decisions/talk");
-    // Its unread counts on Comments; only what waits on the viewer reaches All.
-    expect(unreadByChip(cards)).toMatchObject({ all: 1, comment: 1, page: 1 });
+    // Its unread counts on Comments and in All, like every card's.
+    expect(unreadByChip(cards)).toMatchObject({ all: 2, comment: 1, page: 1 });
   });
 });
