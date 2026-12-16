@@ -22,7 +22,7 @@ export function ThreadsEmpty({
   caughtUp?: boolean;
   onNewMessage?: () => void;
 }) {
-  const goodNews = chip === "question" || !!caughtUp;
+  const goodNews = !!caughtUp;
   const Icon = goodNews ? CheckCircle2 : chip === "all" ? MessagesSquare : THREAD_KIND_META[chip].icon;
   const tone = goodNews ? "green" : chip === "all" ? "blue" : THREAD_KIND_META[chip].tone;
   const title =
@@ -33,7 +33,6 @@ export function ThreadsEmpty({
     : chip === "comment" ? "No comment threads yet"
     : chip === "code" ? "No code threads yet"
     : chip === "page" ? "No page discussions yet"
-    : chip === "question" ? "No open questions"
     : "No task threads yet";
   // The default view holds every kind, so it keeps one title and one sentence.
   // The Sessions switch adds a source; it does not replace the others.

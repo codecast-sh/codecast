@@ -38,7 +38,6 @@ const { DecisionListRow } = await import("../DecisionListRow");
 const { AnsweredFeed } = await import("../AnsweredFeed");
 const { decisionScopeKey, groupDecisions, PRIORITIES_SCOPE } = await import("../../../lib/decisionGroups");
 const { answerDecisions, dismissDecisions, unassignDecisions, sharedAnswers } = await import("../../../lib/decisions/decisionBulk");
-const { questionCards } = await import("../../../lib/threadCards");
 const { ListRowShell } = await import("../../ListRowShell");
 const { DecisionPager } = await import("../DecisionPager");
 const { KEYS_ONLY } = await import("../../../lib/narrowTouch");
@@ -119,10 +118,6 @@ test("no bulk verb takes a card", () => {
   } finally {
     useInboxStore.setState({ answerDecision: real.answerDecision, unassignDecision: real.unassignDecision });
   }
-});
-
-test("a card makes no question thread", () => {
-  expect(questionCards([row(), ask()]).map((c) => c.id)).toEqual(["question:d-ask"]);
 });
 
 test("the Answered feed draws a card's record, not its options, and opens the card", async () => {
