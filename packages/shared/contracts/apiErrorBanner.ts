@@ -483,6 +483,17 @@ export function isUsageLimitDialog(
   return false;
 }
 
+// Claude Code's "This session belongs to another account" prompt, which the
+// daemon turns into a Continue / Cancel poll. Continue brings it straight back,
+// so no answer moves the session on (ct-112153): a card for it offers to carry
+// the work into a new session instead. Recognized by its question, which is
+// fixed harness text.
+const ACCOUNT_MISMATCH_DIALOG_RE = /\bsession belongs to (?:another|a different) account\b/i;
+
+export function isAccountMismatchDialog(question: string | null | undefined): boolean {
+  return ACCOUNT_MISMATCH_DIALOG_RE.test(question ?? "");
+}
+
 // The client_id every "continue" sent to un-park a blocked session carries,
 // whoever sends it: the web's fleet buttons, the server's continueAllBlocked
 // (the CLI path), and the daemon's post-switch revive. One shared key is what

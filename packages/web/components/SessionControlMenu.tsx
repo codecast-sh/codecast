@@ -8,12 +8,11 @@ import { MenuKeyCaps } from "./KeyboardShortcutsHelp";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useLiveSessionMeta } from "../hooks/useLiveSessionMeta";
 import { usePinnedAgentIds } from "../hooks/usePinnedAgents";
-import { useInboxStore, type InboxSession } from "../store/inboxStore";
 import { formatModel } from "../lib/conversationProcessor";
 import { modelOptionKey, modelFitsAgent, effortGlyph, canControlModel } from "../lib/modelSwitch";
 import { commitModelChange } from "../lib/modelSwitchWeb";
-import { switchSessionAgent, forkSessionAsAgent, sessionRowFor } from "../lib/sessionAgentActions";
-import { startHandoff, HANDOFF_EXPLAINER } from "../lib/handoffWeb";
+import { switchSessionAgent, sessionRowFor } from "../lib/sessionAgentActions";
+import { forkAndOpen, handOffAndOpen, HANDOFF_EXPLAINER } from "../lib/handoffWeb";
 import { agentAccent } from "../lib/agentColors";
 import { AgentTypeIcon, formatAgentType } from "./AgentTypeIcon";
 import { EffortMeter, ModelEffortRows, useDefaultModelPin } from "./ModelEffortPicker";
@@ -149,18 +148,8 @@ function HandoffStep({
   const submit = () => {
     if (busy) return;
     setBusy(true);
-    const s = useInboxStore.getState();
-    const real = s.getConvexId(conversationId) ?? conversationId;
-    startHandoff(convex, { conversation_id: real, agent_type: agent, model: modelKey, effort, direction })
-      .then((res) => {
-        toast.success(t("Handed off to {shortId} on {agent}", { shortId: res.short_id, agent: label }));
-        useInboxStore.getState().requestNavigate(res.conversation_id);
-        onDone();
-      })
-      .catch((error) => {
-        setBusy(false);
-        toast.error(error instanceof Error ? error.message : t("Failed to hand off"));
-      });
+    handOffAndOpen(convex, conversationId, { agent_type: agent, model: modelKey, effort, direction }, label)
+      .then(onDone, () => setBusy(false));
   };
 
   const modelLabel = modelKey === "default" ? t("default model") : (findModelOption(agent, modelKey)?.label ?? modelKey);
@@ -309,13 +298,7 @@ export function SessionControlPanel({
   };
   const onFork = (type: ConvexAgentType) => {
     onClose();
-    try {
-      const fork = forkSessionAsAgent(sessionRowFor(conversationId, agentType), type);
-      useInboxStore.getState().requestNavigate(fork.sessionId);
-      void fork.ready.catch((error) => toast.error(error instanceof Error ? error.message : t("Failed to fork session")));
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("Failed to fork session"));
-    }
+    forkAndOpen(conversationId, agentType, type);
   };
 
   if (view.step === "handoff") {

@@ -49,7 +49,7 @@ const OTHERS_SHOWN = 3;
 /** Another open ask of the same thread, as the card lists it. */
 export type DockedAsk = { key: string; position: number; question: string };
 
-export function ModernDecisionDock({ question, excerpt, kicker, aside, options, recommended, proceedingWith, proceedingLabel, held, onAnswer, text, onText, onAnswerText, thread, onOpen, answerable, others = [], othersOpen, onOthersOpen, onPick, collapsed = false, onCollapsed }: {
+export function ModernDecisionDock({ question, excerpt, kicker, aside, options, recommended, proceedingWith, proceedingLabel, held, onAnswer, text, onText, onAnswerText, thread, carryOver, onOpen, answerable, others = [], othersOpen, onOthersOpen, onPick, collapsed = false, onCollapsed }: {
   question: string;
   /** The ask's reasoning as plain text; its first lines show under the question. */
   excerpt?: string;
@@ -71,6 +71,8 @@ export function ModernDecisionDock({ question, excerpt, kicker, aside, options, 
   onAnswerText?: (text: string) => void;
   /** The ask's comment thread as one row, which opens the whole thread. */
   thread?: ReactNode;
+  /** The way to carry the session's work into a new one, when no answer moves it on. */
+  carryOver?: ReactNode;
   onOpen: () => void;
   /** Its options can be pressed from here. */
   answerable: boolean;
@@ -166,6 +168,7 @@ export function ModernDecisionDock({ question, excerpt, kicker, aside, options, 
           ))}
         </div>
       )}
+      {carryOver && <div className={drawn ? "mt-2" : ""}>{carryOver}</div>}
       {thread}
       {onAnswerText && (
         <>

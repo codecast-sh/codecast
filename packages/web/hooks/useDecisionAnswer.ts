@@ -1,12 +1,12 @@
 import { useCallback, useMemo } from "react";
-import { isUsageLimitDialog } from "@codecast/shared/contracts";
+import { isAccountMismatchDialog, isUsageLimitDialog } from "@codecast/shared/contracts";
 import { useInboxStore } from "../store/inboxStore";
 import { usePendingPermissions } from "./useSyncPendingPermissions";
 import { openQuestionFromMessages, lastAssistantText, visibleOptions } from "./useDecisionQueue";
 import { buildSingleAnswerPayload, buildFreeTextPayload } from "../lib/pollPayload";
 import { sendToSession } from "../lib/sendToSession";
 import { PERMISSION_SKIP_TOOLS } from "../components/PermissionCard";
-import type { QueueItem } from "../lib/decisionQueue";
+import { queueTier, type QueueItem } from "../lib/decisionQueue";
 import { useApproveGate } from "../lib/passkeyPresence";
 import { useHeldOption } from "../lib/agentTabGuard";
 import { NOT_CONFIRMED } from "@codecast/shared/contracts/secrets";
@@ -60,6 +60,15 @@ export function useDecisionAnswer(item: QueueItem | null) {
   // options commit real money: rendered un-answerable everywhere.
   const isInfraDialog = !!item && item.source !== "decide" && isUsageLimitDialog(options.map((o) => o.label));
 
+  // Answering alone cannot move the session on: a harness prompt that comes
+  // back whatever is picked (usage limits, a session that belongs to another
+  // account), or a blocking ask on a session known to have stopped. The card
+  // then offers to carry the work into a new session (ct-112153).
+  const cannotGoOn = !!item && (
+    (item.source !== "decide" && (isInfraDialog || isAccountMismatchDialog(question)))
+    || (!!item.session && queueTier(item) === 2)
+  );
+
   // A decision's answer hands back its dispatch, so a card that held its
   // buttons can tell a refusal from a write still on its way; NOT_CONFIRMED
   // when its Touch ID was cancelled and nothing was sent.
@@ -101,5 +110,5 @@ export function useDecisionAnswer(item: QueueItem | null) {
     else resolveSessionQuestion(item.conversationId);
   }, [item, answerDecision, resolveSessionQuestion]);
 
-  return { messages, needsMessages, poll, recentText, question, options, permissions, isPermissionCard, isInfraDialog, answer, gated, held, answerFreeText, dismiss };
+  return { messages, needsMessages, poll, recentText, question, options, permissions, isPermissionCard, isInfraDialog, cannotGoOn, answer, gated, held, answerFreeText, dismiss };
 }
