@@ -15,7 +15,11 @@ for (const key of ["window", "document", "navigator", "HTMLElement", "Element", 
 }
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
-const SESSION = "jx75tq0d94y98e14gmdekf100d8m46kr";
+// The report: from SOURCE ("Day balancer popover changes"), a link to LINKED
+// ("Sidebar classification audit") carrying ?share=.
+const SOURCE = "jx75tq0d94y98e14gmdekf100d8m46kr";
+const LINKED = "jx79znxgm0wvftsd7aesad1njn8kvavg";
+let SESSION = SOURCE;
 const ME = "user_me";
 let search = "";
 let replaced: string[] = [];
@@ -41,6 +45,8 @@ mock.module("../../../components/ConversationPlaceholder", () => ({ ...placehold
 
 const { default: ConversationPage } = await import("./ConversationPageClient");
 const { useInboxStore } = await import("../../../store/inboxStore");
+const { getShareTokenScope } = await import("../../../lib/shareTokenScope");
+const { messageLink } = await import("../../../lib/conversationFormat");
 
 let root: Root;
 const render = () => act(async () => { root.render(<ConversationPage />); });
@@ -49,9 +55,14 @@ beforeEach(() => {
   document.body.innerHTML = "<div id='root'></div>";
   root = createRoot(document.getElementById("root")!);
   replaced = [];
+  SESSION = SOURCE;
   useInboxStore.setState({
     currentUser: { _id: ME } as any,
-    sessions: { ...useInboxStore.getState().sessions, [SESSION]: { _id: SESSION, user_id: ME, title: "Day balancer popover changes" } as any },
+    sessions: {
+      ...useInboxStore.getState().sessions,
+      [SOURCE]: { _id: SOURCE, user_id: ME, title: "Day balancer popover changes" } as any,
+      [LINKED]: { _id: LINKED, user_id: ME, title: "Sidebar classification audit" } as any,
+    },
   } as any);
 });
 afterEach(async () => { await act(async () => root.unmount()); });
@@ -69,5 +80,31 @@ describe("a cached session opened from a link", () => {
     await render();
     // On the base this holds the skeleton until the server answers, which here is never.
     expect(replaced).toEqual([`/inbox?s=${SESSION}`]);
+  });
+
+  test("the presented token stays with the session, so its copied links still carry it", async () => {
+    SESSION = LINKED;
+    search = "?share=tok_linked";
+    await render();
+    expect(getShareTokenScope(LINKED)).toBe("tok_linked");
+    // Copy link (ConversationView.copyConversationLink) builds /share/<token> from this scope.
+    expect(messageLink(LINKED, "msg1")).toContain(`/conversation/${LINKED}?share=tok_linked`);
+  });
+
+  test("following the link from SOURCE to LINKED twice in a row lands on LINKED both times", async () => {
+    useInboxStore.getState().navigateToSession(SOURCE);
+    expect(useInboxStore.getState().currentSessionId).toBe(SOURCE);
+    for (const visit of [1, 2]) {
+      SESSION = LINKED;
+      search = "?share=tok_linked";
+      replaced = [];
+      await render();
+      expect({ visit, replaced, current: useInboxStore.getState().currentSessionId }).toEqual({ visit, replaced: [`/inbox?s=${LINKED}`], current: LINKED });
+      // Back on SOURCE before the second click, the way the person was.
+      await act(async () => root.unmount());
+      root = createRoot(document.getElementById("root")!);
+      useInboxStore.getState().navigateToSession(SOURCE);
+      expect(useInboxStore.getState().currentSessionId).toBe(SOURCE);
+    }
   });
 });
