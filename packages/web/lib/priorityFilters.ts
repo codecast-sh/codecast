@@ -234,7 +234,8 @@ export function peopleOf(rows: readonly PriorityRow[]): FilterPerson[] {
 /**
  * What the filters hide: the rows of the listed statuses (open ones, or a
  * status filter's) that some other facet or a hidden workspace keeps off the
- * page, and how many of them have an open item that needs the viewer.
+ * page, and how many of the viewer's own among them have an open item that
+ * needs the viewer (a teammate's Needs you asks that teammate, not the viewer).
  */
 export function hiddenByFilters(rows: readonly PriorityRow[], f: PriorityFilters, hidden: readonly string[], kindsOf: KindsOf = noKinds): { count: number; needsYou: number } {
   const tests = facetTests(rows, f, hidden, kindsOf);
@@ -244,9 +245,21 @@ export function hiddenByFilters(rows: readonly PriorityRow[], f: PriorityFilters
   for (const r of pageRows(rows)) {
     if (!listedStatus(r) || tests.every(([, t]) => t(r))) continue;
     count++;
-    if ((kindsOf(r).get("needs_you") ?? 0) > 0) needsYou++;
+    if (r.mine && (kindsOf(r).get("needs_you") ?? 0) > 0) needsYou++;
   }
   return { count, needsYou };
+}
+
+/**
+ * An empty list here is a win, not a dead end: the filters ask only what
+ * waits on the viewer (Needs you alone, no search), among the open ones
+ * (status unset or naming Active), for the viewer or everyone. Nothing
+ * listed then means nothing in that scope waits on them.
+ */
+export function emptyIsWin(f: PriorityFilters, viewer: string | undefined): boolean {
+  return f.items.length === 1 && f.items[0] === "needs_you" && !f.q.trim()
+    && (f.statuses.length === 0 || f.statuses.includes("active"))
+    && (f.people.length === 0 || (!!viewer && f.people.includes(viewer)));
 }
 
 /** A filter that is on, as a removable pill: its label, and the change that takes it off. */

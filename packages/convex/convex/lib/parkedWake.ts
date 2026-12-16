@@ -3,15 +3,21 @@
 // (shared/contracts/inboxProjection.ts). "blocker": its active task is held by
 // an open task in its blocked_by, exact because every task write recomputes
 // it. "run": a live routine run the session spawned, on its own machine.
+// "worker": a `cast spawn --subagent` worker it launched still holds its fleet
+// slot (subagent_slot queued or running, subagentFleet.ts): the slot frees
+// when the worker ends (done, blocked, killed, or settled at rest), and that
+// end is what wakes the session, so a worker still waiting for a machine
+// counts as much as one at work.
 // "wait": only waits stand, a waiting wait on its active task (a failed wait
 // never clears, so it wakes nothing) or a wait it set on another task
 // (parked_on_task_ids) that still owes it a wake, or a dormant pin's wait on
 // an open task, a live session or a person's open card (waiting_on); a wait rests on a
 // webhook or a job that can be lost, so the classifier trusts it for 72h.
-// Blocker beats run beats wait.
+// Blocker beats run beats worker beats wait.
 // Kept true by makeParkedWakeDb, which every wrapped mutation's db passes
 // through (functions.ts): a write to a run, to a task's blockers, waits or
-// closure, or to a session's binding recomputes the sessions it can change.
+// closure, to a session's binding, or to a worker's slot recomputes the
+// sessions it can change.
 
 import type { Doc, Id } from "../_generated/dataModel";
 import { blockersHoldingBack, isTerminalTaskStatus, type TaskWait } from "@codecast/shared/tasks";
@@ -19,7 +25,7 @@ import { taskByRef, taskLookups } from "./taskGraph";
 import { holdsTask } from "./taskHolder";
 import { sessionSettledWhy } from "./sessionSettle";
 
-export type ParkedWakeKind = "none" | "run" | "blocker" | "wait";
+export type ParkedWakeKind = "none" | "run" | "blocker" | "worker" | "wait";
 
 // LE1.4: a run that has not ended. Defined here, a leaf functions.ts can
 // import, and re-exported by workflow_runs.ts for its callers.
@@ -84,7 +90,21 @@ export async function parkedWakeOf(ctx: { db: any }, conv: Conv): Promise<{ kind
       .take(RUNS_PER_STATUS);
     if (runs.some((r) => runParksSpawner(r, conv))) return { kind: "run", repairs: held?.repairs ?? [], parkedOn };
   }
+  if (await hasHeldWorker(ctx, conv._id)) return { kind: "worker", repairs: held?.repairs ?? [], parkedOn };
   return { kind: held || parkedOn.length || (await waitingOnOpen(ctx, conv)) ? "wait" : "none", repairs: held?.repairs ?? [], parkedOn };
+}
+
+/** A worker this session launched still holds a fleet slot, queued or running
+ *  (subagentFleet.ts). */
+async function hasHeldWorker(ctx: { db: any }, convId: Id<"conversations">): Promise<boolean> {
+  for (const slot of ["running", "queued"] as const) {
+    const worker = await ctx.db
+      .query("conversations")
+      .withIndex("by_parent_subagent_slot", (q: any) => q.eq("parent_conversation_id", convId).eq("subagent_slot", slot))
+      .first();
+    if (worker) return true;
+  }
+  return false;
 }
 
 /** A dormant pin's wait on a task still open or a session not yet settled
@@ -185,6 +205,8 @@ const CONV_FIELDS = ["active_task_id", "review_of_task_id", "parked_on_task_ids"
 // What makes a session stop holding its task (holdsTask): leaving it, being
 // killed, or turning to review it. Completing does not: a wake resumes it.
 const HOLDER_FIELDS = ["active_task_id", "inbox_killed_at", "review_of_task_id"] as const;
+// A worker's fleet slot, which its parent's "worker" stamp reads.
+const SLOT_FIELDS = ["subagent_slot", "parent_conversation_id"] as const;
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 const runMoved = (a: any, b: any) => RUN_FIELDS.some((f) => !same(a?.[f], b?.[f]));
@@ -279,7 +301,10 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
     async insert(table: string, doc: any) {
       const id = await db.insert(table, doc);
       if (table === "workflow_runs") await runChanged(null, doc);
-      else if (table === "conversations" && (doc?.active_task_id || doc?.parked_on_task_ids?.length)) await restampIds([id]);
+      else if (table === "conversations") {
+        if (doc?.active_task_id || doc?.parked_on_task_ids?.length) await restampIds([id]);
+        if (doc?.subagent_slot && doc?.parent_conversation_id) await restampIds([doc.parent_conversation_id]);
+      }
       // A new task has no bound session yet. A dependent already naming its
       // short id is not found here (no index holds blocked_by refs).
       return id;
@@ -287,7 +312,7 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
     async patch(id: any, fields: any) {
       const runField = fields && RUN_FIELDS.some((f) => f in fields) && is("workflow_runs", id);
       const taskField = !runField && fields && TASK_FIELDS.some((f) => f in fields) && is("tasks", id);
-      const convField = fields && (CONV_FIELDS.some((f) => f in fields) || HOLDER_FIELDS.some((f) => f in fields)) && is("conversations", id);
+      const convField = fields && (CONV_FIELDS.some((f) => f in fields) || HOLDER_FIELDS.some((f) => f in fields) || SLOT_FIELDS.some((f) => f in fields)) && is("conversations", id);
       const before = runField || taskField || convField ? await rawDb.get(id) : null;
       const res = await db.patch(id, fields);
       if (!before) return res;
@@ -298,6 +323,7 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
         if (CONV_FIELDS.some((f) => !same(before[f], after[f]))) await restampIds([id]);
         if (!same(before.active_task_id, after.active_task_id)) await holderLeft(before.active_task_id);
         else if (HOLDER_FIELDS.some((f) => !same(before[f], after[f]))) await holderLeft(after.active_task_id);
+        if (SLOT_FIELDS.some((f) => !same(before[f], after[f]))) await restampIds([before.parent_conversation_id, after.parent_conversation_id]);
       }
       return res;
     },
@@ -308,7 +334,7 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
       if (watched === "run") await runChanged(before, doc);
       else if (watched === "task" && before) await taskChanged(before, { ...doc, _id: id });
       // A replace drops a stamp the new doc leaves out: recompute it outright.
-      else if (watched === "conv") await restampIds([id]);
+      else if (watched === "conv") await restampIds([id, before?.parent_conversation_id, doc?.parent_conversation_id]);
       return res;
     },
     async delete(id: any) {
