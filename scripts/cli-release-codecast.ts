@@ -47,7 +47,7 @@ const [cast, ...castPre] = (process.env.CAST_BIN ?? "cast").split(" ").filter(Bo
 const out = path.resolve(flag("--out") ?? path.join(os.tmpdir(), `cli-release-${Date.now().toString(36)}`));
 const deploySha = flag("--deploy-sha") ?? process.env.CAST_DEPLOY_SHA;
 const waitSeconds = Number(process.env.CUT_WAIT_SECONDS ?? 4800);
-const pollSeconds = Number(process.env.CUT_POLL_SECONDS ?? 60);
+const pollSeconds = Number(process.env.CUT_POLL_SECONDS ?? 15);
 
 if (mac.startsWith("host:")) {
   console.error("The cut runs on the signing Mac, whose kept manifest the driver reads: --mac takes local or an ssh host.");
@@ -222,6 +222,12 @@ try {
       ...(dryRun ? ["--input", "dry_run=true"] : []),
     ], finDir));
   if (finCode !== 0) throw new Error(`finalize ended ${finCode === 1 ? "red" : "infra"} (log: ${path.join(out, "finalize.log")})`);
+  // latest.json now names the release: record the deploy live here rather than leave it to the server's poll of the
+  // target's live reader, which runs every 5 minutes and added 2-4 minutes to every release.
+  if (!dryRun && process.env.CAST_DEPLOY_ID) {
+    const mark = spawnSync(cast, [...castPre, "ship", "mark", "--surface", "cli", "--sha", manifest.source_commit, "--version", manifest.version, "--deploy", process.env.CAST_DEPLOY_ID], { encoding: "utf-8" });
+    if (mark.status !== 0) console.log(`   recording ${process.env.CAST_DEPLOY_ID} live failed (the live reader will catch it): ${(mark.stderr || mark.stdout).trim()}`);
+  }
   console.log(`${dryRun ? "dry run passed" : `CLI ${manifest.version} released`} from ${manifest.source_commit.slice(0, 12)} in ${Math.round((Date.now() - t0) / 1000)}s; timings in ${path.join(out, "timings.json")}`);
 } catch (err) {
   console.error(`release stopped: ${err instanceof Error ? err.message : String(err)}`);
