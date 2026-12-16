@@ -25,7 +25,7 @@ import { usePriorityModel } from "../../hooks/usePriorityModels";
 import { ShellPathCtx, useSidebarFocusId } from "../../hooks/useSidebarFocusId";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useMountEffect } from "../../hooks/useMountEffect";
-import { useSearchParams, useShellPathname } from "next/navigation";
+import { useSearchParams, useShellPathSelector } from "next/navigation";
 import { Mark } from "../Mark";
 import { ShareControl } from "../ShareControl";
 import { EmptyState } from "../ui/empty-state";
@@ -94,7 +94,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
     { remember: true },
   ).data as PriorityHistory | undefined;
   const model = usePriorityModel(row, history, days, "sidebar", useSidebarFocusId());
-  const shellPath = useShellPathname();
+  const shellPathOf = useShellPathSelector();
   const corrections = row.corrections;
   const writes = usePriorityWrites();
   const [renaming, setRenaming] = useState(false);
@@ -152,7 +152,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
       </section>
 
       <section data-items-section className="mt-4">
-        <ShellPathCtx.Provider value={shellPath}><ItemList model={model} focusSession={focusSession} page /></ShellPathCtx.Provider>
+        <ShellPathCtx.Provider value={shellPathOf}><ItemList model={model} focusSession={focusSession} page /></ShellPathCtx.Provider>
       </section>
 
       {corrections.length > 0 && (

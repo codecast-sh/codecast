@@ -29,13 +29,7 @@ export function usePathname(): string {
  * own usePathname answers with that pane's route instead.
  */
 export function useShellPathname(): string {
-  const tabPath = useInboxStore((s) => {
-    if (s.tabs.length > 0 && s.activeTabId) {
-      const tab = s.tabs.find((t) => t.id === s.activeTabId);
-      return tab?.path?.split("?")[0].split("#")[0] ?? null;
-    }
-    return null;
-  });
+  const tabPath = useInboxStore(tabShellPathOf);
   const routerPath = useLocation().pathname;
 
   // A detached tab window or a browser pane's page hydrates the SHARED tabs
@@ -43,6 +37,30 @@ export function useShellPathname(): string {
   // and says nothing about what this document shows. Its truth is the real URL.
   if (tabPath && !borrowsTabShell()) return tabPath;
   return routerPath;
+}
+
+type ShellState = ReturnType<typeof useInboxStore.getState>;
+
+function tabShellPathOf(s: ShellState): string | null {
+  if (s.tabs.length > 0 && s.activeTabId) {
+    const tab = s.tabs.find((t) => t.id === s.activeTabId);
+    return tab?.path?.split("?")[0].split("#")[0] ?? null;
+  }
+  return null;
+}
+
+/**
+ * useShellPathname as a store selector, for a page to hand its many rows: each
+ * row reads the path inside its own store selector and re-renders only when
+ * what it derives changes. The selector itself stays the same while the shell
+ * is the tab shell, so focusing another pane of a split (which moves the path
+ * and the address) changes nothing the page passes down.
+ */
+export function useShellPathSelector(): (s: ShellState) => string | null {
+  const tabShell = useInboxStore((s) => tabShellPathOf(s) != null) && !borrowsTabShell();
+  const routerPath = useLocation().pathname;
+  const fromRouter = tabShell ? null : routerPath;
+  return useMemo(() => (fromRouter == null ? tabShellPathOf : () => fromRouter), [fromRouter]);
 }
 
 export function useRouter() {
