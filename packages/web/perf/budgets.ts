@@ -554,7 +554,8 @@ await test("priorities-pane-focus", "focusing the pinned Priorities pane and lea
     // pane it opened in). Each focus change moves the shell's path (the focused pane's) between
     // /priorities and the conversation, the page hands it to every row (ShellPathCtx, read by
     // useSidebarFocusIn for the lit session), and every priority re-rendered for it although at
-    // most one row's light changed.
+    // most one row's light changed. Before: 224 PriorityBlock and 224 PriorityTitleLink renders per
+    // run. After (ShellPathCtx carries a store selector, not the path): 0 and 0.
     // Allowed: the keyboard focus ring, shown only in the active pane, comes onto one line and goes
     // (its data-kb-focus and outline class each way: that line twice), and at most two priorities
     // once each way: the one holding that line, and the one whose session the shell's path lights.
