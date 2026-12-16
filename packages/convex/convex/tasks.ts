@@ -58,7 +58,7 @@ import { internal } from "./_generated/api";
 import { listLiveManagedSessions } from "./lib/liveSessions";
 import { requireInitiative } from "./lib/initiativeRef";
 import { projectTasks, projectTasksIn } from "./lib/projectWork";
-import { taskCommentsWithSessionInfo, type CommentSessionCache } from "./lib/commentSessionInfo";
+import { taskCommentCount, taskCommentsWithSessionInfo, type CommentSessionCache } from "./lib/commentSessionInfo";
 import { bucketTs } from "./presenceState";
 import { canSendProductMessage, enqueuePendingMessage, tellRole } from "./pendingMessages";
 import { addConversationToWorkItem, linkConversationToEntityBestEffort, linkedEntityIdsForConversation } from "./conversationLinks";
@@ -2984,10 +2984,10 @@ export const context = query({
 // info. The one row builder of the tasks collection: webList (the bootstrap
 // floor), webListPaginated (the reconcile crawl) and webGetByIds (the sync
 // log's refetch) all call it, so every channel returns one row shape for a
-// viewer (tasks.convergence.test.ts). Mutates `result` in
+// viewer once the client takes the thread off (tasks.convergence.test.ts). Mutates `result` in
 // place — the spread form `{...t, ...}` doubled peak heap and was a top
 // contributor to TooMuchMemoryCarryOver on these UDFs.
-async function enrichTasks(ctx: any, userId: Id<"users">, result: any[]): Promise<any[]> {
+async function enrichTasks(ctx: any, userId: Id<"users">, result: any[], thread: "full" | "count" = "full"): Promise<any[]> {
   const allUserIds = new Set<string>();
   for (const t of result) {
     allUserIds.add(t.user_id.toString());
@@ -3051,15 +3051,14 @@ async function enrichTasks(ctx: any, userId: Id<"users">, result: any[]): Promis
   // `webActiveSessions`; the dormant origin badge is `webTaskOrigins`, fetched
   // one-shot by the client (a dormant session's badge data no longer changes).
   //
-  // Comments are the one join every channel carries, so the bootstrap floor,
-  // the crawl and byIds write one row shape: a row that arrived by a list and
-  // a row refetched by byIds (the sync log's refetch on last_comment_at) are
-  // the same row. Every caller is one-shot (webList is the E8 bootstrap floor,
-  // the crawl and byIds are convex.query calls), so the conversation reads the
-  // session_info join makes re-run nothing. One cache serves the whole list.
+  // A list channel (thread "count") sends a thread's length, never the
+  // thread: see taskCommentCount. byIds sends the thread, session_info joined,
+  // one cache for the whole call; the client stores only its length on the row.
   const sessionInfo: CommentSessionCache = new Map();
   await Promise.all(result.map(async (t) => {
+    if (thread === "count") return void (t.comment_count = await taskCommentCount(ctx, t._id));
     t.comments = await taskCommentsWithSessionInfo(ctx, t._id, userId, sessionInfo);
+    t.comment_count = t.comments.length;
   }));
 
   for (const t of result) {
@@ -3292,7 +3291,7 @@ export const webList = query({
       if (typeof t.updated_at === "number" && t.updated_at > cursor) cursor = t.updated_at;
     }
 
-    await enrichTasks(ctx, userId, result);
+    await enrichTasks(ctx, userId, result, "count");
     return { items: result, hasMore: false, cursor, isDelta };
   },
 });
@@ -3402,7 +3401,7 @@ export const webListPaginated = query({
       rows = kept;
     }
     if (args.project_path) rows = scopeByProject(rows, args.project_path);
-    await enrichTasks(ctx, userId, rows);
+    await enrichTasks(ctx, userId, rows, "count");
 
     return { page: rows, isDone: result.isDone, continueCursor: result.continueCursor };
   },

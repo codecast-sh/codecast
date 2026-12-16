@@ -83,3 +83,17 @@ export async function taskCommentsWithSessionInfo(
     .collect();
   return await attachCommentSessionInfo(ctx, comments, userId, cache);
 }
+
+// How many comments a task has, for the list channels (tasks.webList and
+// webListPaginated), which send this instead of the thread. The client keeps
+// no thread on a list row (inboxStore DETAIL_SPLITS keeps only its length)
+// and reads threads through webGetByIds. Joining every comment's session over
+// a 600-row floor took more than Convex's 4096 read ranges a call, and the
+// floor failed for a busy team on every load (2026-12-16).
+export async function taskCommentCount(ctx: { db: any }, taskId: Id<"tasks">): Promise<number> {
+  const comments = await ctx.db
+    .query("task_comments")
+    .withIndex("by_task_id", (q: any) => q.eq("task_id", taskId))
+    .collect();
+  return comments.length;
+}
