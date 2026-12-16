@@ -103,6 +103,25 @@ export function distinctDeviceNames<T extends DeviceNameSource & { device_id: st
 }
 
 /**
+ * Names for machines listed together: distinctDeviceNames, then a short machine
+ * id for rows that still read the same (two agent boxes both named and hosted
+ * "Mac-mini"), so a pick never has to be a guess. The web's machine menus and
+ * `cast devices` both name rows this way.
+ */
+export function listedDeviceNames<T extends DeviceNameSource & { device_id: string; hostname?: string | null }>(
+  rows: readonly T[],
+): Map<string, { name: string; host?: string }> {
+  const names = distinctDeviceNames(rows);
+  const label = (d: T) => { const n = names.get(d.device_id)!; return `${n.name}|${n.host ?? ""}`; };
+  const counts = new Map<string, number>();
+  for (const d of rows) counts.set(label(d), (counts.get(label(d)) ?? 0) + 1);
+  return new Map(rows.map((d) => {
+    const n = names.get(d.device_id)!;
+    return [d.device_id, (counts.get(label(d)) ?? 0) > 1 ? { name: n.name, host: d.device_id.slice(0, 6) } : n];
+  }));
+}
+
+/**
  * Machine chip order for every picker: the machines you sit at first, then
  * remotes (flagged or cloud-named), each group by display name. Machines
  * sharing a name (three "Cloud Linux") put the online one first, then the

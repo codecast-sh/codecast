@@ -31,6 +31,7 @@ export const SECRET_FIELDS = {
   secret_values: ["value_enc"],
   secret_versions: ["value_enc"],
   mod_secrets: ["value_enc"],
+  issue_sync_sources: ["webhook_secret_enc"],
 } as const satisfies { [T in TableNames]?: readonly (keyof Doc<T>)[] };
 
 type SecretTable = keyof typeof SECRET_FIELDS;

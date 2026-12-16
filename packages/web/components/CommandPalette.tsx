@@ -14,7 +14,7 @@ import { DocTypeMark } from "./docs/DocTypeMark";
 import { useAnyWorkspaceFeature, useTeamFeature, useCallsAvailable, useWorkspaceFeature, workspaceHasFeatureNow } from "../lib/teamFeatures";
 import { meetingLinkIn } from "@codecast/shared/contracts/meetingLinks";
 import { DEFAULT_TASK_LEAD } from "@codecast/shared/tasks";
-import { sendBotToMeeting } from "../lib/meetingBots";
+import { meetingBotReviewHref } from "../lib/meetingBots";
 import type { TeamFeatureKey } from "@codecast/shared/contracts";
 import { pagePath, palettePages, queryNamesPage } from "../lib/navPages";
 import { useState, useCallback, useMemo, useRef, memo, startTransition, Suspense } from "react";
@@ -43,6 +43,7 @@ import { deviceDisplayName, deviceWakesOnUse, rosterDeviceOf, type Device } from
 import { useBulkMoveSessions, useMoveTargets } from "../hooks/useBulkMoveSessions";
 import { useInboxSelection } from "../lib/inboxSelection";
 import { useVaultStore } from "../store/vaultStore";
+import { PaletteSecrets } from "./secrets/PaletteSecrets";
 import { filesHref, isFilesPath } from "../lib/vault/vaultHref";
 import { openFiles } from "../lib/filesPane";
 import { rankPaletteFiles } from "../lib/paletteFiles";
@@ -3197,7 +3198,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
             <CommandPrimitive.Item
               data-palette-action="meeting_bot"
               value="__compose__ send a bot to this meeting"
-              onSelect={() => { closePalette(); sendBotToMeeting(meetingLink.url); navigate("/calls"); }}
+              onSelect={() => { closePalette(); navigate(meetingBotReviewHref(meetingLink.url)); }}
               className={itemClass}
             >
               <Bot className="w-4 h-4 flex-shrink-0 text-sol-violet" />
@@ -3454,6 +3455,8 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
             ))}
           </CommandPrimitive.Group>
         )}
+
+        {!picking && <PaletteSecrets query={rankQuery} groupClass={groupClass} itemClass={itemClass} onOpen={navigate} onClose={closePalette} />}
 
         {!picking && projectMatches.length > 0 && (
           <CommandPrimitive.Group heading={t("Projects")} className={groupClass}>

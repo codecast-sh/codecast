@@ -15,6 +15,49 @@ const PLATFORM_HOSTS: Array<[MeetingPlatform, RegExp]> = [
   ["goto_meeting", /(^|\.)(gotomeeting|gotomeet)\.(com|me)$|^meet\.goto\.com$|^app\.goto\.com$/],
 ];
 
+// What a bot costs bounds how many may be sent. Recall bills by the second
+// the bot is in a meeting, waiting room included: $0.50 an hour plus $0.15
+// for its transcript (pay-as-you-go, March 2026), so a one-hour meeting is
+// about $0.65. Counted over the last 24 hours, every bot sent except one that
+// failed; a teammate's bot attending for someone is not a new bot.
+
+/** About what an hour of bot costs, in US dollars, transcript included. */
+export const MEETING_BOT_COST_PER_HOUR_USD = 0.65;
+
+// Recall's join and leave defaults are hostile to real meetings. Union's
+// production bots measured these (outreach backend spawnRecallBot.ts): the
+// 2s everyone_left default drops the bot for good when the only other person
+// blips out, and a bot sent early to an empty room must outlast a late start.
+// They are also the most a bot is paid for without anyone talking to it.
+export const BOT_EVERYONE_LEFT_TIMEOUT_S = 600;
+export const BOT_NOONE_JOINED_TIMEOUT_S = 1800;
+
+/** A busy person has ten or twelve meetings in a day; twenty leaves room for
+ *  a resend or a bot that was turned away, and keeps one person's runaway
+ *  script or calendar to about $13 a day. */
+export const MEETING_BOTS_PER_USER_PER_DAY = 20;
+/** Five people's full days. A team past this is almost surely a loop, and it
+ *  caps what one team can spend in a day at about $65. */
+export const MEETING_BOTS_PER_TEAM_PER_DAY = 100;
+/** How far ahead a bot may be scheduled. The calendar schedules a day ahead;
+ *  three days covers a person sending one for Monday on Friday, and nothing
+ *  further out is paid for before anyone knows the meeting still stands. */
+export const MEETING_BOT_MAX_JOIN_AHEAD_MS = 3 * 24 * 60 * 60_000;
+export const MEETING_BOT_DAY_MS = 24 * 60 * 60_000;
+
+/** Whether a bot counts against the day's caps. */
+export const countsTowardBotCap = (b: { status: string; created_at: number }, now: number): boolean =>
+  b.status !== "failed" && b.created_at > now - MEETING_BOT_DAY_MS;
+
+/** How many of these bots count against the day's caps. */
+export const botsCountedToday = (rows: ReadonlyArray<{ status: string; created_at: number }>, now: number): number =>
+  rows.filter((b) => countsTowardBotCap(b, now)).length;
+
+/** How many of a person's newest bots the app holds (meetingBots.listMine's
+ *  most): the day's counted bots plus 80 that failed, so the app's count of
+ *  bots left agrees with the server unless more than 80 failed in a day. */
+export const MEETING_BOTS_FEED_LIMIT = 100;
+
 export const MEETING_PLATFORM_NAMES: Record<MeetingPlatform, string> = {
   zoom: "Zoom",
   google_meet: "Google Meet",

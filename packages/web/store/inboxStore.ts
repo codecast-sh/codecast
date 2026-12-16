@@ -396,7 +396,7 @@ import { createPrioritiesSlice, type PrioritiesSliceActions } from "./priorities
 import { createTrialSlice, type TrialSliceActions } from "./trialSlice";
 import { taskCreateStub, taskStubId } from "./taskStub";
 import { createExpectationsSlice, type ExpectationsSliceActions } from "./expectationsSlice";
-import { createOpsSlice, type OpsSliceActions } from "./opsSlice";
+import { createOpsSlice, type OpsSliceActions, type McpSliceActions } from "./opsSlice";
 import { createLiveArtifactsSlice, type LiveArtifactsSliceActions } from "./liveArtifactsSlice";
 import { createMeetingBotsSlice, type MeetingBotsSliceActions } from "./meetingBotsSlice";
 import { createHuddleSlice, type HuddleClientUI, type HuddleSliceActions } from "./huddleSlice";
@@ -1373,7 +1373,7 @@ export type TaskStep = {
 
 export type TaskExecutionStatus = "done" | "done_with_concerns" | "blocked" | "needs_context";
 
-export type IssueProvider = "linear" | "github";
+export type IssueProvider = "linear" | "github" | "kaneo";
 
 // The provider twin of a task backed by a Linear or GitHub issue
 // (docs/architecture/issue-sync.md S1.1). Server authored: clients never write
@@ -2058,10 +2058,6 @@ export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionS
   // When the person last had a pull request open, by pull request id: what
   // the timeline draws its "since you last looked" line from.
   pr_last_seen?: Record<string, number>;
-  // When the person last left or entered each workspace ("personal" or a team
-  // id): the switcher's dot lights only for threads waiting on them that
-  // moved after it (useSwitchWorkspace stamps it).
-  workspace_seen_at?: Record<string, number>;
   // When the person finished or skipped the setup flow (/start). Until it
   // is set, a first-run inbox with no team sends them there once.
   setup_done_at?: number;
@@ -6548,7 +6544,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, ClaudeProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, ClaudeProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -7852,7 +7848,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   updateProject: (id: string, fields: { title?: string; description?: string; instructions?: string; status?: string; color?: string; icon?: string; target_date?: number | null; goal?: string; success_metrics?: string[]; priority?: "p0" | "p1" | "p2" | "p3" | null; owner_role_id?: string | null; non_goals?: string[]; risks?: string[]; budget?: { tokens_per_day?: number; hands_per_day?: number } | null; project_path?: string | null; metrics?: InitiativeMetric[] }) => void;
 
   // -- Issue sync sources (docs/architecture/issue-sync.md S1.3) --
-  addIssueSyncSource: (opts: { provider: "linear" | "github"; kind: "linear_project" | "linear_team" | "github_repo"; external_id: string; external_key?: string; name: string; url?: string; project_id?: string; project_name?: string }) => Promise<any>;
+  addIssueSyncSource: (opts: { provider: "linear" | "github" | "kaneo"; kind: "linear_project" | "linear_team" | "github_repo" | "kaneo_project"; external_id: string; external_key?: string; name: string; url?: string; project_id?: string; project_name?: string }) => Promise<any>;
   updateIssueSyncSource: (id: string, fields: { status?: "active" | "paused"; delegate_label?: string; delegate_assignee?: string; auto_spawn?: boolean; push_new_tasks?: boolean }) => void;
   removeIssueSyncSource: (id: string) => void;
 
@@ -8703,9 +8699,9 @@ const STORE_SYNC_OPTS: Record<string, SyncOpts> = {
     // channels (webList, webListPaginated, webGetByIds) never carry them.
     // Preserve them across list deltas so a fetched task's detail renders
     // instantly from cache on the next open instead of reloading async.
-    // Comments never land on the row: every list channel carries them (one
-    // row builder, tasks.ts enrichTasks) and DETAIL_SPLITS below takes them
-    // off on the way in, leaving their count. The count is preserved so a row
+    // Comments never land on the row: the lists send only comment_count, and
+    // webGetByIds sends the thread, which DETAIL_SPLITS below takes off on the
+    // way in, leaving its count. The count is preserved so a row
     // that arrives without the thread (the create stub's rekey) keeps it.
     preserveFields: ["comment_count", "history", "linked_conversations", "related_docs", "source_insight", "graph_missing", "graph_status"],
   },
@@ -14966,7 +14962,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
         const rowId = `task:${id}`;
         const row = this.threadInbox[rowId];
         if (!row) continue;
-        if (row.unread > 0 && this.threadUnread > 0) this.threadUnread -= 1;
         delete this.threadInbox[rowId];
         this.pending[`threadInbox:${rowId}`] = { type: "exclude", ts: Date.now() };
       }
@@ -15124,7 +15119,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     Object.assign(row, cleanSecretEdit(fields));
   }),
   removeSecret: action(function (this: Draft, id: string, _only?: "requested") {
-    delete (this.secrets as any)[id];
+    if (_only && (this.secrets as any)[id]?.renewal) (this.secrets as any)[id].renewal = undefined; else delete (this.secrets as any)[id];
   }),
   // Off rides the dispatch with the Touch ID `grant` string the server's gate spends.
   setSecretAskFirst: action(function (this: Draft, id: string, askFirst: boolean, _grant?: string) {
@@ -16889,7 +16884,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   ...createTrialSlice(),
   ...createExpectationsSlice(answerDecisionDraft),
 
-  // Ops writes (store/opsSlice.ts): group triage, sources, app grants.
+  // Ops writes (store/opsSlice.ts): group triage, sources, app grants, and the shared MCP writes it composes.
   ...createOpsSlice(),
   // Live artifact writes (store/liveArtifactsSlice.ts): element batches, drafts, checkpoints.
   ...createLiveArtifactsSlice(),

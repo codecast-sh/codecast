@@ -34,6 +34,8 @@
 //           kept in $run_dir for the graph to run the station again
 //   exit 5  handed to the role behind the run: its merge is off, so the role merges the change itself (by design: a
 //           Release Captain's hands leave the merge to the Captain); the last line names the role
+//   exit 7  (no pull request) CI red twice on the landing, with the repository's landing gate on (landingCi.ts): the last
+//           line is the brief, also the task's blocker
 //
 // With no pull request (`cast ship land`, a direct repository's ship command, flows.md FL4) the same station lands
 // the run's checked and reviewed commit straight onto the default branch: no PR, no ci.json, no merge authority (the
@@ -57,9 +59,11 @@ import { LEASE_LINE_MS, LeaseLineWait, holdRepoLease, keepPlaceIn, leaseAccessRe
 import { acquiredTree, holdExit, landedAs, mainCheckout, noteLanded, treeOwnsExit, noteRestoring, stopSteps, sweepScratchTrees, takeMergeLock, trackStep, treeWithRetries, type ScratchTree, watchStationSteps, type StepTiming } from "./mergeScratch";
 import { chainBetween, recordRebase, verifyRebaseChain, type RebaseLink, type RegeneratedRebase } from "./rebaseRecord";
 import { pushDefaultBranch } from "./landPush";
-import { GENERATED_FILE, generatorsFor, readGenerators, writtenBy, type Generator } from "./generatedFiles";
+import { GENERATED_FILE, generatorsFor, readGenerators, writtenBy } from "./generatedFiles";
+import { rebaseOnto } from "./rebaseOnto";
+import { landingCi, type LandingCiArgs } from "./landingCi";
 
-export type MergeStationResult = { code: 0 | 1 | 2 | 3 | 4 | 5; line: string };
+export type MergeStationResult = { code: 0 | 1 | 2 | 3 | 4 | 5 | 7; line: string };
 
 export type MergeStationArgs = StepTiming & {
   /** The run's checkout: the repository the scratch tree is made from. */
@@ -90,6 +94,8 @@ export type MergeStationArgs = StepTiming & {
   signals?: EventEmitter;
   exit?: (code: number) => void;
   log?: Log;
+  /** The landing gate's clock and wait, for tests (landingCi.ts). */
+  landingCi?: Pick<LandingCiArgs, "sleep" | "now" | "budgetMs">;
 };
 
 const LEASE_WAIT_MS = 15 * 60_000;
@@ -261,7 +267,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
     // Any non-zero exit after a step went out: nothing merged, so production must not keep a backend main lacks.
     // Under the lease (taken back if it lapsed), each such step goes out again from main; otherwise the line says
     // exactly what is deployed.
-    const fail = async (code: 1 | 2 | 3, line: string): Promise<MergeStationResult> => {
+    const fail = async (code: 1 | 2 | 3 | 7, line: string): Promise<MergeStationResult> => {
       if (!deployed.size) return { code, line };
       const out = [...deployed.values()];
       const where = out.map((d) => `${d.step.target ?? d.step.name} is deployed at ${short(d.tip)}`).join(", ");
@@ -394,6 +400,12 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         }
       }
 
+      // With the repository's landing gate on, only a tip its CI pool passed lands, judged before any step goes out.
+      if (pr === null) {
+        const red = await landingCi({ repository: args.repository, runId: args.runId, tip, onto, at, post: args.post, exec, log, taskId: process.env.task_id, ...args.landingCi });
+        if (red) return await fail(red.code, red.line);
+        if (latest() !== onto) { log(`${into} moved while CI ran on ${short(tip)}; onto it again`); continue; }
+      }
       // The before-merge steps the change's files call for, run from the rebased tree: the client lands on the
       // default branch the moment the merge does, so a backend it calls goes out first.
       const main = mainSteps(exec, at, onto);
@@ -429,9 +441,9 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         const push = pushDefaultBranch(exec, at, { tip, into, repository: args.repository, tokenCommand: args.pushTokenCommand });
         if (push.status !== 0) {
           // Matched against the whole refusal: git prints the line naming a non-fast-forward before four advice hints,
-          // so the tail the failure quotes never holds it.
+          // so the tail the failure quotes never holds it. A push racing another comes back "cannot lock ref" (ct-112206).
           const said = tail(push.stderr || push.stdout);
-          if (/\[rejected\]|non-fast-forward|fetch first|stale info/i.test(`${push.stderr}\n${push.stdout}`)) { log(`${into} moved before the push (${said}); onto it again`); continue; }
+          if (/\[rejected\]|non-fast-forward|fetch first|stale info|cannot lock ref/i.test(`${push.stderr}\n${push.stdout}`)) { log(`${into} moved before the push (${said}); onto it again`); continue; }
           return await fail(2, `git push origin ${short(tip)}:${into} failed: ${said}`);
         }
         pushedDirect = tip;
@@ -583,62 +595,6 @@ function clearDirect(args: MergeStationArgs, exec: Exec): Cleared | MergeStation
 }
 
 const commitUrl = (repository: string | null | undefined, sha: string) => (repository ? `https://github.com/${repository}/commit/${sha}` : sha);
-
-/** Rebase the tree's HEAD onto `onto`. A stop whose conflicts are all files `generators` write takes `onto`'s side of
- *  them and goes on (`taken` names them, for their generators to write anew); any other conflict is aborted, leaving
- *  the tree as it was. */
-function rebaseOnto(exec: Exec, at: string, repo: string, onto: string, generators: Generator[]): { sha: string; taken: string[] } | { conflicted: string[] } | { reason: string } {
-  const git = (...a: string[]) => exec("git", a, at);
-  const taken = new Set<string>();
-  if (git("merge-base", "--is-ancestor", onto, "HEAD").status !== 0) {
-    const blocked = clearUntrackedBlockers(exec, at, repo, onto);
-    if (blocked) return { reason: blocked };
-    for (let step = git("rebase", "-q", onto), stops = 0; step.status !== 0; stops++) {
-      const conflicted = lines(git("diff", "--name-only", "--diff-filter=U").stdout);
-      // A stop that comes back however often it is resolved is no rebase going forward.
-      if (!conflicted.length || !generatorsFor(generators, conflicted) || stops > 1000) {
-        git("rebase", "--abort");
-        return conflicted.length ? { conflicted } : { reason: `git rebase failed: ${tail(step.stderr || step.stdout)}` };
-      }
-      // In a rebase "ours" is the branch being rebased onto; a file that side deleted stays deleted.
-      for (const f of conflicted) {
-        if (git("cat-file", "-e", `:2:${f}`).status === 0) {
-          git("checkout", "--ours", "--", `:(literal)${f}`);
-          git("add", "--", `:(literal)${f}`);
-        } else {
-          git("rm", "-q", "-f", "--", `:(literal)${f}`);
-        }
-        taken.add(f);
-      }
-      // A commit left with nothing of its own once main's side is taken is dropped.
-      step = git("diff", "--cached", "--quiet").status === 0 ? git("rebase", "--skip") : git("-c", "core.editor=true", "rebase", "--continue");
-    }
-  }
-  return { sha: git("rev-parse", "HEAD").stdout.trim(), taken: [...taken] };
-}
-
-/** An untracked file where `onto` tracks the same path stops a rebase ("untracked working tree files would be
- *  overwritten"). One holding exactly `onto`'s bytes is a copy of what lands anyway, so it is removed; any other is
- *  named, with the fix, rather than left to an unexplained failed rebase (ct-102042). The tree is the station's own
- *  and goes when the merge stops; an untracked file in it was copied from the main checkout (`repo`) as the tree was
- *  made, and every later merge copies it again, so the fix is made there. */
-function clearUntrackedBlockers(exec: Exec, at: string, repo: string, onto: string): string | null {
-  const git = (...a: string[]) => exec("git", a, at);
-  const untracked = git("ls-files", "-z", "--others", "--exclude-standard").stdout.split("\0").filter(Boolean);
-  if (!untracked.length) return null;
-  const incoming = new Set(git("ls-tree", "-r", "-z", "--name-only", onto).stdout.split("\0"));
-  const differing: string[] = [];
-  for (const f of untracked.filter((f) => incoming.has(f))) {
-    const theirs = git("rev-parse", `${onto}:${f}`).stdout.trim();
-    const ours = git("hash-object", "--", f).stdout.trim();
-    if (ours && ours === theirs) fs.rmSync(path.join(at, f));
-    else differing.push(f);
-  }
-  if (!differing.length) return null;
-  const one = differing.length === 1;
-  const listed = differing.slice(0, 5).join(", ") + (differing.length > 5 ? ` and ${differing.length - 5} more` : "");
-  return `untracked ${one ? "file" : "files"} ${listed} in ${repo} ${one ? "differs" : "differ"} from the default branch's tracked ${one ? "copy" : "copies"}, and every merge worktree copies ${one ? "it" : "them"} from there: commit, remove or move ${one ? "it" : "them"} in ${repo}, then merge again`;
-}
 
 /** Why a regenerated rebase's generated files are not what main's generators write at its head, or null when they
  *  are: the generators run in a worktree of the head, set up as the station's own, and must write nothing new. A tree

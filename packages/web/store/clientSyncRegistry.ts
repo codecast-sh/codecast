@@ -859,24 +859,7 @@ export const CLIENT_SYNC_REGISTRY = {
     sync: { isDelta: true },
     indexes: "_id, kind, team_id, channel_id, conversation_id, task_id",
     // decisionThread.myThreads: the viewer's decision threads, so a decision's row shows its unread.
-    feeds: ["threads.listMine", "decisionThread.myThreads"],
-  },
-  // The Threads badge (threads.unreadCount): a scalar, live-synced app-wide
-  // next to the chat rail; a stale cached count must not clobber a fresh one.
-  threadUnread: {
-    persistence: { kind: "meta", key: "threadUnread" },
-    hydration: { phase: "deferred", merge: "fill" },
-    sync: { kind: "scalar" },
-    feeds: ["threads.unreadCount"],
-  },
-  // The switcher's badges (threads.unreadByWorkspace): unread counts for the
-  // workspaces NOT on screen, so a reply elsewhere peeks through. The whole
-  // small list each push.
-  threadUnreadByWorkspace: {
-    persistence: { kind: "meta", key: "threadUnreadByWorkspace" },
-    hydration: { phase: "deferred", merge: "fill" },
-    sync: { kind: "list" },
-    feeds: ["threads.unreadByWorkspace"],
+    feeds: ["threads.listMine", "threads.listMineRows", "decisionThread.myThreads"],
   },
   // A published page's Threads slice (threads.listMine payload.pages): title,
   // slug and the newest comments of each page discussion, keyed by artifact
@@ -2567,14 +2550,13 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   sessionNotify: "shared",
   chatRail: "shared",
   threadInbox: "shared",
-  threadUnread: "shared",
-  threadUnreadByWorkspace: "shared",
   pageThreads: "shared",
   agentTasks: "shared",
   foreignTriggers: "shared",
   projectTeammateSources: "shared",
   agentTaskRuns: "shared",
   issueSyncSources: "shared",
+  mcpServers: "shared", mcpServerTools: "shared",
   agentDefinitions: "shared",
   agentChains: "shared",
   secrets: "shared",

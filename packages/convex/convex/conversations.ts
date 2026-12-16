@@ -4222,14 +4222,10 @@ export const setPrivacyBySessionId = mutation({
       throw new Error("Authentication failed: invalid token or session");
     }
 
-    const conversation = await ctx.db
-      .query("conversations")
-      .withIndex("by_session_id", (q) => q.eq("session_id", args.session_id))
-      .filter((q) => q.eq(q.field("user_id"), authUserId))
-      .first();
+    const conversation = await findConversationByAnyRef(ctx, args.session_id, authUserId);
 
     if (!conversation) {
-      throw new Error(`Conversation not found with session_id: ${args.session_id}`);
+      throw new Error(`Conversation not found: ${args.session_id}`);
     }
 
     // Same contract as setPrivacy: sharing must guarantee a team_id

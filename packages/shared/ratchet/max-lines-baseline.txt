@@ -31,7 +31,7 @@ packages/cli/src/cloudAgents/codex.ts 950
 packages/cli/src/cloudAgents/watcher.ts 850
 packages/cli/src/codexAppServer.ts 1400
 packages/cli/src/daemon.interactive-prompt-parse.test.ts 900
-packages/cli/src/daemon.machine-prompt-safety.test.ts 1500
+packages/cli/src/daemon.machine-prompt-safety.test.ts 1200
 packages/cli/src/daemon.tmux-classify.test.ts 1500
 packages/cli/src/daemon.ts 35600
 packages/cli/src/daemon.waiting-tasks.test.ts 900

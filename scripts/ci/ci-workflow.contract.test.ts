@@ -240,11 +240,12 @@ describe("typecheck", () => {
     expect(run).toContain('|| status=1');
   });
 
-  test("restores build info on every run and saves it only from a push", () => {
+  test("restores build info on every run and saves it only from a push, or a landing run on a pool that lets one", () => {
     const restore = jobs.typecheck.steps.find((step: any) => String(step.uses ?? "").startsWith("actions/cache/restore@"));
     const save = jobs.typecheck.steps.find((step: any) => String(step.uses ?? "").startsWith("actions/cache/save@"));
     expect(restore.with["restore-keys"].trim().split("\n")).toEqual(["tsbuildinfo-${{ matrix.key }}-", "tsbuildinfo-all-"]);
-    expect(save.if).toBe("github.event_name == 'push' && success()");
+    // codecast's pool takes a passed landing run's verdict for main and runs no push CI there (.codecast/ci.toml).
+    expect(save.if).toBe("(github.event_name == 'push' || vars.CI_LANDING_SAVES_CACHE == 'true') && success()");
     expect(save.with.key).toBe(restore.with.key);
   });
 });

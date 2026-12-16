@@ -34,6 +34,23 @@ describe("outputSummary", () => {
     expect(outputSummary("building\nerror: a.txt says bad, expected good\ndone in 2s\n")).toBe("error: a.txt says bad, expected good");
     expect(outputSummary("all quiet\n")).toBe("all quiet");
   });
+
+  test("a line that counts nothing wrong says nothing about what went wrong", () => {
+    // ct-112332's Check (run th7f48q5) on a machine with no room left: three programs passed, then cast check gave up,
+    // and its stop quoted "✓ evals: 0 errors" as the reason.
+    const full = [
+      "$ bash scripts/flow-check.sh",
+      "✓ cli: 0 errors (pass 1s old, watcher started by this call)",
+      "✓ evals: 0 errors (pass 0s old, watcher started by this call)",
+      "  waiting for the evals typecheck pass to finish… (a first pass on a big program takes minutes)",
+      "cast: hint: wait, then run `cast check cli web convex` again; `cast queue` shows which watchers hold the room (do not use --fresh)",
+      "flow-check: cast check exited 75 again with no verdict; exiting 2 (Not checked here)",
+    ].join("\n");
+    expect(outputSummary(full)).toBe("flow-check: cast check exited 75 again with no verdict; exiting 2 (Not checked here)");
+    const red = "✗ web: 1 error\nweb/a.ts(3,1): error TS2322: Type 'string' is not assignable to type 'number'.\n✓ convex: 0 errors\n";
+    expect(outputSummary(red)).toBe("web/a.ts(3,1): error TS2322: Type 'string' is not assignable to type 'number'.");
+    expect(outputSummary("Found 0 errors. Watching for file changes.\n0 failed, 12 passed\nno errors in 3 files\ndone in 2s\n")).toBe("done in 2s");
+  });
 });
 
 describe("a flow built on the shipped check segment routes a check the machine could not run to the machine's stop", () => {

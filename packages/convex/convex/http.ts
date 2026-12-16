@@ -339,6 +339,8 @@ http.route({
 // Sentry issue and alert hooks (external-data.md X2, X7): verified, deduped by
 // Request-ID and scheduled in sources/sentry.ts, so a test drives the real
 // handler.
+// Kaneo project webhooks: signed per source, verified by the Kaneo adapter, then a nudge to read the task again (lib/kaneoHttp.ts).
+http.route({ path: "/api/webhooks/kaneo", method: "POST", handler: lazyHttp(async () => (await import("./lib/kaneoHttp")).kaneoWebhook) });
 http.route({ path: "/api/webhooks/sentry", method: "POST", handler: lazyHttp(async () => (await import("./lib/sentryHttp")).sentryWebhook) });
 // Stripe: plans, top-ups and renewals onto the wallet (billing.ts).
 http.route({ path: STRIPE_WEBHOOK_PATH, method: "POST", handler: lazyHttp(async () => (await import("./billing")).stripeWebhook) });
@@ -4167,6 +4169,13 @@ cliRoute("/cli/connector/refresh", async (ctx, body) => ctx.runAction(api.source
 cliRoute("/cli/connector/calls", async (ctx, body) => ctx.runQuery(api.sources.app.listCalls, body));
 // No grant or revoke door: grants are a person's, made in the browser
 // (sources/app.ts grant refuses an api token), never from an agent's CLI.
+// Shared MCP servers (docs/architecture/shared-mcp-servers.md, convex/mcpServers.ts): `cast mcp`. Each function checks the caller and the workspace itself.
+for (const [path, kind, fn] of [
+  ["list", "runQuery", "list"], ["tools", "runQuery", "tools"], ["add", "runAction", "add"], ["remove", "runMutation", "remove"],
+  ["key", "runAction", "setKey"], ["refresh", "runAction", "refresh"], ["set-tools", "runMutation", "setTools"],
+] as const) cliRoute(`/cli/mcp/${path}`, async (ctx, body) => ctx[kind]((api as any).mcpServers[fn], body));
+// The gateway (convex/mcpGateway.ts): `cast mcp call | describe | calls`.
+for (const [path, kind, fn] of [["call", "runAction", "call"], ["describe", "runQuery", "definitions"], ["calls", "runQuery", "calls"]] as const) cliRoute(`/cli/mcp/${path}`, async (ctx, body) => ctx[kind]((api as any).mcpGateway[fn], body));
 
 cliRoute("/cli/artifacts/list", async (ctx, body) => ctx.runQuery(api.artifacts.listFromCLI, body));
 cliRoute("/cli/artifacts/delete", async (ctx, body) => ctx.runMutation(api.artifacts.deleteFromCLI, body));

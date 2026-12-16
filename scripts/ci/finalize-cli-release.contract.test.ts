@@ -381,6 +381,17 @@ describe("the release on codecast's own machines (vars.CLI_RELEASE_RUNNER == 'co
     expect(step(CODECAST_GATE).run).toContain("bun scripts/ci/release-ci-verdict.ts");
   });
 
+  test("on codecast's host the job finds the account's own aws before any step calls it", () => {
+    const own = step("Use the host's own tools");
+    expect(own.if).toBe("${{ vars.CLI_RELEASE_RUNNER == 'codecast' }}");
+    expect(own.run).toContain('echo "$home/.local/bin" >> "$GITHUB_PATH"');
+    // Written last, so it comes first: the real gh ahead of cast's wrapper.
+    expect(own.run.indexOf('echo "$home/.local/libexec/codecast" >> "$GITHUB_PATH"')).toBeGreaterThan(own.run.indexOf('echo "$home/.local/bin" >> "$GITHUB_PATH"'));
+    expect(own.run).toContain("gh --version");
+    const firstAws = runs.find((r) => r.name !== own.name && /\baws /.test(r.run))!;
+    expect(at(own.name)).toBeLessThan(at(firstAws.name));
+  });
+
   test("codecast's gate comes before the first public write, as GitHub's does", () => {
     expect(at(CODECAST_GATE)).toBeLessThan(at("Stage immutable release objects"));
     expect(at("Wait for CI on the source commit")).toBeLessThan(at("Stage immutable release objects"));
@@ -390,7 +401,7 @@ describe("the release on codecast's own machines (vars.CLI_RELEASE_RUNNER == 'co
     const writes = ["Wait for all five mutable staging objects", "Download and validate the builder artifacts", "Stage immutable release objects", "Verify immutable public release bytes", "Revalidate main and atomically publish version commit and tag", "Create or verify GitHub release", "Verify the release is still a draft", "Verify every required release asset is present", PUBLISH, LATEST_JSON, "Sign latest.json", "Verify the exact public manifest and referenced bytes", "Refresh legacy stable aliases"];
     for (const name of writes) expect(step(name).if, name).toBe("${{ !inputs.dry_run }}");
     // Every step after the validation is either one of those, the rebuild, or a gate.
-    const free = new Set(["Validate immutable release identity and source", "Build exact non-macOS fallbacks while signed artifacts upload", "Report the non-macOS rebuilds", "Wait for CI on the source commit", CODECAST_GATE]);
+    const free = new Set(["Use the host's own tools", "Validate immutable release identity and source", "Build exact non-macOS fallbacks while signed artifacts upload", "Report the non-macOS rebuilds", "Wait for CI on the source commit", CODECAST_GATE]);
     for (const s of steps.filter((x) => x.run && !free.has(x.name))) expect(writes, s.name).toContain(s.name);
   });
 

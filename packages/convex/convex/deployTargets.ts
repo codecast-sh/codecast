@@ -79,14 +79,14 @@ const targetValidator = v.object({
  * Where a published target runs. Every checkout's publish carries all of a repository's targets from its own machine,
  * so a target pinned to one machine (`machine`, as a device id or its prefix) moves only with a publish from that
  * machine. A publish from anywhere else keeps the pin, even one by an older cast that drops the key, and keeps the
- * target where it is only when it already runs on its machine; otherwise nothing runs it until its machine publishes.
- * A publish from the pinned machine sets the pin as its file says, so dropping the key there unpins the target.
+ * target where it is only when it already runs on its machine (`kept`); otherwise nothing runs it until its machine
+ * publishes. A publish from the pinned machine sets the pin as its file says, so dropping the key there unpins the target.
  */
-export function placeTarget(declared: string | undefined, row: { machine?: string; device_id?: string; root?: string } | undefined, publisher: { device_id?: string; root?: string }): { machine?: string; device_id?: string; root?: string } {
+export function placeTarget(declared: string | undefined, row: { machine?: string; device_id?: string; root?: string } | undefined, publisher: { device_id?: string; root?: string }): { machine?: string; device_id?: string; root?: string; kept?: true } {
   const pin = declared ?? row?.machine;
   const on = (device: string | undefined) => !!pin && !!device && device.startsWith(pin);
   if (!pin || on(publisher.device_id)) return { machine: declared, device_id: publisher.device_id, root: publisher.root };
-  return on(row?.device_id) ? { machine: pin, device_id: row!.device_id, root: row!.root } : { machine: pin };
+  return on(row?.device_id) ? { machine: pin, device_id: row!.device_id, root: row!.root, kept: true } : { machine: pin };
 }
 
 import { teamFor } from "./lib/repoTeam";
@@ -153,7 +153,10 @@ export const publish = mutation({
         const changed = JSON.stringify(Object.entries(fields).map(([k, val]) => [k, (row as any)[k]])) !== JSON.stringify(Object.entries(fields).map(([k, val]) => [k, val])) || !!row.retired_at;
         // A changed reader reads afresh.
         const readerChanged = JSON.stringify(row.live) !== JSON.stringify(t.live);
-        await ctx.db.patch(row._id, { ...fields, head_sha: args.head_sha, head_at: args.head_at, publisher_user_id: userId, retired_at: undefined, published_at: now, updated_at: now, ...(readerChanged ? { last_read: undefined } : {}) });
+        // A send runs on the target's machine as its publisher, and only the machine's owner can send it commands: a target
+        // left on another person's machine keeps that person as its publisher.
+        const publisher = placed.kept && row.publisher_user_id ? row.publisher_user_id : userId;
+        await ctx.db.patch(row._id, { ...fields, head_sha: args.head_sha, head_at: args.head_at, publisher_user_id: publisher, retired_at: undefined, published_at: now, updated_at: now, ...(readerChanged ? { last_read: undefined } : {}) });
         out.push({ name, changed });
       } else {
         await ctx.db.insert("deploy_targets", { workspace, team_id: teamId, repository, name, ...fields, head_sha: args.head_sha, head_at: args.head_at, publisher_user_id: userId, published_at: now, updated_at: now });

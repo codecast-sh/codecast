@@ -1779,8 +1779,9 @@ export const listMyThreads = query({
       limit: args.limit,
     });
     return {
+      // listMine spans every workspace; this legacy list was one team's.
       entries: result.entries
-        .filter((entry) => entry.kind === "chat")
+        .filter((entry) => entry.kind === "chat" && String(entry.team_id ?? "") === String(teamId))
         .map((entry) => ({ ...entry, _id: entry.root_key, root_id: entry.root_key })),
       roots: result.payload.chat.roots,
       threads: result.payload.chat.threads,

@@ -42,6 +42,7 @@ export const PUSH_TYPE_LABELS: Record<string, [string, string]> = {
   chat_post: ["channel message", "channel messages"],
   daemon_overloaded: ["overloaded daemon", "overloaded daemons"],
   machine_overloaded: ["overloaded machine", "overloaded machines"],
+  daemon_down: ["daemon down", "daemons down"],
   goal_stall: ["stalled focus item", "stalled focus items"],
   device_shared: ["shared machine", "shared machines"],
   card_waiting: ["change card waiting", "change cards waiting"],

@@ -17,6 +17,7 @@ import { runnerJob } from "./deploySchema";
 import { requestStatus } from "@codecast/shared/contracts/ciQueue";
 import { recordCiRun, type CiRun } from "./ingest";
 import { poolOf } from "./ciLeases";
+import { isRunOfKind } from "./ciStatus";
 
 /**
  * A finished runner verdict on the pool's branch, as the github-ci source takes it: the same red-main alert and
@@ -91,24 +92,26 @@ export const record = mutation({
     started_at: v.number(),
     status: v.union(v.literal("in_progress"), v.literal("completed")),
     conclusion: v.optional(v.union(v.literal("success"), v.literal("failure"), v.literal("infra"))),
+    same_config: v.optional(v.boolean()),
     jobs: v.array(runnerJob),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserOrToken(ctx, args.api_token);
     const { team, repository } = await routedTeamFor(ctx, userId, args.repository, args.team_id);
     if (!/^[0-9a-f]{40}$/i.test(args.sha)) throw new Error(`"${args.sha}" is not a full 40-character commit sha.`);
-    const [before] = await rowsAt(ctx, team, repository, args.sha, args.name, "runner");
+    const [before] = (await rowsAt(ctx, team, repository, args.sha, args.name, "runner")).filter((r) => isRunOfKind(r, args.run_kind));
     const held = new Set((before?.jobs ?? []).map((j) => j.log_storage_id).filter((x): x is Id<"_storage"> => !!x));
     const claimed = await claimLogs(ctx, userId, held, args.jobs.flatMap((j) => (j.log_storage_id ? [j.log_storage_id] : [])));
     const { api_token: _t, team_id: _team, ...row } = args;
     const outcome = await recordCommitCi(ctx, { ...row, repository, kind: "runner" }, team);
     // A verdict the stored run stands over leaves its fresh logs unreferenced: drop them.
     if (outcome !== "written") for (const id of claimed) await ctx.storage.delete(id);
-    // GitHub's readers (a deploy workflow, a branch ruleset) see the verdict as the commit's `codecast/<name>` status.
-    if (outcome === "written") await ctx.scheduler.runAfter(0, internal.ciStatus.post, { team_id: team, user_id: userId, repository, sha: args.sha.toLowerCase(), name: args.name });
+    // GitHub's readers (a deploy workflow, a branch ruleset) see the main run's verdict as the commit's `codecast/<name>`
+    // status, and a landing run's beside it as `codecast/<name>-landing` (ciStatus.statusContext).
+    if (outcome === "written") await ctx.scheduler.runAfter(0, internal.ciStatus.post, { team_id: team, user_id: userId, repository, sha: args.sha.toLowerCase(), name: args.name, run_kind: args.run_kind });
     const mainRun = outcome === "written" ? runnerMainCiRun(args, repository, (await poolOf(ctx, team, repository))?.branch ?? "main", Date.now()) : null;
     if (mainRun) await recordCiRun(ctx, { ...mainRun, team_id: team });
-    const [stored] = await rowsAt(ctx, team, repository, args.sha, args.name, "runner");
+    const [stored] = (await rowsAt(ctx, team, repository, args.sha, args.name, "runner")).filter((r) => isRunOfKind(r, args.run_kind));
     return { sha: args.sha.toLowerCase(), run_id: stored?.run_id ?? null, status: stored?.status ?? null, conclusion: stored?.conclusion ?? null, written: outcome === "written" };
   },
 });
@@ -150,7 +153,7 @@ export const show = query({
       })),
       runs: rows.sort((a, b) => a.started_at - b.started_at).map((r) => ({
         name: r.name, kind: r.kind, status: r.status, conclusion: r.conclusion ?? null, url: r.url ?? null, run_id: r.run_id ?? null,
-        host: r.host ?? null, run_kind: r.run_kind ?? null, path: r.path ?? null, started_at: r.started_at, updated_at: r.updated_at,
+        host: r.host ?? null, run_kind: r.run_kind ?? null, main_verdict_at: r.main_verdict_at ?? null, path: r.path ?? null, started_at: r.started_at, updated_at: r.updated_at,
         jobs: (r.jobs ?? []).map(({ log_storage_id, ...j }) => ({ ...j, has_log: !!log_storage_id })),
       })),
     };

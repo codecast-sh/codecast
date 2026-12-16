@@ -32,6 +32,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, write
 import os from "node:os";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
+import { decidingRow } from "./ci/release-ci-verdict";
 
 const args = process.argv.slice(2);
 const flag = (name: string) => {
@@ -47,7 +48,7 @@ const [cast, ...castPre] = (process.env.CAST_BIN ?? "cast").split(" ").filter(Bo
 const out = path.resolve(flag("--out") ?? path.join(os.tmpdir(), `cli-release-${Date.now().toString(36)}`));
 const deploySha = flag("--deploy-sha") ?? process.env.CAST_DEPLOY_SHA;
 const waitSeconds = Number(process.env.CUT_WAIT_SECONDS ?? 4800);
-const pollSeconds = Number(process.env.CUT_POLL_SECONDS ?? 60);
+const pollSeconds = Number(process.env.CUT_POLL_SECONDS ?? 15);
 
 if (mac.startsWith("host:")) {
   console.error("The cut runs on the signing Mac, whose kept manifest the driver reads: --mac takes local or an ssh host.");
@@ -90,7 +91,10 @@ const HOST_RUN_SCRIPT = [
   'config="$PWD/$CLI_RELEASE_CONFIG"',
   'git clone -q --no-checkout "https://github.com/$CLI_RELEASE_REPOSITORY.git" "$work/repo"',
   'mapfile -t args < <(printf \'%s\' "$CLI_RELEASE_ARGS" | base64 -d | jq -r \'.[]\')',
-  'cast "${args[@]}" --repo "$work/repo" --config "$config" --unsandboxed --out "$work/out"',
+  // The trap deletes the run's directory, so a red run prints its job logs' ends first, or its failure is lost.
+  'code=0; cast "${args[@]}" --repo "$work/repo" --config "$config" --unsandboxed --out "$work/out" || code=$?',
+  'if (( code != 0 )); then for log in "$work"/out/jobs/*.log; do [[ -f "$log" ]] && { echo "── ${log##*/} (last 80 lines)"; tail -n 80 "$log"; }; done; fi',
+  'exit "$code"',
 ].join("\n");
 
 /** `cast run`'s argv for one half on a cloud host. */
@@ -151,9 +155,7 @@ function pickVerdict(): { source_commit: string; verdict: unknown } | null {
 function verdictOn(sha: string): unknown {
   const r = spawnSync(cast, [...castPre, "ci", "show", sha, "--json", "--repo", "codecast-sh/codecast"], { encoding: "utf-8" });
   if (r.status !== 0) return null;
-  const show = JSON.parse(r.stdout) as { sha?: string; runs?: Array<Record<string, unknown>> };
-  const rows = (show.runs ?? []).filter((x) => x.kind === "runner" && x.name === "codecast-ci").map((x) => ({ ...x, sha: show.sha }));
-  return rows.find((x) => x.status === "completed" && x.conclusion === "success") ?? rows.at(-1) ?? null;
+  return decidingRow(JSON.parse(r.stdout));
 }
 
 // One release at a time from this machine (two on other machines collide at the tag, which finalize refuses).
@@ -222,6 +224,12 @@ try {
       ...(dryRun ? ["--input", "dry_run=true"] : []),
     ], finDir));
   if (finCode !== 0) throw new Error(`finalize ended ${finCode === 1 ? "red" : "infra"} (log: ${path.join(out, "finalize.log")})`);
+  // latest.json now names the release: record the deploy live here rather than leave it to the server's poll of the
+  // target's live reader, which runs every 5 minutes and added 2-4 minutes to every release.
+  if (!dryRun && process.env.CAST_DEPLOY_ID) {
+    const mark = spawnSync(cast, [...castPre, "ship", "mark", "--surface", "cli", "--sha", manifest.source_commit, "--version", manifest.version, "--deploy", process.env.CAST_DEPLOY_ID], { encoding: "utf-8" });
+    if (mark.status !== 0) console.log(`   recording ${process.env.CAST_DEPLOY_ID} live failed (the live reader will catch it): ${(mark.stderr || mark.stdout).trim()}`);
+  }
   console.log(`${dryRun ? "dry run passed" : `CLI ${manifest.version} released`} from ${manifest.source_commit.slice(0, 12)} in ${Math.round((Date.now() - t0) / 1000)}s; timings in ${path.join(out, "timings.json")}`);
 } catch (err) {
   console.error(`release stopped: ${err instanceof Error ? err.message : String(err)}`);

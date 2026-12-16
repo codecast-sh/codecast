@@ -38,6 +38,35 @@ export function pushQueue(o: { before: string | null; after: string; chain: stri
   return all.slice(-(o.cap ?? QUEUE_CAP));
 }
 
+/**
+ * The queued leases a host should run, as GitHub runs only a push's newest commit and cancels the runs a newer push
+ * supersedes. A queued main commit is left out when a newer queued main commit names it as its `before`, or when a
+ * widened main lease, running or queued again (its host was reclaimed, or gave it back), already stands in for it: a run
+ * that took over the queued commits below it (ciLeases widenBelow) keeps its commit's own `parent` and diffs from
+ * `before`, so every queued commit from its parent down to there is that lease's, superseded once its run gives a
+ * verdict. A lease that ends without one (refused, infra) stops covering them, and they come back. Pull request heads
+ * and landing candidates are always kept.
+ */
+export function queueHeads<L extends { sha: string; before?: string | null; parent?: string | null; event?: string | null; status: string }>(
+  queued: readonly L[],
+  running: ReadonlyArray<{ before?: string | null; parent?: string | null; event?: string | null }> = [],
+): L[] {
+  const isMainQueued = (l: L) => (l.event ?? "push") === "push" && l.status === "queued";
+  const main = new Map(queued.filter(isMainQueued).map((l) => [l.sha, l]));
+  const covered = new Set([...main.values()].map((l) => l.before).filter((b): b is string => !!b));
+  for (const r of [...running, ...main.values()]) {
+    if ((r.event ?? "push") !== "push" || !r.parent) continue;
+    let sha: string | null | undefined = r.parent;
+    for (let i = 0; sha && sha !== r.before && i < 100; i++) {
+      const below = main.get(sha);
+      if (!below) break;
+      covered.add(sha);
+      sha = below.before;
+    }
+  }
+  return queued.filter((l) => !(isMainQueued(l) && covered.has(l.sha)));
+}
+
 /** The branch a push moved (`refs/heads/<branch>`), or null for a tag or anything else. */
 export function pushedBranch(ref: string): string | null {
   return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : null;
