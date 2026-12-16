@@ -57,7 +57,7 @@ function tabShellPathOf(s: ShellState): string | null {
  * and the address) changes nothing the page passes down.
  */
 export function useShellPathSelector(): (s: ShellState) => string | null {
-  const tabShell = useInboxStore((s) => tabShellPathOf(s) != null) && !borrowsTabShell();
+  const tabShell = useInboxStore((s) => !!tabShellPathOf(s)) && !borrowsTabShell();
   const routerPath = useLocation().pathname;
   const fromRouter = tabShell ? null : routerPath;
   return useMemo(() => (fromRouter == null ? tabShellPathOf : () => fromRouter), [fromRouter]);
