@@ -140,7 +140,7 @@ export function complianceWord(text: string): "stop" | "start" | "help" | null {
 
 export const STOP_REPLY = "You won't get texts from codecast any more. Text START to turn them back on.";
 export const START_REPLY = "Texts from codecast are back on. Text STOP to turn them off.";
-export const HELP_REPLY = "This is codecast. Your agents text you here when they need you, and your texts reach your personal agent. Text STOP to turn texts off.";
+export const HELP_REPLY = "This is codecast. Agents text you here when they need you, and a reply goes back to the agent that texted. Anything else reaches your personal agent. Text STOP to turn texts off.";
 
 // ── Pairing ─────────────────────────────────────────────────────────────────
 
@@ -162,7 +162,7 @@ export function pairCodeIn(text: string): string | null {
   return /^\d{6}$/.test(clean) ? clean : null;
 }
 
-export const PAIRED_REPLY = "You're paired. Texts here reach your personal agent, and your agents can text you when they need you. Text STOP any time to turn texts off.";
+export const PAIRED_REPLY = "You're paired. Agents text you here when they need you, and when you reply, the answer goes back to the agent that asked. Anything else you text reaches your personal agent. Text STOP any time to turn texts off.";
 export const PAIR_CODE_BAD_REPLY = "That code has expired or doesn't match. Open Settings > Phone in codecast for a new one.";
 
 export function appOrigin(): string {
@@ -201,6 +201,44 @@ export function decisionText(d: DecisionLike, sessionLabel: string): string {
   if (!answerableByNumber(d)) return `${head}\n\nOpen codecast to answer.`;
   const opts = d.options.map((o, i) => `${i + 1}. ${o.label}`).join("\n");
   return `${head}\n\n${opts}\n\nReply with a number to answer.`;
+}
+
+// ── Agents texting people ───────────────────────────────────────────────────
+
+/** A reply with no thread names the latest agent text, when it came this recently and nothing was said since. */
+export const REPLY_WINDOW_MS = 30 * 60_000;
+
+function clipOneLine(text: string, max: number): string {
+  const one = text.replace(/\s+/g, " ").trim();
+  return one.length > max ? `${one.slice(0, max - 1)}…` : one;
+}
+
+/**
+ * An agent's text as the person reads it: whose agent, which session, then
+ * the words. Codecast's one number carries every agent, so the first line is
+ * how the person tells them apart.
+ */
+export function agentTextBody(opts: { body: string; senderName?: string; toSelf: boolean; session?: string }): string {
+  const whose = opts.toSelf ? "Your agent" : `${opts.senderName?.trim() || "A teammate"}'s agent`;
+  const head = opts.session ? `${whose} · ${clipOneLine(opts.session, 48)}` : whose;
+  return `${head}\n\n${opts.body.trim()}`;
+}
+
+/** An agent text's own words, without the line that says whose agent sent it. */
+export function agentTextWords(sent: string): string {
+  const at = sent.indexOf("\n\n");
+  return at === -1 ? sent : sent.slice(at + 2);
+}
+
+/** What a session reads when a person answers its text. */
+export function sessionReplyMessage(opts: { fromName?: string; handle?: string; toSelf: boolean; asked: string; body: string }): string {
+  const who = opts.toSelf ? "Your person" : `${opts.fromName?.trim() || "They"}${opts.handle ? ` (@${opts.handle})` : ""}`;
+  const back = opts.toSelf ? "cast text me" : `cast text @${opts.handle ?? "<handle>"}`;
+  return [
+    `[${who} replied by text to what you texted: "${clipOneLine(opts.asked, 120)}". To answer by text, \`${back} "<reply>"\`, short enough to read on a phone.]`,
+    "",
+    opts.body,
+  ].join("\n");
 }
 
 // ── Sending ─────────────────────────────────────────────────────────────────
