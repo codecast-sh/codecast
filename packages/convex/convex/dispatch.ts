@@ -458,7 +458,9 @@ export async function applyPatches(
         // takes a passkey grant. The refusal
         // throws, so the outbox treats it as permanent and the client takes
         // its painted answer back instead of showing it as answered.
-        if (table === "session_decisions") {
+        // A late answer (the row settled first on another rail, guardClientResolution) is dropped below, not
+        // refused: it is no answer, so it never throws.
+        if (table === "session_decisions" && Object.keys(guardClientResolution(doc as any, safe)).length > 0) {
           const refusal = await answerRefusal(ctx as any, doc as any, { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: opts?.presence }, { status: safe.status, answer_index: safe.answer_index });
           if (refusal) throw new Error(refusal);
         }
