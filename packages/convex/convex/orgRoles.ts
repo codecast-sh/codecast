@@ -12,6 +12,7 @@ import { retiredFlowLine } from "@codecast/shared/contracts/flowPool";
 import { DEFAULT_LINE_SLUG, LINE_SLUG_RE, andList, lineSlugOf, orgAuthorityGrantsError, authorityWords, orgEveryToMs, orgTenureError, type OrgAuthorityGrant } from "@codecast/shared/contracts/orgProposal";
 import { WAKE_TUNE, briefBudget, briefOverBudgetMessage, msToEvery, roleWakeOf, wakeTuneRefusal, type RoleWake } from "@codecast/shared/contracts/rolePlaybook";
 import { intervalMs } from "@codecast/shared/contracts/orgTemplateManifest";
+import { standingDropRefusal } from "@codecast/shared/contracts/briefStanding";
 import { EXECUTIVE_ASSISTANT_HANDLE, EXECUTIVE_ASSISTANT_NAME, leadScopeChange, type AssistantReach } from "@codecast/shared/contracts/orgLead";
 import { EXECUTIVE_ASSISTANT_JOB } from "@codecast/shared/contracts/executiveAssistantPrompt";
 import { roleIdentity } from "@codecast/shared/contracts/orgIdentity";
@@ -2231,6 +2232,8 @@ export async function performBriefEdit(ctx: any, userId: Id<"users">, args: { ro
   const now = Date.now();
   let briefDocId = role.brief_doc_id;
   const briefDoc = briefDocId ? await ctx.db.get(briefDocId) : null;
+  const dropped = isOwnSession ? standingDropRefusal(briefDoc?.content, content) : null;
+  if (dropped) throw new Error(dropped);
   let revision = docRevision(content, 0);
   if (!briefDoc) {
     briefDocId = await insertBriefDoc(ctx, userId, role, content);
