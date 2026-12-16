@@ -80,7 +80,7 @@ export const WIDE_TURN_START_BYTES = 4 * 1024 * 1024;
 // The wide read runs off the loop and only when it can change the verdict: a
 // declared pin (`pinAt`) older than the window's oldest line. The settle that
 // needs it starts it and answers with the stand-in; the read's answer serves
-// every later settle (the health pass resettles each 90s). It stays right
+// every later settle, starting with the one `onLanded` asks for. It stays right
 // while the window holds no turn start: a new turn start lands in the window
 // first, which drops the kept answer.
 const wideTurnStarts = new Map<string, number | null>();
@@ -92,6 +92,7 @@ export function transcriptTurnStartTs(
   currentSessionId: string | undefined,
   pinAt: number | null,
   readTail: (filePath: string, maxBytes: number) => Promise<string>,
+  onLanded: () => void,
 ): number | null {
   const key = `${filePath}\0${currentSessionId ?? ""}`;
   const near = scanTurnStart(tailContent, currentSessionId);
@@ -111,6 +112,7 @@ export function transcriptTurnStartTs(
       .then((wide) => {
         const far = scanTurnStart(wide, currentSessionId);
         keep(far.latest ?? far.oldest);
+        onLanded();
       }, () => keep(null))
       .finally(() => wideReads.delete(key));
   }
