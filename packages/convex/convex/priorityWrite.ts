@@ -17,6 +17,7 @@ import { appendCallItems } from "./lib/priorityCallItems";
 import { cancelNextLooks, mergeSessions, wakeOnRestore } from "./prioritySessions";
 import { followPriorityRename } from "./lib/prioritySessionTitle";
 import { prioritySessionsOn } from "./lib/prioritySessionGate";
+import { restampParkedWake } from "./lib/parkedWake";
 import { internal } from "./_generated/api";
 
 /** Where the person moves a priority: a position (1 = first), or one up or down from where it shows. */
@@ -155,6 +156,8 @@ export async function doCheck(ctx: Ctx & { scheduler: any }, viewer: Id<"users">
   if (!Number.isFinite(at) || at <= Date.now()) return { error: "a check is set for a time in the future" };
   await ctx.db.patch(p._id, { check_at: at, updated_at: Date.now() });
   await ctx.scheduler.runAt(at, internal.prioritySessions.wakeForCheck, { priority_id: p._id, check_at: at });
+  // The check is its session's wake: a dormant pin on it files under Sleeping (lib/parkedWake).
+  await restampParkedWake(ctx, p.session_id);
   return echo(ctx, viewer, p._id);
 }
 
