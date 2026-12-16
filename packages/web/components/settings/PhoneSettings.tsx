@@ -37,6 +37,7 @@ const KINDS = [
   { key: "text_decisions", label: "Decisions" },
   { key: "text_blocked", label: "Blocked sessions" },
   { key: "text_deploy_failed", label: "Failed deploys" },
+  { key: "text_from_team", label: "Teammates' agents" },
 ] as const;
 
 function errorWords(e: unknown): string {
