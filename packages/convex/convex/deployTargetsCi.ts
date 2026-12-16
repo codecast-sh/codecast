@@ -310,6 +310,8 @@ export type WorkflowRunDeploy = {
   head_sha: string;
   /** A dispatched run's run-name hex words, any of which may be the commit its input said to ship. */
   named_shas: string[];
+  /** Started by a workflow_dispatch, as codecast sends a deploy (deployDispatch.send). */
+  dispatched: boolean;
   /** When the run started, and when it last moved (its finish, once completed). */
   started_at: number;
   status: "running" | "live" | "failed" | "cancelled";
@@ -350,6 +352,7 @@ export function workflowRunDeploy(payload: any): WorkflowRunDeploy | null {
     url,
     head_sha: String(run.head_sha).toLowerCase(),
     named_shas: named.map((t) => t.toLowerCase()),
+    dispatched: run.event === "workflow_dispatch",
     status: runDeployStatus(String(run.status ?? "queued"), run.conclusion),
     ...(run.conclusion ? { conclusion: String(run.conclusion) } : {}),
     name: String(name),
@@ -382,7 +385,8 @@ export async function recordWorkflowRunDeploy(ctx: any, payload: any): Promise<s
       source: `github: ${r.name}`,
       url: r.url,
       workflow_run: r.run,
-      ...(sha !== r.head_sha ? { sha_named: true as const } : {}),
+      ...(r.named_shas.length ? { sha_named: true as const } : {}),
+      ...(r.dispatched ? { dispatched: true as const } : {}),
       status: r.status,
       ...(r.status === "failed" ? { note: `${r.name} run ended ${r.conclusion ?? "failed"}.` } : {}),
       ...(r.actor ? { started_by: { kind: "source" as const, name: r.actor } } : {}),
