@@ -91,6 +91,7 @@ w.IntersectionObserver = NoopObserver;
 const realError = console.error;
 console.error = (...args: unknown[]) => { if (String(args[0]).includes("not wrapped in act")) return; realError(...args); };
 
+setInterval(() => require("fs").appendFileSync("/tmp/claude-1004/hb.log", "HB " + JSON.stringify((w as any).__renderCounts?.()) + "\n"), 1000);
 const React = await import("react");
 const { act } = React;
 const { createRoot } = await import("react-dom/client");
@@ -178,13 +179,17 @@ async function mount(props: { targetMessageId?: string } = {}) {
       </ConvexProviderWithAuth>,
     );
   });
+  require("fs").appendFileSync("/tmp/claude-1004/hb.log", "M1\n");
   const deadline = Date.now() + 20_000;
   while (!host.textContent!.includes("Let me read the sync layer.")) {
     if (Date.now() > deadline) throw new Error("conversation never painted");
+    require("fs").appendFileSync("/tmp/claude-1004/hb.log", "WAIT " + JSON.stringify((globalThis as any).__alCounts) + "\n");
     await tick(20);
   }
   // Past ConversationView's first-paint settling window (no slide-ins there).
+  require("fs").appendFileSync("/tmp/claude-1004/hb.log", "M2\n");
   await tick(1_600);
+  require("fs").appendFileSync("/tmp/claude-1004/hb.log", "M3\n");
   const rowKeys = () => [...host.querySelectorAll<HTMLElement>("[data-vkey]")].map((el) => el.dataset.vkey!);
   const row = (key: string) => host.querySelector<HTMLElement>(`[data-vkey="${key}"]`);
   const feed = () => host.querySelector<HTMLElement>("[data-sv-feed]")!;
@@ -200,11 +205,13 @@ const rowLooks = (v: { host: HTMLElement }) =>
   [...v.host.querySelectorAll<HTMLElement>("[data-vkey]")].map((el) => `${el.dataset.vkey} ${el.style.height || "auto"} ${el.style.overflow || ""} ${wrapperClass(el) ?? "-"}`);
 
 beforeEach(() => {
+  require("fs").appendFileSync("/tmp/claude-1004/hb.log", "TEST " + JSON.stringify((globalThis as any).__alState?.()) + "\n");
   subscribed = [];
   mutated = [];
 });
 
 for (const full of [false, true]) test(`its own row, after the tool result, boxed like the message that replaces it, which keeps the row (${full ? "full" : "condensed"})`, async () => {
+  require("fs").appendFileSync("/tmp/claude-1004/hb.log", "T " + full + "\n");
   seed(true, { full });
   const v = await mount();
   expect(v.feed().getAttribute("data-cc-density")).toBe(full ? "full" : "condensed");
