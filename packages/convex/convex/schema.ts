@@ -4265,7 +4265,9 @@ export default defineSchema({
     // A team's pull requests touched in a trailing window (page data readers).
     .index("by_team_updated", ["team_id", "updated_at"])
     // Walked one row per repository (repos.ts repositoriesForUser).
-    .index("by_team_repository", ["team_id", "repository"]),
+    .index("by_team_repository", ["team_id", "repository"])
+    // A pull request named by its number alone (prCli.resolvePullRequest).
+    .index("by_team_number", ["team_id", "number"]),
 
   // A person's approval of a change to judged paths (ct-100350, changeApprovals.ts): a Ship press in codecast that
   // listed the judged files beside the button, or a person's Ship on a run's card. Bound to the judged diff's key (its
