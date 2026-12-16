@@ -3,16 +3,17 @@
 // card's explanation in other words, for them alone. The card itself never
 // changes: context_md stays the asker's words for every other reader, the
 // holder, the asking agent's `cast decide show`, the digest and the parsers
-// that read it. Each reader's rewrite is their entry in `reexplains`.
+// that read it. Each reader's rewrite is their own row in
+// `decision_reexplains`, and a viewer's feed joins in only theirs
+// (viewerReexplain, read by sessionDecisions decisionRowsForViewer).
 //
 // The store's reexplainDecision action lands here (requestCore) through the
-// dispatch side effect: it checks the reader may read the card, marks the
-// reader's entry pending under the window's client id, counts the tap
-// (`reexplain_count`, a sign the card was hard to read) and schedules
-// `rewrite`, which always starts from the asker's words. `settle` puts the
-// rewrite in the entry; restoreCore drops the entry (Original). An asker that
-// writes new words (cast decide edit, a re-ask) clears every entry in
-// sessionDecisions, since they were written against the old ones.
+// dispatch side effect: it checks the reader may read the card, marks their
+// row pending under the window's client id and schedules `rewrite`, which
+// always starts from the asker's words. `settle` puts the rewrite in the row;
+// restoreCore deletes it (Original). An asker that writes new words (cast
+// decide edit, a re-ask) clears every reader's row (clearReexplains), since
+// they were written against the old ones.
 
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery } from "./functions";
@@ -29,14 +30,26 @@ import { isReexplainStyle, REEXPLAIN_EXPIRE_MS, type ReexplainStyle } from "@cod
 export const REEXPLAIN_RATE = { max: 30, window_ms: 60 * 60 * 1000 };
 const REEXPLAIN_TIMEOUT_MS = 60_000;
 
-type Entry = NonNullable<Doc<"session_decisions">["reexplains"]>[number];
+type Entry = Doc<"decision_reexplains">;
+type Db = { db: { query: MutationCtx["db"]["query"] } };
 
 /** A reader's own rewrite request on a card, if they made one. */
-export const readerEntry = (row: Pick<Doc<"session_decisions">, "reexplains">, userId: Id<"users">): Entry | undefined =>
-  row.reexplains?.find((e) => e.user_id === userId);
+export const readerEntry = (ctx: Db, decisionId: Id<"session_decisions">, userId: Id<"users">): Promise<Entry | null> =>
+  ctx.db.query("decision_reexplains").withIndex("by_decision_user", (q) => q.eq("decision_id", decisionId).eq("user_id", userId)).first();
 
-const withEntry = (row: Pick<Doc<"session_decisions">, "reexplains">, entry: Entry): Entry[] =>
-  [...(row.reexplains ?? []).filter((e) => e.user_id !== entry.user_id), entry];
+/** The viewer's own rewrite as their feed carries it on the card's row (`reexplain`), or null. */
+export async function viewerReexplain(ctx: Db, decisionId: Id<"session_decisions">, userId: Id<"users">) {
+  const mine = await readerEntry(ctx, decisionId, userId);
+  if (!mine) return null;
+  const { client_id, style, status, at, text, error } = mine;
+  return { client_id, style, status, at, ...(text !== undefined ? { text } : {}), ...(error !== undefined ? { error } : {}) };
+}
+
+/** Every reader's rewrite goes: the asker wrote new words, a new question or new options. */
+export async function clearReexplains(ctx: { db: any }, decisionId: Id<"session_decisions">): Promise<void> {
+  const rows: Entry[] = await ctx.db.query("decision_reexplains").withIndex("by_decision_user", (q: any) => q.eq("decision_id", decisionId)).collect();
+  for (const r of rows) await ctx.db.delete(r._id);
+}
 
 type Refusal = { error: string };
 
@@ -56,17 +69,16 @@ export async function requestCore(
   if (!args.client_id) return { error: "Missing client id" };
   const row = await readableCard(ctx, userId, args.decision);
   if ("error" in row) return row;
-  const mine = readerEntry(row, userId);
+  const mine = await readerEntry(ctx, row._id, userId);
   // A redriven send finds its own request and stops there.
   if (mine?.client_id === args.client_id) return { ok: true };
   if (row.status !== "pending") return { error: "This card is already answered" };
   if (mine?.status === "pending" && Date.now() - mine.at < REEXPLAIN_EXPIRE_MS) return { error: "Already rewriting this card" };
   const limited = await bumpWindow(ctx.db, `reexplain:${userId}`, REEXPLAIN_RATE.max, REEXPLAIN_RATE.window_ms);
   if (!limited.ok) return { error: "Too many rewrites this hour; try again later" };
-  await ctx.db.patch(row._id, {
-    reexplains: withEntry(row, { user_id: userId, client_id: args.client_id, style: args.style, status: "pending", at: Date.now() }),
-    reexplain_count: (row.reexplain_count ?? 0) + 1,
-  });
+  const request = { client_id: args.client_id, style: args.style, status: "pending" as const, at: Date.now(), text: undefined, error: undefined };
+  if (mine) await ctx.db.patch(mine._id, request);
+  else await ctx.db.insert("decision_reexplains", { decision_id: row._id, user_id: userId, ...request });
   const ref = { id: row._id, user_id: userId, client_id: args.client_id };
   await ctx.scheduler.runAfter(0, internal.decisionReexplain.rewrite, ref);
   await ctx.scheduler.runAfter(REEXPLAIN_EXPIRE_MS, internal.decisionReexplain.settle, { ...ref, error: "Took too long" });
@@ -77,9 +89,8 @@ export async function requestCore(
 export async function restoreCore(ctx: MutationCtx, userId: Id<"users">, args: { decision: string }): Promise<{ ok: true } | Refusal> {
   const row = await readableCard(ctx, userId, args.decision);
   if ("error" in row) return row;
-  if (!readerEntry(row, userId)) return { ok: true };
-  const rest = (row.reexplains ?? []).filter((e) => e.user_id !== userId);
-  await ctx.db.patch(row._id, { reexplains: rest.length ? rest : undefined });
+  const mine = await readerEntry(ctx, row._id, userId);
+  if (mine) await ctx.db.delete(mine._id);
   return { ok: true };
 }
 
@@ -89,9 +100,13 @@ export const REEXPLAIN_SIDE_EFFECTS: Record<string, (ctx: any, userId: Id<"users
   restoreDecisionContext: async (ctx, userId, [decision]: [string]) => restoreCore(ctx, userId, { decision }),
 };
 
-export const row = internalQuery({
-  args: { id: v.id("session_decisions") },
-  handler: async (ctx, args): Promise<Doc<"session_decisions"> | null> => ctx.db.get(args.id),
+export const forRewrite = internalQuery({
+  args: { id: v.id("session_decisions"), user_id: v.id("users") },
+  handler: async (ctx, args): Promise<{ card: Doc<"session_decisions">; entry: Entry } | null> => {
+    const card = await ctx.db.get(args.id);
+    const entry = card && (await readerEntry(ctx, card._id, args.user_id));
+    return card && entry ? { card, entry } : null;
+  },
 });
 
 /**
@@ -103,13 +118,12 @@ export const settle = internalMutation({
   args: { id: v.id("session_decisions"), user_id: v.id("users"), client_id: v.string(), text: v.optional(v.string()), from: v.optional(v.string()), error: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.id);
-    const entry = row && readerEntry(row, args.user_id);
+    const entry = row && (await readerEntry(ctx, row._id, args.user_id));
     if (!row || !entry || entry.client_id !== args.client_id || entry.status !== "pending") return;
     const fits = args.text !== undefined && args.from === (row.context_md ?? "") && row.status === "pending";
-    const settled: Entry = fits
-      ? { ...entry, status: "done", text: args.text }
-      : { ...entry, status: "failed", error: args.error ?? (row.status !== "pending" ? "This card is already answered" : "The card changed while it was being rewritten") };
-    await ctx.db.patch(row._id, { reexplains: withEntry(row, settled) });
+    await ctx.db.patch(entry._id, fits
+      ? { status: "done", text: args.text }
+      : { status: "failed", error: args.error ?? (row.status !== "pending" ? "This card is already answered" : "The card changed while it was being rewritten") });
   },
 });
 
@@ -117,9 +131,9 @@ export const settle = internalMutation({
 export const rewrite = internalAction({
   args: { id: v.id("session_decisions"), user_id: v.id("users"), client_id: v.string() },
   handler: async (ctx, args): Promise<void> => {
-    const card: Doc<"session_decisions"> | null = await ctx.runQuery(internal.decisionReexplain.row, { id: args.id });
-    const entry = card && readerEntry(card, args.user_id);
-    if (!card || !entry || entry.client_id !== args.client_id || entry.status !== "pending") return;
+    const found: { card: Doc<"session_decisions">; entry: Entry } | null = await ctx.runQuery(internal.decisionReexplain.forRewrite, { id: args.id, user_id: args.user_id });
+    if (!found || found.entry.client_id !== args.client_id || found.entry.status !== "pending") return;
+    const { card, entry } = found;
     const from = card.context_md ?? "";
     const reply = await callModel({
       ...reexplainRequest({ question: card.question, options: card.options, context_md: from }, entry.style as ReexplainStyle),

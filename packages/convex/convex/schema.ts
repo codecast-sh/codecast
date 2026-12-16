@@ -5818,19 +5818,6 @@ export default defineSchema({
     question: v.string(),
     // Markdown: the reasoning, the tradeoff, what happens under each choice.
     context_md: v.optional(v.string()),
-    // Re-explain (decisionReexplain.ts): each reader's own rewrite of
-    // context_md, which itself never changes. One entry per reader.
-    reexplains: v.optional(v.array(v.object({
-      user_id: v.id("users"),
-      client_id: v.string(),
-      style: v.string(),
-      status: v.union(v.literal("pending"), v.literal("done"), v.literal("failed")),
-      at: v.number(),
-      text: v.optional(v.string()),
-      error: v.optional(v.string()),
-    }))),
-    // How many times readers asked for this card in other words: a sign the card was hard to read.
-    reexplain_count: v.optional(v.number()),
     kind: v.optional(
       v.union(v.literal("single"), v.literal("multi"), v.literal("rank"), v.literal("form"))
     ),
@@ -6088,6 +6075,20 @@ export default defineSchema({
   // One row per person a decision is visible to (D2): the queue reads
   // (user, pending) here and joins the decision. `done` once the decision is
   // resolved, so "Handled without you" can list what a role answered.
+  // Re-explain (decisionReexplain.ts): one reader's own rewrite of a decision
+  // card's explanation. The card itself never changes, and each viewer's feed
+  // joins in only their own entry (sessionDecisions decisionRowsForViewer).
+  decision_reexplains: defineTable({
+    decision_id: v.id("session_decisions"),
+    user_id: v.id("users"),
+    client_id: v.string(),
+    style: v.string(),
+    status: v.union(v.literal("pending"), v.literal("done"), v.literal("failed")),
+    at: v.number(),
+    text: v.optional(v.string()),
+    error: v.optional(v.string()),
+  }).index("by_decision_user", ["decision_id", "user_id"]),
+
   decision_inbox: defineTable({
     decision_id: v.id("session_decisions"),
     user_id: v.id("users"),

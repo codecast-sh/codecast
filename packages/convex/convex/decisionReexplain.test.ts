@@ -1,16 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import schema from "./schema";
-import { requestCore, restoreCore, settle, readerEntry } from "./decisionReexplain";
+import { requestCore, restoreCore, settle, viewerReexplain, clearReexplains } from "./decisionReexplain";
 import { reexplainRequest } from "./lib/decisionReexplainPrompt";
 import { reexplainFailure, reexplainPending, reexplainText } from "@codecast/shared/contracts/decisionReexplain";
 
 // Re-explain on a decision card (decisionReexplain.ts): a reader who can see
 // the card asks for its explanation in other words and gets a rewrite of their
-// own. context_md, the question and the options never move, so every other
-// reader, the holder and the asking agent keep the asker's words; Original
-// drops the reader's rewrite, and a rewrite never lands over words the asker
-// changed meanwhile.
+// own, kept in decision_reexplains. The card's row never changes, so every
+// other reader, the holder and the asking agent keep the asker's words, and a
+// viewer's feed carries only their own rewrite. Original deletes the reader's
+// rewrite, and a rewrite never lands over words the asker changed meanwhile.
 const HOST = "users_host" as any;
 const MATE = "users_mate" as any;
 const OUTSIDER = "users_out" as any;
@@ -35,26 +35,30 @@ function seed(over: Record<string, any> = {}) {
       question: "Ship the cart fix?", context_md: ORIGINAL, options: [{ label: "Ship" }, { label: "Revise" }], blocking: true, status: "pending", created_at: 1, ...over,
     }],
     ip_rate_limits: [],
+    decision_reexplains: [],
   };
   const db = makeFakeDb(tables, { indexes: schemaIndexes(schema as any), strictPatch: true });
   const scheduled: Array<{ args: any }> = [];
   const ctx = { db, scheduler: { runAfter: async (_ms: number, _fn: any, args: any) => { scheduled.push({ args }); } } } as any;
-  return { ctx, tables, scheduled, card: () => tables.session_decisions[0] };
+  return { ctx, tables, scheduled, card: () => tables.session_decisions[0], mine: (user: any) => tables.decision_reexplains.find((r) => r.user_id === user) };
 }
 
 const land = (ctx: any, args: any) => (settle as any)._handler(ctx, args);
-const mine = (card: any, user: any) => readerEntry(card, user);
+
+const view = (ctx: any, user: any) => viewerReexplain(ctx, "session_decisions_d1" as any, user);
+const shown = async (ctx: any, user: any) => reexplainText({ reexplain: await view(ctx, user) });
 
 describe("asking for the card in other words", () => {
-  test("marks the reader's request pending, counts the tap and schedules the rewrite", async () => {
-    const { ctx, scheduled, card } = seed();
+  test("marks the reader's request pending in their own row, leaves the card's row alone and schedules the rewrite", async () => {
+    const { ctx, scheduled, card, mine } = seed();
+    const before = { ...card() };
     expect(await requestCore(ctx, HOST, { decision: "sd-9", style: "simpler", client_id: "r1" })).toEqual({ ok: true });
-    expect(mine(card(), HOST)).toMatchObject({ client_id: "r1", style: "simpler", status: "pending", user_id: HOST });
-    expect(card().reexplain_count).toBe(1);
+    expect(mine(HOST)).toMatchObject({ client_id: "r1", style: "simpler", status: "pending", decision_id: "session_decisions_d1" });
+    expect(card()).toEqual(before);
     expect(scheduled.map((s) => [s.args.user_id, s.args.client_id])).toEqual([[HOST, "r1"], [HOST, "r1"]]);
     // A redriven send is the same request, not a second tap.
     expect(await requestCore(ctx, HOST, { decision: "sd-9", style: "simpler", client_id: "r1" })).toEqual({ ok: true });
-    expect(card().reexplain_count).toBe(1);
+    expect(scheduled).toHaveLength(2);
   });
 
   test("is refused for someone who cannot see the card, an answered card and an unknown nudge", async () => {
@@ -72,24 +76,23 @@ describe("asking for the card in other words", () => {
 });
 
 describe("a rewrite landing", () => {
-  test("is the reader's alone: the card, its question and options and every other reader keep the asker's words", async () => {
-    const { ctx, card } = seed();
+  test("is the reader's alone: the card keeps the asker's words, and each viewer sees only their own rewrite", async () => {
+    const { ctx, card, mine } = seed();
     await requestCore(ctx, MATE, { decision: "sd-9", style: "simpler", client_id: "m1" });
     await land(ctx, { id: "session_decisions_d1", user_id: MATE, client_id: "m1", text: "Plain words.", from: ORIGINAL });
     expect(card()).toMatchObject({ context_md: ORIGINAL, question: "Ship the cart fix?", options: [{ label: "Ship" }, { label: "Revise" }] });
-    expect(mine(card(), MATE)).toMatchObject({ status: "done", text: "Plain words." });
-    expect(reexplainText(card(), MATE)).toBe("Plain words.");
-    expect(reexplainText(card(), HOST)).toBeNull();
+    expect(await shown(ctx, MATE)).toBe("Plain words.");
+    expect(await view(ctx, HOST)).toBeNull();
     // A second tap rewrites from the asker's words again, never from the rewrite.
     await requestCore(ctx, MATE, { decision: "sd-9", style: "example", client_id: "m2" });
     await land(ctx, { id: "session_decisions_d1", user_id: MATE, client_id: "m2", text: "For example.", from: ORIGINAL });
-    expect(mine(card(), MATE)).toMatchObject({ client_id: "m2", text: "For example." });
-    // Original drops this reader's rewrite and no one else's.
+    expect(mine(MATE)).toMatchObject({ client_id: "m2", text: "For example." });
+    // Original deletes this reader's rewrite and no one else's.
     await requestCore(ctx, HOST, { decision: "sd-9", style: "again", client_id: "r1" });
     await land(ctx, { id: "session_decisions_d1", user_id: HOST, client_id: "r1", text: "Host's words.", from: ORIGINAL });
     expect(await restoreCore(ctx, MATE, { decision: "sd-9" })).toEqual({ ok: true });
-    expect(mine(card(), MATE)).toBeUndefined();
-    expect(reexplainText(card(), HOST)).toBe("Host's words.");
+    expect(mine(MATE)).toBeUndefined();
+    expect(await shown(ctx, HOST)).toBe("Host's words.");
     expect(card().context_md).toBe(ORIGINAL);
   });
 
@@ -98,54 +101,60 @@ describe("a rewrite landing", () => {
     await requestCore(ctx, HOST, { decision: "sd-9", style: "again", client_id: "r1" });
     await land(ctx, { id: "session_decisions_d1", user_id: HOST, client_id: "r1", text: "What this is about.", from: "" });
     expect(card().context_md).toBeUndefined();
-    expect(reexplainText(card(), HOST)).toBe("What this is about.");
+    expect(await shown(ctx, HOST)).toBe("What this is about.");
   });
 
   test("fails instead of landing over words the asker changed meanwhile, or on a card answered meanwhile", async () => {
-    const { ctx, card } = seed();
+    const { ctx, card, mine } = seed();
     await requestCore(ctx, HOST, { decision: "sd-9", style: "again", client_id: "r1" });
     card().context_md = "The asker's new words.";
     await land(ctx, { id: "session_decisions_d1", user_id: HOST, client_id: "r1", text: "Stale rewrite.", from: ORIGINAL });
-    expect(mine(card(), HOST)).toMatchObject({ status: "failed", error: "The card changed while it was being rewritten" });
-    expect(reexplainText(card(), HOST)).toBeNull();
+    expect(mine(HOST)).toMatchObject({ status: "failed", error: "The card changed while it was being rewritten" });
+    expect(await shown(ctx, HOST)).toBeNull();
 
     const answered = seed();
     await requestCore(answered.ctx, HOST, { decision: "sd-9", style: "again", client_id: "r1" });
     answered.card().status = "answered";
     await land(answered.ctx, { id: "session_decisions_d1", user_id: HOST, client_id: "r1", text: "Late.", from: ORIGINAL });
-    expect(mine(answered.card(), HOST)).toMatchObject({ status: "failed", error: "This card is already answered" });
+    expect(answered.mine(HOST)).toMatchObject({ status: "failed", error: "This card is already answered" });
   });
 
   test("a model failure or a timeout marks the request failed; a later settle of an old request does nothing", async () => {
-    const { ctx, card } = seed();
+    const { ctx, mine } = seed();
     await requestCore(ctx, HOST, { decision: "sd-9", style: "again", client_id: "r1" });
     await land(ctx, { id: "session_decisions_d1", user_id: HOST, client_id: "r1", error: "Took too long" });
-    expect(mine(card(), HOST)).toMatchObject({ status: "failed", error: "Took too long" });
+    expect(mine(HOST)).toMatchObject({ status: "failed", error: "Took too long" });
     await land(ctx, { id: "session_decisions_d1", user_id: HOST, client_id: "r1", text: "Too late.", from: ORIGINAL });
-    expect(reexplainText(card(), HOST)).toBeNull();
+    expect(await shown(ctx, HOST)).toBeNull();
+  });
+
+  test("new words from the asker clear every reader's rewrite", async () => {
+    const { ctx, tables } = seed();
+    await requestCore(ctx, HOST, { decision: "sd-9", style: "again", client_id: "r1" });
+    await requestCore(ctx, MATE, { decision: "sd-9", style: "again", client_id: "m1" });
+    await clearReexplains(ctx, "session_decisions_d1" as any);
+    expect(tables.decision_reexplains).toEqual([]);
   });
 });
 
 describe("the reader's view of a request", () => {
-  const entry = (over: any) => ({ user_id: "u1", client_id: "r1", style: "again", status: "done", at: 1, ...over });
+  const mine = (over: any) => ({ client_id: "r1", style: "again", status: "done" as const, at: 1, ...over });
   test("reads pending from this window's mark until the server settles that request", () => {
-    expect(reexplainPending({ reexplain_req: "r1" }, "u1")).toBe(true);
-    expect(reexplainPending({ reexplain_req: "r1", reexplains: [entry({ client_id: "r0" })] }, "u1")).toBe(true);
-    expect(reexplainPending({ reexplain_req: "r1", reexplains: [entry({})] }, "u1")).toBe(false);
-    expect(reexplainPending({ reexplains: [entry({ status: "pending" })] }, "u1")).toBe(true);
-    // Another reader's running request is not this viewer's.
-    expect(reexplainPending({ reexplains: [entry({ status: "pending" })] }, "u2")).toBe(false);
-    expect(reexplainFailure({ reexplain_req: "r1", reexplains: [entry({ status: "failed", error: "Took too long" })] }, "u1")).toBe("Took too long");
-    expect(reexplainFailure({ reexplains: [entry({ status: "failed" })] }, "u1")).toBeNull();
+    expect(reexplainPending({ reexplain_req: "r1" })).toBe(true);
+    expect(reexplainPending({ reexplain_req: "r1", reexplain: mine({ client_id: "r0" }) })).toBe(true);
+    expect(reexplainPending({ reexplain_req: "r1", reexplain: mine({}) })).toBe(false);
+    expect(reexplainPending({ reexplain: mine({ status: "pending" }) })).toBe(true);
+    expect(reexplainFailure({ reexplain_req: "r1", reexplain: mine({ status: "failed", error: "Took too long" }) })).toBe("Took too long");
+    expect(reexplainFailure({ reexplain: mine({ status: "failed" }) })).toBeNull();
   });
 
   test("Original puts the rewrite away in this window at once", () => {
-    const row = { reexplains: [entry({ text: "Plain." })] };
-    expect(reexplainText(row, "u1")).toBe("Plain.");
-    expect(reexplainText({ ...row, reexplain_off: "r1" }, "u1")).toBeNull();
-    expect(reexplainText(row, "u2")).toBeNull();
+    const row = { reexplain: mine({ text: "Plain." }) };
+    expect(reexplainText(row)).toBe("Plain.");
+    expect(reexplainText({ ...row, reexplain_off: "r1" })).toBeNull();
   });
 });
+
 describe("the rewrite request", () => {
   test("carries the question, the options and the asker's words, and asks for the nudge", () => {
     const req = reexplainRequest({ question: "Ship the cart fix?", options: [{ label: "Ship", description: "goes out today" }, { label: "Revise" }], context_md: ORIGINAL }, "if_no");

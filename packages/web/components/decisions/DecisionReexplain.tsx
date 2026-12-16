@@ -14,8 +14,9 @@ const NUDGES = REEXPLAIN_STYLES.filter((s) => s !== "again");
 export function DecisionReexplain({ decision }: { decision: SessionDecisionItem }) {
   const t = useT();
   const [refusal, setRefusal] = useState<string | null>(null);
-  const { text, pending, failure: failed } = useViewerReexplain(decision);
+  const { text, pending, failure: failed, live } = useViewerReexplain(decision);
   const failure = refusal ?? failed;
+  if (!live) return null;
   const ask = (style: ReexplainStyle) => {
     setRefusal(null);
     void reexplainDecision(decision._id, style).then(setRefusal);
