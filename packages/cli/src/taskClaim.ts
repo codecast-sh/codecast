@@ -115,12 +115,13 @@ export function startedForRoleLine(result: { assigned_role?: { handle: string; n
 }
 
 // A start moves the task even when the workspace rule keeps it from binding
-// the caller's session (a session private to its owner on a team's task): the
-// board then shows the task in progress with no session on it, so the start
-// says so instead of reading as a claim.
+// the caller's session (the session and the task sit in different workspaces,
+// e.g. a session private to its owner on a team's task): the board then shows
+// the task in progress with no session on it, so the start says so instead of
+// reading as a claim. The flag proves only the mismatch, so the line names no cause.
 export function unboundStartLine(result: { unbound?: string | null } | null | undefined, shortId: string): string | null {
   return result?.unbound === "workspace"
-    ? `${shortId} is in progress but not bound to this session: the session is private to its owner and ${shortId} belongs to a team, so the task shows no session on it`
+    ? `${shortId} is in progress but not bound to this session: the session and ${shortId} are in different workspaces, so the task shows no session on it`
     : null;
 }
 

@@ -21,6 +21,7 @@ async function makeCtx() {
     tasks: [
       { _id: "tasks_1", short_id: "ct-1", title: "Team task", user_id: OWNER, team_id: TEAM, workspace: `team:${TEAM}`, status: "open", source: "human", updated_at: 1, created_at: 1 },
       { _id: "tasks_2", short_id: "ct-2", title: "Team task", user_id: OWNER, team_id: TEAM, workspace: `team:${TEAM}`, status: "open", source: "human", updated_at: 1, created_at: 1 },
+      { _id: "tasks_3", short_id: "ct-3", title: "Personal task", user_id: OWNER, workspace: `user:${OWNER}`, status: "open", source: "human", updated_at: 1, created_at: 1 },
     ],
     task_history: [],
     entity_subscriptions: [],
@@ -48,6 +49,14 @@ describe("a start the workspace rule keeps from binding", () => {
     const result = await start(ctx, "ct-1", "private-session");
     expect(tables.tasks[0].status).toBe("in_progress");
     expect(tables.tasks[0].conversation_ids ?? []).toEqual([]);
+    expect(result.unbound).toBe("workspace");
+  });
+
+  test("any workspace mismatch is flagged, not only a private session: a team-visible session on a personal task", async () => {
+    const { ctx, tables } = await makeCtx();
+    const result = await start(ctx, "ct-3", "shared-session");
+    expect(tables.tasks[2].status).toBe("in_progress");
+    expect(tables.tasks[2].conversation_ids ?? []).toEqual([]);
     expect(result.unbound).toBe("workspace");
   });
 
