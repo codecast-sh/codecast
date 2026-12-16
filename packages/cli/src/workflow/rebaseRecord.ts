@@ -6,8 +6,12 @@
 // - on the server (orgLineMerge.recordStationRebase). The server only stores
 //   it: it checks that the run's own runner sent it from the script station
 //   running now, and nothing about the commits;
-// - in $run_dir/rebase.json, for the PR station's own bookkeeping: the latest
-//   link as {from, to}, and the chain in `links`. Merge never trusts this file.
+// - in $run_dir/rebase.json (noteRebase): the latest link as {from, to}, and
+//   the chain in `links`. The PR station keeps its bookkeeping there, and a
+//   refreeze reads it to tell a worktree a station of the run rebased from one
+//   something else moved (frozenUnder). `cast flow record-rebase`, which a
+//   repository's own station runs (Union's landing squash), writes it too.
+//   Merge never trusts this file.
 //
 // What Merge checks, and where: before it stamps a clearance it reads the
 // server's record for this attempt (the reviewed head, and the links;
@@ -40,14 +44,39 @@ export function readRebaseChain(runDir: string): RebaseLink[] {
   return links.filter((l: any) => typeof l?.from === "string" && typeof l?.to === "string");
 }
 
-/** Record a station's rebase of `from` into `to`: on the server first (it throws when refused), then in rebase.json,
- *  extending the chain when `from` is where it ended. */
+/** Record a station's rebase of `from` into `to`: on the server first (it throws when refused), then in rebase.json. */
 export async function recordRebase(o: { post: (path: string, body: Record<string, unknown>) => Promise<any>; runId: string; runDir: string; from: string; to: string }): Promise<void> {
   await o.post("/cli/workflow-runs/rebase", { run_id: o.runId, from: o.from, to: o.to });
-  const prior = readRebaseChain(o.runDir);
-  const links = prior.length && prior[prior.length - 1].to === o.from ? [...prior, { from: o.from, to: o.to }] : [{ from: o.from, to: o.to }];
-  fs.mkdirSync(o.runDir, { recursive: true });
-  fs.writeFileSync(path.join(o.runDir, FILE), `${JSON.stringify({ from: o.from, to: o.to, links }, null, 2)}\n`);
+  noteRebase(o.runDir, o);
+}
+
+/** The run's own copy of a station's rebase, in rebase.json: the chain grows when `from` is where it ended, and
+ *  starts again at this link otherwise. */
+export function noteRebase(runDir: string, link: RebaseLink): void {
+  const prior = readRebaseChain(runDir);
+  const next = { from: link.from, to: link.to };
+  const links = prior.length && prior[prior.length - 1].to === next.from ? [...prior, next] : [next];
+  fs.mkdirSync(runDir, { recursive: true });
+  fs.writeFileSync(path.join(runDir, FILE), `${JSON.stringify({ ...next, links }, null, 2)}\n`);
+}
+
+/**
+ * What `head`, the run's worktree, holds the change frozen at `tip` on: `tip` itself, or else the newest rebase of it
+ * along the chain this run's stations recorded (a landing squashed onto the default branch, Merge's rebase onto a
+ * newer one) that `head` holds. Null when it holds neither: something else reset or rebased the worktree.
+ */
+export async function frozenUnder(runDir: string, tip: string, head: string, holds: (base: string, head: string) => Promise<boolean>): Promise<string | null> {
+  if (await holds(tip, head)) return tip;
+  const links = readRebaseChain(runDir);
+  let under: string | null = null;
+  for (let at = tip, n = 0; n < links.length; n++) {
+    const next = links.find((l) => l.from === at);
+    if (!next) break;
+    at = next.to;
+    // A recorded head this checkout no longer has is not one the worktree stands on.
+    if (await holds(at, head).catch(() => false)) under = at;
+  }
+  return under;
 }
 
 /** The links that lead from `reviewed` to `head`, in order, or null when the chain does not reach it. */

@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { freezeSessionChange, frozenChangeContext, refreezeSessionChange, snapshotRunTree, writeFrozenChange } from "./flowChange";
 import { heldDir, heldWords, readFrozenChange } from "./flowChangeFile";
+import { noteRebase } from "./rebaseRecord";
 import { freshState, git, sandbox, tool, transcript, useSandbox, write } from "./carry.testkit";
 
 useSandbox();
@@ -170,6 +171,64 @@ describe("edits left in the run's worktree", () => {
     await expect(refreezeSessionChange(root, runDir, tree)).rejects.toThrow(/^Something reset or rebased the run's worktree to [0-9a-f]{10}, off the change as last frozen \([0-9a-f]{10}\), so the run left it as it is$/);
     expect(readFrozenChange(runDir)?.tip).toBe(before);
     expect(fs.readFileSync(path.join(tree, "b.txt"), "utf-8")).toBe("fixed on the wrong base\n");
+  }, 180_000);
+
+  /** Main moves on by a commit to `file`, and the change in the worktree is squashed onto it there (`git reset
+   *  --keep`), as Union's landing station does; returns the squash. */
+  function squashOntoMovedMain(tree: string, branch: string, onto: string, file: string): string {
+    const at = git(tree, "rev-parse", "HEAD");
+    git(tree, "checkout", "-q", "--detach", onto);
+    write(tree, file, `main moved ${file}\n`);
+    git(tree, "commit", "-qam", `main moved ${file}`);
+    const main = git(tree, "rev-parse", "HEAD");
+    git(tree, "checkout", "-q", branch);
+    const merged = git(tree, "merge-tree", "--write-tree", main, at).split("\n")[0];
+    const squash = git(tree, "commit-tree", merged, "-p", main, "-m", "Squashed onto main");
+    git(tree, "reset", "-q", "--keep", squash);
+    return squash;
+  }
+
+  // ct-112390: Union's landing squashes the change onto main in the run's worktree and records the rebase
+  // (`cast flow record-rebase`); every refreeze after Fix findings took that for an outside reset and stopped.
+  test("a worktree the run's own station squashed onto main is frozen again from the session's fix once the rebase is recorded, and refuses without it (ct-112390)", async () => {
+    const { root, runDir, tree, branch, show } = await carryWorld("carq");
+    const frozen = git(root, "rev-parse", branch);
+    const squash = squashOntoMovedMain(tree, branch, "main", "b.txt");
+    await snapshotRunTree(tree, runDir);
+    // The session fixes its file in its checkout.
+    write(root, "a.txt", "fixed in the checkout\n");
+    await expect(refreezeSessionChange(root, runDir, tree)).rejects.toThrow(/^Something reset or rebased the run's worktree to /);
+    expect(git(tree, "rev-parse", "HEAD")).toBe(squash);
+    noteRebase(runDir, { from: frozen, to: squash });
+    // Merge rebases the squash onto a newer main: the chain grows, and the worktree stands on its end.
+    const rebased = squashOntoMovedMain(tree, branch, git(tree, "rev-parse", `${squash}^`), "c.txt");
+    noteRebase(runDir, { from: squash, to: rebased });
+    const { change, moved } = await refreezeSessionChange(root, runDir, tree);
+    expect(moved).toBe(true);
+    // The fix is in, main's own commits are not: the next landing squashes the change onto main again.
+    expect(["a.txt", "b.txt", "c.txt"].map((f) => show(change.tip, f))).toEqual(["fixed in the checkout", "base", "base"]);
+    expect(change.paths).toEqual(["a.txt"]);
+    expect(change.carried ?? []).toEqual([]);
+    expect(readFrozenChange(runDir)?.tip).toBe(change.tip);
+    expect(git(tree, "rev-parse", "HEAD")).toBe(change.tip);
+    expect(git(tree, "status", "--porcelain")).toBe("");
+  }, 180_000);
+
+  test("what a session committed and left uncommitted on top of the station's squash is carried onto the refreeze, without main's commits (ct-112390)", async () => {
+    const { root, runDir, tree, branch, show } = await carryWorld("carr");
+    const frozen = git(root, "rev-parse", branch);
+    const squash = squashOntoMovedMain(tree, branch, "main", "b.txt");
+    noteRebase(runDir, { from: frozen, to: squash });
+    await snapshotRunTree(tree, runDir);
+    write(tree, "c.txt", "fixed in the worktree\n");
+    git(tree, "commit", "-qam", "fix c");
+    write(tree, "e.txt", "left uncommitted\n");
+    const { change } = await refreezeSessionChange(root, runDir, tree);
+    expect(["a.txt", "b.txt", "c.txt", "e.txt"].map((f) => show(change.tip, f))).toEqual(["a.txt 1", "base", "fixed in the worktree", "left uncommitted"]);
+    expect(change.carried).toEqual(["c.txt", "e.txt"]);
+    expect(git(root, "rev-parse", branch)).toBe(change.tip);
+    expect(git(tree, "rev-parse", "HEAD")).toBe(change.tip);
+    expect(git(tree, "status", "--porcelain")).toBe("");
   }, 180_000);
   test("a credential the session committed in the worktree refuses the refreeze, naming it, and moves nothing (ct-99118)", async () => {
     const { root, runDir, tree, branch } = await carryWorld("cari");
