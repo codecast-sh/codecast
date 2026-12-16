@@ -9,16 +9,18 @@ import type { SessionDecisionItem } from "../../store/inboxStore";
 import { reexplainDecision, restoreDecisionContext, useViewerReexplain } from "../../lib/decisionReexplain";
 import { useT } from "../../hooks/useI18n";
 
-const NUDGES = REEXPLAIN_STYLES.filter((s) => s !== "again");
-
 export function DecisionReexplain({ decision }: { decision: SessionDecisionItem }) {
   const t = useT();
   const [refusal, setRefusal] = useState<string | null>(null);
+  const [pressed, setPressed] = useState<ReexplainStyle | null>(null);
   const { text, pending, failure: failed, live } = useViewerReexplain(decision);
+  // While a rewrite is coming the buttons keep their places (the options under them never move); the pressed one says so.
+  const working = pending ? (pressed ?? (decision.reexplain?.status === "pending" ? decision.reexplain.style : "again")) : null;
   const failure = refusal ?? failed;
   if (!live) return null;
   const ask = (style: ReexplainStyle) => {
     setRefusal(null);
+    setPressed(style);
     void reexplainDecision(decision._id, style).then(setRefusal);
   };
   const button = "decision-reexplain-btn";
@@ -32,16 +34,12 @@ export function DecisionReexplain({ decision }: { decision: SessionDecisionItem 
           </button>
         </>
       )}
-      {pending ? (
-        <span className="text-sol-text-muted" aria-live="polite">{t("Rewriting the explanation for you")}</span>
-      ) : (
-        <>
-          <button type="button" className={button} onClick={() => ask("again")}>{t(REEXPLAIN_LABELS.again)}</button>
-          {NUDGES.map((s) => (
-            <button key={s} type="button" className={button} onClick={() => ask(s)}>{t(REEXPLAIN_LABELS[s])}</button>
-          ))}
-        </>
-      )}
+      {REEXPLAIN_STYLES.map((s) => (
+        <button key={s} type="button" className={button} disabled={pending} data-working={working === s || undefined} onClick={() => ask(s)}>
+          {working === s ? t("Rewriting…") : t(REEXPLAIN_LABELS[s])}
+        </button>
+      ))}
+      <span className="sr-only" aria-live="polite">{pending ? t("Rewriting the explanation for you") : ""}</span>
       {failure && !pending && <span className="text-sol-red">{failure}</span>}
     </div>
   );
