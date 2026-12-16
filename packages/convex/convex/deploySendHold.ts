@@ -68,6 +68,18 @@ export async function deployRan(ctx: any, d: Doc<"deploys">): Promise<boolean> {
 }
 
 /**
+ * The newest of a target's deploys (newest first) that tried a commit: one that failed before it dispatched anything
+ * says nothing about its commit, so it neither holds the automatic deploys back nor hides an older failure that ran.
+ */
+export async function lastTriedDeploy<H extends { _id: string; status: string }>(ctx: any, history: H[]): Promise<H | undefined> {
+  for (const h of history) {
+    const d = h.status === "failed" ? await ctx.db.get(h._id) : null;
+    if (!d || (await deployRan(ctx, d))) return h;
+  }
+  return undefined;
+}
+
+/**
  * A deploy closed as failed or cancelled by a report from outside its run (a person ending one stuck in Send) ends the
  * run too, through the run cancel `cast workflow cancel` uses: otherwise its Send still holds the machine
  * (sendOnDevice, above), and a runner that gets its worktree later sends a stale sha over newer deploys (dp-5774, Dec 15).
