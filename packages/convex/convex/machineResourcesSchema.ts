@@ -36,6 +36,10 @@ export const machineResourceTables = {
     // Sessions a person put at background priority on this machine. Handed to
     // the daemon with every report answer; it lowers each process they own.
     background_sessions: v.optional(v.array(v.string())),
+    // When a person last pressed "Park idle sessions" for this machine
+    // (requestIdlePark). Handed to the daemon with every report answer; it
+    // parks the sessions idle past its strain bar once per new value.
+    idle_park_requested_at: v.optional(v.number()),
     // Each local session's isUnattendedConversation verdict and when it was read
     // (machineResources.unattendedSessions). A conversation row changes with
     // every message, so reading it in each report made the report collide with
