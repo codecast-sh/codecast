@@ -19,7 +19,7 @@ import { fillBrief, fillMigration } from "./lib/prioritySessionBrief";
 import { priorityOfOwnSession } from "./lib/prioritySessionRow";
 import { prioritySessionTitle } from "./lib/prioritySessionTitle";
 import { prioritySpendFor } from "./lib/prioritySpend";
-import { isTeamOwnedConversation, recordViewerTriage } from "./lib/viewerTriage";
+import { restampParkedWake } from "./lib/parkedWake";
 import { cancelTasksOriginatingFrom } from "./lib/agentTaskRows";
 import { activeGroup } from "./lib/priorityGroup";
 import { classifyNamedWorkState, killConversation } from "./conversations";
@@ -136,9 +136,9 @@ export type EnsuredSession =
  * killed or ended is replaced by a new one for an open priority that is not
  * asleep: persistent, private to its owner, Claude on Opus on their
  * always-on host, filed under the priority at the person's strength, its
- * brief its first message, and stashed out of the inbox (stashHidden) until
- * it asks for its person. A set-aside, sleeping, done or merged priority gets
- * none ("waits").
+ * brief its first message. It is stashed nowhere: its brief has it pin each
+ * turn, and the pin files it (dormant under Sleeping, blocked in Needs You).
+ * A set-aside, sleeping, done or merged priority gets none ("waits").
  */
 export async function ensurePrioritySession(ctx: any, priorityId: Id<"priorities">, opts: { origin?: Origin; now?: number } = {}): Promise<EnsuredSession> {
   const now = opts.now ?? Date.now();
@@ -167,7 +167,6 @@ export async function ensurePrioritySession(ctx: any, priorityId: Id<"priorities
     privacy: { team_id: ws?.type === "team" ? ws.teamId : undefined, ...PRIVATE_LOCK },
   });
   await ctx.db.patch(conversationId, { persistent: true });
-  await stashHidden(ctx, p.user_id, conversationId, now);
   const conv: Conv = await ctx.db.get(conversationId);
   // The person's strength: the classifier and the pass never move it.
   const { move, recount } = sessionMover(ctx);
@@ -176,29 +175,6 @@ export async function ensurePrioritySession(ctx: any, priorityId: Id<"priorities
   await ctx.db.patch(p._id, { session_id: conversationId, session_deleted_at: undefined });
   return { state: "spawned", conversation_id: conversationId, short_id: shortId };
 }
-
-/**
- * A priority session lives out of its person's inbox: stashed the way `cast
- * stash` does, hidden so machine wakes leave it stashed (a team-owned session
- * on its owner's own triage row). It comes back only when it asks: a blocked
- * pin, a needs-attention run, a stall (performSetThreadState pinHideFields,
- * restoreToInbox).
- */
-async function stashHidden(ctx: any, owner: Id<"users">, conversationId: Id<"conversations">, now: number): Promise<void> {
-  const stash = { inbox_stashed_at: now, inbox_stash_hidden: true };
-  if (await isTeamOwnedConversation(ctx, conversationId)) await recordViewerTriage(ctx, owner, conversationId, stash);
-  else await ctx.db.patch(conversationId, stash);
-}
-
-/**
- * Deploy alias (ct-111523): the spend cap that scheduled these is gone, but
- * prod holds jobs scheduled before it went. Each now just makes sure the
- * priority has its session. Delete after the next CLI release.
- */
-export const spawnCapHeld = internalMutation({
-  args: { priority_id: v.id("priorities"), origin: v.optional(v.string()) },
-  handler: async (ctx, args) => (await ensurePrioritySession(ctx, args.priority_id, { origin: args.origin })).state,
-});
 
 export type AdoptOut = { priority: string; conversation: string; adopted: boolean; already: boolean; dry_run: boolean } | { error: string };
 
@@ -435,6 +411,8 @@ export const wakeForCheck = internalMutation({
   args: { priority_id: v.id("priorities"), check_at: v.number() },
   handler: async (ctx, args) => {
     const p: Priority | null = await ctx.db.get(args.priority_id);
+    // This check no longer holds its session's dormant pin (lib/parkedWake).
+    if (p) await restampParkedWake(ctx, p.session_id);
     if (!p || p.status !== "evaluating" || p.check_at !== args.check_at) return { woke: false };
     await tellPriority(ctx, p, { text: CHECK_DUE_NOTE, wake: true, source: { kind: "settle" }, from_name: LIFECYCLE_NAME });
     return { woke: true };
