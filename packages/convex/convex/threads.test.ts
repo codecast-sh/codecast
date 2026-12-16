@@ -34,6 +34,9 @@ describe("touch per kind", () => {
       team_id: TEAM,
       unread: 1,
     });
+    // The room rides on the entry: a card from a team not on screen has no
+    // rail to name it from.
+    expect(view.entries[0].room).toEqual({ name: "general", team_id: TEAM });
     expect(view.entries[0].last_reply.preview).toBe("answer");
     expect(view.entries[0].last_reply.author_name).toBe("Bob");
     expect(view.payload.chat.roots[0].content).toBe("question");
