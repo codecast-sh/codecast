@@ -39,9 +39,16 @@ export type RepoLease = {
    *  `file` (keepPlaceIn's file) for the taker's next run, which asks again in that place. */
   requeue?: (file: string) => void;
   release: () => Promise<void>;
+  /** Give the lease to the next in line and keep this holder's place in the line, for a taker that will run again once
+   *  it has fixed what its turn found: the token to ask again with, and until when the server keeps the place. Null when
+   *  the server would not park it (it has no park, or this holder lost the lease), and the lease was released instead. */
+  park: () => Promise<KeptPlace | null>;
 };
+export type KeptPlace = { token: string; until: number };
 
 const POLL_MS = 5000;
+/** How many times a park the server did not answer is asked, before the holder releases instead. */
+const PARK_ASKS = 3;
 /** The longest a failed ask waits before asking again: a third of the minute the server keeps a waiter's place without
  *  hearing from it (convex repoLeases.ts WAITER_STALE_MS), so a run of refusals still lands three asks inside it. */
 const ASK_AGAIN_MAX_MS = 20_000;
@@ -88,7 +95,8 @@ export const leaseHolder = (what: string) => `${what} on ${os.hostname()}`;
 export const LEASE_LINE_MS = 40 * 60_000;
 
 /** The wait ran past its `waitMs` while still in line. With `keepPlace` the place is not given up: a taker that asks
- *  again with `token` within the server's waiter grace (a minute) keeps it; without, the taker has left the line. */
+ *  again with `token` within the server's keep window (fifteen minutes, WAITER_KEEP_MS) keeps it; without, the taker
+ *  has left the line. */
 export class LeaseLineWait extends Error {
   constructor(readonly token: string, readonly place: string, waitedMs: number) {
     super(`still waiting for the lease after ${Math.round(waitedMs / 60_000)}m: ${place}`);
@@ -111,8 +119,9 @@ export function takeKeptPlace(file: string): string | undefined {
   return token || undefined;
 }
 
-/** Keep a wait's place for the taker's next run (the Merge station's next visit, `cast repo lease --token-file`). */
-export const keepPlaceIn = (file: string, wait: LeaseLineWait) => fs.writeFileSync(file, wait.token);
+/** Keep a place for the taker's next run (the Merge station's next visit, `cast repo lease --token-file`): a wait's
+ *  that ran out, or a parked turn's. */
+export const keepPlaceIn = (file: string, kept: { token: string }) => fs.writeFileSync(file, kept.token);
 
 const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
 const placeOf = (r: any) => `${r?.position ? `${ordinal(r.position)} in line ` : ""}behind ${r?.holder || "another holder"}`;
@@ -139,7 +148,7 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
   const started = now();
   const waitedOut = (place: string) => o.waitMs !== undefined && now() - started >= o.waitMs ? new LeaseLineWait(token, place, now() - started) : null;
   let note = o.note;
-  const ask = (op: "take" | "renew" | "release", idle?: Idle, as = token) => post("/cli/repo-lease", { repository: o.repository, op, token: as, holder: o.holder, ...(note && op === "take" ? { note } : {}), ...(o.runId ? { run_id: o.runId } : {}), ...(o.teamId ? { team_id: o.teamId } : {}), ...(idle ? { idle_ms: idle.idleMs, doing: idle.doing } : {}) });
+  const ask = (op: "take" | "renew" | "release" | "park", idle?: Idle, as = token) => post("/cli/repo-lease", { repository: o.repository, op, token: as, holder: o.holder, ...(note && op === "take" ? { note } : {}), ...(o.runId ? { run_id: o.runId } : {}), ...(o.teamId ? { team_id: o.teamId } : {}), ...(idle ? { idle_ms: idle.idleMs, doing: idle.doing } : {}) });
   // A signal that came during the take before this pause: an aborted signal fires no more abort events.
   const pause = (ms: number) => o.signal?.aborted ? Promise.resolve() : o.sleep ? o.sleep(ms) : new Promise<void>((res) => {
     const t = setTimeout(res, ms);
@@ -220,7 +229,6 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
   };
   const renew = setInterval(() => { void renewOnce(); }, o.renewMs ?? RENEW_MS);
   renew.unref?.();
-  let released: Promise<void> | null = null;
   let requeueTo: string | null = null;
   // The new place goes in before the held lease goes out: asked after, an empty line would grant it at once, and the
   // taker would hold a lease nobody renews. A place the server granted anyway (no holder in front) is given back.
@@ -231,6 +239,27 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
     if (r?.held) await ask("release", undefined, fresh).catch(() => {});
     else if (r) fs.writeFileSync(requeueTo, fresh);
   };
+  // A park the server did not answer is asked again, backing off, PARK_ASKS times in all. One it refused or answered no
+  // (a server with no park refuses the op; a holder that lost the lease has no turn to park) keeps no place.
+  const parkTurn = async (): Promise<KeptPlace | null> => {
+    for (let failed = 1; ; failed++) {
+      try {
+        const r = await ask("park");
+        return r?.parked ? { token, until: Number(r.until) } : null;
+      } catch (err) {
+        if (leaseAnswered(err, o.repository) || failed >= PARK_ASKS) return null;
+        await sleep(askAgainIn(pollMs, failed));
+      }
+    }
+  };
+  // One ending however many ask for it (the station's own end and a signal that stops it): a park, or a release, which
+  // also follows a park that kept no place, so the line never waits out a lease nobody holds. A release asked to
+  // requeue takes its new place first.
+  let ended: Promise<KeptPlace | null> | null = null;
+  const end = (park: boolean) => (ended ??= (clearInterval(renew), (park ? parkTurn() : Promise.resolve(null)).then(async (kept) => {
+    if (!kept) await rejoin().catch(() => {}).then(() => ask("release")).catch(() => {});
+    return kept;
+  })));
   return {
     // A renewal the server could not answer says nothing of another holder: asked again, backing off, until half the
     // lease has passed since the last answer, when it may have lapsed.
@@ -260,7 +289,7 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
       }
     },
     requeue: (file) => { requeueTo = file; },
-    // One release however many ask for it: the station's own end and a signal that stops it.
-    release: () => (released ??= (clearInterval(renew), rejoin().catch(() => {}).then(() => ask("release")).then(() => {}, () => {}))),
+    release: () => end(false).then(() => {}),
+    park: () => end(true),
   };
 }
