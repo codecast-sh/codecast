@@ -11,7 +11,7 @@ import type { MyPhone } from "@codecast/convex/convex/channels/linqInbound";
 import { normalizeHandle } from "@codecast/convex/convex/lib/phoneHandle";
 
 export type { MyPhone };
-export type PhoneTextKinds = Partial<Pick<MyPhone, "text_decisions" | "text_blocked" | "text_deploy_failed">>;
+export type PhoneTextKinds = Partial<Pick<MyPhone, "text_decisions" | "text_blocked" | "text_deploy_failed" | "text_from_team">>;
 export type PairingStart = { code: string; expires_at: number; line: string | null };
 
 export type PhoneSettingsSliceActions = {
@@ -51,7 +51,7 @@ export function createPhoneSettingsSlice(): PhoneSettingsSliceActions {
     }) as unknown as PhoneSettingsSliceActions["unpairPhone"],
     setPhoneTextKinds: asyncAction(function (this: PhoneDraft, kinds: PhoneTextKinds) {
       if (!this.myPhone) return;
-      for (const k of ["text_decisions", "text_blocked", "text_deploy_failed"] as const) {
+      for (const k of ["text_decisions", "text_blocked", "text_deploy_failed", "text_from_team"] as const) {
         if (typeof kinds[k] === "boolean") this.myPhone[k] = kinds[k];
       }
     }) as unknown as PhoneSettingsSliceActions["setPhoneTextKinds"],
