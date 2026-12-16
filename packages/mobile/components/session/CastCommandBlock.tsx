@@ -85,9 +85,11 @@ function firstArgOf(args: string): string {
   return m && m[1] !== '-' ? m[1] : '';
 }
 
-export function CastCommandBlock({ callId, cast, output, isError, image }: {
+export function CastCommandBlock({ callId, conversationId, cast, output, isError, image }: {
   /** The tool call's id: what a failed send's "Resent" is kept under. */
   callId: string;
+  /** The session the command ran in: a resent message names it as the writer. */
+  conversationId?: string;
   cast: ParsedCastCommand;
   output: string;
   isError?: boolean;
@@ -158,7 +160,7 @@ export function CastCommandBlock({ callId, cast, output, isError, image }: {
             <TouchableOpacity activeOpacity={0.6} onPress={() => setOpen((o) => !o)} style={{ flex: 1 }}>
               <RNText style={[styles.small, { color: Theme.red }]} numberOfLines={2}>{sendFailureReason(output) || 'Not delivered'}</RNText>
             </TouchableOpacity>
-            {sent.kind !== 'dynamic' ? <ResendButton callId={callId} target={subcommand} body={sent.body} /> : null}
+            {sent.kind !== 'dynamic' ? <ResendButton callId={callId} target={subcommand} body={sent.body} output={output} fromConversationId={conversationId} /> : null}
           </RNView>
         ) : null}
         {sent.kind === 'dynamic' ? (
@@ -314,9 +316,9 @@ export function CastCommandBlock({ callId, cast, output, isError, image }: {
   );
 }
 
-function ResendButton({ callId, target, body }: { callId: string; target: string; body: string }) {
+function ResendButton(props: { callId: string; target: string; body: string; output: string; fromConversationId?: string }) {
   const Theme = useTheme();
-  const { send, resent } = useResendFailedSend(callId, target, body);
+  const { send, resent } = useResendFailedSend(props);
   if (!send && !resent) return null;
   return (
     <TouchableOpacity activeOpacity={0.6} disabled={resent} onPress={() => send?.()} style={styles.resend} accessibilityRole="button">
