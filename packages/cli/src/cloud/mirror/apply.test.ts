@@ -366,6 +366,29 @@ describe("applyMirrorBundle", () => {
     }
   });
 
+  test("a command the host linked into ~/.local/bin is the host's own: kept, never written through, and the push still lands", async () => {
+    seedHost();
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "mirror-bin-"));
+    fs.writeFileSync(path.join(outside, "whisk"), "#!/bin/sh\necho host\n");
+    fs.mkdirSync(path.join(home, ".local/bin"), { recursive: true });
+    fs.symlinkSync(path.join(outside, "whisk"), path.join(home, ".local/bin/whisk"));
+    try {
+      const r = await apply(await bundleOf([
+        { path: ".local/bin/whisk", kind: "verbatim", mode: "0700", bytes: Buffer.from("#!/bin/sh\necho laptop\n") },
+        { path: ".local/bin/other", kind: "verbatim", mode: "0700", bytes: Buffer.from("#!/bin/sh\necho other\n") },
+      ]));
+      expect(r.errors).toEqual([]);
+      expect(r.host_edited).toEqual([]);
+      expect(r.applied).toEqual([".local/bin/other"]);
+      expect(fs.lstatSync(path.join(home, ".local/bin/whisk")).isSymbolicLink()).toBe(true);
+      expect(fs.readFileSync(path.join(outside, "whisk"), "utf-8")).toBe("#!/bin/sh\necho host\n");
+      expect(readStamp(home)!.files[".local/bin/whisk"]).toBeUndefined();
+      expect((await apply(await bundleOf([{ path: ".local/bin/whisk", kind: "verbatim", mode: "0700", bytes: Buffer.from("#!/bin/sh\necho laptop\n") }]))).errors).toEqual([]);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   test("withMirrorLock serialises two applies and breaks a stale lock whose pid is dead", async () => {
     const order: string[] = [];
     const a = withMirrorLock(home, async () => { order.push("a-start"); await new Promise((r) => setTimeout(r, 300)); order.push("a-end"); });
