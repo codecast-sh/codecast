@@ -2259,6 +2259,7 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
               return (
                 <CastCommandBlock
                   key={tc.id}
+                  callId={tc.id}
                   cast={castCmd}
                   output={result?.content || ''}
                   isError={result?.is_error}
