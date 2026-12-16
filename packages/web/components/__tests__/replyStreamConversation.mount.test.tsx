@@ -120,7 +120,11 @@ const convex = {
   subscribeToConnectionState: () => () => {},
   prewarmQuery() {},
 } as any;
-const useAuth = () => ({ isLoading: false, isAuthenticated: true, fetchAccessToken: async () => "t" });
+// One answer for every render, as a real auth hook gives: a new
+// fetchAccessToken each render makes ConvexProviderWithAuth set its auth again
+// whenever it re-renders, and each answer re-renders it.
+const auth = { isLoading: false, isAuthenticated: true, fetchAccessToken: async () => "t" };
+const useAuth = () => auth;
 
 const ME = "user_reply_stream";
 const CONV = "jx7" + "r".repeat(29);

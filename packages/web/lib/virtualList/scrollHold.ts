@@ -15,6 +15,9 @@
 // paints and measures nothing, so a hold that ran out there would never have
 // seen the heights it was waiting for.
 
+import { flushSync } from "react-dom";
+import { afterLayout } from "../afterLayout";
+
 export type HoldTarget =
   | "bottom"
   | "top"
@@ -53,6 +56,7 @@ export function createScrollHold(v: HoldVirtualizer, getEl: () => HTMLElement | 
   let ro: ResizeObserver | null = null;
   let observed: HTMLElement | null = null;
   let applyQueued = false;
+  let aimQueued = false;
   // Whether this frame already re-aimed (see onChange).
   let frameApplied = false;
 
@@ -118,7 +122,15 @@ export function createScrollHold(v: HoldVirtualizer, getEl: () => HTMLElement | 
       hold = { target, bail: o.bail, budget: o.holdMs, since: hidden() ? null : Date.now() };
       lastTotal = v.getTotalSize();
       watch(sc);
-      apply();
+      // Aimed once the page is laid out, before it paints: set() runs right
+      // after a commit (a conversation switch opening at its tail), where a
+      // read of the scroller laid out the transcript just rebuilt inside
+      // script (ct-112330). flushSync draws the rows the new offset reveals
+      // in that same paint, as a scroll inside the commit did.
+      if (!aimQueued) {
+        aimQueued = true;
+        afterLayout(() => { aimQueued = false; flushSync(apply); });
+      }
     },
     /** Feed the virtualizer's onChange here. Re-aims only when sizes moved,
      *  in a microtask: onChange fires inside React's commit (a row's measure
