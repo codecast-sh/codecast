@@ -159,12 +159,30 @@ through `orgRoles.markBriefRead`).
   press restarts it fresh again. The org log row carries
   `effects.restarted_fresh`, and the history refuses to undo it, or any
   earlier entry it depends on: the old session is already killed.
+- Moving the seat to a session that already runs (`orgRoles.reseatRole`, the
+  path a fresh restart also takes). `cast role adopt <h> <session>`
+  (`orgRoles.adopt`) and a handoff from the seat (`cast handoff --to`, where
+  `handoff.applyHandoffLink` calls `moveSeatToContinuation` in the mutation
+  that creates the continuation) retire the old seat exactly as a fresh
+  restart does: the same refusals (retired, paused, fenced queued messages),
+  `carrySeat`, the kill, the channels and the projects. The new seat is the
+  named session, seated as `provision --adopt` seats one (`requireAdoptable`:
+  in the role's team, the caller's or a teammate's the runner runs, not
+  another role's seat or hand; a hand of this same role is accepted), and
+  seating clears any nesting (`parent_conversation_id`, `is_subagent`,
+  `org_role_hold`, `role_started`, `unattended`), since a seat is nobody's
+  worker. A handoff needs no role admin: the caller already runs or owns the
+  seat. Its continuation is never a hand of the role (the spawn path skips
+  the hand gate for a seat's handoff) and lands in the seat's workspace. Adopt
+  naming the current seat is a no-op; a role with no seat is provisioned onto
+  the session. The log row carries `effects.reseated` (`via: adopt |
+  handoff`), which the history refuses to undo for the same reason.
 
 ## T5. CLI
 
 ```
 cast role create <name> --handle <h> [--project <ref>]... [--plan <ref>]... [--reports-to @handle|me] [--charter -] [--model m] [--no-session]
-cast role ls | show <h> | wake <h> "msg" | pause <h> | resume <h> | retire <h> | restart <h> [--fresh] | trust <h> <stage> | caps <h> --hands n --wakes n --tokens n
+cast role ls | show <h> | wake <h> "msg" | pause <h> | resume <h> | retire <h> | restart <h> [--fresh] | adopt <h> <session> | trust <h> <stage> | caps <h> --hands n --wakes n --tokens n
 cast brief [<h>] [--json]            # facts + narrative; inside a role, its own
 cast brief edit -                    # narrative from stdin (inside a role, or --for <h> as the parent)
 cast role wakes <h> [-n 20]          # the wake log

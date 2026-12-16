@@ -1,5 +1,6 @@
 // Role operations added with org-staffing.md S32 to S34: `cast role split` and
-// `cast role handoff`. Registered from index.ts onto the existing role group.
+// `cast role handoff`, and `cast role adopt`, which seats a role on a session
+// that already runs. Registered from index.ts onto the existing role group.
 // `cast line` is its own command group (lineCommand.ts).
 
 import type { Command } from "commander";
@@ -22,6 +23,14 @@ export function parseSplitHalf(raw: string): { handle: string; name: string; ref
   const list = refs.split(",").map((r) => r.trim()).filter(Boolean);
   if (!list.length) throw new Error(`--into ${handle}: name at least one project or plan`);
   return { handle: handle.replace(/^@/, ""), name, refs: list };
+}
+
+/** The line `cast role adopt` prints for the server's answer. */
+export function formatAdoptResult(handle: string, r: { short_id?: string; previous_short_id?: string; already?: boolean }, c: { green: string; dim: string; reset: string }): string {
+  const at = `@${handle.replace(/^@/, "")}`;
+  if (r.already) return `${c.green}✓${c.reset} ${at} already runs in ${r.short_id}`;
+  const retired = r.previous_short_id ? ` ${c.dim}(previous session ${r.previous_short_id} retired; its triggers and queued turns moved)${c.reset}` : "";
+  return `${c.green}✓${c.reset} ${at} now runs in ${r.short_id}${retired}`;
 }
 
 export function registerOrgRoleOpsCommands(program: Command, deps: RoleOpsDeps): void {
@@ -57,6 +66,24 @@ export function registerOrgRoleOpsCommands(program: Command, deps: RoleOpsDeps):
       } else if (result.retired) {
         console.log(`  @${result.original.handle} retired now (nothing to hand over)`);
       }
+    });
+
+  // Seat a role on a session that already runs: its check trigger and
+  // everything else keyed to the seat move there, and the old seat retires as
+  // `cast role restart --fresh` retires one. A handoff from the seat does this
+  // on its own; this is the same move by hand.
+  role
+    .command("adopt")
+    .description("Make an existing session a role's standing session: the role's triggers, queued turns and channels move to it and the old standing session retires (as restart --fresh retires it)")
+    .argument("<handle>", "The role: @handle or or-N")
+    .argument("<session>", "The session to seat: short id, conversation id or session id")
+    .option("--team <name|id>", "Team workspace")
+    .option("--json", "Machine-readable output")
+    .action(async (handle: string, session: string, options: any) => {
+      const role_id = await deps.resolveRoleId(handle, options.team);
+      const result = await deps.cliPost("/cli/role/adopt", { role_id, session });
+      if (options.json) { console.log(JSON.stringify(result, null, 2)); return; }
+      console.log(formatAdoptResult(handle, result, c));
     });
 
   // The outgoing role hands over what its lines do not say (S32).

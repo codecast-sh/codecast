@@ -2951,6 +2951,7 @@ cliRoute("/cli/role/pause", async (ctx, body) => ctx.runMutation(api.orgRoles.pa
 cliRoute("/cli/role/resume", async (ctx, body) => ctx.runMutation(api.orgRoles.resume, body));
 cliRoute("/cli/role/retire", async (ctx, body) => ctx.runMutation(api.orgRoles.retire, body));
 cliRoute("/cli/role/restart", async (ctx, body) => ctx.runMutation(api.orgRoles.restart, body));
+cliRoute("/cli/role/adopt", async (ctx, body) => ctx.runMutation((api as any).orgRoles.adopt, body));
 // device_id is the destination, as for /cli/sessions/reparent.
 cliRoute("/cli/role/move", async (ctx, body) => ctx.runMutation(api.orgRoles.move, body), { forwardDeviceId: true });
 // The switch (org-staffing.md S23.1) and the limits. /trust and /caps stay one
