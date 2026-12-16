@@ -25,7 +25,7 @@ import { usePriorityModel } from "../../hooks/usePriorityModels";
 import { ShellPathCtx, useSidebarFocusId } from "../../hooks/useSidebarFocusId";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useMountEffect } from "../../hooks/useMountEffect";
-import { useSearchParams, useShellPathname } from "next/navigation";
+import { useSearchParams, useShellPathSelector } from "next/navigation";
 import { Mark } from "../Mark";
 import { ShareControl } from "../ShareControl";
 import { EmptyState } from "../ui/empty-state";
@@ -94,7 +94,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
     { remember: true },
   ).data as PriorityHistory | undefined;
   const model = usePriorityModel(row, history, days, "sidebar", useSidebarFocusId());
-  const shellPath = useShellPathname();
+  const shellPath = useShellPathSelector();
   const corrections = row.corrections;
   const writes = usePriorityWrites();
   const [renaming, setRenaming] = useState(false);

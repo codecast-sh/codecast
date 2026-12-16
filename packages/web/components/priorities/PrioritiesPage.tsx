@@ -39,7 +39,7 @@ import { activeUnder, helpingOn, visibleItems } from "../../lib/priorityGlance";
 import { itemFocusKey, rowFocusKey } from "../../lib/priorityNav";
 import { usePriorityFolds } from "../../hooks/usePriorityFolds";
 import { useTabActive } from "../../hooks/usePagePresence";
-import { useRouter, useShellPathname } from "next/navigation";
+import { useRouter, useShellPathSelector } from "next/navigation";
 import { usePriorityFocus } from "./usePriorityFocus";
 import { HelpingOnStrip } from "./HelpingOn";
 import { HiddenByFiltersText, PrioritiesToolbar } from "./PrioritiesToolbar";
@@ -248,8 +248,8 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const todayIndex = days.indexOf(today);
   const ids = useMemo(() => linkedSessionIds(all), [all]);
   const live = usePriorityLiveStates(ids, now, "sidebar", useSidebarFocusId());
-  // The rows light the session the sidebar lights (useSidebarFocusIn) from the shell's path, read here once.
-  const shellPath = useShellPathname();
+  // The rows light the session the sidebar lights (useSidebarFocusIn) from the shell's path, each reading it in its own store selector.
+  const shellPath = useShellPathSelector();
   const models = useRowModels(all, history, live, days);
   const peak = useMemo(() => Math.max(1, ...models.flatMap((m) => m.counts)), [models]);
   // Each row's open items by live state (the inbox's verdict laid over the server's): the item facet and Needs you first.
