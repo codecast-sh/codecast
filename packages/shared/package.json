@@ -67,6 +67,7 @@
     "./contracts/personAsk": "./contracts/personAsk.ts",
     "./contracts/lineProfile": "./contracts/lineProfile.ts",
     "./contracts/lineChat": "./contracts/lineChat.ts",
+    "./contracts/textArrival": "./contracts/textArrival.ts",
     "./contracts/shipPlan": "./contracts/shipPlan.ts",
     "./contracts/assistant": "./contracts/assistant.ts",
     "./contracts/authorityEvents": "./contracts/authorityEvents.ts",

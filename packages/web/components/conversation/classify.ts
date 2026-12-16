@@ -7,8 +7,9 @@ import { isBackgroundBashToolCall, parseTaskNotificationBlock } from "../monitor
 import { isCompactionSummaryMessage, stripMentionContext, stripPastedContent } from "@codecast/shared/contracts";
 import { jointAuthors, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 import { parseLineChat } from "@codecast/shared/contracts/lineChat";
+import { parseTextArrival } from "@codecast/shared/contracts/textArrival";
 import { parseInboundSessionMessage, isSessionMessage, isAgentMessage, parseAgentAuthoredMessage, parseUnwrappedSessionReport, parseUserMessage, parseProposalMessage, parseTaskCommentMessage, parseDecisionDiscussion, isTeammateFramingOnly, isSpawnedTaskPrompt, parseSpawnedTaskPrompt, parseChatWakePrompt, parseHuddleSummaryTag, isToolResultCarrier } from "../sessionMessage";
-import { parseCastCommandString, stripCdPrefix, isDecideCastCommand, isFlowObjectCastCommand, isVaultRequestCastCommand, sayTextOf, type ParsedCastCommand, type DecideArgs } from "../castCommand";
+import { parseCastCommandString, stripCdPrefix, isDecideCastCommand, isFlowObjectCastCommand, isVaultRequestCastCommand, sayTextOf, textSendOf, type ParsedCastCommand, type DecideArgs } from "../castCommand";
 import { hasRichMarkdown } from "../../lib/richMarkdown";
 import { parseContextRecovery, parseSessionHandoff } from "../../lib/sessionHandoff";
 import type { Message, ParsedApiError, ParsedContextBlock, TeammateMessagePart, ToolCall, UserMessageKind } from "./types";
@@ -83,6 +84,8 @@ export function cleanStickyContent(content: string): string {
   // A person's words from a line workspace's chat: the frame, its brief, what they had open and the reply note are context for the agent.
   const lineChat = parseLineChat(content);
   if (lineChat) return lineChat.body;
+  const texted = parseTextArrival(content);
+  if (texted) return texted.body;
   return stripSystemTags(content)
     .replace(/<task-notification>[\s\S]*?<\/task-notification>/g, "")
     .replace(/<teammate-message\s+[^>]*>[\s\S]*?<\/teammate-message>/g, "")
@@ -310,7 +313,9 @@ export function directUserOf(t: string): { from: string; body: string } | null {
   // words, the brief and the reply note left out of the bubble.
   const lineChat = parseLineChat(t);
   if (lineChat) return { from: lineChat.from, body: lineChat.body };
-  return null;
+  // A person's text to codecast's number: their words under their name, the
+  // note telling the agent how to answer by text left out.
+  return parseTextArrival(t);
 }
 
 // The user rows fold mode keeps: what a person said to the agent, a chat
@@ -605,7 +610,12 @@ export function isAlwaysVisibleToolCall(tc: ToolCall, result?: { content?: strin
   // A `cast vault request` card holds the field the person fills. A workflow
   // agent's StructuredOutput is what its whole session was run to produce.
   if (hasAgentSetupMarker(result?.content)) return true;
-  return isPlanWriteToolCall(tc) || tc.name === "StructuredOutput" || isAskTool(tc.name) || tc.name === "SendUserFile" || tc.name === "Monitor" || tc.name === "monitor" || tc.name === "Workflow" || tc.name === "workflow" || tc.name === "ScheduleWakeup" || isBackgroundBashToolCall(tc) || isDecideCastCommand(parseCastCommand(tc)) || isFlowObjectCastCommand(parseCastCommand(tc)) || isVaultRequestCastCommand(parseCastCommand(tc)) || isSayToolCall(tc);
+  return isPlanWriteToolCall(tc) || tc.name === "StructuredOutput" || isAskTool(tc.name) || tc.name === "SendUserFile" || tc.name === "Monitor" || tc.name === "monitor" || tc.name === "Workflow" || tc.name === "workflow" || tc.name === "ScheduleWakeup" || isBackgroundBashToolCall(tc) || isDecideCastCommand(parseCastCommand(tc)) || isFlowObjectCastCommand(parseCastCommand(tc)) || isVaultRequestCastCommand(parseCastCommand(tc)) || isSayToolCall(tc) || isTextToolCall(tc);
+}
+
+/** A `cast text`: words sent to a person's phone, addressed to them like a sent file. */
+export function isTextToolCall(tc: ToolCall): boolean {
+  return textSendOf(parseCastCommand(tc)) !== null;
 }
 
 /** A `cast send` to another session whose command failed: the message never left. */
@@ -624,7 +634,7 @@ export function isSayToolCall(tc: ToolCall): boolean {
 export function isCleanVisibleToolCall(tc: ToolCall, result?: { content?: string }): boolean {
   if (hasAgentSetupMarker(result?.content)) return true;
   const cast = parseCastCommand(tc);
-  return isAskTool(tc.name) || tc.name === "SendUserFile" || isDecideCastCommand(cast) || isVaultRequestCastCommand(cast);
+  return isAskTool(tc.name) || tc.name === "SendUserFile" || isDecideCastCommand(cast) || isVaultRequestCastCommand(cast) || textSendOf(cast) !== null;
 }
 
 // A row that is nothing but tool calls: one-line receipts, not prose. The
