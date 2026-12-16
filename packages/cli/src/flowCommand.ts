@@ -405,8 +405,10 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
             : `${found.label} works on a change, and ${task} has no branch here yet: run it from inside the session that made the change (its own edits), or name the change with --branch or --pr`);
           process.exit(1);
         }
-        if ("branch" in taken) branch = taken.branch;
-        else sessionRef = taken.session;
+        if ("branch" in taken) {
+          branch = taken.branch;
+          if (taken.found) console.error(dim(`  ${task}'s change is ${taken.branch}: ${taken.found}`));
+        } else sessionRef = taken.session;
       }
       // A session's change is read first: a session with nothing here stops before anything is made.
       const { previewSessionChange, previewCheckoutChange, inboxRosterVia, NoCheckoutChange } = await import("./workflow/flowChange.js");
@@ -459,6 +461,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
             console.log(`  ${f}${also ? dim(`  also edited by ${[...new Set(also.map(writer))].join(", ")}`) : ""}`);
           }
           for (const h of preview.held) console.log(`  held out: ${h.path} (${h.why})`);
+          for (const l of preview.leftOut) console.log(`  left out: ${l.path} (${l.why})`);
         }
         for (const l of (await import("./workflow/unpushedCommits.js")).unpushedLines((preview ?? pass)?.unpushed)) console.log(l);
         console.log(dim("Nothing started (--dry-run)."));
@@ -588,7 +591,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
           process.exitCode = 1;
         }
       }
-      const result = { run_id: runId, task, flow: found.slug, branch: change?.branch ?? null, worktree: change ? worktree : null, files: change?.paths ?? [], shared: change?.shared ?? [], held: change?.held ?? [], ...(change?.unpushed?.length ? { unpushed: change.unpushed.map(({ files, ...c }) => ({ ...c, files: files.length })) } : {}), ...(freed ? { freed } : {}), ...(placed ? { device: placed.device_id } : {}) };
+      const result = { run_id: runId, task, flow: found.slug, branch: change?.branch ?? null, worktree: change ? worktree : null, files: change?.paths ?? [], shared: change?.shared ?? [], held: change?.held ?? [], ...(change?.left_out?.length ? { left_out: change.left_out } : {}), ...(change?.unpushed?.length ? { unpushed: change.unpushed.map(({ files, ...c }) => ({ ...c, files: files.length })) } : {}), ...(freed ? { freed } : {}), ...(placed ? { device: placed.device_id } : {}) };
       if (opts.json) { console.log(JSON.stringify(result)); return; }
       const stages = (await import("./flowStagePath.js")).flowStagePath(found, top);
       console.log(`${bold(found.label)} started on ${task}${placed ? ` on ${placed.name}` : ""}${stages ? `: ${stages}` : ""}`);
@@ -596,6 +599,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         console.log(`  ${change.paths.length} file${change.paths.length === 1 ? "" : "s"} from session ${change.session} on ${change.branch}`);
         for (const s of change.shared) console.log(`  ${s.path} also holds edits from ${s.also.join(", ")}`);
         for (const h of change.held) console.log(`  held out: ${h.path} (${h.why})`);
+        for (const l of change.left_out ?? []) console.log(`  left out: ${l.path} (${l.why})`);
       } else if (change?.source === "checkout") {
         console.log(`  ${change.paths.length} file${change.paths.length === 1 ? "" : "s"} from the shared checkout on ${change.branch}`);
         const bySession = new Map<string, number>();
