@@ -561,7 +561,7 @@ describe("recovery after missed webhooks", () => {
     const f = await frozenBot(3 * HOUR);
     const endedAt = f.then + 5 * 60_000;
     const r = fakeRecall(() => json(changes(["in_call_recording", f.then - HOUR], ["call_ended", endedAt, "timeout_exceeded_everyone_left"], ["done", endedAt + 60_000])));
-    const out = await withRecall(r.fetchFn, () => f.t.action(anyApi.meetingBots.sweep, {}));
+    const out = await withRecall(r.fetchFn, () => f.t.action(anyApi.meetingBotsSweep.sweep, {}));
     expect(out).toEqual({ read: 1 });
     expect(r.calls[0]).toMatchObject({ method: "GET", path: `/api/v1/bot/${BOT}/` });
     const { bot, call } = await f.read();
@@ -573,7 +573,7 @@ describe("recovery after missed webhooks", () => {
   test("a bot Recall no longer has ends at its call's last beat", async () => {
     const f = await frozenBot(20 * 60_000);
     const r = fakeRecall(() => new Response("not found", { status: 404 }));
-    await withRecall(r.fetchFn, () => f.t.action(anyApi.meetingBots.sweep, {}));
+    await withRecall(r.fetchFn, () => f.t.action(anyApi.meetingBotsSweep.sweep, {}));
     const { bot, call } = await f.read();
     expect(bot.status).toBe("ended");
     expect(call.status).toBe("ended");
@@ -583,14 +583,14 @@ describe("recovery after missed webhooks", () => {
   test("Recall unreachable: a recent call is left alone and not read again this interval; a stale one ends", async () => {
     const fresh = await frozenBot(20 * 60_000);
     const down = fakeRecall(() => new Response("down", { status: 502 }));
-    await withRecall(down.fetchFn, () => fresh.t.action(anyApi.meetingBots.sweep, {}));
+    await withRecall(down.fetchFn, () => fresh.t.action(anyApi.meetingBotsSweep.sweep, {}));
     expect((await fresh.read()).bot.status).toBe("recording");
     expect((await fresh.read()).call.status).toBe("live");
-    const again = await withRecall(down.fetchFn, () => fresh.t.action(anyApi.meetingBots.sweep, {}));
+    const again = await withRecall(down.fetchFn, () => fresh.t.action(anyApi.meetingBotsSweep.sweep, {}));
     expect(again).toEqual({ read: 0 });
 
     const stale = await frozenBot(3 * HOUR);
-    await withRecall(down.fetchFn, () => stale.t.action(anyApi.meetingBots.sweep, {}));
+    await withRecall(down.fetchFn, () => stale.t.action(anyApi.meetingBotsSweep.sweep, {}));
     const { bot, call } = await stale.read();
     expect(bot.status).toBe("ended");
     expect(call.ended_at).toBe(stale.then);
@@ -599,13 +599,13 @@ describe("recovery after missed webhooks", () => {
   test("a bot Recall says is still recording stays, and a bot heard from recently is never read", async () => {
     const f = await frozenBot(30 * 60_000);
     const r = fakeRecall(() => json(changes(["joining_call", f.then], ["in_call_recording", f.then])));
-    await withRecall(r.fetchFn, () => f.t.action(anyApi.meetingBots.sweep, {}));
+    await withRecall(r.fetchFn, () => f.t.action(anyApi.meetingBotsSweep.sweep, {}));
     expect((await f.read()).bot.status).toBe("recording");
     expect((await f.read()).call.status).toBe("live");
 
     const quiet = await frozenBot(60_000);
     const none = fakeRecall(() => json({}));
-    expect(await withRecall(none.fetchFn, () => quiet.t.action(anyApi.meetingBots.sweep, {}))).toEqual({ read: 0 });
+    expect(await withRecall(none.fetchFn, () => quiet.t.action(anyApi.meetingBotsSweep.sweep, {}))).toEqual({ read: 0 });
     expect(none.calls).toHaveLength(0);
   });
 });
