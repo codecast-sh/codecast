@@ -32,8 +32,8 @@ export function restoreDecisionContext(decisionId: string): Promise<string | nul
   return settleEchoedSend(useInboxStore.getState().restoreDecisionContext(decisionId), () => {});
 }
 
-/** The viewer's Re-explain state on a card: their rewrite (null for the asker's words), and whether one is coming or failed. */
-export function useViewerReexplain(row: Parameters<typeof reexplainText>[0]) {
-  const viewerId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
-  return { text: reexplainText(row, viewerId), pending: reexplainPending(row, viewerId), failure: reexplainFailure(row, viewerId) };
+/** The viewer's Re-explain state on a card: their rewrite (null for the asker's words), whether one is coming or failed, and whether the card is one the store holds (a fixture, as the marketing hero draws, is not, and gets no buttons). */
+export function useViewerReexplain(row: (Parameters<typeof reexplainText>[0] & { _id?: string }) | null | undefined) {
+  const live = useInboxStore((s) => !!row?._id && !!(s.sessionDecisions[row._id] ?? s.decisionDetails[row._id]));
+  return { text: reexplainText(row), pending: reexplainPending(row), failure: reexplainFailure(row), live };
 }
