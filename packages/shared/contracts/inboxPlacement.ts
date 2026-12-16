@@ -104,9 +104,37 @@ export const PIN_TURN_SLACK_MS = 10_000;
 // Strict, as the daemon compares: a send delivered seconds after a done pin
 // opened a turn the pin never answered. A row with no last_turn_at (no turn
 // since the stamp existed) falls back to pinPredatesUserMessage.
-export function rowPinPredatesTurn(row: Pick<ProjectableInboxRow, "last_turn_at" | "thread_state_at" | "pin_predates_user_message"> & { last_user_message_at?: number | null }): boolean {
-  if (row.last_turn_at != null) return row.last_turn_at > (row.thread_state_at ?? 0);
+//
+// A done or dormant pin stays the agent's word over a later turn a machine
+// delivered (another session's message, a worker's result, a trigger inject)
+// that the agent answered without pinning again (pinCarriesMachineTurn): such
+// a turn asks the person nothing, and with no settle verdict for it (none
+// written yet, or the classifier failed) the row used to fall through to
+// Needs You under a state panel reading Complete (ct-112273).
+export function rowPinPredatesTurn(row: PinTurnRow): boolean {
+  if (row.last_turn_at != null) return row.last_turn_at > (row.thread_state_at ?? 0) && !pinCarriesMachineTurn(row);
   return row.pin_predates_user_message ?? pinPredatesUserMessage(row);
+}
+
+type PinTurnRow = Pick<ProjectableInboxRow, "last_turn_at" | "thread_state_at" | "pin_predates_user_message">
+  & Partial<Pick<ProjectableInboxRow, "thread_state_status" | "last_turn_origin" | "settle_verdict" | "settle_verdict_at">>
+  & { last_user_message_at?: number | null; updated_at?: number };
+
+// A turn opened after a done or dormant pin, delivered by a machine, that the
+// settle classifier has not judged: the pin still speaks for the session. Once
+// a verdict for the turn lands it speaks instead (needs_input when the final
+// words ask or hand the person something), so the pin only covers the turn
+// the classifier left unread, or has not read yet. A person's turn never
+// carries a pin (their answer is theirs to read), and a blocked pin is never
+// carried (an agent owner answers it by message). The verdict reads as
+// placement reads it: a row with its stamp checks currency, and a projected
+// inbox row carries only a current verdict.
+export function pinCarriesMachineTurn(row: PinTurnRow): boolean {
+  if (row.last_turn_at == null || row.last_turn_at <= (row.thread_state_at ?? 0)) return false;
+  if (row.last_turn_origin !== "machine") return false;
+  if (row.thread_state_status !== "done" && row.thread_state_status !== "dormant") return false;
+  const current = row.settle_verdict_at === undefined || isSettleVerdictCurrent({ settle_verdict_at: row.settle_verdict_at, updated_at: row.updated_at ?? 0 });
+  return !current || !row.settle_verdict;
 }
 
 // The session declared a block on its latest turn. A blocked pin from before a
@@ -173,7 +201,9 @@ export function rowWakeInputs(
 ): WakeInputs {
   const verifiedWake = childProducing || rowVerifiedWake(row, epoch);
   const pinPredatesTurn = rowPinPredatesTurn(row);
-  const pinSpeaks = status.trusted === "idle" && status.raw === "working" && row.last_turn_at != null && !pinPredatesTurn;
+  // A pin carried over a quiet machine turn speaks over the daemon's own idle
+  // too: that idle settled a turn the pin still answers.
+  const pinSpeaks = status.trusted === "idle" && row.last_turn_at != null && !pinPredatesTurn && (status.raw === "working" || pinCarriesMachineTurn(row));
   const claim = status.trusted === "dormant" || (pinSpeaks && row.thread_state_status === "dormant");
   return {
     verifiedWake,

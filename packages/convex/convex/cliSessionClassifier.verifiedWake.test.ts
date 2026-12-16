@@ -141,7 +141,10 @@ describe("a fresh pin speaks over a decayed idle on every surface", () => {
     ["pinned dormant on a blocker", { thread_state_status: "dormant", parked_wake_kind: "blocker" }, "dormant"],
     ["a pin older than the last turn", { thread_state_status: "done", turnAfterPin: HOUR }, "needs_input"],
     // Strict, as the daemon compares: a turn seconds after the pin is one it never answered.
-    ["a cast send 3s after a done pin", { thread_state_status: "done", turnAfterPin: 3_000, last_turn_origin: "machine" }, "needs_input"],
+    ["a person's send 3s after a done pin", { thread_state_status: "done", turnAfterPin: 3_000, last_turn_origin: "person" }, "needs_input"],
+    // A machine's turn no settle verdict judged is carried by the pin (ct-112273).
+    ["a cast send 3s after a done pin", { thread_state_status: "done", turnAfterPin: 3_000, last_turn_origin: "machine" }, "done"],
+    ["a cast send 3s after a done pin, judged as asking", { thread_state_status: "done", turnAfterPin: 3_000, last_turn_origin: "machine", settle_verdict: "needs_input", settle_verdict_at: Date.now() }, "needs_input"],
     ["a person's yes 8s after a dormant pin", { thread_state_status: "dormant", parked_wake_kind: "blocker", turnAfterPin: 8_000, last_turn_origin: "person" }, "needs_input"],
     ["no turn stamp", { thread_state_status: "done", last_turn_at: undefined }, "needs_input"],
     // An idle the daemon reported itself always wins over a fresh pin.

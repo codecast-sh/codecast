@@ -141,6 +141,10 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // v36: a pinned standing session files under pinned, where the palette says
   // it is (ct-111003); anchor_quiet loses its pin and anchor_pinned carries it.
   36: "a141985bf09e904b",
+  // v37: a done or dormant pin speaks for a later machine-delivered turn the
+  // settle classifier has not judged (ct-112273); the done_pin_ rows in
+  // buckets.json. No older fixture moved.
+  37: "94101ec3c140c71b",
 };
 
 type Expected = {

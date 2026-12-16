@@ -104,14 +104,15 @@ describe("placeProjectableRow — server-seen wakes and pin freshness", () => {
     expect(lead({ pending_api_error: true })).toBe("needs_input");
   });
 
-  // A pin written before the latest turn (a session message, a trigger
-  // inject, a wait's wake) is not the agent's word on that turn, which may
-  // have ended asking. Without a daemon status (hibernated, a boundary, an
-  // aged-out managed row) nothing else carries a verdict, so the stale pin
-  // must not park the row.
+  // A pin written before the latest turn is not the agent's word on that
+  // turn, which may have ended asking: a person's turn, or a machine's the
+  // settle classifier judged. Without a daemon status (hibernated, a boundary,
+  // an aged-out managed row) nothing else carries a verdict, so the stale pin
+  // must not park the row. A machine turn no verdict judged is carried by the
+  // pin (ct-112273).
   test("a daemon-less pinned dormant older than the latest turn parks nothing", () => {
     const stale = {
-      updated_at: EPOCH - 3 * HOUR, message_count: 40, is_idle: true, last_turn_origin: "machine", last_turn_allows_park: false,
+      updated_at: EPOCH - 3 * HOUR, message_count: 40, is_idle: true, last_turn_origin: "person", last_turn_allows_park: false,
       thread_state_status: "dormant", thread_state_at: EPOCH - 5 * HOUR, last_turn_at: EPOCH - 4 * HOUR,
     };
     const place = (extra: Record<string, any>) => placeProjectableRow(row("s", { ...stale, ...extra }), false, EPOCH).bucket;
@@ -123,14 +124,19 @@ describe("placeProjectableRow — server-seen wakes and pin freshness", () => {
     expect(place({ agent_status: null, parked_wake_kind: "blocker", thread_state_at: EPOCH - 4 * HOUR })).toBe("dormant");
     expect(place({ agent_status: null, parked_wake_kind: "blocker", last_turn_at: null })).toBe("dormant");
     expect(place({ agent_status: "hibernated", parked_wake_kind: "blocker", last_turn_at: undefined })).toBe("dormant");
+    // A machine's turn the classifier left unjudged keeps the pin; one it judged does not.
+    expect(place({ agent_status: "hibernated", parked_wake_kind: "blocker", last_turn_origin: "machine" })).toBe("dormant");
+    expect(place({ agent_status: "hibernated", parked_wake_kind: "blocker", last_turn_origin: "machine", settle_verdict: "needs_input", settle_verdict_at: EPOCH - 3 * HOUR })).toBe("needs_input");
   });
 
   test("a daemon-less pinned done older than the latest turn is not done", () => {
     const pin = (extra: Record<string, any>) => placeProjectableRow(row("d", {
-      updated_at: EPOCH - 3 * HOUR, message_count: 40, is_idle: true, agent_status: null, last_turn_origin: "machine",
+      updated_at: EPOCH - 3 * HOUR, message_count: 40, is_idle: true, agent_status: null, last_turn_origin: "person",
       thread_state_status: "done", thread_state_at: EPOCH - 5 * HOUR, ...extra,
     }), false, EPOCH).bucket;
     expect(pin({ last_turn_at: EPOCH - 4 * HOUR })).toBe("needs_input");
+    expect(pin({ last_turn_at: EPOCH - 4 * HOUR, last_turn_origin: "machine" })).toBe("done");
+    expect(pin({ last_turn_at: EPOCH - 4 * HOUR, last_turn_origin: "machine", settle_verdict: "needs_input", settle_verdict_at: EPOCH - 3 * HOUR })).toBe("needs_input");
     expect(pin({ last_turn_at: EPOCH - 6 * HOUR })).toBe("done");
     expect(pin({})).toBe("done");
   });
@@ -299,7 +305,10 @@ describe("placeProjectableRow — server-seen wakes and pin freshness", () => {
         agent_status: "idle", is_idle: true, updated_at: EPOCH - 30_000, message_count: 20, last_heartbeat: EPOCH - 1_000,
         thread_state_at: EPOCH - 60_000, ...extra,
       }), false, EPOCH).bucket;
-    expect(settled({ thread_state_status: "done", last_turn_at: EPOCH - 57_000, last_turn_origin: "machine" })).toBe("needs_input");
+    expect(settled({ thread_state_status: "done", last_turn_at: EPOCH - 57_000, last_turn_origin: "person" })).toBe("needs_input");
+    expect(settled({ thread_state_status: "done", last_turn_at: EPOCH - 57_000, last_turn_origin: "machine", settle_verdict: "needs_input", settle_verdict_at: EPOCH - 30_000 })).toBe("needs_input");
+    // A machine's turn no verdict judged is carried by the pin (ct-112273).
+    expect(settled({ thread_state_status: "done", last_turn_at: EPOCH - 57_000, last_turn_origin: "machine" })).toBe("done");
     expect(settled({ thread_state_status: "dormant", last_turn_at: EPOCH - 52_000, last_turn_origin: "person" })).toBe("needs_input");
     expect(settled({ thread_state_status: "dormant", parked_wake_kind: "blocker", last_turn_at: EPOCH - 52_000, last_turn_origin: "person" })).toBe("needs_input");
   });

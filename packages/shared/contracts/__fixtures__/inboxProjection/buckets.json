@@ -579,6 +579,32 @@
       "last_turn_at": "E-4h"
     },
     {
+      "_id": "done_pin_quiet_machine_turn",
+      "status": "active",
+      "updated_at": "E-20m",
+      "message_count": 5,
+      "agent_status": "idle",
+      "is_idle": true,
+      "thread_state_status": "done",
+      "thread_state_at": "E-30m",
+      "last_turn_at": "E-21m",
+      "last_turn_origin": "machine"
+    },
+    {
+      "_id": "done_pin_machine_turn_asks",
+      "status": "active",
+      "updated_at": "E-20m",
+      "message_count": 5,
+      "agent_status": "idle",
+      "is_idle": true,
+      "thread_state_status": "done",
+      "thread_state_at": "E-30m",
+      "last_turn_at": "E-21m",
+      "last_turn_origin": "machine",
+      "settle_verdict": "needs_input",
+      "settle_verdict_at": "E-20m"
+    },
+    {
       "_id": "pinned_dormant_bare",
       "status": "completed",
       "updated_at": "E-3h",
@@ -686,8 +712,8 @@
         "questions": 1,
         "pinned": 4,
         "new": 2,
-        "needs_input": 32,
-        "done": 6,
+        "needs_input": 33,
+        "done": 7,
         "dormant": 9,
         "working": 4,
         "idle": 0,
@@ -711,7 +737,7 @@
         "hidden": 0
       }
     },
-    "set_digest": "a84a083b2421a5a7",
+    "set_digest": "91afdb9427465548",
     "placements": {
       "anchorblockedz130000000000000000": [
         "needs_input",
@@ -796,6 +822,16 @@
       "dismissedz9000000000000000000000": [
         "dismissed",
         "needs_input",
+        false
+      ],
+      "donepinmachineturnasksz220000000": [
+        "needs_input",
+        "needs_input",
+        false
+      ],
+      "donepinquietmachineturnz23000000": [
+        "done",
+        "done",
         false
       ],
       "dormantclaimexpiredz190000000000": [
@@ -1062,6 +1098,8 @@
       "declareddonez1200000000000000000": -180000,
       "declareddormantz1500000000000000": -300000,
       "dismissedz9000000000000000000000": -1920000,
+      "donepinmachineturnasksz220000000": -1200000,
+      "donepinquietmachineturnz23000000": -1200000,
       "dormantclaimexpiredz190000000000": -10800000,
       "dormantclaimrunz1500000000000000": -10800000,
       "dormantclaimwaitstalez2100000000": -262800000,
@@ -1118,6 +1156,7 @@
         "rowdonenodaemonz1500000000000000",
         "boundarykeepsdonez17000000000000",
         "settledonecurrentz17000000000000",
+        "donepinquietmachineturnz23000000",
         "deadafterdonez130000000000000000",
         "pinneddoneoveridlez1800000000000"
       ],
@@ -1151,6 +1190,7 @@
         "ownpromptz9000000000000000000000",
         "permissionz100000000000000000000",
         "apierrorz80000000000000000000000",
+        "donepinmachineturnasksz220000000",
         "deadz400000000000000000000000000",
         "unresponsivez1200000000000000000",
         "queueddeadafterdonez190000000000",

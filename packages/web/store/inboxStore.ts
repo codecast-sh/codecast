@@ -4003,6 +4003,9 @@ function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow
     armed_trigger_kind: s.armed_trigger_kind ?? null,
     parked_wake_kind: s.parked_wake_kind ?? null,
     last_turn_at: s.last_turn_at ?? null,
+    // Who opened that turn: a pin carries a machine's turn no verdict judged
+    // (pinCarriesMachineTurn), and a person's turn surfaces an anchor.
+    last_turn_origin: s.last_turn_origin ?? null,
     pin_predates_user_message: s.pin_predates_user_message ?? null,
     thread_state_at: s.thread_state_at ?? null,
     loop_state: s.loop_state ?? null,

@@ -174,3 +174,42 @@ describe("a placement made inside an action outlives its draft", () => {
     expect(sidebarStatusOf(base, row, NOW)).toBe("dormant");
   });
 });
+
+// ct-112273: the reported fork pinned done ("Stood down"), then another
+// session's intent="done" message opened a turn it answered without pinning
+// again. No settle verdict judged that turn, and the sidebar drew it under
+// Needs You, "Needs you, 21m", while its state panel read Complete.
+describe("sidebarStatusOf: a done pin over a quiet machine turn", () => {
+  const FORK = "f".repeat(32);
+  const fork = (extra: Partial<InboxSession> = {}) => session(FORK, {
+    user_id: ME, agent_status: "idle", thread_state_status: "done", thread_state_at: NOW - 30 * 60_000,
+    last_turn_at: NOW - 21 * 60_000, last_turn_origin: "machine", updated_at: NOW - 20 * 60_000,
+    last_user_message: '<session-message from="jx74cs5mk" intent="done">\nFrom jx74cs5: you can stand down.',
+    settle_verdict: null, ...extra,
+  } as Partial<InboxSession>);
+
+  it("is drawn under Done, and its chip says done", () => {
+    const row = fork();
+    const s = state({ [FORK]: row }, "mine");
+    const placed = placeInboxRows(s, { now: NOW });
+    expect(placed.done.map((r) => r._id)).toEqual([FORK]);
+    expect(sidebarStatusOf(s, row, NOW)).toBe("done");
+  });
+
+  it("still needs the person when the settle verdict says its final words ask", () => {
+    const row = fork({ settle_verdict: "needs_input" } as Partial<InboxSession>);
+    const s = state({ [FORK]: row }, "mine");
+    const placed = placeInboxRows(s, { now: NOW });
+    expect(placed.placements.get(FORK)?.bucket).toBe("needs_input");
+    expect(sidebarStatusOf(s, row, NOW)).toBe("blocked");
+  });
+
+  it("a person's own triage stands until the next activity", () => {
+    for (const rest of ["dormant", "needs_input"] as const) {
+      __resetInboxPlacementCacheForTests();
+      const row = fork({ inbox_rest: rest, inbox_rest_at: NOW - 5 * 60_000 } as Partial<InboxSession>);
+      const placed = placeInboxRows(state({ [FORK]: row }, "mine"), { now: NOW });
+      expect(placed.placements.get(FORK)?.bucket).toBe(rest);
+    }
+  });
+});

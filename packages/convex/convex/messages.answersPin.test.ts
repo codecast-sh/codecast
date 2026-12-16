@@ -75,8 +75,12 @@ describe("a person's terminal turn and the pin", () => {
       content: '<session-message from="jx7abcd">CI is green</session-message>', timestamp: PINNED_AT + 60_000,
     });
     expect(await row()).toMatchObject({ last_turn_origin: "machine", thread_state_status: "dormant", last_turn_at: PINNED_AT + 60_000 });
-    // The pin stands, but it is older than the turn: the inbox does not park on it.
-    expect(rowPinPredatesTurn((await row()) as any)).toBe(true);
+    // The pin stands, and it still speaks for the turn until a settle verdict
+    // judges it (pinCarriesMachineTurn, ct-112273); once one does, it is older
+    // than the turn and the inbox does not park on it.
+    const after = (await row()) as any;
+    expect(rowPinPredatesTurn(after)).toBe(false);
+    expect(rowPinPredatesTurn({ ...after, settle_verdict: "needs_input", settle_verdict_at: after.updated_at + 1 })).toBe(true);
   });
 
   // A bare nudge, a slash command or an interrupt opens no turn for words or
