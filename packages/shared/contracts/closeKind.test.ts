@@ -21,7 +21,8 @@ describe("closeFactsFrom", () => {
   test("a park counts only while the server still stands behind it", () => {
     expect(closeFactsFrom({ parked_wake_kind: "blocker", updated_at: NOW - 1000 }, quiet, NOW).parkedWake).toBe("blocker");
     expect(closeFactsFrom({ parked_wake_kind: "wait", updated_at: NOW - 30 * 24 * 3_600_000 }, quiet, NOW).parkedWake).toBeNull();
-    expect(closeFactsFrom({ parked_wake_kind: "run", updated_at: NOW - 1000 }, { ...quiet, lastHeartbeat: null }, NOW).parkedWake).toBeNull();
+    expect(closeFactsFrom({ parked_wake_kind: "run", updated_at: NOW - 1000 }, { ...quiet, lastHeartbeat: null }, NOW).parkedWake).toBe("run");
+    expect(closeFactsFrom({ parked_wake_kind: "run", updated_at: NOW - 30 * 24 * 3_600_000 }, quiet, NOW).parkedWake).toBeNull();
   });
 
   test("a live flow run it started waits it, unless the run runs inside its own process", () => {
