@@ -77,40 +77,42 @@ export const WIDE_TURN_START_BYTES = 4 * 1024 * 1024;
 // (jx7ej8v, 2026-12-15, after a restart had dropped the turn mark). The wider
 // read finds the real turn start; the stand-in stays for a turn longer still.
 //
-// The wide read is synchronous, and after a restart most settled sessions have
-// no turn start in their last 64 KB, so it runs only when it can change the
-// verdict: a declared pin (`pinAt`) older than the window's oldest line. Its
-// answer is kept per file size, since a transcript only grows, so the health
-// pass does not read the same 4 MB every 90s.
-const wideTurnStarts = new Map<string, { size: number; ts: number | null }>();
+// The wide read runs off the loop and only when it can change the verdict: a
+// declared pin (`pinAt`) older than the window's oldest line. The settle that
+// needs it starts it and answers with the stand-in; the read's answer serves
+// every later settle (the health pass resettles each 90s). It stays right
+// while the window holds no turn start: a new turn start lands in the window
+// first, which drops the kept answer.
+const wideTurnStarts = new Map<string, number | null>();
+const wideReads = new Set<string>();
 
 export function transcriptTurnStartTs(
   filePath: string,
   tailContent: string,
   currentSessionId: string | undefined,
   pinAt: number | null,
-  readTail: (filePath: string, maxBytes: number) => string,
-  fileSize: (filePath: string) => number,
+  readTail: (filePath: string, maxBytes: number) => Promise<string>,
 ): number | null {
-  const near = scanTurnStart(tailContent, currentSessionId);
-  if (near.latest !== null) return near.latest;
-  if (pinAt === null || near.oldest === null || pinAt >= near.oldest) return near.oldest;
-  let size: number;
-  try {
-    size = fileSize(filePath);
-  } catch {
-    return near.oldest;
-  }
-  if (size <= Buffer.byteLength(tailContent)) return near.oldest;
   const key = `${filePath}\0${currentSessionId ?? ""}`;
-  const known = wideTurnStarts.get(key);
-  if (known?.size === size) return known.ts ?? near.oldest;
-  let ts: number | null = null;
-  try {
-    const far = scanTurnStart(readTail(filePath, WIDE_TURN_START_BYTES), currentSessionId);
-    ts = far.latest ?? far.oldest;
-  } catch {}
-  if (wideTurnStarts.size >= 1000) wideTurnStarts.clear();
-  wideTurnStarts.set(key, { size, ts });
-  return ts ?? near.oldest;
+  const near = scanTurnStart(tailContent, currentSessionId);
+  if (near.latest !== null) {
+    wideTurnStarts.delete(key);
+    return near.latest;
+  }
+  if (pinAt === null || near.oldest === null || pinAt >= near.oldest) return near.oldest;
+  if (wideTurnStarts.has(key)) return wideTurnStarts.get(key) ?? near.oldest;
+  if (!wideReads.has(key)) {
+    wideReads.add(key);
+    const keep = (ts: number | null) => {
+      if (wideTurnStarts.size >= 1000) wideTurnStarts.clear();
+      wideTurnStarts.set(key, ts);
+    };
+    readTail(filePath, WIDE_TURN_START_BYTES)
+      .then((wide) => {
+        const far = scanTurnStart(wide, currentSessionId);
+        keep(far.latest ?? far.oldest);
+      }, () => keep(null))
+      .finally(() => wideReads.delete(key));
+  }
+  return near.oldest;
 }
