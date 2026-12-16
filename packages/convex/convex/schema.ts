@@ -6080,7 +6080,7 @@ export default defineSchema({
     user_id: v.id("users"),
     client_id: v.string(),
     style: v.string(),
-    status: v.union(v.literal("pending"), v.literal("done"), v.literal("failed")),
+    status: v.union(v.literal("pending"), v.literal("done"), v.literal("failed"), v.literal("cleared")),
     at: v.number(),
     text: v.optional(v.string()),
     error: v.optional(v.string()),

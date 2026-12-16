@@ -16,7 +16,9 @@
 // A rewrite is shown only while the card still says what it was written from,
 // so any writer of the card's words (cast decide edit, a re-ask, a secret
 // approval refreshing its question) retires it; edit and re-ask also clear
-// every reader's row (clearReexplains).
+// every reader's row (clearReexplains). A retired rewrite reaches the reader as
+// `cleared` under its own client id, never as nothing, so a window still
+// marking that request as rewriting sees it answered and offers the buttons.
 
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery } from "./functions";
@@ -63,15 +65,16 @@ export function wordsFingerprint(words: string): string {
 export async function viewerReexplain(ctx: Db & DocReader, card: CardText, userId: Id<"users">) {
   const mine = await readerEntry(ctx, card._id, userId);
   if (!mine) return null;
-  if (mine.status === "done" && mine.source !== wordsFingerprint(await cardWords(ctx, card))) return null;
   const { client_id, style, status, at, text, error } = mine;
+  if (status === "done" && mine.source !== wordsFingerprint(await cardWords(ctx, card))) return { client_id, style, status: "cleared" as const, at };
   return { client_id, style, status, at, ...(text !== undefined ? { text } : {}), ...(error !== undefined ? { error } : {}) };
 }
 
-/** Every reader's rewrite goes: the asker wrote new words, a new question or new options. */
+/** Every reader's rewrite goes: the asker wrote new words, a new question or new options. A pending request ends too
+ *  (settle leaves a cleared entry alone). */
 export async function clearReexplains(ctx: { db: any }, decisionId: Id<"session_decisions">): Promise<void> {
   const rows: Entry[] = await ctx.db.query("decision_reexplains").withIndex("by_decision_user", (q: any) => q.eq("decision_id", decisionId)).collect();
-  for (const r of rows) await ctx.db.delete(r._id);
+  for (const r of rows) if (r.status !== "cleared") await ctx.db.patch(r._id, { status: "cleared", text: undefined, error: undefined, source: undefined });
 }
 
 type Refusal = { error: string };
