@@ -4,9 +4,11 @@ import { recordDeployMarker, report } from "./deploys";
 import { SEND_HOLD_MAX_MS } from "./deploySendHold";
 import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha } from "./deployTargets.testkit";
 
-// One send at a time on a deploy machine (deploySendHold.ts). The case it comes from: a production auto-deploy was
-// in Send on one Mac when a GitHub Deploy run of production went live, which closed it as superseded while its Send
-// ran on; the next cron pass found nothing open and sent again onto the same starved Mac. Synthetic data only.
+// One send at a time per target (deploySendHold.ts). The case it comes from: a production auto-deploy was in Send on
+// one Mac when a GitHub Deploy run of production went live, which closed it as superseded while its Send ran on; the
+// next cron pass found nothing open and sent again onto the same starved Mac. Another target's send on that machine
+// holds nothing: line-flows' publish held Union's production auto-deploy five minutes past its CI verdict (dp-6328,
+// Dec 16). Synthetic data only.
 
 const AUTO = (name: string, paths: string[]) => ({ name, command: "./deploy.sh --sha $sha", runs: "here", live: { kind: "marker" }, policy: "auto", paths, ci_workflow: "runner:union-ci" });
 const passed = (t: Record<string, any[]>, n: number) =>
@@ -33,7 +35,7 @@ function inSend(t: Record<string, any[]>, short: string, startedAt = Date.now())
   return run;
 }
 
-describe("one send at a time on a deploy machine", () => {
+describe("one send at a time per target", () => {
   test("a deploy closed as superseded while its Send still runs holds the next send until the Send ends", async () => {
     const { t, ctx } = await world();
     const first = (await autoDeployTargetsCore(ctx)).find((o) => o.target === "production")!.deploy!;
@@ -54,25 +56,29 @@ describe("one send at a time on a deploy machine", () => {
     expect((await autoDeployTargetsCore(ctx)).find((o) => o.target === "production")).toEqual({ target: "production", deploy: expect.any(String) });
   });
 
-  test("another target on the same machine waits for the send, and a send whose runner died frees the machine in time", async () => {
+  test("another target on the same machine goes while the send runs, and a send whose runner died frees its target in time", async () => {
     const { t, ctx } = await world();
     const first = (await autoDeployTargetsCore(ctx)).find((o) => o.target === "production")!.deploy!;
     const run = inSend(t, first);
     await pushMain(t, ctx, [{ n: 5, files: ["flows/b.ts"] }], NOW - 20_000);
     passed(t, 5);
-    expect((await autoDeployTargetsCore(ctx)).find((o) => o.target === "flows")).toEqual({ target: "flows", why: `${first} is still sending on flows's machine` });
+    expect((await autoDeployTargetsCore(ctx)).find((o) => o.target === "flows")).toEqual({ target: "flows", deploy: expect.any(String) });
+    // Closed while its Send runs on (superseded), it still holds production, until the Send has run past the cap.
+    t.deploys.find((d) => d.short_id === first).status = "cancelled";
+    await pushMain(t, ctx, [{ n: 8, files: ["api/f.ts"] }], NOW - 10_000);
+    passed(t, 8);
+    expect((await autoDeployTargetsCore(ctx)).find((o) => o.target === "production")).toEqual({ target: "production", why: `${first} is still sending on production's machine` });
     run.node_statuses[1].started_at = Date.now() - SEND_HOLD_MAX_MS - 1;
     t.deploys.find((d) => d.short_id === first).created_at = Date.now() - SEND_HOLD_MAX_MS - 1;
-    expect((await autoDeployTargetsCore(ctx)).find((o) => o.target === "flows")).toEqual({ target: "flows", deploy: expect.any(String) });
+    expect((await autoDeployTargetsCore(ctx)).find((o) => o.target === "production")).toEqual({ target: "production", deploy: expect.any(String) });
   });
 
-  test("one pass asks for one send per machine", async () => {
+  test("one pass asks for every waiting target on one machine", async () => {
     const { t, ctx } = await world();
     await pushMain(t, ctx, [{ n: 6, files: ["flows/c.ts"] }], NOW - 20_000);
     passed(t, 6);
     const out = await autoDeployTargetsCore(ctx);
-    expect(out.filter((o) => o.deploy)).toHaveLength(1);
-    expect(out.find((o) => !o.deploy)?.why).toMatch(/is still sending on \w+'s machine$/);
+    expect(out.filter((o) => o.deploy).map((o) => o.target).sort()).toEqual(["flows", "production"]);
   });
 
   // dp-5774: its run sat in Send on a machine that could not make a worktree, and closing the deploy by hand did not
