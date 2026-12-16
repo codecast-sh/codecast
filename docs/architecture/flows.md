@@ -245,7 +245,12 @@ else the remote's default branch). When the replay fails, the branch stays on th
 HEAD-based commit and `change.json` records `behind`: a `conflict` (with its
 paths), which Ship's rebase meets again and routes to the session, or an
 `unreplayable` history (a merge commit in the checkout's own), with the
-reason; `cast flow run` prints it in one line. A checkout already holding
+reason; `cast flow run` prints it in one line. A session's change that would
+carry an unlanded commit the session did not write (another session's, or one
+no session's trailer names) does not start: `cast flow run` names each such
+commit and stops, since Land would ship them unreviewed under this change's
+task, unless `--carry-unpushed` says to carry them (`othersCarriedRefusal` in
+`workflow/unpushedCommits.ts`). A checkout already holding
 upstream, or with none, keeps the commit on HEAD. A change whose every file
 upstream already holds at its frozen content is `landed`: `cast flow run`
 says so and starts nothing (under `--json`, `{landed, upstream}`), and a

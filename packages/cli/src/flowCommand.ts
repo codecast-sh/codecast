@@ -313,11 +313,12 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
     .option("--foreground", "Run here and wait, rather than handing the run to this machine's daemon")
     .option("--device <name>", "Run the whole flow on this machine of yours (id, label or hostname), in its checkout of this repository; \"here\" keeps it on this one. Default: cast config flow.device")
     .option("--dry-run", "Say what would run on what, and start nothing")
+    .option("--carry-unpushed", "With a session's edits: start even though the change carries the checkout's unpushed commits another session (or none) wrote")
     .option("--team <name>", "Read this team's pool (default: the workspace this directory reads)")
     .option("--library", "Run the library's flow of that name even though the repo's default branch has its own")
     .option("--json", "Print {run_id, task, branch, worktree, files} as JSON")
     .option("--no-subject", "With --task, --branch, --pr or --checkout: no session is the run's subject, so none hears its stages or is asked at its gates")
-    .action(async (named: string | undefined, opts: { task?: string; session?: string | boolean; branch?: string; pr?: string; checkout?: boolean; hold?: string; title?: string; only?: string; foreground?: boolean; device?: string; dryRun?: boolean; json?: boolean; team?: string; library?: boolean; subject: boolean }) => {
+    .action(async (named: string | undefined, opts: { task?: string; session?: string | boolean; branch?: string; pr?: string; checkout?: boolean; hold?: string; title?: string; only?: string; foreground?: boolean; device?: string; dryRun?: boolean; carryUnpushed?: boolean; json?: boolean; team?: string; library?: boolean; subject: boolean }) => {
       // Who asked, read before anything else: this session's own agent, false when a subagent runs this or
       // --no-subject says nobody did (ct-101911).
       const asker = opts.subject ? await deps.subjectSession() : false;
@@ -468,6 +469,8 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         if (slug === "-") await keepSessionFlow(found, deps);
         return;
       }
+      const carried = preview && !opts.carryUnpushed ? (await import("./workflow/unpushedCommits.js")).othersCarriedRefusal(preview.unpushed, preview.session) : null;
+      if (carried) { console.error(`✗ ${carried}`); process.exit(1); }
       // One pass through a flow per checkout at a time: a second would freeze, brief and land the same files again.
       const checkoutGitDir = opts.checkout ? spawnSync("git", ["-C", top, "rev-parse", "--absolute-git-dir"], { encoding: "utf-8" }).stdout.trim() : "";
       if (opts.checkout) {

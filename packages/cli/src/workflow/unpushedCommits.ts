@@ -66,6 +66,21 @@ export function unpushedLines(commits: ReadonlyArray<UnpushedCommit> | undefined
   ];
 }
 
+/**
+ * Why a session's change may not start: it would carry commits this session did not write (another session's, or
+ * ones no session names), which would land unreviewed under its task. Null when every carried commit is its own.
+ */
+export function othersCarriedRefusal(commits: ReadonlyArray<UnpushedCommit> | undefined, session: string): string | null {
+  const others = (commits ?? []).filter((c) => c.session !== session);
+  if (!others.length) return null;
+  return [
+    `Session ${session}'s change would carry ${plural(others.length, "commit")} of the checkout's that this session did not write, landing them under its task:`,
+    ...others.slice(0, LISTED).map((c) => `  ${commitWords(c)}`),
+    ...(others.length > LISTED ? [`  and ${others.length - LISTED} more`] : []),
+    "Land those first (cast ship checkout --commits-only), run this change from a worktree on upstream (cast ws acquire <name> --branch <b> --start-point origin/main, then cast flow run --branch <b>), or carry them knowingly with --carry-unpushed.",
+  ].join("\n");
+}
+
 /** The pull request body's paragraph that names the carried commits; empty when the change carries none. */
 export function unpushedBody(commits: ReadonlyArray<UnpushedCommit> | undefined): string {
   if (!commits?.length) return "";
