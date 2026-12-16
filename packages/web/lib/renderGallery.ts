@@ -69,7 +69,7 @@ function priorityRecord(now: number, viewerId: string, workspace: string) {
       task(4, "Session mapping reaches 0.75", "open", "urgent"), { kind: "plan", id: "galleryplan0000000000001", short_id: "pl-90001", title: "Priorities v2", status: "active", done: 3, total: 8, state: "idle", last_active_at: now - 5 * hour, by: "pass" },
       task(5, "Priorities page redesign", "open", "medium"), task(1, "Priorities live behind a flag", "done", "high"), task(3, "Turn on for the Union team", "done", "urgent"),
     ],
-    counts: { critical_done: 2, critical_total: 4 }, workspace, user_id: viewerId, owner: "Dana Viewer", owner_image: null, mine: true,
+    counts: { critical_done: 2, critical_total: 4, finished: 2, in_flight: 2 }, workspace, user_id: viewerId, owner: "Dana Viewer", owner_image: null, mine: true,
     first_seen_at: now - 30 * hour, last_active_at: now - hour, done_at: null, session_count: 1, session_count_more: false, sessions: [], correction_pending: false,
     other_sessions: [], corrections: [], shipped_sessions: [],
   };

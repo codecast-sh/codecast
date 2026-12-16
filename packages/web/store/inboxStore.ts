@@ -2916,6 +2916,10 @@ export function filterInboxScope(
   return value;
 }
 
+// In scope on its own facts; a row in only because it is open never claims Needs You.
+const inScopeUnfocused = (s: InboxSession, scope: "mine" | "team", meId: string | null | undefined, teamInboxIds: ReadonlySet<string>) =>
+  scope === "team" && teamInboxIds.size > 0 ? teamInboxIds.has(s._id) || !isConvexId(s._id) : !isForeignRow(s, meId);
+
 function computeInboxScope(
   sessions: Record<string, InboxSession>,
   scope: "mine" | "team",
@@ -2932,7 +2936,7 @@ function computeInboxScope(
       // A child its session owns rides that card (ownedChildrenOf), never a
       // card of its own, while that card is on the board to carry it.
       if (id !== focusedId && ownedIds.has(id) && (teamInboxIds.has(String(s.owner_session_id)) || String(s.owner_session_id) === focusedId)) continue;
-      if (teamInboxIds.has(id) || id === focusedId || !isConvexId(id)) out[id] = s;
+      if (id === focusedId || inScopeUnfocused(s, scope, meId, teamInboxIds)) out[id] = s;
     }
     return out;
   }
@@ -2941,14 +2945,14 @@ function computeInboxScope(
   for (const id in sessions) {
     if (!Object.hasOwn(sessions, id)) continue;
     const s = sessions[id];
-    if (s._id !== focusedId && isForeignRow(s, meId)) { anyForeign = true; break; }
+    if (s._id !== focusedId && !inScopeUnfocused(s, "mine", meId, teamInboxIds)) { anyForeign = true; break; }
   }
   if (!anyForeign) return sessions; // referentially stable when nothing to drop
   const out: Record<string, InboxSession> = {};
   for (const id in sessions) {
     if (!Object.hasOwn(sessions, id)) continue;
     const s = sessions[id];
-    if (id === focusedId || !isForeignRow(s, meId)) out[id] = s;
+    if (id === focusedId || inScopeUnfocused(s, "mine", meId, teamInboxIds)) out[id] = s;
   }
   return out;
 }
@@ -4934,7 +4938,7 @@ export function placeInboxRows(
         if (isEngagedBlank(s)) newSessions.push(s);
         break;
       case "needs_input":
-        if (waitsOnViewer(s, meId)) needsInput.push(s);
+        if (waitsOnViewer(s, meId) && (s._id !== focusedId || inScopeUnfocused(s, scope, meId, teamInboxIds))) needsInput.push(s);
         else dormant.push(s);
         break;
       case "done": done.push(s); break;

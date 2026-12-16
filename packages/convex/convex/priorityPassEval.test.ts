@@ -405,10 +405,10 @@ describe("the replay's tiers", () => {
     const [p] = after.priorities;
     expect(p.tasks).toEqual([]);
     expect(p.plans).toEqual([{ short_id: "pl-1", title: "Rollout", status: "active", by: "pass", done: 1, total: 2 }]);
-    // ct-1 lowered, ct-2 done: the plan's critical path is complete.
+    // ct-1 lowered and unstarted, ct-2 done, ct-3 dropped: nothing in flight, so its work has stopped.
     expect(after.tasks.find((t) => t.short_id === "ct-1")?.priority).toBe("medium");
     expect(p.status).toBe("done");
-    expect(after.settled).toEqual({ "pri-1": { done: 1, total: 1 } });
+    expect(after.settled).toEqual({ "pri-1": { finished: 1, in_flight: 0 } });
   });
 
   test("a replay reads a plan's tasks once a priority links it and shows its counts and open critical tasks to the next chunk", async () => {

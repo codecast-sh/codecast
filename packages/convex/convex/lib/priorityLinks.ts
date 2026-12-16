@@ -1,15 +1,16 @@
 // What ties work to a priority without waiting for the pass, and the one
 // place its status follows its work (pl-1199).
 //
-// The critical path: a priority's linked tasks (its `refs` of kind task, and
-// every task of the plans in its `refs`) of priority urgent or high, canceled
-// ones aside (shared/contracts/priorities criticalPath). settleStatus reads
-// them and writes the counts, and the status they give: done once it has one
-// and every one is done, at the last one's done time; active again once one
-// reopens or a new one joins. It runs whenever a linked task's status,
-// priority or plan changes (linkedTaskMoved, from every task write) and
-// whenever a priority's links change. A done or set aside the person set
-// stands.
+// The work path: a priority's linked tasks (its `refs` of kind task, and
+// every task of the plans in its `refs`) and its mapped sessions, its own
+// priority session aside (shared/contracts/priorities workPath). settleStatus
+// reads them and writes the counts, and the status they give: once its work
+// stops (an item finished, none in flight) evaluating when its priority
+// session runs it, else done; active again once work is back in flight. It
+// runs whenever a linked task's status, priority or plan changes
+// (linkedTaskMoved, from every task write), whenever a priority's links
+// change, and on a sweep of open priorities (priorityWorkSweep), which is how
+// a session's own moves reach it. A done or set aside the person set stands.
 //
 // Links: a session gets priority_id when it is created or bound to a task or
 // plan a priority links, and the session counts follow
@@ -26,7 +27,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { isRunLog } from "@codecast/shared/contracts";
-import { criticalPath, heldSetBy, isOpenPriority, lastPriorityKey, pathStatus, type CriticalPath, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
+import { criticalPath, heldSetBy, isOpenPriority, lastPriorityKey, pathStatus, workPath, type CriticalPath, type PathSession, type PriorityLinkRef, type WorkPath } from "@codecast/shared/contracts/priorities";
 import { activeGroup } from "./priorityGroup";
 import { inOwnTeamFolder, sessionVisibility } from "./prioritySessionVisibility";
 import { moveSessionCount } from "./prioritySessionCount";
@@ -35,6 +36,8 @@ import { readerFor } from "./priorityAccess";
 import { sessionRun } from "./prioritySessionGate";
 import { rerankQueued } from "./startQueueRank";
 import { refsOf } from "./priorityRefs";
+import { pathSessionState } from "./prioritySessionState";
+import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 
 type Ctx = { db: any };
 type Priority = Doc<"priorities">;
@@ -44,7 +47,7 @@ type Task = Doc<"tasks">;
 /** A session a task or plan may link: never a role's seat, a trigger's run, a workflow's session or any subagent, a spawned worker included. */
 const linksFromWork = (conv: Conv): boolean => !machineSession(conv) && !conv.is_subagent;
 
-/** The most tasks of one linked plan the critical path reads. */
+/** The most tasks of one linked plan the work path reads. */
 export const PLAN_TASKS_READ = 200;
 
 export { refsOf };
@@ -120,58 +123,81 @@ export async function linkedTasks(ctx: Ctx, p: Pick<Priority, "refs" | "steps" |
   return [...out.values()].filter((t) => t.workspace === p.workspace);
 }
 
-/** A priority's critical path, read from its linked tasks. */
+/** A priority's critical tasks, read from its linked tasks: display counts. */
 export async function criticalPathOf(ctx: Ctx, p: Pick<Priority, "refs" | "steps" | "workspace">): Promise<CriticalPath> {
   return criticalPath(await linkedTasks(ctx, p));
 }
 
+/** The most of a priority's newest mapped sessions the work path reads. */
+export const PATH_SESSIONS_READ = 50;
+
 /**
- * Bring a priority in line with its critical path: its counts, and its status
- * (pathStatus): done when its last critical task finished, at that task's
- * time (and a done one's time moves when a later-closed critical task joins); active again when one reopened or a new one joined. Done keeps its
- * place, so a task closed and reopened moments later puts it back where it
- * was; only once the pass has since ended that place does it come back after
- * every active one. Never a set-aside, merged, or person-held status. A
- * sleeping one that finishes is done, its snooze ended: nothing is left to wake for.
- * A done one reopens only when its path got worse than its stored counts
- * (pathStatus), so the counts are always written, the first settle of one that
- * never had them included: they are the baseline the next settle compares
- * against. Returns the status change it made.
- *
- * A priority its session runs (lib/prioritySessionGate sessionRun: its OWNER
- * in the rollout, never whoever moved the task, and it has its session) is
- * never done by its path: its session judges done. Its path moves it from
- * active to evaluating when it completes, and its session is told and woken
- * (tellFromServer, kind settle), once per entry; back to active when it
- * reopens, which clears its next check (`check_at`). Both keep its place, so
- * one that comes back to active is where it was.
+ * A priority's mapped sessions as its work path reads them: the newest
+ * PATH_SESSIONS_READ, its own priority session aside, and no role's seat,
+ * trigger run or workflow (machineSession) nor subagent running inside its
+ * parent's process (runsInParentProcess: its parent stands for it). A worker a
+ * session spawned with a process of its own counts: it is the work.
  */
-/** The finish time settleStatus moves a path-done row to, when a critical task that closed later joined it (and its status stands); else null. A done the person or its session set, or one its session runs, keeps its own time. */
-export function movedDoneAt(p: Pick<Priority, "status" | "status_set_by" | "archived" | "done_at">, path: Pick<CriticalPath, "done_at">, opts: { sessionRun?: boolean } = {}): number | null {
-  return !opts.sessionRun && p.status === "done" && !heldSetBy(p.status_set_by) && !p.archived && path.done_at != null && path.done_at !== p.done_at ? path.done_at : null;
+export async function pathSessions(ctx: Ctx, p: Pick<Priority, "_id" | "session_id">, now: number): Promise<PathSession[]> {
+  const convs: Conv[] = await ctx.db.query("conversations").withIndex("by_priority", (q: any) => q.eq("priority_id", p._id)).order("desc").take(PATH_SESSIONS_READ);
+  const counted = convs.filter((c) => String(c._id) !== String(p.session_id ?? "") && !runsInParentProcess(c) && !machineSession(c));
+  return Promise.all(counted.map((c) => pathSessionState(ctx, c, now)));
 }
 
-/** What a priority's session is told when its critical path completes and it enters evaluating. */
-export const PATH_COMPLETE_NOTE = "Its critical path is complete: every critical task linked to it is done, so it is now evaluating. Set when to check whether its done condition is met with `cast priorities check <id> --at <when>`.";
+/** A priority's critical tasks and its work path, from one read of its linked tasks. */
+export async function pathsOf(ctx: Ctx, p: Priority, now: number): Promise<{ critical: CriticalPath; work: WorkPath }> {
+  const tasks = await linkedTasks(ctx, p);
+  return { critical: criticalPath(tasks), work: workPath(tasks, await pathSessions(ctx, p, now)) };
+}
+
+/**
+ * Bring a priority in line with its work path (shared pathStatus): its counts,
+ * and its status. Its work stopped: done at the time it stopped (and a done
+ * one's time moves when an item that finished later joins it), or, when its
+ * priority session runs it (lib/prioritySessionGate sessionRun: its OWNER in
+ * the rollout, never whoever moved the task, and it has its session),
+ * evaluating, its session told and woken (tellFromServer, kind settle) once per
+ * entry. Back to active when work is back in flight, which clears its next
+ * check (`check_at`); both keep its place, so one that comes back to active is
+ * where it was, and only one the pass has since ended the place of comes back
+ * after every active one. A sleeping one keeps its status until it wakes (its
+ * work stopped because the person said not now). Never a set-aside, merged, or person- or session-held status. The
+ * counts are always written: `in_flight` is the baseline the next settle
+ * judges a done one's reopening against. Returns the status change it made.
+ */
+/** The finish time settleStatus moves a path-done row to, when an item that finished later joined it (and its status stands); else null. A done the person or its session set, or one its session runs, keeps its own time. */
+export function movedDoneAt(p: Pick<Priority, "status" | "status_set_by" | "archived" | "done_at" | "finished">, path: Pick<WorkPath, "finished_at">, opts: { sessionRun?: boolean } = {}): number | null {
+  // Only later, and only on a row already settled under the work path: one done by the old rule keeps the time it finished.
+  return !opts.sessionRun && p.status === "done" && p.finished != null && !heldSetBy(p.status_set_by) && !p.archived && path.finished_at != null && path.finished_at > (p.done_at ?? 0) ? path.finished_at : null;
+}
+
+/** What a priority's session is told when its work stops and it enters evaluating. */
+export const PATH_COMPLETE_NOTE = "Its work has stopped: nothing linked to it is in flight and at least one item finished, so it is now evaluating. Judge whether its done condition is met (open tasks still linked are yours to keep, drop or unlink), and set when to check with `cast priorities check <id> --at <when>`.";
 
 export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">): Promise<"done" | "active" | "evaluating" | null> {
   const p: Priority | null = await ctx.db.get(priorityId);
   if (!p || p.status === "merged") return null;
-  const path = await criticalPathOf(ctx, p);
-  const counts = p.critical_total == null || path.done !== (p.critical_done ?? 0) || path.total !== p.critical_total ? { critical_done: path.done, critical_total: path.total } : {};
-  const run = await sessionRun(ctx, p);
-  const next = pathStatus(p, path, { sessionRun: run });
   const now = Date.now();
+  const { critical, work } = await pathsOf(ctx, p, now);
+  // A restore stored its critical total before the work path: its first settle takes what has finished now as that baseline.
+  const reopened_total = p.finished == null && p.reopened_total != null ? work.finished : p.reopened_total;
+  const counts = {
+    ...(p.critical_done !== critical.done || p.critical_total !== critical.total ? { critical_done: critical.done, critical_total: critical.total } : {}),
+    ...(p.finished !== work.finished || p.in_flight !== work.in_flight ? { finished: work.finished, in_flight: work.in_flight } : {}),
+    ...(reopened_total !== p.reopened_total ? { reopened_total } : {}),
+  };
+  const run = await sessionRun(ctx, p);
+  const next = pathStatus({ ...p, reopened_total }, work, { sessionRun: run, asleep: (p.snoozed_until ?? 0) > now });
   // Done by its path, a person's reopening included: the pass's again.
-  if (next === "done") await ctx.db.patch(p._id, { ...counts, status: "done", status_set_by: undefined, reopened_total: undefined, done_at: path.done_at ?? now, snoozed_until: undefined, updated_at: now });
+  if (next === "done") await ctx.db.patch(p._id, { ...counts, status: "done", status_set_by: undefined, reopened_total: undefined, done_at: work.finished_at ?? now, snoozed_until: undefined, updated_at: now });
   else if (next === "active") {
     const placed = p.person_pos != null || p.ai_rank != null;
     const ai_rank = placed ? p.ai_rank : lastPriorityKey(await activeGroup(ctx, p.user_id, p.workspace));
     await ctx.db.patch(p._id, { ...counts, status: "active", done_at: undefined, check_at: undefined, ai_rank, updated_at: now });
   } else if (next === "evaluating") await ctx.db.patch(p._id, { ...counts, status: "evaluating", updated_at: now });
-  else if (movedDoneAt(p, path, { sessionRun: run }) != null) {
-    // Done by its path, and a critical task that closed later joined it: it finished then.
-    await ctx.db.patch(p._id, { ...counts, done_at: path.done_at, updated_at: now });
+  else if (movedDoneAt(p, work, { sessionRun: run }) != null) {
+    // Done by its path, and an item that finished later joined it: it finished then.
+    await ctx.db.patch(p._id, { ...counts, done_at: work.finished_at, updated_at: now });
   } else if (Object.keys(counts).length) await ctx.db.patch(p._id, { ...counts, updated_at: now });
   // Entering evaluating: one wake per entry.
   if (next === "evaluating") {
@@ -181,14 +207,23 @@ export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">): Prom
 }
 
 /** Add task and plan refs to a priority, each once (one already there keeps who linked it), then settle it. Returns whether any was new. */
-export async function addRefs(ctx: Ctx, priorityId: Id<"priorities">, refs: ReadonlyArray<PriorityLinkRef>): Promise<boolean> {
+export async function addRefs(ctx: Ctx, priorityId: Id<"priorities">, refs: ReadonlyArray<PriorityLinkRef>, opts: { later?: boolean } = {}): Promise<boolean> {
   const p: Priority | null = await ctx.db.get(priorityId);
   if (!p) return false;
   const fresh = refs.filter((r, i) => !names(p, r.kind, r.id) && refs.findIndex((x) => x.kind === r.kind && x.id === r.id) === i);
   if (!fresh.length) return false;
   await ctx.db.patch(p._id, { refs: [...refsOf(p), ...fresh], updated_at: Date.now() });
-  await settleStatus(ctx, p._id);
+  await (opts.later ? settleLater(ctx, p._id) : settleStatus(ctx, p._id));
   return true;
+}
+
+/**
+ * Settle a priority in a mutation of its own, just after this one: for a write
+ * that touches many priorities at once (the pass), since each settle reads its
+ * newest mapped sessions and many of them would crowd one transaction's reads.
+ */
+export async function settleLater(ctx: Ctx, priorityId: Id<"priorities">): Promise<void> {
+  await (ctx as Ctx & { scheduler: any }).scheduler.runAfter(0, (internal as any).priorityWorkSweep.settleOne, { id: priorityId });
 }
 
 /** "ct-12" or "pl-3" as a link ref's kind and id, or null for anything else. */
@@ -222,10 +257,9 @@ export async function unlinkWork(ctx: Ctx, p: Priority, raw: string): Promise<{ 
   return { unlinked: true };
 }
 
-/** The write moves a task's critical path: its status to or from done or dropped, its priority, or its plan. */
+/** The write moves a task's place on its priorities' paths: its status (in flight, done, or neither), its priority (the critical mark), or its plan. */
 export function movesCriticalPath(task: { status?: string; priority?: string; plan_id?: unknown }, updates: Record<string, any>): boolean {
-  const terminal = (s: string | undefined) => s === "done" || s === "dropped";
-  const status = "status" in updates && updates.status !== task.status && (terminal(updates.status) || terminal(task.status));
+  const status = "status" in updates && updates.status !== task.status;
   const priority = "priority" in updates && updates.priority !== task.priority;
   const plan = "plan_id" in updates && String(updates.plan_id ?? "") !== String(task.plan_id ?? "");
   return status || priority || plan;

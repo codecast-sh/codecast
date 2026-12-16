@@ -3,7 +3,7 @@ import { Check } from "lucide-react";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { OptionPreview } from "../../tools/AskUserQuestionToolView";
-import { buildPollPayload, pollCardAnswers, pollClosedLabel, pollKeyForOption, POLL_TIMED_OUT, SYNTHETIC_POLL_OPTION, type PollQuestion, type PollSelection, type PollSelections } from "../../../lib/pollPayload";
+import { buildPollPayload, pollCardAnswers, pollClosedLabel, pollKeyForOption, pollTakesWords, POLL_TIMED_OUT, SYNTHETIC_POLL_OPTION, type PollQuestion, type PollSelection, type PollSelections } from "../../../lib/pollPayload";
 import { ModernAnsweredRow, ModernAskCard } from "../ModernAsk";
 import type { ToolCall, ToolResult } from "../types";
 import { sentByCall } from "../../../lib/modernAskSent";
@@ -145,7 +145,7 @@ export function ModernAskUserQuestion({ tool, result, onSendMessage, parsedInput
                 );
               })}
             </div>
-            {interactive && <form
+            {interactive && pollTakesWords(q) && <form
               className="mt-3 flex min-w-0 items-center gap-2"
               onSubmit={(e) => { e.preventDefault(); typed(qi); }}
             >

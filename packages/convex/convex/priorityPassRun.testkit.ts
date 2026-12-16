@@ -90,6 +90,22 @@ export async function typedIn(ctx: any, conversation: Id<"conversations">): Prom
 export async function world() {
   const t = convexTest(schema, allModules);
   worlds.push(t);
+  // The pass settles each priority it touched in a job of its own (lib/priorityLinks settleLater): run those, as the backend would.
+  const settles = async () => {
+    await new Promise((started) => setTimeout(started, 0));
+    await t.finishInProgressScheduledFunctions();
+  };
+  const [mutation, action] = [t.mutation.bind(t), t.action.bind(t)];
+  (t as any).mutation = async (ref: any, args: any) => {
+    const out = await mutation(ref, args);
+    if (ref === pass.applyPlan) await settles();
+    return out;
+  };
+  (t as any).action = async (ref: any, args: any) => {
+    const out = await action(ref, args);
+    if (ref === pass.runPass || ref === pass.runNow) await settles();
+    return out;
+  };
   const now = Date.now();
   const ids = await t.run(async (ctx) => {
     const user = (name: string) => ctx.db.insert("users", { name } as any);
@@ -128,7 +144,8 @@ export async function world() {
   const priorities = () => t.run((ctx) => ctx.db.query("priorities").collect());
   const conversation = (id: Id<"conversations">) => t.run((ctx) => ctx.db.get(id));
   const typed = (conversation: Id<"conversations">) => t.run((ctx) => typedIn(ctx, conversation));
-  return { t, now, ...ids, team, send, pin, typed, runs, latestRun, priorities, conversation };
+  // applyPlan without running what it scheduled, for a test that watches the scheduled work itself.
+  return { t, now, ...ids, team, send, pin, typed, runs, latestRun, priorities, conversation, applyPlanOnly: (args: any) => mutation(pass.applyPlan, args) };
 }
 
 export const proposal = (over: Record<string, unknown> = {}) => ({

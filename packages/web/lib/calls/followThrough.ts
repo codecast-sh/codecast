@@ -158,7 +158,7 @@ export function standingOf(item: Pick<FollowItem, "priorities" | "task" | "asked
   return { owner: priority?.owner ?? item.task?.assignee_info?.name ?? item.askedOf, priority, others };
 }
 
-/** Why a priority holds no rank, by statusOf: an active one with no rank is snoozed (sleeping); one whose critical path finished is done (the server marks it). */
+/** Why a priority holds no rank, by statusOf: an active one with no rank is snoozed (sleeping); one whose work stopped is done (the server marks it). */
 const STATUS_WORDS: Record<string, string> = { completed: "done", quiet: "idle", set_aside: "stashed", active: "sleeping" };
 const statusWord = (p: CallPriorityRow) => {
   const s = statusOf(p) ?? p.status;

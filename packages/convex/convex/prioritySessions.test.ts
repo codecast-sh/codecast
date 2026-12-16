@@ -304,12 +304,12 @@ describe("cast priorities show", () => {
 });
 
 describe("the done rule: settleStatus for a priority its session runs", () => {
-  /** pri-1 links ct-5 (Bea's) and ct-6 (Ada's), both high and open; `close` marks one done and runs the settle a task write schedules. */
+  /** pri-1 links ct-5 (Bea's) and ct-6 (Ada's), both in progress; `close` marks one done (or another status) and runs the settle a task write schedules. */
   async function pathWorld(opts: { flag?: boolean; seat?: boolean } = {}) {
     const w = await world({ flag: opts.flag });
     if (opts.seat !== false) await w.seatSession();
     const tasks = await w.t.run(async (ctx: any) => {
-      const mk = (user_id: Id<"users">, short_id: string) => ctx.db.insert("tasks", { user_id, team_id: w.acme, workspace: w.ws, short_id, title: short_id, task_type: "task", priority: "high", source: "human", status: "open", created_at: 1, updated_at: 1 } as any);
+      const mk = (user_id: Id<"users">, short_id: string) => ctx.db.insert("tasks", { user_id, team_id: w.acme, workspace: w.ws, short_id, title: short_id, task_type: "task", priority: "high", source: "human", status: "in_progress", created_at: 1, updated_at: 1 } as any);
       const t5 = await mk(w.bea, "ct-5");
       const t6 = await mk(w.ada, "ct-6");
       await ctx.db.patch(w.p1, { refs: [{ kind: "task", id: "ct-5", by: "person" }, { kind: "task", id: "ct-6", by: "person" }], critical_done: 0, critical_total: 2 });
@@ -323,7 +323,7 @@ describe("the done rule: settleStatus for a priority its session runs", () => {
     return { ...w, ...tasks, close, tells };
   }
 
-  test("a teammate closing the last critical task of a rollout owner's priority moves it to evaluating, never done, and wakes its session once", async () => {
+  test("a teammate closing the last task in flight on a rollout owner's priority moves it to evaluating, never done, and wakes its session once", async () => {
     const w = await pathWorld();
     await w.close(w.t6);
     expect(await w.tells()).toEqual([]);
@@ -338,30 +338,30 @@ describe("the done rule: settleStatus for a priority its session runs", () => {
     expect(job.args[0]).toMatchObject({ priority_id: w.p1, wake: true, source_kind: "settle" });
     await w.t.mutation((internal as any).prioritySessions.tellFromServer, job.args[0]);
     const [m] = await w.pendingTo(p.session_id);
-    expect(m.content).toContain("Its critical path is complete");
+    expect(m.content).toContain("Its work has stopped");
     expect(m.content).toContain("cast priorities check");
-    // Later settles of a path still complete tell nothing more.
+    // Later settles of work still stopped tell nothing more.
     await w.t.mutation((internal as any).priorityTaskSettle.settleLinkedTask, { taskId: w.t5, planIds: [] });
     await w.t.run((ctx: any) => settleStatus(ctx, w.p1));
     expect(await w.tells()).toHaveLength(1);
-    // Reopened: active again, its check cleared; completed again: evaluating, a new wake.
+    // Back in flight: active again, its check cleared; stopped again: evaluating, a new wake.
     await w.t.run((ctx: any) => ctx.db.patch(w.p1, { check_at: NOW + DAY }));
-    await w.close(w.t5, "open");
+    await w.close(w.t5, "in_progress");
     expect(((r) => [r.status, r.check_at, r.ai_rank])(await w.row())).toEqual(["active", undefined, 1]);
     await w.close(w.t5);
     expect(await w.tells()).toHaveLength(2);
     expect((await w.row()).status).toBe("evaluating");
   });
 
-  test("a new critical task linked to an evaluating priority sends it back to active; one with no critical task never moves", async () => {
+  test("a task in flight linked to an evaluating priority sends it back to active; one with nothing finished never moves", async () => {
     const w = await pathWorld();
     await w.close(w.t6);
     await w.close(w.t5);
     expect((await w.row()).status).toBe("evaluating");
-    await w.t.run((ctx: any) => ctx.db.insert("tasks", { user_id: w.ada, team_id: w.acme, workspace: w.ws, short_id: "ct-9", title: "the missing piece", task_type: "task", priority: "high", source: "human", status: "open", created_at: 1, updated_at: 1 } as any));
+    await w.t.run((ctx: any) => ctx.db.insert("tasks", { user_id: w.ada, team_id: w.acme, workspace: w.ws, short_id: "ct-9", title: "the missing piece", task_type: "task", priority: "high", source: "human", status: "in_progress", created_at: 1, updated_at: 1 } as any));
     expect((await w.t.mutation(pri.cliLink, { api_token: ADA, short_id: "pri-1", ref: "ct-9" })).error).toBeUndefined();
     expect(((r) => [r.status, r.critical_done, r.critical_total])(await w.row())).toEqual(["active", 2, 3]);
-    // No critical task at all (0/0): it stays active.
+    // Nothing linked, so nothing finished: it stays active.
     await w.t.run((ctx: any) => ctx.db.patch(w.p1, { refs: [], critical_done: 0, critical_total: 0 }));
     await w.t.run((ctx: any) => settleStatus(ctx, w.p1));
     expect((await w.row()).status).toBe("active");
@@ -651,7 +651,7 @@ describe("evaluating: the check and the done", () => {
       const w = await evalWorld();
       await w.t.run((ctx: any) => ctx.db.patch(w.p1, { status: "active" }));
       const res = await w.t.mutation(pri.cliDone, { api_token: ADA, short_id: "pri-1", conversation_id: from });
-      expect(res.error).toBe("pri-1 isn't evaluating yet: its critical path has open items. A priority's session marks it done only from evaluating.");
+      expect(res.error).toBe("pri-1 isn't evaluating yet: its work is still in flight, or none of it has finished. A priority's session marks it done only from evaluating.");
       expect((await w.row()).status).toBe("active");
       // done --at goes the same way.
       expect((await w.t.mutation(pri.cliDone, { api_token: ADA, short_id: "pri-1", at: NOW - DAY, conversation_id: from })).error).toContain("isn't evaluating yet");

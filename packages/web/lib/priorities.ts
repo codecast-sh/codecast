@@ -284,12 +284,16 @@ export function paintPass(row: PriorityRow, to: PriorityTaker): void {
   row.rank_source = null;
 }
 
-/** One priority merged into another of the owner's: its items join (each once), its sessions follow, its critical path adds, and it is merged. */
+/** One priority merged into another of the owner's: its items join (each once), its sessions follow, its counts add, and it is merged. */
 export function paintMerge(s: PaintState, from: PriorityRow, into: PriorityRow): void {
   const home = itemsHome(s, into);
   const held = new Set((home.items ?? []).map((i) => i.id));
   home.items = [...(home.items ?? []), ...(itemsHome(s, from).items ?? []).filter((i) => !held.has(i.id))];
-  into.counts = { critical_done: into.counts.critical_done + from.counts.critical_done, critical_total: into.counts.critical_total + from.counts.critical_total };
+  const { finished: af, in_flight: ai } = into.counts;
+  const { finished: bf, in_flight: bi } = from.counts;
+  // A merged work path only when both sides were settled under it: else the server's next read says.
+  const work = af != null && ai != null && bf != null && bi != null ? { finished: af + bf, in_flight: ai + bi } : {};
+  into.counts = { critical_done: into.counts.critical_done + from.counts.critical_done, critical_total: into.counts.critical_total + from.counts.critical_total, ...work };
   into.sessions = [...from.sessions, ...into.sessions];
   into.session_count += from.session_count;
   for (const conv of Object.values(s.sessions ?? {})) if (conv?.priority_id === from._id) conv.priority_id = into._id;
@@ -403,7 +407,7 @@ export function paintCreate(s: PaintState, clientKey: string, init: PriorityCrea
   const now = Date.now();
   s.priorities[id] = {
     _id: id, short_id: id, title: init.title.trim(), summary: "", status: "active", rank: null, person_pos: null, ai_rank: lastPriorityKey(theirs),
-    rank_source: "ai", status_set_by: "pass", serves: null, items: [], counts: { critical_done: 0, critical_total: 0 }, workspace: init.workspace,
+    rank_source: "ai", status_set_by: "pass", serves: null, items: [], counts: { critical_done: 0, critical_total: 0, finished: 0, in_flight: 0 }, workspace: init.workspace,
     user_id: me._id, owner: me.name ?? "", owner_image: me.image ?? null, mine: true, first_seen_at: now, last_active_at: now, done_at: null,
     session_count: 0, session_count_more: false, sessions: [], correction_pending: false, client_key: clientKey, steps: [],
     ...(init.from_call ? { from_call: init.from_call } : {}),
@@ -492,7 +496,7 @@ export function prioritySig(r: PriorityRow): string {
   const sessions = r.sessions.map((s) => `${s.short_id}:${s.title}`).join(",");
   const items = (r.items ?? []).map(itemSig).join(",");
   const calls = (r.call_items ?? []).map((c) => `${c.call}.${c.item}`).join(",");
-  return [r.rank, r.person_pos, r.ai_rank, r.status, r.snoozed_until, r.abandoned, r.archived, r.title, r.summary, r.serves, r.done_at, r.last_active_at, r.owner, r.owner_image, r.correction_pending, r.counts.critical_done, r.counts.critical_total, r.session_run ? 1 : 0, r.done_when, r.goal_brief, r.check_at, sessions, items, r.items_partial ? 1 : 0, r.items_cut ? 1 : 0, calls].join("|");
+  return [r.rank, r.person_pos, r.ai_rank, r.status, r.snoozed_until, r.abandoned, r.archived, r.title, r.summary, r.serves, r.done_at, r.last_active_at, r.owner, r.owner_image, r.correction_pending, r.counts.critical_done, r.counts.critical_total, r.counts.finished, r.counts.in_flight, r.session_run ? 1 : 0, r.done_when, r.goal_brief, r.check_at, sessions, items, r.items_partial ? 1 : 0, r.items_cut ? 1 : 0, calls].join("|");
 }
 
 /** The person's controls, as the page hands them to its rows. */
