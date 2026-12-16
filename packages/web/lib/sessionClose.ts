@@ -112,7 +112,6 @@ export function closeFactsOf(row: CloseRow, armedTriggers: number, now: number, 
   return closeFactsFrom(row, {
     inFlight: closeInFlightOf(closeInFlightReason(facts), nested),
     armedTriggers,
-    lastHeartbeat: row.last_heartbeat ?? null,
     runLive: runLiveOf(row),
     inProcessRun: facts.inProcessRun,
     takesDown,

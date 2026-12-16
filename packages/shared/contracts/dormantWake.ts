@@ -70,6 +70,8 @@ export interface DormantWakeSession {
   producing_until?: number | null;
   armed_trigger_kind?: string | null;
   parked_wake_kind?: string | null;
+  /** The pane's heartbeat, which vouches for the daemon's open-task report (sessionActivity). */
+  last_heartbeat?: number | null;
   workflow_run_id?: string | null;
   workflow_run_status?: string | null;
   workflow_run_name?: string | null;
