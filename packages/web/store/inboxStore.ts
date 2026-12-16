@@ -104,7 +104,7 @@ import { broadcastGesture, BRIDGED_FIELDS, type BridgedField, type GestureMessag
 // backend and the CLI daemon. See packages/shared/contracts/agentStatus.ts.
 import { ECHO_SKEW_MS } from "../lib/pendingBanner";
 import { adoptedByClose, cascadeTakesDownRow, closeAdoptionWindow, closeLeavesStanding } from "@codecast/shared/contracts/closeCascade";
-import { type AgentStatus, fireAndForgetBirthFields, ACTIVE_AGENT_STATUSES, isClosedSession, isDimmed, CONVERSATION_FIELD_TWINS, cloudAgentProviderOfConversation, childAskingAt, deriveLiveAt, type LiveFacts, type UserRest, modelOptionKey, formatDecisionAnswer, parseDecisionAnswer, decisionAnswerLabel, answerOpenToChange, hasThreadState, answeredThreadStateFields, isInboxRowField, settingsAfterSnippet, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, formatCapabilitySlug, DEFAULT_TEAM_FEATURES } from "@codecast/shared/contracts";
+import { type AgentStatus, fireAndForgetBirthFields, type FireAndForgetRow, ACTIVE_AGENT_STATUSES, isClosedSession, isDimmed, CONVERSATION_FIELD_TWINS, cloudAgentProviderOfConversation, childAskingAt, deriveLiveAt, type LiveFacts, type UserRest, modelOptionKey, formatDecisionAnswer, parseDecisionAnswer, decisionAnswerLabel, answerOpenToChange, hasThreadState, answeredThreadStateFields, isInboxRowField, settingsAfterSnippet, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, formatCapabilitySlug, DEFAULT_TEAM_FEATURES } from "@codecast/shared/contracts";
 import {
   rowLiveDeadlines,
   projectInbox,
@@ -834,6 +834,8 @@ export type InboxSession = ToolBlockerRow & {
   // The stash survives trigger wakes (shared isStashHidden); Dim quiets the row in place (isDimmed).
   inbox_stash_hidden?: boolean | null;
   inbox_dimmed_at?: number | null;
+  // Started with Ship it: under its birth hide it is in no list (shared isFireAndForgetHidden).
+  fire_and_forget?: boolean | null;
   // The RETIRED marker — the user tore this session down. Set by every kill
   // surface (`cast kill`, the web killSession command, applyHideTransition's
   // kill branch) and outranks every other state signal: a killed row is never
@@ -3981,7 +3983,7 @@ export const INBOX_PAYLOAD_FRESH_MS = 90_000;
 // clock (ct-47609). Fields the server enrichment ships already
 // currency-filtered (user_rest, settle_verdict) are mapped back onto stamps
 // the shared currency rules accept as current.
-function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow & QueueRow {
+function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow & QueueRow & Required<Pick<FireAndForgetRow, "fire_and_forget">> {
   const base = workingSetRowOf(s);
   return {
     ...base,
@@ -3990,6 +3992,8 @@ function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow
     // The Close marker (shared isClosedRow): an open ask holds a close in view.
     inbox_closed_at: s.inbox_closed_at ?? null,
     inbox_stash_hidden: s.inbox_stash_hidden ?? null,
+    // The Ship-it marker the birth hide reads (shared placeProjectableRow).
+    fire_and_forget: s.fire_and_forget ?? null,
     inbox_dimmed_at: s.inbox_dimmed_at ?? null,
     owner_session_id: s.owner_session_id ?? null,
     wait_up_count: s.wait_up_count ?? null,
