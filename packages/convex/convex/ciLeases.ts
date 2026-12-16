@@ -201,6 +201,32 @@ export const request = mutation({
   },
 });
 
+/**
+ * Whether Land may push onto the pool's branch only a commit the pool passed as a landing run (landingCi.ts), and
+ * with `on`, switch it (`cast ci gate on|off`). A switch, not a commit, so a dead pool never blocks the change that
+ * would turn it off. Every landing asks, in every repository: one with no pool, no team or no access to it reads off.
+ */
+export const gate = mutation({
+  args: { ...auth, repository: v.string(), on: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    let found: { team: Id<"teams">; repository: string };
+    try { found = await teamOf(ctx, args); } catch (err) {
+      if (args.on !== undefined) throw err;
+      return { repository: args.repository, on: false, name: null, at: null, by: null };
+    }
+    const pool = await poolOf(ctx, found.team, found.repository);
+    if (args.on !== undefined) {
+      if (!pool) throw new Error(`${found.repository} has no CI pool, so no landing can wait on one.`);
+      const userId = await requireUserOrToken(ctx, args.api_token);
+      const user = await ctx.db.get(userId);
+      await ctx.db.patch(pool._id, { landing_gate: { on: args.on, at: Date.now(), by: String(user?.name ?? user?.email ?? userId) }, updated_at: Date.now() });
+    }
+    const row = pool ? await ctx.db.get(pool._id) : null;
+    const g = row?.landing_gate;
+    return { repository: found.repository, on: g?.on === true, name: row?.name ?? null, at: g?.at ?? null, by: g?.by ?? null };
+  },
+});
+
 /** A pool host says the repository has a CI pool (its branch and lanes), so GitHub's webhooks queue for it. */
 export const registerPool = mutation({
   args: { ...auth, repository: v.string(), branch: v.string(), lanes: v.array(lane), host: v.string(), name: v.optional(v.string()) },
@@ -368,7 +394,11 @@ export const requeueHostLeases = internalMutation({
   },
 });
 
-/** What waits for a host on a lane, oldest first: queued shas, and running ones whose holder stopped heartbeating. */
+/**
+ * What waits for a host on a lane: queued shas, and running ones whose holder stopped heartbeating, landing runs
+ * first, each kind oldest first. A landing run holds the repository's lease while it waits (landingCi.ts), so every
+ * landing behind it waits too; each kind is read from its own index, so a long main queue cannot hide a landing.
+ */
 export const pending = query({
   args: { ...auth, repository: v.string(), lane, limit: v.optional(v.number()) },
   handler: async (ctx, args) => {
@@ -376,11 +406,15 @@ export const pending = query({
     const now = Date.now();
     const limit = Math.min(args.limit ?? 50, 200);
     const mine = (r: Doc<"ci_leases">) => r.workspace === teamKey(team);
-    const queued: Doc<"ci_leases">[] = await ctx.db.query("ci_leases").withIndex("by_repository_lane_status", (q: any) => q.eq("repository", repository).eq("lane", args.lane).eq("status", "queued")).take(limit * 2);
+    const queuedOf = (ev: Event): Promise<Doc<"ci_leases">[]> => ctx.db.query("ci_leases").withIndex("by_repository_lane_status_event", (q: any) => q.eq("repository", repository).eq("lane", args.lane).eq("status", "queued").eq("event", ev)).take(limit * 2);
     const running: Doc<"ci_leases">[] = await ctx.db.query("ci_leases").withIndex("by_repository_lane_status", (q: any) => q.eq("repository", repository).eq("lane", args.lane).eq("status", "running")).take(200);
-    // A queued main commit with a newer one queued above it is left for that one's run (queueHeads).
     const live = running.filter((r) => mine(r) && !leaseExpired(r, now));
-    const rows = [...queueHeads(queued.filter(mine), live), ...running.filter((r) => mine(r) && leaseExpired(r, now))].sort((a, b) => a.queued_at - b.queued_at).slice(0, limit);
+    const dead = running.filter((r) => mine(r) && leaseExpired(r, now));
+    const oldest = (rows: Doc<"ci_leases">[]) => rows.sort((a, b) => a.queued_at - b.queued_at);
+    const landings = oldest([...(await queuedOf("pull_request")).filter(mine), ...dead.filter((r) => r.event === "pull_request")]);
+    // A queued main commit with a newer one queued above it is left for that one's run (queueHeads).
+    const pushes = oldest([...queueHeads((await queuedOf("push")).filter(mine), live), ...dead.filter((r) => r.event !== "pull_request")]);
+    const rows = [...landings, ...pushes].slice(0, limit);
     return { repository, lane: args.lane, leases: rows.map((r) => view(r, now)), running: running.filter((r) => mine(r) && !leaseExpired(r, now)).map((r) => view(r, now)) };
   },
 });
