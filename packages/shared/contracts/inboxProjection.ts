@@ -898,11 +898,9 @@ export function isStashHidden(
   return !!row.inbox_stashed_at && !!row.inbox_stash_hidden;
 }
 
-/** A send that wakes a session without anyone looking at it: a trigger firing,
- *  a quiet handover, another session's message (`cast send`, a codecast
- *  notice in a session wrapper) that no person typed, or the "continue"
- *  account recovery sends after a switch. Every other send counts as someone
- *  acting and shows the session. */
+/** A send that wakes a session unwatched: a trigger firing, a quiet handover, another session's
+ *  message no person typed (`cast send`, a session-wrapper notice), or account recovery's
+ *  "continue" after a switch. Every other send counts as someone acting and shows the session. */
 export function isMachineWake(m: { origin?: string | null; quiet?: boolean | null; human?: boolean | null; content?: string | null; client_id?: string | null }): boolean {
   return m.origin === "scheduler" || !!m.quiet || (m.human !== true && isSessionMessage(m.content)) || isRecoveryContinueClientId(m.client_id);
 }
