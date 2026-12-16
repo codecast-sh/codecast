@@ -78,6 +78,7 @@ import { slackTables } from "./slackSchema";
 import { channelTables } from "./channelsSchema";
 import { callRoomTables } from "./callRoomSchema";
 import { passkeyTables } from "./passkeysSchema";
+import { vaultAccessTables } from "./vaultAccessSchema";
 import { accessLogTables } from "./accessLogSchema";
 import { teamReadKeyTables } from "./teamReadKeysSchema";
 import { dataDeletionTables } from "./dataDeletionsSchema";
@@ -162,6 +163,7 @@ export default defineSchema({
   ...accountPoolTables,
   ...managedDeviceTables,
   ...googleOAuthTables,
+  ...vaultAccessTables,
   ...mcpTables,
   ...mcpServerTables,
   ...oauthConnectorTables,
