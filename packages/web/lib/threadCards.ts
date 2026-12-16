@@ -159,7 +159,6 @@ export const THREAD_KIND_META: Record<ThreadCardKind, ThreadKindMeta> = {
     icon: CircleHelp,
     tone: "red",
     chip: "comment",
-    countsTowardBadge: true,
     emptyCopy: "Comments on sessions you own or have replied in land here.",
   },
 };

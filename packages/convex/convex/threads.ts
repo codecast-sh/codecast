@@ -507,7 +507,7 @@ async function entryFor(
   ctx: ReadCtx,
   userId: Id<"users">,
   row: ThreadRead,
-  kind: ThreadKind,
+  kind: ThreadKindResolver,
   cache: PageCache,
   payload: ListMinePayload | null,
 ): Promise<ThreadInboxEntry> {
