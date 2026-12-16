@@ -40,9 +40,10 @@ export function newForkSessionId(): string {
 }
 
 // Seed sessions[stub] from the parent and move the view onto it in one action
-// (injectSession), so the fork renders instantly from local state. Server
-// derived fields (title prefix, exact message_count) are approximate here and
-// the meta subscription corrects them within a tick.
+// (injectSession), so the fork renders instantly from local state. A fork
+// made in a focused split pane opens in that pane (inPlace). Server derived
+// fields (title prefix, exact message_count) are approximate here and the
+// meta subscription corrects them within a tick.
 export function seedForkSessionRow(conversation: ForkSource, convId: string, fields: Partial<InboxSession>) {
   useInboxStore.getState().injectSession({
     _id: convId,
@@ -56,7 +57,7 @@ export function seedForkSessionRow(conversation: ForkSource, convId: string, fie
     is_idle: true,
     has_pending: false,
     ...fields,
-  } as InboxSession);
+  } as InboxSession, { inPlace: true });
 }
 
 export function beginLocalFork(
