@@ -2624,8 +2624,7 @@ export async function insertTaskComment(
     const fromFlowStep = await postedByFlowStep(ctx, fields);
     for (const userId of participants) {
       const author: TaskCommentAuthorKind = taskCommentAuthorKind({ author_user_id: actorId }, actor, userId);
-      const level = agentCommentLevelOf(await ctx.db.get(userId));
-      if (taskCommentIsNews(fields, author, level, mentionedSet.has(String(userId)), fromFlowStep)) news.push(userId);
+      if (taskCommentIsNews(fields, author, agentCommentLevelOf(await ctx.db.get(userId)), mentionedSet.has(String(userId)), fromFlowStep)) news.push(userId);
     }
     // Ephemeral bookkeeping stays out of the Threads inbox (TG9) unless the
     // comment calls on someone.
