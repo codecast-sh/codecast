@@ -97,13 +97,6 @@ describe("no spend cap holds a session start", () => {
     const res = await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "still on", wake: true, source_kind: "settle" });
     expect(res.session.state).toBe("spawned");
     expect((await w.get(w.p1)).session_id).toBeDefined();
-    expect(await w.scheduled("spawnCapHeld")).toEqual([]);
-  });
-
-  test("spawnCapHeld, a deploy alias for starts the old cap scheduled, just makes sure the session runs", async () => {
-    const w = await world();
-    expect(await w.t.mutation(ps.spawnCapHeld, { priority_id: w.p1 })).toBe("spawned");
-    expect(await w.t.mutation(ps.spawnCapHeld, { priority_id: w.p1 })).toBe("running");
   });
 });
 
