@@ -22,7 +22,8 @@ export const isReexplainStyle = (s: unknown): s is ReexplainStyle => typeof s ==
 export interface ReexplainState {
   client_id: string;
   style: string;
-  status: "pending" | "done" | "failed";
+  /** `cleared`: the asker changed the card since, so the rewrite is gone (the request is answered all the same). */
+  status: "pending" | "done" | "failed" | "cleared";
   at: number;
   text?: string;
   error?: string;

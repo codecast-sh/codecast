@@ -129,7 +129,8 @@ describe("a rewrite landing", () => {
     expect(await shown(ctx, HOST)).toBe("Plain words.");
     // A writer that patches the card's words in place (a secret approval refreshing its secret set) without clearing.
     card().context_md = "Now it asks for a different secret.";
-    expect(await view(ctx, HOST)).toBeNull();
+    expect(await view(ctx, HOST)).toMatchObject({ client_id: "r1", status: "cleared" });
+    expect(await shown(ctx, HOST)).toBeNull();
     card().context_md = ORIGINAL;
     expect(await shown(ctx, HOST)).toBe("Plain words.");
   });
@@ -142,7 +143,7 @@ describe("a rewrite landing", () => {
     await land(ctx, { id: "session_decisions_d1", user_id: HOST, client_id: "r1", text: "Retry once.", from: found.words });
     expect(await shown(ctx, HOST)).toBe("Retry once.");
     tables.docs[0].content = "## Plan\nRefund instead.";
-    expect(await view(ctx, HOST)).toBeNull();
+    expect(await view(ctx, HOST)).toMatchObject({ client_id: "r1", status: "cleared" });
   });
 
   test("a model failure or a timeout marks the request failed; a later settle of an old request does nothing", async () => {
@@ -154,12 +155,25 @@ describe("a rewrite landing", () => {
     expect(await shown(ctx, HOST)).toBeNull();
   });
 
-  test("new words from the asker clear every reader's rewrite", async () => {
-    const { ctx, tables } = seed();
+  test("new words from the asker clear every reader's rewrite, finished or still being written, under its own request", async () => {
+    const { ctx, mine } = seed();
     await requestCore(ctx, HOST, { decision: "sd-9", style: "again", client_id: "r1" });
+    await land(ctx, { id: "session_decisions_d1", user_id: HOST, client_id: "r1", text: "Plain words.", from: ORIGINAL });
     await requestCore(ctx, MATE, { decision: "sd-9", style: "again", client_id: "m1" });
     await clearReexplains(ctx, "session_decisions_d1" as any);
-    expect(tables.decision_reexplains).toEqual([]);
+    expect(mine(HOST)).toMatchObject({ client_id: "r1", status: "cleared" });
+    expect(mine(HOST).text).toBeUndefined();
+    expect(mine(MATE)).toMatchObject({ client_id: "m1", status: "cleared" });
+    // The window that asked sees its request answered: no rewrite, no "rewriting", the buttons back.
+    for (const [user, req] of [[HOST, "r1"], [MATE, "m1"]] as const) {
+      const row = { reexplain: await view(ctx, user), reexplain_req: req };
+      expect([reexplainPending(row), reexplainText(row), reexplainFailure(row)]).toEqual([false, null, null]);
+    }
+    // The rewrite still being written lands nowhere, and a new tap starts afresh.
+    await land(ctx, { id: "session_decisions_d1", user_id: MATE, client_id: "m1", text: "Too late.", from: ORIGINAL });
+    expect(mine(MATE).status).toBe("cleared");
+    expect(await requestCore(ctx, MATE, { decision: "sd-9", style: "simpler", client_id: "m2" })).toEqual({ ok: true });
+    expect(mine(MATE)).toMatchObject({ client_id: "m2", status: "pending" });
   });
 });
 
@@ -170,6 +184,9 @@ describe("the reader's view of a request", () => {
     expect(reexplainPending({ reexplain_req: "r1", reexplain: mine({ client_id: "r0" }) })).toBe(true);
     expect(reexplainPending({ reexplain_req: "r1", reexplain: mine({}) })).toBe(false);
     expect(reexplainPending({ reexplain: mine({ status: "pending" }) })).toBe(true);
+    // Not echoed yet is pending; answered by a cleared entry is not.
+    expect(reexplainPending({ reexplain: null, reexplain_req: "r1" })).toBe(true);
+    expect(reexplainPending({ reexplain: mine({ status: "cleared" }), reexplain_req: "r1" })).toBe(false);
     expect(reexplainFailure({ reexplain_req: "r1", reexplain: mine({ status: "failed", error: "Took too long" }) })).toBe("Took too long");
     expect(reexplainFailure({ reexplain: mine({ status: "failed" }) })).toBeNull();
   });

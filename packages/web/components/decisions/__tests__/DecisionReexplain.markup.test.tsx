@@ -50,6 +50,15 @@ describe("Re-explain row", () => {
     expect(draw(off)).not.toContain("Rewritten for you");
   });
 
+  test("a rewrite the asker's edit cleared gives the buttons back to the window that asked", () => {
+    const row = card({ reexplain: { client_id: "r4", style: "again", status: "cleared", at: 1 }, reexplain_req: "r4" });
+    held = { dec1: row };
+    const html = draw(row);
+    expect(html).not.toContain("Rewriting the explanation for you");
+    expect(html).not.toContain("Rewritten for you");
+    expect(html).toContain(">Re-explain</button>");
+  });
+
   test("a card held only as an opened detail reads this window's marks from the detail", () => {
     held = {};
     const row = card();
