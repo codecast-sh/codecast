@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { feedToSessions, namedMisses, parseUntilStates, settleRows, untilReached, withTeammateRows, SETTLED_STATES } from "./sessionsUntil";
+import { feedToSessions, parseUntilStates, settleRows, untilReached, SETTLED_STATES } from "./sessionsUntil";
 
 // Agents waited on workers with `cast sessions <id> -w --json | tail`, which
 // never returns (10 minute tool timeouts), or with sleep loops. --until exits
@@ -95,29 +95,5 @@ describe("feedToSessions", () => {
   test("keeps the server's distinct short id so team listings print the ref that reaches the row", () => {
     const out = feedToSessions({ conversations: [{ id: "jx71mcb0qea36qgd", short_id: "jx71mcb0", title: "t" }, { id: "jx7solo0aaaaaaaa", title: "u" }] });
     expect(out.sessions.map((s: any) => s.short_id)).toEqual(["jx71mcb0", undefined]);
-  });
-});
-
-// `cast sessions jx7a0083e --json` printed nothing and "No session jx7a0083e
-// that you can see" for a teammate's session that cast read and cast send
-// reached (jx7d8av, Dec 16): the own inbox holds only the caller's sessions.
-describe("withTeammateRows", () => {
-  const mine = { id: "jx7mine0000", session_id: "u-mine" };
-  const theirs = { id: "jx7a0083eqnn", session_id: "u-theirs" };
-  test("a named teammate session the own inbox missed comes from the team feed", async () => {
-    const out = await withTeammateRows(["jx7a0083e"], { sessions: [], counts: {} }, async () => ({ sessions: [mine, theirs] }));
-    expect(out.sessions).toEqual([theirs]);
-  });
-  test("the team feed is not read when the own inbox answered every ref", async () => {
-    let read = false;
-    const own = { sessions: [mine] };
-    expect(await withTeammateRows(["jx7mine"], own, async () => { read = true; return { sessions: [] }; })).toBe(own);
-    expect(read).toBe(false);
-  });
-  test("a ref nobody holds stays missing, and a failed team read keeps the own answer", async () => {
-    const own = { sessions: [mine] };
-    const out = await withTeammateRows(["jx7mine", "jx7nope"], own, async () => ({ sessions: [theirs] }));
-    expect(namedMisses(["jx7mine", "jx7nope"], out.sessions)).toEqual(["jx7nope"]);
-    expect(await withTeammateRows(["jx7nope"], own, async () => { throw new Error("offline"); })).toBe(own);
   });
 });
