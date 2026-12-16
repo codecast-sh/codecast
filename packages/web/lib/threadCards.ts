@@ -446,7 +446,7 @@ export function unreadByChip(cards: ThreadCardModel[]): Record<ChipKey, number> 
  *  to archive. DM and session cards are projections of other state
  *  with their own lifecycles. */
 export function isDismissible(card: ThreadCardModel): boolean {
-  return card.kind === "chat" || card.kind === "comment" || card.kind === "code" || card.kind === "task" || card.kind === "page";
+  return card.kind === "chat" || card.kind === "comment" || card.kind === "code" || card.kind === "task" || card.kind === "page" || card.kind === "decision";
 }
 
 // ── The cursor ──────────────────────────────────────────────────────────────

@@ -583,8 +583,11 @@ export const myThreads = query({
     for (const read of reads.slice(0, MY_THREADS)) {
       const row: DecisionRow | null = read.decision_id ? await ctx.db.get(read.decision_id) : null;
       if (!row || !(await userMayRead(ctx, userId, row))) continue;
-      const comments = await decisionThreadRows(ctx, row._id);
-      const unread = read.last_activity_at > read.last_read_at ? unreadIn(comments, userId, read.last_read_at) : 0;
+      // The thread is read only when it has news or Threads may show it (a
+      // settled decision); an open one with nothing new needs neither.
+      const news = read.last_activity_at > read.last_read_at;
+      const comments = news || row.status !== "pending" ? await decisionThreadRows(ctx, row._id) : [];
+      const unread = news ? unreadIn(comments, userId, read.last_read_at) : 0;
       out.push(decisionInboxEntry(read, unread, row, comments));
     }
     return out;
