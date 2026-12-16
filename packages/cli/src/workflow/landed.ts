@@ -43,7 +43,9 @@ export async function landedCommit(cwd: string, branch: string, base: string, op
   // A tip main already holds is the change only when the run knows where the change started: else it may be a branch
   // with no commit of its own, sitting on an old main commit.
   if (fork === tip) return opts.since ? { sha: tip, files: known ?? (await ownFiles(opts.since)) } : null;
-  const files = known ?? (await ownFiles(opts.since ?? fork));
+  // The run's files are read when it starts; a fix pushed to the branch after (a review round) can touch more, and
+  // main's commit that carries those is no candidate unless they are searched too (ct-112368 read as never merged).
+  const files = known ? [...known, ...(await ownFiles(fork)).filter((f) => !known.includes(f))] : await ownFiles(opts.since ?? fork);
   if (!files.length) return null;
   const blob = (rev: string, f: string) => gitTry(cwd, ["rev-parse", "-q", "--verify", `${rev}:${f}`]).then((s) => s?.trim() ?? "");
   const want = await Promise.all(files.map((f) => blob(tip, f)));
