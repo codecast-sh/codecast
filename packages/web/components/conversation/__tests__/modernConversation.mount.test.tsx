@@ -357,6 +357,37 @@ describe("Modern folded runs of tool calls", () => {
   });
 });
 
+// ct-112275: a failed hand-off to another session hid inside the collapsed
+// "Ran N commands" receipt as a bare "1 failed" count; the person opened the
+// receipt four times before finding which command failed.
+describe("A failed cast send in a folded run of commands", () => {
+  const failedSend = bash('cast send jx79znx "Sidebar classification audit is yours now"', "Error: session jx79znx not found", true);
+  const sentOk = bash('cast send jx79znx "Sidebar classification audit is yours now"', "Sent to jx79znx");
+  const others = [bash("sed -n 1,20p a.ts", "x"), bash("git push", "ok")];
+  const outsideGroup = (host: HTMLElement) =>
+    Array.from(host.querySelectorAll('[data-cc-row="message"]')).filter((el) => !el.closest('[data-cc-row="group"]'));
+
+  for (const style of ["modern", "classic"] as const) {
+    test(`${style}: the failed "Message to" card is its own row outside the collapsed receipt`, () => {
+      const host = receipt([others[0], failedSend, others[1]], style);
+      const rows = outsideGroup(host);
+      expect(rows.length).toBe(1);
+      expect(text(rows[0])).toContain("Message to");
+      expect(rows[0].getAttribute("data-cc-row-tone")).toBe("error");
+    });
+  }
+
+  test("opened, the receipt holds the failed send's Message to card", () => {
+    const rows = receipt([others[0], failedSend, others[1]], "modern", true).querySelectorAll('[data-cc-row="message"]');
+    expect(rows.length).toBe(1);
+    expect(rows[0].getAttribute("data-cc-row-tone")).toBe("error");
+  });
+
+  test("a send that went through still folds into the receipt", () => {
+    expect(outsideGroup(receipt([others[0], sentOk, others[1]], "modern")).length).toBe(0);
+  });
+});
+
 describe("Modern rows for things that happened", () => {
   test("thinking is one quiet row that opens to the whole of it", () => {
     const row = draw(<ThinkingBlock content={"Weighing grid against cards.\nFour columns will not fit a phone."} />, "modern").querySelector('[data-cc-row="thinking"]')!;
