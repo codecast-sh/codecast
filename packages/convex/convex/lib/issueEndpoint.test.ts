@@ -6,7 +6,7 @@ import {
   scrubEndpoint,
   serializeEndpoint,
 } from "./issueEndpoint";
-import { OutboundUrlError } from "./outboundUrlGuard";
+import { OutboundUrlError, outboundUrlRefusal } from "./outboundUrlGuard";
 
 const PUBLIC = ["93.184.216.34"];
 const resolve = async (host: string) => (host === "tracker.example.com" ? PUBLIC : host === "evil.example.com" ? ["10.0.0.9"] : []);
@@ -175,6 +175,19 @@ describe("endpointRequest", () => {
     const r = recorder();
     await expect(endpointRequest({ defaultBase: "https://d.example.com", endpoint: { base_url: "https://evil.example.com" }, path: "/x", init: {}, fetch: r.fetch, resolve })).rejects.toBeInstanceOf(OutboundUrlError);
     expect(r.seen).toEqual([]);
+  });
+
+  test("a refusal at request time names no address the name resolved to, while the save-time check still does", async () => {
+    // DNS can change after a connection is saved. The message reaches last_error, which the whole team reads.
+    const r = recorder();
+    const refused = await endpointRequest({ defaultBase: "https://d.example.com", endpoint: { base_url: "https://evil.example.com" }, path: "/x", init: {}, fetch: r.fetch, resolve }).catch((e) => e);
+    expect(refused).toBeInstanceOf(OutboundUrlError);
+    expect(refused.message).not.toContain("10.0.0.9");
+    expect(refused.message).toContain("private address");
+    const odd = await endpointRequest({ defaultBase: "https://d.example.com", endpoint: { base_url: "https://evil.example.com" }, path: "/x", init: {}, fetch: r.fetch, resolve: async () => ["not-an-ip"] }).catch((e) => e);
+    expect(odd.message).not.toContain("not-an-ip");
+    // Saving is the admin's own action and keeps the detail.
+    expect(await outboundUrlRefusal("https://evil.example.com", { resolve })).toContain("10.0.0.9");
   });
 
   test("a redirect from a custom base url is an error", async () => {
