@@ -2,8 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { createSessionFromCli } from "./spawn";
 import { performSetThreadState, killConversation } from "./conversations";
-import { applyMergeBackReport, drainFleet } from "./subagentFleet";
+import { applyMergeBackReport, drainFleet, queueStatus, rejudgeForeignLimits } from "./subagentFleet";
 import { NEEDS_INPUT_IDLE_CHECK_DELAY_MS } from "./inboxFilters";
+import { hashToken } from "./apiTokens";
 
 const OWNER = "fleet-owner";
 const PARENT = {
@@ -159,6 +160,49 @@ describe("the fleet cap", () => {
     await performSetThreadState(w.ctx as any, await w.db.get(a.conversation_id), "done", "done");
     expect(w.commands("merge_back")).toHaveLength(0);
     expect((await w.db.get(a.conversation_id)).merge_back).toBeUndefined();
+  });
+
+  test("a worker spawned onto another machine counts against that machine's own limit, never the spawner's", async () => {
+    const w = world();
+    const device = (device_id: string, per_machine?: number) => w.db.insert("devices", {
+      user_id: OWNER, device_id, label: device_id, last_seen: Date.now(), ...(per_machine !== undefined ? { settings: { subagents_per_machine: per_machine } } : {}),
+    });
+    await device("mac", 6);
+    const laptop = await device("laptop", 0);
+    const toLaptop = (prompt: string) => w.spawn(prompt, { device: "laptop", subagent_caps: { per_session: 0, per_machine: 6 }, merge_back: undefined, isolated: undefined });
+    // The laptop runs 10 workers; the mac's limit of 6 belongs to the mac alone.
+    for (let i = 0; i < 10; i++) expect((await toLaptop(`busy ${i}`)).queued).toBeUndefined();
+    const eleventh = await toLaptop("one more");
+    expect(eleventh.queued).toBeUndefined();
+    expect((await w.db.get(eleventh.conversation_id)).subagent_caps).toEqual({ per_session: 0, per_machine: 0 });
+
+    // The laptop configures a limit of 2: the next spawn waits on it, and cast queue says so.
+    await w.db.patch(laptop, { settings: { subagents_per_machine: 2 } });
+    const waits = await toLaptop("waits");
+    expect(waits.queued).toBe(true);
+    await w.db.insert("api_tokens", { user_id: OWNER, token_hash: await hashToken("fleet-token"), name: "cli", created_at: 1, last_used_at: 1 });
+    const status = await (queueStatus as any)._handler(w.ctx, { api_token: "fleet-token" });
+    const row = status.find((r: any) => r.id === String(waits.conversation_id));
+    expect(row).toMatchObject({ machine_limit: 2, held: { full: "machine", limit: 2, running: 11 } });
+  });
+
+  test("a row queued under the spawner's limit on another machine is cleared and started by the re-judge", async () => {
+    const w = world();
+    await w.db.insert("devices", { user_id: OWNER, device_id: "laptop", label: "laptop", last_seen: Date.now() });
+    // As filed before the fix: on the laptop, under the mac's limit of 6, with 10 running there.
+    for (let i = 0; i < 10; i++) await w.db.insert("conversations", { user_id: OWNER, parent_conversation_id: `p${i}`, subagent_slot: "running", subagent_slot_at: Date.now(), subagent_slot_device: "laptop", subagent_caps: { per_session: 0, per_machine: 0 } });
+    const stuck = await w.db.insert("conversations", { user_id: OWNER, parent_conversation_id: PARENT._id, subagent_slot: "queued", subagent_slot_at: Date.now(), subagent_slot_device: "laptop", subagent_caps: { per_session: 0, per_machine: 6 } });
+    await drainFleet(w.ctx, OWNER as any);
+    expect((await w.db.get(stuck)).subagent_slot).toBe("queued");
+
+    const dry = await (rejudgeForeignLimits as any)._handler(w.ctx, {});
+    expect(dry).toMatchObject({ dryRun: true, cleared: 1, started: 0 });
+    expect((await w.db.get(stuck)).subagent_slot).toBe("queued");
+    const real = await (rejudgeForeignLimits as any)._handler(w.ctx, { dryRun: false });
+    expect(real).toMatchObject({ cleared: 1, started: 1 });
+    expect((await w.db.get(stuck)).subagent_slot).toBe("running");
+    // Idempotent: nothing left to clear.
+    expect(await (rejudgeForeignLimits as any)._handler(w.ctx, { dryRun: false })).toMatchObject({ cleared: 0 });
   });
 
   test("a plain spawn is not counted", async () => {
