@@ -20,6 +20,7 @@ import { isOlderBackendRefusal } from "./castApi.js";
 import type { LoopFreezeState } from "./loopFreezeState.js";
 import { describeHangMarker, latestHang, noRestartReason, type HangMarker } from "./daemonMarkers.js";
 import { READY_LIST_LIMIT, buildTaskClaimBody, buildTaskStartBody, foldStaleTasks, groupTasksByAssignee, readyCountLine, startedLines, taskHintBody, unclaimedLine, underTarget } from "./taskClaim.js";
+import { formatCallNotes } from "@codecast/shared/contracts/callNotes";
 import { ASSIGNEE_MEANS } from "@codecast/shared/contracts/orgAssignee";
 import { usedOf } from "@codecast/shared/contracts/orgCapacity";
 import { chatSendOrigin, commentSession, sessionIdFromEnv, workOriginStamp } from "./sessionIdentity.js";
@@ -11065,6 +11066,11 @@ program
     if ((call.action_items || []).length > 0) {
       console.log(`\n${c.bold}Action items${c.reset}`);
       call.action_items.forEach((a: string, i: number) => console.log(`  ${i + 1}. ${a}`));
+    }
+    if (call.notes) {
+      console.log(`\n${c.bold}Full notes${c.reset}\n${formatCallNotes(call.notes, handle)}`);
+    } else if (call.notes_status === "pending") {
+      console.log(`\n${c.dim}(full notes pending)${c.reset}`);
     }
     if ((call.tasks || []).length > 0) {
       console.log(`\n${c.bold}Tasks${c.reset}`);

@@ -127,7 +127,7 @@ const GROUPS: { label: string; sections: NavDef[] }[] = [
       { id: "account-pool", label: "Account pool", icon: Layers, desc: "Claude accounts your team shares, and who spends them", keywords: "shared pool team claude accounts usage tokens who spent" },
       { id: "sync", label: "Sync & Privacy", icon: RefreshCw, desc: "Which projects sync, and who can see them", keywords: "projects sharing visibility private workspace directories" },
       { id: "integrations", label: "Integrations", icon: Plug, desc: "The Chrome extension, Slack, GitHub, Linear, Google, Notion, and the product sources Ops reads", keywords: "whisk mail email calendar assistant chrome browser extension web store pair slack github linear google gmail notion connect oauth install repositories issues sync apps sentry posthog sdk ingest key product sources ops" },
-      { id: "phone", label: "Phone", icon: Smartphone, desc: "Text your agents at codecast's number, and get texts when one needs you", keywords: "phone text sms imessage number pair pairing linq stop decisions blocked deploy texts mobile" },
+      { id: "phone", label: "Phone", icon: Smartphone, desc: "Text your agents at codecast's number, and answer theirs from your phone", keywords: "phone text sms imessage number pair pairing linq stop decisions blocked deploy texts mobile teammates agents reply" },
     ],
   },
   {
