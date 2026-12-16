@@ -69,6 +69,16 @@
   flex-direction: column;
 }
 
+/* The loading rows stand where the first cards will: at the top of the
+   list column, not at the foot of the page like a chat room's. */
+.th-skeleton {
+  justify-content: flex-start;
+  width: 100%;
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 12px 18px;
+}
+
 /* Each thread is its own card in one column, the page's only scroller:
    nothing inside a card scrolls. */
 .th-list {
