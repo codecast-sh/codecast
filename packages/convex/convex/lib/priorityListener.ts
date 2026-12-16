@@ -6,7 +6,7 @@
 // they said are one (merge). priorityListener.ts runs it and writes what it
 // says. Pure: no reads, no writes.
 
-import { effectivePriorityOrder, type PriorityOrderRow } from "@codecast/shared/contracts/priorities";
+import { effectivePriorityOrder, type PriorityCallQuote, type PriorityOrderRow } from "@codecast/shared/contracts/priorities";
 import { STRONG_MODEL } from "./anthropic";
 
 /** Sonnet, as the pass. */
@@ -83,6 +83,29 @@ export function listenerPriorities<T extends PriorityOrderRow & { short_id: stri
 export function lineOf(l: ListenerLine, person: string): string {
   const flat = (s: string) => s.replace(/\s*[\r\n]+\s*/g, " ");
   return `${l.id} ${flat(l.speaker).replace(/[()]/g, "")}${l.mine ? ` (${person}, the person)` : ""}: ${flat(l.text)}`;
+}
+
+/** The most seqs apart two lines by one speaker can sit and still read as one quote (a short reply between them is dropped). */
+const QUOTE_GAP = 3;
+
+/**
+ * The quotes in a listener note's text (passagesOf over lineOf): its lines
+ * read back, and consecutive ones by one speaker joined into one quote.
+ * Lines that are not lineOf's (the note's header) are skipped.
+ */
+export function quotesOf(text: string): PriorityCallQuote[] {
+  const out: PriorityCallQuote[] = [];
+  for (const line of text.split("\n")) {
+    const m = /^\S+:(\d+) (.+?)( \([^()]*, the person\))?: (.*)$/.exec(line.trim());
+    if (!m) continue;
+    const seq = Number(m[1]), speaker = m[2], mine = !!m[3], said = m[4].trim();
+    const last = out[out.length - 1];
+    if (last && last.speaker === speaker && seq - last.to_seq <= QUOTE_GAP) {
+      last.to_seq = seq;
+      last.text = `${last.text} ${said}`;
+    } else out.push({ from_seq: seq, to_seq: seq, speaker, mine, text: said });
+  }
+  return out;
 }
 
 /** The user message: the priorities, then the transcript, every line as lineOf writes it. */

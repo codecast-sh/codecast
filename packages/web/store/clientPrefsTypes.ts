@@ -139,6 +139,9 @@ export type ClientDismissed = {
   [k: `setup_nudge_${string}`]: number | undefined;
   // The sidebar's setup meter closed: hidden for a week.
   setup_meter?: number;
+  // The /priorities call banner closed (CallLiveLine): the end time of the call
+  // it named, so that call stays gone and the next call shows.
+  priority_call_line?: number;
   // A failed `cast send` the person resent (lib/failedSend), by the call's
   // id: every copy of that card, on every device, reads "Resent" from here.
   [k: `resent_send_${string}`]: number | undefined;
