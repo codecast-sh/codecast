@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { repoPageMeta, repoSitemapXml } from "./repoPages";
+import { advanceListing, emptyListing, repoPageMeta, repoSitemapXml } from "./repoPages";
 import { buildHead, withHead } from "../lib/seoHead";
 import { DEFAULT_DESCRIPTION, DEFAULT_TITLE, SITE_URL } from "../lib/seoRoutes";
 import { ROUTES } from "../src/routes.manifest";
@@ -62,18 +62,54 @@ describe("temporary repo sitemap", () => {
       { path: "packages", type: "tree" },
       { path: "packages/a&b.ts", type: "blob" },
       { path: "vendor/sub", type: "commit" },
-    ]);
+    ], ["4314bb9ee6924f5ae8c15e9b0ed2be2720ff75ec"]);
     expect(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">')).toBe(true);
     const locs = [...xml.matchAll(/<loc>([^<]*)<\/loc>/g)].map((m) => m[1]);
     expect(locs).toEqual([
       "https://codecast.sh/r/codecast-sh/codecast",
       "https://codecast.sh/r/codecast-sh/codecast/tree/main?path=packages",
       "https://codecast.sh/r/codecast-sh/codecast/blob/main?path=packages%2Fa%26b.ts",
+      "https://codecast.sh/r/codecast-sh/codecast/commit/4314bb9ee6924f5ae8c15e9b0ed2be2720ff75ec",
     ]);
   });
 
   test("stops at the sitemap protocol's 50,000 URLs", () => {
     const tree = Array.from({ length: 60_000 }, (_, i) => ({ path: `f${i}`, type: "blob" }));
     expect(repoSitemapXml("o/r", "main", tree).match(/<url>/g)?.length).toBe(50_000);
+    expect(repoSitemapXml("o/r", "main", tree.slice(0, 40_000), tree.map((t) => t.path)).match(/<url>/g)?.length).toBe(50_000);
+  });
+
+  /** A GitHub stand-in: the tree, then `pages` commit pages, refusing every call after `budget` (its hourly limit). */
+  function github(pages: number, budget: number) {
+    let calls = 0;
+    const getJson = async (url: string) => {
+      if (++calls > budget) throw new Error("GitHub 403");
+      if (url.includes("/git/trees/")) return { tree: [{ path: "a.ts", type: "blob" }] };
+      const page = Number(new URL(url).searchParams.get("page"));
+      const size = page < pages ? 100 : page === pages ? 7 : 0;
+      return Array.from({ length: size }, (_, i) => ({ sha: `p${page}c${i}` }));
+    };
+    return { getJson, reset: () => { calls = 0; } };
+  }
+
+  test("gathers the commit list across GitHub's hourly limit, then stops asking", async () => {
+    const gh = github(107, 60);
+    const hour = 60 * 60 * 1000;
+    let listing = await advanceListing(emptyListing(), gh.getJson, 0);
+    // The tree and 59 commit pages fit in the first hour's 60 calls.
+    expect(listing.tree?.length).toBe(1);
+    expect(listing.commits.length).toBe(5900);
+    expect(listing.nextPage).toBe(60);
+    // Within the hour nothing is asked again.
+    expect(await advanceListing(listing, gh.getJson, hour - 1)).toBe(listing);
+    gh.reset();
+    listing = await advanceListing(listing, gh.getJson, hour);
+    expect(listing.commits.length).toBe(10_607);
+    expect(listing.nextPage).toBeNull();
+    gh.reset();
+    // Done: a later read asks for nothing more until the tree is a day old.
+    const later = await advanceListing(listing, async () => { throw new Error("asked"); }, 2 * hour);
+    expect(later.commits.length).toBe(10_607);
+    expect(later.failedAt).toBe(listing.failedAt);
   });
 });
