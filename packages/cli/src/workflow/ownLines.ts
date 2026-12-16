@@ -280,7 +280,8 @@ export type SharedFile = { path: string; also: string[]; why: string };
  * wrote it since the file's last commit, or (another change landed on the file since) its earlier edits replay onto it
  * and are still uncommitted; only `eligible` files are tried the second way. `cut`: for each kept file another session
  * also wrote, its blob holding only the session's lines (`cuts`), its being already committed (`unchanged`), or why
- * it goes in whole (`shared`).
+ * it goes in whole (`shared`). `tangled`: why an eligible file the session does not own by the second way still
+ * holds its uncommitted lines, which another writer's cannot be told apart from (undefined for any other file).
  */
 export async function ownLinesOf(input: { root: string; frozen: Frozen; sessions: SessionEdits[]; mine: SessionEdits; idOf: (s: SessionEdits) => string; eligible: (p: string) => boolean }) {
   const { root, frozen, sessions, mine, idOf } = input;
@@ -311,10 +312,17 @@ export async function ownLinesOf(input: { root: string; frozen: Frozen; sessions
     }
     return ownCuts.get(p)!;
   };
+  // A file whose last commit came after the session's edits, where those edits replay and are still uncommitted but
+  // another writer's lines cannot be told apart from them: neither the session's to take whole nor to drop unsaid.
+  const tangled = new Map<string, string>();
   const regained = new Set(changed.filter((p) => {
     if (inDiff(mine, p) || !mayHold(mine, p) || !input.eligible(p)) return false;
     const own = cutOf(p);
-    return own.ok && own.content !== texts(p).base;
+    if (own.ok) return own.content !== texts(p).base;
+    const { base, now } = texts(p);
+    const alone = typeof base === "string" && typeof now === "string" ? replayWriter(base, now, commits.get(p) ?? [], writer(mine, p)) : null;
+    if (alone?.ok && alone.content !== base) tangled.set(p, own.why);
+    return false;
   }));
   const cut = (kept: readonly string[]) => {
     const cuts = new Map<string, string>();
@@ -336,5 +344,5 @@ export async function ownLinesOf(input: { root: string; frozen: Frozen; sessions
     }
     return { cuts, unchanged, shared };
   };
-  return { owns: (p: string) => inDiff(mine, p) || regained.has(p), cut };
+  return { owns: (p: string) => inDiff(mine, p) || regained.has(p), cut, tangled: (p: string) => tangled.get(p) };
 }

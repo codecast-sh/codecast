@@ -14,7 +14,10 @@
 // on part of its change, which is worse than carrying a neighbour's edit the
 // change names. A file whose last commit came after the session's edits (another
 // change landed on it) is still the session's when those edits replay onto it
-// and are still uncommitted.
+// and are still uncommitted; when another writer's lines there cannot be told
+// apart from them, it is held out with why, never dropped unsaid. A refreeze
+// keeps every file the change last held that still differs, and leaves out a
+// file another live run of the same session froze.
 //
 // A checkout's change (`cast flow run --checkout`) is the whole shared tree's
 // uncommitted pass, cut the way `cast ship checkout` plans one: a commit per
@@ -32,7 +35,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync } from "../proc.js";
 import { git, gitTry } from "../wipSnapshot.js";
-import { BRIEF_TREE, branchChangePaths, heldDir, type FrozenChange } from "./flowChangeFile.js";
+import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, heldDir, type FrozenChange } from "./flowChangeFile.js";
 import { readRebaseChain } from "./rebaseRecord.js";
 import { originSupersedes, originTip } from "./originBranch.js";
 import { ownLinesOf } from "./ownLines.js";
@@ -134,8 +137,11 @@ async function cutChange(root: string, frozen: Frozen, upstream: string, specs: 
   return { base, tip, ...(behind ? { behind } : {}), ...(unpushed.length ? { unpushed } : {}) };
 }
 
+/** How a held file another live run of the same session froze is said (previewSessionChange). */
+const CLAIMED_BY = "another live run";
+
 /** What a session's change would hold, read from the frozen tree: its files, the ones another session also wrote, and the ones held out. */
-export async function previewSessionChange(root: string, session: string, only?: ReadonlyArray<string> | null, opts: { fetch?: boolean; wroteSince?: number } = {}) {
+export async function previewSessionChange(root: string, session: string, only?: ReadonlyArray<string> | null, opts: { fetch?: boolean; wroteSince?: number; keep?: ReadonlyArray<string>; claimed?: ReadonlyMap<string, string> } = {}) {
   // Without an upstream, HEAD stands in: stale copies are still read from its history.
   const upstream = await upstreamRef(root).catch(() => "HEAD");
   if (opts.fetch !== false) await fetchUpstream(root, upstream);
@@ -144,10 +150,17 @@ export async function previewSessionChange(root: string, session: string, only?:
   // class that matches nothing, and the file fell out of the change unseen (ct-102457).
   const entries = (only ?? []).map((e) => ({ e, glob: new Bun.Glob(e) }));
   const names = (entry: (typeof entries)[number], p: string) => entry.e === p || entry.glob.match(p);
+  // A refreeze keeps every file the change last held that still differs: those are the run's, whatever the transcripts
+  // still show of their writing. Read afresh, edits older than the file's last commit, or past what attribution reads
+  // back, stopped counting, and a run of 14 files refroze to 2 (ct-112387).
+  const keep = new Set(opts.keep ?? []);
+  // A file another live run of this session froze (mapped to that run) is that run's: unnamed, it stays out of this change.
+  const claimed = opts.claimed ?? new Map<string, string>();
   // A file the session wrote after `wroteSince` (a fix round's brief) is that fix's, named or not: a review fix that
   // adds a file outside the list the run started with went missing from the change and failed Local CI (ct-106686).
   const fixedBy = (s: SessionEdits, p: string) => opts.wroteSince !== undefined && (s.edits.get(p) ?? 0) > opts.wroteSince;
-  const named = (s: SessionEdits, p: string) => !entries.length || entries.some((entry) => names(entry, p)) || fixedBy(s, p);
+  const named = (s: SessionEdits, p: string) =>
+    keep.has(p) || entries.some((entry) => names(entry, p)) || (!claimed.has(p) && (!entries.length || fixedBy(s, p)));
   // Only this change's files are checked for stale copies: the whole checkout's took 5+ minutes on a busy tree.
   const { frozen, attribution, credentials, stale } = await freezeAndAttribute(root, upstream, undefined, {
     staleScope: (a) => {
@@ -160,11 +173,19 @@ export async function previewSessionChange(root: string, session: string, only?:
   if (!mine) throw new NoSessionChange(root, session);
   // Which changed files are the session's, and its own lines in those another session also changed (ownLines.ts).
   const lines = await ownLinesOf({ root, frozen, sessions: attribution.sessions, mine, idOf, eligible: (p) => named(mine, p) && !heldWhy(p) });
-  const ownPaths = frozen.changes.map((c) => c.path).filter(lines.owns);
+  const changed = frozen.changes.map((c) => c.path);
+  const ownPaths = changed.filter((p) => lines.owns(p) || keep.has(p));
   const wrote = ownPaths.filter((p) => named(mine, p));
   // An entry that names none of the session's changed files is said, never dropped in silence.
   const unmatched = entries.filter((entry) => !ownPaths.some((p) => names(entry, p))).map(({ e }) => e);
-  const held = wrote.filter((p) => heldWhy(p)).map((p) => ({ path: p, why: heldWhy(p)! }));
+  // A file holding the session's uncommitted lines beside another writer's it cannot cut apart, after a later commit
+  // on it, is held with why: dropped unsaid, the change ran without the session's fix in it (ct-112387).
+  const tangled = changed.filter((p) => !ownPaths.includes(p) && named(mine, p) && lines.tangled(p))
+    .map((p) => ({ path: p, why: `its last commit came after this session's edits, which are still uncommitted, and they cannot be cut apart from another session's lines (${lines.tangled(p)}), so it stays out until those lines are committed` }));
+  // A fix the session wrote after the brief to a file another run holds is said, so the brief names where it went.
+  const elsewhere = ownPaths.filter((p) => claimed.has(p) && !named(mine, p) && fixedBy(mine, p))
+    .map((p) => ({ path: p, why: `${CLAIMED_BY} ${claimed.get(p)} of this session froze it, so it ships there; name it with --only to move it into this change` }));
+  const held = [...wrote.filter((p) => heldWhy(p)).map((p) => ({ path: p, why: heldWhy(p)! })), ...tangled, ...elsewhere];
   const kept = wrote.filter((p) => !heldWhy(p)).sort();
   // A file another session also changed goes in with only this session's lines when they can be told apart; one the
   // session left as committed drops out. The rest go in whole, named as shared with why.
@@ -182,14 +203,14 @@ export async function previewSessionChange(root: string, session: string, only?:
  * caller's preview just fetched, so this does not fetch again. Throws when the
  * session wrote nothing that is changed.
  */
-export async function freezeSessionChange(root: string, session: string, opts: { branch: string; worktree: string; title?: string | null; only?: ReadonlyArray<string> | null; fetched?: boolean; wroteSince?: number }): Promise<FrozenChange> {
-  const { frozen, upstream, session: id, conversation, paths, shared, held, landed } = await previewSessionChange(root, session, opts.only, { fetch: !opts.fetched, wroteSince: opts.wroteSince });
+export async function freezeSessionChange(root: string, session: string, opts: { branch: string; worktree: string; title?: string | null; only?: ReadonlyArray<string> | null; fetched?: boolean; wroteSince?: number; keep?: ReadonlyArray<string>; claimed?: ReadonlyMap<string, string> }): Promise<FrozenChange> {
+  const { frozen, upstream, session: id, conversation, paths, shared, held, landed } = await previewSessionChange(root, session, opts.only, { fetch: !opts.fetched, wroteSince: opts.wroteSince, keep: opts.keep, claimed: opts.claimed });
   if (!paths.length) throw new Error(`Session ${id} wrote nothing here that can go in a change${held.length ? ` (held: ${held.map((h) => `${h.path}, ${h.why}`).join("; ")})` : ""}`);
   const cut = await cutChange(root, frozen, upstream, [{ message: defaultMessage(opts.title ?? null, paths), paths }], opts.branch);
   return {
     source: "session", session: id, ...(conversation ? { conversation } : {}), ...cut, ...(landed ? { landed } : {}), branch: opts.branch, worktree: opts.worktree, paths, shared, held,
-    // A file a fix round added joins the list, so a later round's refreeze keeps it too.
-    ...(opts.only?.length ? { only: [...opts.only, ...[...paths, ...held.map((h) => h.path)].filter((p) => !opts.only!.includes(p) && !opts.only!.some((e) => new Bun.Glob(e).match(p)))] } : {}),
+    // A file a fix round added joins the list, so a later round's refreeze keeps it too; one another run holds does not.
+    ...(opts.only?.length ? { only: [...opts.only, ...[...paths, ...held.filter((h) => !h.why.startsWith(CLAIMED_BY)).map((h) => h.path)].filter((p) => !opts.only!.includes(p) && !opts.only!.some((e) => new Bun.Glob(e).match(p)))] } : {}),
     ...(opts.title ? { title: opts.title } : {}),
   };
 }
@@ -460,12 +481,16 @@ async function refreezeCheckoutChange(root: string, before: FrozenChange, roster
 }
 
 /**
- * A session's change frozen again, with any file the session wrote after `since` (the fix's brief) even when the
- * change's list does not name it; one whose files upstream now holds as the checkout does comes back as it was, landed.
+ * A session's change frozen again: every file it last held that still differs, and any file the session wrote after
+ * `since` (the fix's brief) even when the change's list does not name it, unless another live run of the session
+ * froze it (claimedByOtherRuns); one whose files upstream now holds as the checkout does comes back as it was, landed.
  */
-async function refreezeOwnChange(root: string, before: FrozenChange, since?: number): Promise<FrozenChange> {
+async function refreezeOwnChange(root: string, runDir: string, before: FrozenChange, since?: number): Promise<FrozenChange> {
   try {
-    return await freezeSessionChange(root, before.conversation ?? before.session!, { branch: before.branch, worktree: before.worktree, title: before.title ?? null, only: before.only ?? null, wroteSince: since });
+    return await freezeSessionChange(root, before.conversation ?? before.session!, {
+      branch: before.branch, worktree: before.worktree, title: before.title ?? null, only: before.only ?? null, wroteSince: since,
+      keep: before.paths, claimed: await claimedByOtherRuns(root, runDir, before),
+    });
   } catch (err) {
     const landed = err instanceof NoSessionChange ? await pathsLandedOn(root, before.paths, before.tip) : null;
     if (!landed) throw err;
@@ -728,7 +753,7 @@ export async function refreezeSessionChange(root: string, runDir: string, worktr
       await refuseCommittedCredentials(root, before.tip, head);
       // The run's worktree held the change as last frozen: one reset or rebased there holds something else.
       if (!(await isAncestor(root, before.tip, head))) throw new WorktreeMovedError(head, before.tip, before.branch);
-      change = before.source === "checkout" ? await refreezeCheckoutChange(root, before, opts.roster, opts.since) : await refreezeOwnChange(root, before, opts.since);
+      change = before.source === "checkout" ? await refreezeCheckoutChange(root, before, opts.roster, opts.since) : await refreezeOwnChange(root, runDir, before, opts.since);
       // The freeze has moved the branch: put it back where the worktree had it when the carry cannot go on top.
       change = await carryOntoFreeze(root, before, change, top).catch(async (err) => {
         await git(root, ["update-ref", `refs/heads/${before.branch}`, head]);
