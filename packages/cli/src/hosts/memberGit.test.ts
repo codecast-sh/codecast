@@ -45,6 +45,7 @@ function deps(home: string, over: Partial<MemberGitDeps> = {}): MemberGitDeps {
       return r.stdout;
     },
     appOrigin: async (remote) => (remote === COVERED ? "https://github.com/Union-AI/union-mobile.git" : undefined),
+    identity: async () => ({ name: "Samvit Ramadurgam", email: "samvit@example.com" }),
     log: () => {},
     ...over,
   };
@@ -70,6 +71,9 @@ describe("applyMemberGit", () => {
     expect(git(home, pinned, "config", "--get", "remote.origin.url")).toBe(COVERED);
     expect(git(home, home, "config", "--global", "--get-all", "credential.https://github.com.helper")).toMatch(/cast git-credential$/);
     expect(git(home, home, "config", "--global", "--get", "credential.https://github.com.useHttpPath")).toBe("true");
+    // The account's own name, as the join writes it, never the placeholder.
+    expect(git(home, home, "config", "--global", "--get", "user.name")).toBe("Samvit Ramadurgam");
+    expect(git(home, home, "config", "--global", "--get", "user.email")).toBe("samvit@example.com");
     // The person's own key stays, and ssh still offers it beside the device key.
     expect(fs.existsSync(path.join(home, ".ssh", "id_ed25519"))).toBe(true);
     expect(fs.readFileSync(path.join(home, ".ssh", "config"), "utf-8")).toContain("IdentityFile ~/.ssh/id_ed25519");
@@ -85,6 +89,13 @@ describe("applyMemberGit", () => {
     expect(await applyMemberGit(deps(home))).toEqual({ applied: true, switched: [] });
     expect(lines()).toEqual(before);
   }, 120_000);
+
+  test("without the account's name and email it writes nothing, so no commit goes out under the placeholder", async () => {
+    const home = tempHome();
+    const never = async () => { throw new Error("must not run"); };
+    await expect(applyMemberGit(deps(home, { identity: async () => ({ email: "samvit@example.com" }), runScript: never }))).rejects.toThrow(/name and email/);
+    expect(fs.existsSync(path.join(home, ".gitconfig"))).toBe(false);
+  });
 
   test("does nothing off a team machine or as the box's admin", async () => {
     const home = tempHome();

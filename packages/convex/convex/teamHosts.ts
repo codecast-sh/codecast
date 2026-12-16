@@ -249,6 +249,21 @@ export const unregister = mutation({
   handler: async (ctx, args) => performUnregisterTeamHost(ctx, await requireUserOrToken(ctx, args.api_token), args.host_id),
 });
 
+/**
+ * The git identity a member's own daemon writes on a team machine
+ * (cli hosts/memberGit.ts): the same name and email claimMember gives the
+ * join, so a member who became ready by their daemon's beat commits under
+ * their own name too, never the placeholder.
+ */
+export const memberGitIdentity = query({
+  args: { api_token: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const user = await ctx.db.get(await requireUserOrToken(ctx, args.api_token));
+    const email = user?.email ?? undefined;
+    return { name: user?.name || user?.github_username || email?.split("@")[0] || undefined, email };
+  },
+});
+
 // ---------------------------------------------------------------------------
 // The admin daemon's side of a join or removal
 // ---------------------------------------------------------------------------

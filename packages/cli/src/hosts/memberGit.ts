@@ -42,6 +42,8 @@ export interface MemberGitDeps {
   home: string;
   /** Runs memberGitScript's text as this user and returns its stdout; throws on failure. */
   runScript: (script: string) => Promise<string>;
+  /** The account's git name and email, as the join writes them (convex teamHosts.memberGitIdentity). */
+  identity: () => Promise<{ name?: string; email?: string }>;
   /** The https origin when the App answers for this remote here, else undefined (cloud/gitCredential.ts appCloneOrigin). */
   appOrigin: (remote: string) => Promise<string | undefined>;
   log: (m: string) => void;
@@ -95,10 +97,13 @@ export async function applyMemberGit(deps: MemberGitDeps): Promise<MemberGitResu
   if (!deps.marker?.key) return { applied: false, reason: "not a team machine" };
   // The admin is the box's provisioning user; its git is the box's own.
   if (deps.marker.admin === deps.user) return { applied: false, reason: "the admin user" };
+  // The person's own name and email, as the join writes them. Without them the
+  // script would leave a user with no identity on the placeholder, and commits
+  // pushed under it cannot be re-attributed, so this waits for the next try.
+  const identity = await deps.identity();
+  if (!identity.name || !identity.email) throw new Error("the account has no name and email to commit under");
   const { memberGitScript } = await import("../browser/sharedHost.js");
-  // No identity: a person's own user.name/email stays, and a user with none gets
-  // the placeholder; the join writes the real one from their account.
-  const out = await deps.runScript(memberGitScript(deps.user, {}));
+  const out = await deps.runScript(memberGitScript(deps.user, identity));
   if (!out.includes('"v":1')) throw new Error(`memberGitScript did not finish: ${out.slice(-300)}`);
   const switched = await switchCoveredOrigins(findCheckouts(deps.home), deps.appOrigin, deps.log);
   return { applied: true, switched };
@@ -126,6 +131,11 @@ export function ensureMemberGit(log: (m: string) => void, now = Date.now()): voi
     user: os.userInfo().username,
     home: os.homedir(),
     runScript: async (script) => (await execFileAsync("bash", ["-c", script], { encoding: "utf-8", timeout: 120_000, maxBuffer: 4 * 1024 * 1024 })).stdout,
+    identity: async () => {
+      const { convexClient } = await import("../remote/convexClient.js");
+      const { client, token, api } = await convexClient();
+      return (await client.query(api.teamHosts.memberGitIdentity, { api_token: token })) ?? {};
+    },
     appOrigin: async (remote) => (await import("../cloud/gitCredential.js")).appCloneOrigin(remote),
     log,
   })
