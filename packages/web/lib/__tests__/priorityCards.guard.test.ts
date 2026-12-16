@@ -69,8 +69,6 @@ const CLASSIFIED: Record<string, Kind> = {
   "components/line/widgets/OriginTrail.tsx:OriginTrail": { ignores: "a line card's path from its problem; a priority card has none" },
   "components/org/orgDecisions.ts:orgDecisions": { ignores: "pure over the items it is handed; useOrgAsks leaves cards out (a chokepoint below)" },
   "components/simple/lane.ts:isOpenApproval": { ignores: "a session's own approval, never a decide row" },
-  "components/threads/kinds/QuestionKind.tsx:QuestionExpanded": { ignores: "draws question threads, which questionCards never makes for a card (a chokepoint below)" },
-  "components/threads/kinds/QuestionKind.tsx:QuestionLabel": { ignores: "draws question threads, which questionCards never makes for a card" },
   "hooks/inboxWarm.ts:warmDecisionsSig": { ignores: "prefetch order only; warming a session draws nothing" },
   "hooks/inboxWarm.ts:warmOrder": { ignores: "prefetch order only; warming a session draws nothing" },
   "hooks/useDecisionAnswer.ts:useDecisionAnswer": { ignores: "answers the item a session's card shows, which is never a priority card" },
@@ -79,20 +77,17 @@ const CLASSIFIED: Record<string, Kind> = {
   "hooks/useDecisionStep.ts:useQueueOrder": { ignores: "the queue's order only" },
   "hooks/useJumpToDecisionAsk.ts:locateDecisionAsk": { ignores: "the jump itself; every caller that could jump for a card is classified" },
   "hooks/useRunningPermission.ts:useRunningPermission": { ignores: "a session's running permission, never a decide row" },
-  "hooks/useThreadsSync.ts:useCommentThreadMap": { ignores: "comment threads on a conversation, not decisions" },
   "lib/decisionQueue.ts:decisionQueueItems": { ignores: "builds the person's queue, where a card belongs" },
   "lib/decisionQueue.ts:numberedQueue": { ignores: "the queue under the chip filter, numbered; decisionGroupKey files a card on its own" },
   "lib/decisionQueue.ts:askingOutsideQueue": { ignores: "the asking sessions with no ask in the queue; it reads sessions, never a card" },
   "lib/decisionQueue.ts:hostedDeclinedSince": { ignores: "a hosted session's declined approvals, never a card" },
   "lib/liveEntities.ts:resolveTaskRelatedDocs": { ignores: "a task's docs; a card has no task" },
-  "lib/threadCards.ts:serverCards": { ignores: "comment and chat threads, not decisions" },
 };
 
 /** Named chokepoints that must still name the rule: [file under packages/web, function or const]. */
 const CHOKEPOINTS: Array<[string, string]> = [
   ["components/activity/useActivityItems.ts", "useActivityItems"],
   ["components/org/useNeedsYou.ts", "useOrgAsks"],
-  ["lib/threadCards.ts", "questionCards"],
   ["components/decisions/DecisionPalette.tsx", "DecisionPalette"],
   ["components/decisions/DecisionQueueList.tsx", "ScopeLabel"],
   ["components/decisions/DecisionCompactCard.tsx", "DecisionCompactCardView"],
