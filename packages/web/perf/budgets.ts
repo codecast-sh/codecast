@@ -14,7 +14,7 @@
 import { deepStrictEqual } from "node:assert/strict";
 import type { Report, Workload } from "./harness";
 
-const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus"];
+const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus", "priorities-pane-focus"];
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
@@ -542,6 +542,25 @@ await test("priorities-focus", "j twice re-renders only the two priorities the f
       // milestone lines). No other row, and not the helping-on strip.
       rendered: { PrioritiesView: 2, PriorityBlock: 3, ItemRow: 2, DayStrip: 0, HelpingOnStrip: 0 },
       mounted: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
+    });
+  }
+});
+
+await test("priorities-pane-focus", "focusing the pinned Priorities pane and leaving it for the session a pick opens re-renders no priority", async () => {
+  await setup("priorities-pane-focus");
+  for (const r of await twice()) {
+    // ct-112329: opening a session from Priorities pinned in a split froze the page (a 275 ms
+    // pointerdown as the press focused the pane, then 0.6 s in the click as the pick focused the
+    // pane it opened in). Each focus change hands the pane a new scope (isActive), and the list
+    // re-rendered every priority for it although nothing it draws changed.
+    // Allowed: the keyboard focus ring, shown only in the active pane, comes onto one line and goes
+    // (its data-kb-focus and outline class each way: that line twice, and the priority holding it at
+    // most once each way). Nothing else.
+    const rendered = renders(r, ["PriorityBlock", "ItemRow", "PriorityTitleLink", "DayStrip"]);
+    const atMost = (n: number, max: number) => (n <= max ? `at most ${max}` : n);
+    expect({ ...pick(r, ["domMutations", "priorities"]), rendered: { ...rendered, PriorityBlock: atMost(rendered.PriorityBlock, 2), PriorityTitleLink: atMost(rendered.PriorityTitleLink, 2) } }).toEqual({
+      domMutations: 4, priorities: 112,
+      rendered: { PriorityBlock: "at most 2", ItemRow: 2, PriorityTitleLink: "at most 2", DayStrip: 0 },
     });
   }
 });
