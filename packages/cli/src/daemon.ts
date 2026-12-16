@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { LOGIN_PATH_FILENAME } from "./loginShellPath.js";
 import { parsePollMessage, pollDeclineText, pollMenuSteps } from "./pollMessage.js";
-import { ClaudeSdkBackend } from "./claudeSdk/backend.js";
+import { ClaudeSdkBackend, SdkQuestionOpenError } from "./claudeSdk/backend.js";
 import { chooseClaudeBackend, sdkBackendRefusal } from "./claudeSdk/select.js";
 import { stepTimer } from "./stepTimer.js";
 import { BackendSwitchHoldError, backendSwitchHeld, cancelBackendSwitch, switchClaudeBackend } from "./claudeSdk/switchBackend.js";
@@ -20,7 +20,7 @@ import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/s
 import { isClosedSession, isLoopFresh, materializeFileTags } from "@codecast/shared/contracts";
 import { downloadAttachedFile } from "./attachedFileDownload.js";
 import { mapLimit } from "@codecast/shared/async";
-import { holdConversationForPrompt, isForcedPastDialog, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setPendingRedrive } from "./pendingPromptHold.js";
+import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive } from "./pendingPromptHold.js";
 import { typedMenuReply, typedPollAnswer } from "./typedPollAnswer.js";
 import { closeOwnCommandPanel, confirmModelSwitch, mayOpenPanel, paneDialogQuestion, rememberCommandPanel } from "./commandPanel.js";
 import { codexTurnErrorMessage } from "./codexTurnError.js";
@@ -28309,7 +28309,11 @@ async function deliverMessageIntoSession(
     const uuid = deliveryRecordUuid(messageId, "codecast-sdk");
     const grok = claudeSdkBackend.specFor(conversationId)?.agent === "grok";
     deliveryEchoLedger().expect({ messageId, conversationId, payload: content, ...(grok ? {} : { exactUuid: uuid }) });
-    const outcome = await claudeSdkBackend.deliver(conversationId, messageId, content, uuid);
+    // A machine's message never answers the question the agent asked the person: held, not retried.
+    const outcome = await claudeSdkBackend.deliver(conversationId, messageId, content, uuid, { machine: isMachineSent(messageId), forced: isForcedPastDialog(messageId) }).catch((err) => {
+      if (err instanceof SdkQuestionOpenError) deliveryEchoLedger().withdraw(messageId);
+      throw err;
+    });
     deliverySteps.mark("host_send");
     // A menu answer reaches Claude as a tool result, never as a user line to echo: it is delivered now (as the tmux path marks it).
     if (outcome !== "sent") await syncService.updateMessageStatus({ messageId, status: "delivered", deliveredAt: Date.now() });
@@ -33398,6 +33402,7 @@ async function main(): Promise<void> {
       // A host that died mid-turn holds its claim; the pass continues it.
       if (turnClaims().get(sessionId)) void requestTurnClaimRecovery();
     },
+    questionClosed: (convId) => void releasePromptHold(convId),
     tooOld: (convId, sessionId, version, minimum) => {
       const message = `Claude Code ${version ?? "(unknown)"} is older than ${minimum}, which the SDK backend needs. Update Claude Code (claude update); the next message runs this session in tmux.`;
       syncService.setSessionError(convId, message).catch(logConvexFailure);
@@ -34449,7 +34454,8 @@ async function main(): Promise<void> {
         // window lapses (see pendingPromptHold). Not a retry, not an attempt.
         // Only a card answer goes through: it is what closes the prompt, and a
         // message the person chose to Send anyway past it.
-        const holdMs = parsePollMessage(msg.content) || forced ? 0 : promptHoldRemainingMs(msg.conversation_id);
+        // On the SDK backend a person's typed message is what answers the question, so it is never held.
+        const holdMs = parsePollMessage(msg.content) || forced || (msg.human === true && claudeSdkBackend?.owns(msg.conversation_id)) ? 0 : promptHoldRemainingMs(msg.conversation_id);
         if (holdMs > 0) {
           logDelivery(`Skipping msg=${msg._id.slice(0, 8)} - conv=${msg.conversation_id.slice(0, 12)} is waiting for a human answer (next try in ${Math.ceil(holdMs / 1000)}s)`);
           continue;
@@ -34615,6 +34621,8 @@ async function main(): Promise<void> {
           const agentType = rawAgent ? fromConvexAgentType(rawAgent) : undefined;
           const timeoutMs = deliveryTimeoutMsFor(messageContent, agentType, DELIVERY_TIMEOUT_MS);
           messagesInFlight.set(msg._id, { ts: Date.now(), conversationId: msg.conversation_id, ttlMs: timeoutMs + IN_FLIGHT_GRACE_MS, owner });
+          // Read by the SDK delivery for this attempt only: whoever owns the message when the attempt ends clears it.
+          setMachineSent(msg._id, msg.human !== true);
           attempt = deliverMessage(
             msg.conversation_id,
             stampDeliveryId(messageContent, msg._id),
@@ -34624,6 +34632,8 @@ async function main(): Promise<void> {
             titleCache,
             agentType,
           );
+          const clearMachineMark = () => { if (ownsInFlight()) setMachineSent(msg._id, false); };
+          attempt.then(clearMachineMark, clearMachineMark);
           const delivered = await Promise.race([
             attempt,
             new Promise<never>((_, reject) => {
@@ -34707,12 +34717,14 @@ async function main(): Promise<void> {
           injectedMessageTs.delete(msg._id);
           if (err instanceof PendingDeliveryHeldError) {
             logDelivery(`HELD: msg=${msg._id.slice(0, 8)} no longer admitted; preserving it without retry`);
-          } else if (err instanceof InputBlockedError || /terminal is waiting for a human answer/.test(errMsg)) {
+          } else if (err instanceof InputBlockedError || err instanceof SdkQuestionOpenError || /terminal is waiting for a human answer/.test(errMsg)) {
             // Not a failed attempt: the pane shows a menu or confirmation a
             // human must answer, and a paste would answer it. Re-pend without
             // spending the retry budget, skip the conversation for a short
             // hold, and re-drive when the prompt closes.
-            const hold = err instanceof InputBlockedError
+            const hold = err instanceof SdkQuestionOpenError
+              ? { holdReason: err.holdReason }
+              : err instanceof InputBlockedError
               ? { holdReason: err.holdReason, holdScreen: err.screen }
               : { holdReason: "waiting for a human answer in the terminal" };
             logDelivery(`HELD: msg=${msg._id.slice(0, 8)} ${hold.holdReason} in conv=${msg.conversation_id.slice(0, 12)}; retrying when the screen changes`);

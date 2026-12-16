@@ -9,7 +9,9 @@ import { authorizesTeardown } from "../../shared/contracts/liveness";
 import { isClaudeAutoContinueLine, isRecoveryContinueClientId, isUsageLimitDialog } from "../../shared/contracts/apiErrorBanner";
 import { PendingDeliveryHeldError, createDeliveryAdmission } from "./pendingDeliveryAdmission";
 import { LaunchPromptCarriedError, transcriptHasUserPrompt } from "./launchPrompt";
-import { clearPromptHolds, holdConversationForPrompt, isForcedPastDialog, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setPendingRedrive } from "./pendingPromptHold";
+import { clearPromptHolds, holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive } from "./pendingPromptHold";
+import { SdkQuestionOpenError } from "./claudeSdk/backend";
+import { deliveryRecordUuid } from "./deliveryEchoLedger";
 import { clientAcceptsBracketedPaste, deliverTextIntoPane, deliveryTimeoutMsFor, pasteAndSubmitText, prepareInjectedContent, stripComposerChrome, typedNewlineKey, PASTE_START, PASTE_END } from "./tmuxPaste";
 import { blockAt, functionBlock } from "./test-helpers/sourceRegion";
 import { TmuxDeliveryExhaustedError, TmuxDeliveryJournal, TmuxDeliveryUncertainError } from "./tmuxDeliveryJournal";
@@ -55,7 +57,7 @@ const fail = (name: string) => () => { throw new Error(`Unexpected effect: ${nam
 
 let fixtureFactory: ((...args: any[]) => any) | undefined;
 
-function fixture(transport = "tmux", cached = true) {
+function fixture(transport = "tmux", cached = true, sdk: unknown = null) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "codecast-prompt-guard-"));
   scratch.push(directory);
   const state = { menu: menu as string | null, composer: "", history: "", busy: false, topRule: undefined as string | undefined, captureFailure: false, captures: 0, ghosttyScriptable: true };
@@ -308,7 +310,7 @@ function fixture(transport = "tmux", cached = true) {
     messageRetryTimers: new Map(), injectedMarkWrites, syncService, conversationCache: cached ? { sid: "conv" } : {}, titleCache: {},
     sendAgentStatus: () => {}, awaitDeliveryEcho: () => {}, recentSessionInjections: new Map(), resetReconnectDelay: () => {},
     checkForInteractivePrompt: async () => {},
-    claudeSdkBackend: null,
+    claudeSdkBackend: sdk, SdkQuestionOpenError, isMachineSent, setMachineSent, deliveryRecordUuid, ensureManagedSessionHeartbeat: () => {},
   };
   if (!fixtureFactory) {
     const names = [
@@ -376,12 +378,61 @@ function fixture(transport = "tmux", cached = true) {
   return {
     ...api, reaped, killed, state, events, bodies, holds, commands, captureSizes, hooks, timers, clock, prompt, launchPromptCarries, directory, pendingInteractivePrompts, lastEmittedSyntheticPrompt, closed, statuses, deps,
     deliver: (body: string, id = "update") => api.deliverMessage("conv", body, deps.conversationCache, syncService, id, {}),
-    scan: async (rows: Array<{ _id: string; content: string; delivery_force?: boolean }>) => {
+    scan: async (rows: Array<{ _id: string; content: string; delivery_force?: boolean; human?: boolean }>) => {
       for (const row of rows) messages.set(row._id, { ...row, conversation_id: "conv" });
       await api.handlePendingMessagesUpdate([...messages.values()].filter(row => rows.some(r => r._id === row._id)));
     },
   };
 }
+
+// An SDK session whose agent asked the person a question: a machine's message (no `human` on its row) is held, as a terminal dialog holds one. The backend's own decision is tested in claudeSdk/backend.test.ts.
+function sdkSession(questionOpen: boolean) {
+  const delivered: Array<{ id: string; machine?: boolean; forced?: boolean }> = [];
+  const backend = {
+    owns: () => true, specFor: () => ({}), sessionFor: () => undefined,
+    deliver: async (_conv: string, id: string, text: string, _uuid: string, from: { machine?: boolean; forced?: boolean }) => {
+      if (questionOpen && from.machine && !from.forced && !text.includes("__cc_poll")) throw new SdkQuestionOpenError();
+      return delivered.push({ id, ...from }) && "sent";
+    },
+  };
+  return { backend, delivered };
+}
+
+describe("a machine's message and an open question on the SDK backend", () => {
+  test("is held without a retry, a person's own message still goes in, and the question closing re-drives", async () => {
+    const sdk = sdkSession(true);
+    const f = fixture("tmux", true, sdk.backend);
+    await f.scan([{ _id: "wake", content: session("pull request merged") }]);
+    expect(f.events).toEqual(["hold:wake"]);
+    expect(f.holds[0].holdReason).toBe("waiting for a human answer to the agent's question");
+    expect(isMachineSent("wake")).toBe(false);
+    expect(promptHoldRemainingMs("conv")).toBeGreaterThan(0);
+    await f.scan([{ _id: "second", content: "cast send note" }]);
+    expect(f.events).toEqual(["hold:wake"]);
+    await f.scan([{ _id: "typed", content: "do it later", human: true }]);
+    expect(sdk.delivered).toEqual([{ id: "typed", machine: false, forced: false }]);
+    const redrive = { n: 0 };
+    setPendingRedrive(() => { redrive.n++; });
+    expect([releasePromptHold("conv"), redrive.n]).toEqual([true, 1]);
+  });
+
+  test("a poll answer and a forced message go through the hold", async () => {
+    const sdk = sdkSession(true);
+    const f = fixture("tmux", true, sdk.backend);
+    holdConversationForPrompt("conv");
+    await f.scan([{ _id: "pick", content: poll }, { _id: "force", content: "send anyway", delivery_force: true }]);
+    expect(sdk.delivered.map((d) => d.id)).toEqual(["pick", "force"]);
+    expect(sdk.delivered.map((d) => d.forced)).toEqual([false, true]);
+  });
+
+  test("a delivered machine message leaves nothing marked behind", async () => {
+    const sdk = sdkSession(false);
+    const f = fixture("tmux", true, sdk.backend);
+    await f.scan([{ _id: "a", content: "one" }, { _id: "b", content: "two" }]);
+    expect(sdk.delivered.map((d) => d.machine)).toEqual([true, true]);
+    expect(["a", "b"].map(isMachineSent)).toEqual([false, false]);
+  });
+});
 
 describe("machine prompt delivery safety", () => {
   test("skips the optional Codex update before delivering the original message", async () => {

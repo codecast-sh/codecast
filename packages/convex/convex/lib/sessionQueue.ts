@@ -4,6 +4,8 @@
 // card) orders by this, so moving a row changes what the session takes next.
 // Pure, so the web and the tests share it with the mutations.
 
+import { SDK_QUESTION_HOLD_REASON } from "@codecast/shared/contracts/deliveryHold";
+
 export type QueueRow = {
   _id: unknown;
   status: string;
@@ -78,16 +80,20 @@ export function isControlMessage(content: string): boolean {
 // session sat stuck until someone answered in the terminal (Alex Green's
 // jx78ys8, 2026-10-25: a typed message sent while the card was open, then
 // three card answers and two messages, none delivered).
-export function headOfEachQueue<T extends { conversation_id: unknown; content?: string; created_at?: number; queue_at?: number; _creationTime?: number }>(rows: T[]): T[] {
+//
+// A person's own message goes ahead of every machine message in a conversation that holds one for an open question
+// on a Claude SDK session (SDK_QUESTION_HOLD_REASON). The held message is refused again until the question closes,
+// and the person's reply is what closes it: queued behind the held message it never reached the daemon. Only that
+// hold lets a person jump the line. Every other hold reason, a held terminal or a held dialog, keeps the queue's order.
+type Queued = { conversation_id: unknown; content?: string; created_at?: number; queue_at?: number; _creationTime?: number; human?: boolean; delivery_disposition_reason?: string };
+export function headOfEachQueue<T extends Queued>(rows: T[]): T[] {
+  const questionOpen = new Set(rows.filter((r) => r.delivery_disposition_reason === SDK_QUESTION_HOLD_REASON).map((r) => String(r.conversation_id)));
+  const tier = (r: T) => isControlMessage(r.content ?? "") ? 2 : r.human === true && questionOpen.has(String(r.conversation_id)) ? 1 : 0;
   const head = new Map<string, T>();
-  const ahead = (a: T, b: T) => {
-    const pollA = isControlMessage(a.content ?? ""), pollB = isControlMessage(b.content ?? "");
-    return pollA !== pollB ? pollA : queueOrder(a) < queueOrder(b);
-  };
   for (const row of rows) {
     const key = String(row.conversation_id);
     const held = head.get(key);
-    if (!held || ahead(row, held)) head.set(key, row);
+    if (!held || tier(row) > tier(held) || (tier(row) === tier(held) && queueOrder(row) < queueOrder(held))) head.set(key, row);
   }
   return rows.filter((r) => head.get(String(r.conversation_id)) === r);
 }
