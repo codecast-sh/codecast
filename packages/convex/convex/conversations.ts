@@ -3569,43 +3569,47 @@ export const unpinFromProfile = mutation({
 // carrying the token — and rotating the token invalidates the redemption,
 // because access requires the stored token to still match. Anonymous guests
 // don't redeem; they present the token on each query instead.
+export async function redeemShareTokenFor(ctx: Pick<MutationCtx, "db">, userId: Id<"users">, shareToken: string) {
+  const conversation = await ctx.db
+    .query("conversations")
+    .withIndex("by_share_token", (q) => q.eq("share_token", shareToken))
+    .first();
+  if (!conversation) return null;
+  const existing = await ctx.db
+    .query("share_redemptions")
+    .withIndex("by_conversation_user", (q) =>
+      q.eq("conversation_id", conversation._id).eq("user_id", userId)
+    )
+    .first();
+  if (existing) {
+    if (existing.token !== shareToken) {
+      await ctx.db.patch(existing._id, { token: shareToken, created_at: Date.now() });
+    }
+  } else {
+    await ctx.db.insert("share_redemptions", {
+      conversation_id: conversation._id,
+      user_id: userId,
+      token: shareToken,
+      created_at: Date.now(),
+    });
+  }
+  await recordAuthorityEvent(ctx, {
+    kind: "share_link_redeemed",
+    actor_user_id: userId,
+    conversation,
+    share_table: "conversations",
+    share_token: shareToken,
+    detail: { after: { redeemer: userId, renewed: !!existing } },
+  });
+  return { conversation_id: conversation._id };
+}
+
 export const redeemShareToken = mutation({
   args: { share_token: v.string() },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
-    const conversation = await ctx.db
-      .query("conversations")
-      .withIndex("by_share_token", (q) => q.eq("share_token", args.share_token))
-      .first();
-    if (!conversation) return null;
-    const existing = await ctx.db
-      .query("share_redemptions")
-      .withIndex("by_conversation_user", (q) =>
-        q.eq("conversation_id", conversation._id).eq("user_id", userId)
-      )
-      .first();
-    if (existing) {
-      if (existing.token !== args.share_token) {
-        await ctx.db.patch(existing._id, { token: args.share_token, created_at: Date.now() });
-      }
-    } else {
-      await ctx.db.insert("share_redemptions", {
-        conversation_id: conversation._id,
-        user_id: userId,
-        token: args.share_token,
-        created_at: Date.now(),
-      });
-    }
-    await recordAuthorityEvent(ctx, {
-      kind: "share_link_redeemed",
-      actor_user_id: userId,
-      conversation,
-      share_table: "conversations",
-      share_token: args.share_token,
-      detail: { after: { redeemer: userId, renewed: !!existing } },
-    });
-    return { conversation_id: conversation._id };
+    return await redeemShareTokenFor(ctx, userId, args.share_token);
   },
 });
 

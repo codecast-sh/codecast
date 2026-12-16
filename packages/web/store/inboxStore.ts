@@ -6922,6 +6922,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   moveSessionToWorkspace: (id: string, teamId: string | null) => void;
   /** "Anyone with the link" on (a freshly minted token) or off (null). */
   setShareLink: (id: string, token: string | null) => void;
+  /** Redeem a presented share token for this viewer; awaitable so a redirect can wait on the grant. */
+  redeemShareToken: (token: string) => Promise<unknown>;
   /** Let anonymous viewers of the share link suggest messages for this session. */
   setGuestSuggestions: (id: string, enabled: boolean) => void;
   /** Send a guest's suggestion into the session (optionally as edited); the card leaves at once. */
@@ -12497,6 +12499,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
       if (!token) c.profile_pinned_at = undefined;
     });
   }),
+
+  redeemShareToken: asyncAction(function (this: Draft, _token: string) {}),
 
   setGuestSuggestions: action(function (this: Draft, id: string, enabled: boolean) {
     patchConversationRows(this, id, (c) => {
