@@ -26465,7 +26465,10 @@ export function clearHibernationPark(sessionId: string, conversationId?: string)
   const parking = hibernationInFlight.get(sessionId);
   if (parking) parking.cancel();
   const wasParked = hibernatedSessions.delete(sessionId);
-  lastSentAgentStatus.set(sessionId, wakeStatusAfterPark(lastSentAgentStatus.get(sessionId)));
+  // knownAgentStatus, not the in-memory map alone: after a restart the map is
+  // empty for every pane warm restart recovers, and "connected" (active) would
+  // file an idle session under Working until the server's trust TTL.
+  lastSentAgentStatus.set(sessionId, wakeStatusAfterPark(knownAgentStatus(sessionId)));
   const convId = conversationId ?? readConversationCache()[sessionId];
   if (!wasParked && convId && hibernationStampCleared.get(sessionId) === convId) return;
   const pending = pendingHibernationStamps.get(sessionId);

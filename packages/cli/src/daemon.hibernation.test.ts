@@ -669,6 +669,31 @@ describe("after a daemon restart", () => {
     expect(await f.hibernate(f.sessions[0])).toEqual({ result: "hibernated" });
   });
 
+  test("a pane recovered at boot wakes with its status on disk, not connected", async () => {
+    // Warm restart clears the park on every live pane it recovers. Waking an
+    // idle session as "connected" (an active status) filed it under Working,
+    // and the heartbeat re-sent that every 30s until the server's trust TTL.
+    const writes: Array<{ status: string; hibernatedAt?: number | null }> = [];
+    setSyncServiceForTests({
+      updateSessionAgentStatus: async (_c: string, status: string, _t?: number, _m?: string, _o?: unknown, _p?: boolean, hibernatedAt?: number | null) => {
+        writes.push({ status, hibernatedAt });
+        return true;
+      },
+    } as unknown as import("./syncService.js").SyncService);
+    try {
+      const id = "boot-recovered-idle";
+      trackSessionPaneForTests(id, `cc-resume-${id}`);
+      tracked.push(id);
+      writeStatus(id, "idle");
+      clearHibernationPark(id, "conv-boot-recovered");
+      await flushHibernationStamps();
+      expect(sessionParkStateForTests(id).status).toBe("idle");
+      expect(writes).toEqual([{ status: "idle", hibernatedAt: null }]);
+    } finally {
+      setSyncServiceForTests(null);
+    }
+  });
+
   test("a session working on disk still keeps its pane", async () => {
     const f = fixture({ count: 1, facts: () => ({ status: undefined }) });
     writeStatus(f.sessions[0], "working");
