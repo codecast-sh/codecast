@@ -9,6 +9,7 @@
 // Convex, Node/Bun and the browser.
 
 import { isPublicSuffix, siteOf } from "./productView";
+import type { AccessSummary, VaultRole } from "./secretAccess";
 import { ENV_NAME_RE, envNameProblem, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
 export { SECRET_NAME_RE, ENV_NAME_RE, secretNameProblem, envNameIssue, envNameProblem, type EnvNameIssue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
 
@@ -45,6 +46,14 @@ export const SECRET_EVENT_KINDS = [
   "withdrawn",
   "restored",
   "redaction_sync",
+  // Access (shared/contracts/secretAccess.ts): who may use or manage it changed, with a one-line detail.
+  "access_changed",
+  // Someone without use asked for it; a manager gave it (for a session or always) or declined.
+  "access_requested",
+  "access_given",
+  "access_declined",
+  // A manager ended a session give before it ran out.
+  "give_ended",
 ] as const;
 export type SecretEventKind = (typeof SECRET_EVENT_KINDS)[number];
 
@@ -775,6 +784,16 @@ export type SecretMeta = {
   touch_id?: boolean;
   /** Previous values kept for restore (`versions`). */
   version_count?: number;
+  /** The viewer's role (shared/contracts/secretAccess.ts). Absent on rows from a server before access existed: read as manage. */
+  role?: VaultRole;
+  /** The viewer may not use it: only its name, kind, short id and who has access are sent. */
+  locked?: boolean;
+  /** Who has access, when it is restricted (not everyone in the team manages it). */
+  access?: AccessSummary;
+  /** People who lost use hold the current value: rotate it (shared/contracts/secretAccess.ts isExposed). */
+  exposed?: boolean;
+  /** Open asks for access, shown to its managers and to the asker. */
+  access_asks?: { by: string; by_name?: string; why: string; at: number; mine: boolean }[];
 };
 
 /** One previous value of a secret, as `versions` lists it: metadata only. */
