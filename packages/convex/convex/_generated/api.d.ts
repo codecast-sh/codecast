@@ -977,6 +977,7 @@ import type * as spawn from "../spawn.js";
 import type * as sshHost from "../sshHost.js";
 import type * as staleCards from "../staleCards.js";
 import type * as startQueuesSchema from "../startQueuesSchema.js";
+import type * as stashRideBackfill from "../stashRideBackfill.js";
 import type * as storyMode from "../storyMode.js";
 import type * as strandedHandoffs from "../strandedHandoffs.js";
 import type * as subagentFleet from "../subagentFleet.js";
@@ -2030,6 +2031,7 @@ declare const fullApi: ApiFromModules<{
   sshHost: typeof sshHost;
   staleCards: typeof staleCards;
   startQueuesSchema: typeof startQueuesSchema;
+  stashRideBackfill: typeof stashRideBackfill;
   storyMode: typeof storyMode;
   strandedHandoffs: typeof strandedHandoffs;
   subagentFleet: typeof subagentFleet;

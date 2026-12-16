@@ -1251,6 +1251,10 @@ export default defineSchema({
     // inbox instead of riding a parent they never see (inboxProjection
     // isAdoptedChild). Only nested rows carry it. Read by the adopted window.
     inbox_adopted_at: v.optional(v.number()),
+    // Its lead's stash took it down: the lead's inbox_stashed_at, which this
+    // child rides while the lead holds that same stash (shared stashRideLeadOf).
+    // Written by the stash cascade in place of a stash of the child's own.
+    inbox_stash_ride: v.optional(v.number()),
     // The settle classifier's verdict for the settle it last inspected: "done"
     // (delivered, no ask present) or "needs_input" — never "dormant", which
     // needs a wake the system can verify. Written by idleSummary alongside idle_summary, from the

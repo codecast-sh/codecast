@@ -13,7 +13,7 @@ import { openTasksVouchForWaiting } from "./openTasks";
 import { isHostedAgentType } from "./agentClients";
 import { closeHeldByAsk, closeWakeFields, type ClosedFields } from "./closedSession";
 import { doneClaimRefuted, type WorkState } from "./workState";
-import { isNoiseTitle, type InboxRowIdentity, type RunLogIdentity, isRunLog, isNestedIdentity, isOrphanOrSubagent, type RollupRow, rollupParentIdOf, underOwnersModel, type OwnersModelRow, waitReachedPeople, agentAnswersRow } from "./inboxMembership";
+import { isNoiseTitle, type InboxRowIdentity, type RunLogIdentity, isRunLog, isNestedIdentity, isOrphanOrSubagent, type RollupRow, rollupParentIdOf, stashRideLeadOf, underOwnersModel, type OwnersModelRow, waitReachedPeople, agentAnswersRow } from "./inboxMembership";
 // Field ownership (design C1): which channel writes which row field.
 export * from "./inboxFields";
 // Membership identity (subagents, rollups, stacked asks).
@@ -785,7 +785,7 @@ export function settleRiders(
     if (settled.has(id)) return true;
     if (trail.has(id)) return false;
     const row = rowOf(id);
-    const leadId = row && !keepsOwn(id) ? rollupParentIdOf(row) ?? (isUnderRole(row) ? roleLeads.get(String(row.org_role_id)) ?? null : null) : null;
+    const leadId = row && !keepsOwn(id) ? rollupParentIdOf(row) ?? stashRideLeadOf(row, rowOf) ?? (isUnderRole(row) ? roleLeads.get(String(row.org_role_id)) ?? null : null) : null;
     if (leadId && leadId !== id && rowOf(leadId)) {
       trail.add(id);
       const acyclic = settle(leadId, trail);
@@ -876,7 +876,14 @@ export function rideLeadPlacements<P extends { bucket: InboxBucket }>(
       rider.bucket = lead.bucket;
       copy(rider, lead);
     },
-    (id) => RIDE_KEEPS_OWN.has(placements.get(id)!.bucket),
+    // A child riding only its lead's stash (stashRideLeadOf) that asks the
+    // person stands on its own: an ask always brought a stashed child back.
+    (id) => {
+      const bucket = placements.get(id)!.bucket;
+      if (RIDE_KEEPS_OWN.has(bucket)) return true;
+      const row = rowOf(id);
+      return bucket === "questions" && !!row && row.inbox_stash_ride != null && !rollupParentIdOf(row);
+    },
   );
 }
 
