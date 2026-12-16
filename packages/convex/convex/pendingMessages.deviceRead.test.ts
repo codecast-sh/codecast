@@ -17,7 +17,7 @@ const MiB = 1024 * 1024;
 
 // The read through a db that counts index reads and the bytes of every document they return.
 function measured(db: any) {
-  const spent = { reads: 0, bytes: 0 };
+  const spent = { reads: 0, bytes: 0, byIndex: {} as Record<string, number> };
   const count = <T>(doc: T): T => { if (doc) spent.bytes += JSON.stringify(doc).length; return doc; };
   const range = (r: any): any => ({
     take: async (n: number) => (await r.take(n)).map(count),
@@ -29,7 +29,11 @@ function measured(db: any) {
     spent,
     db: {
       get: async (id: any) => { spent.reads++; return count(await db.get(id)); },
-      query: (table: string) => ({ withIndex: (name: string, b: any) => { spent.reads++; return range(db.query(table).withIndex(name, b)); } }),
+      query: (table: string) => ({ withIndex: (name: string, b: any) => {
+        spent.reads++;
+        spent.byIndex[name] = (spent.byIndex[name] ?? 0) + 1;
+        return range(db.query(table).withIndex(name, b));
+      } }),
     },
   };
 }
@@ -45,6 +49,54 @@ const queue = (ctx: any, user: any, conversation_id: any, content: string, targe
   ...(target !== undefined ? { target_device_id: target } : {}),
 } as any);
 const owner = (t: ReturnType<typeof convexTest>) => t.run((ctx) => ctx.db.insert("users", { name: "Owner" } as any));
+
+test("a busy session and a newer session on the same device both get their oldest message", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const expected = await t.run(async (ctx) => {
+    const busy = await conversation(ctx, user, "laptop");
+    const oldest = await queue(ctx, user, busy, "first", "laptop");
+    for (let i = 1; i < 250; i++) await queue(ctx, user, busy, "later", "laptop");
+    const fresh = await queue(ctx, user, await conversation(ctx, user, "laptop"), "new", "laptop");
+    return [oldest, fresh];
+  });
+  const rows = await t.run(async (ctx) => (await collectDeliverableForOwner(ctx, user, "laptop")).map(r => r._id));
+  expect(rows).toEqual(expected);
+});
+
+test("a busy session leaves room for 50 other sessions inside the read and byte limits", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const busy = await t.run(async (ctx) => {
+    const session = await conversation(ctx, user, "laptop");
+    for (let i = 0; i < 250; i++) await queue(ctx, user, session, BRIEF, "laptop");
+    for (let i = 0; i < 60; i++) await queue(ctx, user, await conversation(ctx, user, "laptop"), BRIEF, "laptop");
+    return session;
+  });
+  const { sessions, spent } = await t.run(async (ctx) => {
+    const m = measured(ctx.db);
+    const rows = await collectDeliverableForOwner(m, user, "laptop");
+    return { sessions: rows.map(r => r.conversation_id), spent: m.spent };
+  });
+  expect(new Set(sessions.filter(id => id !== busy)).size).toBe(50);
+  expect(spent.bytes).toBeLessThan(16 * MiB);
+  expect(spent.reads).toBeLessThan(4096);
+}, 120_000);
+
+test("a device with fewer than 200 rows skips the conversation index", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  await t.run(async (ctx) => {
+    const session = await conversation(ctx, user, "laptop");
+    for (let i = 0; i < 199; i++) await queue(ctx, user, session, "queued", "laptop");
+  });
+  const spent = await t.run(async (ctx) => {
+    const m = measured(ctx.db);
+    await collectDeliverableForOwner(m, user, "laptop");
+    return m.spent;
+  });
+  expect(spent.byIndex.by_owner_status_device_conversation ?? 0).toBe(0);
+});
 
 test("600 large stuck rows on another device: this device still gets its fresh row, inside Convex's read limits", async () => {
   const t = convexTest(schema, modules);
