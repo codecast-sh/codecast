@@ -99,18 +99,20 @@ const root = createRoot(w.document.getElementById("root"));
 await act(async () => { root.render(<Shell />); });
 await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
 
-function press(target: Element) {
+function press(target: Element, at: { clientX?: number; clientY?: number; pointerType?: string } = {}) {
   const Ctor = w.PointerEvent ?? w.MouseEvent;
-  const init = { bubbles: true, cancelable: true, composed: true, button: 0, clientX: 600, clientY: 400, pointerType: "mouse" };
+  const init = { bubbles: true, cancelable: true, composed: true, button: 0, clientX: 600, clientY: 400, pointerType: "mouse", ...at };
   layoutReads.length = 0;
   counting = true;
+  let claimed: boolean;
   try {
-    target.dispatchEvent(new Ctor("pointerdown", init));
+    // The panels call preventDefault on a press they take as the start of a resize.
+    claimed = !target.dispatchEvent(new Ctor("pointerdown", init));
   } finally {
     counting = false;
   }
   target.dispatchEvent(new Ctor("pointerup", init));
-  return [...layoutReads];
+  return Object.assign([...layoutReads], { claimed });
 }
 
 test("the shell mounted its panel groups and separators", () => {
@@ -121,4 +123,20 @@ test("the shell mounted its panel groups and separators", () => {
 test("a press on a transcript paragraph, far from any separator, reads no layout", () => {
   const reads = press(w.document.getElementById("m150")!);
   expect({ layoutReadsOnPress: reads }).toEqual({ layoutReadsOnPress: [] });
+});
+
+// jsdom lays every element out at 0,0 with no size, so each separator's hit
+// region is the 10px square around the origin. A press there is on a resize handle.
+test("a press on a separator still starts a resize", () => {
+  expect(press(w.document.getElementById("rail-sep")!, { clientX: 0, clientY: 0 }).claimed).toBe(true);
+});
+
+test("a press beside a separator, after the mouse moved there, still starts a resize", () => {
+  const paragraph = w.document.getElementById("m0")!;
+  paragraph.dispatchEvent(new w.PointerEvent("pointermove", { bubbles: true, clientX: 3, clientY: 0, pointerType: "mouse", buttons: 0 }));
+  expect(press(paragraph, { clientX: 3, clientY: 0 }).claimed).toBe(true);
+});
+
+test("a touch press, which never hovers, still hit-tests", () => {
+  expect(press(w.document.getElementById("m0")!, { clientX: 3, clientY: 0, pointerType: "touch" }).claimed).toBe(true);
 });
