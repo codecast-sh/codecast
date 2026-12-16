@@ -103,6 +103,15 @@ describe("decideAutoScribe", () => {
     expect(decideAutoScribe({ ...base, live: { startedBy: "gone" } })).toBe("start");
   });
 
+  // cl-286: the scribe moved the call to their phone, which never scribes.
+  // Their seat stayed live and the room went 19 minutes without words.
+  test("a seated scribe that stopped beating is adopted", () => {
+    expect(decideAutoScribe({ ...base, live: { startedBy: "them" }, scribeLapsed: true })).toBe("start");
+    expect(decideAutoScribe({ ...base, live: { startedBy: "them" }, scribeLapsed: false })).toBe("hold");
+    // My own run whose lease lapsed under me is still mine to keep.
+    expect(decideAutoScribe({ ...base, scribeActive: true, live: { startedBy: "me" }, scribeLapsed: true })).toBe("hold");
+  });
+
   test("my own run after a reload resumes", () => {
     expect(decideAutoScribe({ ...base, live: { startedBy: "me" } })).toBe("start");
   });
