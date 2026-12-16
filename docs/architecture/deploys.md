@@ -888,12 +888,16 @@ else is neutral and is never retried.
 
 `cast line deploy rollback [dp-N] --reason "<why>"` (and Roll back on the
 Deploys page) puts an earlier live deploy's commit back on the repository's
-workflow target: the one before the live deploy, or the one named
+workflow target, or on a target a machine publishes with a `rollback`
+command: the one before the live deploy, or the one named
 (`deployRollback.rollbackCore`). It is held like a pause (DP17), and in
 order it:
 
 1. queues the rollback (DP18) with the target's `rollback_inputs`, behind
-   whatever is going out;
+   whatever is going out; on a machine target it asks that machine to run
+   the `rollback` command at once, even with a deploy open, and the command
+   itself waits for the deploy the machine is running (Union's
+   `deploy.sh --rollback` queues on its line host);
 2. reads what it takes off production, the commits on main after the
    commit it puts back up to the live one, and whether any carries a
    migration (a path under `migrations/` or `drizzle/`);
