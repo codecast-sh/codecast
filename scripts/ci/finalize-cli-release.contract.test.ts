@@ -385,6 +385,9 @@ describe("the release on codecast's own machines (vars.CLI_RELEASE_RUNNER == 'co
     const own = step("Use the host's own tools");
     expect(own.if).toBe("${{ vars.CLI_RELEASE_RUNNER == 'codecast' }}");
     expect(own.run).toContain('echo "$home/.local/bin" >> "$GITHUB_PATH"');
+    // Written last, so it comes first: the real gh ahead of cast's wrapper.
+    expect(own.run.indexOf('echo "$home/.local/libexec/codecast" >> "$GITHUB_PATH"')).toBeGreaterThan(own.run.indexOf('echo "$home/.local/bin" >> "$GITHUB_PATH"'));
+    expect(own.run).toContain("gh --version");
     const firstAws = runs.find((r) => r.name !== own.name && /\baws /.test(r.run))!;
     expect(at(own.name)).toBeLessThan(at(firstAws.name));
   });
