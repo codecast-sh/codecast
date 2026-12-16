@@ -311,7 +311,6 @@ import { getMachineKey } from "./machineKey.js";
 import { DAEMON_BUILD_ID } from "./daemonBuildId.js";
 import { harnessRefreshDue, markHarnessRefreshed } from "./harnessRefreshStamp.js";
 import { decideSourceRestart, type SourceRestartState } from "./sourceRestart.js";
-import { sweepHostDisk } from "./hostDiskSweep.js";
 import { reapShadowFsmonitorDaemons } from "./shadowFsmonitorReap.js";
 import { diskFullHold, freeDiskShare } from "./diskFull.js";
 import { blankStartRefusal, isolatedWorktree, resumableIn } from "./isolatedStart.js";
@@ -30224,29 +30223,29 @@ async function checkForForcedUpdate(syncService: SyncService): Promise<boolean> 
 }
 
 // A cloud host keeps its own disk (hostDiskSweep.ts): every few hours, and
-// sooner when it runs short.
-const HOST_SWEEP_INTERVAL_MS = 6 * 3600_000;
-const HOST_SWEEP_LOW_DISK_SPACING_MS = 30 * 60_000;
+// sooner when it runs short, counted across daemon restarts (hostSweepSchedule.ts).
+// Only cloud hosts sweep, so both modules load at the first check, never at boot.
 const HOST_SWEEP_LOW_DISK_SHARE = 0.15;
-let lastHostSweepAt = 0;
+let hostSweeps: ReturnType<typeof import("./hostSweepSchedule.js").hostSweepSchedule> | null = null;
 let hostSweepInFlight = false;
 
 async function sweepHostDiskIfDue(): Promise<void> {
   if (!isRemoteDevice() || hostSweepInFlight || !syncServiceRef) return;
   const workDir = path.join(process.env.HOME || "", "work");
   const free = freeDiskShare(process.env.HOME || "/");
-  const sinceLast = Date.now() - lastHostSweepAt;
   // A run that failed on the full disk (diskFull.ts) holds the machine's line runs until the sweep frees room.
   const low = (free !== null && free < HOST_SWEEP_LOW_DISK_SHARE) || diskFullHold(process.env.HOME || "/") !== null;
-  if (sinceLast < (low ? HOST_SWEEP_LOW_DISK_SPACING_MS : HOST_SWEEP_INTERVAL_MS)) return;
   hostSweepInFlight = true;
-  lastHostSweepAt = Date.now();
   try {
+    hostSweeps ??= (await import("./hostSweepSchedule.js")).hostSweepSchedule(CONFIG_DIR);
+    if (!(await hostSweeps.due(low))) return;
+    await hostSweeps.mark();
     const rows = await syncServiceRef.liveSessionsOnThisDevice();
     const inUsePaths = rows.flatMap((r) => [r.project_path, r.cloud_checkout_path]).filter((p): p is string => !!p);
     // The agent session ids behind the live conversations: a workspace records who acquired it by those.
     const liveConvs = new Set(rows.map((r) => r.conversation_id));
     const liveSessionIds = new Set(Object.entries(conversationCacheRef ?? readConversationCache()).filter(([, conv]) => liveConvs.has(conv)).map(([sid]) => sid));
+    const { sweepHostDisk } = await import("./hostDiskSweep.js");
     const r = await sweepHostDisk({ workDir, checkouts: await enumerateLocalRootsAsync(process.env.HOME || ""), inUsePaths, liveSessionIds, runTreesInUse: runTreesInUseVia(liveWorkflowRunIds), log });
     log(`[DISK] sweep${low && free !== null ? ` (disk ${Math.round((1 - free) * 100)}% full)` : ""}: released ${r.released.length}, kept ${r.kept.length}${r.kept.length ? ` (${r.kept.slice(0, 5).map((k) => `${path.basename(k.path)}: ${k.reason}`).join("; ")})` : ""}`);
   } catch (err) {
