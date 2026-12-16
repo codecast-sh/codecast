@@ -4,7 +4,8 @@ import { applyDispatchFailure } from "../../lib/dispatchBinding";
 import { applyRelationPick } from "../../lib/taskRelations";
 import { isRefusedDispatchError } from "../mutativeMiddleware";
 import { UNDO_SPECS } from "../undo/policy";
-import { applyUpdatesToStore, followerActionTee, setFollowerTee } from "../syncReplication";
+import { setFollowerTee } from "../syncReplication";
+import { applyMutAsHost, recordingFollowerTee } from "./replicationTestKit";
 
 // A task-graph pick the server refuses (task-graph.md TG2, TG4) leaves no
 // trace: blocker edges roll back through their field locks, a painted wait
@@ -75,7 +76,7 @@ describe("a refused task-graph pick", () => {
     // reset as the host, so the host's apply path judges the rollback.
     useInboxStore.setState({ tasks: rows(task(1, { waits: [failed] })) } as any);
     const muts: any[] = [];
-    setFollowerTee(s(), followerActionTee({ post: (m) => muts.push(m), onMessage: () => () => {} }, "follower"));
+    setFollowerTee(s(), recordingFollowerTee(muts));
     refusal = "PR o/r#42 was closed without merging, so a wait on it would never clear";
     try {
       await refused(applyRelationPick("blocker", [s().tasks.id1 as any], { kind: "wait", target: pr }));
@@ -84,9 +85,9 @@ describe("a refused task-graph pick", () => {
     }
     expect(muts.map((m) => Object.keys(m.updates[0].release ?? {}))).toEqual([[], ["id1"]]);
     useInboxStore.setState({ tasks: rows(task(1, { waits: [failed] })), pending: {} } as any);
-    applyUpdatesToStore(muts[0].updates, { optimistic: true });
+    applyMutAsHost(muts[0].updates);
     expect((s().tasks.id1 as any).waits.map((w: any) => w.state)).toEqual(["waiting"]);
-    applyUpdatesToStore(muts[1].updates, { optimistic: true });
+    applyMutAsHost(muts[1].updates);
     expect((s().tasks.id1 as any).waits).toEqual([failed]);
     expect(s().pending["tasks:id1:waits"]).toBeUndefined();
   });

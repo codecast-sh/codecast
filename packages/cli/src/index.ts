@@ -7462,7 +7462,32 @@ program
     const scopeLabel = teamMode
       ? (options.member ? `team: ${options.member}` : options.global ? "all teams" : namedTeam?.kind === "team" ? `team: ${workspaceLabel(namedTeam)}` : "team")
       : labelProjectPath ? `you · ${labelProjectPath.split("/").pop()}` : "you";
-    const { feedToSessions } = await import("./sessionsUntil.js");
+    const { feedToSessions, namedMisses, withTeammateRows } = await import("./sessionsUntil.js");
+
+    const readFeed = async (allTeams: boolean) => {
+      const projectPath = allTeams ? undefined : getRealCwd();
+      const response = await cliFetchRead(`${siteUrl}/cli/feed`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          api_token: config.auth_token,
+          project_path: projectPath,
+          team_id: teamId,
+          member_name: options.member,
+          mine_only: options.mine || undefined,
+          state: options.state,
+          label: options.label,
+          limit,
+          ...(allTeams ? { all_teams: true } : {}),
+          // A worker reports to its lead and a run log to its run page:
+          // only the inbox's own cards are listed. A named id is listed
+          // whatever it is.
+          ...(ids.length === 0 ? { inbox_cards: true } : {}),
+        }),
+      });
+      const feed = await response.json();
+      return feed?.error ? feed : feedToSessions(feed);
+    };
 
     const fetchSnapshot = async () => {
       let result: any;
@@ -7473,29 +7498,11 @@ program
           body: JSON.stringify({ api_token: config.auth_token, show_all: showAll, state: options.state, label: options.label, project_path: labelProjectPath, limit, session_ids: requestedIds }),
         });
         result = await response.json();
+        if (ids.length > 0 && !options.state && !options.label) {
+          result = await withTeammateRows(ids, result, () => readFeed(true));
+        }
       } else {
-        const projectPath = options.global ? undefined : getRealCwd();
-        const response = await cliFetchRead(`${siteUrl}/cli/feed`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            api_token: config.auth_token,
-            project_path: projectPath,
-            team_id: teamId,
-            member_name: options.member,
-            mine_only: options.mine || undefined,
-            state: options.state,
-            label: options.label,
-            limit,
-            ...(options.global ? { all_teams: true } : {}),
-            // A worker reports to its lead and a run log to its run page:
-            // only the inbox's own cards are listed. A named id is listed
-            // whatever it is.
-            ...(ids.length === 0 ? { inbox_cards: true } : {}),
-          }),
-        });
-        const feed = await response.json();
-        result = feed?.error ? feed : feedToSessions(feed);
+        result = await readFeed(!!options.global);
       }
       // Session ids are a query filter — narrow the state view to that set.
       if (ids.length > 0 && result && !result.error && Array.isArray(result.sessions)) {
@@ -7532,7 +7539,7 @@ program
         console.error(`Error: ${cliErrorMessage(first.error)}`);
         process.exit(1);
       }
-      const missing = ids.filter((x) => !(first.sessions ?? []).some((r: any) => r.id === x || String(r.id ?? "").startsWith(x) || r.session_id === x));
+      const missing = namedMisses(ids, first.sessions ?? []);
       if (missing.length > 0) {
         console.error(notFoundLine("session", missing.join(", "), SESSION_ID_HINT));
         process.exit(1);
@@ -7583,7 +7590,7 @@ program
         // state, and team mode filters ids within the --limit window, so those
         // report the miss and exit 0 with what matched.
         if (ids.length > 0 && Array.isArray(result.sessions)) {
-          const missing = ids.filter((x) => !result.sessions.some((s: any) => s.id === x || (s.id || "").startsWith(x) || s.session_id === x));
+          const missing = namedMisses(ids, result.sessions);
           const narrowed = [options.state && `--state ${options.state}`, options.label && `--label ${options.label}`].filter(Boolean);
           if (missing.length === ids.length && !teamMode && narrowed.length === 0) {
             console.error(notFoundLine("session", missing.join(", "), SESSION_ID_HINT));
