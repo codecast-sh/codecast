@@ -452,6 +452,7 @@ export const listMine = query({
         pull_request_id: row.pull_request_id,
         decision_id: row.decision_id,
         title: kind.title ? await kind.title(ctx, row, cache) : undefined,
+        ...(kind.facts ? await kind.facts(ctx, row, cache) : {}),
         last_activity_at: row.last_activity_at,
         last_read_at: row.last_read_at,
         updated_at: row.updated_at,

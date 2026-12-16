@@ -5,15 +5,13 @@
 // rules are testable without the React tree behind them.
 
 import type { LucideIcon } from "lucide-react";
-import { GitCommitHorizontal, Globe, Hash, ListChecks, MessageSquare, Terminal, Users } from "lucide-react";
+import { CircleHelp, GitCommitHorizontal, Globe, Hash, ListChecks, MessageSquare, Terminal, Users } from "lucide-react";
 import { parseCodeThreadRootKey } from "@codecast/shared/comments";
 import type { ThreadInboxRow, ThreadKind, ThreadLastReply } from "../store/threadTypes";
 import type { ChatRailChannel } from "../store/chatSlice";
 import type { InboxSession } from "../store/inboxStore";
 
-/** Every Threads kind but a decision's thread: decisions, pending or
- *  discussed, live in the Decisions sidebar, never on Threads (pri-342). */
-export type ThreadCardKind = Exclude<ThreadKind, "decision"> | "dm" | "session";
+export type ThreadCardKind = ThreadKind | "dm" | "session";
 
 /** The single-select chips. `all` is the default view and carries no ?type=. */
 export type ChipKey = "all" | "chat" | "dm" | "comment" | "code" | "task" | "page";

@@ -39,6 +39,12 @@ export type ThreadInboxEntry = {
   decision_id?: string;
   /** The thread's subject when the kind names one: a decision's question. */
   title?: string;
+  /** A decision's thread: the decision still waits on an answer. */
+  decision_open?: boolean;
+  /** A decision's thread: someone wrote words in it, beyond pass and
+   *  escalate records. Threads shows a decision's thread only when it is
+   *  settled and holds talk; the rest is the Decisions sidebar's. */
+  has_talk?: boolean;
   last_activity_at: number;
   last_read_at: number;
   updated_at: number;
