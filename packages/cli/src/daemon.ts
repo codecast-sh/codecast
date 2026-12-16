@@ -9831,10 +9831,12 @@ async function executeRemoteCommand(
       }
       case "line_deploy": {
         // Deploy on the line (deploys.md DP2): `cast line deploy run` in the checkout that publishes the line runs dp-N's
-        // steps, and its exit reaches the deploy with the output's redacted tail (lineDeployRunner.ts, ct-112105).
+        // steps, and its exit reaches the deploy with the output's redacted tail (lineDeployRunner.ts, ct-112105). It runs
+        // in a tmux pane that outlives a daemon restart, and the process there reports the exit (ct-112276).
         try {
-          const { startLineDeploy } = await import("./lineDeployRunner.js");
-          result = JSON.stringify(startLineDeploy(commandArgs, { siteUrl, token: config.auth_token!, log, runCast: runCastCommand }));
+          const { startLineDeploy, tmuxDeployPanes } = await import("./lineDeployRunner.js");
+          const panes = hasTmux() ? tmuxDeployPanes({ tmux: (a) => tmuxExecSync(a, { timeout: 5000 }), open: (a) => tmuxExec(a, { timeout: 5000 }), type: typeIntoPane, sizeArgs: TMUX_SIZE_ARGS, cast: resolveCastInvocation(), env: { PATH: agentSpawnPath() } }) : null;
+          result = JSON.stringify(await startLineDeploy(commandArgs, { siteUrl, token: config.auth_token!, log, runCast: runCastCommand, panes }));
         } catch (err) {
           error = err instanceof Error ? err.message : String(err);
         }

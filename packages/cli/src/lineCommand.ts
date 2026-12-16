@@ -253,6 +253,18 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
       if (after?.status !== "live") process.exit(code || 1);
     });
   deploy
+    .command("hosted", { hidden: true })
+    .description("Run a deploy (dp-N) as the daemon's line_deploy does, in a tmux pane of its own, and report its exit to the deploy (ct-112276)")
+    .argument("<deploy>", "The deploy (dp-N)")
+    .action(async (ref: string) => {
+      const { hostClaimedDeploy, postExitReport } = await import("./lineDeployRunner.js");
+      const { resolveCastInvocation } = await import("./castInvocation.js");
+      const { siteUrl, apiToken } = deps.getCliEndpoint();
+      const { cmd, prefixArgs } = resolveCastInvocation();
+      const code = await hostClaimedDeploy({ deploy: ref, root: process.env.CODECAST_CWD || process.cwd(), cast: [cmd, ...prefixArgs], report: postExitReport(siteUrl, apiToken) });
+      process.exit(code);
+    });
+  deploy
     .command("step")
     .description("Run one step of a deploy (ci, send, gate, rollout, live) through this checkout's [line.deploy] command for it; a station of the line-deploy graph")
     .argument("<step>", "ci, send, gate, rollout or live")
