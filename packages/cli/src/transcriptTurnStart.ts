@@ -76,21 +76,41 @@ export const WIDE_TURN_START_BYTES = 4 * 1024 * 1024;
 // older turn's and the session filed Needs You under its own dormant pin
 // (jx7ej8v, 2026-12-15, after a restart had dropped the turn mark). The wider
 // read finds the real turn start; the stand-in stays for a turn longer still.
+//
+// The wide read is synchronous, and after a restart most settled sessions have
+// no turn start in their last 64 KB, so it runs only when it can change the
+// verdict: a declared pin (`pinAt`) older than the window's oldest line. Its
+// answer is kept per file size, since a transcript only grows, so the health
+// pass does not read the same 4 MB every 90s.
+const wideTurnStarts = new Map<string, { size: number; ts: number | null }>();
+
 export function transcriptTurnStartTs(
   filePath: string,
   tailContent: string,
   currentSessionId: string | undefined,
+  pinAt: number | null,
   readTail: (filePath: string, maxBytes: number) => string,
+  fileSize: (filePath: string) => number,
 ): number | null {
   const near = scanTurnStart(tailContent, currentSessionId);
   if (near.latest !== null) return near.latest;
-  let wide: string;
+  if (pinAt === null || near.oldest === null || pinAt >= near.oldest) return near.oldest;
+  let size: number;
   try {
-    wide = readTail(filePath, WIDE_TURN_START_BYTES);
+    size = fileSize(filePath);
   } catch {
     return near.oldest;
   }
-  if (wide.length <= tailContent.length) return near.oldest;
-  const far = scanTurnStart(wide, currentSessionId);
-  return far.latest ?? far.oldest ?? near.oldest;
+  if (size <= Buffer.byteLength(tailContent)) return near.oldest;
+  const key = `${filePath}\0${currentSessionId ?? ""}`;
+  const known = wideTurnStarts.get(key);
+  if (known?.size === size) return known.ts ?? near.oldest;
+  let ts: number | null = null;
+  try {
+    const far = scanTurnStart(readTail(filePath, WIDE_TURN_START_BYTES), currentSessionId);
+    ts = far.latest ?? far.oldest;
+  } catch {}
+  if (wideTurnStarts.size >= 1000) wideTurnStarts.clear();
+  wideTurnStarts.set(key, { size, ts });
+  return ts ?? near.oldest;
 }

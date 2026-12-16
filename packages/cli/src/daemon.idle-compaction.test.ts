@@ -8,6 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { declaredSettleVerdict, latestTurnStartTs, markTurnStarted, readFileTailSync, resolveTurnEndStatus, transcriptTailTurnStartTs } from "./daemon.js";
 import { noteCompactionStatus } from "./idleCompactionVerdict.js";
+import { transcriptTurnStartTs } from "./transcriptTurnStart.js";
 
 const SUMMARY = "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.";
 const NOTICE = "Compacted while idle, before the prompt cache expired";
@@ -147,5 +148,35 @@ describe("an idle compaction after a daemon restart keeps the declared verdict",
     } finally {
       restore();
     }
+  });
+});
+
+describe("the wide turn-start read runs only when it can change the verdict", () => {
+  const line = (o: object) => JSON.stringify(o) + "\n";
+  const T0 = Date.parse("2026-12-15T20:00:00.000Z");
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const tail = line({ type: "user", isCompactSummary: true, sessionId: "w", timestamp: iso(T0), message: { role: "user", content: SUMMARY } })
+    + line({ type: "attachment", sessionId: "w", timestamp: iso(T0 + 1000), attachment: { type: "hook_success" } });
+  const wide = line({ type: "user", sessionId: "w", timestamp: iso(T0 - 3_600_000), message: { role: "user", content: "ship it" } }) + tail;
+
+  test("no pin, or a pin the near window already covers: no wide read", () => {
+    let reads = 0;
+    const read = () => { reads++; return wide; };
+    expect(transcriptTurnStartTs("/t/a.jsonl", tail, "w", null, read, () => 10_000_000)).toBe(T0);
+    expect(transcriptTurnStartTs("/t/a.jsonl", tail, "w", T0 + 500, read, () => 10_000_000)).toBe(T0);
+    expect(reads).toBe(0);
+  });
+
+  test("an older pin reads wide once per file size", () => {
+    let reads = 0;
+    const read = () => { reads++; return wide; };
+    let size = 10_000_000;
+    const ask = () => transcriptTurnStartTs("/t/b.jsonl", tail, "w", T0 - 1_800_000, read, () => size);
+    expect(ask()).toBe(T0 - 3_600_000);
+    expect(ask()).toBe(T0 - 3_600_000);
+    expect(reads).toBe(1);
+    size += 100;
+    ask();
+    expect(reads).toBe(2);
   });
 });
