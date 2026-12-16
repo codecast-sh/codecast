@@ -42,11 +42,14 @@ export function recordNodeOutput(context: Record<string, string>, nodeId: string
 
 /**
  * A command station that does not run this visit: `words` say why, where its output would, and no exit code an earlier
- * visit left routes it. Fails it, so the graph's failure edge takes the run on.
+ * visit left routes it. Fails it, so the graph's failure edge takes the run on, with `words` as the run's last error as
+ * any failed station leaves it: a failure station's `$last_error` that resolves to nothing is left to the shell, which
+ * drops the argument (line-deploy's Returned failed "option '--note <text>' argument missing", dp-5962).
  */
 export function stationNotRun(node: WorkflowNode, context: Record<string, string>, words: string): NodeOutcome {
   console.log(`  ${c.yellow}! ${words}${c.reset}`);
   recordNodeOutput(context, node.id, words);
+  context["last_error"] = keepEnds(words.trim(), 2000);
   delete context[`${node.id}.exit_code`];
   return "failure";
 }
@@ -376,6 +379,7 @@ export async function executeCommand(
     const why = gone ? `${gone}, so ${node.label || node.id} could not run in it` : err.message;
     console.log(`  ${c.red}✗ error: ${why}${c.reset}`);
     recordNodeOutput(context, node.id, why);
+    context["last_error"] = keepEnds(why.trim(), 2000);
     return "failure";
   }
 }
