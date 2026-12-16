@@ -265,7 +265,7 @@ function WorkspaceRow({ selected, icon, name, detail, badge, onClear, onSelect }
       {unread > 0 && (
         <span
           data-cc-workspace-unread
-          title={t("{count, plural, one {Open # thread waiting on you} other {Open # threads waiting on you}}", { count: unread })}
+          title={t("{count, plural, one {Open # unread thread} other {Open # unread threads}}", { count: unread })}
           className={`min-w-[18px] rounded-full px-1.5 text-center text-meta font-semibold leading-[18px] transition-shadow hover:ring-2 ${badge.isNew
             ? "bg-sol-red text-sol-bg hover:ring-sol-red/40"
             : "bg-sol-bg-alt text-sol-text-muted hover:ring-sol-border"}`}

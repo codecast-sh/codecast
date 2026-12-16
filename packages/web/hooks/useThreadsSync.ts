@@ -1,12 +1,13 @@
-// The Threads inbox's sync layer: threads.listMine and threads.unreadCount in,
+// The Threads inbox's sync layer: threads.listMine, listMineRows and unreadByWorkspace in,
 // store collections out — the same feeder/reader split as useChatSync.
 //
-// One feeder (useThreadsInboxSync), mounted app-wide by the sync host and by
-// the Threads page itself (the page's mount adds paging, and feeds a follower
-// window). It is not chat-gated: comment and task threads exist whether or not
-// a team has chat on, and the personal workspace (no active team) has its own
-// threads. One list (useThreadsCards) is built from it: the page renders it
-// and the sidebar badge counts it, so the two never disagree.
+// Two feeders of the same rows: useThreadRowsSync (rows only, mounted
+// app-wide by the sync host) and useThreadsInboxSync (rows plus what the page
+// draws, mounted by the Threads page). Neither is chat-gated: comment and
+// task threads exist whether or not a team has chat on, and the personal
+// workspace (no active team) has its own threads. One list (useThreadsCards)
+// is built from the rows: the page renders it and the sidebar badge counts
+// it, so the two never disagree.
 //
 // Readers subscribe to a wake SIGNATURE of the fields they render, never the
 // raw collection ref (store/wakeSig.ts).
@@ -70,7 +71,7 @@ function useThreadScope(): { teamId: string | undefined; args: { team_id?: strin
   );
 }
 
-// ── The page feeder ─────────────────────────────────────────────────────────
+// ── The feeders ─────────────────────────────────────────────────────────────
 
 /** How long the page waits on its feed's first answer before showing it
  *  timed out (useQueryNoThrow's breaker). Generous on purpose: a new
@@ -79,11 +80,37 @@ function useThreadScope(): { teamId: string | undefined; args: { team_id?: strin
  *  never answers, not a slow one. */
 const FEED_ANSWER_MS = 60_000;
 
-/** The newest page of the viewer's threads, live, plus backwards paging.
- *  The sync host mounts it app-wide (DashboardLayout's HostFeeders), so the
- *  sidebar badge counts live rows on every page; the Threads page mounts it
- *  too, for its paging and in a follower window. Convex shares the one
- *  subscription between the two mounts.
+/** A page of thread rows into threadInbox. The first page also names every
+ *  unread row below it (older_unread), and is authoritative: a held row
+ *  inside its window the server no longer returns was revoked (left room,
+ *  lost team) and leaves the client, and a held unread row below it the
+ *  server no longer names stops counting (pruneThreadInbox). */
+function ingestThreadRows(data: any, teamId: string | undefined, firstPage: boolean): void {
+  const st = useInboxStore.getState();
+  const olderUnread: any[] = data.older_unread?.entries ?? [];
+  st.syncTable("threadInbox", [...(data.entries ?? []), ...olderUnread]);
+  if (!firstPage || !Array.isArray(data.entries)) return;
+  const floor = data.has_more && data.entries.length > 0 ? data.entries[data.entries.length - 1].last_activity_at : 0;
+  st.pruneThreadInbox(
+    data.entries.map((e: any) => String(e._id)),
+    teamId,
+    floor,
+    data.older_unread ? { ids: olderUnread.map((e: any) => String(e._id)), floor: data.older_unread.floor } : undefined,
+  );
+}
+
+/** The rows of the viewer's newest threads, live, without the payload the
+ *  page draws (threads.listMineRows). The sync host mounts it app-wide
+ *  (DashboardLayout's HostFeeders), so the sidebar badge counts live rows on
+ *  every page. */
+export function useThreadRowsSync(): void {
+  const { teamId } = useThreadScope();
+  const { data } = useQueryNoThrow(api.threads.listMineRows, teamId ? { team_id: teamId } : {});
+  useConvexSync(data, useCallback((d: any) => { if (d) ingestThreadRows(d, teamId, true); }, [teamId]));
+}
+
+/** The newest page of the viewer's threads with what the page draws, live,
+ *  plus backwards paging. Mounted by the Threads page.
  *  Entries sync as deltas; the payload fans out to the collections every
  *  other surface already reads — chat roots and rollups, comments, task
  *  detail rows — so the kind renderers paint from the store. */
@@ -118,17 +145,7 @@ export function useThreadsInboxSync(): {
   const ingest = useCallback(
     (data: any, opts?: { firstPage?: boolean }) => {
       if (!data) return;
-      syncTable("threadInbox", data.entries ?? []);
-      // A fresh FIRST page is authoritative for its activity window: a local
-      // row inside the window that the server no longer returns has been
-      // revoked (left room, lost team) and must leave the client too.
-      if (opts?.firstPage && Array.isArray(data.entries)) {
-        const floor = data.has_more && data.entries.length > 0
-          ? data.entries[data.entries.length - 1].last_activity_at
-          : 0;
-        const st = useInboxStore.getState();
-        st.pruneThreadInbox(data.entries.map((e: any) => String(e._id)), teamRef.current, floor);
-      }
+      ingestThreadRows(data, teamRef.current, !!opts?.firstPage);
       const chat = data.payload?.chat;
       if (chat?.roots?.length) syncTable("chatMessages", chat.roots);
       if (chat?.threads?.length) {
