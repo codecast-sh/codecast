@@ -20,7 +20,15 @@ const restoreGlobals = replaceGlobals({
   Element: dom.window.Element,
   Node: dom.window.Node,
   MutationObserver: dom.window.MutationObserver,
-  ResizeObserver: class { constructor(cb: () => void) { resized = cb; } observe() {} disconnect() {} },
+  // An observation is delivered once the page is laid out (here, a microtask
+  // later): the first fit waits for it (lib/afterLayout).
+  ResizeObserver: class {
+    cb: (entries: unknown[]) => void;
+    constructor(cb: (entries: unknown[]) => void) { this.cb = cb; resized = () => cb([]); }
+    observe(el: Element) { queueMicrotask(() => this.cb([{ target: el }])); }
+    unobserve() {}
+    disconnect() {}
+  },
   requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0),
   cancelAnimationFrame: (id: number) => clearTimeout(id),
   IS_REACT_ACT_ENVIRONMENT: true,
