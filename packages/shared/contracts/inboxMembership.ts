@@ -110,6 +110,12 @@ export interface RollupRow extends InboxRowIdentity {
 // ends with no write, and the child files on its own facts again, nested
 // under its lead. A child carrying its own act (a pin, a stash, a dismiss)
 // keeps it (RIDE_KEEPS_OWN), and one asking the person stands on its own.
+// A child riding only its lead's stash (stashRideLeadOf) that asks the person
+// stands on its own: an ask always brought a stashed child back.
+export function asksOffStashRide(row: RollupRow | undefined): boolean {
+  return !!row && row.inbox_stash_ride != null && !rollupParentIdOf(row);
+}
+
 export function stashRideLeadOf(row: RollupRow, rowOf: (id: string) => RollupRow | undefined): string | null {
   if (row.inbox_stash_ride == null) return null;
   const leadId = row.parent_conversation_id
