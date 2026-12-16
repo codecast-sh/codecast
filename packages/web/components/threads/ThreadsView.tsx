@@ -137,7 +137,7 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
     visit = newVisit();
     visitsRef.current.set(visitKey, visit);
   }
-  const cards = useMemo(() => arrangeVisit(visit!, chipped), [visit, chipped]);
+  const cards = useMemo(() => arrangeVisit(visit!, chipped, feed.floor), [visit, chipped, feed.floor]);
 
   // ── The cursor ────────────────────────────────────────────────────────────
   // The thread the keyboard is on. It lives in the store (ephemeral UI) so

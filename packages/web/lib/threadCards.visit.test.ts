@@ -56,12 +56,21 @@ describe("arrangeVisit", () => {
 
   test("an older unread page joins the bottom, newest first, while news still lands on top", () => {
     const v = newVisit();
+    // The first pass holds an unread channel group last active 90 days ago:
+    // not a paged row, so it says nothing about where older pages start.
+    const channel = card("channel", { kind: "channel", chip: "chat", unread: 1, activityAt: T0 - 90 * 86_400_000 });
     const page1 = [card("new1", { unread: 1, activityAt: T0 }), card("new2", { unread: 1, activityAt: T0 - 1000 })];
-    arrangeVisit(v, page1);
+    arrangeVisit(v, [...page1, channel], T0 - 1000);
     const older = [card("old1", { unread: 1, activityAt: T0 - 5000 }), card("old2", { unread: 1, activityAt: T0 - 9000 })];
-    expect(ids(arrangeVisit(v, [...page1, ...older]))).toEqual(["new1", "new2", "old1", "old2"]);
-    const out = arrangeVisit(v, [card("news", { unread: 1, activityAt: T0 + 1000 }), ...page1, ...older]);
-    expect(ids(out)).toEqual(["news", "new1", "new2", "old1", "old2"]);
+    expect(ids(arrangeVisit(v, [...page1, ...older, channel], T0 - 9000))).toEqual(["new1", "new2", "channel", "old1", "old2"]);
+    const out = arrangeVisit(v, [card("news", { unread: 1, activityAt: T0 + 1000 }), ...page1, ...older, channel], T0 - 9000);
+    expect(ids(out)).toEqual(["news", "new1", "new2", "channel", "old1", "old2"]);
+  });
+
+  test("before the feed has answered, a newcomer is news", () => {
+    const v = newVisit();
+    arrangeVisit(v, [card("cached", { unread: 1, activityAt: T0 })]);
+    expect(ids(arrangeVisit(v, [card("cached", { unread: 1 }), card("older", { unread: 1, activityAt: T0 - 5000 })]))).toEqual(["older", "cached"]);
   });
 
   test("the opening list puts what waits on the viewer first; reading it moves nothing", () => {

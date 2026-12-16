@@ -89,6 +89,9 @@ export function useThreadsInboxSync(): {
   hasMore: boolean;
   isLoadingOlder: boolean;
   loadOlder: () => void;
+  /** The oldest activity the paged feed has read, over every page loaded
+   *  (undefined before the first answer): what an older page starts below. */
+  floor: number | undefined;
 } {
   const { teamId, args: scopeArgs } = useThreadScope();
   // The page lists only what is unread, at any age, so it pages unread rows.
@@ -103,13 +106,19 @@ export function useThreadsInboxSync(): {
   const [olderCursor, setOlderCursor] = useState<string | null>(null);
   const [olderExhausted, setOlderExhausted] = useState(false);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
+  const [floor, setFloor] = useState<number | undefined>(undefined);
   const teamRef = useRef(teamId);
   if (teamRef.current !== teamId) {
     teamRef.current = teamId;
     if (olderCursor !== null) setOlderCursor(null);
     if (olderExhausted) setOlderExhausted(false);
     if (isLoadingOlder) setIsLoadingOlder(false);
+    if (floor !== undefined) setFloor(undefined);
   }
+  const lowerFloor = useCallback((data: any) => {
+    const f = data?.floor;
+    if (typeof f === "number") setFloor((prev) => (prev === undefined ? f : Math.min(prev, f)));
+  }, []);
 
   const ingest = useCallback(
     (data: any, opts?: { firstPage?: boolean }) => {
@@ -149,9 +158,10 @@ export function useThreadsInboxSync(): {
     useCallback(
       (data: any) => {
         ingest(data, { firstPage: true });
+        lowerFloor(data);
         if (data) setOlderCursor((prev) => (prev === null ? (data.next_cursor ?? null) : prev));
       },
-      [ingest],
+      [ingest, lowerFloor],
     ),
   );
 
@@ -164,6 +174,7 @@ export function useThreadsInboxSync(): {
       .then((page: any) => {
         if (teamRef.current !== forTeam) return;
         ingest(page);
+        lowerFloor(page);
         setOlderCursor(page?.next_cursor ?? null);
         if (!page?.has_more) setOlderExhausted(true);
       })
@@ -173,7 +184,7 @@ export function useThreadsInboxSync(): {
       .finally(() => {
         if (teamRef.current === forTeam) setIsLoadingOlder(false);
       });
-  }, [convex, teamId, args, olderCursor, isLoadingOlder, olderExhausted, ingest]);
+  }, [convex, teamId, args, olderCursor, isLoadingOlder, olderExhausted, ingest, lowerFloor]);
 
   return {
     loading: result === undefined && !error,
@@ -182,6 +193,7 @@ export function useThreadsInboxSync(): {
     hasMore: !!olderCursor && !olderExhausted,
     isLoadingOlder,
     loadOlder,
+    floor,
   };
 }
 

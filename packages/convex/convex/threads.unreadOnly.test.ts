@@ -36,5 +36,8 @@ describe("listMine unread_only", () => {
     expect(unread.entries.map((e: any) => e.kind)).toEqual(["comment"]);
     expect(unread.entries[0].unread).toBe(1);
     expect(unread.has_more).toBe(false);
+    // The floor is the oldest row the page read: an older page starts below it.
+    expect(unread.floor).toBe(unread.entries[0].last_activity_at);
+    expect(plain.floor).toBe(plain.entries[1].last_activity_at);
   });
 });

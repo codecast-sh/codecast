@@ -483,6 +483,9 @@ export const listMine = query({
       payload,
       has_more: !page.isDone,
       next_cursor: page.isDone ? null : page.continueCursor,
+      // The activity of the oldest row this page read, before any was left
+      // out: a row older than every page's floor came with an older page.
+      floor: page.page.length > 0 ? page.page[page.page.length - 1].last_activity_at : null,
     };
   },
 });

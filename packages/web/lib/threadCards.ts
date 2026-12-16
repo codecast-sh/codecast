@@ -383,13 +383,15 @@ export type ThreadsVisit = {
   /** The next rank at the bottom, and the next above everything. */
   bottom: number;
   top: number;
-  /** The oldest activity among the threads the visit holds: a newcomer older
-   *  than this came in with an older page, not with news. */
-  oldest: number;
+  /** The paged feed's floor as of the last pass (undefined until it
+   *  answers): a newcomer older than this came in with an older page, not
+   *  with news. Only the feed's own rows set it, never a channel, DM or
+   *  session card, whose old activity says nothing about the pages. */
+  floor: number | undefined;
 };
 
 export function newVisit(): ThreadsVisit {
-  return { rank: new Map(), readAt: new Map(), last: new Map(), bottom: 0, top: 0, oldest: Infinity };
+  return { rank: new Map(), readAt: new Map(), last: new Map(), bottom: 0, top: 0, floor: undefined };
 }
 
 /** The unread boundary of a card as it stands now. */
@@ -403,9 +405,10 @@ export function frozenReadAtOf(card: ThreadCardModel): number {
  *  the visit's list in order. The opening list puts what waits on the viewer
  *  first, then activity, each newest first; that order is fixed when a card
  *  joins, so reading a card never moves it. Later, a newcomer with fresh
- *  activity lands on top; one older than everything held came in with an
- *  older page ("Show older unread") and joins the bottom. Mutates `visit`. */
-export function arrangeVisit(visit: ThreadsVisit, cards: ThreadCardModel[]): ThreadCardModel[] {
+ *  activity lands on top; one older than the paged feed's floor (`floor`,
+ *  the oldest activity any loaded page read) came in with an older page
+ *  ("Show older unread") and joins the bottom. Mutates `visit`. */
+export function arrangeVisit(visit: ThreadsVisit, cards: ThreadCardModel[], floor?: number): ThreadCardModel[] {
   const firstPass = visit.rank.size === 0;
   const joining: ThreadCardModel[] = [];
   for (const card of cards) {
@@ -422,14 +425,16 @@ export function arrangeVisit(visit: ThreadsVisit, cards: ThreadCardModel[]): Thr
   if (firstPass) {
     for (const card of [...joining.filter((c) => c.forYou), ...joining.filter((c) => !c.forYou)]) visit.rank.set(card.id, visit.bottom++);
   } else {
-    const older = joining.filter((c) => c.activityAt < visit.oldest);
-    const arrivals = joining.filter((c) => c.activityAt >= visit.oldest);
+    const below = visit.floor;
+    const isOlder = (c: ThreadCardModel) => below !== undefined && c.activityAt < below;
+    const older = joining.filter(isOlder);
+    const arrivals = joining.filter((c) => !isOlder(c));
     // An older page joins below everything, newest first.
     for (const card of older) visit.rank.set(card.id, visit.bottom++);
     // Arrivals keep their newest-first order among themselves, above the rest.
     for (let i = arrivals.length - 1; i >= 0; i--) visit.rank.set(arrivals[i].id, --visit.top);
   }
-  for (const card of joining) visit.oldest = Math.min(visit.oldest, card.activityAt);
+  if (floor !== undefined) visit.floor = visit.floor === undefined ? floor : Math.min(visit.floor, floor);
   return [...visit.last.values()].sort((a, b) => visit.rank.get(a.id)! - visit.rank.get(b.id)!);
 }
 
