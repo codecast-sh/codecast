@@ -30,6 +30,9 @@ const WORKLOAD: Record<string, string> = {
   "switch conversation (warm)": "switch",
   // One message arriving in an open conversation of 200, until it is drawn.
   "a message arrives in an open conversation": "append",
+  // The warm loop's pass after a reconnect, every one of 2,000 cached
+  // conversations grown, and the socket task that answers it.
+  "reconnect catch-up over 2000 sessions": "reconnect-warm",
   // The inbox's session list mounting over 5,000 cached sessions.
   "load an inbox of 5000 sessions": "inbox-load",
   // One drawn session's heartbeat through the liveness overlay.
@@ -70,6 +73,7 @@ export default bench({
   cases: {
     "switch conversation (warm)": harnessCase(),
     "a message arrives in an open conversation": harnessCase(),
+    "reconnect catch-up over 2000 sessions": harnessCase(),
     "load an inbox of 5000 sessions": harnessCase(["cards"]),
     "heartbeat in an inbox of 5000 sessions": harnessCase(),
     "open a long diff": harnessCase(["diffLines"]),

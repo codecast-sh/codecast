@@ -2348,6 +2348,10 @@ export const getNewMessages = query({
   args: {
     conversation_id: v.string(),
     after_timestamp: v.number(),
+    // Rows per page, at most 2,000. The inbox warm loop asks small pages so
+    // a background catch-up never lands thousands of rows in one socket task
+    // (ct-112349).
+    limit: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const authUserId = await getAuthUserId(ctx);
@@ -2362,7 +2366,7 @@ export const getNewMessages = query({
       return null;
     }
 
-    const PAGE_LIMIT = 2000;
+    const PAGE_LIMIT = Math.min(2000, Math.max(1, Math.floor(args.limit ?? 2000)));
     const messages = await ctx.db
       .query("messages")
       .withIndex("by_conversation_timestamp", (q) =>
