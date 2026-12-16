@@ -8,10 +8,11 @@
 // before the resettle's wait ends). Prints the statuses sent as JSON.
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { defaultConfigDir } from "../config/configDir.js";
 import { publishHookStatus, readFileTailSync, resolveTurnEndStatus, setSyncServiceForTests } from "../daemon.js";
 import type { SyncService } from "../syncService.js";
 
-const dir = process.env.CODECAST_DIR!;
+const dir = defaultConfigDir();
 const mode = process.argv[2];
 const sid = "wide-read-resettle";
 const conv = "conv-wide-read-resettle";
