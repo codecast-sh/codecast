@@ -483,8 +483,9 @@ describe("creating a bot once", () => {
   test("a 500 after Recall made the bot adopts that bot instead of sending a second", async () => {
     const { t, ana, team } = await seed();
     const id = await requestedRow(t, team, ana);
-    const r = fakeRecall((c) => c.method === "POST" ? new Response("boom", { status: 500 }) : json({ results: [{ id: "bot_made" }], next: null }));
+    const r = fakeRecall((c) => c.method === "POST" ? new Response("boom", { status: 500 }) : json({ results: [{ id: "bot_made", metadata: { meet_id: "meet-1" } }, { id: "someone_elses", metadata: { meet_id: "other" } }], next: null }));
     await withRecall(r.fetchFn, () => t.action(anyApi.meetingBots.createBot, { id }));
+    // Another meeting's bot in the list is neither adopted nor taken out.
     expect(r.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["POST /api/v1/bot/", "GET /api/v1/bot/?metadata__meet_id=meet-1"]);
     const row = await t.run(async (ctx: any) => await ctx.db.get(id));
     expect(row).toMatchObject({ bot_id: "bot_made", status: "joining" });
@@ -594,6 +595,19 @@ describe("recovery after missed webhooks", () => {
     const { bot, call } = await stale.read();
     expect(bot.status).toBe("ended");
     expect(call.ended_at).toBe(stale.then);
+  });
+
+  test("a calendar bot whose time came but is still `ready` at Recall is left to join, however long ago it was booked", async () => {
+    const s = await seed();
+    const now = Date.now();
+    const id = await requestedRow(s.t, s.team, s.ana, {
+      meet_id: "meet-sched", bot_id: BOT, status: "scheduled", join_at: now - 11 * 60_000, updated_at: now - 20 * HOUR,
+    });
+    const r = fakeRecall(() => json(changes(["ready", now - 20 * HOUR])));
+    expect(await withRecall(r.fetchFn, () => s.t.action(anyApi.meetingBotsSweep.sweep, {}))).toEqual({ read: 1 });
+    const row = await s.t.run(async (ctx: any) => await ctx.db.get(id));
+    expect(row.status).toBe("scheduled");
+    expect(row.checked_at).toBeGreaterThan(now - 1);
   });
 
   test("a bot Recall says is still recording stays, and a bot heard from recently is never read", async () => {

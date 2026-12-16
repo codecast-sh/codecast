@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
   createFailureUsesUpKey,
+  botsOfMeet,
   createKeyFor,
   createMayHaveMadeBot,
+  createStillRunning,
   latestRecallEvent,
   lineFromTranscriptData,
   recallCallEndedAt,
@@ -162,6 +164,23 @@ describe("creating a bot once", () => {
   test("Recall keeps a 500 as the key's answer, not a gateway error, a 507 or a rate limit", () => {
     expect(createFailureUsesUpKey(500)).toBe(true);
     for (const s of [0, 409, 429, 502, 503, 504, 507]) expect(createFailureUsesUpKey(s)).toBe(false);
+  });
+});
+
+describe("what a failed create found", () => {
+  test("only bots that carry this meet_id are this row's, whatever the list returned", () => {
+    expect(botsOfMeet([
+      { id: "a", metadata: { meet_id: "m1" } },
+      { id: "b", metadata: { meet_id: "m2" } },
+      { id: "c", metadata: null },
+    ], "m1")).toEqual([{ id: "a" }]);
+    expect(botsOfMeet(undefined, "m1")).toEqual([]);
+  });
+
+  test("only the 409 for a first request still running is asked again", () => {
+    expect(createStillRunning(409, "Another request with this Idempotency-Key is being processed.")).toBe(true);
+    expect(createStillRunning(409, "conflict")).toBe(false);
+    expect(createStillRunning(500, "Another request with this Idempotency-Key is being processed.")).toBe(false);
   });
 });
 

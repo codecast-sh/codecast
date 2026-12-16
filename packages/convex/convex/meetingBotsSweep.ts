@@ -112,9 +112,12 @@ export const applyReadBack = internalMutation({
       await applyStatusEvent(ctx, (await ctx.db.get(bot._id))!, { bot_id: bot.bot_id, event: latest.event, sub_code: latest.sub_code, at });
       return;
     }
-    if (latest && next) return; // Recall agrees with the row: the bot is where we think.
-    // Recall cannot account for the bot. Its call ends once nothing has
-    // reached it for a while, at its last beat; the row ends with it.
+    // Recall answered with the bot: where it is either matches the row or is
+    // a status that moves nothing (a scheduled bot `ready` to join, a
+    // breakout room). The row stays, and its webhooks carry it on.
+    if (args.snapshot) return;
+    // Recall has no such bot, or did not answer. Its call ends once nothing
+    // has reached it for a while, at its last beat; the row ends with it.
     const t = bot.transcript_id ? await ctx.db.get(bot.transcript_id) : null;
     const lastHeard = Math.max(t?.last_beat ?? 0, bot.updated_at);
     if (!args.missing && now - lastHeard < STALE_BEAT_MS) return;

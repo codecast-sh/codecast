@@ -344,14 +344,29 @@ export function createFailureUsesUpKey(status: number): boolean {
   return status >= 500 && ![502, 503, 504, 507].includes(status);
 }
 
-/** The bots Recall has tagged with this meet_id, newest first as Recall lists
- *  them. */
+type ListedBot = { id: string; metadata?: { meet_id?: string } | null };
+
+/** The bots Recall has tagged with this meet_id. Each is checked against the
+ *  meet_id itself as well as by Recall's filter: what is found may be taken
+ *  back out of its meeting, so a filter Recall ever ignored must not reach
+ *  another meeting's bot. */
+export function botsOfMeet(listed: ListedBot[] | undefined, meetId: string): Array<{ id: string }> {
+  return (listed ?? []).filter((b) => b?.id && b.metadata?.meet_id === meetId).map((b) => ({ id: b.id }));
+}
+
 export async function recallBotsForMeet(apiKey: string, meetId: string): Promise<RecallResult<Array<{ id: string }>>> {
-  const res = await recallFetch<{ results?: Array<{ id: string }> }>(
+  const res = await recallFetch<{ results?: ListedBot[] }>(
     apiKey,
     `/api/v1/bot/?metadata__meet_id=${encodeURIComponent(meetId)}`,
   );
-  return res.ok ? { ok: true, data: (res.data.results ?? []).filter((b) => b?.id) } : res;
+  return res.ok ? { ok: true, data: botsOfMeet(res.data.results, meetId) } : res;
+}
+
+/** A 409 that says the key's first request is still running, which is worth
+ *  asking again for its answer. Any other 409 is stored as the key's answer
+ *  and would only repeat. */
+export function createStillRunning(status: number, error: string): boolean {
+  return status === 409 && /another request with this idempotency-key is being processed/i.test(error);
 }
 
 // ── Reading a bot back ─────────────────────────────────────────────────────

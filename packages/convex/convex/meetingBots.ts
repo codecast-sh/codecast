@@ -44,6 +44,7 @@ import {
   createFailureUsesUpKey,
   createKeyFor,
   createMayHaveMadeBot,
+  createStillRunning,
   lineFromTranscriptData,
   meetingChatText,
   parseMeetingUrl,
@@ -358,8 +359,8 @@ export const createBot = internalAction({
     await ctx.runMutation(internal.meetingBots.recordCreate, {
       id: args.id,
       error: res.status === 400 ? "Recall refused this meeting link." : "No bot could be sent to the meeting.",
-      // A 409 is this key's first request still running: ask again for its answer.
-      retry: res.retry || res.status === 409,
+      // A 409 for this key's first request still running: ask again for its answer.
+      retry: res.retry || createStillRunning(res.status, res.error),
       key_gen: nextGen,
     });
   },
