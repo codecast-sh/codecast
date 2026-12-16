@@ -43,6 +43,7 @@ import {
   taskCommentAuthorKind,
   taskCommentIsForYou,
   taskCommentIsNews,
+  postedByFlowStep,
   taskThreadMembership,
   threadKindValidator,
   type ThreadKind,
@@ -289,7 +290,8 @@ async function taskCommentNewsFor(
 ): Promise<boolean> {
   const author = taskCommentAuthorKind(c, await userFor(ctx, cache, c.author_user_id), userId);
   const mentioned = author === "agent" && (await namesViewer(ctx, cache, userId, c.text));
-  return taskCommentIsNews(c, author, agentCommentLevelOf(await userFor(ctx, cache, userId)), mentioned);
+  const fromFlowStep = author === "agent" && (await postedByFlowStep(ctx, c, (id) => memo(cache.conversations, String(id), () => ctx.db.get(id))));
+  return taskCommentIsNews(c, author, agentCommentLevelOf(await userFor(ctx, cache, userId)), mentioned, fromFlowStep);
 }
 
 /** The task comments past the viewer's mark, oldest first. */
@@ -412,6 +414,10 @@ export const listMine = query({
     // Sent by web clients from Oct 24 to Nov 3 2026; every client now reads
     // the same comments, so it changes nothing.
     comments_from_review: v.optional(v.boolean()),
+    // Threads' "Show older unread": page the unread rows older than this
+    // (the first page's older_unread.floor, below which its scan stopped),
+    // leaving out any whose activity is nothing this viewer counts.
+    older_than: v.optional(v.number()),
   },
   handler: async (ctx, args) => listThreads(ctx, args, true),
 });
@@ -433,7 +439,7 @@ export const listMineRows = query({
 
 async function listThreads(
   ctx: ReadCtx,
-  args: { api_token?: string; team_id?: Id<"teams">; cursor?: string; limit?: number },
+  args: { api_token?: string; team_id?: Id<"teams">; cursor?: string; limit?: number; older_than?: number },
   withPayload: boolean,
 ) {
   const payload: ListMinePayload = {
@@ -454,19 +460,30 @@ async function listThreads(
   if (!userId) return empty;
 
   const limit = Math.min(Math.max(args.limit ?? 30, 1), 50);
-  const page = await scopeQuery(ctx, userId, args.team_id)
-    .paginate({ numItems: limit, cursor: args.cursor ?? null });
+  const olderThan = args.older_than;
+  const rows = olderThan === undefined
+    ? scopeQuery(ctx, userId, args.team_id)
+    : ctx.db
+        .query("thread_reads")
+        .withIndex("by_user_team_activity", (q: any) => q.eq("user_id", userId).eq("team_id", args.team_id).lt("last_activity_at", olderThan))
+        .order("desc")
+        .filter((q: any) => q.gt(q.field("last_activity_at"), q.field("last_read_at")));
+  const page = await rows.paginate({ numItems: limit, cursor: args.cursor ?? null });
+  // The first answer is the newest page plus its older_unread; every later
+  // one is a page below it (a cursor, or the older unread pages).
+  const first = !args.cursor && olderThan === undefined;
 
   // Personal page rows ride the FIRST team-scoped page only (they have no
   // cursor of their own), newest first like everything else.
   const cache = newPageCache();
-  const carried = args.cursor ? [] : await personalPageRows(ctx, userId, args.team_id, cache);
+  const carried = first ? await personalPageRows(ctx, userId, args.team_id, cache) : [];
 
   const out = withPayload ? payload : null;
   const entries: ThreadInboxEntry[] = [];
   for (const row of [...carried, ...page.page]) {
     const kind = THREAD_KINDS[row.kind];
     if (!kind || !(await kind.access(ctx, userId, row, cache))) continue;
+    if (olderThan !== undefined && (await kind.unread(ctx, userId, row, cache)).unread === 0) continue;
     entries.push(await entryFor(ctx, userId, row, kind, cache, out));
   }
   // The first page also carries every unread row the badge scan reaches
@@ -474,7 +491,7 @@ async function listThreads(
   // another device or revoked must reach it; it clears what is not named
   // here, down to `floor` (0 when the scan saw every row).
   let older_unread: OlderUnread | undefined;
-  if (!args.cursor) {
+  if (first) {
     const onPage = new Set(page.page.map((r) => String(r._id)));
     const scan = await scopeQuery(ctx, userId, args.team_id).take(THREAD_BADGE_SCAN);
     older_unread = { entries: [], floor: scan.length < THREAD_BADGE_SCAN ? 0 : scan[scan.length - 1].last_activity_at };

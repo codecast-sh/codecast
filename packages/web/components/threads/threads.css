@@ -227,7 +227,6 @@
   background: color-mix(in srgb, var(--sol-border) 40%, transparent);
 }
 
-.th-list-seen .th-row-title { color: var(--sol-text-secondary); }
 
 .th-card-root { padding: 8px 6px 2px; }
 

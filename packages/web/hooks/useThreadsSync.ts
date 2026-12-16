@@ -31,7 +31,7 @@ import { commentsFromReviewOn } from "../lib/commentSource";
 import { ingestTaskDetail } from "./useSyncTasks";
 import { withPageCommentStubs } from "../store/pageCommentStubs";
 import { threadRowInWorkspace } from "../store/threadTypes";
-import { dmCards, serverCards, unreadByChip, type ThreadCardModel } from "../lib/threadCards";
+import { channelCards, dmCards, serverCards, unreadByChip, type ThreadCardModel } from "../lib/threadCards";
 import { useTeamFeature } from "../lib/teamFeatures";
 import { GLOBAL_THREAD_KEY, fileThreadKey, parseCommentThreadRootKey, webThreadKeyFromAnchor, type Comment } from "../lib/commentThread";
 import { useChatMembers, useChatRail, useMessageViews } from "./useChatSync";
@@ -110,7 +110,9 @@ export function useThreadRowsSync(): void {
 }
 
 /** The newest page of the viewer's threads with what the page draws, live,
- *  plus backwards paging. Mounted by the Threads page.
+ *  plus every unread row in the newest THREAD_BADGE_SCAN (older_unread); below
+ *  that scan, "Show older unread" pages the unread rows (listMine
+ *  older_than). Mounted by the Threads page.
  *  Entries sync as deltas; the payload fans out to the collections every
  *  other surface already reads — chat roots and rollups, comments, task
  *  detail rows — so the kind renderers paint from the store. */
@@ -122,6 +124,10 @@ export function useThreadsInboxSync(): {
   hasMore: boolean;
   isLoadingOlder: boolean;
   loadOlder: () => void;
+  /** Where the first answer's scan stopped (older_unread.floor; 0 when it
+   *  saw every row, undefined before it answers): every older page lies
+   *  below it. */
+  floor: number | undefined;
 } {
   const { teamId, args } = useThreadScope();
   const syncTable = useInboxStore((s) => s.syncTable);
@@ -131,12 +137,17 @@ export function useThreadsInboxSync(): {
   // skeleton that waits forever.
   const { data: result, error, retry } = useQueryNoThrow(api.threads.listMine, args, { breakAfterMs: FEED_ANSWER_MS });
 
+  const floor: number | undefined = (result as any)?.older_unread?.floor;
+  // The older pages page one query: the boundary is fixed at the first click,
+  // so a scan floor that moves with news never changes the cursor's query.
+  const [olderThan, setOlderThan] = useState<number | null>(null);
   const [olderCursor, setOlderCursor] = useState<string | null>(null);
   const [olderExhausted, setOlderExhausted] = useState(false);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
   const teamRef = useRef(teamId);
   if (teamRef.current !== teamId) {
     teamRef.current = teamId;
+    if (olderThan !== null) setOlderThan(null);
     if (olderCursor !== null) setOlderCursor(null);
     if (olderExhausted) setOlderExhausted(false);
     if (isLoadingOlder) setIsLoadingOlder(false);
@@ -168,20 +179,19 @@ export function useThreadsInboxSync(): {
   useConvexSync(
     result,
     useCallback(
-      (data: any) => {
-        ingest(data, { firstPage: true });
-        if (data) setOlderCursor((prev) => (prev === null ? (data.next_cursor ?? null) : prev));
-      },
+      (data: any) => ingest(data, { firstPage: true }),
       [ingest],
     ),
   );
 
+  const boundary = olderThan ?? (floor || null);
   const loadOlder = useCallback(() => {
-    if (!olderCursor || isLoadingOlder || olderExhausted) return;
+    if (!boundary || isLoadingOlder || olderExhausted) return;
     const forTeam = teamId;
     setIsLoadingOlder(true);
+    setOlderThan(boundary);
     void convex
-      .query(api.threads.listMine, { ...args, cursor: olderCursor })
+      .query(api.threads.listMine, { ...args, older_than: boundary, ...(olderCursor ? { cursor: olderCursor } : {}) })
       .then((page: any) => {
         if (teamRef.current !== forTeam) return;
         ingest(page);
@@ -194,15 +204,17 @@ export function useThreadsInboxSync(): {
       .finally(() => {
         if (teamRef.current === forTeam) setIsLoadingOlder(false);
       });
-  }, [convex, teamId, args, olderCursor, isLoadingOlder, olderExhausted, ingest]);
+  }, [convex, teamId, args, boundary, olderCursor, isLoadingOlder, olderExhausted, ingest]);
 
   return {
     loading: result === undefined && !error,
     error,
     retry,
-    hasMore: !!olderCursor && !olderExhausted,
+    // Older unread threads may wait only below a scan that stopped short.
+    hasMore: !!boundary && !olderExhausted,
     isLoadingOlder,
     loadOlder,
+    floor,
   };
 }
 
@@ -243,7 +255,7 @@ export function useThreadInbox(): ThreadInboxRow[] {
 
 /** The list the Threads page renders, before its chip, its visit and the
  *  opt-in session cards: the viewer's thread rows for the workspace on screen
- *  and, with chat on, their DMs. The page renders it and the sidebar badge
+ *  and, with chat on, their DMs and unmuted channels. The page renders it and the sidebar badge
  *  counts it, so the badge, the page head and the new section cannot
  *  disagree. Woken by signatures, never the raw collections. */
 export function useThreadsCards(): ThreadCardModel[] {
@@ -270,7 +282,8 @@ export function useThreadsCards(): ThreadCardModel[] {
     const tasks = st.tasks as Record<string, { short_id?: string }>;
     const pages = st.pageThreads as Record<string, { slug?: string }>;
     const server = serverCards(rows, (id) => railById.get(id)?.kind, (id) => tasks[id]?.short_id, (id) => pages[id]?.slug, viewerId);
-    return [...server, ...dmCards(chatOn ? rail : [])];
+    const rooms = chatOn ? rail : [];
+    return [...server, ...dmCards(rooms), ...channelCards(rooms)];
     // taskShortSig / pageSlugSig are the wakes for the id lookups.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, rail, chatOn, taskShortSig, pageSlugSig, viewerId]);
