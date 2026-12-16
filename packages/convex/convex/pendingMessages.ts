@@ -48,6 +48,7 @@ import { isConversationSafetyBlocked, type ConversationSafetyState } from "./con
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { countersFor } from "./lib/orgCaps";
 import { liveRolesByHandle } from "./lib/orgAccess";
+import { cancelRows, isUnconfirmedRow, sendPreview, sendRef, sendRowsInto, sendStatusOf, type SendCancelOutcome } from "./lib/sendRows";
 import { byQueueOrder, headOfEachQueue, isControlMessage, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
 export { headOfEachQueue, isControlMessage };
 import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
@@ -161,6 +162,7 @@ async function rependPendingMessage(
     retry_count: retryCount,
     delivered_at: undefined,
     paste_verified_at: undefined,
+    claimed_at: undefined,
     delivery_disposition_reason: hold?.reason,
     delivery_hold_screen: hold?.screen,
     ...(force ? { delivery_force: true } : {}),
@@ -329,6 +331,7 @@ export async function claimPendingMessageForDaemon(
     if (await reservedAdopter(ctx, userId, deviceId)) return null;
     await ctx.db.patch(message.conversation_id, { owner_device_id: deviceId });
   }
+  await ctx.db.patch(message._id, { claimed_at: Date.now() }); // the daemon may paste from here
   return message;
 }
 
@@ -1301,45 +1304,64 @@ export const sendSessionMessage = mutation({
 // The target resolves under the same rule a send does, so a sender that could
 // no longer message it cannot read its delivery state either.
 export const SEND_STATUS_LIMIT = 10;
-export async function sendStatusFor(
-  ctx: { db: any },
-  authUserId: Id<"users">,
-  args: { to: string; from: string },
-): Promise<{ to_short_id: string; sends: Array<{ created_at: number; status: string; typed_in_at?: number; delivered_at?: number; reason?: string; intent: SessionMessageIntent; preview: string }> }> {
+
+async function sendPair(ctx: { db: any }, authUserId: Id<"users">, args: { to: string; from: string }) {
   const sender = await findConversationByAnyRef(ctx, args.from, authUserId);
   if (!sender) throw new Error(`Sender session "${args.from}" not found; pass --from <your session short id>`);
   const { target } = await resolveSendTarget(ctx, authUserId, args.to, sender);
   if (!target) throw new Error(`No session found for "${args.to}" that you can message`);
-  const rows = await ctx.db
-    .query("pending_messages")
-    .withIndex("by_from_conversation", (q: any) => q.eq("from_conversation_id", sender._id).eq("conversation_id", target._id))
-    .order("desc")
-    .take(SEND_STATUS_LIMIT);
+  return { sender, target };
+}
+
+export async function sendStatusFor(
+  ctx: { db: any },
+  authUserId: Id<"users">,
+  args: { to: string; from: string },
+): Promise<{ to_short_id: string; sends: Array<{ ref: string; created_at: number; status: string; typed_in_at?: number; delivered_at?: number; reason?: string; intent: SessionMessageIntent; preview: string }> }> {
+  const { sender, target } = await sendPair(ctx, authUserId, args);
+  const rows = (await sendRowsInto(ctx, sender._id, target, SEND_STATUS_LIMIT)).slice(0, SEND_STATUS_LIMIT);
   return {
     to_short_id: target.short_id ?? String(target._id).slice(0, 7),
     sends: rows.map((row: any) => ({
+      ref: sendRef(row),
       created_at: row.created_at,
       status: sendStatusOf(row),
       typed_in_at: row.paste_verified_at,
       reason: row.status === "delivered" || isUnconfirmedRow(row) ? undefined : row.delivery_disposition_reason,
       delivered_at: row.status === "delivered" ? row.delivered_at : undefined,
       intent: sessionMessageIntentOf(row.content),
-      preview: restoreFrameTags(String(row.content ?? "").replace(SESSION_MESSAGE_OPEN_TAG, "").replace(/\n?<\/session-message>\s*$/, ""))
-        .replace(/\s+/g, " ").trim().slice(0, 80),
+      preview: sendPreview(row),
     })),
   };
 }
 
-// A send that may have landed reads "unconfirmed", never "failed" or
-// "cancelled": its paste was accepted but no echo confirmed it (failed as
-// unconfirmed, then cancelled by the 24h expiry), or a fenced delivery was
-// abandoned as ambiguous. A sender told "failed" resends, and the recipient
-// reads it twice.
-function sendStatusOf(row: any): string {
-  if (isUnconfirmedRow(row)) return "unconfirmed";
-  if (row.status === "cancelled" && !row.merged_into && (row.paste_verified_at || /ambiguous/.test(row.delivery_status ?? ""))) return "unconfirmed";
-  return row.status;
+// `cast send <session> --cancel [ref]`, this session's own sends only. One
+// transaction with the daemon's claim; the row stays, as cancelled.
+export async function cancelSendsFor(
+  ctx: { db: any },
+  authUserId: Id<"users">,
+  args: { to: string; from: string; ref?: string },
+): Promise<{ to_short_id: string; sends: Array<{ ref: string; preview: string; outcome: SendCancelOutcome }> }> {
+  const { sender, target } = await sendPair(ctx, authUserId, args);
+  const rows = await sendRowsInto(ctx, sender._id, target);
+  const picked = args.ref
+    ? rows.filter((row) => sendRef(row) === args.ref)
+    : rows.filter((row) => !isTerminalPendingStatus(row.status));
+  if (args.ref && picked.length !== 1) {
+    throw new Error(`No send from this session to "${args.to}" has ref ${args.ref}; cast send ${args.to} --status lists them`);
+  }
+  const sends = await cancelRows(picked, (row) => cancelPendingMessageForUser(ctx, authUserId, row.conversation_id, { messageId: row._id }));
+  return { to_short_id: target.short_id ?? String(target._id).slice(0, 7), sends };
 }
+
+export const cancelSends = mutation({
+  args: { to: v.string(), from: v.string(), ref: v.optional(v.string()), api_token: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const authUserId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!authUserId) throw new Error("Authentication failed: invalid token or session");
+    return await cancelSendsFor(ctx, authUserId, args);
+  },
+});
 
 export const sendStatus = query({
   args: { to: v.string(), from: v.string(), api_token: v.optional(v.string()) },
@@ -2158,12 +2180,7 @@ export type HealAction =
 // (UNCONFIRMED_DELIVERY_REASON) fails visibly instead of being typed again,
 // which takes the session out of Working and puts a retry on the sender's
 // bubble; only a person's retry (or a late echo) moves it again.
-export { UNCONFIRMED_DELIVERY_REASON };
-
-/** A row failed as unconfirmed: it may have reached the agent, so nothing but a person's retry or its late echo moves it. */
-export function isUnconfirmedRow(row: { status: string; delivery_disposition_reason?: string }): boolean {
-  return row.status === "failed" && row.delivery_disposition_reason === UNCONFIRMED_DELIVERY_REASON;
-}
+export { UNCONFIRMED_DELIVERY_REASON, isUnconfirmedRow };
 
 // How long an unconfirmed row stays open for a retry or a late echo. Past it
 // the row is cancelled, so the healer's scan of open rows stays bounded.

@@ -1968,7 +1968,7 @@ async function carrySeat(ctx: any, role: any, fromId: Id<"conversations">, to: a
   const ahead: any[] = await ctx.db.query("pending_messages").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", to._id)).collect();
   const after = Math.max(Date.now(), ...ahead.map(queueOrder)) + 1;
   for (const [i, row] of queued.entries()) {
-    await ctx.db.patch(row._id, { conversation_id: to._id, owner_user_id: to.user_id, kill_generation: to.pending_kill_generation ?? 0, queue_at: after + i });
+    await ctx.db.patch(row._id, { conversation_id: to._id, owner_user_id: to.user_id, kill_generation: to.pending_kill_generation ?? 0, queue_at: after + i, moved_from_conversation_id: row.moved_from_conversation_id ?? fromId });
   }
   if (queued.some((row) => row.status === "pending")) await ctx.db.patch(to._id, { has_pending_messages: true });
   await clearHasPendingIfQuiet(ctx, fromId);

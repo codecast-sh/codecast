@@ -3798,6 +3798,7 @@ cliRoute("/cli/workflow-runs/cancel", async (ctx, body) => ctx.runMutation(api.w
 // Session-to-session messaging
 cliRoute("/cli/messages/send", async (ctx, body) => ctx.runMutation(api.pendingMessages.sendSessionMessage, body));
 cliRoute("/cli/messages/status", async (ctx, body) => ctx.runQuery(api.pendingMessages.sendStatus, body));
+cliRoute("/cli/messages/cancel", async (ctx, body) => ctx.runMutation(api.pendingMessages.cancelSends, body));
 
 // Session labels (personal filing). List the catalog, file/unfile a session,
 // and manage the label catalog itself.
