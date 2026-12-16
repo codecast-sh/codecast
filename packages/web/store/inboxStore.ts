@@ -836,7 +836,7 @@ export type InboxSession = ToolBlockerRow & {
   inbox_dimmed_at?: number | null;
   // Started with Ship it: under its birth hide it is in no list (shared isFireAndForgetHidden).
   fire_and_forget?: boolean | null;
-  // Taken down by its lead's stash: rides the lead while it holds that stash (shared stashRideLeadOf).
+  // Rides its lead's stash while the lead holds it (shared stashRideLeadOf).
   inbox_stash_ride?: number | null;
   // The RETIRED marker — the user tore this session down. Set by every kill
   // surface (`cast kill`, the web killSession command, applyHideTransition's
@@ -2684,7 +2684,6 @@ function workingSetRowOf(s: InboxSession): WorkingSetRow {
     inbox_stashed_at: s.inbox_stashed_at ?? null,
     inbox_snoozed_until: s.inbox_snoozed_until ?? null,
     inbox_adopted_at: s.inbox_adopted_at ?? null,
-    // A child riding its lead's stash (shared stashRideLeadOf).
     inbox_stash_ride: s.inbox_stash_ride ?? null,
     has_pending_messages: s.has_pending ?? null,
     owned_by_me: s.owned_by_me ?? null,
@@ -3706,7 +3705,6 @@ export function sessionStructuralSig(s: InboxSession): string {
     nestParentIdOf(s) || "",
     // An adopted child stands alone instead of riding its parent.
     s.inbox_adopted_at ? 1 : 0,
-    // A child riding its lead's stash (shared stashRideLeadOf): which stash.
     s.inbox_stash_ride ?? 0,
     s.forked_from || "",
     orchestrationGroupLabelOf(s) || "",
@@ -9664,19 +9662,11 @@ function hideSessionInDraft(
   const groupIds = sessionValues
     .filter((s) => s._id !== id && nestParentIdOf(s) === id)
     .map((s) => s._id);
-  // A stash stamps no child. Nested children (isOrphanOrSubagent) file with
-  // their parent at read time (placeInboxRows); the members of their own it
-  // takes ride the lead's stash (shared stashRideLeadOf), so the lead coming
-  // back by any path brings them back under it. A kill still takes every
-  // child down.
-  if (mode === "stash") {
-    const me = draft.currentUser?._id?.toString?.();
-    for (const cid of groupIds) {
-      const child = draft.sessions[cid];
-      if (!child || !isConvexId(cid) || isOrphanOrSubagent(child) || isForeignSession(child, draft.conversations[cid], me)) continue;
-      if (child.inbox_stashed_at || child.inbox_stash_ride === now) continue; // its own stash, or already riding this one
-      rideLeadStashInDraft(draft, cid, now);
-    }
+  // A stash stamps no child: nested ones file with their parent (placeInboxRows),
+  // members of their own ride its stash (stashRideLeadOf). A kill takes all.
+  if (mode === "stash") for (const cid of groupIds) {
+    const c = draft.sessions[cid];
+    if (c && isConvexId(cid) && !isOrphanOrSubagent(c) && !isForeignSession(c, draft.conversations[cid], draft.currentUser?._id?.toString?.()) && !c.inbox_stashed_at && c.inbox_stash_ride !== now) rideLeadStashInDraft(draft, cid, now);
   }
   const childIds = mode === "stash"
     ? []
@@ -9780,8 +9770,7 @@ function hideSessionInDraft(
   return { hidden, forgotten, writes, ts: now };
 }
 
-// A child taken down by its lead's stash rides that stash (shared
-// stashRideLeadOf) on both twins, and sibling windows get the exact stamp.
+// Ride the lead's stash on both twins; sibling windows get the exact stamp.
 function rideLeadStashInDraft(draft: any, id: string, stamp: number | null) {
   if (draft.sessions[id]) draft.sessions[id].inbox_stash_ride = stamp;
   if (draft.conversations[id]) draft.conversations[id].inbox_stash_ride = stamp;
@@ -12238,7 +12227,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
         this.sessions[sid].inbox_stashed_at = null;
         // The hidden flag goes with the stash, so a later plain stash is plain.
         if (this.sessions[sid].inbox_stash_hidden) this.sessions[sid].inbox_stash_hidden = null;
-        // A child restored on its own stops riding its lead's stash.
         if (this.sessions[sid].inbox_stash_ride) this.sessions[sid].inbox_stash_ride = null;
         this.sessions[sid].inbox_snoozed_until = null;
         this.sessions[sid].inbox_killed_at = null;
