@@ -3,6 +3,7 @@
 // model is a stubbed fetch; synthetic data only.
 import { navPromptField } from "./userMessagesFilter";
 import { afterEach, beforeEach } from "bun:test";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
@@ -39,6 +40,25 @@ export type ModelStub = {
 
 /** Every world a test made: its scheduled passes are cancelled when the test ends, so none runs into the next test's model. */
 const worlds: Array<ReturnType<typeof convexTest>> = [];
+
+/**
+ * The world whose function made a model request. Bun runs a shard's files in one process, so a job another file's
+ * convex-test world scheduled can fire during this suite and reach the stubbed fetch; only requests made inside a
+ * world of this suite count as its prompts.
+ */
+const inWorld = new AsyncLocalStorage<object>();
+const WORLD_CALLS = ["run", "query", "mutation", "action", "fetch", "finishInProgressScheduledFunctions", "finishAllScheduledFunctions", "withIdentity"];
+function ownCalls<T extends object>(t: T, tag: object): T {
+  for (const name of WORLD_CALLS) {
+    const call = (t as any)[name];
+    if (typeof call !== "function") continue;
+    (t as any)[name] = (...args: unknown[]) => {
+      const out = inWorld.run(tag, () => call.apply(t, args));
+      return name === "withIdentity" ? ownCalls(out, tag) : out;
+    };
+  }
+  return t;
+}
 
 /** Stubs the model for every test of the suite that calls it (at its top level). */
 export function stubModel(): ModelStub {
