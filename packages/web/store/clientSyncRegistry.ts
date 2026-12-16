@@ -2510,6 +2510,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   decisionDetails: "shared",
   planDetails: "shared",
   orgTemplateInstances: "shared",
+  orgWaiting: "shared",
   decisionThreads: "shared",
   decisionComments: "shared",
   sideAnswers: "shared",

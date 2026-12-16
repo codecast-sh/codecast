@@ -17,4 +17,10 @@ export const ORG_SYNC_COLLECTIONS = {
     feeds: ["orgTemplates.instanceForRole"],
     writtenBy: ["orgTemplates"],
   },
+  orgWaiting: {
+    persistence: { kind: "collection", key: "orgWaiting" },
+    hydration: { phase: "deferred" },
+    sync: { isDelta: true, deepFields: ["waits_on"] },
+    feeds: ["orgWaiting.list"],
+  },
 } as const satisfies Record<string, ClientSyncRegistryEntry>;

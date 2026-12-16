@@ -810,6 +810,7 @@ import type * as orgTakeover from "../orgTakeover.js";
 import type * as orgTemplateLearning from "../orgTemplateLearning.js";
 import type * as orgTemplates from "../orgTemplates.js";
 import type * as orgUnplaced from "../orgUnplaced.js";
+import type * as orgWaiting from "../orgWaiting.js";
 import type * as orgWatch from "../orgWatch.js";
 import type * as orgWhere from "../orgWhere.js";
 import type * as originator from "../originator.js";
@@ -1874,6 +1875,7 @@ declare const fullApi: ApiFromModules<{
   orgTemplateLearning: typeof orgTemplateLearning;
   orgTemplates: typeof orgTemplates;
   orgUnplaced: typeof orgUnplaced;
+  orgWaiting: typeof orgWaiting;
   orgWatch: typeof orgWatch;
   orgWhere: typeof orgWhere;
   originator: typeof originator;
