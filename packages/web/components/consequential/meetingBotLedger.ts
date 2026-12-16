@@ -5,6 +5,7 @@
 // are left.
 import {
   BOT_EVERYONE_LEFT_TIMEOUT_S,
+  BOT_MAX_RECORDING_S,
   BOT_NOONE_JOINED_TIMEOUT_S,
   MEETING_BOTS_PER_USER_PER_DAY,
   MEETING_BOT_COST_PER_HOUR_USD,
@@ -29,7 +30,7 @@ export function meetingBotLedger({ url, sentToday }: { url: string; sentToday: n
       { k: "Records", v: "Audio, video and transcript" },
       { k: "Becomes", v: "A call on this page" },
       { k: "Waits", v: `Up to ${BOT_NOONE_JOINED_TIMEOUT_S / 60} min for someone`, tone: "warn" },
-      { k: "Leaves", v: `${BOT_EVERYONE_LEFT_TIMEOUT_S / 60} min after everyone` },
+      { k: "Leaves", v: `${BOT_EVERYONE_LEFT_TIMEOUT_S / 60} min after everyone, ${BOT_MAX_RECORDING_S / 3600} h at most` },
     ],
     stop: "Remove it from its row",
     confirm: "Send bot",
