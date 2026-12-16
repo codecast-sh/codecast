@@ -250,6 +250,8 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
       const code = runDeployGraph(ref, profileRoot);
       const after = await apiPost(deps, "/cli/deploys/get", { ref }, { read: true });
       console.log(`${ref}: ${after?.status ?? "unknown"}`);
+      // Back at requested after a run: its Send moved to another machine (convex deploySenders.ts), which sends it.
+      if (after?.status === "requested") return;
       if (after?.status !== "live") process.exit(code || 1);
     });
   deploy
@@ -319,6 +321,7 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
         post: (path, body) => apiPost(deps, path, body),
       });
       const { LINE_DEPLOY_STEP_LABELS } = await import("@codecast/shared/contracts/lineDeploy");
+      if (r.movedTo) return void console.log(`${ref} could not be sent from this machine; ${r.movedTo} sends it`);
       console.log(`${ref} stopped at ${r.step ? LINE_DEPLOY_STEP_LABELS[r.step] : "a step"}; ${r.signal?.task_short_id ? `the line has it as ${r.signal.task_short_id}` : `filed as ${r.signal?.short_id ?? "a finding"}`}`);
     });
   deploy
