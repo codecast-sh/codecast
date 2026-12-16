@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Send, Split } from "lucide-react";
 import type { ConvexAgentType } from "@codecast/shared/contracts";
 import { useInboxStore } from "../../store/inboxStore";
+import { useLiveSessionMeta } from "../../hooks/useLiveSessionMeta";
 import { useT } from "../../hooks/useI18n";
 import { forkAndOpen } from "../../lib/handoffWeb";
 import { formatAgentType } from "../AgentTypeIcon";
@@ -26,6 +27,8 @@ export function CarryOverActions({ conversationId, className }: { conversationId
   });
   const agent = (agentType || "claude_code") as ConvexAgentType;
   const agentLabel = formatAgentType(agent);
+  // The machine the session runs on lists its own models, as in the menu.
+  const ownerDeviceId = useLiveSessionMeta(conversationId)?.ownerDeviceId;
   const [handoffOpen, setHandoffOpen] = useState(false);
 
   const forkLedger: SwitchLedger = {
@@ -64,7 +67,7 @@ export function CarryOverActions({ conversationId, className }: { conversationId
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-[21rem] max-w-[calc(100vw-1rem)] p-0">
-          <HandoffStep conversationId={conversationId} agent={agent} onDone={() => setHandoffOpen(false)} />
+          <HandoffStep conversationId={conversationId} agent={agent} ownerDeviceId={ownerDeviceId} onDone={() => setHandoffOpen(false)} />
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

@@ -15,7 +15,9 @@ import { replaceGlobals } from "../../../test-helpers/globals";
 mock.module("next/link", () => ({ default: ({ children, href, ...rest }: any) => <a href={typeof href === "string" ? href : "#"} {...rest}>{children}</a> }));
 mock.module("../../../lib/convexUrl", () => ({ CONVEX_URL: "https://convex.test", getConvexUrl: () => "https://convex.test" }));
 mock.module("../../../hooks/useQueryNoThrow", () => ({ useQueryNoThrow: () => ({ data: undefined, error: null }) }));
-mock.module("../../../hooks/useSyncPendingPermissions", () => ({ usePendingPermissions: () => undefined }));
+// The permissions table, for the one test that mounts a tool-permission card.
+let pendingPermissions: unknown[] | undefined;
+mock.module("../../../hooks/useSyncPendingPermissions", () => ({ usePendingPermissions: (id: string | null) => (id ? pendingPermissions : undefined) }));
 mock.module("../../../hooks/useJumpToDecisionAsk", () => ({ useJumpToDecisionAsk: () => async () => true, locateDecisionAsk: async () => null }));
 mock.module("../../PublishedPageEmbed", () => ({ PublishedPageEmbed: () => null }));
 // The hand-off step's action, recorded: what handoff.start was asked to start.
@@ -144,6 +146,32 @@ test("Fork goes through its review, then runs the menu's fork: a new session lin
   expect(st.sessions[forkId]).toMatchObject({ forked_from: parent, title: "Convertibles pipeline", project_path: "/work/conv" });
   unmount();
   useInboxStore.setState({ convCommand: saved.convCommand, requestNavigate: saved.requestNavigate } as any);
+});
+
+test("Claude Code's usage-limit prompt offers Fork and Hand off: none of its options is offered as an answer", async () => {
+  const { pane, unmount } = await mount("classic", askMessages("What do you want to do?", [
+    { label: "Stop and wait for limit to reset" },
+    { label: "Switch to a different model" },
+    { label: "Upgrade to Max" },
+  ]));
+  // Its options commit money, so the card shows none of them; the way on is a new session.
+  expect(pane.textContent).toContain("usage prompt");
+  expect(named(pane, /\bfork\b/i).length).toBeGreaterThan(0);
+  expect(named(pane, /hand\s*off/i).length).toBeGreaterThan(0);
+  unmount();
+});
+
+test("a tool-permission card on a live session offers no Fork or Hand off: allowing it moves the session on", async () => {
+  pendingPermissions = [{ _id: "perm1", tool_name: "Bash", arguments_preview: "rm -rf build", status: "pending", created_at: Date.now() - 30_000 }];
+  const now = Date.now();
+  const { pane, unmount } = await mount("classic", [], {
+    at: { ...item, key: "permission:c1", source: "permission", question: "Allow Bash?", session: { _id: "c1", agent_status: "permission_blocked", updated_at: now, last_heartbeat: now } },
+  });
+  expect(pane.textContent).toContain("rm -rf build");
+  expect(named(pane, /\bfork\b/i)).toHaveLength(0);
+  expect(named(pane, /hand\s*off/i)).toHaveLength(0);
+  unmount();
+  pendingPermissions = undefined;
 });
 
 test("an ordinary blocking question on a session that stopped responding offers Fork and Hand off", async () => {
