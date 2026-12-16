@@ -250,6 +250,27 @@ describe("cast ci run into a verdict directory a run already used", () => {
   }, 120_000);
 });
 
+describe("a landing run's runner config", () => {
+  test("its verdict says whether ci.toml at its base, which it ran under, is its sha's own", async () => {
+    const f = fixture("repo-config");
+    const g = (...a: string[]) => sh("git", ["-C", f.dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a]).out;
+    mkdirSync(path.join(f.dir, ".codecast"), { recursive: true });
+    writeFileSync(path.join(f.dir, ".codecast", "ci.toml"), 'repository = "o/fixture"\nparallel_jobs = 2\n');
+    g("add", ".");
+    g("commit", "-qm", "ci.toml");
+    const changed = g("rev-parse", "HEAD");
+    const deps = { readVault: async () => ({}), record: async () => ({ written: false }), repositoryOf: () => "o/fixture", log: () => {} };
+    const sameConfig = async (sha: string, base: string, name: string) => {
+      const out = path.join(tmp, `out-config-${name}`);
+      await runCi(sha, { repo: f.dir, unsandboxed: true, out, record: false, os: "linux", event: "pull_request", base, landing: "feature" }, deps);
+      return JSON.parse(readFileSync(path.join(out, "verdict.json"), "utf-8")).same_config;
+    };
+    // Neither tree has a ci.toml: one config. The tip adds one its base lacks: the run was made under another.
+    expect(await sameConfig(f.head, f.base, "same")).toBe(true);
+    expect(await sameConfig(changed, f.head, "changed")).toBe(false);
+  }, 120_000);
+});
+
 describe("what a run will not trust from the commit", () => {
   test("a job id outside GitHub's rule (one that could reach outside the log directory) is refused", async () => {
     const { badJobIds } = await import("./runRules.js");
