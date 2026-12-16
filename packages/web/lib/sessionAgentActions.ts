@@ -66,7 +66,7 @@ export function forkSessionAsAgent(
   };
 
   store.syncRecord("conversations", sessionId, row);
-  store.injectSession(row);
+  store.injectSession(row, { inPlace: true });
   store.moveDraft(parentId, sessionId);
 
   const dispatch = store.convCommand(parentId, "forkFromMessage", {
