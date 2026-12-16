@@ -38,7 +38,7 @@ const { listConversationComments } = await import("@codecast/convex/convex/comme
 const { CommentThread } = await import("./CommentThread");
 const { groupComments } = await import("../../lib/commentThread");
 const { useConversationCommentSummary } = await import("../../hooks/useConversationCommentsSync");
-const { useThreadUnreadSync } = await import("../../hooks/useThreadsSync");
+const { useThreadsInboxSync } = await import("../../hooks/useThreadsSync");
 const { useInboxStore } = await import("../../store/inboxStore");
 
 const OWNER = "user_owner";
@@ -171,7 +171,7 @@ describe("flag on: the same rows render identically from review_comments", () =>
 
 function Probe({ id }: { id: string }) {
   useConversationCommentSummary(id);
-  useThreadUnreadSync();
+  useThreadsInboxSync();
   return null;
 }
 
@@ -183,13 +183,13 @@ async function withUi(ui: Record<string, unknown>) {
 }
 
 describe("the flag", () => {
-  test("false subscribes to getConversationCommentSummary and the badge with its old args", async () => {
+  test("false subscribes to getConversationCommentSummary and the Threads feed with its old args", async () => {
     const calls = await withUi({ comments_from_review: false });
     expect(calls.some((c) => c.ref === named(api.comments.getConversationCommentSummary))).toBe(true);
     expect(calls.some((c) => c.ref === named(api.commentTwins.conversationComments))).toBe(false);
-    const badge = calls.filter((c) => c.ref === named(api.threads.unreadCount));
-    expect(badge.length).toBeGreaterThan(0);
-    for (const call of badge) expect(call.args).toEqual({});
+    const feed = calls.filter((c) => c.ref === named(api.threads.listMine));
+    expect(feed.length).toBeGreaterThan(0);
+    for (const call of feed) expect(call.args).toEqual({});
   });
 
   test("unset or true, the feeder reads the twins and the Threads reads ask for them", async () => {
@@ -198,7 +198,7 @@ describe("the flag", () => {
       const calls = await withUi(ui);
       expect(calls.some((c) => c.ref === named(api.commentTwins.conversationComments))).toBe(true);
       expect(calls.some((c) => c.ref === named(api.comments.getConversationCommentSummary))).toBe(false);
-      for (const call of calls.filter((c) => c.ref === named(api.threads.unreadCount))) {
+      for (const call of calls.filter((c) => c.ref === named(api.threads.listMine))) {
         expect(call.args).toEqual({ comments_from_review: true });
       }
     }

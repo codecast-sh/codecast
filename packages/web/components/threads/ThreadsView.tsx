@@ -1,10 +1,12 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { LayoutList } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
-import { useChatMembers, useChatRail } from "../../hooks/useChatSync";
-import { useCommentThreadMap, useThreadInbox, useThreadInboxCards, useThreadsInboxSync } from "../../hooks/useThreadsSync";
+import { useChatMembers } from "../../hooks/useChatSync";
+import { useCommentThreadMap, useThreadInbox, useThreadInboxCards, useThreadsCards, useThreadsInboxSync } from "../../hooks/useThreadsSync";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
+import { useIsSyncHost } from "../../hooks/useSyncRole";
+import { isChatRailLive, subscribeChatRailLive } from "../../lib/chatLive";
 import { useTeamFeature } from "../../lib/teamFeatures";
 import { memberName } from "../../lib/chatViews";
 import {
@@ -13,11 +15,9 @@ import {
   arrangeVisit,
   cardsForChip,
   chipFromSearch,
-  dmCards,
   isDismissible,
   markViewRead,
   newVisit,
-  serverCards,
   sortCards,
   unreadByChip,
   forYouFirst,
@@ -85,37 +85,18 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
 
   // ── Sources ───────────────────────────────────────────────────────────────
   const feed = useThreadsInboxSync();
+  // The DM rail is fed by the sync host; a follower's copy is the host's live one.
+  const railLive = useSyncExternalStore(subscribeChatRailLive, isChatRailLive, () => false);
+  const isSyncHost = useIsSyncHost();
   const rows = useThreadInbox();
-  const rail = useChatRail();
   const chatCardList = useThreadInboxCards();
   const chatCards = useMemo(() => new Map(chatCardList.map((c) => [c.entry.root_key, c])), [chatCardList]);
   const { members, byId, viewerId, handles } = useChatMembers();
   const sessionCardList = useSessionThreadCards(includeSessions && chip === "all");
   const commentThreads = useCommentThreadMap(rows);
-  // Task short ids give the canonical /tasks/<short_id> link. One string
-  // signature over just the task rows on the page, not the tasks collection.
-  const taskShortSig = useInboxStore((s) => {
-    let sig = "";
-    for (const r of rows) if (r.kind === "task") sig += `${(s.tasks[String(r.task_id ?? r.root_key)] as any)?.short_id ?? ""}|`;
-    return sig;
-  });
-  // Page slugs give the published page link; one string over just the page rows.
-  const pageSlugSig = useInboxStore((s) => {
-    let sig = "";
-    for (const r of rows) if (r.kind === "page") sig += `${(s.pageThreads[r.root_key] as any)?.slug ?? ""}|`;
-    return sig;
-  });
-
-  const allCards = useMemo(() => {
-    const railById = new Map(rail.map((c) => [c.id, c]));
-    const st = useInboxStore.getState();
-    const tasks = st.tasks as Record<string, { short_id?: string }>;
-    const pages = st.pageThreads as Record<string, { slug?: string }>;
-    const server = serverCards(rows, (id) => railById.get(id)?.kind, (id) => tasks[id]?.short_id, (id) => pages[id]?.slug, viewerId);
-    return [...server, ...dmCards(chatOn ? rail : []), ...sessionCardList];
-    // taskShortSig / pageSlugSig are the wakes for the id lookups.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, rail, chatOn, sessionCardList, taskShortSig, pageSlugSig, viewerId]);
+  // The one list: the sidebar badge counts these same cards (useThreadUnread).
+  const listCards = useThreadsCards();
+  const allCards = useMemo(() => [...listCards, ...sessionCardList], [listCards, sessionCardList]);
   const counts = useMemo(() => unreadByChip(allCards), [allCards]);
   const chipped = useMemo(
     () => sortCards(cardsForChip(allCards, chip, includeSessions)),
@@ -130,7 +111,11 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
     if (Date.now() - awaySinceRef.current > NEW_VISIT_AFTER_MS) visitsRef.current.clear();
     awaySinceRef.current = null;
   }
-  const visitKey = `${chip}|${includeSessions}`;
+  // The cache paints first, but the visit that freezes the new section starts
+  // only on live data: a thread the cache still holds as unread and the
+  // server has since read would otherwise sit under New, uncounted, all visit.
+  const live = !feed.loading && (!chatOn || railLive || !isSyncHost);
+  const visitKey = `${chip}|${includeSessions}|${live ? "live" : "cache"}`;
   let visit = visitsRef.current.get(visitKey);
   if (!visit) {
     visit = newVisit();
@@ -260,7 +245,7 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
     <ThreadsPageCtx.Provider value={ctx}>
       <div className="ch-shell">
         <div className="ch-main">
-          <ThreadsHeader unread={viewUnread} forYou={chip === "all"} anyUnread={anyUnread} total={cards.length} onMarkAllRead={markAll} />
+          <ThreadsHeader unread={viewUnread} anyUnread={anyUnread} total={cards.length} onMarkAllRead={markAll} />
 
           <div className="th-bar">
             <SegmentedToggle value={chip} onChange={setChip} items={chipItems} collapse />

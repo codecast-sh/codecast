@@ -14966,7 +14966,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
         const rowId = `task:${id}`;
         const row = this.threadInbox[rowId];
         if (!row) continue;
-        if (row.unread > 0 && this.threadUnread > 0) this.threadUnread -= 1;
         delete this.threadInbox[rowId];
         this.pending[`threadInbox:${rowId}`] = { type: "exclude", ts: Date.now() };
       }
