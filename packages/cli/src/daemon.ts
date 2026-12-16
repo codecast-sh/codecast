@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import "./bunIsolation.js";
 import { LOGIN_PATH_FILENAME } from "./loginShellPath.js";
 import { parsePollMessage, pollDeclineText, pollMenuSteps } from "./pollMessage.js";
 import { ClaudeSdkBackend, SdkQuestionOpenError } from "./claudeSdk/backend.js";
@@ -29,7 +30,8 @@ import { TranscriptRetryOwner, transcriptFailureLog, type TranscriptRetrySource 
 import { ingestRetainedWeight } from "./workers/ingestTransport.js";
 import { awaitDeliveryEcho, computeIngestSyncDelta, provenSyncedPrefix, samePersistedFile, transcriptSignatureWatermark, ingestIdentity, ingestMessageTitle, ingestRecord, ingestSource, readTranscriptIngest, retryOnIngestCapacity, sameIngestFile, serializeTranscript, validateTranscriptIngest } from "./workers/ingestClient.js";
 import { checkTranscriptDeadline, outsideTranscriptDeadline } from "./workers/ingestDeadline.js";
-import { selfExecInfo } from "./selfExec.js";
+import { selfExecArgv, selfExecInfo } from "./selfExec.js";
+import { entryArgv } from "./bunIsolation.js";
 import { cursorPassBoundary, readCodexSessionMetaHeadAsync, readCompleteLines, readCompleteLinesSync, readIngestWindow, sessionMetaHeadCut } from "./transcriptWindow.js";
 export { sessionMetaHeadCut, readCodexSessionMetaHeadAsync } from "./transcriptWindow.js";
 export { readCompleteLines, readCompleteLinesSync, cursorPassBoundary, type PassBoundary, type ReadWindowOpts } from "./transcriptWindow.js";
@@ -23682,16 +23684,16 @@ async function reapOneTerminal(
 // off this loop; the verb throttles itself, so a slow tick costs nothing extra.
 // `ended` names a session this daemon just killed: its tabs close at once.
 async function reapOrphanEngines(ended?: string): Promise<void> {
-  const { executablePath, args } = selfExecInfo("browser", "reap", ...(ended ? ["--ended", ended] : []));
-  const { stdout } = await _execFileAsync(executablePath, args, { timeout: 60_000, env: scrubAgentEnv({ ...process.env }) });
+  const [command, ...args] = selfExecArgv("browser", "reap", ...(ended ? ["--ended", ended] : []));
+  const { stdout } = await _execFileAsync(command!, args, { timeout: 60_000, env: scrubAgentEnv({ ...process.env }) });
   const line = String(stdout ?? "").trim();
   if (line) reaperLog(`engines: ${line}`);
 }
 
 async function reapIdleSimulators(): Promise<void> {
   if (process.platform !== "darwin" || (!process.env.SIM_POOL && !fs.existsSync(poolFile()))) return;
-  const { executablePath, args } = selfExecInfo("sim", "reap");
-  const { stdout } = await _execFileAsync(executablePath, args, { timeout: 120_000, env: scrubAgentEnv({ ...process.env }) });
+  const [command, ...args] = selfExecArgv("sim", "reap");
+  const { stdout } = await _execFileAsync(command!, args, { timeout: 120_000, env: scrubAgentEnv({ ...process.env }) });
   for (const line of String(stdout ?? "").split("\n")) if (line.trim() && !/nothing to reap/.test(line)) reaperLog(`simulators: ${line.trim()}`);
 }
 
@@ -23699,8 +23701,8 @@ async function reapIdleSimulators(): Promise<void> {
 // stops one. Runs as a child like the reaps above, so its lsof reads stay off
 // this loop.
 async function reapDevServers(): Promise<void> {
-  const { executablePath, args } = selfExecInfo("dev", "reap");
-  const { stdout } = await _execFileAsync(executablePath, args, { timeout: 120_000, env: scrubAgentEnv({ ...process.env }) });
+  const [command, ...args] = selfExecArgv("dev", "reap");
+  const { stdout } = await _execFileAsync(command!, args, { timeout: 120_000, env: scrubAgentEnv({ ...process.env }) });
   for (const line of String(stdout ?? "").split("\n")) if (line.trim() && !/nothing to reap/.test(line)) reaperLog(`dev servers: ${line.trim()}`);
 }
 
@@ -29461,9 +29463,14 @@ function replacementEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+function selfArgv(): string[] {
+  return [...entryArgv(process.execPath, process.argv[1]!), ...process.argv.slice(2)];
+}
+
 function spawnReplacement(): boolean {
   try {
-    const child = spawn(process.execPath, process.argv.slice(1), {
+    const [command, ...args] = selfArgv();
+    const child = spawn(command!, args, {
       detached: true,
       stdio: "ignore",
       env: replacementEnv(),
@@ -30282,7 +30289,7 @@ let sourceRestartState: SourceRestartState | null = null;
 let sourceCheckInFlight = false;
 
 async function sourceBuildIdOnDisk(): Promise<string | null> {
-  const { stdout } = await _execFileAsync(process.execPath, [path.join(CLI_ROOT, "scripts", "stamp-daemon-build-id.ts"), "--print"], { timeout: 120_000 });
+  const { stdout } = await _execFileAsync(process.execPath, [path.join(CLI_ROOT, "scripts", "stamp-daemon-build-id.ts"), "--print"], { cwd: CLI_ROOT, timeout: 120_000 });
   const id = String(stdout).trim();
   return BUILD_ID_VALUE_RE.test(id) ? id : null;
 }
@@ -31634,7 +31641,7 @@ async function main(): Promise<void> {
       if (backoffMinutes > 0) {
         try { fs.appendFileSync(LOG_FILE, `[${new Date().toISOString()}] CRASH LOOP: ${count} crashes, backing off ${backoffMinutes}min before respawn\n`); } catch {}
         try {
-          spawn("sh", ["-c", `sleep ${backoffMinutes * 60} && "${process.execPath}" ${process.argv.slice(1).map(a => `"${a}"`).join(" ")}`], {
+          spawn("sh", ["-c", `sleep ${backoffMinutes * 60} && exec "$@"`, "sh", ...selfArgv()], {
             detached: true,
             stdio: "ignore",
             env: replacementEnv(),
@@ -31646,7 +31653,8 @@ async function main(): Promise<void> {
       clearCrashCount();
     }
     try {
-      spawn(process.execPath, process.argv.slice(1), {
+      const [command, ...args] = selfArgv();
+      spawn(command!, args, {
         detached: true,
         stdio: "ignore",
         env: replacementEnv(),
@@ -35567,7 +35575,8 @@ export async function runWatchdog(): Promise<void> {
     // Spawn daemon
     clearCrashCount();
     try {
-      const child = spawn(executablePath, args, {
+      const [command, ...commandArgs] = selfExecArgv("_daemon");
+      const child = spawn(command!, commandArgs, {
         detached: true,
         stdio: "ignore",
         env: { ...process.env, CODECAST_RESTART: "1" },

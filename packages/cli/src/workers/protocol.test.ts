@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { FrameDecoder, encodeFrame, validateFrame, type WorkerFrame } from "./protocol.js";
 import { validProbePayload, validTmuxRead, probeForExec } from "./operations.js";
 import { workerEnv, workerInvocation } from "./invocation.js";
+import { entryArgv } from "../bunIsolation.js";
 import { resetUnroutableProbeReportForTests, setSlowSyncSink } from "../slowSync.js";
 const frame: WorkerFrame = { v: 1, kind: "probe", type: "request", id: "a_1", operation: "read", payload: { operation: "ps", args: ["aux"], options: {} }, deadline: Date.now() + 5000 };
 test("fragmented and coalesced UTF8 NDJSON frames decode without losing correlation", () => {
@@ -43,7 +44,7 @@ test("fixed program shapes and bounded options forbid arbitrary exec or write ca
   expect(validProbePayload({ operation: "ps", args: ["aux"], options: { timeout: 60_000, maxBuffer: 64 * 1024 * 1024, env: { PATH: "/usr/bin" } } })).toBe(true);
 });
 test("entry invocation supports source, built Node/Bun and compiled binary without runtime TS assumptions", () => {
-  expect(workerInvocation("probe", "/bin/bun", "/repo/src/daemon.ts")).toEqual({ command: "/bin/bun", args: ["--no-env-file", "/repo/src/main.ts", "_worker", "probe"] });
+  expect(workerInvocation("probe", "/bin/bun", "/repo/src/daemon.ts")).toEqual({ command: "/bin/sh", args: [...entryArgv("/bin/bun", "/repo/src/main.ts").slice(1), "_worker", "probe"] });
   expect(workerInvocation("scan", "/bin/node", "/repo/dist/main.js")).toEqual({ command: "/bin/node", args: ["/repo/dist/main.js", "_worker", "scan"] });
   expect(workerInvocation("ingest", "/bin/cast", "/$bunfs/root/main.js")).toEqual({ command: "/bin/cast", args: ["_worker", "ingest"] });
 });

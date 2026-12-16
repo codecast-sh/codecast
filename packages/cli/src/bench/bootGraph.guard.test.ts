@@ -38,7 +38,7 @@ const GRAPH_WALK_TIMEOUT = 60_000;
 // step is about that month; the KB step is about half of it, so a subsystem
 // arriving sideways cannot hide in the headroom.
 type Ceiling = { ceiling: number; step: number };
-const INDEX_FILES: Ceiling = { ceiling: 400, step: 50 };
+const INDEX_FILES: Ceiling = { ceiling: 450, step: 50 }; // 2026-12-16: main sat at 400; bunIsolation.ts, the import-free leaf every entry loads first so a checkout's bunfig.toml and .env stay out (ct-95521)
 const INDEX_KB: Ceiling = { ceiling: 5250, step: 250 }; // 2026-11-27: main sat at 4999.x; `cast sessions` splitting Dormant (formatter) added ~2 KB
 const DAEMON_FILES: Ceiling = { ceiling: 700, step: 100 };
 
@@ -108,7 +108,7 @@ describe("command groups stay off the boot graph", () => {
     // ratchet), with its two leaves: slowSync.ts and workers/bridge.ts, whose
     // worker modules stay behind import type and a dynamic import (2026-10-15).
     expect([...graph.nodes.keys()].map(rel).sort()).toEqual([
-      "packages/cli/src/fastPath.ts", "packages/cli/src/keychainLock.ts", "packages/cli/src/main.ts", "packages/cli/src/proc.ts",
+      "packages/cli/src/bunIsolation.ts", "packages/cli/src/fastPath.ts", "packages/cli/src/keychainLock.ts", "packages/cli/src/main.ts", "packages/cli/src/proc.ts",
       "packages/cli/src/slowSync.ts", "packages/cli/src/syncStdio.ts", "packages/cli/src/workers/bridge.ts",
     ]);
   });
