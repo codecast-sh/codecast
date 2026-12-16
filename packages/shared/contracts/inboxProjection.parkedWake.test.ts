@@ -475,10 +475,15 @@ describe("placeProjectableRow — a fleet worker the session waits on", () => {
 
   test("a turn that ends waiting on a queued worker files dormant, not needs_input", () => {
     expect(rowPinPredatesTurn(row("w", { thread_state_at: 1, last_turn_at: 2 }))).toBe(true);
-    expect(settled()).toBe("needs_input");
-    expect(settled({ parked_wake_kind: "worker" })).toBe("dormant");
+    // Since v38 the dormant pin carries over that machine-opened turn
+    // (rowPinCarried), so jx75tq0 itself parks; the worker is the wake for a
+    // turn with no pin to carry.
+    expect(settled()).toBe("dormant");
+    const unpinned = { thread_state_status: null, thread_state_at: null };
+    expect(settled(unpinned)).toBe("needs_input");
+    expect(settled({ ...unpinned, parked_wake_kind: "worker" })).toBe("dormant");
     // A turn the classifier read as finished parks behind the worker too.
-    expect(settled({ parked_wake_kind: "worker", settle_verdict: "done" })).toBe("dormant");
+    expect(settled({ ...unpinned, parked_wake_kind: "worker", settle_verdict: "done" })).toBe("dormant");
   });
 
   test("a worker never hides an ask, and stops vouching after PARKED_WAKE_TTL_MS of quiet", () => {
