@@ -14,14 +14,9 @@ import { deployTeamFor } from "./changesDeploy";
 import { roleForSession } from "./orgRoles";
 import { resolveAssigneeToUserId } from "./tasks";
 import { cancelForPause } from "./deployDispatch";
-import { PAUSE_AUTHORITY_ID, PAUSE_AUTHORITY_KIND, PAUSE_HOLDERS, type DeployPauseView } from "@codecast/shared/contracts/deployPause";
+import { PAUSE_HOLDERS, holdsPauseAuthority, type DeployPauseView } from "@codecast/shared/contracts/deployPause";
 
 export type PauseHolder = Doc<"deploy_pauses">["by"];
-
-/** A role's pause grant, when it holds one that has not expired. */
-function holdsPauseAuthority(role: Doc<"org_roles"> | null | undefined, now: number): boolean {
-  return !!role && role.status === "active" && (role.authority ?? []).some((a) => a.id === PAUSE_AUTHORITY_ID && a.kind === PAUSE_AUTHORITY_KIND && (a.expires_at === undefined || a.expires_at > now));
-}
 
 /**
  * Who is pausing, as the pause records them, or null when they hold no pause: the role the calling session speaks for
