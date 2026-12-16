@@ -78,6 +78,7 @@ import { slackTables } from "./slackSchema";
 import { channelTables } from "./channelsSchema";
 import { callRoomTables } from "./callRoomSchema";
 import { passkeyTables } from "./passkeysSchema";
+import { vaultAccessTables } from "./vaultAccessSchema";
 import { accessLogTables } from "./accessLogSchema";
 import { teamReadKeyTables } from "./teamReadKeysSchema";
 import { dataDeletionTables } from "./dataDeletionsSchema";
@@ -162,6 +163,7 @@ export default defineSchema({
   ...accountPoolTables,
   ...managedDeviceTables,
   ...googleOAuthTables,
+  ...vaultAccessTables,
   ...mcpTables,
   ...mcpServerTables,
   ...oauthConnectorTables,
@@ -6967,6 +6969,10 @@ export default defineSchema({
     fingerprint: v.optional(v.string()),
     signin_expires_at: v.optional(v.number()),
     has_otp: v.optional(v.boolean()),
+    // The value's exposure mark (secrets.exposed_at) when it was rotated away, so a restore puts it back.
+    exposed_at: v.optional(v.number()),
+    // The value's digest (secrets.value_digest), so a restore puts it back and the same value is recognised again.
+    value_digest: v.optional(v.string()),
     rotated_at: v.number(),
     rotated_by: v.id("users"),
     expires_at: v.number(),
@@ -7001,6 +7007,13 @@ export default defineSchema({
     status: v.union(v.literal("pending"), v.literal("approved"), v.literal("denied")),
     approved_by: v.optional(v.id("users")),
     at: v.number(),
+    // "give": a manager answered an access ask with Give for this session, for
+    // someone without use (lib/secretAccessAsks.ts); it covers the sessions
+    // that session launches. Absent: an Ask first or outside-input approval.
+    via: v.optional(v.literal("give")),
+    // The people outside the session whose input made this read ask
+    // (lib/secretAccess.ts outsideInput); none of them may approve it.
+    outside: v.optional(v.array(v.id("users"))),
   })
     .index("by_secret_conversation", ["secret_id", "conversation_id"])
     .index("by_decision", ["decision_id"]),
@@ -7025,6 +7038,10 @@ export default defineSchema({
     decision_id: v.optional(v.id("session_decisions")),
     // Those old workspace-wide rows: how many values the daemon received.
     count: v.optional(v.number()),
+    // On `deleted`: the secret was restricted, so its trail stays with its admins (secrets.events).
+    restricted: v.optional(v.boolean()),
+    // On access events: one line of what changed ("Payments: can use → removed").
+    detail: v.optional(v.string()),
     at: v.number(),
   })
     .index("by_secret_at", ["secret_id", "at"])
