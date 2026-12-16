@@ -9,6 +9,7 @@ import * as path from "node:path";
 import { declaredSettleVerdict, latestTurnStartTs, markTurnStarted, readFileTailSync, resolveTurnEndStatus, transcriptTailTurnStartTs } from "./daemon.js";
 import { noteCompactionStatus } from "./idleCompactionVerdict.js";
 import { transcriptTurnStartTs } from "./transcriptTurnStart.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
 
 const SUMMARY = "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.";
 const NOTICE = "Compacted while idle, before the prompt cache expired";
@@ -109,7 +110,7 @@ describe("an idle compaction after a daemon restart keeps the declared verdict",
   // compactionVerdict held nothing), and at 23:48 an idle compaction wrote a
   // summary plus ~40 KB of attachments: the 64 KB tail held no turn start and
   // its oldest line was the compaction's. The settle reads further back.
-  test("a compaction that fills the tail is read past to the turn the pin answered", () => {
+  test("a compaction that fills the tail is read past to the turn the pin answered", async () => {
     const sid = "idle-compaction-fills-tail";
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "idle-compaction-"));
     const prior = process.env.CODECAST_DIR;
@@ -129,7 +130,9 @@ describe("an idle compaction after a daemon restart keeps the declared verdict",
       const tail = readFileTailSync(file);
       // The 64 KB window alone dates the turn to the compaction: the bug.
       expect(transcriptTailTurnStartTs(tail, sid)).toBeGreaterThan(now - 3_600_000);
-      expect(resolveTurnEndStatus(sid, { path: file, agentType: "claude" }, tail)).toBe("dormant");
+      // The first settle reads wide off the loop; the next one has its answer.
+      expect(resolveTurnEndStatus(sid, { path: file, agentType: "claude" }, tail)).toBe("idle");
+      await pollUntil(() => resolveTurnEndStatus(sid, { path: file, agentType: "claude" }, tail) === "dormant", "the wide read lands");
     } finally {
       if (prior === undefined) delete process.env.CODECAST_DIR;
       else process.env.CODECAST_DIR = prior;
@@ -157,26 +160,30 @@ describe("the wide turn-start read runs only when it can change the verdict", ()
   const iso = (ms: number) => new Date(ms).toISOString();
   const tail = line({ type: "user", isCompactSummary: true, sessionId: "w", timestamp: iso(T0), message: { role: "user", content: SUMMARY } })
     + line({ type: "attachment", sessionId: "w", timestamp: iso(T0 + 1000), attachment: { type: "hook_success" } });
-  const wide = line({ type: "user", sessionId: "w", timestamp: iso(T0 - 3_600_000), message: { role: "user", content: "ship it" } }) + tail;
+  const turn = line({ type: "user", sessionId: "w", timestamp: iso(T0 - 3_600_000), message: { role: "user", content: "ship it" } });
+  const counted = () => {
+    const c = { reads: 0, read: async () => { c.reads++; return turn + tail; } };
+    return c;
+  };
 
-  test("no pin, or a pin the near window already covers: no wide read", () => {
-    let reads = 0;
-    const read = () => { reads++; return wide; };
-    expect(transcriptTurnStartTs("/t/a.jsonl", tail, "w", null, read, () => 10_000_000)).toBe(T0);
-    expect(transcriptTurnStartTs("/t/a.jsonl", tail, "w", T0 + 500, read, () => 10_000_000)).toBe(T0);
-    expect(reads).toBe(0);
+  test("no pin, or a pin the near window already covers: no wide read", async () => {
+    const c = counted();
+    expect(transcriptTurnStartTs("/t/a.jsonl", tail, "w", null, c.read)).toBe(T0);
+    expect(transcriptTurnStartTs("/t/a.jsonl", tail, "w", T0 + 500, c.read)).toBe(T0);
+    await Promise.resolve();
+    expect(c.reads).toBe(0);
   });
 
-  test("an older pin reads wide once per file size", () => {
-    let reads = 0;
-    const read = () => { reads++; return wide; };
-    let size = 10_000_000;
-    const ask = () => transcriptTurnStartTs("/t/b.jsonl", tail, "w", T0 - 1_800_000, read, () => size);
-    expect(ask()).toBe(T0 - 3_600_000);
-    expect(ask()).toBe(T0 - 3_600_000);
-    expect(reads).toBe(1);
-    size += 100;
-    ask();
-    expect(reads).toBe(2);
+  test("an older pin reads wide once, off the loop, until a turn starts in the window", async () => {
+    const c = counted();
+    const ask = (t = tail) => transcriptTurnStartTs("/t/b.jsonl", t, "w", T0 - 1_800_000, c.read);
+    expect(ask()).toBe(T0);
+    expect(ask()).toBe(T0);
+    await pollUntil(() => ask() === T0 - 3_600_000, "the wide read lands");
+    expect(c.reads).toBe(1);
+    const T1 = T0 + 60_000;
+    expect(ask(tail + line({ type: "user", sessionId: "w", timestamp: iso(T1), message: { role: "user", content: "next" } }))).toBe(T1);
+    expect(ask()).toBe(T0);
+    await pollUntil(() => c.reads === 2, "a fresh wide read");
   });
 });
