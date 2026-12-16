@@ -190,16 +190,6 @@ async function stashHidden(ctx: any, owner: Id<"users">, conversationId: Id<"con
   else await ctx.db.patch(conversationId, stash);
 }
 
-/**
- * Deploy alias (ct-111523): the spend cap that scheduled these is gone, but
- * prod holds jobs scheduled before it went. Each now just makes sure the
- * priority has its session. Delete after the next CLI release.
- */
-export const spawnCapHeld = internalMutation({
-  args: { priority_id: v.id("priorities"), origin: v.optional(v.string()) },
-  handler: async (ctx, args) => (await ensurePrioritySession(ctx, args.priority_id, { origin: args.origin })).state,
-});
-
 export type AdoptOut = { priority: string; conversation: string; adopted: boolean; already: boolean; dry_run: boolean } | { error: string };
 
 /**
