@@ -33,6 +33,9 @@ export type AutoScribeInput = {
   // the presser owns it, but may be on a phone that never scribes.
   live: { startedBy: string | null } | null | undefined;
   scribeActive: boolean;
+  // The live scribe stopped beating (useScribeLeaseLapsed): its user may
+  // still be seated, on a device that is not transcribing.
+  scribeLapsed?: boolean;
 };
 
 // "stop": the room said "don't transcribe" while this window holds the run.
@@ -65,9 +68,10 @@ export function decideAutoScribe(i: AutoScribeInput): AutoScribeVerdict {
   // fresh run follows.
   if (i.live.startedBy === null) return "start";
   if (i.live.startedBy === i.meId) return "start";
-  // Somebody else's run whose scribe is no longer seated: an orphan to adopt.
-  // The server re-checks the lease; this only avoids asking every heartbeat.
-  return i.rosterIds.includes(i.live.startedBy) ? "hold" : "start";
+  // Somebody else's run whose scribe is no longer seated, or seated but no
+  // longer beating: an orphan to adopt. The server re-checks both leases;
+  // this only avoids asking every heartbeat.
+  return i.rosterIds.includes(i.live.startedBy) && !i.scribeLapsed ? "hold" : "start";
 }
 
 // The opt-out ends a run only when it was switched on after the run began.

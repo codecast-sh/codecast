@@ -6,8 +6,8 @@
 import { api } from "./_generated/api";
 
 type Ctx = { runMutation?: (fn: any, args: any) => Promise<any> };
-type PhoneKinds = { text_decisions?: boolean; text_blocked?: boolean; text_deploy_failed?: boolean };
-const PHONE_KINDS = ["text_decisions", "text_blocked", "text_deploy_failed"] as const;
+type PhoneKinds = { text_decisions?: boolean; text_blocked?: boolean; text_deploy_failed?: boolean; text_from_team?: boolean };
+const PHONE_KINDS = ["text_decisions", "text_blocked", "text_deploy_failed", "text_from_team"] as const;
 
 export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, args: any) => Promise<any>> = {
   // Settings › Voice (store setVoiceIdEnabled / deleteMyVoiceprints).
