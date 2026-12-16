@@ -9,10 +9,8 @@ import { findConversationBySessionReference } from "./conversationSessionLookup"
 import { AGENT_STATUSES, ACTIVE_AGENT_STATUSES, HEARTBEAT_REFRESH_MS, isHostedAgentType } from "@codecast/shared/contracts";
 import { openTaskValidator } from "./lib/openTasksValidator";
 import { internal } from "./_generated/api";
-import {
-  NEEDS_INPUT_IDLE_CHECK_DELAY_MS,
-  NEEDS_INPUT_PERMISSION_CHECK_DELAY_MS,
-} from "./inboxFilters";
+import { NEEDS_INPUT_IDLE_CHECK_DELAY_MS, NEEDS_INPUT_PERMISSION_CHECK_DELAY_MS } from "./inboxFilters";
+import { statusForStatuslessWake } from "./lib/statuslessWake";
 import { isDaemonManagedRow } from "./lib/liveSessions";
 import { isRegisterOnly } from "./lib/registerOnly";
 import { performListActiveSessions } from "./managedSessionsList";
@@ -789,7 +787,7 @@ export function activeStatusAcksInjected(agentStatus: string, presumed: boolean 
 export const updateAgentStatus = mutation({
   args: {
     conversation_id: v.id("conversations"),
-    agent_status: agentStatusValidator,
+    agent_status: v.optional(agentStatusValidator), // absent: statusForStatuslessWake
     client_ts: v.optional(v.number()),
     api_token: v.optional(v.string()),
     permission_mode: v.optional(v.union(v.literal("default"), v.literal("plan"), v.literal("acceptEdits"), v.literal("bypassPermissions"), v.literal("dontAsk"), v.literal("auto"))),
@@ -827,9 +825,10 @@ export const updateAgentStatus = mutation({
     if (!session) return { applied: false, reason: "missing_session" };
     if (session.user_id.toString() !== authUserId.toString()) return { applied: false, reason: "not_owner" };
     if (!(await canExecuteConversation(ctx, authUserId, args.conversation_id))) return { applied: false, reason: "not_owner" };
-    if (statusWriteIsStale(session, args.agent_status, args.client_ts)) return { applied: false, reason: "stale_status" };
-
-    return await applyAgentStatus(ctx, session, args);
+    const agent_status = args.agent_status ?? await statusForStatuslessWake(ctx, session, args.hibernated_at);
+    if (!agent_status) return { applied: true };
+    if (statusWriteIsStale(session, agent_status, args.client_ts)) return { applied: false, reason: "stale_status" };
+    return await applyAgentStatus(ctx, session, { ...args, agent_status });
   },
 });
 
