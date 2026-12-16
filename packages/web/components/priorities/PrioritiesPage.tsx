@@ -39,20 +39,20 @@ import { activeUnder, helpingOn, visibleItems } from "../../lib/priorityGlance";
 import { itemFocusKey, rowFocusKey } from "../../lib/priorityNav";
 import { usePriorityFolds } from "../../hooks/usePriorityFolds";
 import { useTabActive } from "../../hooks/usePagePresence";
-import { useRouter, useShellPathname } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { usePriorityFocus } from "./usePriorityFocus";
 import { HelpingOnStrip } from "./HelpingOn";
 import { HiddenByFiltersText, PrioritiesToolbar } from "./PrioritiesToolbar";
 import { CallLiveLine } from "./CallLiveLine";
 import { Cleared } from "./Cleared";
 import { EvaluatingSection, PrioritySections, type BlockOf } from "./PrioritySections";
-import { COARSE_TALL, LIST_DAYS, lastDays, layoutForWidth, TABLET_QUERY, localDayKey, type ListLayout, type PriorityModel } from "../../lib/priorityList";
+import { COARSE_TALL, LIST_DAYS, lastDays, layoutForWidth, TABLET_QUERY, localDayKey, sessionHeldBy, type ListLayout, type PriorityModel } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
 import { PriorityBlock, type RankDrag } from "./PriorityBlock";
 import { usePriorityHandicaps } from "../../hooks/usePriorityHandicaps";
 import { DayCardHost } from "./parts";
 import { linkedSessionIds, usePriorityLiveStates, useRowModels } from "../../hooks/usePriorityModels";
-import { ShellPathCtx, useSidebarFocusId } from "../../hooks/useSidebarFocusId";
+import { useSidebarFocusId } from "../../hooks/useSidebarFocusId";
 
 const api = _api as any;
 
@@ -247,9 +247,9 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const days = useMemo(() => lastDays(LIST_DAYS, now), [today]);
   const todayIndex = days.indexOf(today);
   const ids = useMemo(() => linkedSessionIds(all), [all]);
-  const live = usePriorityLiveStates(ids, now, "sidebar", useSidebarFocusId());
-  // The rows light the session the sidebar lights (useSidebarFocusIn) from the shell's path, read here once.
-  const shellPath = useShellPathname();
+  // The session the sidebar lights: handed only to the row that holds it, so moving it re-renders the rows it leaves and reaches.
+  const lit = useSidebarFocusId();
+  const live = usePriorityLiveStates(ids, now, "sidebar", lit);
   const models = useRowModels(all, history, live, days);
   const peak = useMemo(() => Math.max(1, ...models.flatMap((m) => m.counts)), [models]);
   // Each row's open items by live state (the inbox's verdict laid over the server's): the item facet and Needs you first.
@@ -383,12 +383,12 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
         compact={view.compact}
         face={o?.face}
         focus={focusOf(r.short_id, focused)}
+        lit={sessionHeldBy(m, lit)}
       />
     );
   };
   return (
     <PriorityFiltersProvider value={filtering}>
-      <ShellPathCtx.Provider value={shellPath}>
       <div ref={root} data-priorities data-layout={layout} data-group-by={sections.groupBy} data-compact={view.compact || undefined} className="[container-type:inline-size]">
         <PrioritiesToolbar
           controls={controls}
@@ -453,6 +453,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
                 workspaces={controls.showSectionHeadings}
                 workspaceNames={workspaceNames}
                 focused={focused}
+                lit={lit}
                 compact={view.compact}
                 open={openCompleted}
                 onToggle={toggleCompleted}
@@ -461,7 +462,6 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
           </>
         )}
       </div>
-      </ShellPathCtx.Provider>
     </PriorityFiltersProvider>
   );
 });

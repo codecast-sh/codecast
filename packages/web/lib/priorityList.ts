@@ -224,6 +224,13 @@ const workMemo = new WeakMap<PriorityModel, PriorityModel>();
  * same line any session there draws; else it is left out. Its page lists it
  * always. The same object while the model is.
  */
+/** `id` when it is this row's own session or one of its session lines (what its head or an item line lights), else undefined. */
+export function sessionHeldBy(m: PriorityModel, id: string | null | undefined): string | undefined {
+  if (!id) return undefined;
+  if (m.session?.id === id) return id;
+  return [m.open, m.low, m.done].some((list) => list.some((d) => d.kind === "session" && d.id === id)) ? id : undefined;
+}
+
 export function workModel(m: PriorityModel): PriorityModel {
   const own = m.session?.id;
   if (!own) return m;

@@ -22,10 +22,10 @@ import type { PriorityView } from "../../lib/priorityDetail";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { usePriorityDetail, useSyncPriorityDetail } from "../../hooks/usePriorityDetail";
 import { usePriorityModel } from "../../hooks/usePriorityModels";
-import { ShellPathCtx, useSidebarFocusId } from "../../hooks/useSidebarFocusId";
+import { useSidebarFocusId } from "../../hooks/useSidebarFocusId";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useMountEffect } from "../../hooks/useMountEffect";
-import { useSearchParams, useShellPathname } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { Mark } from "../Mark";
 import { ShareControl } from "../ShareControl";
 import { EmptyState } from "../ui/empty-state";
@@ -93,8 +93,8 @@ function PriorityBody({ row }: { row: PriorityView }) {
     { days: LIST_DAYS, tz_offset_minutes: new Date().getTimezoneOffset() },
     { remember: true },
   ).data as PriorityHistory | undefined;
-  const model = usePriorityModel(row, history, days, "sidebar", useSidebarFocusId());
-  const shellPath = useShellPathname();
+  const lit = useSidebarFocusId();
+  const model = usePriorityModel(row, history, days, "sidebar", lit);
   const corrections = row.corrections;
   const writes = usePriorityWrites();
   const [renaming, setRenaming] = useState(false);
@@ -152,7 +152,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
       </section>
 
       <section data-items-section className="mt-4">
-        <ShellPathCtx.Provider value={shellPath}><ItemList model={model} focusSession={focusSession} page /></ShellPathCtx.Provider>
+        <ItemList model={model} focusSession={focusSession} lit={lit} page />
       </section>
 
       {corrections.length > 0 && (
