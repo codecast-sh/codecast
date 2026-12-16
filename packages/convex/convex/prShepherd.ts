@@ -14,6 +14,7 @@ import { QUIET_REASONS, TERMINAL_REASONS, buildWakePrompt, isCurrentWakeReason, 
 import { syncPullRequestSessions } from "./lib/prSessions";
 import { GITHUB_API_BASE, fetchMergeState, type MergeStateResult } from "./prMergeState";
 import { sweepBaseValidator, type SweepBase } from "./lib/baseSweep";
+import { getPullRequest, moveRowPartFields, splitPrPatch, withPrParts } from "./lib/prParts";
 
 const SHEPHERD_MAX_RUNTIME_MS = 30 * 60 * 1000;
 const WAKE_RETRY_MS = 20 * 1000;
@@ -67,8 +68,9 @@ export async function patchPullRequest(
   prId: Id<"pull_requests">,
   updates: Record<string, any>,
 ): Promise<{ pr: PR; previousState: string | undefined; stateChanged: boolean } | null> {
-  const before = await ctx.db.get(prId);
-  if (!before) return null;
+  const row = await ctx.db.get(prId);
+  if (!row) return null;
+  const before = await withPrParts(ctx, row);
 
   const patch: Record<string, any> = { ...updates };
   const merged: any = { ...before, ...patch };
@@ -83,20 +85,17 @@ export async function patchPullRequest(
     patch.shepherd_state = state;
     patch.shepherd_state_at = Date.now();
   }
-  // Write only what changed, and nothing when nothing did. A pull request row
-  // carries its files, commits and checks (about 110 KB), every patch stores a
-  // whole new version of it, and the merge-state poll and the CI drain mostly
-  // re-send what GitHub already told us: rewriting unchanged rows was 9 GB a
-  // day of Postgres growth on 2026-10-22 (ct-60898). The reads below still run,
-  // so a caller relying on their re-sync sees the same behavior either way.
+  // Write only what changed: the merge-state poll and the CI drain mostly re-send what GitHub told us (ct-60898).
   for (const key of Object.keys(patch)) {
     if (JSON.stringify(patch[key]) === JSON.stringify((before as any)[key])) delete patch[key];
   }
-  if (Object.keys(patch).length > 0) {
-    patch.updated_at = patch.updated_at ?? Date.now();
-    await ctx.db.patch(prId, patch);
-  }
-  const after = (await ctx.db.get(prId)) as PR;
+  // Part fields go to their own rows (lib/prParts.ts, ct-101301); the row is patched only when its own fields
+  // moved (updated_at alone is not a move), and a row still carrying part fields sheds them here, once.
+  const { main, side } = splitPrPatch(patch);
+  const strip = await moveRowPartFields(ctx, row, side);
+  const rowMoved = Object.keys(main).some((key) => key !== "updated_at");
+  if (rowMoved || Object.keys(strip).length) await ctx.db.patch(prId, rowMoved ? { ...main, ...strip, updated_at: main.updated_at ?? Date.now() } : strip);
+  const after = (await getPullRequest(ctx, prId)) as PR;
   await syncPullRequestSessions(ctx, after);
 
   if (after.shepherd_conversation_id) {
@@ -216,7 +215,7 @@ export async function ensureShepherdTask(ctx: Ctx, pr: PR): Promise<Id<"agent_ta
 
   const { id } = await insertTask(ctx as any, conversation.user_id, {
     title: `Shepherd PR #${pr.number}`,
-    prompt: buildWakePrompt({ pr, reason: "bound" }),
+    prompt: buildWakePrompt({ pr: await withPrParts(ctx, pr, ["merge", "checks"]), reason: "bound" }),
     originating_conversation_id: String(pr.shepherd_conversation_id),
     project_path: conversation.project_path,
     schedule_type: "event",
@@ -396,7 +395,7 @@ export async function wakeShepherd(
   // Re-read immediately before building. Everything above may have written to
   // the row, and a prompt that describes a head commit the branch has already
   // moved past sends the shepherd after the wrong commit.
-  const fresh = ((await ctx.db.get(prId)) as PR | null) ?? pr;
+  const fresh = ((await getPullRequest(ctx, prId, ["merge", "checks"])) as PR | null) ?? pr;
   const context = await gatherWakeContext(ctx, fresh);
   const prompt = buildWakePrompt({
     pr: fresh,
