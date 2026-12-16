@@ -2984,10 +2984,11 @@ export const context = query({
 // info. The one row builder of the tasks collection: webList (the bootstrap
 // floor), webListPaginated (the reconcile crawl) and webGetByIds (the sync
 // log's refetch) all call it, so every channel returns one row shape for a
-// viewer (tasks.convergence.test.ts). Mutates `result` in
+// viewer (tasks.convergence.test.ts) once the client has taken the thread off
+// (the lists send only its count; byIds sends the thread too). Mutates `result` in
 // place — the spread form `{...t, ...}` doubled peak heap and was a top
 // contributor to TooMuchMemoryCarryOver on these UDFs.
-async function enrichTasks(ctx: any, userId: Id<"users">, result: any[]): Promise<any[]> {
+async function enrichTasks(ctx: any, userId: Id<"users">, result: any[], thread: "full" | "count" = "full"): Promise<any[]> {
   const allUserIds = new Set<string>();
   for (const t of result) {
     allUserIds.add(t.user_id.toString());
@@ -3057,10 +3058,27 @@ async function enrichTasks(ctx: any, userId: Id<"users">, result: any[]): Promis
   // the same row. Every caller is one-shot (webList is the E8 bootstrap floor,
   // the crawl and byIds are convex.query calls), so the conversation reads the
   // session_info join makes re-run nothing. One cache serves the whole list.
-  const sessionInfo: CommentSessionCache = new Map();
-  await Promise.all(result.map(async (t) => {
-    t.comments = await taskCommentsWithSessionInfo(ctx, t._id, userId, sessionInfo);
-  }));
+  //
+  // The list channels pass "count": a row carries comment_count and no
+  // thread. The client keeps no thread on a list row anyway (inboxStore
+  // DETAIL_SPLITS keeps only its length) and reads threads through
+  // webGetByIds. Joining every comment's session across a 600-row floor took
+  // more than Convex's 4096 read ranges a call, and the floor failed for a
+  // busy team on every load (2026-12-16).
+  if (thread === "count") {
+    await Promise.all(result.map(async (t) => {
+      t.comment_count = (await ctx.db
+        .query("task_comments")
+        .withIndex("by_task_id", (q: any) => q.eq("task_id", t._id))
+        .collect()).length;
+    }));
+  } else {
+    const sessionInfo: CommentSessionCache = new Map();
+    await Promise.all(result.map(async (t) => {
+      t.comments = await taskCommentsWithSessionInfo(ctx, t._id, userId, sessionInfo);
+      t.comment_count = t.comments.length;
+    }));
+  }
 
   for (const t of result) {
     t.creator = userMap.get(t.user_id.toString()) || null;
@@ -3292,7 +3310,7 @@ export const webList = query({
       if (typeof t.updated_at === "number" && t.updated_at > cursor) cursor = t.updated_at;
     }
 
-    await enrichTasks(ctx, userId, result);
+    await enrichTasks(ctx, userId, result, "count");
     return { items: result, hasMore: false, cursor, isDelta };
   },
 });
@@ -3402,7 +3420,7 @@ export const webListPaginated = query({
       rows = kept;
     }
     if (args.project_path) rows = scopeByProject(rows, args.project_path);
-    await enrichTasks(ctx, userId, rows);
+    await enrichTasks(ctx, userId, rows, "count");
 
     return { page: rows, isDone: result.isDone, continueCursor: result.continueCursor };
   },

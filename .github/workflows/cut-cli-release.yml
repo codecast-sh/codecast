@@ -127,7 +127,10 @@ jobs:
       # Codecast's release signs on Ashot's Main Mac, whose login keychain holds
       # the Developer ID identity; the certificate is never exported. The runner
       # gives each job a temp HOME, where `security` sees no keychains at all, so
-      # the job uses the account's real home for the rest of its steps.
+      # the job uses the account's real home for the rest of its steps, with that
+      # account's ~/bin first on PATH: the Mac's own fixes for its tools live there
+      # (its Homebrew aws crashes without the ~/bin wrapper that points it at
+      # Homebrew's libexpat).
       - name: Use the signing Mac's login keychain
         if: vars.CLI_RELEASE_RUNNER == 'codecast'
         shell: bash
@@ -139,6 +142,7 @@ jobs:
             exit 1
           fi
           echo "HOME=$home" >> "$GITHUB_ENV"
+          if [[ -d "$home/bin" ]]; then echo "$home/bin" >> "$GITHUB_PATH"; fi
 
       - name: Import the signing identity into a throwaway keychain
         if: vars.CLI_RELEASE_RUNNER != 'codecast'
