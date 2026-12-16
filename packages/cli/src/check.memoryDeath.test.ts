@@ -24,11 +24,14 @@ let child: ChildProcess | null = null;
 const realIdentity = watcherIdentity.matches;
 const realMemory = machineMemoryProbe.read;
 const realPlatform = machineMemoryProbe.platform;
+const realTotal = machineMemoryProbe.totalBytes;
 const realColdBuilds = process.env[COLD_BUILDS_ENV];
 beforeEach(() => {
   process.env[COLD_BUILDS_ENV] = "16";
   isolation = isolateCodecastDir("cast-check-memdeath-");
   machineMemoryProbe.platform = "linux";
+  // The 7.6 GB machine the kill line names, so the margin admission keeps free is the 2 GB floor on any host.
+  machineMemoryProbe.totalBytes = () => 7.63 * GB;
   machineMemoryProbe.read = () => ({ availableBytes: margin + 3 * GB, swapUsedBytes: 0, swapTotalBytes: 0 });
 });
 afterEach(() => {
@@ -38,6 +41,7 @@ afterEach(() => {
   watcherIdentity.matches = realIdentity;
   machineMemoryProbe.read = realMemory;
   machineMemoryProbe.platform = realPlatform;
+  machineMemoryProbe.totalBytes = realTotal;
   if (realColdBuilds === undefined) delete process.env[COLD_BUILDS_ENV];
   else process.env[COLD_BUILDS_ENV] = realColdBuilds;
 });
