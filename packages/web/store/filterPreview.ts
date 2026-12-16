@@ -31,6 +31,13 @@ export function clearedFilterState<S extends FilterState>(state: S): S {
   return { ...state, activeBucketFilter: null, bucketFilterExclude: false, extraBucketFilters: [], activeProjectFilter: null, activeProjectPath: null, projectFilterExclude: false, extraProjectFilters: [] };
 }
 
+/** How many cards the filter in `state` keeps off the list: what clearing it
+ *  adds, counted by `cardsFor` (the calls that draw the list). 0 with no term on. */
+export function hiddenByFilter(state: FilterState, cardsFor: (state: FilterState) => number): number {
+  if (!chipProjectFilters(state).length && !chipBucketFilters(state).length) return 0;
+  return Math.max(0, cardsFor(clearedFilterState(state)) - cardsFor(state));
+}
+
 /** How many cards of `rows` the list draws under the filter `state` holds. */
 export function countFilterMatches(rows: readonly InboxSession[], state: FilterState, bucketByConv: Record<string, string | undefined>, subsByParent: NestedRows): number {
   const opts = chipFilterOpts(state, bucketByConv);

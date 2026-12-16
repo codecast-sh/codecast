@@ -194,6 +194,27 @@ test("picking a folder filters to it, and the button names it with a clear ×", 
   expect(m.button().textContent).toBe("Filter");
 });
 
+test("a filter that hides sessions says how many on its ×, and the press brings them back", async () => {
+  useInboxStore.setState({ activeProjectFilter: "codecast", activeProjectPath: "/code/codecast" } as any);
+  const m = await mount();
+  const clear = m.container.querySelector<HTMLButtonElement>("[data-sv-rail-filter-clear]")!;
+  // Three of the six cards are outside codecast: clearing adds exactly those.
+  expect(clear.querySelector("[data-sv-rail-filter-hidden]")?.textContent).toBe("3 hidden");
+  expect(clear.getAttribute("aria-label")).toBe("Clear filter, 3 hidden");
+  await act(async () => clear.click());
+  expect(useInboxStore.getState().activeProjectFilter).toBeNull();
+  expect(m.container.querySelector("[data-sv-rail-filter-hidden]")).toBeNull();
+});
+
+test("a filter that hides nothing draws no count, only its ×", async () => {
+  useInboxStore.setState({ activeProjectFilter: "website", activeProjectPath: "/code/website", projectFilterExclude: true } as any);
+  const m = await mount();
+  const clear = m.container.querySelector<HTMLButtonElement>("[data-sv-rail-filter-clear]")!;
+  expect(clear).toBeTruthy();
+  expect(clear.querySelector("[data-sv-rail-filter-hidden]")).toBeNull();
+  expect(clear.getAttribute("aria-label")).toBe("Clear filter");
+});
+
 test("an exclusion and a multi-term label filter read on the button", async () => {
   useInboxStore.setState({ activeProjectFilter: "littlebird", activeProjectPath: "/code/littlebird", projectFilterExclude: true } as any);
   const m = await mount();

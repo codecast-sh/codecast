@@ -18,7 +18,7 @@ import {
   type BucketItem,
 } from "../store/inboxStore";
 import { DELETED_LABEL, filterFace } from "../store/filterFace";
-import { clearedFilterState, toggledFilterState, type FilterState, type FilterTermRef } from "../store/filterPreview";
+import { clearedFilterState, hiddenByFilter, toggledFilterState, type FilterState, type FilterTermRef } from "../store/filterPreview";
 import { clickBucketChip, clickProjectChip } from "../store/chipFilterClicks";
 import { axisKeyShowsCount, projectAxisNoun, workProjectIdOfChipKey } from "../store/workProjects";
 import { useProjectAxisLabel } from "../hooks/useProjectAxisLabel";
@@ -293,6 +293,8 @@ export function RailFilterMenu({
   const shown = [...(showTeam && teamScope ? ["Team's sessions"] : []), ...(showOld && oldCount > 0 ? ["Old sessions"] : [])];
   const face = filterFace(projectFilters, labelFilters, { axis: chipLabel, noun: projectAxisNoun, label: (id) => s.buckets[id]?.name }, shown);
   const filtered = !!face;
+  // The sessions the terms keep off the list, on the clear control so a filter never hides work silently.
+  const hidden = filtered ? hiddenByFilter(useInboxStore.getState(), cardsFor) : 0;
   const faceText = face?.text ?? "Filter";
   const faceTitle = face?.title ?? "Filter by workspace, project, folder, machine, priority or label";
   const clearFilter = () => {
@@ -449,10 +451,11 @@ export function RailFilterMenu({
             type="button"
             data-sv-rail-filter-clear
             onClick={clearFilter}
-            aria-label="Clear filter"
-            title="Clear filter"
-            className="flex flex-shrink-0 items-center justify-center h-6 w-6 rounded-control rounded-l-none bg-sol-text/[0.06] text-sol-text-dim hover:text-sol-text hover:bg-sol-text/[0.09] transition-colors"
+            aria-label={hidden > 0 ? `Clear filter, ${hidden} hidden` : "Clear filter"}
+            title={hidden > 0 ? `Clear filter to show ${hidden} hidden` : "Clear filter"}
+            className={`flex flex-shrink-0 items-center justify-center gap-1 h-6 ${hidden > 0 ? "px-1.5" : "w-6"} rounded-control rounded-l-none bg-sol-text/[0.06] text-sol-text-dim hover:text-sol-text hover:bg-sol-text/[0.09] transition-colors`}
           >
+            {hidden > 0 && <span data-sv-rail-filter-hidden className="text-meta tabular-nums">{hidden} hidden</span>}
             <X className="w-3 h-3" />
           </button>
         )}

@@ -6022,8 +6022,8 @@ export function projectAxisKeys(s: Pick<InboxSession, "_id" | "git_root" | "proj
 
 // Does a session pass the active project/bucket chips? ONE predicate behind both
 // the panel's filterByChip and the flat-view keyboard order so a chip narrows
-// the rendered list and Ctrl+J/K identically. A mid-create stub (non-Convex id)
-// always passes the bucket chips — the session you just summoned inside a focused
+// the rendered list and Ctrl+J/K identically. A session just started in this
+// window always passes the chips — the session you just summoned inside a focused
 // bucket must stay reachable before its assignment syncs (an excluded label
 // never files new sessions, see beginOptimisticSession). Both axes are term
 // lists with per-term polarity, judged by passesFilterTerms.
@@ -6045,19 +6045,28 @@ export function projectOfFromState(state: Partial<WorkProjectSource>): ((session
 
 export type ChipFilterOpts = { projectFilters?: readonly ProjectFilterTerm[]; bucketFilters?: readonly BucketFilterTerm[]; bucketByConv: Record<string, string | undefined>; projectOf?: (sessionId: string) => string | null; priorityRankOf?: PriorityRankOf };
 
-const MID_CREATE_STUB_MS = 60 * 60_000;
+const JUST_STARTED_MS = 60 * 60_000;
+
+// The sessions this window started (beginOptimisticSession), by id, with when.
+// resolveSessionId copies an entry onto the real id, so the chip carve-out
+// outlives the stub. A module, never the store: a start on another device or
+// window, or a teammate's, answers to the filter like any other row.
+const startedHereAt = new Map<string, number>();
 
 export function chipMatchesSession(
   s: InboxSession,
   opts: ChipFilterOpts,
 ): boolean {
-  // Mid-create stubs get the same carve-out on both axes: the session you
-  // just summoned must stay reachable no matter which chip is focused — under
-  // a project EXCLUDE, Ctrl+N from a focused session in that project would
-  // otherwise navigate you onto a card the panel refuses to render.
-  // A draft left unsent for days is not mid-create: it answers to the chips
-  // like any other row.
-  if (!isConvexId(s._id) && Date.now() - Math.max(s.started_at ?? 0, s.updated_at ?? 0) < MID_CREATE_STUB_MS) return true;
+  // A session the person just started gets the same carve-out on both axes:
+  // it must stay reachable no matter which chip is focused, as a stub and
+  // after the server's row replaces it. Under a project EXCLUDE, Ctrl+N from
+  // a focused session in that project would otherwise navigate you onto a
+  // card the panel refuses to render, and under a folder filter a session
+  // started elsewhere would vanish the moment you opened another.
+  // A draft left unsent for an hour, or a start older than that, answers to
+  // the chips like any other row.
+  const startedAt = isConvexId(s._id) ? startedHereAt.get(s._id) : Math.max(s.started_at ?? 0, s.updated_at ?? 0);
+  if (startedAt !== undefined && Date.now() - startedAt < JUST_STARTED_MS) return true;
   if (opts.projectFilters?.length && !passesFilterTerms(opts.projectFilters, projectAxisKeys(s, opts.projectOf, opts.priorityRankOf))) return false;
   return passesFilterTerms(opts.bucketFilters, opts.bucketByConv[s._id]);
 }
@@ -13184,6 +13193,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const fire = (): Promise<string> => {
       if (fired) return readyPromise as Promise<string>;
       fired = true;
+      if (!opts.background) startedHereAt.set(stubId, Date.now());
       const ready = opts.create(stubId).then((convexId: string) => {
         if (convexId) {
           store.resolveSessionId(stubId, convexId);
@@ -14562,6 +14572,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
 
   resolveSessionId: (sessionId: string, convexId: string) => {
     const stub = get().sessions[sessionId] || get().conversations[sessionId], launchReconfigure = pendingLaunchReconfigure(stub);
+    const startedAt = startedHereAt.get(sessionId);
+    if (startedAt !== undefined) startedHereAt.set(convexId, startedAt);
     (get() as any)._rekeySession(sessionId, convexId);
     scheduleResolvedSessionContinuations(convexId, launchReconfigure, stub);
   },
