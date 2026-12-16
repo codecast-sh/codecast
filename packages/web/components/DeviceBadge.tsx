@@ -384,7 +384,7 @@ export function RunOnDeviceItems({
   // never comes back as a "team machine".
   // Team machines out of service stay out too, as they do in the composer.
   const teamRoster = useTeamMachines(devices);
-  const team = useMemo(() => listedMachines(teamRoster, ownerDeviceId, now), [teamRoster, ownerDeviceId, now]);
+  const team = useMemo(() => listedMachines(teamRoster, [ownerDeviceId, moving?.to_device_id], now), [teamRoster, ownerDeviceId, moving?.to_device_id, now]);
   const fromName = ownerDeviceId && byId.get(ownerDeviceId) ? deviceDisplayName(byId.get(ownerDeviceId)!) : null;
   const teamNames = useMemo(() => teamRowNames([...locals, ...remotes], team), [locals, remotes, team]);
 
