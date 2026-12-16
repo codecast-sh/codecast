@@ -317,7 +317,7 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
                 <button type="button" className="th-older" onClick={feed.loadOlder} disabled={feed.isLoadingOlder}>
                   {feed.isLoadingOlder ? "Loading…" : "Show older unread"}
                 </button>
-              ) : (
+              ) : cards.length > 0 && (
                 <div className="th-marker" role="separator">
                   <span>You&apos;re up to date</span>
                 </div>
