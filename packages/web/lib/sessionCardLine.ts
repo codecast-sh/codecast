@@ -59,6 +59,8 @@ export type CardLine = {
   rest: string[];
   /** The reason is its place in the work queue: the card draws the moon and links the reason to the queue. */
   queuedPlace: number | null;
+  /** A blank session that never connected: the card offers Restart and Discard beside the reason. */
+  stalledStart: boolean;
 };
 
 const MERGE_WORDS: Record<string, string> = {
@@ -75,7 +77,7 @@ export function snoozeUntilWords(until: number): string {
   return new Date(until).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
-type Reason = { reason: string | null; reasonTitle?: string; queuedPlace?: number };
+type Reason = { reason: string | null; reasonTitle?: string; queuedPlace?: number; stalledStart?: boolean };
 
 function reasonOf(input: CardLineInput): Reason {
   const { row, status, now } = input;
@@ -113,7 +115,7 @@ function reasonOf(input: CardLineInput): Reason {
       if ((row.message_count ?? 0) > 0) return { reason: null };
       if (row._hasDraft) return { reason: "Draft" };
       return sessionStartupState({ isConnected: !!row.is_connected, ageMs: now - (row.started_at || row.updated_at || now) }) === "stalled"
-        ? { reason: "Waiting for connection" }
+        ? { reason: "Waiting for connection", stalledStart: true }
         : { reason: "Ready" };
     case "dormant":
       if (row.inbox_snoozed_until && row.inbox_snoozed_until > now) return { reason: `Until ${snoozeUntilWords(row.inbox_snoozed_until)}`, reasonTitle: "Snoozed; it comes back on its own" };
@@ -139,7 +141,7 @@ function ranSinceStash(row: StatusRow, now: number): { reason: string | null; re
 
 /** The card's second line. */
 export function sessionCardLine(input: CardLineInput): CardLine {
-  const { reason, reasonTitle, queuedPlace } = reasonOf(input);
+  const { reason, reasonTitle, queuedPlace, stalledStart } = reasonOf(input);
   const prompt = input.prompt?.trim() || "";
   const draft = input.row._hasDraft ? (input.draft?.trim() || "") : "";
   // A session handing its plan to an implementation session says so with a
@@ -149,5 +151,5 @@ export function sessionCardLine(input: CardLineInput): CardLine {
   const rest: string[] = [];
   if (input.stateLine && input.summary && text !== input.summary) rest.push(input.summary.trim());
   if (prompt && text !== prompt) rest.push(`> ${prompt}`);
-  return { reason, reasonTitle, text, prompt: !draft && !about && !!prompt, rest, queuedPlace: queuedPlace ?? null };
+  return { reason, reasonTitle, text, prompt: !draft && !about && !!prompt, rest, queuedPlace: queuedPlace ?? null, stalledStart: !!stalledStart };
 }

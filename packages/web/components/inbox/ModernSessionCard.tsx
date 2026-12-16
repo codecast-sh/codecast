@@ -30,7 +30,7 @@ import { SessionTaskChip } from "../work/SessionTaskChip";
 import { BrowserPaneOfferGlyph } from "../browser/BrowserPaneOfferChip";
 import { LinkedPrChips } from "../PrStatusChip";
 import { badgeVariants } from "../ui/badge";
-import { AssignedPingStrip, ForkCorner, SelectTick } from "./SessionCardParts";
+import { AssignedPingStrip, ForkCorner, SelectTick, StalledStartActions } from "./SessionCardParts";
 import { ModernAuthorChip, ModernBranchChip, ModernCardToolbar, ModernCommentsChip, ModernFactChip, ModernLinkChip, ModernPinGlyph, ModernProjectChip, ModernFlowChip } from "./ModernCardParts";
 import { SessionStatusMark, SessionStatusWord } from "./SessionStatusMark";
 import { CoOwnerFaces } from "./CoOwnerFaces";
@@ -388,6 +388,7 @@ export function ModernSessionCardView({
         {/* Each chip draws nothing when it has nothing to say; an empty line
             takes no room (modernSessionCard.css, :empty). */}
         <div data-mc-line3 className={`mt-1.5 flex min-w-0 items-center gap-1 overflow-hidden pl-7 ${hasThumb ? "pr-11" : ""}`}>
+          {line.stalledStart && !isForeignSession && <StalledStartActions sessionId={session._id} />}
           {chips}
         </div>
         <AssignedPingStrip session={session} now={now} onAckAssignment={onAckAssignment} />

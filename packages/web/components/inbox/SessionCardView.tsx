@@ -631,7 +631,7 @@ export function SessionCardView({
               </div>
             )}
             {/* A row waiting on an OK says only "OK?": the start line would claim work is under way. */}
-            {session.message_count === 0 && !session.last_user_message && !session._hasDraft && !liveness.asksOk && <div data-sv-startup className="contents"><CardStartupLine session={session} /></div>}
+            {session.message_count === 0 && !session.last_user_message && !session._hasDraft && !liveness.asksOk && <div data-sv-startup className="contents"><CardStartupLine session={session} actionable={!isForeignSession} /></div>}
           </div>
         </div>
         {hasThumb && (

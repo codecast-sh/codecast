@@ -14,6 +14,10 @@ import { SessionStatusMark } from "./SessionStatusMark";
 import { AuthErrorBadge } from "../AuthErrorBadge";
 import { ShortcutTooltip } from "../KeyboardShortcutsHelp";
 import { SessionCloseTip } from "./SessionCloseTip";
+import { requestSessionRestart } from "../../lib/sessionCommands";
+import { ghostRestartContextFor } from "../../hooks/useSessionRestart";
+import { animatedHideSession } from "../../store/undoActions";
+import { toast } from "sonner";
 
 // The pieces of the full inbox card (SessionCardView) that stand on their own:
 // each draws from the row and the few facts handed to it, and every gesture
@@ -73,7 +77,7 @@ export function AssignedPingStrip({
  *  Ready" lifecycle (lib/sessionLifecycle). A blank session often has no daemon
  *  heartbeat until its first message, so elapsed time is the fallback rather
  *  than a spinner that never ends. */
-export function CardStartupLine({ session }: { session: InboxSession }) {
+export function CardStartupLine({ session, actionable = false }: { session: InboxSession; actionable?: boolean }) {
   // A hosted conversation has no machine to connect: it is getting started
   // until its first reply, in the words its status line uses.
   if (isHostedAgentType(session.agent_type)) {
@@ -103,9 +107,25 @@ export function CardStartupLine({ session }: { session: InboxSession }) {
     );
   }
   return (
-    <div className="text-meta text-sol-text-dim/60 mt-0.5">
-      Waiting for connection
+    <div className="flex items-center gap-1.5 mt-0.5 text-meta text-sol-text-dim/60">
+      <span>Waiting for connection</span>
+      {actionable && <StalledStartActions sessionId={session._id} />}
     </div>
+  );
+}
+
+/** What a blank session that never reached its machine offers on its row:
+ *  Restart (the same kill-and-resume as the header's Restart session) or
+ *  Discard (an undoable kill). Drawn by the Classic and Modern cards alike. */
+export function StalledStartActions({ sessionId }: { sessionId: string }) {
+  const press = (e: React.SyntheticEvent, run: () => void) => { e.stopPropagation(); run(); };
+  const restart = () => requestSessionRestart(sessionId, ghostRestartContextFor(sessionId)).catch(() => toast.error("Could not restart the session"));
+  const cls = "px-1 rounded text-meta font-medium text-sol-text-muted hover:text-sol-text hover:bg-sol-bg-alt border border-sol-border/40";
+  return (
+    <span data-stalled-actions className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+      <button type="button" className={cls} onClick={(e) => press(e, restart)}>Restart</button>
+      <button type="button" className={`${cls} hover:text-sol-red`} onClick={(e) => press(e, () => animatedHideSession(sessionId, "kill"))}>Discard</button>
+    </span>
   );
 }
 
