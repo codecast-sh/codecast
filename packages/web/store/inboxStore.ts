@@ -111,7 +111,7 @@ import {
   placeProjectableRow,
   rowArmedHomes,
   rowVerifiedWake,
-  rowPinPredatesTurn,
+  rowPinStale,
   type QueueRow,
 } from "@codecast/shared/contracts/inboxPlacement";
 import { agentStatusAt, liveFactsOf } from "../lib/liveness";
@@ -3456,6 +3456,13 @@ export function isSessionEffectivelyIdle(session: InboxSession): boolean {
   return classifySession(session).idle;
 }
 
+// A session row as the shared pin rules read it (rowPinStale): the server
+// ships settle_verdict only while current, so its stamp is the row's own
+// activity, as projectableRowOf maps it.
+function sessionPinFacts<T extends { settle_verdict?: string | null; updated_at?: number | null }>(s: T): T & { settle_verdict_at: number | null } {
+  return { ...s, settle_verdict_at: s.settle_verdict ? (s.updated_at || 1) : null };
+}
+
 // A concrete blocker that must escalate even for a STANDING session (one with a
 // recurring schedule injecting into it) or a scheduled run collapsed under its
 // schedule's group row: the shared isHardBlocked (an open poll, an unresolved
@@ -3470,7 +3477,7 @@ export function isSessionEffectivelyIdle(session: InboxSession): boolean {
 // attention. No pinned exemption: placement of pinned rows is the caller's
 // concern (they never leave the Pinned group).
 export function isSessionHardBlocked(
-  session: AgentStatusFacts & Pick<InboxSession, "_id" | "message_count" | "awaiting_input" | "is_unresponsive" | "pending_api_error" | "inbox_killed_at" | "thread_state_status" | "thread_state_at" | "last_turn_at" | "pin_predates_user_message" | "parked_wake_kind" | "producing_until" | "armed_trigger_kind" | "loop_state" | "agent_type" | "last_user_message" | "last_turn_allows_park">,
+  session: AgentStatusFacts & Pick<InboxSession, "_id" | "message_count" | "awaiting_input" | "is_unresponsive" | "pending_api_error" | "inbox_killed_at" | "thread_state_status" | "thread_state_at" | "last_turn_at" | "last_turn_origin" | "settle_verdict" | "updated_at" | "pin_predates_user_message" | "parked_wake_kind" | "producing_until" | "armed_trigger_kind" | "loop_state" | "agent_type" | "last_user_message" | "last_turn_allows_park">,
   sessionsWithQueuedMessages?: Set<string>,
   now = Date.now(),
 ): boolean {
@@ -3496,7 +3503,7 @@ export function isSessionHardBlocked(
       open_tasks_at: session.open_tasks_at ?? null,
       last_heartbeat: session.last_heartbeat ?? null,
     }, now),
-    pinPredatesTurn: rowPinPredatesTurn(session),
+    pinPredatesTurn: rowPinStale(sessionPinFacts(session)),
     ...rowArmedHomes({
       armed_trigger_kind: session.armed_trigger_kind ?? null,
       loop_state: session.loop_state ?? null,
@@ -3738,8 +3745,8 @@ export function sessionStructuralSig(s: InboxSession): string {
     // settled idle. Bits, not the stamps: each flips at most once per turn,
     // never on heartbeats. The fresh bit flips when last_turn_at first lands.
     s.parked_wake_kind || "",
-    rowPinPredatesTurn(s) ? 1 : 0,
-    s.last_turn_at != null && !rowPinPredatesTurn(s) ? 1 : 0,
+    rowPinStale(sessionPinFacts(s)) ? 1 : 0,
+    s.last_turn_at != null && !rowPinStale(sessionPinFacts(s)) ? 1 : 0,
     // The PR chip on the card: its state is what the reader acts on, so a
     // change of state must wake the card. The rest of pr_status cannot change
     // without it (a new PR carries a new number and a new state).
@@ -4004,6 +4011,8 @@ function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow
     armed_trigger_kind: s.armed_trigger_kind ?? null,
     parked_wake_kind: s.parked_wake_kind ?? null,
     last_turn_at: s.last_turn_at ?? null,
+    // Who opened that turn: a machine's turn carries the pin (rowPinCarried).
+    last_turn_origin: s.last_turn_origin ?? null,
     pin_predates_user_message: s.pin_predates_user_message ?? null,
     thread_state_at: s.thread_state_at ?? null,
     loop_state: s.loop_state ?? null,

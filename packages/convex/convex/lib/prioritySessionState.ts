@@ -3,7 +3,7 @@
 // path (pathSessionState), which must tell a working session from an idle one.
 
 import type { Doc } from "../_generated/dataModel";
-import { rowPinPredatesTurn } from "@codecast/shared/contracts/inboxPlacement";
+import { rowPinStale } from "@codecast/shared/contracts/inboxPlacement";
 import { ACTIVE_AGENT_STATUSES, HEARTBEAT_ALIVE_MS, isSettleVerdictCurrent, trustedAgentStatus } from "@codecast/shared/contracts";
 import type { PrioritySessionState } from "@codecast/shared/contracts/priorities";
 
@@ -15,7 +15,7 @@ import type { PrioritySessionState } from "@codecast/shared/contracts/priorities
  */
 export function linkedSessionState(c: Doc<"conversations">, now: number): PrioritySessionState {
   if (c.inbox_killed_at || c.inbox_dismissed_at) return "killed";
-  const pin = rowPinPredatesTurn(c as any) ? undefined : c.thread_state_status;
+  const pin = rowPinStale(c as any) ? undefined : c.thread_state_status;
   if (pin === "blocked" || c.pending_api_error || c.session_error) return "needs_you";
   if (pin === "dormant" || (c.inbox_snoozed_until ?? 0) > now || c.parked_wake_kind || c.armed_trigger_kind) return "dormant";
   // A settle verdict holds only while no activity followed it (a session settled done that started working again is live).
@@ -39,7 +39,7 @@ export async function pathSessionState(ctx: { db: any }, c: Doc<"conversations">
   const at = c.updated_at ?? c._creationTime;
   const killedAt = c.inbox_killed_at ?? c.inbox_dismissed_at;
   if (killedAt) return { state: "killed", at: killedAt };
-  if (!rowPinPredatesTurn(c as any) && c.thread_state_status === "done") return { state: "done", at: c.thread_state_at ?? at };
+  if (!rowPinStale(c as any) && c.thread_state_status === "done") return { state: "done", at: c.thread_state_at ?? at };
   if (c.settle_verdict === "done" && isSettleVerdictCurrent(c)) return { state: "done", at: c.settle_verdict_at ?? at };
   if (now - at > PATH_STALE_MS) return { state: "idle", at };
   const state = await liveState(ctx, c, now);

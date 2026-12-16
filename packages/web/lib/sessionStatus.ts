@@ -32,7 +32,7 @@
 //     a different axis; it stays on that page as process facts, not a status.
 
 import { DEAD_AGENT_STATUSES, deriveLiveAt, isExitAfterDone, personStateOf, type InboxBucket, type ThreadStateStatus, type WorkState } from "@codecast/shared/contracts";
-import { rowPinPredatesTurn, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
+import { rowPinStale, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
 import { producingByOutput } from "@codecast/shared/contracts/subagentProducing";
 import type { PlanState } from "@codecast/shared/tasks";
 import { agentStatusAt, liveFactsOf } from "./liveness";
@@ -163,6 +163,9 @@ export type StatusRow = {
   last_turn_at?: number | null;
   /** The pin rule's fallback with no last_turn_at, answered by the server (pinPredatesUserMessage). */
   pin_predates_user_message?: boolean | null;
+  /** Who opened the latest turn, and the settle verdict the server ships only while current: a machine's turn keeps the pin unless that verdict asks (rowPinCarried). */
+  last_turn_origin?: string | null;
+  settle_verdict?: string | null;
   // The wake facts the shared pin rules read (rowWakeInputs).
   armed_trigger_kind?: string | null;
   parked_wake_kind?: string | null;
@@ -244,6 +247,11 @@ export function sectionOfBucket(bucket: string | null | undefined): StatusSectio
 const firstLine = (t: string) => (t.split("\n").find((l) => l.trim()) ?? "").trim();
 const capitalize = (t: string) => (t ? t[0].toUpperCase() + t.slice(1) : t);
 
+// The row as the shared pin rules read it: the server ships settle_verdict
+// only while current, so its stamp is the row's own activity (as the inbox
+// replica maps it, projectableRowOf).
+const pinFactsOf = (row: StatusRow) => ({ ...row, updated_at: row.updated_at ?? 0, settle_verdict_at: row.settle_verdict ? (row.updated_at || 1) : null });
+
 /** Why a settled row is Error rather than Needs you, in words, or null when
  *  nothing failed: the hard blocks the placement files under needs_input that
  *  are failures, not asks (isHardBlocked minus the asks). */
@@ -264,8 +272,8 @@ export function statusFailure(row: StatusRow, now: number, live: StatusLive = {}
   const status = agentStatusAt(row, now);
   if (
     status && DEAD_AGENT_STATUSES.has(status) && (row.message_count ?? 0) > 0 &&
-    (row.thread_state_status !== "dormant" || rowPinPredatesTurn(row)) &&
-    !isExitAfterDone({ agentStatus: status, declaredStatus: row.thread_state_status ?? null, hasPending: !!row.has_pending, isUnresponsive: !!row.is_unresponsive, pinPredatesTurn: rowPinPredatesTurn(row) })
+    (row.thread_state_status !== "dormant" || rowPinStale(pinFactsOf(row))) &&
+    !isExitAfterDone({ agentStatus: status, declaredStatus: row.thread_state_status ?? null, hasPending: !!row.has_pending, isUnresponsive: !!row.is_unresponsive, pinPredatesTurn: rowPinStale(pinFactsOf(row)) })
   ) return { label: "Agent stopped" };
   return null;
 }
@@ -401,7 +409,7 @@ function workStateOfRow(row: StatusRow, now: number): WorkState {
   const status = agentStatusAt(row, now);
   if (row.awaiting_input || status === "permission_blocked") return "needs_input";
   const failed = !!(row.pending_api_error || row.session_error || row.is_unresponsive);
-  const wake = carriesWakeFacts(row) ? rowWakeInputs({ ...row, updated_at: row.updated_at ?? 0 }, { trusted: status, raw: row.agent_status }, now) : null;
+  const wake = carriesWakeFacts(row) ? rowWakeInputs(pinFactsOf(row), { trusted: status, raw: row.agent_status }, now) : null;
   // A done rest under a live server-seen park (its ship run in CI) is dormant,
   // as classifyWorkState's doneRest files it.
   const parked = !!wake?.parkedWakeLive;
