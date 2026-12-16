@@ -17,6 +17,7 @@ import { IdentityPrefsOverride } from "../../hooks/useIdentityPrefs";
 import { identityPrefsOf } from "../../lib/sessionIdentity";
 import { ThemeContext } from "../ThemeProvider";
 import { SESSION_STATUS, type SessionStatus } from "../../lib/sessionStatus";
+import { hasButton } from "../../test-helpers/rowButtons";
 
 process.env.TZ = "UTC";
 const NOW = Date.UTC(2026, 8, 30, 18, 0);
@@ -368,5 +369,34 @@ describe("the Modern session card", () => {
     expect(html).toContain("text-body");
     expect(html).toContain("text-ui");
     expect(html).toContain("text-meta");
+  });
+});
+
+// ct-112452: the Modern card's stalled blank session must be actionable too.
+describe("a blank session that never connected, on the Modern card", () => {
+  const blank = { message_count: 0, is_connected: false, last_heartbeat: undefined, idle_summary: undefined, last_user_message: undefined };
+  const RESTART = /\brestart\b/i;
+  const DISCARD = /\b(discard|kill)\b/i;
+
+  test("offers Restart and Discard on its row", () => {
+    const html = render({ ...blank, _id: "c-stalled", started_at: NOW - 27 * MIN, updated_at: NOW - 27 * MIN, agent_status_updated_at: NOW - 27 * MIN });
+    expect(html).toContain("Waiting for connection");
+    expect(hasButton(html, RESTART)).toBe(true);
+    expect(hasButton(html, DISCARD)).toBe(true);
+  });
+
+  test("lookalikes get neither", () => {
+    const at = (min: number) => ({ started_at: NOW - min * MIN, updated_at: NOW - min * MIN, agent_status_updated_at: NOW - min * MIN });
+    const lookalikes: Array<[string, Record<string, unknown>]> = [
+      ["under two minutes old", { ...blank, _id: "c-young", ...at(0.5) }],
+      ["connected", { ...blank, _id: "c-conn", is_connected: true, ...at(27) }],
+      ["with a draft", { ...blank, _id: "c-draft", _hasDraft: true, ...at(27) }],
+      ["with messages", { _id: "c-msgs", is_connected: false, ...at(27) }],
+    ];
+    for (const [name, overrides] of lookalikes) {
+      const html = render(overrides);
+      expect({ name, waiting: html.includes("Waiting for connection"), restart: hasButton(html, RESTART), discard: hasButton(html, DISCARD) })
+        .toEqual({ name, waiting: false, restart: false, discard: false });
+    }
   });
 });

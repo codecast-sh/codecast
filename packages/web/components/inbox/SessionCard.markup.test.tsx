@@ -18,6 +18,7 @@ import { offlineConvexClient } from "../../test-helpers/offlineConvex";
 import { IdentityPrefsOverride } from "../../hooks/useIdentityPrefs";
 import { identityPrefsOf } from "../../lib/sessionIdentity";
 import { withTeamRoster } from "../../test-helpers/teamRoster";
+import { hasButton } from "../../test-helpers/rowButtons";
 
 process.env.TZ = "UTC";
 const NOW = Date.UTC(2026, 8, 30, 18, 0);
@@ -240,3 +241,32 @@ describe("the owners model on a classic card", () => {
   });
 });
 
+
+// ct-112452: a blank session that never connected says "Waiting for connection"
+// and must let the person act on it from the row: restart it or discard it.
+describe("a blank session that never connected", () => {
+  const blank = { message_count: 0, last_user_message: undefined, is_connected: false } as Partial<InboxSession>;
+  const RESTART = /\brestart\b/i;
+  const DISCARD = /\b(discard|kill)\b/i;
+
+  test("offers Restart and Discard on its row", () => {
+    const html = render({ ...blank, _id: "c-stalled", started_at: NOW - 27 * MIN, updated_at: NOW - 27 * MIN });
+    expect(html).toContain("Waiting for connection");
+    expect(hasButton(html, RESTART)).toBe(true);
+    expect(hasButton(html, DISCARD)).toBe(true);
+  });
+
+  test("lookalikes get neither", () => {
+    const lookalikes: Array<[string, Partial<InboxSession>]> = [
+      ["under two minutes old", { ...blank, _id: "c-young", started_at: NOW - 0.5 * MIN, updated_at: NOW - 0.5 * MIN }],
+      ["connected", { ...blank, _id: "c-conn", is_connected: true, started_at: NOW - 27 * MIN, updated_at: NOW - 27 * MIN }],
+      ["with a draft", { ...blank, _id: "c-draft", _hasDraft: true, started_at: NOW - 27 * MIN, updated_at: NOW - 27 * MIN }],
+      ["with messages", { _id: "c-msgs", is_connected: false, started_at: NOW - 27 * MIN, updated_at: NOW - 27 * MIN }],
+    ];
+    for (const [name, overrides] of lookalikes) {
+      const html = render(overrides);
+      expect({ name, waiting: html.includes("Waiting for connection"), restart: hasButton(html, RESTART), discard: hasButton(html, DISCARD) })
+        .toEqual({ name, waiting: false, restart: false, discard: false });
+    }
+  });
+});
