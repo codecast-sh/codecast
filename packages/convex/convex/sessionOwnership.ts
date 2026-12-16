@@ -26,6 +26,8 @@ import {
   type OwnerRowSnapshot,
 } from "./sessionOwners";
 import { mayEditOwners, ownersOf } from "@codecast/shared/contracts/sessionOwners";
+import { roleManagers } from "@codecast/shared/contracts/orgLead";
+import { performSetRoleManagers } from "./orgRoles";
 import { assertHumanOwner, assertRoleMayOwn, ownerCandidatesFor, ownersChangeFor, resolveOwnerRef, writeOwnersChange, type OwnerCandidate } from "./lib/ownersChange";
 import { originRead } from "./lib/ownersOrigin";
 export { OWNER_CANDIDATE_CAP, type OwnerCandidate } from "./lib/ownersChange";
@@ -279,11 +281,11 @@ async function reparentSessionCore(
     throw new Error("That session is a standing agent's own thread; it cannot be filed under a role");
   }
   // A role's own session is owned by whom the role reports to (S28,
-  // sessionOwners.stampSeatOwners), so its owner changes only by moving the
-  // role. One writer keeps the chart line and the inbox from disagreeing.
+  // sessionOwners.stampSeatOwners). Adding or removing a person owner there
+  // adds or removes that person as one of the role's managers, which stamps
+  // the owners: one writer keeps the chart line and the inbox from disagreeing.
   if ((args.target.kind === "user" || args.target.kind === "owners") && conversation.standing_role_id) {
-    const seatRole = await ctx.db.get(conversation.standing_role_id);
-    throw new Error(`That is @${seatRole?.handle ?? "the role"}'s own session: it belongs to whoever the role reports to. Change who the role reports to instead (cast org reparent @${seatRole?.handle ?? "<role>"} --to <person or @role>, or the role page).`);
+    return seatOwnersChange(ctx, authUserId, conversation, args.target, note);
   }
   // A session of another team keeps the older refusal below; this one is for a
   // session routed to the role's team that the team cannot see.
@@ -501,6 +503,76 @@ async function reparentSessionCore(
     org_role_id: roleId ?? null,
     reports_to: after,
     told,
+  };
+}
+
+// A person owner added to or removed from a role's own session (the header's
+// Add me, the owners menu, `cast own`/`cast disown`): the role gains or loses
+// that person as a manager (org-people.md P3), and stampSeatOwners makes the
+// session's owners every person among the managers. The role's line on the
+// chart stays where it was. Moving the seat's role, releasing a parent or
+// taking it over stays refused: a seat is no hand.
+async function seatOwnersChange(
+  ctx: { db: any },
+  authUserId: Id<"users">,
+  conversation: any,
+  target: Extract<ReparentSessionTarget, { kind: "user" } | { kind: "owners" }>,
+  note: string | undefined,
+): Promise<ReparentSessionResult> {
+  const role = await ctx.db.get(conversation.standing_role_id);
+  const handle = role?.handle ?? "the role";
+  let addRefs: string[] = [];
+  let removeRefs: string[] = [];
+  let setRefs: string[] | null = null;
+  if (target.kind === "user") {
+    const refs = target.owners ?? (target.user_id ? [String(target.user_id)] : []);
+    const mode = target.mode ?? (target.owners ? "set" : "add");
+    if (mode === "add") addRefs = refs; else if (mode === "remove") removeRefs = refs; else setRefs = refs;
+  } else {
+    const { add, remove, restore, ...rest } = target as Extract<ReparentSessionTarget, { kind: "owners" }>;
+    const other = Object.entries(rest).filter(([k, v]) => k !== "kind" && v !== undefined);
+    if (other.length > 0) throw new Error(`That is @${handle}'s own session: it follows the role, so it cannot be moved, released or taken over. Change who the role reports to on the role page.`);
+    addRefs = [...(add ?? []), ...(restore ?? []).map((r) => r.user_id)];
+    removeRefs = remove ?? [];
+  }
+  const resolve = async (refs: string[], human: boolean) => {
+    const out: any[] = [];
+    for (const ref of refs.map((r) => r.trim()).filter(Boolean)) {
+      const user = await resolveOwnerRef(ctx, authUserId, conversation, ref);
+      if (human) assertHumanOwner(user);
+      out.push(user);
+    }
+    return out;
+  };
+  const managers = roleManagers(role ?? {}) as Array<{ kind: "user"; user_id: Id<"users"> } | { kind: "role"; role_id: Id<"org_roles"> }>;
+  const isUser = (p: (typeof managers)[number], id: unknown) => p.kind === "user" && String(p.user_id) === String(id);
+  let next = [...managers];
+  if (setRefs) {
+    const people = await resolve(setRefs, true);
+    next = [...managers.filter((p) => p.kind === "role"), ...people.map((u) => ({ kind: "user" as const, user_id: u._id }))];
+  } else {
+    for (const u of await resolve(addRefs, true)) if (!next.some((p) => isUser(p, u._id))) next.push({ kind: "user", user_id: u._id });
+    for (const u of await resolve(removeRefs, false)) next = next.filter((p) => !isUser(p, u._id));
+  }
+  if (next.length === 0) throw new Error(`@${handle} needs someone to report to; add another person first`);
+  const ownersBefore = (await listSessionOwnerIds(ctx, conversation._id)).map(String);
+  if (next.length !== managers.length || next.some((p, i) => p !== managers[i])) {
+    await performSetRoleManagers(ctx as any, authUserId, { role_id: String(role._id), managers: next, note });
+  }
+  const ownersAfter = (await listSessionOwnerIds(ctx, conversation._id)).map(String);
+  const fresh = await ctx.db.get(conversation._id);
+  return {
+    ok: true,
+    short_id: conversation.short_id ?? conversation._id.toString().slice(0, 7),
+    conversation_id: conversation._id,
+    owners: await listOwnerInfos(ctx, conversation._id),
+    added: ownersAfter.filter((id) => !ownersBefore.includes(id)) as Id<"users">[],
+    removed: ownersBefore.filter((id) => !ownersAfter.includes(id)) as Id<"users">[],
+    team: null,
+    shared_with: [],
+    org_role_id: fresh?.org_role_id ?? null,
+    reports_to: await reportsToOf(ctx, conversation._id, fresh?.org_role_id, { row: fresh }),
+    told: { sessions: 0, roles: 0 },
   };
 }
 
