@@ -1869,6 +1869,7 @@ const ConversationViewInner = (
     if (VLIST_LEGACY && stampedKey !== undefined && stampedKey !== String(key)) {
       return instance.itemSizeCache.get(key) ?? instance.options.estimateSize(index);
     }
+    if (entry) scrollSyncRef.current?.resized();
     const box = entry?.borderBoxSize?.[0];
     let size: number;
     if (isUnrenderedBox(box)) {
