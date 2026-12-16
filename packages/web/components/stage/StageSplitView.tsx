@@ -23,6 +23,7 @@ import {
   stageGeometry,
   stageWideCells,
   setBranchSizes,
+  stubPaneSession,
   type StageHandleGeom,
   type StageNode,
 } from "../../store/stageSplit";
@@ -185,7 +186,10 @@ const StageCell = memo(function StageCell({
   rail: "left" | "right" | null;
 }) {
   const leafSession = stageLeafSession(path);
-  const sessionId = leafSession?.sessionId ?? null;
+  // A fork opened in its pane names its local stub until the server id lands.
+  const stub = leafSession ? null : stubPaneSession(path);
+  const stubHeld = useInboxStore((s) => !!stub && !!s.sessions[stub]);
+  const sessionId = leafSession?.sessionId ?? (stubHeld ? stub : null);
   const title = usePaneTitle(path);
   const [stripSlot, setStripSlot] = useState<HTMLElement | null>(null);
   const [stripHead, setStripHead] = useState<PaneStripHead | null>(null);
