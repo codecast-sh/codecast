@@ -4,7 +4,7 @@
 // decisionReexplain.ts) and the row's echo carries it. The card's words for
 // everyone else never change.
 
-import { reexplainFailure, reexplainPending, reexplainText, type ReexplainStyle } from "@codecast/shared/contracts/decisionReexplain";
+import { reexplainFailure, reexplainPending, reexplainText, type ReexplainState, type ReexplainStyle } from "@codecast/shared/contracts/decisionReexplain";
 import { useInboxStore } from "../store/inboxStore";
 import { settleEchoedSend } from "./decisionDiscussion";
 
@@ -32,8 +32,19 @@ export function restoreDecisionContext(decisionId: string): Promise<string | nul
   return settleEchoedSend(useInboxStore.getState().restoreDecisionContext(decisionId), () => {});
 }
 
-/** The viewer's Re-explain state on a card: their rewrite (null for the asker's words), whether one is coming or failed, and whether the card is one the store holds (a fixture, as the marketing hero draws, is not, and gets no buttons). */
-export function useViewerReexplain(row: (Parameters<typeof reexplainText>[0] & { _id?: string }) | null | undefined) {
-  const live = useInboxStore((s) => !!row?._id && !!(s.sessionDecisions[row._id] ?? s.decisionDetails[row._id]));
-  return { text: reexplainText(row), pending: reexplainPending(row), failure: reexplainFailure(row), live };
+/**
+ * The viewer's Re-explain state on a card: their rewrite (null for the asker's
+ * words), whether one is coming or failed, and whether the card is one the
+ * store holds (a fixture, as the marketing hero draws, is not, and gets no
+ * buttons). This window's marks are read from the record that holds them (the
+ * queue row, else the opened detail: store decisionReexplainSlice).
+ */
+export function useViewerReexplain(row: { _id?: string; reexplain?: ReexplainState | null } | null | undefined) {
+  const marks = useInboxStore((s) => {
+    const m = row?._id ? (s.sessionDecisions[row._id] ?? s.decisionDetails[row._id]) : null;
+    return m ? `${m.reexplain_req ?? ""}|${m.reexplain_off ?? ""}` : null;
+  });
+  const [req, off] = (marks ?? "|").split("|");
+  const view = { reexplain: row?.reexplain ?? null, reexplain_req: req || null, reexplain_off: off || null };
+  return { text: reexplainText(view), pending: reexplainPending(view), failure: reexplainFailure(view), live: marks !== null };
 }

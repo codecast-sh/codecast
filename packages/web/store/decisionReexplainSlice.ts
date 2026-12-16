@@ -23,22 +23,28 @@ export type DecisionReexplainSliceActions = {
   restoreDecisionContext: (decisionId: string) => Promise<unknown>;
 };
 
+// The record that holds this window's marks: the queue row, else the opened
+// detail (a card held only as a detail, as the phone's screen can be). A detail
+// keeps them at its top level, which a push of its `decision` never replaces.
+const marksOf = (draft: any, id: string) => draft.sessionDecisions[id] ?? draft.decisionDetails[id];
+
 export function createDecisionReexplainSlice(): DecisionReexplainSliceActions {
   return {
     reexplainDecision: asyncAction(function (this: any, decisionId: string, _style: string, clientId: string) {
-      const row = this.sessionDecisions[decisionId];
-      if (row) row.reexplain_req = clientId;
+      const marks = marksOf(this, decisionId);
+      if (marks) marks.reexplain_req = clientId;
     }) as DecisionReexplainSliceActions["reexplainDecision"],
     // A refused request takes its mark back, so the card stops reading as rewriting.
     reexplainRefused: sync(function (this: any, decisionId: string) {
-      const row = this.sessionDecisions[decisionId];
-      if (row) row.reexplain_req = undefined;
+      const marks = marksOf(this, decisionId);
+      if (marks) marks.reexplain_req = undefined;
     }) as DecisionReexplainSliceActions["reexplainRefused"],
     restoreDecisionContext: asyncAction(function (this: any, decisionId: string) {
-      const row = this.sessionDecisions[decisionId];
-      if (!row) return;
-      if (row.reexplain) row.reexplain_off = row.reexplain.client_id;
-      row.reexplain_req = undefined;
+      const marks = marksOf(this, decisionId);
+      if (!marks) return;
+      const mine = this.sessionDecisions[decisionId]?.reexplain ?? this.decisionDetails[decisionId]?.decision?.reexplain;
+      if (mine) marks.reexplain_off = mine.client_id;
+      marks.reexplain_req = undefined;
     }) as DecisionReexplainSliceActions["restoreDecisionContext"],
   };
 }
