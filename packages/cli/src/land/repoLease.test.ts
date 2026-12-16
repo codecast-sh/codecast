@@ -357,4 +357,38 @@ describe("holdRepoLease", () => {
     expect(s.ops).toEqual(["take", "take", "take", "take"]);
     await lease.release();
   });
+
+  describe("park", () => {
+    const hold = (answers: Array<Record<string, unknown> | Error>) => {
+      const s = server([{ held: true }, ...answers]);
+      return { s, held: holdRepoLease(s.post, { repository: "o/r", holder: "landing A", token: "tok", log: () => {}, pollMs: 1, sleep: async () => {}, renewMs: 1e9 }) };
+    };
+
+    test("parks the held turn and says until when, and a release after it asks nothing more", async () => {
+      const { s, held } = hold([{ parked: true, until: 99 }]);
+      const lease = await held;
+      expect(await lease.park()).toEqual({ token: "tok", until: 99 });
+      await lease.release();
+      expect(await lease.park()).toEqual({ token: "tok", until: 99 });
+      expect(s.ops).toEqual(["take", "park"]);
+    });
+
+    test("a park the server answers is asked again through a fault, in any words", async () => {
+      const { s, held } = hold([new Error("fetch failed"), apiError("Selected isolate was not clean", 500), { parked: true, until: 7 }]);
+      expect(await (await held).park()).toEqual({ token: "tok", until: 7 });
+      expect(s.ops).toEqual(["take", "park", "park", "park"]);
+    });
+
+    test("a park the server refuses, says no to, or never answers ends as a release, keeping no place", async () => {
+      // An older server has no park (it refuses the op as a 400), and a holder that lost the lease has no turn to park.
+      for (const answer of [apiError("The server did not accept this request", 400), { parked: false }]) {
+        const { s, held } = hold([answer]);
+        expect(await (await held).park()).toBeNull();
+        expect(s.ops).toEqual(["take", "park", "release"]);
+      }
+      const { s, held } = hold([new Error("fetch failed"), new Error("fetch failed"), new Error("fetch failed")]);
+      expect(await (await held).park()).toBeNull();
+      expect(s.ops).toEqual(["take", "park", "park", "park", "release"]);
+    });
+  });
 });

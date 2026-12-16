@@ -202,7 +202,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   const stopping = new AbortController(), stepWatch = watchStationSteps(runDir);
   let holding: Promise<RepoLease> | null = null;
   const offSignals = stopOnSignal(args, stopping, async () => { await holding?.then((l) => l.release(), () => {}); });
-  let lease: RepoLease = { assertHeld: async () => true, retake: async () => true, release: async () => {} };
+  let lease: RepoLease = { assertHeld: async () => true, retake: async () => true, release: async () => {}, park: async () => null };
   // Why the merge goes on without the lease: the server will not lease this repository to the run's workspace (a
   // personal one with no GitHub App, published checkout or deploy targets for it), has no lease at all, or the
   // checkout's origin names no GitHub repository to lease (an SSH host alias such as git@github-work:o/r). The lease

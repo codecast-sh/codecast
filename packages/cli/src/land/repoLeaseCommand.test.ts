@@ -3,8 +3,8 @@ import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runUnderLease } from "./repoLeaseCommand";
-import { apiPost } from "../castApi";
+import { parseExitCodes, runUnderLease } from "./repoLeaseCommand";
+import { apiError, apiPost } from "../castApi";
 import type { LeasePost } from "./repoLease";
 import { pollUntil } from "../test-helpers/pollUntil";
 
@@ -243,6 +243,75 @@ describe("cast repo lease", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test("--park-on: a command that exits with a listed code parks its place in the token file, and the next run asks again in it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "repo-lease-"));
+    const file = join(dir, "lease-token");
+    try {
+      const asked: Array<[string, string]> = [];
+      const post = async (_p: string, body: Record<string, unknown>) => {
+        asked.push([String(body.op), String(body.token)]);
+        if (body.op === "release") return { released: true };
+        if (body.op === "park") return { parked: true, until: Date.UTC(2026, 11, 16, 18, 5) };
+        return { held: true, expires_at: 0 };
+      };
+      const said: string[] = [];
+      // The turn found a conflict with main (exit 4): the lease goes to the line, and the place it held waits in the file.
+      expect(await runUnderLease({ post, repository: "o/r", holder: "x", log: (l) => said.push(l), tokenFile: file, parkOn: [4, 9], cmd: ["sh", "-c", "exit 4"] })).toBe(4);
+      const token = readFileSync(file, "utf-8");
+      expect(asked).toEqual([["take", token], ["park", token]]);
+      expect(said.at(-1)).toBe(`the lease on o/r goes to the next in line, and this place is parked in ${file} until 18:05 UTC for the next run`);
+
+      // The next run asks again in that place; an exit it did not list releases, keeping nothing.
+      asked.length = 0;
+      expect(await runUnderLease({ post, repository: "o/r", holder: "x", log: () => {}, tokenFile: file, parkOn: [4, 9], cmd: ["sh", "-c", "exit 0"] })).toBe(0);
+      expect(asked).toEqual([["take", token], ["release", token]]);
+      expect(existsSync(file)).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("--park-on: a park the server will not take, or a stopped command, gives the place up and leaves no file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "repo-lease-"));
+    const file = join(dir, "lease-token");
+    try {
+      // A server from before parks refuses the op: the lease is released, as it always was.
+      const ops: string[] = [];
+      const older = async (_p: string, body: Record<string, unknown>) => {
+        ops.push(String(body.op));
+        if (body.op === "park") throw apiError("The server did not accept this request", 400);
+        return body.op === "release" ? { released: true } : { held: true, expires_at: 0 };
+      };
+      const said: string[] = [];
+      expect(await runUnderLease({ post: older, repository: "o/r", holder: "x", log: (l) => said.push(l), tokenFile: file, parkOn: [4], cmd: ["sh", "-c", "exit 4"] })).toBe(4);
+      expect(ops).toEqual(["take", "park", "release"]);
+      expect(existsSync(file)).toBe(false);
+      expect(said.at(-1)).toBe("could not park the place in line on o/r, so it was given up: the next run joins the line at the back");
+
+      // A token file that cannot be written loses the place, never the command's own exit, which its caller routes on.
+      const parks = async (_p: string, body: Record<string, unknown>) => (body.op === "park" ? { parked: true, until: 0 } : body.op === "release" ? { released: true } : { held: true, expires_at: 0 });
+      const nowhere = join(dir, "gone", "lease-token");
+      said.length = 0;
+      expect(await runUnderLease({ post: parks, repository: "o/r", holder: "x", log: (l) => said.push(l), tokenFile: nowhere, parkOn: [4], cmd: ["sh", "-c", "exit 4"] })).toBe(4);
+      expect(said.at(-1)).toStartWith(`the place parked on o/r could not be kept in ${nowhere} (`);
+
+      // A command stopped by a signal gives its place up, whatever its exit.
+      const s = server();
+      const signals = new EventEmitter();
+      const started = join(dir, "started");
+      const running = runUnderLease({ post: s.post, repository: "o/r", holder: "x", log: () => {}, signals, tokenFile: file, parkOn: [143], cmd: ["sh", "-c", `touch ${started}; exec sleep 30`] });
+      await pollUntil(() => existsSync(started), "the command started");
+      signals.emit("SIGTERM");
+      expect(await running).toBe(143);
+      expect(s.ops).toEqual(["take", "release"]);
+      expect(existsSync(file)).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("--park-on reads a comma-separated list of exit codes, and nothing else", () => {
+    expect(parseExitCodes("3,4, 5,9")).toEqual([3, 4, 5, 9]);
+    expect(parseExitCodes("4")).toEqual([4]);
+    for (const bad of ["", "4,", "x", "0", "256", "4;5", "-1"]) expect([bad, parseExitCodes(bad)]).toEqual([bad, null]);
+  });
+
   // Convex's two write-conflict messages as /cli/repo-lease relays them: lib/cliRoute.ts answers the mutation's throw
   // through lib/cliErrorStatus.ts cliErrorReply, a 500 whose body is {"error": <message>} and nothing else. The second
   // wording went unrecognised, so the command exited 75 at once and Union's Merge station lost its place (Dec 15).
@@ -348,4 +417,9 @@ test("cast repo leases says who holds and waits now, then each grant with its wa
   const noted = leaseHistoryText({ repository: "o/r", holder: { holder: "landing A", since: now, note: '{"sha":"aaa"}' }, waiting: [{ holder: "landing B", since: now, note: '{"sha":"bbb"}' }], grants: [] }, now);
   expect(noted).toContain('  {"sha":"aaa"}');
   expect(noted).toContain('waiting 0s  landing B\n           {"sha":"bbb"}');
+  // A parked place is said after the line, with the time it is kept until; a server from before parks sends none.
+  const parked = leaseHistoryText({ repository: "o/r", holder: null, waiting: [], parked: [{ holder: "landing E", since: now - 3_600_000, until: Date.UTC(2027, 0, 15, 11, 30), note: '{"sha":"eee"}' }], grants: [] }, now);
+  expect(parked).toContain("o/r: free, 0 waiting, 1 parked");
+  expect(parked).toContain('parked  1.0h  landing E, its place kept until 11:30 UTC\n           {"sha":"eee"}');
+  expect(leaseHistoryText({ repository: "o/r", holder: null, waiting: [], grants: [] }, now)).toStartWith("o/r: free, 0 waiting\n");
 });

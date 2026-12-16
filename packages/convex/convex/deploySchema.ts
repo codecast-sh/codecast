@@ -436,8 +436,9 @@ export const deployTables = {
     // What the holder said it is doing (`cast repo lease --note`), for whoever reads the line (cast repo leases).
     note: v.optional(v.string()),
     // Who asked while it was held, in the order they asked (repoLeases.ts), a fix for red main (`urgent`) ahead of the
-    // rest: each gets it in turn, each with its note, `run_id` naming a station's run.
-    waiters: v.optional(v.array(v.object({ token: v.string(), holder: v.string(), since: v.number(), seen_at: v.number(), urgent: v.optional(v.boolean()), run_id: v.optional(v.string()), note: v.optional(v.string()) }))),
+    // rest: each gets it in turn, each with its note, `run_id` naming a station's run. `parked_until`: a holder that
+    // parked its place (repoLeases.ts PARK_MS) is away until then, keeping it.
+    waiters: v.optional(v.array(v.object({ token: v.string(), holder: v.string(), since: v.number(), seen_at: v.number(), urgent: v.optional(v.boolean()), run_id: v.optional(v.string()), note: v.optional(v.string()), parked_until: v.optional(v.number()) }))),
     // When the holder last proved progress, by its own renewals, and what it was doing (repoLeases.ts STALL_MS).
     progress_at: v.optional(v.number()),
     doing: v.optional(v.string()),

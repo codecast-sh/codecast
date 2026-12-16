@@ -48,14 +48,28 @@ export const STALL_MS = 10 * 60_000;
  *  place it had (2026-12-15: 67 waiters on Union's line, and every re-ask rejoined at the back after 80 s). */
 export const WAITER_KEEP_MS = 15 * 60_000;
 
-/** The waiters a row still keeps (present or absent), in the order they asked. */
-const keptLine = (row: any, now: number): Waiter[] => (row?.waiters ?? []).filter((w: Waiter) => now - w.seen_at <= WAITER_KEEP_MS);
-const isPresent = (w: Waiter, now: number) => now - w.seen_at <= WAITER_DROP_MS;
+/** How long a parked place keeps, from the park. A holder whose turn found something to fix before it can land (a
+ *  conflict with main, a red check) parks (op "park"): the lease goes to the line, and the holder keeps the place it
+ *  held while it fixes it, holding up nobody, until it asks again with its token. Otherwise a large change rejoined at
+ *  the back after every fix while main landed about five changes an hour (ct-112284, three times on 2026-12-16). */
+export const PARK_MS = 4 * 60 * 60_000;
+
+/** The waiters a row still keeps (present, absent or parked), in the order they asked. */
+const keptLine = (row: any, now: number): Waiter[] => (row?.waiters ?? []).filter((w: Waiter) => now - w.seen_at <= WAITER_KEEP_MS || (w.parked_until ?? 0) > now);
+/** A parked waiter is away until it asks again, however recent its park. */
+const isPresent = (w: Waiter, now: number) => w.parked_until === undefined && now - w.seen_at <= WAITER_DROP_MS;
 /** How many present waiters stand before index `at`. */
 const presentAhead = (line: Waiter[], at: number, now: number) => line.slice(0, at).filter((w) => isPresent(w, now)).length;
 
-/** `run_id`: the flow run that asked, when a station took (absent on a waiter from before runs were kept). */
-type Waiter = { token: string; holder: string; since: number; seen_at: number; urgent?: boolean; run_id?: string; note?: string };
+/** `run_id`: the flow run that asked, when a station took (absent on a waiter from before runs were kept).
+ *  `parked_until`: a holder that parked its place keeps it until then (PARK_MS). */
+type Waiter = { token: string; holder: string; since: number; seen_at: number; urgent?: boolean; run_id?: string; note?: string; parked_until?: number };
+/** A parked waiter asking again: back in line, present from this ask. */
+const unparked = (w: Waiter): Waiter => {
+  const back = { ...w };
+  delete back.parked_until;
+  return back;
+};
 
 /** The longest note a taker may leave on its place: what a holder reading the line (leaseHistoryCore) learns of it,
  *  a landing's branch and commit, so the landing holding the turn can stack the ones behind it (Union's line.ts). */
@@ -65,7 +79,10 @@ export type LeaseAnswer =
   | { held: true; expires_at: number }
   // `position`: the taker's place in line, the holder being 1st; `holder` is whoever is in front.
   | { held: false; holder: string; since: number; expires_at: number; position?: number; stalled?: string }
-  | { released: boolean };
+  | { released: boolean }
+  // `until`: when a parked place stops being kept, if its holder has not asked again by then.
+  | { parked: true; until: number }
+  | { parked: false };
 
 /** Whether the holder's last word on its progress is older than STALL_MS (a holder that never said holds by expiry alone). */
 const stalledAt = (row: { progress_at?: number } | null | undefined, now: number) => !!row && typeof row.progress_at === "number" && now - row.progress_at >= STALL_MS;
@@ -77,12 +94,13 @@ const stored = (waiters: Waiter[]) => (waiters.length ? order(waiters) : undefin
 /**
  * The lease is granted in the order takers asked: a take while it is held (or while others wait) joins the line on
  * the row, and is granted only once it is first in line and the lease is free. A released lease with a line keeps
- * its row, free (no token), until the first in line asks again.
+ * its row, free (no token), until the first in line asks again. A parked lease is released the same way, its holder
+ * kept in the line at the place it held (PARK_MS).
  */
 export async function leaseCore(
   ctx: any,
   userId: Id<"users">,
-  args: { repository: string; op: "take" | "renew" | "release"; token: string; holder?: string; note?: string; team_id?: Id<"teams">; run_id?: string; idle_ms?: number; doing?: string },
+  args: { repository: string; op: "take" | "renew" | "release" | "park"; token: string; holder?: string; note?: string; team_id?: Id<"teams">; run_id?: string; idle_ms?: number; doing?: string },
   now = Date.now(),
 ): Promise<LeaseAnswer> {
   const repository = repositoryArg(args.repository);
@@ -99,11 +117,33 @@ export async function leaseCore(
       if (w.run_id !== args.run_id && !line.some((l) => l.run_id === w.run_id)) await setRunPlace(ctx, w.run_id, undefined, false);
     }
   };
+  // A holder giving back a lease that already ran out (its machine slept past it) held it until it lapsed, as the
+  // history read says (leaseHistoryCore), not until it woke. Answers when the turn it ends was asked for.
+  const endTurn = () => (row.expires_at <= now ? endGrant(ctx, repository, args.token, row.expires_at, "lapsed") : endGrant(ctx, repository, args.token, now, "released"));
+  // A holder whose turn found something to fix before it can land gives the lease to the line, as a release does, and
+  // stays in the line at the place it held: the since its turn was asked with, away until it asks again or PARK_MS
+  // passes. Only a holder has a turn to park; a park asked again (its answer lost on the way) says the same.
+  if (args.op === "park") {
+    if (!mine) {
+      const already = line.find((w) => w.token === args.token && w.parked_until !== undefined);
+      return already ? { parked: true, until: already.parked_until! } : { parked: false };
+    }
+    const asked = await endTurn();
+    const runId = row.holder_run_id ?? args.run_id;
+    const until = now + PARK_MS;
+    const parked: Waiter = {
+      token: args.token, holder: row.holder, since: asked ?? row.acquired_at, seen_at: now, parked_until: until,
+      ...(runId ? { run_id: runId } : {}), ...(row.note ? { note: row.note } : {}), ...(urgent ? { urgent: true } : {}),
+    };
+    const queued = order([...line.filter((w) => w.token !== args.token), parked]);
+    await ctx.db.patch(row._id, { token: "", expires_at: now, waiters: queued });
+    await setRunPlace(ctx, runId, { holds: false, since: parked.since, position: presentAhead(queued, queued.indexOf(parked), now) + 1 });
+    await dropStale();
+    return { parked: true, until };
+  }
   if (args.op === "release") {
-    // A holder giving back a lease that already ran out (its machine slept past it) held it until it lapsed, as the
-    // history read says (leaseHistoryCore), not until it woke.
     if (mine) {
-      await (row.expires_at <= now ? endGrant(ctx, repository, args.token, row.expires_at, "lapsed") : endGrant(ctx, repository, args.token, now, "released"));
+      await endTurn();
       await (line.length ? ctx.db.patch(row._id, { token: "", expires_at: now, waiters: line }) : ctx.db.delete(row._id));
       await setRunPlace(ctx, row.holder_run_id ?? args.run_id, undefined, true);
       await dropStale();
@@ -143,13 +183,14 @@ export async function leaseCore(
   const placed = line.find((w) => w.token === args.token);
   // A waiter asking again without its name keeps the one it joined the line with.
   const holder = (args.holder ?? placed?.holder ?? "someone").slice(0, 200);
-  // A kept token's retake keeps its first `since`; one asked from a run names the run, so its page can show its place.
+  // A kept token's retake keeps its first `since` (a parked one comes back from its park); one asked from a run names
+  // the run, so its page can show its place.
   const run = args.run_id ? { run_id: args.run_id } : {};
   // A note asked with a kept place replaces the one stored (a landing carried onto a newer main names its new commit).
   const withNote = (w: Waiter): Waiter => (note === undefined ? w : { ...w, note });
   // A fix for red main goes ahead of the rest (order), from its first ask.
   const queued = order(placed
-    ? line.map((w) => (w.token === args.token ? withNote({ ...w, ...run, seen_at: now }) : w))
+    ? line.map((w) => (w.token === args.token ? withNote({ ...unparked(w), ...run, seen_at: now }) : w))
     : [...line, withNote({ token: args.token, holder, since: now, seen_at: now, ...run, ...(urgent ? { urgent: true } : {}) })]);
   const at = queued.findIndex((w) => w.token === args.token);
   // Only present waiters stand in front: an absent one keeps its place, and is next once it asks again.
@@ -157,7 +198,8 @@ export async function leaseCore(
   if (live || ahead > 0) {
     const position = ahead + (live ? 2 : 1);
     // The waiter's own refresh carries its place to its run, written only when it moved (sameLeasePlace in setRunPlace).
-    if (!placed || now - placed.seen_at >= WAITER_REFRESH_MS || (note !== undefined && note !== placed.note)) {
+    // A parked place asked for again is written at once: until then it holds up nobody.
+    if (!placed || placed.parked_until !== undefined || now - placed.seen_at >= WAITER_REFRESH_MS || (note !== undefined && note !== placed.note)) {
       await ctx.db.patch(row._id, { waiters: queued });
       await setRunPlace(ctx, queued[at].run_id, { holds: false, since: queued[at].since, position });
       await dropStale();
@@ -291,10 +333,17 @@ async function workspaceWorksOn(ctx: any, repository: string, workspace: string)
 
 /** Close the open grant `token` holds on the repository, if any: it ended at `at`, given back or lapsed. A token can
  *  hold several grants, since a Merge station that lost the lease takes it back with the same one (repoLease.ts
- *  retake), so the open grant is found among them, never the first. */
-async function endGrant(ctx: any, repository: string, token: string, at: number, end: "released" | "lapsed"): Promise<void> {
+ *  retake), so the open grant is found among them, never the first. Answers when that grant was asked for: the since
+ *  of the place it was granted from, which a holder that parks keeps. */
+async function endGrant(ctx: any, repository: string, token: string, at: number, end: "released" | "lapsed"): Promise<number | undefined> {
   const grants = await ctx.db.query("repo_lease_grants").withIndex("by_repository_token", (q: any) => q.eq("repository", repository).eq("token", token)).take(50);
-  for (const grant of grants) if (grant.ended_at === undefined) await ctx.db.patch(grant._id, { ended_at: at, end });
+  let asked: number | undefined;
+  for (const grant of grants) {
+    if (grant.ended_at !== undefined) continue;
+    await ctx.db.patch(grant._id, { ended_at: at, end });
+    asked ??= grant.asked_at;
+  }
+  return asked;
 }
 
 /** The most grants one history read returns, newest first. */
@@ -302,7 +351,7 @@ export const GRANT_HISTORY_MAX = 200;
 
 /**
  * A repository's recent lease grants, newest first, for whoever may take its lease (`cast repo leases`): each one's
- * holder, run, wait in line and hold, and the line as it stands now. Tokens stay on the server.
+ * holder, run, wait in line and hold, the line as it stands now, and the places parked in it. Tokens stay on the server.
  */
 export async function leaseHistoryCore(ctx: any, userId: Id<"users">, args: { repository: string; team_id?: Id<"teams">; limit?: number }, now = Date.now()) {
   const repository = repositoryArg(args.repository);
@@ -310,12 +359,15 @@ export async function leaseHistoryCore(ctx: any, userId: Id<"users">, args: { re
   const limit = Math.max(1, Math.min(GRANT_HISTORY_MAX, Math.floor(args.limit ?? 30)));
   const rows = await ctx.db.query("repo_lease_grants").withIndex("by_repository_granted", (q: any) => q.eq("repository", repository)).order("desc").take(limit);
   const lease = await ctx.db.query("repo_leases").withIndex("by_repository", (q: any) => q.eq("repository", repository)).first();
-  const waiting = (lease?.waiters ?? []).filter((w: Waiter) => isPresent(w, now));
+  const kept = keptLine(lease, now);
+  const said = (w: Waiter) => ({ holder: w.holder, since: w.since, ...(w.note ? { note: w.note } : {}) });
   return {
     repository,
     holder: lease?.token && lease.expires_at > now ? { holder: lease.holder, since: lease.acquired_at, ...(lease.note ? { note: lease.note } : {}) } : null,
     // In the order they will get it, each with the note it left (`cast repo lease --note`).
-    waiting: waiting.map((w: Waiter) => ({ holder: w.holder, since: w.since, ...(w.note ? { note: w.note } : {}) })),
+    waiting: kept.filter((w) => isPresent(w, now)).map(said),
+    // Holders away fixing what their turn found, in line order: each stands at its place again once it asks, until `until`.
+    parked: kept.filter((w) => w.parked_until !== undefined).map((w) => ({ ...said(w), until: w.parked_until! })),
     grants: rows.map((g: any) => {
       // An open grant whose lease ran out with nobody taking it after: it lapsed when the lease did, as the header says.
       const lapsed = g.ended_at === undefined && lease?.token === g.token && lease.expires_at <= now;
@@ -338,7 +390,7 @@ export const lease = mutation({
     api_token: v.optional(v.string()),
     team_id: v.optional(v.id("teams")),
     repository: v.string(),
-    op: v.union(v.literal("take"), v.literal("renew"), v.literal("release")),
+    op: v.union(v.literal("take"), v.literal("renew"), v.literal("release"), v.literal("park")),
     token: v.string(),
     holder: v.optional(v.string()),
     note: v.optional(v.string()),
