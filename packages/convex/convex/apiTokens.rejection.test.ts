@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { hashToken, verifyApiToken } from "./apiTokens";
+import { getUserOrToken, requireUserOrToken } from "./lib/auth";
 import { DEVICE_BOUND_TOKEN_PREFIX, presentToken } from "@platform/auth/convex";
 
 // A refused token leaves one log line saying why and whose, and never the
@@ -81,5 +82,24 @@ describe("a refused api token is recorded with its reason and owner", () => {
     expect(await verifyApiToken(ctx, GOOD)).toMatchObject({ userId: USER, tokenId: "tok_good" });
     expect(await verifyApiToken(ctx, presentToken(BOUND, "device-aaa"))).toMatchObject({ tokenId: "tok_bound" });
     expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+// browserTabs:report and ~40 other functions authenticate through the
+// lib/auth helpers, which call the platform verifier directly.
+describe("the requireUserOrToken / getUserOrToken path records a refusal too", () => {
+  const anonymous = { getUserIdentity: async () => null };
+
+  test("a refused token throws Unauthorized and leaves one line naming why", async () => {
+    const ctx = { db: await db(), auth: anonymous } as any;
+    await expect(requireUserOrToken(ctx, presentToken(BOUND, "device-bbb"))).rejects.toThrow("Unauthorized");
+    expect(recorded()).toMatchObject({ reason: "device_mismatch", presented_device_id: "device-bbb", token_device_id: "device-aaa", user_id: USER });
+  });
+
+  test("an accepted token, or no token, records nothing", async () => {
+    const ctx = { db: await db(), auth: anonymous } as any;
+    expect(await getUserOrToken(ctx, GOOD)).toBe(USER);
+    expect(await getUserOrToken(ctx, undefined)).toBeNull();
+    expect(warn.mock.calls.filter((c: unknown[]) => String(c[0]).startsWith("[auth] api token rejected"))).toHaveLength(0);
   });
 });
