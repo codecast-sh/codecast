@@ -52,6 +52,7 @@ import { HandoffPicker, useOwnersFromStore } from "./OwnersBadge";
 import { ComposerOwnerStrip } from "./conversation/ComposerOwnerStrip";
 import { usePendingMessageStatus, useStuckSendGate } from "../hooks/useSyncPendingPermissions";
 import { useInboxStore, isConvexId, convHasPendingSend, viewerCommandsSession, type OptimisticImage } from "../store/inboxStore";
+import { pastedReference } from "../lib/pastedReference";
 import { useChangedState } from "../hooks/useChangedState";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
 import { soundSend } from "../lib/sounds";
@@ -82,6 +83,9 @@ import { lazyNamed } from "../lib/lazyNamed";
 import { AttachedImage, AttachedImageNotes, AttachedImagePinCount } from "./ImageGallery";
 import { turnIsRunning } from "../hooks/useSessionComposerControls";
 import { useStopConfirm } from "../hooks/useStopConfirm";
+
+// A session's short id as the server names it (its short_id, else the first seven characters).
+const shortIdOfSession = (id: string): string | undefined => (useInboxStore.getState().conversations[id] as { short_id?: string } | undefined)?.short_id;
 
 const api = _typedApi as any;
 const ComposeEditor = lazyNamed(() => import("./editor/ComposeEditor"), "ComposeEditor");
@@ -1414,7 +1418,20 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
         else takeFile(file);
       }
     }
-  }, [takeImage, takeFile, screenRec.attach]);
+    // A pasted codecast link to a session or a message goes in as its short
+    // reference (lib/pastedReference), the form an agent and `cast read` read.
+    const ta = textareaRef.current;
+    if (hasImage || !ta || e.target !== ta) return;
+    const ref = pastedReference(e.clipboardData.getData("text/plain"), shortIdOfSession);
+    if (!ref) return;
+    e.preventDefault();
+    const start = ta.selectionStart ?? ta.value.length;
+    const end = ta.selectionEnd ?? start;
+    const next = ta.value.slice(0, start) + ref + ta.value.slice(end);
+    messageRef.current = next;
+    handleMessageChange(next);
+    setTimeout(() => { if (textareaRef.current) textareaRef.current.selectionStart = textareaRef.current.selectionEnd = start + ref.length; }, 0);
+  }, [takeImage, takeFile, screenRec.attach, handleMessageChange]);
 
   // Set when a submit could not commit its send (the optimistic row + outbox
   // enqueue refused). Read synchronously right after handleSubmit() is called:
