@@ -1,5 +1,6 @@
 // Rolling production back (docs/architecture/deploys.md DP19): pause first, so nothing sends the change again, then
-// redeploy the earlier commit through codecast's queue (DP18), and name the commit that will end it, filed to the
+// redeploy the earlier commit through codecast's queue (DP18), or as the target's rollback command on the machine that
+// publishes it, behind whatever is going out there, and name the commit that will end it, filed to the
 // Release Captain as a task: a revert of each commit the rollback took off, or a fix forward when one of them carries a
 // migration. The pause lifts itself once that commit is green on main, not when it merges: a deploy of main's head
 // while its CI runs would ship the change again.
@@ -49,8 +50,11 @@ export async function rollbackCore(ctx: any, userId: Id<"users">, args: { team_i
   const by = await requirePauseHolder(ctx, userId, args.team_id, args.from_session);
   const reason = args.reason.trim();
   if (!reason) throw new Error("Say why production is rolled back (--reason)");
-  const targets = (await targetRows(ctx, workspace, args.repository)).filter((t) => sendsThroughGithub(t) && (!args.target || t.name === args.target.toLowerCase()));
-  if (targets.length !== 1) throw new Error(targets.length ? `More than one target of ${args.repository} runs a workflow; name the target` : `No target of ${args.repository} names the workflow its deploys run as, so codecast cannot send a rollback`);
+  // A target codecast can send a rollback to: one whose deploys run as a workflow (dispatched with its rollback_inputs),
+  // or one a machine publishes with a rollback command (run there).
+  const rollsBack = (t: Doc<"deploy_targets">) => sendsThroughGithub(t) || (!!t.rollback && !!t.device_id && !!t.root);
+  const targets = (await targetRows(ctx, workspace, args.repository)).filter((t) => rollsBack(t) && (!args.target || t.name === args.target.toLowerCase()));
+  if (targets.length !== 1) throw new Error(targets.length ? `More than one target of ${args.repository} can roll back; name the target` : `No target of ${args.repository} names the workflow its deploys run as, or a rollback command a machine runs, so codecast cannot send a rollback`);
   const t = targets[0];
 
   const asked = await requestTargetDeployCore(ctx, userId, { team_id: args.team_id, target: t.name, repository: t.repository, action: "rollback", ...(args.of ? { of: args.of } : {}), ...(args.client_key ? { client_key: args.client_key } : {}), actor: by.name.split(/\s+/)[0], paused: true });
