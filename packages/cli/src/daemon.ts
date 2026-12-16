@@ -33492,9 +33492,12 @@ async function main(): Promise<void> {
       await sweepStatusSpools(AGENT_STATUS_DIR).catch(() => {});
       const now = Date.now();
       const ttlMs = 60 * 60 * 1000;
+      // A live pane keeps its file (statusFileExpired); unreadable tmux keeps every file.
+      const panes = await productionHibernationIo.tmuxSessions().catch(() => null);
       for (const f of await readAgentStatusFiles()) {
         // An unfinished turn's file is the watchdog's to settle (midWorkRevive.ts).
-        if (!statusFileExpired(f.data?.status, f.mtimeMs, now, ttlMs)) continue;
+        const paneLive = !panes || panes.has(resumeSessionCache.get(f.sessionId) ?? "");
+        if (!statusFileExpired(f.data?.status, f.mtimeMs, now, ttlMs, paneLive)) continue;
         await fs.promises.unlink(f.filePath).catch(() => {});
         lastHookStatus.delete(f.sessionId);
         awaitingAskUserQuestion.delete(f.sessionId);
