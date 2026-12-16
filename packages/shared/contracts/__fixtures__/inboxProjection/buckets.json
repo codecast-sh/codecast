@@ -597,6 +597,19 @@
       "parked_wake_kind": "run"
     },
     {
+      "_id": "settled_machine_wait_on_worker",
+      "status": "active",
+      "updated_at": "E-10m",
+      "message_count": 5,
+      "agent_status": "idle",
+      "is_idle": true,
+      "last_heartbeat": "E-5s",
+      "last_turn_origin": "machine",
+      "settle_verdict": "machine_wait",
+      "settle_verdict_at": "E-10m",
+      "parked_wake_kind": "worker"
+    },
+    {
       "_id": "dormant_claim_wait_stale",
       "status": "active",
       "updated_at": "E-73h",
@@ -688,7 +701,7 @@
         "new": 2,
         "needs_input": 32,
         "done": 6,
-        "dormant": 9,
+        "dormant": 10,
         "working": 4,
         "idle": 0,
         "snoozed": 1,
@@ -711,7 +724,7 @@
         "hidden": 0
       }
     },
-    "set_digest": "a84a083b2421a5a7",
+    "set_digest": "aa5cd7258e59e275",
     "placements": {
       "anchorblockedz130000000000000000": [
         "needs_input",
@@ -973,6 +986,11 @@
         "done",
         false
       ],
+      "settledmachinewaitonworkerz26000": [
+        "dormant",
+        "dormant",
+        false
+      ],
       "settledonecurrentz17000000000000": [
         "done",
         "done",
@@ -1097,6 +1115,7 @@
       "queuedz6000000000000000000000000": -1440000,
       "quietunansweredz1500000000000000": -1560000,
       "rowdonenodaemonz1500000000000000": -240000,
+      "settledmachinewaitonworkerz26000": -600000,
       "settledonecurrentz17000000000000": -900000,
       "settledonestalez1500000000000000": -960000,
       "snoozeduez9000000000000000000000": -3456000000,
@@ -1128,6 +1147,7 @@
         "machinewaitoncetriggerz220000000",
         "userdormantz11000000000000000000",
         "loopfreshz9000000000000000000000",
+        "settledmachinewaitonworkerz26000",
         "oncehomedonez1200000000000000000",
         "standinghomez1200000000000000000",
         "waitingz700000000000000000000000",
