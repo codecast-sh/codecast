@@ -1,21 +1,25 @@
 // ct-112349: with a conversation open on a busy account, the page froze for
 // seconds at a time while the person did nothing. The long frames sat in the
-// Convex socket's message handler and React's scheduler, and they came in two
-// bursts: the 90 s after the page loaded and the 2 min after the socket
-// reconnected (replay rp-39549), with 31 quiet minutes between them.
+// Convex socket's message handler and React's scheduler, and they came in
+// bursts (replay rp-39549): the 90 s after the page loaded, after each of three
+// socket drops (32:18, 52:59, 56:11), and at 44:31, when the window was shown
+// again after ten hidden minutes (the page poll that runs only in a visible
+// window started 0.3 s before the 5.7 s freeze). Between bursts the recording
+// holds no long frame at all: a hidden window reports none.
 //
-// Both bursts are the inbox warm loop catching up. One pass starts a fetch for
+// Each burst is the inbox warm loop catching up. One pass starts a fetch for
 // every row it plans at once: up to 100 cold `listMessages` of up to 200 rows
 // on a fresh load, and a `getNewMessages` walk (pages of up to 2,000 rows) for
-// every cached conversation that grew while the socket was down. Convex hands
-// answers back together in one transition, decodes them inside the socket's
-// handler, and resolves each one-shot query there, so every conversation's
-// store write lands in that same task. However the fix is built, a pass may
-// only have a few fetches out at once, so what can land in one task stays the
-// size of what the open path itself fetches.
+// every cached conversation that grew while the socket was down or the window
+// was hidden (a hidden window warms nothing and runs the pass it missed when
+// shown). Convex hands answers back together in one transition, decodes them
+// inside the socket's handler, and resolves each one-shot query there, so every
+// conversation's store write lands in that same task. However the fix is built,
+// a pass may only have a few fetches out at once, so what can land in one task
+// stays the size of what the open path itself fetches.
 import { afterEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../../store/inboxStore";
-import { WARM_DEEP_ROWS, warmVisibleSessions } from "../inboxWarm";
+import { WARM_COALESCE_MS, WARM_DEEP_ROWS, startWarmLoop, warmVisibleSessions } from "../inboxWarm";
 
 /** Message fetches a warm pass may have out at once. */
 const MAX_FETCHES_IN_FLIGHT = 4;
@@ -98,5 +102,34 @@ describe("a warm pass on a busy account keeps a few fetches in flight", () => {
     const out = messageFetches(held.pending);
     expect(out.length).toBeLessThanOrEqual(MAX_FETCHES_IN_FLIGHT);
     expect(rowsAsked(out)).toBeLessThanOrEqual(MAX_ROWS_IN_FLIGHT);
+  });
+
+  it("when a window hidden while conversations grew is shown again", async () => {
+    const g = globalThis as any;
+    const prevDocument = g.document;
+    const listeners: Array<() => void> = [];
+    g.document = {
+      visibilityState: "hidden",
+      addEventListener: (type: string, fn: () => void) => { if (type === "visibilitychange") listeners.push(fn); },
+      removeEventListener: (type: string, fn: () => void) => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); },
+    };
+    const held = heldConvex();
+    drain = held.drain;
+    const stop = startWarmLoop(held.convex as any);
+    try {
+      seedInbox("c", true);
+      await new Promise((r) => setTimeout(r, WARM_COALESCE_MS + 100));
+      expect(messageFetches(held.pending).length).toBe(0);
+      g.document.visibilityState = "visible";
+      for (const fn of [...listeners]) fn();
+      await new Promise((r) => setTimeout(r, WARM_COALESCE_MS + 100));
+      const out = messageFetches(held.pending);
+      expect(out.length).toBeGreaterThan(0);
+      expect(out.length).toBeLessThanOrEqual(MAX_FETCHES_IN_FLIGHT);
+      expect(rowsAsked(out)).toBeLessThanOrEqual(MAX_ROWS_IN_FLIGHT);
+    } finally {
+      stop();
+      g.document = prevDocument;
+    }
   });
 });

@@ -57,8 +57,9 @@ export const MAX_DEEPEN_PER_PASS = 20;
 /** Warm fetches out at once, across every pass. Convex answers whatever is out
  *  together, decoding and resolving each one inside a single socket task, so
  *  a pass that started all it planned (100 cold pages on a fresh load, a
- *  forward read per grown conversation after a reconnect) landed every store
- *  write in one frame and froze the page for seconds (ct-112349). Planned work
+ *  forward read per grown conversation after a reconnect or when a hidden
+ *  window is shown again) landed every store write in one frame and froze the
+ *  page for seconds (ct-112349). Planned work
  *  beyond the free slots waits; each finished fetch runs a pass that fills its
  *  slot from the newest plan. */
 export const MAX_WARM_FETCHES = 4;
