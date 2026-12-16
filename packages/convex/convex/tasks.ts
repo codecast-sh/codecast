@@ -53,6 +53,7 @@ import { Id } from "./_generated/dataModel";
 import type { SubscriptionVia } from "./notificationRouter";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { createDataContext, createWorkContext, scopeByProject, explicitWorkspace } from "./data";
+import { sessionDefaultProject } from "./sessionProjects";
 import { nextShortId } from "./counters";
 import { internal } from "./_generated/api";
 import { listLiveManagedSessions } from "./lib/liveSessions";
@@ -1279,6 +1280,9 @@ export const create = mutation({
     }
     // A task under a plan lives in the plan's project unless it names its own.
     if (!project_id) project_id = await projectFromPlan(ctx, plan_id);
+    // A task from a session with no project, plan or parent of its own files
+    // under the session's project (sessionDefaultProject).
+    if (!project_id && !plan_id && !parent_id) project_id = await sessionDefaultProject(ctx, auth.userId, originConv, db.workspace);
 
     const from_call = (await resolveFromCall(ctx, auth.userId, args.from_call)) ?? undefined;
     const underPriority = args.under_priority ? await priorityForTask(ctx, auth.userId, args.under_priority, db.workspaceKey) : null;
