@@ -1,28 +1,27 @@
 import { useLayoutEffect, useState, type DependencyList, type RefObject } from "react";
 import { flushSync } from "react-dom";
+import { afterLayout } from "../lib/afterLayout";
 
 // One observer for every hook, and one batch for every first answer. Every
 // element in a batch is read before any answer is set, so the reads find the
-// layout already computed and none of them forces another. A read per hook in
-// its own effect laid the page out once per mounted row, against a page the
-// transcript had just rewritten.
+// layout already computed and none of them forces another.
 //
-// The first answer is read in a microtask after the commit and applied with
-// flushSync, so the clamp is in the DOM before the browser paints. A state set
-// from the observer callback renders on a later task, after paint: a long
-// session message painted at full height, the virtualizer measured it, then it
-// clamped, and near the tail the 900px swing remounted the rows above in a
-// loop that shook the conversation several times a second.
+// The first answer is read after the browser lays the page out and before it
+// paints (lib/afterLayout), and applied with flushSync, so the clamp is in the
+// DOM for that paint. Read in a microtask after the commit, it made the
+// browser lay out the transcript a conversation switch had just rebuilt
+// inside script (ct-112330). A state set from the observer callback without
+// flushSync renders on a later task, after paint: a long session message
+// painted at full height, the virtualizer measured it, then it clamped, and
+// near the tail the 900px swing remounted the rows above in a loop that shook
+// the conversation several times a second.
 type Watch = { read: () => boolean; set: (v: boolean) => void };
 const firstAnswers = new Set<Watch>();
-let firstAnswersQueued = false;
 
 function answerBeforePaint(w: Watch) {
   firstAnswers.add(w);
-  if (firstAnswersQueued) return;
-  firstAnswersQueued = true;
-  queueMicrotask(() => {
-    firstAnswersQueued = false;
+  if (firstAnswers.size > 1) return;
+  afterLayout(() => {
     const due = [...firstAnswers];
     firstAnswers.clear();
     const answers = due.map((d) => [d, d.read()] as const);
