@@ -23,10 +23,11 @@ describe("the line app's selection in the URL", () => {
     expect(readLineSelection(q("project=all")).project).toBeNull();
   });
 
-  test("the Flows stage's run filter is an address the landing keeps and another view drops", () => {
-    expect(lineSelectionSearch(q(""), { view: "line", mode: "map", activity: "stalled" })).toBe("?activity=stalled");
-    expect(readLineSelection(q("activity=check"))).toMatchObject({ view: "line", landing: true, activity: "check" });
-    expect(lineSelectionSearch(q("activity=stalled"), { view: "problems" })).toBe("?view=problems");
+  test("the Flows stage's run filter is an address Steps' map keeps and another view drops", () => {
+    expect(lineSelectionSearch(q(""), { view: "line", mode: "map", activity: "stalled" })).toBe("?view=line&activity=stalled&mode=map");
+    expect(lineSelectionSearch(q("view=line&mode=map"), { activity: "stalled" })).toBe("?view=line&activity=stalled&mode=map");
+    expect(readLineSelection(q("view=line&mode=map&activity=check"))).toMatchObject({ view: "line", mode: "map", landing: false, activity: "check" });
+    expect(lineSelectionSearch(q("view=line&mode=map&activity=stalled"), { view: "problems" })).toBe("?view=problems");
   });
 
   test("every earlier view name reads as the page that holds its job now (LJ5)", () => {
