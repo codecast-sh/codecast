@@ -48,7 +48,9 @@ export async function recordCommitCi(ctx: any, row: CommitCiInput, teamId?: Id<"
   const now = Date.now();
   const rows: Doc<"commit_ci">[] = await ctx.db.query("commit_ci").withIndex("by_repository_sha", (q: any) => q.eq("repository", repository).eq("sha", sha)).take(50);
   // One team's rows never touch another's: a row is matched only in the team it is written for.
-  const same = rows.find((r) => r.workspace === teamKey(team) && r.name === row.name && r.kind === row.kind);
+  // A runner keeps one row per kind of run: a landing candidate tested on a sha main already judged is a run of its own,
+  // and must never replace the main run's verdict that deploys read (decidingRows).
+  const same = rows.find((r) => r.workspace === teamKey(team) && r.name === row.name && r.kind === row.kind && (row.kind !== "runner" || (r.run_kind ?? "main") === (row.run_kind ?? "main")));
   const fields = {
     ...(row.run_id ? { run_id: row.run_id } : {}),
     ...(row.path ? { path: row.path } : {}),
