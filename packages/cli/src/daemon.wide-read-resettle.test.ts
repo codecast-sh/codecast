@@ -11,7 +11,7 @@ import * as path from "node:path";
 
 const FIXTURE = path.join(import.meta.dir, "test-helpers/wideReadResettleFixture.ts");
 
-async function statusesSent(mode: "settled" | "turn"): Promise<string[]> {
+async function statusesSent(mode: "settled" | "turn" | "park"): Promise<string[]> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wide-read-resettle-"));
   try {
     const child = Bun.spawn([process.execPath, FIXTURE, mode], {
@@ -38,5 +38,11 @@ describe("a settle that reads wide settles again once the read lands", () => {
 
   test("a turn that starts before the resettle is left alone", async () => {
     expect(await statusesSent("turn")).toEqual(["idle", "working"]);
+  }, 40_000);
+
+  test("a park in that window keeps the session hibernated", async () => {
+    // The park records "hibernated" as the last status without the stand-in's
+    // send, so all that shows is that no dormant follows the idle.
+    expect(await statusesSent("park")).toEqual(["idle"]);
   }, 40_000);
 });

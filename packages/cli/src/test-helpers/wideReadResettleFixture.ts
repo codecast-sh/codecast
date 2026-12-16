@@ -4,13 +4,15 @@
 // isolated in a process of its own. The parent sets CODECAST_DIR and HOME to a
 // temp directory before this file loads.
 //
-// argv[2]: "settled" (nothing else happens) or "turn" (a new turn starts
-// before the resettle's wait ends). Prints the statuses sent as JSON.
+// argv[2]: "settled" (nothing else happens), "turn" (a new turn starts before
+// the resettle's wait ends) or "park" (the session hibernates in that window).
+// Prints the statuses sent as JSON.
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { defaultConfigDir } from "../config/configDir.js";
 import { publishHookStatus, readFileTailSync, resolveTurnEndStatus, setSyncServiceForTests } from "../daemon.js";
 import type { SyncService } from "../syncService.js";
+import { pollUntil } from "./pollUntil.js";
 
 const dir = defaultConfigDir();
 const mode = process.argv[2];
@@ -43,10 +45,13 @@ setSyncServiceForTests(sync);
 const transcript = { path: file, agentType: "claude" as const };
 const settled = resolveTurnEndStatus(sid, transcript, readFileTailSync(file));
 publishHookStatus(sync, conv, sid, { status: settled, ts: Date.now() / 1000 }, true);
-if (mode === "turn") {
+if (mode === "settled") {
+  await pollUntil(() => sent.length >= 2, "the resettle's send", { ms: 10_000 });
+} else {
+  // Nothing may follow, so this case has to outlast the 3s timer and the read.
   await new Promise((done) => setTimeout(done, 500));
-  publishHookStatus(sync, conv, sid, { status: "working", ts: Date.now() / 1000 }, true);
+  publishHookStatus(sync, conv, sid, { status: mode === "turn" ? "working" : "hibernated", ts: Date.now() / 1000 }, true);
+  await new Promise((done) => setTimeout(done, 4_500));
 }
-await new Promise((done) => setTimeout(done, 4_500));
 console.log(JSON.stringify(sent));
 process.exit(0);
