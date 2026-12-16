@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { Hono } from "hono";
-import { DOCUMENT_POLICY, createResponsePolicy, cspReportEndpoint, responsePolicy } from "./responsePolicy";
+import { DOCUMENT_POLICY, createResponsePolicy, cspReportEndpoint, isListablePage, responsePolicy } from "./responsePolicy";
+import { SEO_ROUTES } from "../lib/seoRoutes";
 
 const DSN = "https://publickey@o123.ingest.us.sentry.io/456";
 
@@ -87,11 +88,10 @@ test("the draft policy names every source the app loads from", () => {
   expect(DOCUMENT_POLICY).not.toContain("'unsafe-eval'");
 });
 
-test("a guest meeting link and a call's public page tell search engines not to list them; other pages are untouched", async () => {
+test("a guest meeting link and a call's public page tell search engines not to list them; other shared pages stay listable", async () => {
   const app = new Hono().use("*", responsePolicy).get("*", c => c.html("<p>page</p>"));
   expect((await app.request("/meet/abcDEF123456")).headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
   expect((await app.request("/share/call/3f2b8c1e-9a4d-4e7b-8c2a-1d5e6f7a8b9c")).headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
-  expect((await app.request("/meetings")).headers.get("X-Robots-Tag")).toBeNull();
   // Other kinds of shared page are their team's own writing, and stay listable.
   expect((await app.request("/share/doc/3f2b8c1e-9a4d-4e7b-8c2a-1d5e6f7a8b9c")).headers.get("X-Robots-Tag")).toBeNull();
   expect((await app.request("/share/calls")).headers.get("X-Robots-Tag")).toBeNull();
@@ -107,7 +107,7 @@ test("the public repo browser tells search engines not to list it; marketing pag
   ]) {
     expect((await app.request(path)).headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
   }
-  for (const path of ["/", "/blog", "/blog/agents-that-talk-to-each-other", "/documentation", "/documentation/t3-code", "/releases"]) {
+  for (const path of ["/", "/blog", "/blog/agents-that-talk-to-each-other", "/documentation", "/documentation/t3-code"]) {
     expect((await app.request(path)).headers.get("X-Robots-Tag")).toBeNull();
   }
 });
@@ -121,4 +121,32 @@ test("the agent consent page cannot be framed: an enforced frame-ancestors 'none
   const inbox = await app.request("/inbox");
   expect(inbox.headers.get("Content-Security-Policy")).toBeNull();
   expect(inbox.headers.get("X-Frame-Options")).toBeNull();
+});
+
+test("app pages, sign-in screens, profiles and unknown paths tell search engines not to list them", async () => {
+  // Each of these is the SPA shell under the homepage's title until it runs;
+  // Google held tens of thousands of them as copies of the homepage.
+  const app = new Hono().use("*", responsePolicy).get("*", c => c.html("<p>shell</p>"));
+  for (const path of ["/inbox", "/meetings", "/conversation/jx7abc", "/settings/team", "/login", "/ashot", "/zz-nothing-here", "/blog/no-such-post"]) {
+    expect((await app.request(path)).headers.get("X-Robots-Tag"), path).toBe("noindex");
+  }
+});
+
+test("every sitemap page, shared object and published page stays listable", async () => {
+  const app = new Hono().use("*", responsePolicy).get("*", c => c.html("<p>page</p>"));
+  for (const { path } of SEO_ROUTES) {
+    expect(isListablePage(path), path).toBe(true);
+    expect((await app.request(path)).headers.get("X-Robots-Tag"), path).toBeNull();
+    if (path !== "/") expect((await app.request(`${path}/`)).headers.get("X-Robots-Tag"), `${path}/`).toBeNull();
+  }
+  for (const path of ["/share/abcDEF123456", "/share/doc/abcDEF123456", "/share/card/abcDEF123456", "/a/abcDEF123", "/?utm_source=x"]) {
+    expect((await app.request(path)).headers.get("X-Robots-Tag"), path).toBeNull();
+  }
+});
+
+test("non-HTML replies carry no app noindex: robots.txt, sitemaps, assets and API answers", async () => {
+  const app = new Hono().use("*", responsePolicy).get("*", c => c.text("data"));
+  for (const path of ["/robots.txt", "/sitemap.xml", "/sitemap-r.xml", "/assets/index-abc.js", "/api/health", "/install"]) {
+    expect((await app.request(path)).headers.get("X-Robots-Tag"), path).toBeNull();
+  }
 });

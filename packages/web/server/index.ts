@@ -15,6 +15,7 @@ import { CONVEX_URL } from "./convexUrl";
 import { MCP_ROUTES } from "@codecast/shared/contracts/agentAccess";
 import { mcpForwardHeaders } from "./mcpForward";
 import { frameCheckResponse } from "./frameCheck";
+import { registerRepoPages } from "./repoPages";
 
 const require = createRequire(import.meta.url);
 const pkg = require("../package.json");
@@ -250,6 +251,10 @@ app.get("/share/card/:token", (c, next) => {
 // the /share/<token> → /conversation/<id> redirect. Registered after the bot
 // middleware so crawlers keep getting their meta/prerender pages.
 registerShareRoutes(app);
+
+// The public repo browser names each page in its head, and the temporary
+// /sitemap-r.xml (server/repoPages.ts).
+registerRepoPages(app);
 
 registerStableEntryPoints(app);
 app.use("*", serveStatic({ root: DIST_DIR }));
