@@ -9,7 +9,7 @@ import { installAllStableHooks } from "../../stableContext.js";
 import { maskPins, readHostMcpOverrides, writeHostMcpOverrides, type HostMcpOverrides, type McpSourceServer } from "../hostMcpOverrides.js";
 import { assertMirrorFileContent, assertSafePath, sha256, type ParsedBundle, type ParsedFile } from "./bundle.js";
 import { SNIPPET_CATALOG } from "@codecast/shared/contracts";
-import { LOCAL_BIN_ROOT, isAgentRuntimePath, isDefaultExcluded } from "./discovery.js";
+import { isAgentRuntimePath, isDefaultExcluded, isHostLinkedCommand } from "./discovery.js";
 import {
   dropCodecastHooks, filterHookItem, findAllOwnedSections, joinTomlTables, splitTomlTables, stripOwnedSections, tableFirstSegment,
   type HookGroup, type MirrorKind, type TomlTable,
@@ -483,19 +483,6 @@ function checkDestination(home: string, rel: string): void {
     const st = fs.lstatSync(dir, { throwIfNoEntry: false });
     if (st?.isSymbolicLink()) throw new Error("destination is a symlink");
   }
-}
-
-/**
- * A command in ~/.local/bin that the host linked there itself (its tools step
- * links fly, gcloud and opencode; a person may link a checkout's launcher).
- * The mirror only ever writes regular files, so a link there is the host's
- * own install: it is kept as it is and left out of the stamp, rather than
- * refused, which failed every push and kept cloud sessions from starting.
- */
-function isHostLinkedCommand(home: string, rel: string): boolean {
-  if (path.posix.dirname(rel) !== LOCAL_BIN_ROOT) return false;
-  checkDestination(home, LOCAL_BIN_ROOT);
-  return !!fs.lstatSync(path.join(home, rel), { throwIfNoEntry: false })?.isSymbolicLink();
 }
 
 /**
