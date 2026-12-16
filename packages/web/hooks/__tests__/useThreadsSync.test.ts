@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { threadInboxSig, threadRowInWorkspace } from "../useThreadsSync";
-import { threadRowId } from "../../store/threadTypes";
+import { threadInboxSig } from "../useThreadsSync";
+import { threadRowId, threadRowInWorkspace } from "../../store/threadTypes";
 
 // The workspace rule the page, the badge and the mark-all sweep share: a row
 // belongs to the workspace on screen when its team_id equals the active team,
@@ -12,6 +12,15 @@ describe("threadRowInWorkspace", () => {
     expect(threadRowInWorkspace({}, undefined)).toBe(true);
     expect(threadRowInWorkspace({ team_id: "t1" }, undefined)).toBe(false);
     expect(threadRowInWorkspace({}, "t1")).toBe(false);
+  });
+
+  it("shows a page discussion in personal, and in a team only when that team's people are in it", () => {
+    // Jason's own trip page, commented on by nobody from Union, stays out of Union.
+    expect(threadRowInWorkspace({ kind: "page", page_teams: [] }, "union")).toBe(false);
+    expect(threadRowInWorkspace({ kind: "page" }, "union")).toBe(false);
+    expect(threadRowInWorkspace({ kind: "page", page_teams: [] }, undefined)).toBe(true);
+    expect(threadRowInWorkspace({ kind: "page", page_teams: ["union"] }, "union")).toBe(true);
+    expect(threadRowInWorkspace({ kind: "page", page_teams: ["union"] }, "codecast")).toBe(false);
   });
 });
 

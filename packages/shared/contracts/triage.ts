@@ -75,6 +75,7 @@ export const TRIAGE_REASONS = {
   pr_checks: { lane: "parked", ask: null, word: "PR checks" },
   waiting: { lane: "parked", ask: null, word: "Waiting" },
   run: { lane: "parked", ask: null, word: "Workflow run" },
+  held_worker: { lane: "parked", ask: null, word: "Worker it started" },
   background: { lane: "parked", ask: null, word: "Background task" },
   limit: { lane: "parked", ask: null, word: "Usage limit" },
   retrying: { lane: "parked", ask: null, word: "Retrying" },
@@ -222,6 +223,7 @@ function parkedReason(f: TriageFacts): TriageReason {
   if (f.triggerKind === "standing") return "trigger";
   if (f.parkedWakeKind === "blocker") return "blocker";
   if (f.parkedWakeKind === "run") return "run";
+  if (f.parkedWakeKind === "worker") return "held_worker";
   if (f.parkedWakeKind === "wait") return f.pr && OPEN_PR.has(f.pr.state.toLowerCase()) ? "pr_checks" : "waiting";
   if ((f.openTasks ?? 0) > 0) return "background";
   if (f.triggerKind === "once") return "follow_up";
