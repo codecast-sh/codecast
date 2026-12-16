@@ -184,8 +184,8 @@ describe("the verdict as the commit's GitHub status", () => {
     await put(ctx, { status: "in_progress", conclusion: undefined, jobs: [] });
     await put(ctx);
     expect(scheduled.map((s) => s.args)).toEqual([
-      { team_id: TEAM, user_id: ME, repository: REPO, sha: SHA, name: "union-ci" },
-      { team_id: TEAM, user_id: ME, repository: REPO, sha: SHA, name: "union-ci" },
+      { team_id: TEAM, user_id: ME, repository: REPO, sha: SHA, name: "union-ci", run_kind: "main" },
+      { team_id: TEAM, user_id: ME, repository: REPO, sha: SHA, name: "union-ci", run_kind: "main" },
     ]);
     // An older run arriving after the completed one stands nowhere, so GitHub keeps the newer verdict.
     expect((await put(ctx, { run_id: "run-0", started_at: NOW - 60_000 })).written).toBe(false);

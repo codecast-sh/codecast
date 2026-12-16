@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { commitStatusFrom, commitStatusOf, leaseStatusOf, post, postLease } from "./ciStatus";
+import { commitStatusFrom, commitStatusOf, leaseStatusOf, post, postLease, statusContext } from "./ciStatus";
 
-// Our runner's verdict as a GitHub commit status (`codecast/<name>`): what each run reads as, and the post through
+// Our runner's verdict as a GitHub commit status (`codecast/<name>`, a landing run's `codecast/<name>-landing`): what each run reads as, and the post through
 // the App's installation token. Synthetic data only.
 
 const REPO = "acme/app";
@@ -15,6 +15,14 @@ describe("commitStatusOf", () => {
     expect(commitStatusOf(row())).toEqual({ state: "success", description: "union-ci passed", context: "codecast/union-ci" });
     expect(commitStatusOf(row({ conclusion: "infra" })).state).toBe("error");
     expect(commitStatusOf(row({ conclusion: "failure", jobs: [{ name: "test", conclusion: "failure" }, { name: "lint", conclusion: "success" }, { name: "e2e", conclusion: "skipped" }] }))).toEqual({ state: "failure", description: "union-ci failed: test", context: "codecast/union-ci" });
+  });
+
+  test("a landing run posts under its own context, naming its kind; the main run's context is codecast/<name>", () => {
+    expect(commitStatusOf(row({ run_kind: "landing", conclusion: "failure", jobs: [{ name: "test", conclusion: "failure" }] }))).toEqual({ state: "failure", description: "union-ci landing run failed: test", context: "codecast/union-ci-landing" });
+    expect(commitStatusOf(row({ run_kind: "landing" }))).toEqual({ state: "success", description: "union-ci landing run passed", context: "codecast/union-ci-landing" });
+    // A row stored before run_kind was is a main run.
+    expect(commitStatusOf(row({ run_kind: undefined })).context).toBe("codecast/union-ci");
+    expect(statusContext("union-ci", "main")).toBe("codecast/union-ci");
   });
 
   test("a description stays within GitHub's 140 characters", () => {
@@ -53,7 +61,8 @@ describe("leaseStatusOf", () => {
   test("pending from the moment a commit is queued, and while a host runs it", () => {
     expect(leaseStatusOf(lease({ status: "queued" }), "union-ci")).toEqual({ state: "pending", description: "union-ci run queued", context: "codecast/union-ci" });
     expect(leaseStatusOf(lease({ status: "running", host: "union-line-3" }), "union-ci")?.description).toBe("union-ci run running on union-line-3");
-    expect(leaseStatusOf(lease({ status: "queued", event: "pull_request" }), "union-ci")?.description).toBe("union-ci landing run queued");
+    expect(leaseStatusOf(lease({ status: "queued", event: "pull_request" }), "union-ci")).toEqual({ state: "pending", description: "union-ci landing run queued", context: "codecast/union-ci-landing" });
+    expect(leaseStatusOf(lease({ event: "pull_request", conclusion: "refused" }), "union-ci")).toEqual({ state: "error", description: "union-ci landing run refused to run this commit", context: "codecast/union-ci-landing" });
   });
 
   test("every ending posts, so a lease always closes the pending it opened", () => {
