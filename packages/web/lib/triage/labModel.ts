@@ -11,7 +11,7 @@ export type LabDeclared = "none" | "working" | "blocked" | "done" | "dormant";
 export type LabVerdict = "none" | "done" | "needs_input";
 export type LabApiError = "none" | "limit" | "throttle" | "auth" | "context" | "fatal";
 export type LabTrigger = "none" | "standing" | "once";
-export type LabParked = "none" | "blocker" | "wait" | "run";
+export type LabParked = "none" | "blocker" | "wait" | "run" | "worker";
 export type LabPr = "none" | "open" | "draft" | "merged" | "closed";
 export type LabRest = "none" | UserRest;
 export type LabSnooze = "none" | "future" | "due";
@@ -167,6 +167,7 @@ export const LAB_SCENARIOS: LabScenario[] = [
   { id: "throttle", title: "Provider throttled it, retry queued", facts: { apiError: "throttle" }, expect: "retrying", expectSection: "parked" },
   { id: "blocker", title: "Its task is blocked by another task", facts: { declared: "dormant", parked: "blocker" }, expect: "blocker", expectSection: "parked" },
   { id: "run", title: "Waiting on a workflow run it started", facts: { declared: "dormant", parked: "run" }, expect: "run", expectSection: "parked" },
+  { id: "held-worker", title: "Waiting on a worker it started", facts: { declared: "dormant", parked: "worker" }, expect: "held_worker", expectSection: "parked" },
   { id: "wait", title: "Waiting on a decision or a time", facts: { declared: "dormant", parked: "wait" }, expect: "waiting", expectSection: "parked" },
   { id: "background", title: "Background task still running", facts: { declared: "dormant", backgroundTask: true }, expect: "background", expectSection: "parked" },
   { id: "follow-up", title: "Delivered, follow-up trigger armed", facts: { declared: "done", trigger: "once" }, expect: "follow_up", expectSection: "parked" },

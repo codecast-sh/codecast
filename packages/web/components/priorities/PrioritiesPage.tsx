@@ -32,7 +32,7 @@ import { useServerAuthSettled } from "../../hooks/useServerAuthSettled";
 import { useInboxStore } from "../../store/inboxStore";
 import { behindLabel, nextPassLabel, passDue, type PriorityRow } from "../../lib/priorities";
 import { buildSections, pageControls, rankDraggable, sectionItems, showsFaces, visibleCount, type SectionItem, type Sections } from "../../lib/prioritySections";
-import { effectiveHidden, evaluatingRows, facetCounts, hasFilters, hiddenByFilters, isOpen, kindsOfModels, ownByDefault, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
+import { effectiveHidden, emptyIsWin, evaluatingRows, facetCounts, hasFilters, hiddenByFilters, isOpen, kindsOfModels, ownByDefault, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
 import { completedTimeline, startsOpen } from "../../lib/priorityTimeline";
 import { CompletedTimeline } from "./CompletedTimeline";
 import { activeUnder, helpingOn, visibleItems } from "../../lib/priorityGlance";
@@ -44,6 +44,7 @@ import { usePriorityFocus } from "./usePriorityFocus";
 import { HelpingOnStrip } from "./HelpingOn";
 import { HiddenByFiltersText, PrioritiesToolbar } from "./PrioritiesToolbar";
 import { CallLiveLine } from "./CallLiveLine";
+import { Cleared } from "./Cleared";
 import { EvaluatingSection, PrioritySections, type BlockOf } from "./PrioritySections";
 import { COARSE_TALL, LIST_DAYS, lastDays, layoutForWidth, TABLET_QUERY, localDayKey, type ListLayout, type PriorityModel } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
@@ -314,6 +315,24 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const countLabel = narrowed ? `${counts.listed} of ${counts.total}` : null;
   const hiddenNow = useMemo(() => (narrowed ? hiddenByFilters(rows, filters, hidden, kindsOf) : null), [narrowed, rows, filters, hidden, kindsOf]);
   const clearAll = () => filtering.set(CLEAR_ALL_FILTERS);
+  // What "n need you" opens: the viewer's own that need them, in every workspace.
+  const showNeedsYou = () => filtering.set({ ...CLEAR_ALL_FILTERS, items: ["needs_you"], people: viewer ? [viewer] : [] });
+  // Nothing listed while the filters ask what waits on the viewer: a win (Cleared), not a dead end.
+  const empty = !drawsAny(sections) && !evaluating.length && timeline.count === 0;
+  const won = empty && emptyIsWin(filters, viewer);
+  const shownWorkspaces = controls.workspaces.filter((w) => !off.includes(w.key));
+  const scope = controls.workspaces.length > 1 && shownWorkspaces.length === 1 ? shownWorkspaces[0].name : null;
+  // The win bursts when the list empties under the same filters (the viewer cleared the last one); opening a page
+  // that is already clear, or changing the filters onto one, stays quiet.
+  const viewKey = `${filters.people.join()}|${filters.statuses.join()}|${filters.items.join()}|${filters.q}|${hidden.join()}`;
+  const [burst, setBurst] = useState(false);
+  const lastView = useRef<{ key: string; empty: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const was = lastView.current;
+    lastView.current = { key: viewKey, empty };
+    if (!was || was.key !== viewKey || !empty) setBurst(false);
+    else if (!was.empty && won) setBurst(true);
+  }, [viewKey, empty, won]);
   // Taken back when the list goes (every row merged): the page counts again.
   useLayoutEffect(() => { onCount?.(countLabel); return () => onCount?.(null); }, [onCount, countLabel]);
   const writes = usePriorityWrites();
@@ -387,14 +406,23 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
         <HelpingOnStrip items={helping} layout={layout} />
         {controls.showChips && controls.workspaces.every((w) => hidden.includes(w.key)) ? (
           <EmptyState icon={EyeOff} title="Every workspace is hidden" action={{ label: "Show all", onClick: () => filtering.set({ hidden: [] }) }}>
-            {hiddenNow && hiddenNow.count > 0 && <p className="text-meta text-sol-text-muted"><HiddenByFiltersText count={hiddenNow.count} needsYou={hiddenNow.needsYou} /></p>}
+            {hiddenNow && hiddenNow.count > 0 && <p className="text-meta text-sol-text-muted"><HiddenByFiltersText count={hiddenNow.count} needsYou={hiddenNow.needsYou} onNeedsYou={showNeedsYou} /></p>}
           </EmptyState>
         ) : !drawsAny(sections) && !evaluating.length && !showCompleted && timeline.count > 0 ? (
           // Only completed priorities match, and View options hides them: the way back is that option, not the filters.
           <EmptyState icon={EyeOff} title="History is hidden" action={{ label: "Show history", onClick: () => setView({ show_completed: true }) }} />
-        ) : !drawsAny(sections) && !evaluating.length && timeline.count === 0 ? (
+        ) : won ? (
+          <Cleared
+            scope={scope}
+            elsewhere={hiddenNow?.needsYou ?? 0}
+            working={counts.items.working}
+            burst={burst}
+            onElsewhere={showNeedsYou}
+            onWorking={() => filtering.set({ items: ["working"] })}
+          />
+        ) : empty ? (
           <EmptyState icon={SearchX} title="No priorities match" action={{ label: "Clear filters", onClick: clearAll }}>
-            {hiddenNow && hiddenNow.count > 0 && <p className="text-meta text-sol-text-muted"><HiddenByFiltersText count={hiddenNow.count} needsYou={hiddenNow.needsYou} /></p>}
+            {hiddenNow && hiddenNow.count > 0 && <p className="text-meta text-sol-text-muted"><HiddenByFiltersText count={hiddenNow.count} needsYou={hiddenNow.needsYou} onNeedsYou={showNeedsYou} /></p>}
           </EmptyState>
         ) : (
           <>

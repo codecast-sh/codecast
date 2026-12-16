@@ -17,6 +17,9 @@ describe("sessionActivityWords", () => {
     expect(sessionActivityWords(waiting({ kind: "session", ref: "k57abcdefghij", label: "jx7c6zk" }), NOW)).toBe("waiting on jx7c6zk");
     expect(sessionActivityWords(waiting({ kind: "task", ref: "ct-12" }), NOW)).toBe("waiting on ct-12 landing");
     expect(sessionActivityWords(waiting({ kind: "pr", ref: "codecast-sh/codecast#42" }), NOW)).toBe("waiting on #42");
+    const parked = (kind: string) => sleeping({ flavor: "waiting", on: null, since: null, wake: { kind } });
+    expect(sessionActivityWords(parked("worker"), NOW)).toBe("waiting on a worker it started");
+    expect(sessionActivityWords(parked("blocker"), NOW)).toBe("waiting on a blocker landing");
   });
 
   test("a trigger counts down; an event trigger names its event; a stalled row says when it comes back", () => {
