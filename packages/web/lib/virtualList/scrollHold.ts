@@ -74,12 +74,18 @@ export function createScrollHold(v: HoldVirtualizer, getEl: () => HTMLElement | 
     if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
   };
 
-  const apply = () => {
+  // Reads whether the scroller is off its target, and returns the aim when it
+  // is: a caller that batches reads (lib/afterLayout) makes it after them.
+  const aim = (): (() => void) | undefined => {
     const h = hold;
     const sc = getEl();
     if (!h || !sc) return;
     if (!charge(h) || h.bail?.()) { stop(); return; }
     if (holdSatisfied(sc, v, h.target)) return;
+    return () => aimAt(h, sc);
+  };
+  const apply = () => aim()?.();
+  const aimAt = (h: Hold, sc: HTMLElement) => {
     const count = v.options.count;
     if (h.target === "bottom") {
       if (count > 0) v.scrollToIndex(count - 1, { align: "end" });
@@ -129,7 +135,11 @@ export function createScrollHold(v: HoldVirtualizer, getEl: () => HTMLElement | 
       // in that same paint, as a scroll inside the commit did.
       if (!aimQueued) {
         aimQueued = true;
-        afterLayout(() => { aimQueued = false; flushSync(apply); });
+        afterLayout(() => {
+          aimQueued = false;
+          const write = aim();
+          return write && (() => flushSync(write));
+        });
       }
     },
     /** Feed the virtualizer's onChange here. Re-aims only when sizes moved,

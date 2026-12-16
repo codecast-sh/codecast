@@ -1175,8 +1175,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       const box = textareaRef.current;
       if (!box) return;
       const sh = box.scrollHeight;
-      box.style.height = sh + "px";
-      setIsMultiline(sh > 36);
+      return () => {
+        box.style.height = sh + "px";
+        setIsMultiline(sh > 36);
+      };
     });
   };
 

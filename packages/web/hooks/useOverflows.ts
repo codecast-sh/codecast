@@ -25,7 +25,7 @@ function answerBeforePaint(w: Watch) {
     const due = [...firstAnswers];
     firstAnswers.clear();
     const answers = due.map((d) => [d, d.read()] as const);
-    flushSync(() => { for (const [d, v] of answers) d.set(v); });
+    return () => flushSync(() => { for (const [d, v] of answers) d.set(v); });
   });
 }
 const watchesByTarget = new Map<Element, Set<Watch>>();

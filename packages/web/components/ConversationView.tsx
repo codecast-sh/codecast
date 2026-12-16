@@ -3149,7 +3149,7 @@ const ConversationViewInner = (
         // within the second is not laid out inside this timer.
         setTimeout(() => {
           paginationCooldownRef.current = 0;
-          afterLayout(() => sc.dispatchEvent(new Event('scroll')));
+          afterLayout(() => { sc.dispatchEvent(new Event('scroll')); });
         }, 1000);
         setInitialScrollDone(true);
         return;
