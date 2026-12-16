@@ -208,12 +208,16 @@ export function applyOwnersChangeTo(f: SessionOwnerFacts, change: OwnersChange, 
   };
 }
 
-/** A change only adds the actor: what anyone who can see the session may do. */
-function addsOnlySelf(change: OwnersChange, actor: string): boolean {
-  const add = (change.add ?? []).map(String);
-  return add.length > 0 && add.every((id) => id === actor) && !change.remove?.length && !change.restore?.length
+/** The change's one list of people (`add` or `remove`) names only the actor, and it changes nothing else. */
+function onlySelfIn(change: OwnersChange, list: "add" | "remove", actor: string): boolean {
+  const ids = (change[list] ?? []).map(String);
+  const other = list === "add" ? change.remove : change.add;
+  return ids.length > 0 && ids.every((id) => id === actor) && !other?.length && !change.restore?.length
     && change.role === undefined && !change.releaseParent && !change.restoreParent && !change.takeOver && !change.adoptParent && !change.detachParent;
 }
+
+/** A change only adds the actor: what anyone who can see the session may do. */
+const addsOnlySelf = (change: OwnersChange, actor: string) => onlySelfIn(change, "add", actor);
 
 /**
  * Why the actor may not make this change, or null when they may. Who the
@@ -223,7 +227,11 @@ function addsOnlySelf(change: OwnersChange, actor: string): boolean {
  */
 export function ownersChangeRefusal(f: SessionOwnerFacts, change: OwnersChange, ctx: { actor: string; now: number }): string | null {
   const actor = String(ctx.actor);
-  if (!mayEditOwners(f, actor) && !addsOnlySelf(change, actor)) return "Only its owners can change who owns it; you can add yourself";
+  if (!mayEditOwners(f, actor) && !addsOnlySelf(change, actor)) {
+    // Leaving a session you never owned: say that, not that you lack the right.
+    if (onlySelfIn(change, "remove", actor)) return "You do not own it, so there is nothing to leave";
+    return "Only its owners can change who owns it; you can add yourself";
+  }
   return ownersLeftRefusal(f, change, ctx);
 }
 

@@ -30,9 +30,10 @@ export function subjectSettled(row: any): boolean {
   return !!row && !row.is_killed && RESTING.includes(row.work_state || "idle");
 }
 
-/** Whether there is anything to park: settled, and still holding a live process. */
-function parkable(row: any): boolean {
-  return subjectSettled(row) && row.is_live === true && row.agent_status !== "hibernated";
+/** Whether there is anything to park: settled, and still holding a live pane. An Agent SDK session has no pane, and
+ *  its daemon can only answer no-live-pane, so it is never asked. */
+export function parkable(row: any): boolean {
+  return subjectSettled(row) && row.is_live === true && row.agent_status !== "hibernated" && row.backend !== "sdk";
 }
 
 // The daemon refuses to park a session resumed in the last ten minutes, so asking more often only adds refusals.
