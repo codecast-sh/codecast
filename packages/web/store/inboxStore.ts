@@ -2008,6 +2008,9 @@ export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionS
   // which also decides a machine-less account's default.
   default_agent?: string | null;
   default_device?: string | null;
+  // The session a "Wrong section…" report goes to (lib/wrongSectionReport),
+  // chosen on the first report. Stamped, so it follows the person.
+  wrong_section_destination?: string | null;
   default_project?: string | null;
   // The agent last chosen by hand in a new-session picker: "last used" when
   // default_agent is absent. Stamped like last_picked_device_id.
