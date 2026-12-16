@@ -155,9 +155,9 @@ describe("chip filtering and counts", () => {
     ]);
   });
 
-  it("counts unread cards per chip; All counts only what waits on you, never sessions", () => {
-    // r1 is unread activity: on its chip, not in All.
-    expect(unreadByChip(cards)).toEqual({ all: 3, chat: 1, dm: 2, comment: 0, code: 0, task: 1, page: 0, question: 0 });
+  it("counts unread cards per chip; All counts every unread card but sessions", () => {
+    // r1 is unread activity that does not name the viewer: it still counts.
+    expect(unreadByChip(cards)).toEqual({ all: 4, chat: 1, dm: 2, comment: 0, code: 0, task: 1, page: 0, question: 0 });
   });
 });
 

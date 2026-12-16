@@ -454,7 +454,6 @@ export type ChatSliceData = {
   /** The server's workspace-wide count of threads waiting on the viewer
    *  (for_you rows) — the badge for a client that has never opened the
    *  Threads page. */
-  threadUnread: number;
   /** The same count for every OTHER workspace the viewer is in (threads.
    *  unreadByWorkspace), only those with any, plus the newest one's activity
    *  stamp: the switcher's badges. `team_id` null is personal. */
@@ -867,7 +866,6 @@ export function createChatSlice(set: any, get: any): ChatSliceImpl {
     chatRail: [],
     chatThreadSummaries: {},
     threadInbox: {},
-    threadUnread: 0,
     threadUnreadByWorkspace: [],
     pageThreads: {},
 
@@ -1204,7 +1202,6 @@ export function createChatSlice(set: any, get: any): ChatSliceImpl {
     markThreadRead: action(function (this: ChatDraft, kind: ThreadKind, rootKey: string) {
       const row = this.threadInbox[threadRowId(kind, rootKey)];
       if (!row) return;
-      if (row.for_you && row.unread > 0 && this.threadUnread > 0) this.threadUnread -= 1;
       row.for_you = false;
       row.last_read_at = Math.max(row.last_read_at, row.last_activity_at);
       row.unread = 0;
@@ -1219,7 +1216,6 @@ export function createChatSlice(set: any, get: any): ChatSliceImpl {
       const id = threadRowId(kind, rootKey);
       const row = this.threadInbox[id];
       if (!row) return;
-      if (row.for_you && row.unread > 0 && this.threadUnread > 0) this.threadUnread -= 1;
       delete this.threadInbox[id];
       excludeRow(this, "threadInbox", id);
     }),
@@ -1233,15 +1229,11 @@ export function createChatSlice(set: any, get: any): ChatSliceImpl {
     // widen a sweep an old bundle asked for.
     markAllThreadsRead: action(function (this: ChatDraft, teamId?: string | null, kind?: ThreadKind | "all") {
       const scope: ThreadKind | undefined = kind === "all" ? undefined : (kind ?? "chat");
-      // threadUnread counts the workspace on screen; a sweep of another one
-      // (the switcher's badge) must not move it.
-      const onScreen = String(this.clientState?.ui?.active_team_id ?? "") === String(teamId ?? "");
       for (const id in this.threadInbox) {
         const row = this.threadInbox[id];
         // Page rows follow the owner into every workspace (threadRowInWorkspace).
         if (row.kind !== "page" && String(row.team_id ?? "") !== String(teamId ?? "")) continue;
         if (scope && row.kind !== scope) continue;
-        if (onScreen && row.for_you && row.unread > 0 && this.threadUnread > 0) this.threadUnread -= 1;
         row.for_you = false;
         row.last_read_at = Math.max(row.last_read_at, row.last_activity_at);
         row.unread = 0;
@@ -1249,7 +1241,6 @@ export function createChatSlice(set: any, get: any): ChatSliceImpl {
         row.updated_at = Date.now();
       }
       if (!scope) {
-        if (onScreen) this.threadUnread = 0;
         // The same sweep clears that workspace's badge in the switcher.
         this.threadUnreadByWorkspace = (this.threadUnreadByWorkspace ?? [])
           .filter((w) => String(w.team_id ?? "") !== String(teamId ?? ""));
