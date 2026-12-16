@@ -166,6 +166,13 @@
   white-space: nowrap;
 }
 
+/* The workspace a card from elsewhere lives in (ThreadWorkspaceMark). */
+.th-row-workspace {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+}
+
 .th-row-badge {
   flex: 0 0 auto;
   padding: 1px 7px;

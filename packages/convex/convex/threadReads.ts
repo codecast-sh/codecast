@@ -19,7 +19,8 @@ import { commentThreadRootKey } from "@codecast/shared/comments";
 import { isHumanOrigin } from "@codecast/shared/tasks";
 import { isRunLog } from "@codecast/shared/contracts";
 
-export type ThreadKind = "chat" | "comment" | "task" | "page" | "code" | "decision";
+export const THREAD_KIND_NAMES = ["chat", "comment", "task", "page", "code", "decision"] as const;
+export type ThreadKind = (typeof THREAD_KIND_NAMES)[number];
 export const threadKindValidator = v.union(
   v.literal("chat"),
   v.literal("comment"),
