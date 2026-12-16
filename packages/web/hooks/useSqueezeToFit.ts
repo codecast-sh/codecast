@@ -1,4 +1,5 @@
 import { useLayoutEffect, type RefObject } from "react";
+import { afterLayout } from "../lib/afterLayout";
 
 /**
  * Progressive shedding for a single-line toolbar row whose content varies.
@@ -66,24 +67,47 @@ export function useSqueezeToFit(
       if (!raf) raf = requestAnimationFrame(fit);
     };
 
-    fit();
-    lastWidth = row.clientWidth;
+    // A fit for a change made in script (the first one, the row's content, a
+    // theme, a font) waits for the page to be laid out and runs before it
+    // paints (lib/afterLayout). Fitted in the commit or in the next animation
+    // frame, its first trial laid out the whole page the commit had just
+    // changed: a conversation switch rebuilds the transcript under this
+    // header and retitles it (ct-112330).
+    let live = true;
+    let queued = false;
+    const fitLaidOut = () => {
+      if (queued) return;
+      queued = true;
+      afterLayout(() => {
+        queued = false;
+        if (!live) return;
+        fit();
+        if (lastWidth < 0) lastWidth = row.clientWidth;
+      });
+    };
+
+    fitLaidOut();
+    // A resize is delivered after layout already; its fit waits a frame, so
+    // the level it sets cannot resize the row inside its own callback.
     const ro = new ResizeObserver(() => {
+      // The first fit, still to come, reads the width itself.
+      if (lastWidth < 0) return;
       const w = row.clientWidth;
       if (w === lastWidth) return;
       lastWidth = w;
       schedule();
     });
     ro.observe(row);
-    const mo = typeof MutationObserver === "undefined" ? null : new MutationObserver(schedule);
+    const mo = typeof MutationObserver === "undefined" ? null : new MutationObserver(fitLaidOut);
     mo?.observe(row, { childList: true, subtree: true, characterData: true });
     // A style or theme switch (a class on <html>: Modern's larger title and
     // pills) restyles the row without touching it or its width, so the root's
     // class is watched too; it changes rarely.
     mo?.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     // Web fonts land after first layout and change every measured width.
-    document.fonts?.ready.then(schedule).catch(() => {});
+    document.fonts?.ready.then(fitLaidOut).catch(() => {});
     return () => {
+      live = false;
       ro.disconnect();
       mo?.disconnect();
       if (raf) cancelAnimationFrame(raf);
