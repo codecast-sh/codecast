@@ -24,6 +24,11 @@ import { GuestSuggestComposer } from "../../../components/GuestSuggestComposer";
 import { useLocalAuth } from "../../../lib/localAuth";
 import { parseMessageHash } from "../../../lib/messageHash";
 
+/** The one redemption of a share token, for a page that waits on it and one that does not. */
+function useRedeemShareToken() {
+  return useMutation(api.conversations.redeemShareToken);
+}
+
 /**
  * Every accessible conversation renders through the inbox — single codepath —
  * EXCEPT unauthenticated visitors: /inbox sits behind AuthGuard (which bounces
@@ -34,10 +39,6 @@ import { parseMessageHash } from "../../../lib/messageHash";
  * getConversationWithMeta resolves. Sets deep-link state (scroll target,
  * highlight) before navigating so QueuePageClient picks it up.
  */
-// The one redemption write both redirects use: a signed-in viewer trades a
-// presented share token for a durable server-side grant (share_redemptions).
-const useRedeemShareToken = () => useMutation(api.conversations.redeemShareToken);
-
 function RedirectToInbox({
   id,
   isOwn,
