@@ -1496,7 +1496,7 @@ function waitForPidExit(pid: number, timeoutMs: number): boolean {
   return false;
 }
 
-function stopDaemon(opts: { stderr?: boolean } = {}): void {
+function stopDaemon(): void {
   let killedAny = false;
   const pidsToWait = new Set<number>();
   // The unit stops first, or Restart=always brings its daemon back mid-stop.
@@ -1575,9 +1575,9 @@ function stopDaemon(opts: { stderr?: boolean } = {}): void {
   }
 
   if (killedAny) {
-    (opts.stderr ? console.error : console.log)("Daemon stopped");
+    console.log("Daemon stopped");
   } else {
-    (opts.stderr ? console.error : console.log)("Daemon is not running");
+    console.log("Daemon is not running");
   }
 }
 
@@ -1621,10 +1621,8 @@ function bounceDaemonIfBuildChanged(daemonWasRunning: boolean): boolean {
   const unit = findSystemDaemonUnit();
   const restart = unit ? systemdRestartArgs(unit, unitUsesWantedFlag(unit)) : null;
   if (restart && spawnSync("sudo", restart, { stdio: "ignore", timeout: 60_000 }).status === 0) return true;
-  // Notes go to stderr: this runs inside whatever command auto-updated, and
-  // its stdout may be captured (a brief saved with > file kept them).
-  stopDaemon({ stderr: true });
-  startDaemon({ afterStop: true, stderr: true });
+  const log = console.log; console.log = console.error; stopDaemon(); // its notes on stderr: the command that auto-updated may have its stdout captured
+  startDaemon({ afterStop: true }); console.log = log;
   return true;
 }
 
@@ -1633,8 +1631,7 @@ function bounceDaemonIfBuildChanged(daemonWasRunning: boolean): boolean {
  * now came up after that stop (another cast command's auto-start, or launchd)
  * and is the restarted one, not the old one still running.
  */
-function startDaemon(opts: { afterStop?: boolean; stderr?: boolean } = {}): void {
-  const say = opts.stderr ? console.error : console.log;
+function startDaemon(opts: { afterStop?: boolean } = {}): void {
   if (!daemonSupportedOnPlatform()) {
     console.error(WINDOWS_DAEMON_UNSUPPORTED_MESSAGE);
     return;
@@ -1643,22 +1640,22 @@ function startDaemon(opts: { afterStop?: boolean; stderr?: boolean } = {}): void
   // relay must never both deliver one message. Every start path comes through
   // here: cast start, cast restart, and the installer re-run on a signed-in machine.
   if (messagingOnly(readConfig())) {
-    say(MESSAGING_ONLY_NO_DAEMON_MESSAGE);
+    console.log(MESSAGING_ONLY_NO_DAEMON_MESSAGE);
     return;
   }
   ensureConfigDir();
 
   if (!ensureTmux()) {
-    say("Session management features (attach, remote control) will be unavailable.\n");
+    console.log("Session management features (attach, remote control) will be unavailable.\n");
   }
 
   const existingPid = getDaemonPid();
   if (existingPid) {
-    say(opts.afterStop ? `Daemon restarted (PID: ${existingPid})` : `Daemon is already running (PID: ${existingPid})`);
+    console.log(opts.afterStop ? `Daemon restarted (PID: ${existingPid})` : `Daemon is already running (PID: ${existingPid})`);
     return;
   }
   if (systemdDaemon("start")) {
-    say(`Daemon started (${findSystemDaemonUnit()})`);
+    console.log(`Daemon started (${findSystemDaemonUnit()})`);
     return;
   }
   const unit = findSystemDaemonUnit();
@@ -1687,7 +1684,7 @@ function startDaemon(opts: { afterStop?: boolean; stderr?: boolean } = {}): void
     const deadline = Date.now() + 5000;
     while (Date.now() < deadline) {
       if (getLaunchdDaemonPid()) {
-        say("Daemon started");
+        console.log("Daemon started");
         return;
       }
       spawnSync("sleep", ["0.1"], { stdio: "ignore" });
@@ -1719,7 +1716,7 @@ function startDaemon(opts: { afterStop?: boolean; stderr?: boolean } = {}): void
 
   if (child.pid) {
     fs.writeFileSync(PID_FILE, String(child.pid), { mode: 0o600 });
-    say("Daemon started");
+    console.log("Daemon started");
   } else {
     console.error("Failed to start daemon");
     process.exit(1);
