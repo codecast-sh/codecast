@@ -1,6 +1,7 @@
 import { matchPath } from "react-router";
 import { ROUTES } from "../src/routes.manifest";
 import { isMissingMarketingPage } from "../lib/seoRoutes";
+import { normalizeUsername } from "@codecast/convex/convex/lib/username";
 
 /**
  * What the SPA shell answers for a path that no server route or static file
@@ -31,6 +32,8 @@ export function shellRoute(pathname: string): ShellRoute {
  * The status the shell goes out with. `profileExists` asks the backend about a
  * handle: true or false when it answered, null when it could not, and then the
  * page keeps its 200 so a backend hiccup never turns a real profile into a 404.
+ * A segment that the handle grammar rejects (/wp-login.php, /.env, /robots.txt)
+ * can never be a profile, so it is a 404 without asking the backend.
  */
 export async function shellStatus(
   pathname: string,
@@ -45,5 +48,6 @@ export async function shellStatus(
   } catch {
     return 404;
   }
+  if (normalizeUsername(username).error) return 404;
   return (await profileExists(username)) === false ? 404 : 200;
 }
