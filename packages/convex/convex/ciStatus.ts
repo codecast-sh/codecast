@@ -101,7 +101,7 @@ async function sendStatus(ctx: any, installationId: number, repository: string, 
  * the parent commit's verdict reads that prefix. A refusal, and any conclusion codecast does not know, is an error:
  * readers act on the state alone, so nothing that judged no commit may read as a pass.
  */
-export function leaseStatusOf(lease: Pick<Doc<"ci_leases">, "status" | "host" | "conclusion" | "event">, name: string): CommitStatus {
+export function leaseStatusOf(lease: Pick<Doc<"ci_leases">, "status" | "host" | "conclusion" | "event"> & Partial<Pick<Doc<"ci_leases">, "verdict_from">>, name: string): CommitStatus {
   const runKind = leaseRunKind(lease);
   const context = statusContext(name, runKind);
   const who = runLabel(name, runKind);
@@ -110,7 +110,8 @@ export function leaseStatusOf(lease: Pick<Doc<"ci_leases">, "status" | "host" | 
   if (lease.status === "queued") return say("pending", `${running} queued`);
   if (lease.status === "running") return say("pending", `${running} running${lease.host ? ` on ${lease.host}` : ""}`);
   const c = lease.conclusion ?? "";
-  if (c === "success") return say("success", `${who} passed`);
+  // A main lease that took its commit's passed landing run (ciLeases.ts adoptLanding) says where the pass came from.
+  if (c === "success") return say("success", lease.verdict_from ? `${who} passed on its landing run` : `${who} passed`);
   if (c === "failure") return say("failure", `${who} failed`);
   if (c === "infra") return say("error", `${who} could not judge this commit: the runner broke`);
   if (c === "not_triggered") return say("success", "not triggered: no CI job runs for this change");
@@ -131,7 +132,7 @@ const SEVERITY: Record<CommitStatus["state"], number> = { failure: 3, error: 2, 
  * queued or passed never hides another lane's failure. A failure or a pass `cast ci record` already stored posts that
  * row's status, which names the failed jobs; a pass outranks "not triggered".
  */
-export function commitStatusFrom(leases: Array<Pick<Doc<"ci_leases">, "status" | "host" | "conclusion" | "event">>, row: Parameters<typeof commitStatusOf>[0] | null, name: string): CommitStatus | null {
+export function commitStatusFrom(leases: Array<Parameters<typeof leaseStatusOf>[0]>, row: Parameters<typeof commitStatusOf>[0] | null, name: string): CommitStatus | null {
   if (!leases.length) return null;
   const all = leases.map((l) => leaseStatusOf(l, name));
   const worst = all.reduce((a, b) => (SEVERITY[b.state] > SEVERITY[a.state] || (b.state === a.state && b.state === "success" && !b.description.startsWith("not triggered")) ? b : a));

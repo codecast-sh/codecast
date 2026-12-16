@@ -122,6 +122,9 @@ export const deployTables = {
     // log a gzipped tail in file storage.
     host: v.optional(v.string()),
     run_kind: v.optional(v.union(v.literal("main"), v.literal("landing"))),
+    // A passed landing run's commit became main's tip and main took this run as its own verdict, running no CI of its
+    // own (ciLeases.ts adoptLanding); deploys then read it as a main run (shared runnerRowOnMain).
+    main_verdict_at: v.optional(v.number()),
     jobs: v.optional(v.array(runnerJob)),
     // A workflow run's file (`.github/workflows/ci.yml`), so a reader can ask for one workflow's verdict.
     path: v.optional(v.string()),
@@ -162,6 +165,8 @@ export const deployTables = {
     // The previous holder a takeover replaced, and why.
     taken_from: v.optional(v.object({ host: v.string(), run_id: v.optional(v.string()), heartbeat_at: v.number() })),
     conclusion: v.optional(v.string()),
+    // A push lease finished at birth with its sha's passed landing run (ciLeases.ts adoptLanding): that lease.
+    verdict_from: v.optional(v.id("ci_leases")),
     queued_at: v.number(),
     updated_at: v.number(),
   })

@@ -441,6 +441,17 @@ export function ciConclusionRed(conclusion: string | null | undefined): boolean 
 }
 
 /**
+ * Whether a runner's row is a verdict on main's commit, for the server's deploy gate (deployTargetsCi.ts deployCiRows)
+ * and the Deploy station's (cli ciGate.ts runnerVerdict) alike: a main run, or a landing run that passed and that main
+ * took as its own (`main_verdict_at`, set by ciLeases.ts adoptLanding when the commit became main's tip). Main only
+ * fast-forwards, so a landing run of a tip either merged it onto one of its ancestors, whose tree is the tip's own, or
+ * found it already on main and refused. A landing run main did not take, or one that did not pass, says nothing.
+ */
+export function runnerRowOnMain(r: { run_kind?: string | null; status?: string | null; conclusion?: string | null; main_verdict_at?: number | null }): boolean {
+  return r.run_kind !== "landing" || (r.main_verdict_at != null && r.status === "completed" && r.conclusion === "success");
+}
+
+/**
  * One commit's CI from its runs (each workflow's newest run, each other app's suite): failed when any finished red,
  * running while any is going, passed when every one finished green, none with no run. Two kinds of run say nothing:
  * one that ended infra (our runner broke), and a cancelled run (a newer push superseded it).
