@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { advanceListing, emptyListing, repoPageMeta, repoSitemapXml } from "./repoPages";
+import { advanceListing, createRepoSitemap, emptyListing, repoPageMeta, repoSitemapXml } from "./repoPages";
 import { buildHead, withHead } from "../lib/seoHead";
 import { DEFAULT_DESCRIPTION, DEFAULT_TITLE, SITE_URL } from "../lib/seoRoutes";
 import { ROUTES } from "../src/routes.manifest";
@@ -111,5 +111,30 @@ describe("temporary repo sitemap", () => {
     const later = await advanceListing(listing, async () => { throw new Error("asked"); }, 2 * hour);
     expect(later.commits.length).toBe(10_607);
     expect(later.failedAt).toBe(listing.failedAt);
+  });
+
+  test("the first answer waits only for the tree; commit pages join later answers as they arrive", async () => {
+    const pending: Array<(page: Array<{ sha: string }>) => void> = [];
+    const getJson = (url: string) =>
+      url.includes("/git/trees/")
+        ? Promise.resolve({ tree: [{ path: "a.ts", type: "blob" }] })
+        : new Promise((resolve) => pending.push(resolve));
+    const sitemap = createRepoSitemap(getJson, () => 0);
+
+    const first = await sitemap();
+    expect(first?.match(/<url>/g)?.length).toBe(2);
+    expect(first).not.toContain("/commit/");
+    // The commit read is under way, and nobody waited for it.
+    expect(pending.length).toBe(1);
+
+    pending[0](Array.from({ length: 3 }, (_, i) => ({ sha: `c${i}` })));
+    await new Promise((r) => setTimeout(r, 0));
+    const later = await sitemap();
+    expect(later?.match(/\/commit\//g)?.length).toBe(3);
+  });
+
+  test("with no tree to be had, the sitemap answers nothing rather than an empty list", async () => {
+    const sitemap = createRepoSitemap(async () => { throw new Error("GitHub 403"); }, () => 0);
+    expect(await sitemap()).toBeNull();
   });
 });
