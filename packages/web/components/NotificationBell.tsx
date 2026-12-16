@@ -12,6 +12,7 @@ import { useT } from "../hooks/useI18n";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { TopbarButton } from "./TopbarButton";
 import { notificationHref, notificationRoute } from "../lib/notificationTypes";
+import { linkOpenUrl } from "../lib/publishedPageUrls";
 import { inAppPath } from "../lib/openIntent";
 import { NotificationList } from "./notifications/NotificationList";
 import { ArrowUpRight, Bell, ExternalLink, Check, CheckCheck } from "lucide-react";
@@ -111,7 +112,7 @@ export function NotificationBell() {
     if (link) {
       const path = inAppPath(link);
       if (path) router.push(path);
-      else window.open(link, "_blank", "noopener");
+      else window.open(linkOpenUrl(link), "_blank", "noopener");
       setIsOpen(false);
       return;
     }
@@ -172,7 +173,7 @@ export function NotificationBell() {
               icon={ExternalLink}
               onSelect={() => {
                 markAsRead(n._id);
-                window.open(notificationHref(n), "_blank", "noopener");
+                window.open(linkOpenUrl(notificationHref(n)), "_blank", "noopener");
                 setIsOpen(false);
               }}
             >

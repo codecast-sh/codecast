@@ -1,5 +1,5 @@
 import { pageEmbedUrl, pageServingOrigin } from "@codecast/shared/contracts";
-import { pageShareUrl } from "@codecast/shared/entities";
+import { pageShareUrl, parsePublishedPageUrl } from "@codecast/shared/entities";
 import { CONVEX_URL } from "./convexUrl";
 import { hasStoredAuthToken } from "./localAuth";
 import { DOCS_SHOTS, DOCS_SHOTS_PAGES_ORIGIN } from "./docsShots/flag";
@@ -47,6 +47,14 @@ export function pageOpenUrl(slug: string, href = pageShareUrl(slug)): string {
   const hash = back.hash;
   back.hash = "";
   return `${window.location.origin}/pages/auth?slug=${encodeURIComponent(slug)}&back=${encodeURIComponent(back.href)}&go=1${hash}`;
+}
+
+// What opening any link goes to, for a link that may or may not name a page
+// (a notification's deep link): a published page through pageOpenUrl, with
+// its query kept (?c= selects a comment), anything else as it is.
+export function linkOpenUrl(href: string): string {
+  const page = parsePublishedPageUrl(href);
+  return page ? pageOpenUrl(page.slug, href) : href;
 }
 
 // The capture `cast publish` took, keyed by version so a republish busts
