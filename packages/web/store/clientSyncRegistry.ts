@@ -2105,7 +2105,7 @@ export const CLIENT_SYNC_REGISTRY = {
     hydration: { phase: "deferred" },
     localFirst: true,
     unprotectedFields: ["routes"],
-    sync: { isDelta: true, deepFields: ["speakers", "segments"] },
+    sync: { isDelta: true, deepFields: ["speakers", "segments", "notes"] },
     writtenBy: ["transcripts"],
   },
   clientState: {
