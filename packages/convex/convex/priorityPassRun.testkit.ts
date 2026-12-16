@@ -74,7 +74,10 @@ export function stubModel(): ModelStub {
     globalThis.fetch = (async (_url: unknown, init: { body: string }) => {
       const body = JSON.parse(init.body);
       const prompt = body.messages[0].content as string;
-      if (inWorld.getStore()) m.prompts.push(prompt);
+      // A request from outside this suite's worlds gets a neutral reply, never the test's: a test's reply may record
+      // the prompt it answers, and another file's job must not overwrite what the test read.
+      if (!inWorld.getStore()) return new Response(JSON.stringify({ content: [{ type: "text", text: "" }], usage: m.usage, stop_reason: "end_turn" }));
+      m.prompts.push(prompt);
       if (m.status !== 200) return new Response(JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }), { status: m.status });
       return new Response(JSON.stringify({ content: [{ type: "text", text: m.reply(prompt) }], usage: m.usage, stop_reason: "end_turn" }));
     }) as unknown as typeof fetch;
