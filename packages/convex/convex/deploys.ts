@@ -41,6 +41,7 @@ import { performRequestRepoIcon } from "./repoIcons";
 import { afterFor, shapeView } from "./deploysView";
 import { devPushedOver } from "./deployTargetsState";
 import { kickAutoDeploy } from "./deployTargetsCi";
+import { machineStoppedSend, moveSend } from "./deploySenders";
 import { DEPLOY_FAILED_EVENT, DEPLOY_LIVE_EVENT } from "@codecast/shared/contracts";
 import {
   carriesForMarker,
@@ -609,6 +610,10 @@ export const report = mutation({
     const d = await deployByRef(ctx, args.deploy);
     if (!d || !(await workspaceGrantsAccess(ctx, userId, d.workspace))) throw new Error(`No deploy ${args.deploy} you can read`);
     if (args.status === undefined) return await reportExit(ctx, d, args, { onStatus: onDeployStatus, stopRun: stopRunOfClosed, noteMax: NOTE_MAX });
+    // A Send its machine stopped before the command ran goes to the target's next machine instead of failing.
+    const stopped = args.status === "failed" && finishable(d) ? machineStoppedSend(args.note) : null;
+    const movedTo = stopped ? await moveSend(ctx, d, stopped) : null;
+    if (movedTo) return { short_id: d.short_id, status: "requested" as const, moved_to: movedTo };
     const now = Date.now();
     const patch: Partial<Doc<"deploys">> = { updated_at: now };
     // A run another deploy already carries (its own marker recorded it at the sha it shipped) stays that deploy's.

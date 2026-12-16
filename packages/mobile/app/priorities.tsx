@@ -368,6 +368,8 @@ const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, fa
               <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.rankDigits}>{row.rank}</RNText>
             </RNView>
           )}
+          {/* An evaluating one left the ranking: the rank's disc as an empty ring (web PriorityBlock Rank). */}
+          {row.status === 'evaluating' && <RNView style={styles.evaluatingRing} testID={`priorities-evaluating-ring-${row.short_id}`} />}
         </RNView>
         {face && <RNView style={styles.face}><OwnerFace row={row} /></RNView>}
         <RNView style={styles.headTitle}>
@@ -415,6 +417,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   // The column stays 18 so titles align; the negative margin lets a two-digit disc grow into the gap on either side instead of clipping.
   rankColumn: { width: 18, alignItems: 'center' },
   rankDisc: { marginTop: 13, marginHorizontal: -4, minWidth: 18, height: 18, paddingHorizontal: 3, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: mixColor(Theme.cyan, 70, Theme.text) },
+  evaluatingRing: { marginTop: 14, width: 16, height: 16, borderRadius: 8, borderWidth: 1.5, borderColor: mixColor(Theme.cyan, 70, Theme.text), opacity: 0.8 },
   rankDigits: { fontSize: 11, lineHeight: 13, fontWeight: '600', color: Theme.bg, fontVariant: ['tabular-nums'] },
   // On the title's first line (its 12 of padding and 20 of line), before it.
   handicap: { marginTop: 15, marginRight: 4, fontSize: 11, lineHeight: 14, color: Theme.textDim, fontVariant: ['tabular-nums'] },
