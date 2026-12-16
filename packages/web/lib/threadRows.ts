@@ -3,6 +3,7 @@ import { useInboxStore } from "../store/inboxStore";
 import type { ThreadInboxRow } from "../store/threadTypes";
 import type { ThreadCardModel } from "./threadCards";
 import { webThreadKeyFromAnchor } from "./commentThread";
+import { pageOpenUrl } from "./publishedPageUrls";
 
 // The React-free readings of a Threads row that the kind renderers, the
 // preview hooks and the page share: which server row a card carries, which
@@ -46,6 +47,12 @@ export function codeAnchorOf(row: ThreadInboxRow): { repository: string; ref: st
  *  honors scrollToMessageId and pages it in (the same path the rail's jump
  *  uses). Shared by the row's tool and the page's `o` key. */
 export function openCardIn(card: ThreadCardModel, router: { push: (href: string) => void }): void {
+  // A published page opens in its own tab, signed in, like the card's Open page link.
+  const pageSlug = card.kind === "page" ? card.href.match(/^\/a\/([^/?#]+)/)?.[1] : undefined;
+  if (pageSlug) {
+    window.open(pageOpenUrl(pageSlug), "_blank", "noopener,noreferrer");
+    return;
+  }
   if (card.kind === "comment") {
     const { conversationId, messageId } = commentAnchorOf(rowOf(card));
     const st = useInboxStore.getState();

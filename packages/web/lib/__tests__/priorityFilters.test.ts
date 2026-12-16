@@ -9,7 +9,7 @@ import { describe, expect, test } from "bun:test";
 import { isCriticalTask, type PriorityItem, type PriorityItemState } from "@codecast/shared/contracts/priorities";
 import type { PriorityRow } from "../priorities";
 import {
-  DEFAULT_FILTERS, evaluatingRows, facetCounts, filterParams, filterTerms, filterRows, hasFilters, hiddenByFilters, namesFilters, openCritical, parseFilterParams, peopleOf, rememberedFilters, sortRows,
+  DEFAULT_FILTERS, emptyIsWin, evaluatingRows, facetCounts, filterParams, filterTerms, filterRows, hasFilters, hiddenByFilters, namesFilters, openCritical, parseFilterParams, peopleOf, rememberedFilters, sortRows,
   ownByDefault, storedFilters, storedSort, type KindsOf, type PriorityFilters,
 } from "../priorityFilters";
 
@@ -160,11 +160,30 @@ test("people: once each, the viewer first as You, then by name; merged rows' own
   expect(peopleOf(rows).map((p) => `${p.user_id}:${p.name}`)).toEqual([`${ME}:You`, "ann:ann", "zoe:zoe"]);
 });
 
-test("what the filters hide: listed-status rows kept off the page, and how many of them need the viewer", () => {
+test("what the filters hide: listed-status rows kept off the page, and how many of the viewer's own need them", () => {
   expect(hiddenByFilters(ROWS, f(), [], kindsOf)).toEqual({ count: 0, needsYou: 0 });
   // Zoe's z1 asks; a1 (asks), a2 and u1 are hidden by the person filter; past and completed rows never count.
   expect(hiddenByFilters(ROWS, f({ people: ["zoe"] }), [], kindsOf)).toEqual({ count: 3, needsYou: 1 });
-  expect(hiddenByFilters(ROWS, f({ q: "union" }), ["team:union"], kindsOf)).toEqual({ count: 4, needsYou: 2 });
+  // z1 is hidden and asks, but it asks Zoe: only the viewer's a1 needs them.
+  expect(hiddenByFilters(ROWS, f({ q: "union" }), ["team:union"], kindsOf)).toEqual({ count: 4, needsYou: 1 });
+  expect(hiddenByFilters(ROWS, f({ people: [ME] }), [], kindsOf)).toEqual({ count: 1, needsYou: 0 });
+});
+
+test("an empty list is a win only when the filters ask what waits on the viewer", () => {
+  const win = (over: Partial<PriorityFilters>) => emptyIsWin(f(over), ME);
+  expect(win({ items: ["needs_you"] })).toBe(true);
+  expect(win({ items: ["needs_you"], people: [ME] })).toBe(true);
+  expect(win({ items: ["needs_you"], statuses: ["active", "set_aside"] })).toBe(true);
+  // Nothing asked of the viewer, or the question was something else.
+  expect(win({})).toBe(false);
+  expect(win({ items: ["working"] })).toBe(false);
+  expect(win({ items: ["idle"] })).toBe(false);
+  expect(win({ items: ["needs_you", "working"] })).toBe(false);
+  expect(win({ items: ["needs_you"], q: "broker" })).toBe(false);
+  expect(win({ items: ["needs_you"], statuses: ["set_aside"] })).toBe(false);
+  // A teammate's Needs you asks the teammate.
+  expect(win({ items: ["needs_you"], people: ["zoe"] })).toBe(false);
+  expect(emptyIsWin(f({ items: ["needs_you"], people: [ME] }), undefined)).toBe(false);
   // With a status filter, the hidden ones are of those statuses.
   expect(hiddenByFilters(ROWS, f({ statuses: ["completed"], q: "nothing" }), [], kindsOf)).toEqual({ count: 1, needsYou: 0 });
 });
