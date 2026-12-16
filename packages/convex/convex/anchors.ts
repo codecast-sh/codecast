@@ -186,6 +186,11 @@ export function seatTitlePatch(adopt: any, roleName: string): Record<string, any
   return { title: roleName, title_is_custom: true, seat_previous: adopt.seat_previous ?? { title: adopt.title ?? undefined, title_is_custom: adopt.title_is_custom ?? undefined } };
 }
 
+// A seat is nobody's worker: an adopted session that was nested under another
+// (a worker, or a role's hand its own role now seats) leaves that nesting, so
+// its settle wakes no parent and a machine move takes it on its own.
+export const SEAT_UNNEST = { parent_conversation_id: undefined, is_subagent: undefined, org_role_hold: undefined, role_started: undefined, unattended: undefined } as const;
+
 // The seating note lands as a plain turn ahead of the bootstrap.
 export async function announceSeating(ctx: any, conversationId: Id<"conversations">, hostUserId: Id<"users">, announce: string | undefined): Promise<void> {
   if (!announce) return;
@@ -273,7 +278,7 @@ export async function provisionStandingAgent(
     await ctx.db.patch(adoptedAnchor.bot_user_id, { bot_kind: "role" });
     // The session becomes the seat: its role and owners follow the role's line.
     await withOwnersAudit(ctx, args.role!.adopt, { user_id: args.role!.actor ?? hostUserId }, "seat_adopted", async () => {
-      await ctx.db.patch(args.role!.adopt._id, { standing_role_id: args.role!._id, ...seat, persistent: true, updated_at: now, ...seatTitlePatch(args.role!.adopt, name) });
+      await ctx.db.patch(args.role!.adopt._id, { ...SEAT_UNNEST, standing_role_id: args.role!._id, ...seat, persistent: true, updated_at: now, ...seatTitlePatch(args.role!.adopt, name) });
       await stampSeatOwners(ctx, args.role!.adopt._id, seatRole, hostUserId);
     });
     await announceSeating(ctx, args.role!.adopt._id, hostUserId, args.role!.announce);
@@ -393,7 +398,7 @@ export async function provisionStandingAgent(
   // owners change (lib/ownersAudit). A new session is born with them.
   const seatIt = async () => {
     if (adopt) {
-      const markers = { acting_user_id: botUserId, anchor_id: anchorId, standing_role_id: args.role!._id, ...seat, persistent: true, updated_at: now, ...seatTitlePatch(adopt, name) };
+      const markers = { ...SEAT_UNNEST, acting_user_id: botUserId, anchor_id: anchorId, standing_role_id: args.role!._id, ...seat, persistent: true, updated_at: now, ...seatTitlePatch(adopt, name) };
       if (args.scope_type === "team" && adopt.is_private !== false) {
         await patchConversationVisibility(ctx, adopt, { ...(await buildShareUpdate(ctx, adopt, adopt.user_id)), ...markers });
       } else {

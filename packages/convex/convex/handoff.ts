@@ -27,6 +27,7 @@ import { addConversationToWorkItem } from "./conversationLinks";
 import { enqueueKillAndResume, launchModelKeyOf } from "./conversations";
 import { performSetThreadState } from "./lib/threadStateWrite";
 import { briefingFor } from "./anchors";
+import { moveSeatToContinuation } from "./orgRoles";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { enqueueStartSession } from "./lib/startQueue";
 import { claudeProfileRestartRefusal } from "./sessionLaunch";
@@ -396,6 +397,10 @@ export async function applyHandoffLink(
   // The source is finished: its pinned state names the successor, filed as
   // done so it leaves Needs You. The source agent ends its turn after this.
   await performSetThreadState(ctx, source, handoffStateLine(child.short_id, child.agent_type, child.model), "done");
+
+  // A role's standing session hands the role on with its work: the child
+  // becomes the seat, and the source retires as a fresh restart retires one.
+  await moveSeatToContinuation(ctx, userId, await ctx.db.get(source._id), child._id);
 }
 
 // ── Context recovery: the same session, a fresh context ─────────────────────
