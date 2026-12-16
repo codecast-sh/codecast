@@ -7,9 +7,9 @@ import { LINE_DEPLOY_STEPS, deployNoteHeadline } from "@codecast/shared/contract
 import { cancelCore } from "./workflow_runs";
 
 /**
- * How long one send holds its machine at most, from when it started (or was asked for, before it starts). The Send
+ * How long one send holds its target at most, from when it started (or was asked for, before it starts). The Send
  * station times out at 90 minutes, but a runner that dies leaves the station running in its row for good; past this
- * the machine is free again.
+ * the target may send again.
  */
 export const SEND_HOLD_MAX_MS = 3 * 60 * 60_000;
 
@@ -95,7 +95,7 @@ export async function lastTriedDeploy<H extends HistoryRow>(ctx: any, history: H
 
 /**
  * A deploy closed as failed or cancelled by a report from outside its run (a person ending one stuck in Send) ends the
- * run too, through the run cancel `cast workflow cancel` uses: otherwise its Send still holds the machine
+ * run too, through the run cancel `cast workflow cancel` uses: otherwise its Send still holds its target
  * (targetSending, above), and a runner that gets its worktree later sends a stale sha over newer deploys (dp-5774, Dec 15).
  * A run on its own failure path (a step failed, Returned reporting it) is left to finish its Returned station.
  */
