@@ -23,6 +23,7 @@
 
 import { elementScroll, observeElementOffset, type Virtualizer } from "@tanstack/react-virtual";
 import { flushSync } from "react-dom";
+import { whileLaidOut } from "../afterLayout";
 import { rangeLeftMountedRows, scrollOutranRows, type MountedRows } from "./coverage";
 
 type AnyVirtualizer = Virtualizer<any, any>;
@@ -136,7 +137,9 @@ export function createScrollSync(deps: ScrollSyncDeps) {
         commitQueued = false;
         if (!wanted()) return;
         if (commitsThisFrame++ === 0 && typeof requestAnimationFrame === "function") requestAnimationFrame(() => { commitsThisFrame = 0; });
-        flushSync(deps.commit);
+        // This commit follows a resize callback, after the frame's layout:
+        // what its rows queue to read then runs right after it (lib/afterLayout).
+        whileLaidOut(() => flushSync(deps.commit));
         measureMounted(instance);
       });
     },
