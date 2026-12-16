@@ -1139,6 +1139,18 @@ describe("thread read side effects: both arg shapes", () => {
     }]);
   });
 
+  test("a decision key reads and archives; only its id half is id-checked", async () => {
+    const { ctx, calls } = makeCtx();
+    const DECISION_KEY = `decision:${"d".repeat(32)}`;
+    await run(ctx, "markThreadRead", ["decision", DECISION_KEY]);
+    await run(ctx, "dismissThread", ["decision", DECISION_KEY]);
+    await run(ctx, "dismissThread", ["decision", "decision:stub"]);
+    expect(calls).toEqual([
+      { name: "threads:markRead", args: { kind: "decision", root_key: DECISION_KEY } },
+      { name: "threads:dismiss", args: { kind: "decision", root_key: DECISION_KEY } },
+    ]);
+  });
+
   test("stub ids and unknown kinds are dropped, not forwarded", async () => {
     const { ctx, calls } = makeCtx();
     await run(ctx, "markThreadRead", ["local-stub-id"]); // legacy shape, stub

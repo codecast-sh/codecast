@@ -3291,13 +3291,13 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   },
   // Two arg shapes: the legacy [rootId] (old bundles and persisted outbox
   // entries, always a chat thread) and [kind, rootKey]. A comment key is
-  // `${conversation_id}:${anchor}`, so only its conversation half is an id.
+  // `${conversation_id}:${anchor}` and a decision's `decision:${id}`: the id is part of it.
   markThreadRead: async (ctx, _userId, args: [string] | [ThreadKind, string]) => {
     const [kind, rootKey] = args.length >= 2
       ? [args[0] as ThreadKind, String(args[1])]
       : ["chat" as ThreadKind, String(args[0])];
-    if (!["chat", "comment", "task", "page"].includes(kind)) return;
-    const idPart = kind === "comment" ? rootKey.split(":")[0] : rootKey;
+    if (!["chat", "comment", "task", "page", "decision"].includes(kind)) return;
+    const idPart = kind === "comment" ? rootKey.split(":")[0] : rootKey.replace(/^decision:/, "");
     if (!isServerId(idPart)) return;
     return await ctx.runMutation!(api.threads.markRead, { kind, root_key: rootKey });
   },
@@ -3305,8 +3305,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // deletes their thread_reads row). Same key rules as markThreadRead.
   dismissThread: async (ctx, _userId, args: [ThreadKind, string]) => {
     const [kind, rootKey] = [args[0] as ThreadKind, String(args[1])];
-    if (!["chat", "comment", "task", "page"].includes(kind)) return;
-    const idPart = kind === "comment" ? rootKey.split(":")[0] : rootKey;
+    if (!["chat", "comment", "task", "page", "decision"].includes(kind)) return;
+    const idPart = kind === "comment" ? rootKey.split(":")[0] : rootKey.replace(/^decision:/, "");
     if (!isServerId(idPart)) return;
     return await ctx.runMutation!(api.threads.dismiss, { kind, root_key: rootKey });
   },
