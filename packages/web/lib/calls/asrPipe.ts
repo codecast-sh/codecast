@@ -69,7 +69,7 @@ export type AsrUtterance = {
 export type AsrPipeEvents = {
   /** A turn reached 250 ms of voiced audio (the endpointer's start). */
   onSpeechStart?: () => void;
-  /** The endpointer closed a turn after 600 ms of quiet. */
+  /** The endpointer closed a turn after ENDPOINT_SILENCE_MS of quiet. */
   onSpeechStop?: () => void;
   onUtterance?: (u: AsrUtterance) => void;
   /** The utterance being spoken RIGHT NOW, revised as each delta lands, and

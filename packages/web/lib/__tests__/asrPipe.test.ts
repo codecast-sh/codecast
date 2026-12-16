@@ -16,6 +16,7 @@ import {
   openAsrPipe,
   openAsrPcmSession,
 } from "../calls/asrPipe";
+import { ENDPOINT_SILENCE_MS } from "@codecast/shared/contracts";
 
 // ── the browser, in as much as this file touches it ────────────────────────
 
@@ -436,6 +437,8 @@ describe("asrPipe: the endpointer closes turns and stamps them", () => {
   // 24 kHz in the fake context: 2400 samples is 100 ms.
   const loud = (ms: number) => frame((ms / 1000) * 24_000);
   const quiet = (ms: number) => new Float32Array((ms / 1000) * 24_000);
+  /** Enough quiet to close a turn, and 100 ms more. */
+  const CLOSE = ENDPOINT_SILENCE_MS + 100;
 
   function openAt(clockMs: number, events: Parameters<typeof openAsrPipe>[0]["events"]) {
     let settle: (v: any) => void = () => {};
@@ -473,7 +476,7 @@ describe("asrPipe: the endpointer closes turns and stamps them", () => {
     h.audio().speak(quiet(1_000));
     h.audio().speak(loud(400));
     expect(h.pipe.speaking).toBe(true);
-    h.audio().speak(quiet(700));
+    h.audio().speak(quiet(CLOSE));
     expect(log).toEqual(["start", "stop"]);
     expect(h.pipe.speaking).toBe(false);
     expect(ws.types().filter((t) => t === "input_audio_buffer.commit")).toHaveLength(1);
@@ -487,16 +490,16 @@ describe("asrPipe: the endpointer closes turns and stamps them", () => {
     const h = openAt(0, {});
     h.audio().speak(quiet(200));
     h.audio().speak(loud(400));
-    h.audio().speak(quiet(700));
+    h.audio().speak(quiet(CLOSE));
     const ws = await h.connect();
     ws.open();
-    // The turn closed 600 ms after the voice stopped (at 1.2 s): the commit
-    // sits exactly there, and the 100 ms after it follows.
+    // The turn closed ENDPOINT_SILENCE_MS after the voice stopped (at 0.6 s):
+    // the commit sits exactly there, and the 100 ms after it follows.
     const sent = ws.sent.map((m) => JSON.parse(m));
     const at = sent.findIndex((m) => m.type === "input_audio_buffer.commit");
     const samples = (ms: typeof sent) => ms.reduce((a, m) => a + atob(m.audio).length / 2, 0);
     expect(sent.filter((m) => m.type === "input_audio_buffer.commit")).toHaveLength(1);
-    expect(samples(sent.slice(0, at))).toBe(28_800);
+    expect(samples(sent.slice(0, at))).toBe(((600 + ENDPOINT_SILENCE_MS) / 1000) * 24_000);
     expect(samples(sent.slice(at + 1))).toBe(2_400);
     h.pipe.close();
   });
@@ -513,7 +516,7 @@ describe("asrPipe: the endpointer closes turns and stamps them", () => {
     ws.open();
     h.audio().speak(quiet(200));
     h.audio().speak(loud(400));
-    h.audio().speak(quiet(700));
+    h.audio().speak(quiet(CLOSE));
     h.audio().speak(loud(500));
     let done = false;
     const finishing = h.pipe.finish().then(() => (done = true));
@@ -534,7 +537,7 @@ describe("asrPipe: the endpointer closes turns and stamps them", () => {
     h.audio().speak(quiet(200));
     h.audio().speak(loud(400));
     // The turn closes exactly at the end of this buffer: nothing follows it.
-    h.audio().speak(quiet(600));
+    h.audio().speak(quiet(ENDPOINT_SILENCE_MS));
     expect(commits(ws)).toBe(1);
     const finishing = h.pipe.finish();
     await settle();
@@ -549,7 +552,7 @@ describe("asrPipe: the endpointer closes turns and stamps them", () => {
     const ws = await h.connect({});
     ws.open();
     h.audio().speak(loud(400));
-    h.audio().speak(quiet(700));
+    h.audio().speak(quiet(CLOSE));
     expect(ws.types()).not.toContain("input_audio_buffer.commit");
     h.pipe.close();
   });
