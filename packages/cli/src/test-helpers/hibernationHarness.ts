@@ -6,9 +6,10 @@ import { functionBlock } from "./sourceRegion.js";
 import { withTmuxSession } from "../tmuxRoute.js";
 import { releasePromptHold } from "../pendingPromptHold.js";
 import { spendCompactionVerdict } from "../idleCompactionVerdict.js";
+import { hibernationRefusalReason } from "../hibernationRefusal.js";
 
 const names = [
-  "collectHibernationCandidates", "hibernationRefusalReason", "hibernateSessionNow", "runHibernationPass",
+  "collectHibernationCandidates", "hibernationCandidate", "hibernateSessionNow", "runHibernationPass",
   "attemptHibernation", "previewHibernation", "refuseTarget", "takeTargetRefusal", "hibernationLocalUnchanged",
   "trackSessionPaneForTests", "sessionParkStateForTests", "setSyncServiceForTests",
   "wakeStatusAfterPark", "clearHibernationPark", "forgetHibernationPark", "clearSessionTrackingForKill",
@@ -43,6 +44,8 @@ export function createHibernationHarness() {
     // The real hold registry: a settle releases the hold a test placed, and is a no-op otherwise.
     releasePromptHold,
     spendCompactionVerdict,
+    // The gates live in their own module; the harness judges through the real one.
+    hibernationRefusalReason,
     isSupersededAppServerSession: () => false,
     keystrokeInference: { cancel: () => {} },
     serializeSessionStatus: (_id: string, fn: () => Promise<unknown>) => fn(),
@@ -78,6 +81,8 @@ export function createHibernationHarness() {
     ${maps}
     ${sets}
     let syncServiceRef = null;
+    // No SDK backend in this world: every session is a pane.
+    let claudeSdkBackend = null;
     const SUBAGENT_ACTIVITY_MAX_ENTRIES = 500;
     let subagentCoverageLostAt = -Infinity;
     const WORKING_STATUS_THROTTLE_MS = 10_000;

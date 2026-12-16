@@ -17,7 +17,7 @@ import { pendingMessageFinished, pendingMessageOutcome, prepareTmuxDelivery, rec
 import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, RESUME_BURST_SPACING_MS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, SNIPPET_CATALOG, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, findModelOption, fromConvexAgentType, modelOptionKey, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, machineSettingValues, normalizeSubagentCaps, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType } from "@codecast/shared/contracts";
 import { CLOUD_START_RUN_MS, canonicalSlashCommand, codePasteSignInUrl, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, withoutDeliveryId } from "@codecast/shared/contracts";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
-import { isClosedSession, isLoopFresh, materializeFileTags } from "@codecast/shared/contracts";
+import { isClosedSession, materializeFileTags } from "@codecast/shared/contracts";
 import { downloadAttachedFile } from "./attachedFileDownload.js";
 import { mapLimit } from "@codecast/shared/async";
 import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive } from "./pendingPromptHold.js";
@@ -72,6 +72,9 @@ import {
 import { scanOpenBackgroundTasksInto, type OpenTaskInfo, type OpenTaskTimes, type PendingTaskCall } from "./backgroundTaskScan.js";
 import { parseWorkflowJournal, snapshotIsCurrent, workflowHostGone, workflowRunLastActivity } from "./workflowRunLive.js";
 import { HibernationWorkScan } from "./hibernationWork.js";
+import { deferHibernationHookStop, expectedHibernationExits, expectHibernationExit } from "./hibernationExit.js";
+import { parkSdkHostedSession } from "./sdkHibernation.js";
+import { askUserQuestionStillPending, hibernationRefusalReason, type HibernationGateIo } from "./hibernationRefusal.js";
 import { ParkLedger } from "./parkLedger.js";
 import { governor, sampleLoad, describeLoad, readGovernorState, writeGovernorState, SAMPLE_INTERVAL_MS as GOVERNOR_SAMPLE_INTERVAL_MS } from "./loadGovernor.js";
 import { REVIVE_CANDIDATE_STATUSES, REVIVE_MAX_PER_PASS, recentRevives, isStationHandOpening, stationHandsFirst, REVIVE_MESSAGE, lastSignOfLifeMs, midWorkReviveDecision, priorRevives, recordRevive, unrecordRevive, reviveClientId, statusFileExpired } from "./midWorkRevive.js";
@@ -23375,44 +23378,6 @@ export function danglingUserTurnIsReapable(input: {
   return input.now - input.lastRealTimestampMs >= REAP_DANGLING_TURN_IDLE_MS;
 }
 
-/**
- * Whether an AskUserQuestion is still waiting on the user, judged by ORDERING
- * rather than existence.
- *
- * The sidecar is written when the question is asked and is NEVER deleted —
- * readAskUserQuestionInput copes via a 5-minute mtime window, and this machine
- * has 123 of them going back to June. So "a sidecar exists" is nearly meaningless
- * (it blocked 5 of 23 stuck panes here, 3 of whose questions were answered weeks
- * ago) and gets monotonically worse as sessions accumulate one each — it would
- * quietly retire this escape hatch altogether.
- *
- * Ordering is the honest signal: answering a question flushes the buffered turn
- * AND appends the user's answer, so the transcript gains a message NEWER than the
- * sidecar. A sidecar newer than the last real message therefore means the
- * question was asked and nothing has happened since — still pending. On the same
- * 23 panes this correctly protects exactly 2, both genuinely abandoned mid-question.
- *
- * KNOWN INERT SHAPES — strictly better than the pane regex alone, but not total:
- *   - a stale sidecar from an ANSWERED earlier question masks a LATER pending one
- *     whose own write never happened: codecast-status.sh skips the write when the
- *     tool_input carries an empty `questions` array (statusHook.ts), and the hook
- *     can also lose it to its own timeout. The mask reads as "pending" — the SAFE
- *     direction (we decline to reap), so it costs a leaked pane, not a killed
- *     question.
- *   - a session running WITHOUT the codecast status hook writes no sidecar at all,
- *     so it has no protection here beyond the pane classifier.
- * Closing either needs a signal the agent emits unconditionally while blocked;
- * the sidecar is the best one that exists today.
- */
-export function askUserQuestionStillPending(
-  sidecarMtimeMs: number | null,
-  lastRealTimestampMs: number | null,
-): boolean {
-  if (sidecarMtimeMs === null) return false;
-  if (lastRealTimestampMs === null) return true; // can't order them → assume pending
-  return sidecarMtimeMs > lastRealTimestampMs;
-}
-
 // Collapse a skip reason into a stable bucket for the per-pass summary — the raw
 // reasons embed the exact idle age ("active-37min"), which would give every pane
 // its own tally line.
@@ -23827,16 +23792,6 @@ const hibernationEvidenceJobs = new Map<string, Promise<string | null>>();
 const abandonedEvidenceJobs = new Set<Promise<string | null>>();
 const HIBERNATE_ABANDONED_EVIDENCE_MAX = 4 * HIBERNATE_MAX_PER_PASS;
 const HIBERNATION_ATTEMPT_TIMEOUT_MS = 15_000;
-type HibernationExit = { phase: "committing" | "parked"; replayStop?: () => void };
-const expectedHibernationExits = new Map<string, HibernationExit>();
-
-function deferHibernationHookStop(sessionId: string, status: AgentStatus, replay: () => void): boolean {
-  const expected = expectedHibernationExits.get(sessionId);
-  if (!expected || status !== "stopped") return false;
-  if (expected.phase === "committing") expected.replayStop = replay;
-  return true;
-}
-
 export function publishHookStatus(sync: SyncService, conversationId: string, sessionId: string, data: HookStatusData, statusChanged: boolean, modeChanged = false, settleKindChanged = false): void {
   if (deferHibernationHookStop(sessionId, data.status, () => publishHookStatus(sync, conversationId, sessionId, data, statusChanged, modeChanged, settleKindChanged))) return;
   // settleKindChanged: the KIND of the settle can move while its status does
@@ -24184,16 +24139,14 @@ async function parkHibernationTerminal(sessionId: string, tmux: string, convId: 
   ];
   const condition = checks.reduce((a, b) => `#{&&:${a},${b}}`);
   if (!boundary.beginCommit()) return false;
-  const expected: HibernationExit = { phase: "committing" };
-  expectedHibernationExits.set(sessionId, expected);
+  const settleExit = expectHibernationExit(sessionId);
   let killed = false;
   try {
     const { stdout } = await boundary.terminal(["if-shell", "-F", "-t", target.pane, condition,
       `kill-pane -t ${target.pane} ; display-message -p parked`, "display-message -p refused"]);
     if (stdout.trim() !== "parked") return false;
     killed = true;
-    expected.phase = "parked";
-    delete expected.replayStop;
+    settleExit(true);
     const remaining = await boundary.terminal(["list-panes", "-a", "-F", "#{pane_id}"]).catch(error => {
       // "no current target" joins the others: killing the last pane can leave a
       // server with no sessions at all, and tmux says so with that phrase
@@ -24207,14 +24160,17 @@ async function parkHibernationTerminal(sessionId: string, tmux: string, convId: 
     if (!boundary.unchanged()) return false;
   } finally {
     if (killed && resumeSessionCache.get(sessionId) === tmux) resumeSessionCache.delete(sessionId);
-    if (expected.phase !== "parked" && expectedHibernationExits.get(sessionId) === expected) {
-      expectedHibernationExits.delete(sessionId);
-      expected.replayStop?.();
-    }
+    settleExit(false);
   }
   const stopped = await stopReapPlan(leftovers!, { recheck: true }).catch(() => 0);
   await closeReapPlanTmux(leftovers!);
   if (stopped) reaperLog(`HIBERNATE stopped ${stopped} process(es) ${tmux} left running`, false);
+  markSessionParked(sessionId, tmux, convId, idleHours);
+  return true;
+}
+
+/** A session's agent is stopped by a park (a pane's or an SDK host's): it keeps beating as hibernated until a wake. */
+function markSessionParked(sessionId: string, where: string, convId: string | undefined, idleHours: number): void {
   stopCodexPermissionPoller(sessionId);
   resumeSessionCache.delete(sessionId);
   hibernatedSessions.add(sessionId);
@@ -24223,11 +24179,10 @@ async function parkHibernationTerminal(sessionId: string, tmux: string, convId: 
   managedHeartbeatSessions.add(sessionId);
   ensureHeartbeatFlushLoop();
   if (convId) queueHibernationStamp(sessionId, convId, Date.now());
-  reaperLog(`HIBERNATED ${tmux} session=${sessionId.slice(0, 8)} conv=${(convId || "?").slice(0, 12)} idle=${idleHours}h`);
-  return true;
+  reaperLog(`HIBERNATED ${where} session=${sessionId.slice(0, 8)} conv=${(convId || "?").slice(0, 12)} idle=${idleHours}h`);
 }
 
-export type HibernationPassIo = {
+export type HibernationPassIo = HibernationGateIo & {
   attemptTimeoutMs?: number;
   terminal(args: string[]): Promise<{ stdout: string }>;
   policy(): HibernationPolicy;
@@ -24238,17 +24193,11 @@ export type HibernationPassIo = {
   subagentActiveAgoMs(sessionId: string): number;
   /** session id to conversation id, read once per pass. */
   conversationIds(): Record<string, string>;
-  askSidecarMtimeMs(sessionId: string): Promise<number | null>;
-  transcriptLastRealMs(sessionId: string): Promise<number | null>;
-  lifecycle(conversationId: string, sessionId: string): Promise<ConversationLifecycle | null>;
-  /** False when the session runs inside another session's process tree. */
-  canReapPidTree(sessionId: string): boolean | Promise<boolean>;
-  /** True when work is reaching this session right now. Read again at the kill. */
-  deliveryActive(sessionId: string, conversationId: string | undefined): boolean;
   /** True when the pane is gone; false when the kill-time recheck refused it. */
   inspectTarget(sessionId: string, tmux: string, conversationId: string): Promise<HibernationTarget | null>;
   park(sessionId: string, tmux: string, convId: string | undefined, idleHours: number, boundary: HibernationBoundary): Promise<boolean>;
-  now(): number;
+  /** The Claude transcript of a session an SDK host runs, which has no pane to inspect. */
+  sdkTranscript?(sessionId: string): string | null;
 };
 
 const productionHibernationIo: HibernationPassIo = {
@@ -24307,6 +24256,7 @@ const productionHibernationIo: HibernationPassIo = {
   inspectTarget: inspectHibernationTarget,
   park: (sessionId, tmux, convId, idleHours, boundary) =>
     reapOneTerminal(sessionId, tmux, convId, idleHours, { parkAs: "hibernated", boundary }),
+  sdkTranscript: (sessionId) => { const file = findReapTranscript(sessionId); return file?.agentType === "claude" ? file.path : null; },
   now: () => Date.now(),
 };
 
@@ -24315,6 +24265,23 @@ const productionHibernationIo: HibernationPassIo = {
 export function setSyncServiceForTests(service: SyncService | null): void {
   syncServiceRef = service;
 }
+/** An SDK host is gone (ClaudeSdkBackendDeps.stopped). Its binding stays, so the next message resumes it. */
+export function sdkHostStopped(syncService: SyncService, convId: string, sessionId: string, reason: string, abandonedCards: string[] = []): void {
+  const stop = () => {
+    log(`[claude-sdk] session ${shortId(sessionId)} stopped (${reason}); ${turnClaims().get(sessionId) ? "it was mid-turn, so the turn claim pass continues it" : "the next message resumes it"}`);
+    for (const id of abandonedCards) syncService.cancelPermissionRequest(id).catch(() => {});
+    permissionHookWaiters.releaseSession(sessionId);
+    stopManagedSessionHeartbeat(sessionId);
+    sendAgentStatus(syncService, convId, sessionId, "stopped");
+    // A host that died mid-turn holds its claim; the pass continues it.
+    if (turnClaims().get(sessionId)) void requestTurnClaimRecovery();
+  };
+  // A park's own stop is held while it commits (replayed if the park fails) and dropped once parked, as a pane's is.
+  if (deferHibernationHookStop(sessionId, "stopped", stop)) return void log(`[claude-sdk] session ${shortId(sessionId)} stopping for its park (${reason})`);
+  stop();
+}
+/** Test seam: the SDK backend this daemon routes Claude SDK conversations to. */
+export function setClaudeSdkBackendForTests(backend: ClaudeSdkBackend | null): void { claudeSdkBackend = backend; }
 
 /** Test seam: register a live pane the way a resume would, so a test can build
  *  a fleet for the pass to look at. `facts` sets the two things the policy reads
@@ -24399,71 +24366,31 @@ async function collectHibernationCandidates(io: HibernationPassIo): Promise<Hibe
     if (!managedHeartbeatSessions.has(sessionId)) continue;
     const attached = attachedByTmux.get(tmux);
     if (attached === undefined) continue; // no live pane: nothing to park
-    const convId = convCache[sessionId];
-    candidates.push({
-      sessionId,
-      tmux,
-      conversationId: convId,
-      // With source restarts every 30 minutes, the in-memory status alone left
-      // every idle session "status-unknown" and no pass could park one
-      // (2026-10-09); the reaper reads the same fact.
-      status: knownAgentStatus(sessionId),
-      awakeIdleMs: io.awakeIdleMs(sessionId),
-      statusDwellMs: now - (lastHeartbeatLogged.get(sessionId)?.since ?? now),
-      attachedClients: attached,
-      sharedPane: (sessionsPerTmux.get(tmux) ?? 1) > 1,
-      subagentActiveAgoMs: io.subagentActiveAgoMs(sessionId),
-      resumedAgoMs: now - (lastResumeAt.get(sessionId) ?? -Infinity),
-      // The same delivery fact the refusal reads again in the instant before
-      // the kill: one source, so the pick and the kill cannot disagree.
-      messagesInFlight: io.deliveryActive(sessionId, convId),
-    });
+    candidates.push(hibernationCandidate(sessionId, tmux, convCache[sessionId], attached, (sessionsPerTmux.get(tmux) ?? 1) > 1, io, now));
   }
   return candidates;
 }
 
-/**
- * Why this session must keep its pane, or null when it may be parked. The pure
- * rules first (hibernationBlockReason, free), then the gates that cost a stat,
- * a transcript tail, an index lookup or a Convex round trip.
- *
- * One function for both callers on purpose. `cast hibernate` is an explicit
- * human gesture, which excuses the SIZE of the fleet as a reason to park — it
- * never excuses parking a session that is mid-turn, watched by a human, holding
- * a live subagent, or borrowing a parent's process, because those kill work the
- * person asking did not mean to kill.
- */
-async function hibernationRefusalReason(cand: HibernationCandidate, io: HibernationPassIo): Promise<string | null> {
-  const blocked = hibernationBlockReason(cand);
-  if (blocked) return blocked;
-
-  const sidecarMtimeMs = await io.askSidecarMtimeMs(cand.sessionId);
-  if (sidecarMtimeMs !== null) {
-    const lastRealMs = await io.transcriptLastRealMs(cand.sessionId);
-    if (askUserQuestionStillPending(sidecarMtimeMs, lastRealMs)) return "pending-question";
-  }
-  if (!cand.conversationId) return "conversation-unknown";
-  const lifecycle = await io.lifecycle(cand.conversationId, cand.sessionId);
-  if (!lifecycle) return "lifecycle-unknown";
-  if (lifecycle.hideStateKnown !== true || lifecycle.source !== "lifecycle") return "lifecycle-degraded";
-  if (!lifecycle.status || !["active", "completed"].includes(lifecycle.status)) return "lifecycle-unknown";
-  if (lifecycle.inboxPinnedAt === undefined || lifecycle.hasPendingMessages === undefined) return "lifecycle-degraded";
-  if (lifecycle.inboxPinnedAt !== null) return "pinned";
-  if (lifecycle.hasPendingMessages !== false) return "pending-messages";
-  // An armed /loop wakeup is a timer inside the agent process. Parking the pane
-  // kills it, and nothing resumes a parked session when it comes due, so the
-  // loop would silently stop. A server too old to say counts as unknown.
-  if (lifecycle.loopState === undefined) return "lifecycle-degraded";
-  if (lifecycle.loopState && isLoopFresh(lifecycle.loopState, io.now())) return "loop-armed";
-  // A borrowed process means the pane belongs to a parent. Killing the tree
-  // would kill the parent on the child's behalf.
-  if (!await io.canReapPidTree(cand.sessionId)) return "borrowed-process";
-  // The delivery facts came from a snapshot taken before the gates above, and
-  // each gate can wait seconds on a stat, a transcript tail and a Convex round
-  // trip. A message that started delivering inside that window is already
-  // marked delivered, so read the facts again in the instant before the kill.
-  if (io.deliveryActive(cand.sessionId, cand.conversationId)) return "in-flight-messages";
-  return null;
+/** One session as the policy reads it. An SDK-hosted session has no pane: nobody attached, nothing shared. */
+function hibernationCandidate(sessionId: string, tmux: string, convId: string | undefined, attached: number, sharedPane: boolean, io: HibernationPassIo, now: number): HibernationCandidate {
+  return {
+    sessionId,
+    tmux,
+    conversationId: convId,
+    // With source restarts every 30 minutes, the in-memory status alone left
+    // every idle session "status-unknown" and no pass could park one
+    // (2026-10-09); the reaper reads the same fact.
+    status: knownAgentStatus(sessionId),
+    awakeIdleMs: io.awakeIdleMs(sessionId),
+    statusDwellMs: now - (lastHeartbeatLogged.get(sessionId)?.since ?? now),
+    attachedClients: attached,
+    sharedPane,
+    subagentActiveAgoMs: io.subagentActiveAgoMs(sessionId),
+    resumedAgoMs: now - (lastResumeAt.get(sessionId) ?? -Infinity),
+    // The same delivery fact the refusal reads again in the instant before
+    // the kill: one source, so the pick and the kill cannot disagree.
+    messagesInFlight: io.deliveryActive(sessionId, convId),
+  };
 }
 
 /**
@@ -24478,7 +24405,10 @@ export async function hibernateSessionNow(
   overrides: Partial<HibernationPassIo> = {},
 ): Promise<{ result?: string; error?: string }> {
   const io: HibernationPassIo = { ...productionHibernationIo, ...overrides };
-  const candidates = await collectHibernationCandidates(io);
+  // A session an SDK host runs (`cast _claude-sdk-host`) has no pane: its park stops the host.
+  const sdkConv = claudeSdkBackend?.conversationForSession(sessionId);
+  const candidates = !sdkConv ? await collectHibernationCandidates(io)
+    : hibernatedSessions.has(sessionId) ? [] : [hibernationCandidate(sessionId, `sdk:${sdkConv}`, sdkConv, 0, false, io, io.now())];
   if (candidates === null) return { error: "tmux is not answering, so nothing was parked" };
   const cand = candidates.find((c) => c.sessionId === sessionId);
   if (!cand) return hibernatedSessions.has(sessionId)
@@ -24488,7 +24418,15 @@ export async function hibernateSessionNow(
     return { result: "skipped_conversation-conflict", error: "not parked: conversation-conflict" };
   }
   cand.conversationId ??= conversationId;
-  const refusal = await attemptHibernation(cand, io);
+  const refusal = sdkConv ? await parkSdkHostedSession(cand, sdkConv, {
+    backend: claudeSdkBackend!,
+    refusal: () => hibernationRefusalReason(cand, io),
+    unchanged: () => knownAgentStatus(sessionId) === cand.status && !io.deliveryActive(sessionId, sdkConv) && !hibernatedSessions.has(sessionId),
+    transcript: () => io.sdkTranscript?.(sessionId) ?? null,
+    workRefusal: (file, sinceMs) => inProcessWorkRefusal(sessionId, file, sinceMs),
+    expectExit: () => expectHibernationExit(sessionId),
+    markParked: () => markSessionParked(sessionId, cand.tmux, sdkConv, Math.round(cand.awakeIdleMs / 3600000)),
+  }) : await attemptHibernation(cand, io);
   return refusal ? { result: `skipped_${refusal}`, error: `not parked: ${refusal}` } : { result: "hibernated" };
 }
 
@@ -33405,15 +33343,7 @@ async function main(): Promise<void> {
         return { model: [], effort: [] };
       }
     },
-    stopped: (convId, sessionId, reason, abandonedCards = []) => {
-      log(`[claude-sdk] session ${shortId(sessionId)} stopped (${reason}); ${turnClaims().get(sessionId) ? "it was mid-turn, so the turn claim pass continues it" : "the next message resumes it"}`);
-      for (const id of abandonedCards) syncService.cancelPermissionRequest(id).catch(() => {});
-      permissionHookWaiters.releaseSession(sessionId);
-      stopManagedSessionHeartbeat(sessionId);
-      sendAgentStatus(syncService, convId, sessionId, "stopped");
-      // A host that died mid-turn holds its claim; the pass continues it.
-      if (turnClaims().get(sessionId)) void requestTurnClaimRecovery();
-    },
+    stopped: (convId, sessionId, reason, abandonedCards) => sdkHostStopped(syncService, convId, sessionId, reason, abandonedCards),
     questionClosed: (convId) => void releasePromptHold(convId),
     tooOld: (convId, sessionId, version, minimum) => {
       const message = `Claude Code ${version ?? "(unknown)"} is older than ${minimum}, which the SDK backend needs. Update Claude Code (claude update); the next message runs this session in tmux.`;
