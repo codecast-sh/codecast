@@ -259,6 +259,7 @@ import {
 } from "./daemonMarkers.js";
 import { agentSpawnPath } from "./agentSpawnPath.js";
 import { claudeMissingError } from "./stableClaudeBinary.js";
+import { typeLineIntoShell } from "./paneLaunch.js";
 import { claudeBannerText, extractCwd, extractGrokCwd, extractMuseCwd, extractSummaryTitle, extractTeamInfo, isGrokInternalSession, parseSessionFile, parseTranscriptFor, type ParsedMessage } from "./parser.js";
 import { codexLaunchFlags, extractCodexCwd, extractCodexForkRoot, extractCodexSessionMetadata, isCodexProgramLaunch } from "./codexSessionMeta.js";
 import { headlessRunStaysOutOfInbox, inheritedConversationOfHeadless, repairLeakedHeadlessRunsOnStart } from "./headlessRuns.js";
@@ -392,7 +393,6 @@ import {
   typedNewlineKey,
   pasteAndSubmitText,
   prepareInjectedContent,
-  tmuxLiteralArg,
   stripComposerChrome,
 } from "./tmuxPaste.js";
 import { LaunchPromptCarriedError, launchPromptFragment, pickLaunchPrompt, transcriptHasUserPrompt } from "./launchPrompt.js";
@@ -582,16 +582,24 @@ function tmuxExecSync(args: string[], opts?: { timeout?: number; killSignal?: st
 }
 
 /**
- * Type a launch command into a fresh pane's shell and press Enter. A shell
- * still starting keeps typed input in the terminal's line buffer, which holds
- * 1024 bytes on macOS: a longer launch line lost its tail and its Enter, and
- * the agent never started (a zsh login on the Mac host, 2026-10-05). So a long
- * command goes into a private script the shell sources, and only that short
- * line is typed. The script removes itself first; the shell keeps it open.
+ * Type a launch command into a fresh pane's shell and press Enter, once the
+ * shell shows it whole (typeLineIntoShell: a startup prompt in the rc files
+ * ate the first key of a blind-typed line, ct-105899). A shell still starting
+ * keeps typed input in the terminal's line buffer, which holds 1024 bytes on
+ * macOS: a longer launch line lost its tail and its Enter, and the agent never
+ * started (a zsh login on the Mac host, 2026-10-05). So a long command goes
+ * into a private script the shell sources, and only that short line is typed.
+ * The script removes itself first; the shell keeps it open. A pane whose shell
+ * never takes the line is closed, so nothing later reads it as a live start.
  */
 async function typeIntoPane(target: string, command: string): Promise<void> {
-  await tmuxExec(["send-keys", "-t", target, "-l", tmuxLiteralArg(typedLaunchLine(command))]);
-  await tmuxExec(["send-keys", "-t", target, "Enter"]);
+  try {
+    await typeLineIntoShell(target, typedLaunchLine(command), { tmux: async (args) => (await tmuxExec(args)).stdout });
+  } catch (err) {
+    log(`[LAUNCH] ${err instanceof Error ? err.message : String(err)}; closing it`, "warn");
+    await killTmuxSessionAndTree(target.split(":")[0], "launch-not-taken").catch(() => {});
+    throw err;
+  }
 }
 /** The line to type into a starting shell for `command`: the command itself when short, else a `. script` line (see typeIntoPane). Any terminal's line buffer is as small as a tmux pane's. */
 export function typedLaunchLine(command: string): string {
@@ -25046,6 +25054,57 @@ function deleteStartedSession(conversationId: string): void {
   startedSessionTmux.delete(conversationId);
 }
 
+/** Whether an inject failed because no agent process was anywhere in the pane's tree (SESSION_EXITED), wrapped for a delivery or not. */
+export function injectFoundNoAgent(err: unknown): boolean {
+  const message = err instanceof TmuxDeliveryUncertainError ? err.wrappedMessage : err instanceof Error ? err.message : String(err);
+  return /^SESSION_EXITED:/.test(message ?? "");
+}
+
+/**
+ * What a delivery does after its inject into a started pane failed: retry into
+ * the same pane later, or fall through (to a resume or a fresh start). A pane
+ * found dead is closed first (replaceDeadStartedPane).
+ */
+export async function settleStartedPaneFailure(conversationId: string, entry: StartedSessionInfo, err: unknown): Promise<"retry_same_pane" | "fall_through"> {
+  if (err instanceof PendingDeliveryHeldError) return "retry_same_pane";
+  if (await replaceDeadStartedPane(conversationId, entry, err)) return "fall_through";
+  // A deaf-but-painted composer (payload never rendered) or a paste that
+  // provably never reached the agent are conditions of THIS healthy,
+  // still-booting pane. Falling through would start a SECOND instance
+  // beside it (the incident's duplicated-backend shape) — rethrow so the
+  // delivery layer retries into the same pane after backoff instead.
+  if (isDeliveryVerdict(err)) return "retry_same_pane";
+  log(`Started session tmux ${entry.tmuxSession} not reachable, falling through: ${err instanceof Error ? err.message : String(err)}`);
+  // Only clear if session is old (>60s). Fresh sessions may just need more startup time.
+  if (Date.now() - entry.startedAt > 60_000) deleteStartedSession(conversationId);
+  return "fall_through";
+}
+
+/**
+ * Close a started pane a delivery found dead, so the delivery falls through to
+ * a fresh start. Dead means the inject found no agent process anywhere in the
+ * pane's tree and the pane's foreground is its shell: the launch line failed
+ * (a startup prompt ate its first key and the shell ran the launch script as a
+ * program, ct-105899) or the agent exited. A delivery wraps that inject failure
+ * as a verdict that keeps the pane, which suits a booting agent: so for 55
+ * minutes every retry went back into the same dead window and read its old
+ * error again. An agent still booting is in the tree, so its pane stays.
+ */
+export async function replaceDeadStartedPane(conversationId: string, entry: StartedSessionInfo, err: unknown): Promise<boolean> {
+  if (!injectFoundNoAgent(err)) return false;
+  let foreground: string;
+  try {
+    foreground = (await tmuxExec(["display-message", "-p", "-t", entry.tmuxSession, "#{pane_current_command}"], { timeout: 3000 })).stdout.trim();
+  } catch {
+    return false;
+  }
+  if (!EXITED_AGENT_SHELLS.has(foreground.replace(/^-/, ""))) return false;
+  logDelivery(`Started session ${entry.tmuxSession} for conv=${conversationId.slice(0, 12)} has no agent and is back at its ${foreground}: closing it so a fresh session replaces it`);
+  if (startedSessionTmux.get(conversationId)?.tmuxSession === entry.tmuxSession) deleteStartedSession(conversationId);
+  await killTmuxSessionAndTree(entry.tmuxSession, "started-pane-dead").catch(() => {});
+  return true;
+}
+
 export function getInitialManagedSessionId(
   agentType: AgentClientId,
   expectedSessionId?: string,
@@ -28502,19 +28561,7 @@ async function deliverMessageIntoSession(
       watchForPrompt(startedTmuxTarget, conversationId);
       return true;
     } catch (err) {
-      if (err instanceof PendingDeliveryHeldError) throw err;
-      const msg = err instanceof Error ? err.message : String(err);
-      // A deaf-but-painted composer (payload never rendered) or a paste that
-      // provably never reached the agent are conditions of THIS healthy,
-      // still-booting pane. Falling through would start a SECOND instance
-      // beside it (the incident's duplicated-backend shape) — rethrow so the
-      // delivery layer retries into the same pane after backoff instead.
-      if (isDeliveryVerdict(err)) throw err;
-      log(`Started session tmux ${entry.tmuxSession} not reachable, falling through: ${msg}`);
-      // Only clear if session is old (>60s). Fresh sessions may just need more startup time.
-      if (Date.now() - entry.startedAt > 60_000) {
-        deleteStartedSession(conversationId);
-      }
+      if (await settleStartedPaneFailure(conversationId, entry, err) === "retry_same_pane") throw err;
       return false;
     }
   };
