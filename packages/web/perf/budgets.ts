@@ -565,4 +565,20 @@ await test("priorities-pick", "a pick from the unfocused Priorities pane does no
   }
 });
 
+// ct-112380 (replay rp-39554): each open from Priorities froze the page for
+// 1.0 to 1.4 s after the click. Opening a line beside the list changes what at
+// most two priorities draw (the one whose line was open and the one picked),
+// yet the click re-rendered every one of the 112, each with its title link,
+// menu, row actions and goal line. A bound, not an exact count: the click may
+// render the two rows it changed and no others.
+await test("priorities-pick", "a pick from Priorities re-renders only the priorities whose drawn state changed (at most 2 of 112)", async () => {
+  const parts = ["PriorityBlock", "PriorityTitleLink", "PriorityMenu", "PriorityRowActions", "PriorityGoalLine"];
+  for (const r of await twice()) {
+    const click = renders(r, parts);
+    const over = Object.fromEntries(Object.entries(click).filter(([, n]) => n > 2));
+    const pressed = r.detail.pressRendered.length;
+    expect({ priorities: r.counts.priorities, overTwo: over, pressRendered: pressed }).toEqual({ priorities: 112, overTwo: {}, pressRendered: 0 });
+  }
+});
+
 process.exit(failures.length ? 1 : 0);
