@@ -129,6 +129,12 @@ export function triggerPrecheckPassed(result: TriggerPrecheckResult): boolean {
   return !result.timedOut && !result.error && result.exitCode === 0;
 }
 
+/** Whether a skipped firing's gate never answered (timed out, could not start,
+ *  was killed, or the shell could not run the command) rather than saying no. */
+export function triggerPrecheckErrored(skip: { timed_out: boolean; exit_code?: number }): boolean {
+  return skip.timed_out || skip.exit_code === undefined || skip.exit_code === 126 || skip.exit_code === 127;
+}
+
 /** One line naming why a run was skipped — the reason stored on the trigger
  *  row and shown by `cast trigger log` and the trigger detail page. */
 export function describeTriggerPrecheckFailure(result: TriggerPrecheckResult): string {
