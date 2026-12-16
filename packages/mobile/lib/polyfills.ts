@@ -43,4 +43,10 @@ if (typeof g.crypto?.randomUUID !== "function") {
   if (!g.crypto) g.crypto = cryptoObj;
 }
 
+// Hermes has no navigator.locks. The shared engine reads it when the store is
+// created, to know which outbox owners are alive (see processLocks.ts). This
+// file runs before any module that creates the store (index.ts imports it first).
+import { installProcessLocks } from "./processLocks";
+installProcessLocks();
+
 export {};
