@@ -78,6 +78,10 @@ export function threadRowInWorkspace(row: { team_id?: string; kind?: string }, t
 
 // ── The page feeder ─────────────────────────────────────────────────────────
 
+/** How long the page waits on its feed's first answer before showing it
+ *  timed out (useQueryNoThrow's breaker). */
+const FEED_ANSWER_MS = 15_000;
+
 /** The newest page of the viewer's threads, live, plus backwards paging.
  *  Mounted by the Threads page only; the badge has its own feeder below.
  *  Entries sync as deltas; the payload fans out to the collections every
@@ -95,7 +99,10 @@ export function useThreadsInboxSync(): {
   const { teamId, args } = useThreadScope();
   const syncTable = useInboxStore((s) => s.syncTable);
   const convex = useConvex();
-  const { data: result, error, retry } = useQueryNoThrow(api.threads.listMine, args);
+  // A slow backend can leave a new subscription unanswered for many seconds;
+  // past the deadline the page says so and offers Try again, never a
+  // skeleton that waits forever.
+  const { data: result, error, retry } = useQueryNoThrow(api.threads.listMine, args, { breakAfterMs: FEED_ANSWER_MS });
 
   const [olderCursor, setOlderCursor] = useState<string | null>(null);
   const [olderExhausted, setOlderExhausted] = useState(false);
