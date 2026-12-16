@@ -302,3 +302,46 @@ describe("a lease's GitHub status", () => {
     expect(await count()).toBe(4);
   });
 });
+
+describe("landings before main runs, and the landing gate", () => {
+  const shaN = (n: number) => n.toString(16).padStart(40, "0");
+
+  test("a landing is offered first even behind more queued main commits than one read takes", async () => {
+    const { as, host } = await setup();
+    await as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: Array.from({ length: 30 }, (_, i) => ({ sha: shaN(i + 1) })) });
+    await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "land/run-1" });
+    const pending = await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux", limit: 5 });
+    expect(pending.leases.map((l: any) => l.sha)).toEqual([SHA, shaN(1), shaN(2), shaN(3), shaN(4)]);
+    expect(pending.leases[0]).toMatchObject({ event: "pull_request", landing: "land/run-1" });
+  });
+
+  test("a landing whose holder died is offered before a queued main commit", async () => {
+    const { t, as, host } = await setup();
+    await as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: [{ sha: SHA2 }] });
+    await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "land/run-1" });
+    await as(host).mutation(api.ciLeases.claim, { ...key, event: "pull_request", host: "h1", run_id: "r1" });
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query("ci_leases").collect()).find((r) => r.event === "pull_request")!;
+      await ctx.db.patch(row._id, { heartbeat_at: Date.now() - LEASE_TTL_MS - 1000 });
+    });
+    const pending = await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux" });
+    expect(pending.leases.map((l: any) => [l.sha, l.expired])).toEqual([[SHA, true], [SHA2, false]]);
+  });
+
+  test("the gate reads off until a member switches it on, and off again; a repository with no pool or team reads off", async () => {
+    const { as, host, outsider } = await setup();
+    expect(await as(host).mutation(api.ciLeases.gate, { repository: REPO })).toMatchObject({ on: false });
+    await expect(as(host).mutation(api.ciLeases.gate, { repository: REPO, on: true })).rejects.toThrow(/no CI pool/);
+    await as(host).mutation(api.ciLeases.registerPool, { repository: REPO, branch: "main", lanes: ["linux"], host: "ci-1", name: "acme-ci" });
+    expect(await as(host).mutation(api.ciLeases.gate, { repository: REPO, on: true })).toMatchObject({ on: true, name: "acme-ci", by: "CI host" });
+    expect(await as(host).mutation(api.ciLeases.gate, { repository: REPO })).toMatchObject({ on: true });
+    // The pool's own registration keeps the switch.
+    await as(host).mutation(api.ciLeases.registerPool, { repository: REPO, branch: "main", lanes: ["linux"], host: "ci-2" });
+    expect(await as(host).mutation(api.ciLeases.gate, { repository: REPO })).toMatchObject({ on: true });
+    expect(await as(host).mutation(api.ciLeases.gate, { repository: REPO, on: false })).toMatchObject({ on: false });
+    // Someone outside the team, or a repository no team holds, reads off and cannot switch it.
+    expect(await as(outsider).mutation(api.ciLeases.gate, { repository: REPO })).toMatchObject({ on: false });
+    await expect(as(outsider).mutation(api.ciLeases.gate, { repository: REPO, on: true })).rejects.toThrow();
+    expect(await as(host).mutation(api.ciLeases.gate, { repository: "nobody/repo" })).toMatchObject({ on: false });
+  });
+});
