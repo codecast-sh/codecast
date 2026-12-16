@@ -9,7 +9,7 @@ import { resolveTeamForRepository } from "./githubWebhooks";
 import { commitBySha } from "./deployTargetsState";
 import { recordDeployMarker } from "./deploys";
 import { cancelIfPaused, kickDispatch } from "./deployDispatch";
-import { ciConclusionRed, commitCiState, decidingCi, runnerOrFallback, RUNNER_MIRROR_WORKFLOW, type CommitCiRun, type CommitCiState } from "@codecast/shared/contracts/deployTargets";
+import { ciConclusionRed, commitCiState, decidingCi, runnerOrFallback, RUNNER_FALLBACK_MS, RUNNER_MIRROR_WORKFLOW, type CommitCiRun, type CommitCiState } from "@codecast/shared/contracts/deployTargets";
 
 import { teamKey } from "./lib/repoTeam";
 export { teamKey };
@@ -166,10 +166,19 @@ function decidesOn(workspace: string, ciWorkflow: string | null | undefined, r: 
  * when main moves, and when one of their deploys ends. The check is one mutation, so a burst of kicks asks for at most
  * one deploy: the first asks, and every later one finds it open. A run no auto target reads kicks nothing.
  */
-export async function kickAutoDeploy(ctx: any, repository: string, ci?: CiRowKey): Promise<void> {
+export async function kickAutoDeploy(ctx: any, repository: string, ci?: CiRowKey & { started_at?: number }): Promise<void> {
   const targets: Doc<"deploy_targets">[] = await ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", repository)).take(50);
-  if (!targets.some((t) => t.policy === "auto" && !t.retired_at && (!ci || decidesOn(t.workspace, t.ci_workflow, ci)))) return;
-  await ctx.scheduler.runAfter(0, internal.deployTargets.autoDeployTargets, { repository });
+  const auto = targets.filter((t) => t.policy === "auto" && !t.retired_at);
+  if (auto.some((t) => !ci || decidesOn(t.workspace, t.ci_workflow, ci))) {
+    await ctx.scheduler.runAfter(0, internal.deployTargets.autoDeployTargets, { repository });
+    return;
+  }
+  // GitHub's run of the workflow our runner runs decides a runner target's commit the runner has not judged
+  // RUNNER_FALLBACK_MS after the push (runnerOrFallback): check then, rather than at the next cron.
+  if (ci && auto.some((t) => isRunner(t.ci_workflow) && decidesOn(t.workspace, RUNNER_MIRROR_WORKFLOW, ci))) {
+    const wait = Math.max(0, (ci.started_at ?? 0) + RUNNER_FALLBACK_MS - Date.now());
+    await ctx.scheduler.runAfter(wait, internal.deployTargets.autoDeployTargets, { repository });
+  }
 }
 
 /** Each commit's CI in a workspace, read from the rows the target's deciding CI names (none: every GitHub run). */

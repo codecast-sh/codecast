@@ -48,8 +48,10 @@ describe("coalescing queued main commits", () => {
     expect(await t.query(internal.ciLeases.demand, { repository: REPO })).toMatchObject([{ lane: "linux", waiting: 1 }]);
     const run = { repository: REPO, sha: s("3"), lane: "linux" as const, host: "codecast-ci-1", run_id: "run-3" };
     expect(await as(host).mutation(api.ciLeases.claim, run)).toMatchObject({ claimed: true, lease: { sha: s("3"), before: s("0") } });
-    // Until the run judges the commit, the ones below stay queued.
+    // Until the run judges the commit, the ones below stay queued, and no other host is offered or woken for them.
     expect(await leases(t)).toEqual([[s("1"), "queued", null], [s("2"), "queued", null], [s("3"), "running", null]]);
+    expect((await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux" })).leases).toEqual([]);
+    expect(await t.query(internal.ciLeases.demand, { repository: REPO })).toMatchObject([{ lane: "linux", waiting: 0, running: 1 }]);
     await as(host).mutation(api.ciLeases.finish, { ...run, conclusion: "failure" });
     expect(await leases(t)).toEqual([
       [s("1"), "done", `superseded by ${s("3").slice(0, 10)}`],

@@ -54,6 +54,20 @@ describe("a target's deciding CI (ci_workflow)", () => {
     expect(await queueCi(ctx)).toEqual([["02", "passed"], ["03", "passed"]]);
   });
 
+  test("GitHub's ci.yml finishing schedules a runner target's check for the moment the fallback can decide", async () => {
+    const { ctx } = await waiting("runner:union-ci");
+    const asked: Array<{ wait: number; repository: string }> = [];
+    ctx.scheduler = { runAfter: async (wait: number, _ref: unknown, args: any) => { asked.push({ wait, repository: args.repository }); return null; } };
+    const run = { repository: REPO, sha: sha(2), name: "CI", kind: "workflow" as const, path: ".github/workflows/ci.yml", status: "completed", conclusion: "success" };
+    await recordCommitCi(ctx, { ...run, started_at: Date.now() - 4 * 60_000 }, TEAM);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.wait).toBeGreaterThan(5 * 60_000);
+    expect(asked[0]!.wait).toBeLessThanOrEqual(6 * 60_000);
+    // Another workflow's run (a release, a deploy) is no fallback verdict: it schedules nothing.
+    await recordCommitCi(ctx, { ...run, sha: sha(3), name: "Cut", path: ".github/workflows/cut-cli-release.yml", started_at: Date.now() }, TEAM);
+    expect(asked).toHaveLength(1);
+  });
+
   test("a target that names no CI reads GitHub's runs and never the runner's", async () => {
     const { t, ctx } = await waiting();
     runner(t, 3, "success");
@@ -244,8 +258,9 @@ describe("a target's deciding CI (ci_workflow)", () => {
     async function watched() {
       const w = await waiting("runner:union-ci");
       const kicks: any[] = [];
-      w.ctx.scheduler = { runAfter: async (_ms: number, ref: any, args: any) => { kicks.push({ name: getFunctionName(ref), args }); return null; } };
-      const checks = () => kicks.filter((k) => k.name === getFunctionName(internal.deployTargets.autoDeployTargets)).map((k) => k.args);
+      w.ctx.scheduler = { runAfter: async (ms: number, ref: any, args: any) => { kicks.push({ name: getFunctionName(ref), args, ms }); return null; } };
+      // Checks asked for now; GitHub's ci.yml finishing asks for one later, at the fallback's moment (tested above).
+      const checks = () => kicks.filter((k) => k.ms === 0 && k.name === getFunctionName(internal.deployTargets.autoDeployTargets)).map((k) => k.args);
       return { ...w, checks };
     }
     const verdict = (n: number, over: Record<string, unknown> = {}) => ({ repository: REPO, sha: sha(n), name: "union-ci", kind: "runner" as const, run_kind: "main" as const, host: "h", run_id: `r${n}`, status: "completed", conclusion: "success", started_at: NOW, ...over });

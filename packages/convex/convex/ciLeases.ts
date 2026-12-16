@@ -379,7 +379,8 @@ export const pending = query({
     const queued: Doc<"ci_leases">[] = await ctx.db.query("ci_leases").withIndex("by_repository_lane_status", (q: any) => q.eq("repository", repository).eq("lane", args.lane).eq("status", "queued")).take(limit * 2);
     const running: Doc<"ci_leases">[] = await ctx.db.query("ci_leases").withIndex("by_repository_lane_status", (q: any) => q.eq("repository", repository).eq("lane", args.lane).eq("status", "running")).take(200);
     // A queued main commit with a newer one queued above it is left for that one's run (queueHeads).
-    const rows = [...queueHeads(queued.filter(mine)), ...running.filter((r) => mine(r) && leaseExpired(r, now))].sort((a, b) => a.queued_at - b.queued_at).slice(0, limit);
+    const live = running.filter((r) => mine(r) && !leaseExpired(r, now));
+    const rows = [...queueHeads(queued.filter(mine), live), ...running.filter((r) => mine(r) && leaseExpired(r, now))].sort((a, b) => a.queued_at - b.queued_at).slice(0, limit);
     return { repository, lane: args.lane, leases: rows.map((r) => view(r, now)), running: running.filter((r) => mine(r) && !leaseExpired(r, now)).map((r) => view(r, now)) };
   },
 });
@@ -399,8 +400,8 @@ export const demand = internalQuery({
     for (const pool of pools) {
       for (const l of pool.lanes) {
         const at = (status: "queued" | "running") => ctx.db.query("ci_leases").withIndex("by_repository_lane_status", (q: any) => q.eq("repository", pool.repository).eq("lane", l).eq("status", status));
-        const queued = queueHeads((await at("queued").take(500)).filter((r) => r.workspace === pool.workspace));
         const running = (await at("running").take(500)).filter((r) => r.workspace === pool.workspace);
+        const queued = queueHeads((await at("queued").take(500)).filter((r) => r.workspace === pool.workspace), running.filter((r) => !leaseExpired(r, now)));
         const dead = running.filter((r) => leaseExpired(r, now));
         const waiting = [...queued, ...dead];
         out.push({

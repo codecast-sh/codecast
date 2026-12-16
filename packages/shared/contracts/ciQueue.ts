@@ -40,14 +40,30 @@ export function pushQueue(o: { before: string | null; after: string; chain: stri
 
 /**
  * The queued leases a host should run, as GitHub runs only a push's newest commit and cancels the runs a newer push
- * supersedes: a queued main commit whose newer descendant is also queued (some queued push lease names it as its
- * `before`) is left out, and is superseded when that descendant is claimed (ciLeases.claim). Pull request heads and
- * landing candidates are always kept.
+ * supersedes. A queued main commit is left out when a newer queued main commit names it as its `before`, or when a
+ * running main run already judges it: a run that stood in for the queued commits below it (ciLeases widenBelow) keeps
+ * its commit's own `parent` and diffs from `before`, so every queued commit from its parent down to there is that run's,
+ * superseded once it gives a verdict. A run that ends without one (refused, infra) stops covering them, and they come
+ * back. Pull request heads and landing candidates are always kept.
  */
-export function queueHeads<L extends { sha: string; before?: string | null; event?: string | null; status: string }>(leases: readonly L[]): L[] {
+export function queueHeads<L extends { sha: string; before?: string | null; event?: string | null; status: string }>(
+  queued: readonly L[],
+  running: ReadonlyArray<{ before?: string | null; parent?: string | null; event?: string | null }> = [],
+): L[] {
   const isMainQueued = (l: L) => (l.event ?? "push") === "push" && l.status === "queued";
-  const below = new Set(leases.filter(isMainQueued).map((l) => l.before).filter((b): b is string => !!b));
-  return leases.filter((l) => !(isMainQueued(l) && below.has(l.sha)));
+  const main = new Map(queued.filter(isMainQueued).map((l) => [l.sha, l]));
+  const covered = new Set([...main.values()].map((l) => l.before).filter((b): b is string => !!b));
+  for (const r of running) {
+    if ((r.event ?? "push") !== "push" || !r.parent) continue;
+    let sha: string | null | undefined = r.parent;
+    for (let i = 0; sha && sha !== r.before && i < 100; i++) {
+      const below = main.get(sha);
+      if (!below) break;
+      covered.add(sha);
+      sha = below.before;
+    }
+  }
+  return queued.filter((l) => !(isMainQueued(l) && covered.has(l.sha)));
 }
 
 /** The branch a push moved (`refs/heads/<branch>`), or null for a tag or anything else. */
