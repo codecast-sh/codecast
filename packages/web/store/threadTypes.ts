@@ -49,6 +49,9 @@ export type ThreadInboxRow = {
   /** Decision kind: the session decision the thread hangs on, and its question. */
   decision_id?: string;
   title?: string;
+  /** Chat kind: the thread's room, for a card whose team's rail is not loaded
+   *  (Threads lists every workspace; the rail holds the team on screen). */
+  room?: { name: string; kind?: "public" | "private" | "dm" | "agents" | "community"; team_id: string; dm_key?: string };
   /** Decision kind: the decision still waits on an answer. */
   decision_open?: boolean;
   /** Decision kind: the thread holds a person's own words, not only pass
