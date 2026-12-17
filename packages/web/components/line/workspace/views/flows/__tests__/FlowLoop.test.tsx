@@ -28,7 +28,7 @@ describe("the Loop view's stage strip", () => {
     expect(stages).toEqual([
       ["Signals", "42", "/flows?view=signals"],
       ["Triage", "17", "/flows?view=problems"],
-      ["Build", "9", "/flows?view=line"],
+      ["Build", "9", "/flows?view=line&activity=flight"],
       ["Checks", "3", "/flows?view=line&activity=check"],
       ["Ship and watch", "6", "/flows?view=shipped"],
     ]);

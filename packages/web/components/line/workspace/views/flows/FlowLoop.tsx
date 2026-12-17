@@ -58,9 +58,9 @@ export function FlowLoop({ loop, rates, href, select, liveKey, onRuns }: {
   const forYou = at({ view: "foryou" });
   const library = (item: string | null) => at({ view: "flows", item, run: null });
   const shipped = at({ view: "shipped" });
-  // The flows' run list, narrowed by its filter in the address so the link keeps it.
-  const runList = (f: ActivityFilter): Go => ({ href: href({ view: "line", mode: "map", activity: f === "all" ? null : f }), go: () => onRuns(f) });
-  const runs = runList("all");
+  // The flows' run list, its filter in the address so the link keeps it and opens the list, not this device's kept view.
+  const runList = (f: ActivityFilter): Go => ({ href: href({ view: "line", mode: "map", activity: f }), go: () => onRuns(f) });
+  const runs = runList("flight");
   const stalled = runList("stalled");
   // One count per stage, each opening the list it counts; each repeats a number drawn below or in the nav.
   const stages: Array<{ name: string; n: number; unit: string; to: Go }> = [
