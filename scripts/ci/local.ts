@@ -143,7 +143,7 @@ export const HUB_SHARE = 0.25;
 export type Step = { name: string; cwd: string; argv: string[]; env?: Record<string, string>; typecheck?: boolean; shard?: boolean; timeoutMs?: number; graceMs?: number };
 /** `selected` of the `total` tests a change reaches in a suite ran: the hub rule left the rest to --full. */
 export type Narrowed = { suite: string; selected: number; total: number };
-export type Plan = { job: string; skip?: string; steps: Step[]; files?: number; narrowed: Narrowed[]; wide: string[] };
+export type Plan = { job: string; skip?: string; unready?: string; steps: Step[]; files?: number; narrowed: Narrowed[]; wide: string[] };
 export type JobResult = { job: string; status: "pass" | "fail" | "no verdict" | "skipped"; seconds: number; reason?: string };
 
 function git(args: string[], cwd = ROOT): string {
@@ -343,6 +343,35 @@ export function unmodeledSteps(workflow = WORKFLOW): string[] {
   return out;
 }
 
+/**
+ * What a Linux host lacks that a runner-setup step of the job would have given it on CI, or null. Local CI never
+ * runs that setup (RUNNER_SETUP), so a host missing it fails the job's tests for a reason that is not the change:
+ * Electron aborts at launch when AppArmor denies the unprivileged user namespaces its sandbox needs, and the step
+ * cannot start without xvfb-run. The job then has no verdict here, naming what to set up, rather than failing.
+ */
+export function hostUnready(job: string, platform: string = process.platform, workflow = WORKFLOW, read: (path: string) => string | null = readHostFile, has: (cmd: string) => boolean = onPath): string | null {
+  if (platform !== "linux") return null;
+  const setup = workflow.jobs[job].steps.filter((step: any) => step.run && RUNNER_SETUP[step.name]).map((step: any) => String(step.run)).join("\n");
+  const missing: string[] = [];
+  if (setup.includes("apparmor_restrict_unprivileged_userns") && read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")?.trim() === "1") {
+    missing.push("AppArmor denies unprivileged user namespaces, which Electron's sandbox needs (sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0)");
+  }
+  if (/\bxvfb-run\b/.test(setup) && !has("xvfb-run")) missing.push("xvfb-run is not installed (sudo apt-get install -y xvfb)");
+  return missing.length ? `this host is not set up for it: ${missing.join("; ")}` : null;
+}
+
+function readHostFile(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+function onPath(cmd: string): boolean {
+  return Bun.which(cmd) !== null;
+}
+
 /** What in a step's script only its runner's OS has: a virtual display, the Debian package manager. */
 const NEEDS_RUNNER_OS = /\b(xvfb-run|apt-get|apt)\b/;
 
@@ -376,6 +405,8 @@ function planJob(job: string, changed: string[], flags: Record<string, boolean>,
   if (gate && !flags[gate]) return { ...plan, skip: "nothing it gates on changed" };
   const elsewhere = hostMismatch(job);
   if (elsewhere) return { ...plan, skip: elsewhere };
+  const unready = hostUnready(job);
+  if (unready) return { ...plan, unready };
   if (job === "typecheck") {
     if (o.noTypecheck) return { ...plan, skip: "left to CI (--no-typecheck)" };
     const argv = ["cast", "check", ...(o.full ? TYPECHECK_PROJECTS : ["--changed-since", o.base]), "--json"];
@@ -653,6 +684,7 @@ async function judgeStep(job: string, step: Step, log: string): Promise<Verdict>
 
 async function runPlan(plan: Plan, logDir: string): Promise<{ result: JobResult } & Verdict> {
   if (plan.skip) return { result: { job: plan.job, status: "skipped", seconds: 0, reason: plan.skip }, failing: [], unjudged: [] };
+  if (plan.unready) return { result: { job: plan.job, status: "no verdict", seconds: 0, reason: plan.unready }, failing: [], unjudged: [unjudged(plan.job, "host setup", plan.unready, "")] };
   const started = performance.now();
   const verdict: Verdict = { failing: [], unjudged: [] };
   for (let i = 0; i < plan.steps.length; ) {
@@ -739,7 +771,7 @@ async function main(): Promise<never> {
 
   if (list) {
     for (const plan of plans) {
-      console.log(plan.skip ? `${plan.job}: skipped, ${plan.skip}` : `${plan.job}:`);
+      console.log(plan.skip ? `${plan.job}: skipped, ${plan.skip}` : plan.unready ? `${plan.job}: no verdict, ${plan.unready}` : `${plan.job}:`);
       for (const step of plan.steps) console.log(`  ${step.name}`);
     }
     process.exit(0);

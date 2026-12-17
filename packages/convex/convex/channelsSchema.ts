@@ -21,6 +21,7 @@ export const channelMessageKind = v.union(
 export const channelMessageStatus = v.union(
   v.literal("received"), // inbound, recorded before anything else ran
   v.literal("delivered_to_anchor"), // inbound, queued into the personal anchor
+  v.literal("delivered_to_session"), // inbound, a reply queued into the session whose text it answers
   v.literal("refused"), // inbound, the anchor is missing or not private
   v.literal("answered"), // inbound, a numbered reply that answered a decision
   v.literal("ignored"), // inbound, nothing to do (opted out, group, our own echo)
@@ -53,6 +54,8 @@ export const channelTables = {
     text_decisions: v.optional(v.boolean()),
     text_blocked: v.optional(v.boolean()),
     text_deploy_failed: v.optional(v.boolean()),
+    // Whether teammates' agents may text this person (`cast text @handle`). Absent reads as on.
+    text_from_team: v.optional(v.boolean()),
     // The last refusal texted back (no anchor, anchor not private), so the
     // person hears each reason once rather than on every text.
     last_refusal: v.optional(v.string()),
@@ -75,8 +78,10 @@ export const channelTables = {
     linq_chat_id: v.optional(v.string()),
     handle: v.optional(v.string()), // the person's number, E.164
     user_id: v.optional(v.id("users")),
+    // Outbound from an agent: the person whose agent sent it (the recipient's teammate, or themselves).
+    from_user_id: v.optional(v.id("users")),
     phone_link_id: v.optional(v.id("phone_links")),
-    // Inbound: the anchor conversation it was queued into. Outbound: the session it is about.
+    // Inbound: the anchor or session it was queued into. Outbound: the session it is about, or that sent it.
     conversation_id: v.optional(v.id("conversations")),
     pending_message_id: v.optional(v.id("pending_messages")),
     body: v.string(),

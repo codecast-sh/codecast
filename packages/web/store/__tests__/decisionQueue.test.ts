@@ -10,7 +10,8 @@ import {
   type QueueItem,
 } from "../../lib/decisionQueue";
 import { buildSingleAnswerPayload, pollKeyForOption } from "../../lib/pollPayload";
-import { answersForOthers, useInboxStore, type InboxSession, type SessionDecisionItem } from "../inboxStore";
+import { useInboxStore, type InboxSession, type SessionDecisionItem } from "../inboxStore";
+import { answersForOthers } from "../decisionAnswering";
 
 const convexId = (seed: string) => seed.padEnd(32, "0").slice(0, 32);
 
