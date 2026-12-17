@@ -656,7 +656,7 @@ async function handUp(ctx: Ctx, row: DecisionRow, now: number): Promise<void> {
 
 async function coveredNow(ctx: Ctx, row: DecisionRow, now: number): Promise<Id<"users">[]> {
   const asked: Id<"users">[] = row.asked_user_ids ?? [row.user_id];
-  if (row.passed_to) return asked;
+  if (row.passed_to || isPriorityCard(row)) return asked;
   const conversation = await ctx.db.get(row.conversation_id);
   if (!conversation) return asked;
   const task = row.task_id ? await ctx.db.get(row.task_id) : null;

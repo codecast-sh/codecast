@@ -27,7 +27,7 @@ export function WorkingDaysPicker({ days, name, editable, onChange }: {
           aria-pressed={on(d)}
           aria-label={NAME[d]}
           onClick={() => toggle(d)}
-          className={`h-5 w-5 rounded text-[10px] font-semibold leading-none transition-colors ${
+          className={`h-5 w-5 rounded text-xs font-semibold leading-none transition-colors ${
             on(d) ? "bg-sol-cyan/15 text-sol-cyan" : "bg-transparent text-sol-text-dim line-through"
           } ${editable ? "hover:bg-sol-cyan/25 cursor-pointer" : "cursor-default"}`}
         >
