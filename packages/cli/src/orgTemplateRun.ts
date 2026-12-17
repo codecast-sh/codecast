@@ -11,7 +11,7 @@ import type { OrgInitDeps } from "./orgInit.js";
 import { acquireFileLock } from "./lockFile.js";
 import { sessionIdFromEnv } from "./sessionIdentity.js";
 import { answerProblem, artifactFromSnapshot, atomicJson, canonicalDirectory, checkReleaseVersion, freezeArtifact, intervalMs, noSymlink, readArtifact, releaseRoot, snapshotArtifact, templateLoaderPrompt, templateRoleFields, type OrgTemplate, type TemplateArtifact } from "./orgTemplateArtifact.js";
-import { DEFAULT_INSTANCE_FILE, reconcileInstanceFile, writeInstanceFile } from "./orgTemplateInstance.js";
+import { DEFAULT_INSTANCE_FILE, instanceFileOf, settleInstanceFile, writeInstanceFile } from "./orgTemplateInstance.js";
 import { fill, quoteTemplateArg, receiptPath, setupText, setupWords, toolsBlock } from "./orgTemplateText.js";
 export { quoteTemplateArg, receiptPath };
 import { markSetup, nextHumanAsk, readiness, readinessHeader, recordEvidence, recordScores, setupRows, type InstanceState } from "./orgTemplateState.js";
@@ -425,33 +425,12 @@ export async function bindTemplate(deps: OrgInitDeps, instance: string, options:
     const settled = settleInstanceFile(manifest, receipt, rendered);
     for (const k of settled.kept) receipt.config = { ...receipt.config, [k.key]: String(k.file) };
     const file = writeInstanceFile(dir, instance, rendered.shape, settled.config);
-    receipt.instanceWritten = Object.fromEntries(Object.entries(settled.config).filter(([key]) => adoptableInputs(manifest).has(key)));
+    receipt.instanceWritten = Object.fromEntries(Object.entries(settled.config).filter(([key]) => settled.adoptable.has(key)));
     save(receipt);
     await registerInstance(deps, receipt, artifact, options);
     await armReadyRoutines(deps, receipt, tree);
     return { ...receipt, instanceFile: file } as TemplateReceipt & { instanceFile: string };
   });
-}
-
-/**
- * What the host step writes into the instance file: the answers, the secret
- * paths bound in this run (paths, never contents) and the ledger ids, for the
- * release's own scripts. The upgrade preview reads the same to name drift.
- */
-function instanceFileOf(manifest: OrgTemplate, receipt: TemplateReceipt, paths: Record<string, string> = {}) {
-  const ledgerInputs = Object.fromEntries(Object.entries(receipt.ledgers ?? {}).map(([id, l]) => [`ledgers.${id}`, l.shortId]));
-  return {
-    shape: { inputs: [...(manifest.inputs ?? []), ...Object.keys(ledgerInputs).map((key) => ({ key, label: key, kind: "string" as const }))], instance_file: manifest.instance_file },
-    config: { ...(receipt.config ?? {}), ...paths, ...ledgerInputs } as Record<string, string>,
-  };
-}
-
-/** The answers a value changed in the instance file can replace: plain inputs, never a secret's path or a ledger id. */
-function adoptableInputs(manifest: OrgTemplate): Set<string> {
-  return new Set((manifest.inputs ?? []).filter((i) => i.kind !== "secret").map((i) => i.key));
-}
-function settleInstanceFile(manifest: OrgTemplate, receipt: TemplateReceipt, rendered: ReturnType<typeof instanceFileOf>) {
-  return reconcileInstanceFile(receipt.project.dir, receipt.instance, rendered.shape, rendered.config, receipt.instanceWritten, adoptableInputs(manifest));
 }
 
 /**
