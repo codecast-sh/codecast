@@ -1,4 +1,5 @@
 import { captureException } from "./pendingInputError";
+import { DEDUPED_CREATE_ACTIONS, PATCH_ONLY_ACTIONS } from "@codecast/shared/contracts/dispatchActions";
 import { persistPendingMessageChanges } from "./idbCache";
 // Codecast's binding of the @platform/engine middleware. The engine owns the
 // mechanics (mutative drafts, auto-pending, the durable dispatch outbox, the
@@ -12,6 +13,7 @@ import {
   receiptAsyncAction,
   sync,
   mutativeMiddleware as engineMutativeMiddleware,
+  defaultStampClock,
   groupPatchesByTable as engineGroupPatchesByTable,
   outboxCoalesceKeyFor as engineOutboxCoalesceKeyFor,
   makeIsMustDeliverEntry,
@@ -37,6 +39,7 @@ import {
   CLIENT_SYNC_REGISTRY,
   REPLICATION_CLASSIFICATION,
   REPLICATED_EPHEMERAL_KEYS,
+  actionLocksField,
 } from "./clientSyncRegistry";
 import { consumeViewNav, declareViewNav, noteViewNavApplied, recordNavEvent } from "./viewNav";
 import { broadcastGesture, BRIDGED_FIELDS, type BridgedField } from "./gestureBridge";
@@ -45,6 +48,7 @@ import { UNDO_WRITERS } from "./undo/writers";
 import { runUndoRevert } from "./undo/onRevert";
 import { OPTIONAL_INBOX_TIMESTAMPS } from "./syncProtocol";
 import { dispatchFieldMapForThisTab } from "./agentTabArrangement";
+import { acceptReplicatedField } from "./replicatedFieldPolicy";
 
 
 export {
@@ -521,6 +525,135 @@ const UNDO_CONFIG: UndoConfig = {
   },
 };
 
+/**
+ * Dispatch actions whose server write deletes rows NAMED IN THEIR ARGS (engine
+ * deleteActions): a live send of one waits for any older unconfirmed create of
+ * a row its args name, so a delete of a row the page knows only by id cannot
+ * reach the server before the create and be undone by it. A real
+ * ctx.db.delete counts, and so does a tombstone where that is how the
+ * collection deletes: docs archive (archived_at), team kit items set
+ * removed_at, priority corrections and chat messages set deleted_at. Buckets
+ * archive through the generic patch rail, which carries the row's patch.
+ * store/__tests__/deleteActions.guard.test.ts derives every deleting action
+ * from the server and fails until each is here, in OTHER_ROW_DELETES or in UNORDERED_DELETES.
+ */
+export const DELETE_ACTIONS: ReadonlySet<string> = new Set<string>([
+  "deleteSession", // the conversation and everything under it
+  "deleteTrigger", // the trigger task and its rows
+  "deleteComment", // the comment (its id rides the receipt result)
+  "deleteCodeComment", // the code comment
+  "deleteDecisionComment", // the decision thread comment
+  "deletePriorityCorrection", // tombstones the correction (deleted_at)
+  "deleteSavedView", // the saved view
+  "deleteProjectUpdate", // the project update
+  "unlinkEntityConversation", // the conversation link
+  "removeQuoteDrafts", // the quote drafts, by client id
+  "archiveDoc", // archives the doc (archived_at); docs delete by archive
+  "removeAgentDefinition", // the agent definition
+  "removeAgentChain", // the agent chain
+  "removeSecret", // the secret and its approvals
+  "removePermissionRule", // the permission rule
+  "removeKitItem", // tombstones the team kit item (removed_at)
+  "disconnectAgent", // the MCP grant or cast token
+  "removeIssueSyncSource", // the issue sync source
+  "removeOpsSource", // the ops source and its rows
+  "removeOpsWatch", // the metric watch and its points
+  "removeMachines", // the devices, their state and shares
+  "unregisterTeamMachine", // the team host and its members
+  "removeTeamMachineMember", // the team host member
+  "revokeDeviceEnrollment", // the enrollment token
+  "dispatchDeleteTeam", // the team and everything under it
+  "dispatchChatDelete", // tombstones the chat message and deletes its reactions
+  "unlinkChatSlack", // the Slack channel link
+  "deleteCall", // the call and its recordings, frames and threads
+  "deleteCallRecording", // the recording run
+  "deleteCallFrameShare", // the frame share
+]);
+
+/**
+ * Every other dispatch action whose server write deletes rows: the rows are
+ * not named in its args, so the engine's wait cannot help it, and none of them
+ * is a row any client action creates optimistically, so no client outbox can
+ * hold an unconfirmed create of one. Not given to the engine; kept so the
+ * guard can tell a classified delete from a new one.
+ */
+export const OTHER_ROW_DELETES: Readonly<Record<string, string>> = {
+  restoreSession: "the viewer's inbox hide row; the server writes it on a stash or dismiss and no client collection holds hide rows",
+  moveSessionToDevice: "managed_sessions rows of the old device, reported by daemons; the client never inserts managedSessions rows",
+  moveOrgRoleBack: "managed_sessions rows of the standing session's old device, as moveSessionToDevice",
+  setSecretAskFirst: "secret_approvals rows, created by agents asking for a secret; no client collection holds them",
+  setAccountDevices: "account_pool_copies a device no longer may hold, recorded by daemons; the client only patches the pool row's device_ids",
+  setRoomLocked: "room knocks, created by a guest's server knock; the client never inserts roomKnocks rows",
+  deleteMyVoiceprints: "the viewer's voiceprints, enrolled server-side from call audio; no client action creates them",
+  setVoiceIdEnabled: "the viewer's voiceprints when voice ID is turned off, as deleteMyVoiceprints",
+  unpairPhone: "the viewer's phone links, created server-side by the pairing flow (linqInbound pair); no client action creates them",
+};
+
+/**
+ * Deleting dispatch actions whose deleted rows a client CAN create
+ * optimistically, but whose args don't name them, so the engine's args-named
+ * wait can't order them (jx70wn8, RC35, 2026-12-02). An unconfirmed create
+ * from another or a dead window can land after one of these deletes and bring
+ * the row back, or leave a row the delete missed; main has the same exposure,
+ * having no create-before-delete ordering at all. The root fix for all of them
+ * is the server tombstone for an acknowledged delete (POST-RELEASE P10). Not
+ * given to the engine; kept so the guard can tell a classified delete from a
+ * new one.
+ */
+export const UNORDERED_DELETES: Readonly<Record<string, string>> = {
+  // A: rows keyed by a natural key from the args, which a client inserts as a
+  // stub under an id derived from it. Interim option: a deleteActions entry
+  // that names an id function, so the engine matches the derived stub id.
+  toggleBookmark: "bookmark by (conversation, message); toggling on inserts a temp_<message> stub",
+  labelDecision: "line label by (run, node, viewer); labelling inserts a lineLabels stub",
+  removeLineWorkflow: "line workflow by slug; saveLineWorkflow inserts a stub keyed by the slug",
+  unpinFromStage: "stage pin by (room, ref); pinToStage inserts the row under stagePinRowId",
+  setSessionNotify: "notify row by conversation; a non-default level inserts it under sessionNotifyKey",
+  toggleChatReaction: "reaction by (message, emoji, viewer); toggling on inserts a stub",
+  setCapabilityBinding: "duplicate bindings of one (slug, scope); setCapabilityBinding inserts a client_key stub",
+  createCapabilityBinding: "as setCapabilityBinding",
+  switchClaudeBackend: "older unclaimed switch commands for the session; each switch stamps a sessionCommands row",
+  setAccountShares: "account shares and copies; setAccountShares inserts temp_pool_ stubs in accountPool",
+  // B: rows a client action creates on the server while drawing them as a
+  // field of another row, never inserting them.
+  setDeviceShares: "device_shares rows; setDeviceShares itself creates them, drawn as the roster row's shared_team_ids",
+  removeChatChannelMember: "channel membership by (channel, user); addChatChannelMembers creates them, drawn as the rail row's member_ids",
+  removeChatChannelAgent: "channel agent by (channel, agent); addChatChannelAgents creates them, drawn as the rail row's agents",
+  // C: session owner rows, keyed by (session, person); no args carry their
+  // ids. applySessionOwners creates them, and inserts the client's owners row
+  // when none is held. Listing these as deletes would put an outbox read on
+  // every task edit and order nothing.
+  applySessionOwners: "owner rows of the session it names: rows keyed by (session, person) whose ids the args never carry",
+  reparentOrgSession: "as applySessionOwners",
+  updateTask: "closing a task releases its bound sessions' owner rows",
+  updateTaskStatus: "as updateTask",
+  assignTaskToAgent: "owner rows of the task's bound session on a spawn or reparent",
+  addIssueSyncSource: "an import that delegates a task reparents its session, as assignTaskToAgent",
+  removeTeamMember: "the member's owner rows in the team, besides the membership by (team, user)",
+  createOrgRole: "owner rows when the standing session's seat is stamped",
+  provisionOrgRole: "as createOrgRole",
+  hireExecutiveAssistant: "as createOrgRole",
+  replyOnOrgProposal: "as createOrgRole, and anchor channels when a role retires",
+  reparentOrgRole: "owner rows when the standing session's reports-to is restamped",
+  setOrgRoleManagers: "as reparentOrgRole",
+  updateOrgRole: "owner rows and anchor channels when the update retires the role",
+  retireOrgRole: "as updateOrgRole",
+  splitOrgRole: "as updateOrgRole",
+  settleOrgHandoff: "as updateOrgRole",
+  staffHeadOfPeople: "as updateOrgRole",
+  resetOrg: "as updateOrgRole, and archives org proposals",
+  undoOrgChange: "rows the change added, owner rows and anchor channels",
+  redoOrgChange: "as undoOrgChange",
+  setProjectLead: "covering projects can retire a role, as updateOrgRole",
+  createProject: "as setProjectLead",
+  createInitiative: "as setProjectLead",
+  updateInitiative: "as setProjectLead",
+  addInitiativeProject: "as setProjectLead",
+  removeInitiativeProject: "as setProjectLead",
+  setInitiativeProjects: "as setProjectLead",
+  recordInitiativeEntry: "as setProjectLead",
+};
+
 // The middleware reads only `registry` and the hook fields from this config.
 // dbName/dbVersion/syncRegistry belong to the persistence and sync stages of
 // the engine, which codecast still wires through its own idbCache/inboxStore —
@@ -541,6 +674,26 @@ const CODECAST_PLATFORM_CONFIG: PlatformConfig = {
   // The undo guard's null-equals-absent fields: a loaded conversation's meta
   // is the raw doc, which leaves a cleared stamp out.
   optionalClearFields: OPTIONAL_INBOX_TIMESTAMPS,
+  // Codecast retires locks through its own acknowledgement protocol (sync-log
+  // positions, delivery receipts, daemon echoes): a dispatch ack lands none.
+  landLocksOnAck: false,
+  // Which dispatch actions run no server side effect, and which creates the
+  // server deduplicates: the engine's args-parity re-send reads both.
+  patchOnlyActions: PATCH_ONLY_ACTIONS,
+  dedupedCreateActions: DEDUPED_CREATE_ACTIONS,
+  // Deletes whose rows are named in their args: a live send waits for any
+  // older unconfirmed create of those rows (DELETE_ACTIONS above).
+  deleteActions: DELETE_ACTIONS,
+  // A user write of the value the server already holds, on a row with no write
+  // pending, is not forced: forcing it also forced a redo's re-invoke over a
+  // newer write (soak seed 300080). Writes behind a pending one still force.
+  forceSameValueWrites: false,
+  acceptReplicatedField,
+  // A sibling's write to a field no action locks (a chat read mark, which the
+  // server stamps with its own clock) is mirrored with no lock: no
+  // acknowledgement would ever retire one, and it held a read mark twelve
+  // hours stale over every later push and read.
+  replicatedFieldLocks: actionLocksField,
   storageWatchdogHint:
     'check for IndexedDB errors or a Dexie "blocked" warning above; a slow write alone does not identify the cause',
 };
@@ -550,6 +703,9 @@ export function mutativeMiddleware(
   opts?: Omit<MiddlewareOptions, "registryMaps">,
 ): any {
   const middleware = engineMutativeMiddleware(config, CODECAST_PLATFORM_CONFIG, {
+    // The origin's shared stamp clock (localStorage; engine F39). Storage that
+    // throws leaves stamps per window and is reported once per page.
+    stampClock: defaultStampClock(CODECAST_PLATFORM_CONFIG.dbName, (error) => captureException(error, { tags: { source: "stamp-clock" } })),
     ...opts,
     registryMaps: REGISTRY_MAPS,
   });
