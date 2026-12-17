@@ -1549,14 +1549,15 @@ export default defineSchema({
     // "blocker" (an open task in its active task's blocked_by), "run" (a live
     // routine run it spawned on its own work and machine), "worker" (a
     // `cast spawn --subagent` worker it launched holds its fleet slot, queued
-    // or running), "priority" (a priority's own session that its priority
-    // holds asleep: set aside, quiet, snoozed, or evaluating with a check
-    // ahead), or "wait" (only waits stand, on its active task or
+    // or running, or is pinned dormant on a wake of its own), "priority" (a
+    // priority's own session that its priority holds asleep: set aside,
+    // quiet, snoozed, or evaluating with a check ahead), "spawn" (an armed
+    // `--spawn` trigger it created), or "wait" (only waits stand, on its active task or
     // set on another; lib/parkedWake.ts). Kept
     // true by makeParkedWakeDb beneath every wrapped mutation, so the inbox
     // projection counts it as a verified wake off the row alone. Absent =
     // "none". Semantic, so it rides the sync log.
-    parked_wake_kind: v.optional(v.union(v.literal("none"), v.literal("run"), v.literal("blocker"), v.literal("worker"), v.literal("priority"), v.literal("wait"))),
+    parked_wake_kind: v.optional(v.union(v.literal("none"), v.literal("run"), v.literal("blocker"), v.literal("worker"), v.literal("priority"), v.literal("spawn"), v.literal("wait"))),
     // The tasks this session parked on by setting a wait while holding
     // another (taskWaits.addWaitCore / joinWait, `parked: true`), newest last,
     // at most PARKED_ON_CAP. A wait there that still owes this session a wake
