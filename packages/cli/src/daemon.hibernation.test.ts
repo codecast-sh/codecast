@@ -30,10 +30,9 @@ import {
   subagentParentSessionFromPath,
   trackSessionPaneForTests,
   wakeStatusAfterPark,
-  type HibernationPassIo,
 } from "./daemon.js";
 import { HIBERNATE_SUBAGENT_QUIET_MS, HIBERNATE_RESUME_GRACE_MS } from "./hibernation.js";
-import { NOW, armedLoop, fixture, lifecycleOf, releaseTrackedSessions, tracked } from "./test-helpers/hibernationPassFixture.js";
+import { NOW, armedLoop, fixture, lifecycleOf, releaseTrackedSessions, tracked, type FixtureOpts } from "./test-helpers/hibernationPassFixture.js";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import type { ConversationLifecycle } from "./syncService.js";

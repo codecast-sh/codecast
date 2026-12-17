@@ -2,9 +2,9 @@
 // battery) and on a person's request. The pass wiring itself is in daemon.hibernation.test.ts.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { IDLE_PARK_REQUEST_FRESH_MS } from "@codecast/shared/contracts";
-import { parkIdleSessionsOnRequest, resetHibernationRefusalsForTests, resetIdleParkRequestForTests, runHibernationPass } from "./daemon.js";
+import { parkIdleSessionsOnRequest, resetHibernationRefusalsForTests, resetIdleParkRequestForTests, runHibernationPass, type HibernationPassIo } from "./daemon.js";
 import { MACHINE_STRAIN_FRESH_MS, STRAIN_HIBERNATE_IDLE_MS, type MachineStrain } from "./hibernation.js";
-import { NOW, armedLoop, fixture, lifecycleOf, releaseTrackedSessions } from "./test-helpers/hibernationPassFixture.js";
+import { NOW, armedLoop, fixture, lifecycleOf, releaseTrackedSessions, type Fixture } from "./test-helpers/hibernationPassFixture.js";
 
 afterEach(releaseTrackedSessions);
 
