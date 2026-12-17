@@ -403,6 +403,7 @@ import { createMeetingBotsSlice, type MeetingBotsSliceActions } from "./meetingB
 import { createHuddleSlice, type HuddleClientUI, type HuddleSliceActions } from "./huddleSlice";
 import { createSessionOwnersSlice, type SessionOwnersSliceActions } from "./sessionOwnersSlice";
 import { createDecisionReexplainSlice, type DecisionReexplainSliceActions, type ReexplainRowFields } from "./decisionReexplainSlice";
+import { adoptDecisionDraft } from "./decisionAnswering";
 import { putBackCreatedProfile } from "../lib/launchProfileRefusal";
 import { launchClaudeProfilePick, launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
 import { createClaudeProfileSlice, type ClaudeProfileSliceActions } from "./claudeProfileSlice";
@@ -17009,32 +17010,12 @@ function patchMyProfileInDraft(draft: any, patch: MyProfilePatch) {
   if (me) Object.assign(me, patch);
 }
 
-/**
- * Anyone the server let read the decision may answer it (sessionDecisions
- * userMayRead); when it is held by somebody else, the page warns and the
- * server tells its people who answered for them.
- */
-export function mayAnswerFromDocument(detail: DecisionDetailItem, meId: string): boolean {
-  return !!meId && !!detail;
-}
-
-/** Answering would act for somebody else: a role holds it, or the viewer is not one of its people. */
-export function answersForOthers(detail: DecisionDetailItem, meId: string): boolean {
-  return detail.decision.holder?.kind === "role" || !detail.asked_users.some((u) => u._id === meId);
-}
 
 /**
  * A decision answered on the draft: the row flips and, for a decision not
  * bound to a run, the answer goes into the session as a message. The
  * answerDecision action and a Ship press on a change card both answer here.
  */
-/** A decision's document copy becomes its row when the viewer may answer it and holds no queue row (adoptDecision). */
-function adoptDecisionDraft(draft: Draft, decisionId: string): void {
-  const detail = draft.decisionDetails[decisionId];
-  if (draft.sessionDecisions[decisionId] || !detail || !mayAnswerFromDocument(detail, String(draft.currentUser?._id ?? ""))) return;
-  draft.sessionDecisions[decisionId] = { ...detail.decision };
-}
-
 function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionAnswerInput): void {
   const row = draft.sessionDecisions[decisionId];
   // Pending, or an answer on record a person is changing (answerOpenToChange):
