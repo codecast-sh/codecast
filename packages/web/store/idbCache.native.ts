@@ -31,6 +31,7 @@ export { _setReadSliceBytes } from "./idbCacheRead.native";
 import { batchStatements, createWriteBehind } from "./idbCacheWriteBehind.native";
 export { readPlan, readPlanSql };
 import { diffCollection, durableDeletes } from "./idbCollectionDiff";
+import { createBlobOutbox } from "./outboxBlob";
 import { partitionSessionRetention, COLLECTION_RETENTION, expireExcludeTombstones, persistedMessageTail } from "./cacheRetention";
 import { overlayHeldLocks } from "@platform/engine"; // a loaded row shows the value of the field lock held on it (engine F31)
 
@@ -723,49 +724,9 @@ export function writeConversationMessages(convId: string, messages: any[], pagin
   });
 }
 
-// -- Dispatch outbox: server-bound mutations kept until acknowledged, in one JSON array. Every enqueue/update/remove
-// (a read-modify-write of it) chains onto one tail promise, or two in-flight calls read one stale array and the second clobbers the first.
-
-async function readOutbox(): Promise<OutboxEntry[]> {
-  if (!Storage) return [];
-  const raw = await Storage.getItem(OUTBOX_KEY);
-  if (raw == null) return [];
-  return JSON.parse(raw) as OutboxEntry[];
-}
-
-let _outboxQueue: Promise<unknown> = Promise.resolve();
-
-function mutateOutbox(transform: (entries: OutboxEntry[]) => OutboxEntry[]) {
-  if (!Storage) return;
-  _outboxQueue = _outboxQueue
-    .then(() => readOutbox())
-    .then((entries) => Storage.setItem(OUTBOX_KEY, JSON.stringify(transform(entries))))
-    .catch(() => {});
-}
-
-export function enqueueDispatch(entry: OutboxEntry) {
-  mutateOutbox((entries) => [...entries.filter((e) => e.id !== entry.id), entry]);
-}
-
-// One window on the phone's outbox, and a serialized queue: a removed row stays removed, as on web.
-export async function updateDispatch(id: string, edit: (entry: OutboxEntry) => OutboxEntry | undefined): Promise<void> {
-  mutateOutbox((entries) => entries.map((e) => (e.id === id ? edit(e) ?? e : e)));
-  await _outboxQueue;
-}
-
-export function removeDispatch(id: string) {
-  mutateOutbox((entries) => entries.filter((e) => e.id !== id));
-}
-
-export async function loadOutbox(): Promise<OutboxEntry[]> {
-  try {
-    // Drain queued writes first so the read reflects every prior enqueue/remove.
-    await _outboxQueue;
-    return (await readOutbox()).sort((a, b) => a.ts - b.ts);
-  } catch {
-    return [];
-  }
-}
+// -- Dispatch outbox (outboxBlob.ts): one JSON array under OUTBOX_KEY --
+const outbox = createBlobOutbox(() => Storage, OUTBOX_KEY);
+export const { enqueueDispatch, updateDispatch, removeDispatch, loadOutbox } = outbox;
 
 // Web-only surface, stubbed for Metro: the retired browser v2 databases never
 // existed on native.
@@ -867,7 +828,7 @@ async function purgeLocalCacheNow(keep: string | null): Promise<void> {
   // Nothing queued for the cache being purged may land after the delete.
   writes.clearScheduled();
   await writes.settleInflight();
-  await _outboxQueue.catch(() => {});
+  await outbox.drain();
   lastPersisted.clear();
   droppedLegacyBlobs.clear();
   const keepPrefix = keep ? `${PENDING_INPUT_PREFIX}${keep}:` : null;
