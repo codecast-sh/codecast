@@ -44,9 +44,8 @@ import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { linkConversationToEntityBestEffort } from "./conversationLinks";
 import { cliDocWriter, docLiveState, docRevision, writeDocBody } from "./lib/docBody";
 import { mergePlanEntries, recalcProgress } from "./lib/planProgress";
-import { filePlanUnderProject } from "./lib/planFiling";
+import { filePlanUnderProject, sessionDefaultProject } from "./lib/planFiling";
 import { messagingPolicyValidator } from "./lib/messagingPolicyValidator";
-import { sessionDefaultProject } from "./sessionProjects";
 export { canAccessPlan };
 
 async function canReadPlanTask(ctx: any, userId: Id<"users">, plan: any, task: any) {
