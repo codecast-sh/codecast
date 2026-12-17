@@ -25,7 +25,7 @@ export type CloseFacts = {
   /** Armed triggers that inject into it. */
   triggers: number;
   /** A park the server still stands behind (inboxPlacement rowParkedWakeLive). */
-  parkedWake: "blocker" | "wait" | "run" | "worker" | "priority" | null;
+  parkedWake: "blocker" | "wait" | "run" | "worker" | "priority" | "spawn" | null;
   /** A codecast flow run it started, with station sessions of its own, that
    *  has not reported yet. */
   waitingOnRun: boolean;
@@ -109,6 +109,7 @@ const PARK_GOES_ON: Record<NonNullable<CloseFacts["parkedWake"]>, string> = {
   run: "its run goes on",
   worker: "wakes when its worker reports",
   priority: "wakes when its priority does",
+  spawn: "its trigger goes on",
 };
 
 // What brings a closed session back: its agent pinning done (an ordinary
