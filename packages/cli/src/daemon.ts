@@ -30,8 +30,7 @@ import { TranscriptRetryOwner, transcriptFailureLog, type TranscriptRetrySource 
 import { ingestRetainedWeight } from "./workers/ingestTransport.js";
 import { awaitDeliveryEcho, computeIngestSyncDelta, provenSyncedPrefix, samePersistedFile, transcriptSignatureWatermark, ingestIdentity, ingestMessageTitle, ingestRecord, ingestSource, readTranscriptIngest, retryOnIngestCapacity, sameIngestFile, serializeTranscript, validateTranscriptIngest } from "./workers/ingestClient.js";
 import { checkTranscriptDeadline, outsideTranscriptDeadline } from "./workers/ingestDeadline.js";
-import { selfExecArgv, selfExecInfo } from "./selfExec.js";
-import { entryArgv } from "./bunIsolation.js";
+import { commandOf, selfArgv, selfExecArgv, selfExecInfo } from "./selfExec.js";
 import { cursorPassBoundary, readCodexSessionMetaHeadAsync, readCompleteLines, readCompleteLinesSync, readIngestWindow, sessionMetaHeadCut } from "./transcriptWindow.js";
 export { sessionMetaHeadCut, readCodexSessionMetaHeadAsync } from "./transcriptWindow.js";
 export { readCompleteLines, readCompleteLinesSync, cursorPassBoundary, type PassBoundary, type ReadWindowOpts } from "./transcriptWindow.js";
@@ -23687,16 +23686,14 @@ async function reapOneTerminal(
 // off this loop; the verb throttles itself, so a slow tick costs nothing extra.
 // `ended` names a session this daemon just killed: its tabs close at once.
 async function reapOrphanEngines(ended?: string): Promise<void> {
-  const [command, ...args] = selfExecArgv("browser", "reap", ...(ended ? ["--ended", ended] : []));
-  const { stdout } = await _execFileAsync(command!, args, { timeout: 60_000, env: scrubAgentEnv({ ...process.env }) });
+  const { stdout } = await _execFileAsync(...commandOf(selfExecArgv("browser", "reap", ...(ended ? ["--ended", ended] : []))), { timeout: 60_000, env: scrubAgentEnv({ ...process.env }) });
   const line = String(stdout ?? "").trim();
   if (line) reaperLog(`engines: ${line}`);
 }
 
 async function reapIdleSimulators(): Promise<void> {
   if (process.platform !== "darwin" || (!process.env.SIM_POOL && !fs.existsSync(poolFile()))) return;
-  const [command, ...args] = selfExecArgv("sim", "reap");
-  const { stdout } = await _execFileAsync(command!, args, { timeout: 120_000, env: scrubAgentEnv({ ...process.env }) });
+  const { stdout } = await _execFileAsync(...commandOf(selfExecArgv("sim", "reap")), { timeout: 120_000, env: scrubAgentEnv({ ...process.env }) });
   for (const line of String(stdout ?? "").split("\n")) if (line.trim() && !/nothing to reap/.test(line)) reaperLog(`simulators: ${line.trim()}`);
 }
 
@@ -23704,8 +23701,7 @@ async function reapIdleSimulators(): Promise<void> {
 // stops one. Runs as a child like the reaps above, so its lsof reads stay off
 // this loop.
 async function reapDevServers(): Promise<void> {
-  const [command, ...args] = selfExecArgv("dev", "reap");
-  const { stdout } = await _execFileAsync(command!, args, { timeout: 120_000, env: scrubAgentEnv({ ...process.env }) });
+  const { stdout } = await _execFileAsync(...commandOf(selfExecArgv("dev", "reap")), { timeout: 120_000, env: scrubAgentEnv({ ...process.env }) });
   for (const line of String(stdout ?? "").split("\n")) if (line.trim() && !/nothing to reap/.test(line)) reaperLog(`dev servers: ${line.trim()}`);
 }
 
@@ -29415,14 +29411,9 @@ function replacementEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-function selfArgv(): string[] {
-  return [...entryArgv(process.execPath, process.argv[1]!), ...process.argv.slice(2)];
-}
-
 function spawnReplacement(): boolean {
   try {
-    const [command, ...args] = selfArgv();
-    const child = spawn(command!, args, {
+    const child = spawn(...commandOf(selfArgv()), {
       detached: true,
       stdio: "ignore",
       env: replacementEnv(),
@@ -31605,8 +31596,7 @@ async function main(): Promise<void> {
       clearCrashCount();
     }
     try {
-      const [command, ...args] = selfArgv();
-      spawn(command!, args, {
+      spawn(...commandOf(selfArgv()), {
         detached: true,
         stdio: "ignore",
         env: replacementEnv(),
@@ -35527,8 +35517,7 @@ export async function runWatchdog(): Promise<void> {
     // Spawn daemon
     clearCrashCount();
     try {
-      const [command, ...commandArgs] = selfExecArgv("_daemon");
-      const child = spawn(command!, commandArgs, {
+      const child = spawn(...commandOf(selfExecArgv("_daemon")), {
         detached: true,
         stdio: "ignore",
         env: { ...process.env, CODECAST_RESTART: "1" },

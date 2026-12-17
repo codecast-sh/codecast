@@ -17,3 +17,6 @@ export function entryArgv(runtime: string, entry: string, platform: NodeJS.Platf
 export function bunWrapperScript(bunWord: string, entry: string, preamble: string[] = []): string {
   return ["#!/bin/sh", ...preamble, execLine(bunWord, quote(entry.slice(0, entry.lastIndexOf("/")) || "/"), quote(entry)), ""].join("\n");
 }
+
+/** An argv as spawn's command and arguments. */
+export const commandOf = (argv: string[]): [string, string[]] => [argv[0]!, argv.slice(1)];
