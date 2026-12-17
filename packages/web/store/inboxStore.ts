@@ -395,6 +395,7 @@ import { createLineWorkflowSlice, type LineWorkflowSliceActions } from "./lineWo
 import { createLineSlice, type LineSliceActions } from "./lineSlice";
 import { createPrioritiesSlice, type PrioritiesSliceActions } from "./prioritiesSlice";
 import { createTrialSlice, type TrialSliceActions } from "./trialSlice";
+import { createSyncFloorsSlice, type SyncFloorsSliceState } from "./syncFloorsSlice";
 import { taskCreateStub, taskStubId } from "./taskStub";
 import { createExpectationsSlice, type ExpectationsSliceActions } from "./expectationsSlice";
 import { createOpsSlice, type OpsSliceActions, type McpSliceActions } from "./opsSlice";
@@ -6562,7 +6563,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, ClaudeProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, SyncFloorsSliceState, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, ClaudeProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -7095,21 +7096,6 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // through early (review). Dropped with the cursor (clearSyncMeta). Ephemeral.
   syncLogScopeStamps: Record<string, number>;
   stampSyncLogScope: (scopeKey: string) => void;
-  // Bumped when the floors' contract is voided for the page session — a
-  // retention resync restamped a cursor at a later head, a team scope was
-  // (re)added — so every mounted one-shot floor recuts. Monotonic across a
-  // sign-out (clearProtectedInboxMemory), so a floor cut for the previous
-  // principal can never apply into the next one's store. Ephemeral.
-  syncLogFloorEpoch: number;
-  bumpSyncLogFloorEpoch: () => void;
-  // The bootstrap floors (bootstrapKey: collection + args) whose rows have
-  // landed in this store under the current floor epoch. Replicated, so a
-  // follower promoted to sync host knows which floors its replica already
-  // holds and does not fetch and apply them again at takeover (ct-112518).
-  // Cleared with every epoch bump; never persisted: a reload recuts. Ephemeral.
-  syncLogFloorsLanded: Record<string, true>;
-  noteSyncLogFloorLanded: (floorKey: string) => void;
-  setSyncLogFloorsLanded: (landed: Record<string, true>) => void;
   // Crawl scope (crawlWatermarkScope) → how many times a resync cleared its
   // watermarks this page session (clearCrawlMetaForScope). A crawl in flight
   // through a clear walked from before it, so it must not stamp backfilledAt
@@ -14902,19 +14888,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (scopeKey in useInboxStore.getState().syncLogScopeStamps) return;
     set((s: any) => ({ syncLogScopeStamps: { ...s.syncLogScopeStamps, [scopeKey]: Date.now() } }));
   },
-  syncLogFloorEpoch: 0,
   crawlResets: {},
-  bumpSyncLogFloorEpoch: sync(function (this: Draft) {
-    this.syncLogFloorEpoch += 1;
-    this.syncLogFloorsLanded = {};
-  }),
-  syncLogFloorsLanded: {},
-  noteSyncLogFloorLanded: sync(function (this: Draft, floorKey: string) {
-    if (!this.syncLogFloorsLanded[floorKey]) this.syncLogFloorsLanded[floorKey] = true;
-  }),
-  setSyncLogFloorsLanded: sync(function (this: Draft, landed: Record<string, true>) {
-    this.syncLogFloorsLanded = { ...landed };
-  }),
+  ...createSyncFloorsSlice(),
   mentionIndex: { tasks: {}, docs: {}, plans: {} },
   docs: {},
   plans: {},

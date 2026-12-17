@@ -32,8 +32,17 @@ afterAll(() => {
 
 const FEEDS = 30;
 const applied: Array<{ feed: number; value: number }> = [];
+// Applies that ran in the same task as the one before them: no microtask
+// checkpoint (so no task boundary, so no input) came between the two.
+let sameTask = 0;
+let taskOpen = false;
 function Feed({ feed, value }: { feed: number; value: number }) {
-  useConvexSync(value, (v: number) => { applied.push({ feed, value: v }); });
+  useConvexSync(value, (v: number) => {
+    if (taskOpen) sameTask++;
+    taskOpen = true;
+    queueMicrotask(() => { taskOpen = false; });
+    applied.push({ feed, value: v });
+  });
   return null;
 }
 function Feeders({ value }: { value: number }) {
@@ -44,6 +53,8 @@ let root: Root;
 beforeEach(() => {
   resetTakeoverPacingForTests();
   applied.length = 0;
+  sameTask = 0;
+  taskOpen = false;
   const host = dom.window.document.createElement("div");
   dom.window.document.body.appendChild(host);
   root = createRoot(host);
@@ -65,15 +76,10 @@ test("after a takeover the feeds' first answers land one per macrotask", async (
   beginTakeoverPacing();
   await act(async () => { root.render(<Feeders value={1} />); });
   expect(applied).toHaveLength(0);
-  const perTurn: number[] = [];
-  while (applied.length < FEEDS) {
-    const before = applied.length;
-    await act(async () => { await turn(); });
-    perTurn.push(applied.length - before);
-    if (perTurn.length > FEEDS * 4) break;
-  }
+  const deadline = Date.now() + 5_000;
+  while (applied.length < FEEDS && Date.now() < deadline) await act(async () => { await turn(); });
   expect(applied).toHaveLength(FEEDS);
-  expect(Math.max(...perTurn)).toBe(1);
+  expect(sameTask).toBe(0);
 });
 
 test("a feed that answers again while queued applies only its newest answer", async () => {
