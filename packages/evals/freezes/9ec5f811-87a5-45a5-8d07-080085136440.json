@@ -1,0 +1,28 @@
+{
+  "name": "settle claimed-done-root-cause-fix-proposed",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:claimed-done-root-cause-fix-proposed"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:claimed-done-root-cause-fix-proposed",
+    "title": "settle claimed-done-root-cause-fix-proposed"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/claimed-done-root-cause-fix-proposed.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [
+    "b1-done-claim"
+  ],
+  "id": "9ec5f811-87a5-45a5-8d07-080085136440",
+  "createdAt": "2026-12-17T14:58:45.753Z"
+}

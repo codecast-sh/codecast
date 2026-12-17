@@ -1,0 +1,28 @@
+{
+  "name": "settle claimed-done-delivered-offers-optional-follow-up",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:claimed-done-delivered-offers-optional-follow-up"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:claimed-done-delivered-offers-optional-follow-up",
+    "title": "settle claimed-done-delivered-offers-optional-follow-up"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/claimed-done-delivered-offers-optional-follow-up.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [
+    "b1-done-claim"
+  ],
+  "id": "5a6e1965-8165-4448-a31e-5fc4f9977a4c",
+  "createdAt": "2026-12-17T14:58:43.836Z"
+}
