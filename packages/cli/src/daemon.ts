@@ -582,9 +582,8 @@ function tmuxExecSync(args: string[], opts?: { timeout?: number; killSignal?: st
 }
 
 /**
- * Type a launch command into a fresh pane's shell once it shows it whole, and press Enter (typeLineIntoShell,
- * ct-105899). A terminal's line buffer holds 1024 bytes on macOS, so a long command goes into a private script the
- * shell sources (typedLaunchLine), which removes itself first. A pane whose shell never takes the line is closed.
+ * Type a launch command into a fresh pane's shell once it shows it whole, then Enter (typeLineIntoShell, ct-105899); a
+ * long one goes into a script the shell sources (typedLaunchLine). A pane whose shell never takes the line is closed.
  */
 async function typeIntoPane(target: string, command: string): Promise<void> {
   await typeLineIntoShell(target, typedLaunchLine(command), { tmux: async (args) => (await tmuxExec(args)).stdout }).catch(async (err) => {
@@ -25047,7 +25046,6 @@ function deleteStartedSession(conversationId: string): void {
 /** After an inject into a started pane failed: retry into the same pane later, or fall through (a resume or a fresh start). */
 export async function settleStartedPaneFailure(conversationId: string, entry: StartedSessionInfo, err: unknown): Promise<"retry_same_pane" | "fall_through"> {
   if (err instanceof PendingDeliveryHeldError) return "retry_same_pane";
-  // A pane with no agent left, back at its shell (deadStartedPaneShell), is closed so a fresh session replaces it.
   const shell = await deadStartedPaneShell(err, entry.tmuxSession, async (args) => (await tmuxExec(args, { timeout: 3000 })).stdout);
   if (shell) {
     logDelivery(`Started session ${entry.tmuxSession} for conv=${conversationId.slice(0, 12)} has no agent and is back at its ${shell}: closing it so a fresh session replaces it`);
@@ -25055,12 +25053,10 @@ export async function settleStartedPaneFailure(conversationId: string, entry: St
     await killTmuxSessionAndTree(entry.tmuxSession, "started-pane-dead").catch(() => {});
     return "fall_through";
   }
-  // A deaf-but-painted composer or a paste that never reached the agent is this healthy, still-booting pane's
-  // condition: falling through would start a second instance beside it, so the delivery retries into it instead.
+  // A deaf composer or an undelivered paste is a booting pane's condition: falling through would start a second agent.
   if (isDeliveryVerdict(err)) return "retry_same_pane";
   log(`Started session tmux ${entry.tmuxSession} not reachable, falling through: ${err instanceof Error ? err.message : String(err)}`);
-  // Only clear if session is old (>60s). Fresh sessions may just need more startup time.
-  if (Date.now() - entry.startedAt > 60_000) deleteStartedSession(conversationId);
+  if (Date.now() - entry.startedAt > 60_000) deleteStartedSession(conversationId); // a fresh one may still be starting
   return "fall_through";
 }
 
