@@ -8770,11 +8770,7 @@ async function executeRemoteCommand(
         if (gateWaitMs > 250) {
           log(`[ACCOUNTS] ${profile ? `switch to "${profile}"` : "recovery"} waited ${gateWaitMs}ms for in-flight Claude launches to spawn`);
         }
-        // Asked again behind the gate: a switch that queued while another
-        // was mid-run saw no pace when it arrived, and would otherwise move
-        // the fleet the moment that one started its continues (2026-12-16,
-        // peter then nora 12s apart: 26 continues each, half on the wrong
-        // account).
+        // Again behind the gate: a switch queued behind another saw no pace (2026-12-16).
         const heldBehindGate = pacedHold();
         if (heldBehindGate) {
           releaseAccountSwitch();
