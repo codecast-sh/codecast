@@ -56,3 +56,21 @@ test("duplicate labels after removing the recommended suffix press nothing", asy
 test.each(["", "continue", "Cont"])("the inexact display %j presses nothing", async display => {
   expect(await answer(copy, "1", display)).toEqual({ keys: [], confirmed: [] });
 });
+
+// A transcript line echoing the label carries the same glyph as the dialog's cursor.
+const echoed = copy.replace("● hello\n", "● hello\n\n❯ Continue\n");
+
+test("an echo of the label above the dialog does not move the highlight off the dialog", async () => {
+  expect(await answer(echoed, "1", "Continue")).toEqual({ keys: ["Up", "Enter"], confirmed: ["Continue"] });
+});
+
+test("an echo of the label above a dialog still redrawing presses nothing", async () => {
+  const f = fixture();
+  f.state.menu = echoed;
+  const redrawing = echoed.replace("    Continue\n  ❯ Go Back\n", "\n\n");
+  f.hooks.exec = async (args: string[]) => {
+    if (args[0] === "capture-pane" && args.includes("-30")) f.state.menu = redrawing;
+  };
+  await f.deliver(JSON.stringify({ __cc_poll: true, keys: ["1"], display: "Continue" }), "answer").catch(() => false);
+  expect(f.events).not.toContain("Enter");
+});
