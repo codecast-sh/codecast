@@ -4761,7 +4761,7 @@ export default defineSchema({
     // that commit back from the automatic deploys (deploySendHold.ts deployRan).
     sent_at: v.optional(v.number()),
     // The machine a target's deploy was asked of (its line_deploy command's device), until its run names its own
-    // runner: a send holds only the machine it is on (deploySendHold.ts).
+    // runner: a send holds only its own target, on the machine it is on (deploySendHold.ts).
     device_id: v.optional(v.string()),
     // The personal flow run whose end recorded it (lib/runDeploy.ts): one deploy per run.
     ship_run: v.optional(v.id("workflow_runs")),
