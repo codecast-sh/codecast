@@ -17,7 +17,7 @@ import { verifyApiToken } from "./apiTokens";
 import { canReadRun, ownsRun } from "./workflow_runs";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { enqueueConfigCommand } from "./users";
-import { ownDevice } from "./devices";
+import { ownDevice } from "./lib/startQueue";
 import { canAccessProject, resolveWorkspaceKey } from "./lib/access";
 import { BRIEF_MAX_CHARS, causeHistoryForTask, stationBrief } from "./lineWorkspace";
 import { NO_CAUSE_HISTORY, historyBrief } from "@codecast/shared/contracts/causeHistory";

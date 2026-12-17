@@ -4,7 +4,7 @@ import * as path from "path";
 import * as os from "os";
 import { parseWorkflowSource } from "./parser.js";
 import { lineRunDir, runWorkflow, type RunOptions } from "./runner.js";
-import { automaticResumeRefusal, runPaneLaunchLine, SEND_NOT_RESUMED, type ResumeRow } from "./runResume.js";
+import { automaticResumeRefusal, runPaneCommand, SEND_NOT_RESUMED, type ResumeRow } from "./runResume.js";
 import { deviceId } from "../remote/device.js";
 
 // A line-deploy run whose runner died at Send is not sent again by the daemon's own resume (dp-5774, Dec 15): the
@@ -21,8 +21,8 @@ describe("automaticResumeRefusal", () => {
   });
 
   test("only the daemon's resume launches its runner as automatic", () => {
-    expect(runPaneLaunchLine(["cast"], "run1", true)).toBe("exec cast workflow run-daemon run1 --automatic");
-    expect(runPaneLaunchLine(["cast"], "run1")).toBe("exec cast workflow run-daemon run1");
+    expect(runPaneCommand(["cast"], "run1", { log: "l", path: "p", automatic: true }).slice(-5)).toEqual(["cast", "workflow", "run-daemon", "run1", "--automatic"]);
+    expect(runPaneCommand(["cast"], "run1", { log: "l", path: "p" }).slice(-4)).toEqual(["cast", "workflow", "run-daemon", "run1"]);
   });
 });
 

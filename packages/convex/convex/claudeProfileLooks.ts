@@ -1,7 +1,7 @@
 import type { Id } from "./_generated/dataModel";
 import { MAX_CLAUDE_PROVIDER_PROFILES, isClaudeProviderProfileId } from "@codecast/shared/contracts/modelOptions";
 import { applyClaudeProfileLookChange, type ClaudeProfileLookChange } from "@codecast/shared/contracts/claudeProfileLook";
-import { ownDevice } from "./devices";
+import { ownDevice } from "./lib/startQueue";
 
 // The name, icon and color a person gave a Claude provider profile on one of
 // their machines (Settings > Devices, and the new-session picker that draws

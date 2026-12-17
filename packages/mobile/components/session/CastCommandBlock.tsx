@@ -21,6 +21,9 @@ import {
   extractStateArgs,
   extractVaultArgs,
   normalizeCastCategory,
+  textRecipientLabel,
+  textSendOf,
+  textSendOutcome,
   vaultShortIdIn,
   type ParsedCastCommand,
 } from '@codecast/web/components/castCommand';
@@ -52,6 +55,7 @@ const CATEGORY: Record<string, { icon: FeatherName; tone: Tone }> = {
   decide: { icon: 'help-circle', tone: 'yellow' },
   flow: { icon: 'shuffle', tone: 'blue' },
   chat: { icon: 'message-circle', tone: 'blue' },
+  text: { icon: 'message-circle', tone: 'green' },
   publish: { icon: 'upload-cloud', tone: 'magenta' },
   diff: { icon: 'git-commit', tone: 'magenta' },
   summary: { icon: 'align-left', tone: 'magenta' },
@@ -172,6 +176,36 @@ export function CastCommandBlock({ callId, conversationId, cast, output, isError
             <MarkdownContent text={sent.body} baseStyle={styles.bodyText} isUser={false} />
           </CollapsibleBody>
         )}
+        {raw}
+      </RNView>
+    );
+  }
+
+  // `cast text <me|@handle> "…"`: a text from codecast's number, drawn as the
+  // text it was, with who got it and whether it went.
+  const text = cat === 'text' ? textSendOf(cast) : null;
+  if (text) {
+    const accent = Theme.green;
+    const { state, reason } = textSendOutcome(stripAnsiCodes(output), !!isError);
+    return (
+      <RNView style={[styles.rail, { borderLeftColor: accent + '99', backgroundColor: accent + '0d' }]}>
+        <TouchableOpacity activeOpacity={0.6} onPress={() => setOpen((o) => !o)} style={styles.railHead}>
+          <Feather name="message-circle" size={13} color={accent + 'b3'} />
+          <RNText style={[styles.kicker, { color: accent + 'b3' }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>Text to</RNText>
+          <RNText style={styles.summaryText} numberOfLines={1}>{textRecipientLabel(text.to)}</RNText>
+          <RNView style={{ flex: 1 }} />
+          <RNText style={[styles.small, { color: state === 'refused' ? Theme.red : state === 'sent' ? Theme.green : Theme.textDim }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>
+            {state === 'refused' ? 'not sent' : state === 'sent' ? 'sent · reply comes here' : 'sending'}
+          </RNText>
+        </TouchableOpacity>
+        {text.kind === 'dynamic' ? (
+          <RNText style={styles.recipe}>{text.body}</RNText>
+        ) : (
+          <RNView style={[styles.textBubble, { backgroundColor: state === 'refused' ? Theme.bgAlt : accent + '26' }]}>
+            <RNText style={[styles.bodyText, state === 'refused' && { color: Theme.textDim }]}>{text.body}</RNText>
+          </RNView>
+        )}
+        {reason ? <RNText style={[styles.small, styles.textReason, { color: Theme.red }]}>{reason}</RNText> : null}
         {raw}
       </RNView>
     );
@@ -440,6 +474,20 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     fontWeight: '700',
     letterSpacing: 0.8,
     textTransform: 'uppercase',
+  },
+  textBubble: {
+    alignSelf: 'flex-start',
+    maxWidth: '92%',
+    borderRadius: 16,
+    borderBottomLeftRadius: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    marginHorizontal: 12,
+    marginBottom: 8,
+  },
+  textReason: {
+    marginHorizontal: 12,
+    marginBottom: 8,
   },
   recipe: {
     fontSize: 11,

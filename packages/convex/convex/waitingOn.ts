@@ -3,9 +3,10 @@
 // a person's card unanswered for a day (lib/personWait.ts).
 
 import { v } from "convex/values";
+import type { Id } from "./_generated/dataModel";
 import { internalMutation } from "./functions";
-import { insertTask } from "./agentTasks";
-import { escalatePersonWaitCore } from "./lib/personWait";
+import { insertTask } from "./lib/triggerInsert";
+import { askPerson, escalatePersonWaitCore, withdrawPersonCards } from "./lib/personWait";
 import { hasUnreadWork, workerSettleWhy } from "./lib/sessionSettle";
 import { isSpawnedWorker } from "./lib/workerSettleTrigger";
 import { PR_WAKE_EVENTS, prWakeFailed, prWakePrompt, prWakeTitle, prWakeTriggers, wakeWaiters } from "./lib/waitingOn";
@@ -83,4 +84,33 @@ export const tellSessionWaiters = internalMutation({
 export const escalatePersonWait = internalMutation({
   args: { conversation_id: v.id("conversations"), decision_id: v.id("session_decisions"), raised_at: v.number() },
   handler: (ctx, args) => escalatePersonWaitCore(ctx, args),
+});
+
+/** lib/waitingOn's ask to a person, behind an internal ref so the pin path
+ *  loads the decisions system only when it asks someone. askPerson's refusal
+ *  comes back as `error`, for the caller to throw as written. */
+export const askPersonFor = internalMutation({
+  args: {
+    conversation_id: v.id("conversations"),
+    person: v.string(),
+    ask: v.object({ question: v.string(), options: v.array(v.object({ label: v.string(), description: v.optional(v.string()) })) }),
+  },
+  handler: async (ctx, args): Promise<{ id: Id<"session_decisions"> } | { error: string }> => {
+    const conv = await ctx.db.get(args.conversation_id);
+    if (!conv) return { error: "Session not found" };
+    try {
+      return { id: await askPerson(ctx, conv, args.person, args.ask) };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+});
+
+/** lib/waitingOn's withdrawal of an ended person wait's cards (withdrawPersonCards). */
+export const withdrawPersonCardsFor = internalMutation({
+  args: { decision_id: v.optional(v.id("session_decisions")), escalation_id: v.optional(v.id("session_decisions")), now: v.number() },
+  handler: async (ctx, args): Promise<null> => {
+    await withdrawPersonCards(ctx, { decision_id: args.decision_id, escalation_id: args.escalation_id }, args.now);
+    return null;
+  },
 });

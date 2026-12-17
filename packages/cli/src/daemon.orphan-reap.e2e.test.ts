@@ -9,7 +9,7 @@ const run = promisify(execFile);
 for (const enabled of [false, true]) test.skipIf(process.platform === "win32")(`production orphan reaper revalidates live authority workers=${enabled}`, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "orphan-reap-"));
   const keeper = `orphan-keeper-${crypto.randomUUID()}`;
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: root, TMUX_TMPDIR: root, NODE_ENV: "test" };
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: root, CODECAST_DIR: path.join(root, ".codecast"), TMUX_TMPDIR: root, NODE_ENV: "test" };
   delete env.TMUX;
   const socket = path.join(root, `tmux-${process.getuid?.()}`, "default");
   try {

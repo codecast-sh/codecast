@@ -8,7 +8,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { formatSessionMessage } from "@codecast/shared/contracts";
 import { setup } from "./dispatch.close.testkit";
 import { enqueuePendingMessage } from "./pendingMessages";
-import { performSetThreadState } from "./conversations";
+import { performSetThreadState } from "./lib/threadStateWrite";
 import { restoreToInbox } from "./inboxFilters";
 import { makeAdoptionReleaseDb } from "./lib/adoptionRelease";
 
@@ -253,8 +253,9 @@ describe("the paths around a closed session", () => {
     const s = await setup();
     const kid = await s.t.run(async (ctx) => {
       const t = Date.now();
-      const c = await ctx.db.insert("conversations", { user_id: s.ids.user, agent_type: "claude_code", started_at: t, updated_at: t - 3_600_000, status: "active", session_id: "ca19ce3d-0000-4000-8000-000000000001", message_count: 4, is_subagent: true, parent_conversation_id: s.ids.conv, last_message_role: "assistant" } as any);
-      await ctx.db.insert("managed_sessions", { session_id: "ca19ce3d-0000-4000-8000-000000000001", conversation_id: c, user_id: s.ids.user, pid: 2, started_at: t, last_heartbeat: t, agent_status: "idle", agent_status_updated_at: t - 3_600_000 } as any);
+      // Mid-turn when its lead closes: the close adopts it.
+      const c = await ctx.db.insert("conversations", { user_id: s.ids.user, agent_type: "claude_code", started_at: t, updated_at: t, status: "active", session_id: "ca19ce3d-0000-4000-8000-000000000001", message_count: 4, is_subagent: true, parent_conversation_id: s.ids.conv, last_message_role: "assistant" } as any);
+      await ctx.db.insert("managed_sessions", { session_id: "ca19ce3d-0000-4000-8000-000000000001", conversation_id: c, user_id: s.ids.user, pid: 2, started_at: t, last_heartbeat: t, agent_status: "working", agent_status_updated_at: t } as any);
       return c;
     });
     await s.send("closeSession", [String(s.ids.conv)]);

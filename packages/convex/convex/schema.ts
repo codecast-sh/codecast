@@ -33,6 +33,7 @@ import { metricValidator } from "./lib/metricSeries";
 import { callSpeakerValidator } from "./lib/callSpeakers";
 import { capabilityTables, teamKitTables } from "./capabilitiesSchema";
 import { externalAuthorValidator } from "./lib/externalAuthor";
+import { prCheckValidator, prCommitValidator, prFileValidator } from "./lib/prPartValidators";
 import { chatAttachmentValidator } from "./lib/chatAttachment";
 import { storyScreenValidator } from "./lib/storyScreens";
 import { publishedLineProfileValidator } from "./lib/lineProfileValidator";
@@ -763,6 +764,7 @@ export default defineSchema({
     labels: v.optional(v.array(v.string())),
     about: v.optional(v.string()),
     profile_updated: v.optional(v.object({ by: v.id("users"), at: v.number() })),
+    working_days: v.optional(v.array(v.number())),
   })
     .index("by_user_id", ["user_id"])
     .index("by_team_id", ["team_id"])
@@ -1251,6 +1253,10 @@ export default defineSchema({
     // inbox instead of riding a parent they never see (inboxProjection
     // isAdoptedChild). Only nested rows carry it. Read by the adopted window.
     inbox_adopted_at: v.optional(v.number()),
+    // Its lead's stash took it down: the lead's inbox_stashed_at, which this
+    // child rides while the lead holds that same stash (shared stashRideLeadOf).
+    // Written by the stash cascade in place of a stash of the child's own.
+    inbox_stash_ride: v.optional(v.number()),
     // The settle classifier's verdict for the settle it last inspected: "done"
     // (delivered, no ask present) or "needs_input" — never "dormant", which
     // needs a wake the system can verify. Written by idleSummary alongside idle_summary, from the
@@ -1543,12 +1549,15 @@ export default defineSchema({
     // "blocker" (an open task in its active task's blocked_by), "run" (a live
     // routine run it spawned on its own work and machine), "worker" (a
     // `cast spawn --subagent` worker it launched holds its fleet slot, queued
-    // or running), or "wait" (only waits stand, on its active task or
+    // or running, or is pinned dormant on a wake of its own), "priority" (a
+    // priority's own session that its priority holds asleep: set aside,
+    // quiet, snoozed, or evaluating with a check ahead), "spawn" (an armed
+    // `--spawn` trigger it created), or "wait" (only waits stand, on its active task or
     // set on another; lib/parkedWake.ts). Kept
     // true by makeParkedWakeDb beneath every wrapped mutation, so the inbox
     // projection counts it as a verified wake off the row alone. Absent =
     // "none". Semantic, so it rides the sync log.
-    parked_wake_kind: v.optional(v.union(v.literal("none"), v.literal("run"), v.literal("blocker"), v.literal("worker"), v.literal("wait"))),
+    parked_wake_kind: v.optional(v.union(v.literal("none"), v.literal("run"), v.literal("blocker"), v.literal("worker"), v.literal("priority"), v.literal("spawn"), v.literal("wait"))),
     // The tasks this session parked on by setting a wait while holding
     // another (taskWaits.addWaitCore / joinWait, `parked: true`), newest last,
     // at most PARKED_ON_CAP. A wait there that still owes this session a wake
@@ -2823,7 +2832,6 @@ export default defineSchema({
     // which is mostly tool results.
     nav_prompt: v.optional(v.literal(true)),
   })
-    .index("by_conversation_id", ["conversation_id"])
     .index("by_conversation_timestamp", ["conversation_id", "timestamp"])
     .index("by_conversation_uuid", ["conversation_id", "message_uuid"])
     .index("by_conversation_client_id", ["conversation_id", "client_id"])
@@ -3298,6 +3306,11 @@ export default defineSchema({
     // live process, so the daemon would resume it. Set once: a row is revived
     // that way at most one time (see planDeadSessionRevive).
     dead_session_revived_at: v.optional(v.number()),
+    // When a daemon was last let at this row (claimPendingMessageForDaemon);
+    // cleared when the row goes back to the queue.
+    claimed_at: v.optional(v.number()),
+    // Where a row carried to a role's new seat was first sent (carrySeat).
+    moved_from_conversation_id: v.optional(v.id("conversations")),
     // Present only after a conversation crosses the fenced-execution gate.
     // Legacy columns remain as a UI/backward-compatible projection, but legacy
     // daemon endpoints reject these rows. Convex assigns all four values in the
@@ -3342,6 +3355,7 @@ export default defineSchema({
     // message lands in the right daemon's queue. Replaces by_user_status for delivery routing.
     .index("by_owner_status", ["owner_user_id", "status"])
     .index("by_owner_status_device", ["owner_user_id", "status", "target_device_id"])
+    .index("by_owner_status_device_conversation", ["owner_user_id", "status", "target_device_id", "conversation_id"])
     // Lets the global retryStuckMessages cron read ONLY the handful of non-terminal
     // rows instead of `.filter()`-scanning the entire table (which read-conflicts
     // with every addMessages pending-write → OCC stampede → 60s sync timeouts).
@@ -3349,7 +3363,8 @@ export default defineSchema({
     .index("by_conversation_sequence", ["conversation_id", "conversation_sequence"])
     .index("by_conversation_client_id", ["conversation_id", "client_id"])
     // `cast send --status`: one sender's sends into one target, newest first.
-    .index("by_from_conversation", ["from_conversation_id", "conversation_id"]),
+    .index("by_from_conversation", ["from_conversation_id", "conversation_id"])
+    .index("by_from_moved", ["from_conversation_id", "moved_from_conversation_id"]),
 
   // One authoritative ordering/fencing row per conversation. Convex OCC on
   // this row serializes enqueue, delivery-slot acquisition, terminal-prefix
@@ -4149,14 +4164,9 @@ export default defineSchema({
     base_ref: v.optional(v.string()),
     linked_session_ids: v.array(v.id("conversations")),
     pr_comment_posted: v.optional(v.boolean()),
-    files: v.optional(v.array(v.object({
-      filename: v.string(),
-      status: v.string(),
-      additions: v.number(),
-      deletions: v.number(),
-      changes: v.number(),
-      patch: v.optional(v.string()),
-    }))),
+    // files, commits, checks, behind_by and base_sha live in pull_request_parts
+    // (lib/prParts.ts). They stay declared here only for rows not yet moved.
+    files: v.optional(v.array(prFileValidator)),
     additions: v.optional(v.number()),
     deletions: v.optional(v.number()),
     changed_files: v.optional(v.number()),
@@ -4196,31 +4206,13 @@ export default defineSchema({
     labels: v.optional(v.array(v.object({ name: v.string(), color: v.optional(v.string()) }))),
     assignees: v.optional(v.array(v.string())),
     // The commits on the head branch, oldest first, read when the files are.
-    commits: v.optional(v.array(v.object({
-      sha: v.string(),
-      message: v.string(),
-      author_login: v.optional(v.string()),
-      author_name: v.optional(v.string()),
-      author_avatar_url: v.optional(v.string()),
-      committed_at: v.optional(v.number()),
-      url: v.optional(v.string()),
-    }))),
+    commits: v.optional(v.array(prCommitValidator)),
     unresolved_review_count: v.optional(v.number()),
     // One entry per check run or commit status context on head_sha, keyed by
     // name plus the suite's triggering event when known (a job that runs on
     // both push and pull_request is two entries, as on GitHub). checks_state
     // folds them: "none" | "pending" | "success" | "failure".
-    checks: v.optional(v.array(v.object({
-      name: v.string(),
-      status: v.string(),
-      conclusion: v.optional(v.string()),
-      url: v.optional(v.string()),
-      updated_at: v.number(),
-      external_id: v.optional(v.string()),
-      suite_id: v.optional(v.string()),
-      event: v.optional(v.string()),
-      app: v.optional(v.string()),
-    }))),
+    checks: v.optional(v.array(prCheckValidator)),
     checks_state: v.optional(v.string()),
     // Reasons that piled up since the last wake was DELIVERED. Several events
     // often land while the shepherd is mid-run, and the newest is rarely the
@@ -4269,6 +4261,19 @@ export default defineSchema({
     .index("by_team_repository", ["team_id", "repository"])
     // A pull request named by its number alone (prCli.resolvePullRequest).
     .index("by_team_number", ["team_id", "number"]),
+
+  // A pull request's fast-moving and heavy fields, one row per part
+  // (lib/prParts.ts): "merge" behind_by and base_sha, "checks", "files",
+  // "commits". A write rewrites only the part it changes, never the PR row.
+  pull_request_parts: defineTable({
+    pr_id: v.id("pull_requests"),
+    part: v.union(v.literal("merge"), v.literal("checks"), v.literal("files"), v.literal("commits")),
+    behind_by: v.optional(v.number()),
+    base_sha: v.optional(v.string()),
+    checks: v.optional(v.array(prCheckValidator)),
+    files: v.optional(v.array(prFileValidator)),
+    commits: v.optional(v.array(prCommitValidator)),
+  }).index("by_pr_part", ["pr_id", "part"]),
 
   // A person's approval of a change to judged paths (ct-100350, changeApprovals.ts): a Ship press in codecast that
   // listed the judged files beside the button, or a person's Ship on a run's card. Bound to the judged diff's key (its
@@ -4755,8 +4760,12 @@ export default defineSchema({
     // that commit back from the automatic deploys (deploySendHold.ts deployRan).
     sent_at: v.optional(v.number()),
     // The machine a target's deploy was asked of (its line_deploy command's device), until its run names its own
-    // runner: a send holds only the machine it is on (deploySendHold.ts).
+    // runner: a send holds only its own target, on the machine it is on (deploySendHold.ts).
     device_id: v.optional(v.string()),
+    // The line_deploy command that asked device_id for it, and each move of a send its machine could not take to the
+    // target's next machine (deploySenders.ts).
+    send_command: v.optional(v.id("daemon_commands")),
+    moves: v.optional(v.array(v.object({ from: v.string(), to: v.string(), at: v.number(), why: v.string() }))),
     // The personal flow run whose end recorded it (lib/runDeploy.ts): one deploy per run.
     ship_run: v.optional(v.id("workflow_runs")),
     // A deploy codecast sends through its GitHub app (deploys.md DP17): queued until nothing runs or waits for the
@@ -5969,6 +5978,7 @@ export default defineSchema({
     escalated: v.optional(v.object({ by: v.optional(v.id("users")), at: v.number(), note: v.string(), to: v.array(v.id("users")), waiting: v.optional(v.number()) })),
     // Asked of named people (`cast decide --to`): Share out leaves it with them (decisionRouting.ts).
     addressed: v.optional(v.boolean()),
+    covering_for: v.optional(v.id("users")),
     // The people it is visible to; materialized one row each in decision_inbox.
     asked_user_ids: v.optional(v.array(v.id("users"))),
     // The ladder: roles from the asker up to the first person, in order. A
@@ -6065,6 +6075,21 @@ export default defineSchema({
     .index("by_user_observer_state", ["user_id", "observer.state"])
     // One session's open suggestions, without its closed history.
     .index("by_conversation_observer_state", ["conversation_id", "observer.state"]),
+
+  // Re-explain (decisionReexplain.ts): one reader's own rewrite of a decision
+  // card's explanation. The card itself never changes, and each viewer's feed
+  // joins in only their own entry (sessionDecisions decisionRowsForViewer).
+  decision_reexplains: defineTable({
+    decision_id: v.id("session_decisions"),
+    user_id: v.id("users"),
+    client_id: v.string(),
+    style: v.string(),
+    status: v.union(v.literal("pending"), v.literal("done"), v.literal("failed"), v.literal("cleared")),
+    at: v.number(),
+    text: v.optional(v.string()),
+    error: v.optional(v.string()),
+    source: v.optional(v.string()),
+  }).index("by_decision_user", ["decision_id", "user_id"]),
 
   // One row per person a decision is visible to (D2): the queue reads
   // (user, pending) here and joins the decision. `done` once the decision is
@@ -8103,6 +8128,12 @@ export default defineSchema({
     // block of its declaration (docs/architecture/installed-apps.md). Absent:
     // the page declares none and installs with the defaults.
     app: v.optional(pageAppValidator),
+    // A stored copy of the page's workspace (lib/pageWorkspace.ts), stamped on
+    // every write that changes its links and when a linked session, task or
+    // plan changes workspace. The gallery reads teammates' pages by it so
+    // pages a viewer cannot see are never read; the live rule still decides.
+    // Absent on rows from before the backfill (teamScopeSweep).
+    workspace: v.optional(v.string()),
     created_at: v.number(),
     updated_at: v.number(),
   })
@@ -8110,6 +8141,7 @@ export default defineSchema({
     .index("by_user", ["user_id"])
     // The gallery reads each owner's newest pages first (artifacts.listForWeb).
     .index("by_user_updated", ["user_id", "updated_at"])
+    .index("by_workspace_user_updated", ["workspace", "user_id", "updated_at"])
     .index("by_user_path", ["user_id", "source_path"])
     .index("by_task", ["task_id"])
     .index("by_plan", ["plan_id"])
@@ -8198,6 +8230,8 @@ export default defineSchema({
     created_at: v.number(),
   })
     .index("by_artifact", ["artifact_id", "created_at"])
+    // The gallery counts a page's open comments without reading the resolved ones.
+    .index("by_artifact_status", ["artifact_id", "status"])
     .index("by_artifact_client_id", ["artifact_id", "client_id"]),
 
   // Live data on a published page (cast-data.json): one row per declared
@@ -8858,6 +8892,7 @@ export default defineSchema({
     // transcripts.start hands the scribe seat to the first client that asks
     // and clears this. getLive reports no scribe while it is set.
     scribe_open: v.optional(v.boolean()),
+    scribe_beat_at: v.optional(v.number()), // the scribe's last beat: lib/scribeLease
     // "cl-N" from counters.nextShortId: the handle a call is quoted by in
     // prose (`cl-42`, `cl-42:15-25` for turns 15 to 25), like ct-/pl-.
     // Optional only for rows older than the backfill.

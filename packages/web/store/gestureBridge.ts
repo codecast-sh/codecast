@@ -41,6 +41,8 @@ export const BRIDGED_FIELDS = [
   "is_pinned",
   // A nested row the person or its lead's close adopted (shared isAdoptedChild).
   "inbox_adopted_at",
+  // A child riding its lead's stash (shared stashRideLeadOf).
+  "inbox_stash_ride",
 ] as const;
 export type BridgedField = (typeof BRIDGED_FIELDS)[number];
 

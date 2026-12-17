@@ -14,7 +14,9 @@ export function registerPersonalRoutes(http: HttpRouter): void {
   http.route({ path: WHISK_EVENTS_PATH, method: "POST", handler: whiskEventsHttp });
   // Codecast's own iMessage number (Linq), signed with LINQ_WEBHOOK_SECRET (channels/linqInbound.ts).
   http.route({ path: LINQ_WEBHOOK_PATH, method: "POST", handler: linqWebhook });
-  // `cast text me "<msg>"`: an agent texts its own person's paired phone, and no one else's.
+  // `cast text <me|@handle> "<msg>"`: an agent texts its person or a teammate who paired a phone.
+  registerCliRoute(http, "/cli/text/send", (ctx, body) => ctx.runMutation(api.channels.textRail.textFromCli, body));
+  // CLIs released before `cast text @handle` post here; an alias to the caller's own phone.
   registerCliRoute(http, "/cli/text/me", (ctx, body) => ctx.runMutation(api.channels.textRail.textMeFromCli, body));
   // `cast alert "<title>" "<body>"`: an agent alerts the person who owns its session, and no one else.
   registerCliRoute(http, "/cli/alert", (ctx, body) => ctx.runMutation(api.notificationRouter.alertFromCli, body));

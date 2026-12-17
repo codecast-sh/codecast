@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
-import { enqueueStartSession, planConversationOwnershipClaim } from "./devices";
+import { planConversationOwnershipClaim } from "./devices";
+import { enqueueStartSession } from "./lib/startQueue";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
 import { makeFakeDb } from "./testDb";
 

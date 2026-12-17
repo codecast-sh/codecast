@@ -1443,11 +1443,14 @@ describe("gatePayload asker", () => {
     expect(gatePayload(node, g, { "card_write.session_id": "sess-card" })).toMatchObject({ asker_session_id: "sess-card" });
     expect(gatePayload(node, g, {})).not.toHaveProperty("asker_session_id");
   });
-  test("names the session the change came from, so a run nobody's session started asks from it", () => {
+  // The server finds the run's change session itself (workflow_runs.pauseAtGate); its validator refuses any field it
+  // does not declare, so a payload naming the subject stopped every run nobody's session started at its gate (ct-113347).
+  test("sends no field the server's gate validator does not declare, with a change session in the context", () => {
     const g = parseWorkflowSource(src);
     const node = g.nodes.get("decide")!;
-    expect(gatePayload(node, g, { change_conversation: "jx7maker" })).toMatchObject({ subject_conversation_id: "jx7maker" });
-    expect(gatePayload(node, g, {})).not.toHaveProperty("subject_conversation_id");
+    const declared = new Set(["prompt", "category", "stack", "card", "proposal", "judge_fix", "asker", "asker_session_id", "reask_since"]);
+    const payload = gatePayload(node, g, { change_conversation: "jx7maker", "card_write.session_id": "sess-card" });
+    expect(Object.keys(payload).filter((k) => !declared.has(k))).toEqual([]);
   });
   // A card about one repository's change, asked from a session in another, never said which repository it merges into.
   test("a run that merges a change names the repository first; a question that names it, or a run with no change, stands", () => {

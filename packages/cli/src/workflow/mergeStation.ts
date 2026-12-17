@@ -49,7 +49,7 @@ import os from "node:os";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { EventEmitter } from "node:events";
-import { defaultExec, landedSha, mergePullRequest, undoneChanges, type Exec, type Wait } from "../lineMerge.js";
+import { defaultExec, fetchOrigin, landedSha, mergePullRequest, undoneChanges, type Exec, type Wait } from "../lineMerge.js";
 import { deploysFor, runShell, shipKeyRefusal, shipSpec, type Log } from "../land/shipCheckout.js";
 import type { ShipDeployStep } from "../workspace/types.js";
 import { keepEnds } from "./keepEnds";
@@ -244,8 +244,10 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
     const at = work.path;
     const runStep = args.runStep ?? runShell;
     const latest = () => {
-      const r = git(at, "fetch", "origin", into);
-      return r.status === 0 ? git(at, "rev-parse", `origin/${into}`).stdout.trim() : null;
+      const r = fetchOrigin(exec, at, [into], args.wait);
+      if (r.status === 0) return git(at, "rev-parse", `origin/${into}`).stdout.trim();
+      log(`git fetch origin ${into} failed: ${tail(r.stderr)}`);
+      return null;
     };
     let setUpFrom = "";
     /** Send `steps` from the default branch as it is now (a superset of anything landed), setting the tree up again
@@ -551,7 +553,7 @@ async function clearPullRequest(args: MergeStationArgs, exec: Exec, pr: number):
   if (proof.review.verdict !== "ship") return refuse(`the reviewer recorded ${proof.review.verdict} on the run, so nothing clears the merge`);
   const reviewed = proof.review.head_sha;
   if (!merged) {
-    const fetch = git(args.cwd, "fetch", "origin", into, branch);
+    const fetch = fetchOrigin(exec, args.cwd, [into, branch], args.wait);
     if (fetch.status !== 0) return refuse(`git fetch origin ${into} ${branch} failed: ${tail(fetch.stderr)}`);
     const pushed = git(args.cwd, "rev-parse", `origin/${branch}`).stdout.trim();
     if (pushed !== head) return { code: 3, line: `origin/${branch} is at ${short(pushed) || "nothing"}, but CI tested ${short(head)}; test the new head` };
@@ -587,7 +589,7 @@ async function clearPullRequest(args: MergeStationArgs, exec: Exec, pr: number):
 function clearDirect(args: MergeStationArgs, exec: Exec): Cleared | MergeStationResult {
   const head = args.head?.trim() ?? "";
   if (!/^[0-9a-f]{40}$/.test(head)) return { code: 2, line: `no commit to land: ${head ? `${head} is not a full sha` : "pass the checked commit"}` };
-  const fetch = exec("git", ["fetch", "origin", args.into], args.cwd);
+  const fetch = fetchOrigin(exec, args.cwd, [args.into], args.wait);
   if (fetch.status !== 0) return { code: 2, line: `git fetch origin ${args.into} failed: ${tail(fetch.stderr)}` };
   if (exec("git", ["cat-file", "-e", `${head}^{commit}`], args.cwd).status !== 0) return { code: 2, line: `${short(head)} is not in ${args.cwd}` };
   const merged = exec("git", ["merge-base", "--is-ancestor", head, `origin/${args.into}`], args.cwd).status === 0;
@@ -735,11 +737,13 @@ export async function landCommand(opts: { head?: string; dir?: string; run?: str
   return say(landExit(r));
 }
 
-/** A ship command's exits the change flow reads (line/ship.sh): 0 landed, 3 rebase and check again, anything else
- *  not landed. A conflict with the main that moved under Land, and a wait in line for the lease (whose kept place stays
- *  in $run_dir), both go back round: the rebase meets the conflict and routes it to the session, and the next Land asks
- *  again in the same place. */
-export const landExit = (r: MergeStationResult): MergeStationResult => (r.code === 1 || r.code === 4 ? { code: 3, line: r.line } : r);
+/** A ship command's exits the change flow reads (line/ship.sh): 0 landed, 3 rebase and check again, 4 still in line,
+ *  anything else not landed. A conflict with the main that moved under Land goes back round: the rebase meets it and
+ *  routes it to the session. A wait in line for the lease goes straight back to Land, which asks again with the place
+ *  it kept in $run_dir: the server holds a place for a minute, and a rebase and check in between outlast that, so the
+ *  run used to rejoin at the back of the line (and spend a rebase visit) after every wait. Land rebases onto the
+ *  newest default branch itself once it holds the lease. */
+export const landExit = (r: MergeStationResult): MergeStationResult => (r.code === 1 ? { code: 3, line: r.line } : r);
 
 /** `cast flow merge`: the station run from a flow's script, its run named by the run's environment. */
 export async function mergeCommand(opts: { pr: string; branch: string; dir: string; run?: string; cwd: string; post: MergeStationArgs["post"] }): Promise<number> {

@@ -34,6 +34,8 @@ export function sessionActivityWords<T extends DormantTriggerRow>(a: SessionActi
     case "waiting":
       if (a.on) return `waiting on ${waitTarget(a.on)}`;
       if (a.wake?.kind === "blocker") return "waiting on a blocker landing";
+      if (a.wake?.kind === "priority") return "its priority is asleep";
+      if (a.wake?.kind === "spawn") return "waiting on a trigger it armed";
       return a.wake?.kind === "worker" ? "waiting on a worker it started" : "waiting on a task";
     case "scheduled": {
       const w = a.wake;
@@ -54,9 +56,7 @@ export function sessionActivityWords<T extends DormantTriggerRow>(a: SessionActi
     case "parked":
       return "parked by you";
     case "unconfirmed":
-      return a.wake.kind === "run_unreported"
-        ? "its run's machine is not reporting"
-        : `no word on its ${a.wake.wake} for ${shortSpan(now - a.wake.since)}`;
+      return `no word on its ${a.wake.wake} for ${shortSpan(now - a.wake.since)}`;
     case "queued":
       return queuedWords(a.wake.place);
   }

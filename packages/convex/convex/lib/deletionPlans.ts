@@ -238,7 +238,7 @@ function plans() {
     }),
     byTeam("decision_stacks", "by_team"),
     byTeam("commits", "by_team_timestamp"),
-    byTeam("pull_requests", "by_team_id"),
+    byTeam("pull_requests", "by_team_id", { children: [under("pull_request_parts", "by_pr_part", "pr_id")] }),
     byTeam("pr_guides", "by_team_created"),
     byTeam("team_activity_events", "by_team_id"),
     byTeam("chat_channels", "by_team_name", { children: channelRows }),

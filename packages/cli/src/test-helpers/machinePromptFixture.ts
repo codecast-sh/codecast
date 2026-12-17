@@ -7,14 +7,15 @@ import { isMachineDeliveredMessage } from "../../../shared/contracts/machineMess
 import { AGENT_CLIENTS, localAgentClient } from "../../../shared/contracts/agentClients";
 import { authorizesTeardown } from "../../../shared/contracts/liveness";
 import { isClaudeAutoContinueLine, isRecoveryContinueClientId, isUsageLimitDialog } from "../../../shared/contracts/apiErrorBanner";
-import { PendingDeliveryHeldError, createDeliveryAdmission } from "../pendingDeliveryAdmission";
+import { PendingDeliveryHeldError, RetiredConversationHoldError, createDeliveryAdmission } from "../pendingDeliveryAdmission";
+import { deadStartedPaneShell } from "../paneLaunch";
 import { LaunchPromptCarriedError, transcriptHasUserPrompt } from "../launchPrompt";
 import { clearPromptHolds, holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive } from "../pendingPromptHold";
 import { SdkQuestionOpenError } from "../claudeSdk/backend";
 import { deliveryRecordUuid } from "../deliveryEchoLedger";
 import { clientAcceptsBracketedPaste, deliverTextIntoPane, deliveryTimeoutMsFor, pasteAndSubmitText, prepareInjectedContent, stripComposerChrome, typedNewlineKey, PASTE_START, PASTE_END } from "../tmuxPaste";
 import { blockAt, functionBlock } from "./sourceRegion";
-import { TmuxDeliveryExhaustedError, TmuxDeliveryJournal, TmuxDeliveryUncertainError } from "../tmuxDeliveryJournal";
+import { TmuxDeliveryExhaustedError, TmuxDeliveryJournal, TmuxDeliveryUncertainError, TmuxPaneHeldError } from "../tmuxDeliveryJournal";
 import { DeliveryEchoLedger } from "../deliveryEchoLedger";
 import { canonicalSlashCommand, stampDeliveryId, withoutDeliveryId } from "@codecast/shared/contracts";
 import { parseTranscriptFor } from "../parser";
@@ -68,7 +69,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
   const captureSizes: number[] = [];
   const reaped: number[] = [];
   const killed: string[] = [];
-  const hooks = { resume: fail("resume") as (...args: unknown[]) => unknown, capture: () => {}, input: (_event: string) => {}, loaded: () => {}, exec: async (_args: string[]) => {}, prepare: async (): Promise<unknown> => null, markWrite: undefined as undefined | ((id: string) => Promise<unknown>), promote: async (_conversationId: string): Promise<void> => {} };
+  const hooks = { resume: fail("resume") as (...args: unknown[]) => unknown, capture: () => {}, input: (_event: string) => {}, loaded: () => {}, exec: async (_args: string[]) => {}, prepare: async (): Promise<unknown> => null, markWrite: undefined as undefined | ((id: string) => Promise<unknown>), live: undefined as undefined | (() => unknown), repair: fail("repair") as (...args: unknown[]) => unknown, retired: false, promote: async (_conversationId: string): Promise<void> => {}, refuse: (_use: string | undefined): boolean => false };
   const timers: Array<{ fn: () => unknown; ms: number; cancelled: boolean }> = [];
   const clock = { now: 1_000_000, steps: 0 };
   const step = (ms = 0) => {
@@ -159,6 +160,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
   let journal: TmuxDeliveryJournal | undefined;
   let echoes: DeliveryEchoLedger | undefined;
   const messages = new Map<string, any>();
+  const claims: string[] = [];
   const statuses: Array<{ messageId: string; status: string }> = [];
   const holds: Array<{ id: string; holdReason?: string; holdScreen?: string }> = [];
   const injectedMessageTs = new Map<string, { ts: number; conversationId: string; confirmed: boolean; pasted: boolean }>();
@@ -166,7 +168,10 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
   const launchPromptCarries = new Map<string, { conversationId: string; tmuxSession: string; projectPath: string; sessionId: string; transcript: string; startedAt: number }>();
   const syncService = {
     getConversationOwnerInfo: async () => null,
-    claimPendingMessageForDelivery: async (id: string) => messages.get(id) ?? { _id: id, conversation_id: "conv" },
+    claimPendingMessageForDelivery: async (id: string, _conversationId?: string, use?: string) => {
+      claims.push(`${use ?? "claim"}:${id}`);
+      return hooks.refuse(use) ? null : messages.get(id) ?? { _id: id, conversation_id: "conv" };
+    },
     updateMessageStatus: async (args: any) => { statuses.push(args); },
     updateSessionAgentStatus: async () => {},
     retryMessage: async (id: string, opts?: { holdReason?: string; holdScreen?: string }) => {
@@ -180,7 +185,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
   const deps = {
     ...interactivePrompt,
     fs, os, path, randomUUID, CONFIG_DIR: directory, EXEC_TIMEOUT_MS: 1000,
-    isMachineDeliveredMessage, AGENT_CLIENTS, localAgentClient, authorizesTeardown, PendingDeliveryHeldError, createDeliveryAdmission,
+    isMachineDeliveredMessage, AGENT_CLIENTS, localAgentClient, authorizesTeardown, PendingDeliveryHeldError, createDeliveryAdmission, deadStartedPaneShell,
     LaunchPromptCarriedError, transcriptHasUserPrompt, launchPromptCarries,
     holdConversationForPrompt, promptHoldRemainingMs, releasePromptHold, typedPollAnswer, typedMenuReply, isForcedPastDialog, setForcedPastDialog,
     closeOwnCommandPanel, mayOpenPanel, paneDialogQuestion, rememberCommandPanel,
@@ -245,7 +250,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     resumeShortId: (id: string) => id, resumeTmuxName: () => "target", syncServiceRef: undefined,
     readConfig: fail("full resume fallback"), isTmuxAgentAlive: async () => true,
     classifyClaudeResumeFatalReason: fail("fatal classification"),
-    resolveLiveTmuxTarget: async () => transport === "tmux"
+    resolveLiveTmuxTarget: async () => hooks.live ? hooks.live() : transport === "tmux"
       ? { tmuxTarget: "target:0.0", source: "started" }
       : { tmuxTarget: null, proc: { pid: 4242, tty: "ttys-test", termProgram: transport } },
     markInjectedBestEffort: (_sync: unknown, id: string) => {
@@ -280,7 +285,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
         return JSON.stringify({ ok: true, result: {} });
       },
     }),
-    hasOpenBackgroundWork: () => false, subagentActiveAgoMs: () => Infinity,
+    hasOpenBackgroundWork: () => false, subagentActiveAgoMs: () => Infinity, runningTriggerRuns: new Set<string>(),
     planSessionTeardown, acquireSessionProcessOwnership: async () => "owned",
     reapPidTree: async (pid: number) => { reaped.push(pid); return 1; }, sessionProcessCache: new Map(),
     workflowAgentTranscriptPathFor: async () => null, isSessionCircuitOpen: () => false,
@@ -289,13 +294,13 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     // No session here last ran by hand in another terminal (handHostGrace.ts).
     waitForHandHost, deadClaims: new Map(), registryRegistrationFor: () => null, MACHINE_BOOTED_AT: 0,
     resetSessionDeliveryFailures: () => {}, materializedSessions: new Set(), postDeliveryHealthCheck: async () => {},
-    autoResumeSession: (...args: unknown[]) => hooks.resume(...args), repairAndResumeSession: fail("repair"), materializeSession: fail("materialize"),
+    autoResumeSession: (...args: unknown[]) => hooks.resume(...args), repairAndResumeSession: (...args: unknown[]) => hooks.repair(...args), conversationForbidsResurrection: async () => hooks.retired, RetiredConversationHoldError, materializeSession: fail("materialize"),
     claudeProfileLaunchFor: async () => null, resolveClaudeProfile: async () => null,
     // The delivery path's resume-then-repair step (daemon.ts resumeOrRepair), minus its transfer-cancel bookkeeping.
     resumeOrRepair: async (_session: string, resume: () => Promise<boolean>, repair: () => Promise<boolean>) =>
       (await resume()) ? "resumed" : (await repair()) ? "repaired" : null,
     restoreSuspendedAgent: async () => false,
-    prepareTmuxDelivery: async () => hooks.prepare(), TmuxDeliveryUncertainError, TmuxDeliveryExhaustedError,
+    prepareTmuxDelivery: async () => hooks.prepare(), TmuxDeliveryUncertainError, TmuxPaneHeldError, TmuxDeliveryExhaustedError,
     DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice,
     // No message here carries a web-attached file tag, so nothing is fetched.
     materializeFileTags, downloadAttachedFile: fail("downloadAttachedFile"),
@@ -325,8 +330,8 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
       "planHighlightStep", "selectRowHasLabel", "highlightFailureCount", "trustHighlightHold", "selectHighlightedOption", "isClaudeIdleResumeDialog", "isIdleResumeOptionRow",
       "buildAppleScript", "captureAppleScriptPane", "injectViaAppleScript", "writeTerminalInjectionScript",
       "findKittyWindowId", "mapKeyForKitty", "kittySendText", "writeKittyInjectionPayload", "injectViaKitty",
-      "findWezTermPaneId", "weztermSendText", "weztermSendKeys", "injectViaWezTerm", "injectViaGhostty", "herdrKey", "injectViaHerdr", "noteUnreachableAgent", "noteUnresolvablePane", "clearUnresolvablePane", "injectThroughPane", "normalizeTty", "getTerminalLabel", "terminalLacksInjector", "injectViaTerminal",
-      "deliverMessage", "deliverMessageIntoSession", "launchPromptCarried", "settleLaunchPrompt", "injectedMarkSettled", "rependAfterAttempt",
+      "findWezTermPaneId", "weztermSendText", "weztermSendKeys", "injectViaWezTerm", "injectViaGhostty", "herdrKey", "injectViaHerdr", "noteUnreachableAgent", "noteUnresolvablePane", "paneRebuildHold", "clearUnresolvablePane", "injectThroughPane", "normalizeTty", "getTerminalLabel", "terminalLacksInjector", "injectViaTerminal",
+      "deliverMessage", "deliverMessageIntoSession", "settleStartedPaneFailure", "launchPromptCarried", "settleLaunchPrompt", "injectedMarkSettled", "rependAfterAttempt",
       "autoResumeSessionInner", "probeStartedPane", "classifyStartedPane", "paneContentAfterLaunchEcho", "heldFatal",
     ];
     const constants = [
@@ -377,7 +382,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
   }
   const api = fixtureFactory(...Object.values(deps));
   return {
-    ...api, reaped, killed, state, events, bodies, holds, commands, captureSizes, hooks, timers, clock, prompt, launchPromptCarries, directory, pendingInteractivePrompts, lastEmittedSyntheticPrompt, closed, statuses, deps,
+    ...api, claims, reaped, killed, state, events, bodies, holds, commands, captureSizes, hooks, timers, clock, prompt, launchPromptCarries, directory, pendingInteractivePrompts, lastEmittedSyntheticPrompt, closed, statuses, deps,
     deliver: (body: string, id = "update") => api.deliverMessage("conv", body, deps.conversationCache, syncService, id, {}),
     scan: async (rows: Array<{ _id: string; content: string; delivery_force?: boolean; human?: boolean }>) => {
       for (const row of rows) messages.set(row._id, { ...row, conversation_id: "conv" });

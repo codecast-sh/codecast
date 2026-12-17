@@ -13,6 +13,7 @@ import type { DeployTarget } from "@codecast/shared/contracts/deployTargets";
 import type { FlowEditChange } from "@codecast/shared/contracts/flowEdit";
 import { targetDeployProfile } from "./lineDeploy.js";
 import { spawnSync } from "./proc.js";
+import { deployCheckout } from "./deployCheckout.js";
 import { variantChanges } from "./flowLibrary.js";
 import { extendsSlug, poolFlows, repoFlowsDir, type PoolFlow, type PushedPoolRow } from "./workflow/flowPool.js";
 import { graphExtends, parseWorkflowSource, resolveFlowSource, type FlowSource } from "./workflow/parser.js";
@@ -316,10 +317,10 @@ export function headOf(root: string): { sha: string; at: number } | null {
 /**
  * The checkout a publish names as where its targets' deploys run: this one, or the checkout CODECAST_PUBLISH_ROOT names
  * when the files are read from a clean worktree of a commit that checkout has not caught up with (a change run's Deploy
- * republishing what it merged, republishLanded.ts). The worktree goes away; the checkout keeps the env sends need.
+ * republishing what it merged, republishLanded.ts), as its repository's main checkout (deployCheckout).
  */
 export function publishedRoot(root: string): string {
-  return process.env.CODECAST_PUBLISH_ROOT || root;
+  return deployCheckout(process.env.CODECAST_PUBLISH_ROOT || root);
 }
 
 /**

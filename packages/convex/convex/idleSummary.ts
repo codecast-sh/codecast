@@ -1,14 +1,15 @@
 import { closeReturnsOnDone, isClosedSession, settleHideFields } from "@codecast/shared/contracts";
 import { resurfaceViewerClosesOnSettle } from "./lib/viewerTriage";
 import { internalMutation, internalAction, internalQuery } from "./functions";
-import { routeUpWaitingSession } from "./agentTasks";
-import { agentOwnerFor, escalateWait, routeWaitToAgentOwner } from "./lib/agentOwnerWaits";
-import { deriveConversationVerdict } from "./notifications";
+import { routeUpWaitingSession } from "./lib/roleRouteUp";
+import { agentOwnerFor, routeWaitToAgentOwner } from "./lib/agentOwnerWaits";
+import { escalateWait } from "./lib/inboxOwners";
+import { deriveConversationVerdict } from "./lib/conversationVerdict";
 import { declaredBlocked } from "@codecast/shared/contracts/inboxPlacement";
 import { v } from "convex/values";
 import { scheduleClearOnSettle } from "./lib/prClearSettle";
 import { internal } from "./_generated/api";
-import { isLowSignalPrompt } from "./titleGeneration";
+import { isLowSignalPrompt } from "./lib/titleText";
 import { callModel, CHEAP_MODEL, type SurfaceRequest } from "./lib/anthropic";
 import { applyObserverPassCore, askObserverInputCore, claimObserverPassCore, closeOwnerSuggestionsCore, releaseObserverPassCore, type ObserverInput } from "./lib/askObserver";
 import { observeAsks } from "./modelCalls";
@@ -42,14 +43,6 @@ export function isUsableIdleSummary(text: string): boolean {
   if (/^i['\s]/i.test(t)) return false;
   if (/\b(please|the user)\b/i.test(t)) return false;
   return true;
-}
-
-// Refusal prose in a TITLE or SUBTITLE (fields idleSummary never writes but
-// the same model-refusal class polluted before the write guards existed):
-// first-person opener. Legit subtitles are "- " bullets and legit titles are
-// noun phrases, so /^I /-shaped text is unambiguous refusal residue.
-export function isRefusalProse(text: string): boolean {
-  return /^i['\s]/i.test(text.trim());
 }
 
 // The settle verdicts the classifier may return — the who-acts-next answer for
@@ -368,7 +361,9 @@ export const classifySettle = internalMutation({
   handler: async (ctx, args) => {
     const conv = await ctx.db.get(args.conversation_id);
     if (!conv || !conv.message_count) return { scheduled: false, reason: "no_content" };
-    if (conv.is_subagent || conv.is_workflow_sub) return { scheduled: false, reason: "subagent" };
+    // A nested row speaks through its lead; one adopted into the inbox stands
+    // as its own card, so it needs a verdict of its own (ct-113549).
+    if ((conv.is_subagent || conv.is_workflow_sub) && !conv.inbox_adopted_at) return { scheduled: false, reason: "subagent" };
     if (conv.inbox_killed_at) return { scheduled: false, reason: "killed" };
     if (isClosedSession(conv)) return { scheduled: false, reason: "closed" };
     const session = await ctx.db

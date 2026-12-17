@@ -11,7 +11,7 @@ import { mutation, query, internalMutation, type MutationCtx, type QueryCtx } fr
 import { addRoleTokens } from "./lib/orgCaps";
 import { calibrationSlot } from "./usageCalibration";
 import { weightedTokens } from "@codecast/shared/contracts";
-import { linkLocalCommitToConversation } from "./gitActivity";
+import { linkLocalCommitToConversation } from "./lib/commitLink";
 import {
   deleteFileChange,
   FILE_CHANGE_BODY_KEYS_LIMIT,
@@ -24,7 +24,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
 import { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
-import { maybeScheduleTitleGeneration, firstPromptOf, FIRST_PROMPT_STAMP_WINDOW } from "./titleGeneration";
+import { maybeScheduleTitleGeneration, firstPromptOf, FIRST_PROMPT_STAMP_WINDOW } from "./lib/titleSchedule";
 import { checkConversationAccess, isConversationOwner, teamVisibleConvTeam } from "./privacy";
 import { computeWorkspaceKey } from "./lib/access";
 import { redactSecrets } from "./redact";
@@ -44,7 +44,7 @@ import {
   missingView,
   unauthenticatedView,
 } from "./smallViewContracts";
-import { onFreshApiErrorPark } from "./accountSwitch";
+import { onFreshApiErrorPark } from "./lib/apiErrorPark";
 import { isCurrentBlock } from "./ccAccountsShared";
 import { safetyBlockPatch } from "./conversationSafety";
 import { stripContextTags, navPromptField, navPromptPatch } from "./userMessagesFilter";
@@ -53,13 +53,13 @@ import { countMatches, drawnText, parseSearchTerms } from "@codecast/shared/sear
 import { batchHasLoopEvent, deriveLoopState } from "./loopState";
 import { nextAgentStatusOnAddMessages, classifyApiErrorBanner, apiErrorBatchAction, nextPendingApiError, parkWalk, liftsPark, isBannerTurn, NEEDS_INPUT_AUQ_CHECK_DELAY_MS } from "./inboxFilters";
 import { markAnsweredReviewNotes } from "./lib/reviewAnswered";
-import { relayDecisionReply } from "./decisionThread";
+import { relayDecisionReplyIfAsked } from "./lib/decisionReplyRelay";
 import { extractFileChanges, extractCommitHashFromContent, extractCommitBranchFromContent, hasFileChangeToolCall, type FileChange, type FileChangeBody, type FileChangeRef } from "./fileChanges/extractor";
 import { activityLine } from "@codecast/shared/render";
 import type { SessionActivity } from "@codecast/shared/contracts";
 import { attachmentViews, extractSessionImages, type SessionImageEntry } from "./sessionImages";
 import { trustedImageOrigin, latestImagePreviewUrl, listConversationFileChanges } from "./lib/messageReads";
-import { noteWatchedActivity } from "./sessionWatch";
+import { noteWatchedActivity } from "./lib/sessionWatchers";
 import { limitResetsPatch } from "./lib/spendCaps";
 export { latestImagePreviewUrl, listConversationFileChanges };
 
@@ -1220,7 +1220,7 @@ export const addMessage = mutation({
     await bumpSessionTallies(ctx, conversation, undefined, { tool_results: safeToolResults });
     await materializeConversationImages(ctx, args.conversation_id, messageId, msgTimestamp, contentToStore, images);
     if (args.role === "assistant") await markAnsweredReviewNotes(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp });
-    if (args.role === "assistant") await relayDecisionReply(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp, subtype: args.subtype });
+    if (args.role === "assistant") await relayDecisionReplyIfAsked(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp, subtype: args.subtype });
     const newMessageCount = conversation.message_count + 1;
     const now = Date.now();
 
@@ -1948,7 +1948,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     await bumpSessionTallies(ctx, conversation, undefined, { tool_results: safeToolResults });
     await materializeConversationImages(ctx, args.conversation_id, messageId, msgTimestamp, contentToStore, images);
     if (msg.role === "assistant") await markAnsweredReviewNotes(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp });
-    if (msg.role === "assistant") await relayDecisionReply(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp, subtype: msg.subtype });
+    if (msg.role === "assistant") await relayDecisionReplyIfAsked(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp, subtype: msg.subtype });
     if (msg.role === "user" && !isCompactionSummaryMessage(contentToStore)) lastUserContentStored = contentToStore;
   }
 

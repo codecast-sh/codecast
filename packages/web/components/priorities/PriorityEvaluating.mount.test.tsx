@@ -2,8 +2,8 @@
 // /priorities (ct-111523), mounted in jsdom over the list's fixtures. Proves:
 // the goal line says the brief when one is written, else the done condition,
 // else "No goal agreed yet"; an evaluating priority leaves the ranked list for
-// an Evaluating section after it (no rank, no drag handle), with its work,
-// an hourglass in the goal glyph's place and "in <time>" or "check due" at the
+// an Evaluating section after it (no rank, no drag handle: an empty ring in the
+// rank's place), with its work, the goal's flag filled and "in <time>" or "check due" at the
 // line's end; the section is absent while none is evaluating; and its owner's
 // ⋯ offers Mark done and Close, never Snooze, Stash or Merge.
 // Run: cd packages/web && bun test --isolate components/priorities/PriorityEvaluating.mount.test.tsx
@@ -69,11 +69,17 @@ test("an evaluating priority leaves the ranked list for the Evaluating section a
     expect(b.getAttribute("data-status")).toBe("evaluating");
     expect(b.querySelector("[data-rank]")).toBeNull();
     expect(b.querySelector("[data-rank-handle]")).toBeNull();
+    // The rank's disc as an empty ring in its place, the evaluating mark.
+    expect(b.querySelector('[data-priority-head] [data-mark="priority.evaluating"] [data-evaluating-ring]')).not.toBeNull();
+    expect(block(page.container, "pri-1").querySelector("[data-evaluating-ring]")).toBeNull();
     expect(b.querySelector("[data-past]")).toBeNull();
     expect(itemIds(b)).toEqual(["jx7ring"]);
     const line = goalLine(page.container, "pri-2");
     expect(line.getAttribute("data-evaluating")).toBe("true");
-    expect(line.querySelector('[data-mark="priority.evaluating"] [data-goal-glyph="evaluating"]')).not.toBeNull();
+    // The goal's own flag, filled.
+    const flag = line.querySelector('[data-mark="priority.evaluating"] [data-goal-glyph="evaluating"]')!;
+    expect(flag.getAttribute("fill")).toBe("currentColor");
+    expect(flag.classList.contains("lucide-flag")).toBe(true);
     expect(line.querySelector("[data-goal-glyph='defined']")).toBeNull();
     expect(line.querySelector("[data-check-at]")!.textContent).toBe("in 2d");
     expect(goalLine(page.container, "pri-3").querySelector("[data-check-at]")!.textContent).toBe("check due");
@@ -106,6 +112,39 @@ test("only evaluating priorities: the section draws, never the No priorities mat
     expect(page.container.querySelector("[data-evaluating-priorities]")).not.toBeNull();
     expect(page.container.textContent).not.toContain("No priorities match");
     expect(goalLine(page.container, "pri-2").querySelector("[data-check-at]")!.textContent).toBe("in 40m");
+  } finally {
+    await page.unmount();
+  }
+}, 30_000);
+
+test("Evaluating and History fold under their headers as a Stashed fold does, drawn alike", async () => {
+  const page = await mount(view([
+    row(1, "Deploys", 1, [task("ct-101", "Auto-deploy", "open", "high")], run),
+    row(2, "Huddle", null, [], { ...run, status: "evaluating", check_at: NOW + DAY }),
+    row(4, "Fix laptop load", null, [task("ct-41", "Crash fix", "done", "high")], { status: "done", done_at: Date.now() - 3_600_000 }),
+  ]));
+  const c = page.container;
+  const click = (el: Element) => act(async () => { (el as HTMLElement).click(); });
+  try {
+    const evaluating = c.querySelector("[data-evaluating-header]") as HTMLButtonElement;
+    const history = c.querySelector("[data-timeline-header]") as HTMLButtonElement;
+    // Open at first, each a button inside its section's heading, the same classes as each other.
+    expect([evaluating.tagName, evaluating.getAttribute("aria-expanded"), history.getAttribute("aria-expanded")]).toEqual(["BUTTON", "true", "true"]);
+    expect(evaluating.parentElement!.getAttribute("role")).toBe("heading");
+    expect(evaluating.className).toBe(history.className);
+    expect(c.querySelector('[data-priority="pri-2"]')).not.toBeNull();
+    expect(c.querySelector('[data-timeline-entry="pri-4"]')).not.toBeNull();
+
+    await click(evaluating);
+    await click(history);
+    expect([evaluating.getAttribute("aria-expanded"), history.getAttribute("aria-expanded")]).toEqual(["false", "false"]);
+    expect(c.querySelector('[data-priority="pri-2"]')).toBeNull();
+    expect(c.querySelector('[data-timeline-entry="pri-4"]')).toBeNull();
+    // The headers stay, with Evaluating's count.
+    expect(evaluating.textContent).toBe("Evaluating1");
+
+    await click(evaluating);
+    expect(c.querySelector('[data-priority="pri-2"]')).not.toBeNull();
   } finally {
     await page.unmount();
   }

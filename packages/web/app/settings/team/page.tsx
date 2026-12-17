@@ -38,6 +38,7 @@ import {
   SettingsField, SettingsPanel, SettingsSection, SettingsRow,
 } from "../../../components/settings/ui";
 import { TeamMachines } from "../../../components/settings/TeamMachines";
+import { WorkingDaysPicker } from "../../../components/settings/WorkingDaysPicker";
 import { TeamWorkspaceAgent } from "../../../components/settings/TeamWorkspaceAgent";
 import { SwitchReview } from "../../../components/consequential/ConsequentialSwitch";
 import { deleteTeamLedger, destroyTeamLedger, regulatedTeam } from "../../../components/consequential/deletionLedgers";
@@ -59,6 +60,7 @@ export default function TeamPage() {
   const removeTeamMember = useInboxStore((s) => s.removeTeamMember);
   const renameTeam = useInboxStore((s) => s.renameTeam);
   const setTeamMemberRole = useInboxStore((s) => s.setTeamMemberRole);
+  const setTeamMemberWorkingDays = useInboxStore((s) => s.setTeamMemberWorkingDays);
   const syncGithubOrg = useAction(api.teams.syncGithubOrg);
   const updateTeamIcon = useInboxStore((s) => s.updateTeamIcon);
   // The roster's one home is the store's teamMembers, which the role and
@@ -497,6 +499,14 @@ export default function TeamPage() {
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-3">
+                {!member.is_bot && effectiveTeamId && (
+                  <WorkingDaysPicker
+                    days={member.working_days}
+                    name={member.name || member.email || "member"}
+                    editable={isAdmin || member._id === user._id}
+                    onChange={(days) => setTeamMemberWorkingDays(effectiveTeamId, member._id, days)}
+                  />
+                )}
                 <span className="text-xs text-sol-text-dim">{daemonStatus.text}</span>
                 {isAdmin && member._id !== user._id ? (
                   <SelectBox

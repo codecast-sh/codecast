@@ -19,7 +19,7 @@ afterEach(cleanupFixtures);
 function sdkSession(questionOpen: boolean) {
   const delivered: Array<{ id: string; machine?: boolean; forced?: boolean }> = [];
   const backend = {
-    owns: () => true, specFor: () => ({}), sessionFor: () => undefined,
+    owns: () => true, specFor: () => ({}), sessionFor: () => undefined, isRunning: () => true,
     deliver: async (_conv: string, id: string, text: string, _uuid: string, from: { machine?: boolean; forced?: boolean }) => {
       if (questionOpen && from.machine && !from.forced && !text.includes("__cc_poll")) throw new SdkQuestionOpenError();
       return delivered.push({ id, ...from }) && "sent";

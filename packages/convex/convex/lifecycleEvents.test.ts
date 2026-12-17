@@ -78,3 +78,18 @@ test("deleting a conversation or its managed session is recorded", async () => {
   await ctx.db.delete("conversations:c1");
   expect(inserted.map((e) => e.kind)).toEqual(["managed_session_deleted", "deleted"]);
 });
+
+// ct-112915: what files a row in the inbox leaves a trail, so a misfile can be
+// traced after a later turn overwrites the row.
+test("a pin, a machine-opened turn and a settle verdict are recorded", async () => {
+  const { db, inserted } = fakeDb({ "conversations:c1": { status: "active", last_turn_origin: "person" } });
+  const ctx = { db: makeLifecycleEventDb(db, db) };
+  await ctx.db.patch("conversations:c1", { thread_state_status: "done", thread_state_at: 5 });
+  await ctx.db.patch("conversations:c1", { last_turn_origin: "machine", last_turn_at: 6 });
+  await ctx.db.patch("conversations:c1", { settle_verdict: "needs_input", settle_verdict_at: 7 });
+  expect(inserted.map((e) => e.changes)).toEqual([
+    { thread_state_status: [null, "done"] },
+    { last_turn_origin: ["person", "machine"] },
+    { settle_verdict: [null, "needs_input"] },
+  ]);
+});

@@ -1269,6 +1269,27 @@ export function isRemoteAuthBlocked(
   );
 }
 
+// The one patch that takes a conversation out of the blocked set: the
+// permanent "don't restart this" decision, whether the user made it with the
+// dismiss button (acknowledgeBlocked), by leaving workers out of a revive
+// (dismissSkippedWorkers), or the daemon made it by refusing a worker's
+// continue (cancelPendingMessage). Only a NEW banner re-flags a cleared row.
+export const BLOCKED_FLAG_CLEAR = { pending_api_error: false, pending_api_error_kind: undefined, pending_api_error_at: undefined, limit_resets: undefined } as const;
+
+// A worker that runs inside its parent's process (a Task subagent, a workflow
+// agent) and is parked on a limit takes no message of its own once its parent
+// has moved on: the daemon cancels each one as undeliverable. Its park would
+// otherwise stay current for the whole revive window, so every revive that
+// opts workers in queues it another "continue", and each of those sends
+// clears the person's kill or dismiss (wakeHideFields) and puts the dead
+// worker back in Needs You. A cancelled send to such a worker is the decision
+// not to continue it, the same one leaving it out of a revive makes.
+export async function releaseUnreachableWorkerPark(ctx: { db: any }, conversationId: any) {
+  const conversation = await ctx.db.get(conversationId);
+  if (!conversation?.pending_api_error || !runsInParentProcess(conversation)) return;
+  await ctx.db.patch(conversation._id, BLOCKED_FLAG_CLEAR);
+}
+
 // The rows a fleet revive acts on, those with a process of their own first.
 // A worker that runs inside its parent's process (runsInParentProcess) joins
 // ONLY on an explicit opt-in — never because workers are all that is

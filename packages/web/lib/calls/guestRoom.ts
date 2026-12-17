@@ -24,7 +24,8 @@ import {
 } from "./livekitMedia";
 import { syncRoomNoiseCancellation } from "./krispFilter";
 import { isMediaDenial, listDevices, mediaFailureReason, participantFlags, participantImage, participantTiles, type ParticipantTile } from "./callMedia";
-import { bindCallCursors } from "./callCursors";
+import { unbindCallReactions } from "./callReactions";
+import { bindRoomChannels } from "./roomChannels";
 import { createMicMeter, type MicMeter } from "./micMeter";
 
 // A GUEST'S MEDIA, apart from the app.
@@ -491,7 +492,7 @@ export class GuestCall extends Emitter<CallSnapshot> {
    *  so the one that just connected is hung up here. */
   async connect(creds: { url: string; token: string }): Promise<void> {
     if (this.left) return;
-    bindCallCursors(this.room);
+    bindRoomChannels(this.room);
     await this.room.connect(creds.url, creds.token);
     if (this.left) {
       await this.room.disconnect().catch(() => {});
@@ -605,6 +606,7 @@ export class GuestCall extends Emitter<CallSnapshot> {
     // disconnect, and stopping one twice is nothing.
     this.handed.video?.stop();
     this.handed.audio?.stop();
+    unbindCallReactions(this.room);
     await this.room.disconnect().catch(() => {});
     this.teardownAudio();
   }

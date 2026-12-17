@@ -22,7 +22,9 @@ import {
   removeStableHookOpencode,
   STABLE_FEED_HOOK,
 } from "./stableContext";
+import { codecastDirFollowsHome } from "./test-helpers/codecastDir.js";
 
+codecastDirFollowsHome();
 const originalFetch = globalThis.fetch;
 const originalHome = process.env.HOME;
 let scratchHome: string | undefined;

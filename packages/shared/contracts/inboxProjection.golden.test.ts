@@ -148,6 +148,20 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // v38: a machine-opened turn keeps the dormant or done pin before it unless
   // its settle verdict asks (rowPinCarried, ct-112385); no fixture moves.
   38: "b8ae09b78290c5b3",
+  // v39 (ct-112915): the carry no longer compares the pin's server time with the turn's machine time; no fixture moved.
+  39: "b8ae09b78290c5b3",
+  // v40 (ct-112911): a priority's own session its priority holds asleep is an
+  // exact server-seen wake (parked_wake_kind "priority"), so its dormant pin
+  // keeps Sleeping past 72h (pinned_dormant_priority_asleep_4d). No older fixture moved.
+  40: "4bf8f2dd7ef43303",
+  // v41: a run stamp counts whether or not its session's pane still beats
+  // (ct-112910); no fixture moves.
+  41: "4bf8f2dd7ef43303",
+  // v42 (ct-113547, ct-113548): a priority's sleep is the person's snooze, so a
+  // settle verdict that asks no longer surfaces its session
+  // (pinned_done_priority_aside_verdict_asks); an armed --spawn trigger the
+  // session created is an exact wake (pinned_dormant_spawn_trigger_3h). No older fixture moved.
+  42: "58090f566a3a0e0a",
 };
 
 type Expected = {

@@ -70,6 +70,9 @@ export const CONVERSATION_FIELDS = {
   // The person talked to a nested session (a flow station), so it stands
   // alone in their inbox (inboxProjection isAdoptedChild).
   inbox_adopted_at: { send: true, dispatch: true, patch: true, triage: true, visibility: true },
+  // A child its lead's stash took down: the lead's stash stamp, which it rides
+  // while the lead holds that stash (shared stashRideLeadOf).
+  inbox_stash_ride: { send: true, dispatch: true, triage: true, visibility: true },
   // Defer is the one stamp the client learns only through its twin: the row
   // carries is_deferred, currency-filtered by the server, and the raw stamp
   // stays behind. The rest verdict below deliberately does the opposite.

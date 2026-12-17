@@ -12,7 +12,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
 import { isConversationOwner, isTeamMember } from "./privacy";
-import { teamHasFeature } from "./teamFeatures";
+import { teamHasFeature } from "./lib/teamFeatureGuard";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { roleWorkedFor } from "./lib/actor";
 

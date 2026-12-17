@@ -69,6 +69,7 @@ describe("line rebase station", () => {
     fs.writeFileSync(path.join(bin, "cast"), `#!/bin/bash
 if [ "$1 $2" = "ws path" ]; then echo "${work}"; exit 0; fi
 if [ "$1 $2" = "task comment" ]; then printf '%s\\n' "$4" >> "${comments}"; echo "ok Comment added to $3"; exit 0; fi
+if [ "$1 $2" = "ci gate" ]; then [ -f "${root}/gate-on" ] && { echo '{ "name": "codecast-ci", "on": true }'; exit 0; }; echo '{ "on": false }'; exit 0; fi
 if [ "$1 $2" = "flow landed" ]; then printf '%s\\n' "$@" > "${root}/landed-args"; [ -n "$REAL_LANDED" ] && { shift 2; exec bun "${root}/landed-shim.ts" "$@"; }; exit 0; fi
 exit 1
 `, { mode: 0o755 });
@@ -130,6 +131,64 @@ process.exit(await runLanded(process.cwd(), o as any));
     expect(r.json).toMatchObject({ rebased: true, landed: true });
     expect(fs.existsSync(path.join(root, "landed-args"))).toBe(false);
     expect(fs.existsSync(path.join(root, "run", "merge.json"))).toBe(false);
+  });
+
+  // A worktree made again, or reset onto main, has nothing to replay while the branch on origin still holds the
+  // change; reading that as landed sent a run to Live with nothing of its change on main (ct-112910, 2026-12-17).
+  test("a worktree that lost the change's commits is not landed while the branch on origin still holds them", () => {
+    git(work, "reset", "-q", "--hard", "origin/main");
+    const r = station();
+    expect(r.code).toBe(1);
+    expect(r.json).toMatchObject({ rebased: false, landed: false });
+    expect(r.json.why).toContain("does not hold the change");
+    expect(r.comments).toContain("Nothing was landed");
+    expect(fs.existsSync(path.join(root, "landed-args"))).toBe(false);
+    expect(fs.existsSync(path.join(root, "run", "merge.json"))).toBe(false);
+  });
+
+  // A two-commit branch squash-merged after main edited the same file: no one main commit matches either branch commit
+  // by patch, and no main commit's file equals the branch's. The worktree had commits the rebase dropped: landed.
+  test("a multi-commit change squash-merged onto main, after main edited the same file, is landed", () => {
+    const lines = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`);
+    landOnMain("a.txt", lines.join("\n") + "\n", "a.txt");
+    git(work, "fetch", "-q", "origin");
+    git(work, "reset", "-q", "--hard", "origin/main");
+    const one = ["line 1, edited by the change", ...lines.slice(1)];
+    commit(work, "a.txt", one.join("\n") + "\n", "fix(ct-1): first part");
+    const two = [...one.slice(0, 5), "line 6, edited by the change", ...one.slice(6)];
+    commit(work, "a.txt", two.join("\n") + "\n", "fix(ct-1): second part");
+    git(work, "push", "-q", "-f", "origin", "codecast/line-ct-1");
+    landOnMain("a.txt", [...lines.slice(0, 11), "line 12, edited on main"].join("\n") + "\n", "someone else edits a.txt");
+    const other = path.join(root, "squasher");
+    git(root, "clone", "-q", origin, other);
+    git(other, "fetch", "-q", "origin", "codecast/line-ct-1");
+    git(other, "merge", "-q", "--squash", "FETCH_HEAD");
+    git(other, "commit", "-qm", "fix(ct-1): squashed");
+    git(other, "push", "-q", "origin", "main");
+    const r = station();
+    expect(r.code).toBe(0);
+    expect(r.json).toMatchObject({ rebased: true, landed: true });
+  });
+
+  // Landed by a cherry-pick after main edited the same file: main carries the change under another sha, and no main
+  // commit's file equals the branch's, so the patch on main is what says it landed.
+  test("a change main carries under another sha, after main edited the same file, is landed", () => {
+    const lines = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`);
+    landOnMain("a.txt", lines.join("\n") + "\n", "a.txt");
+    git(work, "fetch", "-q", "origin");
+    git(work, "reset", "-q", "--hard", "origin/main");
+    commit(work, "a.txt", ["line 1, edited by the change", ...lines.slice(1)].join("\n") + "\n", "fix(ct-1): edit a.txt");
+    git(work, "push", "-q", "-f", "origin", "codecast/line-ct-1");
+    const change = git(work, "rev-parse", "HEAD");
+    landOnMain("a.txt", [...lines.slice(0, 11), "line 12, edited on main"].join("\n") + "\n", "someone else edits a.txt");
+    const other = path.join(root, "picker");
+    git(root, "clone", "-q", origin, other);
+    git(other, "fetch", "-q", "origin", "codecast/line-ct-1");
+    git(other, "cherry-pick", change);
+    git(other, "push", "-q", "origin", "main");
+    const r = station();
+    expect(r.code).toBe(0);
+    expect(r.json).toMatchObject({ rebased: true, landed: true });
   });
 
   test("with no fork kept by Land, the commit the run froze the change on says where it started", () => {
@@ -305,6 +364,47 @@ process.exit(await runLanded(process.cwd(), o as any));
     expect(r.code).toBe(1);
     expect(r.json).toMatchObject({ rebased: true, landed: false });
     expect(r.comments).toContain("the check is red");
+    expect(git(work, "rev-parse", "HEAD")).toBe(before);
+  });
+
+  // ct-112910 failed Land twice: flow-check's exit 2 (no machine had room for the typecheck) read as a failed check.
+  const noMachine = "echo 'flow-check: cast check exited 75 again with no verdict; exiting 2 (Not checked here): no machine could check cli: this one (its typecheck queue stayed full)'; exit 2";
+
+  test("a check no machine could run, where the landing CI gate judges what lands: the rebased branch goes on and is pushed", () => {
+    fs.writeFileSync(path.join(root, "gate-on"), "");
+    landOnMain("other.txt", "y\n", "someone else's change");
+    const r = station(noMachine);
+    expect(r.code).toBe(0);
+    expect(r.json).toMatchObject({ rebased: true, landed: false });
+    expect(r.json.why).toContain("not checked here: the landing CI judges it");
+    expect(r.comments).toContain("no machine could run the project's check, so the landing CI judges the rebased branch");
+    expect(r.comments).toContain("no machine could check cli");
+    expect(r.comments).not.toContain("no longer fits");
+    git(work, "fetch", "-q", "origin");
+    expect(git(work, "rev-parse", "origin/codecast/line-ct-1")).toBe(git(work, "rev-parse", "HEAD"));
+    expect(git(work, "rev-list", "--count", "HEAD..origin/main")).toBe("0");
+  });
+
+  test("a check no machine could run, with nothing else to judge it: ship decides on the branch as it was, never a failed check", () => {
+    const before = git(work, "rev-parse", "HEAD");
+    landOnMain("other.txt", "y\n", "someone else's change");
+    const r = station(noMachine);
+    expect(r.code).toBe(2);
+    expect(r.json).toMatchObject({ rebased: false, landed: false });
+    expect(r.json.why).toContain("no machine could run the check");
+    expect(r.json.why).toContain("no machine could check cli");
+    expect(r.comments).toContain("ship decides on the branch as it was");
+    expect(r.comments).not.toContain("no longer fits");
+    expect(git(work, "rev-parse", "HEAD")).toBe(before);
+  });
+
+  test("any other non-zero exit is still a failed check, whatever the gate", () => {
+    fs.writeFileSync(path.join(root, "gate-on"), "");
+    const before = git(work, "rev-parse", "HEAD");
+    landOnMain("other.txt", "y\n", "someone else's change");
+    const r = station("echo lint found 4 problems; exit 3");
+    expect(r.code).toBe(1);
+    expect(r.comments).toContain("no longer fits the default branch");
     expect(git(work, "rev-parse", "HEAD")).toBe(before);
   });
 

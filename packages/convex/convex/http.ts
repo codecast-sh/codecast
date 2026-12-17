@@ -1444,7 +1444,7 @@ cliRoute("/cli/decide/escalate", (ctx, body) =>
   ctx.runMutation(api.decisionHandoff.escalateForCli, { api_token: body.api_token, decision_id: body.decision_id, note: body.note }),
 );
 cliRoute("/cli/team/focus", (ctx, body) =>
-  ctx.runAction(api.decisionAreas.focusForCli, { api_token: body.api_token, team_id: body.team_id, words: body.words, dry_run: body.dry_run }),
+  ctx.runAction(api.decisionAreas.focusForCli, { api_token: body.api_token, team_id: body.team_id, words: body.words, dry_run: body.dry_run, ...(Array.isArray(body.days) ? { days: body.days.map(String) } : {}) }),
 );
 // A comment in a decision's team thread (decisionThread.ts); from the session the thread talks to, the agent's.
 cliRoute("/cli/decide/comment", (ctx, body) =>
@@ -2990,7 +2990,7 @@ cliRoute("/cli/flow/live/bar", async (ctx, body) => ctx.runMutation(api.liveFlow
 // The line's deploy stage (deploys.md DP2): what waits to go out, one deploy that sends it, and the deploy path's reports.
 cliRoute("/cli/line/deploy/stage", async (ctx, body) => ctx.runQuery(api.deploys.stage, body));
 cliRoute("/cli/line/deploy/request", async (ctx, body) => ctx.runMutation(api.deploys.request, body));
-cliRoute("/cli/line/deploy/report", async (ctx, body) => ctx.runMutation(api.deploys.report, body));
+cliRoute("/cli/line/deploy/report", async (ctx, body) => ctx.runMutation(api.deploys.report, body), { forwardDeviceId: true });
 cliRoute("/cli/line/fixloop/record", async (ctx, body) => ctx.runMutation((api as any).landedChanges.record, body));
 cliRoute("/cli/line/fixloop/cursor", async (ctx, body) => ctx.runQuery((api as any).landedChanges.cursor, body));
 cliRoute("/cli/line/fixloop/summary", async (ctx, body) => ctx.runQuery((api as any).landedChanges.summary, body));
@@ -3800,6 +3800,7 @@ cliRoute("/cli/workflow-runs/cancel", async (ctx, body) => ctx.runMutation(api.w
 // Session-to-session messaging
 cliRoute("/cli/messages/send", async (ctx, body) => ctx.runMutation(api.pendingMessages.sendSessionMessage, body));
 cliRoute("/cli/messages/status", async (ctx, body) => ctx.runQuery(api.pendingMessages.sendStatus, body));
+cliRoute("/cli/messages/cancel", async (ctx, body) => ctx.runMutation(api.pendingMessages.cancelSends, body));
 
 // Session labels (personal filing). List the catalog, file/unfile a session,
 // and manage the label catalog itself.
@@ -3890,7 +3891,7 @@ cliRoute("/cli/pr/ls", async (ctx, body) => ctx.runQuery((api as any).prCli.ls, 
 cliRoute("/cli/pr/show", async (ctx, body) => ctx.runQuery((api as any).prCli.show, body));
 cliRoute("/cli/pr/events", async (ctx, body) => ctx.runQuery((api as any).prCli.events, body));
 cliRoute("/cli/pr/resolve", async (ctx, body) => ctx.runQuery((api as any).prCli.resolve, body));
-cliRoute("/cli/pr/shepherd", async (ctx, body) => ctx.runMutation((api as any).prCli.shepherd, body));
+cliRoute("/cli/pr/shepherd", async (ctx, body) => ctx.runAction(api.prCli.shepherdOn, body));
 // Commenting reuses codeComments.create wholesale: it records the comment
 // against the session, writes the timeline event and mirrors it to GitHub. The
 // only thing prCli adds is turning the caller's reference into a pull request.

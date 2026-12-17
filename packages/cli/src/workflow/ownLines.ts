@@ -320,6 +320,13 @@ export async function ownLinesOf(input: { root: string; frozen: Frozen; sessions
     const own = cutOf(p);
     if (own.ok) return own.content !== texts(p).base;
     const { base, now } = texts(p);
+    // A file the session wrote only in ways no replay follows (a script, a codemod, a formatter) cannot be cut, and a
+    // commit since cannot tell its lines from the commit's. Still changed with no other session writing it since its
+    // earlier commits, what is left uncommitted is the session's: it goes in whole. Before, it dropped out of the change
+    // unsaid (ct-112973: a python heredoc's file, committed around by two other changes before the run).
+    const mineNow = writer(mine, p);
+    const unreplayable = !mineNow.writes.ops.length || mineNow.writes.ops.some((op) => "other" in op);
+    if (unreplayable && !othersOf(p).length && typeof base === "string" && typeof now === "string" && now !== base) return true;
     const alone = typeof base === "string" && typeof now === "string" ? replayWriter(base, now, commits.get(p) ?? [], writer(mine, p)) : null;
     if (alone?.ok && alone.content !== base) tangled.set(p, own.why);
     return false;

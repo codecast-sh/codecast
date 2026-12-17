@@ -4,7 +4,7 @@ import * as path from "path";
 import * as os from "os";
 import { parseWorkflowSource } from "./parser.js";
 import { runWorkflow, type RunOptions } from "./runner.js";
-import { CLAIM_CLOCK_SLACK_MS, checkpointPath, claimRun, clearWayForAttempt, closeDeadRunPanes, currentRunnerPid, DEAD_RUN_PANE_IDLE_S, deadRunPanes, isMidRun, leftoverClaim, liveRunnerPid, PANE_CLAIM_GRACE_S, paneReplaceable, readCheckpoint, restartsForNewerFlow, resumePoint, runAttempt, runnerClaim, runnerPidFile, runPaneLaunchLine, stopRunner, type ResumeRow } from "./runResume.js";
+import { CLAIM_CLOCK_SLACK_MS, checkpointPath, claimRun, clearWayForAttempt, closeDeadRunPanes, currentRunnerPid, DEAD_RUN_PANE_IDLE_S, deadRunPanes, isMidRun, leftoverClaim, liveRunnerPid, PANE_CLAIM_GRACE_S, paneReplaceable, readCheckpoint, restartsForNewerFlow, resumePoint, runAttempt, runnerClaim, runnerPidFile, stopRunner, type ResumeRow } from "./runResume.js";
 import { pollUntil } from "../test-helpers/pollUntil.js";
 import { lineRunDir } from "./runner.js";
 import { deviceId } from "../remote/device.js";
@@ -722,54 +722,35 @@ describe("workflow/runResume readCheckpoint", () => {
 describe("workflow/runResume paneReplaceable (one run, one pane)", () => {
   test("a pane running its runner, or created moments ago, is never replaced; a pane back at its shell is", () => {
     expect(paneReplaceable(null, 1000)).toBe(true);
-    expect(paneReplaceable({ command: "bun", createdS: 0 }, 10_000)).toBe(false);
-    expect(paneReplaceable({ command: "bash", createdS: 1000 }, 1000 + PANE_CLAIM_GRACE_S - 1)).toBe(false);
-    expect(paneReplaceable({ command: "-zsh", createdS: 1000 }, 1000 + PANE_CLAIM_GRACE_S)).toBe(true);
+    expect(paneReplaceable({ command: "bun", runner: false, createdS: 0 }, 10_000)).toBe(false);
+    expect(paneReplaceable({ command: "bash", runner: false, createdS: 1000 }, 1000 + PANE_CLAIM_GRACE_S - 1)).toBe(false);
+    expect(paneReplaceable({ command: "-zsh", runner: false, createdS: 1000 }, 1000 + PANE_CLAIM_GRACE_S)).toBe(true);
   });
-});
 
-describe("workflow/runResume runPaneLaunchLine", () => {
-  // A pane whose runner exited used to sit at its shell, holding its own tmux
-  // server forever (247 of them on 2026-10-23).
-  test("the run's pane, and its tmux server, end when the runner exits", async () => {
-    const { execFileSync } = await import("child_process");
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "launchline-"));
-    const tmux = (...args: string[]) => execFileSync("tmux", ["-S", path.join(dir, "s"), "-f", "/dev/null", ...args], { encoding: "utf-8" });
-    try {
-      tmux("new-session", "-d", "-s", "wf-test", "/bin/bash", "--norc", "--noprofile");
-      tmux("send-keys", "-t", "wf-test", "-l", runPaneLaunchLine(["true"], "th_test"));
-      tmux("send-keys", "-t", "wf-test", "Enter");
-      const deadline = Date.now() + 10_000;
-      let alive = true;
-      while (alive && Date.now() < deadline) {
-        try { tmux("has-session", "-t", "wf-test"); await new Promise((r) => setTimeout(r, 100)); } catch { alive = false; }
-      }
-      expect(alive).toBe(false);
-    } finally {
-      try { tmux("kill-server"); } catch {}
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+  test("a pane started with the runner as its command shows its wrapper's sh, and is never replaced while it stands", () => {
+    expect(paneReplaceable({ command: "sh", runner: true, createdS: 0 }, 10_000)).toBe(false);
   });
 });
 
 describe("workflow/runResume deadRunPanes", () => {
-  test("a run pane back at an idle shell closes; a live runner, a fresh shell and other sessions stay", () => {
+  test("a run pane back at an idle shell closes; a live runner (typed in, or the pane's own command), a fresh shell and other sessions stay", () => {
     const now = 1_800_000_000;
     const old = now - DEAD_RUN_PANE_IDLE_S - 1;
     expect(deadRunPanes([
-      { session: "wf-8h0tdw", command: "bash", activityS: old },
-      { session: "wf-8h0tdw", command: "bash", activityS: old },
-      { session: "wf-8gwa6d", command: "-zsh", activityS: old },
-      { session: "wf-8h01x4", command: "cast", activityS: old },
-      { session: "wf-8h0ek6", command: "bash", activityS: now - 60 },
-      { session: "cc-claude-abc", command: "bash", activityS: old },
+      { session: "wf-8h0tdw", command: "bash", runner: false, activityS: old },
+      { session: "wf-8h0tdw", command: "bash", runner: false, activityS: old },
+      { session: "wf-8gwa6d", command: "-zsh", runner: false, activityS: old },
+      { session: "wf-8h01x4", command: "cast", runner: false, activityS: old },
+      { session: "wf-8h0ek6", command: "bash", runner: false, activityS: now - 60 },
+      { session: "wf-8h0gate", command: "sh", runner: true, activityS: old },
+      { session: "cc-claude-abc", command: "bash", runner: false, activityS: old },
     ], now)).toEqual(["wf-8h0tdw", "wf-8gwa6d"]);
   });
 
   test("closing kills each dead pane's session through the daemon's tmux, and a listing that fails closes nothing", async () => {
     const now = 1_800_000_000;
     const calls: string[][] = [];
-    const tmux = async (args: string[]) => { calls.push(args); return args[0] === "list-panes" ? `wf-aaaaaa|bash|${now - DEAD_RUN_PANE_IDLE_S - 5}\nwf-bbbbbb|cast|${now - 99_999}\n` : ""; };
+    const tmux = async (args: string[]) => { calls.push(args); return args[0] === "list-panes" ? `wf-aaaaaa|${now - DEAD_RUN_PANE_IDLE_S - 5}|bash|0\nwf-bbbbbb|${now - 99_999}|cast|0\nwf-cccccc|${now - 99_999}|sh|1\n` : ""; };
     await closeDeadRunPanes(tmux, () => {}, now);
     expect(calls.slice(1)).toEqual([["kill-session", "-t", "=wf-aaaaaa"]]);
     const none: string[][] = [];

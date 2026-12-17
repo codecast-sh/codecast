@@ -85,14 +85,14 @@ export type WorkingActivity = { state: "working"; kind: WorkKind; verb: WorkVerb
 export type ShippingActivity = { state: "shipping"; stage: ShipStage; failed: boolean; words: string; holder?: "you" | "other"; pr?: string; target?: string };
 export type SleepingActivity<T extends DormantTriggerRow = DormantTriggerRow> =
   /** `on` is null for a task blocker or wait whose task the caller could not name; `wake` then carries it. */
-  | { state: "sleeping"; flavor: "waiting"; on: Omit<WaitingOn, "at"> | null; since: number | null; wake: Extract<DormantWake<T>, { kind: "blocker" | "worker" | "wait" }> | null; hibernated: boolean }
+  | { state: "sleeping"; flavor: "waiting"; on: Omit<WaitingOn, "at"> | null; since: number | null; wake: Extract<DormantWake<T>, { kind: "blocker" | "worker" | "priority" | "spawn" | "wait" }> | null; hibernated: boolean }
   /** An armed trigger, or (`background`) a command that only waits out a clock. */
   | { state: "sleeping"; flavor: "scheduled"; wake: Extract<DormantWake<T>, { kind: "trigger" | "trigger_unloaded" | "background" }>; hibernated: boolean }
   /** Nothing visible will wake it; it returns to the person at `wake.back`. */
   | { state: "sleeping"; flavor: "stalled"; wake: Extract<DormantWake<T>, { kind: "claim" }>; hibernated: boolean }
   | { state: "sleeping"; flavor: "snoozed"; wake: Extract<DormantWake<T>, { kind: "snoozed" }>; hibernated: boolean }
   | { state: "sleeping"; flavor: "parked"; wake: Extract<DormantWake<T>, { kind: "parked" }>; hibernated: boolean }
-  | { state: "sleeping"; flavor: "unconfirmed"; wake: Extract<DormantWake<T>, { kind: "unconfirmed" | "run_unreported" }>; hibernated: boolean }
+  | { state: "sleeping"; flavor: "unconfirmed"; wake: Extract<DormantWake<T>, { kind: "unconfirmed" }>; hibernated: boolean }
   /** Waiting in the work queue for a machine with room. */
   | { state: "sleeping"; flavor: "queued"; wake: Extract<DormantWake<T>, { kind: "queued" }>; hibernated: boolean };
 export type SessionActivity<T extends DormantTriggerRow = DormantTriggerRow> = WorkingActivity | ShippingActivity | SleepingActivity<T>;
@@ -428,9 +428,10 @@ function sleepingOf<T extends DormantTriggerRow>(input: SessionActivityInput<T>,
     case "wait":
       return { state: "sleeping", flavor: "waiting", on: input.waitTask ? { kind: "task", ref: input.waitTask } : null, since: null, wake, hibernated };
     case "worker":
+    case "priority":
+    case "spawn":
       return { state: "sleeping", flavor: "waiting", on: null, since: null, wake, hibernated };
     case "unconfirmed":
-    case "run_unreported":
       return { state: "sleeping", flavor: "unconfirmed", wake, hibernated };
     case "claim": {
       // A command that waits out a clock is a timed wake the row can see.

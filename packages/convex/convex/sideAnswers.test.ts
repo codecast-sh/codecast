@@ -71,7 +71,7 @@ async function seed() {
   const ask = (u: Id<"users">, question: string, clientId: string) =>
     as(u).mutation(api.dispatch.dispatch, { action: "askSideQuestion", args: [String(ids.conv), question, clientId] });
   const list = (u: Id<"users">) => as(u).query(api.sideAnswers.listForConversation, { conversation_id: String(ids.conv) });
-  const messageCount = () => t.run(async (ctx) => (await ctx.db.query("messages").withIndex("by_conversation_id", (q) => q.eq("conversation_id", ids.conv)).collect()).length);
+  const messageCount = () => t.run(async (ctx) => (await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", ids.conv)).collect()).length);
   return { t, ...ids, ask, list, messageCount };
 }
 

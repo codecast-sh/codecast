@@ -235,8 +235,18 @@ export function turnOpener(conversation: Doc<"conversations">, msg: SendMessage)
   if (msg.role !== "user" || (msg.tool_results && msg.tool_results.length > 0)) return null;
   const send = classifyUserSend(conversation, msg);
   if (send) return { origin: "person", by: send.user_id };
-  if (msg.queued === "program" || isMachineDeliveredMessage(msg.content)) return { origin: "machine" };
+  if (msg.queued === "program" || isMachineDeliveredMessage(msg.content) || isHarnessFramingOnly(msg.content)) return { origin: "machine" };
   return null;
+}
+
+// A user-role row that holds only what the harness wraps around a turn (a
+// bare <system-reminder>, a <task-reminder>): nobody typed a word of it. A
+// person's image with no text has empty content and stays theirs. A turnless
+// row (local command output, its caveat line) is no turn at all, so it never
+// names who opened one (isSessionBoundaryMessage, as pinTurnKind reads it).
+function isHarnessFramingOnly(content: string | undefined): boolean {
+  const t = (content ?? "").trim();
+  return t.length > 0 && !stripMessageTags(t) && !isSessionBoundaryMessage(t);
 }
 
 // Who a user-role message comes from as far as the pin is concerned, which is
@@ -272,7 +282,7 @@ export function pinTurnKind(msg: SendMessage): "person" | "machine" | null {
   if (msg.role !== "user" || (msg.tool_results && msg.tool_results.length > 0)) return null;
   const t = (msg.content ?? "").trim();
   if (isSessionBoundaryMessage(t)) return null;
-  if (msg.queued === "program" || isMachineDeliveredMessage(t) || SKILL_RE.test(t)) return "machine";
+  if (msg.queued === "program" || isMachineDeliveredMessage(t) || SKILL_RE.test(t) || isHarnessFramingOnly(t)) return "machine";
   if (NOISE_PREFIXES.some((p) => p !== "[Request interrupted" && stripMessageTags(t).startsWith(p))) return "machine";
   return "person";
 }

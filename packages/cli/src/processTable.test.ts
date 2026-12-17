@@ -267,6 +267,21 @@ describe("isDaemonCommand", () => {
     }
   });
 
+  test("matches the isolated source-run and host-wrapper daemons", () => {
+    const shapes = [
+      "/Users/x/.bun/bin/bun --no-env-file --cwd /Users/x/src/codecast/packages/cli/src /Users/x/src/codecast/packages/cli/src/daemon.ts",
+      "/home/ubuntu/.bun/bin/bun --no-env-file --cwd /usr/local/lib/codecast/dist /usr/local/lib/codecast/dist/daemon.js",
+      "/home/ubuntu/.bun/bin/bun --no-env-file --cwd /usr/local/lib/codecast /usr/local/lib/codecast/index.js _daemon",
+      "bun --no-env-file --cwd=/Users/x/src /Users/x/src/main.ts _daemon",
+    ];
+    for (const command of shapes) expect(isDaemonCommand(command)).toBe(true);
+    for (const command of [
+      "/home/ubuntu/.bun/bin/bun --no-env-file --cwd /usr/local/lib/codecast /usr/local/lib/codecast/index.js _watchdog",
+      "/home/ubuntu/.bun/bin/bun --no-env-file --cwd /usr/local/lib/codecast /usr/local/lib/codecast/index.js send jx7 _daemon",
+      "/home/ubuntu/.bun/bin/bun --no-env-file --cwd /x/src /x/src/main.ts _worker probe",
+    ]) expect(isDaemonCommand(command)).toBe(false);
+  });
+
   test("rejects a bun run of anything else", () => {
     for (const row of bunRunScriptTable) {
       expect(isDaemonCommand(row.command)).toBe(false);

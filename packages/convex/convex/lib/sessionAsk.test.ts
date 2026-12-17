@@ -237,12 +237,12 @@ function fakeSession(n: number, perStep: number, opts: { sameTime?: number } = {
     let cursor: AskCursor | undefined;
     for (let i = start; i < ordered.length; i++) {
       const r = ordered[i];
-      if (stop_after !== undefined && r.t > stop_after) return { lines, reached: true };
-      lines.push({ ...line(0, { text: r.id }), id: r.id, creation_time: r.t });
+      if (stop_after !== undefined && r.t > stop_after.timestamp) return { lines, reached: true };
+      lines.push({ ...line(0, { text: r.id }), id: r.id, timestamp: r.t, creation_time: r.t });
       if (lines.length === perStep && i + 1 < ordered.length) {
         let skip = 0;
         for (let j = i; j >= 0 && ordered[j].t === r.t; j--) skip++;
-        cursor = { creation_time: r.t, skip };
+        cursor = { timestamp: r.t, creation_time: r.t, skip };
         break;
       }
     }

@@ -45,7 +45,7 @@ export const PAGE_ALIASES: Readonly<Record<string, string>> = {
 };
 
 /** The root segments the aliases and renamed pages take, which no public profile may claim
- *  (convex/users.ts RESERVED_USERNAMES lists them too). */
+ *  (convex/lib/username.ts RESERVED_USERNAMES lists them too). */
 export const PAGE_ALIAS_SEGMENTS = [...Object.keys(PAGE_ALIASES), ...Object.keys(RENAMED_PAGE_ROOTS), ...Object.keys(RENAMED_PAGES)].map((p) => p.slice(1));
 
 function trimmed(pathname: string): string {

@@ -12,7 +12,8 @@ setDefaultTimeout(30_000);
 // conversations.parked_wake_kind stays true across the writes it derives from
 // (lib/parkedWake.ts): runs a session spawned, its active task's blockers and
 // waits, its blockers closing, and its binding. Writes go through the wrapper
-// the way every wrapped mutation's do (functions.ts).
+// the way every wrapped mutation's do (functions.ts). Wakes that live on
+// another record (sleeping workers, --spawn triggers) are in parkedWake.sleepers.test.ts.
 
 const NOW = 1_800_000_000_000;
 const HOUR = 3_600_000;
@@ -455,6 +456,97 @@ describe("parked_wake_kind: runner progress", () => {
   });
 });
 
+// A run stopped on the server (a person's cancel, a closed problem) ends with
+// no word from its runner, so the server tells the session parked on it: a
+// pending message its daemon delivers whenever the machine is next online
+// (ct-112910).
+describe("a run stopped on the server wakes the session parked on it", () => {
+  const TOKEN = "cc_run_stop_token";
+  // The tell runs after the stop commits (runStopTell.tell), so a read drains it first.
+  const pending = async (s: Awaited<ReturnType<typeof setup>>) => {
+    await new Promise((done) => setTimeout(done, 20)); // runAfter(0) fires on a real timer tick
+    await s.t.finishInProgressScheduledFunctions();
+    return pending0(s);
+  };
+  const pending0 = (s: Awaited<ReturnType<typeof setup>>) =>
+    s.t.run(async (ctx: any) => ctx.db.query("pending_messages").withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", s.conv)).collect());
+  const token = (s: Awaited<ReturnType<typeof setup>>) =>
+    s.t.run(async (ctx: any) => ctx.db.insert("api_tokens", { user_id: s.user, token_hash: await hashToken(TOKEN), name: "cli", created_at: NOW, last_used_at: NOW } as any));
+
+  test("a cancelled run queues one machine wake for its spawner", async () => {
+    const s = await setup();
+    await token(s);
+    const r = await s.run();
+    expect(await s.kind()).toBe("run");
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: r });
+    expect(await s.kind()).toBe("none");
+    const sent = await pending(s);
+    expect(sent.map((m: any) => m.client_id)).toEqual([`run:${r}:end:stopped`]);
+    expect(sent[0].content).toContain("<session-message");
+    expect(sent[0].content).toContain("The flow run stopped: Cancelled by user. Nothing more is waiting on this session for it.");
+    // Cancelling again changes nothing: the run is already over.
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: r });
+    expect((await pending(s)).length).toBe(1);
+  });
+
+  test("a stand-in spawner, a killed one, and a run that ended on its own hear nothing", async () => {
+    const s = await setup();
+    await token(s);
+    const standIn = await s.run({ spawner_stand_in: true });
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: standIn });
+    const done = await s.run({ status: "completed" });
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: done });
+    await s.write((db) => db.patch(s.conv, { inbox_killed_at: NOW }));
+    const killed = await s.run();
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: killed });
+    expect(await pending(s)).toEqual([]);
+  });
+
+  // lineTrial rerunFromMainCore cancels a run and queues its replacement in one
+  // transaction: the replacement parks the session, so the stop is no wake.
+  test("a run restarted in the stop's own transaction tells nothing", async () => {
+    const s = await setup();
+    const r = await s.run();
+    await s.t.run(async (ctx: any) => {
+      const { cancelCore } = await import("./workflow_runs");
+      const db = makeParkedWakeDb(ctx.db, ctx.db);
+      const wrapped = { ...ctx, db };
+      await cancelCore(wrapped, await ctx.db.get(r), NOW, "Stopped: the problem was started again from main");
+      await db.insert("workflow_runs", { user_id: s.user, workflow_id: s.workflow, workflow_name: "flow", status: "pending", node_statuses: [], spawner_conversation_id: s.conv, run_kind: "routine", created_at: NOW, updated_at: NOW });
+    });
+    expect(await pending(s)).toEqual([]);
+    expect(await s.kind()).toBe("run");
+  });
+
+  test("a run that never parked its spawner tells nothing when it stops", async () => {
+    const s = await setup();
+    await token(s);
+    await s.write((db) => db.patch(s.conv, { owner_device_id: "laptop" }));
+    const elsewhere = await s.run({ runner_device: "cloud-host" });
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: elsewhere });
+    const waitingOnIt = await s.run({ waiting_on_session: { node_id: "fix", conversation_id: String(s.conv), since: NOW } });
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: waitingOnIt });
+    expect(await pending(s)).toEqual([]);
+  });
+
+  test("a role's run, and a run whose spawner another live run still parks, tell nothing", async () => {
+    const s = await setup();
+    await token(s);
+    const role = await s.t.run(async (ctx: any) => ctx.db.insert("org_roles", { name: "Line", created_at: NOW } as any));
+    const lineRun = await s.run({ org_role_id: role });
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: lineRun });
+    expect(await pending(s)).toEqual([]);
+    const other = await s.run();
+    const first = await s.run();
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: first });
+    expect(await pending(s)).toEqual([]);
+    expect(await s.kind()).toBe("run");
+    // The last live run stopping is the wake.
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: other });
+    expect((await pending(s)).map((m: any) => m.client_id)).toEqual([`run:${other}:end:stopped`]);
+  });
+});
+
 describe("parked_wake_kind backfill", () => {
   test("a dry run counts and writes nothing; a real run stamps", async () => {
     const s = await setup();
@@ -489,10 +581,10 @@ describe("parked_wake_kind backfill", () => {
       return total;
     };
     const dry = await walk(true);
-    expect(dry).toMatchObject({ calls: 4, candidates: 2, stamped: { run: 1, blocker: 0, wait: 1, none: 0 } });
+    expect(dry).toMatchObject({ calls: 7, candidates: 2, stamped: { run: 1, blocker: 0, wait: 1, none: 0 } });
     // A smaller page takes more calls and finds the same rows.
     const small = await walk(true, 1);
-    expect(small.calls).toBeGreaterThan(4);
+    expect(small.calls).toBeGreaterThan(7);
     expect(small).toMatchObject({ candidates: 2, stamped: { run: 1, blocker: 0, wait: 1, none: 0 } });
     expect(await kindOf(s.conv)).toBe("none");
     expect(await kindOf(other)).toBe("none");
@@ -503,5 +595,34 @@ describe("parked_wake_kind backfill", () => {
     expect(await kindOf(other)).toBe("wait");
 
     expect((await walk(false)).stamped).toEqual({ run: 0, blocker: 0, wait: 0, none: 0 });
+  });
+
+  // jx798gj (ct-113365): its priority went evaluating with a check ahead before
+  // the "priority" stamp existed, so nothing restamped it, and its dormant pin
+  // expired into Needs You as an unverified claim.
+  test("a priority asleep before the stamp existed gets its session stamped", async () => {
+    const s = await setup();
+    await s.t.run(async (ctx: any) => {
+      const p = await ctx.db.insert("priorities", {
+        user_id: s.user, workspace: `user:${s.user}`, short_id: "pri-1", title: "asleep", summary: "",
+        status: "evaluating", check_at: NOW + 2 * 86_400_000, session_id: s.conv,
+      } as any);
+      await ctx.db.patch(s.conv, { persistent: true, priority_id: p });
+    });
+    const walk = async (dry: boolean) => {
+      let priority = 0;
+      let args: any = { dry };
+      while (args) {
+        const r: any = await s.t.mutation(internal.parkedWakeBackfill.backfill, args);
+        priority += r.stamped.priority;
+        args = r.next ? { dry, ...r.next } : null;
+      }
+      return priority;
+    };
+    expect(await walk(true)).toBe(1);
+    expect(await s.kind()).toBe("none");
+    expect(await walk(false)).toBe(1);
+    expect(await s.kind()).toBe("priority");
+    expect(await walk(false)).toBe(0);
   });
 });

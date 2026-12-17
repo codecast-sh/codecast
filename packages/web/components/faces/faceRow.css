@@ -309,7 +309,7 @@
 .face-row[data-density="float"] .face-seat[data-stacked] .face {
   --edge-w: 3px;
 }
-.face-seat[data-stacked] :is(.face-pres, .face-bot, .face-unread, .face-mute, .face-name) {
+.face-seat[data-stacked] :is(.face-pres, .face-bot, .face-unread, .face-mute, .face-name, .face-rx) {
   display: none;
 }
 /* Pointed at, the stack wakes up: it is the way back to the team. */
@@ -792,6 +792,68 @@
   100% { transform: translate(50%, -50%) scale(var(--mark-k, 1)); }
 }
 
+/* A reaction in the call (FaceReactions): the emoji this person just sent,
+ * on the corner across from the count, for as long as it is on the list.
+ * The seat remounts it for each new reaction, so every one pops, and it
+ * fades itself out as it expires. `--rx-age` is how old the reaction was
+ * when the mark mounted (a row that redraws mid stay), so it carries on from
+ * there and never pops twice. Transform and opacity only, and it ends:
+ * nothing in the header animates forever. */
+.face-rx {
+  position: absolute;
+  top: var(--mark-at);
+  left: var(--mark-at);
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--sol-bg);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--sol-text) 14%, transparent), 0 1px 4px rgb(0 0 0 / 0.18);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translate(-50%, -50%) scale(var(--mark-k, 1));
+  animation:
+    face-rx-pop 420ms cubic-bezier(0.2, 0.9, 0.25, 1.12) calc(-1 * var(--rx-age, 0ms)) both,
+    face-rx-out 360ms ease-in calc(var(--rx-hold, 4000ms) - 360ms - var(--rx-age, 0ms)) forwards;
+}
+.face-rx-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--sol-text-muted);
+}
+.face-row[data-density="float"] .face-rx {
+  background: #fcfbf7;
+}
+/* A header face is the size of the mark itself: there the emoji alone, and
+ * the run's count stays on the bigger faces and the stage. */
+.face-row[data-density="bar"] .face-rx {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 2px;
+  font-size: 11px;
+}
+.face-row[data-density="bar"] .face-rx-count {
+  display: none;
+}
+@keyframes face-rx-pop {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(calc(var(--mark-k, 1) * 0.3)); }
+  55% { opacity: 1; transform: translate(-50%, -50%) scale(calc(var(--mark-k, 1) * 1.35)); }
+  100% { opacity: 1; transform: translate(-50%, -50%) scale(var(--mark-k, 1)); }
+}
+@keyframes face-rx-out {
+  to { opacity: 0; transform: translate(-50%, -50%) scale(calc(var(--mark-k, 1) * 0.7)); }
+}
+.engagement-card .engagement-card-toggle.is-open {
+  background: color-mix(in srgb, var(--sol-yellow) 18%, transparent);
+  color: var(--sol-yellow);
+}
+
 /* The mute badge is a mark on the person, like the count: on the
  * circle's edge, in the presence badge's corner (an engaged face wears no
  * presence badge, so the two never meet), cut out of the ring by the same
@@ -1182,6 +1244,10 @@
   .face-link[data-link-kind]::before,
   .face-link[data-link-kind]::after {
     opacity: 0;
+  }
+  /* A reaction mark neither pops nor fades: it is there, then it is not. */
+  .face-rx {
+    animation: face-rx-out 1ms linear calc(var(--rx-hold, 4000ms) - var(--rx-age, 0ms)) forwards;
   }
 }
 

@@ -256,7 +256,7 @@ jobs:
               else
                 artifact="codecast-$target"
               fi
-              bun build src/index.ts \
+              bun scripts/build-with-native.ts src/main.ts \
                 --compile \
                 --no-compile-autoload-dotenv \
                 --target="bun-$target" \
@@ -264,6 +264,7 @@ jobs:
                 --sourcemap \
                 --outfile="$output_root/$artifact"
             done
+            bun "$GITHUB_WORKSPACE/packages/cli/scripts/verify-no-autoload.ts" "$output_root/codecast-linux-x64"
           )
 
           : > $RUNNER_TEMP/cli-fallback-ready

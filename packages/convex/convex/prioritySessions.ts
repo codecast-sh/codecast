@@ -19,10 +19,10 @@ import { fillBrief, fillMigration } from "./lib/prioritySessionBrief";
 import { priorityOfOwnSession } from "./lib/prioritySessionRow";
 import { prioritySessionTitle } from "./lib/prioritySessionTitle";
 import { prioritySpendFor } from "./lib/prioritySpend";
-import { isTeamOwnedConversation, recordViewerTriage } from "./lib/viewerTriage";
+import { restampParkedWake } from "./lib/parkedWake";
 import { cancelTasksOriginatingFrom } from "./lib/agentTaskRows";
 import { activeGroup } from "./lib/priorityGroup";
-import { classifyNamedWorkState, killConversation } from "./conversations";
+import { killConversation } from "./conversations";
 import { sessionMover } from "./priorityPassSessions";
 import { pickFailoverHost } from "./roleFailover";
 import { getSystemConfig } from "./systemConfig";
@@ -32,9 +32,7 @@ import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { spawnSessionCore } from "./spawn";
 import { resolveDeviceSelector } from "./lib/deviceSelector";
 import { cancelQueuedMessagesOnKill, enqueuePendingMessage } from "./pendingMessages";
-import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
-import { nestParentIdOf } from "./ccAccountsShared";
-import { internal } from "./_generated/api";
+import { findConversationByAnyRef } from "./conversationSessionLookup";
 
 type Ctx = { db: any };
 type Priority = Doc<"priorities">;
@@ -136,9 +134,9 @@ export type EnsuredSession =
  * killed or ended is replaced by a new one for an open priority that is not
  * asleep: persistent, private to its owner, Claude on Opus on their
  * always-on host, filed under the priority at the person's strength, its
- * brief its first message, and stashed out of the inbox (stashHidden) until
- * it asks for its person. A set-aside, sleeping, done or merged priority gets
- * none ("waits").
+ * brief its first message. It is stashed nowhere: its brief has it pin each
+ * turn, and the pin files it (dormant under Sleeping, blocked in Needs You).
+ * A set-aside, sleeping, done or merged priority gets none ("waits").
  */
 export async function ensurePrioritySession(ctx: any, priorityId: Id<"priorities">, opts: { origin?: Origin; now?: number } = {}): Promise<EnsuredSession> {
   const now = opts.now ?? Date.now();
@@ -167,7 +165,6 @@ export async function ensurePrioritySession(ctx: any, priorityId: Id<"priorities
     privacy: { team_id: ws?.type === "team" ? ws.teamId : undefined, ...PRIVATE_LOCK },
   });
   await ctx.db.patch(conversationId, { persistent: true });
-  await stashHidden(ctx, p.user_id, conversationId, now);
   const conv: Conv = await ctx.db.get(conversationId);
   // The person's strength: the classifier and the pass never move it.
   const { move, recount } = sessionMover(ctx);
@@ -176,29 +173,6 @@ export async function ensurePrioritySession(ctx: any, priorityId: Id<"priorities
   await ctx.db.patch(p._id, { session_id: conversationId, session_deleted_at: undefined });
   return { state: "spawned", conversation_id: conversationId, short_id: shortId };
 }
-
-/**
- * A priority session lives out of its person's inbox: stashed the way `cast
- * stash` does, hidden so machine wakes leave it stashed (a team-owned session
- * on its owner's own triage row). It comes back only when it asks: a blocked
- * pin, a needs-attention run, a stall (performSetThreadState pinHideFields,
- * restoreToInbox).
- */
-async function stashHidden(ctx: any, owner: Id<"users">, conversationId: Id<"conversations">, now: number): Promise<void> {
-  const stash = { inbox_stashed_at: now, inbox_stash_hidden: true };
-  if (await isTeamOwnedConversation(ctx, conversationId)) await recordViewerTriage(ctx, owner, conversationId, stash);
-  else await ctx.db.patch(conversationId, stash);
-}
-
-/**
- * Deploy alias (ct-111523): the spend cap that scheduled these is gone, but
- * prod holds jobs scheduled before it went. Each now just makes sure the
- * priority has its session. Delete after the next CLI release.
- */
-export const spawnCapHeld = internalMutation({
-  args: { priority_id: v.id("priorities"), origin: v.optional(v.string()) },
-  handler: async (ctx, args) => (await ensurePrioritySession(ctx, args.priority_id, { origin: args.origin })).state,
-});
 
 export type AdoptOut = { priority: string; conversation: string; adopted: boolean; already: boolean; dry_run: boolean } | { error: string };
 
@@ -435,6 +409,8 @@ export const wakeForCheck = internalMutation({
   args: { priority_id: v.id("priorities"), check_at: v.number() },
   handler: async (ctx, args) => {
     const p: Priority | null = await ctx.db.get(args.priority_id);
+    // Time passed this check, which no write records: its session's "priority" stamp no longer rests on it (lib/parkedWake).
+    if (p) await restampParkedWake(ctx, p.session_id);
     if (!p || p.status !== "evaluating" || p.check_at !== args.check_at) return { woke: false };
     await tellPriority(ctx, p, { text: CHECK_DUE_NOTE, wake: true, source: { kind: "settle" }, from_name: LIFECYCLE_NAME });
     return { woke: true };
@@ -572,48 +548,3 @@ export const onPrioritySessionPin = internalMutation({
     return migrateNext(ctx, p.user_id, { apply: true });
   },
 });
-
-/** The work states a priority session may not stash or kill a session in: working, parked on a wake, or waiting on the person. */
-const PRIORITY_SESSION_KEEPS: ReadonlySet<string> = new Set(["working", "dormant", "needs_input"]);
-
-/** How far up its nest a caller is looked at for a priority's own session (a worker's worker is two). */
-const MAX_NEST_DEPTH = 8;
-
-/** The priority whose own session `conv` is, or is nested under (nestParentIdOf, up to MAX_NEST_DEPTH); null when none. */
-export async function priorityOfNest(ctx: any, conv: Conv | null): Promise<Priority | null> {
-  let c = conv;
-  for (let depth = 0; c && depth <= MAX_NEST_DEPTH; depth++) {
-    const p = await priorityOfOwnSession(ctx, c);
-    if (p) return p;
-    const parent = nestParentIdOf(c);
-    c = parent ? await ctx.db.get(parent) : null;
-  }
-  return null;
-}
-
-/**
- * Why the caller, when it is a priority's own session or a worker nested
- * under one, may not stash or kill `target`; null when it may. Prompt wording
- * did not hold (the migration tried it in 2 of 4 runs), so the server refuses
- * a session that is working, dormant or waiting on the person. Its own
- * subagent workers, and a session that is done or idle, it may. Called by
- * conversations cliSetSessionVisibility.
- */
-export async function prioritySessionHideRefusal(ctx: any, userId: Id<"users">, fromRef: string, target: Doc<"conversations"> | null, action: "dismiss" | "kill"): Promise<string | null> {
-  if (!target) return null;
-  const caller = await findConversationByAnyRefWhere(ctx, fromRef, (c) => String(c.user_id) === String(userId));
-  const p = await priorityOfNest(ctx, caller);
-  if (!caller || !p || String(target._id) === String(caller._id) || nestParentIdOf(target) === String(caller._id)) return null;
-  const { state } = await classifyNamedWorkState(ctx, target, Date.now());
-  if (!PRIORITY_SESSION_KEEPS.has(state)) return null;
-  const name = target.short_id ?? String(target._id).slice(0, 7);
-  const why = state === "working" ? "working" : state === "dormant" ? "dormant, waiting on a wake" : "waiting on its person";
-  return `${p.short_id}'s session${String(p.session_id) === String(caller._id) ? "" : "'s worker"} cannot ${action === "kill" ? "kill" : "stash"} ${name}: it is ${why}. Send it what it needs instead (cast send), and leave it for its person to close.`;
-}
-
-/** A priority's own session ending a turn (a settled pin, conversations performSetThreadState) advances its owner's migration. */
-export async function schedulePrioritySessionPin(ctx: { db: any; scheduler?: any }, conv: Conv, status: string): Promise<void> {
-  if (status !== "working" && (await priorityOfOwnSession(ctx, conv))) {
-    await ctx.scheduler?.runAfter(0, internal.prioritySessions.onPrioritySessionPin, { conversation_id: conv._id });
-  }
-}

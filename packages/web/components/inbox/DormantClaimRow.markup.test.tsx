@@ -49,16 +49,9 @@ describe("DormantClaimRow", () => {
   test("a live park or armed trigger under a current pin renders nothing", () => {
     expect(html(session({ parked_wake_kind: "blocker" }))).toBe("");
     expect(html(session({ parked_wake_kind: "wait" }))).toBe("");
-    expect(html(session({ parked_wake_kind: "run", last_heartbeat: Date.now() - 5_000 }))).toBe("");
+    // A run holds though its session's pane stopped reporting (ct-112910).
+    expect(html(session({ parked_wake_kind: "run", last_heartbeat: Date.now() - 3 * HOUR }))).toBe("");
     expect(html(session({ armed_trigger_kind: "standing" }))).toBe("");
-  });
-
-  // A run the classifier drops (this session's daemon stopped) is why the
-  // card asks: the row names it with why, the same helper the classifier uses.
-  test("a run while its session's daemon is not reporting is named, not hidden", () => {
-    const out = html(session({ parked_wake_kind: "run", last_heartbeat: Date.now() - 3 * HOUR }));
-    expect(out).toContain("a run it started · its session&#x27;s daemon is not reporting");
-    expect(out).toContain("unverified");
   });
 
   // The live-wake test is the classifier's own (rowVerifiedWake): a loop, a

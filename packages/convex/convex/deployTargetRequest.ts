@@ -4,7 +4,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { workspaceGrantsAccess } from "./lib/accessKeys";
 import { nextShortId } from "./counters";
 import { enqueueConfigCommand } from "./users";
-import { ownDevice } from "./devices";
+import { ownDevice } from "./lib/startQueue";
 import { DEPLOY_SHORT_ID_PREFIX, liveDeploys } from "@codecast/shared/contracts/deploys";
 import { canRedeploySha, commitRowFiles, commitTouchesTarget, isLiveVersionBump, NOT_YOUR_MACHINE } from "@codecast/shared/contracts/deployTargets";
 import { teamKey } from "./deployTargetsCi";
@@ -136,7 +136,9 @@ export async function requestTargetDeployCore(
   if (viaGithub) await kickDispatch(ctx, workspace, name);
   else if (!args.here) {
     try {
-      await enqueueConfigCommand(ctx, userId, "line_deploy", JSON.stringify({ deploy: shortId, root: t.root }), t.device_id, args.request_id);
+      // Named on the deploy, so a send no daemon picks up can move to a standby machine (deploySenders.ts).
+      const command = await enqueueConfigCommand(ctx, userId, "line_deploy", JSON.stringify({ deploy: shortId, root: t.root }), t.device_id, args.request_id);
+      await ctx.db.patch(id, { send_command: command });
     } catch (err) {
       throw notYours(err instanceof Error ? err.message : String(err));
     }

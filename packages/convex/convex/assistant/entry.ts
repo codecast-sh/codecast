@@ -53,6 +53,17 @@ export const startConversation = mutation({
 
 export { startHostedConversationFor, type HostedStartArgs } from "./start";
 
+/** A routine's hosted home (agentTasks.createTask), started in the caller's
+ *  transaction through an internal ref so agentTasks.ts does not load the
+ *  hosted assistant and conversation modules. */
+export const startHostedHome = internalMutation({
+  args: { user_id: v.id("users"), title: v.string() },
+  handler: async (ctx, args): Promise<{ conversation_id: Id<"conversations"> }> => {
+    const home = await startHostedConversationFor(ctx, args.user_id, { title: args.title });
+    return { conversation_id: home.conversation_id };
+  },
+});
+
 /** Something gave a hosted conversation new input: a message, a routine, an
  *  answered approval, or the engine itself when input arrived during a turn.
  *  Scheduled by wakeHostedConversation (pendingMessageWrites.ts) whenever a row

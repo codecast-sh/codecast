@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { REPORT_WAIT_MS, roleReportsOf } from "./orgPeople";
-import { roleCardOf } from "./agentTasks";
+import { roleCardOf } from "./lib/roleRouteUp";
 import { roleCardLines } from "@codecast/shared/contracts";
 
 // A role's people (org-people.md P2): who reports to it, and what of its area

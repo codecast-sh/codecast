@@ -6,7 +6,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { parseRoomKey, sessionRoomConversationId } from "@codecast/shared/contracts";
 import { getOwnerMembership, isConversationTeamVisibleSync } from "./privacy";
 import { effectiveMembershipVisibility } from "./teamVisibility";
-import { teamHasFeature } from "./teamFeatures";
+import { teamHasFeature } from "./lib/teamFeatureGuard";
 import { featureVendorRefusal } from "./lib/vendorGuard";
 
 /** The caller's teams that can hold calls (calls on, no vendor refusal), in

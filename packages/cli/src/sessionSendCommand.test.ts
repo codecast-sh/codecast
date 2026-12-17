@@ -403,3 +403,48 @@ describe("a refused send", () => {
     expect(kept).toBe(false);
   });
 });
+
+describe("--cancel", () => {
+  test("cancels every queued send from this session, one line each", async () => {
+    const sends = [
+      { ref: "aaa111", outcome: "cancelled", preview: "stop the deploy" },
+      { ref: "bbb222", outcome: "being_delivered", preview: "start the deploy" },
+      { ref: "ccc333", outcome: "delivered", preview: "hello" },
+    ];
+    const cli = command({ CODEX_THREAD_ID: "t" }, { sends });
+    await cli.run("--cancel");
+    expect(cli.requests).toEqual([{ path: "/cli/messages/cancel", body: { to: "jx7c6zk", from: "t" } }]);
+    expect(plain(cli.output).split("\n")).toEqual([
+      "  cancelled       aaa111  stop the deploy",
+      "  being delivered bbb222  start the deploy",
+      "  delivered       ccc333  hello",
+    ]);
+  });
+
+  test("a ref cancels just that send", async () => {
+    const cli = command({ CODEX_THREAD_ID: "t" }, { sends: [] });
+    await cli.run("--cancel", "aaa111");
+    expect(cli.requests).toEqual([{ path: "/cli/messages/cancel", body: { to: "jx7c6zk", from: "t", ref: "aaa111" } }]);
+    expect(plain(cli.output)).toBe("No queued sends from this session to jx7c6zk.");
+  });
+
+  test("refuses message text, other flags and an unknown sender", async () => {
+    const cases: Array<[string[], string]> = [
+      [["hello", "--cancel"], "--cancel takes no message text"],
+      [["--cancel", "--status"], "it does not take --status"],
+      [["--cancel", "--wake"], "it does not take --wake"],
+    ];
+    for (const [args, message] of cases) {
+      const cli = command({ CODEX_THREAD_ID: "t" });
+      await expect(cli.run(...args)).rejects.toThrow(message);
+      expect(cli.requests).toHaveLength(0);
+    }
+    await expect(command().run("--cancel")).rejects.toThrow("Sender session not detected");
+  });
+
+  test("--status names each send's ref", () => {
+    const out: string[] = [];
+    printSendStatus({ to_short_id: "jx7c6zk", sends: [{ ref: "aaa111", created_at: 0, status: "pending", intent: "request", preview: "x" }] }, (t) => out.push(t), 30_000);
+    expect(plain(out).split("\n")[1]).toBe("  queued        sent 30s ago  aaa111  x");
+  });
+});

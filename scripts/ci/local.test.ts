@@ -9,6 +9,8 @@ import {
   changedPaths,
   DEFAULT_DROPS,
   hostMismatch,
+  hostUnready,
+  WORKFLOW,
   localJobs,
   matrixOf,
   planJobs,
@@ -210,7 +212,9 @@ describe("planJobs", () => {
     const jobs = Object.keys(CI_YML.jobs).filter((job) => !["code_paths", "verify", "computer-macos"].includes(job));
     expect(localJobs()).toEqual(jobs);
     const p = plan(["scripts/new-thing.ts"], true);
-    for (const job of jobs) if (!hostMismatch(job)) expect(p[job].steps.length).toBeGreaterThan(0);
+    // A host missing a job's runner setup (GitHub's Ubuntu runner restricts the user namespaces Electron's sandbox
+    // needs until the job's own setup step lifts it) plans that job with no steps, by design.
+    for (const job of jobs) if (!hostMismatch(job) && !hostUnready(job)) expect(p[job].steps.length).toBeGreaterThan(0);
   });
 });
 
@@ -315,6 +319,42 @@ describe("failures", () => {
   });
 });
 
+describe("a Linux host missing what CI's runner setup gives the job", () => {
+  const workflow = {
+    jobs: {
+      electron: {
+        "runs-on": "ubuntu-latest",
+        steps: [
+          { name: "Allow the Electron sandbox, and a display for it", run: "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0\ncommand -v xvfb-run || sudo apt-get install -y xvfb" },
+          { name: "Unit tests (electron package)", run: "xvfb-run -a bun run test" },
+        ],
+      },
+      cli: { "runs-on": "ubuntu-latest", steps: [{ name: "Test", run: "bun test" }] },
+    },
+  };
+  const restricted = (path: string) => (path.endsWith("apparmor_restrict_unprivileged_userns") ? "1\n" : null);
+
+  test("names each missing piece, so the job has no verdict here rather than failing its tests", () => {
+    const why = hostUnready("electron", "linux", workflow, restricted, () => false);
+    expect(why).toContain("sysctl -w kernel.apparmor_restrict_unprivileged_userns=0");
+    expect(why).toContain("apt-get install -y xvfb");
+  });
+
+  test("a host set up the way the runner is, or a job with no such setup, is ready", () => {
+    expect(hostUnready("electron", "linux", workflow, () => "0\n", () => true)).toBeNull();
+    expect(hostUnready("electron", "linux", workflow, () => null, () => true)).toBeNull();
+    expect(hostUnready("cli", "linux", workflow, restricted, () => false)).toBeNull();
+  });
+
+  test("only Linux needs it", () => {
+    expect(hostUnready("electron", "darwin", workflow, restricted, () => false)).toBeNull();
+  });
+
+  test("ci.yml's electron setup step is the one it reads", () => {
+    expect(hostUnready("test-electron", "linux", WORKFLOW, restricted, () => true)).toContain("AppArmor");
+  });
+});
+
 describe("a job this host cannot reproduce", () => {
   test("a job on another OS whose own steps need it is skipped, read from runs-on", () => {
     expect(hostMismatch("test-electron", "darwin")).toBe("CI runs it on ubuntu-latest, not reproducible on darwin");
@@ -357,9 +397,9 @@ describe("a runner's environment", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  test("a step's environment drops what an agent session set and gives tmux the run's own directory", () => {
+  test("a step's environment drops what an agent session set and the provider keys CI lacks, and gives tmux the run's own directory", () => {
     const run = mkdtempSync(join(tmpdir(), "ci-local-test-"));
-    const env = runnerEnv({ HOME: "/h", PATH: "/no/such/dir", CODECAST_LAUNCH_TOKEN: "t", CLAUDE_CODE_SESSION_ID: "s", TMUX: "/tmp/x", TMUX_TMPDIR: "/tmp" }, run);
+    const env = runnerEnv({ HOME: "/h", PATH: "/no/such/dir", CODECAST_LAUNCH_TOKEN: "t", CLAUDE_CODE_SESSION_ID: "s", TMUX: "/tmp/x", TMUX_TMPDIR: "/tmp", ANTHROPIC_API_KEY: "k", GEMINI_API_KEY: "k" }, run);
     expect(env).toEqual({ HOME: "/h", PATH: "/no/such/dir", CI: "true", TMUX_TMPDIR: join(run, "tmux") });
     rmSync(run, { recursive: true, force: true });
   });

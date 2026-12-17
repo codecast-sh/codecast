@@ -15,6 +15,7 @@
 import { Room, RoomEvent, Track, ConnectionState } from "livekit-client";
 import type { Participant, RemoteParticipant, LocalParticipant } from "livekit-client";
 import { getLivekit, ensureLivekitGlobals, callsNativeAvailable } from "./livekitNative";
+import { bindCallReactions, unbindCallReactions } from "@codecast/web/lib/calls/callReactionStore";
 
 const MOBILE_AUDIO_PUBLISH = {
   audioPreset: { maxBitrate: 96_000, priority: "high" as const },
@@ -190,6 +191,8 @@ async function teardownMedia() {
   const gen = ++callGen;
   if (room) {
     room.removeAllListeners();
+    // Its Disconnected handler went with the listeners.
+    unbindCallReactions(room);
     try {
       await room.disconnect();
     } catch {}
@@ -297,6 +300,8 @@ export async function joinCall(roomKey: string, opts: JoinOpts = {}): Promise<vo
     });
     room = r;
     currentRoomKey = roomKey;
+    // Emoji reactions ride the room's data channel (callReactionStore).
+    bindCallReactions(r);
 
     r.on(RoomEvent.ActiveSpeakersChanged, (speakers: Participant[]) => {
       emit({ speaking: speakers.map((s) => s.identity) });

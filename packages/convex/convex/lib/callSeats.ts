@@ -3,7 +3,7 @@
 // to somebody outside it (calls.ts, teams.ts).
 
 import type { Doc } from "../_generated/dataModel";
-import { CALL_INVITE_TTL_MS, parseRoomKey } from "../callRooms";
+import { CALL_INVITE_TTL_MS, parseRoomKey } from "@codecast/shared/contracts";
 import { bucketTs } from "../presenceState";
 import { normalizeTranscribeLanguages } from "@codecast/shared/contracts";
 

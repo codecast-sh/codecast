@@ -3,7 +3,8 @@ import { chainReaches, currentManagers, dropLegacyEntry, mayEditManagersAs, role
 import { roleRunner } from "./lib/seatPlace";
 import { internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { applyPause, applyReactivate, applyResume, applyRunNow, applyTaskUpdate, cancelTasksOriginatingFrom, patchTask, ensureRoleEventTriggers, insertTask, refreshArmedTriggerKind } from "./agentTasks";
+import { applyPause, applyReactivate, applyResume, applyRunNow, applyTaskUpdate, cancelTasksOriginatingFrom, patchTask, ensureRoleEventTriggers, refreshArmedTriggerKind } from "./agentTasks";
+import { insertTask } from "./lib/triggerInsert";
 import { handRoleTriggersToRunner } from "./lib/agentTaskRows";
 import { HEAD_OF_PEOPLE_JOB } from "@codecast/shared/contracts/headOfPeoplePrompt";
 import { defaultAvatarFor, isAvatarKey } from "@codecast/shared/contracts/orgAvatars";
@@ -54,7 +55,8 @@ import { byQueueOrder, queueOrder } from "./lib/sessionQueue";
 import { standingReportsToFields } from "./lib/standingSeat";
 import { stampSeatOwners } from "./sessionOwners";
 import { doorArgs, sharedOwnersReads, withOwnersAudit } from "./lib/ownersAudit";
-import { enqueueKillAndResume, performSetThreadState, resolveRestartTarget } from "./conversations";
+import { enqueueKillAndResume, resolveRestartTarget } from "./conversations";
+import { performSetThreadState } from "./lib/threadStateWrite";
 import { performReparentSessionToDevice } from "./devices";
 import { ACTIVE_AGENT_STATUSES, isBootstrapPrompt, normalizeThreadState, parseThreadStateStatus } from "@codecast/shared/contracts";
 import { siteUrl } from "./lib/siteUrl";
@@ -1968,7 +1970,7 @@ async function carrySeat(ctx: any, role: any, fromId: Id<"conversations">, to: a
   const ahead: any[] = await ctx.db.query("pending_messages").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", to._id)).collect();
   const after = Math.max(Date.now(), ...ahead.map(queueOrder)) + 1;
   for (const [i, row] of queued.entries()) {
-    await ctx.db.patch(row._id, { conversation_id: to._id, owner_user_id: to.user_id, kill_generation: to.pending_kill_generation ?? 0, queue_at: after + i });
+    await ctx.db.patch(row._id, { conversation_id: to._id, owner_user_id: to.user_id, kill_generation: to.pending_kill_generation ?? 0, queue_at: after + i, moved_from_conversation_id: row.moved_from_conversation_id ?? fromId });
   }
   if (queued.some((row) => row.status === "pending")) await ctx.db.patch(to._id, { has_pending_messages: true });
   await clearHasPendingIfQuiet(ctx, fromId);
@@ -2589,5 +2591,25 @@ export const armRoleRoutines = internalMutation({
       if (routeUp) armed.push(`${role.short_id} ${routeUp.short_id ?? ""}`.trim());
     }
     return { armed };
+  },
+});
+
+/** Decommission every live anchor of a team, in the caller's transaction.
+ *  teams.retireTeam calls it through ctx.runMutation so teams.ts does not
+ *  load the anchor and session-kill machinery on every call. */
+export const decommissionTeamAnchors = internalMutation({
+  args: { team_id: v.id("teams") },
+  handler: async (ctx, args): Promise<number> => {
+    const anchors = await ctx.db
+      .query("anchors")
+      .withIndex("by_team", (q: any) => q.eq("team_id", args.team_id))
+      .collect();
+    let retired = 0;
+    for (const anchor of anchors) {
+      if (anchor.status === "decommissioned") continue;
+      await decommissionAnchorRow(ctx, anchor);
+      retired++;
+    }
+    return retired;
   },
 });

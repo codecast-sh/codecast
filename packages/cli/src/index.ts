@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { LOGIN_PATH_FILENAME, recordLoginShellPath } from "./loginShellPath.js";
+import "./bunIsolation.js";
+import { LOGIN_PATH_FILENAME, recordLoginShellPath, withLoginShellPath } from "./loginShellPath.js";
 import { DEFAULT_WEB_URL, signInUrls } from "./config/readLocalConfig.js";
 import { pickFields } from "./jsonFields.js";
 import { registerSessionParkingCommands } from "./sessionParkingCommand.js";
@@ -19,14 +20,15 @@ import { CODECAST_HOOK_SCRIPTS, CODECAST_SKILL_NAMES, ORCH_AGENT_FILES, ORCH_MAR
 import { isOlderBackendRefusal } from "./castApi.js";
 import type { LoopFreezeState } from "./loopFreezeState.js";
 import { describeHangMarker, latestHang, noRestartReason, type HangMarker } from "./daemonMarkers.js";
-import { READY_LIST_LIMIT, buildTaskClaimBody, buildTaskStartBody, foldStaleTasks, groupTasksByAssignee, readyCountLine, startedLines, taskHintBody, unclaimedLine, underTarget } from "./taskClaim.js";
+import { READY_LIST_LIMIT, buildTaskClaimBody, buildTaskStartBody, foldStaleTasks, groupTasksByAssignee, readyCountLine, startedLines, taskHintBody, unboundStartLine, unclaimedLine, underTarget } from "./taskClaim.js";
 import { ASSIGNEE_MEANS } from "@codecast/shared/contracts/orgAssignee";
 import { usedOf } from "@codecast/shared/contracts/orgCapacity";
 import { chatSendOrigin, commentSession, sessionIdFromEnv, workOriginStamp } from "./sessionIdentity.js";
 import { AUTONOMY_LABEL, autonomyOn, autonomySentence, lineStartsOn, switchFromStageWord } from "@codecast/shared/contracts/roleAutonomy";
 import open from "open";
 import * as fs from "fs";
-import { selfExecInfo } from "./selfExec.js";
+import { selfExecArgv, selfExecInfo } from "./selfExec.js";
+import { entryArgv } from "./bunIsolation.js";
 import * as path from "path";
 import * as os from "os";
 import { spawn, spawnSync, execSync } from "./proc.js";
@@ -156,7 +158,7 @@ import { DAEMON_BUILD_ID } from "./daemonBuildId.js";
 import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
 import { findAgentAncestor, ownDaemonPids, snapshotProcessTable } from "./processTable.js";
-import { autostartDisabledByEnv, findSystemDaemonUnit, isTemplateInstance, retireUserDaemonService, setDaemonWanted, systemdRestartArgs, unitUsesWantedFlag } from "./systemdDaemonUnit.js";
+import { autostartDisabledByEnv, ensureKeepSessionsDropIn, findSystemDaemonUnit, isTemplateInstance, retireUserDaemonService, setDaemonWanted, systemdRestartArgs, unitUsesWantedFlag, userDaemonUnit, restartUserDaemonUnit, userUnit, userUnitRestarts } from "./systemdDaemonUnit.js";
 import { expandCommandStdinDashes, readStdinBody, rejectBareDash, stdinText } from "./sendBody.js";
 import { registerDocDraftingCommands } from "./docDraftingCommand.js";
 import { briefKey, docKey, docReadBase, latestDocReadBase, noteDocRevisions, planKey } from "./docReads.js";
@@ -248,7 +250,6 @@ import { defaultConfigDir } from "./config/configDir.js";
 import { readLocalConversationMap } from "./localConversationMap.js";
 import { clearTaskPulse, clearTaskPulseIfBound, readTaskPulseFor, recordTaskFiled, recordTaskStart, writeTaskPulse } from "./taskPulse.js";
 import type { MachineCapKey } from "./machineCaps.js";
-import { noEnvFileArgs } from "./castInvocation.js";
 
 /**
  * How a daemon started outside launchd and systemd is spawned. It runs from the filesystem root, as a launchd daemon
@@ -256,7 +257,7 @@ import { noEnvFileArgs } from "./castInvocation.js";
  * drops bun's --no-env-file) in the folder it inherited, and bun loads that folder's .env (dp-5502).
  */
 function daemonSpawnOptions() {
-  return { detached: true, stdio: "ignore" as const, env: scrubAgentEnv({ ...process.env }), cwd: path.parse(process.execPath).root };
+  return { detached: true, stdio: "ignore" as const, env: withLoginShellPath(scrubAgentEnv({ ...process.env }), CONFIG_DIR), cwd: path.parse(process.execPath).root };
 }
 
 const program = new Command();
@@ -504,6 +505,7 @@ async function autoBindFromEnv(): Promise<void> {
   const taskShortId = process.env.CODECAST_TASK_ID;
   const planShortId = process.env.CODECAST_PLAN_ID;
   if (!taskShortId && !planShortId) return;
+  if (process.argv.slice(2).filter((a) => !a.startsWith("-")).slice(0, 2).join(" ") === "mcp connect") return; // a stand-in an agent config runs posts only what the agent asked
 
   const sessionId = detectCurrentSessionId();
   if (!sessionId) return;
@@ -1073,7 +1075,7 @@ function ensureDaemonRunning(): void {
           if (daemonBuildUnchanged(readRunningBuildId(), DAEMON_BUILD_ID)) return;
           if (!ownsDaemonInstallation()) return;
           const pid = getDaemonPid();
-          if (pid) {
+          if (pid && !restartUserDaemonUnit(waitForPidExit, { noBlock: true })) {
             try { process.kill(pid, "SIGTERM"); } catch { return; }
             try { fs.unlinkSync(PID_FILE); } catch {}
             startDaemonQuiet();
@@ -1095,6 +1097,7 @@ function startDaemonQuiet(): void {
   if (systemdDaemon("start")) return;
   // Never beside this user's unit, even when it could not be started from here.
   if (findSystemDaemonUnit()) return;
+  if (userUnit("start")) return;
 
   if (kickstartManagedDaemon()) {
     return;
@@ -1104,10 +1107,10 @@ function startDaemonQuiet(): void {
   const daemonTsPath = path.join(__dirname, "daemon.ts");
   const daemonJsPath = path.join(__dirname, "daemon.js");
 
-  if (fs.existsSync(daemonTsPath)) {
-    child = spawn(process.execPath, [...noEnvFileArgs(), daemonTsPath], daemonSpawnOptions());
-  } else if (fs.existsSync(daemonJsPath)) {
-    child = spawn(process.execPath, [...noEnvFileArgs(), daemonJsPath], daemonSpawnOptions());
+  const daemonEntry = [daemonTsPath, daemonJsPath].find((p) => fs.existsSync(p));
+  if (daemonEntry) {
+    const [command, ...args] = entryArgv(process.execPath, daemonEntry);
+    child = spawn(command!, args, daemonSpawnOptions());
   } else {
     child = spawn(process.execPath, ["_daemon"], daemonSpawnOptions());
   }
@@ -1500,7 +1503,7 @@ function stopDaemon(): void {
   let killedAny = false;
   const pidsToWait = new Set<number>();
   // The unit stops first, or Restart=always brings its daemon back mid-stop.
-  if (systemdDaemon("stop")) killedAny = true;
+  if (systemdDaemon("stop") || userUnit("stop")) killedAny = true;
 
   // If launchd is managing the daemon, bootout the plist first so KeepAlive
   // can't respawn it during the kill window. The plist file stays on disk so
@@ -1604,8 +1607,8 @@ function bounceDaemonIfBuildChanged(daemonWasRunning: boolean): boolean {
   try {
     ownsInstallation = ownsDaemonInstallation();
     if (!ownsInstallation) return false;
-    const { executablePath, args } = getExecutableInfo("_build-id");
-    const r = spawnSync(executablePath, args, {
+    const [command, ...args] = selfExecArgv("_build-id");
+    const r = spawnSync(command!, args, {
       encoding: "utf-8",
       timeout: 5000,
       env: { ...process.env, CODECAST_NO_AUTO_UPDATE: "1" },
@@ -1621,8 +1624,9 @@ function bounceDaemonIfBuildChanged(daemonWasRunning: boolean): boolean {
   const unit = findSystemDaemonUnit();
   const restart = unit ? systemdRestartArgs(unit, unitUsesWantedFlag(unit)) : null;
   if (restart && spawnSync("sudo", restart, { stdio: "ignore", timeout: 60_000 }).status === 0) return true;
-  stopDaemon();
-  startDaemon({ afterStop: true });
+  if (restartUserDaemonUnit(waitForPidExit)) return true;
+  const log = console.log; console.log = console.error; stopDaemon(); // its notes on stderr: the command that auto-updated may have its stdout captured
+  startDaemon({ afterStop: true }); console.log = log;
   return true;
 }
 
@@ -1665,6 +1669,11 @@ function startDaemon(opts: { afterStop?: boolean } = {}): void {
     return;
   }
 
+  if (userUnit("start")) {
+    console.log(`Daemon ${opts.afterStop ? "restarted" : "started"} (codecast.service)`);
+    return;
+  }
+
   // If a LaunchAgent plist exists, drive it through launchd instead of spawning
   // a parallel process. bootstrap loads a job launchd has never seen and its
   // RunAtLoad spawns the daemon. On a job that is already loaded it is a no-op,
@@ -1700,12 +1709,10 @@ function startDaemon(opts: { afterStop?: boolean } = {}): void {
   const daemonTsPath = path.join(__dirname, "daemon.ts");
   const daemonJsPath = path.join(__dirname, "daemon.js");
 
-  if (fs.existsSync(daemonTsPath)) {
-    // Dev mode: run daemon.ts with bun
-    child = spawn(process.execPath, [...noEnvFileArgs(), daemonTsPath], daemonSpawnOptions());
-  } else if (fs.existsSync(daemonJsPath)) {
-    // Built JS mode: run daemon.js
-    child = spawn(process.execPath, [...noEnvFileArgs(), daemonJsPath], daemonSpawnOptions());
+  const daemonEntry = [daemonTsPath, daemonJsPath].find((p) => fs.existsSync(p));
+  if (daemonEntry) {
+    const [command, ...args] = entryArgv(process.execPath, daemonEntry);
+    child = spawn(command!, args, daemonSpawnOptions());
   } else {
     // Binary mode: spawn self with _daemon argument
     // Use process.execPath which is the actual executable path in compiled binaries
@@ -4908,10 +4915,9 @@ program
   .option("--timeout <seconds>", "How long --wait polls before giving up", "45")
   .action(async (options: any) => {
     const startedAt = Date.now();
+    recordLoginShellPath(CONFIG_DIR);
     startDaemon();
-    // startDaemon only explains the refusal; a script asking for the daemon
-    // on native Windows or a messaging-only machine must see it did not start.
-    if (!daemonSupportedOnPlatform() || messagingOnly(readConfig())) process.exit(1);
+    if (!daemonSupportedOnPlatform() || messagingOnly(readConfig())) process.exit(1); // startDaemon printed why; a script needs the failing status
     // Ensure autostart is configured so daemon restarts on reboot/crash
     ensureAutostart();
     if (options.wait) {
@@ -5134,7 +5140,10 @@ program
       process.exit(1);
     }
     const startedAt = Date.now();
-    stopDaemon();
+    recordLoginShellPath(CONFIG_DIR);
+    // Under the user unit nothing stops first: see restartUserDaemonUnit.
+    const viaUnit = userUnitRestarts();
+    if (!viaUnit) stopDaemon();
     const available = await checkForUpdates(true);
     if (available) {
       console.log(`Update available: v${getVersion()} -> v${available}, updating...`);
@@ -5145,12 +5154,17 @@ program
         console.log(`Updated to v${available}`);
         // A daemon started while the update ran (another cast command's
         // auto-start) runs the old code: stop it so the new one starts.
-        if (getDaemonPid()) stopDaemon();
+        if (!viaUnit && getDaemonPid()) stopDaemon();
       } else {
         console.log(error === UPDATE_IN_PROGRESS ? "another update of this install is in progress; restarting without updating" : `Update failed${error ? ` (${error})` : ""}, restarting with current version`);
       }
     }
-    startDaemon({ afterStop: true });
+    if (viaUnit && restartUserDaemonUnit(waitForPidExit)) {
+      console.log("Daemon restarted (codecast.service)");
+    } else {
+      if (viaUnit) stopDaemon();
+      startDaemon({ afterStop: true });
+    }
     ensureAutostart();
     if (options.wait) {
       await finishWithHealthWait(startedAt, Number.parseInt(options.timeout, 10) || 45);
@@ -5174,8 +5188,10 @@ daemonCmd
     const { rotateIdentityToken, identityFile } = await import("./loopbackIdentity.js");
     const rotated = rotateIdentityToken(CONFIG_DIR);
     console.log(`New terminal token ${rotated.token.slice(0, 8)}... written to ${identityFile(CONFIG_DIR)}`);
-    stopDaemon();
-    startDaemon({ afterStop: true });
+    if (!restartUserDaemonUnit(waitForPidExit)) {
+      stopDaemon();
+      startDaemon({ afterStop: true });
+    }
     if (process.exitCode) return;
     console.log("Daemon restarted. Open terminal panels reconnect on their next probe.");
   });
@@ -5701,6 +5717,7 @@ at its top runs one \`bun check\` per ask instead (\`cast guide check\`).
   cast check cli web                    two projects by name
   cast check cli --fresh                restart the watcher first (it reports errors not on disk)
   cast check --changed-since origin/main
+  cast check --elsewhere                on a machine with no room, check on a host that has it
   cast check-status                     the watchers on this machine and their learned sizes
 
 Exit codes: 0 clean, 1 type errors, 2 unknown project. The rest mean the tool failed and the
@@ -5712,7 +5729,8 @@ Whenever a failure has a next action, the last stderr line is "cast: hint: <next
   .option("--changed-since <ref>", "Only the projects whose program holds a file changed since <ref> (committed or not)")
   .option("--all", "Every project, whatever this tree changed")
   .option("--json", "Machine-readable: { project, errors, diagnostics } per project")
-  .action(async (projects: string[], o: { fresh?: boolean; json?: boolean; changedSince?: string; all?: boolean }) => {
+  .option("--elsewhere", "When this machine has no room for a project's typecheck, check it on a host that has (cast run hosts) and answer with that verdict; exit 2 names every machine tried when none has")
+  .action(async (projects: string[], o: { fresh?: boolean; json?: boolean; changedSince?: string; all?: boolean; elsewhere?: boolean }) => {
     const { runCheckCommand } = await import("./checkCommand.js");
     await runCheckCommand(projects, o);
   });
@@ -6708,8 +6726,7 @@ program
     "Your teams, their people, and which directories share with them\n\n" +
     "Examples:\n" +
     "  cast teams                      # List your teams\n" +
-    "  cast teams members [team]       # The team's people and their @handles (message one: cast chat dm)\n  cast team focus \"<words>\"      # Who decides for which areas: \"Sam: deals, intros; Jo: desk\" (--dry-run previews)\n" +
-    "  cast teams mappings             # Show directory-to-team mappings\n" +
+    "  cast teams members [team]       # The team's people and their @handles (message one: cast chat dm)\n  cast team focus \"<words>\"      # Who decides for which areas: \"Sam: deals, intros; Jo: desk\" (--dry-run previews)\n  cast team focus --days \"Jo=mon,tue\"  # The days someone works; off them, their decisions go to their cover\n  cast teams mappings             # Show directory-to-team mappings\n" +
     "  cast teams map <path> <team>    # Share a directory with a team (asks about past sessions)\n" +
     "  cast teams map <path> <team> --new-only   # Share sessions from today on\n" +
     "  cast teams lock <path>          # Never share: no rule can share the folder\n" +
@@ -6720,9 +6737,10 @@ program
   .argument("[team]", "Team ID or name (for map and focus)")
   .option("--include-past", "Share every session already in the directory (no prompt)")
   .option("--new-only", "Share only sessions started from now on (no prompt)").option("--dry-run", "focus: show the map the words make, change nothing")
+  .option("--days <who=days>", "focus: the weekdays a member works, e.g. \"Jason=mon,tue\" or \"Jo=every day\" (repeatable)", (v: string, all: string[] = []) => [...all, v])
   .option("--team <name|id>", "The team, as a flag the way other commands take it (members, focus, map)")
   .option("--json", "Bare: [{id, name, role, active}]. members: {team: {id, name}, people: [{handle, name, role, is_you, ...}]}. mappings: {mappings: [{path, team_name, private}]}")
-  .action(async (action, pathArg, teamArg, options: { includePast?: boolean; newOnly?: boolean; dryRun?: boolean; json?: boolean; team?: string }) => {
+  .action(async (action, pathArg, teamArg, options: { includePast?: boolean; newOnly?: boolean; dryRun?: boolean; json?: boolean; team?: string; days?: string[] }) => {
     if (options.json && action && !["members", "people", "mappings"].includes(action)) {
       console.error(`cast teams ${action} has no --json output; it prints what it changed. --json reads: cast teams, cast teams members, cast teams mappings`);
       process.exit(1);
@@ -6781,7 +6799,7 @@ program
       return;
     }
 
-    if (action === "focus") return void await (await import("./teamFocusCommand.js")).runTeamFocus(cliPost, await readWorkspace(teamArg), workspaceLabel, pathArg, !!options.dryRun);
+    if (action === "focus") return void await (await import("./teamFocusCommand.js")).runTeamFocus(cliPost, await readWorkspace(teamArg), workspaceLabel, pathArg, !!options.dryRun, options.days ?? []);
     if (action === "members" || action === "people") {
       const ws = await readWorkspace(pathArg);
       if (ws.kind !== "team") {
@@ -9517,23 +9535,7 @@ function setupLinux(disable: boolean): void {
   const { executablePath, args } = getExecutableInfo();
   const execStart = [executablePath, ...args].join(" ");
 
-  const serviceContent = `[Unit]
-Description=Codecast Sync Daemon
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-ExecStart=${execStart}
-Restart=always
-RestartSec=10
-Environment=HOME=${home}
-
-[Install]
-WantedBy=default.target
-`;
-
-  fs.writeFileSync(servicePath, serviceContent, { mode: 0o644 });
+  fs.writeFileSync(servicePath, userDaemonUnit(execStart, home), { mode: 0o644 });
   console.log("Auto-start enabled");
   console.log(`Systemd service created: ${servicePath}`);
   console.log(`Command: ${execStart}`);
@@ -9659,7 +9661,10 @@ function ensureAutostart(): boolean {
       const home = process.env.HOME;
       if (!home) return false;
       const servicePath = path.join(home, ".config", "systemd", "user", "codecast.service");
-      if (fs.existsSync(servicePath)) return true; // Already set up
+      if (fs.existsSync(servicePath)) {
+        ensureKeepSessionsDropIn(home);
+        return true;
+      }
 
       const systemdUserDir = path.join(home, ".config", "systemd", "user");
       if (!fs.existsSync(systemdUserDir)) {
@@ -9668,20 +9673,7 @@ function ensureAutostart(): boolean {
 
       const { executablePath, args } = getExecutableInfo();
       const execStart = [executablePath, ...args].join(" ");
-      const serviceContent = `[Unit]
-Description=Codecast Daemon
-After=network.target
-
-[Service]
-Type=simple
-ExecStart=${execStart}
-Restart=always
-RestartSec=10
-
-[Install]
-WantedBy=default.target
-`;
-      fs.writeFileSync(servicePath, serviceContent, { mode: 0o644 });
+      fs.writeFileSync(servicePath, userDaemonUnit(execStart, home), { mode: 0o644 });
       spawnSync("systemctl", ["--user", "daemon-reload"], { stdio: "ignore" });
       spawnSync("systemctl", ["--user", "enable", "codecast.service"], { stdio: "ignore" });
       return true;
@@ -18115,9 +18107,9 @@ async function printTaskShow(t: any, options: any, line?: import("./taskShow.js"
  *  `cast task ready --claim`: the task pulse and the plan binding always, and
  *  the server's notes unless `quiet` (--json prints the result instead). */
 async function afterTaskStarted(shortId: string, sessionId: string | null, result: any, opts: { quiet?: boolean } = {}): Promise<void> {
-  const boundPlan = await recordTaskStart(sessionId, shortId, result.plan_id, (planId, session) =>
-    cliPost("/cli/plans/bind", { short_id: planId, session_id: session }));
+  const boundPlan = await recordTaskStart(sessionId, shortId, result.plan_id, (planId, session) => cliPost("/cli/plans/bind", { short_id: planId, session_id: session }, { throwOnError: true }));
   if (opts.quiet) return;
+  const unbound = unboundStartLine(result, shortId); if (unbound) console.log(`${c.yellow}${unbound}${c.reset}`); // the start moved the task but bound no session
   const blockers = listedBlockers({ open_blockers: result.open_blockers ?? [] }, checkoutWords(getRealCwd()));
   // A session now holds a task that cannot move yet: say how to park it.
   const park = sessionId && blockers.length ? ` ${parkingLine((result.open_blockers ?? []).filter((b: unknown) => typeof b === "object"), shortId)}` : "";
@@ -23429,6 +23421,8 @@ program.hook('preAction', (thisCommand, actionCommand) => {
   if (process.env.DEBUG_CLI) {
     console.error(`[DEBUG] preAction hook: cmd=${cmdName} args=${args}`);
   }
+  // `mcp connect` is an agent's MCP server: it posts to the backend itself and starts nothing beside it.
+  if (cmdName === 'connect' && actionCommand.parent?.name() === 'mcp') return;
   const internalCmds = ['start', 'stop', 'status', 'daemon', 'codecast', '_daemon', '_watchdog', 'auth', 'login', 'update', 'agent-context', 'config', 'register', 'unregister', 'relay'];
   if (!internalCmds.includes(cmdName)) {
     logCliCommand(cmdName, args);

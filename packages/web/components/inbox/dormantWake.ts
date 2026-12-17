@@ -25,7 +25,6 @@ export interface DormantWakeLabel {
 
 export const DORMANT_CLAIM_TITLE = "The agent named a wake nothing here can see. It returns to Needs Input if nothing happens.";
 export const DORMANT_UNCONFIRMED_TITLE = "The server saw this wake, but nothing has happened for 3 days; it is yours to check.";
-export const DORMANT_RUN_UNREPORTED_TITLE = "This session's daemon is not reporting, so the run it started no longer vouches for it; it is yours to check.";
 
 export function dormantWakeLabel(wake: DormantWake, now: number): DormantWakeLabel {
   switch (wake.kind) {
@@ -41,12 +40,14 @@ export function dormantWakeLabel(wake: DormantWake, now: number): DormantWakeLab
       return { what: "its subagents are still working", when: "when they finish", warn: null };
     case "run":
       return { what: "a run it started", when: "when it ends or asks you", warn: null };
-    case "run_unreported":
-      return { what: "a run it started · its session's daemon is not reporting", when: "yours now", warn: DORMANT_RUN_UNREPORTED_TITLE };
     case "blocker":
       return { what: "a task it waits on", when: "when it closes", warn: null };
     case "worker":
       return { what: "a worker it started", when: "when it reports", warn: null };
+    case "priority":
+      return { what: "its priority, asleep", when: "when the priority wakes", warn: null };
+    case "spawn":
+      return { what: "a trigger it armed", when: "when a run reports", warn: null };
     case "wait":
       return { what: "a pending wait", when: "when it clears", warn: null };
     case "unconfirmed":

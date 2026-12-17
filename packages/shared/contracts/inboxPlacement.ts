@@ -44,8 +44,7 @@ import {
 // How long a server-seen "wait" or "run" (conversations.parked_wake_kind)
 // vouches for a quiet session: a wait settles on a webhook or a job that can be
 // lost, and a run can hang with a live pid or run out of resumes, so neither
-// stamp may park a row forever. A run counts besides only while its session's
-// daemon reports. A task blocker is exact, so it has no TTL (rowParkedWakeLive).
+// stamp may park a row forever. A task blocker is exact, so it has no TTL (rowParkedWakeLive).
 export const PARKED_WAKE_TTL_MS = 72 * 60 * 60 * 1000;
 
 // Every instant at which one of the row's time terms crosses its threshold
@@ -79,20 +78,29 @@ export function rowLiveDeadlines(row: LiveFactsRow): Array<number | null> {
 // blocked_by, is recomputed on every task write, so it is exact. "wait" (a PR,
 // decision or time wait) rests on a webhook or a job that can be lost, so it
 // counts only for PARKED_WAKE_TTL_MS of quiet. "run" executes on the
-// spawner's machine, whose daemon resumes its runner and tells the subject, so
-// it counts only while that session's daemon heartbeat is alive, and, since a
-// hung runner is never resumed and a runner that keeps dying runs out of
-// resumes, only for PARKED_WAKE_TTL_MS of quiet too. "worker", a fleet worker
+// spawner's machine, whose daemon resumes its runner and resumes the spawner
+// with the run's end whether its pane lives or not, so the session's own
+// heartbeat says nothing about the run (a parked pane exits or hibernates,
+// ct-112910); a machine that is off holds the run live until it returns.
+// Since a hung runner is never resumed and a runner that keeps dying runs out
+// of resumes, it counts only for PARKED_WAKE_TTL_MS of quiet. "worker", a fleet worker
 // still holding its slot, ends by its own declaration or a drain's at-rest
 // check, and a worker whose machine died is seen only at the next drain, so it
-// counts for PARKED_WAKE_TTL_MS of quiet, as a wait does.
-export function rowParkedWakeLive(row: Pick<ProjectableInboxRow, "parked_wake_kind" | "updated_at" | "last_heartbeat">, epoch: number): boolean {
+// counts for PARKED_WAKE_TTL_MS of quiet, as a wait does. "priority", a
+// priority's own session its priority holds asleep (set aside, snoozed, or
+// evaluating with a check ahead), is recomputed on every write to that sleep
+// and by the scheduled wake that ends it, so it is exact, as a blocker is.
+// "spawn", an armed `--spawn` trigger the session created, whose runs report to
+// it, is recomputed on every write to that trigger, so it is exact too.
+export function rowParkedWakeLive(row: Pick<ProjectableInboxRow, "parked_wake_kind" | "updated_at">, epoch: number): boolean {
   const quiet = epoch - row.updated_at < PARKED_WAKE_TTL_MS;
   switch (row.parked_wake_kind) {
-    case "blocker": return true;
+    case "blocker":
+    case "priority":
+    case "spawn": return true;
     case "worker":
-    case "wait": return quiet;
-    case "run": return quiet && rowHeartbeatAliveAt(row, epoch);
+    case "wait":
+    case "run": return quiet;
     default: return false;
   }
 }
@@ -113,17 +121,19 @@ export function rowPinPredatesTurn(row: Pick<ProjectableInboxRow, "last_turn_at"
   return row.pin_predates_user_message ?? pinPredatesUserMessage(row);
 }
 
-// A turn a machine opened after a dormant or done pin (a worker's report, a
-// scheduled task, another session's message) that ended with no new pin
-// keeps that pin: it carries over that turn unless the turn's own settle
-// verdict says it asks the person. A person's message takes the pin down when
-// it lands (personTurnAnswersPinPatch), so only machine turns reach here. A
+// A turn a machine opened (a worker's report, a scheduled task, another
+// session's message, a background task's completion) that ended with no new
+// pin keeps the dormant or done pin: it carries over that turn unless the
+// turn's own settle verdict says it asks the person. A person's message takes
+// the pin down when it lands (personTurnAnswersPinPatch), so only machine
+// turns reach here. The pin's time is the server's clock and the turn's the
+// machine's, and a harness notice lands milliseconds after the pin (jx7csbw:
+// 84ms), so the carry holds in either order: pin before the turn or after it. A
 // legacy row with no last_turn_at carries nothing. A verdict with no stamp is
 // a replica row's, which the server ships only while current.
 export function rowPinCarried(row: Pick<ProjectableInboxRow, "last_turn_at" | "thread_state_at" | "thread_state_status"> & { last_turn_origin?: string | null; settle_verdict?: string | null; settle_verdict_at?: number | null; updated_at?: number | null }): boolean {
   if (row.last_turn_origin !== "machine" || row.last_turn_at == null) return false;
   if (row.thread_state_status !== "dormant" && row.thread_state_status !== "done") return false;
-  if (!(row.last_turn_at > (row.thread_state_at ?? 0))) return false;
   const current = row.settle_verdict_at == null || isSettleVerdictCurrent({ settle_verdict_at: row.settle_verdict_at, updated_at: row.updated_at ?? 0 });
   return !(row.settle_verdict === "needs_input" && current);
 }
@@ -180,7 +190,7 @@ export function rowVerifiedWake(
 // (convex/workQueue.ts). Only the wake inputs read it.
 export type QueueRow = { start_queue_key?: number | null };
 
-export type WakeInputs = Pick<WorkStateInput, "verifiedWake" | "parkedWakeLive" | "pinPredatesTurn" | "pinSpeaks" | "dormantClaimExpired" | "startQueued">;
+export type WakeInputs = Pick<WorkStateInput, "verifiedWake" | "parkedWakeLive" | "prioritySleep" | "pinPredatesTurn" | "pinSpeaks" | "dormantClaimExpired" | "startQueued">;
 
 // The wake and pin inputs of classifyWorkState, from the row. Every caller
 // (placeProjectableRow, cast sessions, the needs-input push) takes them from
@@ -208,6 +218,9 @@ export function rowWakeInputs(
     // Like every structural park, only while the machine delivered the last
     // turn: a person who spoke last reads the answer under Done.
     parkedWakeLive: rowParkedWakeLive(row, epoch) && rowLastTurnAllowsPark(row),
+    // The person put the session's priority to sleep: a snooze of their own,
+    // which a person's turn ends as a send ends a snooze.
+    prioritySleep: row.parked_wake_kind === "priority" && rowLastTurnAllowsPark(row),
     pinPredatesTurn,
     pinSpeaks,
     dormantClaimExpired: claim && !verifiedWake && epoch - row.updated_at >= DORMANT_CLAIM_TTL_MS,

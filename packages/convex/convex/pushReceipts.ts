@@ -12,7 +12,7 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { sha256Hex } from "./lib/hash";
 import { expoPushHeaders, pushRelayConfig, pushRelayHeaders } from "./lib/pushRelay";
-import { verifyApiToken } from "@platform/auth/convex";
+import { verifyApiToken } from "./apiTokens";
 
 /** Expo keeps receipts for a day and suggests reading them after about 15 minutes. */
 export const RECEIPT_READY_MS = 15 * 60_000;

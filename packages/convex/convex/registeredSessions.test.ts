@@ -8,7 +8,8 @@ import { enqueuePendingMessage, healAndNotifyStuckMessages } from "./pendingMess
 import { enqueueKillAndResume } from "./conversations";
 import { repositoryKeyOfRemote } from "@codecast/shared/contracts";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
-import { enqueueStartSession, performClaimDeviceAccount, performMoveSessionToDevice, performReassignToDevice, performReparentSessionToDevice } from "./devices";
+import { performClaimDeviceAccount, performMoveSessionToDevice, performReassignToDevice, performReparentSessionToDevice } from "./devices";
+import { enqueueStartSession } from "./lib/startQueue";
 import { parkOnCloudHost } from "./cloudPlacement";
 import { performCreateBatch, performFinishSession } from "./sessionMigrations";
 
@@ -94,7 +95,7 @@ describe("registerSession visibility", () => {
     const card = feed.conversations.find((c: any) => c.session_id === "reg-1");
     expect(card).toBeDefined();
     expect(card.title).toBe("proj");
-    const msgs = await s.t.run((ctx) => ctx.db.query("messages").withIndex("by_conversation_id", (q) => q.eq("conversation_id", conversation_id)).collect());
+    const msgs = await s.t.run((ctx) => ctx.db.query("messages").withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conversation_id)).collect());
     expect(msgs).toHaveLength(0);
 
     const res: any = await s.send(MATE_TOKEN, short_id);

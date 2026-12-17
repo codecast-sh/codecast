@@ -6,6 +6,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
 import { isTeamAdmin, resolveCreationPrivacy } from "./privacy";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { runMachine, runWorkflowCommandsSince } from "./lib/runMachine";
 import { killConversation } from "./conversations";
 import { askCore, finalizeAnswer, joinStack, normalizeVerdict, personMayResolve, refreshHolder, userMayRead, withdrawCore, GATE_PRESENT_AGAIN, type AnsweredBy } from "./sessionDecisions";
 import { adoptedCategory } from "./lib/decisionCategory";
@@ -30,7 +31,7 @@ import { gateMirror, gateResponseOf, standingCard } from "./lib/gateChoices";
 import { adoptedReask, gateReaskNote } from "./lib/gateReask";
 import { stationStay } from "./lib/stationStay";
 import { newLineMemo, runSuperseded, type LineMemo } from "./lib/superseded";
-import { resolveOwnerDevice } from "./devices";
+import { resolveOwnerDevice } from "./lib/startQueue";
 import { openRunPrice } from "./lib/trialRunPrices";
 import { isLineRunSlug, lineRouteFor } from "./workflows";
 import { recordRoutineRunGraph, recordScriptRunGraph } from "./flowLibrary";
@@ -48,6 +49,7 @@ import { withAgentSessions } from "./lib/runAgentSessions";
 import { changeSessionOf } from "./lib/taskOwner";
 import { closeRunningStations, endRunFields } from "./lib/runEnd";
 import { closeDeployOfStoppedRun } from "./lib/deployRows";
+import { tellSpawnerRunStopped } from "./runStopTell";
 import { graphOfVersion, pinnedVersionOf, repinToReported, rowAtVersion, runWorkflowOf, versionToPin } from "./lib/runGraph";
 import { claimPress, scheduleRunApprovalPost } from "./lib/changeApprovalRows";
 import { isPriorityCard } from "./lib/priorityCardAccess";
@@ -444,15 +446,14 @@ async function canCancelRun(ctx: Ctx, userId: Id<"users">, run: any): Promise<bo
   return !!decision && decision.status === "pending" && personMayResolve(decision, userId);
 }
 
-// Cancel a run. Its open gate decision is withdrawn through the shared
-// withdraw path (the-line.md L4) so the queue, the stack and the ladder
-// learn the question is gone.
+// Cancel a run: its open gate is withdrawn (the-line.md L4) so the queue, stack and ladder learn it is gone; its starter is told.
 export async function cancelCore(ctx: Ctx, run: any, now = Date.now(), reason = "Cancelled by user"): Promise<void> {
   if (run.status === "completed" || run.status === "failed") return;
   await withdrawOpenGate(ctx, { ...run, status: "failed", fail_reason: reason }, now);
   await ctx.db.patch(run._id, { ...endRunFields(run, "failed", now), fail_reason: reason, updated_at: now });
   await stopStationHands(ctx, run);
   await closeDeployOfStoppedRun(ctx, run, reason, now);
+  await tellSpawnerRunStopped(ctx, run, reason);
 }
 
 // A station's hand is a session process on a machine, holding the run's
@@ -1810,30 +1811,12 @@ export async function failStrandedPendingRuns(ctx: Ctx & WithScheduler, userId: 
   for (const run of stale) {
     // The run's command is queued with the run, so it executed after the run was created, or after the resume that
     // put it back to pending as a new attempt (resumeRunAt): a command its first launch took does not count again.
-    const commands = await ctx.db.query("daemon_commands")
-      .withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).gte("executed_at", run.visits_reset_at ?? run.created_at))
-      .take(500);
-    const taken = commands.some((c: any) => {
-      if (c.command !== "run_workflow" || !c.args) return false;
-      try { return String(JSON.parse(c.args).workflow_run_id) === String(run._id); } catch { return false; }
-    });
-    if (!taken) continue;
+    if (!(await runWorkflowCommandsSince(ctx, userId, run._id, run.visits_reset_at ?? run.created_at)).length) continue;
     await cancelCore(ctx, run, now, `No runner started it: a machine took the run ${Math.round((now - run.updated_at) / 60_000)} minutes ago and nothing claimed it. Rerun it.`);
     await ctx.scheduler.runAfter(0, internal.machineDeaths.noteMachineDeath, { run_id: run._id });
     failed.push(String(run._id));
   }
   return failed;
-}
-
-// The machine a run is resumed on: the one whose runner drove it, else (a run
-// from before runners named their machine) the one its last station ran on,
-// since an isolated station's worktree lives there.
-async function runMachine(ctx: Ctx, run: any): Promise<string | undefined> {
-  if (run.runner_device) return run.runner_device;
-  const withSession = [...(run.node_statuses ?? [])].reverse().find((n: any) => n.session_id);
-  if (!withSession) return undefined;
-  const conv = await findConversationByAnyRef(ctx, withSession.session_id, run.user_id);
-  return (conv as any)?.owner_device_id ?? undefined;
 }
 
 // A run whose runner died continues where it stands (cli runResume.ts): its
@@ -1867,7 +1850,7 @@ export async function resumeRunAt(ctx: Ctx, _by: Id<"users">, run: Doc<"workflow
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
   if (task?.execution_status === "blocked") await patchTask(ctx, task, { execution_status: undefined, execution_concerns: undefined });
   // The machine's daemon takes commands for its own account: the run's, whoever asked for the resume.
-  await queueRunOnDaemon(ctx, run.user_id, run._id, { device: run.runner_device!, now });
+  await queueRunOnDaemon(ctx, run.user_id, run._id, { device: await runMachine(ctx, run), now });
   return { from_start: fromStart };
 }
 
@@ -1889,7 +1872,7 @@ export async function reaskRunCore(ctx: Ctx, userId: Id<"users">, runId: Id<"wor
   const isGate = (id?: string) => !!id && ((wf as any)?.nodes ?? []).some((n: { id?: string; type?: string }) => n.id === id && n.type === "human");
   const gate = run.status === "paused" ? run.gate_node_id : run.status === "failed" && isGate(run.current_node_id) ? run.current_node_id : undefined;
   if (!gate) throw new ConvexError(`The run is ${run.status}${run.current_node_id ? ` at ${run.current_node_id}` : ""}: it is not waiting on a decision, and did not end at one`);
-  if (!run.runner_device) throw new ConvexError("The run names no machine to pick it up");
+  if (!(await runMachine(ctx, run))) throw new ConvexError("The run names no machine to pick it up");
   const asked = run.gate_decision_id ? await ctx.db.get(run.gate_decision_id) : null;
   const node = opts.at?.trim() || opts.asker?.trim() || gate;
   // `check`: every refusal above, and nothing written, so the CLI stops the old runner only for a run that will move.

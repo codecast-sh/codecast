@@ -13,14 +13,14 @@ import {
 } from "./clientSyncRegistry";
 import { createCoalescedWriter, deleteAllowed, diffCollection, diffPatchedRows, durableDeletes, hasSnapshotDrops, patchedIds } from "./idbCollectionDiff";
 import { partitionSessionRetention, COLLECTION_RETENTION, expireExcludeTombstones, persistedMessageTail } from "./cacheRetention";
+import { OUTBOX_STAMP_STORE, overlayHeldLocks, pendingForStructuredClone, type OutboxEnqueueOptions } from "@platform/engine"; // overlayHeldLocks: a loaded row shows the value of the field lock held on it (engine F31)
+import { putStampedOutboxRow, rewriteOutboxRow } from "./outboxStampedPut";
 import { authPrincipal } from "../lib/authPrincipal";
-import { storableActionArgs } from "../lib/tabSafePath";
 import { DOCS_SHOTS } from "../lib/docsShots/flag";
 import { recordCacheEvent } from "./cacheEvents";
 import { createCacheOwnership } from "./cacheOwnership";
-import { deleteDatabaseWithTimeout, readV2LegacyOutbox } from "./idbV2Salvage";
+import { salvageV2Outboxes } from "./idbV2Salvage";
 import { connectLivenessLane, flushLivenessWrites, holdLiveMeta, holdLivenessRows, holdLivenessSyncMeta, resetLivenessLane } from "./idbLivenessLane";
-import { retryOutboxPut } from "./outboxPutRetry";
 import { persistableFromThisTab } from "./agentTabArrangement";
 export { flushLivenessWrites, LIVENESS_FLUSH_MS } from "./idbLivenessLane";
 
@@ -54,7 +54,7 @@ export const PERSISTENCE_AVAILABLE = typeof window !== "undefined" && !DOCS_SHOT
 // declared schema against what is actually on disk (adds tables and indexes,
 // drops removed tables) rather than replaying a version ladder — so the old
 // twelve-step ladder that restated the whole schema per step is gone.
-export const CACHE_SCHEMA_VERSION = 123;
+export const CACHE_SCHEMA_VERSION = 125;
 export const CACHE_SCHEMA_SIGNATURE =
   "accountPool:_id|agentChains:_id, name|agentDefinitions:_id, name|agentTaskRuns:_id, task_id|agentTasks:_id|anchorSpaces:_id|anchors:_id|artifacts:_id|bucketAssignments:_id|buckets:_id|callDetails:_id|callList:_id|capabilityBindings:_id|capabilityState:_id|changeEditions:_id, team_id, repository, scope, date|changeLive:_id, team_id, repository, surface|changeStories:_id, team_id, repository, date, area|changeStorySessions:_id, team_id, story_id|changeWorks:_id, team_id, kind|chatAuthors:_id|chatChannels:_id|chatMessages:_id, channel_id, thread_root_id|chatReactions:_id, message_id|chatReads:_id, channel_id|chatSlackLinks:_id, chat_channel_id, team_id|chatSlackPeople:_id, team_id, codecast_user_id|checkouts:_id, workspace|codeComments:_id, pull_request_id, repository, file_path, created_at|comments:_id|commitCi:_id|commits:_id|composerSuggestions:_id|conversationPages:_id|dataResults:_id, doc_id|decisionComments:_id, decision_id, created_at|decisionDetails:_id|decisionStacks:_id|decisionThreads:_id|deployDetails:_id|deployLines:_id|deployProductions:_id, workspace|deployReach:_id|deployTargets:_id, workspace|docDetails:_id|docs:_id|envStandings:_id|expectationsOverview:_id|externalEvents:_id, team_id, conversation_id, pr_id, task_id, repository, created_at|flowMaps:_id|foreignTriggers:_id|guestSuggestions:_id, conversation_id|handledDecisions:_id|harnessChanges:_id|initiativeUpdates:_id, initiative_id|initiatives:_id, short_id|issueSyncSources:_id, project_id|lineCards:_id, project_id|lineDeploys:_id, project_id|lineDispatch:_id|lineGraphEditability:_id|lineGraphVersions:_id, workflow_id|lineLabels:_id, run_id|lineOccurrences:_id, project_id|lineReviews:_id|lineStages:_id|lineTimeline:_id, at|lineTries:_id, project_id|liveElements:_id, doc_id|liveFlows:_id, team_id|liveHeads:_id|liveVersions:_id, doc_id|machineResources:_id|managedSessions:_id|mcpServerTools:_id, server_id|mcpServers:_id|meetingBotSettings:_id|meetingBots:_id|meetingCalendarEvents:_id|messageFeed:_id, timestamp|modObjects:_id|modState:_id|mods:_id|mySends:_id, timestamp|notifications:_id|opsAppCalls:_id, source_id|opsApps:_id|opsCiRuns:_id|opsEvents:_id|opsGroups:_id, source_id|opsReplayTallies:_id|opsReplayTimelines:_id|opsReplays:_id|opsSamples:_id, group_id|opsSources:_id|opsWatchSeries:_id|opsWatches:_id|orgLog:_id|orgLogRows:_id, batch|orgPersonDetails:_id|orgProposalChanges:_id, proposal_id|orgProposals:_id|orgTemplateInstances:_id|pageEmbeds:_id|pageThreads:_id|pendingPermissions:_id, conversation_id|permissionRules:_id|pipelines:_id, workspace|planDetails:_id|plans:_id|prGuides:_id|priorities:_id, workspace|priorityDetails:_id|priorityRanks:_id|projectExpectations:_id|projectOutputs:_id|projectTeammateSources:_id|projectUpdates:_id, project_id|projects:_id|pullRequestDetails:_id|pullRequestSessions:_id, conversation_id|pullRequests:_id|quoteDrafts:_id, conversation_id, client_id|repoBrowse:_id, scope, repository|repoBrowseAccess:_id, scope, repository|repoFlows:_id, root, repository|repoIcons:_id, workspace|runGraphs:_id|savedViews:_id|secretHistory:_id|secrets:_id, name|sessionCommands:_id|sessionDecisions:_id|sessionFlows:_id, graph_hash|sessionGoals:_id|sessionIndex:_id|sessionNotify:_id|sessionOwners:_id|sessionReads:_id, conversation_id|sessions:_id|settingsData:_id|shipTargets:_id|shippingRuns:_id, workspace|shippingShippers:_id, workspace|sideAnswers:_id, conversation_id|signals:_id|stationInputs:_id|taskComments:_id|taskEvidence:_id|tasks:_id|teamDeploys:_id, workspace|teamKitItems:_id|teamPrompts:_id, team_id, date|threadInbox:_id, kind, team_id, channel_id, conversation_id, task_id|trialCards:_id, project_id|trialProjects:_id|trialRuns:_id, project_id|trialSpend:_id|viewerRoles:_id|weeklyCards:_id|workflowRuns:_id, workflow_id|workflows:_id";
 
@@ -76,6 +76,9 @@ const SYSTEM_TABLES = {
   // this empty table took 476ms in a day-old tab (3ms by primary key) and
   // pinned the desktop app's browser process. loadOutbox sorts the few live rows.
   dispatchOutbox: "id",
+  // One row: the highest stamp an outbox row was stored under, read and written in the
+  // enqueue's transaction so a new row is stamped without reading every outbox row (F39).
+  [OUTBOX_STAMP_STORE]: "key",
 } as const;
 
 /** Stable serialization of the derived collection schema (sorted). */
@@ -91,6 +94,7 @@ class CacheDB extends Dexie {
   conversationMessages!: Dexie.Table<{ convId: string; messages: any[]; latestTimestamp: number; pagination: any }, string>;
   conversationUserMessages!: Dexie.Table<{ convId: string; userMessages: any[] }, string>;
   dispatchOutbox!: Dexie.Table<OutboxEntry, string>;
+  dispatchOutboxStamp!: Dexie.Table<{ key: string; ts: number }, string>;
 
   constructor() {
     super("codecast-store");
@@ -223,12 +227,19 @@ function pendingInputKey(ownerId: string, id: string): string {
   return `${PENDING_INPUT_PREFIX}${ownerId}:${id}`;
 }
 
+// Pending input's owner: the loaded user row, else (on /start right after
+// sign-up) the token's principal, the key hydration reads it back under. With
+// neither, composers refuse the send (lib/signInToSend) and nothing is saved.
+export function pendingInputOwner(currentUserId?: string | null): string | null {
+  return currentUserId ?? authPrincipal.current() ?? null;
+}
+
 export function persistPendingMessageChanges(before: PendingMessages, after: PendingMessages, ownerId?: string): void {
   if (!PERSISTENCE_AVAILABLE || before === after) return;
   const writes = pendingMessageWrites(before, after);
-  if (!writes.length) return;
-  if (!ownerId) throw new Error("Sign in before sending a message so it can be saved safely.");
-  writePendingMessageJournal(localStorage, ownerId, writes);
+  const owner = writes.length ? pendingInputOwner(ownerId) : null;
+  if (!owner) return;
+  writePendingMessageJournal(localStorage, owner, writes);
   void flushPendingMessageJournal().catch(error => captureException(error, { tags: { source: "pending-input-journal" } }));
 }
 
@@ -387,7 +398,7 @@ export function writePatchesToIDB(patches: Patch[], state: any) {
       // The pending map goes to disk with the action that changed it, as its outbox row does: a lock that
       // waited for a quiet spell was lost with a page killed in between, and the reload showed a stale push
       // over its own parked write. (A big write plants a few hundred locks, never one per field it touches.)
-      db.meta.put({ key, value: state[key] }).catch(() => {});
+      db.meta.put({ key, value: pendingForStructuredClone(state[key]) }).catch(() => {});
     } else if (key === "syncMeta") {
       holdLivenessSyncMeta(state);
     } else if (META_KEYS.has(key)) {
@@ -549,7 +560,8 @@ export async function loadCache(
       result.pending = expireExcludeTombstones(result.pending, Date.now());
     }
 
-    return hasData ? result : null;
+    if (result.pending) overlayHeldLocks(result);
+  return hasData ? result : null;
   } catch {
     return null;
   }
@@ -764,19 +776,22 @@ export function writeConversationMessages(convId: string, messages: any[], pagin
 // Return the real promises: the middleware's storage watchdog and outbox
 // retirement need to observe commit/failure. Swallowing errors here would
 // report a wedged IndexedDB as healthy.
-export function enqueueDispatch(entry: OutboxEntry): Promise<void> {
+export function enqueueDispatch(entry: OutboxEntry, opts?: OutboxEnqueueOptions): Promise<void | number> {
   // A write for an account this window no longer acts for parks nowhere: the
   // clear that follows the boundary unbinds the outbox, and this covers the
   // gap before that clear. Resolved, not rejected: it is not a storage fault.
   // Docs shots keep nothing, their outbox included.
   if (!persistenceOwned() || DOCS_SHOTS) return Promise.resolve();
-  // The engine hands over the args as the caller passed them; a tab address in them is stored in its safe form (lib/tabSafePath).
-  const row = { ...entry, args: storableActionArgs(entry.action, entry.args) };
-  return retryOutboxPut(() => db.dispatchOutbox.put(row));
+  return putStampedOutboxRow(db, entry, !!opts?.keepStamp);
 }
 
 export function removeDispatch(id: string): Promise<void> {
   return db.dispatchOutbox.delete(id);
+}
+
+export function updateDispatch(id: string, edit: (entry: OutboxEntry) => OutboxEntry | undefined): Promise<void> {
+  if (!persistenceOwned() || DOCS_SHOTS) return Promise.resolve();
+  return rewriteOutboxRow(db, id, edit);
 }
 
 export async function loadOutbox(): Promise<OutboxEntry[]> {
@@ -787,41 +802,9 @@ export async function loadOutbox(): Promise<OutboxEntry[]> {
   }
 }
 
-// -- One-time salvage of the retired local-first v2 databases --
-// Earlier builds parked durable writes in per-principal databases
-// ("codecast-store-v2:<origin>:<principal>", legacyOutbox store). Move any
-// parked rows into the dispatch outbox so nothing a user typed is lost, then
-// delete those databases (and the "codecast-launcher-v2:*" launcher metadata).
-// Row shape is compatible: both sides persisted the middleware's OutboxEntry.
-export async function salvageLocalFirstV2Data(): Promise<number> {
-  if (typeof indexedDB === "undefined" || typeof indexedDB.databases !== "function") return 0;
-  let salvaged = 0;
-  let names: string[] = [];
-  try {
-    names = (await indexedDB.databases())
-      .map((d) => d.name)
-      .filter((n): n is string =>
-        !!n && (n.startsWith("codecast-store-v2:") || n.startsWith("codecast-launcher-v2:")));
-  } catch {
-    return 0;
-  }
-  for (const name of names) {
-    try {
-      if (name.startsWith("codecast-store-v2:")) {
-        const rows = await readV2LegacyOutbox(name);
-        for (const row of rows) {
-          if (!row || typeof row !== "object" || typeof (row as any).id !== "string") continue;
-          await db.dispatchOutbox.put(row as OutboxEntry);
-          salvaged++;
-        }
-      }
-      await deleteDatabaseWithTimeout(name);
-    } catch (error) {
-      console.error(`[idbCache] v2 salvage failed for ${name}`, error);
-    }
-  }
-  if (salvaged > 0) console.warn(`[idbCache] salvaged ${salvaged} parked writes from retired v2 storage`);
-  return salvaged;
+// -- One-time salvage of the retired local-first v2 databases (idbV2Salvage.ts) --
+export function salvageLocalFirstV2Data(): Promise<number> {
+  return salvageV2Outboxes((row) => db.dispatchOutbox.put(row as OutboxEntry));
 }
 
 // Sign-out purge: drop every locally persisted row (collections, messages,
