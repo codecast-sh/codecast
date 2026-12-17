@@ -1,0 +1,524 @@
+"use client";
+// Who may use a team secret (docs/architecture/vault.md, Access): the detail
+// panel's Access section, shaped like a sharing dialog. Everyone in the team
+// carries one role; each group or person granted more is a row with its own
+// role and ×; one picker adds groups (first) and people. Every change goes
+// through the consequential confirm, which shows who gains and who loses use
+// before anything is written, and a passkey when the server asks for one.
+// A locked secret's panel (LockedDetail) shows who has it and asks for it.
+
+import { useMemo, useState, type ReactNode } from "react";
+import { ChevronDown, ChevronLeft, Lock, Plus, ShieldAlert, Users, UserRound, X } from "lucide-react";
+import {
+  ROLE_LABEL,
+  inputOfSummary,
+  type AccessInput,
+  type AccessSummary,
+  type GrantRole,
+  type VaultRole,
+} from "@codecast/shared/contracts/secretAccess";
+import { GIVE_ALWAYS, GIVE_FOR_SESSION, DECLINE_ACCESS } from "@codecast/shared/contracts/secretAccess";
+import type { SecretMeta } from "@codecast/shared/contracts/secrets";
+import { api } from "@codecast/convex/convex/_generated/api";
+import { peopleOf } from "@codecast/shared/team/memberKind";
+import { useInboxStore } from "../../store/inboxStore";
+import { teamMembersOf } from "../../lib/activeTeam";
+import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useSyncVaultGroups, useVaultGroups, type VaultGroup } from "../../hooks/useSyncSecrets";
+import { usePresence } from "../../lib/passkeyPresence";
+import type { OnlyPick } from "../../hooks/useCreateSecret";
+import { PERSON_ONLY, useAgentDrivenTab } from "../../lib/agentTabGuard";
+import { formatRelativeTime } from "../../lib/conversationFormat";
+import { SwitchReview, type SwitchLedger } from "../consequential/ConsequentialSwitch";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
+import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "../ui/command";
+import { KindGlyph, Row } from "./parts";
+import { accessLabel } from "./vaultModel";
+import { ShareControl } from "../ShareControl";
+import { entityRoute } from "@codecast/shared/entities";
+import { SECRET_APPROVAL_TTL_MS } from "@codecast/shared/contracts/secrets";
+
+const teamOf = (row: SecretMeta) => (row.workspace.startsWith("team:") ? row.workspace.slice(5) : null);
+const OPEN: AccessSummary = { team: "manage", grants: [] };
+const ROLE_TONE: Record<VaultRole, string> = { manage: "text-sol-text", use: "text-sol-text-muted", none: "text-sol-text-dim" };
+
+/** The people of the row's team (the active roster), for names and the picker. */
+function useTeamPeople(): { _id: string; name: string }[] {
+  // teamMembersOf is cached per roster; filtering happens here, so the store subscription stays one stable ref.
+  const roster = useInboxStore((s) => teamMembersOf(s));
+  return useMemo(() => peopleOf(roster).map((m: any) => ({ _id: String(m._id), name: m.name || m.github_username || m.email || "Someone" })).sort((a, b) => a.name.localeCompare(b.name)), [roster]);
+}
+
+/** The list's access chip: the first group or person a restricted secret is open to, "+N" for the rest. */
+export function AccessChip({ row }: { row: SecretMeta }) {
+  const a = row.access;
+  if (!a) return null;
+  const label = accessLabel(a);
+  return (
+    <span className="inline-flex min-w-0 max-w-[10rem] shrink items-center gap-1 rounded border border-sol-border/60 px-1.5 py-px text-meta text-sol-text-muted" title={describe(a)} data-vault-access-chip>
+      <Lock size={10} className="shrink-0" />
+      <span className="truncate">{label}</span>
+    </span>
+  );
+}
+
+/** "Payments can use · Ana can manage", for a tooltip. */
+function describe(a: AccessSummary): string {
+  const parts = a.team !== "none" ? [`Everyone ${ROLE_LABEL[a.team].toLowerCase()}`] : [];
+  for (const g of a.grants) parts.push(`${g.name} ${ROLE_LABEL[g.role].toLowerCase()}`);
+  return parts.join(" · ");
+}
+
+function RoleMenu({ role, roles, onPick, onRemove, disabled, label }: { role: VaultRole; roles: VaultRole[]; onPick: (r: VaultRole) => void; onRemove?: () => void; disabled?: boolean; label: string }) {
+  if (disabled) return <span className={`text-[12px] ${ROLE_TONE[role]}`}>{ROLE_LABEL[role]}</span>;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[12px] hover:bg-sol-bg-alt ${ROLE_TONE[role]}`} aria-label={label} data-vault-role={role}>
+        {ROLE_LABEL[role]}
+        <ChevronDown size={12} className="text-sol-text-dim" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-[9rem]">
+        {roles.map((r) => (
+          <DropdownMenuItem key={r} onSelect={() => r !== role && onPick(r)} className={r === role ? "font-medium" : ""} data-vault-role-option={r}>
+            {ROLE_LABEL[r]}
+          </DropdownMenuItem>
+        ))}
+        {onRemove && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={onRemove} className="text-sol-red" data-vault-role-option="remove">
+              Remove
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** One picker over the team's groups (first) and people not already granted. */
+function AddGrant({ groups, people, taken, onPick, label = "Add people or groups" }: { groups: VaultGroup[]; people: { _id: string; name: string }[]; taken: Set<string>; onPick: (to: { group: string } | { user: string }, name: string, count?: number) => void; label?: string }) {
+  const [open, setOpen] = useState(false);
+  const freeGroups = groups.filter((g) => !taken.has(`group:${g._id}`) && !g._id.startsWith("stub-"));
+  const freePeople = people.filter((p) => !taken.has(`user:${p._id}`));
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger className="mt-0.5 inline-flex items-center gap-1 rounded px-1 py-0.5 text-[12px] text-sol-text-muted hover:bg-sol-bg-alt hover:text-sol-text" data-vault-add-grant>
+        <Plus size={12} />
+        {label}
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-64 p-0">
+        <Command>
+          <CommandInput placeholder="Group or person" />
+          <CommandList>
+            <CommandEmpty>Nobody left to add</CommandEmpty>
+            {freeGroups.length > 0 && (
+              <CommandGroup heading="Groups">
+                {freeGroups.map((g) => (
+                  <CommandItem key={g._id} value={`group ${g.name}`} onSelect={() => { setOpen(false); onPick({ group: g._id }, g.name, g.people.length); }} data-vault-pick-group={g.name}>
+                    <Users size={13} className="mr-1.5 text-sol-text-dim" />
+                    <span className="truncate">{g.name}</span>
+                    <span className="ml-auto text-meta text-sol-text-dim">{g.people.length}</span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            )}
+            {freePeople.length > 0 && (
+              <CommandGroup heading="People">
+                {freePeople.map((p) => (
+                  <CommandItem key={p._id} value={`person ${p.name}`} onSelect={() => { setOpen(false); onPick({ user: p._id }, p.name); }} data-vault-pick-person={p.name}>
+                    <UserRound size={13} className="mr-1.5 text-sol-text-dim" />
+                    <span className="truncate">{p.name}</span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            )}
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+type Proposal = { summary: AccessSummary; verb: string };
+
+/** Up to three names, then "+N"; the full list opens only when it is longer. */
+const names = (list: string[]) => list.slice(0, 3).join(", ") + (list.length > 3 ? ` +${list.length - 3}` : "");
+
+/** The confirm for one access change, from the server's preview: who gains, who loses, what breaks, and whether a passkey follows. */
+function AccessReview({ row, proposal, onClose, onDone }: { row: SecretMeta; proposal: Proposal; onClose: () => void; onDone: (error: string | null) => void }) {
+  const input = inputOfSummary(proposal.summary);
+  const { data: preview } = useQueryNoThrow(api.vaultAccess.accessPreview, { ref: row._id, access: input as any });
+  const setSecretAccess = useInboxStore((s) => s.setSecretAccess);
+  const confirm = usePresence();
+  const p = preview as any;
+  const ledger: SwitchLedger = {
+    name: proposal.verb,
+    subject: row.name,
+    shift: null,
+    figures: p
+      ? [
+          ...(p.gains.length ? [{ value: String(p.gains.length), label: p.gains.length === 1 ? "person gains use" : "people gain use", tone: "warn" as const }] : []),
+          ...(p.loses.length ? [{ value: String(p.loses.length), label: p.loses.length === 1 ? "person loses use" : "people lose use" }] : []),
+        ]
+      : [],
+    rows: p
+      ? [
+          ...(p.gains.length ? [{ k: "Gain use", v: names(p.gains), ...(p.gains.length > 3 ? { list: p.gains } : {}), tone: "warn" as const }] : []),
+          ...(p.loses.length ? [{ k: "Lose use", v: names(p.loses), ...(p.loses.length > 3 ? { list: p.loses } : {}) }] : []),
+          ...(p.holders ? [{ k: "Hold the value", v: `${p.holders} of them · rotate after`, tone: "bad" as const }] : []),
+          ...(p.sessions ? [{ k: "Sessions", v: `${p.sessions} used it this month`, tone: "warn" as const }] : []),
+          ...(p.passkey ? [{ k: "Confirm", v: "Touch ID" }] : []),
+          ...(!p.gains.length && !p.loses.length ? [{ k: "People", v: "Nobody gains or loses use" }] : []),
+        ]
+      : [{ k: "Who", v: "Working it out…" }],
+    confirm: proposal.verb,
+    keep: "Keep it as it is",
+    blocked: !p ? "Working it out" : p.error,
+  };
+  return (
+    <SwitchReview
+      ledger={ledger}
+      onClose={onClose}
+      onConfirm={async () => {
+        onClose();
+        const grant = p?.passkey ? await confirm("access", row._id) : undefined;
+        if (p?.passkey && !grant) return onDone(null);
+        try {
+          await setSecretAccess(row._id, input, proposal.summary, grant ?? undefined);
+          onDone(null);
+        } catch (e: any) {
+          onDone(String(e?.message ?? e).replace(/^.*Uncaught (Convex)?Error: /, ""));
+        }
+      }}
+    />
+  );
+}
+
+/** Session gives on the secret: which session, whose, from whom, and how long left; × ends it. */
+function Gives({ row, manages }: { row: SecretMeta; manages: boolean }) {
+  const { data } = useQueryNoThrow(api.vaultAccess.gives, { ref: row._id });
+  const endGive = useInboxStore((s) => s.endSecretGive);
+  const [ended, setEnded] = useState<Set<string>>(new Set());
+  const gives = ((data as any[]) ?? []).filter((g) => !ended.has(g.conversation_id));
+  if (!gives.length) return null;
+  return (
+    <Row label="Given to">
+      <ul className="flex flex-col gap-0.5">
+        {gives.map((g) => (
+          <li key={g.conversation_id} className="flex items-center gap-1.5 text-[12px]" data-vault-give={g.session_short_id}>
+            <span className="font-mono text-sol-text">{g.session_short_id ?? "session"}</span>
+            <span className="text-sol-text-muted">{g.person}</span>
+            <span className="text-sol-text-dim">· {formatLeft(g.at)}</span>
+            {manages && (
+              <button type="button" aria-label={`End ${g.person}'s session give`} onClick={() => { setEnded(new Set([...ended, g.conversation_id])); void endGive(row._id, g.conversation_id); }} className="ml-auto rounded p-0.5 text-sol-text-dim hover:text-sol-red">
+                <X size={12} />
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </Row>
+  );
+}
+
+function formatLeft(at: number): string {
+  const left = Math.max(0, at + SECRET_APPROVAL_TTL_MS - Date.now());
+  const h = Math.floor(left / 3_600_000);
+  return h >= 1 ? `${h}h left` : `${Math.max(1, Math.round(left / 60_000))}m left`;
+}
+
+type AccessAsk = NonNullable<SecretMeta["access_asks"]>[number];
+
+/** The access a lasting grant to an asker makes: their own Can use. */
+export function withAsker(row: SecretMeta, a: AccessAsk): Proposal {
+  const access = row.access ?? OPEN;
+  return { summary: { ...access, grants: [...access.grants, { to: { user: a.by }, role: "use", name: a.by_name ?? "them" }] }, verb: `Give ${a.by_name ?? "them"} use` };
+}
+
+/**
+ * Open asks for access, answered in place: For their session (the ask's card,
+ * when it has one), Always (a Can use grant, through the same confirm as any
+ * widening), Decline.
+ */
+function Asks({ row, onAlways }: { row: SecretMeta; onAlways: (p: Proposal) => void }) {
+  const answerDecision = useInboxStore((s) => s.answerDecision);
+  const declineSecretAsk = useInboxStore((s) => s.declineSecretAsk);
+  const decisions = useInboxStore((s) => s.sessionDecisions);
+  const confirm = usePresence();
+  const agentTab = useAgentDrivenTab();
+  const asks = (row.access_asks ?? []).filter((a) => !a.mine);
+  if (!asks.length) return null;
+  const forSession = async (a: AccessAsk) => {
+    const decision = a.decision_id ? (decisions as any)?.[a.decision_id] : undefined;
+    const index = decision?.options?.findIndex((o: any) => o.label === GIVE_FOR_SESSION) ?? -1;
+    if (!a.decision_id || index < 0) return;
+    const needs = !!decision.touch_id || row.role !== "manage";
+    const presence = needs ? await confirm("approve", a.decision_id) : undefined;
+    if (needs && !presence) return;
+    void answerDecision(a.decision_id, { index, ...(presence ? { presence } : {}) });
+  };
+  const decline = (a: AccessAsk) => {
+    const decision = a.decision_id ? (decisions as any)?.[a.decision_id] : undefined;
+    const index = decision?.options?.findIndex((o: any) => o.label === DECLINE_ACCESS) ?? -1;
+    if (a.decision_id && index >= 0) void answerDecision(a.decision_id, { index });
+    else void declineSecretAsk(row._id, a.by);
+  };
+  return (
+    <ul className="flex flex-col gap-2" data-vault-access-asks>
+      {asks.map((a) => (
+        <li key={a.by} className="flex flex-col gap-1" data-vault-access-ask={a.by_name}>
+          <span className="text-[12px] text-sol-text">
+            <span className="font-medium">{a.by_name ?? "Someone"}</span>
+            <span className="text-sol-text-dim"> · {formatRelativeTime(a.at)}</span>
+          </span>
+          <span className="text-[12px] text-sol-text-muted">{a.why}</span>
+          <span className="flex flex-wrap gap-1.5" title={agentTab ? PERSON_ONLY.approve : undefined}>
+            {a.decision_id && <AskButton disabled={agentTab} onClick={() => void forSession(a)} primary>For their session</AskButton>}
+            <AskButton disabled={agentTab} onClick={() => onAlways(withAsker(row, a))} primary={!a.decision_id}>Always</AskButton>
+            <AskButton disabled={agentTab} onClick={() => decline(a)}>Decline</AskButton>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** An open ask pinned in the list's Asked for, answerable right there. */
+export function AccessAskCard({ row, onOpen }: { row: SecretMeta; onOpen: () => void }) {
+  const [proposal, setProposal] = useState<Proposal | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border border-sol-border/70 px-4 py-3" data-vault-ask-card={row.name}>
+      <button type="button" onClick={onOpen} className="flex items-center gap-2 text-left">
+        <KindGlyph kind={row.kind} />
+        <span className="font-mono text-[13px] font-semibold text-sol-text">{row.name}</span>
+        <span className="text-[12px] text-sol-magenta">Access asked</span>
+      </button>
+      <Asks row={row} onAlways={(p) => { setError(null); setProposal(p); }} />
+      {error && <span className="text-[12px] text-sol-red">{error}</span>}
+      {proposal && <AccessReview row={row} proposal={proposal} onClose={() => setProposal(null)} onDone={setError} />}
+    </div>
+  );
+}
+
+function AskButton({ children, onClick, primary, disabled }: { children: ReactNode; onClick: () => void; primary?: boolean; disabled?: boolean }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={`h-6 rounded-md px-2 text-[12px] disabled:opacity-40 ${primary ? "bg-sol-blue/15 text-sol-blue hover:bg-sol-blue/25" : "border border-sol-border/60 text-sol-text-muted hover:text-sol-text"}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+/**
+ * The Access section of a team secret the viewer can use. Managers and the
+ * team's admins edit it; a person with use reads it.
+ */
+export function AccessSection({ row, onRotate }: { row: SecretMeta; onRotate?: () => void }) {
+  const teamId = teamOf(row);
+  useSyncVaultGroups(teamId);
+  const groups = useVaultGroups(teamId);
+  const people = useTeamPeople();
+  const isAdmin = useInboxStore((s) => (teamMembersOf(s) as any[]).some((m) => String(m._id) === String(s.currentUser?._id) && m.role === "admin"));
+  const agentTab = useAgentDrivenTab();
+  const [proposal, setProposal] = useState<Proposal | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  if (!teamId || (row.status !== "ready" && row.status !== "locked")) return null;
+  const access = row.access ?? OPEN;
+  const manages = (row.role ?? "manage") === "manage" || isAdmin;
+  const edits = manages && !agentTab;
+  const propose = (summary: AccessSummary, verb: string) => { setError(null); setProposal({ summary, verb }); };
+  const taken = new Set(access.grants.map((g) => (g.to.group ? `group:${g.to.group}` : `user:${g.to.user}`)));
+  const setGrant = (i: number, role: GrantRole | null) => {
+    const grants = role ? access.grants.map((g, j) => (j === i ? { ...g, role } : g)) : access.grants.filter((_, j) => j !== i);
+    propose({ ...access, grants }, role ? "Change access" : `Remove ${access.grants[i].name}`);
+  };
+  return (
+    <section className="border-t border-sol-border/50 px-4 py-2" data-vault-access-section>
+      <Row label="Access">
+        <ul className="flex flex-col gap-0.5">
+          <li className="flex min-h-6 items-center gap-1.5" data-vault-access-team>
+            <Users size={13} className="shrink-0 text-sol-text-dim" />
+            <span className="min-w-0 flex-1 truncate text-[12.5px] text-sol-text">Everyone in the team</span>
+            <RoleMenu
+              role={access.team}
+              roles={["manage", "use", "none"]}
+              disabled={!edits}
+              label="Everyone in the team"
+              onPick={(team) => propose({ ...access, team }, team === "manage" ? "Open to everyone" : team === "use" ? "Everyone can use" : "Restrict it")}
+            />
+          </li>
+          {access.grants.map((g, i) => (
+            <li key={g.to.group ?? g.to.user} className="flex min-h-6 items-center gap-1.5" data-vault-access-grant={g.name}>
+              {g.to.group ? <Users size={13} className="shrink-0 text-sol-text-dim" /> : <UserRound size={13} className="shrink-0 text-sol-text-dim" />}
+              <span className="min-w-0 flex-1 truncate text-[12.5px] text-sol-text">
+                {g.name}
+                {g.people !== undefined && <span className="ml-1.5 text-meta text-sol-text-dim">{g.people === 1 ? "1 person" : `${g.people} people`}</span>}
+              </span>
+              <RoleMenu role={g.role} roles={["manage", "use"]} disabled={!edits} label={g.name} onPick={(r) => setGrant(i, r as GrantRole)} onRemove={() => setGrant(i, null)} />
+            </li>
+          ))}
+        </ul>
+        {edits && (
+          <AddGrant
+            groups={groups}
+            people={people}
+            taken={taken}
+            onPick={(to, name, count) => {
+              // The first grant on an open secret means "only these": the team goes to No access (the confirm names who loses it).
+              const restricting = access.team === "manage";
+              propose({ team: restricting ? "none" : access.team, grants: [...access.grants, { to, role: "use", name, ...(count !== undefined ? { people: count } : {}) }] }, restricting ? `Restrict it to ${name}` : `Give ${name} access`);
+            }}
+          />
+        )}
+        {error && <div className="mt-1 text-[12px] text-sol-red" data-vault-access-error>{error}</div>}
+      </Row>
+      {row.exposed && (
+        <Row label="" data-vault-exposed>
+          <span className="flex items-center gap-2 rounded-md bg-sol-orange/10 px-2 py-1 text-[12px] text-sol-orange">
+            <ShieldAlert size={13} className="shrink-0" />
+            <span className="flex-1">{row.kind === "signin" ? "Old sign-in out · sign out its other sessions, then save it again" : "Old value out"}</span>
+            {manages && onRotate && row.kind !== "signin" && (
+              <button type="button" onClick={onRotate} className="rounded px-1.5 py-0.5 font-medium hover:bg-sol-orange/15" data-vault-exposed-rotate>
+                Rotate
+              </button>
+            )}
+          </span>
+        </Row>
+      )}
+      <Gives row={row} manages={manages} />
+      {manages && (row.access_asks ?? []).some((a) => !a.mine) && (
+        <Row label="Asked">
+          <Asks row={row} onAlways={(p) => { setError(null); setProposal(p); }} />
+        </Row>
+      )}
+      {proposal && (
+        <AccessReview row={row} proposal={proposal} onClose={() => setProposal(null)} onDone={(e) => setError(e)} />
+      )}
+    </section>
+  );
+}
+
+/**
+ * The Add dialog's Only: the groups and people a new team secret is restricted
+ * to from the moment its value lands. Empty is everyone in the team.
+ */
+export function OnlyPicker({ teamId, value, onChange }: { teamId: string; value: OnlyPick[]; onChange: (next: OnlyPick[]) => void }) {
+  useSyncVaultGroups(teamId);
+  const groups = useVaultGroups(teamId);
+  const me = useInboxStore((s) => String(s.currentUser?._id ?? ""));
+  const people = useTeamPeople().filter((p) => p._id !== me);
+  const taken = new Set(value.map((p) => ("group" in p.to ? `group:${p.to.group}` : `user:${p.to.user}`)));
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1" data-vault-only>
+      {value.length ? <span className="text-[12px] text-sol-text-dim">Only</span> : null}
+      {value.map((p) => (
+        <span key={"group" in p.to ? p.to.group : p.to.user} className="inline-flex items-center gap-1 rounded border border-sol-border/70 px-1.5 py-px text-[12px] text-sol-text">
+          {"group" in p.to ? <Users size={11} className="text-sol-text-dim" /> : <UserRound size={11} className="text-sol-text-dim" />}
+          {p.name}
+          <button type="button" aria-label={`Remove ${p.name}`} onClick={() => onChange(value.filter((x) => x !== p))} className="text-sol-text-dim hover:text-sol-text">
+            <X size={11} />
+          </button>
+        </span>
+      ))}
+      <AddGrant groups={groups} people={people} taken={taken} onPick={(to, name) => onChange([...value, { to, name }])} label={value.length ? "Add" : "Restrict to people or groups"} />
+    </div>
+  );
+}
+
+/** A secret the viewer cannot use: what it is, who has it, and a way to ask. */
+export function LockedDetail({ row, over, onClose, children }: { row: SecretMeta; over?: boolean; onClose: () => void; children?: ReactNode }) {
+  const askSecretAccess = useInboxStore((s) => s.askSecretAccess);
+  const mine = row.access_asks?.find((a) => a.mine);
+  const [why, setWhy] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const access = row.access ?? OPEN;
+  return (
+    <aside className="flex h-full min-h-0 flex-col border-l border-sol-border/50 bg-sol-bg" data-vault-detail={row.short_id} data-vault-locked>
+      {over && (
+        <button type="button" onClick={onClose} className="flex h-9 shrink-0 items-center gap-1 border-b border-sol-border/50 px-2.5 text-[12.5px] text-sol-text-muted hover:text-sol-text">
+          <ChevronLeft size={15} />
+          All secrets
+        </button>
+      )}
+      <header className="flex items-start gap-3 border-b border-sol-border/50 px-4 pb-3 pt-3.5">
+        <KindGlyph kind={row.kind} size={16} />
+        <div className="min-w-0 flex-1">
+          <div className="truncate font-mono text-[15px] font-semibold text-sol-text">{row.name}</div>
+          <div className="mt-0.5 flex items-center gap-1 text-meta text-sol-text-muted">
+            <Lock size={11} />
+            Restricted
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <span className="font-mono text-meta text-sol-text-dim">{row.short_id}</span>
+          {row.short_id && <ShareControl label="secret" path={entityRoute("secret", row.short_id)!} />}
+          {!over && (
+            <button type="button" onClick={onClose} aria-label="Close" className="rounded p-1 text-sol-text-dim hover:text-sol-text">
+              <X size={15} />
+            </button>
+          )}
+        </div>
+      </header>
+      {children ? (
+        <div className="min-h-0 flex-1 overflow-y-auto" data-vault-admin-view>{children}</div>
+      ) : (
+      <section className="px-4 py-2">
+        <Row label="Who can use it">
+          <ul className="flex flex-col gap-0.5 text-[12.5px] text-sol-text">
+            {access.team !== "none" && <li>Everyone in the team · {ROLE_LABEL[access.team].toLowerCase()}</li>}
+            {access.grants.map((g) => (
+              <li key={g.to.group ?? g.to.user} className="flex items-center gap-1.5">
+                {g.to.group ? <Users size={12} className="text-sol-text-dim" /> : <UserRound size={12} className="text-sol-text-dim" />}
+                {g.name}
+                {g.people !== undefined && <span className="text-meta text-sol-text-dim">{g.people === 1 ? "1 person" : `${g.people} people`}</span>}
+                <span className="text-meta text-sol-text-dim">· {ROLE_LABEL[g.role].toLowerCase()}</span>
+              </li>
+            ))}
+          </ul>
+        </Row>
+        <Row label="Ask" align="input">
+          {mine ? (
+            <span className="text-[12.5px] text-sol-text-muted" data-vault-asked>Asked {formatRelativeTime(mine.at)} · waiting on its managers</span>
+          ) : asking ? (
+            <form
+              className="flex flex-col gap-1.5"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!why.trim()) return;
+                setError(null);
+                try {
+                  const res: any = await askSecretAccess(row._id, why.trim());
+                  if (res?.error) setError(String(res.error));
+                } catch (err: any) {
+                  setError(String(err?.message ?? err).replace(/^.*Uncaught (Convex)?Error: /, ""));
+                }
+              }}
+            >
+              <input autoFocus value={why} onChange={(e) => setWhy(e.target.value)} placeholder="What it is for" className="h-7 rounded-md border border-sol-border/70 bg-transparent px-2 text-[12.5px] text-sol-text outline-none focus:border-sol-blue/60" data-vault-ask-why />
+              <span className="flex gap-1.5">
+                <button type="submit" disabled={!why.trim()} className="h-7 rounded-md bg-sol-blue/15 px-2.5 text-[12px] text-sol-blue hover:bg-sol-blue/25 disabled:opacity-40" data-vault-ask-send>Ask its managers</button>
+                <button type="button" onClick={() => setAsking(false)} className="h-7 rounded-md px-2 text-[12px] text-sol-text-dim hover:text-sol-text">Cancel</button>
+              </span>
+              {error && <span className="text-[12px] text-sol-red">{error}</span>}
+            </form>
+          ) : (
+            <button type="button" onClick={() => setAsking(true)} className="h-7 rounded-md border border-sol-border/70 px-2.5 text-[12px] text-sol-text hover:bg-sol-bg-alt" data-vault-ask-access>
+              Ask for access
+            </button>
+          )}
+        </Row>
+      </section>
+      )}
+    </aside>
+  );
+}
+
+export type { AccessInput };
