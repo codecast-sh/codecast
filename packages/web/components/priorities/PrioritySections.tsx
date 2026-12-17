@@ -10,11 +10,11 @@
 // keyboard focus (usePriorityFocus) reaches a row as its `focus` and a folded
 // heading by its key. After the sections, before the Completed timeline, the
 // Evaluating section (EvaluatingSection): the priorities whose work is done
-// and whose sessions are checking their goals, unranked, under a header drawn
-// as Completed's.
+// and whose sessions are checking their goals, unranked. Its header, the
+// Sleeping and Stashed folds' and the History timeline's are one FoldHeader.
 import type { ReactNode } from "react";
 import { SessionStatusMark } from "../inbox/SessionStatusMark";
-import { ChevronDown, ChevronRight, Hourglass } from "lucide-react";
+import { ChevronDown, Hourglass } from "lucide-react";
 import type { PriorityRow } from "../../lib/priorities";
 import { FACE_TEXT_EDGE, RANK_COLUMN, TEXT_EDGE, type ListLayout } from "../../lib/priorityList";
 import type { SectionItem } from "../../lib/prioritySections";
@@ -98,27 +98,70 @@ function Heading({ mark, name, count, top, gap, level, layout, folded, onFold, f
   );
 }
 
+/**
+ * The header every fold under the ranked list draws alike (Sleeping, Stashed,
+ * Evaluating, History): its mark in the rank column, its name, its count, a
+ * rule to the right edge, then `end` (History's day bars) and the chevron. The
+ * whole line folds it. `level` makes it a heading (a section of the page);
+ * with no `onToggle` it is that heading alone, unfoldable (a priority page's
+ * History).
+ */
+export function FoldHeader({ mark, name, count, end, layout, open = true, onToggle, level, className, ...data }: {
+  mark: ReactNode;
+  name: string;
+  count?: number;
+  end?: ReactNode;
+  layout: ListLayout;
+  open?: boolean;
+  onToggle?: () => void;
+  level?: number;
+  className?: string;
+} & Record<`data-${string}`, string>) {
+  const line = (
+    <>
+      <span className="flex justify-center">{mark}</span>
+      <span className="flex min-w-0 items-center gap-2">
+        <span className="text-ui font-medium text-sol-text-muted">{name}</span>
+        {count != null && <span className="shrink-0 text-meta tabular-nums text-sol-text-dim">{count}</span>}
+        <span aria-hidden className="h-px min-w-4 flex-1 bg-sol-border/60" />
+        {end}
+        {onToggle && <ChevronDown aria-hidden className={cn("size-3.5 shrink-0 text-sol-text-dim transition-transform", !open && "-rotate-90")} />}
+      </span>
+    </>
+  );
+  const box = cn(RANK_COLUMN[layout], "min-h-8 w-full items-center", className);
+  const heading = level ? { role: "heading", "aria-level": level } : {};
+  if (!onToggle) return <div {...heading} {...data} className={box}>{line}</div>;
+  const button = (
+    <button
+      type="button"
+      {...data}
+      aria-expanded={open}
+      onClick={onToggle}
+      className={cn(box, "rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-sol-text-dim/60 [@media(pointer:coarse)]:min-h-11")}
+    >
+      {line}
+    </button>
+  );
+  return level ? <div {...heading}>{button}</div> : button;
+}
+
 /** A group's sleeping priorities, or its stashed and quiet ones, folded under a heading with the sessions' own mark (dormant, stashed). */
 function PastFold({ rows, fold, block, layout, face, group, open, onToggle }: { rows: PriorityRow[]; fold: "sleeping" | "stashed"; block: BlockOf; layout: ListLayout; face?: boolean; group: string; open: boolean; onToggle: () => void }) {
   const sleeping = fold === "sleeping";
   return (
     // Not a priority: the list counts its rows, the fold's own list counts what it holds.
     <div role="presentation" {...(sleeping ? { "data-sleeping-priorities": "" } : { "data-past-priorities": "" })} data-priority-group={group}>
-      <button
-        type="button"
+      <FoldHeader
         {...(sleeping ? { "data-sleeping-toggle": "" } : { "data-past-toggle": "" })}
-        aria-expanded={open}
-        onClick={onToggle}
-        className={cn(RANK_COLUMN[layout], "mt-3 min-h-8 w-full items-center rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-sol-text-dim/60 [@media(pointer:coarse)]:min-h-11")}
-      >
-        <span className="flex justify-center"><SessionStatusMark status={sleeping ? "dormant" : "stashed"} /></span>
-        <span className="flex min-w-0 items-center gap-2">
-          <span className="text-ui font-semibold text-sol-text-muted">{sleeping ? "Sleeping" : "Stashed"}</span>
-          <span className="shrink-0 text-meta tabular-nums text-sol-text-dim">{rows.length}</span>
-          <span aria-hidden className="h-px min-w-4 flex-1 bg-sol-border/60" />
-          <ChevronDown aria-hidden className={cn("size-3.5 shrink-0 text-sol-text-dim transition-transform", !open && "-rotate-90")} />
-        </span>
-      </button>
+        mark={<SessionStatusMark status={sleeping ? "dormant" : "stashed"} />}
+        name={sleeping ? "Sleeping" : "Stashed"}
+        count={rows.length}
+        layout={layout}
+        open={open}
+        onToggle={onToggle}
+        className="mt-3"
+      />
       {open && <ol>{rows.map((r) => block(r, { face }))}</ol>}
     </div>
   );
@@ -197,11 +240,10 @@ export function PrioritySections({ items, face, block, layout, folded, onFold, a
 
 /**
  * The evaluating priorities, each the list's own block with no rank (they
- * left the ranking), under a header drawn as the Completed timeline's
- * (timelineParts TimelineHeader): the hourglass in the rank column, the name,
- * its count. Nothing while none is evaluating.
+ * left the ranking), under a FoldHeader as the Stashed fold's: the hourglass
+ * in the rank column, the name, its count. Nothing while none is evaluating.
  */
-export function EvaluatingSection({ rows, block, layout, face, workspaces }: {
+export function EvaluatingSection({ rows, block, layout, face, workspaces, open, onToggle }: {
   rows: readonly PriorityRow[];
   block: BlockOf;
   layout: ListLayout;
@@ -209,19 +251,24 @@ export function EvaluatingSection({ rows, block, layout, face, workspaces }: {
   face?: boolean;
   /** More than one workspace is shown: each row ends with its workspace's mark. */
   workspaces?: boolean;
+  open: boolean;
+  onToggle: () => void;
 }) {
   if (rows.length === 0) return null;
   return (
     // As far from the list above as the Completed timeline keeps (CompletedTimeline).
     <section data-evaluating-priorities aria-label="Evaluating" className="mt-5">
-      <div role="heading" aria-level={2} data-evaluating-header className={cn(RANK_COLUMN[layout], "items-center border-b border-sol-border/60 pb-2 pt-1")}>
-        <span className="flex justify-center"><Hourglass aria-hidden className="size-3.5 text-sol-text-dim" /></span>
-        <span className="flex min-w-0 items-center gap-2">
-          <span className="text-ui font-medium text-sol-text-muted">Evaluating</span>
-          <span data-evaluating-count className="shrink-0 text-meta tabular-nums text-sol-text-dim">{rows.length}</span>
-        </span>
-      </div>
-      <ol role="list">{rows.map((r) => block(r, { face, mark: workspaces }))}</ol>
+      <FoldHeader
+        data-evaluating-header=""
+        mark={<Hourglass aria-hidden className="size-3.5 text-sol-text-dim" />}
+        name="Evaluating"
+        count={rows.length}
+        layout={layout}
+        level={2}
+        open={open}
+        onToggle={onToggle}
+      />
+      {open && <ol role="list">{rows.map((r) => block(r, { face, mark: workspaces }))}</ol>}
     </section>
   );
 }

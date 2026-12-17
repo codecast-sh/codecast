@@ -2,15 +2,17 @@
 // before the wrapper kept it, repairing the `blocks` mirrors a blocker stamp
 // rests on. Candidates come without a conversations scan, in phases: the
 // spawners of live runs (workflow_runs.by_status, one phase per live status),
-// then the sessions holding open tasks with a blocker or a wait. No index
-// holds tasks by a non-empty blocked_by, so the tasks phase pages the table.
+// then the sessions holding open tasks with a blocker or a wait, then each
+// priority's own session (a priority asleep before the "priority" stamp
+// existed was never restamped). No index holds tasks by a non-empty
+// blocked_by, so the tasks phase pages the table; priorities page theirs.
 
 import { v } from "convex/values";
 import { internalMutation } from "./functions";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { LIVE_RUN_STATUSES, stampParkedWake, type ParkedWakeKind } from "./lib/parkedWake";
 
-const PHASES = [...LIVE_RUN_STATUSES.map((s) => `runs:${s}` as const), "tasks" as const];
+const PHASES = [...LIVE_RUN_STATUSES.map((s) => `runs:${s}` as const), "tasks" as const, "priorities" as const];
 type Phase = (typeof PHASES)[number];
 const RUN_PAGE = 100;
 const TASK_PAGE = 500;
@@ -18,7 +20,7 @@ const TASK_PAGE = 500;
 /**
  * One page of one phase. Start with no args (or `{ dry: true }`), then call
  * again with the returned `next` spread in until `next` is null. `numItems`
- * sizes each page (default 100 runs or 500 tasks) and rides `next`.
+ * sizes each page (default 100 runs, 500 tasks or 500 priorities) and rides `next`.
  */
 export const backfill = internalMutation({
   args: {
@@ -39,6 +41,9 @@ export const backfill = internalMutation({
         const bound = await ctx.db.query("conversations").withIndex("by_active_task", (q) => q.eq("active_task_id", task._id)).order("desc").take(20);
         for (const c of bound) convIds.add(String(c._id));
       }
+    } else if (phase === "priorities") {
+      page = await ctx.db.query("priorities").paginate({ cursor, numItems: args.numItems ?? TASK_PAGE });
+      for (const p of page.page) if (p.session_id) convIds.add(String(p.session_id));
     } else {
       const status = phase.slice("runs:".length) as (typeof LIVE_RUN_STATUSES)[number];
       page = await ctx.db.query("workflow_runs").withIndex("by_status", (q) => q.eq("status", status)).paginate({ cursor, numItems: args.numItems ?? RUN_PAGE });
