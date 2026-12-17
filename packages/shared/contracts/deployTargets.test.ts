@@ -178,3 +178,24 @@ describe("a target pinned to one machine (machine)", () => {
     expect(() => parseDeployTargets({ target: [{ name: "web", runs: "push", machine: "76e7d3d6" }] }, [])).toThrow(/runs on no machine/);
   });
 });
+
+describe("machines that take a send the target's machine cannot (standby)", () => {
+  const parse = (t: Record<string, unknown>) => parseDeployTargets({ target: [{ name: "production", run: "./deploy.sh", machine: "4423107d", ...t }] }, []);
+  test("a list of device ids rides to the server, in order", () => {
+    expect(publishableTarget(parse({ standby: ["AB12CD34", "ef56ab78c0ffee"] })[0]!).standby).toEqual(["ab12cd34", "ef56ab78c0ffee"]);
+    expect(parse({})[0]!.standby).toBeUndefined();
+    // An empty list rides too: it clears the server's, where a file without the key keeps it.
+    expect(publishableTarget(parse({ standby: [] })[0]!).standby).toEqual([]);
+  });
+  test("a name, a lone string or a push target is refused", () => {
+    expect(() => parse({ standby: ["union-line-5"] })).toThrow(/standby must be a list of device ids/);
+    expect(() => parse({ standby: "ab12cd34" })).toThrow(/standby must be a list of device ids/);
+    expect(() => parseDeployTargets({ target: [{ name: "web", runs: "push", standby: ["ab12cd34"] }] }, [])).toThrow(/has no standby/);
+  });
+  test("an older cast reads past the key and keeps the target on its machine", () => {
+    // What a cast without `standby` in its keys does with this file: the key is reported unknown, never refused.
+    const out = parseDeployTargetEntries({ target: [{ name: "production", run: "./deploy.sh", machine: "4423107d", future_key: ["ab12cd34"] }] }, []);
+    expect(out[0]!.unknown).toEqual(["future_key"]);
+    expect(out[0]!.target.machine).toBe("4423107d");
+  });
+});
