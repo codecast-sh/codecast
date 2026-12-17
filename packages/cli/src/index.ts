@@ -253,8 +253,7 @@ import { noEnvFileArgs } from "./castInvocation.js";
 /**
  * How a daemon started outside launchd and systemd is spawned. It runs from the filesystem root, as a launchd daemon
  * does, never the caller's folder: the daemon respawns itself after an update or a crash with its own argv (which
- * drops bun's --no-env-file) in the folder it inherited, and bun loads that folder's .env (dp-5502). It looks tools up
- * in the login shell's order, as the launchd daemon does, never that of the agent shell that started it.
+ * drops bun's --no-env-file) in the folder it inherited, and bun loads that folder's .env (dp-5502).
  */
 function daemonSpawnOptions() {
   return { detached: true, stdio: "ignore" as const, env: withLoginShellPath(scrubAgentEnv({ ...process.env }), CONFIG_DIR), cwd: path.parse(process.execPath).root };
@@ -4911,8 +4910,7 @@ program
     const startedAt = Date.now();
     recordLoginShellPath(CONFIG_DIR);
     startDaemon();
-    // Scripts need a failing status when startDaemon explains a platform or messaging-only refusal.
-    if (!daemonSupportedOnPlatform() || messagingOnly(readConfig())) process.exit(1);
+    if (!daemonSupportedOnPlatform() || messagingOnly(readConfig())) process.exit(1); // startDaemon printed why; a script needs the failing status
     // Ensure autostart is configured so daemon restarts on reboot/crash
     ensureAutostart();
     if (options.wait) {
