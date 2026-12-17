@@ -6,7 +6,7 @@
 // face opens the assign step for this row. A fact the row's group already
 // names is left off the row.
 import { memo, type ReactNode } from "react";
-import { ArrowUpRight, CircleDot, SquareStack, UserRoundPlus, Users } from "lucide-react";
+import { ArrowUpRight, CircleDot, SquareStack, Terminal, UserRoundPlus, Users } from "lucide-react";
 import type { SessionDecisionItem } from "../../store/inboxStore";
 import type { ItemRowState } from "../ListRowShell";
 import { ShortId } from "../ShortId";
@@ -15,7 +15,7 @@ import { severityBand } from "../../lib/line/decisionFacts";
 import { DecisionThreadUnread } from "./DecisionThreadUnread";
 import { ParkFacts } from "./SnoozeDecision";
 import { priorityCardAnswerWord, priorityCardAsk } from "../../lib/priorityCardDecision";
-import { decisionKindOf, decisionOwner, decisionSourceOf, isEscalated, ownerKey, DECISION_KIND_LABEL, SESSION_SOURCE, type DecisionAxis } from "../../lib/decisions/decisionRows";
+import { decisionKindOf, decisionOwner, decisionSourceOf, isEscalated, isTerminalAsk, ownerKey, DECISION_KIND_LABEL, SESSION_SOURCE, type DecisionAxis } from "../../lib/decisions/decisionRows";
 
 export type DecisionRowCtx = {
   now: number;
@@ -35,6 +35,8 @@ export const DecisionListRow = memo(function DecisionListRow({ d, state, ctx }: 
   const source = decisionSourceOf(d);
   const band = severityBand(d.problem_severity ?? null);
   const open = d.status === "pending";
+  // A session waiting in its terminal (decisionRows terminalAskRow): answered there, so it says where, and has no owner to change.
+  const terminal = isTerminalAsk(d) ? d.terminal : null;
   return (
     <div className="flex-1 min-w-0 flex items-center gap-3" data-decision-row={d.short_id ?? d._id} data-decision-owner={ownerKey(owner)}>
       <span className="w-3.5 flex-shrink-0 flex items-center justify-center">
@@ -57,12 +59,13 @@ export const DecisionListRow = memo(function DecisionListRow({ d, state, ctx }: 
         {!!d.problem_reach && <span className="flex items-center gap-0.5 tabular-nums" title={`${d.problem_reach} ${d.problem_reach === 1 ? "person" : "people"} reached`} data-decision-reach><Users className="w-3 h-3" aria-hidden />{d.problem_reach}</span>}
         {!!d.problem_findings && <span className="flex items-center gap-0.5 tabular-nums" title={`${d.problem_findings} ${d.problem_findings === 1 ? "finding" : "findings"}`} data-decision-findings><SquareStack className="w-3 h-3" aria-hidden />{d.problem_findings}</span>}
         {band && <span className={`tabular-nums ${SEV_CLASS[band] ?? ""}`} title={`Worst finding: severity ${d.problem_severity} of 10`}>{d.problem_severity}</span>}
-        {!ctx.compact && !ctx.grouped.has("kind") && <span className="px-1.5 rounded border border-sol-border/40">{DECISION_KIND_LABEL[decisionKindOf(d)]}</span>}
+        {terminal && <span className="flex items-center gap-1 px-1.5 rounded border border-sol-border/40" data-decision-terminal={terminal}><Terminal className="w-3 h-3" aria-hidden />{terminal === "permission" ? "Permission prompt" : "In a terminal"}</span>}
+        {!terminal && !ctx.compact && !ctx.grouped.has("kind") && <span className="px-1.5 rounded border border-sol-border/40">{DECISION_KIND_LABEL[decisionKindOf(d)]}</span>}
         {!ctx.compact && !ctx.grouped.has("source") && source !== SESSION_SOURCE && <span className="max-w-[9rem] truncate cq-hide-compact">{source}</span>}
         {!ctx.compact && !ctx.grouped.has("area") && d.area_project_id && <span className="max-w-[9rem] truncate cq-hide-compact">{ctx.areaName(d.area_project_id)}</span>}
         <span className="tabular-nums w-8 text-right" title={new Date(d.created_at).toLocaleString()}>{ageShort(ctx.now - d.created_at)}</span>
         {/* A priority card is its person's alone: it has no owner to change and nobody to assign it to. */}
-        {!d.priority_card && <button type="button" onClick={(e) => { e.stopPropagation(); if (open) state.onOpenPalette("assign"); }}
+        {!d.priority_card && !terminal && <button type="button" onClick={(e) => { e.stopPropagation(); if (open) state.onOpenPalette("assign"); }}
           className="flex items-center gap-1.5 min-w-0 max-w-[9rem] hover:text-sol-text" title={who ? `Owner: ${who.label}` : "Assign"} aria-label={who ? `Owner ${who.label}; reassign` : "Assign"} data-decision-assign>
           {who ? <span className="w-4 h-4 flex items-center justify-center flex-shrink-0">{who.face}</span> : <UserRoundPlus className="w-3.5 h-3.5 flex-shrink-0" />}
           {who && !ctx.compact && !ctx.grouped.has("owner") && <span className="truncate cq-hide-compact">{who.label}</span>}
