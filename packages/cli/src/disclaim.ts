@@ -58,15 +58,9 @@ export function buildDisclaimShellPrefix(
  *  (never into the C environ), so an environment built from process.env
  *  hands the agent every secret in the project's .env. An ANTHROPIC_API_KEY
  *  there moves Claude off the subscription onto that key: on 2026-11-12, 38
- *  sessions at Union's repo root billed its key until it ran out of credit.
- *
- *  The from-source launcher sets CODECAST_CALLER_CWD for this one process, and
- *  bunIsolation removes it only from process.env, so the C environ still holds
- *  it. Handed on, every `cast` the agent ran chdir'd back to the folder the
- *  agent was launched in: `cd ~/src/mail && cast check` checked ~/src/whisk. */
+ *  sessions at Union's repo root billed its key until it ran out of credit. */
 export function inheritedEnvStrings(): string[] | null {
-  const strings = readEnviron();
-  return strings && strings.filter((s) => !s.startsWith(`${CALLER_CWD_ENV}=`));
+  return readEnviron()?.filter((s) => !s.startsWith(`${CALLER_CWD_ENV}=`)) ?? null; // ct-113627
 }
 
 function readEnviron(): string[] | null {
