@@ -152,3 +152,22 @@ test("double-click renames, a duplicate opens named and lands below its original
     await React.act(async () => root.unmount());
   }
 }, 120_000);
+
+test("a teammate's shared layout comes off your rail with remove, and stays theirs", async () => {
+  seed();
+  const root = createRoot(document.getElementById("root")!);
+  try {
+    await React.act(async () => root.render(<WorkbenchSection isNarrow={false} />));
+    assert.deepEqual(names(), ["All", "Union", "Theirs"]);
+    const remove = (id: string) => rowEl(id).querySelector<HTMLElement>('button[aria-label="Remove from your layouts"]');
+    assert.equal(remove("a"), null, "your own layout deletes instead");
+
+    await click(remove("c")!);
+    assert.deepEqual(names(), ["All", "Union"]);
+    assert.deepEqual(useInboxStore.getState().clientState.ui?.hidden_layouts, ["c"]);
+    assert.ok((useInboxStore.getState().savedViews as any).c, "the teammate's layout itself is untouched");
+  } finally {
+    await React.act(async () => root.unmount());
+    useInboxStore.getState().updateClientUI({ hidden_layouts: [] });
+  }
+}, 120_000);

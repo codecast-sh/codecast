@@ -181,7 +181,7 @@ export function ModernSidebar({
     org: orgOn || (orgOffer ? "offer" : false), line: flowsOn || (flowsOffer ? "offer" : false),
   };
   // Saving the first layout is the palette's; the rail lists them once there is one.
-  const layoutCount = useInboxStore((s) => sortedWorkbenches({ savedViews: s.savedViews ?? {}, clientState: { ui: { active_team_id: s.clientState.ui?.active_team_id } } }).length);
+  const layoutCount = useInboxStore((s) => sortedWorkbenches({ savedViews: s.savedViews ?? {}, clientState: { ui: { active_team_id: s.clientState.ui?.active_team_id, hidden_layouts: s.clientState.ui?.hidden_layouts } } }).length);
 
   // Chat, Tasks and More are levels of the rail (SidebarDrill), open while the
   // route belongs to one or after the person opens one, never left over from
