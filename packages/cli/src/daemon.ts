@@ -31570,10 +31570,8 @@ async function main(): Promise<void> {
   clearDaemonExitStamp(CONFIG_DIR);
   ensureCastAlias();
 
-  // On the host, every git/ssh the daemon itself runs (the gitPlane sweep,
-  // WIP snapshot pushes) looks for the laptop's forwarded agent at the path
-  // the bridge links (cloud/agentBridge.ts). A dangling path is ignored by
-  // ssh, which falls through to the ssh config block's IdentityFile.
+  // On the host, every git/ssh the daemon itself runs (the gitPlane sweep, WIP snapshot pushes) looks for the laptop's forwarded
+  // agent at the path the bridge links (cloud/agentBridge.ts). A dangling path is ignored by ssh, which falls through to the ssh config block's IdentityFile.
   if (isRemoteDevice() && !process.env.SSH_AUTH_SOCK) process.env.SSH_AUTH_SOCK = HOST_AGENT_SOCK;
 
   if (!acquireLock()) {
