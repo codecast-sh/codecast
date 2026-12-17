@@ -133,7 +133,8 @@ export function hashClaudeProviderProfiles(profiles: ClaudeProviderProfile[]): s
 export async function collectClaudeProfileInventory(home?: string): Promise<DeviceClaudeProfileInventory> {
   const profiles = await collectClaudeProviderProfiles(home);
   // can_launch: this daemon starts sessions under these profiles (claudeProfileLaunch.ts).
-  return { hash: hashClaudeProviderProfiles(profiles), collected_at: Date.now(), profiles, can_launch: true };
+  // live_profile: it reads the session's profile from the server at every launch.
+  return { hash: hashClaudeProviderProfiles(profiles), collected_at: Date.now(), profiles, can_launch: true, live_profile: true };
 }
 
 let cached: DeviceClaudeProfileInventory | null = null;

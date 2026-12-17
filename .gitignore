@@ -7,6 +7,8 @@ node_modules/
 
 # Build outputs
 dist/
+# bun build --compile leaves these in its working directory; one in an ended run's worktree read as uncommitted work and blocked its rerun
+*.bun-build
 
 # Environment files
 .env
@@ -98,6 +100,7 @@ TESTING_PERMISSIONS.md
 # Watchman transient cookies
 .watchman-cookie-*
 .env.local.deployhold*
+.env.local.runhold*
 
 # Local demo/marketing video renders (large media, never committed)
 videos/

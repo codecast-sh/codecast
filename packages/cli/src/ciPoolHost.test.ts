@@ -4,6 +4,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
+import { entryArgv } from "./bunIsolation.js";
 import path from "node:path";
 import { castArgv, readPoolMarker, tickCiPool, type PoolMarker } from "./ciPoolHost.js";
 import { sh } from "./ciRun/executor.js";
@@ -110,10 +111,54 @@ describe("the CI pool's daemon tick", () => {
     };
     const marker: PoolMarker = { role: "ci", pool: "p", repo: "o/r", host: "codecast-ci-1", slots: 50, mirror, lanes: ["linux"] };
     const started: string[][] = [];
-    await tickCiPool({ marker, post, log: () => {}, spawnRun: (argv) => { started.push(argv); return null; } });
+    await withHome(path.join(dir, "home"), () => tickCiPool({ marker, post, log: () => {}, spawnRun: (argv) => { started.push(argv); return null; } }));
     expect(finished).toEqual([{ sha: elsewhere, conclusion: "refused" }]);
     expect(started.map((a) => a[a.indexOf("run") + 1])).toEqual([onMain]);
     expect(released).toEqual([onMain]);
+  });
+
+  test("a host claims only the runs ci.toml lets it start at once, leaving the rest queued for another host", async () => {
+    const w = hostWorld("runs-per-host", "runs_per_host = 1\n");
+    const second = "cd".repeat(20);
+    const claims: string[] = [];
+    const post = async (route: string, body: any) => {
+      if (route.endsWith("/claim")) claims.push(body.sha);
+      if (route.endsWith("/pending")) return { leases: [{ sha: w.sha, event: "push" }, { sha: second, event: "push" }] };
+      return w.post(route, body);
+    };
+    const started: string[][] = [];
+    await withHome(w.home, () => tickCiPool({ marker: { ...w.marker, slots: 5 }, post, log: () => {}, spawnRun: (a) => { started.push(a); return process.pid; }, readings: () => idle }));
+    // Five sandboxes, but runs_per_host defaults to 1: the second sha stays unclaimed.
+    expect(claims).toEqual([w.sha]);
+    expect(started).toHaveLength(1);
+  });
+
+  test("a mirror older than the head the host last saw is fetched before a queued push is refused as not on main", async () => {
+    const dir = mkdtempSync(path.join(tmp, "stale-"));
+    const origin = path.join(dir, "origin");
+    mkdirSync(origin);
+    g(origin, "init", "-q", "-b", "main");
+    const commit = (m: string) => { writeFileSync(path.join(origin, `${m}.txt`), m); g(origin, "add", "."); g(origin, "commit", "-qm", m); return g(origin, "rev-parse", "HEAD"); };
+    commit("one");
+    const mirror = path.join(dir, "mirror.git");
+    sh("git", ["clone", "-q", "--bare", origin, mirror]);
+    const landed = commit("landed");
+    // The host saw main at `landed` before a stop; its mirror came back from the image without it.
+    const home = path.join(dir, "home");
+    mkdirSync(path.join(home, ".codecast", "ci-pool"), { recursive: true });
+    writeFileSync(path.join(home, ".codecast", "ci-pool", "state.json"), JSON.stringify({ lastHead: landed, runs: [], registeredAt: Date.now() }));
+    const finished: string[] = [];
+    const post = async (route: string, body: any) => {
+      if (route.endsWith("/pending")) return { leases: [{ sha: landed, event: "push" }] };
+      if (route.endsWith("/claim")) return { claimed: true };
+      if (route.endsWith("/finish")) { finished.push(body.conclusion); return {}; }
+      return {};
+    };
+    const started: string[][] = [];
+    const marker: PoolMarker = { role: "ci", pool: "p", repo: "o/r", host: "codecast-ci-2", slots: 1, mirror, lanes: ["linux"] };
+    await withHome(home, () => tickCiPool({ marker, post, log: () => {}, spawnRun: (a) => { started.push(a); return process.pid; }, readings: () => idle }));
+    expect(finished).toEqual([]);
+    expect(started.map((a) => a[a.indexOf("run") + 1])).toEqual([landed]);
   });
 
   test("a post that throws after a run started still records that run, so the next tick counts its slot", async () => {
@@ -121,6 +166,9 @@ describe("the CI pool's daemon tick", () => {
     const origin = path.join(dir, "origin");
     mkdirSync(origin);
     g(origin, "init", "-q", "-b", "main");
+    // Two runs at once, so the tick claims both shas.
+    mkdirSync(path.join(origin, ".codecast"));
+    writeFileSync(path.join(origin, ".codecast", "ci.toml"), "runs_per_host = 2\n");
     const shas: string[] = [];
     for (const m of ["a", "b"]) { writeFileSync(path.join(origin, `${m}.txt`), m); g(origin, "add", "."); g(origin, "commit", "-qm", m); shas.push(g(origin, "rev-parse", "HEAD")); }
     const mirror = path.join(dir, "mirror.git");
@@ -263,6 +311,6 @@ describe("the CI pool's daemon tick", () => {
     writeFileSync(f, JSON.stringify({ role: "ci", pool: "codecast-ci", repo: "codecast-sh/codecast", host: "codecast-ci-1", slots: 1 }));
     expect(readPoolMarker(f)).toMatchObject({ repo: "codecast-sh/codecast", host: "codecast-ci-1", slots: 1 });
     expect(castArgv("/usr/local/bin/cast", "/whatever")).toEqual(["/usr/local/bin/cast"]);
-    expect(castArgv("/x/bun", path.join(import.meta.dir, "daemon.ts"))).toEqual(["/x/bun", "--no-env-file", path.join(import.meta.dir, "index.ts")]);
+    expect(castArgv("/x/bun", path.join(import.meta.dir, "daemon.ts"))).toEqual(entryArgv("/x/bun", path.join(import.meta.dir, "index.ts")));
   });
 });

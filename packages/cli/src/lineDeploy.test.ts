@@ -7,6 +7,7 @@ import { BUILTIN_WORKFLOW_TEMPLATES } from "./workflow/templates";
 import { spawnSync } from "node:child_process";
 import { deployEnv, deployFailureSignal, devPushLine, expandDeployCommand, failedStep, followJobs, formatDeploy, formatTargets, jobsVerdict, LIVE_WAIT_MS, pinnedSha, returnDeploy, runDeployStep, waitForCi, watchDeploy } from "./lineDeploy";
 import { askUntilRead, releaseRequest, requestShaFor } from "./deployCommand";
+import { expandScriptVars } from "./workflow/commandStation";
 
 // The line's deploy stage (deploys.md DP2, DP8, DP9): each step runs a
 // profile command with no model keys, judges one sha, and a failed one comes
@@ -33,6 +34,18 @@ describe("the line-deploy graph", () => {
     while (next(order[order.length - 1], "success")) order.push(next(order[order.length - 1], "success")!);
     expect(order).toEqual(["ci", "send", "gate", "rollout", "live", "finish", "watch"]);
     for (const s of ["ci", "send", "gate", "rollout", "live", "finish"]) expect(next(s, "failure")).toBe("returned");
+  });
+
+  test("Back to the line passes --note an argument even when the run recorded no last_error", () => {
+    // dp-5944: a step that failed without setting last_error left `--note` bare, and commander refused the command,
+    // so the deploy was never marked failed nor filed.
+    const script = parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES["line-deploy"]).nodes.get("returned")!.script!;
+    const argv = (context: Record<string, string>) => {
+      const r = spawnSync("bash", ["-c", `cast() { printf '%s\\n' "$@"; }; ${expandScriptVars(script, context)}`], { encoding: "utf-8" });
+      return r.stdout.split("\n").slice(0, -1);
+    };
+    expect(argv({ goal: "dp-1", run_id: "r1" }).slice(-2)).toEqual(["--note", ""]);
+    expect(argv({ goal: "dp-1", run_id: "r1", last_error: `exited 1: "red" $HOME \`x\`` }).slice(-2)).toEqual(["--note", `exited 1: "red" $HOME \`x\``]);
   });
 
   test("Live's station holds a healthy gated workflow run and the wait after its end (awaitLive)", () => {
@@ -115,6 +128,35 @@ describe("a deploy step", () => {
     expect(s.posts.filter((p: any[]) => p[1].url).length).toBe(1);
   });
 
+  // The server holds a failed deploy's commit back only when it tried the commit (deploySendHold.ts deployRan).
+  test("a send whose command exits says the deploy tried its commit; one whose worktree never came says nothing", async () => {
+    const s = fakeServer({ sha: "abc1234def", status: "running", run_id: "r" });
+    const red = await runDeployStep({ step: "send", deploy: "dp-3", root: tmp(), profile: { command: "exit 5" }, read: s.read, post: s.post, report: s.post, log: () => {} });
+    expect(red.code).toBe(5);
+    expect(s.posts.filter(([, b]) => b.sent)).toEqual([["/cli/line/deploy/report", { deploy: "dp-3", status: "running", sent: true }]]);
+
+    const busy = fakeServer({ sha: "abc1234def", status: "running", run_id: "r" });
+    const r = await runDeployStep({ step: "send", deploy: "dp-3", root: tmp(), profile: { command: "./deploy.sh" }, read: busy.read, post: busy.post, report: busy.post, log: () => {}, checkout: async () => ({ error: "device busy: could not make worktree in time" }) } as any);
+    expect(r.code).toBe(1);
+    expect(busy.posts.filter(([, b]) => b.sent)).toEqual([]);
+  });
+
+  test("a sent report the server refuses is offered again, so a deploy that tried its commit is not read as never-ran", async () => {
+    const s = fakeServer({ sha: "abc1234def", status: "running", run_id: "r" });
+    let refusals = 2;
+    const sentTries: number[] = [];
+    const flaky: typeof s.post = async (p, b) => {
+      if (b.sent) { sentTries.push(sentTries.length); if (refusals-- > 0) throw new Error("load shed"); }
+      return s.post(p, b);
+    };
+    const waits: number[] = [];
+    const r = await runDeployStep({ step: "send", deploy: "dp-3", root: tmp(), profile: { command: "exit 5" }, read: s.read, post: s.post, report: flaky, log: () => {}, sleep: async (ms) => { waits.push(ms); } });
+    expect(r.code).toBe(5);
+    expect(sentTries).toHaveLength(3);
+    expect(waits).toHaveLength(2);
+    expect(s.posts.filter(([, b]) => b.sent)).toHaveLength(1);
+  });
+
   test("a step the profile leaves out passes with a note, and a red one fails with its tail", async () => {
     const s = fakeServer({ sha: "abc1234def", status: "running", run_id: "r" });
     const gate = await runDeployStep({ step: "gate", deploy: "dp-3", root: tmp(), profile: { command: "x" }, read: s.read, post: s.post, log: () => {} });
@@ -169,6 +211,34 @@ describe("watch and return", () => {
     expect(signal).toMatchObject({ source: "deploy", kind: "regression", issue: true, fingerprint: "deploy:proj_1:production:gate", title: "Deploy to production stopped at Gate", project: "proj_1", team_id: "team_1", evidence_url: "https://github.com/acme/app/actions/runs/42" });
     expect(signal.detail_md).toContain("ct-1 Totals");
     expect(signal.detail_md).toContain("3 cases moved");
+  });
+
+  test("a Send the server moved to a standby machine files nothing: it did not fail", async () => {
+    const s = fakeServer({ sha: "abc1234def", status: "running" });
+    const post = async (p: string, body: Record<string, unknown>) => (p === "/cli/line/deploy/report" ? (await s.post(p, body), { short_id: "dp-3", status: "requested", moved_to: "union-line-5" }) : s.post(p, body));
+    const run = { run: { node_statuses: [{ node_id: "send", status: "failed" }] } };
+    const r = await returnDeploy({ deploy: "dp-3", runId: "r", note: "device short of memory: could not make worktree deploy-production in time", read: s.read, readRun: async () => run, post });
+    expect(r).toEqual({ step: "send", signal: null, movedTo: "union-line-5" });
+    expect(s.posts.map(([p]) => p)).toEqual(["/cli/line/deploy/report"]);
+  });
+
+  test("the finding is filed in the deploy's own team, not the runner's personal workspace", async () => {
+    const run = { run: { node_statuses: [{ node_id: "send", status: "failed" }] } };
+    const s = fakeServer({ sha: "abc1234def", status: "running", team_id: "team_codecast", workspace: "team:team_codecast" });
+    await returnDeploy({ deploy: "dp-3", runId: "r", scope: {}, read: s.read, readRun: async () => run, post: s.post });
+    expect(s.posts.find(([p]) => p === "/cli/signal/add")![1]).toMatchObject({ workspace: "team", team_id: "team_codecast" });
+    const other = fakeServer({ sha: "abc1234def", status: "running", team_id: "team_codecast", workspace: "team:team_codecast" });
+    await returnDeploy({ deploy: "dp-3", runId: "r", scope: { workspace: "team", team_id: "team_default" }, read: other.read, readRun: async () => run, post: other.post });
+    expect(other.posts.find(([p]) => p === "/cli/signal/add")![1]).toMatchObject({ workspace: "team", team_id: "team_codecast" });
+  });
+
+  test("a deploy private to its owner inside a team files its failure privately, never in the team", async () => {
+    const run = { run: { node_statuses: [{ node_id: "send", status: "failed" }] } };
+    const s = fakeServer({ sha: "abc1234def", status: "running", team_id: "team_codecast", workspace: "user:owner_1" });
+    await returnDeploy({ deploy: "dp-3", runId: "r", scope: { workspace: "team", team_id: "team_codecast" }, read: s.read, readRun: async () => run, post: s.post });
+    const [, signal] = s.posts.find(([p]) => p === "/cli/signal/add")!;
+    expect(signal.workspace).toBe("personal");
+    expect(signal.team_id).toBeUndefined();
   });
 
   test("a stop's headline is the step's own cause line, not the warnings around it", async () => {

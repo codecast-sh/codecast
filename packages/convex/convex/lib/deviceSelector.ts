@@ -14,9 +14,12 @@ import { DEVICE_ONLINE_MS } from "../deviceRouting";
  * `cast migrate --to` and `cast trigger add --device` already take; anything
  * shorter stays unknown, so a typo cannot land on a machine.
  *
- * Display names are matched against the user's OWN devices only: a teammate's
- * agent box (is_remote + linux) also displays as "Cloud Linux", and a user
- * without a host of their own must not land on it by name. A display name is
+ * Generated display names ("Cloud Linux", "AWS Linux") are matched against the
+ * user's OWN devices only: a teammate's agent box (is_remote + linux) also
+ * displays as "Cloud Linux", and a user without a host of their own must not
+ * land on it by name. A box whose shown name is its own (its hostname, a name
+ * a person set, its cloud host's name: the "Mac-mini" cast devices ls prints)
+ * resolves by that name, after the user's own devices. A display name is
  * not unique either (two remote boxes, or rows a re-registered machine left
  * behind): a shared name resolves only when exactly one match is online or a
  * cloud host that can be woken, else it throws rather than picking the first.
@@ -37,6 +40,25 @@ export type DeviceSelectorRow = {
 
 /** How much of a device id the CLI prints (`device_id.slice(0, 8)`). */
 const PRINTED_DEVICE_ID_CHARS = 8;
+
+function shownName(d: DeviceSelectorRow): string {
+  return deviceDisplayName({
+    label: d.label ?? d.device_id,
+    platform: d.platform ?? "",
+    is_remote: d.is_remote,
+    display_name: d.display_name,
+    cloud_host: d.cloud_host,
+  });
+}
+
+/** A box's shown name, lowercased, when it names that machine rather than its
+ *  kind: the hostname, a name a person set, or its cloud host's name. */
+function ownName(d: DeviceSelectorRow): string | undefined {
+  const shown = shownName(d).trim().toLowerCase();
+  const hostname = (d.label ?? "").replace(/^(macOS|Linux|Windows)\s*-\s*/i, "").replace(/\.local$/i, "").trim().toLowerCase();
+  const own = [d.display_name, d.cloud_host?.name].map((n) => (n ?? "").trim().toLowerCase());
+  return shown && (shown === hostname || own.includes(shown)) ? shown : undefined;
+}
 
 function onlyDeviceNamed(wanted: string, matches: DeviceSelectorRow[], roster: DeviceSelectorRow[]): string | undefined {
   if (matches.length <= 1) return matches[0]?.device_id;
@@ -62,16 +84,12 @@ export function resolveDeviceSelector(
   const byChosen = all.filter((d) => (d.display_name ?? "").trim().toLowerCase() === wantedName);
   const chosen = onlyDeviceNamed(wanted, byChosen, all);
   if (chosen) return chosen;
-  const byDisplayName = devices.filter((d) =>
-    deviceDisplayName({
-      label: d.label ?? d.device_id,
-      platform: d.platform ?? "",
-      is_remote: d.is_remote,
-      display_name: d.display_name,
-      cloud_host: d.cloud_host,
-    }).toLowerCase() === wantedName);
+  const byDisplayName = devices.filter((d) => shownName(d).toLowerCase() === wantedName);
   const shown = onlyDeviceNamed(wanted, byDisplayName, devices);
   if (shown) return shown;
+  const byBoxName = boxes.filter((d) => ownName(d) === wantedName);
+  const box = onlyDeviceNamed(wanted, byBoxName, boxes);
+  if (box) return box;
   if (wanted.length >= PRINTED_DEVICE_ID_CHARS) {
     const byIdPrefix = all.filter((d) => d.device_id.toLowerCase().startsWith(wantedName));
     if (byIdPrefix.length > 1) {
@@ -79,6 +97,6 @@ export function resolveDeviceSelector(
     }
     if (byIdPrefix.length === 1) return byIdPrefix[0].device_id;
   }
-  const known = all.map((d) => d.label || d.device_id).join(", ") || "(none registered)";
+  const known = all.map((d) => `${shownName(d)} (${d.device_id.slice(0, PRINTED_DEVICE_ID_CHARS)})`).join(", ") || "(none registered)";
   throw new Error(`Unknown device "${wanted}". Your devices: ${known}`);
 }

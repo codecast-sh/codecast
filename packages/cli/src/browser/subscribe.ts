@@ -18,6 +18,7 @@
  * it last judged, so a quiet page costs nothing.
  */
 
+import { shellWords } from "../bunIsolation.js";
 import { createHash } from "node:crypto";
 import * as path from "node:path";
 import type { Command } from "commander";
@@ -205,7 +206,7 @@ export function browserWakePrompt(sub: Subscription, until: string): string {
  */
 export function browserCli(): string {
   const { cmd, prefixArgs } = resolveCastInvocation();
-  return prefixArgs.length ? [cmd, ...prefixArgs, "browser"].map((a) => JSON.stringify(a)).join(" ") : "cast browser";
+  return prefixArgs.length ? shellWords([cmd, ...prefixArgs, "browser"]) : "cast browser";
 }
 
 export type BrowserSubDeps = {

@@ -52,7 +52,9 @@ afterAll(() => {
 });
 
 const endpoint = () => ({ getCliEndpoint: () => ({ siteUrl: `http://127.0.0.1:${server.port}`, apiToken: "tok" }) });
-const opts = (session: string | null = "s1") => ({ endpoint: endpoint(), session, socketPath, ledger: fileLedger(path.join(home.dir, "sent")) });
+// The peer check is socket.test.ts's; the in-process service passes it here.
+const anyPeer = { peerPid: () => ({ pid: process.pid }), verifyPeer: () => null };
+const opts = (session: string | null = "s1") => ({ endpoint: endpoint(), session, socketPath, ledger: fileLedger(path.join(home.dir, "sent")), ...anyPeer });
 
 describe.if(process.platform === "darwin")("runLocal", () => {
   test("a shell in no session is refused before the server is asked", async () => {

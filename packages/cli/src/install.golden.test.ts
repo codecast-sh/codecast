@@ -168,7 +168,7 @@ function runCli(home: string, args: string[], attempt = ""): string {
   const proc = spawnSync(process.execPath, [cliEntry, ...args], {
     // As a person's shell runs it: an agent session's id in the env makes every command deliver its plan log, which
     // needs an auth the scratch HOME does not have.
-    env: { ...personEnv(process.env), HOME: home, NO_COLOR: "1" },
+    env: { ...personEnv(process.env), HOME: home, CODECAST_DIR: path.join(home, ".codecast"), NO_COLOR: "1" },
     encoding: "utf8",
     timeout: 60_000,
   });

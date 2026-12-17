@@ -8,6 +8,7 @@ import { heldKeysFor } from "./lib/accessKeys";
 import { addWaitCore, removeWaitCore, type AddWaitInput } from "./taskWaits";
 import { relateCore } from "./taskLinks";
 import { normalizeCharacterFields } from "@codecast/shared/contracts/sessionCharacter";
+import { PATCH_ONLY_ACTIONS } from "@codecast/shared/contracts/dispatchActions";
 import type { CodeAnchorText } from "@codecast/shared/comments";
 import { answerRefusal, guardClientResolution, personMayResolve, reopenCore, settleClientResolution, userMayRead } from "./sessionDecisions";
 import { snoozeCore, type ParkWire } from "./decisionSnooze";
@@ -18,18 +19,21 @@ import { shareOutCore } from "./decisionShareOut";
 import type { AreaAssignment } from "@codecast/shared/contracts/decisionAreas";
 import { createStackWithCore, removeFromStackCore, reorderStackCore } from "./decisionStacks";
 import { performGoalControl, performSetGoal } from "./sessionGoals";
-import { askCore as askDecisionCore, commentCore, deleteCore as deleteDecisionCommentCore, editCore as editDecisionCommentCore, resolveCore as resolveDecisionThreadCore } from "./decisionThread";
+import { DECISION_THREAD_SIDE_EFFECTS } from "./decisionThread";
 import { sendLineChatCore } from "./lineChat";
 import { askCore as askSideQuestionCore } from "./sideAnswers";
+import { REEXPLAIN_SIDE_EFFECTS } from "./decisionReexplain";
 import { clearHoldCore, libraryFlowId, moveLiveFlowCore, setOnCore, startLiveFlowCore, type LibraryFlowRef } from "./liveFlows";
-import type { ThreadKind } from "./threadReads";
+import { THREAD_KIND_NAMES, type ThreadKind } from "./threadReads";
 import { ConvexError, v } from "convex/values";
 import { createFireAndForget, resolveSpawnDefinition } from "./spawn";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { performSetDeviceDirectLinks } from "./peerLinks";
+import { performSetClaudeProfileLook } from "./claudeProfileLooks";
 import { performSetDeviceAppearance, type DeviceAppearanceChange } from "./deviceAppearance";
 import { performSetDeviceReservation } from "./deviceReservation";
-import { enqueueStartSession, performRemoveDevices, performSetDeviceShares, performSetDeviceSnippet, performRequestDeviceUpdate, performSetProviderKey } from "./devices";
+import { performRemoveDevices, performSetDeviceShares, performSetDeviceSnippet, performRequestDeviceUpdate, performSetProviderKey } from "./devices";
+import { enqueueStartSession } from "./lib/startQueue";
 import { killUnlessQueued, START_UNQUEUED } from "./workQueue";
 import { performJoinTeamHost, performRemoveTeamHostMember, performRenameTeamHost, performUnregisterTeamHost } from "./teamHosts";
 import { performSetAccountDevices, performSetAccountShares } from "./accountPool";
@@ -60,7 +64,7 @@ import { fromConvexAgentType, type ConvexAgentType,
 import { applyHideTransition, closeAdoptionHolds, GROUP_SCAN_COST, hideBudgetLeft, noteGestureRows, spendHideBudget } from "./cleanup";
 import { closeSetsAsideOnServer } from "./lib/closeAside";
 import { isClosePatch } from "@codecast/shared/contracts";
-import { stampBrowserPaneOfferHandled, writeShareLink } from "./conversations";
+import { redeemShareTokenFor, stampBrowserPaneOfferHandled, writeShareLink } from "./conversations";
 import { performCancelPeerTransfer, performDismissPeerTransfer } from "./peerTransfers";
 import { writeObjectShareLink } from "./publicShare";
 import { setWeeklyCardEnabledFor, setWeeklyCardOptionsFor } from "./weeklyCards";
@@ -70,15 +74,15 @@ import { canAccessDoc } from "./docs";
 import { requireArtifactEditor } from "./lib/liveArtifactAccess";
 import { applyAsWebUser } from "./liveArtifacts";
 import { docTypeChangeAllowed } from "@codecast/shared/docs";
-import { startHostedConversationFor } from "./assistant/entry";
+import { startHostedConversationFor } from "./assistant/start";
 import { castMachinesEnabledFor, startOnCastMachine } from "./castMachines";
 import { parseQuoteDrafts, quotesWaiting, removeQuotes, saveQuotes, stampQuotesSent } from "./quoteDrafts";
 import { canSendProductMessage, enqueuePendingMessage, retryPendingMessageForUser, cancelPendingMessageForUser, reorderQueuedForUser, mergeQueuedForUser, releaseQueuedForUser } from "./pendingMessages";
 import { composerSendContent } from "./sendAttribution";
 import { composerChannel } from "./pendingMessageWrites";
-import { enqueueCloudSpawn, performCloudHostAction, performSetCloudAutoscale, performSetLocalMirror } from "./cloud";
+import { performCloudHostAction, performSetCloudAutoscale, performSetLocalMirror } from "./cloud";
 import type { CloudHostAction, LocalMirrorMode, MirrorResolve } from "@codecast/shared/contracts";
-import { effectiveStartFrom, parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
+import { effectiveStartFrom, enqueueCloudSpawn, parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
 import { findSharedCheckoutOccupant } from "./cloudPlacement";
 import { findConversationBySessionReference } from "./conversationSessionLookup";
 import { claudeProfileCreate, findAgentBoxSessionCreatedBy, refuseHostedClaudeProfile, retainSessionCreator, sessionLaunchRunner, stampLaunchModel } from "./sessionLaunch";
@@ -115,7 +119,7 @@ import { pinCapExceeded, PIN_CAP_ERROR } from "./inboxProjection";
 import { dismissGuestSuggestionFor, sendGuestSuggestionFor, writeGuestSuggestions } from "./guestSuggestions";
 import { proposeAnswerFor, proposePermissionFor, sendMineNowFor, withdrawTeamSuggestionFor } from "./teamSuggestions";
 import { acknowledgeIfReadable, markUnreadIfReadable } from "./sessionReads";
-import { MILESTONE_VERBS, answerPresence, charterWire, deepMergeField, isServerId, linkConversationToObject, linkStartedSession, liveSecretWrite, opsRowId, startWorkspace, type HandlerCtx } from "./dispatchHelpers";
+import { MILESTONE_VERBS, answerPresence, charterWire, deepMergeField, isServerId, linkConversationToObject, linkStartedSession, liveSecretWrite, opsRowId, refuseOnError, startWorkspace, threadKeyForwardable, type HandlerCtx } from "./dispatchHelpers";
 import { assertMayBind, handIsPrivate, handThreadToSession, handableThread } from "./chatHandoff";
 import { DISPATCHABLE_CONVERSATION_FIELDS, CLOUD_SESSION_SOURCES, type CloudSessionSource } from "@codecast/shared/contracts";
 import { claimProjectDefaultSession, readableProject } from "./sessionProjects";
@@ -186,25 +190,6 @@ const TABLE_CONFIG: Record<string, TableConfig> = {
     editable: new Set(["content", "resolved_at"]),
   },
 };
-
-const PATCH_ONLY_ACTIONS = new Set([
-  "answerDecision", "applyWorkbench", "clearCurrentConversation", "clearSelection",
-  "clearSidePanelSession", "closeSidePanel", "closeTab", "deferSession", "dimSession",
-  "initPagination", "injectSession", "markKilling", "navigateToSession", "openSidePanel", "openTab",
-  "adoptSession", "patchConversation", "pinSession", "renameSession", "requestNavigate",
-  "saveCurrentTabState", "selectPanelSession", "setActiveBucketFilter",
-  "setActiveProjectFilter", "setCloudSessionMode", "setCloudSharedCheckout", "setConversationAgent",
-  "setConversationAgentDefinition", "setConversationModel", "setCurrentConversation", "setCurrentSession",
-  "setIsolatedWorktreeMode", "setNavCollapsed", "setPagination", "setRecentProjects",
-  "setSessionCharacter", "setSessionCharacters", "setSessionRest", "setViewingDismissedId",
-  "snoozeSession", "stageCloseLeaf", "stageExpandLeaf", "stageFocusLeaf",
-  "stageInsertLeaf", "stageMoveLeaf", "stageSetLeafPath", "stageSetLeafPinned", "stageSetSizes",
-  "switchTab", "toggleBucketFilterTerm", "toggleCollapsedSection",
-  "toggleFavorite", "toggleProjectFilterTerm", "toggleSidePanel", "touchMru",
-  "updateClientDismissed", "updateSessionProject", "updateTab", "wakeSnoozedSession",
-  "wsHide", "wsSetPresentation", "wsSetSize", "wsShow",
-  "wsToggle",
-]);
 
 export function isDispatchAction(action: string): boolean {
   return Object.prototype.hasOwnProperty.call(SIDE_EFFECTS, action) || PATCH_ONLY_ACTIONS.has(action);
@@ -454,10 +439,9 @@ export async function applyPatches(
         if (table === "session_decisions" && safe.status !== "answered" && safe.status !== "dismissed") continue;
         // A hosted assistant's question is answered by its owner only, and a
         // Vault Ask first one by the asking session's owner, whose Approve
-        // takes a passkey grant. The refusal
-        // throws, so the outbox treats it as permanent and the client takes
-        // its painted answer back instead of showing it as answered.
-        if (table === "session_decisions") {
+        // takes a passkey grant. The refusal throws, so the outbox treats it as permanent and the client takes
+        // its painted answer back. A late answer (the row settled first, guardClientResolution) is dropped below, never refused.
+        if (table === "session_decisions" && Object.keys(guardClientResolution(doc as any, safe)).length > 0) {
           const refusal = await answerRefusal(ctx as any, doc as any, { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: opts?.presence }, { status: safe.status, answer_index: safe.answer_index });
           if (refusal) throw new Error(refusal);
         }
@@ -725,17 +709,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // Who decides for which areas, from the map "Change areas" previewed; and Share out's previewed moves (decisionAreas.ts, decisionShareOut.ts).
   applyDecisionAreas: async (ctx, userId, [teamId, map]: [string, AreaAssignment[]]) => applyAreasCore(ctx, userId, teamId as Id<"teams">, map),
   shareOutDecisions: async (ctx, userId, [teamId, moves]: [string, Array<{ decision_id: string; to: string }>]) => shareOutCore(ctx, userId, teamId as Id<"teams">, moves),
-  // A decision's team thread (decisionThread.ts): comment, ask its session, edit or delete your own, resolve.
-  // A refusal is returned, not thrown: the outbox would redrive a throw forever.
-  askDecisionSession: async (ctx, userId, [decisionId, clientId]: [string, string]) => askDecisionCore(ctx, userId, { decision: decisionId, client_id: clientId }),
-  editDecisionComment: async (ctx, userId, [commentId, text]: [string, string]) => editDecisionCommentCore(ctx, userId, { comment_id: commentId, text }),
-  deleteDecisionComment: async (ctx, userId, [commentId]: [string]) => deleteDecisionCommentCore(ctx, userId, { comment_id: commentId }),
-  resolveDecisionThread: async (ctx, userId, [decisionId, resolved]: [string, boolean]) => resolveDecisionThreadCore(ctx, userId, { decision: decisionId, resolved }),
-  commentOnDecision: async (ctx, userId, [decisionId, text, clientId, parentId]: [string, string, string, string | undefined]) =>
-    commentCore(ctx, userId, { decision: decisionId, text, client_id: clientId, ...(parentId ? { parent_id: parentId } : {}) }),
-  // The name bundles from before the thread send under.
-  discussDecision: async (ctx, userId, [decisionId, text, clientId]: [string, string, string]) =>
-    commentCore(ctx, userId, { decision: decisionId, text, client_id: clientId }),
+  // A decision's team thread (decisionThread.ts) and each reader's re-explain (decisionReexplain.ts).
+  ...DECISION_THREAD_SIDE_EFFECTS,
+  ...REEXPLAIN_SIDE_EFFECTS,
   // `/btw` in a conversation's composer (sideAnswers.ts): a pending row the cheap model answers, never sent to the agent.
   askSideQuestion: async (ctx, userId, [conversationId, question, clientId]: [string, string, string]) =>
     askSideQuestionCore(ctx as any, userId, { conversation_id: conversationId, question, client_id: clientId }),
@@ -1705,6 +1681,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // agent box's settings row); the device row is the server home.
   setDeviceAppearance: async (ctx, userId, [deviceId, change, ownerUserId]: [string, DeviceAppearanceChange, string | undefined]) =>
     performSetDeviceAppearance(ctx as any, userId, deviceId, change, ownerUserId as Id<"users"> | undefined),
+  // Settings > Devices' per-profile name, icon and color: same shape, same owner rule.
+  setClaudeProfileLook: async (ctx, userId, [deviceId, profileId, change]: [string, string, { name?: string; icon?: string; color?: string }]) =>
+    performSetClaudeProfileLook(ctx as any, userId, deviceId, profileId, change),
 
   linkConversation: async (ctx, userId, [objectType, objectId, conversationId]: [string, string, string]) => {
     await linkConversationToObject(
@@ -1788,6 +1767,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   setShareLink: async (ctx, userId, [convId, token]: [string, string | null]) => {
     await writeShareLink(ctx, userId, convId, token ?? null);
   },
+  // A signed-in viewer trades a presented share token for a durable redemption.
+  redeemShareToken: async (ctx, userId, [token]: [string]) => redeemShareTokenFor(ctx, userId, token),
 
   // Guest suggestions on a shared session (guestSuggestions.ts), owner only.
   // The client already shows the switch flipped and the decided card gone.
@@ -2370,6 +2351,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     if (!isServerId(id)) return;
     await (ctx as any).runMutation(api.issueSync.removeSource, { id });
   },
+  setMcpTool: async (ctx, userId, [id, enabled, hash]: [string, boolean, string?]) => { if (opsRowId(ctx, "mcp_server_tools", id)) refuseOnError(await (ctx as any).runMutation((api as any).mcpServers.setToolEnabled, { tool_id: id, enabled, hash })); },
+  removeMcpServer: async (ctx, userId, [id]: [string]) => { if (opsRowId(ctx, "mcp_servers", id) && await (ctx.db as any).get(id)) refuseOnError(await (ctx as any).runMutation((api as any).mcpServers.removeById, { server_id: id })); },
 
   // The Ops page (external-data.md X10, web store/opsSlice.ts). Each gesture
   // lands through the public function `cast sources|events|app` calls, which
@@ -2601,6 +2584,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   },
   setTeamMemberRole: async (ctx, _userId, [teamId, userId, role]: [string, string, "member" | "admin"]) => {
     return await ctx.runMutation!((api as any).teams.setMemberRole, { team_id: teamId as Id<"teams">, member_user_id: userId as Id<"users">, role });
+  },
+  setTeamMemberWorkingDays: async (ctx, _userId, [teamId, userId, days]: [string, string, number[] | null]) => {
+    return await ctx.runMutation!((api as any).decisionAreas.setWorkingDays, { team_id: teamId as Id<"teams">, member_user_id: userId as Id<"users">, days });
   },
   removeTeamMember: async (ctx, _userId, [teamId, userId]: [string, string]) => {
     return await ctx.runMutation!((api as any).teams.removeMember, { team_id: teamId as Id<"teams">, member_user_id: userId as Id<"users"> });
@@ -3287,25 +3273,28 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   },
   // Two arg shapes: the legacy [rootId] (old bundles and persisted outbox
   // entries, always a chat thread) and [kind, rootKey]. A comment key is
-  // `${conversation_id}:${anchor}`, so only its conversation half is an id.
+  // `${conversation_id}:${anchor}` and a decision's `decision:${id}`: the id is part of it.
   markThreadRead: async (ctx, _userId, args: [string] | [ThreadKind, string]) => {
     const [kind, rootKey] = args.length >= 2
       ? [args[0] as ThreadKind, String(args[1])]
       : ["chat" as ThreadKind, String(args[0])];
-    if (!["chat", "comment", "task", "page"].includes(kind)) return;
-    const idPart = kind === "comment" ? rootKey.split(":")[0] : rootKey;
-    if (!isServerId(idPart)) return;
+    if (!threadKeyForwardable(kind, rootKey)) return;
     return await ctx.runMutation!(api.threads.markRead, { kind, root_key: rootKey });
   },
   // One thread card's "done": archive the caller's own follow (threads.dismiss
   // deletes their thread_reads row). Same key rules as markThreadRead.
   dismissThread: async (ctx, _userId, args: [ThreadKind, string]) => {
     const [kind, rootKey] = [args[0] as ThreadKind, String(args[1])];
-    if (!["chat", "comment", "task", "page"].includes(kind)) return;
-    const idPart = kind === "comment" ? rootKey.split(":")[0] : rootKey;
-    if (!isServerId(idPart)) return;
+    if (!threadKeyForwardable(kind, rootKey)) return;
     return await ctx.runMutation!(api.threads.dismiss, { kind, root_key: rootKey });
   },
+  // Threads' "Mark all read": every workspace, one kind unless "all"; a kind this deployment does not know sweeps nothing.
+  markEveryThreadRead: async (ctx, _userId, args: [(ThreadKind | "all")?]) => {
+    const kind = args[0] ?? "all";
+    if (kind !== "all" && !(THREAD_KIND_NAMES as readonly string[]).includes(kind)) return;
+    return await ctx.runMutation!(api.threads.markAllRead, { every_workspace: true, ...(kind === "all" ? {} : { kind }) });
+  },
+  // One workspace's sweep, for tabs (and outboxes) from before; delete once reloaded.
   markAllThreadsRead: async (ctx, _userId, args: [string?] | [string | null | undefined, (ThreadKind | "all")?]) => {
     const teamId = args[0] ?? undefined;
     // A one-argument call is the legacy chat-only sweep (old bundles and
@@ -3444,11 +3433,6 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // currentUser.pinned_agents).
   setPinnedAgents: async (ctx, _userId, [agents]: [string[]]) => {
     return await ctx.runMutation!(api.users.setPinnedAgents, { agents });
-  },
-  // The viewer's own settings on the users row (store actions paint
-  // currentUser first).
-  updateNotificationSettings: async (ctx, _userId, [patch]: [Record<string, any>]) => {
-    return await ctx.runMutation!(api.users.updateNotificationPreferences, patch as any);
   },
   // "Only my top priorities" (store setPriorityFocus paints currentUser.priority_focus first).
   setPriorityFocus: async (ctx, _userId, [workspace, top]: [string, number | null]) => {

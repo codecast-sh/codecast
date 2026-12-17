@@ -54,14 +54,47 @@ export async function callingSubject(deps: Pick<FlowDeps, "cliPost">, asker: str
 
 /**
  * What a run on a task named alone works on: the branch an earlier run of the task left in `top` (named for the run's
- * worktree, or a line's), else the calling session's own edits, else nothing it can run on. A branch an earlier run
- * froze from the calling session's edits is that session's change as it was: while the session still holds edits of
- * its own here (`hasOwnEdits`), those are frozen onto it again, so the edits it made since are not left out.
+ * worktree, or a line's), else the calling session's own edits, else the branch the task's work is already committed
+ * on (committedTaskBranch: tied to the task by its commits or its name), else nothing it can run on. A branch an earlier run froze from the calling session's edits
+ * is that session's change as it was: while the session still holds edits of its own here (`hasOwnEdits`), those are
+ * frozen onto it again, so the edits it made since are not left out. `found` says how a committed branch was found.
  */
-export async function taskChange(top: string, worktree: string, task: string, callingSession: string | undefined, hasOwnEdits: (session: string) => Promise<boolean>): Promise<{ branch: string } | { session: string } | null> {
+export async function taskChange(top: string, worktree: string, task: string, callingSession: string | undefined, hasOwnEdits: (session: string) => Promise<boolean>): Promise<{ branch: string; found?: string } | { session: string } | null> {
   const known = [`codecast/${worktree}`, `line-${task}`, `codecast/line-${task}`].find((b) => spawnSync("git", ["-C", top, "rev-parse", "--verify", "--quiet", b]).status === 0);
   if (known === `codecast/${worktree}` && callingSession && (await hasOwnEdits(callingSession))) return { session: callingSession };
-  return known ? { branch: known } : callingSession ? { session: callingSession } : null;
+  if (known) return { branch: known };
+  if (callingSession && (await hasOwnEdits(callingSession))) return { session: callingSession };
+  const committed = await committedTaskBranch(top, task);
+  if (committed) return committed;
+  return callingSession ? { session: callingSession } : null;
+}
+
+/**
+ * The local branch a task's work is already committed on: one whose own commits ahead of upstream name the task, or
+ * whose name carries the task's id while it holds commits of its own (the checkout's own branch first, else the
+ * newest). A commit upstream already holds under another sha (a rebase landing) is not the branch's own, so work that
+ * landed is never shipped again. A branch nothing ties to the task is never taken. Workers that committed their work
+ * had to pass it with --branch by hand (ct-112973).
+ */
+export async function committedTaskBranch(top: string, task: string): Promise<{ branch: string; found: string } | null> {
+  const run = (...args: string[]) => { const r = spawnSync("git", ["-C", top, ...args], { encoding: "utf-8" }); return r.status === 0 ? String(r.stdout).trim() : ""; };
+  const { upstreamRef } = await import("./land/shipCheckout.js");
+  const upstream = await upstreamRef(top).catch(() => null);
+  if (!upstream) return null;
+  const upstreamBranch = upstream.replace(/^[^/]+\//, "");
+  const id = task.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const names = new RegExp(`(^|[^0-9a-z-])${id}([^0-9]|$)`, "i");
+  const grep = `--grep=(^|[^0-9a-z-])${id}([^0-9]|$)`;
+  // Candidates by sha first (cheap), each then checked by patch-id against upstream (--cherry-pick).
+  const branches = run("for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads").split("\n").filter((b) => b && b !== upstreamBranch);
+  const naming = run("log", "--branches", "--not", upstream, "-E", grep, "--format=%H", "-n", "20").split("\n").filter(Boolean);
+  const holding = new Set(naming.flatMap((sha) => run("for-each-ref", "--contains", sha, "--format=%(refname:short)", "refs/heads").split("\n")));
+  const own = (branch: string, ...filter: string[]) => run("log", "--cherry-pick", "--right-only", "--no-merges", "-E", ...filter, "--format=%H", "-n", "1", `${upstream}...${branch}`);
+  const taken = branches.filter((b) => (holding.has(b) && own(b, grep)) || (names.test(b) && own(b)));
+  const here = run("symbolic-ref", "--quiet", "--short", "HEAD");
+  const branch = taken.includes(here) ? here : taken[0];
+  if (!branch) return null;
+  return { branch, found: names.test(branch) && !holding.has(branch) ? `its name carries ${task}` : `its commits ahead of ${upstream} name ${task}` };
 }
 
 /** The task a session is bound to (its task pulse, written by `cast task start`), while that task is still open. */

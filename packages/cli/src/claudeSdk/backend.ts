@@ -20,6 +20,7 @@ import type { SdkActivity, SdkImage, SdkPermissionAnswer, SdkPermissionRequest, 
 import { parsePollMessage } from "../pollMessage.js";
 import { descendantRows, snapshotProcessTableAsync } from "../processTable.js";
 import type { LivenessVerdict } from "@codecast/shared/contracts";
+import { SDK_QUESTION_HOLD_REASON } from "@codecast/shared/contracts/deliveryHold";
 
 /**
  * A rebuild ordered into a folder other than the one this SDK session runs in
@@ -35,6 +36,18 @@ export function resumeLeavesSdkFolder(bindingCwd: string | undefined, projectPat
 
 /** Who chose a session's Claude account: a person (`--account`) or the machine. */
 export type AccountPinBy = "person" | "machine";
+
+/**
+ * A message a machine sent reached a session whose agent is waiting on the person's answer. It
+ * must neither answer nor dismiss that question, so the daemon holds it (as it holds a message a
+ * terminal dialog refuses) and delivers it once the question is closed.
+ */
+export class SdkQuestionOpenError extends Error {
+  readonly holdReason = SDK_QUESTION_HOLD_REASON;
+  constructor() {
+    super("the agent is waiting for a human answer to its question");
+  }
+}
 
 export interface ClaudeSdkBackendDeps {
   log: (line: string) => void;
@@ -83,6 +96,8 @@ export interface ClaudeSdkBackendDeps {
   sessionChanged: (conversationId: string, previous: string, next: string) => void;
   /** A new host took the session up again after the old one stopped. The server may have reaped its row in the meantime, so it registers again. */
   resumed: (conversationId: string, sessionId: string) => void;
+  /** The session has no question open any more (answered, interrupted, or the host is gone): a message held for it can go. */
+  questionClosed?: (conversationId: string) => void;
   /** Claude Code is older than the backend needs; the daemon falls back to tmux. */
   tooOld: (conversationId: string, sessionId: string, version: string | null, minimum: string) => void;
 }
@@ -244,7 +259,7 @@ export class ClaudeSdkBackend {
     const state = readHostState(b.hostId, this.dir);
     // Claude exited inside the host: the host says so and is on its way out.
     if (!state || state.status === "stopped") return "exited";
-    return await hostProcessAlive(state.pid) ? "live" : "exited";
+    return await hostProcessAlive(state.pid, b.hostId, this.dir) ? "live" : "exited";
   }
 
   /**
@@ -353,6 +368,7 @@ export class ClaudeSdkBackend {
     client.on("permission_settled", (requestId, by) => {
       if (by === "abort") prompts.get(requestId)?.abort();
       prompts.delete(requestId);
+      if (!client.state?.pending.some((p) => QUESTION_TOOLS.has(p.toolName))) this.deps.questionClosed?.(conversationId);
     });
     client.on("result", (r) => {
       if (r.isError && r.error) this.deps.turnError(conversationId, current(), r.error);
@@ -366,6 +382,7 @@ export class ClaudeSdkBackend {
     client.on("gone", (reason) => {
       for (const c of prompts.values()) c.abort();
       prompts.clear();
+      this.deps.questionClosed?.(conversationId);
       if (this.live.get(conversationId)?.client === client) this.live.delete(conversationId);
       this.deps.log(`[claude-sdk] host for ${conversationId.slice(0, 12)} (${current().slice(0, 8)}) gone: ${reason}`);
       this.deps.stopped(conversationId, current(), reason);
@@ -422,13 +439,16 @@ export class ClaudeSdkBackend {
    * prose sent while a question is open answers it in the person's words, as
    * typing at the terminal does. Anything else is a user turn (priority "next"
    * while a turn runs). Throws when the host cannot take it, so the daemon retries.
+   * While a question is open, a message a machine sent (`machine`) is neither: it throws
+   * SdkQuestionOpenError and the daemon holds it, unless `forced` (the person chose to send it anyway).
    */
   /** `uuid` is the id Claude records the user line under (deliveryEchoLedger): the echo settles the send by it. */
-  async deliver(conversationId: string, messageId: string, text: string, uuid?: string): Promise<"sent" | "answered" | "dropped"> {
+  async deliver(conversationId: string, messageId: string, text: string, uuid?: string, from: { machine?: boolean; forced?: boolean } = {}): Promise<"sent" | "answered" | "dropped"> {
     const client = await this.ensure(conversationId);
     if (!client) throw new Error(`no Claude SDK session for ${conversationId}`);
     const question = client.state?.pending.find((p) => QUESTION_TOOLS.has(p.toolName));
     const poll = parsePollMessage(text);
+    if (question && !poll && from.machine && !from.forced) throw new SdkQuestionOpenError();
     if (question) {
       // Prose instead of an answer closes the question, as typing at the terminal does, and then goes
       // in as the person's own message, so the transcript holds it and the pending row is acknowledged.
@@ -521,7 +541,7 @@ export class ClaudeSdkBackend {
     const hostId = this.bindings.get(conversationId)?.hostId;
     const hostState = hostId ? readHostState(hostId, this.dir) : null;
     const pid = hostState?.pid;
-    const alive = async () => !!pid && await hostProcessAlive(pid);
+    const alive = async () => !!pid && !!hostId && await hostProcessAlive(pid, hostId, this.dir);
     let asked = false;
     if (l && !l.client.gone) asked = (await l.client.stop()).ok;
     const waitGone = async (ms: number) => {
@@ -555,7 +575,7 @@ export class ClaudeSdkBackend {
     // Once nothing will resume it, nothing reads its files either. A host told to stop takes a moment to go.
     const sweep = async () => {
       const state = readHostState(b.hostId, this.dir);
-      if (state && await hostProcessAlive(state.pid)) return false;
+      if (state && await hostProcessAlive(state.pid, b.hostId, this.dir)) return false;
       cleanupDeadHost(b.hostId, this.dir, true);
       return true;
     };
@@ -567,7 +587,7 @@ export class ClaudeSdkBackend {
     const attached: string[] = [];
     for (const [conv, b] of this.bindings) {
       const state = readHostState(b.hostId, this.dir);
-      if (!state || !(await hostProcessAlive(state.pid))) {
+      if (!state || !(await hostProcessAlive(state.pid, b.hostId, this.dir))) {
         // Died while no daemon listened: say so now (nothing else will), and close the cards it left.
         // What it reported last goes first, as a live attach replays it: a turn
         // that ended before the host died must read as ended.
@@ -606,7 +626,7 @@ export class ClaudeSdkBackend {
     const stopped: string[] = [];
     for (const [conversationId, b] of [...this.bindings]) {
       const host = readHostState(b.hostId, this.dir);
-      if (!host || !(await hostProcessAlive(host.pid))) continue;
+      if (!host || !(await hostProcessAlive(host.pid, b.hostId, this.dir))) continue;
       if (!(await retired(conversationId, b.sessionId).catch(() => false))) continue;
       this.deps.log(`[claude-sdk] ${conversationId.slice(0, 12)} is retired on the server; stopping the host the kill or close never reached`);
       await stop(conversationId, b.sessionId).catch((err) => this.deps.log(`[claude-sdk] stopping retired ${conversationId.slice(0, 12)} failed: ${err instanceof Error ? err.message : String(err)}`));
@@ -622,7 +642,7 @@ export class ClaudeSdkBackend {
         const b = this.bindings.get(conversationId);
         if (!b || this.isRunning(conversationId)) return;
         const state = readHostState(b.hostId, this.dir);
-        if (!state || !(await hostProcessAlive(state.pid))) return;
+        if (!state || !(await hostProcessAlive(state.pid, b.hostId, this.dir))) return;
         await this.ensure(conversationId).catch(() => this.retryAttach(conversationId, Math.min(delayMs * 2, 5 * 60_000)));
       })();
     }, delayMs).unref?.();

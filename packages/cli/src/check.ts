@@ -38,12 +38,12 @@
  * by the path of its directory or tsconfig.
  */
 
+import { entryArgv } from "./bunIsolation.js";
 import { codecastPath } from "./codecastDir.js";
 import { CHECK_CONFIG_REL_PATH } from "./checkConfigPath.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
 import { spawn, spawnSync } from "./proc.js";
 import { acquireFileLock } from "./lockFile.js";
 import { isPidAlive } from "./workspace/chrome.js";
@@ -52,13 +52,13 @@ import { memoryDeath, oomKillCount } from "./repoNeed.js";
 import { CHECK_HEAP_ENV, TSC_HEAP_MB, heapCapMb, heapDeath, isHeapFatal, isNativeFrame, tscNodeOptions } from "./checkHeap.js";
 import { CheckFailure, deathKind, phantomErrors, type ModuleResolver } from "./checkOutcome.js";
 import { peakOfPids, recordPeak, type Peak } from "./watcherMemory.js";
-import { repoOf, startWhenSlotFrees } from "./checkCapacity.js";
-import { tscFileVersion } from "./tscFileVersion.js";
+import { repoOf, startWhenSlotFrees, withRoomNow } from "./checkCapacity.js";
+import { missingRoots, filesNotAsChecked, treeTypeScript, unlistedChanges } from "./checkFreshness.js";
 export * from "./checkCapacity.js";
 import { readCheckConfig, type CheckProject } from "./checkConfig.js";
-import { noEnvFileArgs } from "./castInvocation.js";
 
 export * from "./checkConfig.js";
+export { readBuildInfo, filesNotAsChecked, unlistedChanges, missingRoots } from "./checkFreshness.js";
 
 /** A project name for a tree relative directory: "packages/cli" → "packages-cli", the root → "root". */
 export function slugOf(relDir: string): string {
@@ -173,133 +173,6 @@ export function resolveProjects(root: string, names: string[], cwd = process.cwd
     }
     throw new Error(`unknown project '${name}': ${known ? `one of ${known}, or ` : ""}a directory with a tsconfig.json, or a tsconfig path`);
   });
-}
-
-/** The program a watcher's last pass recorded: its files, and what tsc knew of each. */
-export function readBuildInfo(dir: string): { fileNames: unknown[]; fileInfos: unknown[]; root: unknown[] } | null {
-  type Program = { fileNames?: unknown; fileInfos?: unknown; root?: unknown };
-  try {
-    const info = JSON.parse(fs.readFileSync(buildInfoPath(dir), "utf-8")) as Program & { program?: Program };
-    // TypeScript before 5.6 nests the program under `program`.
-    const { fileNames, fileInfos, root } = info.program ?? info;
-    return Array.isArray(fileNames) ? { fileNames, fileInfos: Array.isArray(fileInfos) ? fileInfos : [], root: Array.isArray(root) ? root : [] } : null;
-  } catch {
-    return null;
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Whether a pass checked the files on disk
-// ---------------------------------------------------------------------------
-
-/** Each file's stat and version when last read, so an unchanged file is not hashed on every ask. */
-type DiskVersions = Record<string, [mtimeMs: number, size: number, ino: number, version: string]>;
-const diskVersionsPath = (dir: string): string => path.join(dir, "disk-versions.json");
-
-/**
- * The program's files whose content on disk is not what the last finished
- * pass checked. tsc records every file's version in the build info it writes
- * as a pass ends, so this compares the pass with the disk directly, whatever
- * tsc's file watching heard. Null when there is nothing to compare: no pass
- * has written build info, or it records no content versions.
- */
-export function filesNotAsChecked(dir: string, now = Date.now()): string[] | null {
-  const program = readBuildInfo(dir);
-  if (!program) return null;
-  const { fileNames, fileInfos } = program;
-  let known: DiskVersions = {};
-  try {
-    known = JSON.parse(fs.readFileSync(diskVersionsPath(dir), "utf-8"));
-  } catch {}
-  const read: DiskVersions = {};
-  const differ: string[] = [];
-  let compared = 0;
-  fileInfos.forEach((entry, i) => {
-    const recorded = typeof entry === "string" ? entry : (entry as { version?: unknown } | null)?.version;
-    const name = fileNames[i];
-    if (typeof recorded !== "string" || !/^[0-9a-f]{64}$/.test(recorded) || typeof name !== "string") return;
-    compared++;
-    const file = path.resolve(dir, name);
-    let version: string;
-    try {
-      const st = fs.statSync(file);
-      const was = known[file];
-      version = was && was[0] === st.mtimeMs && was[1] === st.size && was[2] === st.ino ? was[3] : tscFileVersion(fs.readFileSync(file));
-      // A file written within the clock's last two seconds can be written
-      // again with the same stat, so its version is read afresh next time.
-      if (now - st.mtimeMs > 2_000) read[file] = [st.mtimeMs, st.size, st.ino, version];
-    } catch {
-      differ.push(file);
-      return;
-    }
-    if (version !== recorded) differ.push(file);
-  });
-  if (!compared) return null;
-  try {
-    const tmp = `${diskVersionsPath(dir)}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify(read));
-    fs.renameSync(tmp, diskVersionsPath(dir));
-  } catch {}
-  return differ;
-}
-
-type TypeScriptModule = typeof import("typescript");
-const typescriptModules = new Map<string, TypeScriptModule | null>();
-
-/** The TypeScript the project's tsc runs, loaded as a module so its config is read the way tsc reads it; null when the tree has none. */
-function treeTypeScript(root: string, tsconfig: string): TypeScriptModule | null {
-  const bin = tscInTree(root, tsconfig);
-  if (!bin) return null;
-  let lib: string;
-  try {
-    lib = path.join(path.dirname(fs.realpathSync(bin)), "../lib/typescript.js");
-  } catch {
-    return null;
-  }
-  if (!typescriptModules.has(lib)) {
-    try {
-      typescriptModules.set(lib, createRequire(lib)(lib) as TypeScriptModule);
-    } catch {
-      typescriptModules.set(lib, null);
-    }
-  }
-  return typescriptModules.get(lib) ?? null;
-}
-
-/**
- * What changed that the last pass's build info does not list: a file the
- * config's globs take in now and the pass did not (a new file nothing
- * imports yet), and a config file written since the pass began (the
- * tsconfig and every config it extends). Empty when the tree's TypeScript
- * cannot be loaded or the build info names no roots.
- */
-export function unlistedChanges(dir: string, root: string, tsconfig: string, passStartedAt?: number): string[] {
-  const program = readBuildInfo(dir);
-  const ts = program?.root.length ? treeTypeScript(root, tsconfig) : null;
-  if (!program || !ts) return [];
-  const key = (file: string) => (ts.sys.useCaseSensitiveFileNames ? path.resolve(file) : path.resolve(file).toLowerCase());
-  const recorded = new Set<string>();
-  const add = (id: unknown) => {
-    const name = typeof id === "number" ? program.fileNames[id - 1] : null;
-    if (typeof name === "string") recorded.add(key(path.resolve(dir, name)));
-  };
-  for (const entry of program.root) {
-    if (typeof entry === "number") add(entry);
-    else if (Array.isArray(entry) && typeof entry[0] === "number" && typeof entry[1] === "number") for (let id = entry[0]; id <= entry[1]; id++) add(id);
-  }
-  const config = path.join(root, tsconfig);
-  const parsed = ts.getParsedCommandLineOfConfigFile(config, undefined, { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => {} });
-  if (!parsed) return [];
-  const changed = parsed.fileNames.filter((f) => !recorded.has(key(f)));
-  if (passStartedAt) {
-    const extended = (parsed.options.configFile as { extendedSourceFiles?: string[] } | undefined)?.extendedSourceFiles ?? [];
-    for (const file of [config, ...extended]) {
-      try {
-        if (fs.statSync(file).mtimeMs >= passStartedAt) changed.push(file);
-      } catch {}
-    }
-  }
-  return changed;
 }
 
 /** A git command's output lines in `root`; throws with git's message when it fails (a bad ref). */
@@ -845,15 +718,15 @@ export function startCheckProcess(root: string, { name, tsconfig }: CheckProject
   fs.mkdirSync(dir, { recursive: true });
   const base = path.basename(process.execPath).toLowerCase();
   const viaRuntime = base.includes("bun") || base.includes("node");
-  const args = [...(viaRuntime ? [...noEnvFileArgs(), process.argv[1]] : []), "check-watch", root, name, tsconfig, ...extra];
+  const [command, ...args] = [...(viaRuntime ? entryArgv(process.execPath, process.argv[1]!) : [process.execPath]), "check-watch", root, name, tsconfig, ...extra];
   const label = watcherLabel(dir);
   // A cap the asker raised in NODE_OPTIONS reaches the watcher under launchd only by this name.
   const asked = heapCapMb(process.env.NODE_OPTIONS);
   if (asked && asked > TSC_HEAP_MB) process.env[CHECK_HEAP_ENV] = String(asked);
-  if (startLaunchdJob({ label, argv: [process.execPath, ...args], plistPath: path.join(dir, "watcher.plist"), logPath: logPath(dir) })) return;
+  if (startLaunchdJob({ label, argv: [command!, ...args], plistPath: path.join(dir, "watcher.plist"), logPath: logPath(dir) })) return;
   const log = fs.openSync(logPath(dir), "a");
   try {
-    const child = spawn(process.execPath, args, { detached: true, stdio: ["ignore", log, log] });
+    const child = spawn(command!, args, { detached: true, stdio: ["ignore", log, log] });
     child.unref();
   } finally {
     fs.closeSync(log);
@@ -920,13 +793,13 @@ export async function checkProject(
   let behind = null as { finishedAt: number; since: number } | null;
   for (;;) {
     const s = readWatchState(dir);
-    if (!s) throw watcherDeath(project, dir, "went away", logFrom);
+    if (!s) throw withRoomNow(watcherDeath(project, dir, "went away", logFrom), root, project);
     // A watcher killed outright leaves its state behind, marked mid-pass. Its
     // pid can also change while it starts (it relaunches itself under
     // launchd), so only a pid that stays dead counts as gone.
     if (isPidAlive(s.pid)) deadSince = null;
     else if (!deadSince || deadSince.pid !== s.pid) deadSince = { pid: s.pid, at: Date.now() };
-    else if (Date.now() - deadSince.at > DEAD_GRACE_MS) throw watcherDeath(project, dir, "died", logFrom);
+    else if (Date.now() - deadSince.at > DEAD_GRACE_MS) throw withRoomNow(watcherDeath(project, dir, "died", logFrom), root, project);
     // Keep the pass wanted while this ask waits on it, so the queue never takes its slot.
     if (Date.now() - beat >= ASK_HEARTBEAT_MS) {
       beat = Date.now();
@@ -937,7 +810,22 @@ export async function checkProject(
     // let it start the next one; tsc then starts another, which this ask waits
     // for. A watcher that never does has lost track of the file, and the ask
     // says so rather than answer about a tree that no longer exists.
-    const notAsChecked = !s.inProgress && s.finishedAt ? [...(filesNotAsChecked(dir) ?? []), ...unlistedChanges(dir, root, target.tsconfig, s.passStartedAt)] : [];
+    // The pass's diagnostics, read whole before its state is trusted: tsc can finish the next pass between the two reads
+    // (a small program's pass takes milliseconds), and its file would then be read as this pass's.
+    const diagnostics = !s.inProgress && s.finishedAt && fs.existsSync(outputPath(dir)) ? fs.readFileSync(outputPath(dir), "utf-8") : "";
+    const again = readWatchState(dir);
+    if (!s.inProgress && s.finishedAt && (again?.inProgress || again?.finishedAt !== s.finishedAt)) {
+      await sleep(50);
+      continue;
+    }
+    const notAsChecked = !s.inProgress && s.finishedAt
+      ? [
+          ...(filesNotAsChecked(dir) ?? []),
+          ...unlistedChanges(dir, root, target.tsconfig, s.passStartedAt),
+          // A watcher's first pass read the globs as they are, so a missing file it names is the config's own error.
+          ...((s.errors ?? 0) > 0 && s.firstFinishedAt && s.finishedAt !== s.firstFinishedAt ? missingRoots(diagnostics, root, target.tsconfig) : []),
+        ]
+      : [];
     if (!s.inProgress && s.finishedAt && notAsChecked.length) {
       const grace = opts.unseenGraceMs ?? UNSEEN_GRACE_MS;
       if (behind?.finishedAt !== s.finishedAt) behind = { finishedAt: s.finishedAt, since: Date.now() };
@@ -947,7 +835,6 @@ export async function checkProject(
       }
     }
     if (!s.inProgress && s.finishedAt && !notAsChecked.length) {
-      const diagnostics = fs.existsSync(outputPath(dir)) ? fs.readFileSync(outputPath(dir), "utf-8") : "";
       // A global tsc resolves libs and types its own way, so its errors are not
       // the project's. Say so rather than let a wall of them read as real. The
       // tree is asked now rather than trusting the state file, which a watcher

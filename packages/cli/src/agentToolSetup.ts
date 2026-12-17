@@ -27,10 +27,11 @@ export interface AgentToolSetupDeps {
 async function readMessagesGrants(): Promise<NonNullable<Extract<AgentToolSetupStatus, { tool: "computer" }>["messages"]> | null> {
   const { messagesEnabled } = await import("./imsg/settings.js");
   if (!messagesEnabled()) return null;
-  const { readGrants, readServiceState } = await import("./imsg/service.js");
-  const { defaultSocketPath } = await import("@platform/imsg/service");
+  const { readGrants } = await import("./imsg/service.js");
+  const { messagesSocketPath } = await import("./imsg/socket.js");
   const { imsgDownloaded } = await import("./imsg/fetch.js");
-  const grants = await readGrants(readServiceState()?.socketPath ?? defaultSocketPath(), 1_500);
+  // Always codecast's own socket: a state file an older cast wrote may still name imsg's shared one.
+  const grants = await readGrants(messagesSocketPath(), 1_500);
   return { full_disk_access: grants.fullDiskAccess, automation: grants.automation, download: imsgDownloaded() ? "ready" : "needed" };
 }
 

@@ -255,8 +255,11 @@ jobs:
           done
           exit $status
 
+      # Also from a landing run on codecast's pool (vars.CI_LANDING_SAVES_CACHE,
+      # .codecast/ci.toml): main takes a passed landing run's verdict and runs
+      # no push CI of its own on that commit, so landing runs keep it fresh.
       - name: Save build info
-        if: github.event_name == 'push' && success()
+        if: (github.event_name == 'push' || vars.CI_LANDING_SAVES_CACHE == 'true') && success()
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/tsbuildinfo
@@ -288,7 +291,7 @@ jobs:
         run: node_modules/.bin/eslint . --cache --cache-strategy content --cache-location "$RUNNER_TEMP/eslintcache/web"
 
       - name: Save lint cache
-        if: github.event_name == 'push' && success()
+        if: (github.event_name == 'push' || vars.CI_LANDING_SAVES_CACHE == 'true') && success()
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/eslintcache
@@ -315,10 +318,15 @@ jobs:
         working-directory: packages/convex
         # Each shard is one serial process, as the whole suite was: under
         # --parallel a test that depended on its neighbours' order failed.
+        # Split (CI_WIDE), a shard gives each file a fresh global (--isolate):
+        # a timer one file left behind otherwise fires inside a later file and
+        # calls its stubbed fetch, which only the split's file order exposed
+        # (ct-112575). The single GitHub process keeps one global: isolating
+        # every file there holds each one's global to the end.
         run: |
           files="$(bun ../../scripts/ci/test-shards.ts packages/convex ${{ matrix.shard }})"
           # shellcheck disable=SC2086 # one argument per file
-          bun test --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
+          bun test ${{ vars.CI_WIDE == 'true' && '--isolate' || '' }} --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
 
       - name: Upload test timings
         if: always()
@@ -745,6 +753,7 @@ jobs:
           src/imsg/fetch.test.ts
           src/imsg/run.test.ts
           src/imsg/service.test.ts
+          src/imsg/socket.test.ts
           src/keychainLock.test.ts
           src/remote/device.async.test.ts
           src/resourceMonitor.parseEtime.test.ts
