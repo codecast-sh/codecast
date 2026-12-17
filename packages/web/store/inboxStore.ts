@@ -65,6 +65,7 @@ import { applySyncTable, applySyncRecord, applySyncPatch, applyShapeLocks, noteA
 import { syncTransaction } from "./syncTransaction";
 import { installStoreListenerCensus } from "./storeListenerCensus";
 import { current, isDraft, original } from "mutative";
+import { currentDraft } from "./currentDraft";
 import { soundDismiss, soundKill } from "../lib/sounds";
 import type { AppPermissionKind } from "../lib/osPermissions";
 import { cacheFloorUnderSnapshot, keysWithSnapshotDrops, noteEvictedRows, noteSnapshotSync } from "./idbCollectionDiff";
@@ -4551,7 +4552,7 @@ export function placeInboxRows(
   // selection), and the memo below outlives it: a row kept from the draft is a
   // proxy revoked when the action ends, and the next reader throws. current()
   // shares every untouched subtree, so the rows stay the store's own.
-  if (isDraft(state)) state = current(state);
+  if (isDraft(state)) state = currentDraft(state);
   // While the liveness facts are held (livenessHeldAt), every time-driven term
   // is read at the moment they were last known current, never past it.
   const now = Math.min(opts.now ?? Date.now(), state.livenessHeldAt ?? Infinity);
