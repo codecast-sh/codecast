@@ -87,6 +87,7 @@ export function WorkbenchSection({
   const updateSavedView = useInboxStore((s) => s.updateSavedView);
   const activeTeamId = useInboxStore((s) => s.clientState.ui?.active_team_id);
   const layoutOrder = useInboxStore((s) => s.clientState.ui?.layout_order);
+  const hiddenLayouts = useInboxStore((s) => s.clientState.ui?.hidden_layouts);
   // The chip filter is part of the layout, so matching reads it too. Selected
   // field by field: one selector returning the composed filter would hand
   // zustand a fresh object every render.
@@ -105,8 +106,8 @@ export function WorkbenchSection({
   );
 
   const saved = useMemo(
-    () => sortedWorkbenches({ savedViews: savedViewRows ?? {}, clientState: { ui: { active_team_id: activeTeamId, layout_order: layoutOrder } } }),
-    [savedViewRows, activeTeamId, layoutOrder],
+    () => sortedWorkbenches({ savedViews: savedViewRows ?? {}, clientState: { ui: { active_team_id: activeTeamId, layout_order: layoutOrder, hidden_layouts: hiddenLayouts } } }),
+    [savedViewRows, activeTeamId, layoutOrder, hiddenLayouts],
   );
 
   // The row you are "in". The stamped id (last switch) wins, so the highlight
@@ -174,6 +175,20 @@ export function WorkbenchSection({
     const now = useInboxStore.getState();
     const next = reorderedWorkbenchKeys(now.savedViews ?? {}, now.clientState.ui?.layout_order, `temp_view_${client_key}`, v._id, true);
     if (next) now.updateClientUI({ layout_order: next });
+  }, []);
+
+  // A teammate's shared layout is theirs to delete, so removing one takes it
+  // off your rail alone (ui.hidden_layouts). Undo puts it back.
+  const hide = useCallback((v: SavedViewRow) => {
+    const setHidden = (ids: string[]) => useInboxStore.getState().updateClientUI({ hidden_layouts: ids });
+    const current = useInboxStore.getState().clientState.ui?.hidden_layouts ?? [];
+    setHidden([...current.filter((id) => id !== v._id), v._id]);
+    toast.success(`Removed "${v.name}" from your layouts`, {
+      action: {
+        label: "Undo",
+        onClick: () => setHidden((useInboxStore.getState().clientState.ui?.hidden_layouts ?? []).filter((id) => id !== v._id)),
+      },
+    });
   }, []);
 
   const update = useCallback(
@@ -334,6 +349,18 @@ export function WorkbenchSection({
                         </svg>
                       </button>
                     </>
+                  )}
+                  {!mine && (
+                    <button
+                      onClick={() => hide(v)}
+                      className="p-1 rounded text-sol-text-dim hover:text-sol-text flex-shrink-0"
+                      title={t("Remove from your layouts")}
+                      aria-label={t("Remove from your layouts")}
+                    >
+                      <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                      </svg>
+                    </button>
                   )}
                 </span>
               )}
