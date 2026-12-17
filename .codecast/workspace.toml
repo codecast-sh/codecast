@@ -55,12 +55,14 @@ memory_gb = 12
 # forked from origin/main, committed work included, and nothing for a change
 # no program holds. Its exit 1 is a type error, the change's. A program this
 # machine has no room for is checked on a host that has (`cast check
-# --elsewhere`, `cast run hosts`), and that host's verdict counts; exit 2 means
-# no machine had room, which Check stops as "Not checked here" (line-profile.md
-# LP4), naming every machine tried. A queue that only stayed full, here and
-# elsewhere, keeps its 75. On an exit with no verdict (70, 75, 124) the
-# script asks once more, and a second one ends as 2, so Check never hands a
-# session a failure with no type error in it.
+# --elsewhere`, `cast run hosts`), and that host's verdict counts. No room
+# anywhere is not a verdict: on an exit that says so (75, 124, or a 2 naming
+# every machine tried) the script waits a minute and asks again, and a 70 (a
+# watcher died, a tool missing) gets one more ask. At its own deadline inside
+# Verify's hour it stops any ask still running and exits 2, which Check stops
+# as "Not checked here" (line-profile.md LP4), naming every machine tried. So
+# Check never hands a session a failure with no type error in it, and a full
+# machine waits rather than ending the run.
 [verify]
 command = "bash scripts/flow-check.sh"
 
