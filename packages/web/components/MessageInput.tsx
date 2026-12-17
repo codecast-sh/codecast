@@ -33,6 +33,7 @@ import type { SkillItem } from "../lib/conversationProcessor";
 import { KeyCap, ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { QUEUE_CHORD } from "../shortcuts/sendChords";
 import { toast } from "sonner";
+import { refuseSignedOutSend } from "../lib/signInToSend";
 import { toastWriteError } from "../lib/dispatchBinding";
 import { appendToDraft } from "../lib/quoteFormat";
 import { imagePlaceholderToken, insertImagePlaceholder, dropImagePlaceholder } from "../lib/imagePlaceholder";
@@ -1492,6 +1493,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     // Every send (Send and stash, fork, the review panel's) waits for a recording's last words, then runs as pressed.
     if (dictation.running()) return new Promise((sent) => dictation.finishThen(() => sent(handleSubmitRef.current?.(e, forkTail))));
     if (sendHeldReason) { submitRefusedRef.current = true; return false; }
+    // No one is signed in: nothing is emptied or painted, the words stay here.
+    if (refuseSignedOutSend()) { submitRefusedRef.current = true; return false; }
     submitRefusedRef.current = false;
     ac.close();
     // In compose mode, read content from the TipTap editor
