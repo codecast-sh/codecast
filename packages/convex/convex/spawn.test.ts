@@ -104,6 +104,28 @@ describe("resolveDeviceSelector — cast spawn --device", () => {
     expect(resolveDeviceSelector(terminated, "Cloud Linux")).toBe("dev-row-0");
   });
 
+  // cast devices ls prints a team box by its hostname ("Mac-mini · bot Aivery");
+  // spawn --device has to take that name, while a generic "Cloud Linux" still
+  // never lands on a teammate's box.
+  test("a team box resolves by the name of its own that cast devices ls prints", () => {
+    const mine = [{ device_id: "dev-laptop-1", label: "macOS - MacBook-Pro-182", platform: "darwin" }];
+    const boxes = [
+      { device_id: "6ebf36a7-box", label: "macOS - Mac-mini", platform: "darwin", is_remote: true },
+      { device_id: "dev-box-9", label: "Linux - ip-10-0-0-9", platform: "linux", is_remote: true },
+      { device_id: "dev-box-10", label: "Linux - ip-10-0-0-10", platform: "linux", is_remote: true, cloud_host: { name: "union-line-1", managed_by: "x", state: "running", at: 0 } },
+    ];
+    expect(resolveDeviceSelector(mine, "Mac-mini", boxes)).toBe("6ebf36a7-box");
+    expect(resolveDeviceSelector(mine, "mac-mini", boxes)).toBe("6ebf36a7-box");
+    expect(resolveDeviceSelector(mine, "union-line-1", boxes)).toBe("dev-box-10");
+    // The name it is shown by, with the domain suffix the list drops.
+    const internal = [{ device_id: "dev-box-11", label: "macOS - mini.corp.internal", platform: "darwin", is_remote: true }];
+    expect(resolveDeviceSelector(mine, "mini", internal)).toBe("dev-box-11");
+    expect(() => resolveDeviceSelector(mine, "Cloud Linux", boxes)).toThrow('Unknown device "Cloud Linux"');
+    // The user's own machine of that name still wins.
+    const ownMini = [...mine, { device_id: "dev-mini-5", label: "macOS - Mac-mini", platform: "darwin" }];
+    expect(resolveDeviceSelector(ownMini, "Mac-mini", boxes)).toBe("dev-mini-5");
+  });
+
   test("a device_id wins over another machine's identical label", () => {
     const shadowed = [
       { device_id: "dev-bare-3", label: "workhorse" },
@@ -114,7 +136,7 @@ describe("resolveDeviceSelector — cast spawn --device", () => {
 
   test("unknown value throws and names the devices the user has", () => {
     expect(() => resolveDeviceSelector(devices, "noze")).toThrow(
-      'Unknown device "noze". Your devices: Nose, mac mini, dev-bare-3',
+      'Unknown device "noze". Your devices: Nose (dev-lapt), mac mini (dev-remo), dev-bare-3 (dev-bare)',
     );
   });
 
