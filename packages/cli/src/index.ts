@@ -18385,7 +18385,7 @@ work
   .option("-t, --title <title>", stdinText("New title"))
   .option("-d, --description <text>", stdinText("New description"))
   .option("--assignee <name>", "New assignee")
-  .option("--labels <labels>", "Comma-separated labels")
+  .option("--labels <labels>", "Comma-separated labels, replacing the current ones (\"\" or none clears)")
   .option("--project <ref>", "Project ID, short ID, or title substring")
   .option("--project-path <path>", "Project directory path")
   .option("--plan <plan_id>", "Plan short ID to associate this task with")
@@ -18438,7 +18438,7 @@ work
     if (options.title) body.title = options.title;
     if (options.description !== undefined) body.description = options.description;
     if (options.assignee !== undefined) body.assignee = options.assignee;
-    if (options.labels) body.labels = options.labels.split(",").map((s: string) => s.trim());
+    if (options.labels !== undefined) body.labels = (await import("./taskClaim.js")).parseLabelsReplacement(options.labels);
     if (options.project !== undefined) body.project_id = await resolveProjectId(options.project);
     if (options.projectPath !== undefined) body.project_path = options.projectPath;
     if (options.plan) body.plan_id = options.plan;
