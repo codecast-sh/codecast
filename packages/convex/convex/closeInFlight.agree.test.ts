@@ -58,7 +58,13 @@ const SCENARIOS: Record<string, Scenario> = {
   // killSession stamps inbox_killed_at without inbox_dismissed_at; a killed row is never revived.
   "killed with a usage limit": { conv: { pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: NOW - 60_000, inbox_killed_at: NOW - 30_000 } },
   "armed trigger, no process": { conv: { armed_trigger_kind: "once" } },
+  // A park the worker declared and still waits in holds it; one a later turn answered does not (ct-113549).
+  "blocked pin, idle": { agent: "idle", conv: { thread_state_status: "blocked", thread_state_at: NOW - 60_000, last_turn_at: NOW - 120_000 } },
+  "dormant pin on a reply, idle": { agent: "idle", conv: { thread_state_status: "dormant", thread_state_at: NOW - 60_000, last_turn_at: NOW - 120_000 } },
+  "blocked pin a later turn answered": { agent: "idle", conv: { thread_state_status: "blocked", thread_state_at: NOW - 60_000, last_turn_at: NOW - 30_000, last_turn_origin: "person" } },
 };
+
+const PARK_HOLDS: Record<string, boolean> = { "blocked pin, idle": true, "dormant pin on a reply, idle": true, "blocked pin a later turn answered": false, settled: false };
 
 async function bothSides(sc: Scenario) {
   const t = convexTest(schema, allModules);
@@ -113,7 +119,8 @@ describe("the client and the server gather the same in-flight facts", () => {
       // What a spawned child left up by its lead's close still holds: the
       // shared stillHolds, over facts gathered on each side.
       expect(stillHolds(clientHold)).toBe(stillHolds(serverHold));
-      expect(clientHold.triggerArmed).toBe(serverHold.triggerArmed);
+      expect([clientHold.triggerArmed, clientHold.parkDeclared]).toEqual([serverHold.triggerArmed, serverHold.parkDeclared]);
+      if (name in PARK_HOLDS) expect([name, serverHold.parkDeclared, stillHolds(serverHold)]).toEqual([name, PARK_HOLDS[name]!, PARK_HOLDS[name]!]);
       // The verdict agrees; so does every fact except how a turn is seen
       // (the row may count a queued message as producing, the database as queued).
       expect(closeInFlightReason(client) === null).toBe(closeInFlightReason(server) === null);

@@ -81,12 +81,17 @@ describe("a close takes down only what goes down with the lead", () => {
       const finished = [await kid("ca19ce3d-done1"), await kid("ca19ce3d-done2"), await kid("ca19ce3d-done3")];
       // One finished long ago whose daemon stopped heartbeating its session.
       await ctx.db.insert("managed_sessions", { session_id: "ca19ce3d-done3", conversation_id: finished[2], user_id: s.ids.user, pid: 3, started_at: t - 7_200_000, last_heartbeat: t - 3_600_000, agent_status: "stopped", agent_status_updated_at: t - 3_600_000 } as any);
-      return { live, finished: [...finished, reported] };
+      // Its process is up and idle, but it pinned blocked: it waits on the person.
+      const blocked = await kid("ca19ce3d-blocked", { status: "active", thread_state_status: "blocked", thread_state_at: t - 60_000, last_turn_at: t - 120_000 });
+      await ctx.db.insert("managed_sessions", { session_id: "ca19ce3d-blocked", conversation_id: blocked, user_id: s.ids.user, pid: 6, started_at: t, last_heartbeat: t, agent_status: "idle", agent_status_updated_at: t - 3_600_000 } as any);
+      return { live: [live, blocked], finished: [...finished, reported] };
     });
     await s.send("closeSession", [String(s.ids.conv)]);
-    const live = (await s.t.run((ctx) => ctx.db.get(ids.live))) as any;
-    expect(live.inbox_adopted_at).toBeGreaterThan(0);
-    expect(live.inbox_dismissed_at).toBeUndefined();
+    for (const id of ids.live) {
+      const live = (await s.t.run((ctx) => ctx.db.get(id))) as any;
+      expect([live.session_id, live.inbox_adopted_at > 0]).toEqual([live.session_id, true]);
+      expect(live.inbox_dismissed_at).toBeUndefined();
+    }
     for (const id of ids.finished) {
       const k = (await s.t.run((ctx) => ctx.db.get(id))) as any;
       expect(k.inbox_adopted_at).toBeUndefined();
