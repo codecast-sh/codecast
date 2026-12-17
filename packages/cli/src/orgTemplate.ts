@@ -99,7 +99,7 @@ export function registerOrgTemplateCommands(program: Command, deps: OrgInitDeps)
     .action(async (id: string) => {
       const result = await (await import("./orgTemplateLearn.js")).learnPass(deps, id);
       output(result);
-      if (result.read > 0 && result.failed === result.read) { console.error("Every model call of the pass failed; nothing was learned. Check ANTHROPIC_API_KEY on the deployment."); process.exitCode = 1; }
+      if (result.read > 0 && result.failed === result.read) { console.error(`Every model call of the pass failed; nothing was learned. The model API said: ${result.errors?.length ? result.errors.join("; ") : "nothing (no reason came back)"}`); process.exitCode = 1; }
     });
   learn.command("status <template>").description("Open lessons, whether a draft is due and its next version, the canary release with its instances and whether it ran clean")
     .option("--json", "Machine-readable output")
