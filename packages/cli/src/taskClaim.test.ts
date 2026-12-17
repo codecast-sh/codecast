@@ -279,7 +279,6 @@ describe("a start that bound no session", () => {
   });
 });
 
-// jx73fq81:8254, 2026-12-17: `--labels ''` changed nothing, `none` stored a label named "none", and " " stored one empty label.
 describe("listAssigneeFilter (cast task ls --mine)", () => {
   test("--mine is --assignee me, an assignee passes through, both is refused", () => {
     expect(listAssigneeFilter({})).toBeUndefined();
@@ -298,6 +297,7 @@ describe("listAssigneeFilter (cast task ls --mine)", () => {
   });
 });
 
+// jx73fq81:8254, 2026-12-17: `--labels ''` changed nothing, `none` stored a label named "none", and " " stored one empty label.
 describe("parseLabelsReplacement", () => {
   test("an absent flag leaves labels alone", () => {
     expect(parseLabelsReplacement(undefined)).toBeUndefined();
