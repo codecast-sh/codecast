@@ -655,11 +655,10 @@ export async function enqueuePendingMessage(
   // stashed and killed flags all clear ("I messaged it, show it to me"), and a
   // killed one is resurrected for delivery. A machine wake (isMachineWake: a
   // trigger firing, a quiet send, another session's message, an account
-  // switch's continue) is the
-  // exception for two hides: a stash the user marked HIDDEN (`cast stash
-  // --hide`) survives it, and a closed session becomes a hidden stash that the
-  // agent's own pin brings back (performSetThreadState). A plain stash and a
-  // dismissal that is no close still clear.
+  // switch's continue) is the exception for two hides: a stash the user marked
+  // HIDDEN (`cast stash --hide`) survives it, and a closed session becomes a
+  // hidden stash that the agent's own pin brings back (performSetThreadState).
+  // A plain stash and a dismissal that is no close still clear.
   // The pinned thread state (`cast state`) is the agent's declaration of who
   // acts next. A message from a person IS that person acting, so the
   // declaration has been answered and comes down with the send: a "Complete"
