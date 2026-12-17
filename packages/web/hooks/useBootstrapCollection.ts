@@ -147,14 +147,15 @@ export function startBootstrapFloor(run: BootstrapFloorRun): () => void {
   };
   const floorKey = bootstrapFloorKey(principal, epoch, key, args);
   const landedKey = bootstrapKey(key, args);
-  // A window promoted to sync host holds what the old host floored: those
-  // rows reached it through replication, and the log carries them from the
-  // cursors that came with them. Keep that floor rather than fetch and apply
-  // every feed's snapshot again at the takeover (ct-112518).
-  if (!done.has(floorKey) && useInboxStore.getState().syncLogFloorsLanded[landedKey]) {
-    done.set(floorKey, { promise: Promise.resolve([]), applied: true });
-  }
-  loadFloorOnce(
+  // A floor this window never cut may still have landed in its store: a
+  // window promoted to sync host holds what the old host floored (those rows
+  // reached it through replication, and the log carries them from the cursors
+  // that came with them). The store's record (syncLogFloorsLanded, cleared on
+  // every epoch bump and sign-out) says so; keep that floor rather than fetch
+  // and apply every feed's snapshot again at the takeover (ct-112518). `done`
+  // stays this window's own fetches, never written from the store's record.
+  const keep = !done.has(floorKey) && !!useInboxStore.getState().syncLogFloorsLanded[landedKey];
+  const floor = keep ? Promise.resolve([]) : loadFloorOnce(
     floorKey,
     async () => {
       const data = await convex.query(query, args);
@@ -167,7 +168,8 @@ export function startBootstrapFloor(run: BootstrapFloorRun): () => void {
       store.noteSyncLogFloorLanded(landedKey);
     },
     live,
-  ).then((rows) => {
+  );
+  floor.then((rows) => {
     if (cancelled || !live()) return;
     opts().onRows?.(rows);
     run.onReady?.();
