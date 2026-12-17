@@ -24,6 +24,7 @@ import { useReveal } from "../../hooks/useReveal";
 import { entityRoute } from "@codecast/shared/entities";
 import { ShareControl } from "../ShareControl";
 import { DeclineRequest, ValueEditor } from "./ValueForm";
+import { AccessSection, LockedDetail } from "./AccessSection";
 import { askFirstOffLedger, deleteLedger, restoreLedger, rotateLedger, touchIdOffLedger, type LedgerTeam } from "../../lib/secretLedgers";
 import { EVENT_TONE, EVENT_VERB, HEALTH, envVars, formatIn, isStub, nameIssue, namesIn, isStaged, secretHealth, splitList, withPendingAskFirst } from "./vaultModel";
 import { modernButton } from "../ui/modernLook";
@@ -99,6 +100,18 @@ function ChipEditor({ items, implied, onChange, problemOf, placeholder, mono = t
 }
 
 /** Text saved when focus leaves or on ⌘↵, reverted on Esc. */
+/** A list a viewer who does not manage the secret reads: env vars or sites as quiet chips. */
+function ReadList({ items }: { items: string[] }) {
+  if (!items.length) return <span className="pt-0.5 text-[12px] text-sol-text-dim">None</span>;
+  return (
+    <span className="flex flex-wrap gap-1 pt-0.5">
+      {items.map((x) => (
+        <span key={x} className="rounded border border-sol-border/60 px-1.5 py-px font-mono text-meta text-sol-text-muted">{x}</span>
+      ))}
+    </span>
+  );
+}
+
 function InlineText({ value, onSave, placeholder, problemOf, className, multiline, label }: { value: string; onSave: (v: string) => void; placeholder: string; problemOf?: (v: string) => string | null; className: string; multiline?: boolean; label: string }) {
   const [draft, setDraft] = useState<string | null>(null);
   const shown = draft ?? value;
@@ -194,7 +207,8 @@ function Activity({ row }: { row: SecretMeta }) {
       ) : (
         <ol className="flex flex-col">
           {events.map((e) => {
-            const purpose = e.kind === "read" ? e.purpose : undefined;
+            // A read's purpose, or an access change's one line of what changed.
+            const purpose = e.kind === "read" ? e.purpose : (e as any).detail as string | undefined;
             const decision = e.kind === "approval_requested" ? e.decision_short_id : undefined;
             const detail = !!(purpose || e.conversation_id || decision);
             // The why and the session get a line of their own, so actor, verb and time read whole above them.
@@ -474,7 +488,12 @@ function ShortIdButton({ id }: { id: string | undefined }) {
 }
 
 /** `over` when it covers the list (a narrow page): a back row on top takes the close button's place. */
-export function SecretDetail({ row, rows, team, over, onClose }: { row: SecretMeta; rows: SecretMeta[]; team: { id: string; name: string } | null; over?: boolean; onClose: () => void }) {
+export function SecretDetail(props: { row: SecretMeta; rows: SecretMeta[]; team: { id: string; name: string } | null; over?: boolean; onClose: () => void }) {
+  // A secret the viewer cannot use shows who has it and a way to ask, nothing else.
+  return props.row.locked ? <LockedDetail row={props.row} over={props.over} onClose={props.onClose} /> : <OpenDetail {...props} />;
+}
+
+function OpenDetail({ row, rows, team, over, onClose }: { row: SecretMeta; rows: SecretMeta[]; team: { id: string; name: string } | null; over?: boolean; onClose: () => void }) {
   const { updateMeta, remove } = useVaultActions();
   const people = useInboxStore((s) => peopleOf(teamMembersOf(s)).length);
   const now = useCoarseNow(60_000);
@@ -484,7 +503,9 @@ export function SecretDetail({ row, rows, team, over, onClose }: { row: SecretMe
   const [deleting, setDeleting] = useState(false);
   const isTeam = row.workspace.startsWith("team:");
   const taken = useMemo(() => namesIn(rows, row.workspace, row._id), [rows, row.workspace, row._id]);
-  const edit = (fields: SecretMetaEdit) => !isStub(row) && updateMeta(row._id, fields);
+  // Who may use it but not manage it reads the panel: its value, its use, who has it.
+  const manages = (row.role ?? "manage") === "manage";
+  const edit = (fields: SecretMetaEdit) => manages && !isStub(row) && updateMeta(row._id, fields);
   const implied = envVars({ ...row, env: [] });
   const ledgerTeam = isTeam ? { name: team && row.team_id === team.id ? team.name : "another team", people } : null;
 
@@ -499,14 +520,18 @@ export function SecretDetail({ row, rows, team, over, onClose }: { row: SecretMe
       <header className="flex items-start gap-3 border-b border-sol-border/50 px-4 pb-3 pt-3.5">
         <KindGlyph kind={row.kind} size={16} />
         <div className="min-w-0 flex-1">
-          <InlineText
-            value={row.name}
-            label="Name"
-            placeholder="name"
-            problemOf={(v) => (v === row.name ? null : nameIssue(v.trim(), taken))}
-            onSave={(name) => edit({ name: name.trim() })}
-            className="-ml-1 px-1 font-mono text-[15px] font-semibold text-sol-text"
-          />
+          {manages ? (
+            <InlineText
+              value={row.name}
+              label="Name"
+              placeholder="name"
+              problemOf={(v) => (v === row.name ? null : nameIssue(v.trim(), taken))}
+              onSave={(name) => edit({ name: name.trim() })}
+              className="-ml-1 px-1 font-mono text-[15px] font-semibold text-sol-text"
+            />
+          ) : (
+            <div className="truncate font-mono text-[15px] font-semibold text-sol-text">{row.name}</div>
+          )}
           {/* One line: the short kind label, the scope, the health. The team name gives way first. A sign-in's expiry is its own row below, so it is not said here too. */}
           <div className="mt-0.5 flex min-w-0 flex-nowrap items-center gap-x-1.5 overflow-hidden whitespace-nowrap text-meta text-sol-text-muted" data-vault-detail-meta>
             <span className="shrink-0">{KIND[row.kind].short}</span>
@@ -551,7 +576,7 @@ export function SecretDetail({ row, rows, team, over, onClose }: { row: SecretMe
               <Fields
                 row={row}
                 replace={
-                  row.status === "ready"
+                  row.status === "ready" && manages
                     ? {
                         start: () => setRotating(true),
                         saving: swapping,
@@ -567,21 +592,33 @@ export function SecretDetail({ row, rows, team, over, onClose }: { row: SecretMe
         <section className="border-t border-sol-border/50 px-4 py-2">
           {row.kind !== "signin" && (
             <Row label="Env vars">
-              <ChipEditor items={row.env ?? []} implied={implied} onChange={(env) => edit({ env })} problemOf={envNameIssue} placeholder={row.env?.length ? "Add" : "Set your own"} />
+              {manages ? (
+                <ChipEditor items={row.env ?? []} implied={implied} onChange={(env) => edit({ env })} problemOf={envNameIssue} placeholder={row.env?.length ? "Add" : "Set your own"} />
+              ) : (
+                <ReadList items={row.env?.length ? row.env : implied} />
+              )}
             </Row>
           )}
           {(row.kind === "login" || row.kind === "signin" || !!row.sites?.length) && (
             <Row label="Sites">
-              <ChipEditor items={row.sites ?? []} onChange={(sites) => edit({ sites })} problemOf={siteProblem} placeholder={row.sites?.length ? "Add" : "Add a site"} />
+              {manages ? <ChipEditor items={row.sites ?? []} onChange={(sites) => edit({ sites })} problemOf={siteProblem} placeholder={row.sites?.length ? "Add" : "Add a site"} /> : <ReadList items={row.sites ?? []} />}
             </Row>
           )}
-          <Row label="Note">
-            <InlineText value={row.note ?? ""} label="Note" multiline placeholder="What it is for" onSave={(note) => edit({ note })} className="-ml-1 block min-h-0 resize-none px-1 py-0.5 text-[12.5px] leading-[18px] text-sol-text" />
-          </Row>
-          {row.status === "ready" && <AskFirst row={row} team={ledgerTeam} />}
-          {row.status === "ready" && <TouchId row={row} team={ledgerTeam} />}
-          {(row.version_count ?? 0) > 0 && <Versions row={row} team={ledgerTeam} />}
+          {(manages || row.note) && (
+            <Row label="Note">
+              {manages ? (
+                <InlineText value={row.note ?? ""} label="Note" multiline placeholder="What it is for" onSave={(note) => edit({ note })} className="-ml-1 block min-h-0 resize-none px-1 py-0.5 text-[12.5px] leading-[18px] text-sol-text" />
+              ) : (
+                <p className="whitespace-pre-wrap pt-0.5 text-[12.5px] leading-[18px] text-sol-text">{row.note}</p>
+              )}
+            </Row>
+          )}
+          {row.status === "ready" && manages && <AskFirst row={row} team={ledgerTeam} />}
+          {row.status === "ready" && manages && <TouchId row={row} team={ledgerTeam} />}
+          {(row.version_count ?? 0) > 0 && manages && <Versions row={row} team={ledgerTeam} />}
         </section>
+
+        {isTeam && <AccessSection row={row} onRotate={() => setRotating(true)} />}
 
         <Activity row={row} />
       </div>
@@ -590,7 +627,7 @@ export function SecretDetail({ row, rows, team, over, onClose }: { row: SecretMe
         {row.status === "requested" ? (
           <DeclineRequest row={row} onDeclined={onClose} className={FOOTER_ACT} />
         ) : (
-          <button type="button" onClick={() => setDeleting(true)} disabled={isStub(row)} className={`${FOOTER_ACT} disabled:opacity-40`} data-vault-delete>
+          <button type="button" onClick={() => setDeleting(true)} disabled={isStub(row) || !manages} className={`${FOOTER_ACT} disabled:opacity-40`} data-vault-delete>
             Delete
           </button>
         )}

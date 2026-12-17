@@ -41,6 +41,23 @@ function useSampleRead<T>(read: (sample: SampleVault) => T): T | undefined {
   return useSyncExternalStore(sample?.subscribe ?? noSubscribe, () => (sample ? read(sample) : undefined), () => undefined);
 }
 
+/** A team's Vault groups (vaultAccess.listGroups) into the store; the team's groups the answer lacks are dropped. Mounted by the surfaces that show groups. */
+export function useSyncVaultGroups(teamId: string | null | undefined) {
+  const sample = useSampleVault();
+  const key = teamId ? `team:${teamId}` : null;
+  const dropAbsent = useCallback((row: any) => !!key && row?.workspace === key, [key]);
+  useSyncCollection("vaultGroups", api.vaultAccess.listGroups, teamId && !sample ? { team_id: teamId as any } : "skip", { dropAbsent });
+}
+
+export type VaultGroup = { _id: string; workspace: string; name: string; people: { _id: string; name: string }[]; secrets: { _id: string; short_id: string; name: string }[] };
+const groupSig = (g: VaultGroup) => `${g.name}|${g.people.map((p) => p._id).join(",")}|${g.secrets.map((x) => x._id).join(",")}`;
+
+/** A team's groups, by name. The sample Vault has none. */
+export function useVaultGroups(teamId: string | null | undefined): VaultGroup[] {
+  const rows = useWorkspacesCollection<VaultGroup>("vaultGroups", groupSig, [teamId ? `team:${teamId}` : null]);
+  return useMemo(() => rows.slice().sort((a, b) => a.name.localeCompare(b.name)), [rows]);
+}
+
 /** The server has answered for the Vault on this device, so an empty store means an empty Vault. */
 export function useSecretsLoaded(): boolean {
   const fed = useInboxStore((s) => !!s.syncMeta?.[SECRETS_FED]?.backfilledAt);

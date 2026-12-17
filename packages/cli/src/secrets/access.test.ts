@@ -1,0 +1,61 @@
+import { describe, expect, test } from "bun:test";
+import type { AccessSummary } from "@codecast/shared/contracts/secretAccess";
+import { accessChip, accessText, formatAccess, lockedLine, onlyAccess, type TeamPerson } from "./access.js";
+
+const PAYMENTS: AccessSummary = {
+  team: "none",
+  grants: [
+    { to: { group: "g1" }, role: "manage", name: "Payments", people: 4 },
+    { to: { user: "u2" }, role: "use", name: "Ana" },
+  ],
+};
+
+describe("how access prints", () => {
+  test("the chip is the first grant's name and +N for the rest", () => {
+    expect(accessChip(PAYMENTS)).toBe("Payments +1");
+    expect(accessChip({ team: "none", grants: [PAYMENTS.grants[1]!] })).toBe("Ana");
+  });
+
+  test("the access line names everyone in the team and each grant with its role, a group with its people count", () => {
+    expect(accessText(PAYMENTS, "Acme")).toBe("everyone in Acme: no access; Payments (group, 4 people): can manage; Ana: can use");
+    expect(accessText(undefined, "Acme")).toBe("everyone in Acme: can manage");
+  });
+
+  test("a locked secret's line says who has it, who manages it, and the one command that asks", () => {
+    expect(lockedLine("prod-db", PAYMENTS)).toBe('prod-db is restricted to Payments and Ana (managed by Payments): if your task needs it, ask with cast vault request prod-db --why "<what for>"');
+    expect(lockedLine("prod-db", { team: "use", grants: [] })).toContain("restricted to everyone in the team (can use) (managed by the team's admins)");
+  });
+
+  test("access prints the viewer's role and, for a locked secret, how to ask; changing it is the Vault page's", () => {
+    const locked = formatAccess({ name: "prod-db", short_id: "sec-7", workspace: "team:t1", status: "locked", role: "none", access: PAYMENTS }, "Acme");
+    for (const part of ["sec-7  prod-db  locked", "everyone in Acme", "No access", "Payments", "Can manage  group, 4 people", "Ana", "you", "cast vault request prod-db --why", "on the Vault page"]) expect(locked).toContain(part);
+    const open = formatAccess({ name: "stripe", short_id: "sec-1", workspace: "team:t1", status: "ready" }, "Acme");
+    expect(open).toContain("open to the team");
+    expect(open).not.toContain("cast vault request");
+    expect(formatAccess({ name: "mine", short_id: "sec-2", workspace: "user:u1", status: "ready" }, "personal")).toContain("only you can use it");
+  });
+});
+
+describe("--only", () => {
+  const people: TeamPerson[] = [
+    { _id: "u1", name: "Sam Ray", handle: "sam", is_you: true },
+    { _id: "u2", name: "Ana Diaz", handle: "ana" },
+    { _id: "u3", name: "Raj", handle: null },
+    { _id: "u4", name: "Raj", handle: "raj2" },
+  ];
+
+  test("names people by @handle, bare handle or name, once each, as use grants with the team at no access", () => {
+    const res = onlyAccess("@ana, sam ,Ana Diaz,raj2", people, "Acme");
+    expect(res).toEqual({
+      access: { team: "none", grants: [{ to: { user: "u2" }, role: "use" }, { to: { user: "u1" }, role: "use" }, { to: { user: "u4" }, role: "use" }] },
+      names: ["Ana Diaz", "you", "Raj"],
+    });
+  });
+
+  test("refuses a word that names no one, an email, a name two people share, and nothing at all", () => {
+    expect(onlyAccess("Payments", people, "Acme")).toEqual({ error: 'No one in Acme is "Payments": cast teams members lists them. A group is given access on the Vault page' });
+    expect((onlyAccess("ana@acme.com", people, "Acme") as { error: string }).error).toContain("not email");
+    expect((onlyAccess("raj", people, "Acme") as { error: string }).error).toContain('"raj" is 2 people in Acme');
+    expect(onlyAccess(" , ", people, "Acme")).toHaveProperty("error");
+  });
+});
