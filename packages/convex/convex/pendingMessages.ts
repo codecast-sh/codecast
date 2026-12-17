@@ -30,7 +30,7 @@ import { requireUser } from "./lib/auth";
 import { runLocalCommand } from "./localFirstCommands";
 import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, reviveConversationOnDelivery, UNOWNED_TARGET_DEVICE } from "./pendingMessageWrites";
 import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, sessionMessageIntentOf, trustedAgentStatus, restoreFrameTags, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
-import { autoRecoveryEnabled, BLOCKED_FLAG_CLEAR, listOnlineDevices } from "./ccAccountsShared";
+import { autoRecoveryEnabled, listOnlineDevices, releaseUnreachableWorkerPark } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
 import {
   messagesCommandCoverageTarget,
@@ -1676,24 +1676,9 @@ export const cancelPendingMessage = mutation({
 
     const updated = await patchPendingMessageStatus(ctx, message, { status: "cancelled" as const });
     if (updated) await releaseUnreachableWorkerPark(ctx, message.conversation_id);
-
     return { success: true, skipped: !updated };
   },
 });
-
-// A worker that runs inside its parent's process (a Task subagent, a workflow
-// agent) and is parked on a limit takes no message of its own once its parent
-// has moved on: the daemon cancels each one as undeliverable. Its park would
-// otherwise stay current for the whole revive window, so every revive that
-// opts workers in queues it another "continue", and each of those sends
-// clears the person's kill or dismiss (wakeHideFields) and puts the dead
-// worker back in Needs You. A cancelled send to such a worker is the decision
-// not to continue it, the same one leaving it out of a revive makes.
-export async function releaseUnreachableWorkerPark(ctx: { db: any }, conversationId: Id<"conversations">) {
-  const conversation = await ctx.db.get(conversationId);
-  if (!conversation?.pending_api_error || !runsInParentProcess(conversation)) return;
-  await ctx.db.patch(conversation._id, BLOCKED_FLAG_CLEAR);
-}
 
 export async function resetConversationPendingMessages(
   ctx: { db: any },
