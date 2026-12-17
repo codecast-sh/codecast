@@ -12,7 +12,7 @@ For agents to use it, open **Settings**, choose **Agent Features** under *Machin
 
 ## The Vault page
 
-One row per secret: its kind, its name, the env vars it fills or the sites it's for, and when an agent last used it and from which session. A person icon marks a secret only you can use, **2FA** one that holds a 2FA code, and a shield one set to **Ask first**. **All**, **Team** and **Only me** at the top narrow the list, and search finds a secret by name, note, env var or site.
+One row per secret: its kind, its name, the env vars it fills or the sites it's for, and when an agent last used it and from which session. A person icon marks a secret only you can use, **2FA** one that holds a 2FA code, a shield one set to **Ask first**, and a lock chip one only some of the team can use. **All**, **Team** and **Only me** at the top narrow the list, and search finds a secret by name, note, env var or site.
 
 **Add** offers four kinds, and **Import .env**:
 
@@ -25,7 +25,7 @@ One row per secret: its kind, its name, the env vars it fills or the sites it's 
 
 ![The Add to Vault dialog for a key, with name, env var, value and who can use it](/documentation/vault/add-secret.webp "Adding a key. Pasting an ENV=value line fills both fields.")
 
-Pasting does some of the typing for you. A `STRIPE_SECRET_KEY=sk_test_…` line fills both the env var and the value, an `otpauth://` link fills the 2FA field and the username, and **Import .env** turns a whole `.env` file into one secret per line, with a checkbox for each. Each secret is saved for the team, where every member and their agents can use it, or for you alone; **Who can use it** names both.
+Pasting does some of the typing for you. A `STRIPE_SECRET_KEY=sk_test_…` line fills both the env var and the value, an `otpauth://` link fills the 2FA field and the username, and **Import .env** turns a whole `.env` file into one secret per line, with a checkbox for each. Each secret is saved for the team, where every member and their agents can use it, or for you alone; **Who can use it** names both, and can narrow a team secret to the groups and people you pick.
 
 ## A secret's detail
 
@@ -53,6 +53,18 @@ From then on, the first time an agent in a session needs it, the agent stops and
 ![The Ask first decision in the queue, naming the session and the secret, with Approve for this session and Deny](/documentation/vault/ask-first-decision.webp "An Ask first secret waits for a person's yes.")
 
 Switching Ask first on takes one click. Switching it off asks you to confirm, shows which agents will then read the secret without asking, and then asks for Touch ID. Revealing or copying an Ask first value asks for Touch ID too. While Ask first is on, agents cannot change the secret either: replacing, restoring, renaming, editing its env vars or sites, and deleting it all happen on the Vault page, by a person.
+
+## Who can use a secret
+
+A team secret is open to everyone on the team until you say otherwise. For the few that only some people should touch (payroll, a bank login, the production database), open the secret and go to **Access**. It works like sharing a document: **Everyone in the team** has a role (**Can manage**, **Can use** or **No access**), and **Add people or groups** gives someone more. **Can use** lets that person and their agents read the value; **Can manage** also lets them replace it, edit it, delete it and change who can use it. You can also restrict a new secret when you add it, under **Who can use it**.
+
+Every change shows who gains and who loses access before you confirm, and opening a secret wider asks for Touch ID when the secret has it on. Groups, such as *Payments* or *Infra*, live in **Settings › Vault groups**; your team's admins make them and set who is in them, and everyone can see them.
+
+Someone without access sees the secret's name, a lock, and who has it, nothing more. **Ask for access** sends its managers a request, and an agent that needs it asks the same way. The request lands in the managers' queue, where they give it **For their session**, **Always**, or **Decline**.
+
+Restricting a secret doesn't take back copies people already had. When someone who loses access had used the value, the secret shows **Old value out** until you **Rotate** it.
+
+If a teammate without access sends a message into your session and your agent then needs a restricted secret, it asks you first, as **Ask first** does. For a secret that must never be read without a yes, turn on Ask first and Touch ID as well.
 
 ## When an agent asks for a credential
 

@@ -25,6 +25,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { ConsequentialSwitch, SwitchReview } from "../consequential/ConsequentialSwitch";
 import { KeyCap } from "../KeyCap";
 import { ScopePicker, type VaultScope } from "./AddSecretDialog";
+import { AccessChip, OnlyPicker } from "./AccessSection";
+import type { OnlyPick } from "../../hooks/useCreateSecret";
 import { CommandDisclosure, KindGlyph, Row } from "./parts";
 import { FIELD_MONO, VAULT_DIALOG } from "../../lib/secretLook";
 import { cn } from "../../lib/utils";
@@ -34,6 +36,7 @@ import { vaultFailure } from "./vaultModel";
 import { useSampleVault, type SampleVault } from "./sampleVault";
 import { modernButton } from "../ui/modernLook";
 import { teamMembersOf } from "../../lib/activeTeam";
+import { useVaultGroups } from "../../hooks/useSyncSecrets";
 
 type Team = { id: string; name: string } | null;
 type Saved = { short_id: string; name: string; host: string; cookies: number; action: "created" | "rotated" | "filled"; account_hint?: string };
@@ -75,7 +78,7 @@ function useLaptopCommand<T>(check: boolean) {
     setRefused(null);
     setSent(null);
   };
-  const start = async (args: { site: string; name: string; device: Device; team: Team }) => {
+  const start = async (args: { site: string; name: string; device: Device; team: Team; only?: OnlyPick[] }) => {
     reset();
     if (sample) return setSent({ id: "sample" as Id<"daemon_commands">, laptop: args.device.label, at: Date.now(), answer: sampleAnswer(sample, check, args) });
     const res: any = await request({
@@ -84,6 +87,8 @@ function useLaptopCommand<T>(check: boolean) {
       device_id: args.device.device_id,
       ...(check ? { check: true } : {}),
       ...(args.team ? { team_id: args.team.id as Id<"teams"> } : { personal: true }),
+      // A team sign-in restricted to the picked groups and people from the moment it lands.
+      ...(args.team && args.only?.length && !check ? { access: { team: "none" as const, grants: args.only.map((p) => ({ to: p.to as any, role: "use" as const })) } } : {}),
     }).catch(vaultFailure);
     if (res?.error) return setRefused(res.error);
     setSent({ id: res.command_id, laptop: res.label ?? args.device.label, at: Date.now() });
@@ -111,10 +116,22 @@ function useLaptopCommand<T>(check: boolean) {
  * confirms a share that was never possible. `review` is the share review,
  * for the caller to show in place of its own dialog.
  */
-function useSigninWays({ host, name, team, onSaved }: { host: string; name: string; team: Team; onSaved?: (s: Saved) => void }) {
+function useSigninWays({ host, name, team, onSaved, only: chosen, replacing }: { host: string; name: string; team: Team; onSaved?: (s: Saved) => void; only?: OnlyPick[]; replacing?: SecretMeta }) {
+  // Saving over a sign-in keeps its access (changing that is its Access section's job), so the confirm counts who has it now.
+  const only: OnlyPick[] | undefined = replacing
+    ? replacing.access && replacing.access.team === "none"
+      ? replacing.access.grants.map((g) => ({ to: g.to.group ? { group: g.to.group } : { user: g.to.user! }, name: g.name }))
+      : undefined
+    : chosen;
   const devices = useDevices();
   const onlineLocals = useSampleVault() ? SAMPLE_LAPTOPS : devices.onlineLocals;
-  const people = useInboxStore((s) => peopleOf(teamMembersOf(s)).length);
+  const teamPeople = useInboxStore((s) => peopleOf(teamMembersOf(s)).length);
+  const me = useInboxStore((s) => String(s.currentUser?._id ?? ""));
+  const groups = useVaultGroups(team?.id);
+  // Restricted with Only: the picked people, the people in the picked groups, and the person saving it.
+  const people = only?.length
+    ? new Set([me, ...only.flatMap((p) => ("user" in p.to ? [p.to.user] : (groups.find((g) => g._id === (p.to as { group: string }).group)?.people ?? []).map((x) => x._id)))]).size
+    : teamPeople;
   const [picked, setPicked] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState(false);
   const check = useLaptopCommand<Checked>(true);
@@ -124,7 +141,7 @@ function useSigninWays({ host, name, team, onSaved }: { host: string; name: stri
   const found = check.result && check.result.cookies > 0 ? check.result : null;
   const go = () => {
     setReviewing(false);
-    if (device) void save.start({ site: host, name, device, team });
+    if (device) void save.start({ site: host, name, device, team, only: replacing ? undefined : only });
   };
   const press = () => {
     if (!device || blocked) return;
@@ -158,7 +175,7 @@ function useSigninWays({ host, name, team, onSaved }: { host: string; name: stri
   const review =
     reviewing && team && device && found ? (
       <SwitchReview
-        ledger={shareSigninLedger({ host, team: team.name, people, laptop: device.label, cookies: found.cookies, account_hint: found.account_hint })}
+        ledger={shareSigninLedger({ host, team: team.name, people, laptop: device.label, cookies: found.cookies, account_hint: found.account_hint, only: only?.map((p) => p.name) })}
         onClose={() => (setReviewing(false), check.reset())}
         onConfirm={go}
       />
@@ -279,6 +296,7 @@ export function SaveSigninDialog({ scope, rows, onClose, onSaved }: { scope: Vau
   const [siteText, setSiteText] = useState("");
   const [typedName, setTypedName] = useState<string | null>(null);
   const [where, setWhere] = useState<"team" | "personal">(scope.team ? "team" : "personal");
+  const [only, setOnly] = useState<OnlyPick[]>([]);
   const host = (signinSite(siteText) ?? "");
   const name = typedName ?? signinName(host);
   const team: Team = where === "team" && scope.team ? { id: scope.team.id, name: scope.team.name } : null;
@@ -287,7 +305,8 @@ export function SaveSigninDialog({ scope, rows, onClose, onSaved }: { scope: Vau
   const clash = useMemo(() => rows.find((r) => r.workspace === workspace && r.name === name), [rows, workspace, name]);
   const nameState = !name ? null : !SECRET_NAME_RE.test(name) ? "Lowercase letters, digits and dashes" : clash && clash.kind !== "signin" ? "Taken by a " + clash.kind : clash ? "Replaces the saved one" : null;
   const nameBad = !!name && (!SECRET_NAME_RE.test(name) || (!!clash && clash.kind !== "signin"));
-  const ways = useSigninWays({ host, name: nameBad ? "" : name, team, onSaved: (s) => onSaved?.(s.short_id) });
+  const replacing = clash?.kind === "signin" ? clash : undefined;
+  const ways = useSigninWays({ host, name: nameBad ? "" : name, team, only, replacing, onSaved: (s) => onSaved?.(s.short_id) });
   if (ways.review) return ways.review;
 
   return (
@@ -310,6 +329,7 @@ export function SaveSigninDialog({ scope, rows, onClose, onSaved }: { scope: Vau
           </Row>
           <Row label="Who can use it" align="input">
             <ScopePicker scope={scope} value={where} onChange={setWhere} />
+            {where === "team" && scope.team && (replacing ? replacing.access && <div className="mt-1.5"><AccessChip row={replacing} /></div> : <OnlyPicker teamId={scope.team.id} value={only} onChange={setOnly} />)}
           </Row>
           <div className="flex min-w-0 flex-col gap-1.5 pt-2" data-vault-signin-ways>
             <Outcome ways={ways} />

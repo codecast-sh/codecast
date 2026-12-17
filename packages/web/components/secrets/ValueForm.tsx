@@ -4,6 +4,10 @@
 // into an existing row. A value goes from this component's state straight to
 // its Convex action and nowhere else.
 
+import { OnlyPicker } from "./AccessSection";
+import { ROLE_LABEL } from "@codecast/shared/contracts/secretAccess";
+import { useT } from "../../hooks/useI18n";
+import type { OnlyPick } from "../../hooks/useCreateSecret";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { type SecretKind, type SecretMeta } from "@codecast/shared/contracts/secrets";
@@ -161,6 +165,7 @@ export function ValueEditor(props: ValueEditorProps) {
 }
 
 function TypedValueEditor({ row, mode, review, onStart, onDone, onCancel, autoFocus }: ValueEditorProps) {
+  const t = useT();
   const swapValue = useSwapValue();
   const fill = useFillRequest();
   const [draft, setDraft] = useState<ValueDraft>(EMPTY_DRAFT);
@@ -169,6 +174,27 @@ function TypedValueEditor({ row, mode, review, onStart, onDone, onCancel, autoFo
   const [error, setError] = useState<string | null>(null);
   const checked = checkedPayload(row.kind, draft);
   const ready = "payload" in checked;
+  // A team request's fill says who may use the value as it lands. It starts
+  // from the request's whole proposal; left alone, the server applies that
+  // proposal as it stands (each grant's role, the team's), and an edit sends
+  // what the filler picked.
+  const teamId = row.workspace.startsWith("team:") ? row.workspace.slice(5) : null;
+  const proposal = row.access && row.access.team !== "manage" ? row.access : null;
+  // The person who asked keeps their grant whatever the filler picks (the server holds them to at least use), so it
+  // is a fixed line beside the picker rather than a chip whose removal would do nothing.
+  const asker = proposal?.grants.find((g) => g.to.user && g.to.user === row.requested_by);
+  const [only, setOnly] = useState<OnlyPick[]>(() =>
+    proposal ? proposal.grants.filter((g) => g !== asker).map((g) => ({ to: g.to.group ? { group: g.to.group } : { user: g.to.user! }, name: g.name, role: g.role })) : [],
+  );
+  const [picked, setPicked] = useState(false);
+  const kept = asker ? [{ to: { user: asker.to.user! }, role: asker.role }] : [];
+  const access = mode === "fulfill" && teamId && !row.renewal && picked
+    ? only.length
+      ? { team: proposal?.team === "use" ? ("use" as const) : ("none" as const), grants: [...kept, ...only.map((p) => ({ to: p.to, role: p.role ?? ("use" as const) }))] }
+      : proposal?.team === "use"
+        ? { team: "use" as const, grants: kept }
+        : { team: "manage" as const, grants: [] }
+    : undefined;
   // A fill or replace with a value the workspace already holds under another name says so before it is saved.
   const sameAs = useSameValue(row.kind, ready ? checked.payload : null, row.team_id ? { team_id: row.team_id } : { personal: true }, row._id);
   // Replacing a login lays its lines out in the panel's label column, each blank one keeping its current value.
@@ -186,7 +212,7 @@ function TypedValueEditor({ row, mode, review, onStart, onDone, onCancel, autoFo
     }
     setBusy(true);
     setError(null);
-    const answer = fill(row, checked.payload);
+    const answer = fill(row, checked.payload, access);
     onStart?.();
     const res = await answer;
     setBusy(false);
@@ -232,6 +258,10 @@ function TypedValueEditor({ row, mode, review, onStart, onDone, onCancel, autoFo
           {actions}
         </div>
       )}
+      {mode === "fulfill" && teamId && !row.renewal && asker && (!picked || only.length > 0) && (
+        <span className="mt-1.5 block text-[12px] text-sol-text-dim" data-vault-fill-asker>{t("{name} asked for it · {role}", { name: asker.name, role: t(ROLE_LABEL[asker.role]) })}</span>
+      )}
+      {mode === "fulfill" && teamId && !row.renewal && <OnlyPicker teamId={teamId} value={only} onChange={(next) => { setPicked(true); setOnly(next); }} />}
       <SameValueLine holder={sameAs} />
       {error ? <div className="text-meta text-sol-red">{error}</div> : null}
     </form>

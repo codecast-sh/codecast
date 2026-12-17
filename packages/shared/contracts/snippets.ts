@@ -855,7 +855,7 @@ export const VAULT_SNIPPET_END = "<!-- /codecast-vault -->";
 export const VAULT_SNIPPET = `
 ## Vault
 
-Credentials: \`cast guide vault\`. Never print one or put it in argv. One you lack comes from \`cast vault request\`, whose card a person fills; a new account's password is yours to generate.
+Credentials: \`cast guide vault\`. Never print one or put it in argv. One you lack or cannot use: \`cast vault request\`, never a workaround; a new account's password is yours to generate.
 ${VAULT_SNIPPET_END}
 `;
 
@@ -876,6 +876,8 @@ cast vault request <name> --env VAR --why "…"    # ask a person; --kind login|
 cast vault request <name> --renew --why "401 …" # one you hold stopped working: a person replaces its value in place
 cast vault save-signin <site>                    # the agent browser's sign-in, for every agent
 cast vault show <name>                           # details and recent use by session; never the value
+cast vault access <name>                         # who can use it and who manages it; only a person changes it, on the Vault page
+cast vault add|request <name> --only @ana,@raj   # only these people can use it (you keep manage)
 cast vault env [names…]                          # export lines for eval; leaves file secrets out
 cast vault add <name> --env VAR --site <host>    # value from a hidden prompt, stdin, --file or --from-env
 cast vault rotate <name> | fill <name>           # a new value, or the value a request waits for
@@ -892,6 +894,8 @@ A ready secret that needs a look carries one health word in \`ls\` and \`show\`:
 A login's 2FA code comes only from \`cast vault otp <name>\` (\`run\` and \`[vault]\` never provide it). A code is single use and expires in seconds, so reading it is fine; in a browser, \`cast browser fill <field> --vault <name>/otp\` types it unseen. To sign in to a site with a login, \`cast browser fill <field> --vault <name>/username\` and \`--vault <name>\` (the password) type each value straight into the page on any https sign-in page, its Sites binding it only under \`cast config vault_sites strict\`; \`cast guide browser\` has the rest. After signing in by hand in the agent browser, \`cast vault save-signin <site>\` keeps that sign-in for every agent.
 
 **Ask first.** A person can mark a secret Ask first. Your first read of it in a session reads nothing, prints the decision a person answers (\`sd-N\`) and exits 3; \`--why\` on \`get\`, \`run\`, \`env\` or \`otp\` words their question. End the turn dormant naming that decision and rerun once the answer wakes you; an approval holds for the rest of the session, and a denial means the next read asks again. Ask first is the person's guard: never turn it off (\`cast vault ask-first <name> off\`) to get past it.
+
+**Restricted.** A team secret can be open only to some people and groups. \`ls\` marks it \`restricted:<who>\`, and one you cannot use \`locked\`: a read of it is refused with who has it. If your task needs it, \`cast vault request <name> --why "…"\` asks its managers; when that files a decision it exits 3, so end the turn dormant naming it. Never work around a locked secret (another name, a copy, a teammate's paste). \`cast vault access <name>\` prints who can use it; only a person changes that, on the Vault page. \`--only @handle,…\` on \`add\` or \`request\` restricts a new secret to those people as its value lands.
 
 Saved sign-ins load only into an agent browser that is not the human's own Chrome (a cloud host, a separate profile); their Chrome already holds their own logins. \`save-signin\` reads the agent browser a person just signed in through; \`--from-chrome\` reads the human's Chrome on this machine instead, and only they start it: run by you, it posts a Yes card in this conversation and exits 3, and their Yes saves it as theirs. End your turn naming the card; never hand them a command to type. A sign-in goes to the team unless \`--personal\`, so save someone's own account for the team only when they asked.
 

@@ -13,6 +13,7 @@ import type { VaultBinding } from "../workspace/types.js";
 import { isNeedsApproval } from "./approval.js";
 import { materialize, type Materialized, type ReadSecret } from "./inject.js";
 import { refreshDaemonRedaction } from "./redactionSource.js";
+import { lockedLine } from "./access.js";
 
 export type VaultMap = Record<string, VaultBinding>;
 
@@ -63,7 +64,7 @@ export async function preferredWorkspace(deps: PublishDeps): Promise<string | un
   }
 }
 
-type PlanMeta = Pick<SecretMeta, "name" | "short_id" | "status" | "kind" | "workspace">;
+type PlanMeta = Pick<SecretMeta, "name" | "short_id" | "status" | "kind" | "workspace" | "access">;
 
 /** The row a mapped or referenced name means (pickSecretByName), or the gap line when it is in several workspaces. */
 export function metaFor(metas: readonly PlanMeta[], secret: string, prefer?: string): PlanMeta | null | { line: string } {
@@ -74,9 +75,10 @@ export function metaFor(metas: readonly PlanMeta[], secret: string, prefer?: str
 /** A mapped var with no value to give, and the command that fixes it. */
 export type VaultGap = { envVar: string; secret: string; required: boolean; line: string };
 
-/** What the fix is for a secret that is absent (null) or still a request. */
-export function gapLine(envVar: string, secret: string, meta: Pick<SecretMeta, "short_id" | "status" | "kind"> | null): string {
+/** What the fix is for a secret that is absent (null), still a request, or locked (restricted to others: ask its managers). */
+export function gapLine(envVar: string, secret: string, meta: Pick<SecretMeta, "short_id" | "status" | "kind" | "access"> | null): string {
   if (!meta) return `${envVar}: no secret ${secret} in your Vault. Ask for it: cast vault request ${secret} --env ${envVar} --why "<task>"`;
+  if (meta.status === "locked") return `${envVar}: ${lockedLine(secret, meta.access)}`;
   if (meta.status === "requested") return `${envVar}: ${secret} (${meta.short_id}) is requested and has no value yet. Fill it on the Vault page or with cast vault fill ${secret}`;
   return `${envVar}: ${secret} is a ${meta.kind}, which fills no env var`;
 }
