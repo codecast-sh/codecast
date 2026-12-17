@@ -77,7 +77,7 @@ export function othersCarriedRefusal(commits: ReadonlyArray<UnpushedCommit> | un
     `Session ${session}'s change would carry ${plural(others.length, "commit")} of the checkout's that this session did not write, landing them under its task:`,
     ...others.slice(0, LISTED).map((c) => `  ${commitWords(c)}`),
     ...(others.length > LISTED ? [`  and ${others.length - LISTED} more`] : []),
-    "Land those first (cast ship checkout --commits-only), run this change from a worktree on upstream (cast ws acquire <name> --branch <b> --start-point origin/main, then cast flow run --branch <b>), or carry them knowingly with --carry-unpushed.",
+    "Have them reviewed and landed first: each named session runs its own change through its flow, or the checkout's whole pass goes through cast flow run --checkout. Or carry them knowingly with --carry-unpushed, and the review reads them with this change.",
   ].join("\n");
 }
 

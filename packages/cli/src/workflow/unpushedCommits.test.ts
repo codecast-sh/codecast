@@ -112,6 +112,8 @@ describe("the checkout's unpushed commits", () => {
     expect(refusal).toContain("ccccccccc By hand (1 file)");
     expect(refusal).not.toContain("Mine");
     expect(refusal).toContain("--carry-unpushed");
+    expect(refusal).toContain("cast flow run --checkout");
+    expect(refusal).not.toContain("--commits-only");
   });
 
   test("a checkout with nothing unpushed names none", async () => {

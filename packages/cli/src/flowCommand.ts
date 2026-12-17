@@ -442,6 +442,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       const changeTitle = title ?? (branch ? `Run ${branch} through ${found.label}`
         : pass ? `Ship the shared checkout: ${passFiles} file${passFiles === 1 ? "" : "s"} in ${pass.groups.length} commit${pass.groups.length === 1 ? "" : "s"}`
         : sessionTitle ?? `Change from session ${preview?.session ?? "here"}`);
+      const carried = preview && !opts.carryUnpushed ? (await import("./workflow/unpushedCommits.js")).othersCarriedRefusal(preview.unpushed, preview.session) : null;
       if (opts.dryRun) {
         console.log([bold(found.label), (await import("./flowStagePath.js")).flowStagePath(found, deps.realCwd())].filter(Boolean).join(": "));
         console.log(`on ${branch ? `branch ${branch}` : preview ? `session ${preview.session}'s own edits` : pass ? "the shared checkout's uncommitted pass" : `task ${task}`}, bound to ${task ?? `a new task "${changeTitle}"`}`);
@@ -465,11 +466,11 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
           for (const l of preview.leftOut) console.log(`  left out: ${l.path} (${l.why})`);
         }
         for (const l of (await import("./workflow/unpushedCommits.js")).unpushedLines((preview ?? pass)?.unpushed)) console.log(l);
+        if (carried) console.log(`A run would be refused:\n${carried}`);
         console.log(dim("Nothing started (--dry-run)."));
         if (slug === "-") await keepSessionFlow(found, deps);
         return;
       }
-      const carried = preview && !opts.carryUnpushed ? (await import("./workflow/unpushedCommits.js")).othersCarriedRefusal(preview.unpushed, preview.session) : null;
       if (carried) { console.error(`✗ ${carried}`); process.exit(1); }
       // One pass through a flow per checkout at a time: a second would freeze, brief and land the same files again.
       const checkoutGitDir = opts.checkout ? spawnSync("git", ["-C", top, "rev-parse", "--absolute-git-dir"], { encoding: "utf-8" }).stdout.trim() : "";
