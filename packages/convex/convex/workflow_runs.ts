@@ -2069,7 +2069,7 @@ export type RunReads = { workflows: Map<string, any>; line: LineMemo };
 export const newRunReads = (): RunReads => ({ workflows: new Map(), line: newLineMemo() });
 
 /** The graph a run executes, read once per workflow and per version a feed's runs pinned. */
-async function feedWorkflowOf(ctx: Ctx, run: any, reads: RunReads): Promise<any> {
+export async function feedWorkflowOf(ctx: Ctx, run: any, reads: RunReads): Promise<any> {
   if (!run.workflow_id) return null;
   const workflows = reads.workflows;
   const wid = String(run.workflow_id);
