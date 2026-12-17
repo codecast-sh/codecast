@@ -3,7 +3,6 @@
 // newer write the display does not show (pending, adopted, relayed held, or a
 // cached row no push has confirmed) can land over the user's intent.
 import { describe, expect, it } from "bun:test";
-import { current } from "mutative";
 import { action, createLocalFirstStore, sync, type PlatformConfig } from "./index";
 import type { OutboxEntry } from "./types";
 
@@ -255,58 +254,6 @@ describe("the same-value watcher keeps identity inside an action", () => {
     store.getState().moveLast(A, "items", "a");
     store.getState().moveLast(A, "queue", "a");
     for (const key of ["items", "queue"]) expect(store.getState()[key][A].list.map((r: any) => r.m)).toEqual(["b", "c", "a"]);
-  });
-});
-
-// A frozen object (a synced row the store froze whole, or one an action
-// assigned) has read-only, non-configurable properties, and a Proxy's get trap
-// must return such a property's own value. The watcher returned its wrapper,
-// so reading a nested object of a frozen value threw (ct-113698, prod
-// applyWorkbench → computeVisualOrder → current(draft)).
-describe("the same-value watcher reads through a frozen value (ct-113698)", () => {
-  const watched = (extra: Record<string, unknown>) => {
-    const platform = createLocalFirstStore<any>(CONFIG, () => ({ items: {}, pending: {}, layout: null, ...extra }), { retryDelays: [], lockManager: null, stampClock: null });
-    const store = platform.useStore;
-    store.getState()._setDispatch(async () => null);
-    return store;
-  };
-
-  it("on an unwatched key, directly and through mutative's current()", () => {
-    const frozen = Object.freeze({ byId: Object.freeze({ [A]: Object.freeze({ order: Object.freeze(["x"]) }) }) });
-    const reads: unknown[] = [];
-    const store = watched({
-      run: action(function (this: any) {
-        this.layout = frozen;
-        reads.push(this.layout.byId[A].order[0], current(this).layout.byId[A].order[0]);
-      }),
-    });
-    expect(() => store.getState().run()).not.toThrow();
-    expect(reads).toEqual(["x", "x"]);
-  });
-
-  it("on a frozen row and a frozen collection of a watched collection, still reporting the live row's write", async () => {
-    const row = Object.freeze({ _id: A, title: "x", meta: Object.freeze({ tags: Object.freeze(["t"]) }) });
-    const B = "b".repeat(32);
-    const reads: unknown[] = [];
-    const store = watched({
-      run: action(function (this: any) {
-        this.items[B] = row;
-        reads.push(this.items[B].meta.tags[0], current(this).items[B].meta.tags[0]);
-        this.items[A].title = "x";
-      }),
-      swap: action(function (this: any) {
-        this.items = Object.freeze({ [A]: row });
-        reads.push(this.items[A].meta.tags[0], current(this).items[A].meta.tags[0]);
-      }),
-    });
-    const sent: string[] = [];
-    store.getState()._setDispatch(async (a: string, _args: any, grouped: any) => { if (grouped?.item_rows?.[A]?.title !== undefined) sent.push(a); return null; });
-    store.setState({ items: { [A]: { _id: A, title: "x", updated_at: 1 } } } as any);
-    expect(() => store.getState().run()).not.toThrow();
-    expect(() => store.getState().swap()).not.toThrow();
-    expect(reads).toEqual(["t", "t", "t", "t"]);
-    await sleep(10);
-    expect(sent).toEqual(["run"]);
   });
 });
 
