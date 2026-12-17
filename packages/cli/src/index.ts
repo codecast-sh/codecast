@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { LOGIN_PATH_FILENAME, recordLoginShellPath } from "./loginShellPath.js";
+import { LOGIN_PATH_FILENAME, recordLoginShellPath, withLoginShellPath } from "./loginShellPath.js";
 import { DEFAULT_WEB_URL, signInUrls } from "./config/readLocalConfig.js";
 import { pickFields } from "./jsonFields.js";
 import { registerSessionParkingCommands } from "./sessionParkingCommand.js";
@@ -256,7 +256,7 @@ import { noEnvFileArgs } from "./castInvocation.js";
  * drops bun's --no-env-file) in the folder it inherited, and bun loads that folder's .env (dp-5502).
  */
 function daemonSpawnOptions() {
-  return { detached: true, stdio: "ignore" as const, env: scrubAgentEnv({ ...process.env }), cwd: path.parse(process.execPath).root };
+  return { detached: true, stdio: "ignore" as const, env: withLoginShellPath(scrubAgentEnv({ ...process.env }), CONFIG_DIR), cwd: path.parse(process.execPath).root };
 }
 
 const program = new Command();
@@ -4908,10 +4908,9 @@ program
   .option("--timeout <seconds>", "How long --wait polls before giving up", "45")
   .action(async (options: any) => {
     const startedAt = Date.now();
+    recordLoginShellPath(CONFIG_DIR);
     startDaemon();
-    // startDaemon only explains the refusal; a script asking for the daemon
-    // on native Windows or a messaging-only machine must see it did not start.
-    if (!daemonSupportedOnPlatform() || messagingOnly(readConfig())) process.exit(1);
+    if (!daemonSupportedOnPlatform() || messagingOnly(readConfig())) process.exit(1); // startDaemon printed why; a script needs the failing status
     // Ensure autostart is configured so daemon restarts on reboot/crash
     ensureAutostart();
     if (options.wait) {
@@ -5134,6 +5133,7 @@ program
       process.exit(1);
     }
     const startedAt = Date.now();
+    recordLoginShellPath(CONFIG_DIR);
     stopDaemon();
     const available = await checkForUpdates(true);
     if (available) {
