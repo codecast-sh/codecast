@@ -55,18 +55,19 @@ export const FlowsStage = memo(function FlowsStage(props: LineViewProps) {
   const [full, setFull] = useState(false);
   // The page opens on the whole loop; the flows one by one are a press away, and the choice is kept on this device.
   const [kept, setKept] = useState<StageView>(readStageView);
-  // The run list's filter lives in the address (activity), so a count that opens it is a link that keeps it; one names the Flows view.
+  // The run list lives in the address (activity, "all" included), so a count that opens it, a filter picked in it and
+  // a shared link all land on the run list, whatever view this device keeps.
   const activity = (selection.activity ?? "all") as ActivityFilter;
   const view: StageView = selection.view === "volume" ? "volume" : selection.activity ? "flows" : kept;
   const pickView = (v: StageView, to: ActivityFilter = "all") => {
     if (v === "volume") return select({ view: "volume" });
     setKept(v);
     try { localStorage.setItem(STAGE_VIEW_KEY, v); } catch { /* private mode */ }
-    const next = to === "all" ? null : to;
+    const next = v === "flows" ? to : null;
     if (selection.view === "volume") select({ view: "line", mode: "map", activity: next });
     else if (next !== selection.activity) select({ activity: next });
   };
-  const setActivity = (f: ActivityFilter) => select({ activity: f === "all" ? null : f });
+  const setActivity = (f: ActivityFilter) => select({ activity: f });
   const showRuns = (f: ActivityFilter) => pickView("flows", f);
   // The runs of every flow in the live family, for the activity rail, each named by its flow when the family has more than one.
   const laneLabel = useMemo(() => new Map((map?.lanes ?? []).map((l) => [l.key, l.label])), [map?.lanes]);
