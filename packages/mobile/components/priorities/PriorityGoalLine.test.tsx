@@ -3,9 +3,9 @@
 // line, one line led by its own flag (never the session's state), dashed with
 // "No goal agreed yet" while none is written, opening the priority's screen, for its
 // owner and a teammate alike, saying the goal's brief when one is written and
-// the done condition otherwise; an evaluating one's hourglass and check time;
+// the done condition otherwise; an evaluating one's filled flag and check time;
 // the list's Evaluating section; the priority screen's Goal section, condition
-// by condition; and its Open session, only when a session runs it for the
+// by condition; and its Go to orchestrator session, only when a session runs it for the
 // reader.
 import { beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
@@ -105,9 +105,13 @@ describe('the goal line', () => {
     expect(byId(r.root, 'priorities-evaluating')).toHaveLength(0);
   });
 
-  test("an evaluating one wears the hourglass in the flag's place and says when its session next checks", () => {
+  test('an evaluating one wears its flag filled and says when its session next checks', () => {
     const r = render(<lines.PriorityGoalLine row={{ ...own, goal_brief: 'Deploys run unwatched', status: 'evaluating', check_at: Date.now() + 2 * DAY + 60_000 }} />);
-    expect(byId(r.root, 'priorities-evaluating')).toHaveLength(1);
+    const [flag] = byId(r.root, 'priorities-evaluating');
+    expect(flag.props.root.fill).toBe('currentColor');
+    expect(dashed(flag)).toBe(false);
+    // Web's flag, never the hourglass the Evaluating header keeps.
+    expect(flag.props.nodes).toEqual(byId(render(<lines.PriorityGoalLine row={own} />).root, 'priorities-goal')[0].props.nodes);
     expect(byId(r.root, 'priorities-goal')).toHaveLength(0);
     expect(textOf(byId(r.root, 'priorities-check-at')[0])).toBe('in 2d');
     expect(textOf(byId(r.root, 'priorities-goal-text')[0])).toBe('Deploys run unwatched');
@@ -151,13 +155,19 @@ describe("the priority screen's Goal", () => {
     expect(textOf(byId(r.root, 'priority-goal-empty')[0])).toBe('No goal agreed yet');
     expect(byId(r.root, 'priority-goal-part')).toHaveLength(0);
   });
+
+  test("its heading's flag is filled while its session evaluates the goal, and outlined otherwise", () => {
+    const [flag] = byId(render(<lines.GoalSection goal="Deploys run unwatched" evaluating />).root, 'priority-goal-evaluating');
+    expect(flag.props.root.fill).toBe('currentColor');
+    expect(byId(render(<lines.GoalSection goal="Deploys run unwatched" />).root, 'priority-goal-evaluating')).toHaveLength(0);
+  });
 });
 
-describe("the priority screen's Open session", () => {
+describe("the priority screen's Go to orchestrator session", () => {
   test('opens its session\'s native screen, its state beside the words', () => {
     const r = render(<lines.OpenSessionButton session={session('working')} />);
     const [button] = byId(r.root, 'priority-open-session');
-    expect(textOf(button)).toBe('Open session');
+    expect(textOf(button)).toBe('Go to orchestrator session');
     expect(button.findByType('SessionStatusMark' as any).props.status).toBe('working');
     press(button);
     expect(pushed).toEqual([`/session/${SESSION}`]);
