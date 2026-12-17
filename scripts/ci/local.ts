@@ -504,14 +504,18 @@ export function withoutAgentClients(path: string, into: string): string {
  * CLI read them (a launch token, a session id) and fail where CI passes.
  */
 const SESSION_ENV = /^(CLAUDE|CODECAST|CODEX|AI_AGENT|TMUX)/;
+// Provider keys the daemon carries (ANTHROPIC_API_KEY, GEMINI_API_KEY, ...).
+// CI's runners have none, and with one set a test's scheduled action makes a
+// real model call that never settles under fake timers (ct-113050).
+const PROVIDER_KEY = /_API_KEY$/;
 
 /**
- * The environment of a step as a runner gives it: CI=true, no session variables, PATH without agent clients,
+ * The environment of a step as a runner gives it: CI=true, no session variables or provider API keys, PATH without agent clients,
  * and TMUX_TMPDIR in the run's own directory, so a bare `tmux` (ci.yml's `tmux kill-server`) finds the run's
  * server and never the person's.
  */
 export function runnerEnv(env: Record<string, string | undefined>, runDir: string): Record<string, string | undefined> {
-  const out = Object.fromEntries(Object.entries(env).filter(([key]) => !SESSION_ENV.test(key)));
+  const out = Object.fromEntries(Object.entries(env).filter(([key]) => !SESSION_ENV.test(key) && !PROVIDER_KEY.test(key)));
   const tmux = join(runDir, "tmux");
   mkdirSync(tmux, { recursive: true, mode: 0o700 });
   return { ...out, CI: "true", PATH: withoutAgentClients(env.PATH ?? "", join(runDir, "path")), TMUX_TMPDIR: tmux };
