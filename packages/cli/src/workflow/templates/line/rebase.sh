@@ -13,7 +13,8 @@
 #           implement, or stops where the flow has no implement
 #   exit 2: no worktree here, the default branch could not be fetched, the
 #           rebased branch could not be pushed, or no machine could run the
-#           check (its exit 2, LP4) and nothing else judges it; ship decides on
+#           check (its exit 2, LP4, or the workspace's install it needs after
+#           the rebase failed) and nothing else judges it; ship decides on
 #           the branch as it is
 # A check no machine could run is not a failed check. Where the repository
 # lands only what its CI pool passed (`cast ci gate` on), the rebased branch
@@ -56,6 +57,30 @@ back="$dir/aside/$(date +%Y%m%d-%H%M%S)"
 while IFS= read -r f; do aside+=("$f"); done < <(comm -12 <(git -c core.quotePath=off ls-files --others --exclude-standard | sort) <(git -c core.quotePath=off ls-tree -r --name-only "$upstream" | sort))
 for f in "${aside[@]}"; do mkdir -p "$back/$(dirname "$f")" && mv "$f" "$back/$f"; done
 restore() { for f in "${aside[@]}"; do mkdir -p "$(dirname "$f")" && mv "$back/$f" "$f"; done; }
+# The workspace's own install step, when what an install reads changed between $1 and HEAD (`cast ws install --since`;
+# a cast older than that verb reads it as unknown and skips it, as before), its output in $2. What it rewrote in
+# tracked files (an unfrozen fallback rewriting the lockfile) is kept in ${2}.diff and taken back out, so the tree holds
+# only its commits and `git reset --keep` still works. Sets installed=1 when it ran; returns the install's exit code.
+installed=0
+install_since() {
+  local before code=0 rewrote=()
+  # An unknown verb's --help prints the ws group's help and exits 0, so the probe reads the verb's own --since.
+  cast ws install --help 2>&1 | grep -q -- --since || return 0
+  before="$(git diff --name-only HEAD)"
+  cast ws install --since "$1" > "$2" 2>&1 || code=$?
+  [ "$code" = 0 ] && tail -n 1 "$2" | grep -q '^installed' && installed=1
+  while IFS= read -r f; do [ -n "$f" ] && rewrote+=("$f"); done < <(comm -13 <(printf '%s\n' "$before" | sort) <(git diff --name-only HEAD | sort))
+  if [ "${#rewrote[@]}" -gt 0 ]; then
+    git diff --binary HEAD -- "${rewrote[@]}" > "${2}.diff"
+    git apply --binary -R "${2}.diff"
+    # The file now reads as HEAD has it but carries a new mtime, and `reset --keep` trusts the index's stat data.
+    git update-index -q --refresh > /dev/null
+  fi
+  return "$code"
+}
+# The branch went back to where it was after the rebase's install: install for it again, so the next check there does
+# not read the new base's dependencies. Best effort: what it said is in the run's directory.
+deps_back() { [ "$installed" = 1 ] && install_since "$upstream" "$dir/rebase-install-back.log"; return 0; }
 [ "${#aside[@]}" -eq 0 ] || cast task comment $task_id "Moved ${#aside[@]} untracked file(s) that $upstream tracks out of the run's worktree, into $back, so the rebase could check $upstream out; they go back if the branch stays as it was: ${aside[*]}" -t progress > /dev/null
 
 if ! git rebase --autostash "$upstream" > "$dir/rebase.log" 2>&1; then
@@ -129,8 +154,19 @@ fi
 
 if [ "$(git rev-parse HEAD)" != "$was" ]; then
   # The base moved: the approved change is checked again on what it now sits on.
+  # A tree installed on the old base is stale when the rebase changed what an
+  # install reads (the lockfiles, or a file: dependency's folder, which bun
+  # copies and never refreshes on its own: 65 type errors nobody wrote,
+  # ct-113611), so the workspace's own install runs again before the check.
+  # An install that fails leaves nothing judged here.
   cmd=$line.commands.check
   checked=0
+  : > "$dir/rebase-check.log"
+  if ! install_since "$fork" "$dir/rebase-install.log"; then
+    echo "the workspace's install failed after the rebase changed what it reads: $(grep -v '^[[:space:]]*$' "$dir/rebase-install.log" | tail -n 1)" > "$dir/rebase-check.log"
+    checked=2
+    cmd=""
+  fi
   [ -n "$cmd" ] && { bash -c "$cmd" > "$dir/rebase-check.log" 2>&1; checked=$?; }
   unjudged=""
   if [ "${checked}" = 2 ]; then
@@ -141,6 +177,7 @@ if [ "$(git rev-parse HEAD)" != "$was" ]; then
     else
       git reset -q --keep "$was"
       restore
+      deps_back
       cast task comment $task_id "After rebasing $br onto $upstream no machine could run the project's check, and nothing else judges it before it lands, so ship decides on the branch as it was. The check said: ${said}" -t progress > /dev/null
       answer false false "no machine could run the check on the branch rebased onto $upstream: ${said}"
       exit 2
@@ -149,6 +186,7 @@ if [ "$(git rev-parse HEAD)" != "$was" ]; then
     said="$(tail -n 30 "$dir/rebase-check.log")"
     git reset -q --keep "$was"
     restore
+    deps_back
     cast task comment $task_id "After rebasing $br onto $upstream the project's check fails, so the change no longer fits the default branch as it is now. The branch is as it was before the rebase. Rebase it, make the check pass, and hand off again. The check said:
 $said" -t review > /dev/null
     answer true false "the check fails on the branch rebased onto $upstream"
@@ -161,6 +199,7 @@ $said" -t review > /dev/null
     said="$(tail -n 3 "$dir/rebase-push.log" | tr '\n' ' ')"
     git reset -q --keep "$was"
     restore
+    deps_back
     answer false false "push of the rebased branch failed: $said"
     exit 2
   fi

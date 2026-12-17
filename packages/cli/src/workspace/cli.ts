@@ -1,7 +1,7 @@
 /**
  * `cast workspace` CLI subcommand wiring.
  *
- * Subcommands: init, acquire, root, path, status, heal, browser, destroy, ls, and the
+ * Subcommands: init, acquire, root, check, install, path, status, heal, browser, destroy, ls, and the
  * `pool` group (status, warm, drain) for the warm worktree pool.
  * Registered via registerWorkspaceCommand(program) called from index.ts.
  */
@@ -289,6 +289,17 @@ export function registerWorkspaceCommand(program: Command): void {
       }
       console.log(`$ ${command}`);
       process.exitCode = runVerifyCommand(command, process.cwd());
+    });
+
+  // -----------------------------------------------------------------------
+  // cast workspace install — the manifest's install step, again, in this tree
+  // -----------------------------------------------------------------------
+  ws.command("install")
+    .description("Run the repo's install step ([setup] install in .codecast/workspace.toml) in the current worktree; with --since, only when what an install reads changed since that commit")
+    .option("--since <rev>", "Install only when the lockfiles, root package.json, patches/ or [run] deps_key, or a file: dependency's folder, changed between this commit and HEAD")
+    .action(async (opts: { since?: string }) => {
+      const { runWsInstall } = await import("./reinstall.js");
+      process.exitCode = await runWsInstall(findRepoRoot(), opts.since);
     });
 
   ws.command("path <name>")
