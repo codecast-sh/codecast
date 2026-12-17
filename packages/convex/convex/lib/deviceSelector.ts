@@ -1,4 +1,4 @@
-import { cloudHostBootable, deviceDisplayName } from "@codecast/shared/contracts";
+import { cloudHostBootable, deviceDisplayName, deviceOwnName } from "@codecast/shared/contracts";
 import { DEVICE_ONLINE_MS } from "../deviceRouting";
 
 /**
@@ -41,23 +41,18 @@ export type DeviceSelectorRow = {
 /** How much of a device id the CLI prints (`device_id.slice(0, 8)`). */
 const PRINTED_DEVICE_ID_CHARS = 8;
 
-function shownName(d: DeviceSelectorRow): string {
-  return deviceDisplayName({
+function nameSource(d: DeviceSelectorRow) {
+  return {
     label: d.label ?? d.device_id,
     platform: d.platform ?? "",
     is_remote: d.is_remote,
     display_name: d.display_name,
     cloud_host: d.cloud_host,
-  });
+  };
 }
 
-/** A box's shown name, lowercased, when it names that machine rather than its
- *  kind: the hostname, a name a person set, or its cloud host's name. */
-function ownName(d: DeviceSelectorRow): string | undefined {
-  const shown = shownName(d).trim().toLowerCase();
-  const hostname = (d.label ?? "").replace(/^(macOS|Linux|Windows)\s*-\s*/i, "").replace(/\.local$/i, "").trim().toLowerCase();
-  const own = [d.display_name, d.cloud_host?.name].map((n) => (n ?? "").trim().toLowerCase());
-  return shown && (shown === hostname || own.includes(shown)) ? shown : undefined;
+function shownName(d: DeviceSelectorRow): string {
+  return deviceDisplayName(nameSource(d));
 }
 
 function onlyDeviceNamed(wanted: string, matches: DeviceSelectorRow[], roster: DeviceSelectorRow[]): string | undefined {
@@ -87,7 +82,7 @@ export function resolveDeviceSelector(
   const byDisplayName = devices.filter((d) => shownName(d).toLowerCase() === wantedName);
   const shown = onlyDeviceNamed(wanted, byDisplayName, devices);
   if (shown) return shown;
-  const byBoxName = boxes.filter((d) => ownName(d) === wantedName);
+  const byBoxName = boxes.filter((d) => deviceOwnName(nameSource(d))?.toLowerCase() === wantedName);
   const box = onlyDeviceNamed(wanted, byBoxName, boxes);
   if (box) return box;
   if (wanted.length >= PRINTED_DEVICE_ID_CHARS) {
