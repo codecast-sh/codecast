@@ -391,6 +391,9 @@
       },
     },
   },
+  "patchedDependencies": {
+    "react-resizable-panels@4.10.0": "patches/react-resizable-panels@4.10.0.patch",
+  },
   "overrides": {
     "@radix-ui/react-slot": "1.2.4",
     "react": "19.1.0",
