@@ -6,13 +6,35 @@ import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 // The row set behind the /sessions page, which managedSessions.listActiveSessions
 // serves. Split from the query wrapper (like performRegisterManagedSession) so
 // the projection is testable without auth.
+//
+// One execution may read 4096 documents. Each listed row costs four (itself,
+// its conversation, insight and latest metric), so both reads are capped:
+// 600 live + 301 hibernated rows, plus three reads for each, stays near 3600
+// however many sessions the person has. Hibernated rows are never reaped, so
+// without the cap an account with ~1000 of them could not open /sessions
+// (eg-6531, ct-113163).
+export const LIVE_SESSIONS_CAP = 600;
+export const HIBERNATED_SESSIONS_CAP = 300;
+
 export async function performListActiveSessions(ctx: { db: QueryCtx["db"] }, userId: Id<"users">) {
-  const recent = await listLiveManagedSessions(ctx, userId, { aliveMs: 24 * 60 * 60 * 1000 });
-  const parked = await ctx.db.query("managed_sessions")
-    .withIndex("by_user_status", q => q.eq("user_id", userId).eq("agent_status", "hibernated"))
-    .collect();
+  const recent = await listLiveManagedSessions(ctx, userId, { aliveMs: 24 * 60 * 60 * 1000, limit: LIVE_SESSIONS_CAP });
+  // The most recently hibernated first; one past the cap says whether older
+  // ones were left out.
+  const newestParked = await ctx.db.query("managed_sessions")
+    .withIndex("by_user_status_hibernated", q => q.eq("user_id", userId).eq("agent_status", "hibernated"))
+    .order("desc")
+    .take(HIBERNATED_SESSIONS_CAP + 1);
+  const olderParkedOmitted = newestParked.length > HIBERNATED_SESSIONS_CAP;
+  // Listed in creation order, as the uncapped read listed them.
+  const parked = newestParked.slice(0, HIBERNATED_SESSIONS_CAP).sort((a, b) => a._creationTime - b._creationTime);
   // The process monitor: a hosted row has no process to show or kill.
   const sessions = [...new Map([...recent, ...parked].map(s => [s._id, s])).values()].filter(isDaemonManagedRow);
+  // The oldest hibernated row listed carries the mark that older ones exist,
+  // so the page can say its Hibernated list is not the whole set.
+  const edge = olderParkedOmitted
+    ? sessions.filter(s => s.agent_status === "hibernated")
+      .reduce<typeof sessions[number] | undefined>((oldest, s) => !oldest || (s.hibernated_at ?? 0) < (oldest.hibernated_at ?? 0) ? s : oldest, undefined)
+    : undefined;
 
   const results = [];
   for (const session of sessions) {
@@ -134,6 +156,7 @@ export async function performListActiveSessions(ctx: { db: QueryCtx["db"] }, use
       // join for the subagent/orphan rows that filter also drops. The
       // conversation doc is already fetched above, so this costs no extra read.
       is_killed: isKilled,
+      ...(session === edge ? { older_hibernated_omitted: true as const } : {}),
     });
   }
 
