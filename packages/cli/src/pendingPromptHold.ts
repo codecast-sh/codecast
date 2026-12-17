@@ -111,6 +111,18 @@ export function resumeParkRemainingMs(conversationId: string, now: number = Date
   return Math.max(0, (resumeFailures.get(conversationId)?.until ?? 0) - now);
 }
 
+// A row queued during a park was never attempted, so it has no reason to show
+// its sender: repend it with the park's cause. A row that has a reason is not
+// written again, and one still being delivered is its own attempt's to write.
+export function explainParkedRow(
+  row: { conversation_id: string; delivery_disposition_reason?: string },
+  inFlight: boolean,
+  repend: (holdReason: string) => void,
+): void {
+  const cause = resumeFailures.get(row.conversation_id)?.cause;
+  if (cause && !inFlight && !row.delivery_disposition_reason) repend(cause);
+}
+
 // A message got through, or the session was torn down: start counting again.
 export function clearResumeFailures(conversationId: string, log: (line: string) => void): void {
   const failed = resumeFailures.get(conversationId);
