@@ -6,7 +6,7 @@ import { signEc2Request, type AwsWakeCredentials, type CloudWakeHost } from "../
 export const CAST_MACHINE_REGION = "us-west-2";
 export const CAST_MACHINE_LAUNCH_TEMPLATE = "cast-user-machine";
 export const CAST_MACHINE_TAG = { Key: "codecast-role", Value: "cast-user-machine" } as const;
-/** Machines running at once, across everyone: 20 t3.small = 40 vCPU. */
+/** Machines running at once, across everyone: 20 t3.2xlarge (the launch template's size since 2026-12-16) = 160 vCPU of the account's 640. */
 export const CAST_MACHINE_MAX_RUNNING = 20;
 
 export function castCredentials(): AwsWakeCredentials | null {

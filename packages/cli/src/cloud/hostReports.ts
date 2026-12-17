@@ -16,7 +16,7 @@ import { listImages } from "../hosts/image.js";
 import { collectAgentAuthBundle, laptopHome } from "../remote/agentAuth.js";
 import { remoteHome } from "../remote/session-move.js";
 import { toRemoteHost } from "../browser/cloudHost.js";
-import { CLOUD_HOST_SIZES, isCloudHostSize, parseWakePhaseLine, type CloudHostAction, type CloudHostReport } from "@codecast/shared/contracts";
+import { CLOUD_HOST_OFFERED_SIZES, isOfferedCloudHostSize, parseWakePhaseLine, type CloudHostAction, type CloudHostReport } from "@codecast/shared/contracts";
 
 export function buildCloudHostReport(host: CloudHost, managedBy: string, now = Date.now()): CloudHostReport {
   const facts = inspectHost(host);
@@ -56,7 +56,7 @@ export function hostActionArgs(action: CloudHostAction, hostId: string, imageId?
   switch (action) {
     case "clone":
       // Linux only: a Mac needs a dedicated host allocated first (24-hour minimum).
-      if (!isCloudHostSize(instanceType)) throw new Error(`clone needs a host size (${CLOUD_HOST_SIZES.map((s) => s.type).join(", ")})`);
+      if (!isOfferedCloudHostSize(instanceType)) throw new Error(`clone needs a host size (${CLOUD_HOST_OFFERED_SIZES.map((s) => s.type).join(", ")})`);
       return ["hosts", "create", "linux", "--like", hostId, "--type", instanceType];
     case "wake": return ["hosts", "wake", hostId];
     case "sleep": return ["hosts", "sleep", hostId];

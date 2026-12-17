@@ -100,8 +100,10 @@ describe("cast hosts autoscale over an api token", () => {
   test("sets the policy on the owner's cloud host and refuses a machine that is not one", async () => {
     const db = await fixtures();
     const ctx = ctxFor(db);
-    await run(setCloudAutoscale, ctx, { api_token: OWNER_TOKEN, host_device_id: "cloudhost", enabled: true, max_extra: 2, size: "t3.xlarge" });
-    expect(db._tables.devices.find((d: any) => d._id === "d2").cloud_autoscale).toMatchObject({ enabled: true, max_extra: 2, size: "t3.xlarge" });
+    await run(setCloudAutoscale, ctx, { api_token: OWNER_TOKEN, host_device_id: "cloudhost", enabled: true, max_extra: 2, size: "t3.2xlarge" });
+    expect(db._tables.devices.find((d: any) => d._id === "d2").cloud_autoscale).toMatchObject({ enabled: true, max_extra: 2, size: "t3.2xlarge" });
+    // Nothing new is sized below the memory floor.
+    await expect(run(setCloudAutoscale, ctx, { api_token: OWNER_TOKEN, host_device_id: "cloudhost", enabled: true, max_extra: 2, size: "t3.xlarge" })).rejects.toThrow("at least 32 GB");
     await expect(run(setCloudAutoscale, ctx, { api_token: OWNER_TOKEN, host_device_id: "boxdev", enabled: true, max_extra: 1, size: "t3.xlarge" })).rejects.toThrow("Not a cloud host");
     await expect(run(setCloudAutoscale, ctx, { api_token: MATE_TOKEN, host_device_id: "cloudhost", enabled: true, max_extra: 1, size: "t3.xlarge" })).rejects.toThrow("Not a cloud host");
   });

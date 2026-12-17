@@ -10,7 +10,7 @@
  */
 
 import { useState } from "react";
-import { CLOUD_HOST_SIZES, type CloudHostSize } from "@codecast/shared/contracts";
+import { CLOUD_HOST_OFFERED_SIZES, CLOUD_HOST_SIZES, type CloudHostSize } from "@codecast/shared/contracts";
 import { useInboxStore } from "../../store/inboxStore";
 import { SwitchReview, type SwitchLedger } from "../consequential/ConsequentialSwitch";
 import { deviceDisplayName, useDevices, type Device } from "../DeviceBadge";
@@ -31,7 +31,7 @@ export function cloneHostLedger(opts: { like: string; region?: string; laptop: s
       { value: `$${Math.round(size.hourly_usd * 24 * 30)}/mo`, label: "if never asleep" },
       { value: `${size.memory_gb} GB`, label: `${size.vcpu} CPU · ${size.type}` },
     ],
-    pick: { k: "Size", options: CLOUD_HOST_SIZES.map(sizeLabel), value: sizeLabel(size) },
+    pick: { k: "Size", options: CLOUD_HOST_OFFERED_SIZES.map(sizeLabel), value: sizeLabel(size) },
     rows: [
       { k: "Region", v: opts.region ?? "as the host it copies" },
       { k: "Disk", v: `${DISK_GIB} GB · $${(DISK_GIB * GP3_USD_PER_GIB_MONTH).toFixed(2)}/mo, asleep too` },
@@ -54,7 +54,7 @@ export function AddCloudHost({ like, label = "Add a host like this", className }
   const act = useInboxStore((s) => s.cloudHostAction);
   const { byId } = useDevices();
   const [open, setOpen] = useState(false);
-  const [size, setSize] = useState<CloudHostSize>("t3.xlarge");
+  const [size, setSize] = useState<CloudHostSize>(CLOUD_HOST_OFFERED_SIZES[0].type);
   const report = like.cloud_host;
   if (!report || /^mac/.test(report.instance_type ?? "") || /darwin|mac/i.test(like.platform)) return null;
   const manager = byId.get(report.managed_by);
@@ -74,7 +74,7 @@ export function AddCloudHost({ like, label = "Add a host like this", className }
         <SwitchReview
           ledger={ledger}
           onClose={() => setOpen(false)}
-          onPick={(option) => setSize(CLOUD_HOST_SIZES.find((s) => sizeLabel(s) === option)?.type ?? size)}
+          onPick={(option) => setSize(CLOUD_HOST_OFFERED_SIZES.find((s) => sizeLabel(s) === option)?.type ?? size)}
           onConfirm={() => { setOpen(false); act(like.device_id, "clone", size); }}
         />
       )}

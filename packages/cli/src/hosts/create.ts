@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { CLOUD_HOST_OFFERED_SIZES, cloudHostTooSmall } from "@codecast/shared/contracts";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -48,8 +49,8 @@ export function provisionArgv(id: string, o: { idle?: string; serviceUser?: stri
   return ["provision", id, ...(o.idle !== undefined ? ["--idle", o.idle] : []), ...(o.serviceUser ? ["--service-user", o.serviceUser] : [])];
 }
 
-/** A Linux host's size when neither --type nor the repo's [host] memory_gb says otherwise. */
-export const LINUX_DEFAULT_TYPE = "t3.large";
+/** A Linux host's size when neither --type nor the repo's [host] memory_gb says otherwise: the smallest offered. */
+export const LINUX_DEFAULT_TYPE: string = CLOUD_HOST_OFFERED_SIZES[0].type;
 
 export function createHostPlan(platform: string, options: CreateHostOptions) {
   if (platform !== "linux" && platform !== "mac") throw new Error("Choose linux or mac");
@@ -60,6 +61,8 @@ export function createHostPlan(platform: string, options: CreateHostOptions) {
   const type = options.type ?? (platform === "mac" ? "mac2.metal" : LINUX_DEFAULT_TYPE);
   if (!/^[a-z0-9-]+\.[a-z0-9]+$/.test(type)) throw new Error("Invalid instance type");
   if (/^mac\d|^mac-/.test(type) !== (platform === "mac")) throw new Error("Instance type must match Linux or Mac");
+  const small = cloudHostTooSmall(type);
+  if (small) throw new Error(small);
   if (platform === "mac" && !/^h-[a-f0-9]+$/.test(options.dedicatedHost ?? "")) throw new Error("Mac needs --dedicated-host <host-id>; allocate a matching AWS dedicated host first (24-hour minimum charge)");
   if (platform === "linux" && options.dedicatedHost) throw new Error("--dedicated-host is for Mac machines");
   const disk = Number(options.disk ?? (platform === "mac" ? "200" : "80"));

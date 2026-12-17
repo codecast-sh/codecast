@@ -23,7 +23,7 @@ import { enqueueStartSession } from "./lib/startQueue";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { releasePreviousOwner } from "./sessionRelease";
 import { requireClaudeProfileOn } from "./sessionLaunch";
-import { checkoutInUseMessage, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_ACTIONS, isCloudHostSize, CLOUD_LEAVE_OUT_MAX, CLOUD_PLACEMENT_LINE_CHARS, CLOUD_PLACEMENT_LINES_MAX, CLOUD_PLACEMENT_STEPS, fromConvexAgentType, isHttpOrigin, LOCAL_MIRROR_MODES, LOCAL_MIRROR_STATUSES, mirrorLaptops, parseOwnerRepo, type CloudHostAction, type CloudWorkspaceMode, type LocalMirrorMode, type MirrorResolve } from "@codecast/shared/contracts";
+import { checkoutInUseMessage, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_ACTIONS, CLOUD_HOST_MIN_MEMORY_GB, isOfferedCloudHostSize, CLOUD_LEAVE_OUT_MAX, CLOUD_PLACEMENT_LINE_CHARS, CLOUD_PLACEMENT_LINES_MAX, CLOUD_PLACEMENT_STEPS, fromConvexAgentType, isHttpOrigin, LOCAL_MIRROR_MODES, LOCAL_MIRROR_STATUSES, mirrorLaptops, parseOwnerRepo, type CloudHostAction, type CloudWorkspaceMode, type LocalMirrorMode, type MirrorResolve } from "@codecast/shared/contracts";
 import { resolveConversationRefRanked } from "./conversationSessionLookup";
 import { cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorFields } from "./lib/cloudHostValidators";
 import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
@@ -1042,7 +1042,7 @@ export async function performSetCloudAutoscale(ctx: any, userId: Id<"users">, ho
   if (!host?.is_remote) throw new Error("Not a cloud host of yours");
   if (!/linux/i.test(host.platform ?? "")) throw new Error("Autoscale adds Linux hosts; a Mac needs a dedicated host first");
   if (!(CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES as readonly number[]).includes(policy.max_extra)) throw new Error(`autoscale adds 1 to ${Math.max(...CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES)} hosts`);
-  if (!isCloudHostSize(policy.size)) throw new Error(`unknown host size ${policy.size}`);
+  if (!isOfferedCloudHostSize(policy.size)) throw new Error(`host size ${policy.size} is not offered: cloud hosts get at least ${CLOUD_HOST_MIN_MEMORY_GB} GB`);
   await ctx.db.patch(host._id, { cloud_autoscale: { enabled: policy.enabled, max_extra: policy.max_extra, size: policy.size, at: Date.now() } });
 }
 
@@ -1086,8 +1086,8 @@ export const autoscalePolicies = query({
 export async function performCloudHostAction(ctx: any, userId: Id<"users">, hostDeviceId: string, action: CloudHostAction, arg?: string) {
   if (!CLOUD_HOST_ACTIONS.includes(action)) throw new Error(`unknown action ${action}`);
   // The one argument an action takes: the image to delete, or the size of the
-  // new host a clone launches (CLOUD_HOST_SIZES, the sizes the app prices).
-  if (action === "clone" && !isCloudHostSize(arg)) throw new Error(`unknown host size ${arg}`);
+  // new host a clone launches (CLOUD_HOST_OFFERED_SIZES, at or above the memory floor).
+  if (action === "clone" && !isOfferedCloudHostSize(arg)) throw new Error(`host size ${arg} is not offered: cloud hosts get at least ${CLOUD_HOST_MIN_MEMORY_GB} GB`);
   const devices = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
   const host = devices.find((d: any) => d.device_id === hostDeviceId);
   if (!host?.is_remote) throw new Error("Not a cloud host of yours");

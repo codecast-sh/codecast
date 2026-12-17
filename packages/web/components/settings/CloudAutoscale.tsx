@@ -10,7 +10,7 @@
  */
 
 import { useState } from "react";
-import { CLOUD_AUTOSCALE_DEFAULT_SIZE, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_SIZES, type CloudHostSize } from "@codecast/shared/contracts";
+import { CLOUD_AUTOSCALE_DEFAULT_SIZE, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_SIZES, isOfferedCloudHostSize, type CloudHostSize } from "@codecast/shared/contracts";
 import { useInboxStore } from "../../store/inboxStore";
 import { ConsequentialSwitch, type SwitchLedger } from "../consequential/ConsequentialSwitch";
 import { deviceDisplayName, useDevices, type Device } from "../DeviceBadge";
@@ -52,7 +52,8 @@ export function CloudAutoscale({ d }: { d: Device }) {
   const [maxExtra, setMaxExtra] = useState(policy?.max_extra ?? 2);
   const report = d.cloud_host;
   if (!report || !/linux/i.test(d.platform)) return null;
-  const size = policy?.size ?? CLOUD_AUTOSCALE_DEFAULT_SIZE;
+  // A policy saved before the memory floor names a size no longer offered; turning it on again uses the default.
+  const size = isOfferedCloudHostSize(policy?.size) ? policy!.size : CLOUD_AUTOSCALE_DEFAULT_SIZE;
   const manager = byId.get(report.managed_by);
   const added = devices.filter((x) => x.cloud_host?.autoscaled && x.cloud_host.state !== "missing").length;
   const on = !!policy?.enabled;

@@ -39,11 +39,13 @@ range = 20
 [host]
 simulators = ["iOS"]
 # What a session here needs to typecheck, run the web dev server and drive a
-# browser beside a few agents. Measured on a laptop 2026-10-15: web tsc peaks
-# at 4.3 GB, cli tsc 1.8, the Vite dev server 1.2; plus a browser (~0.6), the
-# daemon (0.3), four agents (~1.2) and the OS (~0.5): about 10 GB. New hosts
-# are sized to it (a 16 GB t3.xlarge), and placements prefer hosts that have it.
-memory_gb = 12
+# browser beside a few agents. Typecheck peaks cast check recorded on a cloud
+# host 2026-12-16: cli 5.9 GB, web 3.4, convex 3.4; plus the Vite dev server
+# (1.2), a browser (~0.6), the daemon (0.3), four agents (~1.2) and the OS
+# (~0.5): about 17 GB. Placements prefer hosts that have it, and cast check
+# and cast dev note a laptop below it; every new cloud host gets at least
+# 32 GB anyway (CLOUD_HOST_MIN_MEMORY_GB).
+memory_gb = 17
 
 # The check the change flow's Check runs (line.toml's check is `cast ws check`,
 # which runs this in the change's worktree). scripts/flow-check.sh runs a bare

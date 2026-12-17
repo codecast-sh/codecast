@@ -43,7 +43,7 @@ import { ROOT_WORKSPACE_NAME, type AgentLoginsReport } from "../cloud/prepare.js
 import { DANGLING_SEED_REFS_SCRIPT } from "../cloud/transfer.js";
 import { FIND_CAST_SH } from "../cloud/ghWrapper.js";
 import { resolveCastInvocation } from "../castInvocation.js";
-import { CLOUD_AUTOSCALE_DEFAULT_SIZE, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_SIZES, cliErrorMessage, cloudSeedLabel } from "@codecast/shared/contracts";
+import { CLOUD_AUTOSCALE_DEFAULT_SIZE, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_OFFERED_SIZES, cliErrorMessage, isOfferedCloudHostSize, cloudSeedLabel } from "@codecast/shared/contracts";
 import { commandGroup } from "../commandGroupLookup.js";
 import { commandTree, unknownCommandNextStep } from "../commandSuggestion.js";
 import { registerHostKeepaliveCommand } from "../cloud/keepalive.js";
@@ -1723,7 +1723,7 @@ export function buildHostsCommand(parent: Command): Command {
     .command("autoscale [id] [state]")
     .description("Show or set a Linux host's autoscale: when no awake host has room, wake a sleeping one, then launch more like it")
     .option("--max <n>", `Hosts it may add (${CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES.join(", ")})`)
-    .option("--size <type>", `Instance type of added hosts (${CLOUD_HOST_SIZES.map((s) => s.type).join(", ")})`)
+    .option("--size <type>", `Instance type of added hosts (${CLOUD_HOST_OFFERED_SIZES.map((s) => s.type).join(", ")})`)
     .action(async (id: string | undefined, state: string | undefined, o: { max?: string; size?: string }) => {
       const h = pick(id, "no host registered");
       if (!h.deviceId) die(`${h.id} has no codecast device yet`, "`cast hosts provision` it first");
@@ -1740,7 +1740,7 @@ export function buildHostsCommand(parent: Command): Command {
       const policy = {
         enabled: state === "on",
         max_extra: o.max ? Number(o.max) : current?.max_extra ?? CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES[0],
-        size: o.size ?? current?.size ?? CLOUD_AUTOSCALE_DEFAULT_SIZE,
+        size: o.size ?? (isOfferedCloudHostSize(current?.size) ? current.size : CLOUD_AUTOSCALE_DEFAULT_SIZE),
       };
       try {
         await client.mutation(api.cloud.setCloudAutoscale, { api_token: token, host_device_id: h.deviceId, ...policy });
