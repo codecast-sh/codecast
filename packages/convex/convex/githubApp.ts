@@ -6,7 +6,7 @@ import { syncPRCommits } from "./githubWebhooks";
 import type { QueryCtx } from "./functions";
 import { internal } from "./_generated/api";
 import { Doc, Id } from "./_generated/dataModel";
-import { isTeamMember, resolveTeamForPath } from "./privacy";
+import { isTeamMember } from "./privacy";
 import { requireUser } from "./lib/auth";
 import { normalizeRepository, repositoryOwner } from "./lib/gitRefs";
 import {
@@ -19,7 +19,7 @@ import {
 } from "@codecast/shared/contracts";
 import { sha256Hex } from "./lib/hash";
 import { GITHUB_API_BASE, installationScopeKey } from "./lib/githubInstallCallback";
-import { activeTeamMembershipFor, requireTeamAdmin, requireTeamMembership, effectiveTeamForResource } from "./lib/access";
+import { requireTeamAdmin, requireTeamMembership } from "./lib/access";
 
 
 function base64UrlEncode(str: string): string {
@@ -653,97 +653,8 @@ export async function installationRoutingRepoTo(ctx: QueryCtx, repository: strin
   return null;
 }
 
-/**
- * The team an installation's activity routes to and serves.
- *
- * A TEAM installation routes to its team, read through the access layer so it
- * answers the same "which team owns this record" question as every other
- * resource. The row links no conversation, so the answer is always its
- * team_id; an undefined answer there would mean the access layer had started
- * narrowing a credential by conversation visibility, which reads to the
- * caller exactly like "nobody installed this app" — the owning team would
- * silently stop resolving its own installation. Say it.
- *
- * A PERSONAL installation is one person's credential, and a webhook carries
- * no "where" beyond the repository — so it routes to wherever its owner is
- * working right now: their active team, counted only with a live membership
- * (lib/access.activeTeamMembershipFor). PR rows, commits, PR triggers and
- * repository browsing in that team run through the owner's grant; switching
- * teams moves where NEW activity lands, and leaving the team ends it. An
- * owner in no team routes nowhere: the install still serves their own
- * imports and pushes, which name their workspace themselves.
- *
- * A PERSON'S repositories reach a team one at a time. A personal install, or a
- * team install on a GitHub user account, covers whatever that person keeps on
- * GitHub, side projects and private repositories included, so a repository
- * routes to the team only when its owner shares it there through the same
- * repository rule that shares their sessions (Settings › Sync). Without that
- * rule it routes nowhere: no rows, no browsing, no listing for teammates.
- */
-export async function routingTeamForInstallation(
-  ctx: { db: any },
-  installation: InstallationScope,
-  repository: string,
-): Promise<Id<"teams"> | undefined> {
-  const team = await installationScopeTeam(ctx, installation);
-  const owner = installationOwner(installation);
-  if (!team || !owner) return team;
-  return (await ownerSharesRepository(ctx, owner, repository, team)) ? team : undefined;
-}
-
-type InstallationScope = {
-  _id?: any;
-  installation_id: number;
-  team_id?: Id<"teams">;
-  scope_user_id?: Id<"users">;
-  account_type?: "User" | "Organization";
-  installed_by_user_id?: Id<"users">;
-  workspace?: string;
-};
-
-/**
- * The person whose repositories an installation covers, or undefined for an
- * organization's team install. GitHub lets only the account's owner install
- * the App on a user account, so its installer is that person.
- */
-export function installationOwner(installation: InstallationScope): Id<"users"> | undefined {
-  if (installation.scope_user_id) return installation.scope_user_id;
-  return installation.account_type === "User" ? installation.installed_by_user_id : undefined;
-}
-
-/** Does `ownerId`'s repository rule share `repository` with `teamId`? */
-async function ownerSharesRepository(
-  ctx: { db: any },
-  ownerId: Id<"users">,
-  repository: string,
-  teamId: Id<"teams">,
-): Promise<boolean> {
-  const mappings = await ctx.db
-    .query("directory_team_mappings")
-    .withIndex("by_user_id", (q: any) => q.eq("user_id", ownerId))
-    .collect();
-  const share = resolveTeamForPath(mappings, undefined, undefined, undefined, normalizeRepository(repository));
-  return !share.isPrivate && !!share.teamId && String(share.teamId) === String(teamId);
-}
-
-async function installationScopeTeam(
-  ctx: { db: any },
-  installation: InstallationScope,
-): Promise<Id<"teams"> | undefined> {
-  if (!installation.team_id) {
-    if (!installation.scope_user_id) return undefined;
-    return (await activeTeamMembershipFor(ctx as any, installation.scope_user_id))?.teamId;
-  }
-  const team = await effectiveTeamForResource(ctx as any, installation);
-  if (!team) {
-    throw new Error(
-      `GitHub installation ${installation.installation_id} (row ${installation._id}) resolved to no team. ` +
-        `A team installation must keep its team_id, so repair that row — and do not let a ` +
-        `credential lookup be narrowed by conversation visibility.`,
-    );
-  }
-  return team;
-}
+import { installationOwner, routingTeamForInstallation } from "./lib/repoTeam";
+export { installationOwner, routingTeamForInstallation };
 
 const installationTeam = routingTeamForInstallation;
 
