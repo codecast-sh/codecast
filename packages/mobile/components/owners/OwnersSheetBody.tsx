@@ -1,8 +1,9 @@
 // The owners sheet's body on the phone, under the session_owners model: the
 // web owners menu's model (web hooks/useOwnersMenu) drawn for touch. Owner
 // rows with ×, the search, suggested roles with a reason, the rest of the
-// roles, teammates, Everyone on the team, the staged changes as chips, Cancel and
-// Save. Save sends the whole change in the one store action
+// roles, teammates, Everyone on the team, the staged changes as chips, a
+// handoff note while it hands the session to someone, Cancel and Save. Save
+// sends the whole change, note included, in the one store action
 // (applySessionOwners), which paints it at once. A viewer who may not edit
 // reads the owners and may only add themselves.
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
@@ -39,8 +40,8 @@ export function OwnersSheetBody({ conversationId, view, onClose }: {
         (e) => showNotice(humanizeConvexError(e, 'Could not make it a team session')),
       );
     };
-    const sendPeople = (ids: string[]) => {
-      m.setOwners(ids).then(() => showNotice(words), (e) => showNotice(humanizeConvexError(e, 'Could not hand it over')));
+    const sendPeople = (ids: string[], note?: string) => {
+      m.setOwners(ids, note).then(() => showNotice(words), (e) => showNotice(humanizeConvexError(e, 'Could not hand it over')));
     };
     if (m.save((change, inverse) => apply(change, inverse, words), sendTeam, sendPeople)) onClose();
   };
@@ -181,6 +182,18 @@ export function OwnersSheetBody({ conversationId, view, onClose }: {
           {moreRoles}
           {m.candidates.length === 0 && !m.offerTeam && !m.teamStaged && <Text style={styles.empty}>{m.q ? `Nobody called “${m.query.trim()}”` : 'Nobody else to add'}</Text>}
           <View style={styles.divider} />
+          {m.offerNote ? (
+            <TextInput
+              value={m.note}
+              onChangeText={m.setNote}
+              placeholder="Handoff note: what they should know"
+              placeholderTextColor={Theme.textMuted0}
+              style={styles.noteInput}
+              multiline
+              accessibilityLabel="Handoff note"
+              testID="owners-note"
+            />
+          ) : null}
           <View style={styles.foot}>
             <View style={styles.chips}>
               {m.chips.length ? m.chips.map((c) => (
@@ -228,6 +241,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   divider: { height: StyleSheet.hairlineWidth, backgroundColor: Theme.border, marginVertical: 6 },
   search: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44, paddingHorizontal: 4 },
   searchInput: { flex: 1, fontSize: 16, color: Theme.text, paddingVertical: 8 },
+  noteInput: { fontSize: 16, color: Theme.text, minHeight: 60, maxHeight: 120, paddingHorizontal: 8, paddingVertical: 8, marginBottom: 6, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, borderColor: Theme.border, textAlignVertical: 'top' },
   empty: { fontSize: 13, color: Theme.textMuted, padding: 8 },
   foot: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 4 },
   chips: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 4, minWidth: 0 },

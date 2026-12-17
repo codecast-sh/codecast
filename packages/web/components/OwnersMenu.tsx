@@ -12,7 +12,9 @@
  * The menu stages every change (× on an owner, + on a candidate, Everyone on
  * the team) and applies nothing until Save, which sends the whole change in
  * one store action (applySessionOwners) with the change that puts it back, so
- * its toast offers Undo. Arrows walk the owners then the candidates, Enter
+ * its toast offers Undo. While it hands the session to someone, a note field
+ * takes what they should know, and Save sends it with the change, into their
+ * one assignment notification. Arrows walk the owners then the candidates, Enter
  * adds, ⌘↵ saves, Escape closes. A staged change survives a stray tap outside.
  * A viewer who may not edit reads the owners, and may only add themselves.
  */
@@ -201,8 +203,8 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
         (e) => toast.error(humanizeConvexError(e, "Could not make it a team session")),
       );
     };
-    const sendPeople = (ids: string[]) => {
-      m.setOwners(ids).then(
+    const sendPeople = (ids: string[], note?: string) => {
+      m.setOwners(ids, note).then(
         () => toast.success(label),
         (e) => toast.error(humanizeConvexError(e, "Could not hand it over")),
       );
@@ -347,6 +349,19 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
           {candidates.length === 0 && !m.offerTeam && !m.teamStaged && <div className="px-2 py-2 text-meta text-sol-text-dim">{q ? `Nobody called “${m.query.trim()}”` : "Nobody else to add"}</div>}
         </div>
         <div className={SEP} />
+        {m.offerNote && (
+          <textarea
+            value={m.note}
+            onChange={(e) => m.setNote(e.target.value)}
+            // Arrows and Enter write the note; only ⌘↵ goes on to Save.
+            onKeyDown={(e) => { if (e.key === "ArrowDown" || e.key === "ArrowUp" || (e.key === "Enter" && !e.metaKey && !e.ctrlKey)) e.stopPropagation(); }}
+            placeholder="Handoff note: what they should know"
+            aria-label="Handoff note"
+            rows={2}
+            data-owners-note
+            className="mx-1 mb-1 block w-[calc(100%-0.5rem)] resize-none rounded-control border border-sol-border bg-transparent px-2 py-1 text-ui text-sol-text placeholder:text-sol-text-dim outline-none focus:border-sol-cyan/60"
+          />
+        )}
         <div className="flex items-center gap-2 px-1 py-1" data-owners-foot>
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
             {m.chips.length ? m.chips.map((c) => (

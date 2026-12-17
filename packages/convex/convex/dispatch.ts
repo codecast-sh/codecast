@@ -683,10 +683,11 @@ export async function applyPatches(
 }
 
 /** The fields of one owners change as the web store dispatches it
- *  (store/sessionOwnersSlice), and of a restored owner row in it. Anything
+ *  (store/sessionOwnersSlice), the handoff note the owners menu sends with it
+ *  to the people it adds, and of a restored owner row in it. Anything
  *  else is refused, and every value is then checked by applyOwnersChange's own
  *  argument validator. */
-const OWNERS_CHANGE_KEYS = new Set(["add", "remove", "restore", "role", "release_parent", "restore_parent", "take_over", "adopt_parent", "detach_parent"]);
+const OWNERS_CHANGE_KEYS = new Set(["add", "remove", "restore", "role", "release_parent", "restore_parent", "take_over", "adopt_parent", "detach_parent", "note"]);
 const RESTORE_ROW_KEYS = ["user_id", "added_by", "added_at", "seen_at", "note"] as const;
 
 function ownersChangeArgs(conversationId: string, change: unknown): Record<string, unknown> {

@@ -90,6 +90,8 @@ export type SessionOwnersChange = {
   adopt_parent?: string;
   /** Out from under any parent, link and release gone (an adopt's undo). */
   detach_parent?: boolean;
+  /** The handoff note, for the people it adds: in their assignment notification. */
+  note?: string;
 };
 
 type OwnersState = {
