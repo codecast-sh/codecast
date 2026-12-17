@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { Command } from "commander";
 import { sessionIdFromEnv } from "./sessionIdentity.js";
-import { printSendResult, printSendStatus, registerSessionSendCommand } from "./sessionSendCommand.js";
+import { printSendResult, registerSessionSendCommand } from "./sessionSendCommand.js";
+import { printSendStatus } from "./sessionSendStatus.js";
 
 function command(env: NodeJS.ProcessEnv = {}, response: Record<string, unknown> = {}, failure?: Error) {
   const requests: Array<{ path: string; body: Record<string, unknown> }> = [];

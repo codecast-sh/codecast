@@ -21,7 +21,7 @@ import { formatFeedResults } from "./formatter.js";
 import type { PushedPoolRow } from "./workflow/flowPool.js";
 import { orgContextBlock, type OrgWhere } from "@codecast/shared/contracts/orgWhere";
 import { fitProjectContextBlock } from "@codecast/shared/contracts/projectContext";
-import { PRIORITIES_CONTEXT } from "@codecast/shared/contracts/priorities";
+import { PRIORITIES_CONTEXT } from "@codecast/shared/contracts/prioritiesContextText";
 import { restoresTaskContext } from "@codecast/shared/tasks/resumeSources";
 import { formatModGuide } from "./mods/guide.js";
 import { defaultConfigDir } from "./config/configDir.js";
@@ -475,7 +475,7 @@ export async function buildStableContext(
 
     return {
       text,
-      data: { mode: opts.mode, global: opts.global, injected_at: Date.now(), items },
+      data: { mode: opts.mode, global: opts.global, injected_at: Date.now(), items, org: text.includes("<org-context"), bytes: Buffer.byteLength(text) },
       ...(stale ? { stale: true } : {}),
     };
   } catch {
