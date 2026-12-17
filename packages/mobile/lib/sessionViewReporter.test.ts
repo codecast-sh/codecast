@@ -3,10 +3,14 @@ import { VIEW_HEARTBEAT_MS, createSessionViewReporter } from "./sessionViewRepor
 
 function harness() {
   const sent: Array<string | null> = [];
+  const hiddenFlags: boolean[] = [];
   const intervals = new Map<number, () => void>();
   let next = 1;
   const reporter = createSessionViewReporter({
-    send: (v) => sent.push(v),
+    send: (v, hidden) => {
+      sent.push(v);
+      hiddenFlags.push(hidden);
+    },
     setInterval: (fn, ms) => {
       expect(ms).toBe(VIEW_HEARTBEAT_MS);
       intervals.set(next, fn);
@@ -15,7 +19,7 @@ function harness() {
     clearInterval: (h) => intervals.delete(h as number),
   });
   const beat = () => [...intervals.values()].forEach((fn) => fn());
-  return { reporter, sent, beat, intervals };
+  return { reporter, sent, hiddenFlags, beat, intervals };
 }
 
 const screenA = {};
@@ -57,4 +61,14 @@ test("a screen that never showed a session sends nothing", () => {
   const h = harness();
   h.reporter.hide(screenA);
   expect(h.sent).toEqual([]);
+});
+
+test("a hide says whether the app went to the background", () => {
+  const h = harness();
+  h.reporter.show(screenA, "a");
+  h.reporter.hide(screenA, true);
+  h.reporter.show(screenA, "a");
+  h.reporter.hide(screenA);
+  expect(h.sent).toEqual(["a", null, "a", null]);
+  expect(h.hiddenFlags).toEqual([false, true, false, false]);
 });

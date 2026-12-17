@@ -12,20 +12,26 @@ import { internalMutation, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
-import { VIEW_RETENTION_MS, VIEW_STALE_MS, recordView, viewUntil } from "./lib/sessionViews";
+import { VIEW_RETENTION_MS, VIEW_STALE_MS, recordView, viewEnd, type ViewCloseReason } from "./lib/sessionViews";
 
 /** The phone app's report: the session its foregrounded session screen shows,
- *  or none once it leaves that screen or the app goes to the background. */
+ *  or none once it leaves that screen (`hidden` when the app went to the
+ *  background). The phone tracks no input, so its rows never close as idle. */
 export const reportView = mutation({
   args: {
     client_id: v.string(),
     surface: v.string(),
     viewing_conversation_id: v.optional(v.id("conversations")),
+    hidden: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return;
-    await recordView(ctx, userId, { surface: args.surface, clientId: args.client_id, viewing: args.viewing_conversation_id ?? null }, Date.now());
+    await recordView(ctx, userId, { surface: args.surface, clientId: args.client_id }, {
+      viewing: args.viewing_conversation_id ?? null,
+      focused: true,
+      hidden: args.hidden === true,
+    }, Date.now());
   },
 });
 
@@ -34,6 +40,7 @@ const VIEWED_PAGE_MAX = 1000;
 export type ViewedRow = {
   at: number;
   until: number | null;
+  closed_by: ViewCloseReason | null;
   session: string;
   conversation_id: string;
   surface: string;
@@ -61,7 +68,7 @@ export const viewedSince = query({
         const c = await ctx.db.get(row.conversation_id);
         shortIds.set(id, c?.short_id ?? id.slice(0, 7));
       }
-      views.push({ at: row.since, until: viewUntil(row, now), session: shortIds.get(id)!, conversation_id: id, surface: row.surface });
+      views.push({ at: row.since, ...viewEnd(row, now), session: shortIds.get(id)!, conversation_id: id, surface: row.surface });
     }
     return { views, next: page.isDone ? null : page.continueCursor };
   },
@@ -78,7 +85,7 @@ export const closeStale = internalMutation({
       .query("session_views")
       .withIndex("by_until_seen", (q) => q.eq("until", undefined).lte("seen_at", Date.now() - VIEW_STALE_MS))
       .take(SWEEP_BATCH);
-    for (const row of rows) await ctx.db.patch(row._id, { until: row.seen_at });
+    for (const row of rows) await ctx.db.patch(row._id, { until: row.seen_at, closed_by: "stale" });
     if (rows.length === SWEEP_BATCH) await ctx.scheduler.runAfter(1000, (internal as any).sessionViews.closeStale, {});
     return rows.length;
   },

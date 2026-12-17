@@ -4,50 +4,77 @@
 // sessionViews.reportView (the phone app) share it without an import cycle.
 //
 // A client is one window or one app process (`client_id`), and holds at most
-// one open row. Each report names what the client shows right now, or nothing;
-// a client counts as viewing only while its window is focused and visible, so
-// a caller passes null for a blurred or hidden one. A row closes (`until`) when
-// the view changes, when a report names nothing, or when the client stopped
-// reporting for VIEW_STALE_MS: then it closes at the last report that
-// confirmed it (`seen_at`), by the next report from the client or by the
-// sweep, whichever comes first.
+// one open row. Each report says what the client shows and whether it is
+// focused, hidden and how long since its last input. A client counts as
+// viewing only while focused, visible and not idle. A row closes, and says
+// why (`closed_by`), first match wins:
+//   stale   the client stopped reporting for VIEW_STALE_MS; ends at the last
+//           report that confirmed it (`seen_at`), closed by the client's next
+//           report or by the sweep, whichever comes first
+//   idle    no input for VIEW_IDLE_MS; ends at the last input. Input after
+//           that opens a new row, for the same session or another
+//   hidden  the tab, window or app went out of sight
+//   blur    the window lost focus
+//   change  the client shows another session, or none
 import type { Doc, Id } from "../_generated/dataModel";
+import { PRESENCE_IDLE_MAX_MS } from "../presenceState";
 import { canAccessConversation } from "./access";
 
 // Two missed presence heartbeats (30s each) and a throttled background tab's
 // slack, the same tolerance as the presence row (PRESENCE_FRESH_MS).
 export const VIEW_STALE_MS = 150_000;
+// The walked-away threshold presence already uses.
+export const VIEW_IDLE_MS = PRESENCE_IDLE_MAX_MS;
 // seen_at moves at most this often: every desktop heartbeat (30s) moves it, so
 // a row closed for staleness ends within a beat of the real end.
 export const VIEW_SEEN_REFRESH_MS = 25_000;
 // How long the log keeps a row.
 export const VIEW_RETENTION_MS = 120 * 24 * 60 * 60 * 1000;
 
+export const VIEW_CLOSE_REASONS = ["change", "blur", "hidden", "stale", "idle"] as const;
+export type ViewCloseReason = (typeof VIEW_CLOSE_REASONS)[number];
+
 export type ViewRow = Pick<Doc<"session_views">, "conversation_id" | "since" | "seen_at" | "until">;
 
-export type ViewStep =
-  | { kind: "none" }
-  | { kind: "refresh" }
-  | { kind: "close"; until: number }
-  | { kind: "switch"; until?: number; open: Id<"conversations"> };
+export type ViewReport = {
+  /** The session on screen, or null. */
+  viewing: Id<"conversations"> | null;
+  focused: boolean;
+  hidden: boolean;
+  /** The last input on the client; absent when it does not track input (the phone). */
+  lastInputAt?: number;
+};
 
-/** What one report does to the client's open row. `viewing` is what the client
- *  shows while focused and visible, or null. */
-export function viewStep(open: ViewRow | null, viewing: Id<"conversations"> | null, now: number): ViewStep {
-  const stale = open !== null && now - open.seen_at >= VIEW_STALE_MS;
-  if (open && !stale && viewing === open.conversation_id) {
-    return now - open.seen_at >= VIEW_SEEN_REFRESH_MS ? { kind: "refresh" } : { kind: "none" };
+export type ViewStep = {
+  close?: { until: number; by: ViewCloseReason };
+  refresh?: true;
+  open?: Id<"conversations">;
+};
+
+/** What one report does to the client's open row. */
+export function viewStep(open: ViewRow | null, report: ViewReport, now: number): ViewStep {
+  const idle = report.lastInputAt !== undefined && now - report.lastInputAt >= VIEW_IDLE_MS;
+  const showing = report.focused && !report.hidden && !idle ? report.viewing : null;
+  if (open && now - open.seen_at >= VIEW_STALE_MS) {
+    return { close: { until: open.seen_at, by: "stale" }, ...(showing ? { open: showing } : {}) };
   }
-  const until = open ? (stale ? open.seen_at : now) : undefined;
-  if (viewing) return { kind: "switch", ...(until !== undefined ? { until } : {}), open: viewing };
-  return until !== undefined ? { kind: "close", until } : { kind: "none" };
+  if (open && showing === open.conversation_id) {
+    return now - open.seen_at >= VIEW_SEEN_REFRESH_MS ? { refresh: true } : {};
+  }
+  const step: ViewStep = showing ? { open: showing } : {};
+  if (!open) return step;
+  const close: ViewStep["close"] = idle
+    ? { until: Math.max(open.since, report.lastInputAt!), by: "idle" }
+    : { until: now, by: report.hidden ? "hidden" : !report.focused ? "blur" : "change" };
+  return { close, ...step };
 }
 
-/** The row's end as a reader should see it: its stored `until`, else the last
- *  confirmation once the client went quiet, else null (still open). */
-export function viewUntil(row: ViewRow, now: number): number | null {
-  if (row.until !== undefined) return row.until;
-  return now - row.seen_at >= VIEW_STALE_MS ? row.seen_at : null;
+/** The row's end and its reason as a reader should see them: the stored
+ *  ones, else the last confirmation once the client went quiet, else null
+ *  (still open). */
+export function viewEnd(row: ViewRow & { closed_by?: ViewCloseReason }, now: number): { until: number | null; closed_by: ViewCloseReason | null } {
+  if (row.until !== undefined) return { until: row.until, closed_by: row.closed_by ?? null };
+  return now - row.seen_at >= VIEW_STALE_MS ? { until: row.seen_at, closed_by: "stale" } : { until: null, closed_by: null };
 }
 
 /** Apply one report from a client to the log. A conversation the person cannot
@@ -55,30 +82,27 @@ export function viewUntil(row: ViewRow, now: number): number | null {
 export async function recordView(
   ctx: { db: any },
   userId: Id<"users">,
-  report: { surface: string; clientId: string; viewing: Id<"conversations"> | null },
+  client: { surface: string; clientId: string },
+  report: ViewReport,
   now: number,
 ): Promise<void> {
   const open: Doc<"session_views"> | null = await ctx.db
     .query("session_views")
-    .withIndex("by_user_client_open", (q: any) => q.eq("user_id", userId).eq("client_id", report.clientId).eq("until", undefined))
+    .withIndex("by_user_client_open", (q: any) => q.eq("user_id", userId).eq("client_id", client.clientId).eq("until", undefined))
     .first();
   let viewing = report.viewing;
   if (viewing && viewing !== open?.conversation_id) {
     const conversation = await ctx.db.get(viewing);
     if (!conversation || !(await canAccessConversation(ctx as any, userId, conversation))) viewing = null;
   }
-  const step = viewStep(open, viewing, now);
-  if (step.kind === "none") return;
-  if (step.kind === "refresh") {
-    await ctx.db.patch(open!._id, { seen_at: now });
-    return;
-  }
-  if (step.until !== undefined) await ctx.db.patch(open!._id, { until: step.until });
-  if (step.kind === "switch") {
+  const step = viewStep(open, { ...report, viewing }, now);
+  if (step.refresh) await ctx.db.patch(open!._id, { seen_at: now });
+  if (step.close) await ctx.db.patch(open!._id, { until: step.close.until, closed_by: step.close.by });
+  if (step.open) {
     await ctx.db.insert("session_views", {
       user_id: userId,
-      surface: report.surface,
-      client_id: report.clientId,
+      surface: client.surface,
+      client_id: client.clientId,
       conversation_id: step.open,
       since: now,
       seen_at: now,

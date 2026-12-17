@@ -12,11 +12,12 @@
 //
 // A change goes out at once; while a session stays on screen the report is
 // repeated every VIEW_HEARTBEAT_MS, so the server keeps the row open (it
-// closes a row whose client went quiet for 150s).
+// closes a row whose client went quiet for 150s). A hide says whether the app
+// went to the background (`hidden`) or the screen left the session (change).
 export const VIEW_HEARTBEAT_MS = 30_000;
 
 export type SessionViewReporterDeps = {
-  send: (viewing: string | null) => void;
+  send: (viewing: string | null, hidden: boolean) => void;
   setInterval: (fn: () => void, ms: number) => unknown;
   clearInterval: (handle: unknown) => void;
 };
@@ -25,13 +26,13 @@ export function createSessionViewReporter(deps: SessionViewReporterDeps) {
   let current: string | null = null;
   let holder: object | null = null;
   let beat: unknown = null;
-  const report = (viewing: string | null) => {
+  const report = (viewing: string | null, hidden = false) => {
     if (viewing === current) return;
     current = viewing;
     if (beat !== null) deps.clearInterval(beat);
     beat = null;
-    deps.send(viewing);
-    if (viewing) beat = deps.setInterval(() => deps.send(viewing), VIEW_HEARTBEAT_MS);
+    deps.send(viewing, hidden);
+    if (viewing) beat = deps.setInterval(() => deps.send(viewing, false), VIEW_HEARTBEAT_MS);
   };
   return {
     /** `screen` shows `session` now. */
@@ -39,11 +40,12 @@ export function createSessionViewReporter(deps: SessionViewReporterDeps) {
       holder = screen;
       report(session);
     },
-    /** `screen` no longer shows a session (blurred, backgrounded, closed). */
-    hide(screen: object) {
+    /** `screen` no longer shows a session: the app went to the background
+     *  (`hidden`), or the screen was left or closed. */
+    hide(screen: object, hidden = false) {
       if (holder !== screen) return;
       holder = null;
-      report(null);
+      report(null, hidden);
     },
   };
 }
