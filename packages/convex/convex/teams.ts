@@ -608,6 +608,7 @@ export const getTeamMembers = query({
           // Who decides for which areas (decisionAreas.ts): whether they take decisions, and the projects they cover.
           takes_decisions: m.takes_decisions !== false,
           focus_project_ids: m.focus_project_ids ?? [],
+          working_days: m.working_days,
           daemon_last_seen: user.daemon_last_seen,
           github_username: user.github_username,
           github_avatar_url: user.github_avatar_url,

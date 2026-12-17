@@ -10,7 +10,6 @@
 // row shape. The words for a wake stay with each surface (web
 // components/inbox/dormantWake.ts dormantWakeLabel).
 import { DORMANT_CLAIM_TTL_MS } from "./agentStatus";
-import { rowHeartbeatAliveAt } from "./inboxProjection";
 import { rowParkedWakeLive } from "./inboxPlacement";
 import { threadStateHeadline, threadStateRows } from "./threadState";
 
@@ -35,13 +34,8 @@ export type DormantWake<T extends DormantTriggerRow = DormantTriggerRow> =
   | { kind: "trigger"; row: T; others: number }
   /** The row says a trigger is armed, but the roster has not loaded it. */
   | { kind: "trigger_unloaded" }
-  /** The server sees a live run this session started (parked_wake_kind "run"),
-   *  and its machine's daemon reports. */
+  /** The server sees a live run this session started (parked_wake_kind "run"). */
   | { kind: "run" }
-  /** A run it started while its session's daemon is not reporting (the
-   *  heartbeat lapsed; a hibernated session's daemon still reports): only that
-   *  daemon resumes the run, so the classifier no longer counts it. */
-  | { kind: "run_unreported" }
   /** An open task on the held task's blocked_by (parked_wake_kind "blocker"). */
   | { kind: "blocker" }
   /** A `cast spawn --subagent` worker it launched has not ended: queued for a
@@ -76,7 +70,7 @@ export interface DormantWakeSession {
   producing_until?: number | null;
   armed_trigger_kind?: string | null;
   parked_wake_kind?: string | null;
-  /** The daemon's heartbeat, which a run stamp needs (rowParkedWakeLive). */
+  /** The pane's heartbeat, which vouches for the daemon's open-task report (sessionActivity). */
   last_heartbeat?: number | null;
   workflow_run_id?: string | null;
   workflow_run_status?: string | null;
@@ -150,7 +144,7 @@ export function dormantWakeOf<T extends DormantTriggerRow>(
   return sleepingWakeOf(session, triggers, now, queuePlace);
 }
 
-type ParkWake = Extract<DormantWake<never>, { kind: "run" | "run_unreported" | "blocker" | "worker" | "priority" | "wait" | "unconfirmed" }>;
+type ParkWake = Extract<DormantWake<never>, { kind: "run" | "blocker" | "worker" | "priority" | "wait" | "unconfirmed" }>;
 export type SleepingWake<T extends DormantTriggerRow> = Extract<DormantWake<T>, { kind: "trigger" | "trigger_unloaded" | "claim" | "queued" }> | ParkWake;
 
 /** The wake of a row with no work of its own running: its start in the work
@@ -167,14 +161,12 @@ export function sleepingWakeOf<T extends DormantTriggerRow>(session: DormantWake
 
 /** The server-seen park on the row (parked_wake_kind), judged by the
  *  classifier's own rule (rowParkedWakeLive): a live one is named as a wake,
- *  one it dropped is named with why (quiet past its trust, or a run while this
- *  session's daemon is not running) rather than hidden. */
-export function serverParkOf(session: Pick<DormantWakeSession, "parked_wake_kind" | "updated_at" | "last_heartbeat">, now: number): ParkWake | null {
+ *  one it dropped (quiet past its trust) is named unconfirmed rather than hidden. */
+export function serverParkOf(session: Pick<DormantWakeSession, "parked_wake_kind" | "updated_at">, now: number): ParkWake | null {
   const kind = session.parked_wake_kind;
   if (kind !== "run" && kind !== "blocker" && kind !== "worker" && kind !== "priority" && kind !== "wait") return null;
-  const row = { parked_wake_kind: kind, updated_at: session.updated_at ?? now, last_heartbeat: session.last_heartbeat ?? null };
+  const row = { parked_wake_kind: kind, updated_at: session.updated_at ?? now };
   if (rowParkedWakeLive(row, now)) return { kind };
-  if (kind === "run" && !rowHeartbeatAliveAt(row, now)) return { kind: "run_unreported" };
   return { kind: "unconfirmed", wake: kind === "run" ? "run" : "wait", since: row.updated_at };
 }
 

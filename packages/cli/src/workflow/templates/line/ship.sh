@@ -6,6 +6,9 @@
 # the profile sets [line.merge] auto or the line's role holds a merge grant.
 # A ship command exits 3 when the default branch moved past the branch since
 # the rebase station put it there: the graph sends the run back to rebase.
+# It exits 4 when it waited its turn in line for the repository's lease and
+# kept its place: the graph runs Land again at once, so it asks with that place
+# before the server lets it go.
 # It exits 7 when CI went red on the landing, with its brief already on the
 # task as a blocker and printed on stdout: the graph sends the run back to the
 # builder with that brief.
@@ -113,6 +116,9 @@ if [ "$code" -eq 0 ]; then
 elif [ "$code" -eq 3 ]; then
   # Exit 3: the default branch moved since the rebase. The run rebases again.
   cast task comment $task_id "Rebasing again: $said" -t progress > /dev/null
+elif [ "$code" -eq 4 ]; then
+  # Exit 4: still in line for the lease. Land asks again at once, in the place it kept.
+  cast task comment $task_id "Still in line to land: $said" -t progress > /dev/null
 else
   cast task comment $task_id "Not merged: $said" -t "$kind" > /dev/null
 fi

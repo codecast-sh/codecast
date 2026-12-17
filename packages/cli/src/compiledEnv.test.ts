@@ -40,7 +40,7 @@ function compileCommands(text: string): string[] {
 
 test("every compile of the CLI loads no .env: through the build wrapper, or naming the flags itself", () => {
   const wrapper = fs.readFileSync(path.join(import.meta.dir, "../scripts/build-with-native.ts"), "utf8");
-  expect(wrapper).toContain('...(args.includes("--compile") ? COMPILED_ENV_ARGS : [])');
+  expect(wrapper).toContain("...compileIsolationArgs(args)");
   const files = [
     ...fs.readdirSync(path.join(REPO, ".github/workflows")).filter((f) => /\.ya?ml$/.test(f)).map((f) => `.github/workflows/${f}`),
     ...fs.readdirSync(path.join(REPO, "packages/cli/scripts")).filter((f) => f.endsWith(".sh")).map((f) => `packages/cli/scripts/${f}`),

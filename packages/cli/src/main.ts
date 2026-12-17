@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import "./bunIsolation.js";
 // Process entry for `cast` / `codecast`: the compiled binary, dist, and
 // from-source wrapper scripts all start here. Hot-path verbs run from
 // fastPath.ts's small graph; everything else loads the full CLI. The dynamic
@@ -45,7 +46,7 @@ if (dryRunGuard && process.env.CODECAST_DIR && process.env.CODECAST_DIR === proc
 async function runInteractiveIfClamped(): Promise<boolean> {
   const { priorityClamped, runAsInteractiveJob, wantsInteractivePriority } = await import("./interactiveJob.js");
   if (!wantsInteractivePriority(workerArgs) || !priorityClamped()) return false;
-  const { selfExecInfo } = await import("./selfExec.js");
+  const { selfExecArgv } = await import("./selfExec.js");
   const fs = await import("node:fs");
   const os = await import("node:os");
   const path = await import("node:path");
@@ -54,8 +55,7 @@ async function runInteractiveIfClamped(): Promise<boolean> {
     stdin = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cast-stdin-")), "in");
     fs.writeFileSync(stdin, fs.readFileSync(0));
   }
-  const self = selfExecInfo(...workerArgs);
-  const code = await runAsInteractiveJob([self.executablePath, ...self.args], { stdin });
+  const code = await runAsInteractiveJob(selfExecArgv(...workerArgs), { stdin });
   if (stdin) fs.rmSync(path.dirname(stdin), { recursive: true, force: true });
   process.exit(code);
 }

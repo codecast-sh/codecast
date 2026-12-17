@@ -37,12 +37,12 @@ afterEach(() => {
   else process.env.CODECAST_DIR = savedDir;
 });
 
-/** `cast ws destroy <name>` as a person runs it, in the checkout. */
-async function destroy(name: string) {
+/** `cast ws destroy <name>` as a person runs it, in the checkout (or in another worktree of it). */
+async function destroy(name: string, cwd = repoRoot) {
   const child = Bun.spawn([process.execPath, "-e", `
     import { Command } from "commander";
     import { registerWorkspaceCommand } from ${JSON.stringify(path.join(import.meta.dir, "cli.ts"))};
-    process.chdir(${JSON.stringify(repoRoot)});
+    process.chdir(${JSON.stringify(cwd)});
     const program = new Command();
     registerWorkspaceCommand(program);
     await program.parseAsync(["bun", "cast", "workspace", "destroy", ${JSON.stringify(name)}]);
@@ -86,6 +86,18 @@ describe("cast ws destroy on a name with no workspace record", () => {
     expect(fs.existsSync(workspace.path)).toBe(false);
     expect(readState(repoRoot, "recorded")).toBeNull();
   });
+
+  // jx7a59b2 on Dec 17 ran it from a change flow's worktree and was told "no workspace record for 'top-sourcing-proof',
+  // and no folder at <that worktree>/.codecast/worktrees/top-sourcing-proof"; from the main checkout it worked.
+  test("run from another worktree of the repository, destroys the one under the main checkout", async () => {
+    const proof = path.join(worktrees(), "proof");
+    git("worktree", "add", "-q", "-b", "codecast/proof", proof);
+    const other = path.join(worktrees(), "change-ct-1");
+    git("worktree", "add", "-q", "-b", "codecast/change-ct-1", other);
+    expect(await destroy("proof", other)).toEqual({ stdout: "destroyed: proof (no workspace record; its folder went to the trash)", stderr: "", code: 0 });
+    expect(fs.existsSync(proof)).toBe(false);
+    expect(fs.existsSync(other)).toBe(true);
+  }, 60_000);
 
   test("refuses a name outside the worktrees root, or one of the root's own, and moves nothing", async () => {
     fs.mkdirSync(path.join(repoRoot, ".codecast", "elsewhere"), { recursive: true });

@@ -2516,8 +2516,7 @@ export const update = mutation({
     return {
       success: true,
       plan_id: planShortId,
-      // Set when this start handed the task to the caller's role, so the CLI
-      // can say so.
+      // Set when this start handed the task to the caller's role, for the CLI to say.
       assigned_role: startedForRole && updates.assignee !== task.assignee ? { handle: startedForRole.handle, name: startedForRole.name } : undefined,
       // Sessions this start released as the task's owner, so the CLI can say
       // which one lost the binding and whether it was still working.
@@ -2527,6 +2526,7 @@ export const update = mutation({
       open_blockers: nextStatus === "in_progress" ? await openBlockersOf(ctx, task) : undefined,
       // A handoff recorded on a held task, which stayed at its station (L5).
       held: heldHandoff ? { decision: heldHandoff.short_id ?? String(heldHandoff._id), station: heldHandoff.station } : undefined,
+      unbound: conv && !linkedConvId && nextStatus === "in_progress" && !args.review_verdict ? "workspace" as const : undefined,
     };
   },
 });

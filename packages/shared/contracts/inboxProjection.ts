@@ -138,7 +138,7 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // v28: the first row past the fold's gap folds with everything older. It used
 // to stay shown, so filing the oldest shown row surfaced the next older one.
 // v29: a server-seen wake (parked_wake_kind: a task blocker, exact; a wait,
-// for PARKED_WAKE_TTL_MS of quiet; a run, while its daemon's heartbeat lives)
+// for PARKED_WAKE_TTL_MS of quiet; a run, likewise since v41)
 // is a verified wake, and a pinned dormant with no daemon status parks while
 // one stands, unless a turn opened after the pin; a fresh pin speaks over a
 // settled idle.
@@ -153,7 +153,7 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // v32: a classifier machine_wait files dormant behind a verified wake, else needs_input.
 // v33: a refuted done claim needs input (doneClaimRefuted); an agent-held wait files dormant, a handed one done.
 // v34: a pinned block holds over the daemon's waiting (open background work), as over every structural park.
-export const INBOX_PROJECTION_VERSION = 40 as const; // v36: a pinned standing session files under pinned (ct-111003). v37: a fleet worker holding its slot is a wake ("worker"). v38: a machine-opened turn keeps the dormant or done pin before it unless its settle verdict asks (rowPinCarried, ct-112385). v39: the carry no longer compares the pin's server time with the machine-opened turn's machine time (ct-112915). v40: a priority's own session its priority holds asleep is a wake ("priority", exact; ct-112911).
+export const INBOX_PROJECTION_VERSION = 41 as const; // v36: a pinned standing session files under pinned (ct-111003). v37: a fleet worker holding its slot is a wake ("worker"). v38: a machine-opened turn keeps the dormant or done pin before it unless its settle verdict asks (rowPinCarried, ct-112385). v39: the carry no longer compares the pin's server time with the machine-opened turn's machine time (ct-112915). v40: a priority's own session its priority holds asleep is a wake ("priority", exact; ct-112911). v41: a run stamp counts for PARKED_WAKE_TTL_MS of quiet whether or not its session's pane still beats (ct-112910).
 
 export type InboxProjection = {
   v: typeof INBOX_PROJECTION_VERSION;
@@ -211,7 +211,7 @@ export interface WorkStateInput {
   settleVerdict?: string | null;
   /** conversations.thread_state_status — the agent's declaration ON THE ROW, for rows with no daemon status at all (see the fallback in classifyWorkState). */
   declaredStatus?: string | null;
-  /** A wake the system can stand behind will reach the session: an armed trigger into it (any kind, whoever spoke last; not a hosted conversation's routine), a fresh /loop wakeup, a child still producing, daemon-checked open work, or a server-seen park (rowParkedWakeLive: a blocker task, a wait within PARKED_WAKE_TTL_MS, a run within it while its session's daemon reports). It keeps a live daemon's declared `dormant` from expiring, and parks a pinned `dormant` with no daemon status or a dead process. Computed by rowWakeInputs. */
+  /** A wake the system can stand behind will reach the session: an armed trigger into it (any kind, whoever spoke last; not a hosted conversation's routine), a fresh /loop wakeup, a child still producing, daemon-checked open work, or a server-seen park (rowParkedWakeLive: a blocker task, a wait or a run within PARKED_WAKE_TTL_MS of quiet). It keeps a live daemon's declared `dormant` from expiring, and parks a pinned `dormant` with no daemon status or a dead process. Computed by rowWakeInputs. */
   verifiedWake?: boolean;
   /** A turn opened after the row's pin was written and the pin did not carry over it (rowPinStale): the pin is not the agent's word on that turn, so it carries no verdict. A machine-opened turn that ended with no new pin carries a dormant or done pin unless its settle verdict is needs_input (rowPinCarried). */
   pinPredatesTurn?: boolean;
@@ -314,8 +314,7 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // thread_state_status is the best remaining evidence. A `done` there was
   // the agent's last word and nothing can have moved since without a daemon.
   // A pinned `dormant` parks only while a verified wake stands (a trigger, a
-  // loop, a blocker or wait; a run only while its session's daemon reports,
-  // since only that daemon resumes its runner); a bare one
+  // loop, a blocker, or a wait or run within PARKED_WAKE_TTL_MS); a bare one
   // has no one to deliver its wake, so it stays needs_input (a human must
   // look). The wake counts raw, not through the last-turn park rule: a
   // person's last turn is one the agent answered by pinning dormant. A pin

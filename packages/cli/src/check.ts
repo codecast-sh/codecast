@@ -38,6 +38,7 @@
  * by the path of its directory or tsconfig.
  */
 
+import { entryArgv } from "./bunIsolation.js";
 import { codecastPath } from "./codecastDir.js";
 import { CHECK_CONFIG_REL_PATH } from "./checkConfigPath.js";
 import * as fs from "node:fs";
@@ -55,7 +56,6 @@ import { repoOf, startWhenSlotFrees, withRoomNow } from "./checkCapacity.js";
 import { missingRoots, filesNotAsChecked, treeTypeScript, unlistedChanges } from "./checkFreshness.js";
 export * from "./checkCapacity.js";
 import { readCheckConfig, type CheckProject } from "./checkConfig.js";
-import { noEnvFileArgs } from "./castInvocation.js";
 
 export * from "./checkConfig.js";
 export { readBuildInfo, filesNotAsChecked, unlistedChanges, missingRoots } from "./checkFreshness.js";
@@ -718,15 +718,15 @@ export function startCheckProcess(root: string, { name, tsconfig }: CheckProject
   fs.mkdirSync(dir, { recursive: true });
   const base = path.basename(process.execPath).toLowerCase();
   const viaRuntime = base.includes("bun") || base.includes("node");
-  const args = [...(viaRuntime ? [...noEnvFileArgs(), process.argv[1]] : []), "check-watch", root, name, tsconfig, ...extra];
+  const [command, ...args] = [...(viaRuntime ? entryArgv(process.execPath, process.argv[1]!) : [process.execPath]), "check-watch", root, name, tsconfig, ...extra];
   const label = watcherLabel(dir);
   // A cap the asker raised in NODE_OPTIONS reaches the watcher under launchd only by this name.
   const asked = heapCapMb(process.env.NODE_OPTIONS);
   if (asked && asked > TSC_HEAP_MB) process.env[CHECK_HEAP_ENV] = String(asked);
-  if (startLaunchdJob({ label, argv: [process.execPath, ...args], plistPath: path.join(dir, "watcher.plist"), logPath: logPath(dir) })) return;
+  if (startLaunchdJob({ label, argv: [command!, ...args], plistPath: path.join(dir, "watcher.plist"), logPath: logPath(dir) })) return;
   const log = fs.openSync(logPath(dir), "a");
   try {
-    const child = spawn(process.execPath, args, { detached: true, stdio: ["ignore", log, log] });
+    const child = spawn(command!, args, { detached: true, stdio: ["ignore", log, log] });
     child.unref();
   } finally {
     fs.closeSync(log);

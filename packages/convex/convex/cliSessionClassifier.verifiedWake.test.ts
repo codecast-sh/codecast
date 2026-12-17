@@ -51,8 +51,9 @@ describe("cast sessions and the inbox agree on a verified wake", () => {
     ["a task blocker quiet 4 days", { armed_trigger_kind: "none", parked_wake_kind: "blocker", updated_at: NOW - 96 * HOUR }, "dormant"],
     ["held by a wait", { armed_trigger_kind: "none", parked_wake_kind: "wait" }, "dormant"],
     ["a wait past its 72h", { armed_trigger_kind: "none", parked_wake_kind: "wait", updated_at: NOW - 73 * HOUR }, "needs_input"],
-    // A run needs its spawner's machine; with no daemon nothing delivers its wake.
-    ["held only by a run, with no daemon", { armed_trigger_kind: "none", parked_wake_kind: "run" }, "needs_input"],
+    // A run's end resumes its spawner though its pane is gone (ct-112910).
+    ["held only by a run, with no daemon", { armed_trigger_kind: "none", parked_wake_kind: "run" }, "dormant"],
+    ["a run past its 72h", { armed_trigger_kind: "none", parked_wake_kind: "run", updated_at: NOW - 73 * HOUR }, "needs_input"],
     ["a blocked pin", { thread_state_status: "blocked" }, "needs_input"],
     // A turn opened after the pin (a session message): the pin is not its answer.
     ["a pin older than the latest turn", { thread_state_at: NOW - 6 * HOUR, last_turn_at: NOW - 5 * HOUR }, "needs_input"],

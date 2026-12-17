@@ -120,7 +120,7 @@ export async function passCore(ctx: Ctx, userId: Id<"users">, decisionId: string
     if (String(target._id) !== String(userId) && !(teamId && (await isTeamMember(ctx, target._id, teamId)))) {
       return { error: `${target.name ?? "They"} is not on this decision's team` };
     }
-    await ctx.db.patch(row._id, { passed_to, escalated: undefined, holder: { kind: "user", id: to.id }, holder_key: `user:${to.id}`, asked_user_ids: [target._id], updated_at: now });
+    await ctx.db.patch(row._id, { passed_to, escalated: undefined, covering_for: undefined, holder: { kind: "user", id: to.id }, holder_key: `user:${to.id}`, asked_user_ids: [target._id], updated_at: now });
     await syncDecisionInbox(ctx, row._id, [target._id], now, true, { announce: false });
     await noticeHandoff(ctx, row, "decision_passed", userId, [target._id], note);
     await recordHandoffEntry(ctx, row, { event: "passed", by: userId, to: { kind: "user", ids: [String(target._id)] }, note, at: now });
@@ -135,7 +135,7 @@ export async function passCore(ctx: Ctx, userId: Id<"users">, decisionId: string
   const hops = (row.hops ?? []).some((h) => String(h.role_id) === String(role._id))
     ? row.hops
     : [...(row.hops ?? []), { role_id: role._id, at: now }];
-  await ctx.db.patch(row._id, { passed_to, escalated: undefined, holder: { kind: "role", id: to.id }, holder_key: `role:${to.id}`, hops, updated_at: now });
+  await ctx.db.patch(row._id, { passed_to, escalated: undefined, covering_for: undefined, holder: { kind: "role", id: to.id }, holder_key: `role:${to.id}`, hops, updated_at: now });
   await recordHandoffEntry(ctx, row, { event: "passed", by: userId, to: { kind: "role", ids: [String(role._id)] }, note, at: now });
   return { passed: true };
 }
@@ -226,6 +226,7 @@ export async function escalateCore(ctx: Ctx, userId: Id<"users">, decisionId: st
   await ctx.db.patch(row._id, {
     passed_to,
     escalated: { by: userId, at: now, note, to },
+    covering_for: undefined,
     holder: { kind: "user", id: String(to[0]) },
     holder_key: `user:${to[0]}`,
     asked_user_ids: to,

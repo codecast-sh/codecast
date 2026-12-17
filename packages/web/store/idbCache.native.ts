@@ -145,13 +145,18 @@ async function flushPendingInputJournal(): Promise<void> {
   }
 }
 
+// The owner rule of idbCache.ts pendingInputOwner: user row, else token principal.
+export function pendingInputOwner(currentUserId?: string | null): string | null {
+  return currentUserId ?? (principalSource ? readCachePrincipal().principal : null) ?? null;
+}
+
 export function persistPendingMessageChanges(before: PendingMessages, after: PendingMessages, ownerId?: string): void {
   if (before === after) return;
   const writes = pendingMessageWrites(before, after);
-  if (!writes.length) return;
+  const owner = writes.length ? pendingInputOwner(ownerId) : null;
+  if (!owner) return;
   if (!PendingStorage?.setItemSync) throw new Error("Update Codecast before sending so your messages can be saved safely.");
-  if (!ownerId) throw new Error("Sign in before sending a message so it can be saved safely.");
-  writePendingMessageJournal(pendingJournalStorage, ownerId, writes);
+  writePendingMessageJournal(pendingJournalStorage, owner, writes);
   void flushPendingInputJournal().catch(error => captureException(error, { tags: { source: "pending-input-journal" } }));
 }
 

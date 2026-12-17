@@ -96,8 +96,8 @@ describe("placeProjectableRow — server-seen wakes and pin freshness", () => {
     // No pin: the structural park keeps the last-turn rule, and a person spoke last.
     expect(lead({ thread_state_status: null })).not.toBe("dormant");
     // Any verified wake carries the pin; a bare pin with no daemon has no one to wake it.
-    // A run executes on the spawner's machine: with no daemon, nothing resumes it.
-    expect(lead({ armed_trigger_kind: "none", parked_wake_kind: "run" })).toBe("needs_input");
+    // A run's end resumes its spawner though its pane is gone (ct-112910).
+    expect(lead({ armed_trigger_kind: "none", parked_wake_kind: "run" })).toBe("dormant");
     expect(lead({ armed_trigger_kind: "none", parked_wake_kind: "blocker" })).toBe("dormant");
     expect(lead({ armed_trigger_kind: "none", parked_wake_kind: "none" })).toBe("needs_input");
     // A hard block still wins over the pinned park.
@@ -164,15 +164,14 @@ describe("placeProjectableRow — server-seen wakes and pin freshness", () => {
     expect(parked({ agent_status: "stopped", is_unresponsive: true })).toBe("needs_input");
     expect(parked({ agent_status: "stopped", thread_state_status: "blocked" })).toBe("needs_input");
     expect(parked({ agent_status: "stopped", parked_wake_kind: "none" })).toBe("needs_input");
-    // A run needs its spawner's machine: it counts only while that daemon's heartbeat lives.
-    expect(parked({ agent_status: "stopped", parked_wake_kind: "run" })).toBe("needs_input");
-    expect(parked({ agent_status: null, parked_wake_kind: "run" })).toBe("needs_input");
+    // A run parks whether or not its session's pane still reports: its end
+    // resumes the session (ct-112910: jx765h5, jx70awk, jx74fs5 sat in Needs You
+    // under a live run because their panes had exited).
+    expect(parked({ agent_status: "stopped", parked_wake_kind: "run" })).toBe("dormant");
+    expect(parked({ agent_status: null, parked_wake_kind: "run" })).toBe("dormant");
     expect(parked({ agent_status: "dormant", parked_wake_kind: "run", last_heartbeat: EPOCH - 5_000, daemon_alive_until: EPOCH + 60_000 })).toBe("dormant");
   });
 
-  // One rule for a run on every path: it counts only while the row's daemon
-  // heartbeat lives. The daemon hibernates a dormant session after its idle
-  // window; its heartbeat still beats, and so does the run.
   // A hung runner with a live pid is never resumed, and one that keeps dying
   // runs out of resumes: a run stamp also lives only PARKED_WAKE_TTL_MS.
   test("a run stamp stops vouching after PARKED_WAKE_TTL_MS of quiet, heartbeat or not", () => {
@@ -185,7 +184,7 @@ describe("placeProjectableRow — server-seen wakes and pin freshness", () => {
     expect(run(PARKED_WAKE_TTL_MS)).toBe("needs_input");
   });
 
-  test("a run stamp counts while the daemon's heartbeat lives, whatever the status", () => {
+  test("a run stamp counts whatever the pane's status or heartbeat", () => {
     const run = (extra: Record<string, any>) =>
       placeProjectableRow(row("r", {
         is_idle: true, updated_at: EPOCH - 5 * HOUR, message_count: 30, thread_state_status: "dormant",
@@ -194,9 +193,10 @@ describe("placeProjectableRow — server-seen wakes and pin freshness", () => {
     const alive = { last_heartbeat: EPOCH - 5_000, daemon_alive_until: EPOCH + 60_000 };
     expect(run({ agent_status: "hibernated", ...alive })).toBe("dormant");
     expect(run({ agent_status: "dormant", ...alive })).toBe("dormant");
-    // Heartbeat dead: a settled idle under a fresh dormant pin is no park on a run.
-    expect(run({ agent_status: "idle", last_heartbeat: EPOCH - 5 * HOUR })).toBe("needs_input");
-    expect(run({ agent_status: "hibernated", last_heartbeat: EPOCH - 5 * HOUR })).toBe("needs_input");
+    // The pane exited or its machine is off: the run still holds the row until it ends.
+    expect(run({ agent_status: "stopped", last_heartbeat: EPOCH - 5 * HOUR })).toBe("dormant");
+    expect(run({ agent_status: "hibernated", last_heartbeat: EPOCH - 5 * HOUR })).toBe("dormant");
+    expect(run({ agent_status: null })).toBe("dormant");
   });
 
   // A row with no last_turn_at (no turn since the stamp existed) falls back
@@ -328,8 +328,8 @@ describe("placeProjectableRow — server-seen wakes and pin freshness", () => {
     };
     expect(shipped({})).toBe("dormant");
     expect(shipped({ parked_wake_kind: "none" })).toBe("done");
-    // The run counts only while its machine's daemon beats.
-    expect(shipped({ last_heartbeat: EPOCH - HOUR, daemon_alive_until: EPOCH - HOUR })).toBe("done");
+    // The pane's heartbeat lapsing changes nothing: the run's end still resumes it.
+    expect(shipped({ last_heartbeat: EPOCH - HOUR, daemon_alive_until: EPOCH - HOUR })).toBe("dormant");
     // A turn the classifier did not read as done may have asked: it stays with the person.
     expect(shipped({ settle_verdict: null, settle_verdict_at: null })).toBe("needs_input");
     // A person who spoke last reads the answer under Done, like every structural park.

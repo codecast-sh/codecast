@@ -7,22 +7,27 @@
 // unaddressed decision's project picks the members covering it: its task's
 // project, else its session's. The member with the
 // fewest decisions waiting in their queue owns it; a tie goes to whoever was
-// given one longest ago (both read from decision_inbox, memberLoad); members who are away, who take no decisions, and bots are skipped.
+// given one longest ago (both read from decision_inbox, memberLoad); members who are unavailable (away, or off on
+// their working days), who take no decisions, and bots are skipped.
 // No match leaves the ask on the chain it always had (sessionDecisions
 // routeFor). A decision asked of named people (--to), a protected category,
 // a hosted assistant's question and a trial's keep their own rules.
 //
 // askCore calls routeByArea once; the owner it names becomes the decision's
-// one person asked, and is told through noticeAreaOwner.
+// one person asked, and is told through noticeAreaOwner. With no area owner,
+// coverPeople gives a card whose first person is unavailable to their cover,
+// only when the team may read it already, and keeps everyone asked. A member
+// with no zone of their own reads in the team's (lib/teamDay teamTimezone).
 import type { Doc, Id } from "./_generated/dataModel";
 import { isHostedAgentType } from "@codecast/shared/contracts";
-import { areaPool, pickAreaOwner, takesDecisions, type AreaMember } from "@codecast/shared/contracts/decisionAreas";
+import { areaPool, coverFor, pickAreaOwner, takesDecisions, type AreaMember, type CoverMember } from "@codecast/shared/contracts/decisionAreas";
 import { isProtectedCategory } from "./lib/decisionCategory";
 import { sessionWork, taskWork } from "./lib/orgOwnership";
 import { humanStarterUser, listSessionOwnerIds } from "./sessionOwners";
 import { emitNotification } from "./notificationRouter";
 import { teamVisibleConvTeam } from "./privacy";
 import { scheduleAreasCard } from "./decisionAreas";
+import { teamTimezone } from "./lib/teamDay";
 
 type Ctx = { db: any; scheduler?: any };
 
@@ -31,10 +36,16 @@ const OPEN_COUNT_CAP = 500;
 
 export type AreaMemberRow = AreaMember;
 
+function zoneOf(ctx: Ctx, teamId: Id<"teams">): (user: Doc<"users">) => Promise<string> {
+  let team: Promise<string> | undefined;
+  return (user) => (user.timezone ? Promise.resolve(user.timezone) : (team ??= teamTimezone(ctx, teamId)));
+}
+
 /** The team's members who have areas, as the rotation reads them (their load is read later, for a pool only). */
 export async function teamAreaMembers(ctx: Ctx, teamId: Id<"teams">): Promise<AreaMemberRow[]> {
   const memberships: Doc<"team_memberships">[] = await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", teamId)).collect();
   const out: AreaMemberRow[] = [];
+  const zone = zoneOf(ctx, teamId);
   for (const m of memberships) {
     if (!m.focus_project_ids?.length) continue;
     const user: Doc<"users"> | null = await ctx.db.get(m.user_id);
@@ -45,6 +56,8 @@ export async function teamAreaMembers(ctx: Ctx, teamId: Id<"teams">): Promise<Ar
       takes_decisions: takesDecisions(m),
       away: user.status === "away",
       bot: !!user.is_bot,
+      ...(m.working_days?.length ? { working_days: m.working_days } : {}),
+      ...(m.working_days?.length ? { timezone: await zone(user) } : {}),
       open: 0,
     });
   }
@@ -141,7 +154,7 @@ export async function routeByArea(ctx: Ctx, a: AreaRouteArgs): Promise<Id<"users
     if (!a.preview) await scheduleAreasCard(ctx, a.team_id, a.conversation._id, a.now);
     return null;
   }
-  const pool = areaPool(members, await areaProjectsOf(ctx, a));
+  const pool = areaPool(members, await areaProjectsOf(ctx, a), a.now);
   if (pool.length === 0) return null;
   const kept = a.keep ? pool.find((m) => m.user_id === String(a.keep)) : undefined;
   if (kept) return a.keep!;
@@ -170,6 +183,35 @@ async function areaTitleOf(ctx: Ctx, d: SharedDecision): Promise<string | null> 
   const [projectId] = await areaProjectsOf(ctx, { task, conversation });
   const project = projectId ? await ctx.db.get(projectId as Id<"projects">) : null;
   return project?.title ?? null;
+}
+
+export async function coverMembers(ctx: Ctx, teamId: Id<"teams">): Promise<CoverMember[]> {
+  const memberships: Doc<"team_memberships">[] = await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", teamId)).collect();
+  const out: CoverMember[] = [];
+  const zone = zoneOf(ctx, teamId);
+  for (const m of memberships) {
+    const user: Doc<"users"> | null = await ctx.db.get(m.user_id);
+    if (!user) continue;
+    out.push({
+      user_id: String(m.user_id),
+      role: m.role,
+      away: user.status === "away",
+      bot: !!user.is_bot,
+      working_days: m.working_days,
+      ...(m.working_days?.length ? { timezone: await zone(user) } : {}),
+      manager_id: m.reports_to_user_id ? String(m.reports_to_user_id) : null,
+    });
+  }
+  return out;
+}
+
+export type CoverArgs = Pick<AreaRouteArgs, "conversation" | "task" | "category" | "team_id" | "addressed" | "trial" | "workflow_run_id" | "now">;
+
+export async function coverPeople(ctx: Ctx, people: Id<"users">[], a: CoverArgs): Promise<{ people: Id<"users">[]; covering_for?: Id<"users"> }> {
+  if (!a.team_id || a.addressed || a.trial === "owner" || isHostedAgentType(a.conversation.agent_type) || isProtectedCategory(a.category) || people.length === 0) return { people };
+  if (!teamReadsDecision(a.conversation, a.task, a.workflow_run_id, a.team_id)) return { people };
+  const covered = coverFor(people.map(String), await coverMembers(ctx, a.team_id), a.now);
+  return { people: covered.people as Id<"users">[], ...(covered.covering_for ? { covering_for: covered.covering_for as Id<"users"> } : {}) };
 }
 
 /** Tells the people decisions were shared out to: one notice each, never the person whose session asked. */

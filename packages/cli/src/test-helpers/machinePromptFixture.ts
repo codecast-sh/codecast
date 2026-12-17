@@ -8,6 +8,7 @@ import { AGENT_CLIENTS, localAgentClient } from "../../../shared/contracts/agent
 import { authorizesTeardown } from "../../../shared/contracts/liveness";
 import { isClaudeAutoContinueLine, isRecoveryContinueClientId, isUsageLimitDialog } from "../../../shared/contracts/apiErrorBanner";
 import { PendingDeliveryHeldError, RetiredConversationHoldError, createDeliveryAdmission } from "../pendingDeliveryAdmission";
+import { deadStartedPaneShell } from "../paneLaunch";
 import { LaunchPromptCarriedError, transcriptHasUserPrompt } from "../launchPrompt";
 import { clearPromptHolds, holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive } from "../pendingPromptHold";
 import { SdkQuestionOpenError } from "../claudeSdk/backend";
@@ -180,7 +181,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
   const deps = {
     ...interactivePrompt,
     fs, os, path, randomUUID, CONFIG_DIR: directory, EXEC_TIMEOUT_MS: 1000,
-    isMachineDeliveredMessage, AGENT_CLIENTS, localAgentClient, authorizesTeardown, PendingDeliveryHeldError, createDeliveryAdmission,
+    isMachineDeliveredMessage, AGENT_CLIENTS, localAgentClient, authorizesTeardown, PendingDeliveryHeldError, createDeliveryAdmission, deadStartedPaneShell,
     LaunchPromptCarriedError, transcriptHasUserPrompt, launchPromptCarries,
     holdConversationForPrompt, promptHoldRemainingMs, releasePromptHold, typedPollAnswer, typedMenuReply, isForcedPastDialog, setForcedPastDialog,
     closeOwnCommandPanel, mayOpenPanel, paneDialogQuestion, rememberCommandPanel,
@@ -326,7 +327,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
       "buildAppleScript", "captureAppleScriptPane", "injectViaAppleScript", "writeTerminalInjectionScript",
       "findKittyWindowId", "mapKeyForKitty", "kittySendText", "writeKittyInjectionPayload", "injectViaKitty",
       "findWezTermPaneId", "weztermSendText", "weztermSendKeys", "injectViaWezTerm", "injectViaGhostty", "herdrKey", "injectViaHerdr", "noteUnreachableAgent", "noteUnresolvablePane", "paneRebuildHold", "clearUnresolvablePane", "injectThroughPane", "normalizeTty", "getTerminalLabel", "terminalLacksInjector", "injectViaTerminal",
-      "deliverMessage", "deliverMessageIntoSession", "launchPromptCarried", "settleLaunchPrompt", "injectedMarkSettled", "rependAfterAttempt",
+      "deliverMessage", "deliverMessageIntoSession", "settleStartedPaneFailure", "launchPromptCarried", "settleLaunchPrompt", "injectedMarkSettled", "rependAfterAttempt",
       "autoResumeSessionInner", "probeStartedPane", "classifyStartedPane", "paneContentAfterLaunchEcho", "heldFatal",
     ];
     const constants = [

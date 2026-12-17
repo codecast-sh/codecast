@@ -5,6 +5,7 @@
 // its repository's queue, the first one schedules a drain, and the drain folds
 // a batch: one write per PR and one merge state refresh per settled PR.
 import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
+import { getPullRequest } from "./lib/prParts";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
@@ -86,7 +87,7 @@ describe("CI deliveries drain per repository", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].payload.length).toBeLessThan(1_000_000);
     await s.drain();
-    const pr = await s.t.run(async (ctx) => ctx.db.get(s.ids.pr));
+    const pr = await s.t.run(async (ctx) => getPullRequest(ctx, s.ids.pr));
     expect(pr?.checks?.length).toBe(1);
   });
 
@@ -96,7 +97,7 @@ describe("CI deliveries drain per repository", () => {
     await s.drain();
     const rows = await s.t.run(async (ctx) => ctx.db.query("github_webhook_events").collect());
     expect(rows.map((r) => [r.processed, r.payload])).toEqual([[true, ""]]);
-    const pr = await s.t.run(async (ctx) => ctx.db.get(s.ids.pr));
+    const pr = await s.t.run(async (ctx) => getPullRequest(ctx, s.ids.pr));
     expect(pr?.checks?.length).toBe(1);
   });
 
@@ -109,7 +110,7 @@ describe("CI deliveries drain per repository", () => {
     expect(await s.drain()).toMatchObject({ events: 46, prs: 1, settled: 1, failed: [] });
     expect(await s.unprocessed()).toHaveLength(0);
 
-    const pr = await s.t.run(async (ctx) => ctx.db.get(s.ids.pr));
+    const pr = await s.t.run(async (ctx) => getPullRequest(ctx, s.ids.pr));
     expect(pr!.checks).toHaveLength(40);
     expect(pr!.checks_state).toBe("success");
     // The workflow_run in the same batch landed first, so each check knows its event.

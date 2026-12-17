@@ -16,7 +16,7 @@
 //   which decisions before. Picking it applies the split; an answer in their
 //   own words is mapped and applied the same way (settleAreasCard).
 import { v } from "convex/values";
-import { action, internalAction, internalMutation, internalQuery } from "./functions";
+import { action, internalAction, internalMutation, internalQuery, mutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -37,7 +37,9 @@ import {
   AREAS_SYSTEM,
   areasPrompt,
   areasText,
+  normalizeWorkingDays,
   parseAreasReply,
+  parseWorkingDays,
   proposeSplit,
   takesDecisions,
   type AreaAssignment,
@@ -55,7 +57,7 @@ export const AREAS_RECHECK_MS = 24 * 60 * 60 * 1000;
 
 /** A map as the preview shows it: each member with the projects they decide for. */
 export type AreasPreview = {
-  assignments: Array<AreaAssignment & { name: string; projects: Array<{ id: string; title: string }> }>;
+  assignments: Array<AreaAssignment & { name: string; working_days: number[] | null; projects: Array<{ id: string; title: string }> }>;
   unplaced: string[];
   text: string;
 };
@@ -72,7 +74,7 @@ export async function areasRoster(ctx: Ctx, teamId: Id<"teams">): Promise<AreasR
   for (const m of memberships) {
     const u: Doc<"users"> | null = await ctx.db.get(m.user_id);
     if (!u || u.is_bot) continue;
-    members.push({ user_id: String(u._id), name: nameOfUser(u), ...(u.email ? { email: u.email } : {}) });
+    members.push({ user_id: String(u._id), name: nameOfUser(u), ...(u.email ? { email: u.email } : {}), ...(m.working_days?.length ? { working_days: m.working_days } : {}) });
     takes[String(u._id)] = takesDecisions(m);
     current.push({ user_id: String(u._id), project_ids: (m.focus_project_ids ?? []).map(String), takes_decisions: takesDecisions(m) });
   }
@@ -83,9 +85,10 @@ export async function areasRoster(ctx: Ctx, teamId: Id<"teams">): Promise<AreasR
 
 export function previewOf(roster: AreasRoster, assignments: AreaAssignment[], unplaced: string[] = []): AreasPreview {
   const name = new Map(roster.members.map((m) => [m.user_id, m.name]));
+  const days = new Map(roster.members.map((m) => [m.user_id, m.working_days]));
   const title = new Map(roster.projects.map((p) => [p.id, p.title]));
   return {
-    assignments: assignments.map((a) => ({ ...a, name: name.get(a.user_id) ?? "a teammate", projects: a.project_ids.map((id) => ({ id, title: title.get(id) ?? id })) })),
+    assignments: assignments.map((a) => ({ ...a, name: name.get(a.user_id) ?? "a teammate", working_days: normalizeWorkingDays(days.get(a.user_id)) ?? null, projects: a.project_ids.map((id) => ({ id, title: title.get(id) ?? id })) })),
     unplaced,
     text: areasText(assignments, (u) => name.get(u) ?? "a teammate", (p) => title.get(p) ?? p),
   };
@@ -123,6 +126,47 @@ export const applyInternal = internalMutation({
   args: { user_id: v.id("users"), team_id: v.id("teams"), assignments: v.array(v.object({ user_id: v.string(), project_ids: v.array(v.string()), takes_decisions: v.boolean() })) },
   handler: async (ctx, args) => applyAreasCore(ctx, args.user_id, args.team_id, args.assignments),
 });
+
+export async function setWorkingDaysCore(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams">, memberId: Id<"users">, days: readonly number[] | null): Promise<{ working_days: number[] | null } | { error: string }> {
+  const me = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", userId).eq("team_id", teamId)).first();
+  if (!me) return { error: "Not a member of this team" };
+  if (me.role !== "admin" && String(memberId) !== String(userId)) return { error: "Only a team admin sets a teammate's working days" };
+  const m = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", memberId).eq("team_id", teamId)).first();
+  if (!m) return { error: "Not a member of this team" };
+  const working_days = normalizeWorkingDays(days);
+  await ctx.db.patch(m._id, { working_days });
+  return { working_days: working_days ?? null };
+}
+
+export const setWorkingDays = mutation({
+  args: { team_id: v.id("teams"), member_user_id: v.id("users"), days: v.union(v.array(v.number()), v.null()) },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    const r = await setWorkingDaysCore(ctx, userId, args.team_id, args.member_user_id, args.days);
+    if ("error" in r) throw new Error(r.error);
+    return r;
+  },
+});
+
+export const setWorkingDaysInternal = internalMutation({
+  args: { user_id: v.id("users"), team_id: v.id("teams"), member_user_id: v.id("users"), days: v.union(v.array(v.number()), v.null()) },
+  handler: (ctx, args) => setWorkingDaysCore(ctx, args.user_id, args.team_id, args.member_user_id, args.days),
+});
+
+export function parseDaysArg(arg: string, members: readonly AreasRosterMember[]): { user_id: string; days: number[] } | { error: string } {
+  const at = arg.indexOf("=");
+  if (at < 1) return { error: 'Say whose days: --days "Jason=mon,tue"' };
+  const who = arg.slice(0, at).trim().replace(/^@/, "").toLowerCase();
+  const days = parseWorkingDays(arg.slice(at + 1));
+  if (!days) return { error: `Could not read "${arg.slice(at + 1).trim()}" as days: say mon,tue or mon-fri or every day` };
+  const matches = members.filter((m) => {
+    const name = m.name.toLowerCase();
+    return name === who || name.split(/\s+/)[0] === who || m.email?.toLowerCase() === who || m.email?.toLowerCase().split("@")[0] === who;
+  });
+  if (matches.length !== 1) return { error: matches.length ? `"${who}" names more than one member` : `No member named "${who}"` };
+  return { user_id: matches[0].user_id, days };
+}
 
 // ── Mapping plain words ──
 
@@ -358,13 +402,29 @@ export const cliCaller = internalQuery({
 });
 
 export const focusForCli = action({
-  args: { api_token: v.string(), team_id: v.optional(v.string()), words: v.optional(v.string()), dry_run: v.optional(v.boolean()) },
+  args: { api_token: v.string(), team_id: v.optional(v.string()), words: v.optional(v.string()), dry_run: v.optional(v.boolean()), days: v.optional(v.array(v.string())) },
   handler: async (ctx, args): Promise<(AreasPreview & { applied?: number; current?: boolean }) | { error: string }> => {
     const caller: { user_id: Id<"users">; team_id: Id<"teams"> } | { error: string } = await ctx.runQuery(internal.decisionAreas.cliCaller, { api_token: args.api_token, team_id: args.team_id });
     if ("error" in caller) return caller;
-    const roster: AreasRoster | { error: string } = await ctx.runQuery(internal.decisionAreas.rosterForUser, caller);
+    let roster: AreasRoster | { error: string } = await ctx.runQuery(internal.decisionAreas.rosterForUser, caller);
     if ("error" in roster) return roster;
-    if (!args.words?.trim()) return { ...previewOf(roster, roster.current), current: true };
+    if (args.days?.length) {
+      const parsed = args.days.map((d) => parseDaysArg(d, (roster as AreasRoster).members));
+      const bad = parsed.find((p): p is { error: string } => "error" in p);
+      if (bad) return bad;
+      if (!args.dry_run) {
+        for (const p of parsed as Array<{ user_id: string; days: number[] }>) {
+          const done: { working_days: number[] | null } | { error: string } = await ctx.runMutation(internal.decisionAreas.setWorkingDaysInternal, { ...caller, member_user_id: p.user_id as Id<"users">, days: p.days });
+          if ("error" in done) return done;
+        }
+        roster = await ctx.runQuery(internal.decisionAreas.rosterForUser, caller);
+        if ("error" in roster) return roster;
+      } else {
+        const planned = new Map((parsed as Array<{ user_id: string; days: number[] }>).map((p) => [p.user_id, normalizeWorkingDays(p.days)]));
+        roster = { ...roster, members: roster.members.map((m) => (planned.has(m.user_id) ? { ...m, working_days: planned.get(m.user_id) } : m)) };
+      }
+    }
+    if (!args.words?.trim()) return { ...previewOf(roster, roster.current), current: !args.days?.length };
     const mapped = await mapWords(ctx, roster, args.words);
     if ("error" in mapped || args.dry_run) return mapped;
     const done: { applied: number } | { error: string } = await ctx.runMutation(internal.decisionAreas.applyInternal, { ...caller, assignments: mapped.assignments.map(({ user_id, project_ids, takes_decisions }) => ({ user_id, project_ids, takes_decisions })) });
