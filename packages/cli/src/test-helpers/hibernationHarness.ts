@@ -9,13 +9,13 @@ import { spendCompactionVerdict } from "../idleCompactionVerdict.js";
 
 const names = [
   "collectHibernationCandidates", "hibernationRefusalReason", "hibernateSessionNow", "runHibernationPass",
-  "serialHibernation", "hibernationPassOnce",
+  "hibernationPassOnce",
   "attemptHibernation", "previewHibernation", "refuseTarget", "takeTargetRefusal", "hibernationLocalUnchanged",
   "trackSessionPaneForTests", "sessionParkStateForTests", "setSyncServiceForTests",
   "wakeStatusAfterPark", "clearHibernationPark", "forgetHibernationPark", "clearSessionTrackingForKill",
   "subagentParentSessionFromPath", "noteSubagentActivity", "subagentActiveAgoMs", "resetSubagentActivityForTests",
   "sendAgentStatus", "markTurnStarted", "statusFlipStartsTurn", "statusFlipEndsTurn", "reapOneTerminal", "withTmuxLock", "injectViaTmux",
-  "knownAgentStatus", "liveHibernationRefusals", "noteHibernationRefusal",
+  "knownAgentStatus", "noteHibernationRefusal",
 ] as const;
 
 type PublicNames = Extract<typeof names[number], keyof typeof import("../daemon.js")>;
@@ -33,6 +33,8 @@ type HarnessApi = Pick<typeof import("../daemon.js"), PublicNames> & {
 
 export function createHibernationHarness() {
   const source = readFileSync(new URL("../daemon.ts", import.meta.url), "utf8");
+  // The refusal registry and pass queue live in hibernation.ts now: each harness starts with none recorded.
+  policy.resetHibernationRefusalsForTests();
   const effects: Array<{ kind: string; args: unknown[] }> = [];
   const record = (kind: string) => (...args: unknown[]) => { effects.push({ kind, args }); };
   const forbidden = (kind: string) => (...args: unknown[]): never => {
@@ -70,7 +72,7 @@ export function createHibernationHarness() {
     "sessionProcessCache", "resumeInFlight", "resumeInFlightStarted", "lastWorkingStatusSent", "turnStartedAt",
     "lastAgentStatusSentAt", "turnCompletedAtBySession",
     "pendingOpenTaskReports", "lastOpenTasksSentJson", "tmuxTargetLocks",
-    "hibernationInFlight", "hibernationEvidenceJobs", "hibernationRefusals","expectedHibernationExits", "pendingHibernationStamps", "hibernationStampCleared", "lastTargetRefusal",
+    "hibernationInFlight", "hibernationEvidenceJobs", "expectedHibernationExits", "pendingHibernationStamps", "hibernationStampCleared", "lastTargetRefusal",
   ].map((name) => `const ${name} = new Map();`).join("\n");
   const sets = ["managedHeartbeatSessions", "hibernatedSessions", "restartingSessionIds", "abandonedEvidenceJobs"]
     .map((name) => `const ${name} = new Set();`).join("\n");
@@ -79,7 +81,6 @@ export function createHibernationHarness() {
     ${maps}
     ${sets}
     let syncServiceRef = null;
-    let hibernationQueue = Promise.resolve();
     const SUBAGENT_ACTIVITY_MAX_ENTRIES = 500;
     let subagentCoverageLostAt = -Infinity;
     const WORKING_STATUS_THROTTLE_MS = 10_000;
