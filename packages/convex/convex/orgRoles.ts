@@ -1309,7 +1309,6 @@ export async function performProvisionRole(
 // session before the role's routines arm there (carrySeat).
 type ProvisionRoleArgs = { role_id: string; model?: string; project_path?: string; agent_type?: string; adopt_conversation_id?: string; announce?: string; fresh?: boolean; host_user_id?: Id<"users">; target_device_id?: string; carry_from?: Id<"conversations"> };
 
-// `authorized`: the role row when another door already allowed the reseat (reseatRole).
 async function performProvisionRoleCore(
   ctx: any,
   userId: Id<"users">,
