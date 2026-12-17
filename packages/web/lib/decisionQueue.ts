@@ -283,7 +283,7 @@ export function canSnoozeDecision(d: Pick<SessionDecisionItem, "status" | "trial
 }
 
 /** Whether an authored decision stands in the viewer's Decisions queue (hooks/useDecisionQueue buildDecisionQueue): a stacked ask asked of them, wherever its session sits. */
-export function queuesDecision(d: SessionDecisionItem, meId: string | undefined): boolean {
+export function queuesDecision(d: Parameters<typeof isStackedAsk>[0] & Parameters<typeof askedOfViewer>[0], meId: string | undefined): boolean {
   return isStackedAsk(d) && askedOfViewer(d, meId);
 }
 
