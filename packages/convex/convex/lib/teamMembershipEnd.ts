@@ -1,6 +1,7 @@
 // Ending a team membership (endMembership) and the session owner rows that
 // end with it. teams.ts calls this from every path that removes someone.
 
+import { vaultAfterLeave, vaultLeaveSnapshot } from "./secretAccessWrites";
 import type { Id } from "../_generated/dataModel";
 import { recordAuthorityEvent } from "./authorityEvents";
 import { isTeamMember } from "../privacy";
@@ -93,12 +94,16 @@ export async function endMembership(
   userId: Id<"users">,
   teamId: Id<"teams">,
   actor: Id<"users"> = userId,
+  // The whole team is going: the Vault records no per-secret change and tells nobody (vault.md, Leaving and rejoining).
+  opts: { teamDeleted?: boolean } = {},
 ): Promise<void> {
   const rows = await ctx.db
     .query("team_memberships")
     .withIndex("by_user_team", (q: any) => q.eq("user_id", userId).eq("team_id", teamId))
     .collect();
+  const vault = rows.length ? await vaultLeaveSnapshot(ctx, teamId) : [];
   for (const row of rows) await ctx.db.delete(row._id);
+  if (rows.length) await vaultAfterLeave(ctx, userId, teamId, vault, actor, { quiet: opts.teamDeleted });
   if (rows.length && "scheduler" in ctx) await scheduleSeatSync(ctx as any, teamId, "member_left");
   if (rows.length) {
     await recordAuthorityEvent(ctx, {

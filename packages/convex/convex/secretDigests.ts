@@ -8,6 +8,7 @@ import { action, internalAction, internalMutation, internalQuery } from "./funct
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { validatePayload, type SecretKind, type SecretPayload } from "@codecast/shared/contracts/secrets";
+import { isRestricted } from "@codecast/shared/contracts/secretAccess";
 import { requireTeamMembership, workspaceKey } from "./lib/access";
 import { decryptSecret, loadCiphertexts, secretDigestOf } from "./secrets";
 import { vaultRows } from "./lib/managedSecret";
@@ -21,7 +22,8 @@ export const holderOf = internalQuery({
     if (args.team_id) await requireTeamMembership(ctx, args.user_id, args.team_id);
     const workspace = workspaceKey(args.team_id ? { type: "team", teamId: args.team_id } : { type: "personal", userId: args.user_id });
     const rows = await ctx.db.query("secrets").withIndex("by_workspace", (q) => q.eq("workspace", workspace)).collect();
-    const hit = vaultRows(rows).find((r) => r.status === "ready" && !r.ask_first && !r.touch_id && r.value_digest === args.digest && String(r._id) !== args.except);
+    // Never names a guarded or restricted secret: confirming its value would answer for someone who cannot open it.
+    const hit = vaultRows(rows).find((r) => r.status === "ready" && !r.ask_first && !r.touch_id && !isRestricted(r.access as any) && r.value_digest === args.digest && String(r._id) !== args.except);
     return hit ? { name: hit.name, short_id: hit.short_id } : null;
   },
 });
