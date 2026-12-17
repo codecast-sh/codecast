@@ -19,7 +19,7 @@ import { authPrincipal } from "../lib/authPrincipal";
 import { DOCS_SHOTS } from "../lib/docsShots/flag";
 import { recordCacheEvent } from "./cacheEvents";
 import { createCacheOwnership } from "./cacheOwnership";
-import { deleteDatabaseWithTimeout, readV2LegacyOutbox } from "./idbV2Salvage";
+import { salvageV2Outboxes } from "./idbV2Salvage";
 import { connectLivenessLane, flushLivenessWrites, holdLiveMeta, holdLivenessRows, holdLivenessSyncMeta, resetLivenessLane } from "./idbLivenessLane";
 import { persistableFromThisTab } from "./agentTabArrangement";
 export { flushLivenessWrites, LIVENESS_FLUSH_MS } from "./idbLivenessLane";
@@ -802,41 +802,9 @@ export async function loadOutbox(): Promise<OutboxEntry[]> {
   }
 }
 
-// -- One-time salvage of the retired local-first v2 databases --
-// Earlier builds parked durable writes in per-principal databases
-// ("codecast-store-v2:<origin>:<principal>", legacyOutbox store). Move any
-// parked rows into the dispatch outbox so nothing a user typed is lost, then
-// delete those databases (and the "codecast-launcher-v2:*" launcher metadata).
-// Row shape is compatible: both sides persisted the middleware's OutboxEntry.
-export async function salvageLocalFirstV2Data(): Promise<number> {
-  if (typeof indexedDB === "undefined" || typeof indexedDB.databases !== "function") return 0;
-  let salvaged = 0;
-  let names: string[] = [];
-  try {
-    names = (await indexedDB.databases())
-      .map((d) => d.name)
-      .filter((n): n is string =>
-        !!n && (n.startsWith("codecast-store-v2:") || n.startsWith("codecast-launcher-v2:")));
-  } catch {
-    return 0;
-  }
-  for (const name of names) {
-    try {
-      if (name.startsWith("codecast-store-v2:")) {
-        const rows = await readV2LegacyOutbox(name);
-        for (const row of rows) {
-          if (!row || typeof row !== "object" || typeof (row as any).id !== "string") continue;
-          await db.dispatchOutbox.put(row as OutboxEntry);
-          salvaged++;
-        }
-      }
-      await deleteDatabaseWithTimeout(name);
-    } catch (error) {
-      console.error(`[idbCache] v2 salvage failed for ${name}`, error);
-    }
-  }
-  if (salvaged > 0) console.warn(`[idbCache] salvaged ${salvaged} parked writes from retired v2 storage`);
-  return salvaged;
+// -- One-time salvage of the retired local-first v2 databases (idbV2Salvage.ts) --
+export function salvageLocalFirstV2Data(): Promise<number> {
+  return salvageV2Outboxes((row) => db.dispatchOutbox.put(row as OutboxEntry));
 }
 
 // Sign-out purge: drop every locally persisted row (collections, messages,
