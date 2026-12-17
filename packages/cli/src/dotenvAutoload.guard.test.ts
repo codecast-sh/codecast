@@ -86,5 +86,6 @@ describe("cast never loads the .env of the directory it runs in", () => {
     // The host wrappers are written by bunIsolation.ts's bunWrapperScript, whose exec line passes the flag.
     for (const rel of ["packages/cli/src/hosts/updateMac.ts", "packages/cli/src/browser/sharedHost.ts"]) expect({ rel, wrapper: /bunWrapperScript\(/.test(read(rel)) }).toEqual({ rel, wrapper: true });
     expect(read("packages/cli/src/bunIsolation.ts")).toContain('"exec", bunWord, "--no-env-file", "--cwd"');
+    expect(read("packages/cli/src/bunIsolation.ts")).toContain('if (platform === "win32") return [runtime, "--no-env-file", entry];');
   });
 });
