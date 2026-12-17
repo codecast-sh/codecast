@@ -12,6 +12,7 @@ import { assertNotRegisterOnly } from "./registerOnly";
 import { cloudPlacementNeeded, parkOnCloudHost, findSharedCheckoutOccupant } from "../cloudPlacement";
 import { claudeProfileStart } from "../sessionLaunch";
 import { activeTokenProfile } from "../ccAccountsShared";
+import { restartSlotClock } from "./fleetSlots";
 
 export async function listResourceSnapshots(ctx: QueryCtx, userId: Id<"users">) {
   const rows = await ctx.db.query("machine_resources").withIndex("by_user", q => q.eq("user_id", userId)).take(100);
@@ -102,7 +103,7 @@ export async function startQueued(ctx: Ctx, conv: Doc<"conversations">, device: 
   await leaveStartQueue(ctx, conv);
   // A fleet worker's start window begins now, not when it took its slot and
   // queued here (subagentFleet atRest).
-  if (conv.subagent_slot === "running") await ctx.db.patch(conv._id, { subagent_slot_at: now });
+  await restartSlotClock(ctx, conv, now);
   let commandId: Id<"daemon_commands"> | null = null;
   try {
     commandId = await enqueueStartSession(ctx, conv.user_id, {
