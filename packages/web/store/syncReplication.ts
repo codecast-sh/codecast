@@ -410,6 +410,11 @@ function applyUpdatesToStoreInner(updates: MutUpdate[], opts?: { optimistic?: bo
         state.applyReplicatedProjection(u.value as any);
         continue;
       }
+      if (u.key === "syncLogFloorsLanded") {
+        // A whole value: the host's clear on an epoch bump must clear here too.
+        state.applyReplicatedFloorsLanded(u.value as any);
+        continue;
+      }
 
       // Twin keys: the persisted value has an in-memory Set companion the
       // ordinary sync path derives elsewhere — use their dedicated setters.

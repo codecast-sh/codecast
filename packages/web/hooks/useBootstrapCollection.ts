@@ -145,15 +145,26 @@ export function startBootstrapFloor(run: BootstrapFloorRun): () => void {
     const s = useInboxStore.getState();
     return s.syncLogFloorEpoch === epoch && principalOf(s) === principal;
   };
+  const floorKey = bootstrapFloorKey(principal, epoch, key, args);
+  const landedKey = bootstrapKey(key, args);
+  // A window promoted to sync host holds what the old host floored: those
+  // rows reached it through replication, and the log carries them from the
+  // cursors that came with them. Keep that floor rather than fetch and apply
+  // every feed's snapshot again at the takeover (ct-112518).
+  if (!done.has(floorKey) && useInboxStore.getState().syncLogFloorsLanded[landedKey]) {
+    done.set(floorKey, { promise: Promise.resolve([]), applied: true });
+  }
   loadFloorOnce(
-    bootstrapFloorKey(principal, epoch, key, args),
+    floorKey,
     async () => {
       const data = await convex.query(query, args);
       const select = opts().select;
       return select ? select(data) : data;
     },
     (rows) => {
-      if (rows.length) useInboxStore.getState().syncTable(key, rows as any, { isDelta: true, ...opts().syncOpts } as any);
+      const store = useInboxStore.getState();
+      if (rows.length) store.syncTable(key, rows as any, { isDelta: true, ...opts().syncOpts } as any);
+      store.noteSyncLogFloorLanded(landedKey);
     },
     live,
   ).then((rows) => {
@@ -191,7 +202,7 @@ export function useBootstrapCollection(
   query: any,
   args: Record<string, any> | "skip",
   opts: Opts = {},
-): { ready: boolean; refresh: () => void } {
+): { ready: boolean } {
   const convex = useConvex();
   const isSyncHost = useIsSyncHost();
   const hydrated = useInboxStore((s) => s.clientStateInitialized);
@@ -204,7 +215,6 @@ export function useBootstrapCollection(
   const scopes = floorScopeKeys(args, principal);
   const stamped = useInboxStore((s) => floorScopesStamped(s, scopes));
   const [ready, setReady] = useState(false);
-  const [nonce, setNonce] = useState(0);
   const optsRef = useRef(opts);
   optsRef.current = opts;
   const argsKey = args === "skip" ? "skip" : bootstrapFloorKey(principal, epoch, key, args);
@@ -213,8 +223,7 @@ export function useBootstrapCollection(
   useEffect(() => {
     if (args === "skip" || !isSyncHost || !hydrated || !stamped) return;
     return startBootstrapFloor({ convex, key, query, args, principal, epoch, opts: () => optsRef.current, onReady: () => setReady(true) });
-  }, [argsKey, isSyncHost, hydrated, stamped, nonce]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [argsKey, isSyncHost, hydrated, stamped]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const refresh = () => { done.delete(argsKey); setNonce((n) => n + 1); };
-  return { ready, refresh };
+  return { ready };
 }

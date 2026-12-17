@@ -7102,6 +7102,14 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // principal can never apply into the next one's store. Ephemeral.
   syncLogFloorEpoch: number;
   bumpSyncLogFloorEpoch: () => void;
+  // The bootstrap floors (bootstrapKey: collection + args) whose rows have
+  // landed in this store under the current floor epoch. Replicated, so a
+  // follower promoted to sync host knows which floors its replica already
+  // holds and does not fetch and apply them again at takeover (ct-112518).
+  // Cleared with every epoch bump; never persisted: a reload recuts. Ephemeral.
+  syncLogFloorsLanded: Record<string, true>;
+  noteSyncLogFloorLanded: (floorKey: string) => void;
+  applyReplicatedFloorsLanded: (landed: Record<string, true>) => void;
   // Crawl scope (crawlWatermarkScope) → how many times a resync cleared its
   // watermarks this page session (clearCrawlMetaForScope). A crawl in flight
   // through a clear walked from before it, so it must not stamp backfilledAt
@@ -14896,7 +14904,17 @@ const inboxStoreConfig = (set: any, get: any) => ({
   },
   syncLogFloorEpoch: 0,
   crawlResets: {},
-  bumpSyncLogFloorEpoch: () => set((s: any) => ({ syncLogFloorEpoch: s.syncLogFloorEpoch + 1 })),
+  bumpSyncLogFloorEpoch: sync(function (this: Draft) {
+    this.syncLogFloorEpoch += 1;
+    this.syncLogFloorsLanded = {};
+  }),
+  syncLogFloorsLanded: {},
+  noteSyncLogFloorLanded: sync(function (this: Draft, floorKey: string) {
+    if (!this.syncLogFloorsLanded[floorKey]) this.syncLogFloorsLanded[floorKey] = true;
+  }),
+  applyReplicatedFloorsLanded: sync(function (this: Draft, landed: Record<string, true>) {
+    this.syncLogFloorsLanded = { ...landed };
+  }),
   mentionIndex: { tasks: {}, docs: {}, plans: {} },
   docs: {},
   plans: {},
