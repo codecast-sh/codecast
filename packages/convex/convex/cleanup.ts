@@ -8,12 +8,13 @@ import { hasRecentPendingDaemonCommand } from "./daemonCommandUtils";
 import { cancelTasksBoundToConversation } from "./lib/agentTaskRows";
 import { cancelQueuedMessagesOnKill } from "./pendingMessages";
 import { releaseSubagentSlot, subagentEnded } from "./subagentFleet";
-import { leaveStartQueue } from "./workQueue";
+import { leaveStartQueue } from "./lib/startQueue";
 import { cascadeTakesDown, finishedByRow, holdFactsOnServer, nestedGroupOf } from "./lib/closeAside";
 import { leadStillInClose, standsApartFromLead, stillHolds } from "@codecast/shared/contracts/closeCascade";
-import { releaseDeadParentChildrenLater } from "./lib/agentOwnerWaits";
+import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { scheduleSessionWaiters } from "./lib/workerSettleTrigger";
 import { killRetires } from "./lib/prioritySessionRow";
+import { rideLeadStash } from "./lib/stashRide";
 
 // ---------------------------------------------------------------------------
 // Abandoned empty-conversation GC.
@@ -463,13 +464,10 @@ export async function applyHideTransition(
 // close takes only the children that go down with the lead (shared
 // goesDownWithLead: Task subagents and teammates) and adopts the nested ones
 // it leaves up that still hold something, so they stand as their own cards
-// while the lead is closed (closeLeavesStanding). A
-// stash stamps only the children that are inbox members of their own
-// (teammates, plan handoffs): server windows and rideLeadPlacements read their
-// stamps. A child that is never its own member (isOrphanOrSubagent: a Task
-// subagent, a workflow sub, an orphan) takes no stash stamp; every reader
-// files it with its parent instead (placeInboxRows, the idle-pane reaper's
-// lifecycle facts), so it follows the parent back out on any restore. The web
+// while the lead is closed (closeLeavesStanding). A stash stamps no child: its
+// own members ride the lead's stash (lib/stashRide), and one that is never its
+// own member (isOrphanOrSubagent) takes no mark; every reader files both with
+// the lead (placeInboxRows, stashedAtWithRide), so they follow it back out. The web
 // store sweeps its own gesture optimistically (hideSessionInDraft); this
 // server twin is what makes cast kill/dismiss and every non-web caller behave
 // the same. Single level, matching the web sweep: a hidden child's own Task
@@ -569,11 +567,15 @@ async function hideNestedChildren(
     const found = await ctx.db.get(id);
     if (!found) continue;
     const child = { ...found };
+    if (field === "inbox_stashed_at") {
+      const cause = `cascade<-${opts?.cause ?? "hide"}`;
+      if (await rideLeadStash(ctx, child, stamp)) await applyHideTransition(ctx, child, { inbox_stashed_at: stamp }, { cascade: false, cascadeVictim: true, cause });
+      continue;
+    }
     const alreadyHidden = !!child[field];
     if (alreadyHidden && !opts?.forceKill) continue;
     const childPatch = { [field]: alreadyHidden ? child[field] : stamp };
-    // A stash survives machine wakes on every row it takes down (isStashHidden).
-    if (!alreadyHidden) await ctx.db.patch(child._id, field === "inbox_stashed_at" ? { ...childPatch, inbox_stash_hidden: true } : childPatch);
+    if (!alreadyHidden) await ctx.db.patch(child._id, childPatch);
     await applyHideTransition(ctx, child, childPatch, { cascade: false, cascadeVictim: true, forceKill: opts?.forceKill, close: opts?.close, cause: `cascade<-${opts?.cause ?? "hide"}` });
   }
   let standNow = standingIds.slice(0, Math.max(0, budget - now.length));

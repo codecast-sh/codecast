@@ -3,7 +3,7 @@ import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { allModules } from "./testModules.testkit";
-import { performSetThreadState } from "./conversations";
+import { performSetThreadState } from "./lib/threadStateWrite";
 import { formatScheduledTask } from "@codecast/shared/contracts";
 import { prWakePrompt } from "./lib/waitingOn";
 import { insertEnqueuedPendingMessage } from "./pendingMessageWrites";

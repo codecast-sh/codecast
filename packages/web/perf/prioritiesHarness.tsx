@@ -7,7 +7,7 @@ import type { useInboxStore } from "../store/inboxStore";
 import type { Report } from "./harness";
 import { freezeCoarseClocks, frozenTicks } from "./clocks";
 
-export const PRIORITIES_WORKLOADS = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus"] as const;
+export const PRIORITIES_WORKLOADS = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus", "priorities-pick"] as const;
 export type PrioritiesWorkload = (typeof PRIORITIES_WORKLOADS)[number];
 type Bench = { run: () => Promise<Report>; reset: () => Promise<void> };
 
@@ -171,11 +171,15 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
     unassigned_by_workspace: Object.fromEntries(PRI_SPACES.map((ws, w) => [ws, days.map((_, d) => (w + d) % 3)])),
     sessions: {}, unassigned_today: [],
   });
+  // -pick: the stage the field case had (rp-39550), Priorities pinned on the
+  // left beside a conversation that holds focus and the address, each pane its
+  // real page (RoutePane, SessionPane).
+  const pick = mode === "priorities-pick" ? await pickStage(h) : null;
   const host = h.mount();
   const drawn = () => host.querySelectorAll("li[data-priority]").length;
   const expected = world.rows.filter((r) => r.status === "active").length;
   const show = async () => {
-    await h.render(mode === "priorities-focus" ? <ShortcutProvider><PrioritiesPage /></ShortcutProvider> : <PrioritiesPage />);
+    await h.render(mode === "priorities-focus" ? <ShortcutProvider><PrioritiesPage /></ShortcutProvider> : pick ? <ShortcutProvider><pick.Stage /></ShortcutProvider> : <PrioritiesPage />);
     await until(() => drawn() === expected && !!host.querySelector(`[data-section="${PRI_SPACES[0]}"]`), "every active priority to draw");
     await settle();
   };
@@ -332,6 +336,36 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
         reset: async () => { await key("k"); await key("k"); await until(() => focusKey() === start, "the first priority's last stop"); await settle(); },
       };
     }
+    case "priorities-pick": {
+      // One pick: a mouse press, its release and its click on a session line in
+      // the unfocused Priorities pane, until the conversation pane beside it
+      // shows that session. The press and the click are measured apart (the
+      // press's counts ride the report as press*). Reset puts the conversation
+      // pane back on the session it showed, with focus and the address.
+      const { line, opened, reset } = pick!;
+      const mouse = (type: string) => new w.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, detail: 1 });
+      return {
+        run: async () => {
+          const link = line(host);
+          const press = await measure(async () => {
+            await act(async () => { link.dispatchEvent(mouse("pointerdown")); });
+            await act(async () => { link.dispatchEvent(mouse("pointerup")); });
+            await settle();
+          });
+          const r = await measure(async () => {
+            await act(async () => { link.dispatchEvent(mouse("click")); });
+            await until(opened, "the session to open beside Priorities");
+            await settle();
+          });
+          r.counts.pressCommits = press.counts.commits;
+          r.counts.pressStoreWrites = press.counts.storeWrites;
+          r.detail.pressRendered = press.detail.rendered;
+          r.detail.pressRenderMs = press.detail.renderMs;
+          return withNodes(r);
+        },
+        reset: async () => { await act(async () => { reset(); }); await settle(); },
+      };
+    }
     case "priorities-push-unseen": {
       // A snapshot in which only a field of row.sessions that nothing on the list draws moved: what a
       // stamp the server adds to a mapped session would push.
@@ -347,4 +381,31 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
     }
   }
   throw new Error(`perf harness: no /priorities workload ${mode}`);
+}
+
+/** The -pick stage: a tab split into a pinned /priorities pane and a conversation pane, the conversation focused. */
+async function pickStage({ useInboxStore, convId }: Lent) {
+  const [{ default: StageSplitView }, { stageFocus, stageRenderLayout }, { leavesOf }] = await Promise.all([
+    import("../components/stage/StageSplitView"), import("../lib/stage"), import("../store/stageSplit"),
+  ]);
+  // Linked sessions 0 and 2 are the first two priorities' first lines: the
+  // pane shows the first, the pick opens the second's.
+  const [shown, picked] = [`/conversation/${convId(0)}`, `/conversation/${convId(2)}`];
+  const st = () => useInboxStore.getState();
+  const tab = () => st().tabs.find((t) => t.id === "perf-stage")!;
+  useInboxStore.setState({ tabs: [{ id: "perf-stage", title: "Priorities", path: "/priorities", createdAt: 0 }], activeTabId: "perf-stage", stagePick: null } as any);
+  st().stageInsertLeaf("root", "right", shown);
+  const [pri, conv] = leavesOf(tab().layout!);
+  st().stageSetLeafPinned(pri.id, true);
+  stageFocus(conv.id);
+  function Stage() {
+    const t = useInboxStore((s) => s.tabs.find((x) => x.id === "perf-stage")!);
+    return <StageSplitView tab={t} layout={stageRenderLayout(t, false)} isTabActive />;
+  }
+  return {
+    Stage,
+    line: (host: HTMLElement) => host.querySelector<HTMLElement>(`[data-stage-leaf="${pri.id}"] [data-item-link][href="${picked}"]`)!,
+    opened: () => leavesOf(tab().layout!).some((l) => l.id === conv.id && l.path === picked) && tab().focusedLeafId === conv.id,
+    reset: () => { st().stageSetLeafPath(conv.id, shown); stageFocus(conv.id); },
+  };
 }

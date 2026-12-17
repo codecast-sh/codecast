@@ -154,6 +154,23 @@ describe("a call on its way in", () => {
   });
 });
 
+describe("reacting from the card", () => {
+  const REACT = 'data-card-action="react"';
+
+  test("a call in the header carries React beside mute", () => {
+    const html = render(live({ mute: true }));
+    expect(html).toContain(REACT);
+    expect(html.indexOf('data-card-action="mute"')).toBeLessThan(html.indexOf(REACT));
+    expect(render({ kind: "joined-notice", roomKey: ROOM, text: "Riley joined", end: true, mute: true, muted: false, camera: false, cameraOn: false })).toContain(REACT);
+  });
+
+  test("not before the room is up, not on a burst, and not in the float, which has nowhere to open a tray", () => {
+    expect(render(live({ mute: true, joining: true }))).not.toContain(REACT);
+    expect(render(live({ words: words({ sending: { live: true, heardLive: true }, incoming: false }) }))).not.toContain(REACT);
+    expect(render(live({ mute: true }), "float")).not.toContain(REACT);
+  });
+});
+
 describe("talking, one way", () => {
   const html = render(live({ words: words({ sending: { live: true, heardLive: true }, incoming: false }) }));
 

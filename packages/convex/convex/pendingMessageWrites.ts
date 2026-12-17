@@ -262,10 +262,28 @@ export async function putAheadOfMachineRows(ctx: { db: any }, conversationId: Id
   if (at !== null) await ctx.db.patch(messageId, { queue_at: at });
 }
 
-/** A pending row a repend (retry count 0, no hold) would write back unchanged. */
-export function isAlreadyRepended(msg: { status: string; retry_count?: number; delivered_at?: number; paste_verified_at?: number; delivery_disposition_reason?: string; delivery_hold_screen?: string }): boolean {
-  return msg.status === "pending" && (msg.retry_count ?? 0) === 0 && msg.delivered_at === undefined
-    && msg.paste_verified_at === undefined && msg.delivery_disposition_reason === undefined && msg.delivery_hold_screen === undefined;
+export type PendingRowFields = {
+  retry_count?: number;
+  delivered_at?: number;
+  paste_verified_at?: number;
+  delivery_disposition_reason?: string;
+  delivery_hold_screen?: string;
+  delivery_force?: boolean;
+};
+
+/** A pending row a repend to this retry count and hold would write back
+ *  unchanged. A patch rewrites the whole row, content and hold screen included
+ *  (~6.7 KB on prod), so such a repend writes nothing. retry_count is part of
+ *  the test: it is the daemon's backoff rung, so a bump is a real change (ct-101300). */
+export function isAlreadyRepended(
+  msg: { status: string } & PendingRowFields,
+  retryCount = 0,
+  hold?: { reason: string; screen?: string },
+  force?: boolean,
+): boolean {
+  return msg.status === "pending" && (msg.retry_count ?? 0) === retryCount && msg.delivered_at === undefined
+    && msg.paste_verified_at === undefined && msg.delivery_disposition_reason === hold?.reason
+    && msg.delivery_hold_screen === hold?.screen && (!force || msg.delivery_force === true);
 }
 
 export type WakeScheduler = { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> };

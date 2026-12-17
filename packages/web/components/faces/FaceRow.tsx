@@ -40,6 +40,7 @@ import { useFaceKey, useWalkieFaces, type FaceKey } from "../presence/useFaceKey
 import { useOpenDm } from "../../hooks/useOpenDm";
 import { closeFacePanel, getFaceChat, openFacePanel, useFaceChatBadge, useFaceChatPanelId } from "../../lib/chat/faceChat";
 import { FaceCard, GuestFaceCard } from "./FaceCard";
+import { FaceReaction } from "./FaceReactions";
 import { useWalkieLevelVar } from "../../hooks/useWalkie";
 import { useVideoFrame } from "../../lib/calls/videoFrames";
 import { useMicLevelVar } from "../../hooks/useMicLevelVar";
@@ -284,6 +285,9 @@ function FaceSeat({
           <MicOff className="h-3 w-3" />
         </span>
       )}
+      {/* Their latest reaction in the call, in the corner the count leaves
+          free. */}
+      {!stacked && !folded && <FaceReaction identity={entry.id} />}
       {/* An agent wears its tag where a person wears presence: it is always
           there and never away, so the dot would say nothing. */}
       {entry.bot ? (

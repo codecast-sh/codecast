@@ -14,14 +14,45 @@ export const RECALL_STATUS_PATH = "/api/webhooks/recall";
 export const RECALL_REALTIME_PATH = "/api/webhooks/recall/realtime";
 
 export { MEETING_PLATFORM_NAMES, parseMeetingUrl, type MeetingPlatform } from "@codecast/shared/contracts/meetingLinks";
-import { parseMeetingUrl, type MeetingPlatform } from "@codecast/shared/contracts/meetingLinks";
+import { MEETING_CHAT_LIMIT, parseMeetingUrl, type MeetingPlatform } from "@codecast/shared/contracts/meetingLinks";
 
 // How long a bot waits for the meeting and stays after it (shared, since the
 // app's Send bot review shows them).
-export { BOT_EVERYONE_LEFT_TIMEOUT_S, BOT_NOONE_JOINED_TIMEOUT_S } from "@codecast/shared/contracts/meetingLinks";
-import { BOT_EVERYONE_LEFT_TIMEOUT_S, BOT_NOONE_JOINED_TIMEOUT_S } from "@codecast/shared/contracts/meetingLinks";
+export { BOT_EVERYONE_LEFT_TIMEOUT_S, BOT_MAX_RECORDING_S, BOT_NOONE_JOINED_TIMEOUT_S } from "@codecast/shared/contracts/meetingLinks";
+import { BOT_EVERYONE_LEFT_TIMEOUT_S, BOT_MAX_RECORDING_S, BOT_NOONE_JOINED_TIMEOUT_S } from "@codecast/shared/contracts/meetingLinks";
 
 export const BOT_NAME = "Codecast Notetaker";
+
+/** Words in the names other vendors' notetaker bots join under (Otter.ai,
+ *  Fireflies.ai Notetaker, Read.ai, Fathom Notetaker, tl;dv Recorder, Gong's
+ *  recorder, ...), as Recall's bot detection matches them: case-insensitive
+ *  substrings. A word that is also a surname or part of a room's name (Gong,
+ *  Assembly Hall) makes a person read as a bot and the bot leave them
+ *  unrecorded, so a vendor is named only by what its bot alone carries. */
+export const NOTETAKER_NAME_MATCHES = [
+  "notetaker",
+  "note taker",
+  "otter.ai",
+  "fireflies",
+  "read.ai",
+  "fathom",
+  "tl;dv",
+  "tldv",
+  "avoma",
+  "sembly ai",
+  "meetgeek",
+  "bluedot",
+  "tactiq",
+  "recorder",
+];
+
+/** Whether a meeting participant is another vendor's notetaker: a name
+ *  carrying one of the words above that is not a codecast bot. */
+export function isOtherNotetaker(name: string | null | undefined): boolean {
+  const n = (name ?? "").trim().toLowerCase();
+  if (!n || n === BOT_NAME.toLowerCase()) return false;
+  return NOTETAKER_NAME_MATCHES.some((m) => n.includes(m));
+}
 
 /** Bot creation body. `meetId` rides as metadata so every webhook names the
  *  meeting_bots row it belongs to without a lookup by Recall's id racing the
@@ -40,6 +71,20 @@ export function recallBotBody(args: {
     automatic_leave: {
       everyone_left_timeout: { timeout: BOT_EVERYONE_LEFT_TIMEOUT_S },
       noone_joined_timeout: BOT_NOONE_JOINED_TIMEOUT_S,
+      // The hard limit: no meeting is recorded, or billed, past this.
+      in_call_recording_timeout: BOT_MAX_RECORDING_S,
+      // Everyone left but other notetakers, which keep each other company:
+      // Recall's own check leaves once every participant still in is a bot
+      // by name. Another notetaker already in when the bot arrives is
+      // codecast's check (meetingBotsPresence.applyParticipantJoin), since Recall
+      // leaves only when no person is left.
+      bot_detection: {
+        using_participant_names: {
+          matches: NOTETAKER_NAME_MATCHES,
+          activate_after: 120,
+          timeout: BOT_EVERYONE_LEFT_TIMEOUT_S,
+        },
+      },
     },
     recording_config: {
       transcript: {
@@ -79,6 +124,31 @@ export type MeetingBotStatus =
 /** Statuses after which nothing more happens to a bot. */
 export const MEETING_BOT_FINAL: ReadonlySet<MeetingBotStatus> = new Set(["ended", "failed", "cancelled"]);
 
+/** Where each status sits in a bot's life. Recall's webhooks can arrive
+ *  twice or out of order (a retried joining after in_call, a recording after
+ *  the read-back sweep ended the bot), so a status only ever moves forward;
+ *  the final ones share the last place, and the first to land stays. A host
+ *  pausing the recording (in_call_not_recording after recording) is dropped
+ *  with them: the row keeps saying recording, and the call stays open, since
+ *  a webhook delivered late looks the same and must not undo the recording. */
+const STATUS_ORDER: Record<MeetingBotStatus, number> = {
+  requested: 0,
+  scheduled: 1,
+  joining: 2,
+  waiting_room: 3,
+  in_call: 4,
+  recording: 5,
+  ended: 6,
+  failed: 6,
+  cancelled: 6,
+};
+
+/** Whether a bot at `from` may move to `to`. */
+export function statusMovesForward(from: string, to: MeetingBotStatus): boolean {
+  const at = STATUS_ORDER[from as MeetingBotStatus];
+  return at === undefined || STATUS_ORDER[to] > at;
+}
+
 /** A Recall status webhook event as our status, or null for events that do
  *  not change it (breakout rooms, permission granted). `bot.call_ended` is
  *  the end of the call; `bot.done` only says media is ready afterwards. */
@@ -117,6 +187,8 @@ export function recallSubCodeWords(subCode: string | null | undefined): string |
     timeout_exceeded_everyone_left: "Everyone left the meeting.",
     timeout_exceeded_silence_detected: "The meeting was silent for an hour.",
     timeout_exceeded_only_bots_detected_using_participant_events: "Only bots were left in the meeting.",
+    timeout_exceeded_only_bots_detected_using_participant_names: "Only bots were left in the meeting.",
+    timeout_exceeded_in_call_recording: "The bot reached its four-hour limit.",
     bot_kicked_from_call: "Someone removed the bot from the meeting.",
     bot_kicked_from_waiting_room: "The bot was turned away from the waiting room.",
     bot_received_leave_call: "The bot was told to leave.",
@@ -135,19 +207,11 @@ export function recallSubCodeWords(subCode: string | null | undefined): string |
   return known[subCode] ?? subCode.replace(/_/g, " ");
 }
 
-// How long one chat message may be on each platform a bot can post in.
-// Webex and GoTo give bots no chat.
-const CHAT_LIMIT: Partial<Record<MeetingPlatform, number>> = {
-  zoom: 4096,
-  google_meet: 500,
-  microsoft_teams: 4096,
-};
-
 /** An agent's reply as one chat message in the meeting: markdown reduced to
  *  the plain text a meeting chat shows, cut at a word near the platform's
  *  limit. Null where the platform gives bots no chat or nothing is left. */
 export function meetingChatText(text: string, platform: string): string | null {
-  const limit = CHAT_LIMIT[platform as MeetingPlatform];
+  const limit = MEETING_CHAT_LIMIT[platform as MeetingPlatform];
   if (!limit) return null;
   const plain = (text ?? "")
     .replace(/```[a-z]*\n?([\s\S]*?)```/gi, "$1")
@@ -163,6 +227,37 @@ export function meetingChatText(text: string, platform: string): string | null {
   const cut = plain.slice(0, limit - 1);
   const at = cut.lastIndexOf(" ");
   return `${(at > limit * 0.6 ? cut.slice(0, at) : cut).trimEnd()}…`;
+}
+
+/** What the bot says in the meeting's chat once it is in: everyone there,
+ *  outside attendees included, is told the meeting is recorded and for whom,
+ *  and how to stop it. */
+export function announcementText(senderName: string | null | undefined): string {
+  const who = (senderName ?? "").trim();
+  return `${BOT_NAME} is recording and transcribing this meeting${who ? ` for ${who.slice(0, 80)}` : ""}. It leaves if removed.`;
+}
+
+/** Post lines in the meeting's chat as the bot, on platforms that give bots
+ *  a chat. Whether every line went out. */
+export async function sayAsBot(
+  apiKey: string,
+  bot: { bot_id?: string; platform: string; meet_id: string },
+  texts: string[],
+): Promise<boolean> {
+  let ok = true;
+  for (const raw of texts) {
+    const message = meetingChatText(raw, bot.platform);
+    if (!message || !bot.bot_id) continue;
+    const res = await recallFetch(apiKey, `/api/v1/bot/${bot.bot_id}/send_chat_message/`, {
+      method: "POST",
+      body: { to: "everyone", message },
+    });
+    if (!res.ok) {
+      ok = false;
+      console.warn(`[meetingBots] chat to ${bot.meet_id} failed: ${res.status} ${res.error}`);
+    }
+  }
+  return ok;
 }
 
 export type RecallParticipant = {

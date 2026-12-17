@@ -62,7 +62,7 @@ packages/cli/src/workspace/lifecycle.test.ts 1000
 packages/cli/src/workspace/lifecycle.ts 950
 packages/convex/convex/accountSwitch.test.ts 1650
 packages/convex/convex/accountSwitch.ts 2700
-packages/convex/convex/agentTasks.ts 3500
+packages/convex/convex/agentTasks.ts 2950
 packages/convex/convex/anchors.ts 900
 packages/convex/convex/artifactPages.ts 2300
 packages/convex/convex/artifacts.test.ts 950
@@ -91,7 +91,7 @@ packages/convex/convex/comments.v2.test.ts 1300
 packages/convex/convex/composerSuggestions.ts 1000
 packages/convex/convex/conversations.projection.test.ts 900
 packages/convex/convex/conversations.ts 14650
-packages/convex/convex/devices.ts 2200
+packages/convex/convex/devices.ts 1950
 packages/convex/convex/dispatch.test.ts 1500
 packages/convex/convex/dispatch.ts 3850
 packages/convex/convex/docs.ts 2550
@@ -134,7 +134,7 @@ packages/convex/convex/secrets.ts 1550
 packages/convex/convex/sessionDecisions.test.ts 1300
 packages/convex/convex/sessionDecisions.ts 2900
 packages/convex/convex/sessionInsights.ts 900
-packages/convex/convex/sessionMigrations.ts 1300
+packages/convex/convex/sessionMigrations.ts 1150
 packages/convex/convex/sessionOwnership.ts 1150
 packages/convex/convex/signals.test.ts 1400
 packages/convex/convex/signals.ts 2300

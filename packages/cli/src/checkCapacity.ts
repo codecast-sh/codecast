@@ -77,6 +77,17 @@ export function floorWords(project: string, f: MemoryFloor): string {
   return `with every watcher stopped this machine could give a new one ${fmtGb(f.roomBytes ?? 0)} (${fmtGb(f.totalBytes)} total, ${fmtGb(f.availableBytes ?? 0)} available, ${fmtGb(f.heldBytes)} held by watchers, ${fmtGb(f.marginBytes)} kept free) and the ${project} typecheck needs ${fmtGb(f.needBytes)} (${BASIS[f.basis]})`;
 }
 
+/**
+ * A watcher memory killed (no-room), told with what the machine could give
+ * its project now beside what it needs, which counts the size it died at
+ * (Linux; elsewhere the watcher's own line, with the machine's size, stands).
+ */
+export function withRoomNow(failure: CheckFailure, root: string, project: string): CheckFailure {
+  if (failure.kind !== "no-room") return failure;
+  const floor = machineCapacity(root, project).floor;
+  return floor ? new CheckFailure(`${failure.message}; now ${floorWords(project, floor)}`, failure.kind, failure.detail) : failure;
+}
+
 export function neverFitsWords(project: string, f: MemoryFloor): string {
   return `this machine can never hold the ${project} typecheck: its ${fmtGb(f.totalBytes)} of memory leaves at most ${fmtGb(f.wholeBytes)} for one watcher once ${fmtGb(f.marginBytes)} is kept free, and ${project} needs ${fmtGb(f.needBytes)} (${BASIS[f.basis]}). Check it on a machine with at least ${fmtGb(machineFor(f.needBytes))} of memory`;
 }
@@ -222,7 +233,7 @@ export const HEAD_PATIENCE_MS = 90_000;
  * last: stopping one only to rebuild it on that run's next ask is pure waste.
  * A watcher asked within RECENT_ASK_MS is never stopped, unless the asker
  * has been in line since `queuedAt` for HEAD_PATIENCE_MS and the watcher was
- * last asked before that. Returns what was stopped, or null when it cannot
+ * last asked before that, or is one of the asker's own idle programs. Returns what was stopped, or null when it cannot
  * fit without stopping a wanted pass or a protected watcher (nothing is
  * stopped then). A watcher's state file goes with it, so a later ask for that
  * project starts a fresh one.
@@ -240,7 +251,10 @@ export function makeRoom(capacity: number | Capacity, kill: (pid: number) => voi
       ? rest.reduce((a, w) => a + holds.get(w.dir)!, 0) + (cap.needBytes ?? 0) <= cap.budgetBytes
       : fitsBudget(rest.map((w) => holds.get(w.dir)!), cap.needBytes ?? 0, cap.budgetBytes)));
   const patient = now - queuedAt >= HEAD_PATIENCE_MS;
-  const stale = live.filter((w) => now - askedAt(w) >= RECENT_ASK_MS || (patient && askedAt(w) < queuedAt));
+  // The asker's own idle programs give way once it is patient, whenever it asked them: its place in line outlives
+  // the asks that gave up, so each retry re-asks them after queuedAt, and the rule alone would keep them forever
+  // (a change's Check failed unjudged five times on one host while its own answered watchers held web's room).
+  const stale = live.filter((w) => now - askedAt(w) >= RECENT_ASK_MS || (patient && (askedAt(w) < queuedAt || (protect.has(w.dir) && !w.inProgress))));
   // Tiers in the order they give way; each is oldest ask first.
   const tiers = [
     (w: WatchState & { dir: string }) => !protect.has(w.dir) && !w.inProgress,
@@ -576,7 +590,7 @@ export async function startWhenSlotFrees(
               const deadline = Date.now() + 30_000;
               const live = opts.isUp ?? (() => { const s = readWatchState(dir); return !!s && isPidAlive(s.pid); });
               while (Date.now() < deadline && !live()) await sleep(200);
-              if (!live()) throw watcherDeath(project, dir, "did not start", logFrom);
+              if (!live()) throw withRoomNow(watcherDeath(project, dir, "did not start", logFrom), root, project);
               return true;
             }
           } finally {

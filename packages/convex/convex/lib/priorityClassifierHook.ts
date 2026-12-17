@@ -1,7 +1,7 @@
 // When the per-session classifier runs (priorityClassifier.ts has the call):
 // at the person's first typed message, so the session shows its priority in
 // seconds; then at its title, its pins and the person's later messages only
-// while its last answer was "new", and never once it is filed (Study 1,
+// while its last answer was "new" or a failed call, and never once it is filed (Study 1,
 // ct-102386: the first message and the title decide most sessions, and
 // reading on after a filing breaks as many answers as it fixes; the pass, not
 // the classifier, revises a filing). Again over the pair's sessions it left
@@ -95,23 +95,35 @@ async function enqueue(ctx: { db: any; scheduler: any }, conv: Doc<"conversation
   return true;
 }
 
-/** The most asks one session gets, read in one index range to decide whether to ask again. */
+/** The most answered asks one session gets (a failed call is not one: ERRORS_PER_SESSION caps those apart). */
 export const ASKS_PER_SESSION = 12;
+
+/**
+ * The most failed calls one session's asks may hold. Apart from
+ * ASKS_PER_SESSION, so an outage (a spent balance fails every call, at no
+ * cost) never uses up a busy session's answered asks; this only bounds the
+ * read below.
+ */
+export const ERRORS_PER_SESSION = 24;
 
 /** A pending ask older than this died before it settled (a call gives up after a minute): it no longer holds the next. */
 export const PENDING_STALE_MS = 10 * MINUTE;
 
 /**
  * Whether a typed message, title or pin asks: the session's first ask, or a
- * later one while the last settled answer was "new" and no live ask is
- * pending, up to ASKS_PER_SESSION. A filed session never reaches here
+ * later one while the last settled answer was "new" or an error (a failed
+ * call answered nothing: a spent API balance on Dec 15 left sessions unasked
+ * for good) and no live ask is pending, up to ASKS_PER_SESSION answered asks
+ * and ERRORS_PER_SESSION failed ones. A filed session never reaches here
  * (askClassifier).
  */
 export function asksNow(asks: Array<Pick<Doc<"priority_classifications">, "status" | "at">>, now: number): boolean {
   if (!asks.length) return true;
-  if (asks.length >= ASKS_PER_SESSION || asks.some((a) => a.status === "pending" && a.at > now - PENDING_STALE_MS)) return false;
+  const failed = asks.filter((a) => a.status === "error").length;
+  if (asks.length - failed >= ASKS_PER_SESSION || failed >= ERRORS_PER_SESSION || asks.some((a) => a.status === "pending" && a.at > now - PENDING_STALE_MS)) return false;
   const settled = asks.filter((a) => a.status !== "pending");
-  return !settled.length || settled.reduce((a, b) => (b.at > a.at ? b : a)).status === "new";
+  const last = settled.length ? settled.reduce((a, b) => (b.at > a.at ? b : a)).status : null;
+  return last === null || last === "new" || last === "error";
 }
 
 /**
@@ -125,7 +137,7 @@ export async function askClassifier(ctx: { db: any; scheduler?: any }, conv: Doc
   // in the priority-sessions rollout there). It files only onto that workspace's priorities (priorityClassifier candidatesFor).
   const workspace = await sessionVisibility(ctx).workspaceOf(conv);
   if (!(await classifierOn(ctx, conv.user_id, workspace)) || (await notMaterial(ctx)(conv))) return false;
-  const asks = await ctx.db.query("priority_classifications").withIndex("by_conversation_at", (q: any) => q.eq("conversation_id", conv._id)).take(ASKS_PER_SESSION);
+  const asks = await ctx.db.query("priority_classifications").withIndex("by_conversation_at", (q: any) => q.eq("conversation_id", conv._id)).take(ASKS_PER_SESSION + ERRORS_PER_SESSION);
   if (!asksNow(asks, Date.now()) || !(await personTyped(ctx, conv))) return false;
   return enqueue({ db: ctx.db, scheduler: ctx.scheduler }, conv, workspace, trigger, 0, await roomToday(ctx, conv.user_id, workspace));
 }

@@ -18,9 +18,10 @@ import { shareOutCore } from "./decisionShareOut";
 import type { AreaAssignment } from "@codecast/shared/contracts/decisionAreas";
 import { createStackWithCore, removeFromStackCore, reorderStackCore } from "./decisionStacks";
 import { performGoalControl, performSetGoal } from "./sessionGoals";
-import { askCore as askDecisionCore, commentCore, deleteCore as deleteDecisionCommentCore, editCore as editDecisionCommentCore, resolveCore as resolveDecisionThreadCore } from "./decisionThread";
+import { DECISION_THREAD_SIDE_EFFECTS } from "./decisionThread";
 import { sendLineChatCore } from "./lineChat";
 import { askCore as askSideQuestionCore } from "./sideAnswers";
+import { REEXPLAIN_SIDE_EFFECTS } from "./decisionReexplain";
 import { clearHoldCore, libraryFlowId, moveLiveFlowCore, setOnCore, startLiveFlowCore, type LibraryFlowRef } from "./liveFlows";
 import { THREAD_KIND_NAMES, type ThreadKind } from "./threadReads";
 import { ConvexError, v } from "convex/values";
@@ -30,7 +31,8 @@ import { performSetDeviceDirectLinks } from "./peerLinks";
 import { performSetClaudeProfileLook } from "./claudeProfileLooks";
 import { performSetDeviceAppearance, type DeviceAppearanceChange } from "./deviceAppearance";
 import { performSetDeviceReservation } from "./deviceReservation";
-import { enqueueStartSession, performRemoveDevices, performSetDeviceShares, performSetDeviceSnippet, performRequestDeviceUpdate, performSetProviderKey } from "./devices";
+import { performRemoveDevices, performSetDeviceShares, performSetDeviceSnippet, performRequestDeviceUpdate, performSetProviderKey } from "./devices";
+import { enqueueStartSession } from "./lib/startQueue";
 import { killUnlessQueued, START_UNQUEUED } from "./workQueue";
 import { performJoinTeamHost, performRemoveTeamHostMember, performRenameTeamHost, performUnregisterTeamHost } from "./teamHosts";
 import { performSetAccountDevices, performSetAccountShares } from "./accountPool";
@@ -71,15 +73,15 @@ import { canAccessDoc } from "./docs";
 import { requireArtifactEditor } from "./lib/liveArtifactAccess";
 import { applyAsWebUser } from "./liveArtifacts";
 import { docTypeChangeAllowed } from "@codecast/shared/docs";
-import { startHostedConversationFor } from "./assistant/entry";
+import { startHostedConversationFor } from "./assistant/start";
 import { castMachinesEnabledFor, startOnCastMachine } from "./castMachines";
 import { parseQuoteDrafts, quotesWaiting, removeQuotes, saveQuotes, stampQuotesSent } from "./quoteDrafts";
 import { canSendProductMessage, enqueuePendingMessage, retryPendingMessageForUser, cancelPendingMessageForUser, reorderQueuedForUser, mergeQueuedForUser, releaseQueuedForUser } from "./pendingMessages";
 import { composerSendContent } from "./sendAttribution";
 import { composerChannel } from "./pendingMessageWrites";
-import { enqueueCloudSpawn, performCloudHostAction, performSetCloudAutoscale, performSetLocalMirror } from "./cloud";
+import { performCloudHostAction, performSetCloudAutoscale, performSetLocalMirror } from "./cloud";
 import type { CloudHostAction, LocalMirrorMode, MirrorResolve } from "@codecast/shared/contracts";
-import { effectiveStartFrom, parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
+import { effectiveStartFrom, enqueueCloudSpawn, parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
 import { findSharedCheckoutOccupant } from "./cloudPlacement";
 import { findConversationBySessionReference } from "./conversationSessionLookup";
 import { claudeProfileCreate, findAgentBoxSessionCreatedBy, refuseHostedClaudeProfile, retainSessionCreator, sessionLaunchRunner, stampLaunchModel } from "./sessionLaunch";
@@ -455,10 +457,9 @@ export async function applyPatches(
         if (table === "session_decisions" && safe.status !== "answered" && safe.status !== "dismissed") continue;
         // A hosted assistant's question is answered by its owner only, and a
         // Vault Ask first one by the asking session's owner, whose Approve
-        // takes a passkey grant. The refusal
-        // throws, so the outbox treats it as permanent and the client takes
-        // its painted answer back instead of showing it as answered.
-        if (table === "session_decisions") {
+        // takes a passkey grant. The refusal throws, so the outbox treats it as permanent and the client takes
+        // its painted answer back. A late answer (the row settled first, guardClientResolution) is dropped below, never refused.
+        if (table === "session_decisions" && Object.keys(guardClientResolution(doc as any, safe)).length > 0) {
           const refusal = await answerRefusal(ctx as any, doc as any, { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: opts?.presence }, { status: safe.status, answer_index: safe.answer_index });
           if (refusal) throw new Error(refusal);
         }
@@ -726,17 +727,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // Who decides for which areas, from the map "Change areas" previewed; and Share out's previewed moves (decisionAreas.ts, decisionShareOut.ts).
   applyDecisionAreas: async (ctx, userId, [teamId, map]: [string, AreaAssignment[]]) => applyAreasCore(ctx, userId, teamId as Id<"teams">, map),
   shareOutDecisions: async (ctx, userId, [teamId, moves]: [string, Array<{ decision_id: string; to: string }>]) => shareOutCore(ctx, userId, teamId as Id<"teams">, moves),
-  // A decision's team thread (decisionThread.ts): comment, ask its session, edit or delete your own, resolve.
-  // A refusal is returned, not thrown: the outbox would redrive a throw forever.
-  askDecisionSession: async (ctx, userId, [decisionId, clientId]: [string, string]) => askDecisionCore(ctx, userId, { decision: decisionId, client_id: clientId }),
-  editDecisionComment: async (ctx, userId, [commentId, text]: [string, string]) => editDecisionCommentCore(ctx, userId, { comment_id: commentId, text }),
-  deleteDecisionComment: async (ctx, userId, [commentId]: [string]) => deleteDecisionCommentCore(ctx, userId, { comment_id: commentId }),
-  resolveDecisionThread: async (ctx, userId, [decisionId, resolved]: [string, boolean]) => resolveDecisionThreadCore(ctx, userId, { decision: decisionId, resolved }),
-  commentOnDecision: async (ctx, userId, [decisionId, text, clientId, parentId]: [string, string, string, string | undefined]) =>
-    commentCore(ctx, userId, { decision: decisionId, text, client_id: clientId, ...(parentId ? { parent_id: parentId } : {}) }),
-  // The name bundles from before the thread send under.
-  discussDecision: async (ctx, userId, [decisionId, text, clientId]: [string, string, string]) =>
-    commentCore(ctx, userId, { decision: decisionId, text, client_id: clientId }),
+  // A decision's team thread (decisionThread.ts) and each reader's re-explain (decisionReexplain.ts).
+  ...DECISION_THREAD_SIDE_EFFECTS,
+  ...REEXPLAIN_SIDE_EFFECTS,
   // `/btw` in a conversation's composer (sideAnswers.ts): a pending row the cheap model answers, never sent to the agent.
   askSideQuestion: async (ctx, userId, [conversationId, question, clientId]: [string, string, string]) =>
     askSideQuestionCore(ctx as any, userId, { conversation_id: conversationId, question, client_id: clientId }),

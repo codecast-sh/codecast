@@ -93,7 +93,48 @@ export interface RollupRow extends InboxRowIdentity {
   standing_role_id?: unknown;
   /** A nested child of this row is live (the overlay's child_live fact). */
   child_live?: boolean | null;
+  /** The stash stamp of the lead whose stash took this row down (stashRideLeadOf). */
+  inbox_stash_ride?: number | null;
+  /** Read off the LEAD's row by stashRideLeadOf: the stash the ride is keyed to. */
+  inbox_stashed_at?: number | null;
   /** The role put this session in front of the person; it stands alone again. */
+}
+
+// Riding a stashed lead. A stash of a lead takes the members of its nested
+// group that are inbox rows of their own (teammates, plan handoffs, adopted
+// children, every child under the owners model) by marking them with the
+// lead's stash stamp (inbox_stash_ride), never with a stash of their own: the
+// stash is the person's act on the lead, not on each child. While the lead is
+// still in that stash the child takes the lead's placement (settleRiders);
+// once the lead comes back by any path its stamp no longer matches, the ride
+// ends with no write, and the child files on its own facts again, nested
+// under its lead. A child carrying its own act (a pin, a stash, a dismiss)
+// keeps it (RIDE_KEEPS_OWN), and one asking the person stands on its own.
+// A child riding only its lead's stash (stashRideLeadOf) that asks the person
+// stands on its own: an ask always brought a stashed child back.
+export function asksOffStashRide(row: RollupRow | undefined): boolean {
+  return !!row && row.inbox_stash_ride != null && !rollupParentIdOf(row);
+}
+
+export function stashRideLeadOf(row: RollupRow, rowOf: (id: string) => RollupRow | undefined): string | null {
+  if (row.inbox_stash_ride == null) return null;
+  const leadId = stashRideLeadIdOf(row);
+  return leadId && rowOf(leadId)?.inbox_stashed_at === row.inbox_stash_ride ? leadId : null;
+}
+
+/** The lead whose stash a row can ride: its parent, or its team's lead. */
+export function stashRideLeadIdOf(row: RollupRow): string | null {
+  if (row.parent_conversation_id) return String(row.parent_conversation_id);
+  return row.spawned_by_conversation_id && row.agent_team_name && row.agent_name !== "team-lead" ? String(row.spawned_by_conversation_id) : null;
+}
+
+/** The stash a row is under: its own, or its lead's while it rides it and the
+ *  lead still holds it. Every reader asking "is this row stashed" asks this
+ *  (server lib/stashRide stashedAtWithRide loads the lead), never the row's
+ *  own inbox_stashed_at alone. */
+export function stashedAtOf(row: RollupRow, lead: { inbox_stashed_at?: number | null } | null | undefined): number | null {
+  if (row.inbox_stashed_at) return row.inbox_stashed_at;
+  return row.inbox_stash_ride != null && lead?.inbox_stashed_at === row.inbox_stash_ride ? row.inbox_stash_ride : null;
 }
 
 export function rollupParentIdOf(row: RollupRow): string | null {
@@ -140,8 +181,9 @@ export function liftsAskingSession(d: StackedAskRow & { priority_card?: unknown 
 // what a later message cannot change: a gate on a run (its run already routed
 // on the answer), a command run (it already ran), an access approval (the
 // action on the person's accounts already happened), a silent card (it
-// delivers nothing), and a role's answer under a grant (reopened through its
-// own path). ONE rule for the dispatch guard, the server's settle hook and the
+// delivers nothing), an approval card (it is answered once: its answer merges,
+// revises or drops the change), and a role's answer under a grant (reopened
+// through its own path). ONE rule for the dispatch guard, the server's settle hook and the
 // web store, so no rail accepts what another refuses.
 export interface ChangeableAnswerRow {
   status: string;
@@ -150,10 +192,11 @@ export interface ChangeableAnswerRow {
   run?: unknown;
   category?: string;
   silent?: boolean;
+  approval_card?: boolean;
 }
 
 export function answerOpenToChange(d: ChangeableAnswerRow): boolean {
-  return d.status === "answered" && !d.workflow_run_id && !d.run && d.category !== "access" && !d.silent && d.answered_by?.kind !== "role";
+  return d.status === "answered" && !d.workflow_run_id && !d.run && d.category !== "access" && !d.silent && !d.approval_card && d.answered_by?.kind !== "role";
 }
 
 // ── The owners model (team feature session_owners) ─────────────────────────

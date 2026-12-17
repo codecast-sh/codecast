@@ -63,6 +63,15 @@ export const realtimeWebhook = httpAction(async (ctx, request) => {
     });
     return new Response("ok", { status: 200 });
   }
+  if (event === "participant_events.join") {
+    const p = data?.data?.participant ?? {};
+    await ctx.runMutation(internal.meetingBotsPresence.applyParticipantJoin, {
+      meet_id: meetId,
+      bot_id: botId,
+      participant: { id: p.id ?? "unknown", name: typeof p.name === "string" ? p.name : null },
+    });
+    return new Response("ok", { status: 200 });
+  }
   if (event === "participant_events.chat_message") {
     const inner = data?.data ?? {};
     const p = inner.participant ?? {};

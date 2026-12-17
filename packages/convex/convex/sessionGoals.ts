@@ -20,7 +20,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { getAuthenticatedUserId, canSendProductMessage, cancelPendingMessageForUser, enqueuePendingMessage } from "./pendingMessages";
 import { checkConversationAccess } from "./privacy";
 import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
-import { performSetThreadState } from "./conversations";
+import { performSetThreadState } from "./lib/threadStateWrite";
 import { runModelCall, sessionCallBudget, type SessionCallBudget } from "./modelCalls";
 import { parseJsonBlock } from "./lib/anthropic";
 import { ACTIVE_AGENT_STATUSES, clearedThreadStateFields } from "@codecast/shared/contracts";

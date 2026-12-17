@@ -4,7 +4,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { workspaceGrantsAccess } from "./lib/accessKeys";
 import { nextShortId } from "./counters";
 import { enqueueConfigCommand } from "./users";
-import { ownDevice } from "./devices";
+import { ownDevice } from "./lib/startQueue";
 import { DEPLOY_SHORT_ID_PREFIX, liveDeploys } from "@codecast/shared/contracts/deploys";
 import { canRedeploySha, commitRowFiles, commitTouchesTarget, isLiveVersionBump, NOT_YOUR_MACHINE } from "@codecast/shared/contracts/deployTargets";
 import { teamKey } from "./deployTargetsCi";

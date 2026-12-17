@@ -8,7 +8,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { formatSessionMessage } from "@codecast/shared/contracts";
 import { setup } from "./dispatch.close.testkit";
 import { enqueuePendingMessage } from "./pendingMessages";
-import { performSetThreadState } from "./conversations";
+import { performSetThreadState } from "./lib/threadStateWrite";
 import { restoreToInbox } from "./inboxFilters";
 import { makeAdoptionReleaseDb } from "./lib/adoptionRelease";
 

@@ -8,7 +8,7 @@
 import { mutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthenticatedUserId } from "./permissions";
-import { ownDevice } from "./devices";
+import { ownDevice } from "./lib/startQueue";
 import type { Id } from "./_generated/dataModel";
 
 export const PEER_LINK_REASON_MAX = 200;

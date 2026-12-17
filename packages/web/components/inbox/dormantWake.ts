@@ -47,6 +47,8 @@ export function dormantWakeLabel(wake: DormantWake, now: number): DormantWakeLab
       return { what: "a task it waits on", when: "when it closes", warn: null };
     case "worker":
       return { what: "a worker it started", when: "when it reports", warn: null };
+    case "priority":
+      return { what: "its priority, asleep", when: "when the priority wakes", warn: null };
     case "wait":
       return { what: "a pending wait", when: "when it clears", warn: null };
     case "unconfirmed":

@@ -33,7 +33,8 @@ import { installationCoversRepo, installationOwner, routingTeamForInstallation }
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { resolveCreationPrivacy } from "./privacy";
 import { applyCommitFilesTo } from "./commits";
-import { inferCommitsByOverlap, matchFileLines, newResolveCaches, resolveCommitSessions, type BlameViewer } from "./blame";
+import { inferCommitsByOverlap, matchFileLines } from "./blame";
+import { newResolveCaches, resolveCommitSessions, type BlameViewer } from "./lib/commitSessions";
 import { BLAME_ALGORITHM_VERSION, contentLinesToMatch, overlapLinesBySha } from "@codecast/shared/blame";
 import { WORKTREES_KIND, mergeWorktreesPayload, type WorktreesPayload } from "@codecast/shared/contracts";
 import { localCommitFiles } from "./lib/localCommitFiles";

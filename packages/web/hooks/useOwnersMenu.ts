@@ -56,7 +56,7 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
   // The session team's roster and the org's roles, for the menu's lifetime alone.
   const serverRoster = useOwnerCandidates(conversationId, currentUser, opts.open);
   const roster = useInboxStore(teamMembersOf) as any[];
-  const { liveRoles, isStandingThread } = useSessionRoleFacts(conversationId);
+  const { liveRoles, isStandingThread, seatRoleId } = useSessionRoleFacts(conversationId);
   const sessionWork = useInboxStore((s: any) => {
     const row = s.sessions?.[s.resolveLiveSessionId(conversationId)] ?? s.conversations?.[conversationId];
     return `${row?.project_id ?? ""}|${row?.active_plan?._id ?? ""}|${row?.active_plan?.title ?? ""}|${row?.team_session ? 1 : ""}|${row?.team_id ?? ""}`;
@@ -288,7 +288,7 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
   return {
     meId, readOnly, rows, candidates, shownRoles, restRoles, teammates, moreRoles, setMoreRoles,
     query, setQuery, q, reasonOf, add, highlighted, setHighlighted: setHi, move, activate,
-    diff, dirty: diff.dirty || teamStaged || handTo.length > 0, chips, notice, save, isStandingThread,
+    diff, dirty: diff.dirty || teamStaged || handTo.length > 0, chips, notice, save, isStandingThread, isSeat: !!seatRoleId,
     teamSession, teamStaged, teamName, offerTeam, stageTeam, setTeamOwned, setOwners,
   };
 }

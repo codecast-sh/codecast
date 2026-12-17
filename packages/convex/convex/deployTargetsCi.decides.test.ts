@@ -98,7 +98,7 @@ describe("a target's deciding CI (ci_workflow)", () => {
     const dp = t.deploys.find((d) => d.short_id === asked);
     expect(dp.trigger).toBe("schedule");
     expect(dp.started_by.user_id).toBeDefined();
-    Object.assign(dp, { status: "failed", note: "Stopped at Send: gh is not authenticated: gh auth login\nexited 1" });
+    Object.assign(dp, { status: "failed", sent_at: Date.now(), note: "Stopped at Send: gh is not authenticated: gh auth login\nexited 1" });
     await onDeployStatus(ctx, dp._id);
     const told = (t.notifications ?? []).filter((n: any) => n.type === "auto_deploy_failed");
     expect(told).toHaveLength(1);
@@ -124,7 +124,7 @@ describe("a target's deciding CI (ci_workflow)", () => {
     const first = (await autoDeployTargetsCore(ctx))[0].deploy!;
     const dp = t.deploys.find((d) => d.short_id === first);
     expect(dp.sha).toBe(sha(2));
-    dp.status = "failed";
+    Object.assign(dp, { status: "failed", sent_at: Date.now() });
     expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${first} failed on ${sha(2).slice(0, 7)}` }]);
     runner(t, 3, "success");
     const out = await autoDeployTargetsCore(ctx);
@@ -159,7 +159,7 @@ describe("a target's deciding CI (ci_workflow)", () => {
     runner(t, 2, "success");
     runner(t, 3, "failure");
     const first = (await autoDeployTargetsCore(ctx))[0].deploy!;
-    t.deploys.find((d) => d.short_id === first).status = "failed";
+    Object.assign(t.deploys.find((d) => d.short_id === first), { status: "failed", sent_at: Date.now() });
     await pushMain(t, ctx, [{ n: 4, files: ["docs/fix.md"] }, { n: 5, files: ["api/e.ts"] }], NOW - 30_000);
     runner(t, 5, "failure");
     expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${first} failed on ${sha(2).slice(0, 7)}` }]);
@@ -243,7 +243,7 @@ describe("a target's deciding CI (ci_workflow)", () => {
       runner(t, 2, "success");
       const asked = (await autoDeployTargetsCore(ctx))[0].deploy!;
       const dp = t.deploys.find((d) => d.short_id === asked);
-      dp.status = "failed";
+      Object.assign(dp, { status: "failed", sent_at: Date.now() });
       if (recorded === "head") dp.sha = sha(3);
       else delete dp.sha;
       const again = await autoDeployTargetsCore(ctx);

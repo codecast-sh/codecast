@@ -6,6 +6,9 @@
 // layer wraps ctx.db for every mutation built from ./functions and writes one
 // `conversation_events` row whenever a write CHANGES a lifecycle fact:
 //   - a conversation's status, hide stamps, snooze or session_error,
+//   - what files it in the inbox: its pin's status, who opened its latest
+//     turn and the settle verdict (a Needs You report on jx7csbw, ct-112915,
+//     could not be traced once a later turn overwrote all three),
 //   - a conversation or managed session deleted,
 //   - a pending message ending cancelled, failed or undeliverable.
 // Re-asserting a value that is already set writes nothing.
@@ -22,6 +25,9 @@ const LIFECYCLE_FIELDS = [
   "inbox_stashed_at",
   "inbox_snoozed_until",
   "session_error",
+  "thread_state_status",
+  "last_turn_origin",
+  "settle_verdict",
 ] as const;
 const TERMINAL_PENDING = new Set(["cancelled", "failed", "undeliverable"]);
 const CAUSE = Symbol.for("codecast.writeCause");

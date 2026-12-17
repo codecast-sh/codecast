@@ -6,7 +6,8 @@ import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { performSetIdleSummary } from "./idleSummary";
-import { computeSessionsLiveness, performSetThreadState } from "./conversations";
+import { computeSessionsLiveness } from "./conversations";
+import { performSetThreadState } from "./lib/threadStateWrite";
 import { ME, MIN, NOW, EPOCH, conv as projConv, db as projDb } from "./conversations.projection.testkit";
 
 setDefaultTimeout(60_000);

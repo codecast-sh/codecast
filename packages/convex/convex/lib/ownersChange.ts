@@ -8,7 +8,7 @@ import { roleMayHoldSession } from "./sessionTell";
 import { addSessionOwnerRow, ownersModelOn, removeSessionOwnerRow, sessionOwnerFactsOf, syncPrimaryOwnerCache, type OwnerRowSnapshot } from "../sessionOwners";
 import { applyOwnersChangeTo, mayEditOwners, ownersChangeRefusal, ownersLeftRefusal, ownersOf, type OwnersChange } from "@codecast/shared/contracts/sessionOwners";
 import { rehandWait } from "./inboxOwners";
-import { inheritLink } from "./priorityLinks";
+import { inheritLink } from "./priorityLinkWrite";
 import type { ReparentSessionTarget } from "../sessionOwnership";
 import { callerFirst, findConversationByAnyRefWhere } from "../conversationSessionLookup";
 import { checkConversationAccess } from "../privacy";

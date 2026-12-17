@@ -21,6 +21,7 @@ import { Lock, MicOff, Mic, Phone, PhoneOff, Video, VideoOff } from "lucide-reac
 import type { FaceCard } from "../../lib/faces/faceRow";
 import type { FaceDensity } from "../../lib/faces/layout";
 import { WalkiePttButton } from "../calls/WalkiePtt";
+import { CardReactionButton } from "./FaceReactions";
 import { firstName } from "../calls/speakers";
 import "../calls/walkie.css";
 import "../calls/ringCard.css";
@@ -139,7 +140,7 @@ function Stage({
 /** The mic and the camera as two switches on one small plate, then End. A
  *  switch is its icon: struck through and dimmed when off, lit when on, with
  *  its word in the tooltip and for a reader. */
-function LiveControls({ card, actions, accessory }: { card: Live; actions: CardActions; accessory?: React.ReactNode }) {
+function LiveControls({ card, actions, accessory, react }: { card: Live; actions: CardActions; accessory?: React.ReactNode; react?: boolean }) {
   return (
     <div className="walkie-strip-actions">
       {accessory}
@@ -155,8 +156,8 @@ function LiveControls({ card, actions, accessory }: { card: Live; actions: CardA
           Call
         </button>
       )}
-      {(card.mute || card.camera) && (
-        <span className="engagement-card-toggles" role="group" aria-label="Microphone and camera">
+      {(card.mute || card.camera || react) && (
+        <span className="engagement-card-toggles" role="group" aria-label="Microphone, camera and reactions">
           {card.mute && (
             <button
               type="button"
@@ -183,6 +184,7 @@ function LiveControls({ card, actions, accessory }: { card: Live; actions: CardA
               {card.cameraOn ? <Video className="h-3.5 w-3.5" /> : <VideoOff className="h-3.5 w-3.5" />}
             </button>
           )}
+          {react && <CardReactionButton />}
         </span>
       )}
       <button
@@ -276,7 +278,11 @@ export function EngagementCard({
               {card.private ? "private" : "locked"}
             </span>
           )}
-          <LiveControls card={card} actions={actions} accessory={accessory} />
+          {/* Reactions ride with the mute switch: where I can be muted I am
+              in a room with people, and a burst's own key stays its only
+              control. They wait for the room, and the float has nowhere to
+              open a tray (FaceReactions). */}
+          <LiveControls card={card} actions={actions} accessory={accessory} react={density === "bar" && card.mute && !card.joining} />
         </>,
       );
 
@@ -287,7 +293,7 @@ export function EngagementCard({
           <Line stage="locked">
             <span className="walkie-strip-headline-lead">{card.text}</span>
           </Line>
-          <LiveControls card={card} actions={actions} accessory={accessory} />
+          <LiveControls card={card} actions={actions} accessory={accessory} react={density === "bar" && card.mute} />
         </>,
       );
 

@@ -5,8 +5,8 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
-import { enqueueStartSession } from "./devices";
-import { drainStartQueue } from "./workQueue";
+import { enqueueStartSession } from "./lib/startQueue";
+import { drainStartQueue } from "./lib/startQueue";
 import type { Id } from "./_generated/dataModel";
 
 export const GB = 1024 ** 3;

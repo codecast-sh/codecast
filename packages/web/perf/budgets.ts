@@ -14,7 +14,7 @@
 import { deepStrictEqual } from "node:assert/strict";
 import type { Report, Workload } from "./harness";
 
-const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus"];
+const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus", "priorities-pick"];
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
@@ -542,6 +542,25 @@ await test("priorities-focus", "j twice re-renders only the two priorities the f
       // milestone lines). No other row, and not the helping-on strip.
       rendered: { PrioritiesView: 2, PriorityBlock: 3, ItemRow: 2, DayStrip: 0, HelpingOnStrip: 0 },
       mounted: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
+    });
+  }
+});
+
+// A pick from the pinned Priorities pane beside a conversation (ct-112372,
+// replay rp-39550). The press focused the Priorities pane and moved the
+// address to /priorities before the click opened the line beside it: the
+// press wrote the tabs and rendered the page and all 112 priorities, and the
+// click rendered them all again (2 PrioritiesView, 224 PriorityBlock a pick).
+// Now the click focuses and opens in one update.
+await test("priorities-pick", "a pick from the unfocused Priorities pane does nothing on the press and renders the list once", async () => {
+  await setup("priorities-pick");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["pressCommits", "pressStoreWrites", "storeWrites"]), keys: r.detail.storeKeys, press: renders({ ...r, detail: { ...r.detail, rendered: r.detail.pressRendered } }, ROWS), rendered: renders(r, ROWS) }).toEqual({
+      pressCommits: 0, pressStoreWrites: 0, press: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
+      // The click's focus and navigation: five writes, every one to tabs.
+      storeWrites: 5, keys: ["tabs"],
+      // Once for the pick. The 7 item lines are the same 7 as before (6 on the press, 1 on the click).
+      rendered: { PrioritiesView: 1, PriorityBlock: 112, ItemRow: 7, DayStrip: 2 },
     });
   }
 });

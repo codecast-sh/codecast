@@ -4,7 +4,6 @@ import { mutation, query, internalQuery } from "./functions";
 import { requestedRelease, selfUpdateBlocked } from "./lib/deviceUpdate";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import type { AgentClientId, AgentDefinitionSpec } from "@codecast/shared/contracts";
 import { isClosedSession, isReservedDevice, settingsAfterSnippet, stableModeOf, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, isAgentSetupTool, type AgentToolSetupStatus, cloudAgentProviderOfSession, isCloudAgentActionName, isCloudAgentLoginState, type CloudAgentLoginStateName } from "@codecast/shared/contracts";
 import { verifyApiToken } from "./apiTokens";
 import { Id } from "./_generated/dataModel";
@@ -17,24 +16,23 @@ import { canReadSessionCommand, requireSessionCommandTarget, findSessionCommandB
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import {
   DEVICE_ONLINE_MS,
-  pathUnderRoot,
-  pickOwnerDevice,
-  type RoutableDevice,
 } from "./deviceRouting";
-import { activeTokenProfile } from "./ccAccountsShared";
 import { bucketTs } from "./presenceState";
 import { checkConversationAccess, isTeamAdmin, isTeamMember, shareATeam } from "./privacy";
 import { isSessionOwner } from "./sessionOwners";
 import { navPromptField } from "./userMessagesFilter";
-import { localAgentTypeOf, findModelOption, deviceDisplayName, formatMachineSwitchNotice, type DeviceNameSource,
+import {
+  localAgentTypeOf,
+  deviceDisplayName,
+  formatMachineSwitchNotice,
+  type DeviceNameSource,
   checkoutInUseMessage,
-  deviceWakesOnUse,
   posixRepoBasename,
 } from "@codecast/shared/contracts";
-import { isTeamMachineFor, listTeamMachines, resolveSessionLaunchDevice, retainSessionCreator, teammateCloudHost, claudeProfileStart, enqueueTargetedResume, requireClaudeProfileOn } from "./sessionLaunch";
+import { isTeamMachineFor, listTeamMachines, resolveSessionLaunchDevice, retainSessionCreator, teammateCloudHost, enqueueTargetedResume, requireClaudeProfileOn } from "./sessionLaunch";
 import { notifySessionExecutionTaken } from "./sessionAssignmentNotifications";
 import { releasePreviousOwner } from "./sessionRelease";
-import { cloudPlacementNeeded, findSharedCheckoutOccupant, parkOnCloudHost, unparkForMove } from "./cloudPlacement";
+import { findSharedCheckoutOccupant, unparkForMove } from "./cloudPlacement";
 import { effectiveMinCliVersion } from "./systemConfig";
 import { isBelowMinimum } from "@platform/flags";
 import { queueMoveContinueIfMidTurn } from "./moveContinue";
@@ -44,7 +42,8 @@ import { stampPriorOwnerPage } from "./ownerAttribution";
 import { deviceManagementFor } from "./lib/teamPolicyGuard";
 import { assertNotRegisterOnly, moveRefusal } from "./lib/registerOnly";
 import { sanitizeSshHost } from "./sshHost";
-import { joinIfQueueable, startQueuedOn, startQueuedOnMove, updateQueuedStart, type StartQueueOpts } from "./workQueue";
+import { startQueuedOn, startQueuedOnMove } from "./lib/startQueue";
+import { ownDevice } from "./lib/startQueue";
 
 export { sanitizeSshHost };
 
@@ -78,64 +77,6 @@ export async function deviceTokenCaller(
   return { userId: result.userId, boundDeviceId: row?.device_id ?? undefined };
 }
 
-/**
- * DB-backed wrapper around {@link pickOwnerDevice}: loads the user's devices and
- * delegates the (pure) routing decision. Used to target `start_session` at one
- * machine instead of letting every daemon race it.
- */
-export async function resolveOwnerDevice(
-  ctx: { db: any },
-  userId: Id<"users">,
-  opts: {
-    projectPath?: string | null;
-    gitRoot?: string | null;
-    ownerDeviceId?: string | null;
-    targetDeviceId?: string | null;
-  },
-): Promise<string | null> {
-  const devices = await ctx.db
-    .query("devices")
-    .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
-    .collect();
-  return pickOwnerDevice(devices as RoutableDevice[], opts, Date.now());
-}
-
-/**
- * Every project folder any of the person's machines reports, online or not,
- * cloud hosts included: the new-session picker lists one set of projects for
- * the person across all their machines and routes each pick to a machine that
- * holds it. Roots are stored state, so a sleeping machine's folders count.
- */
-export async function getAllDeviceRoots(
-  ctx: { db: any },
-  userId: Id<"users">,
-): Promise<string[]> {
-  const devices = await ctx.db
-    .query("devices")
-    .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
-    .collect();
-  const roots = new Set<string>();
-  for (const d of devices) for (const r of d.local_project_roots ?? []) roots.add(r);
-  return Array.from(roots);
-}
-
-/**
- * One device's `local_project_roots`, or null if the user has no such device.
- *
- * Deliberately ignores `last_seen`: roots are stored state, and a session
- * targeted at a sleeping machine still routes (rung 6) or falls back to a live
- * one, so an offline machine's directories stay pickable.
- */
-export async function getDeviceLocalRoots(
-  ctx: { db: any },
-  userId: Id<"users">,
-  deviceId: string,
-): Promise<string[] | null> {
-  const device = await resolveSessionLaunchDevice(ctx, userId, deviceId);
-  if (!device) return null;
-  return device.local_project_roots ?? [];
-}
-
 type ClaimDevice = { is_remote?: boolean; last_seen?: number } | null | undefined;
 
 export function planConversationOwnershipClaim(opts: {
@@ -160,207 +101,6 @@ export function planConversationOwnershipClaim(opts: {
     return { won: false, owner };
   }
   return { won: true };
-}
-
-/**
- * Enqueue a `start_session` command routed to the device that owns the session,
- * and stamp that ownership on the conversation so it stays in sync with routing.
- * Single chokepoint for every start_session producer — replaces ad-hoc inserts
- * so the targeting/ownership logic can never drift between call sites.
- */
-export async function enqueueStartSession(
-  ctx: { db: any },
-  userId: Id<"users">,
-  opts: {
-    conversationId: Id<"conversations">;
-    agentType: AgentClientId;
-    projectPath?: string | null;
-    gitRoot?: string | null;
-    // The machine the user picked by hand. Honoured whether or not it is
-    // online: an offline pick queues the start for that machine. Routing never
-    // substitutes another machine for a pick.
-    targetDeviceId?: string | null;
-    sessionId?: string;
-    isolated?: boolean;
-    worktreeName?: string;
-    prompt?: string;
-    createdAt?: number;
-    // Per-session launch overrides (shared-contract option key + effort level).
-    // The daemon maps them to agent flags (claude --model/--effort, codex -m/-c);
-    // they ride the payload so old daemons just ignore them.
-    model?: string;
-    effort?: string;
-    // Saved Claude account profile to launch on (the daemon sources its setup-token file).
-    ccAccount?: string;
-    ccAccountAuto?: boolean; // a pin the machine kept, not a person: yields when spent (chooseLaunchAccount)
-    ccAccountRequired?: boolean; // a new spawn named ccAccount: the daemon refuses rather than fall back
-    // Stable-context launch prefs from the new-session page: override the
-    // machine's stable mode for this session ("off" suppresses injection) and
-    // drop specific feed cards. Same ride-along contract as model/effort.
-    stableMode?: string;
-    stableExclude?: string[];
-    // A resolved agent definition: tool policy, system prompt, mode and
-    // worktree, applied by the daemon after the argv allowlist (the prompt
-    // rides a file). Same ride-along contract: old daemons ignore it.
-    definition?: AgentDefinitionSpec;
-    // Needs no checkout: a remote machine runs it in its home folder instead of
-    // staying silent on a start that names no folder (daemon start_session).
-    homeOk?: boolean;
-    // The HUMAN behind this launch, when known (createQuickSession,
-    // dispatch.createSession, spawnSessionCore, reconfigureSession). The cloud
-    // upgrade below runs only when it equals the runner: a team agent box's
-    // runner is its bot, and parking a teammate's box spawn would strand it.
-    callerUserId?: Id<"users"> | null;
-  } & StartQueueOpts,
-): Promise<Id<"daemon_commands"> | null> {
-  const conv = await ctx.db.get(opts.conversationId);
-  assertNotRegisterOnly(conv, "a registered session can't be started");
-  // A quiescing/fenced conversation's runtime belongs to the execution
-  // coordinator; emitting a legacy start here would spawn a second, unmanaged
-  // runtime beside the coordinator's binding (split-brain via the start
-  // channel). The daemon re-checks on delivery for commands that were already
-  // queued when the fence transitioned.
-  if (conv?.execution_protocol_state) {
-    throw new Error(
-      `EXECUTION_PROTOCOL_LEGACY_START_REFUSED: conversation is ${conv.execution_protocol_state}`,
-    );
-  }
-  // A hosted conversation runs in this backend; no machine starts it.
-  localAgentTypeOf(conv?.agent_type);
-  localAgentTypeOf(opts.agentType);
-  if (conv?.start_queue_key !== undefined && !opts.fromStartQueue) return await updateQueuedStart(ctx, conv, opts);
-  const projectPath = opts.projectPath ?? conv?.project_path ?? null;
-  const gitRoot = opts.gitRoot ?? conv?.git_root ?? null;
-
-  // A row parked on the cloud host receives no start_session: the laptop's
-  // `cast cloud start` places it, and placement re-reads the row's model /
-  // agent / effort — so whatever the caller just patched rides placement.
-  // Starting it here would either run it on the host's MAIN checkout (host
-  // online) or re-home it to a laptop while cloud_placement stays pending.
-  if (conv?.cloud_placement === "pending") return null;
-
-  // The one place a dropdown-targeted launch from ANY client (mobile, `cast
-  // spawn --device "Cloud Linux"`, the composer's reconfigure) is upgraded to
-  // cloud placement: the runner's own wake-on-use host, a laptop folder, the
-  // caller being the runner. The shared predicate decides; never throws for
-  // lack of an online laptop (the row parks and the next laptop heartbeat
-  // prepares it).
-  if (opts.callerUserId && opts.callerUserId === userId) {
-    const cloudTarget = await cloudPlacementNeeded(ctx, {
-      callerUserId: opts.callerUserId,
-      runnerUserId: userId,
-      conv,
-      targetDeviceId: opts.targetDeviceId,
-      paths: [gitRoot, projectPath],
-    });
-    if (cloudTarget && conv) {
-      return await parkOnCloudHost(ctx, userId, conv, cloudTarget.device_id, { projectPath, gitRoot });
-    }
-  }
-
-  const joined = await joinIfQueueable(ctx, userId, conv, { ...opts, projectPath, gitRoot });
-  if (joined !== undefined) return joined;
-
-  const target = await resolveOwnerDevice(ctx, userId, {
-    projectPath,
-    gitRoot,
-    ownerDeviceId: conv?.owner_device_id ?? null,
-    // A profile lives on one machine, so a restart stays on the owner rather than following a live checkout.
-    targetDeviceId: opts.targetDeviceId ?? (opts.agentType === "claude" && conv?.claude_profile ? conv.owner_device_id : null) ?? null,
-  });
-
-  // A start that lands in a folder of the cloud host's OWN roots (the
-  // predicate calls it native, so nothing parks it) works in the checkout as
-  // it stands, beside any moved sessions, but never in a checkout a shared
-  // cloud session holds on its own branch: the two would fight over one
-  // working tree. Refused as an error on the row, never a start.
-  if (target && conv) {
-    const path = projectPath ?? gitRoot;
-    const targetDevice = await ownDevice(ctx, userId, target);
-    if (path && targetDevice && deviceWakesOnUse(targetDevice)
-      && (targetDevice.local_project_roots ?? []).some((r: string) => pathUnderRoot(path, r))) {
-      const occupant = await findSharedCheckoutOccupant(ctx, userId, target, { projectPath: path, excludeId: opts.conversationId.toString(), merging: true });
-      if (occupant) {
-        await ctx.db.patch(opts.conversationId, { session_error: checkoutInUseMessage(path, occupant), updated_at: Date.now() });
-        return null;
-      }
-    }
-  }
-
-  const profiled = await claudeProfileStart(ctx, userId, conv, opts.agentType, target);
-  if (profiled?.refused) return null;
-
-  // Keep ownership in lockstep with routing: the machine we route to becomes the
-  // owner, which also lets a live device reclaim a session whose prior owner went
-  // offline (resolveOwnerDevice already skips offline owners).
-  if (target && conv && conv.owner_device_id !== target) {
-    await ctx.db.patch(opts.conversationId, { owner_device_id: target });
-  }
-
-  // Codecast-owned model default: a launch with no explicit per-session pick
-  // falls back to the user's default for this client (users.default_models),
-  // so every managed session gets an explicit launch flag and the agent's own
-  // saved default — a file any /model one-shot can rewrite — never decides
-  // what a codecast session runs. Resolved here, the single start_session
-  // chokepoint, so web creates, task assigns, spawns and triggers all inherit
-  // it. Only launchable options qualify (cliAlias); resumes are unaffected —
-  // the daemon re-derives a resumed session's model from its transcript.
-  let model = profiled ? profiled.model : opts.model;
-  if (!model && !profiled) {
-    const userRow = await ctx.db.get(userId);
-    const preferred = userRow?.default_models?.[opts.agentType];
-    if (preferred && findModelOption(opts.agentType, preferred)?.cliAlias) {
-      model = preferred;
-      // Stamp the badge like dispatch does for explicit picks, but never
-      // clobber a model the conversation already knows (an explicit pick's
-      // stamp, or a prior session's rollup).
-      if (conv && !conv.model) {
-        await ctx.db.patch(opts.conversationId, {
-          model: opts.agentType === "claude" ? `claude-${preferred}` : preferred,
-        });
-      }
-    }
-  }
-
-  const args: Record<string, any> = {
-    agent_type: opts.agentType,
-    conversation_id: opts.conversationId,
-    ...profiled?.args,
-  };
-  if (projectPath) args.project_path = projectPath;
-  if (opts.sessionId) args.session_id = opts.sessionId;
-  if (opts.isolated) args.isolated = true;
-  if (opts.worktreeName) args.worktree_name = opts.worktreeName;
-  if (opts.homeOk) args.home_ok = true;
-  if (opts.prompt) args.prompt = opts.prompt;
-  if (model) args.model = model;
-  if (opts.effort) args.effort = opts.effort;
-  // A Claude launch that names no account is pinned to the profile covering
-  // that machine's current login when it has a live setup-token. Stamped on
-  // the row too, so the pin survives every resume. Resolved here, the single
-  // start chokepoint.
-  let ccAccount = profiled ? undefined : opts.ccAccount;
-  if (!ccAccount && !profiled && opts.agentType === "claude" && target) {
-    const targetDevice = await ownDevice(ctx, userId, target);
-    ccAccount = activeTokenProfile(targetDevice?.cc_accounts, Date.now());
-    if (ccAccount && conv && (conv.cc_account !== ccAccount || conv.cc_account_auto !== true)) {
-      await ctx.db.patch(opts.conversationId, { cc_account: ccAccount, cc_account_auto: true });
-    }
-  }
-  if (ccAccount) args.cc_account = ccAccount;
-  if (ccAccount && (opts.ccAccountAuto || ccAccount !== opts.ccAccount)) args.cc_account_auto = true;
-  else if (ccAccount && opts.ccAccountRequired && opts.agentType === "claude") args.cc_account_required = true;
-  if (opts.stableMode) args.stable_mode = opts.stableMode;
-  if (opts.stableExclude?.length) args.stable_exclude = opts.stableExclude;
-  if (opts.definition) args.definition = opts.definition;
-
-  return await ctx.db.insert("daemon_commands", {
-    user_id: userId,
-    command: "start_session" as const,
-    args: JSON.stringify(args),
-    created_at: opts.createdAt ?? Date.now(),
-    target_device_id: target ?? undefined,
-  });
 }
 
 /**
@@ -1687,16 +1427,6 @@ export const setDeviceShares = mutation({
     return performSetDeviceShares(ctx, userId, args.device_id, args.team_ids);
   },
 });
-
-/** The caller's own device row, or a thrown error: every device-targeted
- *  command below is for a machine the caller owns. */
-/** The user's own device row by device id, or null: the one ownership test every device-targeted write uses. */
-export async function ownDevice(ctx: { db: any }, userId: Id<"users">, deviceId: string) {
-  return await ctx.db
-    .query("devices")
-    .withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", deviceId))
-    .first();
-}
 
 async function requireOwnDevice(ctx: any, apiToken: string | undefined, deviceId: string) {
   const userId = await getAuthenticatedUserId(ctx, apiToken);

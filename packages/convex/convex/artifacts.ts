@@ -35,7 +35,8 @@ import { deliveredOutcome, failedOutcome, type SendWaiting } from "@codecast/sha
 import { sessionWaiting } from "./lib/sendOutcome";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { isTeamMember, isVisibilityShareable } from "./privacy";
-import { computeWorkspaceKey, resolveWorkspaceKey, type WorkspaceKey } from "./lib/accessKeys";
+import type { WorkspaceKey } from "./lib/accessKeys";
+import { pageWorkspace, stampPageWorkspace } from "./lib/pageWorkspace";
 import { pageThreadParticipants, touchThread } from "./threadReads";
 import { evidencePatch, resolveEvidenceBinding } from "./taskEvidence";
 import { eTokenFor, gateFailure, isExpired, isGated, kTokenFor, mTokenFor, mTokenHolder, teamGateMessage } from "./lib/artifactGates";
@@ -787,7 +788,10 @@ export const upsertFromPublish = internalMutation({
         // the adopted thumbnail is excluded so it isn't deleted out from under
         // the patch above.
         await deleteIncomingBlobs(ctx, { ...args, thumb_storage_id: undefined });
-        if (Object.keys(merged).length) await ctx.db.patch(existing._id, merged as Partial<Doc<"artifacts">>);
+        if (Object.keys(merged).length) {
+          await ctx.db.patch(existing._id, merged as Partial<Doc<"artifacts">>);
+          await stampPageWorkspace(ctx, existing._id);
+        }
         const fresh = (await ctx.db.get(existing._id))!;
         return {
           slug: fresh.slug,
@@ -816,6 +820,7 @@ export const upsertFromPublish = internalMutation({
         thumb_storage_id: args.thumb_storage_id,
         app: args.app,
       });
+      await stampPageWorkspace(ctx, existing._id);
       const fresh = (await ctx.db.get(existing._id))!;
       return {
         slug: fresh.slug,
@@ -867,6 +872,7 @@ export const upsertFromPublish = internalMutation({
         size: asset.size,
       });
     }
+    await stampPageWorkspace(ctx, id);
     const fresh = (await ctx.db.get(id))!;
     return {
       slug,
@@ -1862,6 +1868,7 @@ export const attachFromCLI = mutation({
     const bound = { ...artifact, ...evidencePatch(resolved.binding) };
     const gate = await teamGateFor(ctx, bound, { apiToken: args.api_token });
     await ctx.db.patch(artifact._id, { ...evidencePatch(resolved.binding), ...gatePatch(artifact, gate?.team_id) });
+    await stampPageWorkspace(ctx, artifact._id);
     return { ok: true, slug: artifact.slug, url: artifactUrl(artifact.slug), task: resolved.binding.task_short_id, station: resolved.binding.station };
   },
 });
@@ -1994,76 +2001,89 @@ async function visibleOwnersFor(ctx: { db: QueryCtx["db"] }, viewerId: Id<"users
   return new Map([...owners.values()].map((o) => [o.id, o.teams]));
 }
 
-// A page's workspace: the task or plan it is evidence for, else the session
-// that published it (team-visible session → its team), else its owner's
-// personal space. Derived at read time; pages store no key of their own.
-async function pageWorkspace(
-  ctx: { db: QueryCtx["db"] },
-  row: Doc<"artifacts">,
-  // Docs already read for earlier pages (tasks, plans, conversations), by id:
-  // many pages share one session or task.
-  seen: Map<string, any>,
-): Promise<WorkspaceKey> {
-  const read = async (id: string | undefined) => {
-    if (!id) return null;
-    if (!seen.has(id)) seen.set(id, await ctx.db.get(id as any));
-    return seen.get(id) ?? null;
-  };
-  const bound = row.task_id ? await read(row.task_id) : row.plan_id ? await read(row.plan_id) : null;
-  if (bound) return resolveWorkspaceKey(ctx, bound);
-  const conv: Doc<"conversations"> | null = await read(row.session_conversation_id);
-  return computeWorkspaceKey({ user_id: row.user_id }, conv);
-}
-
 export type VisiblePage = { row: Doc<"artifacts">; workspace: WorkspaceKey; author: { name: string | null; image: string | null }; mine: boolean };
 
 /** The pages a viewer's gallery holds: their own, and teammates' pages whose
- *  workspace is a team they share, each owner's newest first. The one
- *  enumeration behind the app's Pages view and the MCP list_pages tool.
- *  `perOwner` caps how many of each owner's pages are read: every page costs
- *  reads to place in a workspace, and one account holds thousands. */
+ *  workspace is a team they share, newest first. The one enumeration behind
+ *  the app's Pages view and the MCP list_pages tool.
+ *
+ *  Teammates' pages are read by their stored workspace key (one index range
+ *  per shared team and owner), so pages the viewer cannot see are never read;
+ *  rows minted before the key existed are read by owner and placed as before.
+ *  The ranges are merged lazily newest first, so a gallery reads about `limit`
+ *  pages plus one per range however large the team is. Every page is placed
+ *  by the live rule (pageWorkspace) before it is kept, so a stale key can drop
+ *  a page but never leak one. `perOwner` caps each range; `match` filters a
+ *  row by the key it claims before it costs a placement read, and again by
+ *  its live key when the two differ. */
 export async function pagesVisibleTo(
   ctx: { db: QueryCtx["db"] },
   userId: Id<"users">,
-  opts: { perOwner?: number } = {},
+  opts: {
+    perOwner?: number;
+    limit?: number;
+    match?: (row: Doc<"artifacts">, claimed: string | undefined) => boolean;
+  } = {},
 ): Promise<VisiblePage[]> {
-  const seen = new Map<string, any>();
-  const rows: VisiblePage[] = [];
-  const newestOf = (uid: Id<"users">) => {
-    const q = ctx.db
-      .query("artifacts")
-      .withIndex("by_user_updated", (q) => q.eq("user_id", uid))
-      .order("desc");
-    return opts.perOwner === undefined ? q.collect() : q.take(opts.perOwner);
+  type Range = { it: AsyncIterator<Doc<"artifacts">>; head: Doc<"artifacts"> | null; left: number; teams: Set<string> | null };
+  const advance = async (r: Range) => {
+    const next = r.left-- > 0 ? await r.it.next() : { done: true as const, value: undefined };
+    r.head = next.done ? null : next.value;
   };
-
-  const viewer = await ctx.db.get(userId);
-  const me = { name: viewer?.name ?? null, image: viewer?.image ?? null };
-  for (const row of await newestOf(userId)) {
-    rows.push({ row, workspace: await pageWorkspace(ctx, row, seen), author: me, mine: true });
-  }
-
+  const ranges: Range[] = [];
+  const open = async (q: AsyncIterable<Doc<"artifacts">>, teams: Set<string> | null) => {
+    const r: Range = { it: q[Symbol.asyncIterator](), head: null, left: opts.perOwner ?? Infinity, teams };
+    await advance(r);
+    ranges.push(r);
+  };
+  await open(ctx.db.query("artifacts").withIndex("by_user_updated", (q) => q.eq("user_id", userId)).order("desc"), null);
   // Teammates' artifacts: visible in the gallery, but WITHOUT the secrets —
   // manage/edit keys belong to the owner alone. Team edit rights flow
   // through editForWeb (authed), not through key possession.
   for (const [uid, teams] of await visibleOwnersFor(ctx, userId)) {
-    const theirs = await newestOf(uid);
-    if (!theirs.length) continue;
-    const user = await ctx.db.get(uid);
-    const author = { name: user?.name ?? null, image: user?.image ?? null };
-    for (const row of theirs) {
-      const workspace = await pageWorkspace(ctx, row, seen);
-      if (teams.has(workspace)) rows.push({ row, workspace, author, mine: false });
+    for (const workspace of [...teams, undefined]) {
+      await open(
+        ctx.db
+          .query("artifacts")
+          .withIndex("by_workspace_user_updated", (q) => q.eq("workspace", workspace).eq("user_id", uid))
+          .order("desc"),
+        teams,
+      );
     }
   }
+
+  const seen = new Map<string, any>();
+  const authors = new Map<string, VisiblePage["author"]>();
+  const authorOf = async (uid: Id<"users">) => {
+    if (!authors.has(uid)) {
+      const user = await ctx.db.get(uid);
+      authors.set(uid, { name: user?.name ?? null, image: user?.image ?? null });
+    }
+    return authors.get(uid)!;
+  };
+  const rows: VisiblePage[] = [];
+  while (opts.limit === undefined || rows.length < opts.limit) {
+    let next: Range | null = null;
+    for (const r of ranges) if (r.head && (!next || r.head.updated_at > next.head!.updated_at)) next = r;
+    if (!next) break;
+    const row = next.head!;
+    await advance(next);
+    if (opts.match && !opts.match(row, row.workspace)) continue;
+    const workspace = await pageWorkspace(ctx, row, seen);
+    if (next.teams && !next.teams.has(workspace)) continue;
+    if (opts.match && row.workspace !== workspace && !opts.match(row, workspace)) continue;
+    rows.push({ row, workspace, author: await authorOf(row.user_id), mine: !next.teams });
+  }
+  for (const r of ranges) await r.it.return?.();
   return rows;
 }
 
-// The gallery's read budget. Convex refuses a query past 4,096 reads, and an
-// account with 1,759 pages crossed it: every page costs a workspace read and
-// two enrichment reads (stats, comments). The gallery reads each owner's
-// newest GALLERY_SCAN_PER_OWNER pages and enriches the newest
-// GALLERY_LIMIT of those; older pages stay reachable by link and `cast publish ls`.
+// The gallery's read budget. Convex refuses a query past 4,096 index ranges
+// and 32,000 documents. Hidden pages cost nothing (pagesVisibleTo reads
+// teammates' pages by workspace key); each listed page costs a placement read,
+// its stats row and its open comments, so the gallery lists the newest
+// GALLERY_LIMIT of each owner's newest GALLERY_SCAN_PER_OWNER; older pages stay
+// reachable by link and `cast publish ls`.
 export const GALLERY_SCAN_PER_OWNER = 300;
 export const GALLERY_LIMIT = 500;
 
@@ -2073,18 +2093,16 @@ export const listForWeb = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return { artifacts: [] };
 
-    const rows = (await pagesVisibleTo(ctx, userId, { perOwner: GALLERY_SCAN_PER_OWNER }))
-      .sort((a, b) => b.row.updated_at - a.row.updated_at)
-      .slice(0, GALLERY_LIMIT);
+    const rows = await pagesVisibleTo(ctx, userId, { perOwner: GALLERY_SCAN_PER_OWNER, limit: GALLERY_LIMIT });
     const out = [];
     for (const { row, workspace, author, mine: isMine } of rows) {
       const stats = await ctx.db
         .query("artifact_stats")
         .withIndex("by_artifact", (q) => q.eq("artifact_id", row._id))
         .first();
-      const comments = await ctx.db
+      const openComments = await ctx.db
         .query("artifact_comments")
-        .withIndex("by_artifact", (q) => q.eq("artifact_id", row._id))
+        .withIndex("by_artifact_status", (q) => q.eq("artifact_id", row._id).eq("status", "open"))
         .collect();
       const base = toCliRow(row);
       out.push({
@@ -2102,7 +2120,7 @@ export const listForWeb = query({
         has_thumb: !!row.thumb_storage_id,
         views: stats?.view_count ?? 0,
         last_viewed_at: stats?.last_viewed_at ?? null,
-        comments_open: comments.filter((c) => c.status === "open").length,
+        comments_open: openComments.length,
       });
     }
     return { artifacts: out };

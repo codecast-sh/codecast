@@ -15,10 +15,6 @@ import {
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
-  CALL_INVITE_TTL_MS,
-  CALL_KNOCK_TTL_MS,
-  CALL_MEMBER_STALE_MS,
-  MAX_ROOM_MEMBERS,
   authorizeRoom,
   authorizeRoomInviter,
   authorizeRoomMembership,
@@ -30,15 +26,21 @@ import {
   upsertRoomState,
   liveSeat,
   openRoomDoor,
-  parseRoomKey,
 } from "./callRooms";
+import {
+  CALL_INVITE_TTL_MS,
+  CALL_KNOCK_TTL_MS,
+  CALL_MEMBER_STALE_MS,
+  MAX_ROOM_MEMBERS,
+  parseRoomKey,
+} from "@codecast/shared/contracts";
 import { callTeamsOf, isOwnerOnlyRoom } from "./callRoomOwnership";
 import { isTeamMember } from "./privacy";
 import { requireUser } from "./lib/requireUser";
 import { channelMemberIds, isRestricted } from "./chatAccess";
 import { bucketTs } from "./presenceState";
 import { inviteAlive, projectMember, roomSeatClass, stampedLanguages } from "./lib/callSeats";
-import { teamFeatureOffMessage, teamHasFeature } from "./teamFeatures";
+import { teamFeatureOffMessage, teamHasFeature } from "./lib/teamFeatureGuard";
 import { ensureOwnRoute, huddleAlive, idleLiveTranscriptsForRoom, resumeOrEndHuddle } from "./transcripts";
 import { liveRoomRun, noteRecordedPeople, nudgeRecordingForShare, recordingConfigured, recordingOutage, roomFilming, roomRecordingState, stopRoomRecording } from "./lib/callRecordingRuns";
 import { liveTranscriptFor, postEvent } from "./callChat";
@@ -63,7 +65,7 @@ export {
   CALL_INVITE_TTL_MS,
   CALL_KNOCK_TTL_MS,
   CALL_MEMBER_STALE_MS,
-} from "./callRooms";
+} from "@codecast/shared/contracts";
 
 // Is calling available to the caller? Two gates: the deployment must have
 // LiveKit configured (the secret never leaves env), and calls are a per-team

@@ -137,6 +137,25 @@ describe("decisionOwner", () => {
     expect(owner?.via).toBe("lead");
   });
 
+  test("the whole workspace role holding a project nobody leads is not its lead to discuss", async () => {
+    const { ctx, tables } = seed();
+    tables.projects.push({ _id: "projects_p2", title: "Loose ends", team_id: TEAM });
+    tables.tasks.push({ _id: "tasks_t2", short_id: "ct-8", user_id: HOST, team_id: TEAM, workspace: `team:${TEAM}`, title: "Odd job", status: "open", project_id: "projects_p2" });
+    tables.org_roles.push({
+      _id: "org_roles_head", scope_type: "team", team_id: TEAM, host_user_id: HOST, name: "Head of People", handle: "head-of-people",
+      reports_to: { kind: "user", user_id: HOST }, status: "active", anchor_id: "anchors_head", created_at: NOW, updated_at: NOW,
+    });
+    tables.anchors.push({ _id: "anchors_head", team_id: TEAM, scope_type: "team", org_role_id: "org_roles_head", conversation_id: "conversations_head", status: "active" });
+    tables.conversations.push({ _id: "conversations_head", short_id: "jxhead1", session_id: "sess-head", user_id: HOST, team_id: TEAM, title: "head", standing_role_id: "org_roles_head", message_count: 5 });
+    const owner = await decisionOwner(ctx, decision({ conversation_id: "conversations_bot", task_id: "tasks_t2" }) as any);
+    expect(owner?.via).toBe("workspace");
+    expect(String(owner?.conversation._id)).toBe("conversations_ws");
+    tables.projects.find((p) => p._id === "projects_p2")!.owner_role_id = "org_roles_head";
+    const named = await decisionOwner(ctx, decision({ conversation_id: "conversations_bot", task_id: "tasks_t2" }) as any);
+    expect(named?.via).toBe("lead");
+    expect(String(named?.conversation._id)).toBe("conversations_head");
+  });
+
   test("a paused org (no reachable lead) still leaves the workspace agent", async () => {
     const { ctx, tables } = seed();
     tables.org_roles[0].status = "retired";

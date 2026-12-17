@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { RetryQueue } from "./retryQueue.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
 import { withTranscriptDeadline, IngestDeadlineExceeded } from "./workers/ingestDeadline.js";
 import { serializeTranscript, IngestCapacityError } from "./workers/ingestClient.js";
 
@@ -778,8 +779,8 @@ describe("RetryQueue", () => {
       // Debounced: the enqueue does NOT write to disk synchronously.
       expect(fs.existsSync(persistPath)).toBe(false);
 
-      // A single coalesced write lands after the debounce window.
-      await new Promise((r) => setTimeout(r, 60));
+      // A single coalesced write lands after the debounce window (a loaded runner can take well past it).
+      await pollUntil(() => fs.existsSync(persistPath), "the debounced retry-queue write");
       const raw = fs.readFileSync(persistPath, "utf-8");
       expect(raw).not.toContain("\n"); // compact, not pretty-printed
       expect(Array.isArray(JSON.parse(raw))).toBe(true);

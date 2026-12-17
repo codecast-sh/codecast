@@ -69,6 +69,7 @@ describe("line rebase station", () => {
     fs.writeFileSync(path.join(bin, "cast"), `#!/bin/bash
 if [ "$1 $2" = "ws path" ]; then echo "${work}"; exit 0; fi
 if [ "$1 $2" = "task comment" ]; then printf '%s\\n' "$4" >> "${comments}"; echo "ok Comment added to $3"; exit 0; fi
+if [ "$1 $2" = "ci gate" ]; then [ -f "${root}/gate-on" ] && { echo '{ "name": "codecast-ci", "on": true }'; exit 0; }; echo '{ "on": false }'; exit 0; fi
 if [ "$1 $2" = "flow landed" ]; then printf '%s\\n' "$@" > "${root}/landed-args"; [ -n "$REAL_LANDED" ] && { shift 2; exec bun "${root}/landed-shim.ts" "$@"; }; exit 0; fi
 exit 1
 `, { mode: 0o755 });
@@ -305,6 +306,47 @@ process.exit(await runLanded(process.cwd(), o as any));
     expect(r.code).toBe(1);
     expect(r.json).toMatchObject({ rebased: true, landed: false });
     expect(r.comments).toContain("the check is red");
+    expect(git(work, "rev-parse", "HEAD")).toBe(before);
+  });
+
+  // ct-112910 failed Land twice: flow-check's exit 2 (no machine had room for the typecheck) read as a failed check.
+  const noMachine = "echo 'flow-check: cast check exited 75 again with no verdict; exiting 2 (Not checked here): no machine could check cli: this one (its typecheck queue stayed full)'; exit 2";
+
+  test("a check no machine could run, where the landing CI gate judges what lands: the rebased branch goes on and is pushed", () => {
+    fs.writeFileSync(path.join(root, "gate-on"), "");
+    landOnMain("other.txt", "y\n", "someone else's change");
+    const r = station(noMachine);
+    expect(r.code).toBe(0);
+    expect(r.json).toMatchObject({ rebased: true, landed: false });
+    expect(r.json.why).toContain("not checked here: the landing CI judges it");
+    expect(r.comments).toContain("no machine could run the project's check, so the landing CI judges the rebased branch");
+    expect(r.comments).toContain("no machine could check cli");
+    expect(r.comments).not.toContain("no longer fits");
+    git(work, "fetch", "-q", "origin");
+    expect(git(work, "rev-parse", "origin/codecast/line-ct-1")).toBe(git(work, "rev-parse", "HEAD"));
+    expect(git(work, "rev-list", "--count", "HEAD..origin/main")).toBe("0");
+  });
+
+  test("a check no machine could run, with nothing else to judge it: ship decides on the branch as it was, never a failed check", () => {
+    const before = git(work, "rev-parse", "HEAD");
+    landOnMain("other.txt", "y\n", "someone else's change");
+    const r = station(noMachine);
+    expect(r.code).toBe(2);
+    expect(r.json).toMatchObject({ rebased: false, landed: false });
+    expect(r.json.why).toContain("no machine could run the check");
+    expect(r.json.why).toContain("no machine could check cli");
+    expect(r.comments).toContain("ship decides on the branch as it was");
+    expect(r.comments).not.toContain("no longer fits");
+    expect(git(work, "rev-parse", "HEAD")).toBe(before);
+  });
+
+  test("any other non-zero exit is still a failed check, whatever the gate", () => {
+    fs.writeFileSync(path.join(root, "gate-on"), "");
+    const before = git(work, "rev-parse", "HEAD");
+    landOnMain("other.txt", "y\n", "someone else's change");
+    const r = station("echo lint found 4 problems; exit 3");
+    expect(r.code).toBe(1);
+    expect(r.comments).toContain("no longer fits the default branch");
     expect(git(work, "rev-parse", "HEAD")).toBe(before);
   });
 

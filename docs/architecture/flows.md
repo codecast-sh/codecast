@@ -245,7 +245,12 @@ else the remote's default branch). When the replay fails, the branch stays on th
 HEAD-based commit and `change.json` records `behind`: a `conflict` (with its
 paths), which Ship's rebase meets again and routes to the session, or an
 `unreplayable` history (a merge commit in the checkout's own), with the
-reason; `cast flow run` prints it in one line. A checkout already holding
+reason; `cast flow run` prints it in one line. A session's change that would
+carry an unlanded commit the session did not write (another session's, or one
+no session's trailer names) does not start: `cast flow run` names each such
+commit and stops, since Land would ship them unreviewed under this change's
+task, unless `--carry-unpushed` says to carry them (`othersCarriedRefusal` in
+`workflow/unpushedCommits.ts`). A checkout already holding
 upstream, or with none, keeps the commit on HEAD. A change whose every file
 upstream already holds at its frozen content is `landed`: `cast flow run`
 says so and starts nothing (under `--json`, `{landed, upstream}`), and a
@@ -712,6 +717,17 @@ returns the task to in_review, posts the reason as a note (not a blocker, so
 the task's followers are not notified), and the run's owner hears it: its
 subject session in the run's end message, else the person whose account ran
 it, through a note posted `to_owner`.
+
+A typecheck the machine has no memory for is the one such check that moves
+rather than stops. Codecast's own check (`scripts/flow-check.sh`) asks
+`cast check --elsewhere`: what this machine's admission refuses (no room for a
+program's learned size, or still queued when the queue's wait runs out) is
+checked through `cast run` on a host that has the room, and that host's verdict
+is the Check's. Hosts share one 20-minute budget, so two asks stay inside
+Verify's hour. With no verdict anywhere, a program this machine has no room for
+exits 2 and a queue that only stayed full keeps its 75, which flow-check asks
+once more; either way the stop's last line names each host tried and why, so it
+says where the person would have to make room.
 
 A stop of the pipeline every change goes through (main stayed red, CI never
 reported, a deploy stuck or failed) is marked on its exit

@@ -28,7 +28,7 @@ import {
 import { tabNavigate } from "../src/compat/tabRouting";
 import { DEFAULT_TAB_PATH, isNonTabRoute } from "./tabRoutes";
 import { isInboxRoute } from "./inboxRouting";
-import { inboxTabSessionId, pathLabel, tabNeedsUrlRestore } from "./pathLabel";
+import { inboxTabSessionId, pathLabel, tabAddressPath, tabNeedsUrlRestore } from "./pathLabel";
 import { borrowsTabShell } from "./desktop";
 import { directConversationId } from "./desktopHandoff";
 import { formatMessageHash, parseMessageHash } from "./messageHash";
@@ -187,7 +187,7 @@ function syncUrl() {
   if (tab.path === live) return;
   if (isNonTabRoute(window.location.pathname)) return;
   if (!tabNeedsUrlRestore(window.location.pathname, tab.path)) return;
-  window.history.replaceState({ tabNav: true, tabId: tab.id }, "", tab.path);
+  window.history.replaceState({ tabNav: true, tabId: tab.id }, "", tabAddressPath(tab.path));
 }
 
 /**
@@ -232,6 +232,17 @@ export function yieldOwnedRoutes(): void {
 export function stageFocus(leafId: string) {
   useInboxStore.getState().stageFocusLeaf(leafId);
   syncUrl();
+}
+
+/** Whether a press or click lands on a link (a primary button on an `a[href]`).
+ *  An unfocused pane takes focus from such a press at its click, not on the
+ *  way down: the click's own navigation then focuses and moves the address in
+ *  the same update, where focusing on the press drew the whole stage once
+ *  more between press and click, up to a second on a busy page, and could
+ *  redraw the pressed line out from under the click (ct-112372). Any other
+ *  press focuses its pane as it goes down. */
+export function landsOnLink(e: { target: EventTarget | null; button: number }): boolean {
+  return e.button === 0 && e.target instanceof Element && !!e.target.closest("a[href]");
 }
 
 export function stageClose(leafId: string) {

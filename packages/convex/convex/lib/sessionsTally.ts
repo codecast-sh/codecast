@@ -8,7 +8,7 @@ import { canAnswer, LIVE_RUN_STATUSES, runShipsChange, selectSessionRun, shipOfL
 import { sessionActivityWords } from "@codecast/shared/contracts/sessionActivityWords";
 import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
 import { runWorkflowOf } from "./runGraph";
-import { startQueuePlaces } from "../workQueue";
+import { startQueuePlaces } from "./startQueue";
 
 /** What a row is doing, as `cast sessions` shows it under the row: the rail's
  *  section for a dormant row (shared sessionActivity), or a working row's live

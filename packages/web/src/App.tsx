@@ -515,7 +515,7 @@ export function App() {
                 MUST be last: React Router ranks static segments above this dynamic
                 one, so every real route still wins; only unmatched single-segment
                 paths fall through here. Claim collisions are blocked by
-                RESERVED_USERNAMES in convex/users.ts (keep it in sync with the
+                RESERVED_USERNAMES in convex/lib/username.ts (keep it in sync with the
                 top-level routes above). NOT in the dashboard shell or TabContent;
                 the query layer enforces the opt-in 404. */}
             <Route path=":username" element={<E name="PublicProfile"><PublicProfile /></E>} />
