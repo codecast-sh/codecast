@@ -104,6 +104,13 @@ export type DeployTarget = {
    * published it, no machine runs it (convex/deployTargets.ts publish).
    */
   machine?: string;
+  /**
+   * Machines that take a send the target's machine cannot (convex/deploySenders.ts), in order, by device id as
+   * `machine`: one short of room to make its tree, or one that has not picked the send up in ten minutes. Each takes
+   * sends once it has published the target from its own checkout. A key of its own, not a list in `machine`, so an
+   * older cast reads past it; a publish without the key keeps the list, and `standby = []` clears it.
+   */
+  standby?: string[];
 };
 
 /** The keys a target holds that only the CLI reads: the server stores the rest. */
@@ -189,7 +196,7 @@ export function readJsonLive(r: Extract<DeployLiveReader, { kind: "json" }>, doc
 /** A `[[ship.deploy]]` step of .codecast/workspace.toml, as far as a target needs it. */
 export type ShipStepRef = { name: string; when: string[]; run: string; stage: "before_push" | "after_push" };
 
-const TARGET_KEYS = ["name", "ship", "run", "when", "unless", "runs", "live", "rollback", "policy", "after", "ci", "gate", "rollout", "finish", "deadline", "workflow", "rollback_inputs", "ci_workflow", "machine"] as const;
+const TARGET_KEYS = ["name", "ship", "run", "when", "unless", "runs", "live", "rollback", "policy", "after", "ci", "gate", "rollout", "finish", "deadline", "workflow", "rollback_inputs", "ci_workflow", "machine", "standby"] as const;
 /** The step commands a target may give its deploy (DP13), each run like `run`. */
 const STEP_KEYS = ["ci", "gate", "rollout", "finish"] as const;
 
@@ -314,6 +321,10 @@ function targetFromEntry(e: unknown, ship: readonly ShipStepRef[]): DeployTarget
   const machine = typeof r["machine"] === "string" ? r["machine"].trim().toLowerCase() : "";
   if (r["machine"] !== undefined && !DEVICE_ID_RE.test(machine)) throw new DeployTargetError(`target ${name}: machine "${r["machine"]}" is not a device id (at least eight hex characters, as \`cast machines\` prints them)`);
   if (machine && runs !== "here") throw new DeployTargetError(`target ${name}: runs = "push" runs on no machine of ours, so it names none`);
+  const standbyRaw = r["standby"] ?? [];
+  const standby = Array.isArray(standbyRaw) ? standbyRaw.map((m) => (typeof m === "string" ? m.trim().toLowerCase() : "")) : null;
+  if (!standby || standby.some((m) => !DEVICE_ID_RE.test(m))) throw new DeployTargetError(`target ${name}: standby must be a list of device ids (at least eight hex characters, as \`cast machines\` prints them)`);
+  if (standby.length && runs !== "here") throw new DeployTargetError(`target ${name}: runs = "push" runs on no machine of ours, so it has no standby`);
   const rollbackInputs = r["rollback_inputs"];
   if (rollbackInputs !== undefined && (!rollbackInputs || typeof rollbackInputs !== "object" || Array.isArray(rollbackInputs) || Object.values(rollbackInputs).some((x) => typeof x !== "string"))) {
     throw new DeployTargetError(`target ${name}: rollback_inputs must be a table of strings ({ components = "backend-web" })`);
@@ -336,6 +347,8 @@ function targetFromEntry(e: unknown, ship: readonly ShipStepRef[]): DeployTarget
     ...(rollbackInputs ? { rollback_inputs: { ...(rollbackInputs as Record<string, string>) } } : {}),
     ...(ciWorkflow ? { ci_workflow: ciWorkflow } : {}),
     ...(machine ? { machine } : {}),
+    // Sent even empty: `standby = []` clears the list, where a file without the key keeps it.
+    ...(r["standby"] !== undefined ? { standby } : {}),
   };
 }
 
