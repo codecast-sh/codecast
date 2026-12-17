@@ -1,5 +1,6 @@
 import { describe, expect, test, beforeEach } from "bun:test";
 import { useInboxStore } from "../inboxStore";
+import { flushSyncPublishes } from "../syncTransaction";
 
 // Client half of the sync-log migration (docs/architecture/sync-log-migration.md
 // D5/D8): ack stamping onto pending entries, position-based retirement, and the
@@ -363,6 +364,7 @@ describe("applyLogPage with cargo (through catchUpScope)", () => {
     const unsub = useInboxStore.subscribe((s: any, prev: any) => { if (s.tasks !== prev.tasks) taskWrites++; });
     try {
       await catchUpScope(convex, { scope_key: "user:u1", position: 201, floor: 0 }, new Set());
+      flushSyncPublishes();
     } finally {
       unsub();
     }
@@ -372,6 +374,42 @@ describe("applyLogPage with cargo (through catchUpScope)", () => {
     expect(s.tasks.t199.title).toBe("new 199");
     expect(s.docs.d1.title).toBe("seeded");
     expect(s.syncLogApplyStats).toEqual({ direct: 201, refetch: 1 });
+  });
+});
+
+// ct-112555: a range page is the answer to a one-shot read, so it is applied
+// inside the socket frame that carried it. Every write it makes joins one sync
+// transaction: nothing visits the subscribers inside the frame, and the page
+// (cargo, apply stats, cursor) visits them once, in the store's window.
+describe("applyLogPage inside a socket frame", () => {
+  const { catchUpScope, scopeMetaKey } = require("../../hooks/useSyncChangeFeed");
+  test("a page visits the subscribers once, never inside the frame", async () => {
+    useInboxStore.setState({
+      syncMeta: { [scopeMetaKey("user:u1")]: { cursor: 3 } },
+      tasks: { t1: { _id: "t1", title: "old" } },
+      pending: {},
+      syncLogApplyStats: { direct: 0, refetch: 0 },
+    } as any);
+    let answer!: (page: any) => void;
+    const convex = { query: () => new Promise((r) => { answer = r; }) };
+    const run = catchUpScope(convex, { scope_key: "user:u1", position: 4, floor: 0 }, new Set());
+    await Promise.resolve();
+    let visits = 0;
+    const unsub = useInboxStore.subscribe(() => { visits++; });
+    try {
+      // The frame: the answer resolves the read, and the continuation and
+      // every microtask it queues run before the frame ends.
+      answer({ actions: [{ position: 4, entity_type: "tasks", entity_id: "t1", op: "upsert", patch: { title: "new" } }], nextFrom: 4, hasMore: false });
+      await run;
+      const s = useInboxStore.getState() as any;
+      expect(s.tasks.t1.title).toBe("new");
+      expect(s.syncMeta[scopeMetaKey("user:u1")].cursor).toBe(4);
+      expect(visits).toBe(0);
+      flushSyncPublishes();
+      expect(visits).toBe(1);
+    } finally {
+      unsub();
+    }
   });
 });
 
