@@ -1,0 +1,28 @@
+{
+  "name": "settle claimed-done-options-at-end-of-long-message",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:claimed-done-options-at-end-of-long-message"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:claimed-done-options-at-end-of-long-message",
+    "title": "settle claimed-done-options-at-end-of-long-message"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/claimed-done-options-at-end-of-long-message.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [
+    "b1-done-claim"
+  ],
+  "id": "340f1868-2d54-4d9e-8e81-fdfc565ca178",
+  "createdAt": "2026-12-17T14:58:45.158Z"
+}
