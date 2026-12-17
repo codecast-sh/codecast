@@ -59,6 +59,25 @@ describe("permission answers", () => {
     expect(responded.find((p: any) => p._id === withRules)).toMatchObject({ status: "approved", remember: true, session_id: "s1" });
   });
 
+  // ct-113218: a card settled another way (cancelled by the session, expired,
+  // or answered the other way) loses the race to a late press. The press must
+  // land quietly: no server error, and the card keeps its first answer.
+  test("answering a card already settled another way is a quiet no-op", async () => {
+    const { t, api, asOwner, insert, get } = await setup();
+    const cancelled = await insert({ status: "cancelled", resolved_at: 1 });
+    const denied = await insert({ status: "denied", resolved_at: 1 });
+    const approved = await insert({ status: "approved", resolved_at: 1 });
+    const answers: Array<[any, "approved" | "denied"]> = [[cancelled, "approved"], [cancelled, "denied"], [denied, "approved"], [approved, "denied"]];
+    for (const [id, status] of answers) {
+      const result = await asOwner.mutation(api.permissions.updatePermissionStatus, { permission_id: id, status }).catch((e: Error) => e.message);
+      expect(result).toBe(id);
+    }
+    expect((await get(cancelled)).status).toBe("cancelled");
+    expect((await get(denied)).status).toBe("denied");
+    expect((await get(approved)).status).toBe("approved");
+    expect(await t.run((ctx) => ctx.db.query("authority_events").collect())).toHaveLength(0);
+  });
+
   test("createPermissionRequest stores the suggestions it was given", async () => {
     const { api, ids, asOwner, get } = await setup();
     const id = await asOwner.mutation(api.permissions.createPermissionRequest, {
