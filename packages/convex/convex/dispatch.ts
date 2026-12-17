@@ -2579,6 +2579,10 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   setTeamAppsPolicy: async (ctx, _userId, [teamId, fields]: [string, { install?: boolean; full_access?: boolean }]) => {
     return await ctx.runMutation!((api as any).teams.setAppsPolicy, { team_id: teamId as Id<"teams">, install: fields.install, full_access: fields.full_access });
   },
+  setTeamRecordHuddles: async (ctx, _userId, [teamId, on]: [string, boolean]) => {
+    return await ctx.runMutation!((api as any).teams.setRecordHuddles, { team_id: teamId as Id<"teams">, on });
+  },
+
   setTeamWorkspaceAgent: async (ctx, _userId, [teamId, roleId]: [string, string | null]) => {
     return await ctx.runMutation!((api as any).anchors.setWorkspaceAgent, { team_id: teamId as Id<"teams">, role_id: roleId as Id<"org_roles"> | null });
   },

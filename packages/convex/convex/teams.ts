@@ -147,6 +147,8 @@ export const getUserTeams = query({
           // Installed apps policy (setAppsPolicy).
           apps_install: team.apps_install,
           apps_full_access: team.apps_full_access,
+          // Huddles record by default (setRecordHuddles).
+          record_huddles: team.record_huddles,
           // Managed policy (Team settings > Managed devices).
           policy: team.policy,
           role: m.role,
@@ -1593,6 +1595,31 @@ export const setAppsPolicy = mutation({
     if (args.full_access !== undefined) patch.apps_full_access = args.full_access;
     if (Object.keys(patch).length) await ctx.db.patch(args.team_id, patch);
     return { success: true };
+  },
+});
+
+/** Whether every new huddle of the team's starts recording by itself
+ *  (callRecordings.autoRecordHuddle). An admin's. */
+export const setRecordHuddles = mutation({
+  args: { team_id: v.id("teams"), on: v.boolean() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    if (!(await isTeamAdmin(ctx, userId, args.team_id))) throw new Error("Only admins can change whether the team's huddles record");
+    await ctx.db.patch(args.team_id, { record_huddles: args.on });
+    return { success: true };
+  },
+});
+
+/** Operator door for the same switch (run.sh), for turning it on for a team
+ *  without signing in as one of its admins. */
+export const setRecordHuddlesInternal = internalMutation({
+  args: { team_id: v.id("teams"), on: v.boolean() },
+  handler: async (ctx, args) => {
+    const team = await ctx.db.get(args.team_id);
+    if (!team) throw new Error("No such team");
+    await ctx.db.patch(args.team_id, { record_huddles: args.on });
+    return { team: team.name, record_huddles: args.on };
   },
 });
 
