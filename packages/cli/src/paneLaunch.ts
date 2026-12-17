@@ -22,6 +22,7 @@
 
 import { execFile } from "node:child_process";
 import { tmuxLiteralArg } from "./tmuxPaste.js";
+import { TmuxDeliveryUncertainError } from "./tmuxDeliveryJournal.js";
 
 /** Runs one tmux command and resolves to its stdout. */
 export type PaneTmux = (args: string[]) => Promise<string>;
@@ -125,4 +126,34 @@ export async function typeLineIntoShell(target: string, line: string, deps: Pane
     await settle(timing.typedMs, (l) => !editor || l.readsKeys === true);
   }
   throw new Error(`${LAUNCH_NOT_TAKEN}: the shell in ${target} did not show the launch line whole after ${timing.attempts} tries (prompt line: ${last.trim().slice(0, 200)})`);
+}
+
+/** Login shells tmux reports as the foreground command once an agent exits. */
+export const EXITED_AGENT_SHELLS = new Set(["bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh", "csh"]);
+
+/** Whether an inject failed because no agent process was anywhere in the pane's tree (SESSION_EXITED), wrapped for a delivery or not. */
+export function injectFoundNoAgent(err: unknown): boolean {
+  const message = err instanceof TmuxDeliveryUncertainError ? err.wrappedMessage : err instanceof Error ? err.message : String(err);
+  return /^SESSION_EXITED:/.test(message ?? "");
+}
+
+/**
+ * The shell a started pane is back at when a delivery's inject found it dead,
+ * else null. Dead means the inject found no agent process anywhere in the
+ * pane's tree and the pane's foreground is its shell: the launch line failed
+ * (a startup prompt ate its first key and the shell ran the launch script as a
+ * program, ct-105899) or the agent exited. A delivery wraps that inject failure
+ * as a verdict that keeps the pane, which suits a booting agent: so for 55
+ * minutes every retry went back into the same dead window and read its old
+ * error again. An agent still booting is in the tree, so its pane stays.
+ */
+export async function deadStartedPaneShell(err: unknown, session: string, tmux: PaneTmux): Promise<string | null> {
+  if (!injectFoundNoAgent(err)) return null;
+  let foreground: string;
+  try {
+    foreground = (await tmux(["display-message", "-p", "-t", session, "#{pane_current_command}"])).trim();
+  } catch {
+    return null;
+  }
+  return EXITED_AGENT_SHELLS.has(foreground.replace(/^-/, "")) ? foreground : null;
 }
