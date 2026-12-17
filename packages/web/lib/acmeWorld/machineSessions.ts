@@ -404,15 +404,31 @@ const SECRET = {
   vercel: cid("secvercel"),
   openai: cid("secopenaialex"),
   prodDb: cid("secproddb"),
+  payroll: cid("secpayroll"),
 };
+
+/** Vault groups (vaultAccess.listGroups): who a restricted secret is open to. */
+const GROUP = { infra: cid("grpinfra"), finance: cid("grpfinance") };
+export const VAULT_GROUPS = () => [
+  { _id: GROUP.finance, workspace: WORKSPACE, name: "Finance", people: [{ _id: PEOPLE.jordan._id, name: PEOPLE.jordan.name }], secrets: [{ _id: SECRET.payroll, short_id: "sec-430", name: "payroll-bank" }] },
+  { _id: GROUP.infra, workspace: WORKSPACE, name: "Infra", people: [{ _id: PEOPLE.me._id, name: PEOPLE.me.name }, { _id: PEOPLE.sarah._id, name: PEOPLE.sarah.name }], secrets: [{ _id: SECRET.prodDb, short_id: "sec-413", name: "prod-db" }] },
+];
 
 export const SECRETS = (now: number) => {
   const base = { workspace: WORKSPACE, team_id: TEAM_ID, created_by: PEOPLE.me._id, created_by_name: PEOPLE.me.name, created_at: now - 30 * DAY, updated_at: now - DAY, value_updated_at: now - 2 * DAY };
   return [
     { ...base, _id: SECRET.request, short_id: VAULT_REQUEST_SHORT, name: "stripe-test", kind: "key", status: "requested", env: ["STRIPE_SECRET_KEY"], requested_by_name: MS.vault.title, requested_from_conversation: MS.vault._id, request_why: "run webhook retry tests", created_by: PEOPLE.maya._id, created_by_name: PEOPLE.maya.name, created_at: now - 4 * MIN, updated_at: now - 4 * MIN },
     { ...base, _id: SECRET.stagingDb, short_id: "sec-412", name: "staging-db", kind: "key", status: "ready", env: ["DATABASE_URL"], fingerprint: "postg…c9a1", use_count: 41, last_used_at: now - 2 * HOUR, last_used_by_conversation: SESSIONS.lead._id, version_count: 1 },
-    { ...base, _id: SECRET.prodDb, short_id: "sec-413", name: "prod-db", kind: "key", status: "ready", env: ["DATABASE_URL"], fingerprint: "postg…7e02", ask_first: true, use_count: 4, last_used_at: now - 3 * DAY, last_used_by_conversation: SESSIONS.api._id },
-    { ...base, _id: SECRET.githubApp, short_id: "sec-415", name: "github-app", kind: "key", status: "ready", env: ["GITHUB_APP_PRIVATE_KEY"], fingerprint: "-----…KEY-", ask_first: true, use_count: 7, last_used_at: now - DAY, last_used_by_conversation: SESSIONS.stripe._id },
+    // Restricted to Infra after Maya's daemon had loaded it: the old value is still out until it is rotated.
+    { ...base, _id: SECRET.prodDb, short_id: "sec-413", name: "prod-db", kind: "key", status: "ready", env: ["DATABASE_URL"], fingerprint: "postg…7e02", ask_first: true, use_count: 4, last_used_at: now - 3 * DAY, last_used_by_conversation: SESSIONS.api._id,
+      role: "manage", exposed: true, access: { team: "none", grants: [{ to: { group: GROUP.infra }, role: "manage", name: "Infra", people: 2 }] } },
+    // Open to the team to use, managed by Alex, with Maya asking her agent's session be given it.
+    { ...base, _id: SECRET.githubApp, short_id: "sec-415", name: "github-app", kind: "key", status: "ready", env: ["GITHUB_APP_PRIVATE_KEY"], fingerprint: "-----…KEY-", ask_first: true, use_count: 7, last_used_at: now - DAY, last_used_by_conversation: SESSIONS.stripe._id,
+      role: "manage", access: { team: "none", grants: [{ to: { user: PEOPLE.me._id }, role: "manage", name: PEOPLE.me.name }, { to: { user: PEOPLE.sarah._id }, role: "use", name: PEOPLE.sarah.name }] },
+      access_asks: [{ by: PEOPLE.maya._id, by_name: PEOPLE.maya.name, why: "Register the webhook for the Stripe app on staging", at: now - 12 * MIN, mine: false, decision_id: cid("decaccessask") }] },
+    // Locked for Alex: its name and who has it, nothing else.
+    { _id: SECRET.payroll, short_id: "sec-430", name: "payroll-bank", kind: "login", status: "locked", workspace: WORKSPACE, team_id: TEAM_ID, created_at: now - 20 * DAY, updated_at: now - 20 * DAY, role: "none", locked: true,
+      access: { team: "none", grants: [{ to: { group: GROUP.finance }, role: "use", name: "Finance", people: 1 }, { to: { user: PEOPLE.jordan._id }, role: "manage", name: PEOPLE.jordan.name }] } },
     { ...base, _id: SECRET.vercel, short_id: "sec-418", name: "vercel.com", kind: "signin", status: "ready", sites: ["vercel.com"], signin_expires_at: now + 2 * DAY + 3 * HOUR, use_count: 12, last_used_at: now - 3 * HOUR, last_used_by_conversation: SESSIONS.ui._id },
     { ...base, workspace: `user:${PEOPLE.me._id}`, team_id: undefined, _id: SECRET.openai, short_id: "sec-421", name: "openai-alex", kind: "key", status: "ready", env: ["OPENAI_API_KEY"], fingerprint: "sk-pr…x7Qa", use_count: 9, last_used_at: now - 5 * HOUR, last_used_by_conversation: SESSIONS.rate._id },
   ];
@@ -579,6 +595,10 @@ export const MACHINE_SESSIONS_PART: AcmePart = {
     "secrets:list": () => SECRETS(Date.now()),
     "secrets:events": (args) => SECRET_EVENTS(String(args?.ref), Date.now()),
     "secrets:versions": (args) => SECRET_VERSIONS(String(args?.ref), Date.now()),
+    "vaultAccess:listGroups": () => VAULT_GROUPS(),
+    "vaultAccess:gives": (args) => (String(args?.ref) === SECRET.githubApp ? [{ conversation_id: SESSIONS.stripe._id, session_short_id: SESSIONS.stripe.short_id, person: PEOPLE.jordan.name, given_by: PEOPLE.me.name, at: Date.now() - 2 * HOUR }] : []),
+    // What a change would do, for the confirm: a narrowing that takes it from two people, one of whom holds the value.
+    "vaultAccess:accessPreview": () => ({ widens: false, narrows: true, gains: [], loses: [PEOPLE.maya.name, PEOPLE.jordan.name], holders: 1, sessions: 2, passkey: false }),
     "accountSwitch:listAccountProfiles": () => ACCOUNT_PROFILES(Date.now()),
     "accountPool:listPool": () => [],
     // Choosing a recovery mode: every local machine's flags change the way the server's next push carries them.

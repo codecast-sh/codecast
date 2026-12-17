@@ -15,6 +15,7 @@ import type { ResourceOffloadIntent } from "@codecast/shared/contracts/resourceO
 import type { CloudPlacementProgress, RewindFilesOp, RewindStagedMark } from "@codecast/shared/contracts";
 import type { RoleIcon } from "@codecast/shared/contracts/roleIcon";
 import { approvesSecretRead, cleanSecretEdit, type SecretMeta, type SecretMetaEdit } from "@codecast/shared/contracts/secrets";
+import type { AccessInput, AccessSummary } from "@codecast/shared/contracts/secretAccess";
 import { withoutSecrets } from "@codecast/shared/contracts/secretShapes";
 import { followersSig, sameViewAnchor, type FollowerRow, type ViewAnchor } from "../lib/follow";
 import { settingsDataKey } from "../lib/settingsData";
@@ -7872,6 +7873,16 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   /** A secret's Activity or Previous (`events:<id>`, `versions:<id>`) as a press shows it; undefined drops it. */
   stageSecretHistory: (key: string, rows: unknown[] | undefined) => void;
   settleSecretStub: (stubId: string, shortId: string | null) => void;
+  /** Who may use a team secret (vault.md, Access): paints `summary` on the row; the side effect writes `access`, spending `grant` when a passkey confirmed it. */
+  setSecretAccess: (id: string, access: AccessInput, summary: AccessSummary, grant?: string) => Promise<any>;
+  /** Ends a manager's session give on a secret before it runs out. */
+  endSecretGive: (id: string, conversationId: string) => Promise<any>;
+  /** Asks a restricted secret's managers for use, from the web (no session). */
+  askSecretAccess: (id: string, why: string) => Promise<any>;
+  createVaultGroup: (teamId: string, name: string) => Promise<any>;
+  renameVaultGroup: (groupId: string, name: string) => Promise<any>;
+  setVaultGroupMember: (groupId: string, user: { _id: string; name: string }, member: boolean, grant?: string) => Promise<any>;
+  deleteVaultGroup: (groupId: string) => Promise<any>;
 
   addTaskComment: (shortId: string, text: string, commentType?: string, imageIds?: string[]) => Promise<any>;
   updateDoc: (id: string, fields: { content?: string; title?: string; doc_type?: string; labels?: string[]; overflow?: string }) => void;
@@ -15152,6 +15163,38 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const history = this.secretHistory as any;
     if (rows) history[key] = { _id: key, rows };
     else delete history[key];
+  }),
+  setSecretAccess: asyncAction(function (this: Draft, id: string, _access: AccessInput, summary: AccessSummary, _grant?: string) {
+    const row = (this.secrets as any)[id];
+    if (!row) return;
+    // A team that manages it again is an open secret: no summary, as the server sends it.
+    row.access = summary.team === "manage" && !summary.grants.length ? undefined : summary;
+  }),
+  endSecretGive: asyncAction(function (this: Draft, _id: string, _conversationId: string) {}),
+  askSecretAccess: asyncAction(function (this: Draft, id: string, why: string) {
+    const row = (this.secrets as any)[id];
+    if (!row) return;
+    const me = (this as any).currentUser;
+    const asks = (row.access_asks ?? []).filter((a: any) => !a.mine);
+    row.access_asks = [...asks, { by: String(me?._id ?? ""), by_name: me?.name, why, at: Date.now(), mine: true }];
+  }),
+  createVaultGroup: asyncAction(function (this: Draft, teamId: string, name: string) {
+    const groups = (this as any).vaultGroups as Record<string, any>;
+    const id = `stub-group-${teamId}-${name}`;
+    groups[id] = { _id: id, workspace: `team:${teamId}`, name, people: [], secrets: [] };
+  }),
+  renameVaultGroup: asyncAction(function (this: Draft, groupId: string, name: string) {
+    const row = ((this as any).vaultGroups as Record<string, any>)[groupId];
+    if (row) row.name = name;
+  }),
+  setVaultGroupMember: asyncAction(function (this: Draft, groupId: string, user: { _id: string; name: string }, member: boolean, _grant?: string) {
+    const row = ((this as any).vaultGroups as Record<string, any>)[groupId];
+    if (!row) return;
+    const people = (row.people ?? []).filter((p: any) => p._id !== user._id);
+    row.people = member ? [...people, { _id: user._id, name: user.name }].sort((a: any, b: any) => a.name.localeCompare(b.name)) : people;
+  }),
+  deleteVaultGroup: asyncAction(function (this: Draft, groupId: string) {
+    delete ((this as any).vaultGroups as Record<string, any>)[groupId];
   }),
   settleSecretStub: sync(function (this: Draft, stubId: string, shortId: string | null) {
     const rows = this.secrets as any;

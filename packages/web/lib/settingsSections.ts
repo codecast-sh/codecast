@@ -23,6 +23,7 @@ export type SettingsSectionId =
   | "team"
   | "managed-devices"
   | "access-log"
+  | "vault-groups"
   | "sync"
   | "privacy"
   | "integrations"
@@ -58,6 +59,7 @@ const PATH_TO_SECTION: Record<string, SettingsSectionId> = {
   "/settings/calls": "calls",
   "/settings/voice": "voice",
   "/settings/team": "team",
+  "/settings/vault-groups": "vault-groups",
   "/settings/managed-devices": "managed-devices",
   "/settings/access-log": "access-log",
   "/settings/sync": "sync",
