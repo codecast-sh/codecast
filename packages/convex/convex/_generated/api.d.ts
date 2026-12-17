@@ -576,6 +576,7 @@ import type * as lib_runEnd from "../lib/runEnd.js";
 import type * as lib_runGraph from "../lib/runGraph.js";
 import type * as lib_runHold from "../lib/runHold.js";
 import type * as lib_runLog from "../lib/runLog.js";
+import type * as lib_runMachine from "../lib/runMachine.js";
 import type * as lib_runnerDevice from "../lib/runnerDevice.js";
 import type * as lib_runnerNames from "../lib/runnerNames.js";
 import type * as lib_runsInParentStamp from "../lib/runsInParentStamp.js";
@@ -1631,6 +1632,7 @@ declare const fullApi: ApiFromModules<{
   "lib/runGraph": typeof lib_runGraph;
   "lib/runHold": typeof lib_runHold;
   "lib/runLog": typeof lib_runLog;
+  "lib/runMachine": typeof lib_runMachine;
   "lib/runnerDevice": typeof lib_runnerDevice;
   "lib/runnerNames": typeof lib_runnerNames;
   "lib/runsInParentStamp": typeof lib_runsInParentStamp;
