@@ -1541,8 +1541,6 @@ export function gatePayload(node: WorkflowNode, graph: WorkflowGraph, context: R
     // The presenting station the gate names, and its session when it ran: such a gate asks only the card it posted.
     ...(node.asker ? { asker: node.asker } : {}),
     ...(node.asker && context[`${node.asker}.session_id`] ? { asker_session_id: context[`${node.asker}.session_id`] } : {}),
-    // The session the change came from (flows.md FL4): a run nobody's session started asks from it, not its own log.
-    ...(context["change_conversation"] ? { subject_conversation_id: context["change_conversation"] } : {}),
     ...reaskSince(context), // what stopped the run since a gate was last answered, for a card asked again (ct-109650)
   };
 }
@@ -1602,8 +1600,6 @@ async function executeRemoteHumanGate(
     .filter(e => e.label)
     .map((e) => ({ ...parseGateEdgeLabel(e.label!), target: e.to }));
   const payload = gatePayload(node, graph, context);
-  // A run its spawner started asks from the spawner, so only a run with none names its subject.
-  if (options.spawnerSession) delete payload.subject_conversation_id;
   // A resumed run never asks again what its gate already asked: an answer
   // that came while nothing drove the run is taken as given, and a gate
   // still open is waited on, not posted twice (runResume.ts).

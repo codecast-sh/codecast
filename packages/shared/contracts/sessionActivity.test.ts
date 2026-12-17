@@ -263,7 +263,7 @@ describe("sleeping: only a wait stands", () => {
 
   test("a wake the server dropped is unconfirmed", () => {
     expect(act({ row: { parked_wake_kind: "wait", updated_at: NOW - PARKED_WAKE_TTL_MS - HOUR } })).toMatchObject({ flavor: "unconfirmed", wake: { kind: "unconfirmed", wake: "wait" } });
-    expect(act({ row: { parked_wake_kind: "run", updated_at: NOW - HOUR, last_heartbeat: NOW - 3 * HOUR }, runShips: true })).toMatchObject({ flavor: "unconfirmed", wake: { kind: "run_unreported" } });
+    expect(act({ row: { parked_wake_kind: "run", updated_at: NOW - PARKED_WAKE_TTL_MS - HOUR } })).toMatchObject({ flavor: "unconfirmed", wake: { kind: "unconfirmed", wake: "run" } });
   });
 
   test("the person's own park and snooze", () => {

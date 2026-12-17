@@ -154,6 +154,9 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // exact server-seen wake (parked_wake_kind "priority"), so its dormant pin
   // keeps Sleeping past 72h (pinned_dormant_priority_asleep_4d). No older fixture moved.
   40: "4bf8f2dd7ef43303",
+  // v41: a run stamp counts whether or not its session's pane still beats
+  // (ct-112910); no fixture moves.
+  41: "4bf8f2dd7ef43303",
 };
 
 type Expected = {

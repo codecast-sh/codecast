@@ -196,3 +196,15 @@ test("the card shows the note to its new owner, escalated or passed", async () =
   expect(none.container.innerHTML).toBe("");
   none.unmount();
 });
+
+test("a card held for someone off today says whom it covers for, until it is passed on", async () => {
+  const cover = await mount(<HandoffNote decision={{ status: "pending", covering_for: "u2" } as any} />);
+  expect(cover.container.querySelector("[data-decision-handoff=covering]")?.textContent).toContain("covering for");
+  cover.unmount();
+  const passed = await mount(<HandoffNote decision={{ status: "pending", covering_for: "u2", passed_to: { id: "u3", kind: "user", by: "u1" } } as any} />);
+  expect(passed.container.innerHTML).toBe("");
+  passed.unmount();
+  const settled = await mount(<HandoffNote decision={{ status: "answered", covering_for: "u2" } as any} />);
+  expect(settled.container.innerHTML).toBe("");
+  settled.unmount();
+});

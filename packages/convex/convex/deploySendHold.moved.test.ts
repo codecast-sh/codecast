@@ -1,14 +1,14 @@
-// A send holds only the machine it is on, and a deploy closed by hand ends its run (Dec 15). dp-5774's run sat in Send
-// on Ashot's Main Mac, which could not make a worktree; production and line-flows moved to intern-box-m4pro, and the
-// deploy was closed as failed by hand, yet every auto-deploy pass said "dp-5774 is still sending on production's
-// machine" until the run was cancelled 25 minutes later. Synthetic data only.
+// A send holds only its own target, on the machine it is on, and a deploy closed by hand ends its run (Dec 15).
+// dp-5774's run sat in Send on Ashot's Main Mac, which could not make a worktree; production and line-flows moved to
+// intern-box-m4pro, and the deploy was closed as failed by hand, yet every auto-deploy pass said "dp-5774 is still
+// sending on production's machine" until the run was cancelled 25 minutes later. Synthetic data only.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
-import { sendOnDevice } from "./deploySendHold";
+import { targetSending } from "./deploySendHold";
 import { closeSuperseded } from "./lib/deployRows";
 
 setDefaultTimeout(120_000);
@@ -51,13 +51,13 @@ async function setup() {
   });
   const held = (target = "production") => t.run(async (ctx) => {
     const row = (await ctx.db.query("deploy_targets").collect()).find((r: any) => r.name === target)!;
-    return (await sendOnDevice(ctx, row as any))?.short_id ?? null;
+    return (await targetSending(ctx, row as any))?.short_id ?? null;
   });
   const clear = () => t.run(async (ctx) => { for (const d of await ctx.db.query("deploys").collect()) await ctx.db.delete(d._id); });
   return { t, ...ids, deploy, held, clear };
 }
 
-describe("a send holds only the machine it is on", () => {
+describe("a send holds only its own target, on the machine it is on", () => {
   test("a target moved to a new machine is not held by its old deploy still in Send on the old one, but is by a Send on the new one", async () => {
     const s = await setup();
     await s.deploy({ runner: OLD });
@@ -68,12 +68,13 @@ describe("a send holds only the machine it is on", () => {
     expect(await s.held()).toBeNull();
     const onNew = await s.deploy({ runner: NEW });
     expect(await s.held()).toBe(onNew.short);
-    // Another target on the new machine waits for it too: one send per machine.
-    expect(await s.held("line-flows")).toBe(onNew.short);
+    // Another target on the new machine is not held by it: one send at a time per target.
+    expect(await s.held("line-flows")).toBeNull();
     // Asked of the new machine and not yet started holds it.
     await s.clear();
     const asked = await s.deploy({ asked: NEW });
-    expect(await s.held("line-flows")).toBe(asked.short);
+    expect(await s.held()).toBe(asked.short);
+    expect(await s.held("line-flows")).toBeNull();
     // A row from before either machine was recorded still holds, as before.
     await s.clear();
     const legacy = await s.deploy();

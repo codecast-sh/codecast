@@ -242,6 +242,13 @@ jobs:
             exit 1
           fi
 
+      - name: Verify the binary ignores a checkout's bunfig.toml and .env
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd packages/cli
+          bun scripts/verify-no-autoload.ts ../web/binaries/codecast-darwin-arm64
+
       - name: Verify the embedded cast computer helper
         # build-binaries.sh already built, signed and verified the helper; this
         # re-runs the same script with the facts only CI knows — that the bundle

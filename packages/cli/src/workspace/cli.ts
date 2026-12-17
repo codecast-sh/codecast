@@ -366,7 +366,10 @@ export function registerWorkspaceCommand(program: Command): void {
   ws.command("destroy <name>")
     .description("Tear down a workspace: run teardown, remove worktree, drop state; with no record, remove the folder at its name")
     .action(async (name: string) => {
-      const repoRoot = findRepoRoot();
+      // A workspace is recorded under the checkout it was acquired from, so one run from another worktree of the
+      // repository (a change flow's, say) looks in each, as `cast ws path` does.
+      const here = findRepoRoot();
+      const repoRoot = readState(here, name) ? here : locateWorkspace([here, ...linkedCheckouts(here)], name)?.root ?? here;
       const how = await destroyWorkspace(repoRoot, name).catch((err: Error) => {
         console.error(`destroy failed: ${err.message}`);
         process.exit(1);

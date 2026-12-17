@@ -28,7 +28,7 @@ describe("cast never loads the .env of the directory it runs in", () => {
     // A file that names its runtime (execPath) and builds cast's from-source entry (process.argv[1], an index/main/
     // daemon script, the $bunfs check) is starting cast again: it takes bun's flag from noEnvFileArgs, directly or
     // through one of the helpers below that apply it. Test files and test-helpers spawn throwaway scripts, not cast.
-    const applyFlag = /\b(?:noEnvFileArgs|resolveCastInvocation|mirrorProcessInvocation|workerInvocation|selfExecInfo|castArgv|selfArgv)\(/;
+    const applyFlag = /\b(?:noEnvFileArgs|entryArgv|selfExecArgv|resolveCastInvocation|mirrorProcessInvocation|workerInvocation|selfExecInfo|castArgv|selfArgv)\(/;
     const exempt: Record<string, string> = {
       // Picks node or bun to run a stub script; it never starts cast (it names index.ts only in a comment).
       "doctor.ts": "stub runtime, not a cast spawn",
@@ -59,7 +59,7 @@ describe("cast never loads the .env of the directory it runs in", () => {
         if (!namesRuntime.test(text) || !buildsSourceEntry.test(text)) continue;
         // A helper's own definition must apply the flag itself, or naming it would vouch for it.
         const definesHelper = /\bfunction (?:resolveCastInvocation|mirrorProcessInvocation|workerInvocation|selfExecInfo|castArgv|selfArgv|selfCommand)\(/.test(text);
-        if (definesHelper ? !/\bnoEnvFileArgs\(/.test(text) : !applyFlag.test(text)) offenders.push(rel);
+        if (definesHelper ? !/\b(?:noEnvFileArgs|entryArgv)\(/.test(text) : !applyFlag.test(text)) offenders.push(rel);
       }
     };
     walk(src);
@@ -68,8 +68,9 @@ describe("cast never loads the .env of the directory it runs in", () => {
 
   test("a daemon started outside launchd runs from the filesystem root, so its own respawns find no project .env", () => {
     const index = read("packages/cli/src/index.ts");
-    const starts = index.match(/spawn\(process\.execPath, \[[^\]]*(?:daemonTsPath|daemonJsPath|"_daemon")\][^)]*\)/g) ?? [];
-    expect(starts.length).toBeGreaterThanOrEqual(6);
+    const starts = index.match(/spawn\((?:process\.execPath, \[[^\]]*(?:daemonTsPath|daemonJsPath|"_daemon")\]|command!, args)[^)]*\)/g) ?? [];
+    expect(index.match(/entryArgv\(process\.execPath, daemonEntry\)/g)?.length).toBe(2);
+    expect(starts.length).toBeGreaterThanOrEqual(4);
     expect(starts.filter((s) => !s.includes("daemonSpawnOptions()"))).toEqual([]);
     expect(index).toMatch(/function daemonSpawnOptions\(\)[\s\S]{0,200}cwd: path\.parse\(process\.execPath\)\.root/);
   });
@@ -77,12 +78,14 @@ describe("cast never loads the .env of the directory it runs in", () => {
   test("every launcher that runs cast through bun passes --no-env-file", () => {
     const launchers: Array<[string, RegExp]> = [
       ["packages/cli/scripts/codecast-local", /exec bun [^\n]*main\.ts/],
-      ["packages/cli/src/hosts/updateMac.ts", /exec bun [^\n]*main\.js/],
-      ["packages/cli/src/browser/sharedHost.ts", /exec "\$HOME\/\.bun\/bin\/bun" [^\n]*index\.js/],
     ];
     for (const [rel, pattern] of launchers) {
       const line = read(rel).match(pattern)?.[0];
       expect({ rel, line: line?.includes("--no-env-file") }).toEqual({ rel, line: true });
     }
+    // The host wrappers are written by bunIsolation.ts's bunWrapperScript, whose exec line passes the flag.
+    for (const rel of ["packages/cli/src/hosts/updateMac.ts", "packages/cli/src/browser/sharedHost.ts"]) expect({ rel, wrapper: /bunWrapperScript\(/.test(read(rel)) }).toEqual({ rel, wrapper: true });
+    expect(read("packages/cli/src/bunIsolation.ts")).toContain('"exec", bunWord, "--no-env-file", "--cwd"');
+    expect(read("packages/cli/src/bunIsolation.ts")).toContain('if (platform === "win32") return [runtime, "--no-env-file", entry];');
   });
 });

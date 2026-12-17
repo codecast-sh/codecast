@@ -179,11 +179,20 @@ export function CategoryNote({
 
 
 /** Why it reached its owner, in the sender's words: a pass with a note, or an
- *  escalation (always with one). Only while it is open; a settled card says its verdict. */
-export function HandoffNote({ decision, className = "" }: { decision: Pick<SessionDecisionItem, "status" | "passed_to" | "escalated">; className?: string }) {
+ *  escalation (always with one); else whom its owner covers for, when the
+ *  person it was asked of is off today or away. Only while it is open; a settled card says its verdict. */
+export function HandoffNote({ decision, className = "" }: { decision: Pick<SessionDecisionItem, "status" | "passed_to" | "escalated" | "covering_for">; className?: string }) {
   if (decision.status !== "pending") return null;
   const up = decision.escalated;
   const note = up?.note ?? decision.passed_to?.note;
+  if (!note && decision.covering_for && !decision.passed_to && !up) {
+    return (
+      <div className={`flex items-center gap-2 text-[12px] ${className}`} data-decision-handoff="covering">
+        <span className="shrink-0 px-1.5 py-0.5 rounded border border-sol-cyan/40 text-sol-cyan text-meta">covering for</span>
+        <PersonChip userId={decision.covering_for} className="shrink-0 text-meta" />
+      </div>
+    );
+  }
   if (!note) return null;
   const by = up?.by ?? decision.passed_to?.by;
   const Icon = up ? ArrowUp : CornerDownRight;

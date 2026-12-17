@@ -477,8 +477,8 @@ session, a child still producing, or a server-seen park (`rowParkedWakeLive`: "b
 an open task in its held task's `blocked_by` that a live session holds, exact because
 every task write recomputes it; "wait", trusted for `PARKED_WAKE_TTL_MS` of quiet because a
 webhook can be lost, which covers an open blocker task nobody holds;
-"run", trusted for the same quiet and only while the session's daemon heartbeat lives:
-when its session's daemon is not reporting, the run it started no longer vouches for it),
+"run", a live run it started on its own machine, trusted for the same quiet whether or not
+its pane still beats, since the runner resumes the session with the run's end),
 and only while no turn opened after the pin was written (`last_turn_at`). Otherwise it resurfaces as the
 human's, because nobody can deliver the wake it promised. The same idea bounds a live
 daemon's bare claim: a declared dormant with no verified wake (`rowVerifiedWake`: those
