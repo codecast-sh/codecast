@@ -208,7 +208,28 @@ const impl: SurfaceImpl = {
     ];
   },
 
+  judgeNotes(snap: AskSnap, out) {
+    const shown = (out.parsed as AskParsed | undefined)?.shown;
+    if (!shown?.length) return [];
+    const at = new Date(snap.rows.length ? snap.rows[snap.rows.length - 1]!.timestamp : 0).toISOString();
+    const text = `The model was shown more of the session than these excerpts: messages ${lineRanges(shown)}. A citation of a message in that list is real even where the excerpts above leave it out. Code checks separately whether each citation names a shown message, so grade what the reply says, not whether a cited number appears above.`;
+    return [{ n: 3, id: 'ask-shown', at, channel: 'session', isGroup: false, direction: 'system', from: 'session', text }];
+  },
+
   productionReply: () => null,
 };
+
+/** Line numbers as ranges, in order: 1–40, 52, 60–300. */
+export function lineRanges(lines: number[]): string {
+  const sorted = [...new Set(lines)].sort((a, b) => a - b);
+  const out: string[] = [];
+  for (let i = 0; i < sorted.length; ) {
+    let j = i;
+    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j]! + 1) j++;
+    out.push(i === j ? `${sorted[i]}` : `${sorted[i]}–${sorted[j]}`);
+    i = j + 1;
+  }
+  return out.join(', ');
+}
 
 export default impl;
