@@ -10,11 +10,12 @@ import type { WorkQueueView } from "../components/resources/types";
 import { useInboxStore } from "../store/inboxStore";
 import { untitledSessionName } from "../lib/sessionCard";
 import { pendingAsk } from "../lib/conversationTitle";
-import { useAnyWorkspaceFeature } from "../lib/teamFeatures";
+import { anyWorkspaceFeature } from "../lib/teamFeatures";
 import { useSyncCollection } from "./useSyncCollection";
 
+/** The server's rule (lib/startQueue workQueueOn): the feature on in any of the viewer's workspaces, unless they turned it off in Settings. */
 export function useWorkQueueOn(): boolean {
-  return useAnyWorkspaceFeature("work_queue");
+  return useInboxStore((s) => s.clientState?.ui?.work_queue !== false && anyWorkspaceFeature(s.teams, "work_queue"));
 }
 
 /** Feeder (HostFeeders): every queued session's place, for the cards. */

@@ -35,6 +35,18 @@ describe("flag off", () => {
     expect((await w.starts()).map((s) => s.conversation)).toEqual([id]);
     expect((await w.row(id)).start_queue_key).toBeUndefined();
   });
+  test("a person who turned the queue off in Settings starts at once on a team that has it on, and what was waiting starts", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const left = await w.conv("left");
+    expect(await w.start(left)).toBeNull();
+    await w.t.run(async (ctx) => { await ctx.db.insert("client_state", { user_id: w.user, ui: { work_queue: false } } as any); });
+    await w.drain();
+    const id = await w.conv("first");
+    expect(await w.start(id)).not.toBeNull();
+    expect((await w.starts()).map((s) => s.conversation)).toEqual([left, id]);
+    expect((await w.row(id)).start_queue_key).toBeUndefined();
+    expect((await w.asUser.query(api.workQueue.list, {})).on).toBe(false);
+  });
 });
 
 describe("joining the queue", () => {
