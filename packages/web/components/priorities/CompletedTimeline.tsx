@@ -31,7 +31,7 @@ import { OwnerFace } from "./PrioritySections";
 import { WorkspaceMark } from "./PrioritiesToolbar";
 import { TimelineDayLabel, TimelineHeader, TimelineNode, TimelineSpine } from "./timelineParts";
 
-export function CompletedTimeline({ timeline, models, layout, faces, workspaces, workspaceNames, focused, compact, open, onToggle }: {
+export function CompletedTimeline({ timeline, models, layout, faces, workspaces, workspaceNames, focused, compact, open, onToggle, shown, onFold }: {
   timeline: Timeline;
   models: ReadonlyMap<string, PriorityModel>;
   layout: ListLayout;
@@ -47,14 +47,17 @@ export function CompletedTimeline({ timeline, models, layout, faces, workspaces,
   /** The entries expanded, by short id: each draws its leftovers. */
   open: ReadonlySet<string>;
   onToggle: (id: string) => void;
+  /** The timeline is unfolded under its header, as a Stashed fold's rows are. */
+  shown: boolean;
+  onFold: () => void;
 }) {
   if (timeline.count === 0) return null;
   const newest = timeline.weeks[0].entries[0].row.short_id;
   return (
     // The same ~35px from the text above as a Stashed or Sleeping fold keeps from the list (PrioritySections PastFold).
     <section data-completed-timeline aria-label="History" className="mt-5">
-      <TimelineHeader timeline={timeline} layout={layout} />
-      <div className="relative pt-3">
+      <TimelineHeader timeline={timeline} layout={layout} open={shown} onToggle={onFold} />
+      {shown && <div className="relative pt-3">
         <TimelineSpine layout={layout} />
         {timeline.weeks.map((week) => (
           <div key={week.key} data-timeline-week={week.key}>
@@ -82,7 +85,7 @@ export function CompletedTimeline({ timeline, models, layout, faces, workspaces,
             </ol>
           </div>
         ))}
-      </div>
+      </div>}
     </section>
   );
 }
