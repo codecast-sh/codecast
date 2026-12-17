@@ -7,10 +7,10 @@
 // to the page with the token in the #i= fragment. One click when a session
 // exists; via /login (which preserves return_to) when it doesn't.
 //
-// The app's own "open this page" links come here too, marked go=1 (pageOpenUrl):
-// they sign a signed-in person in on the way, and anyone else, a reader of a
-// copied link included, goes straight to the page. A failed sign-in on that
-// path opens the page anyway, since the page is what was asked for.
+// Links marked go=1 (older app builds sent every "open this page" here) sign a
+// signed-in person in on the way, and anyone else, a reader of a copied link
+// included, goes straight to the page. A failed sign-in on that path opens the
+// page anyway, since the page is what was asked for.
 //
 // A team-gated page (regulated data) opens only with its member token, which
 // ownerUnlock hands to the owner and the team's members; the relay adds it to
