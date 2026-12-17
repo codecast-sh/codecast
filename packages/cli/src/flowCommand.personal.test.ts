@@ -464,7 +464,7 @@ describe("a team's pool keeps what it had before the personal Ship", () => {
     const dirOf = path.join(home, ".codecast");
     fs.mkdirSync(dirOf, { recursive: true });
     fs.writeFileSync(path.join(dirOf, "config.json"), JSON.stringify({ auth_token: "x", convex_url: "http://127.0.0.1:9", web_url: "http://127.0.0.1:9", user_id: "u" }));
-    const env = { PATH: process.env.PATH!, HOME: home, CODECAST_DIR: dirOf, CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli" };
+    const env = { PATH: process.env.PATH!, HOME: home, CODECAST_DIR: dirOf, CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", CODECAST_NO_AUTOSTART: "1" };
     const cli = path.join(import.meta.dir, "index.ts");
     const root = repo();
     const cast = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { cwd: root, env, encoding: "utf-8", timeout: 60_000 });
