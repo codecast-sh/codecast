@@ -8,31 +8,37 @@
 // when the worker ends (done, blocked, killed, or settled at rest), and that
 // end is what wakes the session, so a worker still waiting for a machine
 // counts as much as one at work.
+// "priority": a priority's own session whose priority holds it asleep: set
+// aside or quiet (a restore wakes it), snoozed (wakeFromSnooze wakes it when
+// the snooze ends), or evaluating with its next check ahead (wakeForCheck).
+// Exact: every write to the priority's status, snooze, check or session
+// recomputes it, and both scheduled wakes restamp it as time passes them.
 // "wait": only waits stand, a waiting wait on its active task (a failed wait
 // never clears, so it wakes nothing) or a wait it set on another task
 // (parked_on_task_ids) that still owes it a wake, or a dormant pin's wait on
-// an open task, a live session or a person's open card (waiting_on); a wait rests on a
-// webhook or a job that can be lost, so the classifier trusts it for 72h.
-// Blocker beats run beats worker beats wait.
+// an open task, a live session or a person's open card (waiting_on); a wait
+// rests on a webhook or a job that can be lost, so the classifier trusts it for 72h.
+// Blocker beats run beats worker beats priority beats wait.
 // Kept true by makeParkedWakeDb, which every wrapped mutation's db passes
 // through (functions.ts): a write to a run, to a task's blockers, waits or
-// closure, to a session's binding, or to a worker's slot recomputes the
-// sessions it can change.
+// closure, to a session's binding, to a worker's slot, or to a priority's
+// sleep recomputes the sessions it can change.
 
 import type { Doc, Id } from "../_generated/dataModel";
 import { blockersHoldingBack, isTerminalTaskStatus, type TaskWait } from "@codecast/shared/tasks";
 import { taskByRef, taskLookups } from "./taskGraph";
 import { holdsTask } from "./taskHolder";
 import { sessionSettledWhy } from "./sessionSettle";
+import { priorityOfOwnSession } from "./prioritySessionRow";
 
-export type ParkedWakeKind = "none" | "run" | "blocker" | "worker" | "wait";
+export type ParkedWakeKind = "none" | "run" | "blocker" | "worker" | "priority" | "wait";
 
 // LE1.4: a run that has not ended. Defined here, a leaf functions.ts can
 // import, and re-exported by workflow_runs.ts for its callers.
 export const LIVE_RUN_STATUSES = ["pending", "running", "paused"] as const;
 const RUNS_PER_STATUS = 50;
 
-type Conv = Pick<Doc<"conversations">, "_id" | "active_task_id" | "review_of_task_id" | "parked_on_task_ids" | "owner_device_id" | "waiting_on"> & { parked_wake_kind?: ParkedWakeKind };
+type Conv = Pick<Doc<"conversations">, "_id" | "active_task_id" | "review_of_task_id" | "parked_on_task_ids" | "owner_device_id" | "waiting_on"> & { parked_wake_kind?: ParkedWakeKind; persistent?: boolean; priority_id?: Id<"priorities"> };
 
 /** How many tasks a session's waits elsewhere are remembered on, newest last. */
 export const PARKED_ON_CAP = 10;
@@ -91,7 +97,26 @@ export async function parkedWakeOf(ctx: { db: any }, conv: Conv): Promise<{ kind
     if (runs.some((r) => runParksSpawner(r, conv))) return { kind: "run", repairs: held?.repairs ?? [], parkedOn };
   }
   if (await hasHeldWorker(ctx, conv._id)) return { kind: "worker", repairs: held?.repairs ?? [], parkedOn };
+  if (conv.persistent && priorityHoldsAsleep(await priorityOfOwnSession(ctx, conv), Date.now())) return { kind: "priority", repairs: held?.repairs ?? [], parkedOn };
   return { kind: held || parkedOn.length || (await waitingOnOpen(ctx, conv)) ? "wait" : "none", repairs: held?.repairs ?? [], parkedOn };
+}
+
+/** Whether a priority holds its own session asleep, with a wake coming that no
+ *  row field shows: set aside or quiet (a restore), snoozed (wakeFromSnooze at
+ *  snoozed_until), or evaluating with its next check ahead (wakeForCheck). Only
+ *  a persistent session is read for it, so an ordinary one costs no priority read. */
+export function priorityHoldsAsleep(p: Pick<Doc<"priorities">, "status" | "snoozed_until" | "check_at"> | null, now: number): boolean {
+  if (!p) return false;
+  if (p.status === "set_aside" || p.status === "quiet") return true;
+  if (p.status === "active") return (p.snoozed_until ?? 0) > now;
+  return p.status === "evaluating" && (p.check_at ?? 0) > now;
+}
+
+/** Recompute one session's stamp by id, for what no wrapped write sees: time
+ *  passing a priority's snooze end or check (wakeFromSnooze, wakeForCheck). */
+export async function restampParkedWake(ctx: { db: any }, convId: Id<"conversations"> | undefined): Promise<void> {
+  const conv = convId ? await ctx.db.get(convId) : null;
+  if (conv) await stampParkedWake(ctx, ctx.db, conv);
 }
 
 /** A worker this session launched still holds a fleet slot, queued or running
@@ -207,6 +232,8 @@ const CONV_FIELDS = ["active_task_id", "review_of_task_id", "parked_on_task_ids"
 const HOLDER_FIELDS = ["active_task_id", "inbox_killed_at", "review_of_task_id"] as const;
 // A worker's fleet slot, which its parent's "worker" stamp reads.
 const SLOT_FIELDS = ["subagent_slot", "parent_conversation_id"] as const;
+// A priority's sleep, which its own session's "priority" stamp reads (priorityHoldsAsleep).
+const PRIORITY_FIELDS = ["status", "snoozed_until", "check_at", "session_id"] as const;
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 const runMoved = (a: any, b: any) => RUN_FIELDS.some((f) => !same(a?.[f], b?.[f]));
@@ -313,13 +340,16 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
       const runField = fields && RUN_FIELDS.some((f) => f in fields) && is("workflow_runs", id);
       const taskField = !runField && fields && TASK_FIELDS.some((f) => f in fields) && is("tasks", id);
       const convField = fields && (CONV_FIELDS.some((f) => f in fields) || HOLDER_FIELDS.some((f) => f in fields) || SLOT_FIELDS.some((f) => f in fields)) && is("conversations", id);
-      const before = runField || taskField || convField ? await rawDb.get(id) : null;
+      const priorityField = !runField && !taskField && !convField && fields && PRIORITY_FIELDS.some((f) => f in fields) && is("priorities", id);
+      const before = runField || taskField || convField || priorityField ? await rawDb.get(id) : null;
       const res = await db.patch(id, fields);
       if (!before) return res;
       const after = { ...before, ...fields };
       if (runField) await runChanged(before, after);
       else if (taskField) await taskChanged(before, after);
-      else {
+      else if (priorityField) {
+        if (PRIORITY_FIELDS.some((f) => !same(before[f], after[f]))) await restampIds([before.session_id, after.session_id]);
+      } else {
         if (CONV_FIELDS.some((f) => !same(before[f], after[f]))) await restampIds([id]);
         if (!same(before.active_task_id, after.active_task_id)) await holderLeft(before.active_task_id);
         else if (HOLDER_FIELDS.some((f) => !same(before[f], after[f]))) await holderLeft(after.active_task_id);
@@ -328,10 +358,11 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
       return res;
     },
     async replace(id: any, doc: any) {
-      const watched = is("workflow_runs", id) ? "run" : is("tasks", id) ? "task" : is("conversations", id) ? "conv" : null;
+      const watched = is("workflow_runs", id) ? "run" : is("tasks", id) ? "task" : is("conversations", id) ? "conv" : is("priorities", id) ? "priority" : null;
       const before = watched ? await rawDb.get(id) : null;
       const res = await db.replace(id, doc);
       if (watched === "run") await runChanged(before, doc);
+      else if (watched === "priority") await restampIds([before?.session_id, doc?.session_id]);
       else if (watched === "task" && before) await taskChanged(before, { ...doc, _id: id });
       // A replace drops a stamp the new doc leaves out: recompute it outright.
       else if (watched === "conv") await restampIds([id, before?.parent_conversation_id, doc?.parent_conversation_id]);

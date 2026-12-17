@@ -588,14 +588,14 @@ describe("an item's own actions (web's hover cluster) and Clear finished", () =>
   const line = (item: PriorityItem, over: Over = {}) => ({ ...item, href: '/x', ...over }) as ItemLine;
   const labels = (r: any, item: ItemLine) => itemActions(r, item, store().store, { snooze: () => {} }).map((i) => i.label);
 
-  it("the viewer's session snoozes, stashes or closes, each pressing the inbox's own action on its conversation", () => {
+  it("the viewer's session snoozes or closes, each pressing the inbox's own action on its conversation, and offers no Stash", () => {
     const { calls, store: st } = store();
     let snoozing = false;
     const items = itemActions(row(), line(sess('b', 'idle')), st, { snooze: () => { snoozing = true; } });
-    expect(items.map((i) => i.label)).toEqual(['Snooze…', 'Stash', 'Close']);
+    expect(items.map((i) => i.label)).toEqual(['Snooze…', 'Close']);
     for (const i of items) i.onPress();
     expect(snoozing).toBe(true);
-    expect(calls).toEqual([['stashSession', 'conv-b'], ['closeSession', 'conv-b']]);
+    expect(calls).toEqual([['closeSession', 'conv-b']]);
     const at = new Date(2026, 11, 12, 15, 0).getTime();
     const presets = sessionSnoozeItems('conv-b', st, at);
     expect(presets.map((i) => i.label)).toEqual(['1 day', '3 days', '1 week', '1 month', 'Pick date…']);
@@ -603,13 +603,13 @@ describe("an item's own actions (web's hover cluster) and Clear finished", () =>
     expect(calls.at(-1)).toEqual(['snoozeSession', 'conv-b', new Date(2026, 11, 13, 15, 0).getTime()]);
   });
 
-  it("a stashed session has no Stash; a teammate's session has no actions, even on the viewer's priority", () => {
+  it("a stashed session takes the same actions; a teammate's session has no actions, even on the viewer's priority", () => {
     expect(labels(row(), line(sess('b', 'idle'), { mark: 'stashed' }))).toEqual(['Snooze…', 'Close']);
     // One the inbox does not draw reads stashed from its own server state.
     expect(labels(row(), line(sess('b', 'stashed')))).toEqual(['Snooze…', 'Close']);
     expect(labels(row(), line(sess('b', 'idle', { mine: false })))).toEqual([]);
     // The viewer's own session on a teammate's priority still takes its actions.
-    expect(labels(row({ mine: false }), line(sess('b', 'idle')))).toEqual(['Snooze…', 'Stash', 'Close']);
+    expect(labels(row({ mine: false }), line(sess('b', 'idle')))).toEqual(['Snooze…', 'Close']);
   });
 
   it("a task on the viewer's priority is done, dropped, and lowered (critical) or raised (not); a plan is done or dropped", () => {
@@ -633,12 +633,12 @@ describe("an item's own actions (web's hover cluster) and Clear finished", () =>
   it("a session standing for an open task off the critical path raises that task; one for a critical, closed or no task does not", () => {
     const { calls, store: st } = store();
     const s = itemActions(row(), line(sess('b', 'idle', { task: 'ct-9', task_status: 'open', task_priority: 'low' })), st, { snooze: () => {} });
-    expect(s.map((i) => i.label)).toEqual(['Snooze…', 'Stash', 'Close', 'High priority']);
-    s[3].onPress();
+    expect(s.map((i) => i.label)).toEqual(['Snooze…', 'Close', 'High priority']);
+    s[2].onPress();
     expect(calls).toEqual([['updateTask', 'ct-9', { priority: 'high' }]]);
-    expect(labels(row(), line(sess('b', 'idle', { task: 'ct-9', task_status: 'open', task_priority: 'high' })))).toEqual(['Snooze…', 'Stash', 'Close']);
-    expect(labels(row(), line(sess('b', 'idle', { task: 'ct-9', task_status: 'done', task_priority: 'medium' })))).toEqual(['Snooze…', 'Stash', 'Close']);
-    expect(labels(row(), line(sess('b', 'idle')))).toEqual(['Snooze…', 'Stash', 'Close']);
+    expect(labels(row(), line(sess('b', 'idle', { task: 'ct-9', task_status: 'open', task_priority: 'high' })))).toEqual(['Snooze…', 'Close']);
+    expect(labels(row(), line(sess('b', 'idle', { task: 'ct-9', task_status: 'done', task_priority: 'medium' })))).toEqual(['Snooze…', 'Close']);
+    expect(labels(row(), line(sess('b', 'idle')))).toEqual(['Snooze…', 'Close']);
   });
 
   it("a teammate's priority's tasks and plans take no actions, and no done item does", () => {
