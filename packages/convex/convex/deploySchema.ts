@@ -89,6 +89,9 @@ export const deployTables = {
     machine: v.optional(v.string()),
     device_id: v.optional(v.string()),
     root: v.optional(v.string()),
+    // The machines that take a send `device_id` cannot (DeployTarget.standby, deploySenders.ts), in order: each with
+    // the device and checkout it published from, once it has.
+    standby: v.optional(v.array(v.object({ machine: v.string(), device_id: v.optional(v.string()), root: v.optional(v.string()) }))),
     publisher_user_id: v.id("users"),
     // The commit the publishing checkout was at, and when it was made: a publish from an older commit is refused, so
     // a stale clone or a feature worktree never puts back a target main no longer declares.
