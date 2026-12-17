@@ -1,7 +1,6 @@
 import { HibernatedMarker } from "../../components/HibernatedMarker";
 import { useHibernationCommands } from "../../hooks/useHibernationCommands";
 import { fleetBucket, hibernationCandidate, hibernationResultCounts } from "../../lib/hibernation";
-import { useT } from "../../hooks/useI18n";
 import { sessionCommandOutcome } from "@codecast/shared/contracts";
 import { useState, useMemo, useCallback, useEffect } from "react";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
@@ -456,7 +455,6 @@ export function SessionsView() {
   // The server lists only the most recently hibernated sessions; the oldest
   // one it listed is marked when older ones exist (managedSessionsList.ts).
   const olderHibernatedOmitted = classified.some((s) => s.older_hibernated_omitted);
-  const t = useT();
 
   // Triage counts overlap (a row can be both pinned and needs-input) — these are
   // "how many match this state", not mutually-exclusive buckets.
@@ -933,11 +931,6 @@ export function SessionsView() {
                   </div>
                 );
               })}
-          </div>
-        )}
-        {olderHibernatedOmitted && (filter === "all" || filter === "hibernated") && (
-          <div role="status" className="mt-3 text-xs text-sol-text-dim">
-            {t("Showing the {count} most recently hibernated; older ones are not listed", { count: counts.hibernated })}
           </div>
         )}
     </PageFrame>
