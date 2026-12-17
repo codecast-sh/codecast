@@ -96,8 +96,9 @@ describe("cast run from source", () => {
   test("only a bun runtime is wrapped", () => {
     expect(entryArgv("/usr/local/bin/node", "/x/main.js")).toEqual(["/usr/local/bin/node", "/x/main.js"]);
     expect(entryArgv("/usr/local/bin/cast", "/$bunfs/root/cast")).toEqual(["/usr/local/bin/cast", "/$bunfs/root/cast"]);
-    expect(entryArgv("/u/.bun/bin/bun", "/x/main.ts", "win32")).toEqual(["/u/.bun/bin/bun", "/x/main.ts"]);
-    expect(entryArgv("/u/.bun/bin/bun", "/x/main.ts", "linux").slice(0, 2)).toEqual(["/bin/sh", "-c"]);
+    expect(entryArgv("C:\\bun\\bun.exe", "C:\\x\\main.ts", "win32")).toEqual(["C:\\bun\\bun.exe", "--no-env-file", "C:\\x\\main.ts"]);
+    expect(entryArgv("/u/.bun/bin/bun", "/x/main.ts", "win32")).toEqual(["/u/.bun/bin/bun", "--no-env-file", "/x/main.ts"]);
+    for (const bun of ["/u/.bun/bin/bun", "/u/bin/bun-debug"]) expect(entryArgv(bun, "/x/main.ts", "linux").slice(0, 2)).toEqual(["/bin/sh", "-c"]);
   });
 
   test("selfExecArgv re-runs a source cast through the isolated path", () => {
