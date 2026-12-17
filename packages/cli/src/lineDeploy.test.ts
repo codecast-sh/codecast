@@ -213,6 +213,15 @@ describe("watch and return", () => {
     expect(signal.detail_md).toContain("3 cases moved");
   });
 
+  test("a Send the server moved to a standby machine files nothing: it did not fail", async () => {
+    const s = fakeServer({ sha: "abc1234def", status: "running" });
+    const post = async (p: string, body: Record<string, unknown>) => (p === "/cli/line/deploy/report" ? (await s.post(p, body), { short_id: "dp-3", status: "requested", moved_to: "union-line-5" }) : s.post(p, body));
+    const run = { run: { node_statuses: [{ node_id: "send", status: "failed" }] } };
+    const r = await returnDeploy({ deploy: "dp-3", runId: "r", note: "device short of memory: could not make worktree deploy-production in time", read: s.read, readRun: async () => run, post });
+    expect(r).toEqual({ step: "send", signal: null, movedTo: "union-line-5" });
+    expect(s.posts.map(([p]) => p)).toEqual(["/cli/line/deploy/report"]);
+  });
+
   test("the finding is filed in the deploy's own team, not the runner's personal workspace", async () => {
     const run = { run: { node_statuses: [{ node_id: "send", status: "failed" }] } };
     const s = fakeServer({ sha: "abc1234def", status: "running", team_id: "team_codecast", workspace: "team:team_codecast" });
