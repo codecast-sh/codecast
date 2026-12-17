@@ -1,0 +1,158 @@
+// Which machine sends a target's deploy (docs/architecture/deploys.md DP13). A `here` target runs on the machine that
+// published it, or on its `machine` pin; its `standby` machines take a send that machine cannot. One short of room to
+// make its tree fails the Send before its command runs, and one whose daemon does not pick the send up leaves it at
+// requested: either moves the deploy, the same dp-N, to the next machine that has published the target, is the
+// asker's and is online, instead of failing it. Ten of Union's sends failed in a day on one busy Mac (dp-5914 to
+// dp-6201), and one waited two hours on a runner that never took it (dp-5862), while another host could have sent each.
+import type { Doc, Id } from "./_generated/dataModel";
+import { internalMutation } from "./functions";
+import { enqueueConfigCommand } from "./users";
+import { ownDevice } from "./lib/startQueue";
+import { deviceDisplayName } from "@codecast/shared/contracts";
+import { splitPresentedToken } from "@platform/auth/convex";
+
+export type Standby = { machine: string; device_id?: string; root?: string };
+type Placed = { machine?: string; device_id?: string; root?: string; kept?: true };
+
+/**
+ * Where a published target runs. Every checkout's publish carries all of a repository's targets from its own machine,
+ * so a target pinned to one machine (`machine`, as a device id or its prefix) moves only with a publish from that
+ * machine. A publish from anywhere else keeps the pin, even one by an older cast that drops the key, and keeps the
+ * target where it is only when it already runs on its machine (`kept`); otherwise nothing runs it until its machine
+ * publishes. A publish from the pinned machine sets the pin as its file says, so dropping the key there unpins the target.
+ */
+export function placeTarget(declared: string | undefined, row: { machine?: string; device_id?: string; root?: string } | undefined, publisher: { device_id?: string; root?: string }): Placed {
+  const pin = declared ?? row?.machine;
+  const on = (device: string | undefined) => !!pin && !!device && device.startsWith(pin);
+  if (!pin || on(publisher.device_id)) return { machine: declared, device_id: publisher.device_id, root: publisher.root };
+  return on(row?.device_id) ? { machine: pin, device_id: row!.device_id, root: row!.root, kept: true } : { machine: pin };
+}
+
+/**
+ * A target's standby machines after a publish, each with the device and checkout it published from once it has. The
+ * file's list stands, `standby = []` clearing it; a publish without the key (an older cast reads past it) keeps the
+ * row's. A standby that is the target's own machine is left out.
+ */
+export function placeStandby(declared: string[] | undefined, row: Standby[] | undefined, publisher: { device_id?: string; root?: string }, placed: Placed): Standby[] | undefined {
+  const list = (declared ?? row?.map((s) => s.machine))?.filter((m) => !placed.device_id?.startsWith(m));
+  if (!list?.length) return undefined;
+  return list.map((machine) => {
+    if (publisher.device_id?.startsWith(machine) && publisher.root) return { machine, device_id: publisher.device_id, root: publisher.root };
+    const was = row?.find((s) => s.machine === machine && s.device_id);
+    return was ? { machine, device_id: was.device_id, root: was.root } : { machine };
+  });
+}
+
+/** The machines that may send a target, in order: its own, then each standby that has published it. */
+export function sendersOf(t: Pick<Doc<"deploy_targets">, "device_id" | "root" | "standby">): Array<{ device_id: string; root: string }> {
+  const all = [{ device_id: t.device_id, root: t.root }, ...(t.standby ?? [])];
+  return all.filter((s): s is { device_id: string; root: string } => !!s.device_id && !!s.root);
+}
+
+/** A Send its machine stopped before the command ran (deployAtCommit.ts): no room to make the target's tree, or a
+ *  tree that could not be made or set up there. The note is lineDeploy.ts returnDeploy's. */
+export function machineStoppedSend(note: string | undefined): string | null {
+  const m = /^Stopped at Send: (.+)/.exec(note ?? "");
+  if (!m) return null;
+  return /^device (?:short of memory|busy):|could not make a worktree|could not be set up/.test(m[1]) ? m[1].split("\n")[0].slice(0, 300) : null;
+}
+
+/** A machine whose daemon reported this recently can take a send. */
+export const ONLINE_MS = 10 * 60_000;
+/** A send no daemon has picked up this long moves to the next machine. */
+export const UNCLAIMED_MS = 10 * 60_000;
+
+const nameOf = (device: any, id: string) => (typeof device?.label === "string" ? deviceDisplayName(device) : (device?.display_name ?? id.slice(0, 8)));
+
+/**
+ * Move deploy `d`, which its machine could not take for `why`, to its target's next machine: the first sender it has
+ * not been on that is the asker's and online. The machine it leaves never runs it: its command, if no daemon has
+ * picked it up, is closed. The deploy goes back to requested with no run, so the new machine's run is its own.
+ * Returns the machine it went to, or null when none can take it, and then the caller goes on as before.
+ */
+export async function moveSend(ctx: any, d: Doc<"deploys">, why: string, now = Date.now()): Promise<string | null> {
+  const userId = d.started_by?.user_id;
+  if (!d.device_id || d.sent_at || !userId || !d.repository) return null;
+  const t: Doc<"deploy_targets"> | undefined = (await ctx.db
+    .query("deploy_targets")
+    .withIndex("by_workspace_repository", (q: any) => q.eq("workspace", d.workspace).eq("repository", d.repository))
+    .take(200)).find((r: Doc<"deploy_targets">) => r.name === d.target && !r.retired_at);
+  if (!t || t.runs !== "here") return null;
+  const tried = new Set([d.device_id, ...(d.moves ?? []).map((m) => m.from)]);
+  for (const s of sendersOf(t)) {
+    if (tried.has(s.device_id)) continue;
+    const device = await ownDevice(ctx, userId, s.device_id);
+    if (!device || now - (device.last_seen ?? 0) > ONLINE_MS) continue;
+    const from = nameOf(await ownDevice(ctx, userId, d.device_id), d.device_id);
+    const to = nameOf(device, s.device_id);
+    const left = d.send_command ? await ctx.db.get(d.send_command) : null;
+    if (left && !left.executed_at && !left.claimed_at) await ctx.db.patch(left._id, { executed_at: now, error: `${d.short_id} moved to ${to}` });
+    const command: Id<"daemon_commands"> = await enqueueConfigCommand(ctx, userId, "line_deploy", JSON.stringify({ deploy: d.short_id, root: s.root }), s.device_id);
+    await ctx.db.patch(d._id, {
+      status: "requested",
+      device_id: s.device_id,
+      send_command: command,
+      run_id: undefined,
+      finished_at: undefined,
+      note: `Moved from ${from} to ${to}: ${why}`.slice(0, 2000),
+      moves: [...(d.moves ?? []), { from: d.device_id, to: s.device_id, at: now, why: why.slice(0, 300) }],
+      updated_at: now,
+    });
+    return to;
+  }
+  return null;
+}
+
+/**
+ * Whether a daemon took a command: it claimed it, or ran it after a claim that failed open (requestCommandClaim gives
+ * up on a slow backend and runs the command anyway), which leaves executed_at set and claimed_at not. A command the
+ * heartbeat expired was never taken.
+ */
+export function pickedUp(command: Doc<"daemon_commands"> | null): boolean {
+  return !!command && (!!command.claimed_at || (!!command.executed_at && command.error !== "expired_ttl"));
+}
+
+/**
+ * Whether a runner's exit report comes from a machine the deploy moved off. The runner there stops once its Send is
+ * given away, exits non-zero (an older cast does) and reports it, and that report must not fail a deploy the standby
+ * is about to send. The reporting machine is the one the report names, else the one its token is bound to. A report
+ * that names neither comes from a machine the deploy left while the deploy's own command is still unclaimed, since no
+ * runner of its current machine has started yet.
+ */
+export async function exitFromMachineLeft(ctx: any, d: Doc<"deploys">, reporter: { device_id?: string; api_token?: string }): Promise<boolean> {
+  if (!d.moves?.length || d.status !== "requested") return false;
+  // A bound token is presented as `<secret>.<device>`, and authentication has checked that device against its row.
+  const device = reporter.device_id ?? (reporter.api_token ? splitPresentedToken(reporter.api_token).deviceId : undefined);
+  if (device) return device !== d.device_id;
+  const command = d.send_command ? await ctx.db.get(d.send_command) : null;
+  return !pickedUp(command);
+}
+
+/**
+ * The sweep: a requested deploy of a target with standby machines whose command no daemon has picked up in
+ * UNCLAIMED_MS moves on. A target with none waits for its machine as before.
+ */
+export const sweepUnclaimedSends = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const now = Date.now();
+    const moved: string[] = [];
+    const targets = (await ctx.db.query("deploy_targets").take(2000)).filter((t) => t.standby?.some((s) => s.device_id) && !t.retired_at);
+    for (const t of targets) {
+      const recent = await ctx.db
+        .query("deploys")
+        .withIndex("by_workspace_target_created", (q) => q.eq("workspace", t.workspace).eq("target", t.name))
+        .order("desc")
+        .take(5);
+      for (const d of recent) {
+        if (d.status !== "requested" || d.repository !== t.repository || !d.send_command) continue;
+        const command = await ctx.db.get(d.send_command);
+        const asked = d.moves?.at(-1)?.at ?? d.created_at;
+        if (!command || pickedUp(command) || now - asked < UNCLAIMED_MS) continue;
+        const to = await moveSend(ctx, d, `its machine did not pick the send up in ${UNCLAIMED_MS / 60_000} minutes`, now);
+        if (to) moved.push(`${d.short_id} to ${to}`);
+      }
+    }
+    return { moved };
+  },
+});
