@@ -16,6 +16,8 @@ type SettleRow = Pick<MessageRow, 'role' | 'content'> & Partial<Omit<MessageRow,
 export interface SettleSnap {
   /** The rows prod's getMessagesForSummary hands shapeSettleTail: the newest SETTLE_TAIL_MESSAGES, newest first. */
   newestFirst: SettleRow[];
+  /** Whether prod checks a done claim here (its daemon reports "done"). Absent: read off the rows (doneClaimOf). */
+  doneClaim?: boolean;
 }
 
 export interface SettleLabel {
@@ -25,8 +27,38 @@ export interface SettleLabel {
 
 const REF_FORMS = `settle@ takes a fixture or a session line, like settle@fixture:<case> or settle@jx7c6zk:142 (${SESSION_LINE_FORMS})`;
 
+/** The status of the last `cast state --status <s>` in one tool call, or null. */
+function pinnedStatusOf(call: unknown): string | null {
+  const raw = typeof (call as { input?: unknown })?.input === 'string' ? (call as { input: string }).input : JSON.stringify((call as { input?: unknown })?.input ?? '');
+  let command = raw;
+  try {
+    command = String(JSON.parse(raw)?.command ?? raw);
+  } catch {}
+  const found = [...command.matchAll(/\bcast state\b[^\n]*?--status[= ]+(\w+)/g)];
+  return found.at(-1)?.[1] ?? null;
+}
+
+/**
+ * Prod checks a done claim when the daemon reports "done", which it does while
+ * the agent's done pin answers the latest turn. A frozen moment carries no
+ * daemon status, so it reads the same fact off its rows: the last pin the
+ * agent wrote in its final turn (since the newest user message with text) says done.
+ */
+export function doneClaimOf(snap: SettleSnap): boolean {
+  if (process.env.TMP_OLD_PROMPT) return false;
+  if (snap.doneClaim !== undefined) return snap.doneClaim;
+  for (const row of snap.newestFirst) {
+    if (row.role === 'user' && (row.content ?? '').trim()) return false;
+    for (const call of [...(row.tool_calls ?? [])].reverse()) {
+      const status = pinnedStatusOf(call);
+      if (status) return status === 'done';
+    }
+  }
+  return false;
+}
+
 /** The request prod posts for this moment. */
-export const settleRequestFor = (snap: SettleSnap) => settleRequest(shapeSettleTail(snap.newestFirst));
+export const settleRequestFor = (snap: SettleSnap) => settleRequest(shapeSettleTail(snap.newestFirst), { doneClaim: doneClaimOf(snap) });
 
 /** Fixtures carry no clock; their rows read as a minute apart, ending here. */
 const FIXTURE_CLOCK = Date.parse('2026-09-01T12:00:00.000Z');
