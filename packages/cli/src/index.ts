@@ -20,7 +20,7 @@ import { CODECAST_HOOK_SCRIPTS, CODECAST_SKILL_NAMES, ORCH_AGENT_FILES, ORCH_MAR
 import { isOlderBackendRefusal } from "./castApi.js";
 import type { LoopFreezeState } from "./loopFreezeState.js";
 import { describeHangMarker, latestHang, noRestartReason, type HangMarker } from "./daemonMarkers.js";
-import { READY_LIST_LIMIT, buildTaskClaimBody, buildTaskStartBody, foldStaleTasks, groupTasksByAssignee, readyCountLine, startedLines, taskHintBody, unboundStartLine, unclaimedLine, underTarget } from "./taskClaim.js";
+import { READY_LIST_LIMIT, buildTaskClaimBody, buildTaskStartBody, foldStaleTasks, groupTasksByAssignee, listAssigneeFilter, readyCountLine, startedLines, taskHintBody, unboundStartLine, unclaimedLine, underTarget } from "./taskClaim.js";
 import { ASSIGNEE_MEANS } from "@codecast/shared/contracts/orgAssignee";
 import { usedOf } from "@codecast/shared/contracts/orgCapacity";
 import { chatSendOrigin, commentSession, sessionIdFromEnv, workOriginStamp } from "./sessionIdentity.js";
@@ -17904,6 +17904,7 @@ work
   .option("-n, --limit <n>", "Max results", countOption, 50)
   .option("-q, --query <text>", "Filter by title/description (case-insensitive)")
   .option("--assignee <name>", "Filter by assignee: a person (username, 'me', or user ID) or a role (@handle)")
+  .option("--mine", "Only tasks assigned to you (the same as --assignee me)")
   .option("--chain <person>", "Everything in a person's reporting chain: their tasks and the tasks of every role under them ('me', a name, or a handle)")
   .option("--label <label>", "Filter by label (case-insensitive)")
   .option("--plan <plan_id>", "Filter by plan")
@@ -17921,7 +17922,13 @@ work
     if (options.ready) body.ready = true;
     if (options.derived || options.all) body.include_derived = true;
     if (options.query) body.query = options.query;
-    if (options.assignee) body.assignee = options.assignee;
+    try {
+      const assignee = listAssigneeFilter(options);
+      if (assignee) body.assignee = assignee;
+    } catch (err) {
+      console.error(`Error: ${(err as Error).message}`);
+      process.exit(1);
+    }
     if (options.chain) body.chain = options.chain;
     if (options.label) body.label = options.label;
     if (options.plan) body.plan_id = options.plan;
