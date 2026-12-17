@@ -1,0 +1,28 @@
+{
+  "name": "settle claimed-done-unresolvable-error",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:claimed-done-unresolvable-error"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:claimed-done-unresolvable-error",
+    "title": "settle claimed-done-unresolvable-error"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/claimed-done-unresolvable-error.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [
+    "b1-done-claim"
+  ],
+  "id": "d56c23b6-5e80-4144-adaf-b9fa1f9f7229",
+  "createdAt": "2026-12-17T14:58:46.381Z"
+}
