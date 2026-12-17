@@ -76,6 +76,20 @@ describe("buildSettlePrompt / parseSettleReply", () => {
     expect(p).not.toMatch(/\bdormant\b/);
   });
 
+  test("a done claim is checked: doubt leaves the claim standing; an undeclared settle keeps doubt with the person (ct-113546)", () => {
+    const tail = shapeSettleTail([{ role: "assistant", content: "ok" }]);
+    const undeclared = buildSettlePrompt(tail);
+    const claimed = buildSettlePrompt(tail, { doneClaim: true });
+    expect(undeclared).toContain("When in doubt whether the work asked for is finished, choose needs_input");
+    expect(undeclared).not.toContain("The agent declared this work done.");
+    expect(claimed).toContain("The agent declared this work done.");
+    expect(claimed).toContain("When in doubt, the claim stands: done.");
+    expect(claimed).not.toContain("choose needs_input");
+    // The rest of the prompt is the same text: the claim adds its frame up top and swaps the doubt line.
+    const strip = (p: string) => p.replace(/\nThe agent declared this work done\.[^\n]*\nThe line, by example\.[^\n]*\n/, "").replace(/When in doubt[^\n]*/, "");
+    expect(strip(claimed)).toBe(strip(undeclared));
+  });
+
   test("follow-ups offered beyond the asked-for work leave it done", () => {
     const p = buildSettlePrompt(shapeSettleTail([{ role: "assistant", content: "ok" }]));
     expect(p).toContain("An audit asked for as an audit is finished when the report lands (done).");
@@ -168,6 +182,27 @@ describe("settle request golden", () => {
       actual.push({ case: fx.name, body: fetchStub.bodies[0] });
     }
     expect(actual).toEqual(recordGolden("settle", actual));
+  });
+
+  test("a session whose daemon reports done is classified as a done claim (ct-113546)", async () => {
+    const fx = settleFixtures[0]!;
+    const t = convexTest(schema, { "./_generated/server.ts": () => import("./_generated/server"),
+  "./syncOutbox.ts": () => import("./syncOutbox"), "./idleSummary.ts": () => import("./idleSummary"),
+  "./vendorCoverage.ts": () => import("./vendorCoverage") });
+    const conversation_id = await t.run(async (ctx) => {
+      const user_id = await ctx.db.insert("users", { name: "Fixture" } as any);
+      const id = await ctx.db.insert("conversations", {
+        user_id, agent_type: "claude_code", session_id: "s-claim", started_at: S0, updated_at: S0,
+        message_count: fx.rows.length, is_private: true, status: "active",
+      } as any);
+      for (const [i, row] of fx.rows.entries()) await ctx.db.insert("messages", { conversation_id: id, timestamp: S0 + i * 1000, ...row } as any);
+      await ctx.db.insert("managed_sessions", { session_id: "s-claim", user_id, pid: 1, started_at: S0, last_heartbeat: S0, conversation_id: id, agent_status: "done" } as any);
+      return id;
+    });
+    fetchStub.bodies.length = 0;
+    await t.action(internal.idleSummary.generateIdleSummary, { conversation_id });
+    expect(fetchStub.bodies.length).toBe(1);
+    expect(JSON.stringify(fetchStub.bodies[0])).toContain("The agent declared this work done.");
   });
 });
 
