@@ -13,7 +13,7 @@ import { thisMachineTooSmall } from "./repoNeed.js";
 import { CheckFailure } from "./checkOutcome.js";
 import { WAITING_JOBS_LIMIT } from "@codecast/shared/contracts";
 import { isPidAlive } from "./workspace/chrome.js";
-import { admissionBudget, coldReservationBytes, expectedBytes, learnedSizes, machineMemoryProbe, memoryMarginBytes, underPressure, watcherCeilingBytes, budgetBytes, fitsBudget, fmtGb, holdBytes, percentile, procTable, readPeaks, reservationBytes, treeRssBytes, usablePeaks, type MachineMemory, type Peak, type ProcTable } from "./watcherMemory.js";
+import { admissionBudget, coldReservationBytes, expectedBytes, floorBytes, learnedSizes, machineFor, roomBytes, wholeBytes, type FloorBasis, machineMemoryProbe, memoryMarginBytes, underPressure, watcherCeilingBytes, budgetBytes, fitsBudget, fmtGb, holdBytes, percentile, procTable, readPeaks, reservationBytes, treeRssBytes, usablePeaks, type MachineMemory, type Peak, type ProcTable } from "./watcherMemory.js";
 import { checkHome, isWanted, launchdHolds, listWatchers, lockFor, logPath, logWatcherEvent, mainCheckoutOf, readWatchState, removeOwnState, sleep, watchDir, watcherDeath, watcherLabel, type CheckProject, type WatcherStarter, type WatchState } from "./check.js";
 
 /** The line an evicted watcher's log ends with, so an asker still on it is told to ask again (75) rather than of a death (70). */
@@ -33,6 +33,63 @@ export interface Capacity {
   holdOf?: (w: WatchState & { dir: string }) => number;
   /** The machine is short of memory: a new watcher only replaces older ones. */
   pressure?: boolean;
+  /** Whether the machine can hold the asking project at all: none fits, however many watchers are stopped, below it. Linux only. */
+  floor?: MemoryFloor;
+}
+
+/**
+ * The asking project's least need against what the machine could give a new
+ * watcher now with every live one stopped. The budget alone cannot say this:
+ * it caps a need at itself so an oversized project gets its "alone" pass, and
+ * on a machine whose budget is 0 (an 8 GB host keeps all of it in reserve)
+ * every project fit alone and the kernel killed 13 watchers in a day (ct-112182).
+ * Linux only: MemAvailable is the kernel's own estimate, and the OOM killer
+ * (or earlyoom) acts past it. macOS compresses and swaps instead of killing,
+ * and its figure (machineMemoryProbe) leaves out the anonymous memory the
+ * compressor can free, so a busy Mac reads 4 to 6 GB with room for a 6 GB
+ * program, and its learned sizes come from running the program there.
+ */
+export interface MemoryFloor {
+  needBytes: number;
+  basis: FloorBasis;
+  /** null when the machine's memory cannot be read: then only the cap and the budget admit. */
+  roomBytes: number | null;
+  availableBytes: number | null;
+  /** What the live watchers hold, which stopping them would free. */
+  heldBytes: number;
+  marginBytes: number;
+  totalBytes: number;
+  /** The most one watcher could ever have here (wholeBytes). */
+  wholeBytes: number;
+}
+
+/** The floor is not met now: stopping every watcher would still leave too little. */
+export const shortOfMemory = (f: MemoryFloor | undefined): boolean => !!f && f.roomBytes !== null && f.needBytes > f.roomBytes;
+/** The project can never fit this machine, whatever else stops. */
+export const neverFits = (f: MemoryFloor): boolean => f.needBytes > f.wholeBytes;
+
+const BASIS: Record<FloorBasis, string> = { p95: "its learned p95", cold: "the estimate for a program not measured here yet", killed: "what it reached when memory last killed it" };
+
+const waitWords = (ms: number): string => (ms >= 60_000 ? `${Math.round(ms / 60_000)} min` : `${Math.round(ms / 1000)}s`);
+
+/** The machine's numbers against the project's need, for a queue note or a refusal. */
+export function floorWords(project: string, f: MemoryFloor): string {
+  return `with every watcher stopped this machine could give a new one ${fmtGb(f.roomBytes ?? 0)} (${fmtGb(f.totalBytes)} total, ${fmtGb(f.availableBytes ?? 0)} available, ${fmtGb(f.heldBytes)} held by watchers, ${fmtGb(f.marginBytes)} kept free) and the ${project} typecheck needs ${fmtGb(f.needBytes)} (${BASIS[f.basis]})`;
+}
+
+/**
+ * A watcher memory killed (no-room), told with what the machine could give
+ * its project now beside what it needs, which counts the size it died at
+ * (Linux; elsewhere the watcher's own line, with the machine's size, stands).
+ */
+export function withRoomNow(failure: CheckFailure, root: string, project: string): CheckFailure {
+  if (failure.kind !== "no-room") return failure;
+  const floor = machineCapacity(root, project).floor;
+  return floor ? new CheckFailure(`${failure.message}; now ${floorWords(project, floor)}`, failure.kind, failure.detail) : failure;
+}
+
+export function neverFitsWords(project: string, f: MemoryFloor): string {
+  return `this machine can never hold the ${project} typecheck: its ${fmtGb(f.totalBytes)} of memory leaves at most ${fmtGb(f.wholeBytes)} for one watcher once ${fmtGb(f.marginBytes)} is kept free, and ${project} needs ${fmtGb(f.needBytes)} (${BASIS[f.basis]}). Check it on a machine with at least ${fmtGb(machineFor(f.needBytes))} of memory`;
 }
 
 /** The repository a tree checks out: its main checkout, else itself. */
@@ -42,7 +99,7 @@ export function repoOf(root: string): string {
   return repos.get(root)!;
 }
 
-export type MachineCapacity = Capacity & { ceilingBytes: number; coldBytes: number; budgetBytes: number; capBytes: number; pressure: boolean; memory: MachineMemory | null };
+export type MachineCapacity = Capacity & { ceilingBytes: number; coldBytes: number; budgetBytes: number; capBytes: number; pressure: boolean; memory: MachineMemory | null; floor: MemoryFloor | undefined };
 
 /**
  * The capacity rule, from its inputs: the machine's memory (its size, and
@@ -50,7 +107,9 @@ export type MachineCapacity = Capacity & { ceilingBytes: number; coldBytes: numb
  * measured to reach, and what each live watcher measures now (null when
  * that cannot be read). Pure, so a scenario can be run with another
  * machine's numbers. There is no count floor: one watcher always runs on an
- * empty machine (`fitsBudget`), and memory decides every one beyond it.
+ * empty machine (`fitsBudget`), and memory decides every one beyond it. The
+ * exception, on Linux, is a machine that cannot hold the project at all
+ * (`floor`), where none starts.
  */
 export function capacityFor(input: {
   totalBytes: number;
@@ -67,6 +126,8 @@ export function capacityFor(input: {
   watchers?: () => Array<WatchState & { dir: string }>;
   /** What the machine can give now; null (or absent) admits by the cap alone. */
   memory?: () => MachineMemory | null;
+  /** The floor applies on linux only; by default this machine's platform. */
+  platform?: NodeJS.Platform;
 }): MachineCapacity {
   const env = input.env ?? process.env;
   const budget = budgetBytes(input.totalBytes, env);
@@ -83,20 +144,35 @@ export function capacityFor(input: {
   };
   // Lazy, and measured once: sizing the head of the queue needs only its reservation, never the machine.
   let memory: MachineMemory | null = null;
+  let watcherBytes = 0;
   let admitted: ReturnType<typeof admissionBudget> | undefined;
   const admit = () => {
     if (admitted) return admitted;
     memory = input.memory?.() ?? null;
     // What killing the live watchers would give back: their holds, the same figure makeRoom counts a victim as freeing,
     // so the budget and the eviction that fits within it add up.
-    const watcherBytes = memory ? (input.watchers?.() ?? []).reduce((a, w) => a + holdOf(w), 0) : 0;
+    watcherBytes = memory ? (input.watchers?.() ?? []).reduce((a, w) => a + holdOf(w), 0) : 0;
     return (admitted = admissionBudget({ totalBytes: input.totalBytes, capBytes: budget, watcherBytes, memory }));
   };
+  const whole = wholeBytes(input.totalBytes);
+  let floor: MemoryFloor | undefined;
   return {
     maxWatchers: input.maxWatchers,
     get budgetBytes() { return admit().budgetBytes; },
     get pressure() { return admit().pressure; },
     get memory() { admit(); return memory; },
+    get floor(): MemoryFloor | undefined {
+      if ((input.platform ?? process.platform) !== "linux") return undefined;
+      if (floor) return floor;
+      admit();
+      // Its cold estimate is sized against the whole machine, not the budget, which can be 0 here.
+      const least = floorBytes(input.needPeaks(), coldReservationBytes(whole, input.learnedP95s, env));
+      const m = memory as MachineMemory | null;
+      return (floor = {
+        needBytes: least.bytes, basis: least.basis, roomBytes: m ? roomBytes(m, input.totalBytes, watcherBytes) : null, availableBytes: m?.availableBytes ?? null,
+        heldBytes: watcherBytes, marginBytes: input.totalBytes - whole, totalBytes: input.totalBytes, wholeBytes: whole,
+      });
+    },
     capBytes: budget,
     // Lazy: status readers need the budget and holds, not a reservation for a project they are not asking about.
     get needBytes() { return reservationBytes(input.needPeaks(), ceiling, cold); },
@@ -115,7 +191,7 @@ export function machineCapacity(root: string, project: string, maxWatchers = mac
     return peaksOf.get(key)!;
   };
   return capacityFor({
-    totalBytes: os.totalmem(),
+    totalBytes: machineMemoryProbe.totalBytes(),
     maxWatchers,
     needPeaks: () => peaks(repoOf(root), project),
     peaksOf: (w) => peaks(w.repo ?? repoOf(w.root), w.project),
@@ -126,6 +202,7 @@ export function machineCapacity(root: string, project: string, maxWatchers = mac
     },
     watchers: listWatchers,
     memory: machineMemoryProbe.read,
+    platform: machineMemoryProbe.platform,
   });
 }
 
@@ -156,13 +233,15 @@ export const HEAD_PATIENCE_MS = 90_000;
  * last: stopping one only to rebuild it on that run's next ask is pure waste.
  * A watcher asked within RECENT_ASK_MS is never stopped, unless the asker
  * has been in line since `queuedAt` for HEAD_PATIENCE_MS and the watcher was
- * last asked before that. Returns what was stopped, or null when it cannot
+ * last asked before that, or is one of the asker's own idle programs. Returns what was stopped, or null when it cannot
  * fit without stopping a wanted pass or a protected watcher (nothing is
  * stopped then). A watcher's state file goes with it, so a later ask for that
  * project starts a fresh one.
  */
 export function makeRoom(capacity: number | Capacity, kill: (pid: number) => void = (pid) => process.kill(pid, "SIGTERM"), now = Date.now(), protect: ReadonlySet<string> = new Set(), evict = true, queuedAt = now): Array<WatchState & { dir: string }> | null {
   const cap: Capacity = typeof capacity === "number" ? { maxWatchers: capacity } : capacity;
+  // Stopping watchers for a project the machine cannot hold even with all of them stopped only loses their programs.
+  if (shortOfMemory(cap.floor)) return null;
   const askedAt = (w: WatchState) => w.askedAt ?? w.startedAt;
   const byAsk = (a: WatchState, b: WatchState) => askedAt(a) - askedAt(b);
   const live = listWatchers();
@@ -172,7 +251,10 @@ export function makeRoom(capacity: number | Capacity, kill: (pid: number) => voi
       ? rest.reduce((a, w) => a + holds.get(w.dir)!, 0) + (cap.needBytes ?? 0) <= cap.budgetBytes
       : fitsBudget(rest.map((w) => holds.get(w.dir)!), cap.needBytes ?? 0, cap.budgetBytes)));
   const patient = now - queuedAt >= HEAD_PATIENCE_MS;
-  const stale = live.filter((w) => now - askedAt(w) >= RECENT_ASK_MS || (patient && askedAt(w) < queuedAt));
+  // The asker's own idle programs give way once it is patient, whenever it asked them: its place in line outlives
+  // the asks that gave up, so each retry re-asks them after queuedAt, and the rule alone would keep them forever
+  // (a change's Check failed unjudged five times on one host while its own answered watchers held web's room).
+  const stale = live.filter((w) => now - askedAt(w) >= RECENT_ASK_MS || (patient && (askedAt(w) < queuedAt || (protect.has(w.dir) && !w.inProgress))));
   // Tiers in the order they give way; each is oldest ask first.
   const tiers = [
     (w: WatchState & { dir: string }) => !protect.has(w.dir) && !w.inProgress,
@@ -292,7 +374,7 @@ export const QUEUE_WAIT_MS = 3 * 60_000;
 
 /** A capacity that also sets aside room for the ask first in line: its memory and its watcher slot. */
 function withHeadNeed(cap: Capacity, headNeed: number): Capacity {
-  return { maxWatchers: cap.maxWatchers - 1, budgetBytes: cap.budgetBytes, needBytes: (cap.needBytes ?? 0) + headNeed, holdOf: cap.holdOf, pressure: cap.pressure, strict: true };
+  return { maxWatchers: cap.maxWatchers - 1, budgetBytes: cap.budgetBytes, needBytes: (cap.needBytes ?? 0) + headNeed, holdOf: cap.holdOf, pressure: cap.pressure, strict: true, floor: cap.floor };
 }
 
 interface QueueTicket {
@@ -407,6 +489,11 @@ export async function startWhenSlotFrees(
 ): Promise<boolean> {
   const project = target.name;
   const dir = watchDir(root, project);
+  // A project this machine can never hold is told so at once, rather than queued for memory that cannot come.
+  if (!opts.bunRun && opts.maxWatchers === undefined) {
+    const floor = machineCapacity(root, project).floor;
+    if (floor && neverFits(floor)) throw new CheckFailure(neverFitsWords(project, floor), "no-room", { never: true });
+  }
   // A caller's own count (tests) is a count alone; otherwise memory admits, under the machine's count.
   const capacity = (): Capacity => (opts.maxWatchers !== undefined ? { maxWatchers: opts.maxWatchers } : machineCapacity(root, project));
   // A queued ask answers within a few minutes, as 75 with a hint, rather than outlive the caller's own timeout.
@@ -427,11 +514,14 @@ export async function startWhenSlotFrees(
   let bunShort = false;
   /** Cold builds this ask last waited for; 0 when a slot was free or it waits only on the first in line. */
   let coldRunning = 0;
+  /** As the first in line: the machine could not hold this project even with every watcher stopped. */
+  let short: MemoryFloor | null = null;
   const queuedSince = Date.now();
   try {
     for (;;) {
       // Every wait inside the queue is bounded by the queue's own deadline, so it answers on time.
       const left = () => Math.max(1_000, queueDeadline - Date.now());
+      short = null;
       const release = await lockFor(path.join(dir, "start.lock"), { describe: `cast check ${project}`, waitMs: left() });
       try {
         const state = readWatchState(dir);
@@ -476,6 +566,7 @@ export async function startWhenSlotFrees(
             queue = listQueue();
             ahead = queue.findIndex((t) => t.file === file);
             cap = capacity();
+            short = !opts.bunRun && shortOfMemory(cap.floor) ? cap.floor! : null;
             // Under the lock, so two asks cannot both take the last cold-build slot. A running first pass is never
             // stopped for another: the ask waits for one to finish.
             const evicted = opts.bunRun ? (bunRoom() ? [] : null) : coldSlotFree() ? makeRoom(ahead === 0 ? cap : withHeadNeed(cap, machineCapacity(queue[0]!.root, queue[0]!.project).needBytes ?? 0), opts.kill, Date.now(), opts.protect, ahead === 0, at) : null;
@@ -499,15 +590,15 @@ export async function startWhenSlotFrees(
               const deadline = Date.now() + 30_000;
               const live = opts.isUp ?? (() => { const s = readWatchState(dir); return !!s && isPidAlive(s.pid); });
               while (Date.now() < deadline && !live()) await sleep(200);
-              if (!live()) throw watcherDeath(project, dir, "did not start", logFrom);
+              if (!live()) throw withRoomNow(watcherDeath(project, dir, "did not start", logFrom), root, project);
               return true;
             }
           } finally {
             releaseCapacity();
           }
         }
-        if (`${ahead}:${coldRunning}:${bunShort}` !== lastNote) {
-          lastNote = `${ahead}:${coldRunning}:${bunShort}`;
+        if (`${ahead}:${coldRunning}:${bunShort}:${!!short}` !== lastNote) {
+          lastNote = `${ahead}:${coldRunning}:${bunShort}:${!!short}`;
           const live = listWatchers();
           const busy = live.map((w) => w.project).join(", ");
           if (ahead !== 0) cap = capacity();
@@ -515,7 +606,9 @@ export async function startWhenSlotFrees(
           // Name what actually blocks it: every slot taken, or memory.
           const room = cap.budgetBytes === undefined || live.length >= cap.maxWatchers ? `the ${cap.maxWatchers} typecheck slot${cap.maxWatchers === 1 ? "" : "s"}` : `typecheck memory (needs ${fmtGb(cap.needBytes ?? 0)} of ${fmtGb(cap.budgetBytes)})`;
           const cold = `waiting for ${coldRunning} ${slots}${coldRunning === 1 ? "" : "s"} to finish (${coldCap} ${opts.bunRun ? "" : `first pass${coldCap === 1 ? "" : "es"} `}at a time on this machine)`;
-          opts.note(bunShort
+          opts.note(short && ahead === 0 && !coldRunning
+            ? `queued for memory: ${floorWords(project, short)}; starting when memory frees, or after ${waitWords(queueDeadline - queuedSince)} exiting 2, this machine could not check (cast queue lists them)`
+            : bunShort
             ? `queued: the machine has less memory free than the ${project} bun check needs beside the runs in flight; starting when it does (cast queue lists them)`
             : coldRunning && ahead === 0
             ? `queued: ${cold}; starting when one does (cast queue lists them)`
@@ -528,6 +621,7 @@ export async function startWhenSlotFrees(
       } finally {
         release();
       }
+      if (Date.now() > queueDeadline && short) throw new CheckFailure(`this machine could not check ${project}: after ${Math.round((Date.now() - queuedSince) / 1000)}s in the queue, ${floorWords(project, short)}`, "no-room");
       if (Date.now() > queueDeadline) throw new CheckFailure(`the ${project} typecheck is still queued after ${Math.round((Date.now() - queuedSince) / 1000)}s: ${coldRunning ? `${coldRunning} ${slots}${coldRunning === 1 ? " is" : "s are"} still running (${coldCap} at a time on this machine)` : bunShort ? "the machine has not had the memory it needs free beside the bun check runs in flight" : `the live watchers hold passes someone is waiting on or were asked in the last ${RECENT_ASK_MS / 60_000} min`}`, "busy");
       await sleep(1_000);
     }
