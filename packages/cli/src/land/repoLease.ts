@@ -91,6 +91,13 @@ export class LeaseLineWait extends Error {
   }
 }
 
+/** The taker left the line because its `whileWaiting` said so (`why`): its place is given up. */
+export class LeftLine extends Error {
+  constructor(readonly why: string) {
+    super(`left the line: ${why}`);
+  }
+}
+
 /** The place a wait that ran out kept in `file` (keepPlaceIn) for the taker's next run: its token, taken out of the
  *  file so that only this ask uses it. Undefined when none was kept. */
 export function takeKeptPlace(file: string): string | undefined {
@@ -117,15 +124,18 @@ const placeOf = (r: any) => `${r?.position ? `${ordinal(r.position)} in line ` :
  *  whose step shows none for `stallMs` (or that the server says has stalled) is told why through `onStalled`, which stops
  *  the step and says whether it is gone; only then is the lease released to the line, and `onLost` follows. The line
  *  must never wait on a step that has stopped, nor deploy beside one that is still running.
+ *  `whileWaiting`: asked after each answer that leaves the taker in line. `{ note }` replaces the note the next asks
+ *  leave on the place (the server keeps the newest); `{ leave }` gives the place up and throws LeftLine with its words.
  *  `now` and `sleep` stand in for the clock and the waits between asks. */
-export async function holdRepoLease(post: LeasePost, o: { repository: string; holder: string; note?: string; runId?: string; teamId?: string; token?: string; keepPlace?: boolean; log: (line: string) => void; onLost?: () => void; onStalled?: (why: string) => Promise<boolean> | void; progress?: Pick<StepProgress, "sample" | "idle">; stallMs?: number; signal?: AbortSignal; waitMs?: number; pollMs?: number; renewMs?: number; staleMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<RepoLease> {
+export async function holdRepoLease(post: LeasePost, o: { repository: string; holder: string; note?: string; whileWaiting?: () => Promise<{ note: string } | { leave: string } | void>; runId?: string; teamId?: string; token?: string; keepPlace?: boolean; log: (line: string) => void; onLost?: () => void; onStalled?: (why: string) => Promise<boolean> | void; progress?: Pick<StepProgress, "sample" | "idle">; stallMs?: number; signal?: AbortSignal; waitMs?: number; pollMs?: number; renewMs?: number; staleMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<RepoLease> {
   const now = o.now ?? Date.now;
   const pollMs = o.pollMs ?? POLL_MS;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((res) => setTimeout(res, ms)));
   const token = o.token || randomUUID();
   const started = now();
   const waitedOut = (place: string) => o.waitMs !== undefined && now() - started >= o.waitMs ? new LeaseLineWait(token, place, now() - started) : null;
-  const ask = (op: "take" | "renew" | "release", idle?: Idle) => post("/cli/repo-lease", { repository: o.repository, op, token, holder: o.holder, ...(o.note && op === "take" ? { note: o.note } : {}), ...(o.runId ? { run_id: o.runId } : {}), ...(o.teamId ? { team_id: o.teamId } : {}), ...(idle ? { idle_ms: idle.idleMs, doing: idle.doing } : {}) });
+  let note = o.note;
+  const ask = (op: "take" | "renew" | "release", idle?: Idle) => post("/cli/repo-lease", { repository: o.repository, op, token, holder: o.holder, ...(note && op === "take" ? { note } : {}), ...(o.runId ? { run_id: o.runId } : {}), ...(o.teamId ? { team_id: o.teamId } : {}), ...(idle ? { idle_ms: idle.idleMs, doing: idle.doing } : {}) });
   // A signal that came during the take before this pause: an aborted signal fires no more abort events.
   const pause = (ms: number) => o.signal?.aborted ? Promise.resolve() : o.sleep ? o.sleep(ms) : new Promise<void>((res) => {
     const t = setTimeout(res, ms);
@@ -160,6 +170,12 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
       const since = Math.max(0, Math.round((now() - Number(r?.since ?? now())) / 60_000));
       o.log(`waiting for the lease on ${o.repository}: ${place} (${since}m)`);
     }
+    const said = await o.whileWaiting?.();
+    if (said && "leave" in said) {
+      await ask("release").catch(() => {});
+      throw new LeftLine(said.leave);
+    }
+    if (said) note = said.note;
     await pause(pollMs);
   }
   let lastHeld = now();

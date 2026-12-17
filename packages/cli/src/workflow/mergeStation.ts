@@ -34,8 +34,9 @@
 //           kept in $run_dir for the graph to run the station again
 //   exit 5  handed to the role behind the run: its merge is off, so the role merges the change itself (by design: a
 //           Release Captain's hands leave the merge to the Captain); the last line names the role
-//   exit 7  (no pull request) CI red twice on the landing, with the repository's landing gate on (landingCi.ts): the last
-//           line is the brief, also the task's blocker
+//   exit 7  (no pull request) CI red twice on the landing, with the repository's landing gate on (landingCi.ts), or a
+//           red marker a batch ahead in line left for this landing (landBatch.ts): the last line is the brief, also the
+//           task's blocker
 //
 // With no pull request (`cast ship land`, a direct repository's ship command, flows.md FL4) the same station lands
 // the run's checked and reviewed commit straight onto the default branch: no PR, no ci.json, no merge authority (the
@@ -43,6 +44,11 @@
 // own). The lease, the rebase onto the newest default branch, the interaction judgement and the before-merge steps are
 // the same; the merge is a fast-forward push of the rebased commit. Exit 3 there means the default branch moved in a
 // way the change must be checked against again (the graph rebases it and checks it).
+//
+// A landing that waits in line leaves its head on land/<runId> and a note naming it on its place, and while it waits it
+// looks for its Codecast-Run trailer on the default branch (a holder ahead landed it in its batch: exit 0, merge.json
+// names that commit, and no before-merge step runs here) and for a red marker on land-red/<runId> (exit 7). Every
+// commit Land pushes carries the trailer on its last commit, added at the rebase (landBatch.ts).
 
 import * as fs from "node:fs";
 import os from "node:os";
@@ -55,13 +61,14 @@ import type { ShipDeployStep } from "../workspace/types.js";
 import { keepEnds } from "./keepEnds";
 import { readFrozenChange } from "./flowChangeFile";
 import { handedWords, mergeOffRole } from "@codecast/shared/contracts/mergeOff";
-import { LEASE_LINE_MS, LeaseLineWait, holdRepoLease, keepPlaceIn, leaseAccessRefused, leaseHolder, leaseRouteMissing, takeKeptPlace, type RepoLease } from "../land/repoLease.js";
+import { LEASE_LINE_MS, LeaseLineWait, LeftLine, holdRepoLease, keepPlaceIn, leaseAccessRefused, leaseHolder, leaseRouteMissing, takeKeptPlace, type RepoLease } from "../land/repoLease.js";
 import { acquiredTree, holdExit, landedAs, mainCheckout, noteLanded, treeOwnsExit, noteRestoring, stopSteps, sweepScratchTrees, takeMergeLock, trackStep, treeWithRetries, type ScratchTree, watchStationSteps, type StepTiming } from "./mergeScratch";
 import { chainBetween, recordRebase, verifyRebaseChain, type RebaseLink, type RegeneratedRebase } from "./rebaseRecord";
 import { pushDefaultBranch } from "./landPush";
 import { GENERATED_FILE, generatorsFor, readGenerators, writtenBy } from "./generatedFiles";
 import { rebaseOnto } from "./rebaseOnto";
 import { landingCi, type LandingCiArgs } from "./landingCi";
+import { RUN_TRAILER, waitingLanding, withRunTrailer, type LineOutcome } from "./landBatch";
 
 export type MergeStationResult = { code: 0 | 1 | 2 | 3 | 4 | 5 | 7; line: string };
 
@@ -96,6 +103,8 @@ export type MergeStationArgs = StepTiming & {
   log?: Log;
   /** The landing gate's clock and wait, for tests (landingCi.ts). */
   landingCi?: Pick<LandingCiArgs, "sleep" | "now" | "budgetMs">;
+  /** How often a Land waiting in line asks the line, and looks on origin for its landing or a red marker (landBatch.ts), for tests. */
+  line?: { pollMs?: number; checkMs?: number };
 };
 
 const LEASE_WAIT_MS = 15 * 60_000;
@@ -199,30 +208,54 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   // The change flow's Merge timeout is this budget plus the hour the merge itself had.
   const tokenFile = path.join(runDir, LINE_TOKEN_FILE);
   const kept = takeKeptPlace(tokenFile);
+  // A landing that waits in line leaves its head for the holder to land in its batch, and watches for that (landBatch.ts).
+  const line = pr === null && args.repository ? waitingLanding({ exec, cwd: args.cwd, runId: args.runId, into, head, task: process.env.task_id, log, ...(args.line?.checkMs !== undefined ? { checkMs: args.line.checkMs } : {}) }) : null;
   const stopping = new AbortController(), stepWatch = watchStationSteps(runDir);
   let holding: Promise<RepoLease> | null = null;
-  const offSignals = stopOnSignal(args, stopping, async () => { await holding?.then((l) => l.release(), () => {}); });
+  const offSignals = stopOnSignal(args, stopping, async () => { await holding?.then((l) => l.release(), () => {}); line?.cleanup(); });
   let lease: RepoLease = { assertHeld: async () => true, retake: async () => true, release: async () => {} };
   // Why the merge goes on without the lease: the server will not lease this repository to the run's workspace (a
   // personal one with no GitHub App, published checkout or deploy targets for it), has no lease at all, or the
   // checkout's origin names no GitHub repository to lease (an SSH host alias such as git@github-work:o/r). The lease
   // orders deploys, so such a merge goes on only when it sends none; one with a before-merge step still refuses.
   let unleased: string | null = null;
+  // How a wait ended that a batch ahead decided: landed in it, its before-merge steps the holder's to run, or red in it.
+  const settle = async (o: LineOutcome): Promise<MergeStationResult> => {
+    offSignals();
+    if ("red" in o) return { code: 7, line: o.red };
+    log(`${short(head)} landed in a batch ahead of it in line, as ${short(o.landed)}; its before-merge steps went out with that batch`);
+    const landedUrl = commitUrl(args.repository, o.landed);
+    writeMergeJson(args, landedUrl, o.landed);
+    return await recordLanded(args, afterLease, landedUrl, o.landed, [], { from: o.from });
+  };
+  // Landed or red while this run was not in line (an earlier visit that kept its place, a Land that pushed and died).
+  const before = line?.check(true);
+  if (before) return await settle(before);
   if (!args.repository) unleased = "no GitHub repository is named for this checkout's origin";
   else {
-    holding = holdRepoLease(args.post, { repository: args.repository, holder: leaseHolder(`${pr === null ? `the landing of ${short(head)}` : `the merge of PR #${pr}`} (run ${args.runId})`), runId: args.runId, log, signal: stopping.signal, waitMs: args.leaseLineMs ?? LEASE_LINE_MS, keepPlace: true, ...(kept ? { token: kept } : {}), progress: stepWatch.progress, onStalled: stepWatch.onStalled, onLost: stepWatch.onLost, ...(args.stallMs ? { stallMs: args.stallMs } : {}), ...(args.renewMs ? { renewMs: args.renewMs } : {}) });
+    holding = holdRepoLease(args.post, { repository: args.repository, holder: leaseHolder(`${pr === null ? `the landing of ${short(head)}` : `the merge of PR #${pr}`} (run ${args.runId})`), runId: args.runId, log, signal: stopping.signal, waitMs: args.leaseLineMs ?? LEASE_LINE_MS, keepPlace: true, ...(kept ? { token: kept } : {}), ...(line ? { whileWaiting: line.whileWaiting } : {}), ...(args.line?.pollMs ? { pollMs: args.line.pollMs } : {}), progress: stepWatch.progress, onStalled: stepWatch.onStalled, onLost: stepWatch.onLost, ...(args.stallMs ? { stallMs: args.stallMs } : {}), ...(args.renewMs ? { renewMs: args.renewMs } : {}) });
     try { lease = await holding; }
     catch (err) {
       if (err instanceof LeaseLineWait) {
+        // Its place is kept, and land/<runId> with it: the next visit asks in the same place with the same head.
         offSignals();
         keepPlaceIn(tokenFile, err);
         return { code: 4, line: `${err.message}; nothing was done, and the run asks again in the same place` };
       }
+      line?.cleanup();
+      const decided = err instanceof LeftLine ? line?.outcome() : null;
+      if (decided) return await settle(decided);
       if (!leaseAccessRefused(err, args.repository) && !leaseRouteMissing(err)) {
         offSignals();
         return refuse(`could not take the lease on ${args.repository}'s deploys: ${message(err)}`);
       }
       unleased = message(err);
+    }
+    // Held: no holder takes it from the line any more. One that took it in the last look's interval landed it already.
+    if (!unleased) {
+      line?.cleanup();
+      const late = line?.waited() ? line.check(true) : null;
+      if (late) { await lease.release(); return await settle(late); }
     }
   }
   const needsLease = (steps: ShipDeployStep[]) => `${steps.map((s) => s.name).join(", ")} must go out before the merge, and only under the lease on ${args.repository ?? "the repository"}'s deploys, which could not be taken: ${unleased}`;
@@ -379,6 +412,16 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         if (push.status !== 0) return await fail(2, `${why}, but the rebased branch could not be pushed: ${tail(push.stderr)}`);
         return await fail(3, `${why}; pushed ${branch} rebased at ${short(tip)} to test again`);
       }
+      // The run on the change's last commit (landBatch.ts), before CI and the steps, so the commit CI passed is the one that
+      // lands and the run knows it on main whoever pushes it. `unmarked` is the same tree on the same parent, whose pass
+      // still counts. A change with nothing left of its own once rebased gets none: HEAD is the default branch's tip.
+      let unmarked: string | undefined;
+      if (pr === null && tip !== onto) {
+        const marked = withRunTrailer(exec, at, args.runId);
+        if ("failed" in marked) return await fail(2, `the ${RUN_TRAILER} trailer could not be put on ${short(tip)}: ${marked.failed}`);
+        if (marked.sha !== tip) unmarked = tip;
+        tip = marked.sha;
+      }
       const files = lines(git(at, "diff", "--name-only", "--no-renames", onto, tip).stdout);
 
       if (tested !== onto) {
@@ -404,7 +447,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
 
       // With the repository's landing gate on, only a tip its CI pool passed lands, judged before any step goes out.
       if (pr === null) {
-        const red = await landingCi({ repository: args.repository, runId: args.runId, tip, onto, at, post: args.post, exec, log, taskId: process.env.task_id, ...args.landingCi });
+        const red = await landingCi({ repository: args.repository, runId: args.runId, tip, ...(unmarked ? { unmarked } : {}), onto, at, post: args.post, exec, log, taskId: process.env.task_id, ...args.landingCi });
         if (red) return await fail(red.code, red.line);
         if (latest() !== onto) { log(`${into} moved while CI ran on ${short(tip)}; onto it again`); continue; }
       }
