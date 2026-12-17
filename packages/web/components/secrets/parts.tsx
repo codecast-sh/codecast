@@ -15,6 +15,7 @@ import { formatFullTimestamp, formatRelativeTime } from "../../lib/conversationF
 import { EntityIdPill } from "../EntityIdPill";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 import { DROP_OVER, FIELD_MONO, KIND } from "../../lib/secretLook";
+import { accessLabel } from "@codecast/shared/contracts/secretAccess";
 import { useCopy } from "../../hooks/useCopy";
 import type { FileDrop } from "../../hooks/useFileDrop";
 
@@ -392,6 +393,15 @@ export function FieldProblem({ issue, className = "mt-0.5" }: { issue: string | 
 /** `quietTeam` dims team rows, for a list where most rows are the team's and the personal ones are the exceptions to notice. */
 export function ScopeMark({ row, teamName, className = "", quietTeam = false }: { row: SecretMeta; teamName?: string; className?: string; quietTeam?: boolean }) {
   const team = row.workspace.startsWith("team:");
+  // A restricted secret is not the team's: it says who it is open to.
+  if (team && row.access) {
+    return (
+      <span className={`inline-flex min-w-0 items-center gap-1 text-meta text-sol-text-muted ${className}`} title="Restricted: only these can use it" data-vault-scope-mark="restricted">
+        <Lock size={11} className="shrink-0" />
+        <span className="truncate">{accessLabel(row.access)}</span>
+      </span>
+    );
+  }
   return (
     <span className={`inline-flex min-w-0 items-center gap-1 text-meta ${team && quietTeam ? "text-sol-text-dim" : "text-sol-text-muted"} ${className}`} title={team ? "Every agent in the team" : "Only you and your agents"} data-vault-scope-mark={team ? "team" : "personal"}>
       {team ? <Users size={11} className="shrink-0" /> : <UserRound size={11} className="shrink-0" />}

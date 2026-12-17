@@ -129,10 +129,10 @@ export function declineLedger(row: SecretMeta): SwitchLedger {
 }
 
 /** Sharing a sign-in with a team gives every agent there the person's own session, so it is reviewed first, with what the check found. */
-export function shareSigninLedger(r: { host: string; team: string; people: number; laptop: string; cookies: number; account_hint?: string }): SwitchLedger {
+export function shareSigninLedger(r: { host: string; team: string; people: number; laptop: string; cookies: number; account_hint?: string; only?: string[] }): SwitchLedger {
   return {
     name: `Share your ${r.host} sign-in`,
-    subject: `Team · ${r.team}`,
+    subject: r.only?.length ? `${r.team} · Only ${r.only.join(", ")}` : `Team · ${r.team}`,
     shift: null,
     figures: [
       { value: String(r.people), label: r.people === 1 ? "person's agents sign in as you" : "people's agents sign in as you", tone: "warn" },
@@ -144,7 +144,7 @@ export function shareSigninLedger(r: { host: string; team: string; people: numbe
       { k: "Stays alive", v: "Agents write newer cookies back" },
       { k: "To undo", v: "Delete it, then sign out on the site", tone: "warn" },
     ],
-    confirm: "Share with the team",
+    confirm: r.only?.length ? "Share with them" : "Share with the team",
     keep: "Cancel",
   };
 }

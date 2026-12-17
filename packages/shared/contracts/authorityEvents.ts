@@ -25,5 +25,11 @@ export const AUTHORITY_EVENT_KINDS = [
   // for (convex lib/ownersAudit.ts), and a wait its agent owner passed up to them.
   "session_owners_changed",
   "session_wait_passed_up",
+  // Vault groups (convex vaultAccess.ts): a group made, renamed or deleted, a person added or removed.
+  "vault_group_created",
+  "vault_group_renamed",
+  "vault_group_deleted",
+  "vault_group_member_added",
+  "vault_group_member_removed",
 ] as const;
 export type AuthorityEventKind = (typeof AUTHORITY_EVENT_KINDS)[number];

@@ -4,6 +4,8 @@
 // goes from this dialog's state straight to secrets.create, and the stub takes
 // the short_id the action answers with so the server's row supersedes it.
 
+import { OnlyPicker } from "./AccessSection";
+import type { OnlyPick } from "../../hooks/useCreateSecret";
 import { useMemo, useRef, useState } from "react";
 import { ChevronLeft } from "lucide-react";
 import { toast } from "sonner";
@@ -131,6 +133,7 @@ function SinglePane({
   onCreated?: (name: string) => void;
 }) {
   const create = useCreate(scope);
+  const [only, setOnly] = useState<OnlyPick[]>([]);
   const [kind, setKind] = useState<SecretKind>(initial);
   const [draft, setDraft] = useState<ValueDraft>(EMPTY_DRAFT);
   const [typedName, setTypedName] = useState<string | null>(null);
@@ -181,7 +184,7 @@ function SinglePane({
     if (!canSave) return;
     onCreated?.(name);
     onClose();
-    const err = await create(where, { name, kind, payload: checked.payload, env, sites, note });
+    const err = await create(where, { name, kind, payload: checked.payload, env, sites, note }, only);
     if (err) toast.error(`${name} was not saved: ${err}`);
   };
 
@@ -316,6 +319,7 @@ function SinglePane({
           </Row>
           <Row label="Who can use it" align="input">
             <ScopePicker scope={scope} value={where} onChange={setWhere} />
+            {where === "team" && scope.team && <OnlyPicker teamId={scope.team.id} value={only} onChange={setOnly} />}
           </Row>
         </div>
       </div>
