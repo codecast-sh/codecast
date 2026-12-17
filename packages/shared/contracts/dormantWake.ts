@@ -39,12 +39,16 @@ export type DormantWake<T extends DormantTriggerRow = DormantTriggerRow> =
   /** An open task on the held task's blocked_by (parked_wake_kind "blocker"). */
   | { kind: "blocker" }
   /** A `cast spawn --subagent` worker it launched has not ended: queued for a
-   *  machine, or running (parked_wake_kind "worker"). Its end wakes the session. */
+   *  machine, running, or pinned dormant on a wake of its own (parked_wake_kind
+   *  "worker"). Its end or report wakes the session. */
   | { kind: "worker" }
   /** A priority's own session that its priority holds asleep (parked_wake_kind
    *  "priority"): set aside, snoozed, or evaluating with its next check ahead.
    *  A restore, the snooze's end or the check wakes it. */
   | { kind: "priority" }
+  /** An armed `--spawn` trigger it created (parked_wake_kind "spawn"): each run
+   *  is its worker and reports to it. */
+  | { kind: "spawn" }
   /** Only waits stand (parked_wake_kind "wait"): on the held task, or set on
    *  another. The row does not say which wait, nor who set it. */
   | { kind: "wait" }
@@ -144,7 +148,7 @@ export function dormantWakeOf<T extends DormantTriggerRow>(
   return sleepingWakeOf(session, triggers, now, queuePlace);
 }
 
-type ParkWake = Extract<DormantWake<never>, { kind: "run" | "blocker" | "worker" | "priority" | "wait" | "unconfirmed" }>;
+type ParkWake = Extract<DormantWake<never>, { kind: "run" | "blocker" | "worker" | "priority" | "spawn" | "wait" | "unconfirmed" }>;
 export type SleepingWake<T extends DormantTriggerRow> = Extract<DormantWake<T>, { kind: "trigger" | "trigger_unloaded" | "claim" | "queued" }> | ParkWake;
 
 /** The wake of a row with no work of its own running: its start in the work
@@ -164,11 +168,11 @@ export function sleepingWakeOf<T extends DormantTriggerRow>(session: DormantWake
  *  one it dropped (quiet past its trust) is named unconfirmed rather than hidden. */
 export function serverParkOf(session: Pick<DormantWakeSession, "parked_wake_kind" | "updated_at">, now: number): ParkWake | null {
   const kind = session.parked_wake_kind;
-  if (kind !== "run" && kind !== "blocker" && kind !== "worker" && kind !== "priority" && kind !== "wait") return null;
+  if (kind !== "run" && kind !== "blocker" && kind !== "worker" && kind !== "priority" && kind !== "spawn" && kind !== "wait") return null;
   const row = { parked_wake_kind: kind, updated_at: session.updated_at ?? now };
   if (rowParkedWakeLive(row, now)) return { kind };
   return { kind: "unconfirmed", wake: kind === "run" ? "run" : "wait", since: row.updated_at };
 }
 
 /** A park the classifier counts as a wake right now. */
-export const isLivePark = (wake: DormantWake<any> | null): boolean => wake?.kind === "run" || wake?.kind === "blocker" || wake?.kind === "worker" || wake?.kind === "priority" || wake?.kind === "wait";
+export const isLivePark = (wake: DormantWake<any> | null): boolean => wake?.kind === "run" || wake?.kind === "blocker" || wake?.kind === "worker" || wake?.kind === "priority" || wake?.kind === "spawn" || wake?.kind === "wait";
