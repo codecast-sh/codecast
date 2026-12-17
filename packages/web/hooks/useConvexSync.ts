@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useServerIdentityLost } from "./useServerAuthSettled";
 import { whenInputQuiet } from "../lib/inputQuiet";
+import { paceTakeoverApply, takeoverPacing } from "../lib/takeoverPacing";
 
 // A coalesced flush never waits more than this past its window for a pause
 // in typing.
@@ -28,6 +29,10 @@ const TYPING_MAX_DEFER_MS = 1500;
  * (useServerIdentityLost): the push was computed for an anonymous caller, so
  * an empty answer means "not yours to see", not "you have none". The store
  * keeps what it last knew, and the re-authenticated answer applies as usual.
+ *
+ * Right after this window took the sync-host role from another tab, an
+ * uncoalesced apply waits its turn instead (lib/takeoverPacing.ts): every
+ * host feeder answers at once then, and the window already holds their rows.
  */
 export function useConvexSync<T>(
   data: T | undefined,
@@ -53,9 +58,20 @@ export function useConvexSync<T>(
   // eslint-disable-next-line no-restricted-syntax
   useEffect(() => {
     if (data === undefined || refused(data)) return;
-    // Default path: identical to the original (apply on every data/sync change).
+    const flush = () => {
+      cancelRef.current = null;
+      const latest = latestRef.current;
+      if (latest !== undefined && !refused(latest)) syncRef.current(latest);
+    };
     if (coalesceMs <= 0) {
-      sync(data);
+      // Default path: apply on every data/sync change, at once unless a
+      // takeover is being paced (then the newest value applies in its turn).
+      if (!cancelRef.current && !takeoverPacing()) {
+        sync(data);
+        return;
+      }
+      latestRef.current = data;
+      if (!cancelRef.current) cancelRef.current = paceTakeoverApply(flush);
       return;
     }
     // Coalescing path: collapse a burst into one trailing apply. A coalesced
@@ -63,11 +79,6 @@ export function useConvexSync<T>(
     // flush waits for a pause in the keys, never longer than TYPING_MAX_DEFER_MS.
     latestRef.current = data;
     if (cancelRef.current) return; // flush already scheduled; it will use latestRef
-    const flush = () => {
-      cancelRef.current = null;
-      const latest = latestRef.current;
-      if (latest !== undefined && !refused(latest)) syncRef.current(latest);
-    };
     let cancelQuiet: (() => void) | null = null;
     const timer = setTimeout(() => { cancelQuiet = whenInputQuiet(flush, TYPING_MAX_DEFER_MS); }, coalesceMs);
     cancelRef.current = () => { clearTimeout(timer); cancelQuiet?.(); };

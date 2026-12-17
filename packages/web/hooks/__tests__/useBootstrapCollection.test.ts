@@ -1,6 +1,8 @@
-import { describe, expect, test, beforeEach } from "bun:test";
+import { afterEach, describe, expect, test, beforeEach } from "bun:test";
 import { loadFloorOnce, bootstrapKey, floorScopeKeys, resetBootstrapFloors, startBootstrapFloor } from "../useBootstrapCollection";
-import { useInboxStore } from "../../store/inboxStore";
+import { clearProtectedInboxMemory, useInboxStore } from "../../store/inboxStore";
+import { beginHosting, promoteToHost } from "../../store/syncReplication";
+import { resetTakeoverPacingForTests, takeoverPacing } from "../../lib/takeoverPacing";
 
 // The bootstrap floor (sync-log-cargo E8) is a one-shot per (collection, args)
 // per page session: the rows land in the store exactly once, however many
@@ -77,6 +79,11 @@ describe("floorScopeKeys", () => {
 // landed record, and the next floor is cut again.
 describe("startBootstrapFloor over a replica's landed floors", () => {
   const args = { workspace: "personal" };
+  // The store is shared with later files: leave no landed record or pace window behind.
+  afterEach(() => {
+    useInboxStore.getState().setSyncLogFloorsLanded({});
+    resetTakeoverPacingForTests();
+  });
   const run = (convex: { query: () => Promise<any> }) => new Promise<void>((resolve) => {
     const s = useInboxStore.getState();
     startBootstrapFloor({ convex, key: "tasks", query: "tasks:webList", args, principal: "u1", epoch: s.syncLogFloorEpoch, opts: () => ({}), onReady: resolve });
@@ -84,7 +91,7 @@ describe("startBootstrapFloor over a replica's landed floors", () => {
 
   test("a landed floor is not fetched; after an epoch bump it is", async () => {
     useInboxStore.setState({ currentUser: { _id: "u1" } } as any);
-    useInboxStore.getState().applyReplicatedFloorsLanded({ [bootstrapKey("tasks", args)]: true });
+    useInboxStore.getState().setSyncLogFloorsLanded({ [bootstrapKey("tasks", args)]: true });
     let queries = 0;
     const convex = { query: async () => { queries++; return []; } };
     await run(convex);
@@ -95,5 +102,59 @@ describe("startBootstrapFloor over a replica's landed floors", () => {
     await run(convex);
     expect(queries).toBe(1);
     expect(useInboxStore.getState().syncLogFloorsLanded).toEqual({ [bootstrapKey("tasks", args)]: true });
+  });
+  const landed = () => useInboxStore.getState().setSyncLogFloorsLanded({ [bootstrapKey("tasks", args)]: true });
+  const counting = () => {
+    const c = { queries: 0, query: async () => { c.queries++; return []; } };
+    return c;
+  };
+
+  test("a cold start, whose store names no floor, cuts it", async () => {
+    useInboxStore.setState({ currentUser: { _id: "u1" } } as any);
+    useInboxStore.getState().setSyncLogFloorsLanded({});
+    const convex = counting();
+    await run(convex);
+    expect(convex.queries).toBe(1);
+  });
+
+  test("a new account cuts every floor: sign-out forgets the landed record", async () => {
+    useInboxStore.setState({ currentUser: { _id: "u1" } } as any);
+    landed();
+    clearProtectedInboxMemory();
+    expect(useInboxStore.getState().syncLogFloorsLanded).toEqual({});
+    useInboxStore.setState({ currentUser: { _id: "u1" } } as any);
+    const convex = counting();
+    await run(convex);
+    expect(convex.queries).toBe(1);
+  });
+
+  test("a follower promoted with its replica complete keeps the floor and paces what still applies", async () => {
+    resetTakeoverPacingForTests();
+    useInboxStore.setState({ currentUser: { _id: "u1" } } as any);
+    landed();
+    promoteToHost({ synced: () => true, stop: () => {} } as any, () => ({ stop: () => {}, tee: () => {} }) as any);
+    expect(takeoverPacing()).toBe(true);
+    const convex = counting();
+    await run(convex);
+    expect(convex.queries).toBe(0);
+  });
+
+  test("a follower promoted mid-snapshot, or a solo fallback, cuts every floor its store names", async () => {
+    resetTakeoverPacingForTests();
+    useInboxStore.setState({ currentUser: { _id: "u1" } } as any);
+    // A snapshot cut off part way can carry the landed record without the rows.
+    landed();
+    promoteToHost({ synced: () => false, stop: () => {} } as any, () => ({ stop: () => {}, tee: () => {} }) as any);
+    expect(takeoverPacing()).toBe(false);
+    const convex = counting();
+    await run(convex);
+    expect(convex.queries).toBe(1);
+
+    // The solo fallback takes the host role the same way (armSoloFallback).
+    resetBootstrapFloors();
+    landed();
+    beginHosting(false);
+    await run(convex);
+    expect(convex.queries).toBe(2);
   });
 });
