@@ -73,3 +73,12 @@ test("acking a handoff stamps the viewer's owner row seen; an id the server cann
   expect(row?.seen_at).toBeGreaterThan(0);
   await dispatch(String(cat), "clearAssignedPing", ["optimistic-stub-1"]);
 });
+
+test("a handoff note written in the owners menu reaches the new owner in their one assignment notification", async () => {
+  const { t, ana, cat, s, dispatch } = await seed();
+  const note = "Picks up at the eval freeze; read the last two turns first";
+  await dispatch(String(ana), "applySessionOwners", [String(s), { add: [String(cat)], note }, { remove: [String(cat)] }]);
+  const toCat = await t.run((ctx) => ctx.db.query("notifications").filter((q) => q.eq(q.field("recipient_user_id"), cat)).collect());
+  expect(toCat).toHaveLength(1);
+  expect(toCat[0].message).toContain(note);
+});

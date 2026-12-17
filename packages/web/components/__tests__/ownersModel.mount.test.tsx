@@ -198,6 +198,29 @@ describe("flag on: the header's owners segment and menu", () => {
     expect($("[data-owners-menu]")).toBeNull();
   });
 
+  test("adding a teammate offers a handoff note, and Save sends the note with the same change", async () => {
+    const noteField = () => $$("[data-owners-menu] textarea, [data-owners-menu] input").find((el) => /note/i.test(`${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("placeholder") ?? ""}`)) as HTMLTextAreaElement | HTMLInputElement | undefined;
+    await render(<OwnersSegment conversationId={S} />);
+    try {
+      await click($("[data-owners-seg]"));
+      expect(noteField()).toBeUndefined();
+      await click($('[data-owner-candidate="p:ashot"] .own-plus'));
+      const field = noteField();
+      expect(field).toBeDefined();
+      const note = "Picks up at the eval freeze; read the last two turns first";
+      await act(async () => {
+        const proto = field instanceof dom.window.HTMLTextAreaElement ? dom.window.HTMLTextAreaElement.prototype : dom.window.HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(field, note);
+        field!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+      await click($("[data-owners-save]"));
+      await settle();
+      expect(ownersSent()).toEqual([{ add: ["ashot"], note }]);
+    } finally {
+      await render(null);
+    }
+  });
+
   test("× stages a remove; Cancel sends nothing", async () => {
     await render(<OwnersSegment conversationId={S} />);
     await click($("[data-owners-seg]"));
