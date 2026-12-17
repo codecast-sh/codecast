@@ -9,7 +9,7 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
-import { VIEW_RETENTION_MS, VIEW_SEEN_REFRESH_MS, VIEW_STALE_MS, viewStep } from "./lib/sessionViews";
+import { VIEW_IDLE_MS, VIEW_RETENTION_MS, VIEW_SEEN_REFRESH_MS, VIEW_STALE_MS, viewStep } from "./lib/sessionViews";
 
 const TOKEN = "viewed-test-token";
 const T0 = 1_800_000_000_000;
@@ -39,28 +39,47 @@ async function seed() {
 }
 
 const at = (ms: number) => setSystemTime(new Date(ms));
-const desk = (view: Id<"conversations"> | undefined, focused = true, client = "win-1") =>
-  ({ focused, idle_ms: 0, viewing_conversation_id: view, client_id: client, surface: "desktop" });
+const desk = (view: Id<"conversations"> | undefined, focused = true, client = "win-1", over: { idle_ms?: number; visible?: boolean } = {}) =>
+  ({ focused, idle_ms: 0, viewing_conversation_id: view, client_id: client, surface: "desktop", ...over });
 
 async function rows(t: ReturnType<typeof convexTest>) {
   const all = await t.run((ctx) => ctx.db.query("session_views").collect());
   return all
     .sort((x, y) => x.since - y.since)
-    .map((r) => ({ client: r.client_id, surface: r.surface, conv: r.conversation_id, since: r.since, seen: r.seen_at, until: r.until }));
+    .map((r) => ({ client: r.client_id, surface: r.surface, conv: r.conversation_id, since: r.since, seen: r.seen_at, until: r.until, by: r.closed_by }));
 }
 
 describe("viewStep", () => {
-  const open = (seen: number) => ({ conversation_id: "a" as Id<"conversations">, since: T0, seen_at: seen, until: undefined });
+  const open = (seen: number, since = T0) => ({ conversation_id: "a" as Id<"conversations">, since, seen_at: seen, until: undefined });
+  const sees = (viewing: string | null, over: Partial<{ focused: boolean; hidden: boolean; lastInputAt: number }> = {}) =>
+    ({ viewing: viewing as Id<"conversations"> | null, focused: true, hidden: false, ...over });
+
   test("the same view writes nothing until seen_at is due a refresh", () => {
-    expect(viewStep(open(T0), "a" as any, T0 + 1000)).toEqual({ kind: "none" });
-    expect(viewStep(open(T0), "a" as any, T0 + VIEW_SEEN_REFRESH_MS)).toEqual({ kind: "refresh" });
+    expect(viewStep(open(T0), sees("a"), T0 + 1000)).toEqual({});
+    expect(viewStep(open(T0), sees("a"), T0 + VIEW_SEEN_REFRESH_MS)).toEqual({ refresh: true });
+  });
+  test("each way a view ends is named", () => {
+    const t = T0 + 5_000;
+    expect(viewStep(open(T0), sees("b"), t)).toEqual({ close: { until: t, by: "change" }, open: "b" });
+    expect(viewStep(open(T0), sees(null), t)).toEqual({ close: { until: t, by: "change" } });
+    expect(viewStep(open(T0), sees("a", { focused: false }), t)).toEqual({ close: { until: t, by: "blur" } });
+    expect(viewStep(open(T0), sees("a", { focused: false, hidden: true }), t)).toEqual({ close: { until: t, by: "hidden" } });
   });
   test("a stale row closes at its last confirmation, even when the view is unchanged", () => {
-    expect(viewStep(open(T0), "a" as any, T0 + VIEW_STALE_MS)).toEqual({ kind: "switch", until: T0, open: "a" });
-    expect(viewStep(open(T0), null, T0 + VIEW_STALE_MS)).toEqual({ kind: "close", until: T0 });
+    expect(viewStep(open(T0), sees("a"), T0 + VIEW_STALE_MS)).toEqual({ close: { until: T0, by: "stale" }, open: "a" });
+    expect(viewStep(open(T0), sees(null), T0 + VIEW_STALE_MS)).toEqual({ close: { until: T0, by: "stale" } });
+  });
+  test("no input for the idle threshold closes the row at the last input, never before it opened", () => {
+    const t = T0 + VIEW_IDLE_MS + 60_000;
+    expect(viewStep(open(t - 1000, T0), sees("a", { lastInputAt: T0 + 60_000 }), t)).toEqual({ close: { until: T0 + 60_000, by: "idle" } });
+    expect(viewStep(open(t - 1000, T0), sees("a", { lastInputAt: T0 - 60_000 }), t)).toEqual({ close: { until: T0, by: "idle" } });
+    // Idle outranks a blur that arrives after the person had already gone.
+    expect(viewStep(open(t - 1000, T0), sees("a", { focused: false, lastInputAt: T0 + 60_000 }), t).close?.by).toBe("idle");
+    // Idle with nothing open opens nothing.
+    expect(viewStep(null, sees("a", { lastInputAt: T0 }), t)).toEqual({});
   });
   test("nothing open and nothing viewed writes nothing", () => {
-    expect(viewStep(null, null, T0)).toEqual({ kind: "none" });
+    expect(viewStep(null, sees(null), T0)).toEqual({});
   });
 });
 
@@ -78,8 +97,8 @@ describe("reportPresence writes the window's view log", () => {
     // an unfocused window is not viewing.
     await s.me.mutation(api.pushRouter.reportPresence, desk(s.b, false));
     expect(await rows(s.t)).toEqual([
-      { client: "win-1", surface: "desktop", conv: s.a, since: T0, seen: T0, until: T0 + 10_000 },
-      { client: "win-1", surface: "desktop", conv: s.b, since: T0 + 10_000, seen: T0 + 10_000, until: T0 + 20_000 },
+      { client: "win-1", surface: "desktop", conv: s.a, since: T0, seen: T0, until: T0 + 10_000, by: "change" },
+      { client: "win-1", surface: "desktop", conv: s.b, since: T0 + 10_000, seen: T0 + 10_000, until: T0 + 20_000, by: "blur" },
     ]);
     // The roster's own fields are untouched by the log: b is still the viewed id.
     const presence = await s.t.run((ctx) => ctx.db.query("user_presence").first());
@@ -95,7 +114,7 @@ describe("reportPresence writes the window's view log", () => {
     expect((await rows(s.t))[0].seen).toBe(T0);
     at(T0 + 30_000);
     await s.me.mutation(api.pushRouter.reportPresence, desk(s.a));
-    expect(await rows(s.t)).toEqual([{ client: "win-1", surface: "desktop", conv: s.a, since: T0, seen: T0 + 30_000, until: undefined }]);
+    expect(await rows(s.t)).toEqual([{ client: "win-1", surface: "desktop", conv: s.a, since: T0, seen: T0 + 30_000, until: undefined, by: undefined }]);
   });
 
   test("a client back after going quiet closes its old row at the last confirmation", async () => {
@@ -105,8 +124,8 @@ describe("reportPresence writes the window's view log", () => {
     at(T0 + VIEW_STALE_MS + 60_000);
     await s.me.mutation(api.pushRouter.reportPresence, desk(s.a));
     expect(await rows(s.t)).toEqual([
-      { client: "win-1", surface: "desktop", conv: s.a, since: T0, seen: T0, until: T0 },
-      { client: "win-1", surface: "desktop", conv: s.a, since: T0 + VIEW_STALE_MS + 60_000, seen: T0 + VIEW_STALE_MS + 60_000, until: undefined },
+      { client: "win-1", surface: "desktop", conv: s.a, since: T0, seen: T0, until: T0, by: "stale" },
+      { client: "win-1", surface: "desktop", conv: s.a, since: T0 + VIEW_STALE_MS + 60_000, seen: T0 + VIEW_STALE_MS + 60_000, until: undefined, by: undefined },
     ]);
   });
 
@@ -116,7 +135,7 @@ describe("reportPresence writes the window's view log", () => {
     await s.me.mutation(api.pushRouter.reportPresence, desk(s.a, true, "win-1"));
     at(T0 + 1_000);
     await s.me.mutation(api.pushRouter.reportPresence, desk(s.b, false, "win-2"));
-    expect(await rows(s.t)).toEqual([{ client: "win-1", surface: "desktop", conv: s.a, since: T0, seen: T0, until: undefined }]);
+    expect(await rows(s.t)).toEqual([{ client: "win-1", surface: "desktop", conv: s.a, since: T0, seen: T0, until: undefined, by: undefined }]);
   });
 
   test("a session the reporter cannot open is logged as nothing open", async () => {
@@ -125,7 +144,40 @@ describe("reportPresence writes the window's view log", () => {
     await s.me.mutation(api.pushRouter.reportPresence, desk(s.a));
     at(T0 + 1_000);
     await s.me.mutation(api.pushRouter.reportPresence, desk(s.othersPrivate));
-    expect(await rows(s.t)).toEqual([{ client: "win-1", surface: "desktop", conv: s.a, since: T0, seen: T0, until: T0 + 1_000 }]);
+    expect(await rows(s.t)).toEqual([{ client: "win-1", surface: "desktop", conv: s.a, since: T0, seen: T0, until: T0 + 1_000, by: "change" }]);
+  });
+
+  test("a tab going hidden closes its row as hidden", async () => {
+    const s = await seed();
+    at(T0);
+    await s.me.mutation(api.pushRouter.reportPresence, desk(s.a));
+    at(T0 + 7_000);
+    await s.me.mutation(api.pushRouter.reportPresence, desk(s.a, false, "win-1", { visible: false }));
+    expect((await rows(s.t)).map((r) => [r.until, r.by])).toEqual([[T0 + 7_000, "hidden"]]);
+  });
+
+  test("twenty minutes without input closes the row at the last input; input opens a new row on the same session", async () => {
+    const s = await seed();
+    at(T0);
+    await s.me.mutation(api.pushRouter.reportPresence, desk(s.a));
+    // Heartbeats keep coming from the focused window while nobody touches it.
+    const lastInput = T0 + 60_000;
+    for (let t = T0 + 30_000; t < lastInput + VIEW_IDLE_MS; t += 30_000) {
+      at(t);
+      await s.me.mutation(api.pushRouter.reportPresence, desk(s.a, true, "win-1", { idle_ms: Math.max(0, t - lastInput) }));
+    }
+    at(lastInput + VIEW_IDLE_MS + 10_000);
+    await s.me.mutation(api.pushRouter.reportPresence, desk(s.a, true, "win-1", { idle_ms: VIEW_IDLE_MS + 10_000 }));
+    // Still idle: nothing new opens.
+    at(lastInput + VIEW_IDLE_MS + 40_000);
+    await s.me.mutation(api.pushRouter.reportPresence, desk(s.a, true, "win-1", { idle_ms: VIEW_IDLE_MS + 40_000 }));
+    const back = lastInput + VIEW_IDLE_MS + 70_000;
+    at(back);
+    await s.me.mutation(api.pushRouter.reportPresence, desk(s.a, true, "win-1", { idle_ms: 0 }));
+    expect((await rows(s.t)).map((r) => [r.conv, r.since, r.until, r.by])).toEqual([
+      [s.a, T0, lastInput, "idle"],
+      [s.a, back, undefined, undefined],
+    ]);
   });
 
   test("an older client that names no window writes no log", async () => {
@@ -143,8 +195,17 @@ describe("reportView (the phone app)", () => {
     await s.me.mutation(api.sessionViews.reportView, { client_id: "phone-1", surface: "ios", viewing_conversation_id: s.a });
     at(T0 + 40_000);
     await s.me.mutation(api.sessionViews.reportView, { client_id: "phone-1", surface: "ios" });
-    expect(await rows(s.t)).toEqual([{ client: "phone-1", surface: "ios", conv: s.a, since: T0, seen: T0, until: T0 + 40_000 }]);
+    expect(await rows(s.t)).toEqual([{ client: "phone-1", surface: "ios", conv: s.a, since: T0, seen: T0, until: T0 + 40_000, by: "change" }]);
     expect(await s.t.run((ctx) => ctx.db.query("user_presence").collect())).toEqual([]);
+  });
+
+  test("the app going to the background closes the row as hidden", async () => {
+    const s = await seed();
+    at(T0);
+    await s.me.mutation(api.sessionViews.reportView, { client_id: "phone-1", surface: "ios", viewing_conversation_id: s.a });
+    at(T0 + 9_000);
+    await s.me.mutation(api.sessionViews.reportView, { client_id: "phone-1", surface: "ios", hidden: true });
+    expect((await rows(s.t)).map((r) => [r.until, r.by])).toEqual([[T0 + 9_000, "hidden"]]);
   });
 });
 
@@ -152,12 +213,12 @@ describe("viewedSince (cast viewed)", () => {
   async function seedViews() {
     const s = await seed();
     await s.t.run(async (ctx) => {
-      const row = (user: Id<"users">, conv: Id<"conversations">, since: number, until?: number, seen = since) =>
-        ctx.db.insert("session_views", { user_id: user, surface: "web", client_id: "c", conversation_id: conv, since, seen_at: seen, ...(until ? { until } : {}) });
-      await row(s.meId, s.a, T0 - 10_000, T0 - 5_000);
-      await row(s.meId, s.a, T0 + 1_000, T0 + 2_000);
-      await row(s.otherId, s.othersPrivate, T0 + 1_500, T0 + 2_500);
-      await row(s.meId, s.b, T0 + 3_000, T0 + 4_000);
+      const row = (user: Id<"users">, conv: Id<"conversations">, since: number, until?: number, closed_by?: "change" | "idle") =>
+        ctx.db.insert("session_views", { user_id: user, surface: "web", client_id: "c", conversation_id: conv, since, seen_at: since, ...(until ? { until, closed_by } : {}) });
+      await row(s.meId, s.a, T0 - 10_000, T0 - 5_000, "change");
+      await row(s.meId, s.a, T0 + 1_000, T0 + 2_000, "change");
+      await row(s.otherId, s.othersPrivate, T0 + 1_500, T0 + 2_500, "change");
+      await row(s.meId, s.b, T0 + 3_000, T0 + 4_000, "idle");
       // Still open, and fresh.
       await row(s.meId, s.a, T0 + 5_000);
     });
@@ -170,9 +231,9 @@ describe("viewedSince (cast viewed)", () => {
     const page = await s.t.query(api.sessionViews.viewedSince, { api_token: TOKEN, since: T0 });
     expect(page).toEqual({
       views: [
-        { at: T0 + 1_000, until: T0 + 2_000, session: "jx7aaaa", conversation_id: String(s.a), surface: "web" },
-        { at: T0 + 3_000, until: T0 + 4_000, session: "jx7bbbb", conversation_id: String(s.b), surface: "web" },
-        { at: T0 + 5_000, until: null, session: "jx7aaaa", conversation_id: String(s.a), surface: "web" },
+        { at: T0 + 1_000, until: T0 + 2_000, closed_by: "change", session: "jx7aaaa", conversation_id: String(s.a), surface: "web" },
+        { at: T0 + 3_000, until: T0 + 4_000, closed_by: "idle", session: "jx7bbbb", conversation_id: String(s.b), surface: "web" },
+        { at: T0 + 5_000, until: null, closed_by: null, session: "jx7aaaa", conversation_id: String(s.a), surface: "web" },
       ],
       next: null,
     });
@@ -182,7 +243,7 @@ describe("viewedSince (cast viewed)", () => {
     const s = await seedViews();
     at(T0 + 5_000 + VIEW_STALE_MS);
     const page = await s.t.query(api.sessionViews.viewedSince, { api_token: TOKEN, since: T0 + 5_000 });
-    expect(page.views.map((v) => v.until)).toEqual([T0 + 5_000]);
+    expect(page.views.map((v) => [v.until, v.closed_by])).toEqual([[T0 + 5_000, "stale"]]);
   });
 
   test("pages walk the window with the cursor each page returns", async () => {
@@ -210,7 +271,7 @@ describe("sweeps", () => {
     at(T0 + VIEW_STALE_MS);
     await s.me.mutation(api.pushRouter.reportPresence, desk(s.b, true, "win-2"));
     await s.t.mutation(internal.sessionViews.closeStale, {});
-    expect((await rows(s.t)).map((r) => [r.client, r.until])).toEqual([["win-1", T0], ["win-2", undefined]]);
+    expect((await rows(s.t)).map((r) => [r.client, r.until, r.by])).toEqual([["win-1", T0, "stale"], ["win-2", undefined, undefined]]);
   });
 
   test("prune deletes rows older than the retention window", async () => {

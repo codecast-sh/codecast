@@ -19,6 +19,7 @@ function harness(opts: { focused?: boolean; canSend?: boolean } = {}) {
   let now = 1_000_000;
   let focused = opts.focused ?? true;
   let canSend = opts.canSend ?? true;
+  let visible = true;
   let viewing: string | null = null;
   const sent: Array<PresenceReport & { at: number }> = [];
   const timers: Array<{ id: number; at: number; fn: () => void }> = [];
@@ -29,6 +30,7 @@ function harness(opts: { focused?: boolean; canSend?: boolean } = {}) {
     idleMs: async (floor) => now - floor,
     canSend: () => canSend,
     focused: () => focused,
+    visible: () => visible,
     viewing: () => viewing,
     setTimer: (fn, ms) => {
       const id = nextTimer++;
@@ -70,6 +72,9 @@ function harness(opts: { focused?: boolean; canSend?: boolean } = {}) {
     },
     setCanSend: (c: boolean) => {
       canSend = c;
+    },
+    setVisible: (v: boolean) => {
+      visible = v;
     },
     views: () => sent.map((r) => r.viewing_conversation_id ?? null),
   };
@@ -148,10 +153,11 @@ describe("createPresenceReporter", () => {
     const h = harness();
     await h.setView(CONV_A);
     h.setFocused(false);
+    h.setVisible(false);
     h.setCanSend(false);
     h.reporter.hide();
     await h.settle();
-    expect(h.sent.map((r) => [r.viewing_conversation_id, r.focused])).toEqual([[CONV_A, true], [CONV_A, false]]);
+    expect(h.sent.map((r) => [r.viewing_conversation_id, r.focused, r.visible])).toEqual([[CONV_A, true, true], [CONV_A, false, false]]);
     // Said once: a second hide, a blur and heartbeats while hidden add nothing.
     h.reporter.hide();
     h.reporter.blur();
