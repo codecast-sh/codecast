@@ -632,16 +632,21 @@ export const reportPresence = mutation({
     viewing_conversation_id: v.optional(v.id("conversations")),
     client_id: v.optional(v.string()),
     surface: v.optional(v.string()),
+    visible: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return;
     const now = Date.now();
-    if (args.client_id && args.surface) {
-      const viewing = args.focused ? args.viewing_conversation_id ?? null : null;
-      await recordView(ctx, userId, { surface: args.surface, clientId: args.client_id, viewing }, now);
-    }
     const lastInputAt = now - Math.max(0, Math.min(args.idle_ms, 7 * 24 * 3600_000));
+    if (args.client_id && args.surface) {
+      await recordView(ctx, userId, { surface: args.surface, clientId: args.client_id }, {
+        viewing: args.viewing_conversation_id ?? null,
+        focused: args.focused,
+        hidden: args.visible === false,
+        lastInputAt,
+      }, now);
+    }
     const existing = await ctx.db
       .query("user_presence")
       .withIndex("by_user", (q: any) => q.eq("user_id", userId))

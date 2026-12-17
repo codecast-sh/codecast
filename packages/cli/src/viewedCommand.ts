@@ -8,9 +8,13 @@ import type { PublishDeps } from "./castApi.js";
 import { JSON_OPTION, fail, postOrFail } from "./externalDataCli.js";
 import { parseAnsweredSince } from "./decideStale.js";
 
+export type ViewCloseReason = "change" | "blur" | "hidden" | "stale" | "idle";
+
 export interface ViewedRow {
   at: number;
   until: number | null;
+  /** Why the view ended; null while it is open. */
+  closed_by: ViewCloseReason | null;
   session: string;
   conversation_id: string;
   surface: string;
@@ -48,7 +52,7 @@ export function formatViewed(report: ViewedReport): string {
   const time = (s: number) => new Date(s * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
   return report.views
     .map((v) => {
-      const span = v.until === null ? "open" : `${Math.max(0, v.until - v.at)}s`;
+      const span = v.until === null ? "open" : `${Math.max(0, v.until - v.at)}s, ${v.closed_by ?? "closed"}`;
       return `${time(v.at)}  ${v.session}  ${v.surface.padEnd(7)}  ${span}`;
     })
     .join("\n");
@@ -62,13 +66,15 @@ export function registerViewedCommand(program: Command, deps: PublishDeps): void
     .option(...JSON_OPTION)
     .addHelpText("after", `
 A view is a stretch a focused, visible window (desktop app or browser) or the
-phone app's foregrounded session screen showed one session. It ends when the
-view changes, the window loses focus or is hidden, or the device stops
-reporting; until is null while it is still open. Views that began in the
-window are listed, oldest first. Kept for 120 days.
+phone app's foregrounded session screen showed one session. closed_by says how
+it ended: change (another session or none), blur (the window lost focus),
+hidden (the tab, window or app went out of sight), idle (no input for 20
+minutes; until is the last input) or stale (the device stopped reporting;
+until is its last report). until and closed_by are null while it is open.
+Views that began in the window are listed, oldest first. Kept for 120 days.
 
   cast viewed --since 3h --json
-  {"now":1795390000,"since":1795379200,"views":[{"at":1795389100,"until":1795389340,"session":"jx7d2e1","conversation_id":"…","surface":"desktop"}]}`)
+  {"now":1795390000,"since":1795379200,"views":[{"at":1795389100,"until":1795389340,"closed_by":"blur","session":"jx7d2e1","conversation_id":"…","surface":"desktop"}]}`)
     .action(async (o: { since: string; json?: boolean }) => {
       const now = Date.now();
       const since = parseAnsweredSince(o.since, now);

@@ -5647,6 +5647,10 @@ export default defineSchema({
     // The last report that confirmed this view; a quiet client's row ends here.
     seen_at: v.number(),
     until: v.optional(v.number()),
+    // Why the row closed, set with `until` (lib/sessionViews.ts VIEW_CLOSE_REASONS).
+    closed_by: v.optional(v.union(
+      v.literal("change"), v.literal("blur"), v.literal("hidden"), v.literal("stale"), v.literal("idle"),
+    )),
   }).index("by_user_since", ["user_id", "since"])
     .index("by_user_client_open", ["user_id", "client_id", "until"])
     .index("by_until_seen", ["until", "seen_at"])

@@ -14,11 +14,11 @@ import { createSessionViewReporter } from "@/lib/sessionViewReporter";
 // One client for this app process: the server keeps one open row per client.
 // Made on first use, after the crypto polyfill (lib/polyfills) is in.
 let clientId: string | null = null;
-let sendReport: ((args: { client_id: string; surface: string; viewing_conversation_id?: Id<"conversations"> }) => Promise<unknown>) | null = null;
+let sendReport: ((args: { client_id: string; surface: string; viewing_conversation_id?: Id<"conversations">; hidden?: boolean }) => Promise<unknown>) | null = null;
 const reporter = createSessionViewReporter({
-  send: (viewing) => {
+  send: (viewing, hidden) => {
     clientId ??= (globalThis as any).crypto.randomUUID() as string;
-    sendReport?.({ client_id: clientId, surface: Platform.OS, ...(viewing ? { viewing_conversation_id: viewing as Id<"conversations"> } : {}) })
+    sendReport?.({ client_id: clientId, surface: Platform.OS, ...(viewing ? { viewing_conversation_id: viewing as Id<"conversations"> } : {}), ...(hidden ? { hidden } : {}) })
       .catch(() => {});
   },
   setInterval: (fn, ms) => setInterval(fn, ms),
@@ -51,7 +51,7 @@ export function useReportSessionView(sessionKey: string | null): void {
 
   useEffect(() => {
     if (focused && active && conversationId) reporter.show(screen, conversationId);
-    else reporter.hide(screen);
+    else reporter.hide(screen, !active);
   }, [screen, focused, active, conversationId]);
 
   // Closing the screen closes its view.

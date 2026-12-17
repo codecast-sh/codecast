@@ -33,6 +33,8 @@ export const VIEW_BLUR_CLEAR_MS = INPUT_ACTIVE_MS;
 
 export type PresenceReport = {
   focused: boolean;
+  /** False once the tab or window is out of sight (the view log's "hidden"). */
+  visible: boolean;
   idle_ms: number;
   viewing_conversation_id?: string;
 };
@@ -76,6 +78,7 @@ export type PresenceReporterDeps = {
   /** Whether a report may go out at all (a hidden browser tab stays silent). */
   canSend: () => boolean;
   focused: () => boolean;
+  visible: () => boolean;
   viewing: () => string | null;
   setTimer: (fn: () => void, ms: number) => unknown;
   clearTimer: (handle: unknown) => void;
@@ -117,6 +120,7 @@ export function createPresenceReporter(deps: PresenceReporterDeps) {
     lastSentFocused = focused;
     deps.send({
       focused,
+      visible: deps.visible(),
       idle_ms: Math.min(Math.round(idleMs), Number.MAX_SAFE_INTEGER),
       ...(view ? { viewing_conversation_id: view } : {}),
     });
@@ -206,6 +210,7 @@ export function usePresenceReporter() {
       send: (r) => {
         report({
           focused: r.focused,
+          visible: r.visible,
           idle_ms: r.idle_ms,
           viewing_conversation_id: r.viewing_conversation_id as Id<"conversations"> | undefined,
           client_id: clientId,
@@ -217,6 +222,7 @@ export function usePresenceReporter() {
       // Focusing the app is activity the in-page input tracker can't see — the
       // click that focused the window can land on the dock or another screen.
       focused: () => document.hasFocus() && document.visibilityState === "visible",
+      visible: () => document.visibilityState === "visible",
       viewing: () => viewingRef.current,
       setTimer: (fn, ms) => window.setTimeout(fn, ms),
       clearTimer: (h) => window.clearTimeout(h as number),
