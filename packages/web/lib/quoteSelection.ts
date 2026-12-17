@@ -40,8 +40,8 @@ export function liveSelectionRange(): Range | null {
 // The unit the selected words begin in. A triple-click's range can start at
 // the very end of the block before the one clicked, where it selects nothing,
 // so the unit is the first one the range holds a word of, not the one its start
-// sits in.
-function firstSelectedUnit(content: HTMLElement, range: Range): number {
+// sits in. Null when no unit holds a selected word.
+function firstSelectedUnit(content: HTMLElement, range: Range): number | null {
   const units = getQuoteUnits(content);
   for (let i = 0; i < units.length; i++) {
     if (!range.intersectsNode(units[i])) continue;
@@ -51,7 +51,7 @@ function firstSelectedUnit(content: HTMLElement, range: Range): number {
     if (range.compareBoundaryPoints(range.END_TO_END, part) < 0) part.setEnd(range.endContainer, range.endOffset);
     if (part.toString().trim()) return i;
   }
-  return 0;
+  return null;
 }
 
 export function resolveQuoteSelection(): QuoteSelection | null {
@@ -81,9 +81,8 @@ export function resolveQuoteSelection(): QuoteSelection | null {
   // lib/quoteUnits. A canvas's words are its host's unit.
   const contentEl = region.querySelector(":scope > .cc-content") as HTMLElement | null;
   if (!contentEl) return null;
-  const blockIndex = root instanceof ShadowRoot
-    ? (quoteUnitAt(contentEl, anchorEl)?.index ?? 0)
-    : firstSelectedUnit(contentEl, range);
+  const blockIndex = (root instanceof ShadowRoot ? null : firstSelectedUnit(contentEl, range))
+    ?? quoteUnitAt(contentEl, anchorEl)?.index ?? 0;
 
   const rect = range.getBoundingClientRect();
   if (!rect || (rect.width === 0 && rect.height === 0)) return null;
